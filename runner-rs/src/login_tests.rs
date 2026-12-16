@@ -168,42 +168,58 @@ fn an_antigravity_connect_signs_in_on_the_side_and_counts_only_what_agy_accepts(
             r#"#!/usr/bin/env python3
 import json, os, sys
 env = os.environ
+root = env["TICO_TEST_AGY_CONNECT"]
 if env.get("SSH_CONNECTION") != "127.0.0.1 0 127.0.0.1 0": sys.exit(3)
-if any(env.get(k) for k in ("DISPLAY", "WAYLAND_DISPLAY", "GEMINI_API_KEY", "AGY_ADC_AUTH")): sys.exit(4)
+if any(env.get(k) for k in ("DISPLAY", "WAYLAND_DISPLAY", "GEMINI_API_KEY", "AGY_ADC_AUTH", "AGY_UNIFIED_LOGIN")): sys.exit(4)
+if env.get("AGY_CLI_FORCE_FILE_TOKEN_STORAGE") != "1" or env.get("AGY_ACP_FORCE_FILE_STORAGE") != "1": sys.exit(8)
 home = env.get("GEMINI_HOME", "")
 if ".tico-switch-" not in home: sys.exit(5)
-token = os.path.join(home, "antigravity-cli", "antigravity-oauth-token")
-said = lambda name: os.path.exists(os.path.join(env["HOME"], name))
-if sys.argv[1:] == ["acp", "--login", "--gemini-dir", home, "--app-data-dir", "antigravity-cli"]:
-    # The temp folder agy was given.
-    open(os.path.join(env["HOME"], "login.tmpdir"), "a").write(env.get("TMPDIR", "") + "\n")
-    # Without it agy on macOS keeps the sign-in in the keychain, not the side home's file.
-    if env.get("AGY_ACP_FORCE_FILE_STORAGE") != "1": sys.exit(8)
+said = lambda name: os.path.exists(os.path.join(root, name))
+legacy_token = os.path.join(home, "antigravity-cli", "antigravity-oauth-token")
+unified_token = os.path.join(home, "antigravity-cli", "antigravity-oauth-token-unified")
+unified_flag = os.path.join(home, "antigravity-cli", "antigravity-oauth-token-unified-session")
+if sys.argv[1:] == ["login", "--no-browser"]:
+    if said("old_cli"):
+        print('Error: unexpected argument "login".', file=sys.stderr, flush=True)
+        sys.exit(1)
+    if env["HOME"] == root or ".tico-switch-" not in env["HOME"]:
+        sys.exit(11)
+    open(os.path.join(root, "login.tmpdir"), "a").write(env.get("TMPDIR", "") + "\n")
     import time
-    # agy unpacking its runtime on a slow computer: past the first hint's time, well within the deadline. A silent
-    # one never gets further.
     if said("slow"): time.sleep(2.5)
     if said("silent"): time.sleep(30)
-    print("Open this link: https://accounts.acme.example/o/oauth2/auth?redirect_uri=https%3A%2F%2Fsignin.acme.example%2Foauth-callback&state=s&response_type=code", flush=True)
-    print("Then paste the authorization code, or the full URL:", flush=True)
+    print("Open this URL in a browser to sign in with Google:\n\n  https://accounts.acme.example/o/oauth2/auth?redirect_uri=https%3A%2F%2Fsignin.acme.example%2Foauth-callback&state=s&response_type=code\n", flush=True)
+    print("Paste the authorization code (or full callback URL) and press Enter:", flush=True)
     code = sys.stdin.readline().strip()
     if said("exits"): sys.exit(7)
     if code != "4/pasted-code": sys.exit(6)
-    os.makedirs(os.path.dirname(token), exist_ok=True)
-    open(token, "w").write('{"token":{"access_token":"ya29.synthetic-new-access-token"}}')
+    target = os.path.join(env["HOME"], ".gemini", "antigravity-cli")
+    os.makedirs(target, exist_ok=True)
+    open(os.path.join(target, "antigravity-oauth-token-unified"), "w").write('{"token":{"access_token":"ya29.synthetic-new-access-token"},"unified":true,"id_token_email":"ana@acme.example"}')
+    open(os.path.join(target, "antigravity-oauth-token-unified-session"), "w").write("")
     sys.exit(0)
-if sys.argv[1:] != ["acp", "--gemini-dir", home, "--app-data-dir", "antigravity-cli"] or env.get("AGY_ACP_FORCE_FILE_STORAGE") != "1":
+if sys.argv[1:] == ["acp", "--login", "--gemini-dir", home, "--app-data-dir", "antigravity-cli"]:
+    open(os.path.join(root, "login.tmpdir"), "a").write(env.get("TMPDIR", "") + "\n")
+    print("Open this link: https://accounts.acme.example/o/oauth2/auth?redirect_uri=https%3A%2F%2Fsignin.acme.example%2Foauth-callback&state=s&response_type=code", flush=True)
+    print("Then paste the authorization code, or the full URL:", flush=True)
+    code = sys.stdin.readline().strip()
+    if code != "4/pasted-code": sys.exit(6)
+    os.makedirs(os.path.dirname(legacy_token), exist_ok=True)
+    open(legacy_token, "w").write('{"token":{"access_token":"ya29.synthetic-legacy-token"}}')
+    sys.exit(0)
+if sys.argv[1:] != ["acp", "--gemini-dir", home, "--app-data-dir", "antigravity-cli"]:
     sys.exit(2)
+token = unified_token if os.path.exists(unified_flag) else legacy_token
 # A tool of agy's that ignores SIGTERM and holds its output: it goes with agy's group.
 import subprocess, time
 helper = subprocess.Popen(["sh", "-c", "trap '' TERM; exec sleep 30"])
-open(os.path.join(env["HOME"], "helper.pid"), "w").write(str(helper.pid))
+open(os.path.join(root, "helper.pid"), "w").write(str(helper.pid))
 for line in sys.stdin:
     m = json.loads(line)
     i, method = m["id"], m["method"]
     if method == "initialize" and said("slow"): time.sleep(2.5)
     if method == "initialize" and said("hangs"): time.sleep(30)
-    if method == "session/new" and (said("refuses") or not os.path.getsize(token)):
+    if method == "session/new" and (said("refuses") or not os.path.exists(token) or not os.path.getsize(token)):
         reply = {"error": {"code": -32000, "message": "Authentication required"}}
     elif method == "session/new" and said("subscription"):
         reply = {"error": {"code": -32603, "message": "SUBSCRIPTION_REQUIRED: this account has no Antigravity plan"}}
@@ -227,9 +243,11 @@ for line in sys.stdin:
             .env("DISPLAY", ":0")
             .env("GEMINI_API_KEY", "AIza-computer-key")
             .env("AGY_ADC_AUTH", "1") // the computer's Google Cloud credentials, which no plan may use
+            .env("AGY_UNIFIED_LOGIN", "0")
             .env_remove("GEMINI_HOME")
             .env_remove("SSH_CONNECTION")
             .env_remove("AGY_ACP_FORCE_FILE_STORAGE")
+            .env_remove("AGY_CLI_FORCE_FILE_TOKEN_STORAGE")
             .env_remove(crate::isolation::UID_ENV)
             .env_remove(crate::isolation::GID_ENV)
             .output()
@@ -275,6 +293,7 @@ for line in sys.stdin:
         ("g5", "slow"),
         ("g6", "silent"),
         ("g7", "hangs"),
+        ("g8", "old_cli"),
     ] {
         if !said.is_empty() {
             std::fs::write(root.join(said), "").unwrap();
@@ -329,11 +348,13 @@ for line in sys.stdin:
             std::fs::remove_file(root.join("helper.pid")).unwrap();
         }
         let i = login.inner.lock().unwrap();
-        if said.is_empty() || said == "slow" {
-            assert_eq!(
-                i.captured.as_deref().map(str::trim),
-                Some("{\"token\":{\"access_token\":\"ya29.synthetic-new-access-token\"}}")
-            );
+        if said.is_empty() || said == "slow" || said == "old_cli" {
+            let expected = if said == "old_cli" {
+                "{\"token\":{\"access_token\":\"ya29.synthetic-legacy-token\"}}"
+            } else {
+                "{\"token\":{\"access_token\":\"ya29.synthetic-new-access-token\"},\"unified\":true,\"id_token_email\":\"ana@acme.example\"}"
+            };
+            assert_eq!(i.captured.as_deref().map(str::trim), Some(expected));
             if !said.is_empty() {
                 std::fs::remove_file(root.join(said)).unwrap();
             }
@@ -372,7 +393,7 @@ for line in sys.stdin:
     );
     // Each sign-in kept the computer's own temp folder (T3 Code's), and the runner made no folder of its own for it.
     let used = std::fs::read_to_string(root.join("login.tmpdir")).unwrap();
-    assert_eq!(used.lines().count(), 7, "one per sign-in above: {used}");
+    assert_eq!(used.lines().count(), 8, "one per sign-in above: {used}");
     for tmp in used.lines() {
         assert_eq!(std::path::Path::new(tmp), std::env::temp_dir(), "{used}");
     }
@@ -401,21 +422,24 @@ import json, os, sys
 env = os.environ
 args = sys.argv[1:]
 gemini = os.path.join(env["HOME"], ".gemini")
-token = os.path.join(env.get("GEMINI_HOME") or gemini, "antigravity-cli", "antigravity-oauth-token")
+app_dir = os.path.join(env.get("GEMINI_HOME") or gemini, "antigravity-cli")
+token = os.path.join(app_dir, "antigravity-oauth-token-unified")
+flag = os.path.join(app_dir, "antigravity-oauth-token-unified-session")
 if args == ["--version"]:
-    print("1.5.20"); sys.exit(0)
+    print("1.5.31"); sys.exit(0)
 # Run as a background service: the keychain cannot be reached, so only a sign-in kept in a file works.
-if not env.get("SSH_CONNECTION") or env.get("AGY_ACP_FORCE_FILE_STORAGE") != "1":
+if not env.get("SSH_CONNECTION") or env.get("AGY_CLI_FORCE_FILE_TOKEN_STORAGE") != "1" or env.get("AGY_ACP_FORCE_FILE_STORAGE") != "1":
     print("Authentication required: No browser is available here", file=sys.stderr); sys.exit(9)
-if args == ["acp", "--login", "--app-data-dir", "antigravity-cli"]:
-    print("Open this link: https://accounts.acme.example/o/oauth2/auth?redirect_uri=https%3A%2F%2Fsignin.acme.example%2Foauth-callback&state=s&response_type=code", flush=True)
-    print("Then paste the authorization code, or the full URL:", flush=True)
+if args == ["login", "--no-browser"]:
+    print("Open this URL in a browser to sign in with Google:\n\n  https://accounts.acme.example/o/oauth2/auth?redirect_uri=https%3A%2F%2Fsignin.acme.example%2Foauth-callback&state=s&response_type=code\n", flush=True)
+    print("Paste the authorization code (or full callback URL) and press Enter:", flush=True)
     if sys.stdin.readline().strip() != "4/pasted-code": sys.exit(6)
-    os.makedirs(os.path.dirname(token), exist_ok=True)
-    open(token, "w").write('{"token":{"access_token":"ya29.synthetic-computer-token"}}')
+    os.makedirs(app_dir, exist_ok=True)
+    open(token, "w").write('{"token":{"access_token":"ya29.synthetic-computer-token"},"unified":true}')
+    open(flag, "w").write("")
     sys.exit(0)
 if args == ["models"]:
-    if os.path.exists(token): print("gemini-4-neon"); sys.exit(0)
+    if os.path.exists(token) and os.path.exists(flag): print("gemini-4-neon"); sys.exit(0)
     print("Please sign in"); sys.exit(1)
 if args == ["acp", "--gemini-dir", gemini, "--app-data-dir", "antigravity-cli"]:
     for line in sys.stdin:
@@ -423,7 +447,8 @@ if args == ["acp", "--gemini-dir", gemini, "--app-data-dir", "antigravity-cli"]:
         if m["method"] == "initialize":
             reply = {"result": {"protocolVersion": 1, "agentCapabilities": {"auth": {"logout": {}}}}}
         elif m["method"] == "logout":
-            os.remove(token)
+            for p in (token, flag):
+                if os.path.exists(p): os.remove(p)
             reply = {"result": {}}
         else:
             reply = {"error": {"code": -32601, "message": "Method not found"}}
@@ -445,6 +470,7 @@ sys.exit(2)
             .env_remove("GEMINI_API_KEY")
             .env_remove("SSH_CONNECTION")
             .env_remove("AGY_ACP_FORCE_FILE_STORAGE")
+            .env_remove("AGY_CLI_FORCE_FILE_TOKEN_STORAGE")
             .env_remove(crate::isolation::UID_ENV)
             .env_remove(crate::isolation::GID_ENV)
             .output()
@@ -468,7 +494,7 @@ sys.exit(2)
         client,
         crate::state::State::open(&root.join("state")).unwrap(),
     ));
-    let token = root.join(".gemini/antigravity-cli/antigravity-oauth-token");
+    let token = root.join(".gemini/antigravity-cli/antigravity-oauth-token-unified");
     let login = Session::new(&json!({"id": "c1", "runtime": "antigravity", "kind": "sign_in"}));
     let (s2, r2, c2) = (login.clone(), runner.clone(), config.clone());
     let running = std::thread::spawn(move || run_session(s2, r2, c2, Duration::from_secs(20)));
@@ -515,6 +541,78 @@ sys.exit(2)
         )
     );
     assert_eq!(std::fs::read_to_string(&token).unwrap(), "computer");
+}
+
+#[test]
+fn agy_failure_and_login_fallback_match_orca_and_t3code_cases() {
+    assert!(is_unsupported_agy_login_command(
+        r#"Error: unknown command "login" for "agy""#
+    ));
+    assert!(is_unsupported_agy_login_command(
+        r#"Error: unexpected argument "login"."#
+    ));
+    assert!(is_unsupported_agy_login_command(
+        "Error: unknown flag: --no-browser"
+    ));
+    assert!(is_unsupported_agy_login_command(
+        "flag provided but not defined: -no-browser"
+    ));
+    assert!(!is_unsupported_agy_login_command(
+        r#"Error: unexpected argument "other"."#
+    ));
+    assert!(!is_unsupported_agy_login_command(
+        "Error: unknown flag: --no-browser-extra"
+    ));
+
+    assert_eq!(
+        agy_failure(
+            "Error: unified Google session is active; run 'agy login' to sign in again",
+            None,
+            Some(1),
+        ),
+        AGY_UNIFIED_ACTIVE
+    );
+    // Multi-plan Enterprise EOF prints both Select a plan and cancelled; plan selection must win.
+    assert_eq!(
+        agy_failure(
+            "Select a plan for acme:\n1. Standard\nEnter plan number (1-1):\nError: login cancelled",
+            None,
+            Some(1),
+        ),
+        AGY_PLAN_SELECTION
+    );
+    assert_eq!(
+        agy_failure("billing plan selection is required", None, Some(1)),
+        AGY_PLAN_SELECTION
+    );
+    assert_eq!(
+        agy_failure(
+            "Error: onboarding failed: account is ineligible",
+            None,
+            Some(1)
+        ),
+        AGY_INELIGIBLE
+    );
+    assert_eq!(
+        agy_failure(
+            r#"couldn't log in: Post "https://oauth2.googleapis.com/token": dial tcp: lookup oauth2.googleapis.com: no such host"#,
+            None,
+            Some(1),
+        ),
+        AGY_UNREACHABLE
+    );
+    assert_eq!(
+        agy_failure(
+            r#"couldn't log in: token exchange failed: oauth2: "invalid_grant" "Malformed auth code.""#,
+            None,
+            Some(1),
+        ),
+        AGY_BAD_CODE
+    );
+    assert_eq!(
+        agy_failure("Error: access_denied", None, Some(1)),
+        AGY_NOT_APPROVED
+    );
 }
 
 /// A Connect relays the link, leaves the login it does not need alone, and holds its one result for the server.

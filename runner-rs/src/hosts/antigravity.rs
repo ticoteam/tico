@@ -288,15 +288,22 @@ pub fn acp_argv(cmd: &[String], home: &str) -> Vec<String> {
 }
 
 /// The environment `agy acp` runs in (T3 Code's antigravityEnvironment): `env` without what would point it at another
-/// home or open a browser, then its home, no self-update, unbuffered output and, on Linux, a CA bundle its own Python
-/// may not find. Its TMPDIR is the turn's own, as T3 Code's since 30 Nov 2026: the shell commands it runs see the same
-/// temp folder as the bot's Claude or Codex turns, and what they leave there outlives the process. A Google sign-in is kept in a file of its home, never the keychain or keyring: it
-/// is told it runs over SSH, which the 1.5 CLI needs for that (the manifest's [env]). A plan's (`plan`) also goes
-/// without any other Google sign-in; any other keeps the computer's own key or Application Default Credentials, and,
-/// signed in with one of those, is not told it runs over SSH.
+/// home, override file-storage / unified-login isolation, or open a browser, then its home, no self-update, unbuffered
+/// output and, on Linux, a CA bundle its own Python may not find. Its TMPDIR is the turn's own, as T3 Code's since
+/// 30 Nov 2026: the shell commands it runs see the same temp folder as the bot's Claude or Codex turns, and what they
+/// leave there outlives the process. A Google sign-in is kept in files of its home, never the keychain or keyring: it
+/// sets `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` (required by agy 1.5.16+ and 1.5.30+ unified sessions, T3 Code #55951)
+/// alongside `SSH_CONNECTION` for older 1.5 releases. A plan's (`plan`) also goes without any other Google sign-in;
+/// any other keeps the computer's own key or Application Default Credentials, and, signed in with one of those, gets
+/// neither forced file token storage nor fake `SSH_CONNECTION`.
 pub fn acp_env(env: &Env, home: &str, plan: bool) -> Env {
     let t = crate::model_subscriptions::turn_home("antigravity");
-    let mut strip: Vec<String> = vec!["GEMINI_HOME".into(), "BROWSER".into()];
+    let mut strip: Vec<String> = vec![
+        "GEMINI_HOME".into(),
+        "BROWSER".into(),
+        "AGY_CLI_FORCE_FILE_TOKEN_STORAGE".into(),
+        "AGY_UNIFIED_LOGIN".into(),
+    ];
     if plan {
         strip.extend(t.iter().flat_map(|t| t.strip.iter().map(|k| k.to_string())));
         strip.extend(crate::harness_tools::api_key_env("antigravity"));
@@ -304,7 +311,10 @@ pub fn acp_env(env: &Env, home: &str, plan: bool) -> Env {
     let mut out: Env = env
         .iter()
         .filter(|(k, _)| {
-            !strip.contains(*k) && !k.starts_with("AGY_ACP_") && !(plan && k.starts_with("AGY_"))
+            let upper = k.to_ascii_uppercase();
+            !strip.iter().any(|s| s.eq_ignore_ascii_case(&upper))
+                && !upper.starts_with("AGY_ACP_")
+                && !(plan && upper.starts_with("AGY_"))
         })
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect();
@@ -326,10 +336,13 @@ pub fn acp_env(env: &Env, home: &str, plan: bool) -> Env {
                 .flat_map(|t| t.env.iter().map(|(k, v)| (k.to_string(), v.to_string()))),
         );
     } else if auth_method(env, false) == AUTH_METHOD {
+        let (fk, fv) = crate::model_subscriptions::CLI_FILE_STORAGE;
+        out.insert(fk.into(), fv.into());
         let (k, v) = crate::model_subscriptions::OVER_SSH;
         let own = env.get(k).filter(|v| !v.is_empty());
         out.insert(k.into(), own.map_or(v, String::as_str).into());
     } else {
+        out.remove(crate::model_subscriptions::CLI_FILE_STORAGE.0);
         match env.get("SSH_CONNECTION") {
             Some(v) => out.insert("SSH_CONNECTION".into(), v.clone()),
             None => out.remove("SSH_CONNECTION"),
@@ -523,14 +536,32 @@ fn servers(settings: &Settings, init: &Value, token: Option<&Path>) -> Value {
     json!(out)
 }
 
-/// A sign-in agy has not got (T3 Code's isAntigravitySignInRequiredError): `Authentication required` (-32000), or the
-/// 1.5 CLI's -32603 when it has no sign-in and no browser.
+/// Transient OAuth / transport network errors that must not be misclassified as signed-out (Orca #69067).
+fn is_oauth_network_error(message: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+    [
+        "no such host",
+        "dial tcp",
+        "connection refused",
+        "i/o timeout",
+        "network is unreachable",
+        "temporary failure in name resolution",
+        "tls: ",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+}
+
+/// A sign-in agy has not got (T3 Code's isAntigravitySignInRequiredError): `Authentication required` (-32000) unless
+/// it is an OAuth DNS/network error (Orca #69067), or the 1.5 CLI's -32603 when it has no sign-in and no browser.
 fn signed_out(error: &Value) -> bool {
+    let message = error["message"].as_str().unwrap_or_default();
+    if is_oauth_network_error(message) {
+        return false;
+    }
     match error["code"].as_i64() {
         Some(-32000) => true,
-        Some(-32603) => error["message"]
-            .as_str()
-            .is_some_and(|m| m.starts_with("No browser is available here")),
+        Some(-32603) => message.starts_with("No browser is available here"),
         _ => false,
     }
 }
@@ -6606,5 +6637,73 @@ while True:
             "antigravity Proc::reap must blank lease-token before SIGTERM"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn acp_env_forces_file_token_storage_for_google_oauth_only_and_strips_ambient_overrides() {
+        let mut base = Env::new();
+        base.insert("HOME".into(), "/home/bot".into());
+        base.insert("agy_cli_force_file_token_storage".into(), "0".into());
+        base.insert("AGY_UNIFIED_LOGIN".into(), "0".into());
+        base.insert("AGY_ACP_FORCE_FILE_STORAGE".into(), "0".into());
+        base.insert("GEMINI_API_KEY".into(), "AIza-key".into());
+
+        // Plan turn: always Google OAuth, strips API key & ambient overrides, sets forced file token storage.
+        let plan_env = acp_env(&base, "/tmp/plan-home", true);
+        assert_eq!(
+            plan_env
+                .get("AGY_CLI_FORCE_FILE_TOKEN_STORAGE")
+                .map(String::as_str),
+            Some("1")
+        );
+        assert_eq!(
+            plan_env.get("SSH_CONNECTION").map(String::as_str),
+            Some("127.0.0.1 0 127.0.0.1 0")
+        );
+        assert!(!plan_env.contains_key("agy_cli_force_file_token_storage"));
+        assert!(!plan_env.contains_key("AGY_UNIFIED_LOGIN"));
+        assert!(!plan_env.contains_key("GEMINI_API_KEY"));
+
+        // Non-plan API-key turn: keeps GEMINI_API_KEY, omits forced file token storage and fake SSH_CONNECTION.
+        let key_env = acp_env(&base, "/home/bot/.gemini", false);
+        assert_eq!(
+            key_env.get("GEMINI_API_KEY").map(String::as_str),
+            Some("AIza-key")
+        );
+        assert!(!key_env.contains_key("AGY_CLI_FORCE_FILE_TOKEN_STORAGE"));
+        assert!(!key_env.contains_key("SSH_CONNECTION"));
+
+        // Non-plan personal Google turn: forces file token storage and sets SSH_CONNECTION.
+        base.remove("GEMINI_API_KEY");
+        let personal_env = acp_env(&base, "/home/bot/.gemini", false);
+        assert_eq!(
+            personal_env
+                .get("AGY_CLI_FORCE_FILE_TOKEN_STORAGE")
+                .map(String::as_str),
+            Some("1")
+        );
+        assert_eq!(
+            personal_env.get("SSH_CONNECTION").map(String::as_str),
+            Some("127.0.0.1 0 127.0.0.1 0")
+        );
+        assert!(!personal_env.contains_key("AGY_UNIFIED_LOGIN"));
+    }
+
+    #[test]
+    fn signed_out_ignores_oauth_network_and_dns_errors() {
+        assert!(signed_out(
+            &json!({"code": -32000, "message": "Authentication required"})
+        ));
+        assert!(signed_out(
+            &json!({"code": -32603, "message": "No browser is available here"})
+        ));
+        assert!(!signed_out(&json!({
+            "code": -32000,
+            "message": "Post \"https://oauth2.googleapis.com/token\": dial tcp: lookup oauth2.googleapis.com: no such host"
+        })));
+        assert!(!signed_out(&json!({
+            "code": -32000,
+            "message": "token refresh failed: connection refused"
+        })));
     }
 }

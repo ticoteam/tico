@@ -36,15 +36,19 @@ conversation's session log (`antigravity-cli/conversations/<id>.db`, read only):
 cache reads as input. What `agy` says refusing a request is passed on scrubbed and cut short, never its raw data.
 
 A turn signs in with the computer's own Google account, or with an Antigravity plan. Every `agy` Tico starts for a
-Google sign-in is told it runs over SSH with file storage (`antigravity.toml` `[env]`, T3 Code's
-antigravityEnvironment), so the sign-in is a file in its home (`antigravity-cli/antigravity-oauth-token`), never the
-keychain or keyring that a runner started as a background service (launchd, systemd) cannot reach. The computer's own
+Google sign-in forces file-based token storage (`AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`, required by `agy 1.5.16+` and
+`1.5.30+` unified sessions, alongside `SSH_CONNECTION` and `AGY_ACP_FORCE_FILE_STORAGE=1` for older 1.5 releases;
+`antigravity.toml` `[env]`, T3 Code's `antigravityEnvironment`), so the sign-in stays in files of its home
+(`antigravity-cli/antigravity-oauth-token-unified` + `antigravity-oauth-token-unified-session` for unified sign-ins, or
+`antigravity-cli/antigravity-oauth-token` for legacy sign-ins), never the keychain or keyring that a runner started as a
+background service (launchd, systemd) cannot reach or that another app on the machine shares. The computer's own
 is in the bot user's `~/.gemini`, signed in from Settings > Computers; a sign-in kept in the keychain before this is
 not read, so such a computer asks to be signed in once more. Sign out there starts `agy acp` on that home and sends it
 ACP's `logout` (when its `initialize` offers one), then checks the sign-in is gone; Switch account is not offered.
-A plan is added in Settings > Providers > Add > Antigravity plan. Connect runs `agy acp --login` on one of your
-computers, in a home of its own, so it prints Google's link, reads the code the page shows (or the page's whole
-address) and writes its sign-in to a file there; it counts once a short `agy acp` there (`initialize`, `authenticate`,
+A plan is added in Settings > Providers > Add > Antigravity plan. Connect prefers `agy login --no-browser` (falling back
+to `agy acp --login` on older `agy` builds that predate `agy login`) on an idle computer in an isolated home of its own,
+so it prints Google's link, reads the code the page shows (or the page's whole address) and writes its sign-in to files
+there; it counts once a short `agy acp` there (`initialize`, `authenticate`,
 `session/new`) starts a session that offers a model. As in T3 Code, Connect has five minutes in all: an `agy` that has
 said nothing after 90 seconds, or shown no Google link 30 seconds after it first did (broken IPv6 is a common cause),
 is only said to be slow, and the same goes for the session check. A failed Connect says why: Antigravity did not

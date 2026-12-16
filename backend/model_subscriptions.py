@@ -276,8 +276,28 @@ def codex_access_expires(value):
     return None
 
 
+def _antigravity_email(value):
+    """Display-only Google account email from an Antigravity token JSON (`id_token_email` or `id_token` JWT)."""
+    if not isinstance(value, dict):
+        return ""
+    token = value.get("token") if isinstance(value.get("token"), dict) else {}
+    raw = value.get("id_token_email") or token.get("id_token_email")
+    if isinstance(raw, str):
+        email = raw.strip()
+        if (
+            email
+            and len(email) <= 200
+            and email.count("@") == 1
+            and not any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in email)
+        ):
+            local, domain = email.split("@", 1)
+            if local and domain:
+                return email
+    return _jwt_email(value.get("id_token") or token.get("id_token"))
+
+
 def _antigravity_login(text):
-    """The sign-in `agy acp --login` wrote ({"token": {"access_token", "refresh_token", "expiry"}}), compact, or a Problem."""
+    """The sign-in `agy login --no-browser` or `agy acp --login` wrote ({"token": {"access_token", ...}}), compact, or a Problem."""
     try:
         value = json.loads(text)
     except ValueError:
@@ -302,7 +322,9 @@ def checked(kind, secret):
         email = _jwt_email((value.get("tokens") or {}).get("id_token"))
         return json.dumps(value, separators=(",", ":")), email or "ChatGPT login"
     if kind == "antigravity_login":
-        return _antigravity_login(text.strip()), "Google sign-in"
+        compact = _antigravity_login(text.strip())
+        email = _antigravity_email(json.loads(compact))
+        return compact, email or "Google sign-in"
     text = text.strip()
     if not text or any(ch.isspace() for ch in text) or len(text) > 4096:
         raise Problem("secret", "Paste the token or key on its own", 422)
@@ -1130,10 +1152,11 @@ def _login_state(c, ctx, runner_id, profile, runtime):
 
 
 def _plan_identity(sub):
-    """The account a plan is signed in as, where Tico knows it: a ChatGPT login's email (its preview, from the id_token
-    when it was saved). A Claude token names none, so for it only the time a reading was taken can say whose it is."""
+    """The account a plan is signed in as, where Tico knows it: a ChatGPT, Claude, or Antigravity login's email (its
+    preview, from the id_token / id_token_email when it was saved). A Claude token names none, so for it only the time
+    a reading was taken can say whose it is."""
     preview = sub.get("preview") or ""
-    return preview if sub.get("kind") in ("codex_login", "claude_login") and "@" in preview else ""
+    return preview if sub.get("kind") in ("codex_login", "claude_login", "antigravity_login") and "@" in preview else ""
 
 
 def provenance(reading):
@@ -3121,8 +3144,9 @@ def assignment_fields(c, runner, config, *, bot="", inputs=None):
 # ------------------------------------------------------------------------------------------------ connect
 def _connect_computers(c, spec, who=None):
     """The computers that can run the sign-in of `spec`'s kind for a Connect, which tries the first: those with nothing
-    signing in for that tool first; then, for Antigravity, those whose agy Tico installed, since Tico keeps that one at
-    the release it runs; then the person's own, since the result passes through the computer; then the one seen last."""
+    signing in for that tool first; then those whose harness is idle (not updating/installing/failed); then, for
+    Antigravity, those whose agy Tico installed, since Tico keeps that one at the release it runs; then the person's
+    own, since the result passes through the computer; then the one seen last."""
     from . import model_login
 
     runtime, need = spec["runtime"], spec.get("capability")
@@ -3145,11 +3169,17 @@ def _connect_computers(c, spec, who=None):
             found.append(runner)
     found.sort(key=lambda r: r["last_seen_at"] or "", reverse=True)
 
-    def hand_installed(r):
-        tool = (readiness_document(r["readiness"]).get("harnesses") or {}).get(runtime) or {}
-        return runtime == "antigravity" and not tool.get("managed")
+    def tool_state(r):
+        return (readiness_document(r["readiness"]).get("harnesses") or {}).get(runtime) or {}
 
-    found.sort(key=lambda r: (r["id"] in busy, hand_installed(r), r["owner_id"] != me))
+    def tool_busy(r):
+        state = tool_state(r).get("state") or ""
+        return state not in ("", "idle")
+
+    def hand_installed(r):
+        return runtime == "antigravity" and not tool_state(r).get("managed")
+
+    found.sort(key=lambda r: (r["id"] in busy, tool_busy(r), hand_installed(r), r["owner_id"] != me))
     return found
 
 

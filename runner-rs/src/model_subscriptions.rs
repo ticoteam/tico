@@ -68,12 +68,37 @@ use crate::util::text_of;
 const MAX_VALUE: usize = 64 * 1024;
 /// The sign-in files a home subscription may hold; nothing else in its home is removed.
 const FILES: &[&str] = &["auth.json", CREDENTIALS];
-/// Where `agy` keeps a sign-in in its home when it believes it runs over SSH.
+/// Where `agy` keeps a legacy Google sign-in in its home under file token storage.
 pub const AGY_TOKEN: &str = "antigravity-cli/antigravity-oauth-token";
-/// What `agy` is told so it reads and writes AGY_TOKEN, never the system keyring.
+/// Where `agy 1.5.30+` keeps a unified Google sign-in (`agy login`) in its home under file token storage.
+pub const AGY_UNIFIED_TOKEN: &str = "antigravity-cli/antigravity-oauth-token-unified";
+/// Zero-byte marker file that selects `AGY_UNIFIED_TOKEN` on `agy 1.5.30+` under file token storage.
+pub const AGY_UNIFIED_SESSION: &str = "antigravity-cli/antigravity-oauth-token-unified-session";
+/// What `agy` is told so older 1.5 runtimes read and write file storage, never the system keyring.
 pub const OVER_SSH: (&str, &str) = ("SSH_CONNECTION", "127.0.0.1 0 127.0.0.1 0");
-/// What `agy` is told so it keeps a sign-in in AGY_TOKEN on macOS too, where SSH alone still picks the keychain.
+/// What `agy 1.5.16+` and `1.5.30+` (unified sessions) are told so sign-in, chat and logout stay in profile files
+/// instead of the shared OS keyring or host unified session (T3 Code #55951 / Orca #67499).
+pub const CLI_FILE_STORAGE: (&str, &str) = ("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "1");
+/// Legacy file-storage flag kept alongside `CLI_FILE_STORAGE` for older `agy` releases.
 pub const FILE_STORAGE: (&str, &str) = ("AGY_ACP_FORCE_FILE_STORAGE", "1");
+
+/// Whether a serialized `agy` credential JSON is a `1.5.30+` unified Google session (`"unified": true`).
+pub fn agy_is_unified(text: &str) -> bool {
+    serde_json::from_str::<Value>(text).is_ok_and(|v| v["unified"] == Value::Bool(true))
+}
+
+/// Read the active Antigravity sign-in file from `home` (never through a link): the unified slot when its session
+/// marker is present, else the legacy file (falling back to unified if only that file exists).
+pub fn read_agy_login(home: &Path) -> Option<String> {
+    let flag = home.join(AGY_UNIFIED_SESSION);
+    let unified_active = std::fs::symlink_metadata(&flag).is_ok_and(|m| m.is_file());
+    if unified_active {
+        read_codex_auth(&home.join(AGY_UNIFIED_TOKEN))
+    } else {
+        read_codex_auth(&home.join(AGY_TOKEN))
+            .or_else(|| read_codex_auth(&home.join(AGY_UNIFIED_TOKEN)))
+    }
+}
 /// This runner can sign in, install and run Antigravity plans; the hub gives such work to no other runner.
 pub const AGY_PLAN_CAPABILITY: &str = "antigravity_plan_v1";
 /// This runner runs Antigravity over ACP (hosts/antigravity.rs): 0.6.250 to 0.6.253 report AGY_PLAN_CAPABILITY but
@@ -129,8 +154,11 @@ pub const TURN_HOMES: &[TurnHome] = &[TurnHome {
         "CLOUDSDK_CORE_PROJECT",
         // Signs agy in with the computer's Application Default Credentials.
         "AGY_ADC_AUTH",
+        // Ambient file-storage / unified-login overrides must not leak into plan turns.
+        "AGY_CLI_FORCE_FILE_TOKEN_STORAGE",
+        "AGY_UNIFIED_LOGIN",
     ],
-    env: &[OVER_SSH, FILE_STORAGE],
+    env: &[OVER_SSH, CLI_FILE_STORAGE, FILE_STORAGE],
 }];
 
 pub fn turn_home(runtime: &str) -> Option<&'static TurnHome> {
@@ -150,10 +178,15 @@ impl TurnHome {
     }
 
     /// The sign-in a plan turn's CLI is about to run on in `home`: a plain file (never through a link), no larger than
-    /// a subscription, holding agy's `{"token": {...}}` with a token in it. Err says why there is none.
+    /// a subscription, holding agy's `{"token": {...}}` with a token in it (unified or legacy slot). Err says why there
+    /// is none.
     pub fn sign_in(&self, home: &str) -> Result<String, String> {
-        let text = read_codex_auth(&Path::new(home).join(self.file))
-            .ok_or("the plan's sign-in is not in place")?;
+        let text = if self.runtime == "antigravity" {
+            read_agy_login(Path::new(home))
+        } else {
+            read_codex_auth(&Path::new(home).join(self.file))
+        }
+        .ok_or("the plan's sign-in is not in place")?;
         let v: Value =
             serde_json::from_str(&text).map_err(|_| "the plan's sign-in is unreadable")?;
         if ["access_token", "refresh_token"]
@@ -514,7 +547,12 @@ pub fn apply(
             if let Some((_, kept)) = homes().kept.get(&home) {
                 values.extend(secrets_in(kept));
             }
-            delivered.file = Some(home.join(&name));
+            let target_file = if runtime == "antigravity" && agy_is_unified(&value) {
+                AGY_UNIFIED_TOKEN
+            } else {
+                name.as_str()
+            };
+            delivered.file = Some(home.join(target_file));
             delivered.home = Some(home);
         }
         out.push(delivered);
@@ -690,7 +728,14 @@ fn hold(d: &mut Delivered, env: &mut Env) -> Result<Vec<String>, String> {
             live.turns += 1;
             d.value.clone()
         } else {
-            place(&d.root, &home, &name, &d.value, d.revision)?
+            let written = place(&d.root, &home, &name, &d.value, d.revision)?;
+            if d.runtime == "antigravity" && name == AGY_UNIFIED_TOKEN {
+                let flag = home.join(AGY_UNIFIED_SESSION);
+                if let (Some(parent), Some(leaf)) = (flag.parent(), flag.file_name()) {
+                    Folder::open(&d.root, parent, true)?.write(&c_name(leaf)?, "")?;
+                }
+            }
+            written
         };
         if written != d.value {
             secrets.extend(if d.home_env.is_some() && d.turn_home().is_none() {
@@ -2353,6 +2398,72 @@ mod tests {
         start(&mut next, "codex", &mut Env::new()).unwrap();
         assert_eq!(next[0].written, login(2));
         finish(&mut next);
+        std::fs::remove_dir_all(&state).unwrap();
+    }
+
+    #[test]
+    fn antigravity_turn_home_stages_unified_and_legacy_slots_and_cleans_up() {
+        let state =
+            std::env::temp_dir().join(format!("tico-agy-slots-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&state).unwrap();
+        let unified_val = json!({
+            "token": {"access_token": "ya29.synthetic-unified-access-12345"},
+            "unified": true,
+            "auth_method": "consumer",
+            "id_token_email": "ana@acme.example"
+        })
+        .to_string();
+        let legacy_val = json!({
+            "token": {"access_token": "ya29.synthetic-legacy-access-67890"}
+        })
+        .to_string();
+        let t = turn_home("antigravity").unwrap();
+
+        // Unified plan writes antigravity-oauth-token-unified + 0-byte unified-session flag.
+        let unified_item = json!([{
+            "id": "sub-unified", "runtime": "antigravity", "kind": "antigravity_login",
+            "file": AGY_TOKEN, "value": unified_val, "revision": 1
+        }]);
+        let mut env = Env::new();
+        let mut values = vec![];
+        let mut got = apply(
+            &state,
+            &unified_item,
+            &mut env,
+            &mut values,
+            &mut BTreeSet::new(),
+        );
+        start(&mut got, "antigravity", &mut env).unwrap();
+        let home = got[0].home.clone().unwrap();
+        assert!(home.join(AGY_UNIFIED_TOKEN).is_file());
+        assert!(home.join(AGY_UNIFIED_SESSION).is_file());
+        assert!(!home.join(AGY_TOKEN).exists());
+        assert_eq!(t.sign_in(home.to_str().unwrap()).unwrap(), unified_val);
+        finish(&mut got);
+        assert!(!home.exists());
+
+        // Legacy plan writes antigravity-oauth-token with no unified-session flag.
+        let legacy_item = json!([{
+            "id": "sub-legacy", "runtime": "antigravity", "kind": "antigravity_login",
+            "file": AGY_TOKEN, "value": legacy_val, "revision": 1
+        }]);
+        let mut env2 = Env::new();
+        let mut got2 = apply(
+            &state,
+            &legacy_item,
+            &mut env2,
+            &mut values,
+            &mut BTreeSet::new(),
+        );
+        start(&mut got2, "antigravity", &mut env2).unwrap();
+        let home2 = got2[0].home.clone().unwrap();
+        assert!(home2.join(AGY_TOKEN).is_file());
+        assert!(!home2.join(AGY_UNIFIED_TOKEN).exists());
+        assert!(!home2.join(AGY_UNIFIED_SESSION).exists());
+        assert_eq!(t.sign_in(home2.to_str().unwrap()).unwrap(), legacy_val);
+        finish(&mut got2);
+        assert!(!home2.exists());
+
         std::fs::remove_dir_all(&state).unwrap();
     }
 }
