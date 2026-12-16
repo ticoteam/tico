@@ -224,7 +224,7 @@ function Column({
         <EvBlock key={b.p.o.occurrence_id} b={b} now={now} at={at} look={look} only={col.cal} open={open} week={week} />
       ))}
       {rest.map((r) => (
-        <More key={r.s} r={r} most={most} day={col.day} only={col.cal} at={at} look={look} />
+        <More key={r.s} r={r} most={most} day={col.day} only={col.cal} week={week} at={at} look={look} />
       ))}
       {draft && (
         <span className="cv-ghost" style={{ top: (minutes(draft) / 60) * HOUR + 1 }}>
@@ -235,13 +235,13 @@ function Column({
   );
 }
 
-/** What found no room beside the others: how many, and the day on its own to see them, then their own calendar. */
-function More({ r, most, day, only, at, look }: { r: Rest; most: number; day: Date; only?: string; at: At; look: Look }) {
+/** What found no room beside the others: how many, and the day on its own to see them, then their own calendar, then List. */
+function More({ r, most, day, only, week, at, look }: { r: Rest; most: number; day: Date; only?: string; week: boolean; at: At; look: Look }) {
   const all = `${r.n} more on ${only ? look.nameOf(only) : dl(day)}, ${clock(r.s)} to ${clock(Math.min(r.e, 1439))}`;
   return (
     <Link
       to="/calendar"
-      search={at({ view: 'day', date: dayKey(day), ...(only && { who: only }) }, 'panel')}
+      search={at({ view: week || only ? 'day' : 'list', date: dayKey(day), ...(only && { who: only }) }, 'panel')}
       className="ev ev-more"
       style={{ '--c': (most - 1) / most, '--w': 1 / most, top: (r.s / 60) * HOUR + 1, height: Math.max(((Math.min(r.e, 1440) - r.s) / 60) * HOUR - 2, 19) } as CSSProperties}
       title={all}

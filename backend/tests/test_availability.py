@@ -257,6 +257,15 @@ def test_slots_keep_the_buffer_the_notice_and_the_horizon(site, google):
         assert site.book(when, slug="tight", expected=422)["error"]["code"] == "validation"
 
 
+def test_a_hosts_new_hours_are_the_next_slots(site, api):
+    site.endpoint("solo", hosts=["human:ana"])
+    assert z(at(9)) in site.starts("solo")
+    r = api.put("/api/v2/calendar/settings/human:ana", json={"work_starts": "13:00"}, headers=headers())
+    assert r.status_code == 200, r.text
+    assert min(site.starts("solo")) == z(at(13))
+    assert site.book(at(9), slug="solo", expected=422)["error"]["code"] == "validation"
+
+
 def test_an_endpoints_hours_and_step_narrow_the_hosts_day_and_never_widen_it(site):
     days = ["mon", "tue", "wed", "thu", "fri"]
     week = {"days": days, "starts": "10:20", "ends": "23:00", "time_zone": "UTC"}

@@ -99,7 +99,7 @@ const Sec = ({ name, children }: { name: string; children: ReactNode }) => (
 function Rules({ ep, roster, look }: { ep: Endpoint; roster: Roster; look: Look }) {
   const p = ep.policy;
   const locked = !ep.can_edit;
-  const save = (change: Record<string, unknown>) => void press('calls.changeLink', { slug: ep.slug, ...change });
+  const save = (change: Record<string, unknown>) => press('calls.changeLink', { slug: ep.slug, ...change });
   if (!p) return null;
   const step = p.step ?? Math.min(15, p.minutes);
   const hours = p.hours;
@@ -236,14 +236,18 @@ export function questionId(label: string, taken: readonly string[]): string {
   return id;
 }
 
-function Questions({ questions, locked, onChange }: { questions: readonly Question[]; locked: boolean; onChange: (next: Question[]) => void }) {
+/** An answer with a comma in it needs another mark between them. */
+const choiceWords = (q: Question) => (q.choices ?? []).join(q.choices?.some((c) => c.includes(',')) ? '; ' : ', ');
+
+function Questions({ questions, locked, onChange }: { questions: readonly Question[]; locked: boolean; onChange: (next: Question[]) => Promise<boolean> }) {
   const [adding, setAdding] = useState('');
   const change = (id: string, patch: Partial<Question>) => onChange(questions.map((q) => (q.id === id ? { ...q, ...patch } : q)));
-  const add = () => {
+  const add = async () => {
     const label = adding.trim();
     if (!label) return;
-    onChange([...questions, { id: questionId(label, questions.map((q) => q.id)), label, required: false, choices: null, max: 500 }]);
     setAdding('');
+    const ok = await onChange([...questions, { id: questionId(label, questions.map((q) => q.id)), label, required: false, choices: null, max: 500 }]);
+    if (!ok) setAdding((now) => now || label);
   };
   if (locked)
     return questions.length ? (
@@ -277,10 +281,11 @@ function Questions({ questions, locked, onChange }: { questions: readonly Questi
             label={`Answers to ${q.label}`}
             labelHidden
             placeholder="Any answer, or choices: a, b, c"
-            defaultValue={q.choices?.join(', ') ?? ''}
+            defaultValue={choiceWords(q)}
             onCommit={(v) => {
-              const choices = [...new Set(v.split(',').map((c) => c.trim()).filter(Boolean))];
-              if (choices.join() !== (q.choices ?? []).join()) change(q.id, { choices: choices.length ? choices : null });
+              if (v === choiceWords(q)) return;
+              const choices = [...new Set(v.split(v.includes(';') ? ';' : ',').map((c) => c.trim()).filter(Boolean))];
+              if (choices.join() !== (q.choices ?? []).join()) void change(q.id, { choices: choices.length ? choices : null });
             }}
           />
           <Switch label="Required" checked={q.required} onCheckedChange={(required) => change(q.id, { required })} />
@@ -291,7 +296,7 @@ function Questions({ questions, locked, onChange }: { questions: readonly Questi
           className="cal-ask-new"
           onSubmit={(e) => {
             e.preventDefault();
-            add();
+            void add();
           }}
         >
           <Field label="New question" labelHidden placeholder={questions.length ? 'Another question' : 'A question to ask'} value={adding} onValueChange={setAdding} maxLength={200} />

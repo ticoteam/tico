@@ -296,6 +296,18 @@ describe('a link’s rules', () => {
     expect(changes()[2]?.body).toEqual({ hosts: ['human:me'] });
   });
 
+  it('leaves answers with a comma in them as they are until they are changed', async () => {
+    const asked = { id: 'city', label: 'Which city?', required: false, choices: ['Austin, TX', 'Other'], max: 500 };
+    endpoints = [endpoint({ policy: { minutes: 30, step: 15, hours: null, add_meet: true, questions: [asked] } })];
+    const panel = await open();
+    const box = panel.getByRole('textbox', { name: 'Answers to Which city?' }) as HTMLInputElement;
+    fireEvent.focus(box);
+    fireEvent.blur(box);
+    fireEvent.change(box, { target: { value: `${box.value}; Waco, TX` } });
+    fireEvent.blur(box);
+    await waitFor(() => expect(changes().map((c) => c.body)).toEqual([{ policy: { questions: [{ ...asked, choices: ['Austin, TX', 'Other', 'Waco, TX'] }] } }]));
+  });
+
   it('is read only for someone who may not change it', async () => {
     endpoints = [endpoint({ can_edit: false })];
     const panel = await open();
@@ -339,5 +351,26 @@ describe('working hours', () => {
     const dialog = await open();
     fireEvent.click(await days(dialog, 'Ana Rivera'));
     await waitFor(() => expect(sent.filter((s) => s.method === 'PUT')).toEqual([{ method: 'PUT', url: '/api/v2/calendar/settings/human:ana', body: { work_days: 'mon,tue,wed,thu,fri,sat' } }]));
+  });
+
+  it('pressed again before the first is saved keep both presses, sent in order', async () => {
+    const answers: (() => void)[] = [];
+    const server = fetch;
+    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+      if (init?.method === 'PUT') await new Promise<void>((done) => answers.push(done));
+      return server(url, init);
+    });
+    const puts = () => sent.filter((s) => s.method === 'PUT').map((s) => s.body);
+    const dialog = await open();
+    const sat = await days(dialog, 'Max Lee');
+    fireEvent.click(sat);
+    await waitFor(() => expect(sat.getAttribute('aria-pressed')).toBe('true'));
+    fireEvent.click(within(dialog.getByRole('region', { name: 'Max Lee' })).getByRole('button', { name: 'Mon' }));
+    await waitFor(() => expect(answers).toHaveLength(1));
+    expect(puts()).toEqual([]);
+    answers[0]?.();
+    await waitFor(() => expect(answers).toHaveLength(2));
+    answers[1]?.();
+    await waitFor(() => expect(puts()).toEqual([{ work_days: 'mon,tue,wed,thu,fri,sat' }, { work_days: 'tue,wed,thu,fri,sat' }]));
   });
 });

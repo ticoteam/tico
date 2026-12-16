@@ -7,6 +7,7 @@ import { Dialog } from '@/kit/Dialog';
 import { Field } from '@/kit/Field';
 import { Segmented } from '@/kit/Segmented';
 import { Select } from '@/kit/Select';
+import { SkeletonRows } from '@/kit/Skeleton';
 import { Switch } from '@/kit/Switch';
 import { lengthWords, parseDay } from './model';
 import { PeoplePick } from './PeoplePick';
@@ -42,6 +43,8 @@ const KINDS: { value: Kind; label: string }[] = [
     move a booked call. */
 export function EventDialog({ open, onOpenChange, event, call, start, on }: EventDialogProps) {
   const [kind, setKind] = useState<Kind>('event');
+  // Until it is known whose calendar this person may write, a teammate's cannot be told from one to invite them from.
+  const asking = useQuery({ ...calendarsQuery, enabled: open }).isPending && !!on && !event;
   const title = call ? 'Change time' : event ? 'Change event' : kind === 'event' ? 'Add event' : 'New call';
   const change = (o: boolean) => {
     if (!o) setKind('event');
@@ -52,6 +55,8 @@ export function EventDialog({ open, onOpenChange, event, call, start, on }: Even
       {open &&
         (call ? (
           <CallTimeForm call={call} done={() => change(false)} />
+        ) : asking ? (
+          <SkeletonRows />
         ) : (
           <EventForm event={event} start={start} on={on} kind={kind} onKind={setKind} done={() => change(false)} />
         ))}

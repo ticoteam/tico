@@ -635,10 +635,11 @@ def _view(c: Any, host: Row, lo: datetime, hi: datetime) -> View:
 
 def _views(store: Any, ep: Row, hosts: list[Row]) -> list[View]:
     """Every host over the endpoint's whole horizon, read side by side and kept VIEW_SECONDS. With no host readable
-    nothing can be offered: 503."""
+    nothing can be offered: 503. A host whose zone or hours changed since is read again."""
     with store.read() as c:
         path = str(H._main_path(c))
-    key = (ep["updated_at"], tuple(h["id"] for h in hosts))
+    week = ("id", "time_zone", "work_starts", "work_ends", "work_days")
+    key = (ep["updated_at"], tuple(tuple(h["row"][k] for k in week) for h in hosts))
     with _VIEWS_LOCK:
         held = _VIEWS.get(path, {}).get(ep["id"])
         generation = _GENERATION.get(path, 0)

@@ -73,7 +73,7 @@ function Picks({ roster, look, onShow }: Pick<CalendarFilterProps, 'roster' | 'l
   const teams = [...roster.teams].sort((a, b) => b.ids.length - a.ids.length).slice(0, TEAMS);
   const presets = [
     { name: 'My calendar', ids: roster.me ? [roster.me] : [] },
-    ...teams,
+    ...teams.map((t) => ({ ...t, key: `team:${t.name}` })),
     { name: 'Bots', ids: idsOf('bot') },
     { name: 'Everyone', ids: idsOf('person', 'bot') },
   ].filter((p) => p.ids.length);
@@ -95,7 +95,7 @@ function Picks({ roster, look, onShow }: Pick<CalendarFilterProps, 'roster' | 'l
       {!words && (
         <div className="cal-pre">
           {presets.map((p) => (
-            <button key={p.name} type="button" aria-pressed={p.ids.length === on.size && p.ids.every((i) => on.has(i))} onClick={() => onShow(p.ids)}>
+            <button key={'key' in p ? p.key : p.name} type="button" aria-pressed={p.ids.length === on.size && p.ids.every((i) => on.has(i))} onClick={() => onShow(p.ids)}>
               {p.name}
             </button>
           ))}

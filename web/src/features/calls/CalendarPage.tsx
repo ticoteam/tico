@@ -139,7 +139,7 @@ export function CalendarPage() {
   // List asked for past meetings alone wants those and no events.
   const pastOnly = list && (!!search.review || hasOf(search.has).length > 0);
   const asked = useFound(words, look, roster, looking && !pastOnly);
-  const found = { events: asked.events.filter(kept), pending: asked.pending };
+  const found = { ...asked, events: asked.events.filter(kept) };
 
   const past = useQuery({ ...meetingsQuery(search.review ?? 'live', q), enabled: feeds.list });
   const live = useQuery({ ...liveCallsQuery, enabled: feeds.live });
@@ -210,7 +210,7 @@ export function CalendarPage() {
   const views = { list: events, now, today, at, look, onAdd: add };
   const grid = (
     <>
-      <Unread feed={feed} past={list && !pastOnly ? past : null} />
+      <Unread unread={feed.unread} reads={feeds.found ? asked.reads : feed.reads} past={list && !pastOnly ? past : null} />
       {view === 'month' ? (
         <MonthGrid {...views} days={days} month={day.getMonth()} counts={off.includes('run') ? NO_COUNTS : feed.counts} />
       ) : list ? (
@@ -233,7 +233,8 @@ export function CalendarPage() {
 
   // Only past meetings are asked for: the list waits on those. Else on the calendars, and one that failed is named over
   // the rest; the page has failed when all of them did.
-  const failed = pastOnly ? past.isError : feed.reads.length > 0 && feed.reads.every((r) => r.isError);
+  const reads = feeds.found ? asked.reads : feed.reads;
+  const failed = pastOnly ? past.isError : reads.length > 0 && reads.every((r) => r.isError);
   const waits = pastOnly ? past.isPending : feed.pending || (shown?.length === 0 && !known);
   const steps = ([-1, 1] as const).map((dir) => {
     const name = `${dir < 0 ? 'Previous' : 'Next'} ${UNIT[view]}`;
@@ -307,7 +308,7 @@ export function CalendarPage() {
           </MeetingMenu>
         }
         state={failed ? 'fault' : waits ? 'loading' : undefined}
-        reads={pastOnly ? [past] : feed.reads}
+        reads={pastOnly ? [past] : reads}
         grid={grid}
         panel={panel}
       />
@@ -331,15 +332,15 @@ function useWeeks(on: boolean): ReadonlyMap<string, WorkWeek> {
 }
 
 /** Some calendars, or the meetings behind them, could not be read while others could: an empty day there is not a free one. */
-function Unread({ feed, past }: { feed: ReturnType<typeof useFeed>; past: { isError: boolean; refetch: () => unknown } | null }) {
-  const bad = feed.reads.filter((r) => r.isError);
-  if (bad.length && bad.length === feed.reads.length) return null;
+function Unread({ unread, reads, past }: Pick<ReturnType<typeof useFeed>, 'unread' | 'reads'> & { past: { isError: boolean; refetch: () => unknown } | null }) {
+  const bad = reads.filter((r) => r.isError);
+  if (bad.length && bad.length === reads.length) return null;
   const lost = past?.isError ? past : null;
-  if (!feed.unread.length && !bad.length && !lost) return null;
+  if (!unread.length && !bad.length && !lost) return null;
   const again = [...bad, ...(lost ? [lost] : [])];
   return (
     <p className="cal-note" role="status">
-      {feed.unread.length ? `Couldn't read ${feed.unread.join(', ')}` : bad.length ? "Some calendars didn't load" : "Past meetings didn't load"}
+      {unread.length ? `Couldn't read ${unread.join(', ')}` : bad.length ? "Some calendars didn't load" : "Past meetings didn't load"}
       {again.length > 0 && (
         <Button variant="quiet" className="btn-sm" onClick={() => again.forEach((r) => void r.refetch())}>
           Try again

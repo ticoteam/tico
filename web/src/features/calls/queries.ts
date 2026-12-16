@@ -1,5 +1,5 @@
 // Every server call the calendar, meetings and calls make, and every query they read.
-import { keepPreviousData, queryOptions, type QueryKey } from '@tanstack/react-query';
+import { hashKey, keepPreviousData, queryOptions, type QueryKey } from '@tanstack/react-query';
 import { api, ApiError, operation, type OperationAnswer } from '@/api/client';
 import type {
   CalendarEvents,
@@ -25,7 +25,7 @@ import type {
   StartCall,
 } from '@/api/schema';
 import { readTicoInfo } from '@/conversation';
-import { queryClient, quietRoot, write } from '@/data';
+import { queryClient, quietRoot, sessionEpoch, write } from '@/data';
 import { addDays, dayKey } from './model';
 
 const enc = encodeURIComponent;
@@ -98,6 +98,7 @@ export const eventsQuery = (from: Date, to: Date, who?: string) =>
       ),
   });
 
+export type Calendars = OperationAnswer<'GET /api/v2/calendar/calendars'>;
 /** Every calendar the person can open, with whether they may write it and its working hours. */
 export const calendarsQuery = queryOptions({
   queryKey: calKeys.list,
@@ -105,13 +106,49 @@ export const calendarsQuery = queryOptions({
   staleTime: 5 * 60_000,
 });
 
-/** A person's working hours: their own, or a teammate's for the owner and the admins. */
-export async function setHours(person: string, hours: CalendarSettings): Promise<void> {
-  await operation('PUT /api/v2/calendar/settings/{person}', { path: { person }, body: hours });
-  void queryClient.invalidateQueries({ queryKey: calKeys.list });
+interface Turn {
+  last: Promise<unknown>;
+  /** What the server has taken so far. */
+  saved: unknown;
+}
+const turns = new Map<string, Turn>();
+/** A field here saves on its own and sends its whole list (days, hosts, questions), so the next press must start from
+    the last one's: each change shows at once, they are sent one after another, and the truth is read after the last. */
+async function inTurn<D, T>(queryKey: QueryKey, change: (d: D) => D, send: () => Promise<T>): Promise<T> {
+  const epoch = sessionEpoch();
+  const show = (d: D | undefined) => d && change(d);
+  void queryClient.cancelQueries({ queryKey });
+  const key = hashKey(queryKey);
+  const turn = turns.get(key) ?? { last: Promise.resolve(), saved: queryClient.getQueryData(queryKey) };
+  turns.set(key, turn);
+  queryClient.setQueryData<D>(queryKey, show);
+  const go = () => (sessionEpoch() === epoch ? send() : Promise.reject(new Error('Signed out')));
+  const mine = turn.last.then(go, go);
+  turn.last = mine;
+  try {
+    const answer = await mine;
+    turn.saved = show(turn.saved as D | undefined);
+    return answer;
+  } finally {
+    if (turn.last === mine) {
+      turns.delete(key);
+      if (sessionEpoch() === epoch) {
+        queryClient.setQueryData(queryKey, turn.saved);
+        void queryClient.invalidateQueries({ queryKey });
+      }
+    }
+  }
 }
 
-/* ---------------------------------------------------------------- booking links */
+/** A person's working hours: their own, or a teammate's for the owner and the admins. */
+export const setHours = (person: string, hours: CalendarSettings) =>
+  inTurn(
+    calKeys.list,
+    (d: Calendars) => ({ ...d, calendars: d.calendars.map((c) => (c.ref === person ? { ...c, ...hours } : c)) }) as Calendars,
+    () => operation('PUT /api/v2/calendar/settings/{person}', { path: { person }, body: hours }),
+  );
+
+/* Booking links. */
 
 export type BookingLinks = OperationAnswer<'GET /api/v2/availability/links'>;
 export type BookingLink = BookingLinks['links'][number];
@@ -173,14 +210,28 @@ export const bookedQuery = (slug: string, from: Date, to: Date) =>
     },
   });
 
-export async function changeEndpoint(slug: string, change: EndpointChange): Promise<Endpoint> {
-  const { endpoint } = await operation('PATCH /api/v2/availability/{slug}', { path: { slug }, body: change });
-  queryClient.setQueryData<{ endpoints: Endpoint[] }>(bookKeys.endpoints, (d) => d && { endpoints: d.endpoints.map((e) => (e.slug === slug ? endpoint : e)) });
-  void queryClient.invalidateQueries({ queryKey: bookKeys.all });
-  return endpoint;
+const changed = (e: Endpoint, { archived, booking_url, hosts, rules, policy }: EndpointChange): Endpoint => {
+  const named = (id: string) => e.hosts?.find((h) => h.id === id)?.name ?? queryClient.getQueryData<Calendars>(calKeys.list)?.calendars.find((c) => c.ref === id)?.name ?? '';
+  return {
+    ...e,
+    ...(archived === undefined ? {} : { archived_at: archived ? new Date().toISOString() : null }),
+    ...(booking_url === undefined ? {} : { booking_url: booking_url || null }),
+    ...(hosts ? { hosts: hosts.map((id) => ({ id, name: named(id) })) } : {}),
+    ...(rules === undefined ? {} : { rules: rules ?? '' }),
+    ...(policy ? { policy: { ...e.policy, ...policy } as Endpoint['policy'] } : {}),
+  };
+};
+
+export async function changeEndpoint(slug: string, change: EndpointChange): Promise<void> {
+  await inTurn(
+    bookKeys.endpoints,
+    (d: { endpoints: Endpoint[] }) => ({ endpoints: d.endpoints.map((e) => (e.slug === slug ? changed(e, change) : e)) }),
+    () => operation('PATCH /api/v2/availability/{slug}', { path: { slug }, body: change }),
+  );
+  void queryClient.invalidateQueries({ queryKey: bookKeys.links });
 }
 
-/* ---------------------------------------------------------------- an event's writes */
+/* An event's writes. */
 
 /** Every cached list where an event can be open. A new event only goes into date ranges. */
 const shownRanges = (includeSearch = false): QueryKey[] => {
@@ -266,7 +317,7 @@ export async function changeEvent(id: string, f: EventFields): Promise<CalendarO
   const made = await write({
     key: shownRanges(true),
     optimistic: (d: CalendarEvents | CalendarFound | undefined) =>
-      mapEvents(d, (l) => l.map((x) => (x.occurrence_id === id ? { ...x, title: f.title, start: change.start as string, end: change.end as string } : x))),
+      mapEvents(d, (l) => l.map((x) => (x.occurrence_id === id ? { ...x, title: f.title, start: change.start as string, end: change.end as string, all_day: !!f.allDay } : x))),
     send: (idempotencyKey) => operation('PATCH /api/v2/calendar/events/{occurrence_id}', { path: { occurrence_id: id }, body: change }, { idempotencyKey }),
   });
   fresh();

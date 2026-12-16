@@ -180,6 +180,9 @@ export function useFeed(range: Range, shown: readonly string[] | null, r: Roster
     queries: (shown ? chunksOf(refs, r) : [undefined]).map((who) => ({ ...eventsQuery(range.from, range.to, who === r.me ? undefined : who), enabled: on })),
   });
   const booked = useQueries({ queries: links.map((l) => ({ ...bookedQuery(l.slug ?? '', range.from, range.to), enabled: on && !!l.slug })) });
+  // a link in the address that the roster lacks: its own read is late or failed, and it is not an empty calendar
+  const named = useQuery(linksQuery);
+  const lost = !!shown?.some((id) => id.startsWith('link:') && !r.byId.has(id)) && !named.isSuccess ? [named] : [];
   const through = new Map(booked.flatMap((b, i) => (b.data?.events ?? []).map((e) => [e, links[i]?.id ?? ''] as const)));
   const mine = r.me ?? '';
   const lists = reads.map((q) => q.data?.occurrences ?? []);
@@ -187,11 +190,11 @@ export function useFeed(range: Range, shown: readonly string[] | null, r: Roster
   for (const q of reads) for (const c of q.data?.month_counts ?? []) counts.set(c.date, (counts.get(c.date) ?? 0) + c.count);
   return {
     events: shown ? merge(lists, shown, r, through) : lists.flat().map((o) => ({ ...o, on: [mine], ids: [o.occurrence_id] })),
-    pending: on && reads.length > 0 && reads.every((q) => q.isPending),
-    error: reads.some((q) => q.isError) || booked.some((q) => q.isError),
+    pending: on && reads.length + lost.length > 0 && [...reads, ...lost].every((q) => q.isPending),
+    error: [...reads, ...booked, ...lost].some((q) => q.isError),
     unread: [...new Set(reads.flatMap((q) => q.data?.errors ?? []).map((e) => r.byId.get(r.canon(e.ref))?.name ?? e.ref))],
     counts,
-    reads: [...reads, ...booked],
+    reads: [...reads, ...booked, ...lost],
   };
 }
 

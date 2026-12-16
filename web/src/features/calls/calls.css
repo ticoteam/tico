@@ -203,9 +203,9 @@
 .mc{position:relative;min-width:0;display:flex;flex-direction:column;padding:var(--s-1h) var(--s-1);border-top:1px solid var(--line);border-left:1px solid var(--line)}
 .mc:nth-child(7n+1){border-left-color:transparent}
 .cv-month[style*="--days: 5"] .mc:nth-child(7n+1){border-left-color:var(--line)}
-.mc>:not(.mc-add,.mc-n){position:relative}
-.mc-add{position:absolute;inset:0;width:100%;border:0;padding:0;background:none;cursor:pointer}
-.mc-add:hover{background:var(--hover)}
+.cv-month .mc>:not(.mc-add,.mc-n){position:relative}
+.cv-month .mc-add{position:absolute;inset:0;width:100%;border:0;padding:0;background:none;cursor:pointer}
+.cv-month .mc-add:hover{background:var(--hover)}
 .mc-n{position:relative;align-self:flex-start;padding:0 var(--s-1);margin-bottom:var(--s-1);font-size:var(--t-sm);line-height:1.2;font-variant-numeric:tabular-nums;color:var(--ink-2);pointer-events:none}
 .mc.is-past .mc-n{color:var(--muted)}
 .mc.is-out .mc-n{color:var(--faint)}
@@ -462,7 +462,7 @@ button.act-text{padding:0;border:0;background:none;color:inherit;font-family:inh
   .cl-row,.cl-row.is-live{grid-template-columns:62px 16px minmax(0,1fr) auto;padding:0 var(--s-2)}
   .cl-row .row-pills,.cl-kept,.cl-len,.er-who{display:none}
   .cl-d{grid-template-columns:58px minmax(0,1fr);padding:var(--s-2) 0}
-  .cl-ev{grid-template-columns:12px 64px minmax(0,1fr);gap:var(--s-1h)}
+  .cl-ev{grid-template-columns:12px 64px minmax(0,1fr) auto;gap:var(--s-1h)}
   .cl-until{display:none}
   .cl-ev>:nth-child(4):not(.cl-join){display:none}
   .cal-page .pk-head{gap:var(--s-0)}

@@ -73,7 +73,7 @@ export function ListView({
     if (!next.delete(k)) next.add(k);
     setFolded(next);
   };
-  const booked = new Set(list.filter((o) => isLive(o, now)).map(callOf));
+  const booked = new Set((found ?? list).filter((o) => isLive(o, now)).map(callOf));
   const calls = pastOnly
     ? []
     : live.filter((c) => c.state === 'live' && !booked.has(c.id) && (c.title || 'Call').toLowerCase().includes(words.toLowerCase()));

@@ -1,11 +1,12 @@
 import { useQueries, useQuery } from '@tanstack/react-query';
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode, type Ref } from 'react';
+import { Button } from '@/kit/Button';
 import { Search } from '@/kit/Field';
 import { isComposing } from '@/lib/keyboard';
 import { linkHas, linkWords, useCopied } from './links';
 import { clock, dl, isPast, minutes, parseDay } from './model';
 import { findEventsQuery, linksQuery, WHO_AT_ONCE } from './queries';
-import { merge, type Cal, type Look, type Roster, type Shown } from './who';
+import { merge, type Cal, type Feed, type Look, type Roster, type Shown } from './who';
 
 const MOST = 6;
 
@@ -25,14 +26,22 @@ export function best(events: readonly Shown[], now: Date): Shown[] {
   return [...events]
     .sort((a, b) => Number(isPast(a, now)) - Number(isPast(b, now)) || (isPast(a, now) ? at(b) - at(a) : at(a) - at(b)))
     .filter((o) => {
-      const key = `${o.title}|${o.on.join()}`;
+      const key = o.recurring ? `${o.title}|${o.on.join()}` : o.occurrence_id;
       return !seen.has(key) && !!seen.add(key);
     })
     .slice(0, MOST);
 }
 
+export interface Found {
+  events: Shown[];
+  pending: boolean;
+  /** They are still the answer to the words before. */
+  stale: boolean;
+  reads: Feed['reads'];
+}
+
 /** The server's matches for some words on the calendars shown, a moment after the last key. */
-export function useFound(words: string, look: Look, roster: Roster, on: boolean): { events: Shown[]; pending: boolean } {
+export function useFound(words: string, look: Look, roster: Roster, on: boolean): Found {
   const [q, setQ] = useState(words);
   useEffect(() => {
     const t = setTimeout(() => setQ(words), 200);
@@ -46,6 +55,8 @@ export function useFound(words: string, look: Look, roster: Roster, on: boolean)
   return {
     events: own ? lists.flat().map((o) => ({ ...o, on: ids, ids: [o.occurrence_id] })) : merge(lists, ids, roster),
     pending: on && (reads.some((r) => r.isPending) || q !== words),
+    stale: q !== words || reads.some((r) => r.isPlaceholderData),
+    reads,
   };
 }
 
@@ -70,7 +81,7 @@ export function CalendarFind({
   onWords: (words: string) => void;
   /** What is on screen. */
   events: readonly Shown[];
-  found: { events: readonly Shown[]; pending: boolean };
+  found: Found;
   now: Date;
   roster: Roster;
   look: Look;
@@ -99,7 +110,10 @@ export function CalendarFind({
 
   const pip = (id: string | undefined) => <i className="cal-pip" style={{ '--acc': id ? look.color(id) : undefined } as CSSProperties} />;
   const cals: Cal[] = q ? roster.cals.filter((c) => c.kind !== 'link' && `${c.name} ${c.note}`.toLowerCase().includes(q)).slice(0, MOST) : [];
-  const known = new Set(events.flatMap((o) => o.ids));
+  const near = q ? events.filter((o) => matches(o, q, look.nameOf)) : [];
+  const known = new Set(near.flatMap((o) => o.ids));
+  const far = found.stale ? [] : found.events.filter((o) => !o.ids.some((i) => known.has(i)));
+  const lost = found.reads.filter((r) => r.isError);
   const hits: Hit[] = q
     ? [
         ...cals.map((c) => ({
@@ -131,7 +145,7 @@ export function CalendarFind({
               </>
             ),
           })),
-        ...best([...events.filter((o) => matches(o, q, look.nameOf)), ...found.events.filter((o) => !o.ids.some((i) => known.has(i)))], now).map((o) => {
+        ...best([...near, ...far], now).map((o) => {
           const s = o.all_day ? (parseDay(o.start.slice(0, 10)) ?? new Date(o.start)) : new Date(o.start);
           return {
             key: o.occurrence_id,
@@ -208,7 +222,16 @@ export function CalendarFind({
               </button>
             </div>
           ))}
-          {!hits.length && <p className="cal-zero">{found.pending ? 'Looking…' : `Nothing matches “${words.trim()}”`}</p>}
+          {lost.length > 0 ? (
+            <p className="cal-zero">
+              Some calendars couldn't be searched
+              <Button variant="quiet" className="btn-sm" onClick={() => lost.forEach((r) => void r.refetch())}>
+                Try again
+              </Button>
+            </p>
+          ) : (
+            !hits.length && <p className="cal-zero">{found.pending || found.stale ? 'Looking…' : `Nothing matches “${words.trim()}”`}</p>
+          )}
         </div>
       )}
     </div>

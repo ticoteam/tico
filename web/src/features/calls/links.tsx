@@ -44,13 +44,14 @@ export function useCopied(): [string | null, (key: string, url: string) => Promi
 }
 
 export function CopyLink({ url, name }: { url: string; name: string }) {
-  const [copied, copy] = useCopied();
+  const [key, copy] = useCopied();
+  const copied = key === url;
   return (
     <Button
       className={copied ? 'btn-sm cal-copy is-copied' : 'btn-sm cal-copy'}
       icon={copied ? 'check' : 'copy'}
       aria-label={copied ? `Copied the link for ${name}` : `Copy link for ${name}`}
-      onClick={() => copy('it', url)}
+      onClick={() => copy(url, url)}
     >
       {copied ? 'Copied!' : 'Copy link'}
     </Button>

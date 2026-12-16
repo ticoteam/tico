@@ -414,7 +414,7 @@ export const TRANSCRIPT_SOURCES = [
 export type TranscriptSource = (typeof TRANSCRIPT_SOURCES)[number][0];
 export const TRANSCRIPT_SOURCE_IDS = TRANSCRIPT_SOURCES.map(([v]) => v);
 
-/* ---------------------------------------------------------------- working hours */
+/* Working hours. */
 
 /** The week a person works, as their calendar settings say it: "mon,tue", "09:00", "17:30", in their own zone. */
 export interface WorkWeek {
@@ -447,8 +447,8 @@ export function onShift(w: WorkWeek, day: Date): [number, number][] {
   const hi = addDays(day, 1).getTime();
   const mins = (hm: string) => Number(hm.slice(0, 2)) * 60 + Number(hm.slice(3, 5));
   const out: [number, number][] = [];
-  // a day in another zone can begin on the one before or after it here
-  for (const n of [-1, 0, 1]) {
+  // zones lie up to 26 hours apart, so a day there can be two away from the one here
+  for (const n of [-2, -1, 0, 1, 2]) {
     const there = Date.UTC(day.getFullYear(), day.getMonth(), day.getDate() + n);
     if (!w.days.includes(WEEKDAYS[new Date(there).getUTCDay()] as string)) continue;
     const at = (m: number) => {
