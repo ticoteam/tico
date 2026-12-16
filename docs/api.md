@@ -60,6 +60,7 @@ tag, run `python3 scripts/build_api_docs.py`; `--check` verifies the guide match
 | Changelog | Product announcements and the signed-in person's read state ([guide](updates.md)). |
 | Needs you | What is waiting on the signed-in person: approvals, tasks and what holds them up. |
 | Inbox | Everything waiting on the signed-in person in one derived list: their tasks' asks, threads with something new or an open @ of them, and their own mailbox's unread mail, with their snoozes, pins and Inbox Rules. |
+| Availability | Availability endpoints ([guide](availability.md)): pools of hosts whose open slots a site or a bot reads and books, with plain-English rules a decision model applies. |
 | Meetings | Recorded meetings. |
 | Calls | Calls in a thread ([guide](meet.md)): a Google Meet, or a Tico Meet call with audio and screen share, a live transcript posted to the thread when it ends, and bots that listen and, in Tico Meet, answer aloud. Joining a Tico Meet call hands back a token for audio and screen share only, never a camera; joining a Google Meet hands back its link. |
 | Files | What a bot creates, revises or delivers, listed on its page ([guide](files.md)). |
@@ -168,7 +169,8 @@ the owner's and the Admins' (403 for others). A cell that would start a spreadsh
 Whatever the credential, the caller is a human on your roster and sees what that human sees. Another system that
 only files, updates and closes tasks, such as your product's backend, uses a service key instead,
 `Authorization: Bearer tico_sk_...`: it is no one on your roster and reaches `POST /api/v2/inbound/tasks` and nothing
-else ([service-keys.md](service-keys.md)).
+else ([service-keys.md](service-keys.md)). A booking page uses one of scope `availability`, which reads open times and books
+([availability.md](availability.md)).
 A person's skills helper holds a device token, `Authorization: Bearer tico_sd_...`: it is that person, but reaches only
 the skills marketplace, its zips and the helper's two reports ([skills.md](skills.md#peoples-claude-code)).
 

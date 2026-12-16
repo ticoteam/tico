@@ -33,6 +33,8 @@ SECRET_TABLES = (
     "settings_changes",
     "backup_verified_blobs",
     "google_connects",  # people's sealed Google grants
+    "availability_endpoints",
+    "availability_bookings",  # guests' addresses and answers
     "sqlite_temp_master",
     "sqlite_sequence",
     "_litestream_seq",

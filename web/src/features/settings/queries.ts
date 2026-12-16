@@ -660,9 +660,11 @@ export interface CloudPool {
   min: number;
   max: number;
   count: number;
+  always_on?: boolean;
+  pause_minutes?: number | null;
   bases: CloudPoolBase[];
   overflow_running: number;
-  overflow: { key: string; label: string; guests: number }[];
+  overflow: { key: string; label: string; runner_id?: string | null; guests: number }[];
   working_bots: number;
   health: 'healthy' | 'attention';
   problem: string;
@@ -696,6 +698,23 @@ export const setCloudBases = ({ mode, count }: CloudBases) =>
       api.post<{ shared: CloudMachines['shared'] }>(
         '/api/v2/cloud-machines/shared',
         mode === 'auto' ? { bases_mode: 'auto', bases_min: count } : { bases_mode: 'fixed', bases: count },
+        { idempotencyKey },
+      ),
+    settle: (v: CloudMachines | undefined, answer) => v && { ...v, shared: answer.shared },
+  });
+
+export const setCloudAlwaysOn = ({ on }: { on: boolean }) =>
+  write({
+    key: cloudMachinesQuery.queryKey,
+    optimistic: (v: CloudMachines | undefined) => {
+      const pool = v?.shared?.pool;
+      if (!v?.shared || !pool) return v;
+      return { ...v, shared: { ...v.shared, pool: { ...pool, always_on: on } } };
+    },
+    send: (idempotencyKey) =>
+      api.post<{ shared: CloudMachines['shared'] }>(
+        '/api/v2/cloud-machines/shared',
+        { always_on: on },
         { idempotencyKey },
       ),
     settle: (v: CloudMachines | undefined, answer) => v && { ...v, shared: answer.shared },

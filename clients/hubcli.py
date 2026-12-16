@@ -1286,6 +1286,14 @@ def _calendar(sub, off):
     cli_spec.add(sub, calls.CALENDAR_AFTER_SCHEDULE, parents={("calendar",): calendar})
 
 
+@_section("availability")
+def _availability(sub, off):
+    from clients.commands import availability
+
+    cli_spec.add(sub, availability.AVAILABILITY)
+    availability.add_commands(_group_subparsers(sub, "availability"))
+
+
 @_section("db", "classify", "gateway")
 def _db_to_gateway(sub, off):
     from clients.commands import gateway as gateway_commands
@@ -1593,15 +1601,17 @@ def _general_manager_to_history(sub, off):
     cli_spec.add(sub, task_work_commands.GENERAL_MANAGER)  # tico general-manager: clients/commands/task_work.py
     cli_spec.add(sub, computers.MAINTENANCE)  # tico maintenance: clients/commands/computers.py
     keys = sub.add_parser(
-        "service-key", help="keys another system uses to file tasks, or to update this install (owner and admins)"
+        "service-key",
+        help="keys another system uses to file tasks, book times or update this install (owner and admins)",
     ).add_subparsers(dest="sub")
     s = keys.add_parser("create", help="make a key; it is shown this once")
     s.add_argument("--label", required=True, help="the system that holds it; every task it files says so")
     s.add_argument(
         "--scope",
-        choices=["tasks", "update"],
+        choices=["tasks", "update", "availability"],
         default="tasks",
-        help="tasks (default): files tasks; update (owner only): checks for, starts and follows an update of this install",
+        help="tasks (default): files tasks; update (owner only): checks for, starts and follows an update of this "
+        "install; availability: reads slots and books on the availability endpoints that list it",
     )
     s.set_defaults(fn="service-key create")
     keys.add_parser("list", help="every service key, never its secret").set_defaults(fn="service-key list")
