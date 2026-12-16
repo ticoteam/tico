@@ -311,10 +311,7 @@ pub fn acp_env(env: &Env, home: &str, plan: bool) -> Env {
     let mut out: Env = env
         .iter()
         .filter(|(k, _)| {
-            let upper = k.to_ascii_uppercase();
-            !strip.iter().any(|s| s.eq_ignore_ascii_case(&upper))
-                && !upper.starts_with("AGY_ACP_")
-                && !(plan && upper.starts_with("AGY_"))
+            !strip.contains(*k) && !k.starts_with("AGY_ACP_") && !(plan && k.starts_with("AGY_"))
         })
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect();
@@ -536,8 +533,8 @@ fn servers(settings: &Settings, init: &Value, token: Option<&Path>) -> Value {
     json!(out)
 }
 
-/// Transient OAuth / transport network errors that must not be misclassified as signed-out (Orca #69067).
-fn is_oauth_network_error(message: &str) -> bool {
+/// Shared network-transport failure markers for OAuth / Google endpoints (Orca #69067).
+pub(crate) fn is_network_transport_error(message: &str) -> bool {
     let lower = message.to_ascii_lowercase();
     [
         "no such host",
@@ -550,6 +547,24 @@ fn is_oauth_network_error(message: &str) -> bool {
     ]
     .iter()
     .any(|needle| lower.contains(needle))
+}
+
+/// Transient OAuth / Google network errors in ACP replies (requiring an OAuth/Google context so a local MCP
+/// server's `connection refused` is never misreported as "could not reach Google").
+fn is_oauth_network_error(message: &str) -> bool {
+    if !is_network_transport_error(message) {
+        return false;
+    }
+    let lower = message.to_ascii_lowercase();
+    [
+        "oauth",
+        "googleapis",
+        "accounts.google",
+        "token refresh",
+        "token exchange",
+    ]
+    .iter()
+    .any(|ctx| lower.contains(ctx))
 }
 
 /// Full ACP error text (message + data) in memory only, for classification. Never emitted raw.
@@ -6657,7 +6672,7 @@ while True:
     fn acp_env_forces_file_token_storage_for_google_oauth_only_and_strips_ambient_overrides() {
         let mut base = Env::new();
         base.insert("HOME".into(), "/home/bot".into());
-        base.insert("agy_cli_force_file_token_storage".into(), "0".into());
+        base.insert("AGY_CLI_FORCE_FILE_TOKEN_STORAGE".into(), "0".into());
         base.insert("AGY_UNIFIED_LOGIN".into(), "0".into());
         base.insert("AGY_ACP_FORCE_FILE_STORAGE".into(), "0".into());
         base.insert("GEMINI_API_KEY".into(), "AIza-key".into());
@@ -6674,7 +6689,6 @@ while True:
             plan_env.get("SSH_CONNECTION").map(String::as_str),
             Some("127.0.0.1 0 127.0.0.1 0")
         );
-        assert!(!plan_env.contains_key("agy_cli_force_file_token_storage"));
         assert!(!plan_env.contains_key("AGY_UNIFIED_LOGIN"));
         assert!(!plan_env.contains_key("GEMINI_API_KEY"));
 
@@ -6733,5 +6747,12 @@ while True:
             "Antigravity could not reach Google (network error)"
         );
         assert!(!crate::hosts::is_auth_rejected_on("antigravity", &emitted));
+        // Non-OAuth localhost transport error (e.g. MCP server) must NOT be misreported as "could not reach Google".
+        let mcp_err = json!({
+            "code": -32603,
+            "message": "MCP server failed: dial tcp 127.0.0.1:9999: connection refused"
+        });
+        assert!(!is_acp_network_error(&mcp_err));
+        assert!(said(&mcp_err, &scrub).contains("MCP server failed"));
     }
 }

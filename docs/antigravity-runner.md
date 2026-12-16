@@ -36,8 +36,9 @@ conversation's session log (`antigravity-cli/conversations/<id>.db`, read only):
 cache reads as input. What `agy` says refusing a request is passed on scrubbed and cut short, never its raw data.
 
 A turn signs in with the computer's own Google account, or with an Antigravity plan. Every `agy` Tico starts for a
-Google sign-in forces file-based token storage (`AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`, required by `agy 1.5.16+` and
-`1.5.30+` unified sessions, alongside `SSH_CONNECTION` and `AGY_ACP_FORCE_FILE_STORAGE=1` for older 1.5 releases;
+Google sign-in forces file-based token storage (`AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`, required on macOS `agy 1.5.16+`
+and `1.5.30+` unified sessions where `SSH_CONNECTION` and `AGY_ACP_FORCE_FILE_STORAGE=1` alone still read the host
+Keychain, while keeping `SSH_CONNECTION` and `AGY_ACP_FORCE_FILE_STORAGE=1` for older 1.5 and Linux runtimes;
 `antigravity.toml` `[env]`, T3 Code's `antigravityEnvironment`), so the sign-in stays in files of its home
 (`antigravity-cli/antigravity-oauth-token-unified` + `antigravity-oauth-token-unified-session` for unified sign-ins, or
 `antigravity-cli/antigravity-oauth-token` for legacy sign-ins), never the keychain or keyring that a runner started as a

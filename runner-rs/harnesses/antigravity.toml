@@ -36,12 +36,11 @@ policy = "latest"
 methods = ["subscription"]
 
 [login]
-# Settings > Computers: the computer's own sign-in. On agy 1.5.30+, login.rs prefers `agy login --no-browser`
-# (writing the unified slot in ~/.gemini/antigravity-cli/) and falls back to this `acp --login` command on older agy
-# releases that predate `agy login`. Told by [env] to force file token storage (and SSH for older 1.5 releases),
-# every agy Tico starts keeps its sign-in in files of its home, never the keychain or keyring a runner started as a
-# background service cannot reach (#4470).
+# Settings > Computers: fallback for older agy releases that predate `agy login` (`unified` below).
 command = ["acp", "--login", "--app-data-dir", "antigravity-cli"]
+# Primary non-browser sign-in on agy 1.5.30+ (Orca #67565 / #70878). Falls back once to `command` / `connect` if an
+# older agy exits before printing a link with an unsupported command/flag error.
+unified = ["login", "--no-browser"]
 terminal = true
 paste_code = true
 files = [

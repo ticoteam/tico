@@ -342,8 +342,12 @@ const AGY_SUBSCRIPTION: &str =
 const AGY_INELIGIBLE: &str = "This Google account is not eligible for Antigravity.";
 const AGY_UNIFIED_ACTIVE: &str =
     "Antigravity is signed in with a unified Google session. Run `agy login` in a terminal to sign in again.";
+const AGY_UNIFIED_ACTIVE_CONNECT: &str =
+    "Antigravity sign-in on this computer hit an existing unified Google session. Update the runner or try another computer.";
 const AGY_PLAN_SELECTION: &str =
     "Antigravity needs a billing plan chosen for this account. Run `agy login` in a terminal to choose one, then try again.";
+const AGY_PLAN_SELECTION_CONNECT: &str =
+    "This Google account has multiple Antigravity billing plans and needs a default plan chosen before connecting.";
 const AGY_NO_SESSION: &str =
     "Antigravity authenticated, but could not initialize a session or load models.";
 const AGY_NOT_FINISHED: &str = "Antigravity could not finish Google sign-in. Start sign-in again.";
@@ -395,31 +399,46 @@ fn agy_uses_default_home(env: &Env) -> bool {
     }
 }
 
+/// Whether `agy` is prompting interactively to pick among multiple Gemini Enterprise billing plans (Orca #67565).
+fn agy_plan_selection(text: &str) -> bool {
+    static PLAN_SELECT: OnceLock<Regex> = OnceLock::new();
+    PLAN_SELECT
+        .get_or_init(|| {
+            Regex::new(
+                r"(?i)billing plan selection is required|select a plan(?:\s+for\b[^:\n]*)?:|enter plan number\s*\(",
+            )
+            .unwrap()
+        })
+        .is_match(text)
+}
+
 /// What a person reads for an Antigravity sign-in that got no credential: what its session check found (`checked`),
 /// else what `agy login --no-browser` / `agy acp --login` said, else how it exited. The CLI's own text never leaves
 /// this computer. Ordering follows Orca #67565/#69067 so multi-plan Enterprise prompts and network/DNS errors are
-/// classified before generic `cancelled` / failure text.
-fn agy_failure(raw: &str, checked: Option<&str>, code: Option<i32>) -> String {
+/// classified before generic `cancelled` / failure text, and `checked.is_some()` precedes `invalid_grant` so a
+/// post-login session-check failure is never misreported as a bad pasted code.
+fn agy_failure(raw: &str, checked: Option<&str>, code: Option<i32>, connect: bool) -> String {
     static DENIED: OnceLock<Regex> = OnceLock::new();
-    static PLAN_SELECT: OnceLock<Regex> = OnceLock::new();
     static INELIGIBLE: OnceLock<Regex> = OnceLock::new();
     let text = format!("{} {}", checked.unwrap_or_default(), plain(raw)).to_lowercase();
     if text.contains("subscription_required") {
         return AGY_SUBSCRIPTION.into();
     }
     if text.contains("unified google session is active") {
-        return AGY_UNIFIED_ACTIVE.into();
+        return if connect {
+            AGY_UNIFIED_ACTIVE_CONNECT
+        } else {
+            AGY_UNIFIED_ACTIVE
+        }
+        .into();
     }
-    if PLAN_SELECT
-        .get_or_init(|| {
-            Regex::new(
-                r"billing plan selection is required|select a plan(?:\s+for\b[^:\n]*)?:|enter plan number\s*\(",
-            )
-            .unwrap()
-        })
-        .is_match(&text)
-    {
-        return AGY_PLAN_SELECTION.into();
+    if agy_plan_selection(&text) {
+        return if connect {
+            AGY_PLAN_SELECTION_CONNECT
+        } else {
+            AGY_PLAN_SELECTION
+        }
+        .into();
     }
     if INELIGIBLE
         .get_or_init(|| Regex::new(r"onboarding failed|ineligible").unwrap())
@@ -427,25 +446,14 @@ fn agy_failure(raw: &str, checked: Option<&str>, code: Option<i32>) -> String {
     {
         return AGY_INELIGIBLE.into();
     }
-    if [
-        "no such host",
-        "dial tcp",
-        "connection refused",
-        "i/o timeout",
-        "network is unreachable",
-        "temporary failure in name resolution",
-        "tls: ",
-    ]
-    .iter()
-    .any(|needle| text.contains(needle))
-    {
+    if crate::hosts::antigravity::is_network_transport_error(&text) {
         return AGY_UNREACHABLE.into();
-    }
-    if text.contains("invalid_grant") {
-        return AGY_BAD_CODE.into();
     }
     if checked.is_some() {
         return AGY_NO_SESSION.into();
+    }
+    if text.contains("invalid_grant") {
+        return AGY_BAD_CODE.into();
     }
     if DENIED
         .get_or_init(|| Regex::new(r"access_denied|denied access|cancelled").unwrap())
@@ -1638,40 +1646,16 @@ fn run_session(s: Arc<Session>, runner: Arc<Runner>, config: Config, lifetime: D
         // Signed in as a turn on the plan runs (hosts/antigravity.rs): forced file token storage (agy 1.5.16+ /
         // 1.5.30+ unified sessions) plus SSH fallback, so the sign-in stays in its side home and never touches the
         // computer's keyring (macOS Keychain included), and with no display so it prints its link.
-        let strip_keys: Vec<String> = env
-            .keys()
-            .filter(|k| {
-                t.strip
-                    .iter()
-                    .chain(&["DISPLAY", "WAYLAND_DISPLAY"])
-                    .any(|s| s.eq_ignore_ascii_case(k))
-            })
-            .cloned()
-            .collect();
-        for key in strip_keys {
-            env.remove(&key);
+        for key in t.strip.iter().chain(&["DISPLAY", "WAYLAND_DISPLAY"]) {
+            env.remove(*key);
         }
         env.extend(t.env.iter().map(|(k, v)| (k.to_string(), v.to_string())));
-    } else if s.runtime == "antigravity" {
-        let strip_keys: Vec<String> = env
-            .keys()
-            .filter(|k| {
-                [
-                    "DISPLAY",
-                    "WAYLAND_DISPLAY",
-                    "AGY_UNIFIED_LOGIN",
-                    "AGY_CLI_FORCE_FILE_TOKEN_STORAGE",
-                ]
-                .iter()
-                .any(|s| s.eq_ignore_ascii_case(k))
-            })
-            .cloned()
-            .collect();
-        for key in strip_keys {
-            env.remove(&key);
+    } else if !login.unified.is_empty() {
+        // `login_env` already applied the manifest `[env]` (including forced file token storage); only drop display
+        // and ambient unified-login overrides so `agy login --no-browser` never pops a host browser or disables slots.
+        for key in ["DISPLAY", "WAYLAND_DISPLAY", "AGY_UNIFIED_LOGIN"] {
+            env.remove(key);
         }
-        let (fk, fv) = crate::model_subscriptions::CLI_FILE_STORAGE;
-        env.insert(fk.into(), fv.into());
     }
     let side_home = switch
         .as_ref()
@@ -1692,9 +1676,10 @@ fn run_session(s: Arc<Session>, runner: Arc<Runner>, config: Config, lifetime: D
     } else {
         String::new()
     };
-    // On agy 1.5.30+, prefer `agy login --no-browser` (Orca #67565 / #70878) and fall back once to `agy acp --login`
-    // if an older agy exits before printing a link with an unsupported-command/flag error.
-    let try_agy_login = s.runtime == "antigravity"
+    // On agy 1.5.30+, prefer the manifest's `login.unified` (`agy login --no-browser`, Orca #67565 / #70878) and fall
+    // back once to `default_command` (`acp --login`) if an older agy exits before printing a link with an unsupported
+    // command/flag error.
+    let try_agy_login = !login.unified.is_empty()
         && (plan_home.is_some() || (!connect && agy_uses_default_home(&env)));
     let started_at = Instant::now();
     // An Antigravity Connect has T3 Code's five minutes, its session check included.
@@ -1704,7 +1689,6 @@ fn run_session(s: Arc<Session>, runner: Arc<Runner>, config: Config, lifetime: D
         } else {
             lifetime
         };
-    let agy_login_argv: Vec<String> = vec!["login".into(), "--no-browser".into()];
     let mut used_agy_login = try_agy_login;
     let mut stopped_after_token;
     let mut watch;
@@ -1721,7 +1705,7 @@ fn run_session(s: Arc<Session>, runner: Arc<Runner>, config: Config, lifetime: D
                     side.join(".gemini").display().to_string(),
                 );
             }
-            &agy_login_argv
+            &login.unified
         } else {
             default_command
         };
@@ -1854,6 +1838,25 @@ fn run_session(s: Arc<Session>, runner: Arc<Runner>, config: Config, lifetime: D
                 let reason = s.why(None);
                 kill(&mut child);
                 break Some(("failed".into(), failure_message(reason, true).into()));
+            }
+            // In a PTY (unlike a closed pipe), a multi-plan Gemini Enterprise account prints `Select a plan:` /
+            // `Enter plan number (` and blocks waiting for input until the 5-minute deadline; detect it live once the
+            // code has been submitted so the user sees the real reason immediately instead of timing out as expired.
+            if !login.unified.is_empty() {
+                let needs_plan = {
+                    let i = s.inner.lock().unwrap();
+                    i.typed.is_some() && agy_plan_selection(&plain(&i.raw))
+                };
+                if needs_plan {
+                    s.why(None);
+                    kill(&mut child);
+                    let msg = if connect {
+                        AGY_PLAN_SELECTION_CONNECT
+                    } else {
+                        AGY_PLAN_SELECTION
+                    };
+                    break Some(("failed".into(), msg.into()));
+                }
             }
             // The token is all a Connect wants. The command gets to end by itself, so a failure it reports still counts.
             if !token_prefix.is_empty()
@@ -2018,6 +2021,7 @@ fn run_session(s: Arc<Session>, runner: Arc<Runner>, config: Config, lifetime: D
                             &s.inner.lock().unwrap().raw,
                             checked.as_deref(),
                             status.and_then(|st| st.code()),
+                            true,
                         )
                     } else {
                         failure_message(reason, false).into()
@@ -2032,6 +2036,7 @@ fn run_session(s: Arc<Session>, runner: Arc<Runner>, config: Config, lifetime: D
                     &s.inner.lock().unwrap().raw,
                     None,
                     exit_status.and_then(|st| st.code()),
+                    false,
                 )
             } else {
                 "The sign-in command stopped without signing in".into()

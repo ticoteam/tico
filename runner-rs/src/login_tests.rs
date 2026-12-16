@@ -191,6 +191,10 @@ if sys.argv[1:] == ["login", "--no-browser"]:
     print("Open this URL in a browser to sign in with Google:\n\n  https://accounts.acme.example/o/oauth2/auth?redirect_uri=https%3A%2F%2Fsignin.acme.example%2Foauth-callback&state=s&response_type=code\n", flush=True)
     print("Paste the authorization code (or full callback URL) and press Enter:", flush=True)
     code = sys.stdin.readline().strip()
+    if said("plan_select"):
+        print("Select a plan for acme:\n1. Standard\n2. Enterprise\nEnter plan number (1-2):", flush=True)
+        sys.stdin.readline()
+        sys.exit(1)
     if said("exits"): sys.exit(7)
     if code != "4/pasted-code": sys.exit(6)
     target = os.path.join(env["HOME"], ".gemini", "antigravity-cli")
@@ -294,6 +298,7 @@ for line in sys.stdin:
         ("g6", "silent"),
         ("g7", "hangs"),
         ("g8", "old_cli"),
+        ("g9", "plan_select"),
     ] {
         if !said.is_empty() {
             std::fs::write(root.join(said), "").unwrap();
@@ -369,6 +374,7 @@ for line in sys.stdin:
             let why = match said {
                 "refuses" => AGY_NO_SESSION.to_string(),
                 "subscription" => AGY_SUBSCRIPTION.to_string(),
+                "plan_select" => AGY_PLAN_SELECTION_CONNECT.to_string(),
                 _ => AGY_NOT_FINISHED.to_string(),
             };
             assert!(i.captured.is_none() && i.state == "failed", "{:?}", i.state);
@@ -393,7 +399,7 @@ for line in sys.stdin:
     );
     // Each sign-in kept the computer's own temp folder (T3 Code's), and the runner made no folder of its own for it.
     let used = std::fs::read_to_string(root.join("login.tmpdir")).unwrap();
-    assert_eq!(used.lines().count(), 8, "one per sign-in above: {used}");
+    assert_eq!(used.lines().count(), 9, "one per sign-in above: {used}");
     for tmp in used.lines() {
         assert_eq!(std::path::Path::new(tmp), std::env::temp_dir(), "{used}");
     }
@@ -569,8 +575,18 @@ fn agy_failure_and_login_fallback_match_orca_and_t3code_cases() {
             "Error: unified Google session is active; run 'agy login' to sign in again",
             None,
             Some(1),
+            false,
         ),
         AGY_UNIFIED_ACTIVE
+    );
+    assert_eq!(
+        agy_failure(
+            "Error: unified Google session is active; run 'agy login' to sign in again",
+            None,
+            Some(1),
+            true,
+        ),
+        AGY_UNIFIED_ACTIVE_CONNECT
     );
     // Multi-plan Enterprise EOF prints both Select a plan and cancelled; plan selection must win.
     assert_eq!(
@@ -578,18 +594,20 @@ fn agy_failure_and_login_fallback_match_orca_and_t3code_cases() {
             "Select a plan for acme:\n1. Standard\nEnter plan number (1-1):\nError: login cancelled",
             None,
             Some(1),
+            false,
         ),
         AGY_PLAN_SELECTION
     );
     assert_eq!(
-        agy_failure("billing plan selection is required", None, Some(1)),
-        AGY_PLAN_SELECTION
+        agy_failure("billing plan selection is required", None, Some(1), true),
+        AGY_PLAN_SELECTION_CONNECT
     );
     assert_eq!(
         agy_failure(
             "Error: onboarding failed: account is ineligible",
             None,
-            Some(1)
+            Some(1),
+            true,
         ),
         AGY_INELIGIBLE
     );
@@ -598,6 +616,7 @@ fn agy_failure_and_login_fallback_match_orca_and_t3code_cases() {
             r#"couldn't log in: Post "https://oauth2.googleapis.com/token": dial tcp: lookup oauth2.googleapis.com: no such host"#,
             None,
             Some(1),
+            true,
         ),
         AGY_UNREACHABLE
     );
@@ -606,11 +625,22 @@ fn agy_failure_and_login_fallback_match_orca_and_t3code_cases() {
             r#"couldn't log in: token exchange failed: oauth2: "invalid_grant" "Malformed auth code.""#,
             None,
             Some(1),
+            true,
         ),
         AGY_BAD_CODE
     );
+    // A post-login session check failing with invalid_grant must report AGY_NO_SESSION, not a bad pasted code.
     assert_eq!(
-        agy_failure("Error: access_denied", None, Some(1)),
+        agy_failure(
+            "",
+            Some(r#"authenticate: oauth2: "invalid_grant""#),
+            Some(0),
+            true,
+        ),
+        AGY_NO_SESSION
+    );
+    assert_eq!(
+        agy_failure("Error: access_denied", None, Some(1), true),
         AGY_NOT_APPROVED
     );
 }

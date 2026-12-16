@@ -297,7 +297,8 @@ def _antigravity_email(value):
 
 
 def _antigravity_login(text):
-    """The sign-in `agy login --no-browser` or `agy acp --login` wrote ({"token": {"access_token", ...}}), compact, or a Problem."""
+    """The sign-in `agy login --no-browser` or `agy acp --login` wrote ({"token": {"access_token", ...}}) as
+    `(compact_json, email)`, or a Problem."""
     try:
         value = json.loads(text)
     except ValueError:
@@ -305,7 +306,7 @@ def _antigravity_login(text):
     token = value.get("token") if isinstance(value, dict) else None
     if not isinstance(token, dict) or not isinstance(token.get("access_token"), str) or not token["access_token"]:
         raise Problem("secret", "Connect the plan from Settings > Providers", 422)
-    return json.dumps(value, separators=(",", ":"))
+    return json.dumps(value, separators=(",", ":")), _antigravity_email(value)
 
 
 def checked(kind, secret):
@@ -322,8 +323,7 @@ def checked(kind, secret):
         email = _jwt_email((value.get("tokens") or {}).get("id_token"))
         return json.dumps(value, separators=(",", ":")), email or "ChatGPT login"
     if kind == "antigravity_login":
-        compact = _antigravity_login(text.strip())
-        email = _antigravity_email(json.loads(compact))
+        compact, email = _antigravity_login(text.strip())
         return compact, email or "Google sign-in"
     text = text.strip()
     if not text or any(ch.isspace() for ch in text) or len(text) > 4096:
@@ -3144,9 +3144,9 @@ def assignment_fields(c, runner, config, *, bot="", inputs=None):
 # ------------------------------------------------------------------------------------------------ connect
 def _connect_computers(c, spec, who=None):
     """The computers that can run the sign-in of `spec`'s kind for a Connect, which tries the first: those with nothing
-    signing in for that tool first; then those whose harness is idle (not updating/installing/failed); then, for
-    Antigravity, those whose agy Tico installed, since Tico keeps that one at the release it runs; then the person's
-    own, since the result passes through the computer; then the one seen last."""
+    signing in for that tool first; then, for Antigravity, those whose agy Tico installed, since Tico keeps that one at
+    the release it runs; then the person's own, since the result passes through the computer; then those whose harness
+    is not actively installing/updating; then the one seen last."""
     from . import model_login
 
     runtime, need = spec["runtime"], spec.get("capability")
@@ -3173,13 +3173,13 @@ def _connect_computers(c, spec, who=None):
         return (readiness_document(r["readiness"]).get("harnesses") or {}).get(runtime) or {}
 
     def tool_busy(r):
-        state = tool_state(r).get("state") or ""
-        return state not in ("", "idle")
+        # Only an active install/update in flight; `failed` update-backoff leaves the existing binary working.
+        return (tool_state(r).get("state") or "") in ("installing", "queued", "updating")
 
     def hand_installed(r):
         return runtime == "antigravity" and not tool_state(r).get("managed")
 
-    found.sort(key=lambda r: (r["id"] in busy, tool_busy(r), hand_installed(r), r["owner_id"] != me))
+    found.sort(key=lambda r: (r["id"] in busy, hand_installed(r), r["owner_id"] != me, tool_busy(r)))
     return found
 
 
