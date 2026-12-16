@@ -414,10 +414,13 @@ def count(conn: Any, scope: str, action: str, since_ms: int) -> int:
     )
 
 
-def release_action(conn: Any, action_id: str) -> int:
+def release_action(conn: Any, action_id: str, *, only: Iterable[str] | None = None) -> int:
     """Give back every hit of `action_id`: the action it was charged for never happened (a leased run that expired
-    before it started). Answers how many went."""
-    return int(conn.execute("DELETE FROM limit_hits WHERE action_id=?", (action_id,)).rowcount or 0)
+    before it started). `only`: just the hits of these actions. Answers how many went."""
+    if only is None:
+        return int(conn.execute("DELETE FROM limit_hits WHERE action_id=?", (action_id,)).rowcount or 0)
+    sql = "DELETE FROM limit_hits WHERE action_id=? AND action IN (SELECT value FROM json_each(?))"
+    return int(conn.execute(sql, (action_id, json.dumps(list(only)))).rowcount or 0)
 
 
 def prune(conn: Any, now_ms: int | None = None) -> int:

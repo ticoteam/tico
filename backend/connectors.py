@@ -49,10 +49,10 @@ _LIVE: OrderedDict = OrderedDict()  # address -> (expires, read at, events)
 _LIVE_LOCK = threading.Lock()
 
 
-def wait_for_meet(event, link, again):
-    """A new event once Google has made its Meet link, or as last read after MEET_TRIES. `link` reads its link, `again`
+def wait_for_meet(event, link, again, tries=MEET_TRIES):
+    """A new event once Google has made its Meet link, or as last read after `tries`. `link` reads its link, `again`
     reads the event anew."""
-    for _ in range(MEET_TRIES):
+    for _ in range(tries):
         if link(event):
             break
         time.sleep(1)
