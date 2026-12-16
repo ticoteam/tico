@@ -9,6 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, time, timedelta, timezone
 from types import SimpleNamespace
 from urllib.parse import unquote, urlsplit
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -49,6 +50,7 @@ class Google:
         self.events, self.busy, self.down = {ANA: {}, BEN: {}}, {ANA: [], BEN: []}, set()
         self.calls, self.reads, self.lose, self.refuse = [], [], False, False
         self.meet, self.sealed = True, False  # whether an event gets its Meet link, and whether one can be read back
+        self.stuck, self.during = set(), None  # addresses whose deletes get no answer; run once, just before a write
         calendar_api._ZONES.clear()
         availability._VIEWS.clear()
         monkeypatch.setattr(gcal_live, "connected", lambda c, address: address in self.events)
@@ -73,6 +75,11 @@ class Google:
         if method == "GET":
             return (200, events[event_id]) if event_id in events else (404, {"reason": "notFound"})
         self.calls.append((method, address, event_id or data["id"], urlsplit(url).query))
+        during, self.during = self.during, None
+        if during:
+            during()
+        if method == "DELETE" and address in self.stuck:
+            return 0, {}
         if self.refuse:
             return 403, {"reason": "forbidden"}
         if method == "POST":
@@ -242,6 +249,17 @@ def test_a_pool_offers_every_hosts_open_times_and_never_an_unreadable_hosts(site
     assert site.slots(expected=503)["error"]["code"] == "availability_unavailable"
 
 
+@pytest.mark.parametrize("zones", [("Asia/Tokyo", "America/Los_Angeles"), ("America/Los_Angeles", "Asia/Tokyo")])
+def test_a_day_is_whole_for_hosts_in_distant_zones(site, zones):
+    with site.store.transaction() as c:
+        for pid, zone in zip(("ana", "ben"), zones, strict=True):
+            c.execute("UPDATE humans SET time_zone=? WHERE id=?", (zone, pid))
+    starts = site.starts()
+    for zone in zones:
+        for hour, minute in ((8, 0), (17, 30)):
+            assert z(datetime.combine(DAY, time(hour, minute), ZoneInfo(zone)).astimezone(UTC)) in starts, zone
+
+
 def test_slots_keep_the_buffer_the_notice_and_the_horizon(site, google):
     site.endpoint("tight", policy={"buffer": 15, "days_ahead": 5, "min_notice_minutes": 60})
     google.busy[ANA] = [(at(11), at(12))]
@@ -378,6 +396,40 @@ def test_a_booking_without_rules_asks_no_model_and_puts_one_event_on_the_calenda
     assert z(at(10)) not in site.starts()
 
 
+def test_a_time_zone_this_server_does_not_know_never_costs_the_booking(site):
+    for hour, name, kept in ((10, "Mars/Base", ""), (11, "America/Chicago", "America/Chicago")):
+        guest = {"email": f"sam{hour}@shop.example", "name": "Sam", "time_zone": name}
+        made = site.book(at(hour), booker=guest)["booking"]
+        assert made["status"] == "confirmed" and site.row(made["id"])["booker_tz"] == kept
+
+
+def test_a_booking_that_failed_on_our_side_leaves_the_guest_their_limits(site, google, monkeypatch):
+    site.endpoint("solo")
+    for action in ("availability.book_email", "availability.book_ip"):
+        monkeypatch.setitem(availability.limits.CEILINGS, action, {"day": 1})
+    more = {"slug": "solo", "client": {"ip": "192.0.2.7"}}
+
+    for code, status, trouble in (
+        ("slot_taken", 409, {"busy": {ANA: [(at(10), at(11))]}}),
+        ("availability_unavailable", 503, {"down": {ANA}}),
+        ("calendar_failed", 503, {"refuse": True}),
+    ):
+        site.slots("solo")  # what the claim reads, before the calendar changes
+        vars(google).update(trouble)
+        assert site.book(at(10), expected=status, **more)["error"]["code"] == code
+        google.busy, google.down, google.refuse = {ANA: [], BEN: []}, set(), False
+        availability._VIEWS.clear()
+    made = site.book(at(10), **more)["booking"]
+    assert made["status"] == "confirmed"
+    with site.store.read() as c:
+        hits = c.execute("SELECT COUNT(*) FROM limit_hits WHERE action='availability.book'").fetchone()[0]
+    assert hits == 4, "the endpoint's own limit still counts every try"
+    # A booking that was made is still charged, cancelled or not, to the address and to the IP.
+    site.call("DELETE", f"solo/bookings/{made['id']}", {"manage_token": made["manage_token"]})
+    assert site.book(at(11), slug="solo", expected=429)["error"]["code"] == "limited"
+    assert site.book(at(11), email="kim@shop.example", expected=429, **more)["error"]["code"] == "limited"
+
+
 def test_the_same_request_is_one_booking_and_one_event(site, google):
     request = str(uuid.uuid4())
     first = site.book(at(10), request_id=request)
@@ -467,10 +519,12 @@ def test_a_write_whose_answer_was_lost_is_found_again_not_made_twice(site, googl
 
 
 def test_an_event_google_took_is_confirmed_when_its_meet_link_cannot_be_read(site, google, monkeypatch):
-    monkeypatch.setattr(availability.connectors, "time", SimpleNamespace(sleep=lambda seconds: None))
+    naps = []
+    monkeypatch.setattr(availability.connectors, "time", SimpleNamespace(sleep=naps.append))
     google.meet, google.sealed = False, True
     made = site.book(at(10))["booking"]
     assert made["status"] == "confirmed" and made["meet_url"] is None
+    assert sum(naps) <= 3, "the guest waits for this answer"
     assert len(google.live(ANA)) == 1 and site.row(made["id"])["google_event_id"] == google.live(ANA)[0]["id"]
 
 
@@ -786,7 +840,90 @@ def test_an_old_event_google_would_not_delete_is_taken_down_by_the_sweep(site, g
     assert site.row(made["id"])["status"] == "rescheduled" and google.live(ANA) == []
 
 
+@pytest.mark.parametrize("then", ["cancelled", "rescheduled"])
+@pytest.mark.parametrize("seen", ["sweep", "calendar"])
+def test_an_old_event_is_taken_down_though_the_new_booking_is_over_too(site, google, told, then, seen):
+    made = site.book(at(10))["booking"]
+    google.busy[ANA], google.stuck = [(at(14), at(16))], {ANA}
+    availability._VIEWS.clear()
+    token = {"manage_token": made["manage_token"]}
+    old_path = f"demo/bookings/{made['id']}"
+    moved = site.call("PATCH", old_path, {"start": z(at(14)), **token})["booking"]
+    if then == "cancelled":
+        site.call("DELETE", f"demo/bookings/{moved['id']}", token)
+    else:
+        site.call("PATCH", f"demo/bookings/{moved['id']}", {"start": z(at(15)), **token})
+    assert site.row(moved["id"])["status"] == then and len(google.live(ANA)) == 1
+    # The old booking is over for its guest, whatever Google still shows.
+    for method, body in (("PATCH", {"start": z(at(11)), **token}), ("DELETE", token)):
+        refused = site.call(method, old_path, body, expected=409)["error"]
+        assert (refused["code"], refused["status"]) == ("booking_changed", "rescheduled")
+    said = len(told)
+    if seen == "sweep":
+        google.stuck = set()
+        site.age(made["id"], updated_at=old())
+        availability.sweep(site.store)
+        assert google.live(ANA) == []
+    else:
+        with site.store.transaction() as c:
+            event_id = site.row(made["id"])["google_event_id"]
+            gcal_watch.events.emit(c, H.TICO_ACTOR, "cancelled", event_id, {}, mailbox=ANA)
+    assert site.row(made["id"])["status"] == "rescheduled" and len(told) == said
+
+
 # ---------------------------------------------------------------------------------------------------------- cancelling
+def test_a_cancel_and_a_move_at_once_never_delete_the_moved_event(site, google):
+    site.endpoint("solo")
+    made = site.book(at(10), slug="solo")["booking"]
+    token, path = {"manage_token": made["manage_token"]}, f"solo/bookings/{made['id']}"
+    move, codes = {"start": z(at(11)), **token}, []
+
+    def meanwhile(method, body):
+        codes.append(site.call(method, path, body, expected=409)["error"]["code"])
+
+    # A cancel while the move is at Google waits for it, and the moved booking keeps its event.
+    google.during = lambda: meanwhile("DELETE", token)
+    moved = site.call("PATCH", path, move)["booking"]
+    assert moved["status"] == "confirmed" and len(google.live(ANA)) == 1
+    # A move while the cancel is at Google waits too, and the event is not handed on.
+    path, move = f"solo/bookings/{moved['id']}", {"start": z(at(12)), **token}
+    google.during = lambda: meanwhile("PATCH", move)
+    assert site.call("DELETE", path, token)["booking"]["status"] == "cancelled"
+    assert codes == ["busy", "busy"] and google.live(ANA) == []
+
+
+def test_a_cancel_google_did_not_answer_leaves_the_booking_free_to_change(site, google):
+    site.endpoint("solo")
+    made = site.book(at(10), slug="solo")["booking"]
+    token, path = {"manage_token": made["manage_token"]}, f"solo/bookings/{made['id']}"
+    google.stuck = {ANA}
+    assert site.call("DELETE", path, token, expected=502)["error"]["retryable"] is True
+    assert site.row(made["id"])["status"] == "confirmed" and len(google.live(ANA)) == 1
+    google.stuck = set()
+    # A cancel whose request stopped half way holds the booking for two minutes, not for good.
+    site.age(made["id"], reason=availability.CANCELLING, updated_at=H.now())
+    assert site.call("DELETE", path, token, expected=409)["error"]["code"] == "busy"
+    site.age(made["id"], updated_at=old())
+    moved = site.call("PATCH", path, {"start": z(at(11)), **token})["booking"]
+    assert moved["status"] == "confirmed" and len(google.live(ANA)) == 1
+
+
+def test_a_failed_move_is_not_tried_again_while_its_booking_is_being_cancelled(site, google, api):
+    site.endpoint("solo")
+    made = site.book(at(10), slug="solo")["booking"]
+    token, path = {"manage_token": made["manage_token"]}, f"solo/bookings/{made['id']}"
+    google.refuse = True
+    failed = site.call("PATCH", path, {"start": z(at(11)), **token}, expected=503)["error"]["booking"]["id"]
+    google.refuse, codes = False, []
+
+    def retry():
+        codes.append(post(api, f"availability/solo/bookings/{failed}/retry", {}, expected=409)["error"]["code"])
+
+    google.during = retry
+    assert site.call("DELETE", path, token)["booking"]["status"] == "cancelled"
+    assert codes == ["busy"] and google.live(ANA) == [] and site.row(failed)["status"] == "calendar_failed"
+
+
 def test_a_booking_is_cancelled_once_and_its_time_opens(site, google, told):
     site.endpoint("solo")
     made = site.book(at(10), slug="solo")["booking"]

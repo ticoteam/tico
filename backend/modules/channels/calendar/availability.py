@@ -104,6 +104,8 @@ router = api_routing.router()
 PATH = "/api/v2/availability"
 LIVE = ("evaluating", "held", "writing", "confirmed")
 _LIVE_SQL = "('evaluating','held','writing','confirmed')"
+# Was put on the calendar: a later cancel or move keeps its event's id.
+_REACHED_SQL = "status IN ('confirmed','cancelled','rescheduled') AND google_event_id<>''"
 EMAIL = re.compile(r"[^\s@<>,;:\"()\[\]\\]{1,64}@(?:[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?\.)+[a-z0-9-]{2,63}")
 HOSTS_MAX = 20
 SLOTS_MAX = 1000  # one answer's slots; a longer window is read in parts with `from`
@@ -115,6 +117,7 @@ SET, SET_LABEL = "booking-screen", "booking-screen@1"
 GATE_SECONDS = 6
 GATE_CALLS = 4
 RULES_MAX = 40
+MEET_TRIES = 3  # reads for an event's Meet link while the guest waits: the invitation carries it either way
 TYPED_MAX = 16_000  # characters of a booker's name and answers the model reads
 STEP = 15  # minutes between starts, or the meeting's own length when that is shorter
 HOLD = timedelta(minutes=30)
@@ -122,6 +125,7 @@ HOLD_FLOOR = timedelta(minutes=5)  # a hold on the earliest bookable slot still 
 EVALUATING_SECONDS, WRITING_SECONDS, UNREADABLE_SECONDS = 60, 120, 600
 NO_VERDICT: Row = {"verdict": "allow", "host": "", "reason": "", "scores": {}, "checked": False, "error": ""}
 GONE = ("not_found", "gone")
+CANCELLING = "cancelling"  # the reason of a confirmed booking whose event a cancel is deleting
 
 
 # ----------------------------------------------------------------------------- bodies
@@ -675,14 +679,16 @@ def read_slots(
     with store.read() as c:
         ep, hosts = _door(c, deps.auth, request.state.identity, slug)
     views = _views(store, ep, hosts)
-    lo = _now()
-    if len(start) == 10:
-        # A day is the hosts' own day, so a page that asks for one gets the whole of it.
-        lo = datetime.combine(cal._instant(start, "from").date(), time(), _zone_of(views[0].settings))
-    elif start:
-        lo = cal._instant(start, "from")
+    lo = cal._instant(start, "from") if start else _now()
+    hi = lo + timedelta(days=days)
+    if len(start.strip()) == 10:
+        # A day is the hosts' own day: from where it starts first to where it ends last, so nobody's is cut short.
+        zones = [_zone_of(view.settings) for view in views]
+        first, last = lo.date(), hi.date()
+        lo = min(datetime.combine(first, time(), zone) for zone in zones)
+        hi = max(datetime.combine(last, time(), zone) for zone in zones)
     with store.read() as c:
-        slots = _open_slots(c, ep, views, lo, lo + timedelta(days=days), SLOTS_MAX)
+        slots = _open_slots(c, ep, views, lo, hi, SLOTS_MAX)
     shown: Row = {
         "slug": ep["slug"],
         "title": _plain_title(ep),
@@ -744,7 +750,15 @@ def _move(c: Any, actor: str, booking_id: str, was: str | tuple[str, ...], to: s
         # Its reason stays on the booking: it can be a guest's own words, and the audit log has more readers.
         H.event(c, actor, "availability.booking." + to, booking_id, {})
         _forget_views(c)
+        if to in ("slot_taken", "calendar_failed"):
+            _refund(c, booking_id)
     return bool(done)
+
+
+def _refund(c: Any, booking_id: str) -> None:
+    """Give the booker back what a booking that failed on Tico's side took of their own limits. The endpoint's keeps
+    it: that one bounds the calls to Google."""
+    limits.release_action(c, booking_id, only=("availability.book_email", "availability.book_ip"))
 
 
 def _publish(c: Any, name: str, booking_id: str, actor: str) -> None:
@@ -867,8 +881,6 @@ def _ask(body: BookingCreate, policy: Row) -> Ask:
     name = " ".join(body.booker.name.split())
     if not name:
         raise Problem("validation", "booker.name is required", 422)
-    if body.booker.time_zone and cal._zone(body.booker.time_zone) is None:
-        raise Problem("validation", "booker.time_zone is a time zone such as America/Chicago", 422)
     context = encode(body.context)
     if len(context.encode()) > CONTEXT_BYTES:
         raise Problem("validation", "context is at most 4 KB", 422)
@@ -877,7 +889,8 @@ def _ask(body: BookingCreate, policy: Row) -> Ask:
         start=_start(body.start),
         email=email,
         name=name,
-        zone=body.booker.time_zone,
+        # Kept only to be shown, so a name this server does not know is dropped, never the booking.
+        zone=body.booker.time_zone if cal._zone(body.booker.time_zone) else "",
         answers=_clean_answers(policy, body.answers),
         context=context,
         ip=body.client.ip.strip() if body.client else "",
@@ -1406,7 +1419,7 @@ def _put(c: Any, ep: Row, row: Row, host: Row, moved: Row | None) -> tuple[str, 
             return event
 
     if ep["policy"]["add_meet"]:
-        occ = connectors.wait_for_meet(occ, lambda event: event.get("meeting_url"), again)
+        occ = connectors.wait_for_meet(occ, lambda event: event.get("meeting_url"), again, tries=MEET_TRIES)
     return "created", occ
 
 
@@ -1557,6 +1570,7 @@ def _drop_unread(store: Any, row: Row) -> Problem:
         gone = c.execute("DELETE FROM availability_bookings WHERE id=? AND status='evaluating'", (row["id"],)).rowcount
         if gone:
             H.event(c, H.TICO_ACTOR, "availability.booking.unreadable", row["id"], {})
+            _refund(c, row["id"])
             _forget_views(c)
     return Problem(
         "availability_unavailable", "The host's calendar could not be read; try again shortly", 503, retryable=True
@@ -1636,8 +1650,44 @@ def _not_live(c: Any, row: Row) -> Problem:
         f"SELECT id,start_at FROM availability_bookings WHERE replaces=? AND status IN {_LIVE_SQL} LIMIT 1",
         (row["id"],),
     ).fetchone()
-    extra = {"booking": {"id": after["id"], "start": after["start_at"]}} if after else {"status": row["status"]}
-    return Problem("booking_changed", f"This booking is {row['status'].replace('_', ' ')}", 409, extra=extra)
+    # One that moved to another host stays `confirmed` until its old event is gone.
+    status = "rescheduled" if row["status"] == "confirmed" and _replaced(c, row["id"]) else str(row["status"])
+    extra = {"booking": {"id": after["id"], "start": after["start_at"]}} if after else {"status": status}
+    return Problem("booking_changed", f"This booking is {status.replace('_', ' ')}", 409, extra=extra)
+
+
+def _not_cancelling(c: Any, booking_id: str) -> None:
+    """Refuse while a cancel is deleting this booking's event: a move would hand that event to the new booking."""
+    row = _booking(c, booking_id)
+    since = H.shift(H.now(), seconds=-WRITING_SECONDS)
+    if row["status"] == "confirmed" and row["reason"] == CANCELLING and row["updated_at"] > since:
+        raise Problem("busy", "This booking is being cancelled; try again in a moment", 409, retryable=True)
+
+
+def _claim_cancel(c: Any, booking_id: str) -> bool:
+    """Keep a confirmed booking's event for the cancel about to delete it, so no move takes it over meanwhile. It stays
+    `confirmed` until the event is gone, and the claim lapses after WRITING_SECONDS if the request stops. False when
+    the booking is over already."""
+    row = _booking(c, booking_id)
+    if row["status"] != "confirmed":
+        return False
+    _not_cancelling(c, booking_id)
+    if _replaced(c, booking_id):
+        raise _not_live(c, row)
+    moving = f"SELECT 1 FROM availability_bookings WHERE replaces=? AND status IN {_LIVE_SQL}"
+    if c.execute(moving, (booking_id,)).fetchone():
+        raise Problem("busy", "This booking is being moved; try again in a moment", 409, retryable=True)
+    c.execute("UPDATE availability_bookings SET reason=?, updated_at=? WHERE id=?", (CANCELLING, H.now(), booking_id))
+    return True
+
+
+def _drop_cancel(store: Any, booking_id: str) -> None:
+    """The event was not deleted, so the booking stands and may be moved or cancelled again."""
+    with store.transaction() as c:
+        c.execute(
+            "UPDATE availability_bookings SET reason='' WHERE id=? AND status='confirmed' AND reason=?",
+            (booking_id, CANCELLING),
+        )
 
 
 def _not_held(row: Row) -> Problem:
@@ -1654,8 +1704,9 @@ def _claim_move(c: Any, who: Any, ep: Row, views: list[View], old_id: str, start
     ).fetchone()
     if after is not None and after["start_at"] == cal._z(start):
         return dict(after), []
-    if old["status"] != "confirmed" or after is not None:
+    if old["status"] != "confirmed" or after is not None or _replaced(c, old_id):
         raise _not_live(c, old)
+    _not_cancelling(c, old_id)
     if old["start_at"] == cal._z(start):
         return old, []
     if _span(old)[0] <= _now():
@@ -1752,7 +1803,13 @@ def cancel_booking(
             _company_allows(c)
     if row["status"] == "writing":
         raise Problem("busy", "This booking is being put on the calendar; try again in a moment", 409, retryable=True)
-    host = _delete_event(store, row) if row["status"] == "confirmed" else None
+    host = None
+    if row["status"] == "confirmed" and store.write(who, lambda c: _claim_cancel(c, booking_id)):
+        try:
+            host = _delete_event(store, row)
+        except Exception:
+            _drop_cancel(store, booking_id)
+            raise
 
     def work(c: Any) -> Row:
         stands = ("evaluating", "held", "calendar_failed") if row["status"] != "confirmed" else "confirmed"
@@ -1939,6 +1996,8 @@ def retry_booking(request: Request, response: Response, deps: Injected, slug: st
         others = _booked(c, [host], start - timedelta(days=2), but=row["replaces"] or "")[host["ref"]]
         if state == "busy" or start <= _now() or not _clear(free, policy, others, start):
             raise Problem("slot_taken", "That time is no longer open", 409)
+        if row["replaces"]:
+            _not_cancelling(c, row["replaces"])
         if not _move(c, who.actor, booking_id, "calendar_failed", "writing"):
             raise _not_live(c, _booking(c, booking_id))
         _close_task(c, row, "Trying again.")
@@ -1968,12 +2027,9 @@ def event_cancelled(c: Any, event_id: str, mailbox: str) -> None:
 
 
 def _replaced(c: Any, booking_id: str) -> bool:
-    return (
-        c.execute(
-            "SELECT 1 FROM availability_bookings WHERE replaces=? AND status='confirmed'", (booking_id,)
-        ).fetchone()
-        is not None
-    )
+    """Whether a booking that took this one's place reached the calendar, whatever became of it since."""
+    sql = f"SELECT 1 FROM availability_bookings WHERE replaces=? AND {_REACHED_SQL}"
+    return c.execute(sql, (booking_id,)).fetchone() is not None
 
 
 def _resume(store: Any, booking_id: str) -> None:
@@ -2030,7 +2086,7 @@ def sweep(store: Any, budget: Any = None) -> int:
             (
                 _retire,
                 "status='confirmed' AND updated_at<? AND id IN "
-                "(SELECT replaces FROM availability_bookings WHERE status='confirmed' AND replaces IS NOT NULL)",
+                f"(SELECT replaces FROM availability_bookings WHERE replaces IS NOT NULL AND {_REACHED_SQL})",
                 H.shift(now, seconds=-WRITING_SECONDS),
             ),
         ):

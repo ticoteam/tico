@@ -198,7 +198,8 @@ The same `request_id` with the same body is the same booking, however often it i
 named `_hp` is a trap for scripts: leave the field hidden and empty.
 
 Limits: 10 bookings a minute, 60 an hour and 300 a day on an endpoint; 3 a day for one email address; 5 an hour and 10 a
-day for one IP address.
+day for one IP address. A booking that failed because the time was gone or the calendar did not take it does not count
+against the address or the IP.
 
 ## After the booking
 
