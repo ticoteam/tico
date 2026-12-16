@@ -131,7 +131,7 @@ pub fn main(args: &[String]) -> i32 {
         }
     };
     let pid = child.id() as i32;
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     tests::hold_until_claude_exits(pid);
     CHILD.store(pid, Ordering::SeqCst);
     deliver_pending(pid);
@@ -239,9 +239,12 @@ pub mod tests {
     }
 
     /// Set for `as_parent`: the parent does nothing after starting Claude until Claude has exited, as a parent the
-    /// computer does not schedule again in time.
+    /// computer does not schedule again in time. Linux only, as is Claude naming itself before it runs: elsewhere the
+    /// parent writes the name after the start, so a held parent would leave Claude unnamed by design.
+    #[cfg(target_os = "linux")]
     const HOLD: &str = "TICO_REAP_TEST_HOLD";
 
+    #[cfg(target_os = "linux")]
     pub fn hold_until_claude_exits(pid: i32) {
         if std::env::var_os(HOLD).is_none() {
             return;
@@ -260,6 +263,7 @@ pub mod tests {
 
     /// The runner reads Claude's pid from the status file as soon as Claude says it has started (hosts::claude
     /// `descendants`); without it, it cannot tell what Claude runs and keeps no process for the thread's next turn.
+    #[cfg(target_os = "linux")]
     #[test]
     fn claude_is_named_in_the_status_file_before_it_runs() {
         let dir =
