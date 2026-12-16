@@ -210,14 +210,13 @@ export const bookedQuery = (slug: string, from: Date, to: Date) =>
     },
   });
 
-const changed = (e: Endpoint, { archived, booking_url, hosts, rules, policy }: EndpointChange): Endpoint => {
+/** What shows before the server answers. The address and the rules are typed: their fields keep the words, refused or not. */
+const changed = (e: Endpoint, { archived, hosts, policy }: EndpointChange): Endpoint => {
   const named = (id: string) => e.hosts?.find((h) => h.id === id)?.name ?? queryClient.getQueryData<Calendars>(calKeys.list)?.calendars.find((c) => c.ref === id)?.name ?? '';
   return {
     ...e,
     ...(archived === undefined ? {} : { archived_at: archived ? new Date().toISOString() : null }),
-    ...(booking_url === undefined ? {} : { booking_url: booking_url || null }),
     ...(hosts ? { hosts: hosts.map((id) => ({ id, name: named(id) })) } : {}),
-    ...(rules === undefined ? {} : { rules: rules ?? '' }),
     ...(policy ? { policy: { ...e.policy, ...policy } as Endpoint['policy'] } : {}),
   };
 };

@@ -284,7 +284,7 @@ function Questions({ questions, locked, onChange }: { questions: readonly Questi
             defaultValue={choiceWords(q)}
             onCommit={(v) => {
               if (v === choiceWords(q)) return;
-              const choices = [...new Set(v.split(v.includes(';') ? ';' : ',').map((c) => c.trim()).filter(Boolean))];
+              const choices = [...new Set(v.split(v.includes(';') || choiceWords(q).includes(';') ? ';' : ',').map((c) => c.trim()).filter(Boolean))];
               if (choices.join() !== (q.choices ?? []).join()) void change(q.id, { choices: choices.length ? choices : null });
             }}
           />

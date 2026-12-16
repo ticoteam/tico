@@ -296,6 +296,29 @@ describe('a link’s rules', () => {
     expect(changes()[2]?.body).toEqual({ hosts: ['human:me'] });
   });
 
+  it('keeps the rules as typed when the server refuses them', async () => {
+    const server = fetch;
+    let refuse = () => {};
+    const late = new Promise<void>((done) => (refuse = done));
+    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+      const answer = await server(url, init);
+      if (init?.method !== 'PATCH') return answer;
+      await late;
+      return new Response(JSON.stringify({ error: { code: 'validation', detail: 'Rules are closed today', retryable: false } }), { status: 422, headers: { 'Content-Type': 'application/json' } });
+    });
+    const panel = await open();
+    const field = () => panel.getByRole('textbox', { name: 'Rules, in plain English' }) as HTMLTextAreaElement;
+    const box = field();
+    fireEvent.change(box, { target: { value: 'A long new rule.' } });
+    fireEvent.blur(box);
+    await waitFor(() => expect(changes()).toHaveLength(1));
+    refuse();
+    expect(await screen.findByText(/Rules are closed today/)).toBeTruthy();
+    // A field built again from the saved rules would lose the words.
+    expect(field()).toBe(box);
+    expect(box.value).toBe('A long new rule.');
+  });
+
   it('leaves answers with a comma in them as they are until they are changed', async () => {
     const asked = { id: 'city', label: 'Which city?', required: false, choices: ['Austin, TX', 'Other'], max: 500 };
     endpoints = [endpoint({ policy: { minutes: 30, step: 15, hours: null, add_meet: true, questions: [asked] } })];
