@@ -393,6 +393,8 @@ test("an agent answering: an @mention in a task's comments shows it got it, its 
 
   const box = chat.getByRole('textbox', { name: 'Comment', exact: true });
   await box.fill('@engineering-manager can you check the launch note reads well?');
+  // The comment box keeps a draft while the comments load, but Enter only sends once they have.
+  await expect(chat.getByRole('button', { name: 'Send', exact: true })).toBeEnabled();
   await box.press('Enter');
   await expect(kind(chat, 'message').filter({ hasText: 'can you check the launch note reads well?' }).first()).toBeVisible();
   for (const c of both) await expect(tid(c, 'live')).toContainText('Got it');
