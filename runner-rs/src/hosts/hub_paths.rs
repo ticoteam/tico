@@ -1156,7 +1156,6 @@ pub(super) const HUB_READ_PATHS: &[&str] = &[
     "find",
     "gateway catalog",
     "gateway job",
-    "gateway seo ai-answer",
     "goal checkin list",
     "goal checkin-list",
     "goal company",

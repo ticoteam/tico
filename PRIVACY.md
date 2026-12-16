@@ -351,7 +351,8 @@ company's meeting model when that is a Tico model, to draft its summary and acti
 **Gateway tools:** whatever model a bot runs on, it or a person can use the Gateway's tools: web search, reading a web
 page or PDF, grouping items into a digest, making images and videos, and marketing data lookups. The server sends each
 request with the gateway key (and, for a bot, its opaque ID): the search query; the page's address; the items and the
-focus; the prompt and any reference images or frames; or the lookup's fields. HQ sends them all through OpenRouter:
+focus; the prompt and any reference images or frames; or the lookup's fields (for a
+person's listed contacts, their name and street address). HQ sends all but data lookups through OpenRouter:
 search, reading and digests to Anthropic's Claude Haiku, images to Google's or OpenAI's image model or Recraft (vector
 images), and videos to Google's video model. None of these tools runs with zero retention: search and reading use Exa or
 Parallel, which keep the queries and addresses they are sent, so a call that asks for it is refused, and the other tools

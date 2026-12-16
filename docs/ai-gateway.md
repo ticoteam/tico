@@ -365,8 +365,9 @@ period ends.
 | `tico gateway listings airbnb\|zillow` | Airbnb homes in a place, one Zillow home |
 | `tico gateway email-check` | Whether addresses can receive mail |
 
-The MCP tools are `tico_gateway_seo`, `_ads`, `_reviews`, `_places`, `_people`, `_companies`, `_social`, `_listings` and
-`_email_check`. Calls go through `POST /api/v2/gateway/data/{service}`, take an Idempotency-Key and are billed at the
+The MCP tools are `tico_gateway_seo`, `tico_gateway_ads`, `tico_gateway_reviews`, `tico_gateway_places`,
+`tico_gateway_people`, `tico_gateway_companies`, `tico_gateway_social`, `tico_gateway_listings` and
+`tico_gateway_email_check`. Calls go through `POST /api/v2/gateway/data/{service}`, take an Idempotency-Key and are billed at the
 vendor's cost plus 25% from the company's Gateway cap. Each returns up to 100 rows; many return fewer, as each tool says.
 Most lookups have a second vendor, asked once when the first refuses or fails the call. The fields are the same; some may
 be null. A trace takes one person's name and US street address and answers the emails and phones a people-search site

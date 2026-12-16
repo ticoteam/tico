@@ -627,8 +627,10 @@ def data_lookup(api, service, args, fixed=None):
             "description": "For ai_answer: which AI search engine to query",
         },
         "domain": _s("For rankings, backlinks and traffic: a bare host, e.g. acme.example"),
-        "country": COUNTRY,
-        "language": LANGUAGE,
+        "country": _s("Not for backlinks and traffic: " + COUNTRY["description"], pattern=COUNTRY["pattern"]),
+        "language": _s(
+            "For keywords, serp, ai_answer and rankings: " + LANGUAGE["description"], pattern=LANGUAGE["pattern"]
+        ),
         "depth": {"type": "integer", "minimum": 10, "maximum": 100, "description": "For serp: how many results (10)"},
         "limit": {"type": "integer", "minimum": 1, "maximum": 100, "description": "For rankings and backlinks (50)"},
         "period": {
@@ -659,7 +661,8 @@ def gateway_seo(api, args):
             "description": "Where to look",
         },
         "country": _s(
-            "Required for meta and google: a two-letter country code in capitals, e.g. US", pattern="^[A-Z]{2}$"
+            "Required for meta, google_advertisers and google: a two-letter country code in capitals, e.g. US",
+            pattern="^[A-Z]{2}$",
         ),
         "page_url": _s("For meta: the competitor's Facebook page, https://www.facebook.com/..."),
         "keyword": _s("For meta, linkedin and tiktok: ads matching these words, up to 100 characters"),

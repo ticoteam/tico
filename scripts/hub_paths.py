@@ -144,6 +144,7 @@ PAID = (
     "gateway digest",
     "gateway seo keywords",
     "gateway seo serp",
+    "gateway seo ai-answer",
     "gateway seo rankings",
     "gateway seo backlinks",
     "gateway ads meta",
