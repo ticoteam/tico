@@ -819,8 +819,9 @@ and then downloads only the changed parts of the update, or the whole file when 
 reaches no one; while the latest release has no feed yet, the app shows no update rather than an error. The Mac app is
 signed when `DESKTOP_MAC_CERT` (a base64 `.p12`) and `DESKTOP_MAC_CERT_PASSWORD` are set, and notarized when
 `DESKTOP_NOTARY_KEY` (the App Store Connect API key's `.p8` contents), `DESKTOP_NOTARY_KEY_ID` and
-`DESKTOP_NOTARY_ISSUER` are set too. Without them it is unsigned, and an unsigned Mac app cannot install its own
-updates. The Windows installer is unsigned for now.
+`DESKTOP_NOTARY_ISSUER` are set too (falling back to `IOS_ASC_KEY_P8`, `IOS_ASC_KEY_ID` and `IOS_ASC_ISSUER_ID` when
+all three dedicated notary secrets are unset). Without them it is unsigned, and an unsigned Mac app cannot install its
+own updates. The Windows installer is unsigned for now.
 
 A server offers the installers of its running version's GitHub release (`backend/downloads.py`):
 `Tico-<version>-arm64.dmg`, else `-universal.dmg`; `-setup.exe`; `-x86_64.AppImage`, never marked signed or notarized

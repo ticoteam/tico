@@ -14,9 +14,7 @@ Your Tico server's download links offer it too ([below](#downloads-from-your-tic
 
 There is no build for Intel Macs.
 
-The Mac app is signed but not notarized, so macOS may refuse to open it the first time. Click **Done**, open
-System Settings > Privacy & Security, click **Open Anyway** beside the message about Tico, and confirm. Later
-launches open normally.
+The Mac app is signed and notarized with Apple, so it opens directly without a Gatekeeper warning.
 
 The Windows installer is not signed, so Microsoft Defender SmartScreen may show **Windows protected your PC**. Click
 **More info**, then **Run anyway**.
