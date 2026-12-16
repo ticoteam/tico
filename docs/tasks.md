@@ -312,12 +312,7 @@ Rules page's form asks for a pipeline and a stage, and a new rule on a whole pip
 (`POST /api/v2/monitors/{on}`, `POST /api/v2/stage-rules` and Improve's proposals), as is an edit that takes a rule off
 its stages. One made before on a whole pipeline or the company is still read and applies to every stage it covers (the
 stage's preview asks it after the stage's own rules, 20 in all, and the stage's list does not show it); it can still
-be edited or retired. A new
-company or pipeline has none, but Support's reply-time alerts, made on each Support stage tasks don't leave by hand. A
-company upgraded from a release with the company-wide Stuck check has it copied onto each stage a bot works (2 h quiet,
-the decision model asks whether the task stalled, it wakes the owner and then the pipeline's manager), and each rule it
-had on a whole pipeline or the company onto each stage that rule watched (a timer rule onto the stages its timer read),
-editable and removable there. A stage added later gets none of them.
+be edited or retired. A new company or pipeline has none, except Support's reply-time alerts (made on each Support stage tasks don't leave by hand). Older default Stuck check copies are retired; any other whole-pipeline or company rules copied onto stages during upgrade remain editable and removable there, and a stage added later gets none of them.
 
 A person hands a task back to its owner with **Try again**. Personal API tokens and Agent Ops acting for a person can
 use `POST /api/v2/tasks/{id}/try-again`.

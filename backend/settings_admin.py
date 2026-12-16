@@ -1627,7 +1627,7 @@ class SettingsAdmin:
         bots = None if owner and not bot else self._history_bots(c, who, bot)
         rows = self._history_rows(c, owner, bots, before, limit)
         changes = [self._history_change(c, row, owner) for row in rows[:limit]]
-        actor_names.annotate(c, changes)
+        changes = actor_names.annotate(c, changes)
         # What the page takes besides its changes: its keys, and a cursor as long as an id.
         room = HISTORY_PAGE_BYTES - _bytes({"changes": [], "next_before": H.new_id()})
         for value in changes:
@@ -1663,11 +1663,10 @@ class SettingsAdmin:
         """The page as it is sent: its names are added (they are bytes too), then, while it is over a page, its last
         change goes to the next page. A lone change still over a page comes without its values."""
         while True:
-            page = {
-                "changes": changes,
-                "next_before": changes[-1]["id"] if len(rows) > len(changes) else None,
-            }
-            actor_names.annotate(c, page)
+            page = actor_names.annotate(
+                c,
+                {"changes": changes, "next_before": changes[-1]["id"] if len(rows) > len(changes) else None},
+            )
             if _bytes(page) <= HISTORY_PAGE_BYTES:
                 return page
             if len(changes) > 1:

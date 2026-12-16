@@ -1528,65 +1528,11 @@ def test_a_burst_return_never_lands_on_a_computer_that_is_gone_or_being_deleted(
 
 
 # ----------------------------------------------------------------------------- several shared Bases
-GB = 1024**3
-
-
-def base_computer(cloud, key, free_gb, published=(), hq=False):
-    """Shared Base `key` running on an enrolled computer whose disk has `free_gb` of 100 GB free and on which these
-    bots' checkouts are published; returns the computer's enrollment answer. `hq`: HQ lists its machine too."""
-    computer = runner(cloud.api, label=key)
-    reported(cloud, computer)
-    with cloud.store.transaction() as c:
-        CM.ensure_shared(c, key)
-        CM.save(c, key, runner_id=computer["runner_id"], machine_id="m-" + key, state="running")
-    if hq:
-        cloud.hq.machines["m-" + key] = {
-            **{"cost_month_usd": 0.0, "starts_month": 1, "last_error": "", "pending": None, "stopped_at": None},
-            **{"id": "m-" + key, "key": key, "size": "large", "state": "running", "started_at": H.now()},
-        }
-    disk(cloud, computer, free_gb, published)
-    return computer
-
-
-def disk(cloud, computer, free_gb, published=()):
-    with cloud.store.transaction() as c:
-        c.execute(
-            "UPDATE runner_states SET readiness=? WHERE runner_id=?",
-            (
-                json.dumps(
-                    {
-                        "schema_version": 1,
-                        "disk": {"free_bytes": free_gb * GB, "total_bytes": 100 * GB},
-                        "bots": {bot: {"ready": True, "published": True} for bot in published},
-                    }
-                ),
-                computer["runner_id"],
-            ),
-        )
-
-
-def on_base(cloud, computer, *bots):
-    """These bots set to a shared machine and assigned to Base `computer`."""
-    for bot in bots:
-        adopt(cloud, bot, "shared")
-        with cloud.store.read() as c:
-            now = c.execute("SELECT generation FROM assignments WHERE bot=?", (bot,)).fetchone()
-        assign(cloud.api, computer, bot, generation=now[0] if now else 0)
-
-
-def balance(cloud):
-    from backend import cloud_machines_bases
-
-    with cloud.store.transaction() as c:
-        cloud_machines_bases.balance(c, cloud.execution, cloud.at[0])
-
-
-def bases_of(cloud, *bots):
-    return {bot: cloud.row(bot)["base"] or CM.SHARED for bot in bots}
+from backend.tests.helpers.cloud_machines_shared import GB, balance, base_computer, bases_of, disk, on_base
 
 
 def test_more_bases_make_their_rows_and_a_new_shared_bot_goes_on_the_roomiest(cloud):
-    # One Base (every company until a person chooses more): nothing is written for it and no other row is made.
+    # One Base (every company until a person or the autoscaler chooses more): nothing is written for it and no other row is made.
     adopt(cloud, "ops", "shared")
     assert cloud.row("ops")["base"] is None and cloud.row("_shared:2") is None
     assert get(cloud.api, "cloud-machines")["shared"]["bases"] == 1
@@ -1676,6 +1622,168 @@ def test_fewer_bases_empty_the_highest_one_bot_a_look_then_delete_it(cloud):
     balance(cloud)
     assert cloud.row("_shared:2") is None
     assert len(events(cloud, "cloud_machine.base_removed")) == 1
+
+
+@pytest.mark.parametrize("queued", ["paused", "planned", "held", "runnable", "continuation"])
+def test_a_removed_base_lets_a_bot_go_whose_queued_turn_starts_nowhere_soon(cloud, queued):
+    """A turn of a bot no claim takes (paused, planned), or one under a limit's hold, waits for the bot wherever it
+    is: it never holds a Base being emptied for good. A turn that could start now, or a continuation that may have to
+    resume on that computer, does."""
+    post(cloud.api, "cloud-machines/shared", {"bases": 2})
+    one = base_computer(cloud, CM.SHARED, 50)
+    two = base_computer(cloud, "_shared:2", 50)
+    on_base(cloud, two, "ops")
+    disk(cloud, two, 50, ("ops",))
+    work(cloud, "ops")
+    with cloud.store.transaction() as c:
+        if queued in ("paused", "planned"):
+            c.execute("UPDATE bots SET state=? WHERE id='ops'", (queued,))
+        if queued == "held":
+            c.execute("UPDATE jobs SET held=1 WHERE bot_id='ops'")
+        if queued == "continuation":  # held too: only its saved run on Base 2's computer holds the bot there
+            c.execute("UPDATE jobs SET attempt_id='saved-on-base-2',held=1 WHERE bot_id='ops'")
+    post(cloud.api, "cloud-machines/shared", {"bases": 1})
+    balance(cloud)
+    moves = queued in ("paused", "planned", "held")
+    assert bases_of(cloud, "ops") == {"ops": CM.SHARED if moves else "_shared:2"}
+    with cloud.store.read() as c:
+        assert (
+            c.execute("SELECT runner_id FROM assignments WHERE bot='ops'").fetchone()[0]
+            == (one if moves else two)["runner_id"]
+        )
+        assert c.execute("SELECT state FROM jobs WHERE bot_id='ops'").fetchone()[0] == "queued"  # nothing is lost
+    balance(cloud)
+    assert bool(cloud.row("_shared:2")["deleting"]) == moves
+
+
+def test_a_removed_base_lets_a_bot_with_an_idle_task_checkout_go_once_its_computer_saved_it(cloud):
+    """A full Base keeps a bot with a task worktree on its computer; a Base being emptied lets it go. Its computer
+    saves and removes the checkout (left behind), the bot's new computer sets it up again, and only then is the old
+    machine deleted."""
+    from backend import cloud_machines_bases, worktrees as W
+    from backend.models import WorktreeStatus
+
+    post(cloud.api, "cloud-machines/shared", {"bases": 2})
+    one = base_computer(cloud, CM.SHARED, 50)
+    two = base_computer(cloud, "_shared:2", 50)
+    on_base(cloud, two, "ops")
+    disk(cloud, two, 50, ("ops",))
+    with cloud.store.transaction() as c:
+        task = H.task_create(c, "human:ana", "Work", "Keep a checkout", "bot:ops")
+        link = H.new_id()
+        c.execute(
+            "INSERT INTO task_links(id,task_id,kind,url,created_at,state,added_by,computer_id,repo,branch,path,detail) "
+            "VALUES(?,?,'worktree','',?,'present','bot:ops',?,'Acme/product','tico/work','tasks/work',?)",
+            (link, task["id"], H.now(), two["runner_id"], json.dumps({"owner": "bot:ops", "checkout_state": "ready"})),
+        )
+        c.execute("UPDATE jobs SET state='canceled'")  # idle: no turn of the task waits
+        assert cloud_machines_bases.movable(c, "_shared:2") == []  # rebalance's rule: it stays put
+        assert cloud_machines_bases.movable(c, "_shared:2", worktrees=False) == ["ops"]
+    post(cloud.api, "cloud-machines/shared", {"bases": 1})
+    balance(cloud)
+    assert bases_of(cloud, "ops") == {"ops": CM.SHARED}
+    with cloud.store.read() as c:
+        assert c.execute("SELECT runner_id FROM assignments WHERE bot='ops'").fetchone()[0] == one["runner_id"]
+    balance(cloud)
+    assert not cloud.row("_shared:2")["deleting"]  # the checkout is only on Base 2's disk
+    later = cloud.at[0] + 3600  # long past its pause: only the unsaved checkout keeps it up
+
+    def look(state):
+        """What the manager does with Base 2's machine, running or stopped, an hour on."""
+        with cloud.store.read() as c:
+            current = {**CM.row(c, "_shared:2"), "state": state, "always_on": 0, "active_at": 0}
+            return CM.decide(current, CM.facts(c, cloud.store.settings, current, later), later, 300)[0]
+
+    assert look("running") != "stop" and look("stopped") == "start"
+    old = Identity("runner:" + two["runner_id"], "runner", runner_id=two["runner_id"])
+    with cloud.store.transaction() as c:
+        actions = W.heartbeat(c, old, [], True)
+        assert [a["action"] for a in actions if a["link_id"] == link] == ["remove"]
+        row = c.execute("SELECT computer_id,state,detail FROM task_links WHERE id=?", (link,)).fetchone()
+        assert row["state"] == "present" and json.loads(row["detail"])["left_behind"] == one["runner_id"]
+    balance(cloud)
+    assert not cloud.row("_shared:2")["deleting"]
+    with cloud.store.transaction() as c:  # Base 2 saved it and removed it: it is set up again on Base 1
+        W.heartbeat(c, old, [WorktreeStatus(link_id=link, state="removed", branch=None)], True)
+        row = c.execute("SELECT computer_id,state FROM task_links WHERE id=?", (link,)).fetchone()
+        assert tuple(row) == (one["runner_id"], "pending")
+    assert look("running") == "stop" and look("stopped") is None  # saved: nothing holds it up
+    balance(cloud)
+    assert cloud.row("_shared:2")["deleting"]
+
+
+def test_a_removed_base_whose_checkout_save_was_refused_pauses_between_retries_and_shows_on_health(cloud):
+    """A save its computer refused waits for its retry (worktrees' backoff): until then nothing holds the machine up,
+    and the retry wakes it under a want of its own. A Base still being emptied long after the count went down, or whose
+    computer has used up its fast retries, needs a look on Health."""
+    from backend import cloud_machines_views as V
+    from backend.worktrees import ACTION_FAILED, CLEANUP_TRIES
+
+    post(cloud.api, "cloud-machines/shared", {"bases": 2})
+    base_computer(cloud, CM.SHARED, 50)
+    two = base_computer(cloud, "_shared:2", 50)
+    on_base(cloud, two, "ops")
+    disk(cloud, two, 50, ("ops",))
+    detail = {"owner": "bot:ops", "checkout_state": "ready", "cleanup_requested": True, "error": ACTION_FAILED + " x"}
+    with cloud.store.transaction() as c:
+        task = H.task_create(c, "human:ana", "Work", "Keep a checkout", "bot:ops")
+        link = H.new_id()
+        c.execute(
+            "INSERT INTO task_links(id,task_id,kind,url,created_at,state,added_by,computer_id,repo,branch,path,detail) "
+            "VALUES(?,?,'worktree','',?,'present','bot:ops',?,'Acme/product','tico/work','tasks/work','{}')",
+            (link, task["id"], H.now(), two["runner_id"]),
+        )
+        c.execute("UPDATE jobs SET state='canceled'")
+    post(cloud.api, "cloud-machines/shared", {"bases": 1})
+    balance(cloud)
+    assert bases_of(cloud, "ops") == {"ops": CM.SHARED}
+    later = cloud.at[0] + 3600
+    retry = later + 600
+
+    def refused(attempts):
+        with cloud.store.transaction() as c:
+            found = {**detail, "cleanup_attempts": attempts, "cleanup_retry_at": CM.stamp(retry)}
+            c.execute("UPDATE task_links SET detail=? WHERE id=?", (json.dumps(found), link))
+
+    def look(state, at):
+        with cloud.store.read() as c:
+            current = {**CM.row(c, "_shared:2"), "state": state, "always_on": 0, "active_at": 0}
+            found = CM.facts(c, cloud.store.settings, current, at)
+            return CM.decide(current, found, at, 300)[0], found["wants"]
+
+    refused(2)
+    assert look("running", later) == ("stop", []) and look("stopped", later) == (None, [])
+    assert look("stopped", retry) == ("start", [f"{CM.UNSAVED_WANT}{two['runner_id']}@{int(retry)}"])
+    balance(cloud)
+    assert not cloud.row("_shared:2")["deleting"]  # still unsaved: never deleted
+
+    def health():
+        with cloud.store.read() as c:
+            pool = CM.pool_view(c)
+        return pool["health"], pool["bases"][1]["problem"]
+
+    assert health() == ("healthy", "")
+    refused(CLEANUP_TRIES)
+    assert health() == ("attention", V.DRAIN_STUCK)
+    refused(2)
+    cloud.at[0] += V.DRAIN_STUCK_AFTER + 1
+    assert health() == ("attention", V.DRAIN_STUCK)
+
+
+def test_a_bot_on_its_own_computer_keeps_its_checkouts_there_whichever_computer_base_1_runs_on(cloud):
+    """Only a guest out on an overflow computer has a home elsewhere: a bot on Base 2 or on its own machine keeps its
+    checkouts where it runs, and its computer never takes them for left behind."""
+    from backend import worktrees as W
+
+    own = own_computer(cloud, "finance")["runner_id"]
+    post(cloud.api, "cloud-machines/shared", {"bases": 2})
+    base_computer(cloud, CM.SHARED, 50)
+    two = base_computer(cloud, "_shared:2", 50)
+    on_base(cloud, two, "ops")
+    with cloud.store.read() as c:
+        for bot, computer in (("ops", two["runner_id"]), ("finance", own)):
+            assert W.home_computer(c, bot) == computer
+            assert W.left_behind(c, {"owner_id": "bot:" + bot}, computer) is None
 
 
 def test_a_nearly_full_base_gives_a_bot_to_a_base_not_made_yet_which_its_move_makes(cloud):

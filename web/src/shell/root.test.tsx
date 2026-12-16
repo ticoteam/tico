@@ -622,7 +622,7 @@ describe('the root', () => {
     expect(rail.getByRole('link', { name: 'Company' }).getAttribute('aria-current')).toBe('page');
     const strip = within(screen.getByRole('navigation', { name: 'Company pages' }));
     expect(strip.getByRole('link', { name: 'Finance' }).getAttribute('aria-current')).toBe('page');
-    expect(strip.getAllByRole('link').map((l) => l.textContent)).toEqual(['Overview', 'Finance', 'Products', 'Risk', 'Usage']);
+    expect(strip.getAllByRole('link').map((l) => l.textContent)).toEqual(['Overview', 'Finance', 'Products', 'Risk', 'Contacts', 'Usage']);
     expect(strip.getByRole('link', { name: 'Overview' }).getAttribute('href')).toBe('/company');
     // Routines are Automations': Company is not lit on them, Automations is, with its own strip
     expect(rail.getByRole('link', { name: 'Automations' }).hasAttribute('aria-current')).toBe(false);
@@ -676,7 +676,7 @@ describe('the root', () => {
 
   /* J1c (Dec 2): on a desktop the company and you are in the title bar, right of the trail; the menu's head keeps the
      "?" and its fold. Your face opens your rows; the wheel beside the company's name opens its settings. */
-  it('the title bar holds the company and you: your face opens you with the theme and Sign out; the wheel, the company’s settings @s1189 @s1206', async () => {
+  it('the title bar holds the company and you: your face opens you with Sign out; the wheel, the company’s settings @s1189 @s1206', async () => {
     people(MAYA, QA);
     const router = show('/');
     const nav = await screen.findByRole('navigation', { name: 'Main' });
@@ -693,12 +693,7 @@ describe('the root', () => {
     const pick = await within(title).findByRole('button', { name: 'Maya Okafor' });
     fireEvent.click(pick);
     const menu = await screen.findByRole('menu');
-    for (const [name, theme] of [['Light', 'light'], ['Auto', 'system'], ['Dark', 'dark']] as const) {
-      fireEvent.click(within(menu).getByRole('button', { name }));
-      expect(vi.mocked(run)).toHaveBeenCalledWith('settings.setTheme', { theme }, { via: 'click' });
-      // the settings actions load with the first press: each pick lands before the next is pressed
-      await act(() => vi.mocked(run).mock.results.at(-1)?.value as Promise<unknown>);
-    }
+    expect(within(menu).queryByRole('button', { name: 'Light' })).toBeNull();
     // your row: your own settings, in Settings' Account section
     fireEvent.click(within(menu).getByRole('menuitem', { name: /Maya Okafor/ }));
     expect(vi.mocked(run)).toHaveBeenCalledWith('shell.goTo', { to: '/settings/account' }, { via: 'click' });
@@ -806,18 +801,71 @@ describe('the Agent bar @4857', () => {
   beforeEach(() => localStorage.clear());
   afterEach(() => at(1024));
 
-  it("on a phone is the Agent icon, with the page's fold: raising it and putting it down are kept @4857-S3", async () => {
+  it("on a phone keeps the page owner out of ≡ and keeps a put-down fold on Escape @4857-S3", async () => {
     at(390);
     people(MAYA, QA);
     owners.tasks = { bot: 'bot:qa' };
+    localStorage.setItem('tico-next:owner-bar.v1', JSON.stringify({ 'human:maya': { tasks: false } }));
     show('/tasks/eng');
-    const icon = await screen.findByRole('button', { name: 'QA Owner' });
-    expect(icon.getAttribute('aria-current')).toBeNull();
-    fireEvent.click(icon);
-    await waitFor(() => expect(JSON.parse(localStorage.getItem('tico-next:owner-bar.v1') ?? '{}')).toEqual({ 'human:maya': { tasks: false } }));
     expect(await screen.findByText('a teammate chat')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'QA Owner' })).toBeNull();
     fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
     await waitFor(() => expect(JSON.parse(localStorage.getItem('tico-next:owner-bar.v1') ?? '{}')).toEqual({ 'human:maya': { tasks: true } }));
+  });
+
+  it.each(['/tasks/eng', '/tasks/eng?chat=agent:qa'])('a phone pipeline pick from %s opens the board, including on Forward', async (start) => {
+    at(390);
+    people(MAYA, QA);
+    owners.tasks = { bot: 'bot:qa' };
+    const saved = JSON.stringify({ 'human:maya': { tasks: false } });
+    localStorage.setItem('tico-next:owner-bar.v1', saved);
+    queryClient.setQueryData(['pipelines'], [
+      { id: 'eng', name: 'Engineering', stages: [], manager: 'bot:qa' },
+      { id: 'growth', name: 'Growth', stages: [], manager: 'bot:qa' },
+    ]);
+    const router = show(start);
+    const card = () => document.querySelector('.phone')?.getAttribute('data-card');
+    await waitFor(() => expect(card()).toBe('chat'));
+    const bar = within(screen.getByRole('navigation', { name: 'Bar' }));
+    expect(bar.getByRole('button', { name: /^Conversations/ }).querySelector('.av')).toBeTruthy();
+    fireEvent.click(bar.getByRole('button', { name: 'Menu' }));
+    const menu = within(screen.getByRole('dialog', { name: 'Menu' }));
+    fireEvent.click(await menu.findByRole('link', { name: 'Growth' }));
+    await waitFor(() => expect(router.state.location.pathname).toBe('/tasks/growth'));
+    expect(card()).toBe('none');
+    expect(router.state.location.search).toEqual({ view: 'board' });
+    expect(localStorage.getItem('tico-next:owner-bar.v1')).toBe(saved);
+    act(() => router.history.back());
+    await waitFor(() => expect(card()).toBe('chat'));
+    act(() => router.history.forward());
+    await waitFor(() => expect(card()).toBe('none'));
+    expect(localStorage.getItem('tico-next:owner-bar.v1')).toBe(saved);
+    act(() => router.history.back());
+    await waitFor(() => expect(card()).toBe('chat'));
+  });
+
+  it('keeps a late pipeline owner tucked, but honors an explicit shared chat with the same history flag', async () => {
+    at(390);
+    const dev = { id: 'bot:dev', kind: 'agent', name: 'Developer', slug: 'dev' };
+    const sam = { id: 'human:sam', kind: 'person', name: 'Sam' };
+    people(MAYA, QA, dev, sam);
+    localStorage.setItem('tico-next:owner-bar.v1', JSON.stringify({ 'human:maya': { tasks: false } }));
+    const pipeline = { id: 'eng', name: 'Engineering', stages: [] };
+    queryClient.setQueryData(['pipelines'], [pipeline]);
+    const router = show('/tasks/eng');
+    await screen.findByRole('heading', { name: 'Board' });
+    fireEvent.click(within(screen.getByRole('navigation', { name: 'Bar' })).getByRole('button', { name: 'Menu' }));
+    const menu = within(screen.getByRole('dialog', { name: 'Menu' }));
+    fireEvent.click(await menu.findByRole('link', { name: 'Engineering' }));
+    await waitFor(() => expect(router.state.location.state.phoneBoard).toBe(true));
+    act(() => { queryClient.setQueryData(['pipelines'], [{ ...pipeline, manager: QA.id }]); });
+    await waitFor(() => expect(document.querySelector('.ly-chat')?.getAttribute('aria-label')).toBe('QA Owner'));
+    expect(document.querySelector('.phone')?.getAttribute('data-card')).toBe('none');
+    queryClient.setQueryData(['thread:t1'], { members: { members: [MAYA, QA, dev, sam].map(({ id }) => ({ actor: id })) } });
+    await act(() => router.navigate({ to: '.', search: { chat: 'thread:t1' } as never, state: { phoneBoard: true } }));
+    await waitFor(() => expect(document.querySelector('.phone')?.getAttribute('data-card')).toBe('chat'));
+    const faces = within(screen.getByRole('navigation', { name: 'Bar' })).getAllByRole('img');
+    expect(faces.map((face) => face.getAttribute('aria-label'))).toEqual(['QA Owner', 'Developer', 'Sam']);
   });
 
   // an OK on a task in Engineering, its pipeline's agent being QA: Needs you's items as the server gives them
@@ -830,20 +878,16 @@ describe('the Agent bar @4857', () => {
     await act(async () => {});
   };
 
-  it('on a phone keeps the board up when an OK from the owner waits on you: the ask stays behind the Agent icon', async () => {
+  it('on a phone keeps the board up when an OK from the owner waits on you without adding a stray owner row to ≡', async () => {
     at(390);
     people(MAYA, QA);
     owners.tasks = { bot: 'bot:qa' };
     okOnTask();
     show('/tasks/eng');
     expect(await screen.findByRole('heading', { name: 'Board' })).toBeTruthy();
-    const icon = await screen.findByRole('button', { name: 'QA Owner' });
     await askRead();
     expect(document.querySelector('.phone')?.getAttribute('data-card')).toBe('none');
-    expect(icon.getAttribute('aria-current')).toBeNull();
-    // raised by hand, the chat shows: the OK is the amber dot in the head
-    fireEvent.click(icon);
-    expect(await screen.findByText('a teammate chat')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'QA Owner' })).toBeNull();
   });
 
   it("on a phone follows each page's own fold as you move between pages, both ways @4857-S3", async () => {
@@ -874,7 +918,7 @@ describe('the Agent bar @4857', () => {
     const card = () => document.querySelector('.phone')?.getAttribute('data-card');
     await waitFor(() => expect(card()).toBe('chat'));
     // ≡ up over Tico's card: the fold stays as it was
-    fireEvent.click(lip('Tico'));
+    fireEvent.click(lip('Conversations with QA Owner'));
     fireEvent.click(lip('Menu'));
     await waitFor(() => expect(document.querySelector('.phone')?.getAttribute('data-card')).toBe('menu'));
     act(() => void router.navigate({ to: '/company/finance' as never }));

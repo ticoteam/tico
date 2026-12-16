@@ -51,7 +51,7 @@ PAGES: dict[str, dict[str, str]] = {
     "company": {"name": "Company", "default": "general-manager"},  # Company's dashboards, its teams', the Company page
     # /alignment: goals and updates by the org chart (and old /updates)
     "goals": {"name": "Alignment", "default": "general-manager"},
-    "limits": {"name": "Limits", "default": "botops"},
+    "limits": {"name": "Access & Budgets", "default": "botops"},
     "products": {"name": "Products", "default": "product-lead"},
     "finance": {"name": "Finance", "default": "finance-owner"},  # with Bills (Payables)
     "risk": {"name": "Risk", "default": "legal-owner"},  # with Disputes

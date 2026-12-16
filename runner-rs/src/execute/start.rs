@@ -120,29 +120,39 @@ impl Runner {
 
     async fn place(&self, attempt: &Value, flags: &Flags, keep: bool) -> Result<bool, Fail> {
         #[cfg(not(test))]
-        let memory = if cfg!(target_os = "linux") && !flags.harness_allocated.load(Ordering::SeqCst)
-        {
-            crate::perf::start_memory().await
-        } else {
-            None
-        };
+        let reading =
+            if cfg!(target_os = "linux") && !flags.harness_allocated.load(Ordering::SeqCst) {
+                crate::perf::start_memory().await
+            } else {
+                crate::perf::MemoryReading::default()
+            };
         // Synthetic turns must not depend on the test host's load; memory admission tests supply their readings.
         #[cfg(test)]
-        let memory = Some(
-            tests::MEMORY_OVERRIDE
-                .with(|reading| reading.get())
-                .unwrap_or_else(|| {
-                    if tests::MEMORY_RISES_AFTER_ALLOCATION.with(|on| on.get())
-                        && flags.harness_allocated.load(Ordering::SeqCst)
-                    {
-                        98.0
-                    } else {
-                        0.0
-                    }
-                }),
-        );
-        self.place_with_memory(attempt, flags, memory, crate::runner::platform(), keep)
-            .await
+        let reading = crate::perf::MemoryReading {
+            mem_pct: Some(
+                tests::MEMORY_OVERRIDE
+                    .with(|reading| reading.get())
+                    .unwrap_or_else(|| {
+                        if tests::MEMORY_RISES_AFTER_ALLOCATION.with(|on| on.get())
+                            && flags.harness_allocated.load(Ordering::SeqCst)
+                        {
+                            98.0
+                        } else {
+                            0.0
+                        }
+                    }),
+            ),
+            psi_some10: None,
+        };
+        self.place_with_memory(
+            attempt,
+            flags,
+            reading.mem_pct,
+            reading.psi_some10,
+            crate::runner::platform(),
+            keep,
+        )
+        .await
     }
 
     #[cfg(test)]
@@ -153,7 +163,20 @@ impl Runner {
         memory: Option<f64>,
         platform: &str,
     ) -> Result<bool, Fail> {
-        self.place_with_memory(attempt, flags, memory, platform, false)
+        self.place_with_memory(attempt, flags, memory, None, platform, false)
+            .await
+    }
+
+    #[cfg(test)]
+    pub(super) async fn start_place_with_memory_and_psi(
+        &self,
+        attempt: &Value,
+        flags: &Flags,
+        memory: Option<f64>,
+        psi: Option<f64>,
+        platform: &str,
+    ) -> Result<bool, Fail> {
+        self.place_with_memory(attempt, flags, memory, psi, platform, false)
             .await
     }
 
@@ -162,9 +185,12 @@ impl Runner {
         attempt: &Value,
         flags: &Flags,
         memory: Option<f64>,
+        psi: Option<f64>,
         platform: &str,
         keep: bool,
     ) -> Result<bool, Fail> {
+        const PSI_HOLD_AT: f64 = 10.0;
+        const PSI_HOLD_CLEAR: f64 = 5.0;
         let aid = text_of(&attempt["id"]);
         unstopped(flags)?;
         if flags.lost.load(Ordering::SeqCst)
@@ -173,8 +199,10 @@ impl Runner {
         {
             return Err(Fail::runtime("Lease expired before the turn started"));
         }
-        let memory = memory
-            .filter(|_| platform == "linux" && !flags.harness_allocated.load(Ordering::SeqCst));
+        let linux_unallocated =
+            platform == "linux" && !flags.harness_allocated.load(Ordering::SeqCst);
+        let memory = memory.filter(|_| linux_unallocated);
+        let psi = psi.filter(|_| linux_unallocated);
         let memory_held = {
             let mut held = self.memory_hold.lock().unwrap();
             if let Some(mem) = memory {
@@ -182,16 +210,26 @@ impl Runner {
             }
             memory.is_some() && *held
         };
-        if memory_held {
+        let psi_held = {
+            let mut held = self.psi_hold.lock().unwrap();
+            if let Some(p) = psi {
+                *held = p >= PSI_HOLD_AT || (*held && p >= PSI_HOLD_CLEAR);
+            }
+            psi.is_some() && *held
+        };
+        if memory_held || psi_held {
             // The server's minute-old sample may still say there is room. Keep the delivery lease, but release
             // an unstarted place before allocating a harness. An acknowledged turn keeps its running place.
             if !flags.start_acknowledged.load(Ordering::SeqCst) {
-                self.wait_before_start(
-                    attempt,
-                    flags,
-                    &format!("computer busy: memory {:.0}%", memory.unwrap()),
-                )
-                .await?;
+                let pct = if memory_held {
+                    memory.unwrap()
+                } else {
+                    memory.or(psi).unwrap()
+                }
+                .clamp(0.0, 100.0)
+                .round() as u8;
+                self.wait_before_start(attempt, flags, &format!("computer busy: memory {pct}%"))
+                    .await?;
             }
             return Ok(false);
         }

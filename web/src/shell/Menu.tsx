@@ -12,13 +12,20 @@ import { usePhoneCards } from './phone';
 import { useSheet } from './Sheet';
 import './Menu.css';
 
+// A phone menu pick asks for the board on this history entry, even if the manager chat loads later.
+declare module '@tanstack/history' {
+  interface HistoryState {
+    phoneBoard?: boolean;
+  }
+}
+
 /* The menu: a port of PK.menu and its rail in the design's system/shell.js, with the mock's classes. Its rows are the
    Inbox, Tasks and the rail's sections (desk/model.ts SECTIONS), each section's pages under it. Calendar holds Meetings,
    so there is no Meetings row. Pages a person cannot open are not drawn. Under the places,
    Team: the org chart and your DMs, with Message and Call beside it; every other conversation is the Inbox's Threads.
    No counts, dots or asks there: a face's thin ring while they work is its one signal. */
 
-export type MenuRowId = 'inbox' | 'tasks' | Section['id'];
+export type MenuRowId = 'fleet' | 'inbox' | 'tasks' | Section['id'];
 
 export interface MenuCounts {
   /* what is left in the Inbox's main list, beside Inbox ("99+" past its cap) */
@@ -87,7 +94,7 @@ export interface MenuProps {
   /* The pick at the head is the company and you (concept D, Nov 23): one menu holds both. Its top half is these rows
      (this company, the others the desktop app holds, Add company) under "Companies", then the company's settings; */
   companyMenu?: ReactNode;
-  /* its bottom half, under a rule: you (your row opens your own settings, the theme on its right), then Sign out.
+  /* its bottom half, under a rule: you (your row opens your own settings), then Sign out.
      With neither, the pick is a plain button that calls onPickCompany. */
   accountMenu?: ReactNode;
   onPickCompany?: () => void;
@@ -102,6 +109,7 @@ export interface MenuProps {
 }
 
 const ROWS: { id: MenuRowId; label: string; icon: IconName; to: string; section?: Section }[] = [
+  { id: 'fleet', label: 'Home', icon: 'fleet', to: '/fleet' },
   { id: 'inbox', label: 'Inbox', icon: 'inbox', to: '/inbox' },
   { id: 'tasks', label: 'Tasks', icon: 'tasks', to: '/tasks' },
   ...SECTIONS.map((x) => ({ id: x.id, label: x.label, icon: x.icon, to: x.to, section: x })),
@@ -371,6 +379,7 @@ export function Menu(p: MenuProps) {
     <div className="nav-items">
       {list.map(r => {
         const kids = kidsOf(r);
+        const board = phone && r.id === 'tasks' ? { state: { phoneBoard: true }, search: { view: 'board' } as never } : undefined;
         const hasKids = kids.length > 0;
         const canToggle = hasKids && top === r.id && !!r.section;
         const expanded = hasKids && shownSections[r.id] === true;
@@ -407,6 +416,7 @@ export function Menu(p: MenuProps) {
               className={here ? 'nav-item is-active' : 'nav-item'}
               aria-current={here ? 'page' : undefined}
               to={to(r.to)}
+              {...board}
               // the router marks a link to an address the page is under too; only its own address is it
               activeOptions={{ exact: true }}
               onClick={() => setSections({ [r.id]: true })}
@@ -415,10 +425,11 @@ export function Menu(p: MenuProps) {
             </Link>
           ),
           expanded ? (
-            <div key={`${r.id}-kids`} className="nav-kids">
+            <div key={`${r.id}-kids`} className="nav-kids" data-pipelines={board ? '' : undefined}>
               {kids.map(k => (
-                <Link key={k.key} className="nav-kid" to={to(k.to)} activeProps={ACTIVE} activeOptions={{ exact: kids.some(o => o !== k && o.to.startsWith(`${k.to}/`)) }}>
-                  {k.label}
+                <Link key={k.key} className="nav-kid" to={to(k.to)} {...board} activeProps={ACTIVE} activeOptions={{ includeSearch: !board, exact: kids.some(o => o !== k && o.to.startsWith(`${k.to}/`)) }}>
+                  {board ? <span className="nav-label">{k.label}</span> : k.label}
+                  {board && path === k.to && <Icon name="check" />}
                   {k.n ? <span className="nav-pill">{k.n}</span> : null}
                 </Link>
               ))}

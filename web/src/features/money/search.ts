@@ -1,17 +1,17 @@
 import { isYm, type Period } from './model';
 
-/* What the Finance address holds. Defaults are left out, so a plain /company/finance is the overview. */
+/* What the Finance address holds. Defaults are left out, so a plain /company/finance lands on P&L (or the first tab
+   the viewer may open). */
 
 export const FINANCE_TABS = [
-  ['overview', 'Overview'],
   // A teammate's own budgets: the one page of Finance for whoever sees only those (finance-budgets.ts:122).
   ['mine', 'My budget'],
   ['pnl', 'P&L'],
+  ['balance', 'Balance sheet'],
   ['transactions', 'Transactions'],
-  ['budgets', 'Budgets'],
   ['payables', 'Payables'],
   ['receivables', 'Receivables'],
-  ['balance', 'Balance sheet'],
+  ['budgets', 'Budgets'],
   ['cards', 'Cards'],
   ['tax', 'Tax'],
   ['attribution', 'Attribution'],
@@ -22,7 +22,7 @@ export type FinanceTab = (typeof FINANCE_TABS)[number][0];
 export const FINANCE_TAB_IDS = FINANCE_TABS.map(([id]) => id) as unknown as readonly [FinanceTab, ...FinanceTab[]];
 
 export interface FinanceSearch {
-  tab?: Exclude<FinanceTab, 'overview'>;
+  tab?: FinanceTab;
   /** `line:<account>` or `budget:<id>`. */
   panel?: string;
   /** The P&L's columns, and the span Budgets reads. */
@@ -78,7 +78,7 @@ const ADMIN_PANEL = /^(source|mate):\S+$/;
 export function validateFinanceSearch(raw: Record<string, unknown>): FinanceSearch {
   const out: FinanceSearch = {};
   const tab = FINANCE_TAB_IDS.find((t) => t === raw.tab);
-  if (tab && tab !== 'overview') out.tab = tab;
+  if (tab) out.tab = tab;
   const panel = text(raw.panel);
   if (panel && PANEL.test(panel)) out.panel = panel;
   if (panel && BOOK_PANEL.test(panel)) out.panel = panel;

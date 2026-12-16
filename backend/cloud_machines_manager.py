@@ -33,6 +33,36 @@ def _got(row: dict[str, Any] | None) -> dict[str, Any]:
     return row
 
 
+def finish_burst_launch(c: Any, execution: Any, machine: Any, at: Any, *, failed: Any = False):
+    """An overflow launch is over: a success clears the failure count, a failure adds one and backs launches off
+    BURST_FAILURE_WAIT (the third in a row tells the owner). Also a runner's stale image (`cloud_machines.
+    release_reported`), from its heartbeat."""
+    CM = _CM()
+    if machine["burst_launch_at"] is None:
+        return
+    CM.save(c, machine["bot"], burst_launch_at=None)
+    if machine["drain_started_at"] is not None or not CM.compute_pool.autoscale(c):
+        return
+    failures = CM.burst_failures(c)
+    if not failed:
+        c.execute("DELETE FROM registry_metadata WHERE key=?", (CM.BURST_FAILURES,))
+        return
+    failures += 1
+    c.execute("INSERT OR REPLACE INTO registry_metadata VALUES(?,?)", (CM.BURST_FAILURES, str(failures)))
+    CM.burst_backoff(c, at + CM.BURST_FAILURE_WAIT)
+    CM.H.event(c, CM.H.TICO_ACTOR, "cloud_machine.burst_launch_failed", machine["bot"], {"consecutive": failures})
+    if failures == CM.ENROLL_TRIES and execution is not None and (owner := execution.auth.owner_id(c)):
+        CM.H.attempt(
+            c,
+            CM.H.notice,
+            CM.H.TICO_ACTOR,
+            CM.H.human_actor(owner),
+            "Three consecutive overflow computer launches failed to enroll or confirm a lease. "
+            "Tico tries again every 15 minutes on its own.",
+            refs={"cloud_machine": machine["bot"]},
+        )
+
+
 # ----------------------------------------------------------------------------- the manager
 class Manager:
     """Runs `decide` for every machine (each bot's own, and the shared one) and carries it out against HQ. `client` is
@@ -50,6 +80,8 @@ class Manager:
         self.burst_waiting = None
         self.burst_hint = None
         self.inventory: dict[str, Any] = {}
+        self.pressure_minute: int | None = None  # the last minute the pool pressure ledger took a reading
+        self.looked: dict[str, float] = {}  # when each of the shared Bases' slower looks was last taken (`base_looks`)
 
     @property
     def off(self):
@@ -93,19 +125,21 @@ class Manager:
                 self.cleanup_deletions(hq, at)
         else:
             self.cleanup_deletions(hq, at)
-        with self.store.read() as c:
+        with self.store.read_transaction() as c:
             if not CM.offered(c, self.settings):
                 return
             keys = [r["bot"] for r in c.execute("SELECT bot FROM cloud_machines ORDER BY bot")]
             unshared = CM.SHARED not in keys and bool(CM.members(c))
             configured = CM.base_keys(CM.bases(c))
             missing = unshared or any(k not in keys for k in configured[1:])
-            # Only a Base due to give a bot, or one past the company's count, opens a write: else a look writes nothing.
-            balancing = (
-                self.execution is not None
-                and (len(configured) > 1 or any(CM.shared_key(k) and k not in configured for k in keys))
-                and bool(cloud_machines_bases.due(c, at) or cloud_machines_bases.extra(c))
-            )
+            # Only a Base due to give a bot, one past the company's count, a count due to change or a gentle move due
+            # opens a write: else a look writes nothing. The slower looks run at their own pace (`base_looks`).
+            looks = self.base_looks(at)
+            try:
+                balancing = self.execution is not None and cloud_machines_bases.wanted(c, at, looks)
+            except Exception:  # the machines' own looks still run
+                CM.log.exception("Looking over the shared Bases failed")
+                balancing = False
         if missing:  # a member whose row came another way than adopt, or a Base the company runs without one
             with self.store.transaction() as c:
                 CM.ensure_shared(c)
@@ -113,7 +147,7 @@ class Manager:
         if balancing:
             try:
                 with self.store.transaction() as c:
-                    cloud_machines_bases.balance(c, self.execution, at)
+                    cloud_machines_bases.balance(c, self.execution, at, looks)
             except Exception:  # the machines' own looks still run
                 CM.log.exception("Balancing the shared Bases failed")
         if missing or balancing:
@@ -126,6 +160,41 @@ class Manager:
                 CM.log.exception("Cloud machine step failed for %s", key)
                 self.failed(key, exc)
         self.scale_burst(hq, CM.now())
+        try:
+            self.pressure(CM.now())
+        except Exception:  # the ledger only observes: a failed reading never holds the machines
+            CM.log.exception("Reading the cloud pool's pressure failed")
+
+    def base_looks(self, at: Any):
+        """The slower looks over the shared Bases due at `at` (cloud_machines_bases.LOOKS), each then taken: a look for
+        a Base to add or a gentle move every UP_LOOK, for one to remove every DOWN_LOOK. Kept in memory, so a look that
+        finds nothing writes nothing; a restart looks again at once."""
+        from . import cloud_machines_autoscale as autoscale
+
+        gaps = {"up": autoscale.UP_LOOK, "down": autoscale.DOWN_LOOK, "gentle": autoscale.UP_LOOK}
+        due = tuple(name for name, gap in gaps.items() if at - self.looked.get(name, float("-inf")) >= gap)
+        self.looked.update(dict.fromkeys(due, at))
+        return due
+
+    def pressure(self, at: Any):
+        """One reading a minute into the pool pressure ledger (cloud_machines_pressure), written only when it moved a
+        bucket: a quiet minute opens no write."""
+        CM = _CM()
+        from . import cloud_machines_pressure as pressure
+
+        minute = int(at // pressure.SAMPLE_S)
+        if self.pressure_minute == minute:
+            return
+        self.pressure_minute = minute
+        waiting = self.burst_waiting
+        saturated = CM.compute_pool.base_saturated(at) or bool(waiting and at - waiting[1] >= CM.BURST_WAIT)
+        with self.store.read() as c:
+            now = pressure.reading(c, saturated)
+            if pressure.merged(pressure.ledger(c, at), now, at) is None and pressure.since(c) is not None:
+                return
+        with self.store.transaction() as c:  # the first reading also records when the ledger began
+            pressure.begin(c, at)
+            pressure.record(c, now, at)
 
     def burst_base(self, c: Any):
         """The first shared Base's computer (Base 1 when it has one): the company's, for its owner and the readiness a
@@ -867,30 +936,7 @@ class Manager:
         CM.drain_burst(c, worker, at)
 
     def finish_burst_launch(self, c: Any, machine: Any, at: Any, *, failed: Any = False):
-        CM = _CM()
-        if machine["burst_launch_at"] is None:
-            return
-        CM.save(c, machine["bot"], burst_launch_at=None)
-        if machine["drain_started_at"] is not None or not CM.compute_pool.autoscale(c):
-            return
-        failures = CM.burst_failures(c)
-        if not failed:
-            c.execute("DELETE FROM registry_metadata WHERE key=?", (CM.BURST_FAILURES,))
-            return
-        failures += 1
-        c.execute("INSERT OR REPLACE INTO registry_metadata VALUES(?,?)", (CM.BURST_FAILURES, str(failures)))
-        CM.burst_backoff(c, at + CM.BURST_FAILURE_WAIT)
-        CM.H.event(c, CM.H.TICO_ACTOR, "cloud_machine.burst_launch_failed", machine["bot"], {"consecutive": failures})
-        if failures == CM.ENROLL_TRIES and (owner := self.execution.auth.owner_id(c)):
-            CM.H.attempt(
-                c,
-                CM.H.notice,
-                CM.H.TICO_ACTOR,
-                CM.H.human_actor(owner),
-                "Three consecutive overflow computer launches failed to enroll or confirm a lease. "
-                "Tico tries again every 15 minutes on its own.",
-                refs={"cloud_machine": machine["bot"]},
-            )
+        finish_burst_launch(c, self.execution, machine, at, failed=failed)
 
     def step(self, hq: Any, key: Any, at: Any):
         """One machine's look. A bot's own row also binds that bot to its machine, own or shared, once it has one."""
@@ -997,7 +1043,7 @@ class Manager:
                         self.drain_expiring_burst(c, live, at)
             return None
         if not CM.shared_key(key):
-            with self.store.read() as c:
+            with self.store.read_transaction() as c:
                 # `bind` lifts a drain for a move on every path but a turn still out ("busy"), so a row with one is
                 # bound again here, including one with nothing left to move to (its machine's computer is gone).
                 unbound = CM.unplaced(c, key)
@@ -1043,7 +1089,7 @@ class Manager:
             with self.store.transaction() as c:  # when the drain began, for Health (DRAIN_WARN)
                 CM.save(c, key, drain_started_at=at if CM.resizing(current) else None)
                 current = CM.row(c, key)
-        with self.store.read() as c:
+        with self.store.read_transaction() as c:
             found = CM.facts(c, self.settings, current, at)
         action, problem = CM.decide(current, found, at, CM.pause_after(current))
         known: dict[str, Any] = current or {}
@@ -1093,7 +1139,7 @@ class Manager:
             return current  # (HQ may still list a machine whose runner reports as starting)
         from . import performance
 
-        with self.store.read() as c:
+        with self.store.read_transaction() as c:
             disks: dict[str, Any] = cast(Any, performance).latest_disks(c, [current["runner_id"]], at)
             disk = CM.fresh_disk(current, disks.get(current["runner_id"]))
             on = CM.grows(current, None if key == CM.SHARED else CM.row(c, CM.SHARED))
@@ -1186,6 +1232,11 @@ class Manager:
                     CM.save(c, key, burst_launch_at=None, **{intent_field: None})
                     return
             options = {"managed": True, "request_id": CM.digest(CM.encode([key, action, current[intent_field]]))}
+        # A machine that will enroll at this boot installs this server's release first (HQ passes it on as
+        # TICO_RUNNER_RELEASE): a create, or the start of one whose runner never enrolled. A disk whose runner did
+        # keeps its checkout and updates through runners/desired, the transitional release first when it must.
+        if (action == "create" or action == "start" and not current["runner_id"]) and (release := CM.runner_release()):
+            options["runner_release"] = release
         try:
             if action == "create":
                 machine = hq.create(key, current["size"], code, self.settings.runner_url, **options)
@@ -1427,6 +1478,11 @@ class Manager:
         fields: dict[str, Any] = {}
         if refused.status == 402:
             fields = {"problem": "out_of_credit", "problem_at": CM.H.now(), "next_try_at": at + CM.FROZEN_RETRY}
+        elif action == "heartbeat" and refused.status == 429:
+            # Rate limited, not refused: a missed renewal can stop a machine under live work, so it is asked again
+            # after HQ's Retry-After, HEARTBEAT_RETRY_MAX at most, never on the growing backoff or a HEARTBEAT later.
+            wait = CM.HEARTBEAT_RETRY_MAX if refused.retry_after is None else refused.retry_after
+            fields = {"failures": current["failures"] + 1, "next_try_at": at + min(wait, CM.HEARTBEAT_RETRY_MAX)}
         elif refused.status == 409 and refused.code == "sandbox_stopping":
             fields = {"next_try_at": at + CM.STOPPING_RETRY}
         elif refused.status == 404 and action != "create":

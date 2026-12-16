@@ -952,4 +952,110 @@ mod tests {
             );
         }
     }
+
+    /// Two turns of one conversation with a proxied tool, each attempt with its own proxy token: the turn's environment
+    /// holds the conversation's stand-in and the runner's relay address instead, the same start both times, so the
+    /// second turn takes the session the first kept. Behind the stand-in is the running attempt's token alone, and
+    /// between the turns nothing: a call then is refused by the relay and never reaches the server.
+    #[tokio::test]
+    async fn consecutive_turns_with_a_proxied_tool_take_the_kept_session_and_rotate_its_token() {
+        use crate::tool_relay::tests::{attempt_token_for, call, get, upstream};
+        let (server, seen) = upstream().await;
+        let dir = std::env::temp_dir().join(format!(
+            "tico-keeper-proxy-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ctx = crate::env::EnvContext {
+            url: &server,
+            projects_dir: &dir,
+            state_dir: &dir,
+        };
+        let attempt = |aid: &str| {
+            serde_json::json!({"id": aid, "bot": "ops", "token": format!("hub-{aid}"), "task": {"id": "t1"},
+                               "config": {}, "conversation": {"id": "c1"}})
+        };
+        let granted = |aid: &str| {
+            serde_json::json!({"credentials": [
+                {"id": "c1", "name": "Close key", "env": "CLOSE_API_KEY", "kind": "env", "value": attempt_token_for(aid),
+                 "tool": "Close CRM", "proxy_url": "https://tico.acme.example/api/v2/tool-proxy/close-crm",
+                 "url_env": "TICO_TOOL_CLOSE_CRM_URL"},
+                {"id": "c2", "name": "Plain", "env": "PLAIN_KEY", "kind": "env", "value": "plain-synthetic"}]})
+        };
+        let start = |env: &crate::env::Env| {
+            let mut inputs = Inputs::default();
+            inputs.add("argv", "claude -p");
+            inputs.env(env, &[]);
+            inputs
+        };
+        let relay = crate::tool_relay::shared().unwrap();
+        let mut first_vault = crate::env::Vault::default();
+        let first = crate::env::environment_with(
+            &ctx,
+            &attempt("att-1"),
+            &mut first_vault,
+            Some(granted("att-1")),
+        )
+        .await
+        .unwrap();
+        let stand_in = first["CLOSE_API_KEY"].clone();
+        assert!(
+            first
+                .values()
+                .all(|v| !v.contains(&attempt_token_for("att-1"))),
+            "the token is never in the turn's environment"
+        );
+        let path = first["TICO_TOOL_CLOSE_CRM_URL"]
+            .strip_prefix(relay.base())
+            .expect("the proxy address names the relay")
+            .to_string()
+            + "/v1/leads";
+        let bearer = format!("Bearer {stand_in}");
+        assert!(call(relay.base(), &get(&path, &bearer))
+            .await
+            .starts_with("HTTP/1.1 200"));
+        assert!(seen.lock().unwrap()[0].contains(&format!("Bearer {}", attempt_token_for("att-1"))));
+        // The turn ends well: its session is kept, its hub token blanked, and its vault (and with it the lease) goes.
+        let k = keeper();
+        let kept = Fake::default();
+        let (held, stops) = (kept.token.clone(), kept.stops.clone());
+        k.put("thread-1", start(&first), kept, None).await;
+        drop(first_vault);
+        assert_eq!(*held.lock().unwrap(), "");
+        let between = call(relay.base(), &get(&path, &bearer)).await;
+        assert!(between.starts_with("HTTP/1.1 401"), "{between}");
+        assert_eq!(
+            seen.lock().unwrap().len(),
+            1,
+            "nothing reaches the server between turns"
+        );
+        // The next attempt: a new proxy token, the same start, and the kept session taken with the new hub token.
+        let mut second_vault = crate::env::Vault::default();
+        let second = crate::env::environment_with(
+            &ctx,
+            &attempt("att-2"),
+            &mut second_vault,
+            Some(granted("att-2")),
+        )
+        .await
+        .unwrap();
+        assert_eq!(start(&first).changed(&start(&second)), Vec::<String>::new());
+        assert_eq!(second["CLOSE_API_KEY"], stand_in);
+        let back: Fake = k
+            .take("thread-1", &start(&second), &second["HUB_TOKEN"])
+            .await
+            .expect("the second turn takes the kept session");
+        assert_eq!(*held.lock().unwrap(), "hub-att-2");
+        assert_eq!(stops.load(Ordering::SeqCst), 0);
+        assert!(call(relay.base(), &get(&path, &bearer))
+            .await
+            .starts_with("HTTP/1.1 200"));
+        assert!(seen.lock().unwrap()[1].contains(&format!("Bearer {}", attempt_token_for("att-2"))));
+        drop(second_vault);
+        assert!(call(relay.base(), &get(&path, &bearer))
+            .await
+            .starts_with("HTTP/1.1 401"));
+        drop(back);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

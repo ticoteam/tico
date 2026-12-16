@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react';
 import { ApiError } from '@/api/client';
-import { queryClient } from '@/data/query-client';
+import { invalidateOnScreen, tabHidden } from '@/data/onScreen';
 import { passing } from '@/data/readFault';
 import { liveStatus, onLiveAgain } from './stream';
 
@@ -45,9 +45,12 @@ function whenItMayPass(fn: () => void): () => void {
  * returns the stop.
  */
 export function readAgainFailed(): () => void {
-  return whenItMayPass(
-    () => void queryClient.refetchQueries({ type: 'active', predicate: (q) => q.state.status === 'error' && passing(q.state.error) }, { cancelRefetch: false }),
-  );
+  return whenItMayPass(() => {
+    invalidateOnScreen(
+      { type: 'active', predicate: (q) => q.state.status === 'error' && passing(q.state.error) },
+      { cancelRefetch: false },
+    );
+  });
 }
 
 /** A read that failed: its error, and how to read it again (a query's own result fits). */
@@ -75,6 +78,7 @@ export function useReadFault(what: string, failed: readonly FailedRead[], ok: bo
   useEffect(() => {
     if (!auto) return;
     return whenItMayPass(() => {
+      if (tabHidden()) return;
       for (const r of reads.current) if (passing(r.error)) void r.refetch({ cancelRefetch: false });
     });
   }, [auto]);

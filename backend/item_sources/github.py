@@ -1151,6 +1151,7 @@ def _merged_waits(conn: "sqlite3.Connection", task_id: str, setting: Row) -> lis
                 {
                     "task": task_id,
                     "repo": release_repo(setting, str(link["repo"])),
+                    "number": link["number"],
                     "sha": str(metadata["merged_sha"]),
                     "at": metadata.get("merged_at"),
                     "prereleases": setting.get("prereleases", True) is not False,
@@ -1160,9 +1161,9 @@ def _merged_waits(conn: "sqlite3.Connection", task_id: str, setting: Row) -> lis
 
 
 def release_reads(conn: "sqlite3.Connection", task_id: str) -> list[Row]:
-    """Each merged PR of a task, with the repo whose releases hold it: {task, repo, sha, at, prereleases}. The repo is
-    the one its pipeline's In a release reads (`release_repo`), so a task that has left Release, or never had one, is
-    read as Release read it; with no such requirement, each PR's own repo."""
+    """Each merged PR of a task, with the repo whose releases hold it: {task, repo, number, sha, at, prereleases}. The
+    repo is the one its pipeline's In a release reads (`release_repo`), so a task that has left Release, or never had
+    one, is read as Release read it; with no such requirement, each PR's own repo."""
     found = conn.execute(
         "SELECT r.settings FROM tasks t JOIN stages s ON s.pipeline_id = t.pipeline_id "
         "JOIN requirements r ON r.stage_id = s.id AND r.withdrawn_at IS NULL "

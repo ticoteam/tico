@@ -250,8 +250,8 @@ def test_another_persons_assistant_neither_reads_nor_sends_back_her_ok(api):
 def test_the_person_alone_decides_these_on_the_turn(api):
     token = turn(api, "Do it")
     person_only(api, token, "POST", "me/tokens", {"name": "new"})
-    sql = api.post("/api/v2/sql", json={"sql": "SELECT 1"}, headers=headers(token))
-    assert sql.status_code == 200 and sql.json()["rows"] == [[1]], sql.text
+    stats = api.get("/api/v2/stats/weekly?metric=runs", headers=headers(token))
+    assert stats.status_code == 200 and stats.json()["metric"] == "runs", stats.text
     # The rest run as the person: the route's own checks answer, never a card.
     for method, path, body in [
         ("POST", "credentials/x1/grants", {"person": "human:ben"}),

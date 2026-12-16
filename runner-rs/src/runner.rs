@@ -12,7 +12,7 @@ use tokio::task::JoinHandle;
 
 use crate::client::{ApiError, Client};
 use crate::config::{machine_capacity, Config};
-use crate::events::{Events, BACKUP_POLL_S, HEARTBEAT_LIVE_S};
+use crate::events::{is_hub_down, Events, BACKUP_POLL_S, HEARTBEAT_LIVE_S};
 use crate::gitcred::{CredentialSocket, TokenCache};
 use crate::readiness;
 use crate::state::{State, Unfinished};
@@ -63,6 +63,8 @@ pub struct Runner {
     pub places: Mutex<HashSet<String>>,
     /// Fresh Linux memory readings hold preparation at 85% until below 80%, independently of diagnostics.
     pub(crate) memory_hold: Mutex<bool>,
+    /// Fresh Linux PSI memory pressure (`some avg10`) holds preparation at 10% until below 5%.
+    pub(crate) psi_hold: Mutex<bool>,
     /// One push or history publish at a time on this computer.
     pub push_lock: tokio::sync::Mutex<()>,
     pub sign_in: crate::signin::SignIn,
@@ -250,6 +252,7 @@ impl Runner {
             active: Mutex::new(HashSet::new()),
             places: Mutex::new(HashSet::new()),
             memory_hold: Mutex::new(false),
+            psi_hold: Mutex::new(false),
             push_lock: tokio::sync::Mutex::new(()),
             sign_in: crate::signin::SignIn::new(&projects_dir),
             publish_notes: Mutex::new(HashMap::new()),
@@ -875,9 +878,38 @@ impl Runner {
                     .into_iter()
                     .map(|p| p.directory),
             );
+            let mut assigned_dirs: HashSet<String> = HashSet::new();
+            let mut record_bot = |key: &str, cfg: &Value| {
+                if key.is_empty() {
+                    return;
+                }
+                assigned_dirs.insert(format!("bot-{key}"));
+                assigned_dirs.insert(format!("emp-{key}"));
+                if let Some(name) = crate::sessions::local_path(&config, key, cfg)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                {
+                    assigned_dirs.insert(name.to_string());
+                }
+            };
+            // `candidates` excludes archived bots so their orphaned `.data` folders can be reclaimed.
+            for entry in &candidates {
+                let rid = text_of(&entry["runner_id"]);
+                if !rid.is_empty() && rid != self.config.runner_id() {
+                    continue;
+                }
+                let cfg = &entry["config"];
+                record_bot(&text_of(&entry["bot"]), cfg);
+                record_bot(&text_of(&entry["slug"]), cfg);
+            }
+            // Protect any bot currently running or leased here (including overflow visitors).
+            for bot in self.attempt_bots.lock().unwrap().values() {
+                record_bot(bot, &Value::Null);
+            }
             self.disk_clean.check(
                 &self.config.projects_dir(),
                 keep,
+                Some(assigned_dirs),
                 &self.client,
                 self.lanes.clone(),
                 self.worktrees.clone(),
@@ -1451,7 +1483,11 @@ impl Clock {
                 None => true,
                 Some(at) => {
                     now.duration_since(at).as_secs_f64()
-                        >= if events.live() { BACKUP_POLL_S } else { every }
+                        >= if events.polling_live() {
+                            BACKUP_POLL_S
+                        } else {
+                            every
+                        }
                 }
             }
         } else {
@@ -1465,7 +1501,7 @@ impl Clock {
 
     fn claim_due(&mut self, events: &Events) -> bool {
         let now = Instant::now();
-        if !events.live() {
+        if !events.polling_live() {
             return self.next_claim.is_none_or(|t| now >= t);
         }
         if events.take("claim") {
@@ -1560,6 +1596,7 @@ impl Runner {
                 .await
             {
                 Ok(()) => {
+                    self.events.note_hub_up();
                     if failures > 0 {
                         crate::util::diagnostic("Tico runner: the hub answers again");
                     }
@@ -1567,6 +1604,9 @@ impl Runner {
                     0.25
                 }
                 Err(e) => {
+                    if is_hub_down(&e) {
+                        self.events.note_hub_down();
+                    }
                     failures += 1;
                     if failures == 1 {
                         log(&format!(
@@ -1677,11 +1717,18 @@ impl Runner {
         }
         self.pi.prune(false).await;
         if maintenance.as_ref().is_some_and(|m| m.is_finished()) {
-            if let Ok(Err(e)) = maintenance.take().unwrap().await {
-                log(&format!(
-                    "Tico runner: heartbeat failed ({}); will retry",
-                    describe(&e)
-                ));
+            match maintenance.take().unwrap().await {
+                Ok(Ok(())) => self.events.note_hub_up(),
+                Ok(Err(e)) => {
+                    if is_hub_down(&e) {
+                        self.events.note_hub_down();
+                    }
+                    log(&format!(
+                        "Tico runner: heartbeat failed ({}); will retry",
+                        describe(&e)
+                    ));
+                }
+                Err(_) => {}
             }
         }
         // The company's providers changed: the config the harness relay reads (the runtimes it installs, the fallback
@@ -1690,7 +1737,7 @@ impl Runner {
             crate::relays::config_changed();
             self.events.ask(&["sync"]);
         }
-        if maintenance.is_none() {
+        if maintenance.is_none() && !self.events.hub_backing_off() {
             // A credential changed in the app: its model keys are fetched again by this pass, not after KEY_REFRESH.
             if clock.wants(&self.events, "keys", None) {
                 for runtime in crate::harness_tools::runtimes() {

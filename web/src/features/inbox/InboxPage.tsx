@@ -1,9 +1,11 @@
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { queryClient, threadLost } from '@/data';
+import { refusalFor } from '@/actions';
+import { threadLost } from '@/data';
 import { MenuThreads } from '@/features/threads/exports';
-import { asksOf, catchUpQuery, letterQuery } from '@/features/threads/routing';
+import { asksOf, catchUpQuery } from '@/features/threads/routing';
 import { Button } from '@/kit/Button';
+import { Dialog } from '@/kit/Dialog';
 import { IconButton } from '@/kit/IconButton';
 import { Menu as Drop, MenuItem } from '@/kit/Menu';
 import { useCards } from '@/kit/Popover';
@@ -11,19 +13,21 @@ import { SkeletonRows } from '@/kit/Skeleton';
 import { toast } from '@/kit/Toast';
 import { hasOpenModal, OPEN_DIALOG_SELECTOR } from '@/lib/keyboard';
 import { motionLevel } from '@/motion';
-import { FrameButtons } from '@/pagekinds';
+import { PageHead } from '@/pagekinds';
+import { readPref, writePref } from '@/prefs';
 import { useCommits } from './commits';
 import { HiddenDrawer } from './HiddenDrawer';
 import { InboxDeck } from './InboxDeck';
-import { countText, inboxKeys, inboxQuery, refreshInbox, type InboxItem, type Lane, type Section } from './queries';
+import { InboxList } from './InboxList';
+import { appendRuleLine, ruleCueForItem, RULES_MAX } from './mailFormat';
+import { prefetchCard } from './prefetch';
+import { countText, inboxKeys, inboxQuery, readRules, refreshInbox, saveRules, type InboxItem, type Lane, type Section } from './queries';
 import { ReplyBar } from './ReplyBar';
 import { RulesSheet } from './RulesSheet';
 import { Sources } from './Sources';
-import { answeredHere, inlineOf, leftCount, markRead, pendingKey, readAfterReply, snooze, snoozeTimes, visible, type Pending, type ReadMark, type Triage } from './triage';
+import { answeredHere, bulkArchiveMail, inlineOf, leftCount, markRead, pendingKey, readAfterReply, snooze, snoozeTimes, visible, type Pending, type ReadMark, type Triage } from './triage';
 import './inbox.css';
 
-/** How many mail cards past the open one have their letters read ahead. */
-const MAIL_AHEAD = 2;
 /** The next page is read once the card shown is this close to the last one loaded. */
 const READ_AHEAD = 5;
 
@@ -46,20 +50,22 @@ const typing = (e: KeyboardEvent) => {
    rules icon beside the title, where the person is ("‹ 1 of N ›"), the Sources (what feeds it, each turned on or off
    here), and a ⋯ of Snoozed, Hidden and All threads (every thread, newest first, where the old Threads list was); a
    narrowed or filtered view says so under the head with the way back. The box under the row replies on any card
-   ("Reply to <asker>", ReplyBar), on a phone in the bar at the foot. The next page is read as the cards near the end.
-   J and K flip the cards, 1 to 3 press a card's answers, all with no motion; a card changed by a click fades in
-   (160ms). */
+   (ReplyBar), on a phone in the bar at the foot. The next page is read as the cards near the end.
+   J and K flip the cards, 1 to 3 press a card's answers, Z undoes pending triage, all with no motion; a card changed
+   by a click fades in (160ms). */
 export interface InboxProps {
   /** the lane an address narrows it to (`?lane=`: an old Threads link opens All threads) */
   lane?: Lane;
-  /** the section it opens on (`?section=snoozed`: an old Snoozed link) */
-  section?: Extract<Section, 'main' | 'snoozed'>;
+  /** the section it opens on (`?section=snoozed` or `?section=passed`) */
+  section?: Extract<Section, 'main' | 'snoozed' | 'passed'>;
 }
 
 export function InboxPage({ lane: openLane = 'all', section: openSection = 'main' }: InboxProps = {}) {
   const [lane, setLane] = useState<Lane>(openLane === 'threads' ? 'all' : openLane);
-  const [section, setSection] = useState<Extract<Section, 'main' | 'snoozed'>>(openSection);
+  const [section, setSection] = useState<Extract<Section, 'main' | 'snoozed' | 'passed'>>(openSection);
   const [everyThread, setEveryThread] = useState(openLane === 'threads');
+  const [segmentState, setSegmentState] = useState<{ ref: string; value: 'source' | 'team' }>({ ref: '', value: 'source' });
+  const [passOpenFor, setPassOpenFor] = useState<string | null>(null);
   // a new address (a link followed while the Inbox is open) opens its view again
   const [opened, setOpened] = useState(`${openLane}:${openSection}`);
   if (opened !== `${openLane}:${openSection}`) {
@@ -67,9 +73,17 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
     setLane(openLane === 'threads' ? 'all' : openLane);
     setSection(openSection);
     setEveryThread(openLane === 'threads');
+    setPassOpenFor(null);
   }
   const [rulesOpen, setRulesOpen] = useState(false);
   const [hiddenOpen, setHiddenOpen] = useState(false);
+  const [queueOpen, setQueueOpen] = useState(false);
+  const [railOpen, setRailOpen] = useState(() => readPref<boolean>('inbox.queue.rail', true));
+  const [externalFill, setExternalFill] = useState<{ key: string; id: number; text: string } | null>(null);
+  const fillSeq = useRef(0);
+  const mainRef = useRef<HTMLElement>(null);
+  const teachQueue = useRef<Promise<void>>(Promise.resolve());
+  const latestRules = useRef<{ text: string; seq: number } | null>(null);
   // every thread's row carries its Dot when it asks the person, as the menu's did
   const { data: catchUp } = useQuery({ ...catchUpQuery, enabled: everyThread });
   const [reprioritizing, setReprioritizing] = useState(false);
@@ -77,32 +91,75 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
   const client = useQueryClient();
   const read = useInfiniteQuery({ ...inboxQuery(lane, section), enabled: !everyThread });
   const pages = read.data?.pages;
-  const first = pages?.[0];
+  // A page read after Decide's answers moved the order is the list's first page again (`reset`): slice from the latest
+  // reset page immediately in render so stale pre-reset pages never flash before the cache trims.
+  const resetAt = pages ? pages.findLastIndex((p, n) => n > 0 && p.reset) : -1;
+  const activePages = useMemo(() => (resetAt > 0 && pages ? pages.slice(resetAt) : pages ?? []), [pages, resetAt]);
+  const first = activePages[0];
   // Every page carries the person's rules: the page whose read started last has the newest (a next page can land after a
   // reread of the first one failed).
   const rulesRead = pages?.reduce((a, p) => ((p.read_seq ?? 0) > (a.read_seq ?? 0) ? p : a));
-  // A page read after Decide's answers moved the order is the list's first page again (`reset`): the pages before it
-  // leave, and the list goes on from it.
-  const again = pages ? pages.findIndex((p, n) => n > 0 && p.reset) : -1;
   useEffect(() => {
-    const restart = pages?.[again];
-    if (again > 0 && restart) client.setQueryData(inboxKeys.list(lane, section), { pages: [restart], pageParams: [null] });
-  }, [again, pages, client, lane, section]);
+    const restart = resetAt > 0 ? pages?.[resetAt] : undefined;
+    if (resetAt > 0 && restart) {
+      client.setQueryData(inboxKeys.list(lane, section), {
+        pages: pages!.slice(resetAt),
+        pageParams: [null, ...(read.data?.pageParams.slice(resetAt + 1) ?? [])],
+      });
+    }
+  }, [resetAt, pages, read.data?.pageParams, client, lane, section]);
+
   // Triaged here with its write pending, by the version the person saw: out of view until it settles (or Undo).
   const [pending, setPending] = useState<ReadonlyMap<string, Pending>>(new Map());
-  const [at, setAt] = useState<string | null>(null);
-  const [last, setLast] = useState(0);
-  const [held, setHeld] = useState<InboxItem | null>(null);
+  const [cursor, setCursor] = useState<{ at: string | null; held: InboxItem | null; last: number }>({
+    at: null,
+    held: null,
+    last: 0,
+  });
+  const viewKey = `${lane}:${section}`;
+  // Freeze the deck order during active triage so background rereads never jump "3 of 41" to "17 of 41" under the
+  // person. Unfreeze automatically when initial Decide scoring finishes (`scoring: true -> false`), on view change,
+  // or on explicit Re-prioritize / Re-sort.
+  const [order, setOrder] = useState<{ view: string; refs: string[]; wasScoring: boolean }>({
+    view: viewKey,
+    refs: [],
+    wasScoring: false,
+  });
+
   // Each item once: pages read across a move of the order may both hold it.
   const loaded = useMemo(() => {
     const seen = new Set<string>();
-    return (pages ?? []).flatMap((p) => p.items).filter((i) => !seen.has(i.item_ref) && !!seen.add(i.item_ref));
-  }, [pages]);
-  const listed = useMemo(() => visible(loaded, pending, section), [loaded, pending, section]);
+    return activePages.flatMap((p) => p.items).filter((i) => !seen.has(i.item_ref) && !!seen.add(i.item_ref));
+  }, [activePages]);
+
+  const scoringFinished = order.view === viewKey && order.wasScoring && !first?.scoring;
+  const { ordered, orderChanged } = useMemo(() => {
+    if (order.view !== viewKey || order.refs.length === 0 || scoringFinished) {
+      return { ordered: loaded, orderChanged: false };
+    }
+    const byRef = new Map(loaded.map((i) => [i.item_ref, i]));
+    const out: InboxItem[] = [];
+    const placed = new Set<string>();
+    for (const ref of order.refs) {
+      const it = byRef.get(ref);
+      if (it) {
+        out.push(it);
+        placed.add(ref);
+      }
+    }
+    for (const it of loaded) {
+      if (!placed.has(it.item_ref)) out.push(it);
+    }
+    const changed = out.length === loaded.length && out.some((it, i) => loaded[i]?.item_ref !== it.item_ref);
+    return { ordered: out, orderChanged: changed };
+  }, [loaded, order, viewKey, scoringFinished]);
+
+  const listed = useMemo(() => visible(ordered, pending, section), [ordered, pending, section]);
   // The card on screen stays on screen when the Inbox is read again (answers about other items landed and moved them):
-  // `at` names it from its first draw. Moved past the pages loaded, it is kept where it was while the list may still
-  // hold it; it goes when the whole list is read without it, its thread is lost, or it is triaged, and the card that
-  // took its place shows.
+  // `cursor.at` names it from its first draw. Moved past the pages loaded, it is kept where it was while the list may
+  // still hold it; it goes when the whole list is read without it, its thread is lost, or it is triaged, and the card
+  // that took its place shows.
+  const { at, held, last } = cursor;
   const keep =
     !!held &&
     held.item_ref === at &&
@@ -114,23 +171,54 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
   const found = items.findIndex((i) => i.item_ref === at);
   const index = found >= 0 ? found : Math.min(last, Math.max(0, items.length - 1));
   const current = items[index];
-  if (current && current.item_ref !== at) setAt(current.item_ref);
-  if (current && current !== held) setHeld(current);
-  if (index !== last) setLast(index);
+
+  // Keep frozen order and cursor synced only when refs, scoring state, or active item ref/version actually change
+  // (never firing on object-identity churn from identical refetches).
+  const isScoring = !!first?.scoring;
+  const nextOrderRefs = (() => {
+    if (order.view !== viewKey || order.refs.length === 0 || scoringFinished) return loaded.map((i) => i.item_ref);
+    const inLoaded = new Set(loaded.map((i) => i.item_ref));
+    const kept = order.refs.filter((r) => inLoaded.has(r));
+    const keptSet = new Set(kept);
+    return [...kept, ...loaded.filter((i) => !keptSet.has(i.item_ref)).map((i) => i.item_ref)];
+  })();
+  const orderSame =
+    order.view === viewKey &&
+    order.wasScoring === isScoring &&
+    order.refs.length === nextOrderRefs.length &&
+    order.refs.every((r, idx) => r === nextOrderRefs[idx]);
+  if (!orderSame) setOrder({ view: viewKey, refs: nextOrderRefs, wasScoring: isScoring });
+
+  const nextAt = current ? current.item_ref : cursor.at;
+  const nextHeld = current ?? cursor.held;
+  const sameHeld =
+    cursor.held === nextHeld ||
+    (!!cursor.held && !!nextHeld && cursor.held.item_ref === nextHeld.item_ref && cursor.held.item_version === nextHeld.item_version);
+  if (cursor.at !== nextAt || cursor.last !== index || !sameHeld) {
+    setCursor({ at: nextAt, held: nextHeld, last: index });
+  }
+
+  const setAt = (next: string | null) => setCursor((prev) => (prev.at === next ? prev : { ...prev, at: next }));
   const restart = () => {
-    setAt(null);
-    setLast(0);
+    setCursor({ at: null, held: null, last: 0 });
+    setOrder({ view: viewKey, refs: [], wasScoring: false });
+    setExternalFill(null);
+  };
+  const acceptNewOrder = () => {
+    setOrder((prev) => ({ ...prev, refs: [], wasScoring: false }));
   };
   // the whole feed again, from a narrowed view
   const everything = () => {
     setLane('all');
     setSection('main');
     setEveryThread(false);
+    setPassOpenFor(null);
     restart();
   };
-  const showSnoozed = (on: boolean) => {
-    setSection(on ? 'snoozed' : 'main');
+  const showSection = (next: Extract<Section, 'main' | 'snoozed' | 'passed'>) => {
+    setSection(next);
     setEveryThread(false);
+    setPassOpenFor(null);
     restart();
   };
   const commits = useCommits();
@@ -143,6 +231,7 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
   // each held card's place, by its version: the card that took it, so an Undo opens it again only while the person
   // is still there
   const tookPlace = useRef(new Map<string, string | null>());
+  const batchTook = useRef(new Map<string, { focusRef: string; next: string | null }>());
   const triage: Triage = {
     commits,
     hold: (item, kind) => {
@@ -150,9 +239,26 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
       const key = pendingKey(item);
       setPending((m) => new Map(m).set(key, kind));
       // the next card shows in its place, unless the person already moved on from it (a reply that lands late)
-      if (!on || pendingKey(on) !== key || (view === 'snoozed' && kind === 'snooze')) return;
+      if (!on || pendingKey(on) !== key || (view === 'snoozed' && kind === 'snooze') || (view === 'passed' && kind === 'pass')) return;
       const next = now[now.indexOf(on) + 1]?.item_ref ?? null;
       tookPlace.current.set(key, next);
+      setAt(next);
+    },
+    holdMany: (batch, kind) => {
+      if (!batch.length) return;
+      const { items: now, current: on, section: view } = live.current;
+      const keysToHold = new Set(batch.map((i) => pendingKey(i)));
+      setPending((m) => {
+        const nextMap = new Map(m);
+        for (const k of keysToHold) nextMap.set(k, kind);
+        return nextMap;
+      });
+      if (!on || !keysToHold.has(pendingKey(on)) || (view === 'snoozed' && kind === 'snooze') || (view === 'passed' && kind === 'pass')) return;
+      const onIdx = now.indexOf(on);
+      const surviving = now.slice(onIdx + 1).find((i) => !keysToHold.has(pendingKey(i))) ?? null;
+      const next = surviving?.item_ref ?? null;
+      const groupKey = [...keysToHold].join('|');
+      batchTook.current.set(groupKey, { focusRef: on.item_ref, next });
       setAt(next);
     },
     release: (item, focus = false) => {
@@ -168,6 +274,28 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
       if (!focus || took === undefined) return;
       const on = live.current.current?.item_ref ?? null;
       if (took === null || on === took) setAt(item.item_ref);
+    },
+    releaseMany: (batch, focus = false) => {
+      if (!batch.length) return;
+      const keysToRelease = new Set(batch.map((i) => pendingKey(i)));
+      setPending((m) => {
+        const nextMap = new Map(m);
+        let changed = false;
+        for (const k of keysToRelease) {
+          if (nextMap.delete(k)) changed = true;
+        }
+        return changed ? nextMap : m;
+      });
+      const groupKey = [...keysToRelease].join('|');
+      const saved = batchTook.current.get(groupKey);
+      batchTook.current.delete(groupKey);
+      if (!focus || !saved) return;
+      const on = live.current.current?.item_ref ?? null;
+      if (saved.next === null || on === saved.next) setAt(saved.focusRef);
+    },
+    focus: (itemRef) => {
+      setOrder((prev) => (prev.refs.includes(itemRef) ? prev : { view: viewKey, refs: [], wasScoring: isScoring }));
+      setAt(itemRef);
     },
   };
   const step = (by: 1 | -1) => {
@@ -194,17 +322,21 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
     if (near && hasNextPage && !isFetchingNextPage && !isFetchNextPageError && !isRefetching && !everyThread) void fetchNextPage();
   }, [near, hasNextPage, isFetchingNextPage, isFetchNextPageError, isRefetching, fetchNextPage, everyThread]);
 
-  // The next mail cards' letters, read while the person is on this one.
-  const ahead = !everyThread && current ? items.slice(items.indexOf(current) + 1).filter((i) => i.lane === 'mail').slice(0, MAIL_AHEAD) : [];
-  const aheadKey = ahead.map((i) => i.item_ref).join(',');
+  // Warm current + next 2 + previous 1 cards across all lanes (mail, tasks, threads) so flips don't pop in.
+  const curIdx = current ? items.indexOf(current) : -1;
+  const toWarm =
+    !everyThread && curIdx >= 0
+      ? [items[curIdx], items[curIdx + 1], items[curIdx + 2], items[curIdx - 1]].filter((i): i is InboxItem => !!i)
+      : [];
+  const warmKey = toWarm.map((i) => i.item_ref).join(',');
   useEffect(() => {
     if (everyThread) return;
-    for (const i of ahead) if (i.mailbox && i.mail_thread_id) void queryClient.prefetchQuery(letterQuery(i.mailbox, i.mail_thread_id));
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- the refs say which cards; the array is new each draw
-  }, [aheadKey, everyThread]);
+    for (const i of toWarm) prefetchCard(i, client);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- warmKey names the exact cards; the array is new each draw
+  }, [warmKey, everyThread, client]);
 
-  // A card changed by a pointer fades in; one changed by the keys snaps (a key pressed many times a day has no motion).
-  const by = useRef<'keys' | 'pointer'>('keys');
+  // A card changed by a pointer click fades in; keyboard and completed swipe changes stay instant; scroll always resets to top.
+  const by = useRef<'keys' | 'pointer' | 'swipe'>('keys');
   const deck = useRef<HTMLDivElement>(null);
   const shown = current?.item_ref;
   const was = useRef(shown);
@@ -212,15 +344,26 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
     if (was.current === shown) return;
     const prev = was.current;
     was.current = shown;
+    if (deck.current) deck.current.scrollTop = 0;
+    const input = by.current;
+    by.current = 'keys';
     const card = deck.current?.querySelector<HTMLElement>('.ibx-card');
-    if (!prev || !card || by.current !== 'pointer' || motionLevel() === 'off' || typeof card.animate !== 'function') return;
+    if (!prev || !card || input !== 'pointer' || motionLevel() === 'off' || typeof card.animate !== 'function') return;
     card.animate([{ opacity: 0.35 }, { opacity: 1 }], { duration: 160, easing: 'cubic-bezier(.23,1,.32,1)' });
   }, [shown]);
 
+  const activeSegment: 'source' | 'team' =
+    current && current.side && segmentState.ref === current.item_ref ? segmentState.value : 'source';
+  const setSegment = (next: 'source' | 'team') => {
+    if (current) setSegmentState({ ref: current.item_ref, value: next });
+  };
+  const passOpen = !!current && passOpenFor === current.item_ref;
+  const setPassOpen = (open: boolean) => setPassOpenFor(open && current ? current.item_ref : null);
+
   // the key handler reads the newest card and handlers, kept after each draw
-  const keys = useRef({ current, step, triage, everyThread });
+  const keys = useRef({ current, step, triage, everyThread, section, activeSegment, setSegment, setPassOpen });
   useEffect(() => {
-    keys.current = { current, step, triage, everyThread };
+    keys.current = { current, step, triage, everyThread, section, activeSegment, setSegment, setPassOpen };
   });
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -229,23 +372,42 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
       if (hasOpenModal(null, OPEN_DIALOG_SELECTOR)) return;
       // the Inbox under a card or a sheet (a phone's, its page inert) is out of reach of the keys too
       if (!deck.current || deck.current.closest('[inert]')) return;
-      const { current: item, step: go, triage: t } = keys.current;
+      const { current: item, step: go, triage: t, section: sec, activeSegment: seg, setSegment: switchSeg, setPassOpen: openPass } = keys.current;
       const k = e.key;
       by.current = 'keys';
       if (k === 'j') go(1);
       else if (k === 'k') go(-1);
       else if (k === 'h') setHiddenOpen(true);
-      else if (!item) return;
-      else if (/^[1-3]$/.test(k)) {
+      else if (k === 'z') {
+        if (e.repeat || !t.commits.undoLast()) return;
+      } else if (!item) return;
+      else if (k === 'p' && sec !== 'snoozed') {
+        if (e.repeat) return;
+        openPass(true);
+      } else if (k === 't' && item.side) {
+        if (e.repeat) return;
+        switchSeg(seg === 'team' ? 'source' : 'team');
+      } else if (/^[1-3]$/.test(k)) {
         // a key held down presses the answer once
         if (e.repeat) return;
         // the card's answers, in left-to-right order in the footer slot
         const chip = deck.current?.querySelectorAll<HTMLButtonElement>('.ibx-slot .an-row.is-slotted button')[Number(k) - 1];
-        if (!chip || chip.disabled) return;
-        chip.click();
-      } else if ((k === 'e' || k === 'E') && item.lane !== 'tasks') markRead(t, item, k === 'E' && item.lane === 'mail');
-      else if (k === 's' && (item.lane !== 'tasks' || item.snoozable)) void snooze(t, item, snoozeTimes()[1]!.until);
-      else if (k === 'r') document.querySelector<HTMLElement>('.ibx-foot textarea')?.focus();
+        if (chip && !chip.disabled) {
+          chip.click();
+        } else if (k === '1') {
+          const draftBtn = mainRef.current?.querySelector<HTMLButtonElement>('.ibx-foot button[data-draft-send="1"]');
+          if (!draftBtn || draftBtn.disabled) return;
+          draftBtn.click();
+        } else {
+          return;
+        }
+      } else if ((k === 'e' || k === 'E') && item.lane !== 'tasks') {
+        if (e.repeat) return;
+        markRead(t, item, k === 'E' && item.lane === 'mail');
+      } else if (k === 's' && (item.lane !== 'tasks' || item.snoozable)) {
+        if (e.repeat) return;
+        void snooze(t, item, snoozeTimes()[1]!.until);
+      } else if (k === 'r') document.querySelector<HTMLElement>('.ibx-foot textarea')?.focus();
       else return;
       e.preventDefault();
     };
@@ -274,119 +436,289 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
       });
   };
   const onRulesSaved = (kind: 'saved' | 'reverted') => {
+    latestRules.current = null;
     setReorgPrompt(kind);
+  };
+  const teachRule = (item: InboxItem, kind: 'show' | 'hide'): Promise<void> => {
+    const line = ruleCueForItem(item, kind);
+    const run = teachQueue.current.then(async () => {
+      try {
+        let currentText: string;
+        const readSeq = rulesRead?.read_seq ?? 0;
+        if (latestRules.current && latestRules.current.seq >= readSeq) {
+          currentText = latestRules.current.text;
+        } else if (rulesRead !== undefined) {
+          currentText = rulesRead.rules ?? '';
+        } else {
+          // When Inbox pages aren't loaded (e.g. All threads view), read server rules first so we never wipe them.
+          const fresh = await readRules();
+          currentText = fresh.rules ?? '';
+        }
+        const next = appendRuleLine(currentText, kind === 'show' ? 'prioritize' : 'hide', line);
+        if (next === currentText) {
+          toast({ text: 'Already in your Inbox filters' });
+          return;
+        }
+        if (next.length > RULES_MAX) {
+          toast({ text: 'Inbox filters are at their 4,000-character limit', kind: 'failed' });
+          return;
+        }
+        const saved = await saveRules(next, { reread: false });
+        latestRules.current = { text: saved.rules, seq: saved.after_read };
+        setReorgPrompt('saved');
+        toast({ text: kind === 'show' ? 'Added to Prioritize filters' : 'Added to Hide filters' });
+      } catch (e) {
+        toast(refusalFor(e, "Couldn't save filter"));
+      }
+    });
+    teachQueue.current = run.catch(() => undefined);
+    return run;
+  };
+  const useInEmail = (text: string) => {
+    if (!current || current.lane !== 'mail') return;
+    setExternalFill({ key: current.item_ref, id: ++fillSeq.current, text });
+    setSegment('source');
+  };
+  const toggleRail = () => {
+    setRailOpen((prev) => {
+      const next = !prev;
+      writePref('inbox.queue.rail', next);
+      return next;
+    });
+  };
+  const openQueueFromPager = () => {
+    const wideDesktop = !cards && typeof window !== 'undefined' && !!window.matchMedia?.('(min-width: 1024px)').matches;
+    if (wideDesktop) toggleRail();
+    else setQueueOpen(true);
+  };
+  const selectFromQueue = (itemRef: string) => {
+    by.current = 'pointer';
+    setAt(itemRef);
+    setQueueOpen(false);
+  };
+  const changeLane = (next: Lane) => {
+    setLane(next);
+    setEveryThread(false);
+    setPassOpenFor(null);
+    restart();
   };
   const counts = first?.counts;
   const left = leftCount(counts?.main ?? 0, loaded, pending, section);
   const of = Math.max(section === 'main' ? left : 0, items.length);
   // on a computer the box replies under the sheet's row; on a phone it is the bar's box at the foot
   const cards = useCards();
-  const reply = !everyThread && <ReplyBar item={pages ? current : undefined} onSent={replied} />;
+  const reply = !everyThread && (
+    <ReplyBar
+      item={pages ? current : undefined}
+      segment={activeSegment}
+      externalFill={externalFill}
+      onExternalFillConsumed={(id) => setExternalFill((prev) => (prev?.id === id ? null : prev))}
+      onSent={replied}
+    />
+  );
+  const showDesktopRail = railOpen && !cards && !everyThread;
+  const queueNode = (
+    <InboxList
+      items={items}
+      currentRef={current?.item_ref ?? null}
+      section={section}
+      lane={lane}
+      passedCount={counts?.passed ?? 0}
+      loading={!pages && read.isPending}
+      hasMore={hasNextPage}
+      loadingMore={isFetchingNextPage}
+      onSelect={selectFromQueue}
+      onLaneChange={changeLane}
+      onSectionChange={(next) => {
+        showSection(next);
+        setQueueOpen(false);
+      }}
+      onLoadMore={() => void fetchNextPage()}
+      onBulkArchive={(picked) => {
+        if (bulkArchiveMail(triage, picked)) setQueueOpen(false);
+      }}
+    />
+  );
   const status = first ? MAIL_STATUS[first.mail_status] : undefined;
-  const view = everyThread ? 'All threads' : section === 'snoozed' ? 'Snoozed' : lane !== 'all' ? LANE_VIEW[lane] : null;
+  const view = everyThread
+    ? 'All threads'
+    : section === 'snoozed'
+      ? 'Snoozed'
+      : section === 'passed'
+        ? 'With others'
+        : lane !== 'all'
+          ? LANE_VIEW[lane]
+          : null;
+  const hasBanner = !!(view || (reorgPrompt && !everyThread) || first?.scoring || reprioritizing || status || first?.ranked_by === 'rules_off' || (orderChanged && !everyThread));
   return (
-    <main className="pane page ibx" aria-labelledby="ibx-h" onPointerDownCapture={() => (by.current = 'pointer')}>
-      <header className="ibx-top">
-        <h1 id="ibx-h">Inbox</h1>
-        <IconButton icon="rules" label="Inbox rules" quiet onClick={() => setRulesOpen(true)} />
-        {current && !everyThread && (
-          <span className="ibx-pager">
-            <IconButton icon="chevron" label="Back" size="sm" quiet className="ibx-back" disabled={index <= 0} onClick={() => step(-1)} />
-            <span aria-live="polite">
-              {index + 1} of {of}
-            </span>
-            <IconButton icon="chevron" label="Next" size="sm" quiet disabled={index >= items.length - 1} onClick={() => step(1)} />
-          </span>
-        )}
-        <span className="grow" />
-        {!everyThread && lane === 'all' && <Sources onChanged={restart} />}
-        <Drop trigger={<IconButton icon="more" label="More" quiet />} side="bottom" align="end">
-          <MenuItem label="Snoozed" icon="clock" on={section === 'snoozed'} onSelect={() => showSnoozed(section !== 'snoozed')} />
-          <MenuItem label="Hidden" icon="filter" meta={counts?.hidden ? countText(counts.hidden, !!counts.capped) : undefined} onSelect={() => setHiddenOpen(true)} />
-          <MenuItem
-            label="All threads"
-            icon="threads"
-            on={everyThread}
-            onSelect={() => {
-              setEveryThread(!everyThread);
-              restart();
-            }}
-          />
-        </Drop>
-        <FrameButtons />
-      </header>
-      {view && (
-        <p className="ibx-view" role="status">
-          {view}
-          <Button variant="quiet" onClick={everything}>
-            Show all
-          </Button>
-        </p>
-      )}
-      {reorgPrompt && !everyThread && (
-        <div className="ibx-reorg" role="status">
-          <span>{reorgPrompt === 'reverted' ? 'Rules reverted.' : 'Rules saved.'} Re-prioritize?</span>
-          <span className="ibx-reorg-acts">
-            <Button busy={reprioritizing} onClick={reprioritize}>
-              Re-prioritize
-            </Button>
-            <IconButton icon="close" label="Not now" size="sm" quiet onClick={() => setReorgPrompt(null)} />
-          </span>
-        </div>
-      )}
-      {(first?.scoring || reprioritizing) && (
-        <p className="ibx-status" role="status">
-          Sorting by your rules
-        </p>
-      )}
-      {status && (
-        <p className="ibx-status" role="status">
-          {status}
-        </p>
-      )}
-      {first?.ranked_by === 'rules_off' && (
-        <p className="ibx-status" role="status">
-          Your Rules are paused: Decide is off or at its monthly limit, so nothing is hidden.
-        </p>
-      )}
-      <div className="ibx-main" ref={deck}>
-        {/* the cards as last read, while they are there: the deck and the box under it show the same card, though a read
-            again failed */}
-        {everyThread ? (
-          <Suspense fallback={<SkeletonRows label="Loading your threads" />}>
-            <MenuThreads asks={asksOf(catchUp).threads} />
-          </Suspense>
-        ) : !pages && read.isPending ? (
-          <SkeletonRows label="Loading your Inbox" />
-        ) : !pages ? (
-          <p className="ibx-status" role="alert">
-            Your Inbox didn't load. <Button variant="quiet" onClick={() => void read.refetch()}>Try again</Button>
-          </p>
-        ) : (
+    <main ref={mainRef} className="pane page pk ibx" aria-label="Inbox" onPointerDownCapture={() => (by.current = 'pointer')}>
+      <PageHead
+        title="Inbox"
+        path="/inbox"
+        after={
           <>
-            <InboxDeck items={items} current={current} triage={triage} onStep={step} section={section} reply={cards ? undefined : reply} />
-            {isFetchNextPageError && (
-              <p className="ibx-status ibx-more" role="status">
-                Couldn't load more ·{' '}
-                <Button variant="quiet" onClick={() => void fetchNextPage()}>
-                  Retry
-                </Button>
-              </p>
+            <IconButton icon="rules" label="Inbox filters" quiet onClick={() => setRulesOpen(true)} />
+            {!everyThread && !cards && (
+              <IconButton
+                icon="list"
+                label={railOpen ? 'Hide queue' : 'Show queue'}
+                quiet
+                className="ibx-rail-toggle"
+                aria-pressed={railOpen}
+                onClick={toggleRail}
+              />
+            )}
+            {current && !everyThread && (
+              <span className="ibx-pager">
+                <IconButton icon="chevron" label="Back" size="sm" quiet className="ibx-back" disabled={index <= 0} onClick={() => step(-1)} />
+                <button
+                  type="button"
+                  className="ibx-pager-btn"
+                  aria-label="Open queue"
+                  onClick={openQueueFromPager}
+                >
+                  <span aria-live="polite">
+                    {index + 1} of {of}
+                  </span>
+                </button>
+                <IconButton icon="chevron" label="Next" size="sm" quiet disabled={index >= items.length - 1} onClick={() => step(1)} />
+              </span>
             )}
           </>
+        }
+        actions={!everyThread && lane === 'all' ? <Sources onChanged={acceptNewOrder} /> : undefined}
+        more={
+          <Drop trigger={<IconButton icon="more" label="More" quiet />} side="bottom" align="end">
+            <MenuItem
+              label="With others"
+              icon="person"
+              on={section === 'passed'}
+              meta={counts?.passed ? countText(counts.passed, false) : undefined}
+              onSelect={() => showSection(section === 'passed' ? 'main' : 'passed')}
+            />
+            <MenuItem label="Snoozed" icon="clock" on={section === 'snoozed'} onSelect={() => showSection(section === 'snoozed' ? 'main' : 'snoozed')} />
+            <MenuItem label="Hidden" icon="filter" meta={counts?.hidden ? countText(counts.hidden, !!counts.capped) : undefined} onSelect={() => setHiddenOpen(true)} />
+            <MenuItem
+              label="All threads"
+              icon="threads"
+              on={everyThread}
+              onSelect={() => {
+                setEveryThread(!everyThread);
+                restart();
+              }}
+            />
+          </Drop>
+        }
+      />
+      <div className={hasBanner ? 'ibx-rail' : 'ibx-rail is-empty'}>
+        {view && (
+          <p className="ibx-view" role="status">
+            {view}
+            <Button variant="quiet" onClick={everything}>
+              Show all
+            </Button>
+          </p>
+        )}
+        {reorgPrompt && !everyThread && (
+          <div className="ibx-reorg" role="status">
+            <span>{reorgPrompt === 'reverted' ? 'Filters reverted.' : 'Filters saved.'} Re-prioritize?</span>
+            <span className="ibx-reorg-acts">
+              <Button busy={reprioritizing} onClick={reprioritize}>
+                Re-prioritize
+              </Button>
+              <IconButton icon="close" label="Not now" size="sm" quiet onClick={() => setReorgPrompt(null)} />
+            </span>
+          </div>
+        )}
+        {(first?.scoring || reprioritizing) && (
+          <p className="ibx-status" role="status">
+            Sorting by your rules
+          </p>
+        )}
+        {status && (
+          <p className="ibx-status" role="status">
+            {status}
+          </p>
+        )}
+        {first?.ranked_by === 'rules_off' && (
+          <p className="ibx-status" role="status">
+            Your filters are paused: Decide is off or at its monthly limit, so nothing is hidden.
+          </p>
+        )}
+        {!view && !reorgPrompt && !first?.scoring && !reprioritizing && !status && first?.ranked_by !== 'rules_off' && orderChanged && !everyThread && (
+          <p className="ibx-status ibx-order-note">
+            Order updated{' '}
+            <Button variant="quiet" onClick={acceptNewOrder}>
+              Re-sort
+            </Button>
+          </p>
         )}
       </div>
+      <div className={showDesktopRail ? 'ibx-shell has-rail' : 'ibx-shell'}>
+        {showDesktopRail && <div className="ibx-rail-slot">{queueNode}</div>}
+        <div className="ibx-main" data-scroll ref={deck}>
+          {/* the cards as last read, while they are there: the deck and the box under it show the same card, though a read
+              again failed */}
+          {everyThread ? (
+            <Suspense fallback={<SkeletonRows label="Loading your threads" />}>
+              <MenuThreads asks={asksOf(catchUp).threads} />
+            </Suspense>
+          ) : !pages && read.isPending ? (
+            <SkeletonRows label="Loading your Inbox" />
+          ) : !pages ? (
+            <p className="ibx-status" role="alert">
+              Your Inbox didn't load. <Button variant="quiet" onClick={() => void read.refetch()}>Try again</Button>
+            </p>
+          ) : (
+            <>
+              <InboxDeck
+                items={items}
+                current={current}
+                triage={triage}
+                onStep={step}
+                section={section}
+                segment={activeSegment}
+                onSegmentChange={setSegment}
+                passOpen={passOpen}
+                onPassOpenChange={setPassOpen}
+                onUseInEmail={useInEmail}
+                onTeachHide={section === 'main' ? (it) => void teachRule(it, 'hide') : undefined}
+                reply={cards ? undefined : reply}
+                onSwipeCommit={() => (by.current = 'swipe')}
+              />
+              {isFetchNextPageError && (
+                <p className="ibx-status ibx-more" role="status">
+                  Couldn't load more ·{' '}
+                  <Button variant="quiet" onClick={() => void fetchNextPage()}>
+                    Retry
+                  </Button>
+                </p>
+              )}
+            </>
+          )}
+        </div>
+      </div>
       {cards && reply}
+      <Dialog open={queueOpen} onOpenChange={setQueueOpen} title="Queue" className="ibx-q-dialog">
+        {queueNode}
+      </Dialog>
       <RulesSheet
         open={rulesOpen}
-        onOpenChange={setRulesOpen}
+        onOpenChange={(open) => {
+          if (!open) latestRules.current = null;
+          setRulesOpen(open);
+        }}
         rules={rulesRead?.rules ?? ''}
         previous={rulesRead?.previous_rules ?? null}
         canRevert={!!rulesRead?.can_revert}
         readSeq={rulesRead?.read_seq ?? 0}
         onSaved={everyThread ? undefined : onRulesSaved}
       />
-      <HiddenDrawer open={hiddenOpen} onOpenChange={setHiddenOpen} />
+      <HiddenDrawer
+        open={hiddenOpen}
+        onOpenChange={setHiddenOpen}
+        onTeachShow={(it) => teachRule(it, 'show')}
+      />
     </main>
   );
 }

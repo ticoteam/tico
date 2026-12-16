@@ -32,7 +32,8 @@ from . import runs
 log = logging.getLogger(__name__)
 
 WORKERS = 4
-SWEEP = 5.0  # seconds a worker sleeps without a ring
+SWEEP = 5.0  # seconds a worker sleeps when work is active without a ring
+IDLE_SWEEP = 60.0  # seconds a worker sleeps when no sends are queued or in flight (ring() wakes immediately)
 PER_HOST = 2  # sends in flight to one host at once
 STALE = 120  # seconds a `sending` row may sit before it returns to `ready`
 RETRY_AFTER = (5, 300, 1800, 7200, 18000, 36000, 36000)  # seconds after the 1st, 2nd... failed attempt
@@ -117,16 +118,35 @@ def stop():
     _workers.stop()
 
 
+def next_due(store, *, rehearsal=False):
+    """Seconds until the next due send or stale-claim recovery, or None when the queue is completely empty."""
+    with store.read() as c:
+        if rehearsal:
+            at = c.execute("SELECT min(next_attempt_at) FROM webhook_sends WHERE state='ready'").fetchone()[0]
+        else:
+            at = c.execute(
+                "SELECT min(s.next_attempt_at) FROM webhook_sends s JOIN webhooks w ON w.id=s.webhook_id "
+                "WHERE s.state='ready' AND w.deleted_at IS NULL AND w.enabled=1"
+            ).fetchone()[0]
+        in_flight = c.execute("SELECT 1 FROM webhook_sends WHERE state='sending' LIMIT 1").fetchone() is not None
+    when = H.parse_ts(at) if at else None
+    wait = None if when is None else max(0.0, when.timestamp() - _now())
+    if in_flight:
+        return 30.0 if wait is None else min(wait, 30.0)
+    return wait
+
+
 def _loop(store, vault, rehearsal, transport, halt):
     while not halt.is_set():
         seen = BELL.rung
         try:
             worked = step(store, vault, rehearsal=rehearsal, transport=transport)
+            due = None if worked else next_due(store, rehearsal=rehearsal)
         except Exception:
             log.exception("webhook delivery step failed")
-            worked = False
+            worked, due = False, None
         if not worked:
-            BELL.wait(seen, SWEEP)
+            BELL.wait(seen, IDLE_SWEEP if due is None else min(IDLE_SWEEP, max(0.05, due)))
 
 
 def step(store, vault, *, rehearsal=False, transport=None, now=None):

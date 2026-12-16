@@ -26,9 +26,12 @@ own Assistant: personal mail's senders and subjects taint an Assistant turn that
 """
 
 import base64
+from collections import OrderedDict
 import dataclasses
 import json
 import math
+import threading
+import time
 from datetime import datetime, timezone
 from email.utils import parseaddr
 from typing import Any, cast
@@ -56,7 +59,7 @@ SOURCES_PREF = "inbox.sources"
 SOURCE_MODES = ("all", "mentions", "off")
 RULES_MAX = 4000
 LINE_MAX = 240
-SECTIONS = ("main", "hidden", "snoozed")
+SECTIONS = ("main", "hidden", "snoozed", "passed")
 LANE_FILTERS = ("all", "tasks", "threads", "mail")
 MAIL_STATUSES = ("ok", "unconfigured", "refused", "unavailable")
 # High-confidence Hide auto-clear threshold (stricter than rank_.HIDE_AT = 0.70): reversibly archives Mail in Gmail
@@ -83,7 +86,7 @@ def _waits(c: Any, auth: Any, who: Any, count_only: bool) -> list[dict[str, Any]
     return [w for row in rows for w in views.needs_waits(row)]
 
 
-def _holds(c: Any, auth: Any, who: Any) -> list[dict[str, Any]]:
+def _holds(c: Any, auth: Any, who: Any, *, count_only: bool = False) -> list[dict[str, Any]]:
     """The writes held for the person, each with where it is reviewed (`href`): the thread it would land in when they
     read it, else its task, else the company's rules, where holds are listed. A hold has no thread here, so its author,
     a person or a bot, is named only to someone who may see them (`_hold_author`), or not at all."""
@@ -91,25 +94,92 @@ def _holds(c: Any, auth: Any, who: Any) -> list[dict[str, Any]]:
 
     v = threads.viewer(auth, who)
     holds = org_rule_check.held_messages(c, v, HOLDS_SHOWN)
-    known = teammate_access.Known(c, who, auth) if holds else None
+    if not holds:
+        return []
+    hold_ids = [str(h["id"]) for h in holds]
+    meta = {
+        str(row["id"]): dict(row)
+        for row in c.execute(
+            "SELECT h.id, h.task_id, "
+            "CASE WHEN h.operation IN ('threads','threads_edit') THEN json_extract(h.payload,'$.replay.thread_id') END AS thread_id, "
+            "CASE WHEN h.operation IN ('threads','threads_edit') THEN json_extract(h.payload,'$.replay.message_id') END AS message_id, "
+            "t.status AS task_status "
+            "FROM org_rule_holds h LEFT JOIN tasks t ON t.id=h.task_id "
+            "WHERE h.id IN (SELECT value FROM json_each(?))",
+            (json.dumps(hold_ids),),
+        )
+    }
+    msg_ids = [str(row["message_id"]) for row in meta.values() if row.get("message_id") and not row.get("thread_id")]
+    stored_msgs = H.prime_messages(c, msg_ids) if msg_ids else {}
+    raw_places: dict[str, str] = {}
+    for hid, row in meta.items():
+        place = row.get("thread_id") or (
+            (stored_msgs.get(row["message_id"]) or {}).get("conversation_id") if row.get("message_id") else None
+        )
+        if place:
+            raw_places[hid] = str(place)
+    distinct_places = sorted(set(raw_places.values()))
+    readable_places: set[str] = set()
+    place_status: dict[str, str | None] = {}
+    if distinct_places:
+        from . import task_privacy
+
+        task_privacy.prime_rooms(c, distinct_places)
+        threads.prime_members(c, v, distinct_places)
+        readable_places = {pid for pid in distinct_places if threads.readable(c, v, pid)}
+        if readable_places:
+            place_status = {
+                str(r["id"]): r["place_status"]
+                for r in c.execute(
+                    "SELECT cv.id, pt.status AS place_status FROM conversations cv "
+                    "LEFT JOIN conversations r ON r.id=cv.root_id "
+                    "LEFT JOIN tasks pt ON pt.id=COALESCE(cv.task_id, r.task_id) "
+                    "WHERE cv.id IN (SELECT value FROM json_each(?))",
+                    (json.dumps(sorted(readable_places)),),
+                )
+            }
+    known = None if count_only else teammate_access.Known(c, who, auth)
     out = []
     for h in holds:
-        place = org_rule_check.held_thread(c, v, h["id"])
-        row = c.execute(
-            "SELECT h.task_id, t.status AS task_status, pt.status AS place_status "
-            "FROM org_rule_holds h "
-            "LEFT JOIN tasks t ON t.id=h.task_id "
-            "LEFT JOIN conversations cv ON cv.id=? "
-            "LEFT JOIN conversations r ON r.id=cv.root_id "
-            "LEFT JOIN tasks pt ON pt.id=COALESCE(cv.task_id, r.task_id) "
-            "WHERE h.id=?",
-            (place, h["id"]),
-        ).fetchone()
-        if row and (row["task_status"] == "closed" or row["place_status"] == "closed"):
+        hid = str(h["id"])
+        row = meta.get(hid)
+        place = raw_places.get(hid)
+        if place not in readable_places:
+            place = None
+        if row and (row["task_status"] == "closed" or (place and place_status.get(place) == "closed")):
             continue
         task = row["task_id"] if row else None
         href = f"/threads/{place}" if place else f"/task/{task}" if task else "/rules"
-        out.append({**dict(h), "href": href, "author": _hold_author(known, h["author"])})
+        out.append({**dict(h), "href": href, "author": None if count_only else _hold_author(known, h["author"])})
+    return out
+
+
+def _actor_names(c: Any, actors: set[str]) -> dict[str, str]:
+    """Batch-resolve actor display names as `H.actor_name` formats them, reading humans/bots once per snapshot."""
+    if not actors:
+        return {}
+    out: dict[str, str] = {}
+    bots_by_id: dict[str, dict[str, Any]] | None = None
+    humans_by_id: dict[str, dict[str, Any]] | None = None
+    for actor in actors:
+        if actor == H.TICO_ACTOR:
+            out[actor] = "Tico"
+            continue
+        if H.actor_kind(actor) == "integration":
+            out[actor] = str(H.actor_name(c, actor))
+            continue
+        key = H.actor_id(actor)
+        if not actor.startswith("human:"):
+            if bots_by_id is None:
+                bots_by_id = {str(b["id"]): b for b in H.bots(c)}
+            row = bots_by_id.get(key)
+            if row:
+                out[actor] = str(row.get("display_name") or row.get("slug") or key)
+                continue
+        if humans_by_id is None:
+            humans_by_id = {str(h["id"]): h for h in H.humans(c)}
+        hrow = humans_by_id.get(key)
+        out[actor] = str((hrow or {}).get("name") or key)
     return out
 
 
@@ -130,12 +200,49 @@ HOLD_LINES = {
 
 def tasks_lane(c: Any, auth: Any, who: Any, count_only: bool = False) -> list[dict[str, Any]]:
     """The Tasks lane's items, oldest first (each with its Needs-you `snoozed_until` when snoozed)."""
+    waits = _waits(c, auth, who, count_only)
+    holds = _holds(c, auth, who, count_only=count_only)
+    resolved_names: dict[str, str] = {}
+    stage_names: dict[str, str] = {}
+    pipeline_names: dict[str, str] = {}
+    if not count_only:
+        actors_needed: set[str] = set()
+        stage_ids: set[str] = set()
+        pipeline_ids: set[str] = set()
+        for it in waits:
+            ask: dict[str, Any] = it.get("ask") or {}
+            sender = ask.get("asked_by") or it.get("from_id") or (it.get("bots") or [None])[0]
+            if sender:
+                actors_needed.add(str(sender))
+            task_brief: dict[str, Any] = it.get("task") or {}
+            if sid := task_brief.get("stage_id"):
+                stage_ids.add(str(sid))
+            if pid := task_brief.get("pipeline_id"):
+                pipeline_ids.add(str(pid))
+        for h in holds:
+            if h.get("author"):
+                actors_needed.add(str(h["author"]))
+        resolved_names = _actor_names(c, actors_needed)
+        if stage_ids:
+            for part in H.chunks(sorted(stage_ids)):
+                marks = ",".join("?" * len(part))
+                for row in c.execute(f"SELECT id, name FROM stages WHERE id IN ({marks})", part):
+                    if row["name"]:
+                        stage_names[str(row["id"])] = str(row["name"])
+        if pipeline_ids:
+            for part in H.chunks(sorted(pipeline_ids)):
+                marks = ",".join("?" * len(part))
+                for row in c.execute(f"SELECT id, name FROM pipelines WHERE id IN ({marks})", part):
+                    if row["name"]:
+                        pipeline_names[str(row["id"])] = str(row["name"])
     out: list[dict[str, Any]] = []
-    for it in _waits(c, auth, who, count_only):
+    for it in waits:
         task: dict[str, Any] = it.get("task") or {}
-        ask: dict[str, Any] = it.get("ask") or {}
+        ask = it.get("ask") or {}
         sender = ask.get("asked_by") or it.get("from_id") or (it.get("bots") or [None])[0]
-        from_name = str(H.actor_name(c, str(sender))) if sender else ""
+        from_name = resolved_names.get(str(sender), "") if (sender and not count_only) else ""
+        stage_name = stage_names.get(str(task.get("stage_id") or "")) if not count_only else None
+        pipeline_name = pipeline_names.get(str(task.get("pipeline_id") or "")) if not count_only else None
         out.append(
             {
                 "item_ref": _ref(it),
@@ -152,6 +259,8 @@ def tasks_lane(c: Any, auth: Any, who: Any, count_only: bool = False) -> list[di
                 "due_at": str(task.get("due_at") or ""),
                 "task_number": task.get("number"),
                 "pipeline_id": task.get("pipeline_id"),
+                **({"stage_name": _clip(stage_name, 200)} if stage_name else {}),
+                **({"pipeline_name": _clip(pipeline_name, 200)} if pipeline_name else {}),
                 "snoozable": bool(it.get("snoozable")),
                 "snoozed_until": it.get("snoozed_until"),
                 "href": it.get("href"),
@@ -159,9 +268,9 @@ def tasks_lane(c: Any, auth: Any, who: Any, count_only: bool = False) -> list[di
                 "_wait": it,
             }
         )
-    for h in _holds(c, auth, who):
+    for h in holds:
         author = h.get("author")
-        from_name = str(H.actor_name(c, str(author))) if author else ""
+        from_name = resolved_names.get(str(author), "") if (author and not count_only) else ""
         out.append(
             {
                 "item_ref": "hold:" + str(h["id"]),
@@ -225,31 +334,44 @@ def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
-def _mark(row: dict[str, Any] | None) -> rank_.Mark | None:
-    if not row:
+def _mark(row: dict[str, Any] | None, *, passed: bool = False) -> rank_.Mark | None:
+    if not row and not passed:
         return None
-    return rank_.Mark(row.get("state"), row.get("until"), row.get("at_version"), bool(row.get("pinned")))
+    if not row:
+        return rank_.Mark(passed=passed)
+    return rank_.Mark(row.get("state"), row.get("until"), row.get("at_version"), bool(row.get("pinned")), passed=passed)
 
 
 def build(
-    c: Any, auth: Any, who: Any, store: Any, *, lane: str = "all", refresh: bool = False, count_only: bool = False
+    c: Any,
+    auth: Any,
+    who: Any,
+    store: Any,
+    *,
+    lane: str = "all",
+    refresh: bool = False,
+    count_only: bool = False,
+    prefetched_mail: dict[str, Any] | None = None,
 ) -> Built:
     """The person's Inbox (`lane` one lane or all). `count_only` reads no more than sections need."""
-    from . import channel_hooks, inbox_marks, inbox_threads, stage_order
+    from . import channel_hooks, inbox_marks, inbox_pass, inbox_threads, stage_order
 
     me = str(who.actor)
     out = Built()
     held = inbox_marks.marks(c, me)
+    owner_links = inbox_pass.links_for_owner(c, me)
+    passed_thread_refs = inbox_pass.active_passed_thread_refs(c, auth, who, owner_links)
     now = out.now
 
     def marked(root: str, version: str, mention: bool) -> str | None:
         """The section the person's mark puts a thread root in now, when it takes it out of the main list."""
-        mark = _mark(held.get("thread:" + root))
+        ref = "thread:" + root
+        mark = _mark(held.get(ref), passed=ref in passed_thread_refs)
         if mark is None:
             return None
-        item = rank_.Item("thread:" + root, "threads", "", version, open_mention=mention)
+        item = rank_.Item(ref, "threads", "", version, open_mention=mention)
         found = rank_.section(item, mark, now)
-        return found if found in ("done", "snoozed") else None
+        return found if found in ("done", "snoozed", "passed") else None
 
     cards: list[dict[str, Any]] = []
     source_modes = sources_of(c, me)
@@ -263,12 +385,16 @@ def build(
             if ref.startswith("thread:") and row.get("state") == "done" and str(row.get("at_version") or "").isdigit()
         }
         found, out.partial = inbox_threads.items(
-            c, auth, who, marked, pins, source_modes=source_modes, done_versions=done_versions
+            c, auth, who, marked, pins, source_modes=source_modes, done_versions=done_versions, count_only=count_only
         )
         cards += found
     if lane in ("all", "mail"):
-        mail = channel_hooks.mail().inbox_mail(
-            c, who, demo=bool(store.settings.demo), refresh=refresh, modes=source_modes
+        mail = (
+            prefetched_mail
+            if prefetched_mail is not None
+            else channel_hooks.mail().inbox_mail(
+                c, who, demo=bool(store.settings.demo), refresh=refresh, modes=source_modes
+            )
         )
         out.mail_status = str(mail.get("status") or "unavailable")
         out.mailbox = mail.get("mailbox")
@@ -292,6 +418,12 @@ def build(
                     "direct": False,
                 }
             )
+    present_refs = {str(cd["item_ref"]) for cd in cards}
+    side_by_ref, active_passed, folded_tids = inbox_pass.enrich_owner_links(
+        c, auth, who, owner_links, present_refs, count_only=count_only
+    )
+    if folded_tids:
+        cards = [cd for cd in cards if not (cd["lane"] == "threads" and str(cd.get("thread_id") or "") in folded_tids)]
     holding = (
         {}
         if count_only
@@ -303,8 +435,11 @@ def build(
         ref = cd["item_ref"]
         if ref in by_ref:
             continue
+        if ref in side_by_ref:
+            cd["side"] = side_by_ref[ref]
         by_ref[ref] = cd
-        mark = _mark(held.get(ref))
+        is_passed = ref in active_passed
+        mark = _mark(held.get(ref), passed=is_passed)
         version = str(cd.get("item_version") or "")
         if cd["lane"] == "tasks":
             # Needs you holds a snooze only while its ask is the version snoozed (waiting_on.inbox_snoozes), so its
@@ -312,7 +447,11 @@ def build(
             version = "needs"
             until = cd.get("snoozed_until")
             mark = rank_.Mark(
-                "snoozed" if until else None, until, "needs" if until else None, bool(mark and mark.pinned)
+                "snoozed" if until else None,
+                until,
+                "needs" if until else None,
+                bool(mark and mark.pinned),
+                passed=is_passed,
             )
         item = rank_.Item(
             item_ref=ref,
@@ -462,6 +601,11 @@ def auto_clear(store: Any, auth: Any, who: Any, person: str, built: Built) -> in
                 mark = inbox_marks.marks(c, person).get(item_ref)
                 if mark and (mark.get("pinned") or mark.get("state") in ("snoozed", "done")):
                     return
+                if c.execute(
+                    "SELECT 1 FROM inbox_item_threads WHERE owner_actor=? AND item_ref=? AND passed_at IS NOT NULL",
+                    (person, item_ref),
+                ).fetchone():
+                    return
                 version = inbox_threads.readable_version(c, auth, who, root)
                 if version is None:
                     return
@@ -475,6 +619,11 @@ def auto_clear(store: Any, auth: Any, who: Any, person: str, built: Built) -> in
             with store.read() as c:
                 mark = inbox_marks.marks(c, person).get(item_ref)
                 if mark and (mark.get("pinned") or mark.get("state") == "snoozed"):
+                    return
+                if c.execute(
+                    "SELECT 1 FROM inbox_item_threads WHERE owner_actor=? AND item_ref=? AND passed_at IS NOT NULL",
+                    (person, item_ref),
+                ).fetchone():
                     return
                 archived = channel_hooks.mail().inbox_mail_archive(c, who, mailbox_id, thread_id)
             if archived:
@@ -518,7 +667,15 @@ def wanted(c: Any, built: Built) -> list[inbox_cache.Wanted]:
     """The main list's first inbox_cache.TOP visible items in Stage-3 order, each with what Decide reads of it."""
     top = [cd for cd, r in _visible(built, "all") if r.section == "main"][: inbox_cache.TOP]
     teammates = _teammates(c) if any(cd["lane"] == "mail" for cd in top) else set()
-    return [inbox_cache.Wanted(cd["item_ref"], cd["lane"] == "mail", score_input(cd, teammates)) for cd in top]
+    return [
+        inbox_cache.Wanted(
+            cd["item_ref"],
+            cd["lane"] == "mail",
+            score_input(cd, teammates),
+            item_version=str(cd.get("item_version") or ""),
+        )
+        for cd in top
+    ]
 
 
 def counts(built: Built, lane: str = "all") -> dict[str, Any]:
@@ -584,9 +741,38 @@ def _after(cursor: str | None) -> tuple[tuple[float, datetime, str], str] | None
     return rank_.order_key(score, created_at, item_ref), order
 
 
+def _hidden_by(cd: dict[str, Any]) -> str:
+    """Factual, zero-cost reason cue for an item placed in `hidden` by Decide against the person's Hide rules."""
+    lane = cd.get("lane")
+    if lane == "mail":
+        if cd.get("list_id"):
+            return "Mailing list · matched Hide rules"
+        labels = set(cd.get("_labels") or [])
+        if "CATEGORY_PROMOTIONS" in labels:
+            return "Promotion · matched Hide rules"
+        if "CATEGORY_UPDATES" in labels:
+            return "Automated update · matched Hide rules"
+        if "CATEGORY_FORUMS" in labels:
+            return "Forum · matched Hide rules"
+        _name, addr = parseaddr(str(cd.get("sender") or ""))
+        domain = addr.partition("@")[2].strip().lower()
+        if domain:
+            return f"From {domain} · matched Hide rules"
+        return "Matched your Hide rules"
+    if lane == "threads":
+        if cd.get("audience") == "company":
+            return "Company thread · matched Hide rules"
+        return "Matched your Hide rules"
+    if lane == "tasks":
+        return "Task · matched Hide rules"
+    return "Matched your Hide rules"
+
+
 def _public(c: Any, cd: dict[str, Any], r: rank_.Ranked, pinned: bool) -> dict[str, Any]:
     out = {k: v for k, v in cd.items() if not k.startswith("_") and v is not None}
     out.update(section=r.section, score=r.score, pinned=pinned)
+    if r.section == "hidden":
+        out["hidden_by"] = _hidden_by(cd)
     if cd["lane"] == "tasks":
         out["item_version"] = task_version(c, cd)
     return out
@@ -666,6 +852,26 @@ def _lane(value: str) -> str:
 router = api_routing.router()
 
 
+def _prefetch_mail(
+    store: Any, who: Any, me: str, *, lane: str = "all", refresh: bool = False
+) -> tuple[dict[str, Any], dict[str, Any]] | None:
+    """Prepare and fetch the Mail lane outside `read_transaction()` so Gmail HTTP holds no SQLite snapshot."""
+    from . import channel_hooks
+
+    demo = bool(store.settings.demo)
+    with store.read() as c:
+        need_mail = lane in ("all", "mail")
+        if not need_mail:
+            rules = rules_of(c, me)["rules"]
+            need_mail = bool(rules.strip()) and inbox_cache.engine_for(store, c, me) is not None
+        if not need_mail:
+            return None
+        modes = sources_of(c, me)
+        plan = channel_hooks.mail().inbox_mail_prepare(c, who, demo=demo, refresh=refresh, modes=modes)
+    fetched = channel_hooks.mail().inbox_mail_fetch(plan)
+    return plan, fetched
+
+
 @router.get(
     "/api/v2/inbox",
     **api_v2(
@@ -696,15 +902,19 @@ def get_inbox(
     who = request.state.identity
     me = inbox_marks.person(who)
     if section not in SECTIONS:
-        raise Problem("section", "section is main, hidden or snoozed", 422)
+        raise Problem("section", "section is main, hidden, snoozed or passed", 422)
     lane = _lane(lane)
     size = max(1, min(int(limit or PAGE), PAGE_MAX))
+    prefetched = _prefetch_mail(store, who, me, lane=lane, refresh=refresh)
     with store.read_transaction() as c:
         rules = rules_of(c, me)
         engine = inbox_cache.engine_for(store, c, me) if rules["rules"].strip() else None
+        mail = channel_hooks.mail().inbox_mail_finish(c, *prefetched) if prefetched is not None else None
         # With rules, every lane is built and ranked: which items are asked about and which are hidden is the whole
         # Inbox's, whatever lane this page shows (the count's too).
-        built = build(c, auth, who, store, lane="all" if engine is not None else lane, refresh=refresh)
+        built = build(
+            c, auth, who, store, lane="all" if engine is not None else lane, refresh=refresh, prefetched_mail=mail
+        )
         asked = wanted(c, built) if engine is not None else []
         if not asked:
             apply(built, inbox_cache.rank(store, me, rules["rules"], [], engine))
@@ -737,6 +947,67 @@ def get_inbox(
     }
 
 
+_COUNT_TTL = 3.0
+_COUNT_MAX = 256
+_COUNT_LOCK = threading.Lock()
+_COUNT_CACHE: "OrderedDict[tuple[Any, ...], tuple[float, dict[str, Any]]]" = OrderedDict()
+
+
+def _count_cache_key(
+    c: Any,
+    who: Any,
+    store: Any,
+    me: str,
+    rules: str,
+    has_engine: bool,
+    *,
+    prefetched_mail: dict[str, Any] | None = None,
+) -> tuple[Any, ...] | None:
+    from . import channel_hooks, inbox_pass, needs_cache, needs_share, visibility
+
+    at = needs_share.mark(c)
+    if at is None:
+        return None
+    held = inbox_marks.marks(c, me)
+    marks_sig = tuple(
+        (ref, row.get("state"), row.get("until"), row.get("at_version"), bool(row.get("pinned")))
+        for ref, row in sorted(held.items())
+    )
+    holds_row = c.execute(
+        "SELECT COUNT(*) || ':' || IFNULL(MAX(rowid), 0) || ':' || SUM(state='held') FROM org_rule_holds"
+    ).fetchone()
+    modes = sources_of(c, me)
+    mail = (
+        prefetched_mail
+        if prefetched_mail is not None
+        else channel_hooks.mail().inbox_mail(c, who, demo=bool(store.settings.demo), refresh=False, modes=modes)
+    )
+    mail_sig = (
+        str(mail.get("status") or "unavailable"),
+        tuple(
+            (str(t.get("item_ref") or ""), str(t.get("item_version") or ""), bool(t.get("needs_owner")))
+            for t in (mail.get("threads") or ())
+        ),
+    )
+    return (
+        c.store_token,
+        getattr(c, "pool_file", None),
+        needs_cache.viewer(who),
+        at,
+        visibility.acl_epoch(c),
+        marks_sig,
+        inbox_pass.links_signature(c, me),
+        inbox_marks.next_end(c, who),
+        holds_row[0] if holds_row else "",
+        inbox_cache.digest(rules) if rules.strip() else "",
+        has_engine,
+        inbox_cache.CACHE.version if has_engine else 0,
+        tuple(sorted(modes.items())),
+        mail_sig,
+        COUNT_SHOWN,
+    )
+
+
 @router.get(
     "/api/v2/inbox/count",
     **api_v2(
@@ -747,19 +1018,40 @@ def get_inbox(
     ),
 )
 def get_inbox_count(request: Request, deps: Injected) -> dict[str, Any]:
+    from . import channel_hooks
+
     store: Any = deps.store
     auth: Any = deps.auth
     who = request.state.identity
     me = inbox_marks.person(who)
+    prefetched = _prefetch_mail(store, who, me, lane="all", refresh=False)
     with store.read_transaction() as c:
         rules = rules_of(c, me)["rules"]
         engine = inbox_cache.engine_for(store, c, me) if rules.strip() else None
-        # With rules, the whole build: the items and their order are the list's, so are their kept answers. A count
-        # only looks at what is kept and asks nothing.
-        built = build(c, auth, who, store, count_only=engine is None)
+        mail = channel_hooks.mail().inbox_mail_finish(c, *prefetched) if prefetched is not None else None
+        key = _count_cache_key(c, who, store, me, rules, engine is not None, prefetched_mail=mail)
+        now = time.monotonic()
+        if key is not None:
+            with _COUNT_LOCK:
+                for old in [k for k, (began, _) in _COUNT_CACHE.items() if now - began >= _COUNT_TTL]:
+                    del _COUNT_CACHE[old]
+                hit = _COUNT_CACHE.get(key)
+                if hit is not None:
+                    _COUNT_CACHE.move_to_end(key)
+                    return {**hit[1], "lanes": dict(hit[1]["lanes"])}
+        # Always use count_only=True; with rules, apply kept verdicts from inbox_cache without rebuilding scoring inputs.
+        built = build(c, auth, who, store, count_only=True, prefetched_mail=mail)
         if engine is not None:
-            apply(built, inbox_cache.rank(store, me, rules, wanted(c, built), engine, ask=False))
-    return {**counts(built), "mail_status": built.mail_status}
+            versions = {ref: str(cd.get("item_version") or "") for ref, cd in built.by_ref.items()}
+            apply(built, inbox_cache.rank_cached(me, rules, versions, engine))
+        answer: dict[str, Any] = {**counts(built), "mail_status": built.mail_status}
+        if key is not None:
+            with _COUNT_LOCK:
+                _COUNT_CACHE[key] = (time.monotonic(), {**answer, "lanes": dict(cast(dict[str, Any], answer["lanes"]))})
+                _COUNT_CACHE.move_to_end(key)
+                while len(_COUNT_CACHE) > _COUNT_MAX:
+                    _COUNT_CACHE.popitem(last=False)
+        return answer
 
 
 def _hiding(store: Any, c: Any, person: str, rules: str) -> dict[str, Any]:
@@ -929,6 +1221,26 @@ def put_inbox_sources(request: Request, body: InboxSourcesBody, deps: Injected) 
                         f"At most {provider.max_enabled} {provider.label.lower()} sources can feed your Inbox at once",
                         422,
                     )
+        # Setting a thread-backed source (such as a linked Slack channel) to `all` subscribes the person to that thread
+        # at `live` when not already following, so non-mention messages enter their Inbox walk.
+        follow_tids = []
+        for sid, mode in body.modes.items():
+            key = str(sid or "").strip()
+            if mode == "all" and ":" in key:
+                tid = key.partition(":")[2]
+                if any(tid in p.thread_roots(c, [tid]) for p in providers):
+                    follow_tids.append(tid)
+        if follow_tids:
+            from . import threads as T
+
+            v = T.viewer(auth, who)
+            for tid in follow_tids:
+                row = c.execute(
+                    "SELECT following, notify FROM thread_followers WHERE thread_id=? AND actor=?",
+                    (tid, v.actor),
+                ).fetchone()
+                if not row or not row["following"] or row["notify"] != "live":
+                    T.follow(c, v, tid, notify="live")
         value = json.dumps({"modes": merged})
         c.execute(
             "INSERT INTO preferences(actor,key,value,updated_at) VALUES(?,?,?,?) "

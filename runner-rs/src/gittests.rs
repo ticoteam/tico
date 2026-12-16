@@ -5596,6 +5596,49 @@ async fn a_left_behind_checkouts_commit_goes_to_its_branch_and_its_loose_file_to
     assert_eq!(String::from_utf8_lossy(&file.stdout), "two\n");
 }
 
+/// An archived bot's checkout (task #7448) holding a file with a staged edit and a different unstaged edit on top:
+/// the wip/ copy keeps both versions, the staged one in its own commit under the working-tree one. Before, the save
+/// staged everything at once, so the staged text was lost when the checkout was removed.
+#[tokio::test]
+async fn an_archived_bots_checkout_saves_a_files_staged_and_unstaged_edits_both() {
+    let tmp = Tmp::new();
+    let env = turn_env(&tmp.0, &[]);
+    let (bare, workspace, tree, row) = backed_checkout(&tmp, &env).await;
+    let wip = worktrees::wip_branch(&row);
+    commit(&tree, "one.txt");
+    std::fs::write(tree.join("one.txt"), "staged\n").unwrap();
+    sh(&tree, &["add", "one.txt"]);
+    std::fs::write(tree.join("one.txt"), "unstaged\n").unwrap();
+    let mut action_row = left_behind(&row);
+    let mut detail = worktrees::detail(&Value::Object(action_row.clone()));
+    detail.insert("left_behind".into(), json!("archived"));
+    action_row.insert(
+        "detail_json".into(),
+        json!(Value::Object(detail).to_string()),
+    );
+    action_row.insert("task_closed".into(), json!(true));
+    let removed = worktrees::act(&workspace, &mut action_row, "remove", &env, &[], || async {
+        true
+    })
+    .await;
+    assert!(
+        matches!(removed, Ok("removed")),
+        "{:?}",
+        removed.err().map(|e| e.text())
+    );
+    assert!(!tree.exists());
+    let saved = remote_head(&bare, &wip).expect("the checkout has a wip/ copy");
+    let show = |rev: String| {
+        let out = std::process::Command::new("git")
+            .args(["--git-dir", bare.to_str().unwrap(), "show", &rev])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).to_string()
+    };
+    assert_eq!(show(format!("{saved}:one.txt")), "unstaged\n");
+    assert_eq!(show(format!("{saved}^:one.txt")), "staged\n");
+}
+
 #[tokio::test]
 async fn a_left_behind_checkout_saved_on_its_old_computer_comes_back_with_its_loose_file_on_the_new_one(
 ) {

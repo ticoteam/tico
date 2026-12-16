@@ -83,6 +83,7 @@ export function forgetTagged(): void {
 export const RETRY_FOR_MS = 60_000;
 const RETRY_FIRST_MS = 500;
 const RETRY_MAX_MS = 5_000;
+const retryJitter = (ms: number, floor = 0.75) => Math.round(ms * (floor + Math.random() * (1.25 - floor)));
 const STARTING = /^Tico is starting/;
 const STOPPED = /^This Tico company is stopped/;
 
@@ -143,7 +144,11 @@ async function request<T>(method: Method, path: ApiPath, body?: unknown, opts: R
     const storageRead = method === 'GET' && failed.code === 'blob_storage';
     const gatewayRead = method === 'GET' && (failed.status === 502 || failed.status === 504);
     const again = failed.status === 0 ? navigator.onLine !== false : (failed.status === 503 || gatewayRead) && failed.retryable && !storageRead;
-    const pause = Math.min((res && retryAfter(res)) ?? wait, RETRY_MAX_MS * 2);
+    const hint = res && retryAfter(res);
+    const base = Math.min(hint ?? wait, RETRY_MAX_MS * 2);
+    // Spread concurrent retries across a ±25% window (1.0..1.25x for explicit server Retry-After so we never
+    // undercut the server's minimum wait) to avoid lockstep herds during restarts.
+    const pause = Math.min(retryJitter(base, hint ? 1 : 0.75), RETRY_MAX_MS * 2);
     if (!resend || !again || Date.now() + pause > until) throw gaveUp(failed, resend && again);
     await sleep(pause, opts.signal);
   }

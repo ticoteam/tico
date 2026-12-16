@@ -4,9 +4,14 @@
 .th-col{display:contents}
 .th-title{border:0;background:none;padding:0;color:inherit;font:inherit;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;display:block}
 button.th-title{cursor:pointer}
+button.th-title.is-editable{cursor:text;border-radius:var(--r-ctl);padding:0 var(--s-1);margin:0 calc(-1 * var(--s-1))}
+button.th-title.is-editable:hover{background:var(--hover)}
+button.th-title:focus-visible{outline:var(--focus-ring);outline-offset:1px}
+.th-title-edit{min-width:140px;max-width:100%;height:28px;margin:0;padding:0 var(--s-2);border:0;border-radius:var(--r-ctl);background:var(--well);color:var(--ink);font:inherit;box-shadow:inset 0 0 0 1.5px var(--focus);outline:none}
 /* a thread's long name and Tico's visibility chip give way to the head's controls */
 .tico-head .head-who{overflow:hidden}
 .tico-head .head-who>*{max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tico-head .head-who:has(.th-title-edit),.tico-head .head-who:has(.th-title-edit)>b{overflow:visible}
 
 /* ---- a thread's tile: an agent avatar's square in the thread's hue (avatar.css) ---- */
 .th-tile svg{width:58%;height:58%}
@@ -50,16 +55,17 @@ button.th-title{cursor:pointer}
 /* ---- the phone's sheet of threads, over Tico's card ---- */
 .th-scrim{position:absolute;inset:0;background:var(--scrim);opacity:0;pointer-events:none;transition:opacity 200ms ease-out;z-index:var(--z-scrim)}
 .th-scrim.is-up{opacity:.5;pointer-events:auto}
-.th-sheet{position:absolute;left:0;right:0;bottom:0;top:var(--s-6);background:var(--raised);border-top-left-radius:var(--r-pane);border-top-right-radius:var(--r-pane);box-shadow:var(--lift-3);display:flex;flex-direction:column;
+.th-sheet{position:absolute;left:0;right:0;bottom:0;max-height:86%;min-height:min(22rem,80%);background:var(--raised);border-top-left-radius:var(--r-pane);border-top-right-radius:var(--r-pane);box-shadow:var(--lift-3);display:flex;flex-direction:column;
   transform:translateY(102%);transition:transform 240ms cubic-bezier(.23,1,.32,1);z-index:var(--z-dialog)}
-.th-sheet.is-up{transform:none}
+.th-sheet.is-up{transform:none;pointer-events:auto}
 :root[data-motion="off"] :is(.th-sheet,.th-scrim){transition:none}
 .th-grab{width:36px;height:4px;border-radius:var(--r-pill);background:var(--line-strong);margin:var(--s-2) auto var(--s-1);flex:none}
 .th-find{display:flex;align-items:center;gap:var(--s-1);padding:var(--s-1) var(--s-2) var(--s-1h) var(--s-3);flex:none}
-.th-find .search{flex:1;margin:0}
-.th-list{flex:1;min-height:0;overflow-y:auto;padding:0 var(--s-1h);display:flex;flex-direction:column}
+.th-find .ib{width:44px;height:44px}
+.th-find .search{flex:1;min-width:0;margin:0;box-shadow:inset 0 0 0 1px var(--line)}
+.th-list{flex:auto;min-height:0;overflow-y:auto;padding:0 var(--s-1h);display:flex;flex-direction:column}
 .th-list .grow{flex:1}
-.th-line{display:flex;align-items:center;gap:var(--s-2h);padding:var(--s-1h) var(--s-2);border-radius:var(--r-card);border:0;background:none;color:var(--ink);font:inherit;text-align:left;cursor:pointer;flex:none;width:100%}
+.th-line{display:flex;min-height:44px;align-items:center;gap:var(--s-2h);padding:var(--s-1h) var(--s-2);border-radius:var(--r-card);border:0;background:none;color:var(--ink);font:inherit;text-align:left;cursor:pointer;flex:none;width:100%}
 .th-line:active{background:var(--hover)}
 .th-t{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .th-t.is-unseen{font-weight:var(--w-strong)}
@@ -67,8 +73,7 @@ button.th-title{cursor:pointer}
 .th-pins{border-top:1px solid var(--line);margin:var(--s-1) var(--s-1h) 0;padding:var(--s-1h) 0 var(--s-3);display:flex;flex-direction:column;gap:var(--s-0);flex:none}
 .th-pins .th-t{font-weight:var(--w-strong)}
 .th-inbox{width:28px;height:28px;border-radius:var(--r-bot);display:grid;place-items:center;flex:none;color:var(--st-ask);background:var(--well)}
-.th-inbox.is-quiet{color:var(--muted)}
-.th-line.is-on{background:var(--hover)}
+.th-line[aria-current]{background:var(--hover)}
 .th-line[aria-busy]{opacity:.5}
 .th-none{margin:auto;padding:var(--s-4);color:var(--faint);font-size:var(--t-sm)}
 .th-more{display:flex;justify-content:center;padding:var(--s-1h) 0;flex:none}

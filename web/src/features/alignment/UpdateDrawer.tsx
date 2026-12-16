@@ -4,17 +4,22 @@ import { Ago } from '@/kit/Ago';
 import { Avatar } from '@/kit/Avatar';
 import { Button } from '@/kit/Button';
 import { Dialog } from '@/kit/Dialog';
+import { Icon } from '@/kit/Icon';
 import { Markdown } from '@/kit/Markdown';
+import { Menu, MenuItem } from '@/kit/Menu';
 import { Pill } from '@/kit/Pill';
+import { toast } from '@/kit/Toast';
 import { fmtDate } from '@/lib';
 import type { TreeGoal } from '@/features/company/exports';
-import { updateHistoryQuery, updateQuery, updateRest, updateTitle, type Update } from '@/features/threads/exports';
-import { authorOf, cadenceWords, COLOUR_NAME, isColour } from './model';
+import { updateHistoryQuery, updateQuery, updateRest, updateTitle, type Cadence, type Update } from '@/features/threads/exports';
+import { authorOf, CADENCES, cadenceWords, COLOUR_NAME, isColour } from './model';
 import { usePress } from './parts';
 
 /* One update over the chart (`?open=`), in a pop-up so the chart never moves under it: its whole headline, its author,
-   date and cadence; the whole update, the goal check-ins under its author's goals, and the author's past updates. An
-   update is a static snapshot: it takes no replies. Archive or Done at its foot; Escape closes it. A sheet on a phone. */
+   date and how often it writes (a menu for whoever may change it); the whole update, the goal check-ins under its
+   author's goals, and the author's past updates. An agent with no update yet opens here too (`?open=bot:<id>`). An
+   update is a static snapshot: it takes no replies. Get update and Done at its foot; Escape closes it. A sheet on a
+   phone. */
 
 const SLIDES = [
   ['done', 'Done'],
@@ -22,16 +27,27 @@ const SLIDES = [
   ['blockers', 'Blocked'],
 ] as const;
 
-/** The cadence as the pill says it: "Every 7 days", "Off". */
+/** The cadence as the pop-up says it: "Every 7 days", "Every day", "Off". */
 const cycleLabel = (hours: number) => {
   const words = cadenceWords(hours);
   return words.charAt(0).toUpperCase() + words.slice(1);
 };
 
-export function UpdateDrawer({ id, goals, cadence }: { id: string; goals: (author: string) => readonly TreeGoal[]; cadence: (author: string) => number | undefined }) {
+/** An agent's cadence as the pop-up reads it: the key it is set under, and the feed's value. */
+export interface CadenceOf {
+  bot: string;
+  c: Cadence;
+}
+
+/** `?open=` naming an agent rather than an update (`bot:<id>`): its pop-up with no update yet. */
+const isAuthor = (id: string) => id.startsWith('bot:');
+
+export function UpdateDrawer({ id, goals, cadence }: { id: string; goals: (author: string) => readonly TreeGoal[]; cadence: (author: string) => CadenceOf | undefined }) {
   const press = usePress();
-  const q = useQuery(updateQuery(id));
+  const author = isAuthor(id);
+  const q = useQuery({ ...updateQuery(id), enabled: !author });
   const close = () => void press('updates.close', {});
+  if (author) return <NoUpdate author={id} every={cadence(id)} onClose={close} />;
   const u = q.data;
   if (!u)
     return (
@@ -52,40 +68,82 @@ export function UpdateDrawer({ id, goals, cadence }: { id: string; goals: (autho
   return <Opened u={u} goals={goals(authorOf(u))} every={cadence(authorOf(u))} onClose={close} />;
 }
 
-function Opened({ u, goals, every, onClose }: { u: Update; goals: readonly TreeGoal[]; every: number | undefined; onClose: () => void }) {
+/** How often the agent writes: a menu of the cadences when the viewer may change it, else the cadence as a pill. */
+function Frequency({ every }: { every: CadenceOf }) {
   const press = usePress();
+  const { bot, c } = every;
+  const cycle = `Update cycle: ${cadenceWords(c.every_hours)}`;
+  if (!c.may_edit) return <Pill title={cycle}>{cycleLabel(c.every_hours)}</Pill>;
+  return (
+    <Menu
+      trigger={
+        <button type="button" className="pill al-freq" aria-label={`Writes ${cadenceWords(c.every_hours)}: change`} title={cycle}>
+          {cycleLabel(c.every_hours)}
+          <Icon name="chevdown" />
+        </button>
+      }
+    >
+      {CADENCES.map((h) => (
+        <MenuItem key={h} label={cycleLabel(h)} on={h === c.every_hours} onSelect={() => void press('updates.setCadence', { bot, every_hours: h })} />
+      ))}
+    </Menu>
+  );
+}
+
+/** The pop-up's foot: Get update beside Done for a viewer who may change the agent's cadence. */
+function Foot({ every, onClose }: { every: CadenceOf | undefined; onClose: () => void }) {
+  const press = usePress();
+  const ask = async () => {
+    if (every && (await press('updates.request', { bot: every.bot }))) toast({ text: 'Update requested' });
+  };
+  return (
+    <>
+      {every?.c.may_edit && (
+        <Button variant="quiet" icon="refresh" onClick={ask}>
+          Get update
+        </Button>
+      )}
+      <Button variant="primary" onClick={onClose}>
+        Done
+      </Button>
+    </>
+  );
+}
+
+/** An agent with no update yet: who, its schedule to change, and Get update. Its past updates, archived ones too, stay
+    reachable underneath. */
+function NoUpdate({ author, every, onClose }: { author: string; every: CadenceOf | undefined; onClose: () => void }) {
+  const who = useActorIdentity(author);
+  return (
+    <Dialog open onOpenChange={(o) => !o && onClose()} className="al-drawer" title="Updates" actions={<Foot every={every} onClose={onClose} />}>
+      <div className="al-by" data-target={`updates:${author}`}>
+        <Avatar kind="agent" name={who?.name ?? ''} hue={who?.hue} size={28} />
+        <span className="al-by-who">
+          <b>{who?.name ?? ''}</b>
+          <span>No updates yet</span>
+        </span>
+        {every && <Frequency every={every} />}
+      </div>
+      <p className="al-none al-empty">No updates written yet. Request one now or adjust the schedule above.</p>
+      <Past author={author.slice(4)} open="" />
+    </Dialog>
+  );
+}
+
+function Opened({ u, goals, every, onClose }: { u: Update; goals: readonly TreeGoal[]; every: CadenceOf | undefined; onClose: () => void }) {
   const author = authorOf(u);
   const who = useActorIdentity(author);
   const rest = updateRest(u);
   const checkins = goals.filter((g) => g.checkin);
   return (
-    <Dialog
-      open
-      onOpenChange={(o) => !o && onClose()}
-      className="al-drawer"
-      title={updateTitle(u)}
-      actions={
-        <>
-          <Button variant="quiet" onClick={() => void press('updates.archive', { ids: [u.id], archived: !u.archived })}>
-            {u.archived ? 'Move back' : 'Archive'}
-          </Button>
-          <Button variant="primary" onClick={onClose}>
-            Done
-          </Button>
-        </>
-      }
-    >
+    <Dialog open onOpenChange={(o) => !o && onClose()} className="al-drawer" title={updateTitle(u)} actions={<Foot every={every} onClose={onClose} />}>
       <div className="al-by" data-target={`update:${u.id}`}>
         <Avatar kind={who?.kind ?? (author.startsWith('bot:') ? 'agent' : 'person')} name={who?.name ?? ''} hue={who?.hue} size={28} />
         <span className="al-by-who">
           <b>{who?.name ?? ''}</b>
           <time dateTime={u.updated_at ?? u.created_at}>{fmtDate(new Date(u.updated_at ?? u.created_at))}</time>
         </span>
-        {every != null && (
-          <Pill title={`Update cycle: ${cadenceWords(every)}`}>
-            {cycleLabel(every)}
-          </Pill>
-        )}
+        {every && <Frequency every={every} />}
       </div>
       <div className="al-body">
         {rest && <Markdown text={rest} />}

@@ -1463,15 +1463,15 @@ def test_flat_inventory_resolves_bot_uuid_department_names_and_legacy_pipeline_t
                 }
             ],
         )
-        for rid, sk, sid, note in (
-            ("wr_dept_1", "department", "grp-support", "Support group wake"),
-            ("wr_pipe_1", "pipeline", "general", "General pipeline wake"),
+        for rid, sk, sid, note, event in (
+            ("wr_dept_1", "department", "grp-support", "Support group wake", "pr_review"),
+            ("wr_pipe_1", "pipeline", "general", "General pipeline wake", "comment"),
         ):
             c.execute(
                 "INSERT INTO rules (id, scope_kind, scope_id, event, condition, then_outcome, params, enabled, "
                 "position, note, created_by, created_at, updated_at, revision, ask) "
                 "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                (rid, sk, sid, "comment", "{}", "wake", "{}", 1, 20, note, ANA, now, now, 1, "Wake?"),
+                (rid, sk, sid, event, "{}", "wake", "{}", 1, 20, note, ANA, now, now, 1, "Wake?"),
             )
         c.execute(
             "INSERT INTO stage_rules (id, name, pipeline_id, stages, event, timer, cond, jev, then_do, then_params, "
@@ -1481,13 +1481,38 @@ def test_flat_inventory_resolves_bot_uuid_department_names_and_legacy_pipeline_t
             (ANA, now, now),
         )
 
+    named = api.post(
+        "/api/v2/rules",
+        json={
+            "kind": "internal",
+            "text": "No FYIs to people",
+            "who": {"bots": ["bot-uuid-88"], "groups": ["grp-support"]},
+            "where": ["kind:task_for_person"],
+            "if_broken": "block",
+        },
+        headers=headers("ana-test"),
+    )
+    assert named.status_code in (200, 201), named.text
+
     res = api.get("/api/v2/monitors?scope=all&limit=100", headers=headers("ana-test"))
     assert res.status_code == 200, res.text
     by_id = {item["id"]: item for item in res.json()["items"]}
 
+    assert by_id["wr_dept_1"]["when"] == "PR reviewed"
+    assert by_id["wr_pipe_1"]["when"] == "Comment"
+    (person_rule,) = [i for i in by_id.values() if i["name"] == "No FYIs to people"]
+    assert person_rule["where"] == "Billing Bot, Customer Support → People"
     assert by_id["wr_uuid_bot"]["where"] == "Billing Bot"
     assert by_id["wr_uuid_bot"]["edit_target"] == {"kind": "agent", "bot": "billing-agent"}
     assert by_id["wr_dept_1"]["where"] == "Customer Support"
     assert by_id["wr_dept_1"]["edit_target"] == {"kind": "wake_rule", "id": "wr_dept_1"}
     assert by_id["wr_pipe_1"]["edit_target"] == {"kind": "wake_rule", "id": "wr_pipe_1"}
     assert by_id["sr_legacy_pipe"]["edit_target"] == {"kind": "stage_rule", "id": "sr_legacy_pipe"}
+
+
+def test_block_rule_events_read_as_words_not_wire_tokens():
+    from backend import monitors_api
+
+    assert monitors_api._event_words(["enters"]) == "Task enters"
+    assert monitors_api._event_words(["enters", "owner_changes"]) == "Task enters or owner changes"
+    assert monitors_api._event_words(["owner_changes", "bot_snoozes"]) == "Owner changes or agent snoozes"

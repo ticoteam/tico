@@ -177,7 +177,7 @@ def _chart(c: Any, seen: set[str]) -> list[dict[str, Any]]:
     ]
     loose = [b for b in bots if b["id"] not in placed]
     if loose:
-        nodes.append({"kind": "group", "id": "bots", "name": "Bots", "parents": ["company:"]})
+        nodes.append({"kind": "group", "id": "bots", "name": "Agents", "parents": ["company:"]})
     for b in bots:
         nodes.append(
             {

@@ -187,11 +187,30 @@ def test_cloud_show_names_bots_and_the_computer_and_set_sends_only_what_changed(
     }
     code, got = cli(monkeypatch, api, "cloud", "show")
     assert got["sizes"][1] == {"name": "xlarge", "recommended": False, "note": "Costs more"}
+    assert "summary" not in got  # no shared Base yet: no pool line
+    # The pool's one line, as Settings heads it: overflow only while some runs.
+    pool = {"mode": "auto", "count": 2, "health": "healthy", "problem": "", "working_bots": 3, "overflow_running": 0}
+    api.routes[("GET", "cloud-machines")] = {**CLOUD, "shared": {**CLOUD["shared"], "pool": pool}}
+    summary = cli(monkeypatch, api, "cloud", "show")[1]["summary"]
+    assert summary == "Cloud compute · Automatic — healthy · 3 bots working · 2 Bases"
+    pool.update(mode="fixed", health="attention", problem="Base 2 is nearly out of disk", overflow_running=1)
+    summary = cli(monkeypatch, api, "cloud", "show")[1]["summary"]
+    assert (
+        summary
+        == "Cloud compute · Fixed 2 — Base 2 is nearly out of disk · 3 bots working · 2 Bases, 1 overflow running"
+    )
 
     code, got = cli(monkeypatch, api, "cloud", "set", "--no-always-on", "--pause-minutes", "60")
     assert api.calls[-1] == ("POST", "cloud-machines/shared", {"always_on": False, "pause_minutes": 60})
     with pytest.raises(ValueError, match="Name something to change"):
         tool("tico_cloud_set", api)
+    # An agent over MCP sends a number or the word auto: a number fixes the count, auto hands it to Tico.
+    tool("tico_cloud_set", api, bases=3)
+    assert api.calls[-1] == ("POST", "cloud-machines/shared", {"bases": 3})
+    tool("tico_cloud_set", api, bases="auto", min=2)
+    assert api.calls[-1] == ("POST", "cloud-machines/shared", {"bases_mode": "auto", "bases_min": 2})
+    with pytest.raises(ValueError, match="--bases takes auto or a number"):
+        tool("tico_cloud_set", api, bases="many")
 
     assert tool("tico_cloud_show", Api({("GET", "cloud-machines"): {"offered": False}}))["offered"] is False
 

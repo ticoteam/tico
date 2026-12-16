@@ -4,6 +4,7 @@ automatically when no person is needed), and that a failure reaches the release-
 import copy
 from datetime import datetime, timedelta, timezone
 import io
+import json
 import re
 import subprocess
 import sys
@@ -167,6 +168,15 @@ class FakeGitHub:
 
     def get(self, path):
         return self.find(int(path.removeprefix("issues/")))
+
+    def issue(self, number):
+        return self.find(number)
+
+    def issue_events(self, number):
+        return list(self.events.get(number, []))
+
+    def issue_comments(self, number):
+        return list(self.user_comments.get(number, []))
 
     def add_issue(self, title, *, labels=(), body="", state="open", number=None):
         number = number if number is not None else next(self.numbers)
@@ -2595,3 +2605,129 @@ def test_a_cancelled_web_journeys_job_is_its_own_failure_never_fail_fast():
     assert rt.fail_fast_cancelled({**quick, "name": "python-3"})
     assert not rt.fail_fast_cancelled({**quick, "name": "web-journeys"})
     assert not rt.fail_fast_cancelled({**quick, "name": "web-journeys-2"})
+
+
+def test_ops_issues_repo_routes_issue_calls_and_keeps_code_and_permission_calls_on_main_repo(monkeypatch):
+    seen = []
+
+    class Reply:
+        def __init__(self, status, data, link=""):
+            self.status, self._raw, self.headers = status, json.dumps(data).encode(), {"Link": link}
+
+        def read(self):
+            return self._raw
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    def urlopen(request, timeout=30):
+        seen.append((request.get_method(), request.full_url, request.get_header("Authorization")))
+        url = request.full_url
+        if request.get_method() == "POST" and url.endswith("/issues"):
+            return Reply(201, {"number": 88})
+        if request.get_method() == "POST" and url.endswith("/comments"):
+            return Reply(201, {"id": 1})
+        if "labels=release-approval" in url and "&page=2" not in url:
+            return Reply(
+                200,
+                [{"number": 1}],
+                '<https://api.github.example/repos/ticoteam/tico-internal/issues?labels=release-approval&page=2>; rel="next"',
+            )
+        if "&page=2" in url:
+            return Reply(200, [{"number": 2}])
+        if url.endswith("/commits/main"):
+            return Reply(200, {"sha": C})
+        if "/collaborators/" in url:
+            return Reply(200, {"permission": "write"})
+        if url.endswith("/issues/88"):
+            return Reply(200, {"number": 88, "body": "ok"})
+        if "/comments" in url:
+            return Reply(200, [{"body": "last"}])
+        return Reply(200, [])
+
+    monkeypatch.setattr(rt.urllib.request, "urlopen", urlopen)
+    gh = rt.GitHub.from_env(
+        {
+            "GITHUB_REPOSITORY": "ticoteam/tico",
+            "GITHUB_TOKEN": "code_tok",
+            "OPS_ISSUES_REPO": "ticoteam/tico-internal",
+            "OPS_ISSUES_TOKEN": "ops_tok",
+        }
+    )
+    gh.api = "https://api.github.example"
+
+    assert gh.head("main") == C
+    assert gh.permission("chris") is True
+    assert gh.issues(rt.ISSUE_LABEL) == []
+    assert [i["number"] for i in gh.approval_issues()] == [1, 2]
+    assert gh.issue(88)["number"] == 88
+    assert gh.issue_events(88) == []
+    assert gh.issue_comments(88) == [{"body": "last"}]
+    gh.ensure_label(rt.ISSUE_LABEL, "d93f0b", "desc")
+    assert gh.create_issue("t", "b", [rt.ISSUE_LABEL]) == {"number": 88}
+    assert gh.edit(88, "b2") == {"number": 88, "body": "ok"}
+    assert gh.last_text({"number": 88, "comments": 1}) == "last"
+    gh.comment(88, "hi")
+    gh.close(88)
+
+    code_calls = [(m, u, a) for m, u, a in seen if "/repos/ticoteam/tico/" in u]
+    ops_calls = [(m, u, a) for m, u, a in seen if "/repos/ticoteam/tico-internal/" in u]
+    assert len(code_calls) == 2 and all(a == "Bearer code_tok" for _, _, a in code_calls)
+    assert len(ops_calls) == 12 and all(a == "Bearer ops_tok" for _, _, a in ops_calls)
+
+
+def test_ops_issues_defaults_to_github_repository_and_token_when_unset():
+    for ops_repo in ("", "  ", "ticoteam/tico"):
+        gh = rt.GitHub.from_env(
+            {
+                "GITHUB_REPOSITORY": "ticoteam/tico",
+                "GITHUB_TOKEN": "code_tok",
+                "OPS_ISSUES_REPO": ops_repo,
+                "OPS_ISSUES_TOKEN": "ops_tok",
+            }
+        )
+        assert gh.repo == "ticoteam/tico" and gh.issues_repo == "ticoteam/tico"
+        assert gh.token == "code_tok" and gh.issues_token == "code_tok"
+        assert gh._issues_client() is gh
+
+
+def test_workflows_pass_ops_issues_env_and_use_from_env_in_fallbacks():
+    train = yaml.safe_load((rt.ROOT / ".github/workflows/train.yml").read_text())
+    guard_step = next(s for s in train["jobs"]["guard"]["steps"] if s.get("id") == "guard")
+    for env in (guard_step["env"], train["jobs"]["train"]["env"]):
+        assert env["OPS_ISSUES_REPO"] == "${{ vars.OPS_ISSUES_REPO }}"
+        assert env["OPS_ISSUES_TOKEN"] == "${{ secrets.OPS_ISSUES_TOKEN }}"
+    fallback = next(
+        s for s in train["jobs"]["train"]["steps"] if s.get("name") == "Report a train step that did not finish"
+    )
+    assert "GitHub.from_env" in fallback["run"]
+
+    hotfix = yaml.safe_load((rt.ROOT / ".github/workflows/hotfix.yml").read_text())
+    assert hotfix["jobs"]["hotfix"]["env"]["OPS_ISSUES_REPO"] == "${{ vars.OPS_ISSUES_REPO }}"
+    assert hotfix["jobs"]["hotfix"]["env"]["OPS_ISSUES_TOKEN"] == "${{ secrets.OPS_ISSUES_TOKEN }}"
+    hf_fallback = next(
+        s for s in hotfix["jobs"]["hotfix"]["steps"] if s.get("name") == "Report a hotfix that did not finish"
+    )
+    assert "GitHub.from_env" in hf_fallback["run"]
+
+    main_red = yaml.safe_load((rt.ROOT / ".github/workflows/main-red.yml").read_text())
+    for job_name in ("alarm", "bisect"):
+        step = next(s for s in main_red["jobs"][job_name]["steps"] if "main_red.py" in str(s.get("run", "")))
+        assert step["env"]["OPS_ISSUES_REPO"] == "${{ vars.OPS_ISSUES_REPO }}"
+        assert step["env"]["OPS_ISSUES_TOKEN"] == "${{ secrets.OPS_ISSUES_TOKEN }}"
+
+    release = yaml.safe_load((rt.ROOT / ".github/workflows/release.yml").read_text())
+    report = next(
+        s for s in release["jobs"]["electron-assets"]["steps"] if s.get("name") == "Report desktop asset upload failure"
+    )
+    assert report["env"]["OPS_ISSUES_REPO"] == "${{ vars.OPS_ISSUES_REPO }}"
+    assert report["env"]["OPS_ISSUES_TOKEN"] == "${{ secrets.OPS_ISSUES_TOKEN }}"
+    assert 'if [ -n "$ops_repo" ] && [ "$ops_repo" != "$GITHUB_REPOSITORY" ]; then' in report["run"]
+
+    ci = yaml.safe_load((rt.ROOT / ".github/workflows/ci.yml").read_text())
+    owner_step = next(s for s in ci["jobs"]["main-red"]["steps"] if "tell_release_owner.sh" in str(s.get("run", "")))
+    assert owner_step["env"]["OPS_ISSUES_REPO"] == "${{ vars.OPS_ISSUES_REPO }}"
+    assert owner_step["env"]["OPS_ISSUES_TOKEN"] == "${{ secrets.OPS_ISSUES_TOKEN }}"

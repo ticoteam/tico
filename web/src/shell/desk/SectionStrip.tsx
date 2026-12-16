@@ -3,6 +3,7 @@ import { useLayoutEffect, useRef, useState } from 'react';
 import { Icon } from '@/kit/Icon';
 import { Menu, MenuItem } from '@/kit/Menu';
 import { useCards } from '@/kit/Popover';
+import { useStripSlot } from '@/shell/Sheet';
 import { sectionOf, sectionPageOf, type SectionPage } from './model';
 import { fitTabs, scrollTabFor } from './stripFit';
 
@@ -33,6 +34,7 @@ const same = (a: readonly number[] | null, b: readonly number[] | null) => a ===
  */
 function Row({ items, counts, open, label, cls }: { items: SectionPage[]; counts: { improve?: number }; open: string | undefined; label: string; cls: string }) {
   const cards = useCards();
+  const slot = useStripSlot();
   const navigate = useNavigate();
   const row = useRef<HTMLDivElement>(null);
   // null: every tab shows
@@ -137,6 +139,7 @@ function Row({ items, counts, open, label, cls }: { items: SectionPage[]; counts
           </span>
         )}
       </div>
+      {!cards && <div className="desk-kids-end" ref={slot?.setHost} />}
     </nav>
   );
 }

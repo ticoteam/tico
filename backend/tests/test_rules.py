@@ -116,13 +116,9 @@ def test_rule_weekly_counts_runs_per_rule(api):
     with api.app.state.store.transaction() as c:
         reopened(c, plain_task(c))
     finish(api, r, claim(api, r, "cpo"))
-    out = api.post(
-        "/api/v2/sql",
-        json={"sql": "SELECT rule, runs FROM rule_weekly WHERE bot='cpo'"},
-        headers={"Authorization": "Bearer ana-test"},
-    )
+    out = api.get("/api/v2/stats/weekly?metric=rules&bot=cpo", headers={"Authorization": "Bearer ana-test"})
     assert out.status_code == 200, out.text
-    assert ["assignment", 1] in [list(row) for row in out.json()["rows"]]
+    assert any(row.get("rule") == "assignment" and row.get("runs") == 1 for row in out.json()["rows"])
 
 
 def test_an_event_no_rule_names_is_a_note_and_a_named_one_wakes(api):

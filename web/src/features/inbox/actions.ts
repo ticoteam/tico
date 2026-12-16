@@ -18,9 +18,33 @@ export interface CardActionGuide {
     for this lane, task kind and section. */
 export function cardActionGuide(
   item: InboxItem,
-  section: 'main' | 'snoozed' = 'main',
+  section: 'main' | 'snoozed' | 'passed' = 'main',
   opts: { holdAway?: boolean; canMove?: boolean; hasNext?: boolean; docReview?: boolean } = {},
 ): CardActionGuide {
+  if (section === 'passed') {
+    return {
+      title: 'With others actions',
+      rows: [
+        {
+          icon: 'arrow',
+          label: 'Take back',
+          gesture: 'Swipe right',
+          body: 'Moves this item back to your Main Inbox right now.',
+        },
+        {
+          icon: 'person',
+          label: 'Pass',
+          body: 'Adds another teammate or agent to the linked Team chat or posts a follow-up note.',
+        },
+        {
+          icon: 'chevron',
+          label: 'Next card',
+          gesture: 'Swipe left',
+          body: 'Moves to the next item waiting with others.',
+        },
+      ],
+    };
+  }
   if (section === 'snoozed') {
     return {
       title: 'Snoozed actions',
@@ -171,7 +195,7 @@ export function cardActionGuide(
   return { title: 'Task actions', rows };
 }
 
-export type SwipeActionKind = 'archive_mail' | 'mark_read' | 'skip' | 'snooze' | 'unsnooze';
+export type SwipeActionKind = 'archive_mail' | 'mark_read' | 'skip' | 'snooze' | 'unsnooze' | 'take_back';
 
 export interface CardSwipeSide {
   label: string;
@@ -186,7 +210,13 @@ export interface CardSwipeSpec {
 }
 
 /** What swiping the current card left or right does, for every lane, task kind and section. */
-export function swipeSpec(item: InboxItem, section: 'main' | 'snoozed' = 'main', hasNext = true): CardSwipeSpec {
+export function swipeSpec(item: InboxItem, section: 'main' | 'snoozed' | 'passed' = 'main', hasNext = true): CardSwipeSpec {
+  if (section === 'passed') {
+    return {
+      left: hasNext ? { label: 'Next', icon: 'chevron', action: 'skip', tone: 'skip' } : null,
+      right: item.side?.thread_id ? { label: 'Take back', icon: 'arrow', action: 'take_back', tone: 'clear' } : null,
+    };
+  }
   if (section === 'snoozed') {
     return {
       left: hasNext ? { label: 'Next', icon: 'chevron', action: 'skip', tone: 'skip' } : null,

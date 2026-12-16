@@ -4,7 +4,9 @@
       {
         "kind": "status",
         "tool_events": true,
-        "state": "active"
+        "state": "active",
+        "warm": false,
+        "warm_miss": "not_reused"
       },
       {
         "kind": "delta",
@@ -65,7 +67,9 @@
       {
         "kind": "status",
         "tool_events": true,
-        "state": "active"
+        "state": "active",
+        "warm": false,
+        "warm_miss": "not_reused"
       },
       {
         "kind": "rate_limits",

@@ -68,12 +68,37 @@ use crate::util::text_of;
 const MAX_VALUE: usize = 64 * 1024;
 /// The sign-in files a home subscription may hold; nothing else in its home is removed.
 const FILES: &[&str] = &["auth.json", CREDENTIALS];
-/// Where `agy` keeps a sign-in in its home when it believes it runs over SSH.
+/// Where `agy` keeps a legacy Google sign-in in its home under file token storage.
 pub const AGY_TOKEN: &str = "antigravity-cli/antigravity-oauth-token";
-/// What `agy` is told so it reads and writes AGY_TOKEN, never the system keyring.
+/// Where `agy 1.5.30+` keeps a unified Google sign-in (`agy login`) in its home under file token storage.
+pub const AGY_UNIFIED_TOKEN: &str = "antigravity-cli/antigravity-oauth-token-unified";
+/// Zero-byte marker file that selects `AGY_UNIFIED_TOKEN` on `agy 1.5.30+` under file token storage.
+pub const AGY_UNIFIED_SESSION: &str = "antigravity-cli/antigravity-oauth-token-unified-session";
+/// What `agy` is told so older 1.5 runtimes read and write file storage, never the system keyring.
 pub const OVER_SSH: (&str, &str) = ("SSH_CONNECTION", "127.0.0.1 0 127.0.0.1 0");
-/// What `agy` is told so it keeps a sign-in in AGY_TOKEN on macOS too, where SSH alone still picks the keychain.
+/// What `agy 1.5.16+` and `1.5.30+` (unified sessions) are told so sign-in, chat and logout stay in profile files
+/// instead of the shared OS keyring or host unified session (T3 Code #55951 / Orca #67499).
+pub const CLI_FILE_STORAGE: (&str, &str) = ("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "1");
+/// Legacy file-storage flag kept alongside `CLI_FILE_STORAGE` for older `agy` releases.
 pub const FILE_STORAGE: (&str, &str) = ("AGY_ACP_FORCE_FILE_STORAGE", "1");
+
+/// Whether a serialized `agy` credential JSON is a `1.5.30+` unified Google session (`"unified": true`).
+pub fn agy_is_unified(text: &str) -> bool {
+    serde_json::from_str::<Value>(text).is_ok_and(|v| v["unified"] == Value::Bool(true))
+}
+
+/// Read the active Antigravity sign-in file from `home` (never through a link): the unified slot when its session
+/// marker is present, else the legacy file (falling back to unified if only that file exists).
+pub fn read_agy_login(home: &Path) -> Option<String> {
+    let flag = home.join(AGY_UNIFIED_SESSION);
+    let unified_active = std::fs::symlink_metadata(&flag).is_ok_and(|m| m.is_file());
+    if unified_active {
+        read_codex_auth(&home.join(AGY_UNIFIED_TOKEN))
+    } else {
+        read_codex_auth(&home.join(AGY_TOKEN))
+            .or_else(|| read_codex_auth(&home.join(AGY_UNIFIED_TOKEN)))
+    }
+}
 /// This runner can sign in, install and run Antigravity plans; the hub gives such work to no other runner.
 pub const AGY_PLAN_CAPABILITY: &str = "antigravity_plan_v1";
 /// This runner runs Antigravity over ACP (hosts/antigravity.rs): 0.6.250 to 0.6.253 report AGY_PLAN_CAPABILITY but
@@ -86,8 +111,11 @@ pub struct TurnHome {
     pub var: &'static str,
     /// The CLI's own home under HOME when `var` is unset (the bot's own, whose `links` the turn's home gets).
     pub default: &'static str,
-    /// The sign-in file, relative to the home.
+    /// The legacy sign-in file, relative to the home.
     pub file: &'static str,
+    /// Optional unified sign-in file (`agy 1.5.30+`) and its 0-byte session marker, relative to the home.
+    pub unified_file: Option<&'static str>,
+    pub unified_flag: Option<&'static str>,
     /// Linked from the bot's own home when there, `keep` made there first so what the CLI writes in them stays.
     links: &'static [&'static str],
     keep: &'static [&'static str],
@@ -102,6 +130,8 @@ pub const TURN_HOMES: &[TurnHome] = &[TurnHome {
     var: "GEMINI_HOME",
     default: ".gemini",
     file: AGY_TOKEN,
+    unified_file: Some(AGY_UNIFIED_TOKEN),
+    unified_flag: Some(AGY_UNIFIED_SESSION),
     // T3 Code's linkAntigravityUserConfig (rules and skills), then the conversations' own folders, which a move
     // between plans resumes.
     links: &[
@@ -129,8 +159,11 @@ pub const TURN_HOMES: &[TurnHome] = &[TurnHome {
         "CLOUDSDK_CORE_PROJECT",
         // Signs agy in with the computer's Application Default Credentials.
         "AGY_ADC_AUTH",
+        // Ambient file-storage / unified-login overrides must not leak into plan turns.
+        "AGY_CLI_FORCE_FILE_TOKEN_STORAGE",
+        "AGY_UNIFIED_LOGIN",
     ],
-    env: &[OVER_SSH, FILE_STORAGE],
+    env: &[OVER_SSH, CLI_FILE_STORAGE, FILE_STORAGE],
 }];
 
 pub fn turn_home(runtime: &str) -> Option<&'static TurnHome> {
@@ -149,10 +182,36 @@ impl TurnHome {
         }
     }
 
+    /// All sign-in file paths under `home` that this CLI may refresh in place (legacy + optional unified slot).
+    pub fn watch_files(&self, home: &Path) -> Vec<PathBuf> {
+        let mut files = vec![home.join(self.file)];
+        if let Some(u) = self.unified_file {
+            files.push(home.join(u));
+        }
+        files
+    }
+
+    /// Read the active sign-in file in `home` (never through a link): the unified slot when its session flag exists,
+    /// else `self.file` (falling back to the unified file if present).
+    pub fn read_login(&self, home: &Path) -> Option<String> {
+        if let (Some(u), Some(flag)) = (self.unified_file, self.unified_flag) {
+            let unified_active =
+                std::fs::symlink_metadata(home.join(flag)).is_ok_and(|m| m.is_file());
+            if unified_active {
+                return read_codex_auth(&home.join(u));
+            }
+            return read_codex_auth(&home.join(self.file))
+                .or_else(|| read_codex_auth(&home.join(u)));
+        }
+        read_codex_auth(&home.join(self.file))
+    }
+
     /// The sign-in a plan turn's CLI is about to run on in `home`: a plain file (never through a link), no larger than
-    /// a subscription, holding agy's `{"token": {...}}` with a token in it. Err says why there is none.
+    /// a subscription, holding agy's `{"token": {...}}` with a token in it (unified or legacy slot). Err says why there
+    /// is none.
     pub fn sign_in(&self, home: &str) -> Result<String, String> {
-        let text = read_codex_auth(&Path::new(home).join(self.file))
+        let text = self
+            .read_login(Path::new(home))
             .ok_or("the plan's sign-in is not in place")?;
         let v: Value =
             serde_json::from_str(&text).map_err(|_| "the plan's sign-in is unreadable")?;
@@ -306,9 +365,9 @@ struct Live {
     revision: i64,
     /// Where it was made from (`Delivered::root`).
     root: PathBuf,
-    /// A plan's sign-in file its CLI refreshes in place (TURN_HOMES), with how it looked when last read
-    /// (`notice_refreshes`).
-    watch: Option<(PathBuf, Option<Stamp>)>,
+    /// A plan's sign-in files its CLI may refresh in place (TURN_HOMES), with how each looked when last read
+    /// (`notice_refreshes`). Watching both legacy and unified slots ensures any refreshed token is masked.
+    watch: Vec<(PathBuf, Option<Stamp>)>,
 }
 
 /// A file's inode, size and status-change time (which no rewrite can set back): what tells a rewrite of it without
@@ -328,23 +387,22 @@ fn stamp(path: &Path) -> Option<Stamp> {
 pub fn notice_refreshes() {
     let mut homes = homes();
     for live in homes.live.values_mut() {
-        let Some((file, seen)) = &mut live.watch else {
-            continue;
-        };
-        let now = stamp(file);
-        if now == *seen {
-            continue;
+        for (file, seen) in &mut live.watch {
+            let now = stamp(file);
+            if now == *seen {
+                continue;
+            }
+            // Seen only once read whole: a file caught mid-write is read again next time.
+            let Some(text) = read_codex_auth(file)
+                .filter(|t| serde_json::from_str::<Value>(t).is_ok_and(|v| v.is_object()))
+            else {
+                continue;
+            };
+            for secret in secrets_in(&text) {
+                crate::redact::hide_everywhere(&secret, false);
+            }
+            *seen = now;
         }
-        // Seen only once read whole: a file caught mid-write is read again next time.
-        let Some(text) = read_codex_auth(file)
-            .filter(|t| serde_json::from_str::<Value>(t).is_ok_and(|v| v.is_object()))
-        else {
-            continue;
-        };
-        for secret in secrets_in(&text) {
-            crate::redact::hide_everywhere(&secret, false);
-        }
-        *seen = now;
     }
 }
 
@@ -514,7 +572,11 @@ pub fn apply(
             if let Some((_, kept)) = homes().kept.get(&home) {
                 values.extend(secrets_in(kept));
             }
-            delivered.file = Some(home.join(&name));
+            let target_file = match per_turn.and_then(|t| t.unified_file) {
+                Some(u) if agy_is_unified(&value) => u,
+                _ => name.as_str(),
+            };
+            delivered.file = Some(home.join(target_file));
             delivered.home = Some(home);
         }
         out.push(delivered);
@@ -685,12 +747,29 @@ fn hold(d: &mut Delivered, env: &mut Env) -> Result<Vec<String>, String> {
                 turns: 0,
                 revision: d.revision,
                 root: d.root.clone(),
-                watch: None,
+                watch: vec![],
             });
             live.turns += 1;
             d.value.clone()
         } else {
-            place(&d.root, &home, &name, &d.value, d.revision)?
+            let written = place(&d.root, &home, &name, &d.value, d.revision)?;
+            if let Some(flag_rel) = d.turn_home().and_then(|t| {
+                t.unified_file
+                    .filter(|u| *u == name.as_str())
+                    .and(t.unified_flag)
+            }) {
+                let flag = home.join(flag_rel);
+                let marked = match (flag.parent(), flag.file_name()) {
+                    (Some(parent), Some(leaf)) => Folder::open(&d.root, parent, true)
+                        .and_then(|dir| dir.write(&c_name(leaf)?, "")),
+                    _ => Err(refused()),
+                };
+                if let Err(e) = marked {
+                    let_go(&mut homes(), &d.root, &home);
+                    return Err(e);
+                }
+            }
+            written
         };
         if written != d.value {
             secrets.extend(if d.home_env.is_some() && d.turn_home().is_none() {
@@ -704,8 +783,15 @@ fn hold(d: &mut Delivered, env: &mut Env) -> Result<Vec<String>, String> {
     }
     if let Some(t) = d.turn_home() {
         if let Some(live) = homes().live.get_mut(&home) {
-            if live.watch.is_none() {
-                live.watch = Some((file.clone(), stamp(&file)));
+            if live.watch.is_empty() {
+                live.watch = t
+                    .watch_files(&home)
+                    .into_iter()
+                    .map(|p| {
+                        let s = stamp(&p);
+                        (p, s)
+                    })
+                    .collect();
             }
         }
         // What else would sign the CLI in comes off its own process only (hosts/antigravity.rs): the turn's other
@@ -967,7 +1053,7 @@ fn place(
         turns: 0,
         revision,
         root: root.to_path_buf(),
-        watch: None,
+        watch: vec![],
     });
     entry.turns += 1;
     entry.revision = entry.revision.max(revision);
@@ -1253,17 +1339,18 @@ fn release(d: &mut Delivered) -> Vec<String> {
     };
     d.held = false;
     let mut homes = homes();
-    if d.turn_home().is_some() {
-        // A plan turn's CLI refreshes its access token in the file: masked for the turn, never kept or sent back.
-        // Masked everywhere now, as `notice_refreshes` does, so what the turn's diagnostics still bring after its home
-        // is gone is masked too.
-        if let Some(now) = d.file.as_deref().and_then(read_codex_auth) {
-            if now != d.written {
-                let found = secrets_in(&now);
-                for secret in &found {
-                    crate::redact::hide_everywhere(secret, false);
+    if let Some(t) = d.turn_home() {
+        // A plan turn's CLI refreshes its access token in place (legacy or unified slot): mask every token found in
+        // either slot before the home is removed.
+        for path in t.watch_files(&home) {
+            if let Some(now) = read_codex_auth(&path) {
+                if now != d.written {
+                    let found = secrets_in(&now);
+                    for secret in &found {
+                        crate::redact::hide_everywhere(secret, false);
+                    }
+                    secrets.extend(found);
                 }
-                secrets.extend(found);
             }
         }
     } else if let Some(now) = changed(d) {
@@ -1331,13 +1418,16 @@ impl KeptHome {
     /// the CLI refreshed turns ago may no longer be standing (crate::redact::hide_everywhere), and an unchanged file is
     /// not read again (`notice_refreshes`).
     pub fn hide_current(&self) {
-        let file = homes()
+        let files: Vec<PathBuf> = homes()
             .live
             .get(&self.0)
-            .and_then(|live| live.watch.as_ref().map(|(file, _)| file.clone()));
-        if let Some(now) = file.and_then(|file| read_codex_auth(&file)) {
-            for secret in secrets_in(&now) {
-                crate::redact::hide_everywhere(&secret, false);
+            .map(|live| live.watch.iter().map(|(file, _)| file.clone()).collect())
+            .unwrap_or_default();
+        for file in files {
+            if let Some(now) = read_codex_auth(&file) {
+                for secret in secrets_in(&now) {
+                    crate::redact::hide_everywhere(&secret, false);
+                }
             }
         }
     }
@@ -2353,6 +2443,72 @@ mod tests {
         start(&mut next, "codex", &mut Env::new()).unwrap();
         assert_eq!(next[0].written, login(2));
         finish(&mut next);
+        std::fs::remove_dir_all(&state).unwrap();
+    }
+
+    #[test]
+    fn antigravity_turn_home_stages_unified_and_legacy_slots_and_cleans_up() {
+        let state =
+            std::env::temp_dir().join(format!("tico-agy-slots-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&state).unwrap();
+        let unified_val = json!({
+            "token": {"access_token": "ya29.synthetic-unified-access-12345"},
+            "unified": true,
+            "auth_method": "consumer",
+            "id_token_email": "ana@acme.example"
+        })
+        .to_string();
+        let legacy_val = json!({
+            "token": {"access_token": "ya29.synthetic-legacy-access-67890"}
+        })
+        .to_string();
+        let t = turn_home("antigravity").unwrap();
+
+        // Unified plan writes antigravity-oauth-token-unified + 0-byte unified-session flag.
+        let unified_item = json!([{
+            "id": "sub-unified", "runtime": "antigravity", "kind": "antigravity_login",
+            "file": AGY_TOKEN, "value": unified_val, "revision": 1
+        }]);
+        let mut env = Env::new();
+        let mut values = vec![];
+        let mut got = apply(
+            &state,
+            &unified_item,
+            &mut env,
+            &mut values,
+            &mut BTreeSet::new(),
+        );
+        start(&mut got, "antigravity", &mut env).unwrap();
+        let home = got[0].home.clone().unwrap();
+        assert!(home.join(AGY_UNIFIED_TOKEN).is_file());
+        assert!(home.join(AGY_UNIFIED_SESSION).is_file());
+        assert!(!home.join(AGY_TOKEN).exists());
+        assert_eq!(t.sign_in(home.to_str().unwrap()).unwrap(), unified_val);
+        finish(&mut got);
+        assert!(!home.exists());
+
+        // Legacy plan writes antigravity-oauth-token with no unified-session flag.
+        let legacy_item = json!([{
+            "id": "sub-legacy", "runtime": "antigravity", "kind": "antigravity_login",
+            "file": AGY_TOKEN, "value": legacy_val, "revision": 1
+        }]);
+        let mut env2 = Env::new();
+        let mut got2 = apply(
+            &state,
+            &legacy_item,
+            &mut env2,
+            &mut values,
+            &mut BTreeSet::new(),
+        );
+        start(&mut got2, "antigravity", &mut env2).unwrap();
+        let home2 = got2[0].home.clone().unwrap();
+        assert!(home2.join(AGY_TOKEN).is_file());
+        assert!(!home2.join(AGY_UNIFIED_TOKEN).exists());
+        assert!(!home2.join(AGY_UNIFIED_SESSION).exists());
+        assert_eq!(t.sign_in(home2.to_str().unwrap()).unwrap(), legacy_val);
+        finish(&mut got2);
+        assert!(!home2.exists());
+
         std::fs::remove_dir_all(&state).unwrap();
     }
 }

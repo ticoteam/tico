@@ -48,7 +48,7 @@ export function Sources({ onChanged }: { onChanged?: () => void }) {
   const [picking, setPicking] = useState(false);
   const [filter, setFilter] = useState('');
   const [saving, setSaving] = useState<string | null>(null);
-  const { data, isLoading } = useQuery({ ...inboxSourcesQuery, enabled: open });
+  const { data, isLoading, isError, refetch } = useQuery({ ...inboxSourcesQuery, enabled: open });
 
   const allSources = useMemo(() => data?.sources ?? [], [data?.sources]);
   const activeGroups = useMemo(() => groupByProvider(allSources.filter((s) => s.mode !== 'off')), [allSources]);
@@ -126,6 +126,13 @@ export function Sources({ onChanged }: { onChanged?: () => void }) {
 
           {isLoading ? (
             <p className="ibx-src-empty">Loading…</p>
+          ) : isError ? (
+            <p className="ibx-src-empty" role="alert">
+              Couldn’t load sources.{' '}
+              <Button variant="quiet" onClick={() => void refetch()}>
+                Retry
+              </Button>
+            </p>
           ) : available.length === 0 ? (
             <p className="ibx-src-empty">Everything connected is already in your Inbox.</p>
           ) : availableGroups.length === 0 ? (
@@ -184,6 +191,13 @@ export function Sources({ onChanged }: { onChanged?: () => void }) {
 
           {isLoading ? (
             <p className="ibx-src-empty">Loading…</p>
+          ) : isError ? (
+            <p className="ibx-src-empty" role="alert">
+              Couldn’t load sources.{' '}
+              <Button variant="quiet" onClick={() => void refetch()}>
+                Retry
+              </Button>
+            </p>
           ) : activeGroups.length === 0 ? (
             <p className="ibx-src-empty">
               {available.length > 0 ? 'Only Tico & direct messages are in your Inbox.' : 'No external sources connected'}

@@ -906,13 +906,14 @@ def task_list(api, args):
         **more,
     )
     rows = page["tasks"]
+    bot_fields = "id,slug,display_name,state,team,stage,access"
     if paged:  # a page: its next_offset reads on (null on the last page)
         return {
             "tasks": rows,
             "next_offset": page.get("next_offset"),
-            **({"bots": api.get("bots")} if args.get("all") else {}),
+            **({"bots": api.get("bots", fields=bot_fields)} if args.get("all") else {}),
         }
-    return {"tasks": rows, "bots": api.get("bots")} if args.get("all") else rows
+    return {"tasks": rows, "bots": api.get("bots", fields=bot_fields)} if args.get("all") else rows
 
 
 @tool(

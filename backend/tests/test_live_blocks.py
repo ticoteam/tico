@@ -1,11 +1,15 @@
 """Live blocks in pages (docs/pages.md "Live blocks"): a page's <tico-*> tags are filled in for the one viewer the visual
 address names, from the same visibility as Needs you and the task page. Nothing a viewer may not see reaches the page."""
 
+import base64
+import re
+
 import pytest
 
 from backend import visuals as V
 from backend.tests.helpers.api import as_member, headers, post, restrict  # noqa: F401  (fixtures)
-from backend.tests.helpers.files import turn
+from backend.tests.helpers.files import publish, turn
+from backend.tests.helpers.visuals import PNG, wav
 
 VISUALS = "http://visuals.localhost:9001"
 ON_VISUALS = {"host": "visuals.localhost:9001"}
@@ -121,3 +125,128 @@ def test_a_page_fills_at_most_the_cap_and_the_tags_past_it_render_empty(monkeypa
     assert filled == [f"t{i}" for i in range(LB.LIVE_TAG_CAP)]
     assert out.startswith(LB.STYLE) and out.count(LB.STYLE) == 1
     assert "<b>t49</b>" in out and "t50" not in out and "<tico-task" not in out
+
+
+def test_live_files_play_video_and_audio_inline_and_link_files_directly(api, monkeypatch):
+    monkeypatch.setattr(api.app.state.store.settings, "visual_origin", VISUALS)
+    _, attempt = turn(api)
+    shared = post(api, "tasks", {"owner": "ops", "title": "Draft cut", "body": "x", "private": False}, "ben-test")
+    private = post(api, "tasks", {"owner": "ops", "title": "Secret cut", "body": "x", "private": True}, "cara-test")
+    clip = b"\x00\x00\x00\x18ftypmp42" + bytes(range(64))
+    clip_b64 = base64.b64encode(clip).decode()
+
+    vid = publish(api, attempt, name="draft-v1.mp4", text=None, content_base64=clip_b64, task=shared["id"])
+    assert vid.status_code == 200, vid.text
+    vid_id = vid.json()["file"]["id"]
+
+    vid_poster = publish(api, attempt, name="with-poster.mp4", text=None, content_base64=clip_b64, task=shared["id"])
+    assert vid_poster.status_code == 200, vid_poster.text
+    vid_poster_id = vid_poster.json()["file"]["id"]
+    # Attach a real poster blob to vid_poster so both poster and #t=0.001 branches are exercised.
+    from backend.auth import Identity
+    from backend.blobs import register as register_blob
+
+    poster_digest = api.app.state.blobs.put(PNG, "image/png")
+    with api.app.state.store.transaction() as c:
+        poster_id = register_blob(c, Identity("bot:ops", "bot"), poster_digest, len(PNG), "poster.png", "image/png")[
+            "id"
+        ]
+        c.execute("UPDATE bot_file_versions SET poster_blob_id=? WHERE file_id=?", (poster_id, vid_poster_id))
+
+    audio = publish(
+        api, attempt, name="voice.wav", text=None, content_base64=base64.b64encode(wav()).decode(), task=shared["id"]
+    )
+    assert audio.status_code == 200, audio.text
+    audio_id = audio.json()["file"]["id"]
+
+    doc = publish(api, attempt, name="script.txt", text="hello", task=shared["id"])
+    assert doc.status_code == 200, doc.text
+    doc_id = doc.json()["file"]["id"]
+
+    secret_vid = publish(api, attempt, name="secret.mp4", text=None, content_base64=clip_b64, task=private["id"])
+    assert secret_vid.status_code == 200, secret_vid.text
+
+    html_page = (
+        f'<html><body><tico-files task="{shared["id"]}" kind="video"></tico-files>'
+        f'<tico-files task="{shared["id"]}" kind="document"></tico-files>'
+        f'<tico-files task="{private["id"]}" kind="video"></tico-files></body></html>'
+    ).encode()
+    page_id = page(api, attempt, shared["id"], "draft.html", html_page)
+
+    shown = view(api, page_id, "ben")
+    assert shown.status_code == 200, shown.text
+    # Live pages are sealed (opaque origin, no allow-same-origin) so sibling frames on visual_origin cannot read tokens.
+    csp = shown.headers["content-security-policy"]
+    assert "sandbox " in csp and "allow-same-origin" not in csp
+    body = shown.text
+    assert "secret.mp4" not in body
+    assert 'class="tico-live-files tico-live-media-list"' in body
+    assert f"#/file/{vid_id}" in body
+    assert f"#/file/{vid_poster_id}" in body
+    assert f"#/file/{audio_id}" in body
+    assert f"#/file/{doc_id}" in body
+    assert f"#/task/{shared['id']}" not in body
+
+    # Unpostered video uses #t=0.001 + preload="metadata"; postered video uses absolute poster URL + preload="none".
+    videos = re.findall(r"<video\b[^>]+>", body)
+    assert len(videos) == 2, body
+    with_poster_tag = next(tag for tag in videos if f'poster="{VISUALS}/visuals/' in tag)
+    plain_tag = next(tag for tag in videos if "poster=" not in tag)
+    assert "#t=0.001" in plain_tag and "#t=0.001" not in with_poster_tag
+    assert 'controls playsinline preload="metadata"' in plain_tag
+    assert 'controls playsinline preload="none"' in with_poster_tag
+
+    # Signed absolute /visuals/ media URL streams actual video bytes via HTTP Range on the visuals host.
+    src_match = re.search(rf'src="{re.escape(VISUALS)}(/visuals/[^"#]+)#t=0\.001"', plain_tag)
+    assert src_match, plain_tag
+    media_url = src_match.group(1)
+    ranged = api.get(media_url, headers={**ON_VISUALS, "Range": "bytes=0-11"})
+    assert ranged.status_code == 206, ranged.text
+    assert ranged.headers["content-type"].split(";")[0] == "video/mp4"
+    assert ranged.content == clip[:12]
+
+    poster_match = re.search(rf'poster="{re.escape(VISUALS)}(/visuals/[^"]+)"', with_poster_tag)
+    assert poster_match, with_poster_tag
+    poster_reply = api.get(poster_match.group(1), headers=ON_VISUALS)
+    assert poster_reply.status_code == 200 and poster_reply.content == PNG
+
+    audio_match = re.search(rf'<audio\b[^>]*src="{re.escape(VISUALS)}(/visuals/[^"]+)"[^>]*preload="none"', body)
+    assert audio_match, body
+    audio_reply = api.get(audio_match.group(1), headers=ON_VISUALS)
+    assert audio_reply.status_code == 200 and audio_reply.headers["content-type"].split(";")[0] == "audio/wav"
+
+    # Archiving the video immediately revokes the already-minted signed URL.
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE bot_files SET archived=1 WHERE id=?", (vid_id,))
+    assert api.get(media_url, headers=ON_VISUALS).status_code == 404
+
+
+def test_live_files_never_mint_media_tokens_for_files_the_page_writer_cannot_read(api, monkeypatch):
+    """Confused-deputy defense: a lower-privilege page writer (cara) referencing a private task that a viewer (ben) can
+    read must never receive signed /visuals/ media bearer tokens in the scripted page DOM."""
+    monkeypatch.setattr(api.app.state.store.settings, "visual_origin", VISUALS)
+    _, attempt = turn(api)
+    ben_private = post(api, "tasks", {"owner": "ops", "title": "Ben private", "body": "x", "private": True}, "ben-test")
+    clip_b64 = base64.b64encode(b"\x00\x00\x00\x18ftypmp42" + bytes(range(64))).decode()
+    vid = publish(api, attempt, name="private-cut.mp4", text=None, content_base64=clip_b64, task=ben_private["id"])
+    assert vid.status_code == 200, vid.text
+    vid_id = vid.json()["file"]["id"]
+
+    # Cara publishes a page pointing <tico-files> at Ben's private task (which Cara cannot read).
+    shared = post(api, "tasks", {"owner": "ops", "title": "Shared", "body": "x", "private": False}, "cara-test")
+    bait = f'<html><body><tico-files task="{ben_private["id"]}" kind="video"></tico-files></body></html>'.encode()
+    made = api.post(
+        "/api/v2/pages",
+        params={"name": "bait.html", "task": shared["id"]},
+        content=bait,
+        headers={**headers("cara-test"), "Content-Type": "text/html"},
+    )
+    assert made.status_code == 200, made.text
+    bait_id = made.json()["page"]["file_id"]
+
+    # When Ben opens Cara's page, the link stays a plain link row and zero /visuals/ media tokens are minted.
+    shown = view(api, bait_id, "ben")
+    assert shown.status_code == 200, shown.text
+    assert "<video" not in shown.text and "<audio" not in shown.text
+    assert "/visuals/" not in shown.text
+    assert f"#/file/{vid_id}" in shown.text

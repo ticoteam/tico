@@ -48,7 +48,8 @@ Use `releases/download/vX.Y.Z/install.sh` to pin a release. For a shared server,
   [Sessions](sessions.md) and [Task worktrees](worktrees.md).
 - [The `tico` CLI from a terminal](cli.md) (profiles for several companies, `--fields`, `tico events tail`, exit codes).
 - [API](api.md), [Custom frontend](custom-frontend.md), [Listening API](listening.md#read-and-save) and
-  [Service keys](service-keys.md), for another system that files tasks.
+  [Service keys](service-keys.md), for another system that files tasks, and [Availability endpoints](availability.md), for a
+  site, app or bot that books time with your team.
   [Company skills in your own Claude Code](skills.md#peoples-claude-code): the skills helper, its device token and its usage reports.
 - External agents: [Common setup](connect-an-agent.md), [Hermes](hermes-agents.md), [OpenClaw](openclaw-agents.md), [Grok Bot and Dots](external-agent-sync.md).
 - Advanced operations: [Cloud provisioning](install-advanced.md), [Cloud machines](cloud-machines.md), [Many companies on one host](cell.md) and its [stats and debug tools](cell-stats.md), [Sizing](sizing.md), [Observability](observability.md),

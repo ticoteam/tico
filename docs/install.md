@@ -1033,6 +1033,11 @@ LITESTREAM_SECRET_ACCESS_KEY=...
 from `1s` to `1h` (for example `10s`, `5m`, `1h`). The default `1m` is the most that can be lost if the server is
 lost, and a shorter interval means more bucket writes. Any other value stops the container at start with an error.
 
+`TICO_BACKUP_RETENTION` sets how long Litestream keeps database snapshots on the backup volume or in the bucket.
+The default is `48h` (two days). Use whole hours or days from `1h` to `8760h` (`365d`). For example, set
+`TICO_BACKUP_RETENTION=7d` for a week or `TICO_BACKUP_RETENTION=30d` before upgrading to keep the previous
+30-day window. This setting leaves attachment and key file copies alone.
+
 `python3 -m setup` offers to create that storage: on AWS a versioned, encrypted, private S3 bucket and an IAM user
 limited to it, on Cloudflare an R2 bucket (with an API token that has Workers R2 Storage: Edit), or a bucket you
 already have. Turn on bucket versioning yourself if you make one by hand; a deleted or overwritten backup is then
@@ -1312,7 +1317,10 @@ TICO_RUNNER_IMAGE=tico-runner docker/smoke.sh     # local image checks
 
 Tool versions and their sha256 digests are in `docker/versions.env` and are checked during the build. The images
 run Python 3.15 on Debian trixie with SQLite from `SQLITE_VERSION` there, built from source by `docker/sqlite.sh`
-in place of Debian's older copy; the build fails unless Python's `sqlite3` reports that version. CI jobs link the
+in place of Debian's older copy; the build fails unless Python's `sqlite3` reports that version. The server image's
+Python is the same release built free-threaded (no GIL), so its request threads run at once; the server refuses to
+start if an extension turned the GIL back on, unless `PYTHON_GIL=1` asks for it. The runner and updater images keep
+the standard build. CI jobs link the
 same build to their Python's `sqlite3` alone (`.github/actions/sqlite`), and the Rust runner bundles the same
 release (`rusqlite` with `bundled`), so queries plan alike in tests and in production. The
 model CLIs are not in the image; the runner installs them (see [harnesses](harnesses.md)).

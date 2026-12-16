@@ -71,7 +71,7 @@ tunnel_config() { python3 -m backend.boot tunnel-config; }
 BACKUPS=${TICO_BACKUP_DIR:-/backups}
 
 backup_configuration() {  # writes $LITESTREAM_CONFIG; returns 1 when backups are off
-  local url region sync interval_seconds unit generation
+  local url region sync interval_seconds unit retention retention_hours generation
   if [ "${TICO_BACKUP:-}" = off ]; then
     TICO_BACKUP_MODE=off
   elif [ -n "${TICO_BACKUP_URL:-}" ]; then
@@ -89,6 +89,12 @@ backup_configuration() {  # writes $LITESTREAM_CONFIG; returns 1 when backups ar
   case "${BASH_REMATCH[2]}" in s) unit=1 ;; m) unit=60 ;; h) unit=3600 ;; esac
   interval_seconds=$(( 10#${BASH_REMATCH[1]} * unit ))
   { [ "$interval_seconds" -ge 1 ] && [ "$interval_seconds" -le 3600 ]; } || die "TICO_BACKUP_SYNC_INTERVAL must be between 1s and 1h; got '$sync'"
+  # Litestream reads Go durations, so whole days go into its config as hours.
+  retention=${TICO_BACKUP_RETENTION:-48h}
+  [[ $retention =~ ^([0-9]{1,4})([hd])$ ]] || die "TICO_BACKUP_RETENTION must be a number and h or d, like 48h or 7d; got '$retention'"
+  case "${BASH_REMATCH[2]}" in h) unit=1 ;; d) unit=24 ;; esac
+  retention_hours=$(( 10#${BASH_REMATCH[1]} * unit ))
+  { [ "$retention_hours" -ge 1 ] && [ "$retention_hours" -le 8760 ]; } || die "TICO_BACKUP_RETENTION must be between 1h and 365d; got '$retention'"
   url="${TICO_BACKUP_URL:-file://$BACKUPS}"
   # The backup generation the data is in, from the cache beside the database (backend/replication.py). Reading it needs no
   # network, so a slow or unreachable bucket cannot hold up the start. No cache means the root layout, and the reset job that
@@ -105,7 +111,7 @@ backup_configuration() {  # writes $LITESTREAM_CONFIG; returns 1 when backups ar
     echo "shutdown-sync-timeout: 5s"
     echo "snapshot:"
     echo "  interval: 24h"
-    echo "  retention: 720h"
+    echo "  retention: ${retention_hours}h"
     echo "dbs:"
     echo "  - path: $DATA/hub.sqlite"
     echo "    monitor-interval: 1s"

@@ -812,7 +812,8 @@ def add_source(
     c: sqlite3.Connection, actor: str, entity_id: str, source_type: str, source_id: str, *, visibility: str = "company"
 ) -> str:
     """Records a source an entity is known from. `company` shows the entity to everyone; `restricted` shows it to readers
-    the source's checker (visible.CHECKERS) names, so a restricted source needs a checker."""
+    the source's checker (visible.CHECKERS) names, so new restricted sources need a checker (a mailbox source flipped to
+    `restricted` when its Directory feed is off or stopped hides contacts known only from that mailbox)."""
     _writer(c, actor)
     _live(c, actor, entity_id)
     if visibility not in ("company", "restricted"):

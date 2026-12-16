@@ -53,7 +53,7 @@ it('reads every list again on any change to a task on its pipeline but its statu
   expect(reads('update', on({ pipeline_id: 'p3' }), { was: { owner: 'bot:b1', status: 'open', pipeline: 'p2' } }), 'moved between two others').toEqual([false, true, false]);
   expect(reads('update', on({ pipeline_id: 'p2' }), { was: { owner: 'bot:b1', status: 'open', pipeline: 'p1' } }), 'moved off this one while open').toEqual([true, true, false]);
   expect(reads('update', on({ pipeline_id: 'p2' }), { was: { owner: 'bot:b1', status: 'open' } }), 'moved from a pipeline it does not name while open').toEqual([true, true, false]);
-  expect(reads('update', on({ status: 'done', pipeline_id: 'p2' }), { was: { owner: 'bot:b1', status: 'done', pipeline: 'p1' } }), 'done task moved off this one').toEqual([true, true, true]);
+  expect(reads('update', on({ status: 'done', pipeline_id: 'p2' }), { was: { owner: 'bot:b1', status: 'done', pipeline: 'p1' } }), 'done task moved off this one').toEqual([false, false, true]);
   // the rows stay as the server last gave them until it answers: nothing is spliced in or out by a filter here
   reads('update', on({ status: 'done' }), { was: { owner: 'bot:b1', status: 'open' } });
   expect(queryClient.getQueryData<TaskList>(open)?.tasks).toEqual([task('t1')]);
@@ -222,16 +222,18 @@ describe('tasks', () => {
       server = [{ ...shot, who: 'human:p2' }];
       FakeEventSource.last.feed(taskFrame(902, task('t1', { version: 2, owner_id: 'human:p2' })));
       flushFrame();
+      await act(() => vi.advanceTimersByTimeAsync(1000));
       await act(async () => {
-      reads.splice(0).forEach((go) => go());
-    });
+        reads.splice(0).forEach((go) => go());
+      });
       expect(waits()).toEqual([{ ...shot, who: 'human:p2' }]);
       server = [];
       FakeEventSource.last.feed(taskFrame(903, task('t1', { version: 2 }), 'shots'));
       flushFrame();
+      await act(() => vi.advanceTimersByTimeAsync(1000));
       await act(async () => {
-      reads.splice(0).forEach((go) => go());
-    });
+        reads.splice(0).forEach((go) => go());
+      });
       expect(waits()).toEqual([]);
     } finally {
       stop();
@@ -383,9 +385,11 @@ describe('tasks', () => {
       expect(reads).toHaveLength(1);
       FakeEventSource.last.feed(taskFrame(901, task('t9', { stage_id: 's1' }), 'move'));
       flushFrame();
-      // the first read may be from before the move: it answers, then the list is read again
+      // the first read may be from before the move: it answers, then the heavy list reads again after HEAVY_GAP_MS
       expect(reads).toHaveLength(1);
       await act(async () => reads[0]!([task('t1')]));
+      expect(reads).toHaveLength(1);
+      await act(() => vi.advanceTimersByTimeAsync(HEAVY_GAP_MS));
       await vi.waitFor(() => expect(reads).toHaveLength(2));
       await act(async () => reads[1]!([task('t9', { stage_id: 's1' }), task('t1')]));
       expect(queryClient.getQueryData<TaskList>(ranked)?.tasks.map((t) => t.id)).toEqual(['t9', 't1']);
@@ -422,8 +426,10 @@ describe('tasks', () => {
       await vi.waitFor(() => expect(reads).toHaveLength(1));
       FakeEventSource.last.feed(taskFrame(901, task('t2', { stage_id: 's1', rank: 0.5, version: 2 })));
       flushFrame();
-      // the read out may be from before the change: it answers, then the list is read again
+      // the read out may be from before the change: it answers, then the heavy list reads again after HEAVY_GAP_MS
       await act(async () => reads[0]!([task('t1', { stage_id: 's1', rank: 1 }), task('t2', { stage_id: 's1', rank: 2 })]));
+      expect(reads).toHaveLength(1);
+      await act(() => vi.advanceTimersByTimeAsync(HEAVY_GAP_MS));
       await vi.waitFor(() => expect(reads).toHaveLength(2));
       await act(async () => reads[1]!([task('t2', { stage_id: 's1', rank: 0.5, version: 2 }), task('t1', { stage_id: 's1', rank: 1 })]));
       expect(queryClient.getQueryData<TaskList>(board)?.tasks.map((t) => t.id)).toEqual(['t2', 't1']);
@@ -491,6 +497,8 @@ describe("a task list's status lines", () => {
       FakeEventSource.last.feed(taskFrame(901, task('t1', { status_line: 'working', version: 2 }), 'run'));
       flushFrame();
       await act(async () => reads[0]!({ tasks: [task('t1')], cursor: '900.x' }));
+      expect(reads).toHaveLength(1);
+      await act(() => vi.advanceTimersByTimeAsync(HEAVY_GAP_MS));
       await vi.waitFor(() => expect(reads).toHaveLength(2));
       await act(async () => reads[1]!({ tasks: [task('t1', { status_line: 'working', version: 2 })], cursor: '901.x' }));
     } finally {
@@ -553,7 +561,7 @@ describe('a hidden tab', () => {
     }
   });
 
-  it('defers a reset (read everything again) until it shows', async () => {
+    it('defers a reset (read everything again) until it shows', async () => {
     const letters = onScreen(['letters']);
     try {
       await vi.waitFor(() => expect(letters.reads()).toBe(1));
@@ -567,9 +575,174 @@ describe('a hidden tab', () => {
       letters.stop();
     }
   });
+
+  it('records the exact = key in refetchedAt on flushHidden so a replayed task event joins the gap instead of double-fetching', async () => {
+    const key = ['tasks', 'list', { status: 'open', pipeline: 'p1' }];
+    const board = onScreen(key);
+    try {
+      await vi.waitFor(() => expect(queryClient.getQueryState(key)?.status).toBe('success'));
+      expect(board.reads()).toBe(1);
+      setVisible('hidden');
+      FakeEventSource.last.feed(taskFrame(901, task('t1', { title: 'Changed while hidden', version: 2 })));
+      flushFrame();
+      expect(board.reads()).toBe(1);
+      setVisible('visible');
+      await vi.waitFor(() => expect(board.reads()).toBe(2));
+      await vi.waitFor(() => expect(queryClient.getQueryState(key)?.fetchStatus).toBe('idle'));
+      // A replayed task event right after becoming visible must join the heavy gap, not fire a 3rd read at once.
+      FakeEventSource.last.feed(taskFrame(902, task('t1', { title: 'Replayed', version: 3 })));
+      flushFrame();
+      await vi.advanceTimersByTimeAsync(HEAVY_GAP_MS - 100);
+      expect(board.reads()).toBe(2);
+      await vi.advanceTimersByTimeAsync(100);
+      await vi.waitFor(() => expect(board.reads()).toBe(3));
+    } finally {
+      board.stop();
+    }
+  });
+
+  it('staggers multiple owed queries when returning from hidden', async () => {
+    const a = onScreen(['letters']);
+    const b = onScreen(['calendar']);
+    try {
+      await vi.waitFor(() => expect([a.reads(), b.reads()]).toEqual([1, 1]));
+      setVisible('hidden');
+      FakeEventSource.last.feed(frame(901, 'letters', { seq: 901, actor: 'human:p1', at: AT }));
+      FakeEventSource.last.feed(frame(902, 'calendar', { seq: 902, actor: 'human:p1', at: AT }));
+      flushFrame();
+      expect([a.reads(), b.reads()]).toEqual([1, 1]);
+      setVisible('visible');
+      // First owed query reads immediately; second waits for the stagger delay.
+      await vi.waitFor(() => expect(a.reads()).toBe(2));
+      expect(b.reads()).toBe(1);
+      await vi.advanceTimersByTimeAsync(120);
+      await vi.waitFor(() => expect(b.reads()).toBe(2));
+    } finally {
+      a.stop();
+      b.stop();
+    }
+  });
 });
 
 describe('slow reads', () => {
+  it('coalesces setup area=inbox and threads gone on the heavy throttle without 0ms back-to-back loops', async () => {
+    const count = onScreen(['inbox', 'count'], false);
+    try {
+      await vi.waitFor(() => expect(count.reads()).toBe(1));
+      FakeEventSource.last.feed(frame(901, 'setup', { seq: 901, actor: 'human:p1', at: AT, area: 'inbox' }));
+      FakeEventSource.last.feed(frame(902, 'threads', { seq: 902, actor: 'human:p1', at: AT, thread_id: 'th1', kind: 'members', gone: true }));
+      flushFrame();
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(count.reads()).toBe(1);
+      count.answer();
+      // Must wait HEAVY_GAP_MS after the in-flight read settles instead of chaining a 0ms refetch.
+      await vi.advanceTimersByTimeAsync(HEAVY_GAP_MS - 100);
+      expect(count.reads()).toBe(1);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(count.reads()).toBe(2);
+      count.answer();
+      await vi.advanceTimersByTimeAsync(HEAVY_GAP_MS * 2);
+      expect(count.reads()).toBe(2);
+    } finally {
+      count.stop();
+    }
+  });
+
+  it('scopes task list refetches by owner, assignee, requester, status and snoozed, failing safe when was omits fields', () => {
+    const ownerB1 = ['tasks', 'list', { owner: 'bot:b1', status: 'open', exact: 'true' }];
+    const assigneeB1 = ['tasks', 'list', { assignee: 'bot:b1', status: 'open', exact: 'true' }];
+    const requesterP1 = ['tasks', 'list', { requester: 'human:p1', status: 'open', exact: 'true' }];
+    const doneB1 = ['tasks', 'list', { owner: 'bot:b1', status: 'done', exact: 'true' }];
+    const snoozedP1 = ['tasks', 'list', { pipeline: 'p1', status: 'open', snoozed: 'only' }];
+    const all = [ownerB1, assigneeB1, requesterP1, doneB1, snoozedP1];
+    let seq = 960;
+    const check = (event: Record<string, unknown>) => {
+      resetPatchState();
+      for (const k of all) queryClient.setQueryData(k, { tasks: [], cursor: '950.x' });
+      seq++;
+      FakeEventSource.last.feed(frame(seq, 'tasks', { seq, actor: 'human:p1', at: AT, id: 't1', ...event }));
+      flushFrame();
+      return all.map((k) => !!queryClient.getQueryState(k)?.isInvalidated);
+    };
+    const row = (over: Record<string, unknown> = {}) =>
+      task('t1', { pipeline_id: 'p1', owner_id: 'bot:b2', assignee_id: 'bot:b2', requester_id: 'human:p2', status: 'open', version: 2, ...over });
+
+    // Unrelated open task edit: skips all 5 lists
+    expect(check({ kind: 'update', kinds: ['update'], task: row() }), 'unrelated open edit').toEqual([false, false, false, false, false]);
+    // Open edit on bot:b1's owned task: touches ownerB1 only (not assignee, requester, done, or snoozed)
+    expect(check({ kind: 'update', kinds: ['update'], task: row({ owner_id: 'bot:b1' }) }), 'owner open edit').toEqual([true, false, false, false, false]);
+    // Open edit on bot:b1's assigned task: touches assigneeB1 only
+    expect(check({ kind: 'update', kinds: ['update'], task: row({ assignee_id: 'bot:b1' }) }), 'assignee open edit').toEqual([false, true, false, false, false]);
+    // Open edit on human:p1's requested task: touches requesterP1 only
+    expect(check({ kind: 'update', kinds: ['update'], task: row({ requester_id: 'human:p1' }) }), 'requester open edit').toEqual([false, false, true, false, false]);
+    // Pre-Wave-3 server `was` omits assignee & requester: fails safe for assigneeB1 & requesterP1, still skips unrelated ownerB1 & doneB1
+    expect(
+      check({ kind: 'update', kinds: ['update'], task: row({ owner_id: 'bot:b3' }), was: { owner: 'bot:b2', status: 'open', pipeline: 'p1' } }),
+      'older server was without assignee/requester',
+    ).toEqual([false, true, true, false, false]);
+    // Post-Wave-3 server `was` includes assignee & requester: skips unrelated assignee & requester too
+    expect(
+      check({
+        kind: 'update',
+        kinds: ['update'],
+        task: row({ owner_id: 'bot:b3' }),
+        was: { owner: 'bot:b2', status: 'open', pipeline: 'p1', assignee: 'bot:b2', requester: 'human:p2' },
+      }),
+      'newer server was with assignee/requester',
+    ).toEqual([false, false, false, false, false]);
+    // Task leaves bot:b1 as assignee -> assigneeB1 refetches
+    expect(
+      check({
+        kind: 'update',
+        kinds: ['update'],
+        task: row({ assignee_id: 'bot:b3' }),
+        was: { owner: 'bot:b2', status: 'open', pipeline: 'p1', assignee: 'bot:b1', requester: 'human:p2' },
+      }),
+      'assignee changed away from b1',
+    ).toEqual([false, true, false, false, false]);
+    // bot:b1's open task finishes -> touches ownerB1, doneB1, snoozedP1 (not assigneeB1 or requesterP1)
+    expect(
+      check({
+        kind: 'update',
+        kinds: ['update'],
+        task: row({ owner_id: 'bot:b1', status: 'done' }),
+        was: { owner: 'bot:b1', status: 'open', pipeline: 'p1', assignee: 'bot:b2', requester: 'human:p2' },
+      }),
+      'owner open -> done',
+    ).toEqual([true, false, false, true, true]);
+    resetPatchState();
+  });
+
+  it('routes tasks.detail invalidations through refetchSoon without aborting an in-flight detail read', async () => {
+    const detail = ['tasks', 'detail', 't1'];
+    const signals: AbortSignal[] = [];
+    const reads: (() => void)[] = [];
+    queryClient.setQueryData(detail, task('t1', { version: 1 }));
+    const seen = new QueryObserver(queryClient, {
+      queryKey: detail,
+      queryFn: ({ signal }) => {
+        signals.push(signal);
+        return new Promise((done) => reads.push(() => done(task('t1', { version: 2 }))));
+      },
+      staleTime: Infinity,
+    });
+    const stop = seen.subscribe(() => {});
+    try {
+      FakeEventSource.last.feed(taskFrame(901, task('t1', { version: 2, title: 'First' })));
+      flushFrame();
+      expect(reads).toHaveLength(1);
+      // A second event arrives while the first read is still in flight: must NOT abort the in-flight GET.
+      FakeEventSource.last.feed(taskFrame(902, task('t1', { version: 3, title: 'Second' })));
+      flushFrame();
+      expect(signals[0]?.aborted).toBe(false);
+      await act(async () => reads[0]!());
+      await act(() => vi.advanceTimersByTimeAsync(1000));
+      await vi.waitFor(() => expect(reads).toHaveLength(2));
+      await act(async () => reads[1]!());
+    } finally {
+      stop();
+    }
+  });
   it("Needs you reads once the read out settles and a gap after it, never back to back", async () => {
     const flow = onScreen(['flow'], false);
     try {

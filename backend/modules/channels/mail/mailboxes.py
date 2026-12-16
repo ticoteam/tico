@@ -85,7 +85,7 @@ def _routines(c):
 
 
 def _table(c, name):
-    return bool(c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone())
+    return H._has_table(c, name)
 
 
 def _failing(c):
@@ -377,6 +377,7 @@ def connect_mailbox(request: Request, body: MailboxCreate, deps: Injected):
                 "shared_at=?, updated_at=? WHERE id=?",
                 (pid, kind, connection, shared_by, shared_at, stamp, mid),
             )
+            MA.sync_directory_visibility(c, mid)
         else:
             mid = H.new_id()
             c.execute(

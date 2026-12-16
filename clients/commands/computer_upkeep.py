@@ -180,11 +180,28 @@ def _not_cloud():
     }
 
 
+def _plural(n, word):
+    return f"{n} {word if n == 1 else word + 's'}"
+
+
+def pool_line(pool):
+    """The shared cloud compute in one line, as Settings heads it: "Cloud compute · Automatic — healthy · 3 bots
+    working · 2 Bases, 1 overflow running" (overflow only while some runs)."""
+    mode = "Automatic" if pool.get("mode") == "auto" else f"Fixed {pool.get('count')}"
+    health = "healthy" if pool.get("health") == "healthy" else pool.get("problem") or "needs a look"
+    running = _plural(pool.get("count") or 0, "Base")
+    if pool.get("overflow_running"):
+        running += f", {pool['overflow_running']} overflow running"
+    return f"Cloud compute · {mode} — {health} · {_plural(pool.get('working_bots') or 0, 'bot')} working · {running}"
+
+
 @tool(
     "tico_cloud_show",
-    "The company's cloud machines (Tico Cloud): the shared machine's size, state, Always on, Pause after, Grow "
-    "storage, this month's cost and starts, the computer it is and the bots set to run there; the sizes on offer with "
-    "their price, and the caps. Example: tico cloud show",
+    "The company's cloud machines (Tico Cloud): a one-line `summary` of the shared cloud compute (Automatic or Fixed N, "
+    "healthy or what needs a look, bots working, Bases and overflow running), the shared machine's size, state, Always "
+    "on, Pause after, Grow storage, this month's cost and starts, the computer it is and the bots set to run there, its "
+    "`pool` (each Base's state, free disk and bots, the overflow running and the last change of the count and why); the "
+    "sizes on offer with their price, and the caps. Example: tico cloud show",
     {},
 )
 def cloud_show(api, args):
@@ -201,8 +218,10 @@ def cloud_show(api, args):
                 shared["computer"] = _computer(_computers(person), shared["runner_id"]).get("label")
             except APIError:
                 pass
+    pool = shared.get("pool")
     return {
         "offered": True,
+        **({"summary": pool_line(pool)} if pool else {}),
         "shared": shared or None,
         "sizes": [
             {
@@ -220,8 +239,10 @@ def cloud_show(api, args):
     "tico_cloud_set",
     "Change the shared cloud machines (the Owner or an admin; it spends the company's credit): their `size` (a running "
     "machine restarts at it once its turns finish), `always_on`, `pause_minutes` (5 to 1440 idle minutes before it "
-    "pauses), `grow_storage`, and `bases`, how many shared Bases the company runs (1 to 8: a new bot goes on the one "
-    "with the most free disk; fewer moves idle bots off the highest and deletes it once empty). Left out: unchanged. "
+    "pauses), `grow_storage`, and how many shared Bases the company runs: `bases` auto (the default: Tico adds a Base "
+    "when they are full or busy every day and removes one after a quiet week, never below `min`) or a fixed 1 to 8 (a new "
+    "bot goes on the one with the most room and least load; fewer moves idle bots off the highest and deletes it once "
+    "empty). Left out: unchanged. "
     "Large is the size Tico recommends: XLarge costs about as much as three Large machines, so for more room add a "
     "Base or give busy bots their own Large machine; setting XLarge works and the answer's `note` says why it is not "
     "recommended. Example: tico cloud set --size large --pause-minutes 60",
@@ -235,17 +256,37 @@ def cloud_show(api, args):
             "description": "Idle minutes before it pauses, 5-1440",
         },
         "grow_storage": {"type": "boolean", "description": "Move to the next size with more disk when nearly full"},
-        "bases": {"type": "integer", "minimum": 1, "maximum": 8, "description": "How many shared Bases, 1-8"},
+        "bases": {
+            "type": ["integer", "string"],
+            "minimum": 1,
+            "maximum": 8,
+            "description": "auto (Tico chooses), or a fixed number of shared Bases, 1-8",
+        },
+        "min": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 8,
+            "description": "The fewest shared Bases Tico keeps on auto, 1-8",
+        },
     },
     writes=True,
 )
 def cloud_set(api, args):
-    body = {
-        k: args[k] for k in ("size", "always_on", "pause_minutes", "grow_storage", "bases") if args.get(k) is not None
-    }
+    body = {k: args[k] for k in ("size", "always_on", "pause_minutes", "grow_storage") if args.get(k) is not None}
+    bases = args.get("bases")
+    if isinstance(bases, str) and bases.strip().lower() == "auto":
+        body["bases_mode"] = "auto"
+    elif bases is not None:
+        try:
+            body["bases"] = int(bases)
+        except ValueError:
+            raise ValueError(f"--bases takes auto or a number from 1 to 8, not {bases!r}") from None
+    if args.get("min") is not None:
+        body["bases_min"] = args["min"]
     if not body:
         raise ValueError(
-            "Name something to change: --size, --always-on/--no-always-on, --pause-minutes, --grow-storage or --bases"
+            "Name something to change: --size, --always-on/--no-always-on, --pause-minutes, --grow-storage, --bases "
+            "or --min"
         )
     return _as_person(api).post("cloud-machines/shared", body, key=_key(args))
 
@@ -380,13 +421,18 @@ UPKEEP = (
         example="tico upgrade start 0.6.0",
     ),
     Group("cloud", "the company's Tico Cloud machines"),
-    Command("cloud show", "the shared cloud machine, the sizes on offer and the caps", example="tico cloud show"),
+    Command(
+        "cloud show",
+        "the shared cloud compute in a line, its Bases and overflow, the sizes on offer and the caps",
+        example="tico cloud show",
+    ),
     Command(
         "cloud set",
         "change the shared machines' size, Always on, Pause after, Grow storage or how many Bases (the Owner or an admin)",
         args=(
             Arg("pause_minutes", metavar="N"),
-            Arg("bases", metavar="N"),
+            Arg("bases", metavar="auto|N", type=str),
+            Arg("min", metavar="N"),
             Arg("always_on", action=argparse.BooleanOptionalAction, default=None),
             Arg("grow_storage", action=argparse.BooleanOptionalAction, default=None),
         ),

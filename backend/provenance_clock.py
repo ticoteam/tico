@@ -105,6 +105,25 @@ def cached(c, key, build):
     return cache.read(version, key, build, publish=not writing)
 
 
+def peek(c, key):
+    """The shared cached frozenset for `key` at this connection's clock, or None on a miss or moved writer."""
+    cache = getattr(c, 'provenance_cache', None)
+    if cache is None:
+        return None
+    version = current(c)
+    writing = getattr(c, 'write_transaction', False) or c.total_changes != getattr(
+        c, 'provenance_changes', c.total_changes
+    )
+    if version is None or writing and version != getattr(c, 'provenance_start', None):
+        return None
+    full = (version, key)
+    with cache.lock:
+        hit = cache.values.get(full)
+        if hit is not None:
+            cache.values.move_to_end(full)
+        return hit
+
+
 def known(c, key):
     """Whether `cached(c, key, ...)` would answer from the shared cache now, so a page can prime only the rest. Inside a
     writer transaction `cached` rebuilds instead; there a True here only skips priming (slower, never wrong)."""

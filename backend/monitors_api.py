@@ -378,6 +378,15 @@ def listing(c: Any, actor: str, place: Row, auth: Any = None, who: Any = None) -
     }
 
 
+_EVENT_WORDS = {"enters": "Task enters", "owner_changes": "Owner changes", "bot_snoozes": "Agent snoozes"}
+
+
+def _event_words(events: list[str]) -> str:
+    """The Rules page's words for a block rule's events, as web/src/features/routines/words.ts says them."""
+    out = [_EVENT_WORDS.get(e, e.replace("_", " ").capitalize()) for e in events]
+    return " or ".join([out[0], *(w[0].lower() + w[1:] for w in out[1:])])
+
+
 def _timer_words(timer: Any, cond: Any) -> str:
     t = timer if isinstance(timer, dict) else {}
     kind = str(t.get("kind") or "quiet")
@@ -411,6 +420,23 @@ def _who_matches_org(scope: Any, party: str, party_groups: set[str], bot_ids: se
             return True
         return any(str(g.get("id") if isinstance(g, dict) else g) in party_groups for g in (scope.get("groups") or []))
     return True
+
+
+_WAKE_EVENT_WORDS = {
+    "pr_review": "PR reviewed",
+    "status_or_relation": "Task status changes",
+    "task_done": "Task completed",
+    "pr_checks_done": "PR checks finish",
+    "bot_mention": "Agent mentioned",
+    "needs_action": "Needs action",
+    "*": "Any event",
+}
+
+
+def _wake_event_words(event: str) -> str:
+    """A wake rule's event as the Rules list reads it."""
+    words = _WAKE_EVENT_WORDS.get(event) or event.replace("_", " ").strip()
+    return words[:1].upper() + words[1:]
 
 
 def _flat_inventory(
@@ -456,6 +482,8 @@ def _flat_inventory(
         elif pkind == "group":
             party_groups = {pid}
 
+    # Agent and team names for "Applies to", read only when a rule names them.
+    party_names: dict[str, str] = {}
     # 1. Internal & external org_rules (active only).
     for raw in c.execute("SELECT * FROM org_rules WHERE status='active' ORDER BY updated_at DESC, id").fetchall():
         r = org_rules._row(raw)
@@ -473,7 +501,16 @@ def _flat_inventory(
             if who_obj.get("all_bots") or who_obj.get("everyone"):
                 where = "All agents → People"
             else:
-                named = [*(who_obj.get("bots") or ()), *(who_obj.get("groups") or ())]
+                if not party_names:
+                    from . import groups as _groups
+
+                    party_names.update(_groups.names(c))
+                    for bid, slug, name in c.execute("SELECT id, slug, display_name FROM bots").fetchall():
+                        party_names[str(bid)] = str(name or slug or bid)
+                named = [
+                    party_names.get(str(x), str(x))
+                    for x in (*(who_obj.get("bots") or ()), *(who_obj.get("groups") or ()))
+                ]
                 where = f"{', '.join(named)} → People" if named else "Agents → People"
             when = "Before a bot files a task for a person"
         elif org_rules.ASK in where_terms:
@@ -564,7 +601,7 @@ def _flat_inventory(
                 do = "move_forward"
                 act = "move_forward"
             elif rule.get("then") == "block":
-                when = ", ".join(rule.get("events") or ["enters"])
+                when = _event_words(rule.get("events") or ["enters"])
                 do = "block"
                 act = "block"
             else:
@@ -661,7 +698,7 @@ def _flat_inventory(
                 "id": str(r["id"]),
                 "name": str(r.get("note") or r["id"]),
                 "where": where,
-                "when": str(r.get("event") or "comment"),
+                "when": _wake_event_words(str(r.get("event") or "comment")),
                 "only_if": ask_text,
                 "do": outcome,
                 "action": wake_act,

@@ -127,7 +127,15 @@ def _columns(conn, table):
 
 def present(conn):
     """The specs whose table and column exist in this file (a column a later step adds is not there yet)."""
-    return [spec for spec in COLUMNS if spec.column in _columns(conn, spec.table)]
+    seen = {}
+    out = []
+    for spec in COLUMNS:
+        cols = seen.get(spec.table)
+        if cols is None:
+            cols = seen[spec.table] = _columns(conn, spec.table)
+        if spec.column in cols:
+            out.append(spec)
+    return out
 
 
 def unknown_values(conn, specs=None):
@@ -169,21 +177,30 @@ def enforce(conn):
 
 
 def _enforce(conn, problems=None):
-    checks = [spec for spec in present(conn) if spec.enforce != "trigger"]
+    specs = present(conn)
+    table_sql = {
+        name: sql for name, sql in conn.execute("SELECT name, sql FROM sqlite_master WHERE type='table'") if sql
+    }
+    missing_checks = [spec for spec in specs if spec.enforce != "trigger" and not _has_check(conn, spec, table_sql)]
     if problems is None:
-        # Only CHECK columns are scanned here (small tables): a rebuild would refuse rows outside the list. A column
-        # left without its new CHECK is logged on every start, or nothing would say its list is not enforced.
-        problems = unknown_values(conn, checks)
+        # Only CHECK columns missing their exact constraint are scanned here: a rebuild would refuse rows outside
+        # the list, whereas a table whose CHECK is already installed cannot hold values outside it. A column left
+        # without its new CHECK is still logged on every start, so an unenforced list is never silent.
+        problems = unknown_values(conn, missing_checks) if missing_checks else []
         _log(problems)
     blocked = {(t, c) for t, c, _v, _n in problems}
-    for spec in present(conn):
+    triggers = {
+        name: sql for name, sql in conn.execute("SELECT name, sql FROM sqlite_master WHERE type='trigger'") if sql
+    }
+    missing_set = {(s.table, s.column) for s in missing_checks}
+    for spec in specs:
         if spec.enforce == "trigger":
-            _ensure_triggers(conn, spec)
-        elif (spec.table, spec.column) not in blocked:
+            _ensure_triggers(conn, spec, triggers)
+        elif (spec.table, spec.column) in missing_set and (spec.table, spec.column) not in blocked:
             _ensure_check(conn, spec)
 
 
-def _ensure_triggers(conn, spec):
+def _ensure_triggers(conn, spec, triggers=None):
     lst = spec.in_list(spec.values)
     if spec.nullable:
         when = f"NEW.{spec.column} IS NOT NULL AND NEW.{spec.column} NOT IN ({lst})"
@@ -196,18 +213,33 @@ def _ensure_triggers(conn, spec):
             f"CREATE TRIGGER {trigger} BEFORE {event} ON {spec.table} WHEN {when} "
             f"BEGIN SELECT RAISE(ABORT, '{message}'); END"
         )
-        have = conn.execute("SELECT sql FROM sqlite_master WHERE type='trigger' AND name=?", (trigger,)).fetchone()
-        if have is not None and have[0] == sql:
+        if triggers is not None:
+            have_sql = triggers.get(trigger)
+        else:
+            have = conn.execute("SELECT sql FROM sqlite_master WHERE type='trigger' AND name=?", (trigger,)).fetchone()
+            have_sql = have[0] if have is not None else None
+        if have_sql == sql:
             continue
         conn.execute(f"DROP TRIGGER IF EXISTS {trigger}")
         conn.execute(sql)
 
 
-def _ensure_check(conn, spec):
-    sql = conn.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name=?", (spec.table,)).fetchone()[0]
+def _has_check(conn, spec, table_sql=None):
+    if table_sql is not None:
+        sql = table_sql.get(spec.table)
+    else:
+        row = conn.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name=?", (spec.table,)).fetchone()
+        sql = row[0] if row is not None else None
+    if not sql:
+        return False
     wanted = f"CONSTRAINT {spec.check_name} CHECK ({spec.check_expr()})"
-    if wanted in sql and not _inline_check(spec, sql):
+    return wanted in sql and not _inline_check(spec, sql)
+
+
+def _ensure_check(conn, spec):
+    if _has_check(conn, spec):
         return
+    wanted = f"CONSTRAINT {spec.check_name} CHECK ({spec.check_expr()})"
     _rebuild_with_check(conn, spec, wanted)
 
 

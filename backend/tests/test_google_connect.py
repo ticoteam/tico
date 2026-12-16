@@ -133,7 +133,9 @@ def test_no_token_appears_in_a_response_a_log_an_event_the_database_or_tico_sql(
     monkeypatch.setattr(google_connect, "post_token", google)
     responses = [app.get("/api/v2/mail/google", headers=headers("cara-test")).text]
     assert door(app)["access_token"] == "ya29.fresh"  # the server's own callers get it, nobody else
-    responses.append(app.post("/api/v2/sql", json={"sql": "SELECT * FROM google_connects"}, headers=headers()).text)
+    from backend.tests.helpers.sql import query as sql_query
+
+    responses.append(str(sql_query(app, "SELECT * FROM google_connects", expected=422)))
     assert "prohibited" in responses[-1]
     responses.append(app.get("/api/v2/google", headers=headers()).text)
     responses.append(app.post("/api/v2/mail/google/disconnect", json={}, headers=headers("cara-test")).text)

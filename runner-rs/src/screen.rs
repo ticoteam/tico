@@ -11,15 +11,17 @@
 //! directory, so a bot there can reach both sockets directly. The hub's mode still decides who may open a session.
 //! They run with that directory as HOME, a clean
 //! environment, and x11vnc's rc files, external commands and remote control off, so nothing a bot writes reaches
-//! them. A session the hub opens (the stream's `screen_open`, or the 10 s poll of `runners/me/screen/sessions`
-//! while on) is one websocket to the hub, with the runner's own token, piped to the socket its `control` flag picks
+//! them. A session the hub opens (the stream's `screen_open`, backed by a 20 s poll of `runners/me/screen/sessions`
+//! while live and 10 s when down) is one websocket to the hub, with the runner's own token, piped to the socket its `control` flag picks
 //! while that x11vnc is the one this runner started and still runs; the runner, not the browser, decides which. Bot turns get that `DISPLAY` while the
 //! display is up, so headed browsers and computer use draw where people can see them.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, OnceLock};
+#[cfg(not(test))]
+use std::sync::OnceLock;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use futures_util::{SinkExt, StreamExt};
@@ -29,6 +31,7 @@ use tokio::process::{Child, Command};
 use tokio::sync::{watch, Notify};
 
 use crate::client::{bearer, Client, CLIENT_VERSION};
+use crate::events::Events;
 use crate::util::{log, text_of};
 
 pub const CAPABILITY: &str = "screen_v1";
@@ -71,6 +74,8 @@ fn window_manager() -> Option<&'static str> {
 const LOCK_EVERY: Duration = Duration::from_secs(5);
 /// The hub fails a session no computer answered within 30 s; the stream's word is the fast path.
 const POLL_EVERY: Duration = Duration::from_secs(10);
+/// Backstop poll while the event stream pushes `screen_open` hints, leaving a 10 s margin inside the hub's 30 s window.
+const BACKUP_POLL_EVERY: Duration = Duration::from_secs(20);
 /// The hub ends a session at 60 minutes; this is the runner's own backstop.
 const SESSION_CAP: Duration = Duration::from_secs(61 * 60);
 /// How often a computer with its screen on asks whether the hub takes screens (a hub update can add it).
@@ -196,9 +201,8 @@ struct Shared {
     switch: watch::Sender<bool>,
 }
 
-fn shared() -> &'static Shared {
-    static S: OnceLock<Shared> = OnceLock::new();
-    S.get_or_init(|| Shared {
+fn new_shared() -> Shared {
+    Shared {
         on: AtomicBool::new(false),
         up: AtomicBool::new(false),
         control_up: AtomicBool::new(false),
@@ -211,7 +215,27 @@ fn shared() -> &'static Shared {
         bridging: Mutex::new(HashSet::new()),
         wake: Notify::new(),
         switch: watch::channel(false).0,
-    })
+    }
+}
+
+#[cfg(not(test))]
+fn shared() -> &'static Shared {
+    static S: OnceLock<Shared> = OnceLock::new();
+    S.get_or_init(new_shared)
+}
+
+/// In tests, each test thread gets its own screen state so parallel event-stream tests do not wake each other.
+#[cfg(test)]
+fn shared() -> &'static Shared {
+    thread_local! {
+        static S: &'static Shared = Box::leak(Box::new(new_shared()));
+    }
+    S.with(|s| *s)
+}
+
+#[cfg(test)]
+pub(crate) fn wake() -> &'static Notify {
+    &shared().wake
 }
 
 /// This heartbeat's readiness `screen` field.
@@ -521,9 +545,9 @@ static STARTED: AtomicBool = AtomicBool::new(false);
 
 /// Follow the local lock for as long as the runner runs: start and restart the display while on (Linux), stop
 /// it and every bridge when turned off, and open the hub's sessions.
-pub fn start(config_path: PathBuf, client: Client) {
+pub fn start(config_path: PathBuf, client: Client, events: Arc<Events>) {
     STARTED.store(true, Ordering::SeqCst);
-    tokio::spawn(sessions(client.clone()));
+    tokio::spawn(sessions(client.clone(), events));
     tokio::spawn(async move {
         let s = shared();
         let mut procs = children();
@@ -715,24 +739,42 @@ pub async fn shutdown() {
 
 // ------------------------------------------------------------------------------------------ sessions
 
-/// While the display is up: the hub's pending sessions, every POLL_EVERY and at once on `screen_open`.
-async fn sessions(client: Client) {
+/// Backstop poll cadence: 20 s while SSE is live and recently heard, 10 s otherwise.
+fn poll_interval(events: &Events) -> Duration {
+    if events.screen_pushed() {
+        BACKUP_POLL_EVERY
+    } else {
+        POLL_EVERY
+    }
+}
+
+/// While the display is up: the hub's pending sessions, every POLL_EVERY (or BACKUP_POLL_EVERY while the stream
+/// pushes `screen_open` hints) and at once on `screen_open`, stream reconnect, reset, or drop.
+async fn sessions(client: Client, events: Arc<Events>) {
     let s = shared();
     let mut said: Option<String> = None;
     loop {
         tokio::select! {
-            _ = tokio::time::sleep(POLL_EVERY) => {}
+            _ = tokio::time::sleep(poll_interval(&events)) => {}
             _ = s.wake.notified() => {}
         }
         if !s.up.load(Ordering::SeqCst) || !s.hub.load(Ordering::SeqCst) {
             continue;
         }
+        if let Some(wait) = crate::events::hub_backoff_remaining_global() {
+            tokio::time::sleep(wait.min(POLL_EVERY)).await;
+            continue;
+        }
         let rows = match client.get("runners/me/screen/sessions").await {
             Ok(v) => {
+                crate::events::note_hub_up_global();
                 said = None;
                 v["sessions"].as_array().cloned().unwrap_or_default()
             }
             Err(e) => {
+                if crate::events::is_hub_down(&e) {
+                    crate::events::note_hub_down_global();
+                }
                 let text = crate::runner::describe(&e);
                 if said.as_ref() != Some(&text) {
                     log(&format!(
@@ -1314,5 +1356,27 @@ mod tests {
         assert_eq!(display(), Some(format!(":{free}")));
         all_on(&procs, free);
         stop_all(&mut procs).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn poll_interval_uses_backstop_only_while_stream_is_live_and_recent() {
+        let e = Events::new();
+        assert_eq!(poll_interval(&e), POLL_EVERY);
+
+        // Live and recently heard: 20 s backstop.
+        e.dispatch("ready", None, &json!({"seq": 1}), false);
+        assert_eq!(poll_interval(&e), BACKUP_POLL_EVERY);
+
+        // Quiet past HINTS_QUIET: drops back to 10 s poll.
+        tokio::time::advance(crate::events::HINTS_QUIET).await;
+        assert_eq!(poll_interval(&e), POLL_EVERY);
+
+        // Hearing the stream again restores the 20 s backstop.
+        e.dispatch("runner", None, &json!({"kind": "logins"}), false);
+        assert_eq!(poll_interval(&e), BACKUP_POLL_EVERY);
+
+        // Stream down: 10 s poll.
+        e.fall_back();
+        assert_eq!(poll_interval(&e), POLL_EVERY);
     }
 }

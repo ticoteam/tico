@@ -344,12 +344,10 @@ def test_a_page_attached_in_a_thread_is_removed_by_every_door_for_exactly_the_re
 
 
 def test_the_owner_reads_the_page_comment_through_tico_sql_as_through_every_other_door(api, world):
+    from backend.tests.helpers.sql import query as sql_query
+
     mid = world["messages"]["commented"]
-    r = api.post(
-        "/api/v2/sql", json={"sql": f"SELECT * FROM messages WHERE id='{mid}'"}, headers=headers(PEOPLE["ana"])
-    )
-    assert r.status_code == 200, r.text
-    body = r.json()
+    body = sql_query(api, f"SELECT * FROM messages WHERE id='{mid}'", token=PEOPLE["ana"])
     (row,) = body["rows"]
     assert _attachments(row[body["columns"].index("refs")]) == REMOVED
     # Nothing of the page in any column: not its file, its title, its name or its words.

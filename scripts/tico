@@ -8,8 +8,11 @@
 # `scripts/hub` is the same teamwork CLI under its old name.
 set -euo pipefail
 
-SELF="$(readlink -f "$0" 2>/dev/null || echo "$0")"   # ~/.local/bin/tico is a symlink here
-DIR="$(dirname "$SELF")"
+SELF="$0"
+# ~/.local/bin/tico is a symlink here. Resolved only then, and the folder taken without a subprocess: every teamwork
+# command starts here, so each fork is paid on every call.
+[ -L "$SELF" ] && SELF="$(readlink -f "$SELF" 2>/dev/null || echo "$SELF")"
+case "$SELF" in */*) DIR="${SELF%/*}" ;; *) DIR=. ;; esac
 
 computer=0 word="${1:-}"
 case "$word" in

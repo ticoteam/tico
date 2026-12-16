@@ -98,12 +98,12 @@ export function keysFor(e: ThreadEvent): (readonly string[])[] {
 }
 onRefetch<ThreadEvent>('threads', keysFor);
 
-/** Starts an untitled thread (`key`, its idempotency key: a retry of the same start makes one thread); resolves with
-    it, already in the open list, shown as `name` (its first message's start) until the list reads again: the stream
-    reads it once that message is in, and the server names it by that message. */
-export async function createThread(key: string, name: string): Promise<AsstThread> {
-  const made = await api.post<AsstThread>('/api/v2/assistant/threads', {}, { idempotencyKey: key });
-  const shown = { ...made, title: made.title || name || 'New thread' };
+/** Starts a thread (`key`, its idempotency key: a retry of the same start makes one thread); resolves with it, already
+    in the open list. When `title` was typed before the first message, the server saves it; otherwise the thread is
+    shown as `name` (its first message's start) until the server names it by that message. */
+export async function createThread(key: string, name: string, title?: string): Promise<AsstThread> {
+  const made = await api.post<AsstThread>('/api/v2/assistant/threads', title ? { title } : {}, { idempotencyKey: key });
+  const shown = { ...made, title: made.title || title || name || 'New thread' };
   queryClient.setQueryData<AsstThread[]>(asstThreadsKey(false), (d) => [shown, ...(d ?? []).filter((t) => t.id !== made.id)]);
   return shown;
 }

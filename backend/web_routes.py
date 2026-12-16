@@ -25,6 +25,7 @@ sw.js (web/public/sw.js), which shows Web Push.
 import hashlib
 import json
 import mimetypes
+import os
 from typing import cast
 from pathlib import Path
 
@@ -35,6 +36,7 @@ from starlette.exceptions import HTTPException
 from . import api_routing
 from .config import Settings
 from .deps import Injected
+from .json_response import accepted_encodings
 from .store import Problem
 
 OLD_PREFIX = "/next"
@@ -73,31 +75,69 @@ SERVER = frozenset(
 
 # Each sent file's ETag, by path, while its size and modified time stay the same.
 _ETAGS: dict[Path, tuple[tuple[int, int], str]] = {}
+# The copies the web build writes beside each compressible file (web/vite.config.ts), by preference on a tie.
+SIDECARS = (("br", ".br"), ("gzip", ".gz"))
+
+
+def _tag(path: Path, stat: os.stat_result) -> tuple[str, bytes | None]:
+    """The strong ETag of `path`'s bytes, and those bytes when they had to be read for it."""
+    entry = _ETAGS.get(path)
+    if entry and entry[0] == (stat.st_mtime_ns, stat.st_size):
+        return entry[1], None
+    raw = path.read_bytes()
+    _ETAGS[path] = ((stat.st_mtime_ns, stat.st_size), f'"{hashlib.sha256(raw).hexdigest()[:32]}"')
+    return _ETAGS[path][1], raw
+
+
+def _sidecars(
+    request: Request, path: Path, stat: os.stat_result
+) -> tuple[bool, tuple[str, Path, os.stat_result] | None]:
+    """Whether `path` has a precompressed copy, and the one to send (its encoding, path and stat) when the request
+    accepts one. A copy older than the file is another build's and is never sent."""
+    accepted = accepted_encodings(request.headers)
+    found = False
+    best: tuple[float, str, Path, os.stat_result] | None = None
+    for encoding, suffix in SIDECARS:
+        sidecar = path.with_name(path.name + suffix)
+        try:
+            side = sidecar.stat()
+        except OSError:
+            continue
+        if side.st_mtime_ns < stat.st_mtime_ns:
+            continue
+        found = True
+        quality = accepted.get(encoding, accepted.get("*", 0))
+        if 0 < quality <= 1 and (best is None or quality > best[0]):
+            best = (quality, encoding, sidecar, side)
+    return found, (best[1:] if best else None)
 
 
 def file_reply(request: Request, path: Path, media_type: str, cache_control: str | None = None) -> Response:
-    """The file at `path` with a strong ETag of its content (read again when it changes), and a 304 for a matching
-    If-None-Match (a weak form too: Cloudflare sends one)."""
-    source = path
+    """The file at `path` with a strong ETag of the bytes sent (read again when they change), and a 304 for a matching
+    If-None-Match (a weak form too: Cloudflare sends one). A client that accepts br or gzip gets the build's
+    precompressed copy when there is one: its own bytes, so its own ETag, and `Vary: Accept-Encoding` on every answer
+    for that file so no cache hands one encoding to a client that asked for another. Sending a copy costs no CPU, so
+    it is sent behind Cloudflare too (unlike API JSON, backend/json_response.py)."""
     try:
-        stat = source.stat()
+        stat = path.stat()
     except OSError:
         raise Problem("not_found", "Not found", 404) from None
+    varies, sidecar = _sidecars(request, path, stat)
+    send, sent = (sidecar[1], sidecar[2]) if sidecar else (path, stat)
     # A known file unchanged on disk answers its 304 and its HEAD from the stat alone; its bytes are read to send them.
-    raw: bytes | None = None
-    entry = _ETAGS.get(source)
-    if not entry or entry[0] != (stat.st_mtime_ns, stat.st_size):
-        raw = source.read_bytes()
-        entry = _ETAGS[source] = ((stat.st_mtime_ns, stat.st_size), f'"{hashlib.sha256(raw).hexdigest()[:32]}"')
-    etag = entry[1]
+    etag, raw = _tag(send, sent)
     headers = {"ETag": etag}
     if cache_control:
         headers["Cache-Control"] = cache_control
+    if varies:
+        headers["Vary"] = "Accept-Encoding"
     if etag in [t.strip().removeprefix("W/") for t in request.headers.get("if-none-match", "").split(",")]:
         return Response(status_code=304, headers=headers)
+    if sidecar:
+        headers["Content-Encoding"] = sidecar[0]
     if request.method == "HEAD":
-        return Response(None, media_type=media_type, headers={**headers, "Content-Length": str(stat.st_size)})
-    return Response(source.read_bytes() if raw is None else raw, media_type=media_type, headers=headers)
+        return Response(None, media_type=media_type, headers={**headers, "Content-Length": str(sent.st_size)})
+    return Response(send.read_bytes() if raw is None else raw, media_type=media_type, headers=headers)
 
 
 # The diagram frame's files, by manifest, while its size and modified time stay the same.

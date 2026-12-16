@@ -15,7 +15,10 @@ RECENT = collections.deque(maxlen=50)
 
 
 def log(line, *, diagnostic=False):
-    print(time.strftime("%Y-%m-%d %H:%M:%S") + " " + line, flush=True)
+    try:
+        print(time.strftime("%Y-%m-%d %H:%M:%S") + " " + line, flush=True)
+    except OSError:
+        pass
     if diagnostic or TROUBLE.search(line):
         # The server keeps at most 300 characters per line; the timestamp and space are 21 of them.
         RECENT.append((time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()) + " " + line.replace("\n", " "))[:300])

@@ -1888,6 +1888,8 @@ impl Runner {
         if let Some(mut exit) = vault.model_exit.take() {
             exit.stop().await;
         }
+        // The turn's tool stand-ins open nothing from here: scrubbing, publishing and a kept harness hold dead ones.
+        vault.tool_leases.clear();
         if let Some(user) = &mut vault.turn_user {
             user.permit_reuse();
         }

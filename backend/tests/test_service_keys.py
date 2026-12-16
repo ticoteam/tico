@@ -56,16 +56,16 @@ def test_a_service_key_reaches_nothing_else_and_a_revoked_one_nothing_at_all(api
     listed = get(api, "service-keys")["keys"]
     assert [k["id"] for k in listed] == [made["id"]] and made["key"] not in str(listed)
     sk = {"Authorization": "Bearer " + made["key"]}
-    for method, path in (("get", "/api/v2/tasks"), ("post", "/api/v2/sql")):
-        r = api.request(method.upper(), path, headers=sk, json={} if method == "post" else None)
+    from backend.tests.helpers.sql import query as sql_query
+
+    for method, path in (("get", "/api/v2/tasks"), ("get", "/api/v2/history")):
+        r = api.request(method.upper(), path, headers=sk)
         assert r.status_code == 403, path
-    # A person's session or personal token is not a service key, and SQL never shows a key's hash.
+    # A person's session or personal token is not a service key, and guarded SQL never shows a key's hash.
     token = post(api, "me/tokens", {"label": "script"})["token"]
     for person in (headers(), headers(token)):
         assert api.post("/api/v2/inbound/tasks", json={"key": "x", "close": True}, headers=person).status_code == 403
-    assert (
-        api.post("/api/v2/sql", json={"sql": "SELECT key_hash FROM service_keys"}, headers=headers()).status_code == 422
-    )
+    sql_query(api, "SELECT key_hash FROM service_keys", expected=422)
     post(api, "service-keys/" + made["id"] + "/revoke", {})
     assert api.post("/api/v2/inbound/tasks", json={"key": "x", "close": True}, headers=sk).status_code == 401
 

@@ -4,7 +4,6 @@ Moved from clients/hubtools.py; clients/commands/__init__.py says how the table 
 are the `tico health` and `tico computer` command lines as specs (clients/cli_spec.py), with `tico health ready`
 (clients/commands/connections.py) and `tico computer restart` and `versions` (clients/commands/computer_upkeep.py)."""
 
-import hashlib
 import json
 from urllib.parse import quote
 
@@ -415,6 +414,8 @@ def support_file(api, args):
     writes=True,
 )
 def support_report(api, args):
+    import hashlib  # here: loading OpenSSL costs every command line that only parses
+
     message = support_message(args.get("message"))
     payload = {"message": message, "content_sha256": hashlib.sha256(message.encode("utf-8")).hexdigest()}
     if args.get("include_ids") is False:

@@ -1,16 +1,15 @@
 """A computer's stored readiness text is parsed once a snapshot (read_cache.readiness) and shared by its readers there;
 store.readiness_document is a new document on every call, for a caller that changes it. No memo outlives a snapshot."""
 
+import json
 import sqlite3
 from contextlib import closing
-
-import orjson
 
 from backend import read_cache
 from backend.config import Settings
 from backend.store import Store, readiness_document
 
-TEXT = orjson.dumps({"schema_version": 1, "bots": {"ops": {"ready": True}}, "runtimes": {}}).decode()
+TEXT = json.dumps({"schema_version": 1, "bots": {"ops": {"ready": True}}, "runtimes": {}})
 
 
 def _store(tmp_path):
@@ -41,7 +40,7 @@ def test_every_call_of_readiness_document_is_the_callers_own():
     first["bots"]["ops"]["ready"] = False
     del first["runtimes"]
     assert readiness_document(TEXT) == {"schema_version": 1, "bots": {"ops": {"ready": True}}, "runtimes": {}}
-    legacy = orjson.dumps({"ops": True}).decode()
+    legacy = json.dumps({"ops": True})
     assert readiness_document(legacy)["bots"]["ops"]["ready"] is True
     for value in ("", "not json", b"null", None):
         assert readiness_document(value) == {"schema_version": 0, "runtimes": {}, "bots": {}}

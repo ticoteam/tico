@@ -5,7 +5,7 @@
    - The box is the box of what is up: Tico's own (its card reaches down into the bar), an open chat's, the Inbox's
      reply (`.bar-box` on the page); over any other page it stands for Tico's, and a tap brings Tico up typing.
    - ≡ brings the menu up as a sheet over what is up (Search, every page, Team, Threads, Help, the company and you),
-     with the page owner's chat at its top while the page has one; a tap outside puts it away.
+     with a way back to the page while a card is up; a tap outside puts it away.
    - A chat that opens over Tico's card (a face under its title) lies over it as a sheet, 45% high; a tap outside or
      its × closes it (`onCloseChat`).
    A task opens over all of it (the task modal). Which card is up is device state: a tap on the bar changes it and adds
@@ -48,9 +48,8 @@ export interface PhoneCardsProps {
   menu: ReactNode;
   /** An open chat: the task's agent, a teammate's DM, a side thread or the page owner's. It turns the Agent icon on only with `chatKey` (the page's own chat). */
   chat?: ReactNode;
-  /** What the bar shows: with the Inbox open, what waits in it (a count) on its tray; the page owner's face, at the top
-      of ≡. Tico's own mark never carries the count. */
-  faces?: { count?: ReactNode; chat?: ReactNode };
+  /** The Inbox count, the current chat, a full-page thread and the open Tico conversation. */
+  faces?: { count?: ReactNode; chat?: ReactNode; thread?: ReactNode; tico?: ReactNode };
   /** The chat's name, read by screen readers ("Finance Owner"). */
   labels?: { chat?: string };
   /** The chat belongs to the page (an agent's own, the page owner's): it waits behind its icon unless the address names
@@ -77,6 +76,8 @@ export interface PhoneCardsProps {
 
 export interface PhoneCardsControls {
   card: PhoneCard;
+  /** The conversation picker lives above the current card so a peek never leaves a DM. */
+  picker?: HTMLElement | null;
   raise: (card: Slot) => void;
   tuck: () => void;
   /** A face under Tico's thread title: the chat it opens lies on Tico's card as a sheet. */
@@ -143,6 +144,7 @@ export function PhoneCards({ page, tico, menu, chat, faces = {}, labels = {}, tu
   const [under, setUnder] = useState<Slot | null>(null);
   const threadsUp = useThreadSheet();
   const root = useRef<HTMLDivElement>(null);
+  const [picker, setPicker] = useState<HTMLElement | null>(null);
   const [dock, setDock] = useState<HTMLElement | null>(null);
   // the app's one offline bar stands right above the bar of icons unless a box is being typed in
   const [offSlot, setOffSlot] = useState<HTMLElement | null>(null);
@@ -311,12 +313,17 @@ export function PhoneCards({ page, tico, menu, chat, faces = {}, labels = {}, tu
     ob.observe(ly, { childList: true, subtree: true, attributes: true, attributeFilter: ['inert'] });
     return () => ob.disconnect();
   }, [card]);
-  /* The mark: Tico's card with the sheet of its threads (Inbox, Main, search); again, the sheet goes. */
+  /* The picker can open over a conversation without changing it or losing the draft. */
   const toThreads = () => {
     focusTicoBox.current = false;
-    if (card === 'tico' && threadsUp) return setThreadSheet(false);
+    if (threadsUp) return setThreadSheet(false);
     setThreadSheet(true);
-    raise('tico');
+    if (card !== 'chat' && !(card === 'none' && faces.thread)) raise('tico');
+  };
+  const toggleMenu = () => {
+    setThreadSheet(false);
+    if (card === 'menu') putAway();
+    else raise('menu');
   };
   // the Inbox is the mode while its page shows: the mark is its tray
   const tray = inbox && card === 'none';
@@ -380,9 +387,10 @@ export function PhoneCards({ page, tico, menu, chat, faces = {}, labels = {}, tu
   }, []);
 
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
-    if (e.key === 'Escape' && !e.defaultPrevented && card !== 'none') {
+    if (e.key === 'Escape' && !e.defaultPrevented && (threadsUp || card !== 'none')) {
       e.preventDefault();
-      putAway();
+      if (threadsUp) setThreadSheet(false);
+      else putAway();
     }
   };
 
@@ -407,7 +415,7 @@ export function PhoneCards({ page, tico, menu, chat, faces = {}, labels = {}, tu
         role={up ? 'dialog' : undefined}
         aria-label={label}
         tabIndex={up ? -1 : undefined}
-        inert={!up}
+        inert={!up || threadsUp}
         onClickCapture={onCardClick}
       >
         {content}
@@ -415,17 +423,20 @@ export function PhoneCards({ page, tico, menu, chat, faces = {}, labels = {}, tu
     );
   };
 
-  const ownChat = !!chat && chatKey !== undefined;
   const showSplit = !!split && !!chat;
   const onChat = card === 'chat' || under === 'chat';
+  const onTico = card === 'tico' || under === 'tico';
+  const mark = onChat ? faces.chat : onTico ? faces.tico : faces.thread;
+  const chatName = onChat && !!mark && (split?.name ?? labels.chat);
+  const markLabel = chatName ? `Conversations with ${chatName}` : mark && !onTico ? 'Conversations' : 'Tico';
   const onSettings = !onChat && !!split?.settings;
   const onDetails = !onChat && !split?.settings;
   return (
-    <Ctx value={{ card, raise, tuck, overTico }}>
+    <Ctx value={{ card, raise, tuck, overTico, picker }}>
       <DockSlot value={dock}>
         <div ref={root} className="phone" data-card={card} data-under={under ?? undefined} data-sheet={sheet ? '' : undefined} data-tray={tray ? '' : undefined} data-split={showSplit ? '' : undefined} onKeyDown={onKeyDown}>
           {showSplit && split && (
-            <header className="ph-split" inert={card === 'tico' || card === 'menu' || undefined}>
+            <header className="ph-split" inert={threadsUp || card === 'tico' || card === 'menu' || undefined}>
               <div className="ph-split-who">
                 {split.face}
                 <b className="ph-split-name">{split.name}</b>
@@ -480,7 +491,7 @@ export function PhoneCards({ page, tico, menu, chat, faces = {}, labels = {}, tu
               </div>
             </header>
           )}
-          <div className="pg" inert={card !== 'none'}>
+          <div className="pg" inert={threadsUp || card !== 'none'}>
             {page}
           </div>
           {chat
@@ -503,11 +514,11 @@ export function PhoneCards({ page, tico, menu, chat, faces = {}, labels = {}, tu
             'menu',
             <>
               <span className="ph-grab" aria-hidden="true" />
-              <div className="ph-menu-top">
+              <div className="ph-menu-top nav-items">
                 {onSearch && (
                   <button
                     type="button"
-                    className="nav-item"
+                    className="nav-item ph-search"
                     onClick={() => {
                       tuck();
                       onSearch();
@@ -520,15 +531,8 @@ export function PhoneCards({ page, tico, menu, chat, faces = {}, labels = {}, tu
                 {/* the page under Tico's card or a chat: back to it as it was, with no navigation */}
                 {under && (
                   <button type="button" className="nav-item" onClick={tuck}>
-                    <Icon name="file" />
-                    <span className="nav-label">Page</span>
-                  </button>
-                )}
-                {/* the page owner's chat (the Agent bar's): its face and name */}
-                {ownChat && (
-                  <button type="button" className="nav-item ph-owner" onClick={() => raise('chat')}>
-                    <span className="tab-face">{faces.chat ?? <Icon name="message" />}</span>
-                    <span className="nav-label">{labels.chat ?? 'Agent'}</span>
+                    <Icon name="chevron" className="flip" />
+                    <span className="nav-label">Back to page</span>
                   </button>
                 )}
               </div>
@@ -538,8 +542,9 @@ export function PhoneCards({ page, tico, menu, chat, faces = {}, labels = {}, tu
           )}
           {/* what holds the bottom (a task's decision, kit Dock): above the bar, outside the page and the cards, so it is
               in reach with the chat up */}
-          <div className="ph-dock" data-slot="dock" ref={setDock} />
+          <div className="ph-dock" data-slot="dock" ref={setDock} inert={threadsUp} />
           <div className="ph-offline offbar-slot" ref={setOffSlot} />
+          <div className="ph-picker" ref={setPicker} />
           <nav className="tabbar" aria-label="Bar">
             {tray ? (
               <Tab name="tico" label="Inbox" on onClick={toThreads}>
@@ -547,16 +552,15 @@ export function PhoneCards({ page, tico, menu, chat, faces = {}, labels = {}, tu
                 {faces.count ? <span className="tab-n">{faces.count}</span> : null}
               </Tab>
             ) : (
-              <Tab name="tico" label="Tico" on={card === 'tico' && threadsUp} onClick={toThreads}>
-                {/* a little smaller than the desktop's mark, and no count on it: the Inbox has its own */}
-                <Dot size={PHONE_MARK} />
+              <Tab name="tico" label={markLabel} on={threadsUp} onClick={toThreads}>
+                {mark ?? <Dot size={PHONE_MARK} />}
               </Tab>
             )}
             {/* Tico's box while what is up has none of its own: a tap brings Tico up, typing */}
-            <button type="button" className="tab-box" aria-label="Message Tico" onClick={typeToTico}>
+            <button type="button" className="tab-box" aria-label="Message Tico" inert={threadsUp} onClick={typeToTico}>
               Message Tico
             </button>
-            <Tab name="menu" label="Menu" on={card === 'menu'} onClick={card === 'menu' ? putAway : () => raise('menu')}>
+            <Tab name="menu" label="Menu" on={card === 'menu'} onClick={toggleMenu}>
               <Icon name="list" />
             </Tab>
           </nav>

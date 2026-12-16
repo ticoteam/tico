@@ -2,12 +2,14 @@ import { useQuery } from '@tanstack/react-query';
 import { Conversation, useDoneLines } from '@/conversation';
 import { meQuery, useActorIdentity } from '@/data';
 import { approvalCard, useApprovalCards } from '@/features/task/exports';
+import { Avatar } from '@/kit/Avatar';
 import { chatAddress } from '@/lib';
 import { ReadFault } from '@/pagekinds';
 import { dmQuery } from './queries';
+import './hello.css';
 
 /** Words an agent's empty chat offers to start with: they fill the box, never send. */
-export const AGENT_STARTERS = ['Add a widget showing…', 'What did you make this week?'] as const;
+export const AGENT_STARTERS = ['Draft or update your plan', 'What did you make this week?'] as const;
 /** The templates whose card leaves out the sidebar skill (`base_skip: [.claude/skills/arrange-your-sidebar]` in
     templates/catalog/<template>/card.yaml; TeammateChat.test.tsx checks they match): they are not asked for a widget. */
 export const NO_SIDEBAR_SKILL: ReadonlySet<string> = new Set(['agent-ops', 'assistant']);
@@ -42,6 +44,13 @@ export function TeammateChat({ who }: { who: string }) {
       id={dm.data}
       variant="page"
       title={actor.name}
+      welcome={agent ? (
+        <div className="team-hello">
+          <Avatar name={actor.name} decorative kind="agent" hue={actor.hue} size={36} />
+          <b>{actor.name}</b>
+          {actor.team && <span>{actor.team}</span>}
+        </div>
+      ) : undefined}
       actor={actor.id}
       card={approvalCard}
       extra={done.length ? [...approvals, ...done] : approvals}

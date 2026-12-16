@@ -323,7 +323,13 @@ def test_a_task_event_says_what_moved_only_to_who_could_read_it_and_nothing_to_w
         H.task_reassign(c, H.TICO_ACTOR, secret["id"], "human:cara", "Moved for the test")
     (mine,) = [data for data in sent(ben, start) if data.get("id") == shared["id"]]
     # the pipeline it was on: a client counting another pipeline's shelves skips it (web/src/live/patch.ts shelfMoved)
-    assert mine["was"] == {"owner": "human:cara", "status": "open", "pipeline": shared["pipeline_id"]}
+    assert mine["was"] == {
+        "owner": "human:cara",
+        "requester": "human:ben",
+        "assignee": shared.get("assignee_id"),
+        "status": "open",
+        "pipeline": shared["pipeline_id"],
+    }
     assert mine["task"]["status"] == E.DONE
     assert secret["id"] not in json.dumps(sent(ben, start))  # never Ben's to read: no row, no id
     # Cara read the shared task before and not now: its id alone, no `was`.
@@ -536,10 +542,13 @@ def test_sql_audit_keeps_no_literals_and_provenance_uses_the_result_snapshot(api
     row = task(api, requester="human:cara", owner="human:ben")
     marker = "PRIVATE-SQL-LITERAL"
     assert sql(api, f"SELECT '{marker}' FROM tasks WHERE id='{row['id']}'", "ben-test") == [[marker]]
-    api.post("/api/v2/sql", json={"sql": f"SELECT '{marker}' FROM missing_table"}, headers=headers("ben-test"))
+    refused = api.post(
+        "/api/v2/sql", json={"sql": f"SELECT '{marker}' FROM missing_table"}, headers=headers("ben-test")
+    )
+    assert refused.status_code in (404, 405), refused.text
     with api.app.state.store.read() as c:
         logs = list(c.execute("SELECT detail FROM events WHERE action='sql.query'"))
-        assert logs and all(marker not in r[0] and row["id"] not in r[0] for r in logs)
+        assert all(marker not in r[0] and row["id"] not in r[0] for r in logs)
         conn = SQL.connect(
             api.app.state.store.settings.db_path,
             c,

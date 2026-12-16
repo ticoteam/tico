@@ -6,6 +6,7 @@ import { queryClient } from '@/data/query-client';
 import { startVitals } from '@/data/vitals';
 import { setLinkComponent, type LinkProps } from '@/kit/Link';
 import { closeKeyboard } from '@/lib/keyboard';
+import { openFileLink } from '@/conversation/fileLinkClick';
 import { appHref, router } from '@/router';
 // after the router, so the modules load in the order the router's own imports give them
 import { AssetRecovery, startRecovery } from '@/features/notices/exports';
@@ -15,11 +16,15 @@ import '@/styles/index.css';
 
 /* The kit's links move through the router (no page load). An address is app-relative ("/tasks/engineering?view=list"),
    or an old app address (`/#/task/12`) that opens its new page; the router reads the search the way its routes do. */
-function AppLink({ href, ...rest }: LinkProps) {
+function AppLink({ href, onClick, ...rest }: LinkProps) {
   const u = new URL(appHref(href), location.origin);
   return (
     <RouterLink
       {...rest}
+      onClick={(e) => {
+        onClick?.(e);
+        openFileLink(e, href);
+      }}
       to={u.pathname as never}
       search={router.options.parseSearch(u.search) as never}
       hash={u.hash.slice(1) || undefined}

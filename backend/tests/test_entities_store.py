@@ -187,6 +187,82 @@ def test_a_mailbox_source_is_company_visible_while_note_me_remains_restricted(ap
         assert listed["rows"] == [] and listed["count"] == 0
 
 
+def test_mailbox_feed_toggle_stop_and_finance_migration_respect_privacy(api):
+    from pathlib import Path
+    from backend.entities import ingest as ING
+
+    migration = (
+        Path(__file__).resolve().parents[1] / "migrations" / "20261211163500_keep_finance_book_orgs_restricted.sql"
+    ).read_text()
+    with tx(api) as c:
+        _setup_types(c)
+        ana_box = MA.ensure_mailbox(c, "ana@acme.example", person_id="ana", created_by=ANA)
+        ben_box = MA.ensure_mailbox(c, "ben@acme.example", person_id="ben", created_by=ANA)
+        shared_box = MA.ensure_mailbox(c, "support@acme.example", kind="shared", created_by=ANA)
+
+        shared = ES.upsert(c, ANA, "organization", match={"domain": "mailbox-only.example"}, name="Mailbox Only")["id"]
+        ES.add_source(c, ANA, shared, "mailbox", ana_box["id"], visibility="company")
+
+        # S2: Finance-first org (finance_book older than mailbox) vs mail-first org reused by Finance (mailbox older).
+        fin_first = ES.upsert(c, ANA, "organization", match={"domain": "fin-first.example"}, name="Fin First")["id"]
+        c.execute(
+            "INSERT INTO entity_sources (id, entity_id, source_type, source_id, visibility, created_at) "
+            "VALUES ('s-fin-1', ?, 'finance_book', 'book-1', 'restricted', '2026-01-01T00:00:00Z'), "
+            "       ('s-fin-2', ?, 'mailbox', ?, 'company', '2026-01-02T00:00:00Z')",
+            (fin_first, fin_first, ana_box["id"]),
+        )
+        mail_first = ES.upsert(c, ANA, "organization", match={"domain": "mail-first.example"}, name="Mail First")["id"]
+        c.execute(
+            "INSERT INTO entity_sources (id, entity_id, source_type, source_id, visibility, created_at) "
+            "VALUES ('s-mail-1', ?, 'mailbox', ?, 'company', '2026-01-01T00:00:00Z'), "
+            "       ('s-mail-2', ?, 'finance_book', 'book-1', 'restricted', '2026-01-02T00:00:00Z')",
+            (mail_first, ana_box["id"], mail_first),
+        )
+
+        # S4: Shared inbox with feeds_directory=0 and a bot grant effectively feeds the Directory.
+        bot_shared = ES.upsert(c, ANA, "organization", match={"domain": "bot-shared.example"}, name="Bot Shared")["id"]
+        ES.add_source(c, ANA, bot_shared, "mailbox", shared_box["id"], visibility="company")
+        grant = MA.grant(c, ANA, shared_box["id"], "bot", "cpo", "read")
+        MA.set_feeds_directory(c, ANA, shared_box["id"], False)
+
+        # Migration re-restricts finance-first org, keeps mail-first and bot-granted shared inbox visible.
+        c.executescript(migration)
+        assert [e["id"] for e in ES.get(c, CARA, "mailbox-only.example")] == [shared]
+        assert [e["id"] for e in ES.get(c, CARA, "fin-first.example")] == []
+        assert [e["id"] for e in ES.get(c, CARA, "mail-first.example")] == [mail_first]
+        assert [e["id"] for e in ES.get(c, CARA, "bot-shared.example")] == [bot_shared]
+
+        # S4: Revoking the bot grant on a shared inbox with feeds_directory=0 hides its contacts; re-granting restores.
+        MA.revoke(c, ANA, shared_box["id"], grant["id"])
+        assert [e["id"] for e in ES.get(c, CARA, "bot-shared.example")] == []
+        MA.grant(c, ANA, shared_box["id"], "bot", "cpo", "read")
+        assert [e["id"] for e in ES.get(c, CARA, "bot-shared.example")] == [bot_shared]
+
+        # S2: Turning ana_box off hides mailbox-only and mail-first; turning it back on restores both, never fin-first.
+        MA.set_feeds_directory(c, ANA, ana_box["id"], False)
+        assert [e["id"] for e in ES.get(c, CARA, "mailbox-only.example")] == []
+        assert [e["id"] for e in ES.get(c, CARA, "mail-first.example")] == []
+        # S3: While ana_box is off, mail from that contact to feeding ben_box makes it visible via ben_box.
+        ING.from_mail(c, ben_box["id"], {"from_addr": "pat@mailbox-only.example", "from_header": "Pat"})
+        assert [e["id"] for e in ES.get(c, CARA, "mailbox-only.example")] == [shared]
+
+        MA.set_feeds_directory(c, ANA, ana_box["id"], True)
+        assert [e["id"] for e in ES.get(c, CARA, "mail-first.example")] == [mail_first]
+        assert [e["id"] for e in ES.get(c, CARA, "fin-first.example")] == []
+
+        # Stopping a mailbox hides contacts known only from it; turning feed on while stopped does not republish them.
+        MA.stop(c, ANA, ana_box["id"])
+        assert [e["id"] for e in ES.get(c, CARA, "mail-first.example")] == []
+        MA.set_feeds_directory(c, ANA, ana_box["id"], False)
+        MA.set_feeds_directory(c, ANA, ana_box["id"], True)
+        assert [e["id"] for e in ES.get(c, CARA, "mail-first.example")] == []
+        # Reactivating a stopped mailbox republishes when feeds_directory is effectively on.
+        c.execute("UPDATE mailboxes SET status='active' WHERE id=?", (ana_box["id"],))
+        MA.sync_directory_visibility(c, ana_box["id"])
+        assert [e["id"] for e in ES.get(c, CARA, "mail-first.example")] == [mail_first]
+        assert [e["id"] for e in ES.get(c, CARA, "fin-first.example")] == []
+
+
 def test_a_me_note_shows_only_to_its_author_and_never_hides_its_entity(api):
     with tx(api) as c:
         _setup_types(c)

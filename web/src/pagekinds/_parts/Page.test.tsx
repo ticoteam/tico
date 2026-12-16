@@ -2,7 +2,8 @@ import { useState } from 'react';
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { createMemoryHistory, createRootRoute, createRouter, RouterProvider } from '@tanstack/react-router';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { TrailContext } from '@/shell';
+import { CardsContext } from '@/kit/Popover';
+import { StripSlotContext, TrailContext } from '@/shell';
 import { PageHead } from './PageHead';
 import { showPage } from './test-page';
 
@@ -57,5 +58,49 @@ describe('PageHead rename and back link safety', () => {
     fireEvent.click(link, { shiftKey: true, button: 0 });
     fireEvent.click(link, { button: 1 });
     expect(backSpy).not.toHaveBeenCalled();
+  });
+
+  it('collapses the desktop h1 row into a matching SectionStrip slot while keeping h1 accessible', async () => {
+    function Harness() {
+      const [host, setHost] = useState<HTMLElement | null>(null);
+      const [keepHead, setKeepHead] = useState(false);
+      return (
+        <CardsContext value={false}>
+          <StripSlotContext value={{ host, openLabel: 'Routines', setHost }}>
+            <nav aria-label="Automations pages">
+              <div data-testid="strip-end" ref={setHost} />
+            </nav>
+            <main>
+              <button type="button" onClick={() => setKeepHead(true)}>
+                Keep head
+              </button>
+              <PageHead
+                title="Routines"
+                path="/company/routines"
+                keepHead={keepHead}
+                scopeClass="rr"
+                actions={<button type="button">Add routine</button>}
+              />
+            </main>
+          </StripSlotContext>
+        </CardsContext>
+      );
+    }
+
+    const root = createRootRoute({ component: Harness });
+    const router = createRouter({ routeTree: root, history: createMemoryHistory({ initialEntries: ['/company/routines'] }) });
+    render(<RouterProvider router={router} />);
+    const h1 = await screen.findByRole('heading', { level: 1, name: 'Routines' });
+
+    expect(h1.className).toContain('sr-only');
+    expect(document.querySelector('header.pk-head')).toBeNull();
+    const end = screen.getByTestId('strip-end');
+    expect(within(end).getByRole('button', { name: 'Add routine' })).toBeTruthy();
+    expect(end.querySelector('.desk-kids-acts.rr')).toBeTruthy();
+
+    // keepHead preserves the full header inside main
+    fireEvent.click(screen.getByRole('button', { name: 'Keep head' }));
+    expect(document.querySelector('header.pk-head')).toBeTruthy();
+    expect(within(document.querySelector<HTMLElement>('header.pk-head')!).getByRole('button', { name: 'Add routine' })).toBeTruthy();
   });
 });

@@ -33,7 +33,11 @@ div.tk-end{height:1px}
 /* the head's pipeline pick stands alone, so it is the page's name: in ink, its words on the title's axis */
 .tasks-page .pk-crumb .scope-pick{color:var(--ink);margin-top:0}
 :where(html:not([data-layout="cards"])) .tasks-page .pk-crumb .scope-pick{margin-left:calc(var(--s-2h) * -1)}
-html[data-layout="cards"] .tasks-page .pk-crumb .scope-pick{margin-left:calc(var(--s-2) * -1)}
+html[data-layout="cards"] .tasks-page .pk-crumb:has(.scope-pick) :is(.pk-crumb-up,.pk-crumb-sep){display:none}
+html[data-layout="cards"] .tasks-page .pk-head{gap:var(--s-1)}
+html[data-layout="cards"] .tasks-page .pk-crumb:has(.scope-pick){flex:1 1 auto}
+html[data-layout="cards"] .tasks-page .pk-crumb>h1:has(.scope-pick){width:100%}
+html[data-layout="cards"] .tasks-page .pk-crumb .scope-pick{margin-left:0;padding-left:0;max-width:100%}
 
 /* the board: whole columns only; past an edge, an arrow, how many stages lie that way, and how many wait on you */
 .board-wrap.has-more .board{margin-right:var(--s-12)}
@@ -73,6 +77,8 @@ html[data-layout="cards"] .tasks-page.pk-list .filter-row[data-phone]{display:fl
 .board:has(.empty){overflow:visible;-webkit-mask-image:none;mask-image:none}
 .board-in:has(>.empty){width:auto;flex-direction:column}
 .tk-heads{display:flex;gap:calc(var(--s-2) + var(--s-0))}
+html[data-layout="cards"] .tasks-page .tk-heads{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,10rem),1fr));gap:var(--s-2)}
+html[data-layout="cards"] .tasks-page .tk-heads .col{padding-bottom:0}
 .tk-heads>.col{flex:1 1 0;width:auto;min-width:0}
 .tk-heads .col-head{position:static;padding:0 0 0 var(--s-3);box-shadow:0 1px 0 var(--line)}
 
@@ -243,15 +249,15 @@ html[data-layout="cards"] .sf-verdicts{justify-content:flex-start}
 .board-log-changes { margin: var(--s-1) 0 0; padding-left: var(--s-3); }
 .board-log-when, .board-log-why, .board-log-none { color: var(--muted); font-size: var(--t-sm); }
 
-/* The Add sheet (P9): the title, a description of one to three lines, then the defaults as chips and Add on one line.
-   Its name is read aloud only; the title field is what it shows first. */
-.new-sheet>h2:first-child{position:absolute;width:1px;height:1px;margin:0;padding:0;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
-.new-form{display:grid;gap:var(--s-2)}
-.new-about.field.is-area{min-height:0}
+/* Room for the pipeline, stage and owner without crowding the actions. */
+:root:not([data-layout="cards"]) .modal.new-sheet{width:540px;--pad-x:var(--s-6);--pad-b:var(--s-6)}
+:root[data-layout="cards"] .new-sheet>h2:first-child{position:absolute;width:1px;height:1px;margin:0;padding:0;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.new-form{display:grid;gap:var(--s-3)}
+.new-about.field.is-area{min-height:68px;align-items:start}
 .new-about.field.is-area textarea{min-height:0;max-height:3lh;overflow-y:auto}
-.new-foot{display:flex;align-items:center;gap:var(--s-2);margin-top:var(--s-1)}
-.new-chips{flex:1;min-width:0;display:flex;flex-wrap:wrap;align-items:center;gap:var(--s-1);margin-left:var(--s-1h)}
-.new-chips .dd{margin:0;background:var(--well-2)}
+.new-foot{display:flex;flex-wrap:wrap;justify-content:flex-end;align-items:center;gap:var(--s-2);margin-top:var(--s-1)}
+.new-chips{flex:1 1 235px;min-width:0;display:flex;flex-wrap:wrap;align-items:center;gap:var(--s-1);margin-left:0}
+.new-chips .dd{margin:0;max-width:100%;background:var(--well-2)}
 /* a phone: the sheet's handle (its hidden title cannot carry it), and its foot above the keyboard (--kb, NewTask) */
 html[data-layout="cards"] .modal.new-sheet::before{content:""}
 html[data-layout="cards"] .modal.new-sheet{margin-bottom:calc(var(--sheet-gap) + var(--kb,0px))}

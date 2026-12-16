@@ -4,7 +4,7 @@ import { useSyncExternalStore } from 'react';
 import { newId } from '@/lib/ids';
 import { NEW, titleFrom } from './model';
 import { createThread } from './queries';
-import { openNow, setOpenNow } from './state';
+import { newThreadTitleNow, openNow, setNewThreadTitle, setOpenNow } from './state';
 
 interface Start {
   key: string;
@@ -36,9 +36,11 @@ export function startThread(draft: string, text: string, send: (id: string) => v
   if (s?.run) return s.run;
   if (!s) starts.set(draft, (s = { key: newId(), run: null }));
   const start = s;
-  start.run = createThread(start.key, titleFrom(text)).then(
+  const chosen = newThreadTitleNow().trim();
+  start.run = createThread(start.key, chosen || titleFrom(text), chosen || undefined).then(
     (t) => {
       starts.delete(draft);
+      setNewThreadTitle('');
       if (openNow() === NEW) setOpenNow(t.id);
       send(t.id);
       return true;

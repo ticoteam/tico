@@ -11,6 +11,7 @@ Covers:
 import base64
 import hashlib
 import json
+import threading
 import uuid
 
 from backend import file_library
@@ -29,12 +30,41 @@ DIRTY_SVG = (
 CLEAN_SVG = b'<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10"/></svg>'
 
 
+class _ObservedWriterGate:
+    """Track admissions on each thread while using the real gate to serialize writes."""
+
+    def __init__(self, gate):
+        self.gate = gate
+        self._thread = threading.local()
+
+    @property
+    def queue(self):
+        return self.gate.queue
+
+    def acquire(self):
+        self.gate.acquire()
+        self._thread.holds_writer = True
+
+    def release(self):
+        self.gate.release()
+        self._thread.holds_writer = False
+
+    def held_here(self):
+        return getattr(self._thread, "holds_writer", False)
+
+
+def _observe_writer(store, monkeypatch):
+    writer = _ObservedWriterGate(store.writer)
+    monkeypatch.setattr(store, "writer", writer)
+    return writer
+
+
 def _instrument_storage(api, monkeypatch):
-    """Assert every blob open_range/get/put during visual attachment runs with an empty WriterGate."""
+    """Assert visual storage calls run outside the calling thread's writer admission."""
     # Upload metadata can read the same blobs independently of the attachment request.
     api.app.state.file_metadata.wake.set()
     media_settled(api)
-    store = api.app.state.store
+    writer = _observe_writer(api.app.state.store, monkeypatch)
     blobs = api.app.state.blobs
     events: list[tuple[str, str]] = []
 
@@ -43,17 +73,17 @@ def _instrument_storage(api, monkeypatch):
     real_put = blobs.put
 
     def checked_open_range(digest, start=0, end=None):
-        assert not store.writer.queue, "blobs.open_range must not run while holding SQLite WriterGate"
+        assert not writer.held_here(), "blobs.open_range must not run while holding SQLite WriterGate"
         events.append(("open_range", digest))
         return real_open_range(digest, start, end)
 
     def checked_get(digest):
-        assert not store.writer.queue, "blobs.get must not run while holding SQLite WriterGate"
+        assert not writer.held_here(), "blobs.get must not run while holding SQLite WriterGate"
         events.append(("get", digest))
         return real_get(digest)
 
     def checked_put(data, content_type="application/octet-stream"):
-        assert not store.writer.queue, "blobs.put must not run while holding SQLite WriterGate"
+        assert not writer.held_here(), "blobs.put must not run while holding SQLite WriterGate"
         digest = real_put(data, content_type)
         events.append(("put", digest))
         return digest
@@ -486,10 +516,11 @@ def test_error_precedence_and_concurrent_idempotency_replay_during_storage_outag
     svg_fid = _upload_task_file(api, tid, "second.svg", DIRTY_SVG)
 
     # 1. Missing 1st attachment beats 503 storage outage on 2nd SVG (and prepare never touches storage).
+    writer = _observe_writer(store, monkeypatch)
     get_calls = []
 
     def failing_get(digest):
-        assert not store.writer.queue, "blobs.get must not run under WriterGate"
+        assert not writer.held_here(), "blobs.get must not run under WriterGate"
         get_calls.append(digest)
         raise Problem("blob_storage", "S3 outage", 503, True)
 
@@ -529,6 +560,7 @@ def test_error_precedence_and_concurrent_idempotency_replay_during_storage_outag
     )
     assert first_ok.status_code == 200, first_ok.text
 
+    monkeypatch.setattr(store, "writer", writer)
     monkeypatch.setattr(store, "saved", lambda *a, **kw: False)  # simulate concurrent commit after saved()
     monkeypatch.setattr(blobs, "get", failing_get)
     replayed = api.post(
@@ -552,6 +584,7 @@ def test_error_precedence_and_concurrent_idempotency_replay_during_storage_outag
     nonce = api.get(f"/api/v2/rule-holds/{hold_id}", headers=headers("ana-test")).json()["nonce"]
 
     get_calls.clear()
+    monkeypatch.setattr(store, "writer", writer)
     monkeypatch.setattr(blobs, "get", failing_get)
     replay_outage = api.post(
         f"/api/v2/rule-holds/{hold_id}/send",
@@ -576,11 +609,12 @@ def test_hosted_mode_visual_view_runs_s3_head_outside_writer_gate(api, monkeypat
     page_fid = made.json()["file"]["id"]
     page_digest = hashlib.sha256(page_body).hexdigest()
 
+    writer = _observe_writer(store, monkeypatch)
     head_calls = []
 
     class FakeSources:
         def read_s3(self, operation, **options):
-            assert not store.writer.queue, f"S3 {operation} must not run while holding SQLite WriterGate"
+            assert not writer.held_here(), f"S3 {operation} must not run while holding SQLite WriterGate"
             head_calls.append((operation, options["Key"]))
             checksum = base64.b64encode(bytes.fromhex(page_digest)).decode()
             return (

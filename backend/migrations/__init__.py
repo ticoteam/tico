@@ -226,18 +226,19 @@ def read_only(path):
                 yield conn
 
 
-def preflight(path, *, directory=None):
+def preflight(path, *, directory=None, on_read=None):
     """Refuse a database this code must not open, before anything writes to it. A missing or empty file is new."""
     path = Path(path)
     if not path.is_file() or path.stat().st_size == 0:
-        return
+        return None
     with read_only(path) as conn:
         tables = _tables(conn)
         if not tables:
-            return
+            return None
         _at_floor(conn, tables, directory)
         recorded = conn.execute("SELECT version, checksum FROM schema_migrations").fetchall()
         _verify(recorded, files(directory), retired(directory))
+        return on_read(conn) if on_read is not None else None
 
 
 @functools.cache

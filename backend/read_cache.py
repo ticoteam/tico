@@ -56,19 +56,13 @@ def _bots(c, _statement):
 
 def configs(c, slugs=None):
     statement = BS.ROW_SQL
-    values = cache(c)
-    full = values.get((statement, ())) if values is not None else None
+    full = rows(c, statement)
     if slugs is None:
-        return rows(c, statement)
+        return full
     wanted = set(slugs)
-    if full is not None:
-        return tuple(row for row in full if row['bot'] in wanted)
-    out = []
-    ordered = sorted(wanted)
-    for start in range(0, len(ordered), 500):
-        part = ordered[start : start + 500]
-        out.extend(rows(c, statement + ' WHERE bc.bot IN (' + ','.join('?' * len(part)) + ')', part))
-    return tuple(out)
+    if not wanted:
+        return ()
+    return tuple(row for row in full if row["bot"] in wanted)
 
 
 METADATA = 'SELECT value FROM registry_metadata WHERE key=?'

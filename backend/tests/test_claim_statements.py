@@ -41,6 +41,37 @@ def test_claim_work_path_statements_do_not_grow_with_assigned_bots(api):
     assert few == many, (few, many)
 
 
+def at_limit_claim_statements(api, count, prefix):
+    """`count` bots, each at its limit of 1 with a person's turn running and a person's next message queued: the claim
+    asks each bot's person lane (start_places.bot_full) and starts nothing."""
+    from backend.tests.helpers.api import get
+    from backend.tests.helpers.claim_statements import CAPABILITIES
+
+    machine = seed(api, prefix, count)
+    slugs = [f"{prefix}-{n:02d}" for n in range(count)]
+    for slug in slugs:
+        revision = get(api, f"bots/{slug}")["revision"]
+        post(api, f"bots/{slug}/turns-at-once", {"turns_at_once": 1, "expected_revision": revision})
+    with api.app.state.store.read() as c:
+        readiness = {c.execute("SELECT id FROM bots WHERE slug=?", (slug,)).fetchone()[0]: True for slug in slugs}
+    heartbeat = {"version": "test", "platform": "test", "capacity": count, "readiness": readiness}
+    post(api, "runners/heartbeat", heartbeat | {"capabilities": CAPABILITIES}, token=machine["token"])
+    for _ in range(count):
+        attempt = claim(api, machine)[0]["attempt"]
+        post(api, f"attempts/{attempt['id']}/started", {"thread_id": "t-" + attempt["id"]}, machine["token"])
+        post(api, "chat/" + attempt["bot"], {"text": "Next, please."})
+    claim(api, machine)  # the first idle claim may do the company's first-time reads
+    answer, statements = claim(api, machine)
+    assert answer.get("attempt") is None, answer
+    return statements
+
+
+def test_claim_statements_do_not_grow_with_bots_at_their_turn_limit(api):
+    few = at_limit_claim_statements(api, 3, "full-few")
+    many = at_limit_claim_statements(api, 12, "full-many")
+    assert few == many, (few, many)
+
+
 def test_runs_waiting_out_a_claim_error_add_no_statements_to_an_idle_claim(api):
     """A run a claim error holds waits up to 50 minutes while its computer polls: the claim passes its bot over in the
     query that finds bots with work (execution.CLAIM_WAITING_SQL), so the poll reads no more than with nothing queued."""
@@ -81,3 +112,26 @@ def test_a_claim_reads_its_candidates_ahead_a_window_at_a_time(api, monkeypatch)
     answer, _ = claim(api, machine)
     assert answer.get("attempt"), answer
     assert primed and max(primed) <= 2, primed
+
+
+def test_idle_claim_stays_readonly_when_last_seen_is_stale_and_queue_is_empty(api):
+    """Right after a server restart, idle runners have last_seen_at > CONTACT_EVERY stale; with 0 queued jobs they
+    stay on the read-only fast path instead of piling onto WriterGate simultaneously."""
+    from backend import execution
+    from backend.store import H
+
+    machine = seed(api, "idle-stale", 2)
+    store = api.app.state.store
+    with store.transaction() as c:
+        c.execute("UPDATE jobs SET state='canceled' WHERE state='queued'")
+        c.execute(
+            "UPDATE runner_states SET last_seen_at=? WHERE runner_id=?",
+            (H.shift(H.now(), seconds=-(execution.CONTACT_EVERY + 15)), machine["runner_id"]),
+        )
+    with traced(api) as seen:
+        response = api.post(
+            "/api/v2/jobs/claim", json={"bot": None, "start_places": True}, headers=headers(machine["token"])
+        )
+    assert response.status_code == 200 and response.json()["attempt"] is None
+    writes = ("BEGIN IMMEDIATE", "INSERT", "UPDATE", "DELETE", "REPLACE")
+    assert seen and not [s for s in seen if s.lstrip().upper().startswith(writes)], seen

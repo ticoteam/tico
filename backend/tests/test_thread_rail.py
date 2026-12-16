@@ -1017,7 +1017,7 @@ def test_readable_sql_reads_task_rooms_as_before(api):
                 assert got == want_unscoped, (actor, alias, got ^ want_unscoped)
                 assert 0 < len(got) < total, (actor, len(got))
                 rows = threads.readable_sql(c, v, alias, per_row=True)
-                assert ("rd.id=COALESCE" in rows) == (alias == "r" and actor != "bot:ops"), (alias, rows[:200])
+                assert ("rd.id=COALESCE" in rows) == (alias in ("r", "x")), (alias, rows[:200])
                 if alias:
                     each = {r[0] for r in c.execute(f"SELECT id FROM {table} WHERE {rows}")}
                     assert each == want_unscoped, (actor, "per_row", each ^ want_unscoped)

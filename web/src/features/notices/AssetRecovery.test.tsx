@@ -19,7 +19,7 @@ import type * as CallsRouting from '@/features/calls/routing';
 import { callState } from '@/features/calls/routing';
 import type * as SupportRouting from '@/features/support/routing';
 import { loadingReporter } from '@/features/support/routing';
-import { resetBuild, sawBuild } from '@/lib/build';
+import { onBuildChange, resetBuild, sawBuild } from '@/lib/build';
 import { AssetRecovery } from './AssetRecovery';
 import { Cover } from './Cover';
 import type * as Queries from './queries';
@@ -338,5 +338,234 @@ describe('Asset recovery @s1197', () => {
     expect(queryClient.getQueryData(['me'])).toEqual(ME);
     expect(screen.getByTestId('app')).toBeTruthy();
     expect(go.reload).not.toHaveBeenCalled();
+  });
+});
+
+describe('Idle tab build convergence', () => {
+  function setVisibility(state: DocumentVisibilityState) {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: state });
+    document.dispatchEvent(new Event('visibilitychange'));
+  }
+
+  function makeRouter() {
+    const root = createRootRoute({ component: () => <Outlet /> });
+    const pages = [
+      createRoute({ getParentRoute: () => root, path: '/tasks', component: () => <p>Tasks</p> }),
+      createRoute({ getParentRoute: () => root, path: '/library', component: () => <p>Library</p> }),
+    ];
+    return createRouter({ routeTree: root.addChildren(pages), history: createMemoryHistory({ initialEntries: ['/tasks'] }) });
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-01-01T00:00:00Z'));
+    setVisibility('visible');
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    delete (document as unknown as Record<string, unknown>).visibilityState;
+  });
+
+  it('does not reload on return when hidden for less than 60s even if behind', () => {
+    const go = page();
+    entry('/next/assets/index-a1.js');
+    sawBuild('/next/assets/index-b2.js');
+    recover(makeRouter());
+
+    setVisibility('hidden');
+    vi.advanceTimersByTime(59_999);
+    setVisibility('visible');
+
+    expect(go.reload).not.toHaveBeenCalled();
+  });
+
+  it('reloads once on return after 60s hidden when already behind', () => {
+    const go = page();
+    entry('/next/assets/index-a1.js');
+    sawBuild('/next/assets/index-b2.js');
+    recover(makeRouter());
+
+    setVisibility('hidden');
+    vi.advanceTimersByTime(60_000);
+    setVisibility('visible');
+    expect(go.reload).toHaveBeenCalledTimes(1);
+
+    // Returning again within AGAIN_MS does not reload a second time (reloadOnce guard).
+    setVisibility('hidden');
+    vi.advanceTimersByTime(60_000);
+    setVisibility('visible');
+    expect(go.reload).toHaveBeenCalledTimes(1);
+  });
+
+  it('reloads once when sawBuild reports a new build 3s after returning visible from >= 60s hidden', () => {
+    const go = page();
+    entry('/next/assets/index-a1.js');
+    sawBuild('/next/assets/index-a1.js');
+    recover(makeRouter());
+
+    setVisibility('hidden');
+    vi.advanceTimersByTime(180_000);
+    setVisibility('visible');
+    expect(go.reload).not.toHaveBeenCalled();
+
+    vi.advanceTimersByTime(3_000);
+    sawBuild('/next/assets/index-b2.js');
+    expect(go.reload).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not reload when sawBuild changes after the 15s window or repeats the same build', () => {
+    const go = page();
+    entry('/next/assets/index-a1.js');
+    sawBuild('/next/assets/index-a1.js');
+    const seen = vi.fn();
+    const unsub = onBuildChange(seen);
+    recover(makeRouter());
+
+    // Duplicate same build never notifies onBuildChange.
+    sawBuild('/next/assets/index-a1.js');
+    expect(seen).not.toHaveBeenCalled();
+
+    // Return after 60s, wait > 15s, then receive a new build: outside the convergence window.
+    setVisibility('hidden');
+    vi.advanceTimersByTime(60_000);
+    setVisibility('visible');
+    vi.advanceTimersByTime(15_001);
+    sawBuild('/next/assets/index-b2.js');
+    expect(seen).toHaveBeenCalledTimes(1);
+    expect(go.reload).not.toHaveBeenCalled();
+
+    // Repeating the already-seen new build does not notify onBuildChange or reload when blocked earlier.
+    sawBuild('/next/assets/index-b2.js');
+    expect(seen).toHaveBeenCalledTimes(1);
+    expect(go.reload).not.toHaveBeenCalled();
+    unsub();
+  });
+
+  it('blocks idle reload for each idle guard while explicit navigation and asset-load recovery still use stay()', async () => {
+    const cases: { name: string; setup: () => () => void }[] = [
+      {
+        name: 'role=dialog',
+        setup: () => {
+          const el = document.createElement('div');
+          el.setAttribute('role', 'dialog');
+          document.body.append(el);
+          return () => el.remove();
+        },
+      },
+      {
+        name: 'role=alertdialog',
+        setup: () => {
+          const el = document.createElement('div');
+          el.setAttribute('role', 'alertdialog');
+          document.body.append(el);
+          return () => el.remove();
+        },
+      },
+      {
+        name: 'dialog[open]',
+        setup: () => {
+          const el = document.createElement('dialog');
+          el.setAttribute('open', '');
+          document.body.append(el);
+          return () => el.remove();
+        },
+      },
+      {
+        name: 'focused input',
+        setup: () => {
+          const el = document.createElement('input');
+          document.body.append(el);
+          el.focus();
+          return () => el.remove();
+        },
+      },
+      {
+        name: 'focused textarea',
+        setup: () => {
+          const el = document.createElement('textarea');
+          document.body.append(el);
+          el.focus();
+          return () => el.remove();
+        },
+      },
+      {
+        name: 'focused select',
+        setup: () => {
+          const el = document.createElement('select');
+          document.body.append(el);
+          el.focus();
+          return () => el.remove();
+        },
+      },
+      {
+        name: 'focused contenteditable',
+        setup: () => {
+          const el = document.createElement('div');
+          el.setAttribute('contenteditable', 'true');
+          el.tabIndex = 0;
+          document.body.append(el);
+          el.focus();
+          return () => el.remove();
+        },
+      },
+      {
+        name: 'data-unsent',
+        setup: () => {
+          const el = document.createElement('button');
+          el.setAttribute('data-unsent', '');
+          document.body.append(el);
+          return () => el.remove();
+        },
+      },
+      {
+        name: 'active call',
+        setup: () => {
+          vi.mocked(callState).mockReturnValue({ phase: 'live' } as Call);
+          return () => vi.mocked(callState).mockReturnValue({ phase: 'idle' } as Call);
+        },
+      },
+    ];
+
+    const go = page();
+    entry('/next/assets/index-a1.js');
+    sawBuild('/next/assets/index-b2.js');
+    const router = makeRouter();
+    recover(router);
+
+    for (const c of cases) {
+      const cleanup = c.setup();
+      try {
+        setVisibility('hidden');
+        vi.advanceTimersByTime(60_000);
+        setVisibility('visible');
+        expect(go.reload, c.name).not.toHaveBeenCalled();
+      } finally {
+        cleanup();
+      }
+    }
+
+    // Explicit post-release navigation and asset-load recovery still use untouched stay():
+    // a dialog or focused input does NOT block them.
+    const dialog = document.createElement('div');
+    dialog.setAttribute('role', 'dialog');
+    const input = document.createElement('input');
+    dialog.append(input);
+    document.body.append(dialog);
+    input.focus();
+    try {
+      await router.load();
+      void router.navigate({ href: '/library' });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(go.assign).toHaveBeenCalledWith('/library');
+
+      // Reset leavingUntil by advancing past the 5s leave window, then trigger an asset load failure.
+      vi.advanceTimersByTime(5_001);
+      fail();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(go.reload).toHaveBeenCalledTimes(1);
+    } finally {
+      dialog.remove();
+    }
   });
 });

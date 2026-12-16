@@ -304,7 +304,7 @@ def core(
         found = {}
         for ident in typed:
             try:
-                found[ident] = auth.resolve_task(c, who, ident, visible=visible_sql)
+                found[ident] = auth.resolve_task(c, who, ident, visible=visible_sql, suggest=False)
             except Problem:
                 found[ident] = None
         return typed, found
@@ -1025,8 +1025,9 @@ def core(
                 task_id,
                 {"on_behalf_of": who.actor, "message_id": body.on_behalf_of},
             )
-        # Low-risk metadata edits (including labels, which are last-writer-wins) skip seen_version checks while still
-        # running full label/privacy/rule-gate checks; structural, title, note, and stateful edits require seen_version.
+        # Low-risk metadata edits (including server-side labels_add/labels_remove deltas) skip seen_version checks while
+        # still running full label/privacy/rule-gate checks; full-list labels, title, note, and stateful edits require
+        # seen_version.
         from . import task_engine
 
         if not H.is_scalar_metadata_update(body.model_fields_set - {"version", "on_behalf_of"}):
@@ -1267,9 +1268,10 @@ def task(request: Request, tid: str, deps: Injected, view: Literal["detail"] | N
         # its timeline on this without reading the thread first.
         own_thread = bool(cid) and ((H.conversation(c, cid) or {}).get("task_id") == tid)
         slim = view == "detail"
+        parts = {"total": len(child_rows), "done": sum(t["status"] in ("done", "closed") for t in child_rows)}
         return {
             "task": {
-                **s.task_view(row, c, visible_sql=related_sql, who=who),
+                **s.task_view(row, c, visible_sql=related_sql, who=who, parts=parts),
                 # Task comments have no followers; kept empty for older clients. `notify_done` holds the caller's opt-in.
                 "followers": [],
                 "notify_done": H.task_private_readable(c, who.actor, row)

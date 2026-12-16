@@ -541,6 +541,8 @@ def grant(c, actor, mailbox_id, grantee_type, grantee_id, level):
         row["id"],
         {"address": row["address"], "grantee": f"{grantee_type}:{ident}", "level": level, "before": before},
     )
+    if grantee_type == "bot":
+        sync_directory_visibility(c, row["id"])
     return dict(c.execute("SELECT * FROM mailbox_accesses WHERE id=?", (access_id,)).fetchone())
 
 
@@ -554,6 +556,8 @@ def revoke(c, actor, mailbox_id, access_id):
     if not found:
         raise Problem("not_found", "Access not found", 404)
     c.execute("DELETE FROM mailbox_accesses WHERE id=?", (found["id"],))
+    if found["grantee_type"] == "bot":
+        sync_directory_visibility(c, row["id"])
     H.event(
         c,
         _actor_ref(actor),
@@ -579,6 +583,7 @@ def link_person(c, person_id, email):
         return None
     now = H.now()
     c.execute("UPDATE mailboxes SET person_id=?, updated_at=? WHERE id=? AND person_id IS NULL", (pid, now, row["id"]))
+    sync_directory_visibility(c, row["id"])
     H.event(c, H.human_actor(pid), "mailbox.linked", row["id"], {"address": address})
     return _row(c, address)
 
@@ -601,8 +606,41 @@ def make_shared(c, actor, mailbox_id):
         "UPDATE mailboxes SET kind='shared', shared_by=?, shared_at=?, updated_at=? WHERE id=?",
         (_actor_ref(actor), now, now, row["id"]),
     )
+    sync_directory_visibility(c, row["id"])
     H.event(c, _actor_ref(actor), "mailbox.shared", row["id"], {"address": row["address"]})
     return row_by_id(c, row["id"])
+
+
+def sync_directory_visibility(c, mailbox_id):
+    """Sync existing mailbox entity_sources visibility with this mailbox's effective Directory feed state
+    (`status == 'active' and feeds_directory(c, row)`). Turning the feed off (or stopping the mailbox) hides contacts
+    known only from that mailbox; turning it back on republishes them without exposing entities that carried a
+    non-mailbox restricted source (e.g. finance_book, note_me) at or before that mailbox source was recorded."""
+    row = row_by_id(c, mailbox_id)
+    active_feed = bool(row and row.get("status") == "active" and feeds_directory(c, row))
+    if active_feed:
+        c.execute(
+            "UPDATE entity_sources SET visibility='company' "
+            "WHERE source_type='mailbox' AND source_id=? AND visibility='restricted' "
+            "AND NOT EXISTS ("
+            "  SELECT 1 FROM entity_sources other "
+            "  WHERE other.entity_id = entity_sources.entity_id "
+            "    AND other.visibility = 'restricted' "
+            "    AND other.source_type != 'mailbox' "
+            "    AND other.created_at <= ("
+            "      SELECT MIN(first_mb.created_at) FROM entity_sources first_mb "
+            "      WHERE first_mb.entity_id = entity_sources.entity_id "
+            "        AND first_mb.source_type = 'mailbox'"
+            "    )"
+            ")",
+            (mailbox_id,),
+        )
+    else:
+        c.execute(
+            "UPDATE entity_sources SET visibility='restricted' "
+            "WHERE source_type='mailbox' AND source_id=? AND visibility='company'",
+            (mailbox_id,),
+        )
 
 
 def stop(c, actor, mailbox_id):
@@ -618,18 +656,21 @@ def stop(c, actor, mailbox_id):
     if row["status"] == "stopped":
         return row
     c.execute("UPDATE mailboxes SET status='stopped', updated_at=? WHERE id=?", (H.now(), row["id"]))
+    sync_directory_visibility(c, row["id"])
     H.event(c, _actor_ref(actor), "mailbox.stopped", row["id"], {"address": row["address"]})
     return row_by_id(c, row["id"])
 
 
 def set_feeds_directory(c, actor, mailbox_id, on):
     """Turn a mailbox's feed into the Directory on or off. Its person (or an admin, for a shared inbox) decides. Turning it
-    off stops new ingest from that mailbox while keeping existing company-visible contacts."""
+    off stops new ingest and hides contacts known only from that mailbox; turning it back on republishes them when the
+    mailbox effectively feeds the Directory (without exposing entities created under a non-mailbox restricted source)."""
     row = _require_row(c, mailbox_id)
     _manager(c, actor, row, "switch its feed into Contacts")
     if bool(row.get("feeds_directory", 1)) == bool(on):
         return row
     c.execute("UPDATE mailboxes SET feeds_directory=?, updated_at=? WHERE id=?", (1 if on else 0, H.now(), row["id"]))
+    sync_directory_visibility(c, row["id"])
     H.event(c, _actor_ref(actor), "mailbox.directory_feed", row["id"], {"address": row["address"], "on": bool(on)})
     return row_by_id(c, row["id"])
 
@@ -690,6 +731,7 @@ def ensure_own_mailboxes(c, wanted, *, connection="workspace", created_by="syste
                 "WHERE id=? AND kind='shared' AND person_id IS NULL",
                 (person["id"], now, row["id"]),
             )
+            sync_directory_visibility(c, row["id"])
             H.event(c, H.human_actor(person["id"]), "mailbox.claimed", row["id"], {"address": address})
             row = _row(c, address)
         out.append(row)
@@ -745,6 +787,8 @@ def give(c, mailbox, grantee_type, grantee_id, level, granted_by):
                 "UPDATE mailbox_accesses SET level=?, granted_by=?, updated_at=? WHERE id=?",
                 (level, granted_by, now, found["id"]),
             )
+        if grantee_type == "bot":
+            sync_directory_visibility(c, row["id"])
         return found["id"]
     access_id = H.new_id()
     c.execute(
@@ -752,6 +796,8 @@ def give(c, mailbox, grantee_type, grantee_id, level, granted_by):
         "updated_at) VALUES(?,?,?,?,?,?,?,?)",
         (access_id, row["id"], grantee_type, grantee_id, level, granted_by, now, now),
     )
+    if grantee_type == "bot":
+        sync_directory_visibility(c, row["id"])
     return access_id
 
 
@@ -785,6 +831,7 @@ def message_bot_changed(c, person, old_bot, old_address, bot):
                 "DELETE FROM mailbox_accesses WHERE mailbox_id=? AND grantee_type='bot' AND grantee_id=?",
                 (old["id"], old_bot),
             )
+            sync_directory_visibility(c, old["id"])
     if not bot:
         return None
     from backend import routines

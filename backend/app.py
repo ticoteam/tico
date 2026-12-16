@@ -172,8 +172,8 @@ def _configure_app(
 
     flight.install_middleware(app, recorder)
 
-    # Every route answers through TicoRoute (backend/api_routing.py). HTTP middleware's call_next wraps every response
-    # as a stream, hiding its original type: names are added before that wrapping, so file and stream answers stay.
+    # Every route answers through TicoRoute (backend/api_routing.py), which adds names where an answer is still its
+    # handler's own (a dict, a file, a stream), before the middleware sees only its messages.
     app.router.route_class = api_routing.TicoRoute
 
     api_routing.include(app, flight.timing_router)
@@ -468,6 +468,21 @@ def _forget_maintenance(app, store, runs):
         app.state.maintenance = None
 
 
+def _warm_caches(store):
+    """Warm shared row_clock and roster_clock caches once before accepting requests so the first burst hits memory."""
+    from . import counsel, files, read_cache, roster_clock, row_clock
+
+    with store.read_transaction() as c:
+        row_clock.parties(c)
+        row_clock.access_rows(c)
+        row_clock.refs(c)
+        row_clock.bots(c)
+        counsel.page_copies(c)
+        files.all_page_identities(c)
+        read_cache.configs(c)
+        roster_clock.configs(c)
+
+
 def _lifespan(auth, execution, flight, onboarding, recorder, get_screen_sessions, settings, store, telemetry):
     async def start(app, workers):
         """Everything the server starts before it serves. Each worker, the stop that ends it and the cleanup after it go
@@ -526,6 +541,12 @@ def _lifespan(auth, execution, flight, onboarding, recorder, get_screen_sessions
             telemetry.capture("flag_cut", exc)
         # A deploy keeps the API down longer than a lease; do not fail turns for that.
         execution.grace_leases()
+        import sqlite3
+
+        try:
+            await asyncio.to_thread(_warm_caches, store)
+        except sqlite3.Error as exc:
+            telemetry.capture("cache_warm", exc)
         # A live support session picks its link to HQ back up (backend/modules/support/support_access.py). Before serving: it also gives
         # the link worker its loop, which a support session started by the first request needs, and it re-mints the
         # token of whichever session is live, so run later it could replace the token of a session started just now.
@@ -830,6 +851,9 @@ def _lifespan(auth, execution, flight, onboarding, recorder, get_screen_sessions
         )
         try:
             await start(app, workers)
+            from .server import require_free_threading
+
+            require_free_threading()  # after every module the app and its start import
             from . import maintenance
 
             # Copied into each request as it arrives: Run now launches into the lifespan that accepted it (#6574).
@@ -891,7 +915,7 @@ def _mutation(auth, store):
         Store.mutate. Every other write's answer is checked here, after it commits."""
 
         def current_access(c):
-            # Privacy can narrow after middleware preflight, including before a cached retry.
+            # Inside the write, so privacy is read as it stands when the write commits, a cached retry's included.
             source = getattr(request.state, "privacy_source", request.state.identity)
             privacy.guard_write(c, source, request.url.path, auth)
             if ref := getattr(request.state, "inbox_read_ref", None):
@@ -1517,6 +1541,7 @@ def _configure_features(
     # Blobs, file metadata, files, the library, pages, page apps and signings, made where install_media made them; the
     # routes in its order: the files' PATCH before the library's DELETE, the library before media's GET /files/{bid}.
     media.wire(app, store, auth, mutate, task_create, chat_upload_checks, chat_upload_write)
+    onboarding.files = app.state.files  # the pages a setup brief makes (backend/setup_brief_apply.py)
     api_routing.include(app, files.router)
     api_routing.include(app, file_library.router)
     api_routing.include(app, file_details.router)
@@ -1556,6 +1581,9 @@ def _configure_features(
 
     calendar_api.wire(app)
     api_routing.include(app, calendar_api.router)
+    from .modules.channels.calendar import availability
+
+    api_routing.include(app, availability.router)
     from . import imports
 
     imports.wire(app, store=store, auth=auth, execution=execution)
@@ -1624,7 +1652,6 @@ def _configure_features(
     from . import sql
 
     sql.wire(app, store=store)
-    api_routing.include(app, sql.router)
     from . import judge
 
     judge.wire(app)
@@ -1632,11 +1659,12 @@ def _configure_features(
     from . import setup_gaps
 
     api_routing.include(app, setup_gaps.router)  # what of the setup still waits on a person, and which bot asks for it
-    from . import inbox, inbox_marks, stage_order
+    from . import inbox, inbox_marks, inbox_pass, stage_order
 
     api_routing.include(app, inbox.router)  # the derived Inbox: Tasks, Threads and the person's own Mail, one list
     # a person's snoozes, Done and pins on their own Inbox items, and the snooze of one ask in their own Needs you
     api_routing.include(app, inbox_marks.router)
+    api_routing.include(app, inbox_pass.router)
     from . import wake_retry
 
     api_routing.include(app, wake_retry.router)  # a person's Retry of a wake whose run stopped before replying

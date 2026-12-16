@@ -328,5 +328,17 @@ SCHEMAS.update(
                 }
             }
         ),
+        "WeeklyStats": obj(
+            {
+                "metric": "s",
+                "rows": items(_OPEN),
+                "truncated": "b",
+                # snooze_refusals only: whether every refused snooze in the range is on record (no rows is a genuine
+                # zero), and from when (null: since the database was made, or no record of when).
+                "covered": "b",
+                "covered_since": {"type": ["string", "null"]},
+            },
+            required=("metric", "rows", "truncated"),
+        ),
     }
 )

@@ -3,6 +3,7 @@ import { RadioGroup } from '@base-ui/react/radio-group';
 import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import { useAction } from '@/actions';
+import { useDirectory } from '@/data';
 import { Button } from '@/kit/Button';
 import { Dialog } from '@/kit/Dialog';
 import { FoldButton } from '@/kit/SectionHead';
@@ -80,6 +81,8 @@ export function ModelPicker({
   const differs = (a: AgentRow) => model !== (a.model || a.resolved_model || '') || effort !== (a.reasoning_effort ?? '') || (!!harness && harness !== (a.harness ?? ''));
   const moving = [agent, ...also].filter(differs);
   const modelChanged = moving.length > 0;
+  // A turn under way keeps the model it started on: the person is told before Apply that the change waits for the next.
+  const busy = useDirectory((d) => moving.some((a) => !!d.byId[a.id]?.working)) ?? false;
   const compactChanged = compactNow !== savedCompact;
   const save = async () => {
     onOpenChange(false);
@@ -140,6 +143,11 @@ export function ModelPicker({
           <span className="f-label">Effort</span>
           <Segmented className="is-fill" label="Effort" options={['', ...efforts].map((e) => ({ value: e, label: effortLabel(e) }))} value={effort} onValueChange={setEffort} />
         </div>
+      )}
+      {busy && (
+        <p className="mp-note" role="note">
+          {also.length ? 'Agents working now finish their turn on their current model;' : `${agent.display_name || 'This agent'} is working now: this turn finishes on its current model;`} the new default model applies from the next turn (task overrides keep their own).
+        </p>
       )}
       {!also.length && <FoldButton name="More" open={more} onToggle={() => setMore(!more)} />}
       {more && !also.length && <Select label="Compact" options={COMPACT} value={compactNow} onValueChange={setCompact} />}

@@ -470,9 +470,8 @@ def task_restore(api, args):
     "tico_task_label",
     "Add or remove labels on a task; it only adds or takes off the labels named. A project is a "
     "label; so is a kind (bug, front-end). A bot changes labels on a task it owns or asked for; "
-    "goal:on and goal:off need a person. The version is optional: given, a task changed since you "
-    "were shown it is refused; left out, the labels are changed at the version read, and a change "
-    "made in between is refused, never lost.",
+    "goal:on and goal:off need a person. Deltas merge atomically on the server, so concurrent label "
+    "edits never lose a tag or fail with task_changed.",
     {
         "id": TASK_ID,
         "add": {"type": "array", "items": {"type": "string"}, "description": "Labels to add"},
@@ -484,18 +483,14 @@ def task_restore(api, args):
     writes=True,
 )
 def task_label(api, args):
-    current = api.get("tasks/" + args["id"])["task"]  # the labels it adds to or takes from
-    # The version the caller saw, when given; else the one just read, which guards these labels against a change
-    # made since the read (task_changed: read again and run it again).
-    version = args.get("version") if args.get("version") not in (None, "") else current.get("version")
-    labels = [x for x in current.get("labels") or []]
-    drop = {str(x).strip().lower() for x in args.get("remove") or []}
-    labels = [x for x in labels if x not in drop]
-    for x in args.get("add") or []:
-        x = str(x).strip().lower()
-        if x and x not in labels:
-            labels.append(x)
-    return _asked(api, args).post("tasks/" + args["id"], {"version": version, "labels": labels}, key=_key(args))
+    body = {}
+    if args.get("version") not in (None, ""):
+        body["version"] = args["version"]
+    if added := [x for raw in args.get("add") or [] if (x := str(raw).strip().lower())]:
+        body["labels_add"] = added
+    if removed := [x for raw in args.get("remove") or [] if (x := str(raw).strip().lower())]:
+        body["labels_remove"] = removed
+    return _asked(api, args).post("tasks/" + args["id"], body, key=_key(args))
 
 
 @tool(

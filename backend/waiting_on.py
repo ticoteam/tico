@@ -810,14 +810,39 @@ def on_person_many(conn: "sqlite3.Connection", waits: Mapping[str, Sequence[Wait
         return set()
     seen = _seen(conn)
     out: set[str] = set()
-    for task_id, owner, snoozed in conn.execute(
-        "SELECT t.id, t.owner_id, EXISTS (SELECT 1 FROM snoozes s WHERE s.task_id = t.id "
-        "AND s.ended_at IS NULL) FROM tasks t WHERE t.id IN (SELECT value FROM json_each(?))",
-        (json.dumps(asked),),
-    ).fetchall():
-        row: Row = {"owner_id": owner, "snooze": snoozed or None}
-        if on_person(conn, row, waits[str(task_id)], seen):
-            out.add(str(task_id))
+    cache = read_cache.cache(conn)
+    remaining: list[str] = []
+    if cache is not None:
+        full_sql, snooze_sql = _TASK_READS[0][0], _TASK_READS[2][0]
+        for task_id in asked:
+            skey = ("one", snooze_sql, (task_id,))
+            if skey not in cache:
+                remaining.append(task_id)
+                continue
+            fkey, slim_key = ("one", full_sql, (task_id,)), ("one", SLIM_TASK_SQL, (task_id,))
+            if fkey in cache:
+                trow = cache[fkey]
+            elif slim_key in cache:
+                trow = cache[slim_key]
+            else:
+                remaining.append(task_id)
+                continue
+            if trow is None:
+                continue
+            row: Row = {"owner_id": trow["owner_id"], "snooze": cache[skey] or None}
+            if on_person(conn, row, waits[task_id], seen):
+                out.add(task_id)
+    else:
+        remaining = asked
+    if remaining:
+        for task_id, owner, snoozed in conn.execute(
+            "SELECT t.id, t.owner_id, EXISTS (SELECT 1 FROM snoozes s WHERE s.task_id = t.id "
+            "AND s.ended_at IS NULL) FROM tasks t WHERE t.id IN (SELECT value FROM json_each(?))",
+            (json.dumps(remaining),),
+        ).fetchall():
+            row = {"owner_id": owner, "snooze": snoozed or None}
+            if on_person(conn, row, waits[str(task_id)], seen):
+                out.add(str(task_id))
     return out
 
 

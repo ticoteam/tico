@@ -65,10 +65,17 @@ def test_an_admin_who_is_not_the_requester_closes_it_with_their_own_rights(api, 
 
 
 def test_a_snooze_from_a_comment_has_no_bot_snooze_limit(api, agent_ops):
-    """A bot alone must give a date; as the person, On ice (no date) is theirs to choose."""
+    """A bot cannot snooze past 30 days, but a person can authorize an indefinite snooze."""
     task, attempt = _commented(api, agent_ops, text="put this on ice")
-    alone = _as_ops(api, attempt, f"tasks/{task['id']}/snooze", {"why": "Cara said so"}, cite=False)
-    assert alone.status_code >= 400, alone.text
+    alone = _as_ops(
+        api,
+        attempt,
+        f"tasks/{task['id']}/snooze",
+        {"why": "Cara said so", "until": H.shift(H.now(), days=31)},
+        cite=False,
+    )
+    assert alone.status_code == 409, alone.text
+    assert alone.json()["error"] == "task_snooze_limit"
     lent = _as_ops(api, attempt, f"tasks/{task['id']}/snooze", {"why": "Cara said so"})
     assert lent.status_code == 200, lent.text
     with api.app.state.store.read() as c:

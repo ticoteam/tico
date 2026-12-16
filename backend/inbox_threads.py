@@ -30,6 +30,7 @@ The threads sidebar ranks first the roots `attention` names: the same open @s an
 review, and unread DMs.
 """
 
+from datetime import timezone
 import itertools
 import json
 
@@ -45,6 +46,7 @@ LINE_TRIES = 5  # newest messages of a root read for its line: first non-watcher
 BOT_ROOTS_EACH = 5  # roots one bot alone raised that one Inbox lists
 BOT_ROOTS = 20  # roots bots alone raised that one Inbox lists, all bots together
 RAISER_TRIES = 20  # a root's newest new messages read for who raised it: this many of a person's, this many of others'
+INBOX_MAX_AGE_DAYS = 45  # unpinned, unsnoozed threads older than this stay out of Inbox by default
 FINISHED_TASK_STATUSES = ("done", "closed")
 
 # The delivery reasons that need the person: an @ of them (threads' delivery trigger), and a reply to a message of theirs
@@ -135,8 +137,11 @@ def _told_tasks(c, v, me, limit=TOLD_TASKS):
         deduped.append(r)
     if not deduped:
         return {}, capped
+    from . import task_privacy
+
     conv_rows = R._rows_by_id(c, list(seen_roots))
     T.prime_members(c, v, list(conv_rows), roots=list(conv_rows))
+    task_privacy.prime_rooms(c, list(conv_rows))
     readable_roots = {}
     for rid, crow in conv_rows.items():
         trow = T.thread_row(c, crow)
@@ -265,8 +270,9 @@ def _raisers(c, v, roots, opened, seen):
     thread_rail._readable_rows): never a message the reader already read, nor one they may not read. A bot alone raised
     it when none of those is a person's and the newest is that bot's; `when` is that message's time."""
     found = {rid: list(opened.get(rid, ())) for rid in roots}
+    need_sql = [rid for rid, raised in found.items() if not any(H.is_human(s) and s != v.actor for _, s, _ in raised)]
     rows = []
-    for part in H.chunks(list(found)):
+    for part in H.chunks(need_sql):
         unread_sql, args = T._subtree_unread_sql(c, v, part)
         rows += [
             dict(r)
@@ -309,11 +315,26 @@ def left_out(cards):
 
 def _finished_tasks(c, task_ids):
     """Task ids in `task_ids` that are finished (done or closed): their task threads never appear in Inbox."""
+    from . import read_cache
+
     ids = sorted({str(t) for t in task_ids if t})
     if not ids:
         return set()
     out = set()
-    for part in H.chunks(ids):
+    values = read_cache.cache(c)
+    missing = []
+    if values is not None:
+        for tid in ids:
+            key = ("one", H.TASK_SQL, (tid,))
+            if key in values:
+                row = values[key]
+                if row is not None and row["status"] in FINISHED_TASK_STATUSES:
+                    out.add(tid)
+            else:
+                missing.append(tid)
+    else:
+        missing = ids
+    for part in H.chunks(missing):
         for r in c.execute(
             f"SELECT tasks.id FROM tasks WHERE tasks.id IN (SELECT value FROM json_each(?)) "
             f"AND tasks.status IN ({_in(FINISHED_TASK_STATUSES)})",
@@ -325,17 +346,72 @@ def _finished_tasks(c, task_ids):
 
 def _task_owners(c, task_ids):
     """{task_id: owner_id} for `task_ids`: used to tell when a reader is not the task's active owner."""
+    from . import read_cache
+
     ids = sorted({str(t) for t in task_ids if t})
     if not ids:
         return {}
     out = {}
-    for part in H.chunks(ids):
+    values = read_cache.cache(c)
+    missing = []
+    if values is not None:
+        for tid in ids:
+            key = ("one", H.TASK_SQL, (tid,))
+            if key in values:
+                row = values[key]
+                if row is not None:
+                    out[tid] = str(row["owner_id"] or "")
+            else:
+                missing.append(tid)
+    else:
+        missing = ids
+    for part in H.chunks(missing):
         for r in c.execute(
             "SELECT id, owner_id FROM tasks WHERE id IN (SELECT value FROM json_each(?))",
             (json.dumps(part),),
         ):
             out[str(r[0])] = str(r[1] or "")
     return out
+
+
+def _activity_times(c, root_ids):
+    """{root_id: newest ISO timestamp across the root and its open subthreads}."""
+    ids = sorted({str(r) for r in root_ids if r})
+    if not ids:
+        return {}
+    out = {}
+    for part in H.chunks(ids):
+        for r in c.execute(
+            "WITH target(id) AS (SELECT value FROM json_each(?)), "
+            "sub AS ("
+            "  SELECT id AS root, COALESCE(NULLIF(last_message_at, ''), created_at) AS latest "
+            "  FROM conversations WHERE id IN (SELECT id FROM target) AND archived_at IS NULL AND closed_at IS NULL "
+            "  UNION ALL "
+            "  SELECT root_id AS root, COALESCE(NULLIF(last_message_at, ''), created_at) AS latest "
+            "  FROM conversations WHERE root_id IN (SELECT id FROM target) AND archived_at IS NULL AND closed_at IS NULL"
+            ") "
+            "SELECT root, MAX(latest) AS latest FROM sub GROUP BY root",
+            (json.dumps(part),),
+        ):
+            out[str(r["root"])] = str(r["latest"] or "")
+    return out
+
+
+def _is_stale(row, latest_map, cutoff_dt):
+    """Whether a thread's latest open-subtree activity is older than `cutoff_dt`."""
+    if cutoff_dt is None:
+        return False
+    ts = (
+        latest_map.get(str(row["id"]))
+        or row.get("last_message_at")
+        or row.get("updated_at")
+        or row.get("created_at")
+        or ""
+    )
+    dt = H.parse_ts(ts) if ts else None
+    if dt is not None and dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt is not None and dt < cutoff_dt
 
 
 def _mention_seqs(c, msg_ids):
@@ -394,7 +470,7 @@ def _source_roots(c, root_ids):
     return out
 
 
-def items(c, auth, who, marked=None, pinned=frozenset(), source_modes=None, done_versions=None):
+def items(c, auth, who, marked=None, pinned=frozenset(), source_modes=None, done_versions=None, *, count_only=False):
     """(the lane's items, newest activity first as the walk orders them; whether it is partial). `marked(root,
     version, mention)` names the section a mark puts a root in ("done", "snoozed" or None): a Done root is left out, a
     snoozed one listed for the Snoozed section. A root bots alone raised carries its bot (`_raisers`), for the cap the
@@ -412,6 +488,7 @@ def items(c, auth, who, marked=None, pinned=frozenset(), source_modes=None, done
     found, snoozed, scanned, people, full = [], [], 0, 0, False
     modes = source_modes or {}
     dones = done_versions or {}
+    cutoff_dt = H.parse_ts(H.shift(H.now(), days=-INBOX_MAX_AGE_DAYS))
     while not full:
         batch = list(itertools.islice(walk, R.CATCH_UP_BATCH))
         if not batch:
@@ -441,7 +518,7 @@ def items(c, auth, who, marked=None, pinned=frozenset(), source_modes=None, done
                 empty_attention_thresholds[rid] = dones[rid]
         att_seqs = _mention_seqs(c, done_check_ids)
         fallback_new = _has_mention_after(c, v, empty_attention_thresholds, seen)
-        listed = []
+        active_batch = []
         for it in batch:
             scanned = int(it["scanned"])
             rid = it["row"]["id"]
@@ -449,10 +526,17 @@ def items(c, auth, who, marked=None, pinned=frozenset(), source_modes=None, done
                 continue
             it["mention"] = bool(it["mention"]) or rid in on_tasks
             section = marked(rid, str(int(it["activity"] or 0)), it["mention"]) if marked else None
-            if section == "snoozed" and len(snoozed) < R.CATCH_UP_SHOWN:
+            if section in ("snoozed", "passed") and len(snoozed) < R.CATCH_UP_SHOWN:
                 snoozed.append(it)
                 continue
             if section:
+                continue
+            active_batch.append(it)
+        batch_times = _activity_times(c, [it["row"]["id"] for it in active_batch if it["row"]["id"] not in pinned])
+        listed = []
+        for it in active_batch:
+            rid = it["row"]["id"]
+            if rid not in pinned and _is_stale(it["row"], batch_times, cutoff_dt):
                 continue
             if rid in sourced and rid not in pinned:
                 sid, default_mode = sourced[rid]
@@ -511,18 +595,66 @@ def items(c, auth, who, marked=None, pinned=frozenset(), source_modes=None, done
         and row.get("task_id") not in finished_extra
     }
     activity = versions(c, list(open_rows))
-    extra = {}
-    for rid, row in open_rows.items():
-        if row and (marked(rid, activity.get(rid, "0"), True) if marked else None) != "done":
-            extra[rid] = row
+    extra_sections = {
+        rid: (marked(rid, activity.get(rid, "0"), True) if marked else None) for rid, row in open_rows.items() if row
+    }
+    extra_times = _activity_times(
+        c,
+        [rid for rid, sec in extra_sections.items() if sec not in ("done", "snoozed") and rid not in pinned],
+    )
+    extra = {
+        rid: open_rows[rid]
+        for rid, sec in extra_sections.items()
+        if sec != "done"
+        and (sec in ("snoozed", "passed") or rid in pinned or not _is_stale(open_rows[rid], extra_times, cutoff_dt))
+    }
     told_map, told_capped = _told_tasks(c, v, str(who.actor))
     told_candidates = {rid: row for rid, row in told_map.items() if rid not in roots and rid not in extra}
     told_activity = versions(c, list(told_candidates))
-    told_extra = {}
-    for rid, row in told_candidates.items():
-        if row and (marked(rid, told_activity.get(rid, "0"), False) if marked else None) != "done":
-            told_extra[rid] = row
+    told_sections = {
+        rid: (marked(rid, told_activity.get(rid, "0"), False) if marked else None)
+        for rid, row in told_candidates.items()
+        if row
+    }
+    told_times = _activity_times(
+        c,
+        [rid for rid, sec in told_sections.items() if sec not in ("done", "snoozed") and rid not in pinned],
+    )
+    told_extra = {
+        rid: told_candidates[rid]
+        for rid, sec in told_sections.items()
+        if sec != "done"
+        and (
+            sec in ("snoozed", "passed") or rid in pinned or not _is_stale(told_candidates[rid], told_times, cutoff_dt)
+        )
+    }
     bots = _raisers(c, v, [rid for rid in extra if rid not in pinned], on_tasks, seen)
+    if count_only:
+
+        def count_card(row, activity_, mention, new_count, bot, force_direct=False):
+            audience = T.audience_of(row)
+            return _card(
+                c,
+                v,
+                row,
+                activity_,
+                mention,
+                new_count,
+                "",
+                None,
+                "",
+                bot,
+                direct=force_direct or bool(mention) or audience == "personal",
+            )
+
+        out = [count_card(it["row"], it["activity"], it["mention"], it["new_count"], it.get("bot")) for it in walked]
+        out += [count_card(row, activity.get(rid, "0"), True, 1, bots.get(rid)) for rid, row in extra.items()]
+        out += [
+            count_card(row, told_activity.get(rid, "0"), False, 1, None, force_direct=True)
+            for rid, row in told_extra.items()
+        ]
+        return out, partial or capped or told_capped
+
     lines = _lines(c, v, [*roots, *extra, *told_extra])
     names = T.shown_names(c, v, [it["row"] for it in walked] + list(extra.values()) + list(told_extra.values()))
     known = teammate_access.Known(c, who, auth)
@@ -552,6 +684,14 @@ def items(c, auth, who, marked=None, pinned=frozenset(), source_modes=None, done
     out += [
         card(row, told_activity.get(rid, "0"), False, 1, None, force_direct=True) for rid, row in told_extra.items()
     ]
+    from . import inbox_pass
+
+    pf = inbox_pass.passed_from_map(c, [str(cd.get("thread_id") or "") for cd in out], me)
+    if pf:
+        for cd in out:
+            tid = str(cd.get("thread_id") or "")
+            if tid in pf:
+                cd["passed_from"] = pf[tid]
     return out, partial or capped or told_capped
 
 
@@ -609,8 +749,11 @@ def _unread_dms(c, v):
         "AND cv.closed_at IS NULL AND cv.archived_at IS NULL AND cv.last_unread_seq>f.last_read_seq",
         (me,),
     ).fetchall()
-    # Each DM's row and members are read together (threads.read_threads), not once per DM.
+    # Each DM's row, members and room provenance are read together, not once per DM.
+    from . import task_privacy
+
     rows, members = T.read_threads(c, v, [cv["id"] for cv in found])
+    task_privacy.prime_rooms(c, list(rows))
     out, seen = [], {}
     for cv in found:
         if not T.readable(c, v, rows[cv["id"]]):

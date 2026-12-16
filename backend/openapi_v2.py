@@ -3,7 +3,7 @@
 FastAPI would describe every route, runner and bot endpoint included. A frontend team needs the
 resources a person's app is built from, so this module keeps only those, named and grouped by resource where each route
 is declared (`**api_v2(...)` on its decorator, backend/api_contract.py), and describes the answers a person gets. A path
-lists its methods in the order the app registers them. Handlers return plain dictionaries, which orjson encodes; their
+lists its methods in the order the app registers them. Handlers return plain dictionaries, which backend/fast_json.py encodes; their
 shapes are TypedDicts in backend/api_answers/, one module per tag, whose schemas FastAPI writes. Tags not moved there yet
 keep hand-written JSON Schema in backend/api_schemas/. A test (backend/tests/test_openapi_v2.py) checks both against
 live responses. The document is generated, not committed:
@@ -42,6 +42,8 @@ TAGS = {
     "Needs you": "What is waiting on the signed-in person: approvals, tasks and what holds them up.",
     "Inbox": "Everything waiting on the signed-in person in one derived list: their tasks' asks, threads with "
     "something new or an open @ of them, and their own mailbox's unread mail, with their snoozes, pins and Inbox Rules.",
+    "Availability": "Availability endpoints (docs/availability.md): pools of hosts whose open slots a site or a bot reads "
+    "and books, with plain-English rules a decision model applies.",
     "Meetings": "Recorded meetings.",
     "Calls": "Calls in a thread (docs/meet.md): a Google Meet, or a Tico Meet call with audio and screen share, a live "
     "transcript posted to the thread when it ends, and bots that listen and, in Tico Meet, answer aloud. Joining a Tico Meet call hands back a token for "
@@ -163,7 +165,7 @@ DESCRIPTION = (
     "The stable API for building your own frontend on Tico. Everything here keeps its shape within v2: fields are added, "
     "never removed or renamed, and a breaking change is a new /api/v3. Routes not listed are internal. "
     "Granola connection and sync writes do not require an idempotency key, nor does POST /api/v2/inbound/tasks, whose "
-    "own `key` is its idempotency. Inbox company connection actions reconcile the same short-lived code under current grant checks. "
+    "own `key` is its idempotency, nor do an availability endpoint's bookings, whose `request_id` is. Inbox company connection actions reconcile the same short-lived code under current grant checks. "
     "Other writes need an `Idempotency-Key` header (1-200 characters; a retry with the same "
     "key and body returns the first answer). Errors are `{\"error\": {code, detail, retryable}}`. See docs/custom-frontend.md."
 )
@@ -343,7 +345,8 @@ def spec(app):
                     "type": "http",
                     "scheme": "bearer",
                     "description": "A service key, tico_sk_...: a tasks key reaches POST /api/v2/inbound/tasks and nothing else "
-                    "(an update key reaches only /api/v2/system/update, docs/service-keys.md).",
+                    "(an update key reaches only /api/v2/system/update, an availability key only an availability endpoint's "
+                    "slots, book and bookings routes, docs/service-keys.md).",
                 },
                 "cookie": {
                     "type": "apiKey",

@@ -63,7 +63,7 @@
    ]
   ],
   "http": [],
-  "stdout": "{\n  \"error\": \"ValueError: Name something to change: --size, --always-on/--no-always-on, --pause-minutes, --grow-storage or --bases\"\n}\n",
+  "stdout": "{\n  \"error\": \"ValueError: Name something to change: --size, --always-on/--no-always-on, --pause-minutes, --grow-storage, --bases or --min\"\n}\n",
   "stderr": "",
   "exit": 1
  },
@@ -122,7 +122,7 @@
    [
     "tico_cloud_set",
     {
-     "bases": 2,
+     "bases": "2",
      "operation_id": null
     }
    ]
@@ -138,6 +138,44 @@
     "cloud-machines/shared",
     {
      "bases": 2
+    }
+   ]
+  ],
+  "stdout": "{\n  \"ok\": true\n}\n",
+  "stderr": "",
+  "exit": 0
+ },
+ {
+  "argv": [
+   "cloud",
+   "set",
+   "--bases",
+   "auto",
+   "--min",
+   "2"
+  ],
+  "tools": [
+   [
+    "tico_cloud_set",
+    {
+     "bases": "auto",
+     "min": 2,
+     "operation_id": null
+    }
+   ]
+  ],
+  "http": [
+   [
+    "GET",
+    "me",
+    null
+   ],
+   [
+    "POST",
+    "cloud-machines/shared",
+    {
+     "bases_mode": "auto",
+     "bases_min": 2
     }
    ]
   ],

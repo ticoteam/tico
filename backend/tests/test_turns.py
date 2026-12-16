@@ -167,6 +167,28 @@ def test_a_folded_step_carries_its_label_and_keeps_its_tool_name():
     assert (step["tool"], step["label"], step["text"]) == ("Bash", "Ran npm", "")
 
 
+def test_a_call_reported_again_once_its_input_came_is_one_step_and_an_empty_thought_is_none():
+    rows = [
+        ("delta", {"text": "", "delta_kind": "thought"}, "t0"),
+        ("tool", {"tool": "Write", "status": "started", "item_id": "w1", "summary": ""}, "t1"),
+        ("delta", {"text": "", "delta_kind": "thought"}, "t2"),
+        ("tool", {"tool": "Write", "status": "started", "item_id": "w1", "summary": "/w/notes.md"}, "t3"),
+        ("tool", {"tool": "Write", "status": "completed", "item_id": "w1"}, "t4"),
+        ("delta", {"text": "Weighing it", "delta_kind": "thought"}, "t5"),
+    ]
+    steps = turns.build_steps(rows)
+    assert [(s["kind"], s.get("tool"), s["text"]) for s in steps] == [
+        ("tool", "Write", ""),
+        ("thinking", "", "Weighing it"),
+    ]
+
+
+def test_two_calls_of_one_tool_at_once_without_ids_are_two_steps():
+    start = {"name": "read", "tool": "read", "phase": "tool_execution_start"}
+    steps = turns.build_steps([("tool", start, "t0"), ("tool", start, "t1")])
+    assert [(s["kind"], s["tool"]) for s in steps] == [("tool", "read"), ("tool", "read")]
+
+
 def test_a_hub_phrase_is_the_longest_command_it_starts_with():
     assert turns.tool_label({"tool": "Bash", "summary": "tico task done 12 -m sent"}) == "Finishing a task"
     assert turns.tool_label({"tool": "mcp__tico__tico_task_move"}) == "Moving a task"

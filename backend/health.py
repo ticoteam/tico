@@ -658,15 +658,7 @@ def _fallback_lines(c, settings, on, carrying):
     if not on:
         return ""
     record, bots = providers.load(c, settings), [row["bot"] for row in on]
-    configs = {}
-    for part in H.chunks(bots):
-        configs.update(
-            (r["bot"], r["config"])
-            for r in c.execute(
-                f"SELECT bot,{BS.CONFIG} AS config FROM bot_config bc {BS.JOIN} WHERE bot IN ({','.join('?' * len(part))})",
-                part,
-            )
-        )
+    configs = {r["bot"]: r["config"] for r in read_cache.configs(c, bots)}
     for row in on:
         runtime, model = providers.bot_choice(
             c, settings, follow(c, row["bot"], H._json(configs.get(row["bot"]), {}) or {}), record
@@ -1814,6 +1806,8 @@ def view(c, who, settings, auth, github, config, filing=False, updates_stuck=fro
                 if hold[0] == "computer busy"
                 else "not reporting: its last sample is over two minutes old."
                 if hold[0] == NOT_REPORTING
+                else f"{hold[1]}: new starts wait until pressure is below 5%."
+                if "pressure" in hold[1]
                 else f"{hold[1]}: new starts wait until it is below 80%."
             )
             checks.append(

@@ -1367,7 +1367,7 @@ def build_snapshot(
 
 
 def _has(conn: "sqlite3.Connection", table: str) -> bool:
-    return conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone() is not None
+    return bool(_h()._has_table(conn, table))
 
 
 # ----------------------------------------------------------------------------- the PR facts demand

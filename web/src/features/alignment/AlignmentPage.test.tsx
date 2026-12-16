@@ -5,10 +5,11 @@ import type * as Actions from '@/actions';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { queryClient, type Actor } from '@/data';
 import { goalsTreeQuery } from '@/features/company/exports';
+import { Toasts } from '@/kit/Toast';
 import { closeKeyboard } from '@/lib/keyboard';
 import { AlignmentPage } from './AlignmentPage';
 import { takesGoal } from './parts';
-import { alignmentSearch } from './routing';
+import { alignmentSearch, loadAlignment } from './routing';
 
 const asked = vi.hoisted(() => [] as unknown[]);
 const previewed = vi.hoisted(() => [] as unknown[]);
@@ -168,8 +169,10 @@ describe('Alignment', () => {
     expect(named()).toEqual(['Bo', 'Dev', 'Ops']);
     // A person writes no update: their row has no update or cadence.
     expect(within(row('Bo')).queryByText('No update yet')).toBeNull();
-    expect(await within(row('Ops')).findByText('Invoices sent')).toBeTruthy();
-    expect(within(row('Ops')).getByRole('button', { name: /Writes every 7 days/ }).textContent).toBe('7-day');
+    // One control per agent: its cadence and when it last wrote; the headline waits in the peek, not the row.
+    const cell = await within(row('Ops')).findByRole('button', { name: /Latest update from Ops: Invoices sent/ });
+    expect(cell.querySelector('.al-cad')?.textContent).toBe('7-day');
+    expect(cell.querySelector('.al-peek-t')?.textContent).toBe('Invoices sent');
     expect(screen.queryByRole('tab')).toBeNull();
     // A company goal is not the viewer's to change: its dot and title stay still.
     expect((within(strip()).getByRole('button', { name: 'Green' }) as HTMLButtonElement).disabled).toBe(true);
@@ -213,7 +216,7 @@ describe('Alignment', () => {
   it('adds a goal for a teammate, and moves one down its list with Alt+ArrowDown', async () => {
     await show();
     const dev = await waitFor(() => row('Dev'));
-    fireEvent.click(within(dev).getByRole('button', { name: '+ Add goal' }));
+    fireEvent.click(within(dev).getByRole('button', { name: 'Add goal for Dev' }));
     const box = within(dev).getByRole('textbox', { name: 'New goal' });
     fireEvent.change(box, { target: { value: 'Fix the oven' } });
     fireEvent.keyDown(box, { key: 'Enter' });
@@ -259,7 +262,7 @@ describe('Alignment', () => {
   it('closing the iPhone keyboard with a drag saves nothing and keeps the draft, new goal or edited title', async () => {
     await show();
     const dev = await waitFor(() => row('Dev'));
-    fireEvent.click(within(dev).getByRole('button', { name: '+ Add goal' }));
+    fireEvent.click(within(dev).getByRole('button', { name: 'Add goal for Dev' }));
     const box = within(dev).getByRole<HTMLInputElement>('textbox', { name: 'New goal' });
     fireEvent.change(box, { target: { value: 'Fix the oven' } });
     act(() => closeKeyboard());
@@ -281,7 +284,7 @@ describe('Alignment', () => {
   it('a new goal the iPhone keyboard’s drag left unsaved is saved when the page is left, not lost', async () => {
     await show();
     const dev = await waitFor(() => row('Dev'));
-    fireEvent.click(within(dev).getByRole('button', { name: '+ Add goal' }));
+    fireEvent.click(within(dev).getByRole('button', { name: 'Add goal for Dev' }));
     fireEvent.change(within(dev).getByRole('textbox', { name: 'New goal' }), { target: { value: 'Fix the oven' } });
     act(() => closeKeyboard());
     expect(posts).toEqual([]);
@@ -292,7 +295,7 @@ describe('Alignment', () => {
   it('a goal the iPhone keyboard’s drag left unsaved is saved when a filter hides its row, as leaving the field does', async () => {
     const router = await show();
     const dev = await waitFor(() => row('Dev'));
-    fireEvent.click(within(dev).getByRole('button', { name: '+ Add goal' }));
+    fireEvent.click(within(dev).getByRole('button', { name: 'Add goal for Dev' }));
     fireEvent.change(within(dev).getByRole('textbox', { name: 'New goal' }), { target: { value: 'Fix the oven' } });
     act(() => closeKeyboard());
     expect(posts).toEqual([]);
@@ -326,41 +329,63 @@ describe('Alignment', () => {
     expect(named()).toEqual(['Bo', 'Dev', 'Ops']);
   });
 
-  it('archiving the open update says so at once; an author with no update out of the archive keeps a way to theirs', async () => {
-    const router = await show('/alignment?open=u1');
+  it('the update’s pop-up has no Archive; Get update asks the bot now, and says so', async () => {
+    await show('/alignment?open=u1');
+    render(<Toasts />);
     const panel = await screen.findByRole('dialog', { name: 'Invoices sent' });
-    expect(within(panel).getByRole('button', { name: 'Done' })).toBeTruthy();
-    fireEvent.click(within(panel).getByRole('button', { name: 'Archive' }));
-    expect(await within(panel).findByRole('button', { name: 'Move back' })).toBeTruthy();
-    await waitFor(() => expect(posts).toContainEqual({ path: '/updates/archive', body: { ids: ['u1'], archived: true } }));
-    fireEvent.click(within(panel).getByRole('button', { name: 'Done' }));
-    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
-    // Ops's newest is archived now: its "No update yet" opens its past updates, the archived ones too
-    fireEvent.click(await within(row('Ops')).findByRole('button', { name: 'Past updates from Ops' }));
-    fireEvent.click(await screen.findByRole('menuitem', { name: 'Ledger checked' }));
+    expect(within(panel).queryByRole('button', { name: 'Archive' })).toBeNull();
+    fireEvent.click(within(panel).getByRole('button', { name: 'Get update' }));
+    await waitFor(() => expect(posts).toContainEqual({ path: '/bots/ops/updates/request', body: {} }));
+    expect(await screen.findByText('Update requested')).toBeTruthy();
+  });
+
+  it('an agent with no update opens its pop-up from the chart: its schedule, Get update and its past ones', async () => {
+    held = { u1: { ...U1, archived: true } };
+    const router = await show();
+    const cell = await within(await waitFor(() => row('Ops'))).findByRole('button', { name: 'Updates from Ops: none yet' });
+    expect(cell.textContent).toMatch(/^7-day·—/);
+    expect(cell.querySelector('.al-peek')?.textContent).toMatch(/No updates yet/);
+    fireEvent.click(cell);
+    await waitFor(() => expect(router.state.location.search).toEqual({ open: 'bot:ops' }));
+    const panel = await screen.findByRole('dialog', { name: 'Updates' });
+    expect(within(panel).getByText('No updates yet')).toBeTruthy();
+    expect(within(panel).getByRole('button', { name: /Writes every 7 days/ })).toBeTruthy();
+    expect(within(panel).getByRole('button', { name: 'Get update' })).toBeTruthy();
+    fireEvent.click(await within(panel).findByRole('button', { name: /Ledger checked/ }));
     await waitFor(() => expect(router.state.location.search).toEqual({ open: 'u0' }));
   });
 
-  it('changes an agent’s cadence from its tag', async () => {
+  it('says Overdue in place of the date once the cadence has passed, with no dot; never while updates are off', async () => {
     await show();
-    const ops = await waitFor(() => row('Ops'));
-    fireEvent.click(await within(ops).findByRole('button', { name: /Writes every 7 days/ }));
-    fireEvent.click(await screen.findByRole('menuitem', { name: '4-hour' }));
+    // u1 was written on Dec 2, more than seven days ago
+    const cell = await within(await waitFor(() => row('Ops'))).findByRole('button', { name: /Invoices sent, overdue/ });
+    expect(cell.querySelector('.al-late')?.textContent).toBe('Overdue');
+    expect(cell.querySelector('.al-dot')).toBeNull();
+    expect(cell.querySelector('.al-peek-k')?.textContent).toMatch(/· Overdue$/);
+    every = 0;
+    await queryClient.invalidateQueries({ queryKey: ['updates'] });
+    await waitFor(() => expect(within(row('Ops')).getByRole('button', { name: /Latest update from Ops/ }).querySelector('.al-cad')?.textContent).toBe('Off'));
+    expect(row('Ops').querySelector('.al-late')).toBeNull();
+  });
+
+  it('changes an agent’s cadence from its update’s pop-up', async () => {
+    await show('/alignment?open=u1');
+    const panel = await screen.findByRole('dialog', { name: 'Invoices sent' });
+    fireEvent.click(within(panel).getByRole('button', { name: /Writes every 7 days/ }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Every 4 hours' }));
     await waitFor(() => expect(posts).toContainEqual({ path: '/bots/ops/updates', body: { every_hours: 4 } }));
-    expect(await within(row('Ops')).findByRole('button', { name: /Writes every 4 hours/ })).toBeTruthy();
+    expect(await within(row('Ops')).findByText('4-hour')).toBeTruthy();
   });
 
   it('opens an update in a pop-up over the chart: the whole update, check-ins, past updates; Escape closes', async () => {
     const router = await show('/alignment?scope=all');
     const ops = await waitFor(() => row('Ops'));
-    const latest = await within(ops).findByRole('button', { name: /Invoices sent/ });
-    expect(latest.getAttribute('title')).toBe('Invoices sent');
-    fireEvent.click(latest);
+    fireEvent.click(await within(ops).findByRole('button', { name: /Invoices sent/ }));
     await waitFor(() => expect(router.state.location.search).toEqual({ scope: 'all', open: 'u1' }));
     const panel = await screen.findByRole('dialog', { name: 'Invoices sent' });
     expect(within(panel).getByText('All twelve went out.')).toBeTruthy();
     expect(within(panel).getByText('Twelve invoices')).toBeTruthy();
-    expect(within(panel).getByText('Every 7 days')).toBeTruthy();
+    expect(within(panel).getByRole('button', { name: /Writes every 7 days/ }).textContent).toBe('Every 7 days');
     expect(await within(panel).findByText('Ledger checked')).toBeTruthy();
     expect(posts.some((p) => p.path === '/updates/read')).toBe(false);
     act(() => void fireEvent.keyDown(panel, { key: 'Escape' }));
@@ -388,12 +413,15 @@ describe('Alignment', () => {
     const companyChip = await within(strip()).findByRole('link', { name: 'Q4 Company Plan' });
     // a new-tab click still has the plan's place in Files; a plain one opens it over Alignment
     expect(companyChip.getAttribute('href')).toBe('/library/files?file=f-co');
-    const opsChip = await within(row('Ops')).findByRole('link', { name: 'Ops Delivery Plan' });
+    // a teammate's plan is a page icon and its date, its title in a peek over the chart
+    const opsChip = await within(row('Ops')).findByRole('link', { name: 'Plan: Ops Delivery Plan' });
+    expect(opsChip.querySelector('.al-plan-t')).toBeNull();
+    expect(opsChip.querySelector('.al-peek-t')?.textContent).toBe('Ops Delivery Plan');
     fireEvent.click(opsChip);
     expect(previewed).toEqual([{ file: 'f-ops' }]);
     expect(router.state.location.pathname).toBe('/alignment');
     // Bo has no plan yet: + Plan lists the pages the viewer may write, and the search keeps the ones whose title matches
-    fireEvent.click(within(row('Bo')).getByRole('button', { name: '+ Plan' }));
+    fireEvent.click(within(row('Bo')).getByRole('button', { name: 'Add plan for Bo' }));
     const pop = await screen.findByRole('dialog', { name: 'Add a plan' });
     await within(pop).findByRole('button', { name: /Winter menu/ });
     expect(within(pop).queryByRole('button', { name: /Read-only notes/ })).toBeNull();
@@ -406,7 +434,7 @@ describe('Alignment', () => {
 
   it('+ Plan’s New plan asks Tico to draft and link a plan for that teammate', async () => {
     await show();
-    fireEvent.click(await within(await waitFor(() => row('Dev'))).findByRole('button', { name: '+ Plan' }));
+    fireEvent.click(await within(await waitFor(() => row('Dev'))).findByRole('button', { name: 'Add plan for Dev' }));
     const pop = await screen.findByRole('dialog', { name: 'Add a plan' });
     fireEvent.click(within(pop).getByRole('button', { name: 'New plan' }));
     await waitFor(() => expect(asked).toEqual([{ text: expect.stringMatching(/Dev's goals.*human:dev/) }]));
@@ -414,12 +442,167 @@ describe('Alignment', () => {
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Add a plan' })).toBeNull());
   });
 
+  it('a teammate row adds a goal from a quiet +: on its own line only while the list is empty', async () => {
+    await show();
+    await screen.findByText('Bo', { selector: '.al-name' });
+    expect(screen.queryByRole('button', { name: '+ Add goal' })).toBeNull();
+    expect(within(row('Dev')).getByRole('button', { name: 'Add goal for Dev' }).closest('li')?.classList.contains('is-tucked')).toBe(false);
+    expect(within(row('Bo')).getByRole('button', { name: 'Add goal for Bo' }).closest('li')?.classList.contains('is-tucked')).toBe(true);
+  });
+
   it('names the chart’s columns over the teammates', async () => {
     await show();
     await screen.findByText('Bo', { selector: '.al-name' });
     const head = screen.getByRole('region', { name: 'Teammates' }).querySelector('.al-head')!;
-    expect([...head.children].map((c) => c.textContent)).toEqual(['Teammate', 'Goals', 'Plan', 'Latest update']);
+    expect([...head.children].map((c) => c.textContent)).toEqual(['Teammate', 'Goals', 'Plan', 'Updates']);
     // a person writes no update: a quiet dash, not an empty cell
     expect(within(row('Bo')).getByText('—')).toBeTruthy();
+  });
+
+  it('links each teammate row to their teammate chat modal (/team/<who>)', async () => {
+    await show();
+    await screen.findByText('Ops', { selector: '.al-name' });
+    const opsLink = within(row('Ops')).getByRole('link', { name: 'Ops' });
+    expect(opsLink.getAttribute('href')).toBe('/team/ops');
+    expect(opsLink.getAttribute('title')).toBe('Ops');
+    const boLink = within(row('Bo')).getByRole('link', { name: 'Bo' });
+    expect(boLink.getAttribute('href')).toBe('/team/bo');
+  });
+
+  it('shows loading placeholders instead of + Company plan, +, No teammates yet, or No updates yet while queries are pending', async () => {
+    let resolvePlans!: (r: Response) => void;
+    let resolveUpdates!: (r: Response) => void;
+    let resolveOrg!: (r: Response) => void;
+    queryClient.setQueryData(['me'], { id: 'human:bo', email: '', role: 'owner', slug: null });
+    queryClient.removeQueries({ queryKey: ['directory'] });
+    vi.stubGlobal('fetch', async (url: string) => {
+      const u = new URL(String(url), 'http://x');
+      const path = u.pathname.replace('/api/v2', '');
+      if (path === '/goals/tree') return new Response(JSON.stringify(tree), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      if (path === '/pages') return new Promise<Response>((r) => { resolvePlans = r; });
+      if (path === '/updates') return new Promise<Response>((r) => { resolveUpdates = r; });
+      if (path === '/org') return new Promise<Response>((r) => { resolveOrg = r; });
+      return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
+    });
+
+    await show();
+    const coStrip = await screen.findByRole('region', { name: 'Company goals' });
+    // While plans and directory are pending: never show "+ Company plan" or "No teammates yet".
+    expect(within(coStrip).getByRole('status', { name: 'Loading company plan' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /\+ Company plan/ })).toBeNull();
+    expect(screen.getByText('Loading teammates')).toBeTruthy();
+    expect(screen.queryByText('No teammates yet')).toBeNull();
+
+    // Once directory resolves while plans & updates are still pending: teammate rows show plan & update loading states, never "+".
+    await act(async () => {
+      resolveOrg(
+        new Response(
+          JSON.stringify({
+            people: [
+              { id: 'ana', name: 'Ana' },
+              { id: 'bo', name: 'Bo', reports_to: 'human:ana' },
+            ],
+            bots: [{ id: 'ops', slug: 'ops', display_name: 'Ops', reports_to: 'human:bo' }],
+            org_groups: [],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      );
+    });
+    await screen.findByText('Ops', { selector: '.al-name' });
+    expect(within(row('Bo')).getByRole('status', { name: 'Loading plan' })).toBeTruthy();
+    expect(within(row('Bo')).queryByRole('button', { name: 'Add plan for Bo' })).toBeNull();
+    expect(within(row('Ops')).getByRole('status', { name: 'Loading updates for Ops' })).toBeTruthy();
+    expect(within(row('Ops')).queryByText('No updates yet')).toBeNull();
+    expect(within(row('Ops')).queryByText('—')).toBeNull();
+
+    await act(async () => {
+      resolvePlans(new Response(JSON.stringify({ pages: [] }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+      resolveUpdates(new Response(JSON.stringify({ updates: [], next_before: null, cadence: {} }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+    });
+    expect(await within(strip()).findByRole('button', { name: '+ Company plan' })).toBeTruthy();
+  });
+
+  it('shows non-destructive Retry buttons instead of + when plans or directory fail to load, and recovers on retry', async () => {
+    queryClient.setQueryData(['me'], { id: 'human:bo', email: '', role: 'owner', slug: null });
+    let failPlans = true;
+    vi.stubGlobal('fetch', async (url: string) => {
+      const u = new URL(String(url), 'http://x');
+      const path = u.pathname.replace('/api/v2', '');
+      if (path === '/goals/tree') return new Response(JSON.stringify(tree), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      if (path === '/pages') {
+        if (failPlans) return new Response(JSON.stringify({ error: { code: 'internal', detail: 'Boom' } }), { status: 500, headers: { 'Content-Type': 'application/json' } });
+        return new Response(
+          JSON.stringify({
+            pages: [{ file_id: 'f-co', title: 'Q4 Company Plan', links: [{ target: 'company:company', role: 'plan' }] }],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (path === '/updates') return new Response(JSON.stringify({ updates: [], next_before: null, cadence: {} }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
+    });
+
+    await show();
+    const coStrip = await screen.findByRole('region', { name: 'Company goals' });
+    const retry = await within(coStrip).findByRole('button', { name: 'Retry loading company plan' });
+    expect(within(coStrip).queryByRole('button', { name: /\+ Company plan/ })).toBeNull();
+    expect(within(row('Bo')).getByRole('button', { name: 'Retry loading plan' })).toBeTruthy();
+    expect(within(row('Bo')).queryByRole('button', { name: 'Add plan for Bo' })).toBeNull();
+
+    failPlans = false;
+    fireEvent.click(retry);
+    expect(await within(coStrip).findByRole('link', { name: 'Q4 Company Plan' })).toBeTruthy();
+  });
+
+  it('shows Couldn’t load teammates with Retry when directory fails to load, and recovers on retry', async () => {
+    queryClient.removeQueries({ queryKey: ['directory'] });
+    let failOrg = true;
+    vi.stubGlobal('fetch', async (url: string) => {
+      const u = new URL(String(url), 'http://x');
+      const path = u.pathname.replace('/api/v2', '');
+      if (path === '/goals/tree') return new Response(JSON.stringify(tree), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      if (path === '/pages') return new Response(JSON.stringify({ pages: [] }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      if (path === '/updates') return new Response(JSON.stringify({ updates: [], next_before: null, cadence: {} }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      if (path === '/org') {
+        if (failOrg) return new Response(JSON.stringify({ error: { code: 'internal', detail: 'Down' } }), { status: 500, headers: { 'Content-Type': 'application/json' } });
+        return new Response(
+          JSON.stringify({
+            people: [{ id: 'bo', name: 'Bo' }],
+            bots: [{ id: 'ops', slug: 'ops', display_name: 'Ops', reports_to: 'human:bo' }],
+            org_groups: [],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
+    });
+
+    await show();
+    expect(await screen.findByText("Couldn't load teammates")).toBeTruthy();
+    expect(screen.queryByText('No teammates yet')).toBeNull();
+    failOrg = false;
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(await screen.findByText('Ops', { selector: '.al-name' })).toBeTruthy();
+  });
+
+  it('loadAlignment prefetches plans and directory alongside goals tree and updates', async () => {
+    const requested: string[] = [];
+    queryClient.clear();
+    vi.stubGlobal('fetch', async (url: string) => {
+      requested.push(String(url));
+      const u = new URL(String(url), 'http://x');
+      const path = u.pathname.replace('/api/v2', '');
+      if (path === '/goals/tree') return new Response(JSON.stringify(tree), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      if (path === '/pages') return new Response(JSON.stringify({ pages: [] }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      if (path === '/org') return new Response(JSON.stringify({ people: [], bots: [], org_groups: [] }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      if (path === '/updates') return new Response(JSON.stringify({ updates: [], next_before: null, cadence: {} }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
+    });
+    await loadAlignment(queryClient);
+    await waitFor(() => expect(requested.some((u) => u.includes('/api/v2/pages?role=plan'))).toBe(true));
+    expect(requested.some((u) => u.includes('/api/v2/org'))).toBe(true);
+    expect(requested.some((u) => u.includes('/api/v2/updates'))).toBe(true);
+    expect(requested.some((u) => u.includes('/api/v2/goals/tree'))).toBe(true);
   });
 });

@@ -224,6 +224,22 @@ describe('A thread from outside @4882', () => {
     expect(calls.some((c) => c.method === 'POST' && c.url.endsWith('/threads/s1/messages'))).toBe(false);
     await waitFor(() => expect(new URLSearchParams(router.state.location.searchStr).get('chat')).toBe('thread:d5'));
   });
+
+  it('a linked Slack channel thread keeps the thread composer so replies go straight to Slack', async () => {
+    serve();
+    const channel = thread({
+      id: 'c1',
+      title: '#marketing',
+      audience: 'company',
+      root_id: 'c1',
+      members: { members: [{ actor: 'slack:C0123456' }, { actor: 'bot:qa' }] },
+    });
+    seedList([channel]);
+    seedThread(channel, [msg('m1', 'human:ben', 'Launch copy is ready', 'c1')]);
+    show(<ThreadsPage pane="thread" thread="c1" />, '/threads/c1');
+    expect(await screen.findByText('Launch copy is ready')).toBeTruthy();
+    expect(screen.getByRole('textbox', { name: 'Message #marketing' })).toBeTruthy();
+  });
 });
 
 describe('A chat with an agent @s605', () => {

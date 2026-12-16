@@ -31,7 +31,7 @@ Which credential a command uses, first match wins:
 2. `TICO_PROFILE`;
 3. `HUB_API_URL` and `HUB_TOKEN`: what the runner sets for a bot's turn, and what a person's own script may set;
 4. the default profile (`tico auth use`);
-5. for `tico sql` and the tool reads only, this Mac's runner credential (`~/.config/tico/runner.json`).
+5. for tool reads only, this Mac's runner credential (`~/.config/tico/runner.json`).
 
 A bot's turn never uses a profile: `--profile` or `TICO_PROFILE` there is refused, and its own token is what it is.
 

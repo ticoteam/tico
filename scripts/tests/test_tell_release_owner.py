@@ -48,7 +48,11 @@ def _serve(status=200, issues=(), runs=None):
 
 
 def _run(*args, **env):
-    base = {k: v for k, v in os.environ.items() if not k.startswith(("GITHUB_", "TICO_RELEASE_OWNER"))}
+    base = {
+        k: v
+        for k, v in os.environ.items()
+        if not k.startswith(("GITHUB_", "TICO_RELEASE_OWNER", "OPS_ISSUES_")) and k != "GH_TOKEN"
+    }
     base["GITHUB_API_URL"] = "http://127.0.0.1:1"  # never GitHub itself: a test that names no API finds no alarm
     return subprocess.run(["bash", str(SCRIPT), *args], env={**base, **env}, capture_output=True, text=True, timeout=60)
 
@@ -274,3 +278,76 @@ def test_an_alarm_opened_before_the_last_green_run_ended_is_the_last_breaks_and_
         [sent[opened]] = [json.loads(body) for _, body in calls if isinstance(body, bytes)]
     assert sent["2026-11-30T21:33:51Z"]["alarm"] == "" and sent["2026-11-30T21:33:51Z"]["green"] == "g41"
     assert sent["2026-11-30T23:15:00Z"]["alarm"] == "5721"
+
+
+def test_ops_issues_repo_routes_open_alarm_only_and_keeps_run_lookups_on_code_repo():
+    runs = {
+        "/repos/ticoteam/tico/actions/runs/42": {"id": 42, "workflow_id": 7, "created_at": "2026-11-30T23:00:00Z"},
+        "/repos/ticoteam/tico/actions/workflows/7/runs?": {
+            "workflow_runs": [
+                {
+                    "id": 41,
+                    "created_at": "2026-11-30T22:12:00Z",
+                    "updated_at": "2026-11-30T22:26:00Z",
+                    "html_url": GREEN + "41",
+                }
+            ]
+        },
+    }
+    server, calls = _serve(issues=[{"number": 5115, "created_at": "2026-11-30T23:15:00Z"}], runs=runs)
+    port = server.server_port
+    try:
+        result = _run(
+            "validation-red",
+            "Validate %s as v0.6.426 from v0.6.425" % ("a" * 40),
+            TICO_RELEASE_OWNER_HOOK="http://127.0.0.1:%d/hook" % port,
+            TICO_RELEASE_OWNER_HOOK_SECRET="s",
+            GITHUB_API_URL="http://127.0.0.1:%d" % port,
+            GITHUB_REPOSITORY="ticoteam/tico",
+            GITHUB_REF="refs/heads/main",
+            GITHUB_RUN_ID="42",
+            GH_TOKEN="code_tok",
+            OPS_ISSUES_REPO="ticoteam/tico-internal",
+            OPS_ISSUES_TOKEN="ops_tok",
+        )
+    finally:
+        server.shutdown()
+    assert result.returncode == 0, result.stderr
+    gets = [(headers.get("authorization"), path) for headers, path in calls if isinstance(path, str)]
+    [sent] = [json.loads(body) for _, body in calls if isinstance(body, bytes)]
+    assert gets[0][0] == "Bearer ops_tok"
+    assert gets[0][1].startswith("/repos/ticoteam/tico-internal/issues?labels=main-red&state=open")
+    assert len(gets) == 3
+    assert all(
+        auth == "Bearer code_tok" and path.startswith("/repos/ticoteam/tico/actions/") for auth, path in gets[1:]
+    )
+    assert sent["alarm"] == "5115" and sent["green"] == GREEN + "41"
+    assert sent["release"] == "ticoteam/tico@refs/heads/main@v0.6.426"
+
+
+def test_ops_issues_token_is_ignored_when_ops_issues_repo_is_blank_or_same_and_whitespace_is_trimmed():
+    for ops_repo, want_repo, want_auth in (
+        ("  ", "ticoteam/tico", "Bearer code_tok"),
+        ("ticoteam/tico", "ticoteam/tico", "Bearer code_tok"),
+        ("  ticoteam/tico-internal  ", "ticoteam/tico-internal", "Bearer ops_tok"),
+    ):
+        server, calls = _serve(issues=[{"number": 5115, "created_at": "2026-11-30T23:15:00Z"}])
+        port = server.server_port
+        try:
+            result = _run(
+                "validation-red",
+                "Validate %s as v0.6.426 from v0.6.425" % ("a" * 40),
+                TICO_RELEASE_OWNER_HOOK="http://127.0.0.1:%d/hook" % port,
+                TICO_RELEASE_OWNER_HOOK_SECRET="s",
+                GITHUB_API_URL="http://127.0.0.1:%d" % port,
+                GITHUB_REPOSITORY="ticoteam/tico",
+                GITHUB_REF="refs/heads/main",
+                GH_TOKEN="code_tok",
+                OPS_ISSUES_REPO=ops_repo,
+                OPS_ISSUES_TOKEN="  ops_tok  ",
+            )
+        finally:
+            server.shutdown()
+        assert result.returncode == 0, result.stderr
+        [(auth, path)] = [(headers.get("authorization"), p) for headers, p in calls if isinstance(p, str)]
+        assert auth == want_auth and path.startswith(f"/repos/{want_repo}/issues?labels=main-red&state=open")

@@ -606,7 +606,8 @@ class DiskReadiness(Contract):
 
 
 class DiskCleanupClass(Contract):
-    # tmp, finished_task_cache, home_cache, git or idle_session_worktree (runner-rs/src/disk_clean.rs Class)
+    # tmp, finished_task_cache, orphaned_bot_data, home_cache, git, docker_build_cache or idle_session_worktree
+    # (runner-rs/src/disk_clean.rs Class)
     kind: str = Field(max_length=40)
     count: int = Field(ge=0)
     bytes: int = Field(ge=0)
@@ -1228,6 +1229,12 @@ class SetupTools(Contract):
 
     named: list[SetupToolName] = Field(default_factory=list, max_length=12)
     skip: bool = False
+
+
+class SetupBrief(Contract):
+    """The onboarding brief from tico.dev/start (version 1, backend/setup_brief.py checks it whole)."""
+
+    brief: dict[str, Any]
 
 
 class SetupComplete(Contract):
@@ -1862,6 +1869,8 @@ class PerformanceSample(_Sampled):
     )
     mem_total: Bytes | None = None
     mem_used: Bytes | None = None
+    # Linux PSI memory pressure (`some avg10`, 0..100); absent on macOS and older runners.
+    mem_psi: float | None = Field(default=None, ge=0, le=100, allow_inf_nan=False)
     swap_total: Bytes | None = None
     swap_used: Bytes | None = None
     # Raw swap for the simple load reading; macOS omits diagnostic swap because its total grows with use.
@@ -2009,10 +2018,11 @@ class SetupHandoff(Contract):
 
 class ServiceKeyCreate(Contract):
     """A service key (backend/service_keys.py): the label names the system that holds it, on every
-    task it files. `tasks` files tasks; `update` checks for, starts and follows an update of this install."""
+    task it files. `tasks` files tasks; `update` checks for, starts and follows an update of this install;
+    `availability` reads slots and books on the availability endpoints that list it."""
 
     label: str = Field(min_length=1, max_length=80)
-    scope: Literal["tasks", "update"] = "tasks"
+    scope: Literal["tasks", "update", "availability"] = "tasks"
 
 
 class InboundTask(Contract):

@@ -175,6 +175,10 @@ EMPTY = (
     "oauth_clients",
     "service_keys",
     "service_key_tasks",
+    # Booking pages call these with a service key and reach a host's real calendar, and a booking holds an outside
+    # person's address and the means to move it (availability.py): a copy starts with neither.
+    "availability_bookings",
+    "availability_endpoints",
     "owner_links",
     "setup_handoffs",
     # credentials
@@ -600,6 +604,8 @@ KEEP = frozenset(
         "monitor_pending",
         # A person's marks on their own Inbox items (backend/inbox_marks.py; a Needs-you snooze is one): kept with them.
         "inbox_marks",
+        # Links between an owner's Inbox item and its delegated Team side chat (backend/inbox_pass.py): kept with them.
+        "inbox_item_threads",
         # Tico's order of a stage's tasks for each person (backend/stage_order.py): kept with its tasks.
         "stage_orders",
         # Flow's suggested rules (removed): the old rows, read by nothing, kept with their pipelines.

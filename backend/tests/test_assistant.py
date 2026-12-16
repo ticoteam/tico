@@ -424,12 +424,10 @@ def test_real_assistant_lease_keeps_actual_bot_private_boundaries_and_revocation
         response = api.get('/api/v2/' + path, headers=headers(token))
         assert response.status_code in (403, 404), response.text
         assert 'Confidential' not in response.text
-    sql = api.post(
-        '/api/v2/sql',
-        json={'sql': 'SELECT id,body FROM tasks WHERE id=?', 'params': [private['id']]},
-        headers=headers(token),
-    )
-    assert sql.status_code == 200 and sql.json()["rows"] == [], sql.text
+    from backend.tests.helpers.sql import query as sql_query
+
+    sql = sql_query(api, 'SELECT id,body FROM tasks WHERE id=?', token=token, params=[private['id']])
+    assert sql["rows"] == [], sql
     # One Assistant serves everyone: no private task is its own, so none reaches its other runs.
     own = api.post(
         '/api/v2/tasks',

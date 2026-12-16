@@ -736,6 +736,8 @@ def test_hourly_sizes_read_a_tables_rowid_span_not_every_row(tmp_path):
     c.execute("DELETE FROM log WHERE id<=20")  # pruned from the oldest end
     assert _rows(c, "log") == 30 and _rows(c, "keyed") == 7
 
+    c.executemany("INSERT INTO log(v) VALUES(?)", [("x",)] * 1000)
+
     def steps():
         seen = []
         c.set_progress_handler(lambda: seen.append(1), 1)
@@ -743,6 +745,136 @@ def test_hourly_sizes_read_a_tables_rowid_span_not_every_row(tmp_path):
         c.set_progress_handler(None, 0)
         return len(seen)
 
-    few = steps()
-    c.executemany("INSERT INTO log(v) VALUES(?)", [("x",)] * 5000)
-    assert steps() == few, "the span reads two ends of the rowid b-tree, not each row"
+    at_1k = steps()
+    c.executemany("INSERT INTO log(v) VALUES(?)", [("x",)] * 10000)
+    at_11k = steps()
+    assert at_11k < at_1k * 2, "per-segment sampling bounds work at O(SAMPLE_WINDOWS * SAMPLE_ROWS), not O(N)"
+
+
+def test_flight_row_estimator_handles_sparse_tiny_and_fts_shadow_tables(store):
+    import sqlite3
+    from backend.flight import _rows, _sample, db_stats
+
+    with store.transaction() as c:
+        c.execute("CREATE TABLE sparse_tbl(id INTEGER PRIMARY KEY, payload TEXT)")
+        c.execute("INSERT INTO sparse_tbl VALUES (5, 'first')")
+        c.executemany("INSERT INTO sparse_tbl VALUES (?, 'body')", [(600_000 + i,) for i in range(200)])
+
+        c.execute("CREATE TABLE one_row_tbl(id INTEGER PRIMARY KEY, payload TEXT)")
+        c.execute("INSERT INTO one_row_tbl VALUES (42, 'solo')")
+
+        c.execute("CREATE TABLE tiny_tbl(id INTEGER PRIMARY KEY, payload TEXT)")
+        c.executemany("INSERT INTO tiny_tbl VALUES (?, 't')", [(10,), (11,)])
+
+        c.execute("CREATE TABLE max_rowid_tbl(id INTEGER PRIMARY KEY, payload TEXT)")
+        c.execute("INSERT INTO max_rowid_tbl VALUES (?, 'edge')", ((1 << 63) - 1,))
+
+        c.execute("CREATE VIRTUAL TABLE flight_test_fts USING fts5(title, body)")
+        c.executemany(
+            "INSERT INTO flight_test_fts(title, body) VALUES (?, ?)",
+            [(f"Doc {i}", f"searchable content block {i} " * 200) for i in range(60)],
+        )
+
+        # A regular table whose name happens to end in `_data` (no `plain` virtual table) is NOT misclassified.
+        c.execute("CREATE TABLE plain_data(id INTEGER PRIMARY KEY, payload TEXT)")
+        c.execute("INSERT INTO plain_data VALUES (5, 'first')")
+        c.executemany("INSERT INTO plain_data VALUES (?, 'body')", [(600_000 + i,) for i in range(200)])
+
+    with store.read() as c:
+        assert _rows(c, "sparse_tbl") == 201
+        assert _sample(c, "sparse_tbl")[0] == 201
+        assert _rows(c, "one_row_tbl") == 1
+        assert _sample(c, "one_row_tbl")[0] == 1
+        assert _rows(c, "tiny_tbl") == 2
+        assert _sample(c, "tiny_tbl")[0] == 2
+        assert _rows(c, "max_rowid_tbl") == 1
+        assert _sample(c, "max_rowid_tbl")[0] == 1
+        assert _rows(c, "plain_data") == 201
+        # Real FTS5 itself allocates 64-bit block IDs (> 10^10) in flight_test_fts_data.
+        fts_data_rows, max_block_id = c.execute("SELECT count(*), max(id) FROM flight_test_fts_data").fetchone()
+        assert fts_data_rows > 0 and max_block_id > 10**10
+
+    size, _wal, _free, detail = db_stats(store, sizes=True)
+    objects = detail["objects"]
+    assert "flight_test_fts" not in objects, "virtual tables themselves are skipped"
+    assert "flight_test_fts_data" in objects, "FTS shadow _data bytes remain honestly reported"
+    # Even with FTS5's 64-bit block id (~137 billion), bytes must be realistic (KB/MB, never petabytes!).
+    assert objects["flight_test_fts_data"] < max(size * 10, 10 * 1024 * 1024)
+    with store.read() as c:
+        actual = c.execute("SELECT count(*) FROM flight_test_fts_data").fetchone()[0]
+        assert _sample(c, "flight_test_fts_data", exact=True)[0] == actual
+    assert sqlite3.sqlite_version_info >= (3, 35, 0)
+
+
+def test_record_start_captures_timestamp_before_start_event_and_defers_provenance(store, monkeypatch):
+    clock = [MINUTE + 10.0]
+    monkeypatch.setattr(flight, "_now", lambda: clock[0])
+    calls = []
+
+    def slow_start_event(settings, check=True):
+        calls.append(("start_event", check))
+        clock[0] += 11.0  # simulate slow work inside start_event
+        return {"version": "0.6.513", "provenance": "match" if check else "unknown"}
+
+    monkeypatch.setattr(flight, "start_event", slow_start_event)
+    monkeypatch.setattr(
+        flight, "provenance", lambda settings, version: (calls.append(("provenance", version)), "match")[1]
+    )
+
+    sampler = flight.Flight(store.recorder, store, store.settings, folder=store.settings.db_path.parent / "flight")
+    sampler.record_start()
+    sampler.file.close()
+    assert calls == [("start_event", False)]
+    assert sampler.provenance_next == MINUTE + 21.0 + flight.PROVENANCE_DELAY_S
+    with flight.tables(store) as c:
+        row = flight.last_start(c)
+        assert row["at"] == MINUTE + 10 and row["provenance"] == "unknown"
+
+    # Once the deferred provenance check runs, the start event is updated in place without adding a second row.
+    sampler.record_provenance()
+    assert calls == [("start_event", False), ("provenance", "0.6.513")]
+    assert sampler.provenance_next is None
+    with flight.tables(store) as c:
+        assert c.execute("SELECT count(*) FROM flight_events WHERE kind='start'").fetchone()[0] == 1
+        row = flight.last_start(c)
+        assert row["at"] == MINUTE + 10 and row["provenance"] == "match"
+
+
+def test_a_streams_body_runs_outside_its_recorded_request():
+    """A request is recorded as its answer starts, holding its cost list by reference; a stream's body (the events
+    feed, a live meeting) runs on for minutes after, and its queries must not keep adding to that recorded cost while
+    the recorder drains it, nor be counted under its route."""
+    import asyncio
+    from types import SimpleNamespace
+
+    from starlette.responses import StreamingResponse
+
+    ended = []
+    timing = SimpleNamespace(begin=lambda: None, end=lambda *args: ended.append(args))
+    during = []
+
+    async def body():
+        during.append((flight._COST.get(), flight._ROUTE.get()))
+        yield b"first"
+
+    async def route(scope, receive, send):
+        during.append((flight._COST.get(), flight._ROUTE.get()))
+        await StreamingResponse(body())(scope, receive, send)
+
+    sent = []
+
+    async def send(message):
+        sent.append(message)
+
+    async def receive():
+        await asyncio.Event().wait()  # the client stays connected
+
+    scope = {"type": "http", "method": "GET", "path": "/api/v2/events", "query_string": b"", "headers": []}
+    scope["app"] = SimpleNamespace(state=SimpleNamespace(timing=timing))
+    asyncio.run(flight.RequestTiming(route, recorder=object())(scope, receive, send))
+    (cost, held), streamed = during
+    assert cost is not None and held == ("GET", scope)
+    assert streamed == (None, None)
+    assert len(ended) == 1 and ended[0][4] == 200 and ended[0][7] is cost
+    assert "server-timing" in dict((k.decode(), v) for k, v in sent[0]["headers"])
+    assert flight._COST.get() is None and flight._ROUTE.get() is None

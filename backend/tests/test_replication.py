@@ -20,25 +20,26 @@ class FakeS3:
 
     def __init__(self):
         self.objects, self.modified = {}, {}
+        self.listed, self.uploaded = [], []
 
     def get_paginator(self, name):
         assert name == "list_objects_v2"
         outer = self
 
         class Pages:
-            def paginate(self, Bucket, Prefix):
+            def paginate(self, Bucket, Prefix, StartAfter=""):
                 old = datetime(2026, 5, 1, tzinfo=timezone.utc)
-                yield {
-                    "Contents": [
-                        {"Key": k, "LastModified": outer.modified.get(k, old)}
-                        for k in sorted(outer.objects)
-                        if k.startswith(Prefix)
-                    ]
-                }
+                keys = [k for k in sorted(outer.objects) if k.startswith(Prefix) and k > StartAfter]
+                for i in range(0, len(keys) or 1, 1000):
+                    outer.listed.append(Prefix)
+                    yield {
+                        "Contents": [{"Key": k, "LastModified": outer.modified.get(k, old)} for k in keys[i : i + 1000]]
+                    }
 
         return Pages()
 
     def upload_file(self, path, bucket, key):
+        self.uploaded.append(key)
         self.objects[key] = Path(path).read_bytes()
 
     def download_file(self, bucket, key, path):
@@ -94,6 +95,53 @@ def key_env(tmp_path, **extra):
         "TICO_BLOB_DIR": str(tmp_path / "data" / "blobs"),
         **extra,
     }
+
+
+def test_the_loop_lists_blobs_only_when_the_first_local_blob_appears(tmp_path, monkeypatch):
+    env = key_env(tmp_path)
+    live, s3 = Path(env["TICO_BLOB_DIR"]), FakeS3()
+    mirror = replication.S3Mirror(s3, "bucket", "tico")
+    monkeypatch.setattr(replication, "mirror_from_env", lambda env: mirror)
+    prefix = "tico/files/blobs/"
+    counts = []
+
+    def between_rounds(seconds):
+        counts.append((s3.listed.count(prefix), len(s3.uploaded)))
+        if len(counts) == 1:
+            digest = put_blob(live, b"already backed up")
+            s3.objects[prefix + digest[:2] + "/" + digest] = b"already backed up"
+        if len(counts) == 3:
+            put_blob(live, b"new")
+
+    replication.loop(env, sleep=between_rounds, rounds=5)
+    assert counts == [(0, 0), (1, 0), (1, 0), (1, 1), (1, 1)]
+    assert s3.objects[s3.uploaded[0]] == b"new"
+
+
+def test_the_loop_retries_a_failed_blob_listing_and_keeps_successful_uploads(tmp_path, monkeypatch):
+    env = key_env(tmp_path)
+    live, listed, uploads = Path(env["TICO_BLOB_DIR"]), [], []
+    first, second = sorted(put_blob(live, data) for data in (b"one", b"two"))
+
+    class Interrupted(replication.LocalMirror):
+        def keys(self, prefix):
+            listed.append(prefix)
+            if len(listed) == 1:
+                raise ConnectionError()
+            return super().keys(prefix)
+
+        def put(self, key, source):
+            uploads.append(source.name)
+            if len(uploads) == 2:
+                raise ConnectionError()
+            super().put(key, source)
+
+    mirror = Interrupted(tmp_path / "backups")
+    monkeypatch.setattr(replication, "mirror_from_env", lambda env: mirror)
+    replication.loop(env, sleep=lambda s: None, rounds=4)
+    assert listed == ["files/blobs", "files/blobs"]
+    assert uploads == [first, second, second]
+    assert replication.restore_blobs(mirror, tmp_path / "fresh") == 2
 
 
 @pytest.mark.parametrize("kind", ["local"])
@@ -244,11 +292,14 @@ def test_a_failed_restore_of_an_existing_company_refuses_to_start(tmp_path):
     assert not (data / "hub.sqlite").exists() and not (data / replication.LOCAL_MARKER).exists()
 
 
-def litestream_config(tmp_path, monkeypatch, sync_interval=None):
-    """`prepare` writes the Litestream config; returns its parsed replica block, or the refused prepare's result."""
+def litestream_config(tmp_path, monkeypatch, sync_interval=None, retention=None):
+    """`prepare` writes the Litestream config; returns the parsed config, or the refused prepare's result."""
     monkeypatch.delenv("TICO_BACKUP_SYNC_INTERVAL", raising=False)
+    monkeypatch.delenv("TICO_BACKUP_RETENTION", raising=False)
     config = tmp_path / "litestream.yml"
     extra = {} if sync_interval is None else {"TICO_BACKUP_SYNC_INTERVAL": sync_interval}
+    if retention is not None:
+        extra["TICO_BACKUP_RETENTION"] = retention
     result, _ = prepare(tmp_path, TICO_LITESTREAM_CONFIG=str(config), **extra)
     if result.returncode != 0:
         return result
@@ -259,7 +310,20 @@ def test_litestream_syncs_every_minute_unless_the_install_sets_an_interval(tmp_p
     config = litestream_config(tmp_path, monkeypatch)
     assert config["dbs"][0]["replica"]["sync-interval"] == "1m"
     assert config["dbs"][0]["monitor-interval"] == "1s" and config["dbs"][0]["checkpoint-interval"] == "1m"
-    assert config["snapshot"] == {"interval": "24h", "retention": "720h"}
+    assert config["snapshot"] == {"interval": "24h", "retention": "48h"}
+
+
+@pytest.mark.parametrize(("value", "hours"), [("7d", "168h"), ("72h", "72h"), ("365d", "8760h")])
+def test_litestream_snapshot_retention_is_written_in_hours(tmp_path, monkeypatch, value, hours):
+    config = litestream_config(tmp_path, monkeypatch, retention=value)
+    assert config["snapshot"] == {"interval": "24h", "retention": hours}
+
+
+@pytest.mark.parametrize("value", ["0h", "366d", "8761h", "1.5d", "30m"])
+def test_an_invalid_retention_is_refused_before_anything_starts(tmp_path, monkeypatch, value):
+    result = litestream_config(tmp_path, monkeypatch, retention=value)
+    assert result.returncode != 0 and "TICO_BACKUP_RETENTION" in result.stderr
+    assert not (tmp_path / "litestream.yml").exists() and not (tmp_path / "data" / "hub.sqlite").exists()
 
 
 @pytest.mark.parametrize("value", ["1s", "1h"])
@@ -498,22 +562,13 @@ def test_a_new_key_never_overwrites_the_backups_only_good_copy(tmp_path):
 
 
 def test_the_backup_status_lists_only_the_newest_level(tmp_path):
-    s3, listed = FakeS3(), []
-    paginator = s3.get_paginator
-
-    def counting(name):
-        pages = paginator(name)
-        original = pages.paginate
-        pages.paginate = lambda Bucket, Prefix: (listed.append(Prefix), original(Bucket, Prefix))[1]
-        return pages
-
-    s3.get_paginator = counting
+    s3 = FakeS3()
     mirror = replication.S3Mirror(s3, "bucket", "tico")
     s3.objects.update({"tico/0001/a.ltx": b"", "tico/0009/b.ltx": b""})
-    assert mirror.newest(replication.DB_LEVELS) is not None and listed == ["tico/0000/", "tico/0001/"]
-    listed.clear()
+    assert mirror.newest(replication.DB_LEVELS) is not None and s3.listed == ["tico/0000/", "tico/0001/"]
+    s3.listed.clear()
     s3.objects["tico/0000/c.ltx"] = b""
-    assert mirror.newest(replication.DB_LEVELS) is not None and listed == ["tico/0000/"]
+    assert mirror.newest(replication.DB_LEVELS) is not None and s3.listed == ["tico/0000/"]
     assert replication.S3Mirror(FakeS3(), "bucket", "tico").newest(replication.DB_LEVELS) is None
 
     local = replication.LocalMirror(tmp_path)
@@ -548,6 +603,39 @@ def mirror_pair(kind, tmp_path):
     store = fake if kind == "s3" else tmp_path / "backups"
     mirror = replication.S3Mirror(fake, "bucket", "tico") if kind == "s3" else replication.LocalMirror(store)
     return store, mirror
+
+
+def test_s3_status_reads_one_page_of_history_after_compaction_and_follows_resets(tmp_path):
+    s3, mirror = mirror_pair("s3", tmp_path)
+    for txid in range(1, 2002):
+        s3.objects[f"tico/0001/{txid:016x}-{txid:016x}.ltx"] = b""
+    initial = mirror.latest(replication.DB_LEVELS)
+    assert initial[1] == 2001 and s3.listed.count("tico/0001/") == 3
+    s3.listed.clear()
+    assert mirror.latest(replication.DB_LEVELS) == initial
+    assert s3.listed == ["tico/0000/", "tico/0001/"]
+
+    name = f"{2002:016x}-{2002:016x}.ltx"
+    s3.objects["tico/0000/" + name] = b""
+    assert mirror.latest(replication.DB_LEVELS)[1] == 2002
+    s3.objects["tico/0001/" + name] = s3.objects.pop("tico/0000/" + name)
+    copied = datetime(2026, 6, 1, tzinfo=timezone.utc)
+    s3.modified["tico/0001/" + name] = copied
+    s3.listed.clear()
+    assert mirror.latest(replication.DB_LEVELS) == (copied.timestamp(), 2002)
+    assert s3.listed == ["tico/0000/", "tico/0001/"]
+
+    generation = "gen-20261101T000000Z"
+    add_copy("s3", s3, 1, 3, replica=generation)
+    s3.listed.clear()
+    assert mirror.latest(replication.db_levels(generation))[1] == 3
+    assert s3.listed == [f"tico/{generation}/0000/", f"tico/{generation}/0001/"]
+    s3.objects.clear()
+    add_copy("s3", s3, 1, 4)
+    s3.objects["tico/0001/other"] = b""  # a non-LTX file after the old position must not hide the reset
+    assert mirror.latest(replication.DB_LEVELS)[1] == 4
+    s3.objects.clear()
+    assert mirror.latest(replication.DB_LEVELS) == (None, None)
 
 
 @pytest.mark.parametrize("kind", ["local", "s3"])

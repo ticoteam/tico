@@ -34,7 +34,7 @@ describe('the client through a restart', () => {
   it('sends a read again after "Tico is starting" and answers with what came back', async () => {
     answers = [starting, starting, () => ok({ id: 't1' })];
     const read = api.get<{ id: string }>('/api/v2/tasks/t1');
-    await vi.advanceTimersByTimeAsync(10_000);
+    await vi.advanceTimersByTimeAsync(13_000);
     await expect(read).resolves.toEqual({ id: 't1' });
     expect(keys).toHaveLength(3);
   });
@@ -42,8 +42,24 @@ describe('the client through a restart', () => {
   it.each([502, 504])('sends a read again after a %i gateway error', async (status) => {
     answers = [() => new Response('Gateway error', { status }), () => ok({ id: 't1' })];
     const read = api.get<{ id: string }>('/api/v2/tasks/t1');
-    await Promise.all([expect(read).resolves.toEqual({ id: 't1' }), vi.advanceTimersByTimeAsync(500)]);
+    await Promise.all([expect(read).resolves.toEqual({ id: 't1' }), vi.advanceTimersByTimeAsync(700)]);
     expect(keys).toHaveLength(2);
+  });
+
+  it('adds jitter to 502/503 retry waits so concurrent requests do not retry in lockstep', async () => {
+    const rand = vi.spyOn(Math, 'random').mockReturnValue(1);
+    try {
+      answers = [() => new Response('Gateway error', { status: 502 }), () => ok({ id: 't1' })];
+      const read = api.get<{ id: string }>('/api/v2/tasks/t1');
+      // 500ms * 1.25 = 625ms: must not fire at 500ms
+      await vi.advanceTimersByTimeAsync(500);
+      expect(keys).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(125);
+      await expect(read).resolves.toEqual({ id: 't1' });
+      expect(keys).toHaveLength(2);
+    } finally {
+      rand.mockRestore();
+    }
   });
 
   it('reports a 502 gateway error after the first keyed write', async () => {

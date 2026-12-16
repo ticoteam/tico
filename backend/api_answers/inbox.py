@@ -8,8 +8,27 @@ from typing import Literal, NotRequired, TypedDict
 from ._base import answer
 
 Lane = Literal["tasks", "threads", "mail"]
-Section = Literal["main", "hidden", "snoozed"]
+Section = Literal["main", "hidden", "snoozed", "passed"]
 MailStatus = Literal["ok", "unconfigured", "refused", "unavailable"]
+
+
+@answer
+class InboxSideChat(TypedDict):
+    thread_id: str
+    unread: int
+    last_line: str
+    last_sender: NotRequired[str]
+    members: list[str]
+    passed: bool
+    handed_back_by: NotRequired[str]
+    task_ids: NotRequired[list[str]]
+
+
+@answer
+class InboxPassedFrom(TypedDict):
+    owner: str
+    owner_name: str
+    waiting: bool
 
 
 @answer
@@ -34,6 +53,8 @@ class InboxItem(TypedDict):
     requirement_id: NotRequired[str]
     task_number: NotRequired[int]
     pipeline_id: NotRequired[str]
+    stage_name: NotRequired[str]
+    pipeline_name: NotRequired[str]
     due_at: NotRequired[str]
     snoozable: NotRequired[bool]
     snoozed_until: NotRequired[str]
@@ -57,6 +78,12 @@ class InboxItem(TypedDict):
     sender: NotRequired[str]
     """Tasks: who asked; threads: who wrote the newest message the person may read (each an actor id, absent when the
     person may not be told who); mail: the From header"""
+    side: NotRequired[InboxSideChat]
+    """Linked internal Team side chat for this item, folded onto the card instead of duplicating in Threads"""
+    passed_from: NotRequired[InboxPassedFrom]
+    """On a delegate's Threads card: who passed this item and whether they are waiting in With others"""
+    hidden_by: NotRequired[str]
+    """On a Hidden item: factual cue for why the person's Hide rules matched this item"""
 
 
 @answer
@@ -71,6 +98,7 @@ class InboxCount(TypedDict):
     main: int
     hidden: int
     snoozed: int
+    passed: int
     capped: bool
     """More than 99 in the main list, or a lane read only in part: show 99+"""
     lanes: InboxLaneCounts
@@ -82,6 +110,7 @@ class InboxCounts(TypedDict):
     main: int
     hidden: int
     snoozed: int
+    passed: int
     capped: bool
     lanes: InboxLaneCounts
 
@@ -158,3 +187,19 @@ class InboxSource(TypedDict):
 @answer
 class InboxSources(TypedDict):
     sources: list[InboxSource]
+
+
+@answer
+class InboxPassResult(TypedDict):
+    item_ref: str
+    thread_id: str
+    passed: bool
+    members: list[str]
+    task_ids: list[str]
+
+
+@answer
+class InboxReturnResult(TypedDict):
+    thread_id: str
+    returned: bool
+    owner: str

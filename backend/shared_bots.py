@@ -101,13 +101,13 @@ def copies(c, source):
     """Ids of every copy of `source`, archived ones included."""
     if not H._has_table(c, "bot_config"):
         return []
-    return [
-        row["bot"]
-        for row in c.execute(f"SELECT bot,{BS.CONFIG} AS config FROM bot_config bc {BS.JOIN} ORDER BY bot")
-        if source_of(_json(row["config"])) == source
+    found = []
+    for row in read_cache.configs(c):
+        config = _json(row["config"])
         # A retired temporary assignment (#420) also names its role in shared_from; it is no branch.
-        and not _json(row["config"]).get("assignment_branch")
-    ]
+        if source_of(config) == source and not config.get("assignment_branch"):
+            found.append(row["bot"])
+    return sorted(found)
 
 
 def refuse_copy(c, bot):

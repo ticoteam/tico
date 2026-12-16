@@ -4,6 +4,7 @@
    a full load (features/notices/recovery.ts). */
 
 let served: string | null = null;
+const listeners = new Set<() => void>();
 
 /** This page's build: its entry script (`/next/assets/index-<hash>.js`). None from the dev server. */
 export function thisBuild(): string | null {
@@ -13,7 +14,20 @@ export function thisBuild(): string | null {
 
 /** The server's build, as a stream's `ready` names it. */
 export function sawBuild(name: unknown): void {
-  if (typeof name === 'string' && name) served = name;
+  if (typeof name !== 'string' || !name) return;
+  const prev = served;
+  served = name;
+  if (name !== prev && behind()) {
+    for (const fn of [...listeners]) fn();
+  }
+}
+
+/** Subscribe to changes where the server starts serving a different build than this page loaded. */
+export function onBuildChange(fn: () => void): () => void {
+  listeners.add(fn);
+  return () => {
+    listeners.delete(fn);
+  };
 }
 
 /** The server serves another build than this page loaded. */
@@ -25,4 +39,5 @@ export function behind(): boolean {
 /** Tests only: no stream has named a build yet. */
 export function resetBuild(): void {
   served = null;
+  listeners.clear();
 }

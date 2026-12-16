@@ -2528,15 +2528,17 @@ impl PersonalCopy {
         }
         let env = crate::safegit::clean_environment(&crate::env::process_environment());
         let (from, to) = (main.display().to_string(), copy.0.display().to_string());
-        // `--no-local`: objects of its own, never hard links into the shared checkout's, and any filesystem.
-        let cloned = g(main, &env, &["clone", "-q", "--no-local", ".", &to], 120)
-            .await
-            .map_err(|f| fault_name(&f))?;
-        if !cloned.ok() {
-            return Err(format!(
-                "cannot copy {from} for this chat: {}",
-                git_reason(&cloned)
-            ));
+        if !Self::from_source(main, &env, &copy.0).await? {
+            // `--no-local`: objects of its own, never hard links into the shared checkout's, and any filesystem.
+            let cloned = g(main, &env, &["clone", "-q", "--no-local", ".", &to], 120)
+                .await
+                .map_err(|f| fault_name(&f))?;
+            if !cloned.ok() {
+                return Err(format!(
+                    "cannot copy {from} for this chat: {}",
+                    git_reason(&cloned)
+                ));
+            }
         }
         let remotes = g(&copy.0, &env, &["remote"], 15)
             .await
@@ -2553,6 +2555,193 @@ impl PersonalCopy {
             }
         }
         Ok(copy)
+    }
+
+    /// The bot's chat source (`source_of`), brought up to date with `main` now: its branches, tags and HEAD, and only
+    /// the objects they reach, as `clone --no-local` of main would bring (upload-pack), never what only another
+    /// worktree's index or HEAD holds there. Only what changed since the last chat comes over.
+    async fn refresh_source(main: &Path, source: &Path, env: &Env) -> Result<(), String> {
+        let ran = |out: Result<Out, Fault>| match out {
+            Ok(out) if out.ok() => Ok(out),
+            Ok(out) => Err(git_reason(&out)),
+            Err(f) => Err(fault_name(&f)),
+        };
+        let targets = |out: Out| -> Vec<(String, String)> {
+            out.stdout
+                .lines()
+                .filter_map(|l| l.split_once(' '))
+                .map(|(kind, name)| (kind.to_string(), name.to_string()))
+                .collect()
+        };
+        let refs = ["for-each-ref", "--format=%(objecttype) %(objectname)"];
+        // Set while a refresh is under way: one cut off between its fetch and its prune leaves objects no ref reaches,
+        // which the next refresh, no longer seeing the refs that held them, removes all the same.
+        let mark = ["config", "tico.refreshing", "true"];
+        let (cut_off, before) = if source.join("HEAD").is_file() {
+            let cut_off = g(source, env, &["config", "--get", "tico.refreshing"], 15)
+                .await
+                .is_ok_and(|o| o.ok());
+            (cut_off, targets(ran(g(source, env, &refs, 30).await)?))
+        } else {
+            ran(g(
+                main,
+                env,
+                &["init", "-q", "--bare", &source.display().to_string()],
+                30,
+            )
+            .await)?;
+            (false, Vec::new())
+        };
+        ran(g(source, env, &mark, 15).await)?;
+        let head = g(main, env, &["symbolic-ref", "-q", "HEAD"], 15)
+            .await
+            .ok()
+            .filter(Out::ok)
+            .map(|o| o.stdout.trim().to_string())
+            .filter(|r| r.starts_with("refs/heads/"));
+        let main_path = main.display().to_string();
+        let mut fetch = vec![
+            // Kept to this call: a gc it sets off must not remove packs while a copy is made from them.
+            "-c",
+            "gc.autoDetach=false",
+            "-c",
+            "maintenance.autoDetach=false",
+            "fetch",
+            "-q",
+            "--prune",
+            "--no-tags",
+            &main_path,
+            "+refs/heads/*:refs/heads/*",
+            "+refs/tags/*:refs/tags/*",
+        ];
+        if head.is_none() {
+            fetch.push("+HEAD:refs/tico-chat/head");
+        }
+        ran(g(source, env, &fetch, 120).await)?;
+        match &head {
+            Some(branch) => {
+                ran(g(source, env, &["symbolic-ref", "HEAD", branch], 15).await)?;
+                ran(g(
+                    source,
+                    env,
+                    &["update-ref", "-d", "refs/tico-chat/head"],
+                    15,
+                )
+                .await)?
+            }
+            None => ran(g(
+                source,
+                env,
+                &["update-ref", "--no-deref", "HEAD", "refs/tico-chat/head"],
+                15,
+            )
+            .await)?,
+        };
+        // A branch or tag deleted or rewritten in the checkout leaves objects here no ref reaches, which a copy of the
+        // object files would carry; they go before any copy is made, as a clone of the checkout would never send them.
+        // A commit is gone when no ref reaches it now; a tag object (or any other a ref names) when no ref names it.
+        let mut stale = cut_off;
+        if !stale && !before.is_empty() {
+            let after: HashSet<String> = targets(ran(g(source, env, &refs, 30).await)?)
+                .into_iter()
+                .map(|(_, name)| name)
+                .collect();
+            stale = before
+                .iter()
+                .any(|(kind, name)| kind != "commit" && !after.contains(name));
+            if !stale {
+                let mut gone = vec!["rev-list", "-n", "1"];
+                gone.extend(before.iter().map(|(_, name)| name.as_str()));
+                gone.extend(["--not", "--all"]);
+                stale = !ran(g(source, env, &gone, 60).await)?
+                    .stdout
+                    .trim()
+                    .is_empty();
+            }
+        }
+        if stale {
+            ran(g(
+                source,
+                env,
+                &["-c", "gc.autoDetach=false", "repack", "-a", "-d", "-q"],
+                300,
+            )
+            .await)?;
+            ran(g(source, env, &["prune", "--expire=now"], 120).await)?;
+        }
+        ran(g(source, env, &["config", "--unset", "tico.refreshing"], 15).await)?;
+        Ok(())
+    }
+
+    /// The bot's chat source: a bare mirror of its checkout's branches and tags in the checkout's own git folder, so it
+    /// is no more open than the checkout itself (whoever may write one may write the other), and it goes with it. None
+    /// when the checkout's `.git` is not a folder of its own.
+    fn source_of(main: &Path) -> Option<PathBuf> {
+        let git = main.join(".git");
+        std::fs::symlink_metadata(&git)
+            .is_ok_and(|m| m.is_dir())
+            .then(|| git.join("tico-chat-source.git"))
+    }
+
+    /// Fill `copy` from the bot's chat source, refreshed first (`refresh_source`): a plain copy of its object files
+    /// (`--no-hardlinks`: objects of its own, never links, on any filesystem), with no walk over every object as a clone
+    /// over upload-pack makes. False, with `copy` left empty, when it could not be, and the caller clones the checkout as
+    /// before; a source that would not refresh or copy is removed, to be made again by the next chat. An error when a
+    /// failed copy leaves a folder that is no longer the one made for it: nothing is cloned into that.
+    async fn from_source(main: &Path, env: &Env, copy: &Path) -> Result<bool, String> {
+        let Some(source) = Self::source_of(main) else {
+            return Ok(false);
+        };
+        let to = copy.display().to_string();
+        let lock = {
+            static SOURCES: Mutex<Option<HashMap<PathBuf, Lock>>> = Mutex::new(None);
+            let mut held = SOURCES.lock().unwrap_or_else(|e| e.into_inner());
+            held.get_or_insert_with(HashMap::new)
+                .entry(source.clone())
+                .or_default()
+                .clone()
+        };
+        // One refresh and copy at a time per source: the next chat's refresh never changes it under this copy.
+        let _one = lock.lock().await;
+        if let Err(why) = Self::refresh_source(main, &source, env).await {
+            log(&format!(
+                "Tico runner: a chat's copy is cloned from the checkout, its source would not refresh: {why}"
+            ));
+            remove_copy(&source);
+            return Ok(false);
+        }
+        match g(
+            &source,
+            env,
+            &["clone", "-q", "--no-hardlinks", ".", &to],
+            120,
+        )
+        .await
+        {
+            Ok(out) if out.ok() => Ok(true),
+            out => {
+                let why = match &out {
+                    Ok(out) => git_reason(out),
+                    Err(f) => fault_name(f),
+                };
+                log(&format!(
+                    "Tico runner: a chat's copy is cloned from the checkout, its source would not copy: {why}"
+                ));
+                // A source that would not copy is made again next time, unless the turn was only stopped.
+                if !matches!(out, Err(Fault::Stopped)) {
+                    remove_copy(&source);
+                }
+                // The checkout's clone needs the folder empty, and only the folder made for this copy is emptied:
+                // never what a link put in its place leads to.
+                if !empty_copy(copy) {
+                    return Err(format!(
+                        "cannot copy the checkout for this chat: {} is no longer the folder made for it",
+                        copy.display()
+                    ));
+                }
+                Ok(false)
+            }
+        }
     }
 
     /// Another holder of this copy: the session the keeper keeps for the room (crate::keeper::Held). The copy goes
@@ -3411,6 +3600,56 @@ impl crate::disk_clean::Sessions for Runner {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_failed_copy_from_the_source_never_empties_what_a_link_in_the_copys_place_leads_to() {
+        let dir = std::env::temp_dir().join(format!(
+            "tico-source-link-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let (main, victim) = (dir.join("main"), dir.join("victim"));
+        let path = dir.join(format!("tico-personal-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&main).unwrap();
+        std::fs::create_dir_all(&victim).unwrap();
+        std::fs::write(victim.join("keep.txt"), "the runner's own\n").unwrap();
+        let git = |args: &[&str]| {
+            let ok = std::process::Command::new("git")
+                .args([
+                    "-c",
+                    "user.name=Fixture",
+                    "-c",
+                    "user.email=fixture@example.invalid",
+                    "-C",
+                ])
+                .arg(&main)
+                .args(args)
+                .status()
+                .unwrap()
+                .success();
+            assert!(ok, "git {args:?}");
+        };
+        git(&["init", "-q"]);
+        std::fs::write(main.join("AGENTS.md"), "# Assistant\n").unwrap();
+        git(&["add", "-A"]);
+        git(&["commit", "-qm", "start"]);
+        hold_copy(&path);
+        let copy = PersonalCopy(path.clone(), dir.join("record"));
+        std::fs::create_dir(&path).unwrap();
+        made_copy(&path);
+        // The folder made for the copy is swapped for a link to a folder that is not empty: the copy fails into it.
+        std::fs::remove_dir(&path).unwrap();
+        std::os::unix::fs::symlink(&victim, &path).unwrap();
+        let env = crate::safegit::clean_environment(&crate::env::process_environment());
+        let made = PersonalCopy::from_source(&main, &env, &path).await;
+        assert!(made.is_err(), "{made:?}");
+        assert!(
+            victim.join("keep.txt").exists(),
+            "the link's folder was emptied"
+        );
+        drop(copy);
+        assert!(std::fs::symlink_metadata(&path).is_err() && victim.join("keep.txt").exists());
+        std::fs::remove_dir_all(dir).ok();
+    }
 
     #[test]
     fn a_low_disk_asks_about_every_session_folder_not_only_the_first_500() {

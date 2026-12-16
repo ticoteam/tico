@@ -7,8 +7,9 @@ from urllib.parse import quote
 
 from backend import events as E
 from backend import org_rule_check
-from backend.tests.helpers.api import get, headers, post, setup_attempt
+from backend.tests.helpers.api import get, headers, post, restrict, setup_attempt
 from backend.tests.helpers.openapi_v2 import conforms
+from backend.tests.helpers.teammate_access import NOBODY, acme, set_access  # noqa: F401
 
 MARKER = "TOOL-OUTPUT-MARKER-51c2"
 
@@ -188,6 +189,472 @@ def test_a_pipelines_visits_refuse_what_they_do_not_take(api):
     ):
         assert visits(api, query, expected=422)["error"]["code"] == code
     assert api.get("/api/v2/pipelines/nope/visits", headers=headers()).status_code == 404
+
+
+def pipeline_events(api, query="", token="ana-test", expected=200, pipeline="product"):
+    got = api.get(f"/api/v2/pipelines/{pipeline}/events?{query}", headers=headers(token))
+    assert got.status_code == expected, got.text
+    return got.json()
+
+
+def test_a_pipelines_events_page_filter_tail_and_omit_non_move_text(api, monkeypatch):
+    from backend import task_floor_routes as TFR
+    from backend.store import H
+
+    product(api)
+    one, two = task(api, "Saved carts"), task(api, "Guest checkout")
+    post(api, f"tasks/{one['id']}/move", {"to": "build", "why": "The spec is in the PR"})
+    post(api, f"tasks/{one['id']}/links", {"url": "https://github.com/acme/app/pull/42", "title": "PR 42"})
+    # Hidden-entity kinds (entity_id, goal_id) are omitted even as metadata.
+    with api.app.state.store.transaction() as c:
+        H._task_event(c, one["id"], "human:ana", "entity_id", None, "secret-entity", "")
+        H._task_event(c, one["id"], "human:ana", "goal_id", None, "secret-goal", "")
+    whole = pipeline_events(api)
+    schema_check(api, "listPipelineEvents", whole)
+    rows = whole["events"]
+    assert rows and whole["next_after"] is None
+    assert [(e["at"], e["id"]) for e in rows] == sorted((e["at"], e["id"]) for e in rows)
+    assert not any(e["kind"] in ("entity_id", "goal_id") for e in rows)
+    moves = [e for e in rows if e["kind"] == "move"]
+    assert any(
+        e["task_id"] == one["id"] and e["old"] == "spec" and e["new"] == "build" and e["actor_id"] == "human:ana"
+        for e in moves
+    )
+    non_moves = [e for e in rows if e["kind"] != "move"]
+    assert non_moves, "expected at least one non-move event (e.g. link/create)"
+    assert all(e["old"] is None and e["new"] is None for e in non_moves)
+    # Filtering by kind=move, stage=build, and tasks works generically for any pipeline/stage.
+    only_moves = pipeline_events(api, "kind=move")["events"]
+    assert only_moves == moves
+    entered_build = pipeline_events(api, "stage=build")["events"]
+    assert [(e["task_id"], e["new"]) for e in entered_build] == [(one["id"], "build")]
+    one_only = pipeline_events(api, f"tasks={one['id']}")["events"]
+    assert one_only and all(e["task_id"] == one["id"] for e in one_only)
+    # Combining stage with a non-move kind never probes `new` on non-move rows.
+    assert pipeline_events(api, "kind=link&stage=https://github.com/acme/app/pull/42")["events"] == []
+    # Keyset paging one at a time reproduces the exact feed, and tailing after cursor gets only new events.
+    seen, after = [], None
+    while True:
+        page = pipeline_events(api, "limit=1" + (f"&after={after}" if after else ""))
+        seen += page["events"]
+        if page["next_after"] is None:
+            break
+        after = page["next_after"]
+    assert seen == rows
+    # Byte-cap truncation stops early with next_after set and paging completes cleanly with no duplicates or gaps.
+    monkeypatch.setattr(TFR, "EVENT_BYTES", 450)
+    capped, after, pages = [], None, 0
+    while True:
+        page = pipeline_events(api, "limit=500" + (f"&after={after}" if after else ""))
+        capped += page["events"]
+        pages += 1
+        if page["next_after"] is None:
+            break
+        after = page["next_after"]
+    assert pages > 1 and capped == rows
+    monkeypatch.undo()
+    post(api, f"tasks/{two['id']}/move", {"to": "build", "why": "Spec agreed"})
+    later = pipeline_events(api, f"after={whole['cursor']}")
+    assert any(e["task_id"] == two["id"] and e["kind"] == "move" and e["new"] == "build" for e in later["events"])
+    assert pipeline_events(api, f"after={later['cursor']}") == {
+        "events": [],
+        "next_after": None,
+        "cursor": later["cursor"],
+    }
+    # since and until bound created_at.
+    cutoff = later["events"][0]["at"]
+    assert pipeline_events(api, "until=" + quote(cutoff))["events"] == rows
+    assert pipeline_events(api, "since=" + quote(cutoff))["events"] == later["events"]
+
+
+def test_a_pipelines_events_scope_moves_to_pipeline_stages_across_transfers(api):
+    """Moves stay with the pipeline whose stages they touched even after a task transfers to another pipeline."""
+    product(api)
+    stage = {"owner": "assignee", "requirements": [{"kind": "owner_done"}]}
+    post(
+        api,
+        "pipelines/ops",
+        {
+            "name": "Ops",
+            "goal": "Run ops",
+            "stages": [{"id": "triage", "name": "Triage", **stage}, {"id": "active", "name": "Active", **stage}],
+        },
+    )
+    t = task(api, "Cross-pipeline card")
+    post(api, f"tasks/{t['id']}/move", {"to": "build", "why": "In product"})
+    post(api, f"tasks/{t['id']}/move", {"to_pipeline": "ops", "to": "triage", "why": "Transferred to ops"})
+    post(api, f"tasks/{t['id']}/move", {"to": "active", "why": "In ops"})
+    prod_pairs = [(e["old"], e["new"]) for e in pipeline_events(api, "kind=move", pipeline="product")["events"]]
+    ops_pairs = [(e["old"], e["new"]) for e in pipeline_events(api, "kind=move", pipeline="ops")["events"]]
+    assert ("spec", "build") in prod_pairs and ("build", "triage") in prod_pairs
+    assert ("triage", "active") not in prod_pairs
+    assert ("build", "triage") in ops_pairs and ("triage", "active") in ops_pairs
+    assert ("spec", "build") not in ops_pairs
+
+
+def test_a_pipelines_events_respect_task_privacy_and_hidden_teammates(acme):
+    from backend.store import H
+
+    api, _ = acme
+    product(api)
+    hidden = task(api, "Quiet pricing", private=True)
+    shown = task(api, "Saved carts")
+    caras = post(
+        api,
+        "tasks",
+        {"title": "Cara owned", "body": "x", "owner": "cara", "pipeline": "product"},
+    )
+    # Hide bot:analyst from cara; simulate historical moves made by analyst on a public task and Cara's task.
+    set_access(api, "bots/analyst", token="ana-test", see=NOBODY, read=NOBODY, write=NOBODY)
+    post(api, f"tasks/{hidden['id']}/move", {"to": "build", "why": "Secret"})
+    post(api, f"tasks/{shown['id']}/move", {"to": "build", "why": "Public"})
+    post(api, f"tasks/{caras['id']}/move", {"to": "build", "why": "For Cara"})
+    with api.app.state.store.transaction() as c:
+        analyst_actor = "bot:" + str(H.resolve_bot(c, "analyst")["id"])
+        c.execute(
+            "UPDATE history_events SET actor_id=? WHERE kind='move' AND subject_id IN (?, ?)",
+            (analyst_actor, shown["id"], caras["id"]),
+        )
+    ana_events = {e["task_id"]: e for e in pipeline_events(api, "stage=build")["events"]}
+    assert set(ana_events) == {hidden["id"], shown["id"], caras["id"]}
+    assert ana_events[shown["id"]]["actor_id"] == analyst_actor
+    assert ana_events[caras["id"]]["actor_id"] == analyst_actor
+    # Cara never sees private task events (even when explicitly requesting its id in tasks=).
+    assert pipeline_events(api, f"tasks={hidden['id']}", token="cara-test")["events"] == []
+    cara_events = {e["task_id"]: e for e in pipeline_events(api, "stage=build", token="cara-test")["events"]}
+    assert set(cara_events) == {shown["id"], caras["id"]}
+    # Hidden teammate actor_id is masked on non-party tasks, kept on tasks where Cara is a party (owner).
+    assert cara_events[shown["id"]]["actor_id"] == ""
+    assert cara_events[caras["id"]]["actor_id"] == analyst_actor
+
+
+def test_a_pipelines_events_refuse_invalid_params_and_enforce_timeout(api, monkeypatch):
+    from backend import task_floor_routes as TFR
+
+    product(api)
+    for query, code in (
+        ("after=not-a-cursor", "after"),
+        ("after=WyJhIl0", "after"),
+        ("limit=0", "limit"),
+        ("limit=2001", "limit"),
+        ("since=yesterday", "since"),
+        ("until=tomorrow", "until"),
+        ("kind=,", "kind"),
+        ("stage=,", "stage"),
+        ("tasks=,", "tasks"),
+        ("entered=true", "entered"),
+        ("first_entry=true", "first_entry"),
+        ("stage=other-stage&entered=true", "stage"),
+        ("stage=other-stage&first_entry=true", "stage"),
+        ("include=bogus", "include"),
+        ("include=tasks,bogus", "include"),
+        ("task_fields=title", "fields"),
+        ("include=tasks&task_fields=human_id", "fields"),
+        ("include=tasks&task_fields=title,bogus", "fields"),
+        ("unknown_filter=1", "filter"),
+    ):
+        assert pipeline_events(api, query, expected=422)["error"]["code"] == code, (query, code)
+    # Middleware-consumed `on_behalf_of` is allowed through (matching GET /api/v2/tasks).
+    assert pipeline_events(api, "on_behalf_of=human:ana", expected=200)["events"] == []
+    assert api.get("/api/v2/pipelines/nope/events", headers=headers()).status_code == 404
+    # Progress-handler timeout returns 422 timeout rather than hanging a request worker.
+    t = task(api, "Timeout card")
+    post(api, f"tasks/{t['id']}/move", {"to": "build", "why": "Move"})
+    monkeypatch.setattr(TFR, "EVENT_SECONDS", -1.0)
+    monkeypatch.setattr(TFR, "EVENT_PROGRESS_STEPS", 1)
+    err = pipeline_events(api, "kind=move", expected=422)
+    assert err["error"]["code"] == "timeout"
+
+
+def test_a_pipelines_events_entered_and_first_entry_filters_and_query_plan(api):
+    stage = {"owner": "assignee", "requirements": [{"kind": "owner_done"}]}
+    post(
+        api,
+        "pipelines/delivery",
+        {
+            "name": "Delivery",
+            "goal": "Ship software",
+            "stages": [
+                {"id": "spec", "name": "Spec", **stage},
+                {"id": "build", "name": "Build", **stage},
+                {"id": "ship", "name": "Ship", **stage},
+                {"id": "released", "name": "Released", **stage},
+            ],
+        },
+    )
+    a = post(api, "tasks", {"title": "Task A", "body": "x", "owner": "ana", "pipeline": "delivery"})
+    b = post(api, "tasks", {"title": "Task B", "body": "x", "owner": "ana", "pipeline": "delivery"})
+    # Task B enters released first, before cutoff; Task A enters ship, moves intra-set ship->released, bounces, re-enters.
+    post(api, f"tasks/{b['id']}/move", {"to": "released", "why": "First ship B"})
+    after_b_first = pipeline_events(api, "stage=ship,released", pipeline="delivery")["events"][-1]["at"]
+    # Move B back out and re-enter after cutoff; move A into ship, then ship->released, then back and re-enter.
+    post(api, f"tasks/{a['id']}/move", {"to": "ship", "why": "First ship A"})
+    post(api, f"tasks/{a['id']}/move", {"to": "released", "why": "Intra-set A"})
+    post(api, f"tasks/{a['id']}/move", {"to": "build", "why": "Reopen A"})
+    post(api, f"tasks/{a['id']}/move", {"to": "ship", "why": "Second ship A"})
+    post(api, f"tasks/{b['id']}/move", {"to": "build", "why": "Reopen B"})
+    post(api, f"tasks/{b['id']}/move", {"to": "ship", "why": "Second ship B"})
+
+    all_ship = pipeline_events(api, "stage=ship,released", pipeline="delivery")["events"]
+    assert [(e["task_id"], e["old"], e["new"]) for e in all_ship] == [
+        (b["id"], "spec", "released"),
+        (a["id"], "spec", "ship"),
+        (a["id"], "ship", "released"),
+        (a["id"], "build", "ship"),
+        (b["id"], "build", "ship"),
+    ]
+    entered_only = pipeline_events(api, "stage=ship,released&entered=true", pipeline="delivery")["events"]
+    assert [(e["task_id"], e["old"], e["new"]) for e in entered_only] == [
+        (b["id"], "spec", "released"),
+        (a["id"], "spec", "ship"),
+        (a["id"], "build", "ship"),
+        (b["id"], "build", "ship"),
+    ]
+    first_only = pipeline_events(api, "stage=ship,released&first_entry=true", pipeline="delivery")["events"]
+    assert [(e["task_id"], e["old"], e["new"]) for e in first_only] == [
+        (b["id"], "spec", "released"),
+        (a["id"], "spec", "ship"),
+    ]
+    # Same-timestamp intra-set move with a smaller UUID must never shadow a task's real entry under first_entry=true.
+    c_task = post(api, "tasks", {"title": "Task C", "body": "x", "owner": "ana", "pipeline": "delivery"})
+    with api.app.state.store.transaction() as conn:
+        ts = "2026-06-01T12:00:00.000000Z"
+        conn.execute(
+            "INSERT INTO history_events(id, subject_type, subject_id, created_at, actor_id, kind, old, new, note) "
+            "VALUES (?,?,?,?,?,?,?,?,?)",
+            (
+                "00000000-0000-0000-0000-000000000001",
+                "task",
+                c_task["id"],
+                ts,
+                "human:ana",
+                "move",
+                "ship",
+                "released",
+                "",
+            ),
+        )
+        conn.execute(
+            "INSERT INTO history_events(id, subject_type, subject_id, created_at, actor_id, kind, old, new, note) "
+            "VALUES (?,?,?,?,?,?,?,?,?)",
+            ("ffffffff-ffff-ffff-ffff-ffffffffffff", "task", c_task["id"], ts, "human:ana", "move", "spec", "ship", ""),
+        )
+    c_first = pipeline_events(api, f"stage=ship,released&first_entry=true&tasks={c_task['id']}", pipeline="delivery")[
+        "events"
+    ]
+    assert [(e["id"], e["old"], e["new"]) for e in c_first] == [
+        ("ffffffff-ffff-ffff-ffff-ffffffffffff", "spec", "ship"),
+    ]
+    # Also confirm built-in terminal stage id (`delivery-done`) is accepted by entered/first_entry.
+    assert pipeline_events(api, "stage=ship,delivery-done&first_entry=true", pipeline="delivery")["events"]
+    # Use a timestamp strictly after B's first entry (B's reopen timestamp) to verify B's re-entry stays excluded.
+    b_reopen_at = [
+        e["at"]
+        for e in pipeline_events(api, f"kind=move&tasks={b['id']}", pipeline="delivery")["events"]
+        if e["new"] == "build"
+    ][0]
+    since_reopen = pipeline_events(
+        api, "stage=ship,released&first_entry=true&since=" + quote(b_reopen_at), pipeline="delivery"
+    )["events"]
+    assert all(e["task_id"] != b["id"] for e in since_reopen)
+
+    # Capture the exact SQL the route runs (for both owner and non-owner visibility) and verify its query plan.
+    captured: list[tuple[str, tuple]] = []
+    real_rt = api.app.state.store.read_transaction
+
+    class _RecordingConn:
+        def __init__(self, inner):
+            self._inner = inner
+
+        def execute(self, sql, params=()):
+            if "FROM history_events e JOIN tasks t" in sql:
+                captured.append((sql, tuple(params)))
+            return self._inner.execute(sql, params)
+
+        def __getattr__(self, name):
+            return getattr(self._inner, name)
+
+    class _RecordingCtx:
+        def __enter__(self):
+            self._ctx = real_rt()
+            return _RecordingConn(self._ctx.__enter__())
+
+        def __exit__(self, *exc):
+            return self._ctx.__exit__(*exc)
+
+    api.app.state.store.read_transaction = lambda: _RecordingCtx()
+    try:
+        for tok in ("ana-test", "cara-test"):
+            pipeline_events(
+                api,
+                "stage=ship,released&first_entry=true&since=" + quote(after_b_first),
+                pipeline="delivery",
+                token=tok,
+            )
+    finally:
+        api.app.state.store.read_transaction = real_rt
+    assert len(captured) == 2
+    with api.app.state.store.read() as c:
+        for sql, params in captured:
+            plan = "\n".join(str(row[-1]) for row in c.execute("EXPLAIN QUERY PLAN " + sql, params))
+            assert "history_events_kind_created_id" in plan, plan
+            assert "history_events_subject_kind" in plan, plan
+
+
+def test_a_pipelines_events_include_tasks_projection_and_byte_budget(api, monkeypatch):
+    from backend import task_floor_routes as TFR
+
+    product(api)
+    one = post(api, "tasks", {"title": "Cart PR", "body": "x", "owner": "ana", "pipeline": "product"})
+    two = post(api, "tasks", {"title": "Checkout PR", "body": "x", "owner": "ana", "pipeline": "product"})
+    post(api, f"tasks/{one['id']}", {"version": one["version"], "note": "Keep lean"})
+    post(api, f"tasks/{two['id']}", {"version": two["version"], "note": "Fast path"})
+    post(api, f"tasks/{one['id']}/links", {"url": "https://github.com/acme/app/pull/101", "title": "PR 101"})
+    with api.app.state.store.transaction() as c:
+        c.execute(
+            "INSERT OR IGNORE INTO task_roles(task_id, role, actor, created_at) VALUES (?,?,?,?)",
+            (one["id"], "human", "human:cara", "2026-01-01T00:00:00Z"),
+        )
+    post(api, f"tasks/{one['id']}/move", {"to": "build", "why": "Ready"})
+    post(api, f"tasks/{two['id']}/move", {"to": "build", "why": "Ready too"})
+
+    # Default task_fields projection.
+    default_res = pipeline_events(api, "stage=build&include=tasks")
+    schema_check(api, "listPipelineEvents", default_res)
+    assert set(default_res["tasks"]) == {one["id"], two["id"]}
+    for tid in (one["id"], two["id"]):
+        t_obj = default_res["tasks"][tid]
+        # names.py decorates owner_id with owner_name on all stable v2 responses.
+        assert set(t_obj) - {"owner_name"} == set(TFR.EVENT_TASK_DEFAULT_FIELDS)
+        assert "note" not in t_obj and "links" not in t_obj and "roles" not in t_obj and "human_id" not in t_obj
+
+    # Custom task_fields projection (id always included even when omitted from task_fields).
+    custom_res = pipeline_events(
+        api, "stage=build&include=tasks&task_fields=number,title,note,links,roles,requester_id"
+    )
+    schema_check(api, "listPipelineEvents", custom_res)
+    t1 = custom_res["tasks"][one["id"]]
+    assert set(t1) - {"requester_name"} == {"id", "number", "title", "note", "links", "roles", "requester_id"}
+    assert t1["id"] == one["id"] and t1["note"] == "Keep lean"
+    assert [lnk["url"] for lnk in t1["links"]] == ["https://github.com/acme/app/pull/101"]
+    assert t1["roles"] == {"human": ["human:cara"]}
+
+    # Byte-budget accounts for embedded tasks: choose a cap where 2 bare events fit on 1 page,
+    # while adding embedded tasks pushes the 2nd event onto page 2.
+    bare = pipeline_events(api, "stage=build&limit=50")["events"]
+    bare_used = 256 + sum(len(json.dumps(e, separators=(",", ":")).encode()) + 1 for e in bare)
+    monkeypatch.setattr(TFR, "EVENT_BYTES", bare_used + 64)
+    bare_page = pipeline_events(api, "stage=build&limit=50")
+    assert len(bare_page["events"]) == 2 and bare_page["next_after"] is None
+
+    seen_events, seen_tasks, pages, after = [], {}, 0, None
+    while True:
+        page = pipeline_events(
+            api,
+            "stage=build&include=tasks&task_fields=number,title,note,links,roles&limit=50"
+            + (f"&after={after}" if after else ""),
+        )
+        seen_events.extend(page["events"])
+        seen_tasks.update(page["tasks"])
+        pages += 1
+        if page["next_after"] is None:
+            break
+        after = page["next_after"]
+    assert pages == 2
+    assert [e["task_id"] for e in seen_events] == [one["id"], two["id"]]
+    assert set(seen_tasks) == {one["id"], two["id"]}
+
+    # Even when a single event + task exceeds EVENT_BYTES, the first item still fits so paging never stalls.
+    monkeypatch.setattr(TFR, "EVENT_BYTES", 10)
+    tiny_events, tiny_pages, after = [], 0, None
+    while True:
+        page = pipeline_events(
+            api,
+            "stage=build&include=tasks&limit=50" + (f"&after={after}" if after else ""),
+        )
+        tiny_events.extend(page["events"])
+        tiny_pages += 1
+        if page["next_after"] is None:
+            break
+        after = page["next_after"]
+    assert tiny_pages == 2 and [e["task_id"] for e in tiny_events] == [one["id"], two["id"]]
+
+
+def test_a_pipelines_events_include_tasks_respects_privacy_and_page_refs(acme, monkeypatch):
+    from backend import teammate_access as TA
+    from backend.tests.helpers.files import turn
+    from backend.tests.helpers.pages import page
+
+    api, _ = acme
+    product(api)
+    # Create a real page scoped to a private task so cara cannot open it.
+    secret_task = post(
+        api,
+        "tasks",
+        {"title": "Private launch", "body": "x", "owner": "ops", "pipeline": "product", "private": True},
+    )
+    _, ops_attempt = turn(api, bot="ops", who="ana-test")
+    secret_page = page(api, ops_attempt, task=secret_task["id"], name="secret.html").json()["page"]
+    assert api.get(f"/api/v2/pages/{secret_page['file_id']}", headers=headers("cara-test")).status_code in (403, 404)
+    page_url = f"https://tico.acme.example/api/v2/files/{secret_page['file_id']}"
+
+    # Simulate an unseen person in Known.people to exercise Known.tasks party vs non-party masking end-to-end.
+    real_unseen = TA.unseen
+    monkeypatch.setattr(
+        TA,
+        "unseen",
+        lambda c, viewer, auth=None: (
+            ({"ben"}, set()) if getattr(viewer, "actor", "") == "human:cara" else real_unseen(c, viewer, auth)
+        ),
+    )
+
+    bens_task = post(
+        api,
+        "tasks",
+        {"title": "Ben owned", "body": "x", "owner": "ben", "pipeline": "product"},
+    )
+    caras_task = post(
+        api,
+        "tasks",
+        {"title": "Cara party with Ben", "body": "x", "owner": "ben", "pipeline": "product"},
+    )
+    page_task = post(
+        api,
+        "tasks",
+        {"title": "Has secret page", "body": "x", "owner": "ana", "pipeline": "product"},
+    )
+    pub_page_task = post(
+        api,
+        "tasks",
+        {"title": "Has secret public summary", "body": "x", "owner": "ana", "pipeline": "product"},
+    )
+    for t in (bens_task, caras_task, page_task, pub_page_task):
+        post(api, f"tasks/{t['id']}/move", {"to": "build", "why": "Move"})
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE tasks SET assignee_id='human:cara' WHERE id=?", (caras_task["id"],))
+        c.execute("UPDATE tasks SET note=? WHERE id=?", (page_url, page_task["id"]))
+        c.execute("UPDATE tasks SET public_summary=? WHERE id=?", (page_url, pub_page_task["id"]))
+    post(api, f"tasks/{bens_task['id']}/links", {"url": page_url, "title": "Secret link"})
+
+    ana = pipeline_events(api, "stage=build&include=tasks&task_fields=owner_id,assignee_id,note,links")
+    assert set(ana["tasks"]) == {bens_task["id"], caras_task["id"], page_task["id"], pub_page_task["id"]}
+    assert ana["tasks"][bens_task["id"]]["owner_id"] == "human:ben"
+    assert ana["tasks"][bens_task["id"]]["links"][0]["url"] == page_url
+
+    cara_bare = pipeline_events(api, "stage=build", token="cara-test")
+    cara = pipeline_events(
+        api, "stage=build&include=tasks&task_fields=owner_id,assignee_id,note,links", token="cara-test"
+    )
+    # Turning include=tasks on never changes which events come back.
+    assert [e["id"] for e in cara["events"]] == [e["id"] for e in cara_bare["events"]]
+    # Unreadable page refs in note OR public_summary omit those tasks cleanly from `tasks` (matching GET /api/v2/tasks).
+    assert page_task["id"] not in cara["tasks"]
+    assert pub_page_task["id"] not in cara["tasks"]
+    # Unreadable page ref in task_links is redacted to placeholder matching GET /api/v2/tasks.
+    assert cara["tasks"][bens_task["id"]]["links"] == [{"removed": True, "label": "A page you can't open"}]
+    # Hidden teammate ben is blanked on bens_task (non-party), preserved on caras_task (Cara is assignee party).
+    assert cara["tasks"][bens_task["id"]]["owner_id"] == ""
+    assert cara["tasks"][caras_task["id"]]["owner_id"] == "human:ben"
 
 
 def tasks_linking(api, url, token="ana-test", extra=""):
@@ -389,11 +856,12 @@ def test_compact_tool_signals_keep_failure_status_from_allowlist_only(api):
         (2, "tool", {"name": "Bash", "summary": "tico task create", "status": "completed"}),
         (3, "tool", {"name": "Bash", "summary": "tico task create", "status": "failed", "output": MARKER}),
         (4, "tool", {"name": "Bash", "status": "error", "parent_id": "p1", "output": MARKER}),
-        (5, "tool", {"name": "Bash", "status": "cancelled"}),
-        (6, "tool", {"name": "Bash", "status": "declined"}),
-        (7, "tool", {"name": "Bash", "status": "interrupted"}),
-        (8, "tool", {"name": "Bash", "status": "secret failure detail " + MARKER}),
-        (9, "delta", {"text": "Private thought " + MARKER, "delta_kind": "thought"}),
+        (5, "tool", {"name": "Bash", "status": "error", "output": MARKER}),
+        (6, "tool", {"name": "Bash", "status": "cancelled"}),
+        (7, "tool", {"name": "Bash", "status": "declined"}),
+        (8, "tool", {"name": "Bash", "status": "interrupted"}),
+        (9, "tool", {"name": "Bash", "status": "secret failure detail " + MARKER}),
+        (10, "delta", {"text": "Private thought " + MARKER, "delta_kind": "thought"}),
     )
     page = steps(api, aid)
     schema_check(api, "listRunSteps", page)
@@ -401,13 +869,15 @@ def test_compact_tool_signals_keep_failure_status_from_allowlist_only(api):
     by_seq = {s["seq"]: s for s in page["steps"]}
     assert by_seq[1]["label"] == "Filing a task" and "status" not in by_seq[1]
     assert "label" not in by_seq[2] and "status" not in by_seq[2]
-    assert [by_seq[n]["status"] for n in (3, 4, 5, 6, 7)] == ["failed", "error", "cancelled", "declined", "interrupted"]
-    assert all("label" not in by_seq[n] and "payload" not in by_seq[n] for n in (3, 4, 5, 6, 7))
-    assert "status" not in by_seq[8]
-    assert by_seq[9]["compact"] is True and "payload" not in by_seq[9]
+    assert [by_seq[n]["status"] for n in (3, 5, 6, 7, 8)] == ["failed", "error", "cancelled", "declined", "interrupted"]
+    # a subagent's call carries no label, so no status either: a reader would pin it on the turn's own last step
+    assert "status" not in by_seq[4]
+    assert all("label" not in by_seq[n] and "payload" not in by_seq[n] for n in (3, 4, 5, 6, 7, 8))
+    assert "status" not in by_seq[9]
+    assert by_seq[10]["compact"] is True and "payload" not in by_seq[10]
     # Full mode still returns thinking deltas whole.
     full = {s["seq"]: s for s in steps(api, aid, "output=full")["steps"]}
-    assert full[9]["payload"]["text"] == "Private thought " + MARKER
+    assert full[10]["payload"]["text"] == "Private thought " + MARKER
 
 
 def test_automations_owner_filter_resolves_bot_slug_without_leaking_unknown_or_hidden_bots(api):
@@ -422,6 +892,8 @@ def test_automations_owner_filter_resolves_bot_slug_without_leaking_unknown_or_h
     by_id = get(api, "automations?owner=bot:ops")
     assert [a["id"] for a in by_slug["automations"]] == [made["id"]]
     assert [a["id"] for a in by_id["automations"]] == [made["id"]]
-    # Unknown bot slug and a bot the caller cannot manage both answer an empty list (no 404 existence leak).
+    # Unknown bot slug and a bot the caller cannot see both answer an empty list (no 404 existence leak).
     assert get(api, "automations?owner=bot:no-such-bot") == {"automations": [], "next": None}
+    with api.app.state.store.transaction() as c:
+        restrict(c, "ops", people=["ana"])
     assert get(api, "automations?owner=bot:ops-desk", token="cara-test") == {"automations": [], "next": None}

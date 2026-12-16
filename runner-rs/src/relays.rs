@@ -10,7 +10,7 @@ use std::time::Instant;
 use serde_json::Value;
 
 use crate::client::ApiError;
-use crate::events::BACKUP_POLL_S;
+use crate::events::{is_hub_down, BACKUP_POLL_S};
 use crate::runner::{describe, Runner};
 use crate::util::{log, text_of};
 
@@ -63,14 +63,18 @@ pub fn config_changed() {
 }
 
 /// service.py `wants`: the stream asked for `channel`, it never ran, or its interval passed (`every` while the
-/// stream is down, BACKUP_POLL_S while it is up).
+/// stream is down past its grace window, BACKUP_POLL_S while it is up or in grace). Suppressed while hub-down
+/// backoff is active so idle relays do not pile onto Caddy's 30 s hold during a server restart.
 fn wants(runner: &Runner, channel: &'static str, every: f64) -> bool {
+    if runner.events.hub_backing_off() {
+        return false;
+    }
     let now = Instant::now();
     let mut polled = relays().polled.lock().unwrap();
     let due = runner.events.take(channel)
         || polled.get(channel).is_none_or(|at| {
             now.duration_since(*at).as_secs_f64()
-                >= if runner.events.live() {
+                >= if runner.events.polling_live() {
                     BACKUP_POLL_S
                 } else {
                     every
@@ -82,14 +86,18 @@ fn wants(runner: &Runner, channel: &'static str, every: f64) -> bool {
     due
 }
 
-/// A relay failure is logged once per distinct error, never a runner outage.
-fn note(what: &'static str, result: Result<(), ApiError>, says: &str) {
+/// A relay failure is logged once per distinct error, never a runner outage; hub-down errors share backoff state.
+fn note(runner: &Runner, what: &'static str, result: Result<(), ApiError>, says: &str) {
     let mut errors = relays().errors.lock().unwrap();
     match result {
         Ok(()) => {
+            runner.events.note_hub_up();
             errors.remove(what);
         }
         Err(e) => {
+            if is_hub_down(&e) {
+                runner.events.note_hub_down();
+            }
             let text = describe(&e);
             if errors.get(what) != Some(&text) {
                 log(&format!("Tico runner: {says} failed ({text}); will retry"));
@@ -111,6 +119,7 @@ pub fn poll(runner: &Arc<Runner>) {
         return;
     }
     let r = relays();
+    let backing_off = runner.events.hub_backing_off();
     if let Ok(mut logins) = r.logins.clone().try_lock_owned() {
         let me = runner.clone();
         tokio::spawn(async move {
@@ -122,8 +131,11 @@ pub fn poll(runner: &Arc<Runner>) {
             } else {
                 Ok(())
             };
-            note("logins", result, "sign-in poll");
+            note(&me, "logins", result, "sign-in poll");
         });
+    }
+    if backing_off {
+        return;
     }
     if let Ok(mut refresh) = r.refresh.clone().try_lock_owned() {
         let me = runner.clone();
@@ -139,7 +151,11 @@ pub fn poll(runner: &Arc<Runner>) {
                 ))
             };
             if ask != Some(false) {
-                let _ = refresh.poll(&me, ask).await;
+                if let Err(e) = refresh.poll(&me, ask).await {
+                    if is_hub_down(&e) {
+                        me.events.note_hub_down();
+                    }
+                }
             }
         });
     }
@@ -151,6 +167,7 @@ pub fn poll(runner: &Arc<Runner>) {
             let ask = crate::codex_plans::take_asked()
                 | wants(&me, "claude_logins", crate::claude_login::POLL_S);
             note(
+                &me,
                 "claude_logins",
                 logins.poll(&me, ask).await,
                 "Claude plan poll",
@@ -163,6 +180,7 @@ pub fn poll(runner: &Arc<Runner>) {
             tokio::spawn(async move {
                 let _held = held;
                 note(
+                    &me,
                     "imports",
                     crate::credential_imports::poll(&me).await,
                     "credential import poll",
@@ -178,13 +196,14 @@ pub fn poll(runner: &Arc<Runner>) {
                 // Install what this computer's bots run on and the optional defaults, including the Gateway
                 // before subscription sign-in. A computer with no bots yet also takes the company default.
                 let changed = CONFIG_CHANGED.swap(false, std::sync::atomic::Ordering::SeqCst);
-                // The bots' runtimes: while the event stream is up, from the run loop's own assignments answer, which
-                // it reads again whenever the server says they changed (and on its backup timer), so this relay asks
-                // for nothing the loop already has; with the stream down, read here every minute as before.
+                // The bots' runtimes: while the event stream is up (or in down grace), from the run loop's own
+                // assignments answer, which it reads again whenever the server says they changed (and on its backup
+                // timer), so this relay asks for nothing the loop already has; with the stream down past grace, read
+                // here every minute as before.
                 // Loaded first: the loop publishes the list before it says so, so `seen` is then the server's answer.
                 // A branch follows its original's runtimes, and the hub tells only the original's computer when they
                 // change: a computer that runs a branch keeps reading here every minute.
-                let loaded = me.events.live() && me.assignments_read();
+                let loaded = me.events.polling_live() && me.assignments_read();
                 let seen = me.assignments_seen();
                 let shared = loaded && !has_branch(&seen);
                 // The config on the server's word and every BACKUP_POLL_S while it pushes (and the last read was
@@ -198,24 +217,39 @@ pub fn poll(runner: &Arc<Runner>) {
                     || harness
                         .default_at
                         .is_none_or(|t| t.elapsed().as_secs_f64() >= every);
-                if due || (shared && moved(harness.rows.as_ref(), &seen)) {
+                if (due || (shared && moved(harness.rows.as_ref(), &seen)))
+                    && !me.events.hub_backing_off()
+                {
                     if due {
                         harness.default_at = Some(Instant::now());
                         let answer = me.client.get("config").await;
                         harness.config_ok = answer.is_ok();
-                        if let Ok(c) = answer {
-                            crate::fallback::remember(&c);
-                            harness.config = c;
+                        match answer {
+                            Ok(c) => {
+                                me.events.note_hub_up();
+                                crate::fallback::remember(&c);
+                                harness.config = c;
+                            }
+                            Err(ref e) if is_hub_down(e) => me.events.note_hub_down(),
+                            Err(_) => {}
                         }
                     }
                     let rows = if shared {
                         Some(seen)
+                    } else if me.events.hub_backing_off() {
+                        None
                     } else {
-                        me.client
-                            .get("runners/assignments")
-                            .await
-                            .ok()
-                            .map(|rows| Arc::new(rows.as_array().cloned().unwrap_or_default()))
+                        match me.client.get("runners/assignments").await {
+                            Ok(rows) => {
+                                me.events.note_hub_up();
+                                Some(Arc::new(rows.as_array().cloned().unwrap_or_default()))
+                            }
+                            Err(ref e) if is_hub_down(e) => {
+                                me.events.note_hub_down();
+                                None
+                            }
+                            Err(_) => None,
+                        }
                     };
                     if let Some(rows) = rows {
                         let runtimes = harness_runtimes(&rows);
@@ -241,7 +275,7 @@ pub fn poll(runner: &Arc<Runner>) {
                     .await
             }
             .await;
-            note("harness", result, "harness step");
+            note(&me, "harness", result, "harness step");
         });
     }
 }

@@ -1,6 +1,7 @@
 import { hashKey, type QueryKey } from '@tanstack/react-query';
 import { newId } from '@/lib/ids';
-import { hold, isNetworkError, isOffline, sessionEpoch, shouldHold } from './held';
+import { hold, isNetworkError, isOffline, onConnectionStatus, sessionEpoch, shouldHold } from './held';
+import { invalidateOnScreen, tabHidden } from './onScreen';
 import { queryClient } from './query-client';
 
 export { isNetworkError };
@@ -66,9 +67,42 @@ export function quietRoot(root: string, staleTime = QUIET_STALE_MS): void {
 
 export const isQuiet = (key: QueryKey): boolean => typeof key[0] === 'string' && quiet.has(key[0]);
 
-/** Read the quiet areas on screen again (the stream is back). */
-export function refetchQuiet(): void {
-  for (const root of quiet) void queryClient.invalidateQueries({ queryKey: [root], refetchType: 'active' });
+/** Maximum stagger across quiet roots when the stream returns after an outage, so every open tab does not hit
+    every quiet endpoint in the same millisecond. */
+export const QUIET_JITTER_MS = 3_000;
+const quietTimers = new Set<ReturnType<typeof setTimeout>>();
+
+/** Cancel any staggered quiet-root invalidations still waiting to fire (sign-out, stopLive, tests). */
+export function cancelQuietRefetch(): void {
+  for (const t of quietTimers) clearTimeout(t);
+  quietTimers.clear();
+}
+
+onConnectionStatus((s) => {
+  if (s === 'signed-out') cancelQuietRefetch();
+});
+
+/** Read the quiet areas on screen again (the stream is back), deferring while hidden and staggering roots when visible. */
+export function refetchQuiet(maxJitterMs = import.meta.env.MODE === 'test' ? 0 : QUIET_JITTER_MS): void {
+  cancelQuietRefetch();
+  if (tabHidden() || maxJitterMs <= 0) {
+    for (const root of quiet) invalidateOnScreen({ queryKey: [root], refetchType: 'active' }, { cancelRefetch: false });
+    return;
+  }
+  const epoch = sessionEpoch();
+  for (const root of quiet) {
+    const delay = Math.round(Math.random() * maxJitterMs);
+    if (delay === 0) {
+      invalidateOnScreen({ queryKey: [root], refetchType: 'active' }, { cancelRefetch: false });
+      continue;
+    }
+    const timer = setTimeout(() => {
+      quietTimers.delete(timer);
+      if (sessionEpoch() !== epoch) return;
+      invalidateOnScreen({ queryKey: [root], refetchType: 'active' }, { cancelRefetch: false });
+    }, delay);
+    quietTimers.add(timer);
+  }
 }
 
 interface PendingEntry {

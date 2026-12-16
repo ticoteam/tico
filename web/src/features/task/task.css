@@ -425,3 +425,38 @@ html[data-layout="cards"] .tv .pk-head .ib{margin-top:calc((var(--t-fig) * var(-
 .rq-list{display:grid;max-height:calc(var(--row) * 8);overflow:auto;scrollbar-width:thin}
 .rq-line{margin:0;font-size:var(--t-sm);color:var(--muted)}
 .rq-form{display:grid;gap:var(--s-3)}
+
+/* the list sheet, where navigation was */
+.li-head{height:var(--bar);display:flex;align-items:center;gap:var(--s-1);padding:0 var(--s-2h) 0 var(--s-1h);flex:none}
+.li-pick{height:var(--ctl);border:0;background:none;border-radius:var(--r-ctl);padding:0 var(--s-1h) 0 var(--s-2h);display:inline-flex;align-items:center;gap:var(--s-1);font-weight:var(--w-title);font-size:var(--t-nav-name);
+  transition:background var(--dur-fast) var(--ease)}
+.li-pick .ico{color:var(--muted)}
+.li-sep{color:var(--faint);flex:none}
+.li-pick:hover{background:var(--well-2)}
+/* a pipeline's list (__root PipelineList): the pipeline, quiet, › its stage shown and that stage's count, one picker;
+   short of room the pipeline's name gives way first */
+.li-head>.li-pick{min-width:0;flex:0 1 auto;padding-left:var(--s-2)}
+.li-pick>span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.li-pick>.li-pipe{color:var(--muted);font-weight:var(--w-text);flex:0 100 auto}
+.li-pick>.li-stage-name{flex:0 1 auto}
+.li-pick>.li-n{flex:none;color:var(--muted);font-weight:var(--w-text);font-variant-numeric:tabular-nums;margin-left:var(--s-0)}
+.li-pick>.ico{flex:none}
+.li-find{flex:none;padding:0 var(--s-2h) var(--s-2)}
+.li-head~.filter-row{padding:0 var(--s-2h) var(--s-2)}
+.li-more{width:100%;border:0;background:none;text-align:left;color:var(--muted)}
+
+.li-body{padding:0 var(--s-2) calc(var(--s-6) + var(--s-1));display:grid;grid-template-columns:minmax(0,1fr);align-content:start;gap:calc(var(--s-0) / 2)}
+.li-stage{height:34px;display:flex;align-items:flex-end;padding:0 var(--s-2) var(--s-1h);font-size:var(--t-xs);font-weight:var(--w-text);color:var(--muted)}
+.li-stage:first-child{height:22px}
+.li{display:grid;grid-template-columns:14px minmax(0,1fr) auto;column-gap:var(--s-2);align-items:start;padding:var(--s-2) var(--s-2h) calc(var(--s-2h) - 1px) var(--s-2);border-radius:var(--r-row);transition:background var(--dur-fast) var(--ease)}
+.li:hover{background:var(--well-2)}
+.li.is-on{background:var(--selected)}
+.li-mark{height:18px;display:flex;align-items:center;justify-content:center;color:var(--muted)}
+.li-mark .ico{width:13px;height:13px;stroke-width:2.2}
+.li.is-done .li-mark{color:var(--muted)}
+.li-main{min-width:0;display:grid;justify-items:start;gap:var(--s-1h)}
+.li-title{max-width:100%;font-size:var(--t-sm);line-height:18px;color:var(--ink-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.li.is-on .li-title{color:var(--ink);font-weight:var(--w-strong)}
+.li.is-done .li-title{color:var(--muted)}
+.li-who{display:flex;align-items:center;gap:var(--s-1h);margin:calc(-1 * var(--s-0)) 0}
+.li-who .row-age{font-size:var(--t-xs);min-width:27px}

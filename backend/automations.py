@@ -2367,16 +2367,34 @@ def wire(app: FastAPI, store: "Store") -> None:
     store.automations = hub  # pyright: ignore[reportAttributeAccessIssue] - read by drains.Drains, as before
     app.state.automations_services = Services(hub=hub)
 
-    @app.middleware("http")
-    async def automation_doorbell(request, call_next):
-        response = await call_next(request)
-        if store.automation_bell.is_set():
-            store.automation_bell.clear()
-            if hub.worker is not None:
-                hub.worker.wake()  # off the response: the worker's next pass takes it (backend/drains.py)
-            else:
-                await asyncio.to_thread(hub.drain)
-        return response
+    app.add_middleware(Doorbell, store=store, hub=hub)
+
+
+class Doorbell:
+    """Pure ASGI middleware: as a request's answer starts, what the request queued for the automations is handed to the
+    worker's next pass, or drained here before the answer goes out when there is no worker (backend/drains.py)."""
+
+    def __init__(self, app, *, store: "Store", hub: Hub) -> None:
+        self.app = app
+        self.store = store
+        self.hub = hub
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        async def ring(message) -> None:
+            if message["type"] == "http.response.start" and self.store.automation_bell.is_set():
+                self.store.automation_bell.clear()
+                if self.hub.worker is not None:
+                    self.hub.worker.wake()
+                else:
+                    # A fresh context: the drain acts for no one, never as the request's caller, token or run.
+                    await asyncio.to_thread(contextvars.Context().run, self.hub.drain)
+            await send(message)
+
+        await self.app(scope, receive, ring)
 
 
 router = api_routing.router()
@@ -2407,11 +2425,15 @@ def _found(auth: "Auth", c, who, aid, what="see this automation", rule=None):
 def _owner_filter(c, owner: str) -> str:
     """Resolve an `owner` query value the same way save stores it (`_bot_ids`): `human:<id>` -> `person:<id>` and
     `bot:<slug>` -> `bot:<uuid>` (an unknown slug stays as-is so the query matches nothing without leaking existence)."""
+    found = _owner_bot(c, owner)
+    return "bot:" + found["id"] if found else F.owner_ref(owner)
+
+
+def _owner_bot(c, owner: str):
+    """The bot an `owner` query value names: `bot:<id or slug>`, or a bare slug as `tico automation list --owner ops`
+    sends it. None for anything else."""
     ref = F.owner_ref(owner)
-    if ref.startswith("bot:"):
-        found = H.resolve_bot(c, ref)
-        return "bot:" + found["id"] if found else ref
-    return ref
+    return H.resolve_bot(c, ref) if ref.startswith("bot:") or ":" not in ref else None
 
 
 @router.get(
@@ -2466,7 +2488,21 @@ def automations_list(
             for r, flow in itertools.islice(visible, min(start, len(rows)), None)
         )
         shown, more = page(built, max(1, min(limit, 500)), start, LIST_BYTES)
+        if owner and not shown and not start:
+            _hidden_owner(auth, c, who, owner, chart)
     return {"automations": shown, "next": more}
+
+
+def _hidden_owner(auth: "Auth", c, who, owner: str, chart):
+    """A person or bot asked for one bot's automations and got none. When it sees that bot but may neither read it nor
+    change its automations, say they are hidden (403) rather than answer an empty list. A bot it cannot see answers
+    empty, as an unknown one does, so the answer never says it exists. Access is keyed by the bot's id, not its slug."""
+    found = _owner_bot(c, owner) if who.role in ("bot", "human") else None
+    if not found or may_see(c, who, {"owner": "bot:" + found["id"], "readonly": False}, chart):
+        return
+    access = auth.bot_access(c, who, found["id"])
+    if access["see"] and not access["read"]:
+        raise Problem("forbidden", f"You can't read {found['slug']}'s activity, so its automations are hidden", 403)
 
 
 @router.get(

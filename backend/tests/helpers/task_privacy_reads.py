@@ -1,13 +1,12 @@
 """Helpers that other tests share, moved out of test_task_privacy_reads.py so they import no test file."""
 
-from backend.tests.helpers.api import get, headers
+from backend.tests.helpers.api import get
+from backend.tests.helpers.sql import query as sql_query
 from backend.tests.helpers.statement_scope import measuring, recorder
 
 
 def sql(api, text, token="ana-test"):
-    response = api.post("/api/v2/sql", json={"sql": text}, headers=headers(token))
-    assert response.status_code == 200, response.text
-    return response.json()["rows"]
+    return sql_query(api, text, token=token)["rows"]
 
 
 def traced_get(api, path, token):

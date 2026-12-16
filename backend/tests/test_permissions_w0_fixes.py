@@ -101,21 +101,12 @@ def test_read_index_blob_hides_orphaned_and_versioned_trashed_blobs_and_letters(
         assert task_privacy.blob_readable(c, "human:cara", "blob-trashed") is False
         assert idx_cara.blob("blob-letter") is False
         assert idx_ana.blob("blob-letter") is True
-    # Also verify SQL API returns blob-letter for ana, hides it from ben, and hides blob-deleted-task-only from uploader ana.
-    r_del = api.post(
-        "/api/v2/sql",
-        json={"sql": "SELECT id FROM blobs WHERE id='blob-deleted-task-only'"},
-        headers=headers("ana-test"),
-    )
-    assert r_del.status_code == 200 and r_del.json()["rows"] == []
-    r_ana = api.post(
-        "/api/v2/sql", json={"sql": "SELECT id FROM blobs WHERE id='blob-letter'"}, headers=headers("ana-test")
-    )
-    assert r_ana.status_code == 200 and r_ana.json()["rows"] == [["blob-letter"]]
-    r_ben = api.post(
-        "/api/v2/sql", json={"sql": "SELECT id FROM blobs WHERE id='blob-letter'"}, headers=headers("ben-test")
-    )
-    assert r_ben.status_code == 200 and r_ben.json()["rows"] == []
+    from backend.tests.helpers.sql import query as sql_query
+
+    # Also verify guarded SQL views return blob-letter for ana, hide it from ben, and hide blob-deleted-task-only from uploader ana.
+    assert sql_query(api, "SELECT id FROM blobs WHERE id='blob-deleted-task-only'", token="ana-test")["rows"] == []
+    assert sql_query(api, "SELECT id FROM blobs WHERE id='blob-letter'", token="ana-test")["rows"] == [["blob-letter"]]
+    assert sql_query(api, "SELECT id FROM blobs WHERE id='blob-letter'", token="ben-test")["rows"] == []
 
 
 def test_task_privacy_page_enforces_legacy_gate(api):

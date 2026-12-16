@@ -9,9 +9,11 @@ def test_requester_contacts_follow_task_privacy_and_teammates_can_remove_themsel
     )
     post(api, 'tasks/' + private['id'] + '/requesters', {'email': 'sensitive@acme.example'})
     get(api, 'tasks/' + private['id'] + '/requesters', token='ben-test', expected=404)
-    result = post(api, 'sql', {'sql': 'SELECT * FROM task_requesters'}, token='ben-test')
+    from backend.tests.helpers.sql import query as sql_query
+
+    result = sql_query(api, 'SELECT * FROM task_requesters', token='ben-test')
     assert 'sensitive@acme.example' not in str(result)
-    result = post(api, 'sql', {'sql': 'SELECT * FROM task_requesters'})
+    result = sql_query(api, 'SELECT * FROM task_requesters')
     assert 'token_hash' not in str(result)
     task = post(api, 'tasks', {'owner': 'cpo', 'title': 'Improve editing', 'body': 'Feedback'})
     external = post(

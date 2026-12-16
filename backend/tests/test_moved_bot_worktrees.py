@@ -263,3 +263,67 @@ def test_a_removal_already_in_flight_when_the_bot_moves_still_hands_off_the_chec
         row, detail = link_row(c, link['link_id'])
         assert row['state'] == 'pending' and row['computer_id'] == 'r2'
         assert detail['recovery']['branch'] == link['branch']
+
+
+@pytest.mark.parametrize('task', ['open', 'done'])
+def test_an_archived_bots_checkout_gets_fresh_tries_is_saved_and_removed_and_set_up_nowhere(prepared, task):
+    """An archived bot has no assignment, so its checkout is not left behind for a computer it moved to; yet nobody
+    works in it again. Before, its finished task's removal kept refusing ('kept: ignored files') until it gave up, and
+    the checkout and its one unsaved line stayed on the Shared cloud machine for good. It is handled like a left-behind
+    checkout of a finished task: fresh tries once, r1 saves it, keeps its ignored files aside and removes it, and it is
+    set up on no computer (task #7448)."""
+    api, tid, _ = prepared
+    link = checkout_on_r1(api, tid)
+    with api.app_state.store.transaction() as c:
+        row, detail = link_row(c, link['link_id'])
+        detail.update(
+            cleanup_requested=True,
+            release_reason='task finished',
+            error='Worktree action failed; history kept. kept: ignored files',
+            cleanup_attempts=W.CLEANUP_TRIES,
+            cleanup_retry_at='2026-12-09T02:20:00Z',
+            cleanup_gave_up=True,
+        )
+        c.execute('UPDATE task_links SET detail=? WHERE id=?', (json.dumps(detail), link['link_id']))
+        if task == 'done':
+            end(c, tid, 'done')
+        c.execute("UPDATE bots SET state='archived' WHERE slug='cmo'")
+        c.execute("DELETE FROM assignments WHERE bot='cmo'")
+        actions = beat(c)
+        _, detail = link_row(c, link['link_id'])
+    action = [a for a in actions if a['link_id'] == link['link_id']]
+    assert [a['action'] for a in action] == ['remove'] and action[0]['task_closed']
+    assert detail['left_behind'] == W.ARCHIVED  # the runner's moved-away path: saved, ignored files kept aside
+    assert not detail.get('cleanup_gave_up') and detail['cleanup_attempts'] == 1
+    response = post(api, f'runners/me/worktrees/{link["link_id"]}/token', {}, 'runner-test')
+    assert response.status_code == 200, response.text
+    with api.app_state.store.transaction() as c:
+        beat(c, [{'link_id': link['link_id'], 'state': 'removed', 'branch': None}])
+        row, _ = link_row(c, link['link_id'])
+        assert row['computer_id'] == 'r1' and row['state'] == 'removed'
+        assert W.worktree_homes(c, 'cmo', tid) == set()
+        assert not W.carry_over(c, link['link_id'], 'r1')
+        assert (
+            c.execute(
+                "SELECT count(*) FROM task_links WHERE task_id=? AND kind='worktree' AND state<>'removed'", (tid,)
+            ).fetchone()[0]
+            == 0
+        )
+
+
+def test_health_says_an_archived_bots_checkout_could_not_be_saved(prepared):
+    api, tid, _ = prepared
+    link = checkout_on_r1(api, tid)
+    failed = 'Worktree action failed; history kept. Check repository access, network, disk space and permissions'
+    from backend import maintenance_health
+
+    with api.app_state.store.transaction() as c:
+        c.execute("UPDATE bots SET state='archived' WHERE slug='cmo'")
+        c.execute("DELETE FROM assignments WHERE bot='cmo'")
+        beat(c)
+        beat(c, [{'link_id': link['link_id'], 'state': 'present', 'branch': link['branch'], 'error': failed}])
+        number = H.task(c, tid)['number']
+        [finding] = [
+            f for f in maintenance_health.findings(c, api.app_state.store.settings) if f['check_id'] == 'worktree_error'
+        ]
+    assert f'was archived and this computer could not save task #{number} to GitHub' in finding['fix']

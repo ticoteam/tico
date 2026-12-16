@@ -1,16 +1,13 @@
 """Social account setup, reporting, and posts through the outbound gate."""
 
-import http.client
 import json
 import os
-import urllib.error
-import urllib.request
 from urllib.parse import quote, urlsplit
 
 from clients.cli_spec import Arg, Command, Group
 from clients.commands._registry import tool
 from clients.commands._schemas import TASK_ID, _key, _s
-from clients.tico import STREAM_WAIT, APIError, NoRedirect
+from clients.tico import STREAM_WAIT, APIError
 
 LIMIT = {"type": "integer", "minimum": 1, "maximum": 100, "description": "Maximum results (default 50)"}
 # The fields a new post and an edit of one share.
@@ -215,6 +212,12 @@ def social_upload(api, args):
 def _put_media(url, source, size, content_type):
     """Stream the file to its signed URL. The URL is the whole credential: Tico's token never goes to media storage, and
     the URL never goes into an error."""
+    import http.client
+    import urllib.error
+    import urllib.request
+
+    from clients.keepalive import NoRedirect
+
     if urlsplit(url).scheme != "https":
         raise APIError("upload_failed", "Tico Gateway did not return an HTTPS upload URL", 502)
     headers = {"Content-Type": content_type, "Content-Length": str(size)}

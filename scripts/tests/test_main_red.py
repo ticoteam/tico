@@ -47,6 +47,7 @@ class FakeApi:
         self.comments = []  # (number or path, body) for each comment
         self.closed = []
         self.created = []  # (title, labels)
+        self.edited = []  # (number, body)
         self.issue_bodies = []  # the body of each issue opened
 
     def validation_runs(self):
@@ -90,6 +91,10 @@ class FakeApi:
         self.created.append((title, labels))
         self.issue_bodies.append(body)
         return {"number": 9}
+
+    def edit(self, number, body, state=None, *, title=None):
+        self.edited.append((number, body))
+        return {"number": number, "body": body}
 
 
 def run_of(conclusion, sha, created, run_id=1, branch="main", event="workflow_dispatch"):
@@ -614,3 +619,67 @@ def test_web_journeys_failures_list_playwright_titles_without_entering_pytest_bi
     body = api.issue_bodies[0]
     assert "- web-journeys: ui-health.ts:36:1 › ui-health: desktop light/dark, mobile a11y" in body
     assert "no test named in the log" not in body
+
+
+def test_ops_issues_repo_routes_alarm_issue_only_and_keeps_pr_reviews_and_comments_on_code_repo(monkeypatch):
+    seen = []
+    open_list = []
+
+    class Reply:
+        def __init__(self, status, data):
+            self.status, self._raw, self.headers = status, json.dumps(data).encode(), {}
+
+        def read(self):
+            return self._raw
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    def urlopen(request, timeout=30):
+        method, url, auth = request.get_method(), request.full_url, request.get_header("Authorization")
+        seen.append((method, url, auth))
+        if method == "GET" and "/issues?labels=main-red" in url:
+            return Reply(200, list(open_list))
+        if method == "POST" and url.endswith("/issues"):
+            open_list.append({"number": 7})
+            return Reply(201, {"number": 7})
+        if method == "PATCH" and url.endswith("/issues/7"):
+            return Reply(200, {"number": 7})
+        if method == "POST" and url.endswith("/pulls/42/reviews"):
+            return Reply(422, {"message": "Can not review a merged pull request"})
+        if method == "POST" and url.endswith("/comments"):
+            return Reply(201, {"id": 1})
+        return Reply(200, [])
+
+    monkeypatch.setattr(mr.rt.urllib.request, "urlopen", urlopen)
+    api = mr.Api.from_env(
+        {
+            "GITHUB_REPOSITORY": "ticoteam/tico",
+            "GITHUB_TOKEN": "code_tok",
+            "OPS_ISSUES_REPO": "ticoteam/tico-internal",
+            "OPS_ISSUES_TOKEN": "ops_tok",
+        }
+    )
+    api.api = "https://api.github.example"
+
+    assert mr.upsert(api, "body 1", dry_run=False) == "opened"
+    assert mr.upsert(api, "body 2", dry_run=False) == "updated #7"
+    assert mr.tell(api, 42, "pr note", "<!-- m -->").startswith("commented")
+    api.comment(7, "green again")
+    api.close(7)
+
+    code_calls = [(m, u, a) for m, u, a in seen if "/repos/ticoteam/tico/" in u]
+    ops_calls = [(m, u, a) for m, u, a in seen if "/repos/ticoteam/tico-internal/" in u]
+    # PR already_told (reviews + PR issue comments), PR review attempt, and PR comment fallback all stay on code repo:
+    assert [u.split("/repos/ticoteam/tico/", 1)[1] for _, u, _ in code_calls] == [
+        "pulls/42/reviews?per_page=100",
+        "issues/42/comments?per_page=100",
+        "pulls/42/reviews",
+        "issues/42/comments",
+    ]
+    assert all(a == "Bearer code_tok" for _, _, a in code_calls)
+    # Alarm list, label, create, edit, close-comment, close all go to ops repo with ops token:
+    assert len(ops_calls) == 7 and all(a == "Bearer ops_tok" for _, _, a in ops_calls)

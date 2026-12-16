@@ -590,7 +590,7 @@ def thread_of(hub, channel):
     return rows(hub, "SELECT thread_id FROM slack_thread_links WHERE channel_id=?", channel)[0]["thread_id"]
 
 
-def test_a_read_channel_comes_into_its_read_only_thread_and_its_active_readers_wake_once_an_hour(readers):
+def test_a_connected_channel_comes_into_its_thread_and_its_active_readers_wake_once_an_hour(readers):
     from backend import thread_bot_digest
 
     gw, hub, slack = readers, readers.store, readers.slack
@@ -599,10 +599,10 @@ def test_a_read_channel_comes_into_its_read_only_thread_and_its_active_readers_w
         (r["actor"], r["notify"])
         for r in rows(hub, "SELECT actor,notify FROM thread_followers WHERE thread_id=? AND following=1", marketing)
     } == {("bot:cmo", "digest"), ("bot:seo", "digest"), ("bot:finance", "digest")}
-    assert gw.receive(channel_message("Launch copy is ready for review")) == "stored"
-    assert gw.receive(channel_message("Deploy 4.2 went out", channel=RELEASE, user="U2")) == "stored"
-    assert gw.receive(channel_message("Nobody reads this", channel=QUIET)) == "stored"
-    assert [e["state"] for e in events(hub)] == ["stored"] * 3 and jobs(hub) == [], "stored is not routed"
+    assert gw.receive(channel_message("Launch copy is ready for review")) == "posted"
+    assert gw.receive(channel_message("Deploy 4.2 went out", channel=RELEASE, user="U2")) == "posted"
+    assert gw.receive(channel_message("Nobody reads this", channel=QUIET)) == "posted"
+    assert jobs(hub) == [], "plain channel messages are not fast-lane routed"
     said = rows(
         hub, "SELECT conversation_id,sender_id,body FROM messages WHERE conversation_id IN (?,?)", marketing, release
     )
@@ -610,7 +610,7 @@ def test_a_read_channel_comes_into_its_read_only_thread_and_its_active_readers_w
         [(marketing, "human:ana", "Launch copy is ready for review"), (release, "human:ben", "Deploy 4.2 went out")]
     )
     gw.tick()
-    assert slack.posts == [] and slack.ephemeral == [], "nothing goes back to a read channel"
+    assert slack.posts == [] and slack.ephemeral == [], "inbound Slack messages never echo back to Slack"
     assert thread_bot_digest.sweep(hub) == 2 + 1, "the CMO, SEO and CTO wake; the paused Finance bot waits"
     woken = rows(
         hub, "SELECT recipient_id,body FROM messages WHERE sender_id='keeper' AND kind='notice' ORDER BY recipient_id"
@@ -1041,6 +1041,7 @@ def test_a_stored_channel_message_reaches_a_message_automation_once_and_only_aft
         ),
     )
     with hub.transaction() as c:
+        c.execute("UPDATE slack_thread_links SET read_only=1 WHERE channel_id=?", (MARKETING,))
         c.execute("INSERT INTO registry_metadata(key,value) VALUES('redesign',?)", ('{"enabled": true}',))
     assert gw.receive(channel_message("Before the automation")) == "stored"
     gw.clock.advance(60)
@@ -1077,6 +1078,7 @@ def test_a_two_way_linked_channel_is_left_out_of_the_automations_and_a_read_only
         lambda c, event, person, channel, settings=None: heard.append(event["text"]) or ["run_1"],
     )
     with hub.transaction() as c:
+        c.execute("UPDATE slack_thread_links SET read_only=1 WHERE channel_id=?", (MARKETING,))
         c.execute("INSERT INTO registry_metadata(key,value) VALUES('redesign',?)", ('{"enabled": true}',))
         c.execute(
             "INSERT INTO automations(id,name,owner_id,group_id,trigger_type,enabled,builtin,flow,version,created_at,"

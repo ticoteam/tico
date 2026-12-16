@@ -105,6 +105,8 @@ machine; a shared machine's facts are its member bots' together:
 import hashlib
 import json
 import logging
+import math
+import re
 import secrets
 import threading as threading  # read by the manager as `CM.threading` (cloud_machines_manager.py)
 import time
@@ -161,6 +163,8 @@ from .cloud_machines_views import (
     change as change,
     size_fields as size_fields,
     shared_view as shared_view,
+    pool_view as pool_view,
+    change_summary as change_summary,
     change_shared as change_shared,
     manage as manage,
     removable as removable,
@@ -230,6 +234,7 @@ SIGNIN_KEY = "cloud-signin-want"  # {since, seen}: when that person first asked,
 SIGNIN_ASK = 45  # the page asks every few seconds: a want not asked for again this long is over
 SIGNIN_START = 5 * 60  # a machine not up this long after the first ask is not coming: the page stops waiting
 UPDATE_WANT = "update:"  # a stopped machine's want to update, keyed "update:" and this server's release
+UNSAVED_WANT = "unsaved:"  # a Base's want while a moved bot's checkout on it is due to be saved: + computer[@retry]
 DRAINED_WANT = "drained-job:"  # a drained bot's waiting turn (`bot_want`): wakes its machine, never runs there yet
 UPDATE_STALE = 15 * 60  # an update its runner reports with no progress this long has failed (runner-rs follow.rs)
 UPDATE_RETRY = 6 * 3600  # a runner tries a failed update again this long after it failed (runner-rs follow.rs)
@@ -239,8 +244,19 @@ GROW_FREE_PCT = 15  # a disk under this much free (percent), or under GROW_FREE_
 GROW_FREE_GB = 10
 BASES_KEY = "cloud-machine-bases"  # how many shared Bases the company runs (`bases`)
 BASES_MOST = 8
+BASES_POLICY_KEY = (
+    "cloud-machine-bases-policy"  # {"mode": "auto"|"fixed", "min": n}: who sets the count (`bases_policy`)
+)
+BASES_CHANGE_KEY = "cloud-machine-bases-change"  # the count's last change: {at, from, to, reason, by} (`bases_change`)
+BASES_MODES = ("auto", "fixed")
+BASE_CPU = 8  # a Large Base's CPUs; `max_bases` also keeps this many free for one overflow machine
+# Machine row `m` is a shared Base's: `_shared`, or `_shared:<n>` for a whole n of 2 and up (`shared_key`).
+BASE_ROW = (
+    "(m.bot='_shared' OR (m.bot GLOB '_shared:[1-9]*' AND m.bot<>'_shared:1' AND substr(m.bot,9) NOT GLOB '*[^0-9]*'))"
+)
 ROOMY_PCT = 25  # a Base with this much free (percent), or ROOMY_GB, takes a bot off a nearly full one (`roomy`)
 ROOMY_GB = 25
+PLACE_DISK_STEP = 10 * 1024**3  # free disk this close counts as the same when placing a bot: load breaks the tie
 DRAIN_WARN = 30 * 60  # a resize still waiting for turns to finish this long is on Health; it never cuts them
 GROW_RETRY = 60 * 60  # a size refused for now (HQ's CPU cap, a stop that kept failing) is tried again after this
 STOP_TRIES = 3  # stops refused in a row before a resize gives up and lets the machine run at its size
@@ -259,6 +275,9 @@ STALE = ("readiness_unknown", "not_ready", "isolation_unknown", "lane_held", "ma
 WAIT = 15
 ANSWER_CAP = 256 * 1024
 TRANSPORT = None  # tests' fake HQ (httpx transport), never the live one
+RELEASE_RE = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")  # what HQ takes as `runner_release`
+HEARTBEAT_RETRY_MAX = 15  # a heartbeat HQ rate-limited (429) is asked again this soon at most, never a HEARTBEAT later
+STALE_IMAGE = "stale_image"  # a cloud machine whose runner reported a release below this server's floor
 
 
 def now():
@@ -270,12 +289,20 @@ now_ns = time.time_ns  # support writes' ordering clock
 
 
 class Refused(Exception):
-    """HQ refused or did not answer. `status` 0 is no answer; `code` is stable and holds no HQ text."""
+    """HQ refused or did not answer. `status` 0 is no answer; `code` is stable and holds no HQ text. `retry_after` is
+    a 429's Retry-After in whole seconds, or None."""
 
-    def __init__(self, code, status=0, on=None):
+    def __init__(self, code, status=0, on=None, retry_after=None):
         super().__init__(code)
         self.code, self.status = code, status
         self.on = on
+        self.retry_after = retry_after
+
+
+def retry_after(value):
+    """A Retry-After header's delay in whole seconds, or None for a date or anything unreadable."""
+    text = str(value or "").strip()
+    return min(int(text), 3600) if text.isascii() and text.isdecimal() else None
 
 
 # ----------------------------------------------------------------------------- HQ
@@ -413,6 +440,7 @@ class HQ:
                         if len(raw) > ANSWER_CAP:
                             raise Refused("oversized")
                     status = response.status_code
+                    wait = retry_after(response.headers.get("retry-after")) if status == 429 else None
         except httpx.HTTPError:
             raise Refused("unreachable") from None
         try:
@@ -432,7 +460,7 @@ class HQ:
                     raise Refused("bad_answer")
                 raise Refused("stale_revision", 409, on=answer["on"])
             ok = isinstance(error, str) and 0 < len(error) <= 40 and error.replace("_", "").isalnum()
-            raise Refused(error.lower() if ok else f"http_{status}", status)
+            raise Refused(error.lower() if ok else f"http_{status}", status, retry_after=wait)
         return answer
 
     def machine(self, answer):
@@ -530,6 +558,16 @@ def offered(c, settings=None):
     return cloud_company(c, settings) and bool(sizes(c))
 
 
+def runner_release():
+    """The release a new cloud machine installs before it enrolls (`runner_release` on HQ's create and first start,
+    TICO_RUNNER_RELEASE on the machine: runner_support/cloud_machine.py `catch_up`): this server's own release, or ""
+    on a server with no plain X.Y.Z release (a development build or a candidate), which sends none."""
+    from . import runner_versions
+
+    release = runner_versions.desired()["version"]
+    return release if RELEASE_RE.fullmatch(release) else ""
+
+
 MACHINE_COLUMNS = "m.*,coalesce(l.managed,0) AS burst_managed,l.launch_at AS burst_launch_at"
 MACHINE_FROM = "FROM cloud_machines m LEFT JOIN burst_launches l ON l.bot=m.bot"
 MACHINE_SQL = f"SELECT {MACHINE_COLUMNS} {MACHINE_FROM}"
@@ -556,7 +594,8 @@ def base_label(key):
 
 
 def bases(c):
-    """How many shared Bases the company runs (BASES_KEY, 1 to BASES_MOST): 1 until a person chooses more."""
+    """How many shared Bases the company runs (BASES_KEY, 1 to BASES_MOST): 1 until a person or the
+    autoscaler (cloud_machines_autoscale, on `auto`) chooses more."""
     found = c.execute("SELECT value FROM registry_metadata WHERE key=?", (BASES_KEY,)).fetchone()
     try:
         count = json.loads(found[0]) if found else 1
@@ -571,11 +610,115 @@ def set_bases(c, count):
     at a time, then deletes each emptied Base (cloud_machines_bases.drain)."""
     if type(count) is not int or not 1 <= count <= BASES_MOST:
         raise Problem("validation", f"Bases takes a whole number from 1 to {BASES_MOST}", 422)
-    c.execute(
-        "INSERT INTO registry_metadata VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-        (BASES_KEY, json.dumps(count)),
-    )
+    _put(c, BASES_KEY, count)
     ensure_bases(c)
+
+
+def put_meta(c, key, text):
+    """Store `text` under registry_metadata `key`, replacing what was there."""
+    c.execute(
+        "INSERT INTO registry_metadata VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, text)
+    )
+
+
+def meta_float(c, key):
+    """The number stored under registry_metadata `key`, or None when there is none or it is not a finite number."""
+    found = c.execute("SELECT value FROM registry_metadata WHERE key=?", (key,)).fetchone()
+    try:
+        value = float(found[0]) if found else None
+    except (TypeError, ValueError):
+        return None
+    return value if value is not None and math.isfinite(value) else None
+
+
+def _put(c, key, value):
+    put_meta(c, key, json.dumps(value, separators=(",", ":")))
+
+
+def _stored_json(c, key):
+    found = c.execute("SELECT value FROM registry_metadata WHERE key=?", (key,)).fetchone()
+    try:
+        return json.loads(found[0]) if found else None
+    except (ValueError, TypeError):
+        return None
+
+
+def bases_policy(c):
+    """How the count of shared Bases is chosen: `auto` (Tico adds a Base when the ones it has are full or busy every day
+    and removes one after a quiet week, never below `min`), or `fixed` (a person's count, `set_bases`). Absent or
+    unreadable reads as auto with a floor of 1, whatever count a person chose before."""
+    value = _stored_json(c, BASES_POLICY_KEY)
+    value = value if isinstance(value, dict) else {}
+    floor = value.get("min")
+    return {
+        "mode": value["mode"] if value.get("mode") in BASES_MODES else "auto",
+        "min": floor if type(floor) is int and 1 <= floor <= BASES_MOST else 1,
+    }
+
+
+def set_bases_policy(c, mode, floor):
+    if mode not in BASES_MODES:
+        raise Problem("validation", "Bases mode is auto or fixed", 422)
+    if type(floor) is not int or not 1 <= floor <= BASES_MOST:
+        raise Problem("validation", f"The least number of Bases is a whole number from 1 to {BASES_MOST}", 422)
+    _put(c, BASES_POLICY_KEY, {"mode": mode, "min": floor})
+
+
+def bases_change(c):
+    """The count's last change ({at, from, to, reason, by}), or None before any was recorded."""
+    value = _stored_json(c, BASES_CHANGE_KEY)
+    if not isinstance(value, dict) or not isinstance(value.get("at"), (int, float)) or isinstance(value["at"], bool):
+        return None
+    if not all(type(value.get(k)) is int for k in ("from", "to")):
+        return None
+    return {
+        "at": float(value["at"]),
+        "from": value["from"],
+        "to": value["to"],
+        "reason": str(value.get("reason") or ""),
+        "by": str(value.get("by") or ""),
+    }
+
+
+def record_bases_change(c, was, count, reason, by, at):
+    """Remember a change of the count, for the autoscaler's cooldowns and the reason Settings shows."""
+    _put(c, BASES_CHANGE_KEY, {"at": at, "from": was, "to": count, "reason": reason, "by": by})
+    H.event(c, by, "cloud_machine.bases_changed", SHARED, {"from": was, "to": count, "reason": reason})
+
+
+def auto_set_bases(c, count, reason, at):
+    """Tico's own change of how many shared Bases the company runs (cloud_machines_autoscale): no person's permission,
+    and the change is recorded with its `reason` (disk, load, quiet). Whether the count changed."""
+    was = bases(c)
+    if type(count) is not int or not 1 <= count <= BASES_MOST or count == was:
+        return False
+    _put(c, BASES_KEY, count)
+    record_bases_change(c, was, count, reason, H.TICO_ACTOR, at)
+    ensure_bases(c)
+    return True
+
+
+def max_bases(c, caps=None):
+    """The most shared Bases Tico runs by itself: what HQ's CPU cap (`listed_caps`) leaves after the company's own
+    machines and one overflow machine, each Base the size of Base 1 (every Base's, `ensure_bases`) and at least Large,
+    at most BASES_MOST. 1 before HQ has listed a CPU cap."""
+    caps = listed_caps(c) if caps is None else caps
+    most = caps.get("max_cpu")
+    if type(most) is not int:
+        return 1
+    by = {s["name"]: s.get("cpu") or 0 for s in sizes(c)}
+
+    def cpus(r):
+        return max(by.get(r["size"], 0), by.get(r["machine_size"], 0)) if r else 0
+
+    own = sum(
+        cpus(r)
+        for r in c.execute(
+            "SELECT size,machine_size FROM cloud_machines WHERE mode='cloud' AND placement='own' AND bot NOT GLOB '_*'"
+        )
+    )
+    per_base = max(BASE_CPU, cpus(row(c, SHARED)))
+    return min(BASES_MOST, max(1, (most - own - BASE_CPU) // per_base))
 
 
 def ensure_bases(c):
@@ -600,20 +743,28 @@ def base_disks(c, keys, at=None):
     from . import performance
     from .store import readiness_document
 
-    found = {key: row(c, key) for key in keys}
-    fresh = performance.latest_disks(
-        c, [r["runner_id"] for r in found.values() if r and r["runner_id"]], now() if at is None else at
+    all_rows = rows(c)
+    found = {key: all_rows.get(key) for key in keys}
+    live = {key: r for key, r in found.items() if r and r["runner_id"] and not r["deleting"]}
+    fresh = performance.latest_disks(c, [r["runner_id"] for r in live.values()], now() if at is None else at)
+    disks = {key: fresh_disk(r, fresh.get(r["runner_id"])) for key, r in live.items()}
+    # A Base with no fresh reading falls back to its readiness report's: one read for all of them.
+    stale = sorted({live[key]["runner_id"] for key, disk in disks.items() if disk is None})
+    reported = (
+        {
+            r["id"]: readiness_document(r["readiness"]).get("disk")
+            for r in c.execute(
+                f"SELECT id,readiness FROM runners_with_state WHERE id IN ({','.join('?' * len(stale))})", stale
+            )
+        }
+        if stale
+        else {}
     )
     out = {}
-    for key, current in found.items():
-        disk = None
-        if current and current["runner_id"] and not current["deleting"]:
-            disk = fresh_disk(current, fresh.get(current["runner_id"]))
-            if disk is None:
-                runner = c.execute(
-                    "SELECT readiness FROM runners_with_state WHERE id=?", (current["runner_id"],)
-                ).fetchone()
-                disk = readiness_document(runner["readiness"]).get("disk") if runner else None
+    for key in found:
+        disk = disks.get(key)
+        if key in live and disk is None:
+            disk = reported.get(live[key]["runner_id"])
         out[key] = disk if isinstance(disk, dict) and disk.get("total_bytes") and "free_bytes" in disk else None
     return out
 
@@ -628,30 +779,39 @@ def roomy(disk):
 
 def base_open(current):
     """Whether shared Base row `current` can take another bot: it is not being deleted, and one with no computer yet is
-    not stuck making it (it never enrolled, or the company is out of credit)."""
-    return (
-        bool(current)
-        and not current["deleting"]
-        and (current["runner_id"] is not None or current["problem"] not in ("no_enroll", "out_of_credit"))
+    not stuck making it (it never enrolled, the company is out of credit, or HQ refused to make it)."""
+    if not current or current["deleting"]:
+        return False
+    problem = current["problem"] or ""
+    return current["runner_id"] is not None or not (
+        problem in ("no_enroll", "out_of_credit") or problem.startswith("hq:")
     )
 
 
 def roomiest_base(c, keys=None, at=None):
     """Which of shared Bases `keys` (the company's, by default) a bot goes on: one that can take it (`base_open`) before
-    one being deleted or stuck, then one with room before one nearly full (`low_disk`), then the most free disk (a Base
-    with no reading yet, such as one not made, counts as a fresh disk), then the fewest bots, then the lowest number."""
+    one being deleted or stuck, then one with room before one nearly full (`low_disk`), then the most free disk in
+    PLACE_DISK_STEP steps (a Base with no reading yet, such as one not made, counts as a fresh disk), then the least
+    turn time this past week of the bots on it (`cloud_machines_bases.base_load`), then the fewest bots, then the lowest
+    number."""
+    from .cloud_machines_bases import base_load
+
     keys = list(keys or base_keys(bases(c)))
     if len(keys) == 1:
         return keys[0]
+    at = now() if at is None else at
     disks = base_disks(c, keys, at)
-    found = {key: row(c, key) for key in keys}
+    all_rows = rows(c)
+    found = {key: all_rows.get(key) for key in keys}
+    busy = {key: base_load(c, key, at) for key in keys}
 
     def rank(key):
         disk = disks[key]
         return (
             not base_open(found[key]),
             low_disk(disk),
-            -disk["free_bytes"] if disk else -float("inf"),
+            -(disk["free_bytes"] // PLACE_DISK_STEP) if disk else -float("inf"),
+            busy[key],
             len(members(c, key)),
             keys.index(key),
         )
@@ -849,18 +1009,69 @@ def visible_rows(c):
     }
 
 
-def checked_in(c, runner_id):
-    """A boot reached this server. Repair old starting rows too, without undoing a stop reservation."""
+def checked_in(c, runner_id, release=None):
+    """A boot reached this server. Repair old starting rows too, without undoing a stop reservation. A heartbeat's
+    `release` (None from an enroll, which reports none) that this server works with clears a stale image's problem: its
+    runner updated past the floor."""
+    from . import runner_versions
+
     # Every heartbeat reaches here: one read of the small cloud_machines table (a row per cloud bot at most).
+    fresh = int(release is not None and not runner_versions.incompatible(release))
     moved = c.execute(
         "UPDATE cloud_machines SET state=CASE WHEN state='starting' THEN 'running' ELSE state END,"
-        "problem=CASE WHEN problem=? THEN '' ELSE problem END,"
-        "problem_at=CASE WHEN problem=? THEN NULL ELSE problem_at END,updated_at=? "
-        "WHERE runner_id=? AND (state='starting' OR problem=?) RETURNING bot",
-        (OFFLINE_RESTARTING, OFFLINE_RESTARTING, H.now(), runner_id, OFFLINE_RESTARTING),
+        "problem=CASE WHEN problem=? OR (problem=? AND ?) THEN '' ELSE problem END,"
+        "problem_at=CASE WHEN problem=? OR (problem=? AND ?) THEN NULL ELSE problem_at END,updated_at=? "
+        "WHERE runner_id=? AND (state='starting' OR problem=? OR (problem=? AND ?)) RETURNING bot",
+        (
+            *(OFFLINE_RESTARTING, STALE_IMAGE, fresh) * 2,
+            H.now(),
+            runner_id,
+            OFFLINE_RESTARTING,
+            STALE_IMAGE,
+            fresh,
+        ),
     ).fetchall()
     for found in moved:
         _status_moved(c, found[0])
+
+
+# Problems a stale image's own replaces: none or one a clean look clears by itself. A machine out of credit, replacing,
+# being deleted or restarting says more, and its retries key on it.
+STALE_OVER = ("", "stuck")
+
+
+def release_reported(c, execution, runner_id, release, at=None):
+    """A runner's heartbeat reported `release`. On a cloud machine below this server's floor (`runner_versions.
+    incompatible`: a saved image older than the releases this server works with) its row says `stale_image` until a
+    report at or past the floor clears it (`checked_in`), and an overflow machine's launch counts as failed, so the
+    manager backs off (BURST_FAILURE_WAIT) instead of making another stale one every BURST_WAIT. Its runner still
+    updates itself; nothing is stopped here."""
+    from . import runner_versions
+
+    if not runner_versions.incompatible(release):
+        return
+    current = c.execute(MACHINE_SQL + " WHERE m.runner_id=? LIMIT 1", (runner_id,)).fetchone()
+    if not current or current["problem"] == STALE_IMAGE:
+        return
+    if current["problem"] not in STALE_OVER and not current["problem"].startswith("error:"):
+        return
+    current = dict(current)
+    save(c, current["bot"], problem=STALE_IMAGE, problem_at=H.now())
+    H.event(
+        c,
+        H.TICO_ACTOR,
+        "cloud_machine.stale_image",
+        current["bot"],
+        {"runner": runner_id, "release": runner_versions.clean(release), "floor": runner_versions.floor()},
+    )
+    if burst_key(current["bot"]) and current["burst_managed"]:
+        from .cloud_machines_manager import finish_burst_launch
+
+        at = now() if at is None else at
+        # A launch already counted ready still failed: its computer runs nothing this server gives out.
+        finish_burst_launch(
+            c, execution, {**current, "burst_launch_at": current["burst_launch_at"] or at}, at, failed=True
+        )
 
 
 # What a task's status line reads of a machine (task_reads.waking, task_wakes.cannot_run): a change to one of them sends
@@ -1140,10 +1351,7 @@ def named(c, runner_id, label):
     """A person renamed computer `runner_id`: when it is a cloud machine's computer, the machine keeps that name for the
     computer it enrolls next (a machine made again after its disk was deleted)."""
     for found in c.execute("SELECT bot FROM cloud_machines WHERE runner_id=?", (runner_id,)).fetchall():
-        c.execute(
-            "INSERT INTO registry_metadata VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-            (NAME_KEY + found["bot"], json.dumps(label)),
-        )
+        put_meta(c, NAME_KEY + found["bot"], json.dumps(label))
 
 
 def sizes(c):
@@ -1455,10 +1663,7 @@ def left(c, key):
         return
     earlier = were(c, key)
     value = json.dumps([runner_id, *(r for r in earlier if r != runner_id)][:REPLACES_KEPT])
-    c.execute(
-        "INSERT INTO registry_metadata VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-        (REPLACES_KEY + key, value),
-    )
+    put_meta(c, REPLACES_KEY + key, value)
 
 
 def were(c, key):
@@ -1666,6 +1871,24 @@ def stamp(at):
     return datetime.fromtimestamp(at, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f") + "Z"
 
 
+FACTS_TURNS_SQL = (
+    "SELECT 1 FROM attempts INDEXED BY attempts_runner_state "
+    "WHERE runner_id=? AND state IN ('leased','running') AND +bot_id IN (SELECT value FROM json_each(?)) LIMIT 1"
+)
+FACTS_LATEST_FINISHED_SQL = (
+    "SELECT finished_at FROM attempts INDEXED BY attempts_runner_finished "
+    "WHERE runner_id=? AND finished_at IS NOT NULL AND +bot_id IN (SELECT value FROM json_each(?)) "
+    "ORDER BY finished_at DESC LIMIT 1"
+)
+FACTS_LATEST_OPEN_SQL = (
+    "SELECT max(coalesce(started_at,created_at)) FROM attempts INDEXED BY attempts_runner_finished "
+    "WHERE runner_id=? AND finished_at IS NULL AND +bot_id IN (SELECT value FROM json_each(?))"
+)
+FACTS_WATCHER_SQL = (
+    "SELECT max(finished_at) FROM watcher_runs WHERE runner_id=? AND bot IN (SELECT value FROM json_each(?))"
+)
+
+
 def facts(c, settings, current, at):
     """What `decide` needs about machine `current` (a bot's own, or the shared one), read from the hub: whether any
     bot of it should be on it at all, whether a turn is out on it, the last attempt or watcher activity on it (epoch
@@ -1683,21 +1906,14 @@ def facts(c, settings, current, at):
         else set()
     )
     turns, activity = False, 0
-    for bot in sorted(seen) if runner_id else ():
-        turns = turns or bool(
-            c.execute(
-                "SELECT 1 FROM attempts WHERE bot_id=? AND runner_id=? AND state IN ('leased','running') LIMIT 1",
-                (bot, runner_id),
-            ).fetchone()
-        )
-        latest = c.execute(
-            "SELECT max(coalesce(finished_at,started_at,created_at)) FROM attempts WHERE bot_id=? AND runner_id=?",
-            (bot, runner_id),
-        ).fetchone()[0]
-        ran = c.execute(
-            "SELECT max(finished_at) FROM watcher_runs WHERE bot=? AND runner_id=?", (bot, runner_id)
-        ).fetchone()[0]
-        activity = max([activity] + [t for t in (epoch(latest), epoch(ran)) if t])
+    if runner_id and seen:
+        bots_json = json.dumps(sorted(seen))
+        turns = bool(c.execute(FACTS_TURNS_SQL, (runner_id, bots_json)).fetchone())
+        finished_row = c.execute(FACTS_LATEST_FINISHED_SQL, (runner_id, bots_json)).fetchone()
+        latest_finished = finished_row[0] if finished_row else None
+        latest_open = c.execute(FACTS_LATEST_OPEN_SQL, (runner_id, bots_json)).fetchone()[0]
+        ran = c.execute(FACTS_WATCHER_SQL, (runner_id, bots_json)).fetchone()[0]
+        activity = max([0, *[t for t in (epoch(latest_finished), epoch(latest_open), epoch(ran)) if t]])
     out = {
         "active": False,
         "turns": turns,
@@ -1742,6 +1958,17 @@ def facts(c, settings, current, at):
         if asked:
             out["wants"].insert(0, SIGNIN_WANT + str(int(asked["since"])))
         if asked or (runner_id and signin_live(c, runner_id, at)):
+            out["active"], out["want_at"] = True, max(out["want_at"], at)
+    if runner_id and shared_key(key):
+        from .cloud_machines_bases import unsaved_due
+
+        # A bot moved off this Base left a task checkout only its disk holds: it runs, or wakes, until it has saved
+        # it for the bot's new computer (`worktrees.left_behind`); stopped first, nothing would ever save it. A save
+        # its computer refused waits for its retry: until then the machine may pause, and the retry wakes it, a want
+        # of its own each time.
+        due = unsaved_due(c, runner_id)
+        if due is not None and due <= at:
+            out["wants"].append(UNSAVED_WANT + runner_id + (f"@{int(due)}" if due else ""))
             out["active"], out["want_at"] = True, max(out["want_at"], at)
     out["want"] = out["wants"][0] if out["wants"] else None
     if (
@@ -1857,10 +2084,7 @@ def signin_wake(c, settings):
 def _ask_signin(c, at):
     """The sign-in want, asked for again now: kept since it was first asked for, else from now."""
     asked = _signin_asked(c, at)
-    c.execute(
-        "INSERT INTO registry_metadata VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-        (SIGNIN_KEY, json.dumps({"since": asked["since"] if asked else at, "seen": at})),
-    )
+    put_meta(c, SIGNIN_KEY, json.dumps({"since": asked["since"] if asked else at, "seen": at}))
 
 
 def keep_signin_asked(c, settings):
@@ -2277,6 +2501,7 @@ PROBLEMS = {
     "no_enroll": "Made, but it never connected to this server",
     "disk_full": "Disk nearly full",
     OFFLINE_RESTARTING: "Restarting",
+    STALE_IMAGE: "New cloud machines start an old runner; HQ has been told",
 }
 
 
@@ -2302,6 +2527,8 @@ class SharedChange(BaseModel):
     pause_minutes: int | None = None
     grow_storage: bool | None = None
     bases: int | None = Field(None, ge=1, le=BASES_MOST)
+    bases_mode: Literal["auto", "fixed"] | None = None
+    bases_min: int | None = Field(None, ge=1, le=BASES_MOST)
 
 
 class Empty(BaseModel):
@@ -2462,10 +2689,7 @@ def _change_support(deps: "Deps", service: Manager, request: Request, body, who)
         previous = c.execute("SELECT value FROM registry_metadata WHERE key=?", (SUPPORT_REVISION_KEY,)).fetchone()
         # Keep ordering across restarts and a clock moving back, including writes whose HQ answer was lost.
         revision = max(now_ns(), int(previous[0]) + 1 if previous else 1)
-        c.execute(
-            "INSERT INTO registry_metadata VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-            (SUPPORT_REVISION_KEY, str(revision)),
-        )
+        put_meta(c, SUPPORT_REVISION_KEY, str(revision))
         claimed = True
         return {"pending": True, "revision": revision}
 
@@ -2530,8 +2754,9 @@ def cloud_machine_sizes(request: Request, deps: Injected):
 @router.post("/api/v2/cloud-machines/shared")
 def cloud_machine_shared_set(request: Request, body: SharedChange, deps: Injected):
     """The shared cloud machines' `size` (a running one restarts at it once its turns finish), `always_on`,
-    `pause_minutes` (5 to 1440), `grow_storage` (the company's: also each own machine's until its bot chooses) and
-    `bases`, how many shared Bases the company runs (1 to 8). Owners and admins only."""
+    `pause_minutes` (5 to 1440), `grow_storage` (the company's: also each own machine's until its bot chooses) and how
+    many shared Bases the company runs: `bases` (1 to 8) alone fixes the count; `bases_mode` auto lets Tico add and
+    remove Bases, never below `bases_min` (1 to 8), and fixed keeps today's count. Owners and admins only."""
     auth, mutate, settings = deps.auth, deps.mutate, deps.settings
     who = request.state.identity
     auth.domain(who)
@@ -2541,7 +2766,16 @@ def cloud_machine_shared_set(request: Request, body: SharedChange, deps: Injecte
             raise Problem("not_cloud", "Cloud machines are for Tico Cloud companies", 409)
         return {
             "shared": change_shared(
-                c, auth, who, body.size, body.always_on, body.pause_minutes, body.grow_storage, body.bases
+                c,
+                auth,
+                who,
+                body.size,
+                body.always_on,
+                body.pause_minutes,
+                body.grow_storage,
+                body.bases,
+                body.bases_mode,
+                body.bases_min,
             ),
             **note_field(c, body.size),
         }

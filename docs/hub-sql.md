@@ -1,34 +1,15 @@
-# Querying Tico with SQL
+# Internal Guarded SQL Views
 
-Read-only SQL over the Tico database (`/data/hub.sqlite` in the Docker install; other installs use their configured database path), for humans, bots and
-scripts alike. One `SELECT` per call; what it may see is decided in the database layer, not by
-the caller and not by prompt text. 
-
-## Three ways in
-
-- **The SQL page** (`#/sql`, under your email next to Credentials; the owner and admins, and the owner may limit it to
-  the owner in Settings > People). Type, press
-  ⌘↩, read the rows. The last query is remembered in the browser.
-- **`tico sql "<select>"`** from a bot run or from a computer. Prints an aligned table and a
-  trailing `N rows (M ms)` line; `--json` for the API response, `--csv` for CSV, `--max-rows N`
-  to ask for fewer rows, `--param key=value` to bind `:key` (numbers bind as numbers). Inside a
-  bot run it queries as the bot. In a person’s Assistant chat, the Assistant queries with that person’s read access.
-  Outside a run, `tico sql` alone falls back to the computer's runner credential
-  (`~/.config/tico/runner.json`) and queries as the human who registered the computer, so a
-  script or an agent on Ana's Mac needs no browser session. From any other computer, a
-  personal API token (Settings > Account > API tokens; any human, unless the owner limits it to admins) makes
-  `tico` you: `export HUB_API_URL=https://hub.acme.example HUB_TOKEN=tico_pt_...` and no
-  `HUB_BOT` ([How Tico works](how-it-works.md), "Calling the API from a script").
-- **`POST /api/v2/sql`** with `{"sql": "...", "params": [...] | {...}, "max_rows": N}` →
-  `{"columns": [...], "rows": [[...]], "row_count": N, "truncated": bool, "ms": N}`. Errors are
-  the usual `{"error": {"code", "detail"}}` with SQLite's own message (`no such column: x`,
-  `access to credentials.id is prohibited`). `BLOB` values come back base64-encoded and the
-  response says so in `note`.
-
-Limits: 5,000 rows per query and 30 seconds for members and bots (20 seconds for the owner). A query that
-hits the row cap returns `truncated: true`; one that hits the clock fails with `timeout`. Every
-call is written to `events` as `sql.query` with the statement, the row count, the time and any
-error, so the log answers "who looked at what".
+> **Note:** Arbitrary HTTP SQL (`POST /api/v2/sql`), `tico sql`, `tico_sql`, and the `#/sql` web page have been removed.
+> Clients should use typed, permission-checked REST endpoints instead:
+> - Tasks and links: `GET /api/v2/tasks` (`tico task list`)
+> - Pipeline stage transitions and task history events: `GET /api/v2/pipelines/{id}/events` (`tico pipeline events`)
+> - Audit and activity log: `GET /api/v2/history` and `GET /api/v2/history.csv`
+> - Weekly aggregate metrics: `GET /api/v2/stats/weekly` (`tico stats weekly`)
+> - External customer databases (Postgres, MySQL, SQLite): `tico db`
+>
+> `backend/sql.py` remains strictly as an internal read-only guarded-view layer used in-process by `GET /api/v2/history`
+> and `GET /api/v2/stats/weekly`. What each internal view exposes is documented below.
 
 ## What you may read
 
@@ -71,7 +52,8 @@ Reserved, never readable through SQL: `credentials`, `credential_keys`, `credent
 reviews), `runners` (credential hashes) with `runner_states` (what each computer reports on its beats) and the
 `runners_with_state` view,
 `human_tokens` (personal API token hashes), `service_keys` and `service_key_tasks` (service keys,
-[service-keys.md](service-keys.md)), `enrollments`, `session_epochs`, `bot_session_epochs`, `settings_changes`, `backup_verified_blobs`, every
+[service-keys.md](service-keys.md)), `availability_endpoints` and `availability_bookings` (guests' addresses and answers,
+[availability.md](availability.md)), `enrollments`, `session_epochs`, `bot_session_epochs`, `settings_changes`, `backup_verified_blobs`, every
 `_litestream_*` table and every `sqlite_*` internal other than `sqlite_master`.
 
 ## Stable and unstable tables
@@ -158,6 +140,7 @@ Timestamps are ISO-8601 UTC text (`2026-09-15T21:40:12.931675Z`); compare them w
 | `human_decisions_weekly`, `first_text_weekly` | `week, decisions, agent_actions, per_1000_actions` and `week, turns, p50_ms, p90_ms` | read-only views per week: people's decisions on tasks you may read (answers, moves, snoozes, reassignments, asks) per 1,000 agent actions you may read (agents' rows in `events`, less reads, SQL, refusals and run bookkeeping: an agent reads its own alone, the owner all); and the Assistant's first words after a person's message you may read (from their send, the run's timings) |
 | `repeat_ask_weekly` | `week, answers, repeats, repeat_pct` | a read-only view per week of people's decisions on a stored OK or page (a stage's or one added to a task): one each time it is asked of them (answers to the same open ask are one; one taken back is none), and the repeats, asked of them again after a send back's ask again, a new page for it or a new visit. A ❓ is not in it |
 | `ask_answer_weekly` | `week, answers, median_s` | a read-only view per week of OKs added to one task and asked of a person: how many were answered, and the median seconds, from whole milliseconds (the mean of the middle two for an even count), from the ask or its newest give to its first answer not taken back, whoever gave it. A stage's own OKs and pages, pages added to a task, and ❓ questions, are not in it |
+| `snooze_refusal_daily` | `day, bot, refusals` | bots' snoozes refused past their limits (`task_snooze_limit`) per UTC day and bot, of the refusals the reader may read (the owner's all, a bot's its own), with no refusal text, task or rule. Read it with `GET /api/v2/stats/weekly?metric=snooze_refusals` (`tico stats weekly snooze_refusals`), whose `covered` says whether every refused snooze in the range is on record: from when the snooze limits' migration was applied (`covered_since`; null for a database made with it), so no rows in a covered range is a genuine zero |
 | `schedules` | `id, bot, routine_key, title, cron, event_name, playbook, last_fired_at, next_due_at, deleted_at` (`timezone` and `enabled` are in `schedule_config(schedule_id, timezone, enabled)`) | routines from before Automations, kept but no longer fired (`docs/routines.md`); `schedule_occurrences(schedule_id, occurrence, task_id, outcome)` says what each firing did |
 | `automations` | `id, name, owner_id, trigger_type, enabled, builtin, flow, version, created_at, created_by_id, updated_at, deleted_at` | a routine or automation. `trigger_type` says what starts it; `flow` holds its steps as JSON; `version` is the current version in `automation_versions` |
 | `automation_runs` | `id, automation_id, version, trigger_ref, started_at, finished_at, status, cost, saved_state, claimed_at, wake_at, chain` | one run of an automation. `status` is its outcome ([Status and state columns](status-and-state.md)); `state` is its saved JSON working data, not a step; `version` is the automation version it ran |
@@ -236,7 +219,7 @@ Every run records what woke it (`attempts.trigger_kind`), its tokens, and whethe
 - **`writes`**: the hub writes the run made with its own run token (a task change, comment, link, message,
   file, ask), plus one for a reply Tico posted for it (to a person, or a reply to a bot's question). Reads and
   bookkeeping are not
-  writes: `tico sql`, opening a thread, marking messages read, its own status line, refusals and lint.
+  writes: read-only API calls, opening a thread, marking messages read, its own status line, refusals and lint.
   A git push from a worktree of the run's own task counts one per push: its runner reports them with the run's
   result. A commit or pull request counts once Tico hears of it (`tico task link`, a task note, a push); a local
   commit Tico never sees cannot be counted.
@@ -377,7 +360,7 @@ SELECT created_at, actor, json_extract(detail, '$.rows') AS rows, json_extract(d
 FROM events WHERE action='sql.query' ORDER BY created_at DESC LIMIT 20
 ```
 
-From a bot: `tico sql "SELECT ..." --param me=bot:seo`. From Ana's Mac: `scripts/tico sql "SELECT ..."`.
+From a bot or terminal: `tico stats weekly runs --since 28d` or `tico stats weekly rules --bot seo`.
 
 For a task's Slack notification status (Owner only):
 

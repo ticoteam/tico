@@ -43,20 +43,29 @@ def environment_identity(env=os.environ):
     import sqlite3
     from backend.hubdb import leave_wal_for_litestream
 
+    row = None
     if os.path.exists(env["TICO_DB"]):
         from backend import migrations
 
+        def _read_id(conn):
+            try:
+                return conn.execute("SELECT value FROM registry_metadata WHERE key='docker-environment-id'").fetchone()
+            except sqlite3.OperationalError:
+                return None
+
         # A database the server would refuse (a newer one, or one from before Tico 0.6) is refused here, before this
-        # step opens it at all.
-        migrations.preflight(env["TICO_DB"])
+        # step opens it at all. Reading the stored id on the same read-only handle avoids a second DB open on restart.
+        row = migrations.preflight(env["TICO_DB"], on_read=_read_id)
+    value = env.get("TICO_ENVIRONMENT_ID") or (json.loads(row[0]) if row else secrets.token_hex(8))
+    if not re.fullmatch(r"[a-z0-9]([a-z0-9-]*[a-z0-9])?", value):
+        raise SystemExit("TICO_ENVIRONMENT_ID is lowercase letters, digits and hyphens")
+    encoded = json.dumps(value)
+    if row is not None and row[0] == encoded:  # the same id already stored needs no second open or write
+        return value
     db = leave_wal_for_litestream(sqlite3.connect(env["TICO_DB"]))
     try:
-        row = db.execute("SELECT value FROM registry_metadata WHERE key='docker-environment-id'").fetchone()
-        value = env.get("TICO_ENVIRONMENT_ID") or (json.loads(row[0]) if row else secrets.token_hex(8))
-        if not re.fullmatch(r"[a-z0-9]([a-z0-9-]*[a-z0-9])?", value):
-            raise SystemExit("TICO_ENVIRONMENT_ID is lowercase letters, digits and hyphens")
-        encoded = json.dumps(value)
-        if row is None or row[0] != encoded:  # the same id already stored needs no write
+        current = db.execute("SELECT value FROM registry_metadata WHERE key='docker-environment-id'").fetchone()
+        if current is None or current[0] != encoded:
             db.execute(
                 "INSERT INTO registry_metadata VALUES('docker-environment-id', ?) "
                 "ON CONFLICT(key) DO UPDATE SET value=excluded.value",

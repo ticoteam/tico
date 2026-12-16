@@ -156,7 +156,6 @@ def test_unknown_leaves_and_methods_fail_closed():
         ("POST", "/api/v2/providers/nonexistent"),
         ("POST", "/api/v2/access/nonexistent"),
         ("POST", "/api/v2/assistant/nonexistent"),
-        ("DELETE", "/api/v2/sql"),
         ("DELETE", "/api/v2/access/rules"),
         ("PATCH", "/api/v2/access/owner"),
     ):

@@ -1,3 +1,4 @@
+import { createPortal } from 'react-dom';
 import { useQuery } from '@tanstack/react-query';
 import { useLocation } from '@tanstack/react-router';
 import { Suspense, lazy, useEffect, useRef, useState } from 'react';
@@ -11,6 +12,8 @@ import { AssistantCall } from '@/features/calls/exports';
 import { useSetupOwed, useSetupTranscript, wentLive } from '@/features/start/routing';
 import { Button } from '@/kit/Button';
 import { Fault } from '@/kit/Fault';
+import { useKeyboardHold } from '@/kit/KeyboardHold';
+import { isComposing } from '@/lib/keyboard';
 import { passing, useReadFault } from '@/live';
 import { clearShownThread, publishShownThread } from '@/prefs';
 // the open/close state alone, not the dialog: Tico's sheet only opens it
@@ -20,7 +23,7 @@ import { Dot } from '@/tico/dot';
 import { useFeedLines } from './feed';
 import { useIntroLines } from './Intro';
 import { ticoPowerQuery, useTicoPower } from './power';
-import { asstThreadsQuery, iconOf, NEW, setThreadSheet, shownThread, ThreadMenu, ThreadSheet, ThreadTile, useIconPicks, useOpenThread, useThreadSheet } from './threads';
+import { asstThreadsQuery, iconOf, NEW, renameThread, setNewThreadTitle, setThreadSheet, shownThread, ThreadMenu, ThreadSheet, ThreadTile, useIconPicks, useNewThreadTitle, useOpenThread, useThreadSheet } from './threads';
 import { ThreadFaces } from './ThreadFaces';
 import { TicoOff } from './TicoOff';
 import type * as TicoChatModuleNS from './TicoChat';
@@ -117,14 +120,14 @@ export function TicoSheet() {
   }, [owed, setupLines, tuck]);
   // which of the person's threads with Tico shows: Main (the room) unless another is picked
   // read while the sheet is open; folded, it keeps what it had
-  const threads = useQuery({ ...asstThreadsQuery, enabled: chatting && shown });
+  const sheetUp = useThreadSheet();
+  const threads = useQuery({ ...asstThreadsQuery, enabled: chatting && (shown || sheetUp) });
   const [open, setOpen] = useOpenThread();
   const [picks] = useIconPicks();
-  const sheetUp = useThreadSheet();
-  // the card put down takes the sheet of threads with it
-  useEffect(() => {
-    if (!shown) setThreadSheet(false);
-  }, [shown]);
+  const newTitle = useNewThreadTitle();
+  const [editingFor, setEditingFor] = useState<string | null>(null);
+  // Dismiss on navigation, including leaving the phone layout.
+  useEffect(() => () => setThreadSheet(false), [phone?.picker, path]);
   const list = threads.data ?? [];
   const pick = shownThread(threads.data, open);
   // Tasks' This thread and the Team column's lights follow the thread shown here (prefs/shown.ts)
@@ -133,7 +136,15 @@ export function TicoSheet() {
   const thread = pick && pick !== NEW ? list.find((t) => t.id === pick) : undefined;
   const chatId = pick === NEW ? null : (pick ?? room.data);
   const onMain = pick === null;
-  const title = pick === NEW ? 'New thread' : (thread?.title ?? 'Tico');
+  const title = pick === NEW ? newTitle || 'New thread' : (thread?.title ?? 'Tico');
+  const editKey = !phone && chatting ? (pick === NEW ? NEW : thread && !thread.main ? thread.id : null) : null;
+  const editing = !!editKey && editingFor === editKey;
+  const saveTitle = (next: string | null) => {
+    setEditingFor(null);
+    if (next === null) return;
+    if (pick === NEW) setNewThreadTitle(next);
+    else if (thread && next && next !== thread.title) void renameThread(thread.id, next);
+  };
   const titleEl =
     phone && chatting ? (
       <ThreadMenu t={thread}>
@@ -141,11 +152,13 @@ export function TicoSheet() {
           {title}
         </button>
       </ThreadMenu>
+    ) : editing ? (
+      <InlineThreadTitle key={editKey} value={pick === NEW ? newTitle : (thread?.title ?? '')} placeholder={pick === NEW ? 'New thread' : undefined} onSave={saveTitle} />
     ) : (
-      // on a computer the name opens the thread's menu (a right click too): its actions, by the keys as well
-      <ThreadMenu t={thread} click>
-        {thread ? (
-          <button type="button" className="th-title">
+      // on a computer tapping a thread's name renames it in place; right click still opens its menu (icon, archive)
+      <ThreadMenu t={thread}>
+        {editKey ? (
+          <button type="button" className="th-title is-editable" title="Click to rename" onClick={() => setEditingFor(editKey)}>
             {title}
           </button>
         ) : (
@@ -189,7 +202,7 @@ export function TicoSheet() {
         ) : room.data && chatMod && chatId ? (
           // the chat's code loads as the sheet first opens, the bones in its place meanwhile; kept after, folded or not.
           // Main carries the day's feed, the setup's lines and the page intros; another thread is its messages alone.
-          <chatMod.TicoChat key={chatId} room={chatId} main={onMain} from={fromPage(pageAt(path ?? '/', search))} extra={onMain && extra.length ? extra : undefined} feed={onMain ? feed.lines : undefined} />
+          <chatMod.TicoChat key={chatId} room={chatId} main={onMain} shown={shown} from={fromPage(pageAt(path ?? '/', search))} extra={onMain && extra.length ? extra : undefined} feed={onMain ? feed.lines : undefined} />
         ) : room.data && chatFailed ? (
           <>
             <TicoDot id={room.data} />
@@ -234,7 +247,57 @@ export function TicoSheet() {
           <MessageBones label="Loading Tico" />
         )}
       </div>
-      {phone && chatting && <ThreadSheet up={sheetUp && shown} list={list} shown={pick} onOpen={setOpen} onPage={() => phone.tuck()} />}
+      {phone?.picker && (chatting || sheetUp) && createPortal(
+        <ThreadSheet
+          up={sheetUp}
+          list={list}
+          shown={shown ? pick : undefined}
+          onOpen={(next) => {
+            setOpen(next);
+            phone.raise('tico');
+          }}
+          onPage={phone.tuck}
+          onChat={() => phone.raise('chat')}
+        />,
+        phone.picker,
+      )}
     </Sheet>
+  );
+}
+
+/** Inline title editor for an Assistant thread (or New thread before its first message). */
+function InlineThreadTitle({ value, placeholder, onSave }: { value: string; placeholder?: string; onSave: (next: string | null) => void }) {
+  const [draft, setDraft] = useState(value);
+  const { hold, release } = useKeyboardHold();
+  const done = useRef(false);
+  const end = (next: string | null) => {
+    if (done.current) return;
+    done.current = true;
+    onSave(next);
+  };
+  return (
+    <input
+      className="th-title-edit"
+      aria-label="Thread name"
+      placeholder={placeholder}
+      maxLength={200}
+      value={draft}
+      onChange={(e) => setDraft(e.target.value)}
+      onFocus={(e) => {
+        release();
+        e.currentTarget.select();
+      }}
+      onBlur={() => hold(() => end(draft.trim())) || end(draft.trim())}
+      onKeyDown={(e) => {
+        if (isComposing(e)) return;
+        if (e.key === 'Enter') end(draft.trim());
+        else if (e.key === 'Escape') {
+          e.preventDefault();
+          e.stopPropagation();
+          end(null);
+        }
+      }}
+      autoFocus
+    />
   );
 }

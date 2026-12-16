@@ -541,8 +541,8 @@ function AgentSettings({ slug, actor, row, path, head, pick }: { slug: string; a
                 {row ? modelLine(row, models?.models) : ''}
               </LabelValue>
               {!row?.agent && <PaidBy bot={botId} />}
-              <LabelValue label="Limits">
-                <Link href={`/limits?scope=${encodeURIComponent(`bot:${slug}`)}`}>Open in Limits</Link>
+              <LabelValue label="Budgets">
+                <Link href={`/permissions?tab=caps&scope=${encodeURIComponent(`bot:${slug}`)}`}>Open in Access & Budgets</Link>
               </LabelValue>
               <PickLine
                 label="Computer"

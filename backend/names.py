@@ -57,21 +57,47 @@ def _is_id(value):
     return isinstance(value, str) and ID.fullmatch(value) is not None
 
 
+# Values json writes as themselves. Any other (a tuple, a set, a model, a datetime) is written by jsonable_encoder,
+# perhaps as an object or list naming someone, so an answer holding one is named from its JSON instead (`encoder`).
+LEAVES = (str, int, float, type(None))
+LIST_NAMES = {"participants": "participant_names", "participant_ids": "participant_names", "owners": "owner_names"}
+
+
 def _collect(node, found, notices):
+    """Add the actor ids `node` names to `found` and its notices to `notices`. Whether every value in it is one json
+    writes as itself, so that what is found here is all its JSON names."""
     if isinstance(node, dict):
+        plain = True
         for key, value in node.items():
+            if not isinstance(key, str):
+                plain = False
             if (key in ACTOR_KEYS or key in LISTED_KEYS) and _is_id(value):
                 found.add(value)
-            elif key in ("participants", "owners", "participant_ids") and isinstance(value, list):
+            elif key in LIST_NAMES and isinstance(value, list):
                 found.update(v for v in value if _is_id(v))
-            else:
-                _collect(value, found, notices)
+                plain = plain and all(isinstance(v, str) or _plain(v) for v in value)
+            elif isinstance(value, (dict, list)):
+                plain = _collect(value, found, notices) and plain
+            elif not isinstance(value, LEAVES):
+                plain = False
         if node.get("kind") == "notice" and isinstance(node.get("body"), str) and "sender_id" in node:
             notices.append(node)
             found.update(m.group(0) for m in ID.finditer(node["body"]))
-    elif isinstance(node, list):
+        return plain
+    if isinstance(node, list):
+        plain = True
         for value in node:
-            _collect(value, found, notices)
+            plain = _collect(value, found, notices) and plain
+        return plain
+    return isinstance(node, LEAVES)
+
+
+def _plain(node):
+    if isinstance(node, dict):
+        return all(_plain(v) for v in node.values())
+    if isinstance(node, list):
+        return all(_plain(v) for v in node)
+    return isinstance(node, LEAVES)
 
 
 def lookup(conn, ids):
@@ -92,110 +118,191 @@ def lookup(conn, ids):
     return out
 
 
+def _bot_names(conn):
+    from . import roster_clock
+
+    def load():
+        return {
+            "bot:" + row[0]: (row[2] or "").strip() or _title(row[1])
+            for row in conn.execute("SELECT id,slug,display_name FROM bots")
+        }
+
+    return roster_clock.shared(conn, ("names.bots",), load)
+
+
 def _read_names(conn, ids):
     humans = sorted({i.split(":", 1)[1] for i in ids if i.startswith("human:")})
-    bots = sorted({i.split(":", 1)[1] for i in ids if i.startswith("bot:")})
+    bots = {i for i in ids if i.startswith("bot:")}
     out = {}
     for start in range(0, len(humans), 500):
         chunk = humans[start : start + 500]
         sql = "SELECT id,name FROM humans WHERE id IN (%s)" % ",".join("?" * len(chunk))
         for row in read_cache.rows(conn, sql, chunk):
             out["human:" + row[0]] = (row[1] or "").strip() or _title(row[0])
-    for start in range(0, len(bots), 500):
-        chunk = bots[start : start + 500]
-        sql = "SELECT id,slug,display_name FROM bots WHERE id IN (%s)" % ",".join("?" * len(chunk))
-        for row in read_cache.rows(conn, sql, chunk):
-            out["bot:" + row[0]] = (row[2] or "").strip() or _title(row[1])
+    if bots:
+        known_bots = _bot_names(conn)
+        for actor in bots:
+            if actor in known_bots:
+                out[actor] = known_bots[actor]
     return out
 
 
-def _apply(node, names):
-    if isinstance(node, dict):
-        for key in list(node):
-            value = node[key]
-            if key in ACTOR_KEYS and _is_id(value):
-                if value in names:
-                    node.setdefault(key.removesuffix("_id") + "_name", names[value])
-            elif key in ("participants", "owners", "participant_ids") and isinstance(value, list):
-                if all(isinstance(v, str) for v in value) and any(v in names for v in value):
-                    node.setdefault(
-                        {
-                            "participants": "participant_names",
-                            "participant_ids": "participant_names",
-                            "owners": "owner_names",
-                        }[key],
-                        [names.get(v, v) for v in value],
-                    )
-            else:
-                _apply(value, names)
-    elif isinstance(node, list):
-        for value in node:
-            _apply(value, names)
+def _named(node, names, render_notices):
+    """`node` with each name beside its id. `node` itself never changes: what gains a name is a copy, and what gains
+    none is `node`'s own, so a handler's cached answer is never written to."""
+    if isinstance(node, list):
+        out = None
+        for i, value in enumerate(node):
+            new = _named(value, names, render_notices) if isinstance(value, (dict, list)) else value
+            if new is not value:
+                out = out if out is not None else list(node)
+                out[i] = new
+        return node if out is None else out
+    if not isinstance(node, dict):
+        return node
+    out = None
+    for key, value in node.items():
+        new, added = value, None
+        if key in ACTOR_KEYS and _is_id(value):
+            if value in names:
+                added = key.removesuffix("_id") + "_name", names[value]
+        elif key in LIST_NAMES and isinstance(value, list):
+            if all(isinstance(v, str) for v in value) and any(v in names for v in value):
+                added = LIST_NAMES[key], [names.get(v, v) for v in value]
+        elif isinstance(value, (dict, list)):
+            new = _named(value, names, render_notices)
+        if new is not value:
+            out = out if out is not None else dict(node)
+            out[key] = new
+        # The first name for a key stands, and so does one the answer already has.
+        if added is not None and added[0] not in (node if out is None else out):
+            out = out if out is not None else dict(node)
+            out[added[0]] = added[1]
+    body = node.get("body")
+    if render_notices and node.get("kind") == "notice" and isinstance(body, str) and "sender_id" in node:
+        # A task the server filed has no "from" a person reads: "New task: <title>".
+        text = ID.sub(lambda m: names.get(m.group(0), m.group(0)), TICO_FROM.sub("New task: ", body))
+        if text != body:
+            out = out if out is not None else dict(node)
+            out.setdefault("body_raw", body)
+            out["body"] = text
+    return node if out is None else out
+
+
+def _with_names(names, payload, render_notices, actors):
+    out = _named(payload, names, render_notices)
+    if actors and isinstance(out, dict) and names and "actors" not in out:
+        out = dict(out) if out is payload else out
+        out["actors"] = dict(sorted(names.items()))
+    return out
 
 
 def annotate(conn, payload, render_notices=False, actors=True):
-    """Add names to a JSON-ready answer, in place, and return it."""
+    """A JSON-ready answer with its names added; `payload` itself is left as it was (`_named`)."""
     if not isinstance(payload, (dict, list)):
         return payload
     found, notices = set(), []
     _collect(payload, found, notices)
     if not found and not (render_notices and notices):
         return payload
-    names = lookup(conn, found) if found else {}
-    _apply(payload, names)
-    if render_notices:
-        for message in notices:
-            # A task the server filed has no "from" a person reads: "New task: <title>".
-            text = ID.sub(lambda m: names.get(m.group(0), m.group(0)), TICO_FROM.sub("New task: ", message["body"]))
-            if text != message["body"]:
-                message.setdefault("body_raw", message["body"])
-                message["body"] = text
-    if actors and isinstance(payload, dict) and names and "actors" not in payload:
-        payload["actors"] = dict(sorted(names.items()))
-    return payload
+    return _with_names(lookup(conn, found) if found else {}, payload, render_notices, actors)
 
 
 def annotate_json(conn, raw, render_notices=False, actors=True):
-    """The same for a JSON body; returns the new bytes, or None when the body is not an object or list."""
+    """The same for a JSON body; returns the new bytes, or None when the body is not an object or list or needs no edit."""
     try:
         payload = fast_json.loads(raw)
     except ValueError:
         return None
     if not isinstance(payload, (dict, list)):
         return None
-    annotate(conn, payload, render_notices, actors)
-    return fast_json.dumps(payload)
+    found, notices = set(), []
+    _collect(payload, found, notices)
+    if not found and not (render_notices and notices):
+        return None
+    return fast_json.dumps(_with_names(lookup(conn, found) if found else {}, payload, render_notices, actors))
+
+
+def _may_name(raw, render_notices):
+    """Whether a JSON body may name someone, from its bytes alone."""
+    return b"human:" in raw or b"bot:" in raw or (render_notices and b"New task from keeper: " in raw)
+
+
+def _named_json(store, raw, render_notices, actors):
+    """`raw` with names read from `store`, or None when it gains none or the read fails."""
+    if not _may_name(raw, render_notices):
+        return None
+    try:
+        with store.read() as c:
+            return annotate_json(c, raw, render_notices, actors)
+    except sqlite3.Error:
+        return None
+
+
+def _takes_names(request):
+    """Whether this request's answer may carry display names: the stable v2 routes (backend/openapi_v2.py), but for a
+    HEAD and a count."""
+    return (
+        request.method != "HEAD"
+        and "count" not in request.query_params
+        and stable_path(request.app).fullmatch(request.url.path) is not None
+    )
+
+
+def _reader(request):
+    """(render_notices, actors) for the caller: a person reads notices with names, and a read gets `actors`."""
+    who = getattr(request.state, "identity", None)
+    return bool(who and who.role in ("human", "owner")), request.method == "GET"
+
+
+def encoder(store, request):
+    """How a stable v2 answer's dict or list is encoded (fast_json.ENCODE), or None when this request's answer takes no
+    names: in the handler's thread, its names are added to the handler's own answer (never changing it), which is then
+    encoded once. Names are read from `store`, the request's app's, only when the answer names someone."""
+    if not _takes_names(request):
+        return None
+
+    def encode(payload, status, headers):
+        if status != 200 or "content-disposition" in headers or "x-content-sha256" in headers:
+            return fast_json.dumps(payload)
+        render_notices, actors = _reader(request)
+        found, notices = set(), []
+        if not _collect(payload, found, notices):
+            raw = fast_json.dumps(payload)
+            return _named_json(store, raw, render_notices, actors) or raw
+        try:
+            if found:
+                with store.read() as c:
+                    payload = _with_names(lookup(c, found), payload, render_notices, actors)
+            elif render_notices and notices:
+                payload = _with_names({}, payload, render_notices, actors)
+        except sqlite3.Error:
+            pass  # a name is only a label: the answer goes out without names
+        return fast_json.dumps(payload)
+
+    return encode
 
 
 async def display_names(store, request, response):
-    """Stable v2 answers carry display names beside actor ids, read from `store`, the request's app's
-    (backend/api_routing.py TicoRoute)."""
+    """Display names for a JSONResponse a stable v2 handler made itself, read from `store`, the request's app's
+    (backend/api_routing.py TicoRoute); a handler's dict or list was named before it was encoded (`encoder`)."""
     # Only API JSON is editable. FileResponse, StreamingResponse and raw byte Response
     # objects must keep their bodies, lengths and digests, whatever their content type.
     if (
         not isinstance(response, JSONResponse)
-        or request.method == "HEAD"
+        or getattr(response, "named", False)
         or response.status_code != 200
         or "content-disposition" in response.headers
         or "x-content-sha256" in response.headers
-        or "count" in request.query_params
-        or not stable_path(request.app).fullmatch(request.url.path)  # the stable v2 routes (backend/openapi_v2.py)
         or "application/json" not in response.headers.get("content-type", "")
+        or not _takes_names(request)
     ):
         return response
     raw = response.body
-    who = getattr(request.state, "identity", None)
-
-    def work():
-        with store.read() as c:
-            return annotate_json(
-                c, raw, render_notices=bool(who and who.role in ("human", "owner")), actors=request.method == "GET"
-            )
-
-    try:
-        body = await asyncio.get_running_loop().run_in_executor(None, work)
-    except sqlite3.Error:
-        body = None
+    render_notices, actors = _reader(request)
+    if not _may_name(raw, render_notices):
+        return response
+    body = await asyncio.get_running_loop().run_in_executor(None, _named_json, store, raw, render_notices, actors)
     if body is not None:
         response.body = body
         response.headers["Content-Length"] = str(len(body))

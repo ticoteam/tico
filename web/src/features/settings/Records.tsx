@@ -377,8 +377,8 @@ function HealthRules() {
       name="Rules"
       target="setting:health-rules"
       actions={
-        <To className="verb" href="/limits">
-          Limits
+        <To className="verb" href="/permissions?tab=caps">
+          Access & Budgets
         </To>
       }
     >

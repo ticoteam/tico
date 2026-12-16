@@ -3,10 +3,13 @@ import { useRef } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { api } from '@/api/client';
 import type * as Client from '@/api/client';
-import { APP_FRAMES, bridge, useActSheet, useAppBridge, useAppSlot, type ActSheet } from './pageApp';
+import { APP_FRAMES, bridge, openHref, useActSheet, useAppBridge, useAppSlot, type ActSheet } from './pageApp';
 
 vi.mock('@/api/client', async (real) => ({ ...(await real<typeof Client>()), api: { post: vi.fn() } }));
 const post = vi.mocked(api.post);
+const { run, navigate } = vi.hoisted(() => ({ run: vi.fn(), navigate: vi.fn() }));
+vi.mock('@/actions', () => ({ run }));
+vi.mock('@/router', () => ({ router: { navigate } }));
 
 const fakePort = () => ({ onmessage: null as ((e: MessageEvent) => void) | null, postMessage: vi.fn(), close: vi.fn() });
 const hello = (source: Window | null, port: ReturnType<typeof fakePort>, data: unknown = { ticoApp: 'key-1' }) => {
@@ -22,6 +25,21 @@ afterEach(() => {
 });
 
 describe('a page app’s bridge', () => {
+  it('opens a file or page over the page instead of leaving for Files, and goes anywhere else', async () => {
+    openHref('/library/files?file=file-abc123', () => true);
+    openHref('/library/pages?file=file-def456&v=2', () => true);
+    openHref('/task/t1', () => true);
+    // a frame gone meanwhile opens nothing
+    openHref('/library/files?file=file-gone', () => false);
+    await vi.waitFor(() => expect(navigate).toHaveBeenCalledWith({ href: '/task/t1' }));
+    await flush();
+    expect(run.mock.calls).toEqual([
+      ['files.view', { file: 'file-abc123' }, { via: 'click' }],
+      ['files.view', { file: 'file-def456', version: 2 }, { via: 'click' }],
+    ]);
+    expect(navigate).toHaveBeenCalledTimes(1);
+  });
+
   it('takes one port from its own frame only, sends its calls as this page and version, and closes on a new page', async () => {
     const frame = document.body.appendChild(document.createElement('iframe'));
     const other = document.body.appendChild(document.createElement('iframe'));

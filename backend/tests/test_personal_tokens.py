@@ -32,13 +32,13 @@ def test_the_list_never_carries_the_secret_or_its_hash(tokens):
     assert issued["token"] not in r.text and stored not in r.text and stored != issued["token"]
     # Each person sees only their own list.
     assert get(tokens, "me/tokens", token=OWNER)["tokens"] == []
-    # Not through SQL either, not even for the owner (backend/sql.py denies unlisted tables).
-    r = tokens.post("/api/v2/sql", json={"sql": "SELECT token_hash FROM human_tokens"}, headers=headers(OWNER))
-    assert r.status_code == 422 and stored not in r.text
-    r = tokens.post(
-        "/api/v2/sql", json={"sql": "SELECT token_hash FROM human_tokens"}, headers=headers(issued["token"])
-    )
-    assert r.status_code == 422 and stored not in r.text
+    from backend.tests.helpers.sql import query as sql_query
+
+    # Not through guarded SQL views either, not even for the owner (backend/sql.py denies unlisted tables).
+    r = sql_query(tokens, "SELECT token_hash FROM human_tokens", token=OWNER, expected=422)
+    assert stored not in str(r)
+    r = sql_query(tokens, "SELECT token_hash FROM human_tokens", token=issued["token"], expected=422)
+    assert stored not in str(r)
 
 
 def test_revoked_and_expired_tokens_are_refused_like_unknown_ones(tokens):

@@ -168,3 +168,17 @@ def test_the_value_table_in_the_docs_follows_the_lists():
         [sys.executable, str(root / "scripts/build_status_docs.py"), "--check"], capture_output=True, text=True
     )
     assert done.returncode == 0, done.stderr
+
+
+def test_enforce_runs_zero_unknown_value_scans_when_checks_are_already_installed(db, monkeypatch):
+    scanned = []
+    real_unknown = SV.unknown_values
+
+    def spy(conn, specs=None):
+        scanned.extend(specs or ())
+        return real_unknown(conn, specs)
+
+    monkeypatch.setattr(SV, "unknown_values", spy)
+    with sqlite3.connect(db, isolation_level=None) as conn:
+        SV.enforce(conn)
+    assert scanned == [], f"expected 0 unknown_values scans when all CHECK constraints exist, got {scanned}"

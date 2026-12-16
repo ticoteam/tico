@@ -475,31 +475,22 @@ def shared_member(c, auth, actor, bot):
 def shared_member_bots(c, auth, actor, slugs):
     """The slugs in `slugs` whose shared room `actor` is a member of: `shared_member_ids` answered for
     `actor` alone, for every bot at once. The roster and configs are read once (not per bot), the access rows
-    in one statement, and the read check runs only for `actor`, only where the bot's read is not open to everyone."""
+    from the cached configs, and the read check runs only for `actor`, only where the bot's read is not open
+    to everyone."""
     slugs = list(dict.fromkeys(slugs))
     if not slugs or not str(actor).startswith("human:"):
         return set()
     actor_id = H.actor_id(actor)
     # Read only below: the snapshot's own roster and configurations, never copied (read_cache.value).
-    people, configs = roster(c, shared=True), entries(c, shared=True)
+    people = roster(c, shared=True)
     owner_email = auth.owner_email
     owner = next((p["id"] for p in people["people"] if str(p.get("email") or "").lower() == owner_email), None)
-    stored = {}
-    for start in range(0, len(slugs), 500):
-        part = slugs[start : start + 500]
-        stored.update(
-            {
-                row["bot"]: row["access"]
-                for row in c.execute(
-                    "SELECT bot,access FROM bot_config WHERE bot IN (" + ",".join("?" * len(part)) + ")", part
-                )
-            }
-        )
+    if owner == actor_id:
+        return set(slugs)
+    configs = entries(c, shared=True)
+    stored = {row["bot"]: row["access"] for row in read_cache.configs(c)}
     found, needs_read = set(), []
     for slug in slugs:
-        if owner == actor_id:
-            found.add(slug)
-            continue
         if actor_id not in {p["id"] for p in P.primary_users(slug, people, configs)}:
             continue
         if slug in stored and not A.document(stored[slug])["read"]["everyone"]:

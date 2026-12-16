@@ -99,6 +99,7 @@ def _candidate(
     # tasks and routines for the same bot can continue. A person's unrelated chat also
     # remains claimable so an interrupted routine cannot silence its owner.
     default = E.usage_limits.company(c)
+    from . import read_cache
     from .subscriptions import context  # pyright: ignore[reportUnknownVariableType] - untyped module
     from .shared_bots import follow  # pyright: ignore[reportUnknownVariableType] - untyped module
 
@@ -122,8 +123,8 @@ def _candidate(
         f"AND NOT {E.CLAIM_WAITING_SQL})"
     )
     assigned = c.execute(
-        f"SELECT a.bot,{E.BS.CONFIG} AS config,{E.DRAINING_SQL} draining FROM assignments a "
-        f"JOIN bots b ON b.id=a.bot JOIN bot_config bc ON bc.bot=a.bot {E.BS.JOIN} "
+        f"SELECT a.bot,{E.DRAINING_SQL} draining FROM assignments a "
+        "JOIN bots b ON b.id=a.bot "
         "WHERE a.runner_id=? AND b.state IN ('active','quarantined') AND (? IS NULL OR a.bot=?) "
         # A guest on a pool computer takes turns there only once it lives there (sticky): not while its borrowed turn
         # is out, nor once it is going home. Every picker reads this, the company's oldest waiter too.
@@ -134,6 +135,9 @@ def _candidate(
     ).fetchall()
     if eligible is not None:
         assigned = [row for row in assigned if row["bot"] in eligible]
+    configs = {r["bot"]: r["config"] for r in read_cache.configs(c)} if assigned else {}
+    if assigned:
+        assigned = [row for row in assigned if row["bot"] in configs]
     # What the per-bot checks read for every one of these bots, in fixed set queries, before the first check
     # (claim_loads). No queued bot, no reads. The recheck of one job (under the write lock) reads only its bot's
     # holds and this computer's grants, not every open hold and every computer's.
@@ -156,6 +160,7 @@ def _candidate(
             loads.holds.joined(failed.open_holds) if isinstance(loads.holds, E.claim_loads.Part) else loads.holds
         )
     now = E.H.now()
+    people_bots: set[Any] = set()
     for row in assigned:
         bot = row["bot"]
         if failed is not None and bot in failed.bots:
@@ -169,7 +174,7 @@ def _candidate(
                     self.store.settings,
                     runner,
                     bot,
-                    row["config"],
+                    configs[bot],
                     row["draining"],
                     ready,
                     held_bots,
@@ -178,8 +183,10 @@ def _candidate(
                     loads=loads,
                     ignore_refusals=("not_ready", "readiness_unknown") if preparing else (),
                 )
-                if why:
+                if why and not E.people_only(why, config):
                     continue
+                if why:
+                    people_bots.add(bot)  # at its limit, only a person's message takes its person lane
                 followed_bot = follow(c, bot, config)
         except Exception as exc:
             # A check of one bot (its back-off or budget) that raises is that bot's alone: the claim passes it over.
@@ -195,6 +202,19 @@ def _candidate(
     if not bots:
         return None
     marks = ",".join("?" for _ in bots)
+    # Only a person's messages: on a computer that holds every other start (`people_only`), and of a bot at its limit
+    # with its person lane open. Filtered in the query, so a held backlog is never fetched nor primed on a poll.
+    persons_only = list(bots) if people_only else [bot for bot in bots if bot in people_bots]
+    person = E.H.in_person_name_sql()
+    if len(persons_only) == len(bots):
+        persons_sql, persons_args = f"AND {person} ", ()
+    elif persons_only:
+        persons_sql, persons_args = (
+            f"AND (j.bot_id NOT IN ({','.join('?' * len(persons_only))}) OR {person}) ",
+            tuple(persons_only),
+        )
+    else:
+        persons_sql, persons_args = "", ()
     live = E.live_tasks(c)
     # Readiness, spend and cooldown are checked once per bot, never once per queued job.
     # Keep human chat priority and interrupted-task/conversation fencing in the query.
@@ -211,12 +231,12 @@ def _candidate(
         # A turn refused while its full Claude login was being refreshed waits for the new token (claude_login.gap).
         f"AND NOT {E.claude_login.PARKED_SQL} "
         + ("AND j.id=? " if job_id is not None else "")
-        + ("AND " + E.H.in_person_name_sql() + " " if people_only else "")
+        + persons_sql
         +
         # A redirect first (it replaces a turn just stopped), then a person's chat. Prep yields its age
         # priority while its own call has a pending reply for the same bot.
         "ORDER BY j.redirect DESC,CASE WHEN "
-        + E.H.in_person_name_sql()
+        + person
         + " THEN 0 ELSE 1 END,"
         f"CASE j.bot_id {' '.join('WHEN ? THEN ?' for _ in bots)} ELSE 0 END,"
         "CASE WHEN j.created_at<? AND NOT EXISTS ("
@@ -230,6 +250,7 @@ def _candidate(
             *bots,
             assigned_runner,
             *((job_id,) if job_id is not None else ()),
+            *persons_args,
             *(v for bot in bots for v in (bot, held.get(bot, 0))),
             E.H.shift(E.H.now(), seconds=-E.QUEUE_STARVE_S),
         ),
@@ -469,10 +490,13 @@ def _idle_claim(self: Any, c: Any, who: Any, body: Any, selected: Any = None, fa
     if self.maintenance_due(c, who):
         return None  # the writer expires lapsed leases and releases due reset holds before selecting work
     awake_since = self.waking(runner, now)
+    if awake_since != runner["awake_since"] or not runner["last_seen_at"]:
+        return None
+    # When there are no queued jobs, keep idle claims on the read-only fast path even if `last_seen_at` is >10s stale
+    # right after a restart; heartbeat/events refresh `last_seen_at` without piling idle runners onto WriterGate.
     if (
-        awake_since != runner["awake_since"]
-        or not runner["last_seen_at"]
-        or runner["last_seen_at"] <= E.H.shift(now, seconds=-E.CONTACT_EVERY)
+        runner["last_seen_at"] <= E.H.shift(now, seconds=-E.CONTACT_EVERY)
+        and c.execute("SELECT 1 FROM jobs WHERE state='queued' LIMIT 1").fetchone() is not None
     ):
         return None
     if c.execute("SELECT 1 " + E.obsolete_notices_sql(c) + " LIMIT 1", (who.runner_id, E.H.TICO_ACTOR, now)).fetchone():

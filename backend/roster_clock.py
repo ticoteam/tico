@@ -8,9 +8,20 @@ These are neutral stored rows, never a permission result.
 """
 
 import sqlite3
+from threading import Lock
 from types import MappingProxyType
 
 from . import bot_settings as BS
+
+_LOCK = Lock()
+
+
+def _publish(store, key, clock, value):
+    with _LOCK:
+        current = store.get(key)
+        if current is None or current[0] < clock:
+            store[key] = (clock, value)
+
 
 TABLES = ("bots", "bot_config", "bot_settings")
 # Every bot's settings and declaration. `bots` itself is read once per snapshot instead (read_cache.rows): a finished
@@ -75,7 +86,7 @@ def rows(c, statement):
             raise
         c.commit()
     if not getattr(c, "write_transaction", False):
-        shared[statement] = (clock, found)
+        _publish(shared, statement, clock, found)
     return found
 
 
@@ -87,12 +98,21 @@ def shared(c, key, build):
     store = getattr(c, "roster_rows", None)
     if store is None or c.total_changes != getattr(c, "provenance_changes", None):
         return build()
+    from . import read_cache
+
+    writing = getattr(c, "write_transaction", False)
+    values = None if writing else read_cache.cache(c)
+    snap_key = ("roster_clock_val", key)
+    if values is not None and snap_key in values:
+        return values[snap_key]
     try:
         clock = _clock(c)
     except (sqlite3.OperationalError, TypeError):
         return build()
     hit = store.get(key)
     if hit is not None and hit[0] == clock:
+        if values is not None:
+            values[snap_key] = hit[1]
         return hit[1]
     if c.in_transaction:
         found = build()
@@ -105,27 +125,39 @@ def shared(c, key, build):
             c.rollback()
             raise
         c.commit()
-    if not getattr(c, "write_transaction", False):
-        store[key] = (clock, found)
+    if not writing:
+        _publish(store, key, clock, found)
+        if values is not None:
+            values[snap_key] = found
     return found
 
 
 CONFIGS = ("bot_settings.one",)
 
 
-def configs(c):
+def configs(c, *, populate=True):
     """{bot: its declaration as JSON text} for every bot with a bot_config row, the text BS.ONE_SQL reads (the same
     CONFIG expression over the same rows), or None when this connection should read its one row instead: it is not a
-    pooled one, it has written, or it is in a write transaction and no reader shared the map at this count, where
-    reading every bot's settings for one bot would cost more than the read it saves."""
+    pooled one, it has written, or it is in a write transaction (or `populate=False`) and no reader shared the map at
+    this count, where reading every bot's settings for one bot would cost more than the read it saves."""
     store = getattr(c, "roster_rows", None)
     if store is None or c.total_changes != getattr(c, "provenance_changes", None):
         return None
-    if getattr(c, "write_transaction", False):
+    if not populate or getattr(c, "write_transaction", False):
+        hit = store.get(CONFIGS)
+        row_hit = store.get(BS.ROW_SQL)
+        if hit is None and row_hit is None:
+            return None
         try:
             clock = _clock(c)
         except (sqlite3.OperationalError, TypeError):
             return None
-        hit = store.get(CONFIGS)
-        return hit[1] if hit is not None and hit[0] == clock else None
+        if hit is not None and hit[0] == clock:
+            return hit[1]
+        if row_hit is not None and row_hit[0] == clock:
+            built = MappingProxyType({row["bot"]: row["config"] for row in row_hit[1]})
+            if not getattr(c, "write_transaction", False):
+                _publish(store, CONFIGS, clock, built)
+            return built
+        return None
     return shared(c, CONFIGS, lambda: MappingProxyType({row["bot"]: row["config"] for row in rows(c, BS.ROW_SQL)}))

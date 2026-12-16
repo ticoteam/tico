@@ -6,6 +6,7 @@ DELETE /api/v2/api-tools/{tool_id}/settings/{setting_id}
 DELETE /api/v2/assistant/learned/{eid}
 DELETE /api/v2/automations/{aid}
 DELETE /api/v2/automations/{aid}/versions/{n}
+DELETE /api/v2/availability/{slug}/bookings/{booking_id}
 DELETE /api/v2/bots/{bot}/cloud-machine
 DELETE /api/v2/bots/{bot}/tool-guides/{slug}
 DELETE /api/v2/bots/{bot}/tools/{tool_id}
@@ -70,6 +71,8 @@ PATCH /api/v2/api-tools/{tool_id}/keys/{key_id}
 PATCH /api/v2/api-tools/{tool_id}/settings/{setting_id}
 PATCH /api/v2/assistant/learned/{eid}
 PATCH /api/v2/automations/{aid}
+PATCH /api/v2/availability/{slug}
+PATCH /api/v2/availability/{slug}/bookings/{booking_id}
 PATCH /api/v2/bots/{bot}/task-tabs/widgets/{widget}
 PATCH /api/v2/calendar/events/{occurrence_id:path}
 PATCH /api/v2/calls/{call_id}
@@ -155,6 +158,11 @@ POST /api/v2/automations/{aid}/delete
 POST /api/v2/automations/{aid}/held
 POST /api/v2/automations/{aid}/run
 POST /api/v2/automations/{aid}/versions/{n}/restore
+POST /api/v2/availability
+POST /api/v2/availability/{slug}/book
+POST /api/v2/availability/{slug}/bookings/{booking_id}/approve
+POST /api/v2/availability/{slug}/bookings/{booking_id}/decline
+POST /api/v2/availability/{slug}/bookings/{booking_id}/retry
 POST /api/v2/bots
 POST /api/v2/bots/register
 POST /api/v2/bots/{bot}/access
@@ -206,6 +214,7 @@ POST /api/v2/bots/{bot}/tools/{tool_id}/update
 POST /api/v2/bots/{bot}/transitions
 POST /api/v2/bots/{bot}/turns-at-once
 POST /api/v2/bots/{bot}/updates
+POST /api/v2/bots/{bot}/updates/request
 POST /api/v2/bots/{bot}/verbosity
 POST /api/v2/browser/commands
 POST /api/v2/browser/needs-you
@@ -372,6 +381,8 @@ POST /api/v2/inbound/phone-requests/{ident}/accept
 POST /api/v2/inbound/phone-requests/{ident}/cancel
 POST /api/v2/inbound/tasks
 POST /api/v2/inbound/wait
+POST /api/v2/inbox/pass
+POST /api/v2/inbox/pass/return
 POST /api/v2/issue-sync/doorbells
 POST /api/v2/issue-sync/linear/{connection_id}/binding
 POST /api/v2/issue-sync/maps
@@ -552,6 +563,7 @@ POST /api/v2/settings/catalog/{key}/plan
 POST /api/v2/settings/history/{change_id}/undo
 POST /api/v2/settings/turn-budgets
 POST /api/v2/settings/turn-levels
+POST /api/v2/setup/brief
 POST /api/v2/setup/complete
 POST /api/v2/setup/getting-started/state
 POST /api/v2/setup/handoff
@@ -579,7 +591,6 @@ POST /api/v2/slack/posts
 POST /api/v2/sleep
 POST /api/v2/social/connect
 POST /api/v2/social/media/presign
-POST /api/v2/sql
 POST /api/v2/stage-rules
 POST /api/v2/stage-rules/{rule_id}
 POST /api/v2/stage-rules/{rule_id}/accept

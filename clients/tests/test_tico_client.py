@@ -130,15 +130,15 @@ def test_social_client_waits_past_the_gateway_deadline(monkeypatch):
 
 
 @pytest.mark.parametrize("configured_timeout, expected", [(15, 45), (90, 90)])
-def test_sql_client_waits_past_the_server_deadline(monkeypatch, configured_timeout, expected):
+def test_slow_post_client_waits_past_the_server_deadline(monkeypatch, configured_timeout, expected):
     def open_query(request, timeout=None):
-        assert request.full_url == "https://runner.example/api/v2/sql"
+        assert request.full_url == "https://runner.example/api/v2/decisions"
         assert timeout == expected
-        return _Response({"rows": [[1]]})
+        return _Response({"ok": True})
 
     client = Client("https://runner.example", "tok", timeout=configured_timeout)
     monkeypatch.setattr(client.opener, "open", open_query)
-    assert client.post("sql", {"sql": "SELECT 1"}) == {"rows": [[1]]}
+    assert client.post("decisions", {"set": "x"}) == {"ok": True}
 
 
 if __name__ == "__main__":
@@ -344,3 +344,23 @@ def test_tico_file_hosting_redirect_downloads_bytes_without_the_turn_token():
     client.opener = Redirecting()
     assert client.download("f1") == contents
     assert calls == [("https://hub.acme.example/api/v2/files/f1", True), (target, False)]
+
+
+def test_only_a_gateway_data_post_waits_longer_and_only_it_loads_the_gateway_client():
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    from clients.gateway import DATA_TIMEOUT
+
+    assert tico.gateway_data_timeout("POST", "/api/v2/gateway/data/seo", 30) == DATA_TIMEOUT + 10
+    assert tico.gateway_data_timeout("POST", "/api/v2/gateway/data/unknown", 30) == 30
+    assert tico.gateway_data_timeout("GET", "/api/v2/gateway/data/seo", 30) == 30
+    code = (
+        "import sys; from clients import tico;"
+        "[tico.gateway_data_timeout(m, p, 30) for m, p in (('GET', '/api/v2/me'), ('POST', '/api/v2/tasks'))];"
+        "print('clients.gateway' in sys.modules)"
+    )
+    root = Path(__file__).resolve().parents[2]
+    out = subprocess.run([sys.executable, "-c", code], cwd=root, capture_output=True, text=True, check=True).stdout
+    assert out.strip() == "False"  # every other API call skips its import (tens of ms on a cold start)

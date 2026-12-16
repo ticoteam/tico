@@ -14,11 +14,11 @@ are on it:
 - Everything is met and there is room: the task moves.
 - A bot's turn: nothing while the bot has a live run or a wake queued for the task. A wake that was lost is written
   again once per change (`_recover`), and a run that was cut off (a crash, a limit) starts again once, 2 minutes after
-  it stopped (`_cut_off`). Nothing more: whether a stalled task needs its owner woken, its manager told or a person
-  asked is its Monitors' to judge (its stage's When stuck rules, backend/stage_rule_timers.py). Under every Monitor is
-  the Quiet floor (`quiet_floor`): a bot's task with no activity and no Monitor action for 72 hours escalates once a
-  week at most — to a usable manager bot first, and to a person who reads it if no manager bot can take it or the
-  manager bot did not move it by the next week; with nobody who reads it, it is held for Health.
+  it stopped (`_cut_off`). Nothing more: any optional When stuck Monitor on the stage (`backend/stage_rule_timers.py`)
+  handles custom stall checks, and underneath is the Quiet floor (`quiet_floor`): a bot's task with no activity and no
+  Monitor action for 72 hours escalates once a week at most — to a usable manager bot first, and to a person who reads
+  it if no manager bot can take it or the manager bot did not move it by the next week; with nobody who reads it, it is
+  held for Health.
 - Paused, a person's turn, other tasks, room, by-hand stages and snoozed tasks: nothing. `waiting_on` shows them. A
   person's request is not held in a by-hand stage: it moves on when the next stage has room (`_requests`). Nobody
   is told that a stage has room.
@@ -806,9 +806,9 @@ def _recover(
 ) -> set[str]:
     """Write again the lost wake of every bot that has a turn and is not on it: no live run, no queued wake, no wake
     unread in its own inbox. The same words, once per bot and change (the key holds the change): when that one is lost
-    too, nothing more is written until the task changes, and its Monitors and the Quiet floor see it stall. A bot named
-    on an ask that was never woken for it (the ask came while a person had the task) gets that wake now. Returns the
-    bots woken.
+    too, nothing more is written until the task changes, and the Quiet floor (plus any optional Monitor) sees it stall.
+    A bot named on an ask that was never woken for it (the ask came while a person had the task) gets that wake now.
+    Returns the bots woken.
 
     For the bot whose turn it is (`target`) a wake is lost only since the last change: after a change the change's own
     wake is the one that counts. Any other bot (one named on an OK or an answer) is woken by nothing else, so its newest

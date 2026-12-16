@@ -380,9 +380,9 @@ def test_health_and_the_assistants_card_never_name_a_hidden_key(api):
 
 
 def sql_targets(api, token):
-    r = api.post("/api/v2/sql", json={"sql": "SELECT target FROM events"}, headers=headers(token))
-    assert r.status_code == 200, r.text
-    return {row[0] for row in r.json()["rows"]}
+    from backend.tests.helpers.sql import query as sql_query
+
+    return {row[0] for row in sql_query(api, "SELECT target FROM events", token=token)["rows"]}
 
 
 def test_sql_events_follow_historys_rule_for_a_hidden_tool_and_a_key_deleted_from_it(api):

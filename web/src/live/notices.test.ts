@@ -172,6 +172,36 @@ describe('asks', () => {
     await needs('new-201');
     expect(FakeNote.shown).toHaveLength(1);
   });
+
+  it('guards /needs-you?ids= with navigator.locks so concurrent hidden tabs fetch once per event', async () => {
+    // Pre-seed so the event takes the /needs-you?ids= path (not the initial limit=200 seed).
+    localStorage.setItem('tico.notified.seed.p1', String(Date.now()));
+    let tail = Promise.resolve();
+    const request = vi.fn(<T,>(_name: string, fn: () => Promise<T>): Promise<T> => {
+      const next = tail.then(fn, fn);
+      tail = next.then(
+        () => undefined,
+        () => undefined,
+      );
+      return next;
+    });
+    Object.defineProperty(navigator, 'locks', { configurable: true, value: { request } });
+    try {
+      list = [ask('x1')];
+      // Simulate two hidden tabs receiving the exact same needs version.
+      dispatch('needs', [{ changed: ['x1'], version: 'v99' }]);
+      await noticesSettled();
+      resetNotices();
+      dispatch('needs', [{ changed: ['x1'], version: 'v99' }]);
+      await noticesSettled();
+      const idReads = vi.mocked(api.get).mock.calls.filter(([p]) => String(p).includes('/api/v2/needs-you?ids='));
+      expect(request).toHaveBeenCalled();
+      expect(idReads).toHaveLength(1);
+      expect(FakeNote.shown).toHaveLength(1);
+    } finally {
+      Reflect.deleteProperty(navigator, 'locks');
+    }
+  });
 });
 
 describe('rings', () => {

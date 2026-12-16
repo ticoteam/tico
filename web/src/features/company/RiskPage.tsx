@@ -225,7 +225,7 @@ function Disputes({ search }: { search: RiskSearch }) {
       actions={
         <>
           <Button variant={search.panel ? 'plain' : 'primary'} onClick={() => open.run({ panel: 'new' })}>
-            Add risk
+            Add matter
           </Button>
         </>
       }

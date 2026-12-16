@@ -75,7 +75,7 @@ def status(c: sqlite3.Connection, task_id: object, loads: Any = None) -> str | N
     return str(row[0]) if row else None
 
 
-def _ask(c: sqlite3.Connection, bot: str, task_id: str, person: str, line: str, why: str) -> None:
+def ask(c: sqlite3.Connection, bot: str, task_id: str, person: str, line: str, why: str) -> None:
     """The agent's question to the person on the task, in Tico's words for it: its comment that @mentions them
     (person_asks.mention)."""
     from . import person_asks
@@ -102,9 +102,9 @@ def answered(c: sqlite3.Connection, task_id: str, actor: str, message: Row) -> N
         )
         _wake(c, task_id, bot)
     elif body.lower() == "edit":
-        _ask(c, bot, task_id, actor, EDIT_LINE, EDIT_WHY)
+        ask(c, bot, task_id, actor, EDIT_LINE, EDIT_WHY)
     elif body.lower() not in DROPS:
-        _ask(c, bot, task_id, actor, AGAIN_LINE.format(kind=str(found["kind"])), ASK_WHY)
+        ask(c, bot, task_id, actor, AGAIN_LINE.format(kind=str(found["kind"])), ASK_WHY)
 
 
 def plan_connected(c: sqlite3.Connection) -> bool:

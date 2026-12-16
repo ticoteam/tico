@@ -77,6 +77,7 @@ BURST_BOT_IDLE_S = 20 * 60  # a sticky guest idle this long, its checkout publis
 _BASE_WAITS: dict[str, tuple[float, float]] = {}
 _BASE_WAITS_LOCK = threading.Lock()
 BASE_WAIT_FORGET = 5 * 60  # longer than a pool computer's claim poll, so its looks add up to one wait
+BASE_WAIT_SEEN = 60  # a wait last looked at this recently is still under way (`base_saturated`)
 
 
 def enabled(c: Connection) -> bool:
@@ -232,32 +233,43 @@ def base_busy(c: Connection, executor: "Execution", base: Any, job: Row) -> bool
     return at >= since + machines.BURST_WAIT
 
 
-def stays_put() -> str:
+def base_saturated(at: float) -> bool:
+    """Whether, at its last look within BASE_WAIT_SEEN of `at`, some queued job had already waited BURST_WAIT on its
+    Base (`base_busy`): the pool pressure ledger's saturated minute (cloud_machines_pressure)."""
+    from . import cloud_machines
+
+    wait: float = cast(Any, cloud_machines).BURST_WAIT
+    with _BASE_WAITS_LOCK:
+        return any(seen >= at - BASE_WAIT_SEEN and seen - since >= wait for since, seen in _BASE_WAITS.values())
+
+
+def stays_put(worktrees: bool = True) -> str:
     """SQL true for assignment `a`'s bot when nothing ties it to the computer it is on: no pin, no stay on an overflow
-    computer, no live call's voice turn, no turn out or of uncertain effect, and no task worktree on a computer still
-    there. Only such a bot goes to an overflow computer or moves to another shared Base (cloud_machines_bases)."""
+    computer, no live call's voice turn, no turn out or of uncertain effect, and, with `worktrees`, no task worktree on
+    a computer still there. A move to another shared Base asks it with `worktrees` (cloud_machines_bases); an overflow
+    computer asks it without, since it runs none of the bot's task turns (`base_only`) and its checkouts stay on the
+    computer it left (`worktrees.left_behind`)."""
     from .worktrees import WORKTREE_OWNER
 
-    return f"""NOT EXISTS (SELECT 1 FROM assignment_pins x WHERE x.bot=a.bot)
+    rule = """NOT EXISTS (SELECT 1 FROM assignment_pins x WHERE x.bot=a.bot)
           AND NOT EXISTS (SELECT 1 FROM burst_guests g WHERE g.bot=a.bot)
           AND NOT EXISTS (SELECT 1 FROM live_meeting_bots x JOIN jobs voice ON voice.id=x.voice_job
                           WHERE x.bot=a.bot AND voice.state IN ('queued','leased','running','input','uncertain'))
           AND NOT EXISTS (SELECT 1 FROM attempts x WHERE x.bot_id=a.bot AND x.state IN ('leased','running'))
-          AND NOT EXISTS (SELECT 1 FROM jobs x WHERE x.bot_id=a.bot AND x.state='uncertain')
+          AND NOT EXISTS (SELECT 1 FROM jobs x WHERE x.bot_id=a.bot AND x.state='uncertain')"""
+    if not worktrees:
+        return rule
+    return f"""{rule}
           AND NOT EXISTS (SELECT 1 FROM task_links l JOIN tasks t ON t.id=l.task_id
                           JOIN runners r ON r.id=l.computer_id AND r.revoked_at IS NULL
                           WHERE l.kind='worktree' AND coalesce(l.state,'unknown')<>'removed'
                           AND {WORKTREE_OWNER}='bot:'||a.bot)"""
 
 
-# Machine row `m` is a shared Base's: `_shared`, or `_shared:<n>` for a whole n of 2 and up (cloud_machines.shared_key).
-BASE_ROW = (
-    "(m.bot='_shared' OR (m.bot GLOB '_shared:[1-9]*' AND m.bot<>'_shared:1' AND substr(m.bot,9) NOT GLOB '*[^0-9]*'))"
-)
-
-
 def bases(c: Connection) -> list[Row]:
     """Each shared Base's computer that has enrolled and is not revoked, Base 1 first (`cloud_machines.base_keys`)."""
+    from .cloud_machines import BASE_ROW
+
     return c.execute(
         "SELECT r.* FROM cloud_machines m JOIN runners_with_state r ON r.id=m.runner_id AND r.revoked_at IS NULL "
         f"WHERE {BASE_ROW} ORDER BY length(m.bot),m.bot"
@@ -266,6 +278,8 @@ def bases(c: Connection) -> list[Row]:
 
 def job_base(c: Connection, job: Row) -> Row | None:
     """The shared Base computer queued `job`'s bot is assigned to, or None when it is on no Base's."""
+    from .cloud_machines import BASE_ROW
+
     return c.execute(
         "SELECT r.* FROM assignments a JOIN cloud_machines m ON m.runner_id=a.runner_id "
         "JOIN runners_with_state r ON r.id=a.runner_id AND r.revoked_at IS NULL "
@@ -337,7 +351,7 @@ def _candidate_on(
         JOIN bots b ON b.id=a.bot AND b.state='active'
         JOIN bot_config bc ON bc.bot=a.bot {BS.JOIN}
         WHERE a.runner_id=? AND a.bot<>? AND (? IS NULL OR a.bot=?)
-          AND {stays_put()}""",
+          AND {stays_put(worktrees=False)}""",
             (base["id"], relationship_runs.BOT, job["bot_id"] if job else None, job["bot_id"] if job else None),
         )
     }

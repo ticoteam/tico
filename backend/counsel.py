@@ -551,10 +551,16 @@ def page_copies(c):
                     "page": dict(r),
                 }
                 for r in conn.execute(
-                    "SELECT r.task_id AS read_task,r.requested_by,r.version,t.body=? AS copy_removed,f.* "
-                    "FROM rule_reads r JOIN bot_files f ON f.id=r.file_id LEFT JOIN pages p ON p.file_id=f.id "
-                    "JOIN tasks t ON t.id=r.task_id WHERE p.file_id IS NOT NULL "
-                    "OR (f.state='deleted' AND lower(f.mime) LIKE 'text/html%')",
+                    "WITH matched AS MATERIALIZED ("
+                    "SELECT r.task_id AS read_task,r.requested_by,r.version,"
+                    "f.id,f.bot_id,f.scope,f.title,f.state,f.task_id,f.conversation_id,f.mime "
+                    "FROM rule_reads r JOIN bot_files f ON f.id=r.file_id "
+                    "WHERE EXISTS (SELECT 1 FROM pages p WHERE p.file_id=f.id) "
+                    "OR (f.state='deleted' AND lower(f.mime) LIKE 'text/html%')"
+                    ") "
+                    "SELECT m.read_task,m.requested_by,m.version,t.body=? AS copy_removed,"
+                    "m.id,m.bot_id,m.scope,m.title,m.state,m.task_id,m.conversation_id,m.mime "
+                    "FROM matched m JOIN tasks t ON t.id=m.read_task",
                     (REMOVED_PAGE,),
                 )
             }
@@ -792,9 +798,6 @@ READ_SCOPE = (
 # agent. Such a token owns every read task, so it calls nothing but `me`.
 STANDING = ((GET, re.compile(r"^/api/v2/me$")),)
 STANDING_REFUSED = "The Rules Owner works only inside a run: outside one it reads and writes nothing."
-# SQL reads across the whole hub: never the Rules Owner's, in a run or not (outside the allowlist too; its own words).
-SQL_READS = re.compile(r"^/api/(v2/)?sql/?$")
-SQL_REFUSED = "The Rules Owner reads no SQL: it reads its own task and the document version it was asked to read."
 
 
 def read_refused(store, auth, who, method, path, query):
@@ -806,8 +809,6 @@ def read_refused(store, auth, who, method, path, query):
     by its current task. The Rules Owner outside a run (no attempt) calls only STANDING."""
     if not is_counsel(who):
         return None
-    if SQL_READS.match(path):
-        return SQL_REFUSED
     method = method.upper()
     if not who.attempt_id:
         return (

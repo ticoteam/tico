@@ -98,9 +98,9 @@ def _setup_org(api):
 
 
 def _sql_ids(api, table, token):
-    r = api.post("/api/v2/sql", json={"sql": f"SELECT id FROM {table}"}, headers=headers(token))
-    assert r.status_code == 200, r.text
-    return {row[0] for row in r.json()["rows"]}
+    from backend.tests.helpers.sql import query as sql_query
+
+    return {row[0] for row in sql_query(api, f"SELECT id FROM {table}", token=token)["rows"]}
 
 
 # ----------------------------------------------------------------------------- 1. Surgical acl_epoch
@@ -942,15 +942,12 @@ def test_blockers_3_4_5_10_and_sf2_s1_taint_surfaces_fail_closed_redaction_and_g
             "SELECT 1 FROM changes WHERE topic='threads' AND kind='tainted' AND subject_id=?", (cara_rid,)
         ).fetchone()
         assert chg is not None
-    # SQL `events` view hides `conversation.personal_tainted` from Owner (`ana-browser`) and Manager (`mgr-browser`), shows to Cara!
+    # Guarded SQL `events` view hides `conversation.personal_tainted` from Owner (`ana-browser`) and Manager (`mgr-browser`), shows to Cara!
+    from backend.tests.helpers.sql import query as sql_query
+
     for tok, expect in (("ana-browser", False), ("mgr-browser", False), ("cara-browser", True)):
-        r_ev = api.post(
-            "/api/v2/sql",
-            json={"sql": "SELECT target FROM events WHERE action='conversation.personal_tainted'"},
-            headers=headers(tok),
-        )
-        assert r_ev.status_code == 200, r_ev.text
-        seen = {row[0] for row in r_ev.json()["rows"]}
+        r_ev = sql_query(api, "SELECT target FROM events WHERE action='conversation.personal_tainted'", token=tok)
+        seen = {row[0] for row in r_ev["rows"]}
         assert (cara_rid in seen) is expect, (tok, seen)
     # Sub-thread created under tainted root inherits `personal_tainted=1`!
     with store.transaction() as c:
@@ -1194,17 +1191,11 @@ def test_blocker7_and_sf5_bulk_chain_read_audits_sql_sse_needs_you_and_resolve_t
         resolved = auth.resolve_task(c, store.settings.test_identities["mgr-browser"], f"#{cnum}")
         assert resolved == ctid
 
-    # 2. Blocker 7a: SQL `SELECT id` AND aggregate `SELECT COUNT(*)` audit chain-only reads!
-    wm = _watermark()
+    # 2. HTTP POST /api/v2/sql is removed; internal guarded views still respect visibility.
     assert ctid in _sql_ids(api, "tasks", "mgr-browser")
     assert cdid in _sql_ids(api, "conversations", "mgr-browser")
-    objs = _chain_objs_since(wm)
-    assert f"task:{ctid}" in objs and f"thread:{cdid}" in objs
-
-    wm = _watermark()
     r_cnt = api.post("/api/v2/sql", json={"sql": "SELECT COUNT(*) FROM tasks"}, headers=headers("mgr-browser"))
-    assert r_cnt.status_code == 200 and r_cnt.json()["rows"][0][0] >= 1
-    assert f"task:{ctid}" in _chain_objs_since(wm)
+    assert r_cnt.status_code in (404, 405), r_cnt.text
 
     # 3. Blocker 7b: SSE `_View.prime` and `_tasks` audit chain-only reads!
     wm = _watermark()
@@ -1651,9 +1642,8 @@ def test_round2_b3_and_b4_all_five_taint_paths_and_fail_closed_mail(api, monkeyp
         media.authorized(c, r2_who, "gr-bot")
     assert get(api, f"threads/{r2_id}", "cara-browser")["personal_tainted"] is True
 
-    # 3. B3c: `POST /api/v2/sql` querying `meetings` during an Assistant turn (with `attempt_id`) taints!
+    # 3. B3c: HTTP POST /api/v2/sql is removed, so an Assistant turn can never query `meetings` via HTTP SQL.
     r3_id, _, r3_who = _turn("cara", "b3-sql")
-    # Simulate a delegated/runner-forwarded SQL call carrying `attempt_id` + `task_actor='bot:assistant'` (without `via='assistant'` middleware block).
     r3_sql_who = Identity(
         "human:cara",
         "human",
@@ -1667,9 +1657,7 @@ def test_round2_b3_and_b4_all_five_taint_paths_and_fail_closed_mail(api, monkeyp
     resp_sql = api.post(
         "/api/v2/sql", json={"sql": "SELECT id FROM meetings"}, headers=headers("r2-cara-b3-sql-direct")
     )
-    assert resp_sql.status_code == 200, resp_sql.text
-    assert resp_sql.json()["row_count"] >= 1
-    assert get(api, f"threads/{r3_id}", "cara-browser")["personal_tainted"] is True
+    assert resp_sql.status_code in (404, 405), resp_sql.text
 
     # 4. B3d: Calendar search (extra personal Google calendar) AND calendar listing taint!
     from backend.modules.channels.calendar import calendar_api as cal_mod
@@ -1789,26 +1777,12 @@ def test_round2_b6_b7_b9_b11_sf4_reparent_derived_sql_deliveries_and_guest_appro
                 )
             }
 
-    # B7a: Aliased `id AS aliased_id` from `tasks` still audits chain-only task!
-    wm = _wm()
-    r_alias = api.post(
+    # B7a/B7b: HTTP POST /api/v2/sql is removed.
+    assert api.post(
         "/api/v2/sql",
         json={"sql": f"SELECT id AS aliased_id FROM tasks WHERE id='{ct['id']}'"},
         headers=headers("mgr-browser"),
-    )
-    assert r_alias.status_code == 200 and r_alias.json()["row_count"] == 1
-    assert f"task:{ct['id']}" in _chain_objs(wm)
-
-    # B7b: Derived view `human_touches_v` audits chain-only task!
-    wm = _wm()
-    r_dv = api.post(
-        "/api/v2/sql",
-        json={"sql": "SELECT person_id, kind FROM human_touches_v"},
-        headers=headers("mgr-browser"),
-    )
-    assert r_dv.status_code == 200, r_dv.text
-    assert r_dv.json()["row_count"] >= 1, r_dv.json()
-    assert f"task:{ct['id']}" in _chain_objs(wm)
+    ).status_code in (404, 405)
 
     # B7c: SSE `_Viewer.prime` on `audience='task'` thread audits `task:<tid>`!
     wm = _wm()
@@ -2025,25 +1999,12 @@ def test_round3_b2_b3_b7_b9_b11_sf2_sf6_edge_cases(api, monkeypatch):
         == 403
     )
 
-    # --- B7: Spoofed SQL alias `SELECT '<own_id>' AS task_id, title FROM tasks` still audits `ct`! ---
-    with store.transaction() as c:
-        own_t = H.task_create(c, "human:mgr", "Mgr own task", "body", "human:mgr", private=False)
-    with store.read() as c:
-        wm = int(c.execute("SELECT COALESCE(MAX(rowid), 0) FROM audit_log").fetchone()[0])
-    r_spoof = api.post(
+    # --- B7: HTTP POST /api/v2/sql is removed (no SQL alias spoofing door). ---
+    assert api.post(
         "/api/v2/sql",
-        json={"sql": f"SELECT '{own_t['id']}' AS task_id, title FROM tasks"},
+        json={"sql": "SELECT title FROM tasks"},
         headers=headers("mgr-browser"),
-    )
-    assert r_spoof.status_code == 200 and r_spoof.json()["row_count"] >= 2
-    with store.read() as c:
-        objs = {
-            r[0]
-            for r in c.execute(
-                "SELECT object FROM audit_log WHERE rowid>? AND actor='human:mgr' AND via='org_chain'", (wm,)
-            )
-        }
-    assert f"task:{ct['id']}" in objs
+    ).status_code in (404, 405)
 
     # --- SF6: Custom Group Write policy excluding an `eng` member blocks that member from posting! ---
     with store.transaction() as c:
@@ -2436,31 +2397,21 @@ def test_coderabbit_pr6043_fixes(api, monkeypatch):
     store.settings.test_identities["guest-vip"] = Identity("guest:vip@ext.example", "guest", "vip@ext.example")
     assert api.get("/api/v2/meetings/mtg-imp-guest", headers=headers("guest-vip")).status_code == 200
 
-    # --- CR #12: Public-only SQL query (`WHERE private=0`) records ZERO false-positive chain audits! ---
-    with store.transaction() as c:
-        H.task_create(c, "human:mgr", "Public Task", "public", "human:mgr", private=False)
-    with store.read() as c:
-        wm_pub = int(c.execute("SELECT COALESCE(MAX(rowid), 0) FROM audit_log").fetchone()[0])
-    r_pub_sql = api.post(
+    # --- CR #10 / CR #12: HTTP POST /api/v2/sql is removed. ---
+    assert api.post(
         "/api/v2/sql",
         json={"sql": "SELECT COUNT(*) FROM tasks WHERE private = 0"},
         headers=headers("mgr-browser"),
-    )
-    assert r_pub_sql.status_code == 200 and r_pub_sql.json()["rows"][0][0] >= 1
-    with store.read() as c:
-        pub_objs = {
-            r[0]
-            for r in c.execute(
-                "SELECT object FROM audit_log WHERE rowid>? AND actor='human:mgr' AND via='org_chain'", (wm_pub,)
-            )
-        }
-    assert pub_objs == set(), pub_objs
+    ).status_code in (404, 405)
 
-    # --- CR #10: Non-Granola SQL meeting read leaves Assistant untainted; Granola SQL read taints! ---
+    # --- CR #8: Draft edit commits personal taint BEFORE `gmail_live.draft_update` ---
+    import base64
+    from backend.modules.channels.mail import mail as mail_mod
+
     with store.transaction() as c:
         c.execute("UPDATE conversations SET personal_tainted=0 WHERE id=?", (tainted_room["id"],))
         msg = H._write_message(
-            c, "human:cara", "bot:assistant", "SQL check", tainted_room, "say", {"assistant": True}, None, None
+            c, "human:cara", "bot:assistant", "Draft check", tainted_room, "say", {"assistant": True}, None, None
         )
         jrow = c.execute("SELECT id FROM jobs WHERE message_id=?", (msg["id"],)).fetchone()
         jid = jrow[0] if jrow else H.new_id()
@@ -2481,52 +2432,8 @@ def test_coderabbit_pr6043_fixes(api, monkeypatch):
         c.execute(
             "INSERT INTO attempts(id,job_id,bot_id,runner_id,lane,generation,state,lease_until,token_hash,created_at) "
             "VALUES(?,?,?,?,?,1,'running',?,?,?)",
-            (att_sql, jid, "assistant", "r1", "cr10", H.shift(H.now(), seconds=300), "h-cr10", H.now()),
+            (att_sql, jid, "assistant", "r1", "cr8", H.shift(H.now(), seconds=300), "h-cr8", H.now()),
         )
-        for mid, src in (("mtg-non-granola", "tico"), ("mtg-granola-cr10", "granola")):
-            c.execute(
-                "INSERT INTO meetings(id,title,owner,review_state,metadata,notes,transcript_readable,created_at,updated_at) "
-                "VALUES(?,?,'cara@acme.example','live',?,'','',?,?)",
-                (
-                    mid,
-                    mid,
-                    json.dumps(
-                        {"id": mid, "kind": "meeting", "source": src, "private": False, "owner": "cara@acme.example"}
-                    ),
-                    H.now(),
-                    H.now(),
-                ),
-            )
-    store.settings.test_identities["cr10-sql"] = Identity(
-        "human:cara",
-        "human",
-        "cara@acme.example",
-        via_token=True,
-        runner_id="r1",
-        task_actor="bot:assistant",
-        attempt_id=att_sql,
-    )
-    r_ng = api.post(
-        "/api/v2/sql",
-        json={"sql": "SELECT id FROM meetings WHERE id='mtg-non-granola'"},
-        headers=headers("cr10-sql"),
-    )
-    assert r_ng.status_code == 200 and r_ng.json()["row_count"] == 1
-    assert get(api, f"threads/{tainted_room['id']}", "cara-browser")["personal_tainted"] is False
-    r_gr = api.post(
-        "/api/v2/sql",
-        json={"sql": "SELECT COUNT(*) FROM meetings"},
-        headers=headers("cr10-sql"),
-    )
-    assert r_gr.status_code == 200 and r_gr.json()["rows"][0][0] >= 2
-    assert get(api, f"threads/{tainted_room['id']}", "cara-browser")["personal_tainted"] is True
-
-    # --- CR #8: Draft edit commits personal taint BEFORE `gmail_live.draft_update` ---
-    import base64
-    from backend.modules.channels.mail import mail as mail_mod
-
-    with store.transaction() as c:
-        c.execute("UPDATE conversations SET personal_tainted=0 WHERE id=?", (tainted_room["id"],))
     store.settings.test_identities["cr8-turn"] = Identity(
         "human:cara",
         "human",

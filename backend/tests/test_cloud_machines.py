@@ -1617,6 +1617,212 @@ def test_claim_status_finds_a_pending_deletion_by_index_lookups_only(tmp_path, a
         c.close()
 
 
+def test_facts_queries_pin_runner_indexes_even_after_analyze(tmp_path, api_database):
+    """ANALYZE on many attempts per runner must not flip facts() onto attempts_bot_* indexes."""
+    if api_database is not None:
+        restore_new(api_database, tmp_path / "hub.sqlite")
+    c = H.connect(tmp_path / "hub.sqlite")
+    try:
+        now = H.now()
+        c.execute("INSERT OR IGNORE INTO humans(id,name,email) VALUES('ana','Ana','ana@acme.example')")
+        for rid in ("runner-1", "runner-2"):
+            c.execute(
+                "INSERT INTO runners(id,label,owner_id,token_hash,created_at) VALUES(?,?,'ana',?,?)",
+                (rid, rid, "hash-" + rid, now),
+            )
+        # Seed skewed multi-bot, multi-runner rows so ANALYZE has realistic cardinality stats.
+        rows = []
+        for i in range(60):
+            rid = "runner-1" if i % 2 == 0 else "runner-2"
+            bot = f"bot-{i % 4}"
+            finished = H.shift(now, seconds=-i * 10) if i >= 4 else None
+            state = "running" if finished is None else "completed"
+            rows.append(
+                (
+                    f"att-{i}",
+                    bot,
+                    rid,
+                    state,
+                    H.shift(now, seconds=-i * 10 - 5),
+                    H.shift(now, seconds=-i * 10 - 2),
+                    finished,
+                )
+            )
+        c.executemany(
+            "INSERT INTO attempts(id,bot_id,runner_id,state,created_at,started_at,finished_at) VALUES(?,?,?,?,?,?,?)",
+            rows,
+        )
+        c.execute(
+            "INSERT INTO watcher_runs(bot,name,runner_id,started_at,finished_at,exit_code,every) "
+            "VALUES('bot-0','w1','runner-1',?,?,0,60)",
+            (now, now),
+        )
+        c.commit()
+        bots_json = json.dumps(["bot-0", "bot-1", "bot-2"])
+
+        def check_plans():
+            turns_plan = " | ".join(
+                r[3] for r in c.execute("EXPLAIN QUERY PLAN " + CM.FACTS_TURNS_SQL, ("runner-1", bots_json))
+            )
+            fin_plan = " | ".join(
+                r[3] for r in c.execute("EXPLAIN QUERY PLAN " + CM.FACTS_LATEST_FINISHED_SQL, ("runner-1", bots_json))
+            )
+            open_plan = " | ".join(
+                r[3] for r in c.execute("EXPLAIN QUERY PLAN " + CM.FACTS_LATEST_OPEN_SQL, ("runner-1", bots_json))
+            )
+            watcher_plan = " | ".join(
+                r[3] for r in c.execute("EXPLAIN QUERY PLAN " + CM.FACTS_WATCHER_SQL, ("runner-1", bots_json))
+            )
+            assert "attempts_runner_state" in turns_plan and "attempts_bot" not in turns_plan, turns_plan
+            assert "attempts_runner_finished" in fin_plan and "attempts_bot" not in fin_plan, fin_plan
+            assert "attempts_runner_finished" in open_plan and "attempts_bot" not in open_plan, open_plan
+            assert "SCAN watcher_runs" not in watcher_plan, watcher_plan
+
+        check_plans()
+        c.execute("ANALYZE")
+        c.commit()
+        check_plans()
+    finally:
+        c.close()
+
+
+def test_facts_activity_and_turns_parity_across_multiple_bots_and_runners(cloud):
+    """Per-machine batched facts() matches per-bot semantics for finished, unfinished, watcher, and other-runner rows."""
+    store = cloud.api.app.state.store
+    settings = store.settings
+    rid = shared_enrolled(cloud, "ops")
+    now = H.now()
+    t_old = H.shift(now, seconds=-500)
+    t_finished = H.shift(now, seconds=-200)
+    t_open_started = H.shift(now, seconds=-100)
+    t_open_created = H.shift(now, seconds=-300)
+    t_watcher = H.shift(now, seconds=-50)
+    t_other_runner = H.shift(now, seconds=-10)
+
+    with store.transaction() as c:
+        c.execute(
+            "INSERT INTO runners(id,label,owner_id,token_hash,created_at) VALUES('runner-other','Other','ana','h-other',?)",
+            (now,),
+        )
+        for slug in ("bot-a", "bot-b", "bot-c"):
+            c.execute(
+                "INSERT OR IGNORE INTO bots(id,slug,display_name,state,created_at) VALUES(?,?,?,'active',?)",
+                (slug, slug, slug, now),
+            )
+            c.execute("INSERT OR IGNORE INTO bot_config(bot,owner_id) VALUES(?,'ana')", (slug,))
+            c.execute(
+                "INSERT OR REPLACE INTO cloud_machines(bot,mode,placement,state) VALUES(?,'cloud','shared','none')",
+                (slug,),
+            )
+            c.execute(
+                "INSERT OR REPLACE INTO assignments(bot,runner_id,generation,updated_at,updated_by) VALUES(?,?,1,?,'human:ana')",
+                (slug, rid, now),
+            )
+
+        # Other runner has a newer running turn and newer finished attempt: must be ignored for `rid`.
+        c.execute(
+            "INSERT INTO attempts(id,bot_id,runner_id,state,created_at,started_at,finished_at) "
+            "VALUES('att-other','bot-a','runner-other','running',?,?,NULL)",
+            (t_other_runner, t_other_runner),
+        )
+        # Finished attempt on rid for bot-a.
+        c.execute(
+            "INSERT INTO attempts(id,bot_id,runner_id,state,created_at,started_at,finished_at) "
+            "VALUES('att-fin','bot-a',?,'completed',?,?,?)",
+            (rid, t_old, t_old, t_finished),
+        )
+        current = CM.row(c, CM.SHARED)
+
+    with store.read_transaction() as c:
+        seen = []
+        c.set_trace_callback(seen.append)
+        try:
+            f1 = CM.facts(c, settings, current, time.time())
+        finally:
+            c.set_trace_callback(None)
+    assert f1["turns"] is False
+    assert f1["activity"] == pytest.approx(CM.epoch(t_finished))
+    # Bounded per-machine queries regardless of bot count (3+ bots -> 1 query each on attempts/watcher_runs).
+    assert len([q for q in seen if "FROM attempts" in q]) == 3, seen
+    assert len([q for q in seen if "SELECT max(finished_at) FROM watcher_runs" in q]) == 1, seen
+
+    # Add an unfinished attempt (finished_at IS NULL) with started_at newer than t_finished, and a leased turn.
+    with store.transaction() as c:
+        c.execute(
+            "INSERT INTO attempts(id,bot_id,runner_id,state,created_at,started_at,finished_at) "
+            "VALUES('att-open','bot-b',?,'leased',?,?,NULL)",
+            (rid, t_open_created, t_open_started),
+        )
+    with store.read_transaction() as c:
+        f2 = CM.facts(c, settings, current, time.time())
+    assert f2["turns"] is True
+    assert f2["activity"] == pytest.approx(CM.epoch(t_open_started))
+
+    # Add an even newer watcher_runs row on rid for bot-c.
+    with store.transaction() as c:
+        c.execute(
+            "INSERT INTO watcher_runs(bot,name,runner_id,started_at,finished_at,exit_code,every) "
+            "VALUES('bot-c','w1',?,?,?,0,60)",
+            (rid, t_watcher, t_watcher),
+        )
+    with store.read_transaction() as c:
+        f3 = CM.facts(c, settings, current, time.time())
+    assert f3["turns"] is True
+    assert f3["activity"] == pytest.approx(CM.epoch(t_watcher))
+
+    # Unfinished attempt with started_at IS NULL falls back to created_at.
+    t_created_newest = H.shift(now, seconds=-5)
+    with store.transaction() as c:
+        c.execute(
+            "INSERT INTO attempts(id,bot_id,runner_id,state,created_at,started_at,finished_at) "
+            "VALUES('att-created-only','bot-c',?,'failed',?,NULL,NULL)",
+            (rid, t_created_newest),
+        )
+    with store.read_transaction() as c:
+        f4 = CM.facts(c, settings, current, time.time())
+    assert f4["activity"] == pytest.approx(CM.epoch(t_created_newest))
+
+
+def test_manager_tick_uses_read_transactions_for_multi_read_blocks(cloud):
+    """Manager.step/grow reuse snapshot read_cache instead of repeating ROW_SQL/sizes/cloud-access queries."""
+    store = cloud.api.app.state.store
+    shared_enrolled(cloud, "ops")
+    # Prime sync so tick runs the regular offered + step + grow path.
+    cloud.manager.tick()
+
+    queries = []
+    real_read_tx = store.read_transaction
+    read_tx_entered = []
+
+    class _TracedTx:
+        def __init__(self):
+            self._cm = real_read_tx()
+
+        def __enter__(self):
+            c = self._cm.__enter__()
+            read_tx_entered.append(1)
+            c.set_trace_callback(queries.append)
+            self._c = c
+            return c
+
+        def __exit__(self, *exc):
+            self._c.set_trace_callback(None)
+            return self._cm.__exit__(*exc)
+
+    cloud.manager.store.read_transaction = _TracedTx
+    try:
+        cloud.manager.tick()
+    finally:
+        cloud.manager.store.read_transaction = real_read_tx
+
+    # _tick offered/wanted + step(unplaced, facts) + grow + scale_burst all ran inside read_transaction().
+    assert len(read_tx_entered) >= 3
+    # Inside grow(), sizes + listed_caps + others_cpu share a single cloud-machine-sizes metadata lookup.
+    sizes_reads = [q for q in queries if "registry_metadata" in q and CM.SIZES_KEY in q]
+    # At most one sizes read per read_transaction (offered + grow), never 3 inside grow() alone.
+    assert len(sizes_reads) <= len(read_tx_entered), sizes_reads
+
+
 def test_health_names_a_deletion_left_over_24_hours(monkeypatch):
     # A views-only change selects this file, not test_cloud_machines.py: the overdue-deletion summary runs here too.
     old = [

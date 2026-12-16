@@ -10,7 +10,8 @@ An entity shows to a reader when the reader can see at least one thing it is kno
 - a restricted source shows when its type's checker says the reader can read it (CHECKERS below): a Finance book contact
   the reader sees a name for (Finance's `reader`, backend/area_hooks.py; backend/modules/finance/finance/visible.py
   named_all_time), or the reader's own `me` note. Email messages and threads stay private to mailbox readers; Directory
-  contacts synced from mailboxes are company-visible.
+  contacts synced from feeding mailboxes are company-visible (turning a mailbox's feed off or stopping it flips its
+  mailbox sources to `restricted`, hiding contacts known only from that mailbox).
 
 Sensitive attributes (tax, payment) show to Finance's owner and to the system only. A note with audience `me` shows to its
 author only. The system (jobs that run without a reader) sees everything; no other reader does.

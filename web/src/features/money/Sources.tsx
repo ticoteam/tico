@@ -70,7 +70,7 @@ export function SourcesPage({ failure, onDismiss, search }: { failure: string | 
   const press = usePress();
   const may = useMay();
   const admin = may('finance.admin');
-  const head = useFinanceHead();
+  const head = useFinanceHead('sources');
   const phone = usePhone();
   const q = useQuery(sourcesQuery(useViewAs()));
   const hooks = useQuery({ ...hooksQuery, enabled: admin });

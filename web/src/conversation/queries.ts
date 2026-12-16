@@ -670,7 +670,8 @@ interface RunEvent {
   /** When the change happened (the stream's own field): a `running` state's is when its run started. */
   at?: string;
   started_at?: string;
-  output?: { kind?: string; compact?: boolean; label?: string; payload?: { text?: string; final?: boolean; delta_kind?: string } };
+  /** `held`: a reply step of a bot org rules apply to, without its words (backend/events.py _held_signal). */
+  output?: { kind?: string; compact?: boolean; held?: boolean; label?: string; payload?: { text?: string; final?: boolean; delta_kind?: string } };
 }
 interface ThreadEvent {
   kind?: string;
@@ -686,7 +687,9 @@ interface MessageEvent {
 }
 
 const END_WAIT_MS = 2000;
-/** Runs whose output came before their start was seen: drawn from the middle they would start mid-sentence. */
+/** Runs first seen while their reply may be being typed: those words would start mid-sentence, so the row waits for the
+    reply's next piece (a thought, a tool call, a whole message) before it draws words again. Its row shows what it
+    does meanwhile. */
 const late = new Set<string>();
 
 const resetConversationSession = () => {
@@ -711,23 +714,36 @@ function setRuns(cid: string, fn: (runs: LiveRun[]) => LiveRun[]): void {
 /** A run already under way when its view opened (its snapshot, GET .../execution): drawn as the stream would have drawn
     it, so the stream's next pieces carry on from there. When the stream already has it, only its start is added. */
 export function seedRun(cid: string, r: LiveRun): void {
-  late.delete(r.run);
+  const wasLate = late.delete(r.run);
   setRuns(cid, (runs) => {
     const i = runs.findIndex((x) => x.run === r.run);
     if (i < 0) return [...runs, r];
+    const had = runs[i] as LiveRun;
+    // A mid-sentence delta arrived before the session snapshot and left a text-free placeholder: fill it from the snapshot.
+    if (wasLate && had.parts.length === 0 && !had.typing && (r.parts.length > 0 || r.typing))
+      return runs.with(i, { ...had, parts: r.parts, typing: r.typing, doing: r.doing, label: r.label, since: had.since ?? r.since });
     // the stream's row stays; it takes the snapshot's start when it has none (its `running` change came before the
     // view opened)
-    const had = runs[i] as LiveRun;
     return r.since && !had.since ? runs.with(i, { ...had, since: r.since }) : runs;
   });
 }
 
 /** A run its view drew from a snapshot that has since ended without the stream saying so: its row goes. */
 export function dropRun(cid: string, run: string): void {
+  late.delete(run);
   setRuns(cid, (runs) => (runs.some((x) => x.run === run && !x.ended) ? runs.filter((x) => x.run !== run) : runs));
 }
 
-/** One run's state change or piece of output, as the server's live reply joins them (backend/turns.py reply_parts). */
+/** The step the live row names while the model thinks (the bot status's own word, backend/thread_bot_status.py). */
+export const THINKING = 'Thinking';
+/** The step the live row names while a reply under an org rule's check is written: its words show once delivered. */
+export const CHECKING_REPLY = 'Checking reply';
+/** The step a row first seen mid-reply names until the reply's next piece. */
+const WRITING = 'Writing a reply';
+
+/** One run's state change or piece of output, as the server's live reply joins them (backend/turns.py reply_parts). A
+    run whose start came before the view opened gets its row from its first output: a tool call or a thought says what
+    it does, a whole message is never mid-sentence, and a reply already being typed waits for its next piece. */
 export function stepRun(runs: LiveRun[], d: RunEvent): LiveRun[] {
   const run = d.run_id;
   if (!run) return runs;
@@ -739,20 +755,37 @@ export function stepRun(runs: LiveRun[], d: RunEvent): LiveRun[] {
       // when it started: the event's own word, else a `running` change's time; a run seeded from its snapshot keeps
       // the snapshot's start
       const since = d.started_at || (d.state === 'running' ? d.at : undefined);
+      // its start is seen: whatever it types next is from the beginning
+      late.delete(run);
       if (r) return since && !r.since && !r.ended ? runs.with(i, { ...r, since }) : runs;
-      if (!d.bot_id || late.has(run)) return runs;
+      if (!d.bot_id) return runs;
       return [...runs, { run, bot: `bot:${d.bot_id}`, parts: [], typing: null, doing: 'think', ended: false, ...(since && { since }) }];
     }
-    if (r && !r.ended && d.state && d.state !== 'input') return runs.with(i, { ...r, ended: true });
+    if (r && !r.ended && d.state && d.state !== 'input') {
+      late.delete(run);
+      return runs.with(i, { ...r, ended: true });
+    }
     return runs;
   }
+  // a compact delta is a thought: the reply's own words always come whole (backend/events.py _live_text)
+  const thought = out.kind === 'delta' && (!!out.compact || out.payload?.delta_kind === 'thought');
+  const words = out.kind === 'delta' && !thought;
+  const piece = out.kind === 'tool' || (out.kind === 'message' && !out.compact);
   if (!r) {
+    if (!d.bot_id || !(thought || words || piece || out.held)) return runs;
+    const row: LiveRun = { run, bot: `bot:${d.bot_id}`, parts: [], typing: null, doing: 'work', ended: false };
+    if (!words || out.held) return stepRun([...runs, row], d);
     late.add(run);
-    return runs;
+    return [...runs, { ...row, label: WRITING }];
   }
+  if (out.held) return r.doing === 'work' && r.label === CHECKING_REPLY ? runs : runs.with(i, { ...r, doing: 'work', label: CHECKING_REPLY });
+  // a thought, a tool call or a whole message ends a stretch of words: what is typed next starts afresh
+  if (thought || piece) late.delete(run);
+  if (thought) return r.doing === 'think' && r.label === THINKING ? runs : runs.with(i, { ...r, doing: 'think', label: THINKING });
+  if (words && late.has(run)) return r.doing === 'work' && r.label === WRITING ? runs : runs.with(i, { ...r, doing: 'work', label: WRITING });
   const text = String(out.payload?.text ?? '');
   let next: LiveRun;
-  if (out.kind === 'delta' && !out.compact && out.payload?.delta_kind !== 'thought') {
+  if (words) {
     next = { ...r, typing: (r.typing ?? '') + text, doing: 'type' };
   } else if (out.kind === 'message' && !out.compact) {
     let parts = r.parts;
@@ -778,6 +811,88 @@ export function setWaits(cid: string, bots: BotWait[], version?: number): void {
 /** What the live row says: its pieces and what is being typed, a blank line between. */
 export const liveText = (r: LiveRun) =>
   [...r.parts, r.typing ?? ''].map((p) => p.trim()).filter(Boolean).join('\n\n');
+
+/** One line of a run's activity as its live row's drawer lists it: a tool call by its label, or a stretch of thinking
+    or of writing the reply (a run of such steps is one line). */
+export interface RunLine {
+  seq: number;
+  what: string;
+  at: string;
+  /** A tool call's line: only such a line takes a failed status. */
+  call?: boolean;
+  failed?: boolean;
+}
+
+/** A run's activity so far (GET /api/v2/runs/{run_id}/steps): its newest lines, how many tool calls it made, and the
+    step to read on from. */
+export interface RunActivity {
+  lines: RunLine[];
+  calls: number;
+  after: number;
+  lastAt?: string;
+}
+
+/** How many of a run's newest lines its drawer keeps. */
+const RUN_LINES = 30;
+/** The most pages one read of a run's steps follows (200 steps each). */
+const RUN_PAGES = 5;
+const FAILED = new Set(['failed', 'error', 'cancelled', 'canceled', 'declined', 'interrupted']);
+
+/** A page of compact steps folded onto the lines held: tool calls by label (a call's later updates carry none; a failed
+    one marks its call), a thought or the reply's words as one line per stretch. Nothing of a step's contents is kept. */
+export function foldSteps(held: RunActivity, steps: readonly { seq: number; kind: string; created_at: string; compact?: boolean; label?: string; status?: string }[]): RunActivity {
+  let lines = held.lines;
+  let calls = held.calls;
+  let after = held.after;
+  let lastAt = held.lastAt;
+  for (const s of steps) {
+    after = Math.max(after, s.seq);
+    if (s.created_at) lastAt = s.created_at;
+    const last = lines[lines.length - 1];
+    let what: string | null = null;
+    if (s.kind === 'tool') {
+      if (s.label) {
+        calls += 1;
+        what = s.label;
+      } else if (s.status && FAILED.has(s.status) && last?.call) {
+        lines = lines.with(lines.length - 1, { ...last, failed: true });
+        continue;
+      }
+    } else if (s.kind === 'delta') what = s.compact ? THINKING : WRITING;
+    else if (s.kind === 'message') what = WRITING;
+    else if (s.kind === 'error') what = 'Hit an error';
+    if (what === null) continue;
+    // a stretch of thinking or writing is one line, at its newest step
+    if (last && last.what === what && (what === THINKING || what === WRITING)) lines = lines.with(lines.length - 1, { ...last, seq: s.seq, at: s.created_at });
+    else lines = [...lines, { seq: s.seq, what, at: s.created_at, ...(s.kind === 'tool' && { call: true }) }];
+  }
+  return { lines: lines.slice(-RUN_LINES), calls, after, ...(lastAt && { lastAt }) };
+}
+
+export const runActivityKey = (run: string) => ['runs', run, 'activity'] as const;
+
+/** A run's activity for its live row's drawer, read only while the drawer is open: each read goes on from the newest
+    step held, so a running run's refresh reads only what is new. */
+export const runActivityQuery = (run: string) =>
+  queryOptions({
+    queryKey: runActivityKey(run),
+    queryFn: async ({ signal }): Promise<RunActivity> => {
+      let held = queryClient.getQueryData<RunActivity>(runActivityKey(run)) ?? { lines: [], calls: 0, after: 0 };
+      for (let n = 0; n < RUN_PAGES; n++) {
+        const page = await operation('GET /api/v2/runs/{run_id}/steps', { path: { run_id: run }, query: { after: held.after, limit: 200 } }, { signal });
+        held = foldSteps(held, page.steps);
+        if (page.next_after == null) break;
+      }
+      return held;
+    },
+    retry: false,
+  });
+
+/** Ask an agent's running turn to stop (POST /api/v2/bots/{bot}/stop), naming the run the person saw so a newer one is
+    not stopped by mistake. Rejects with the server's refusal (only a person who manages the agent may). */
+export async function stopRun(bot: string, run: string): Promise<void> {
+  await api.post(`/api/v2/bots/${enc(bot.replace(/^bot:/, ''))}/stop`, { run_id: run }, { idempotencyKey: newId() });
+}
 
 /**
  * Retry a wake whose run stopped before replying (POST /api/v2/wakes/{wake_id}/retry), with the stopped run its status
@@ -841,7 +956,10 @@ export function installConversationLive(): void {
       // The posted reply takes its live row's place in the same frame: a run's reply, or a post it made with a tool
       // (its run in `by_run`, which wins over a `turn_id` its caller wrote, as the server reads them).
       const turn = m.refs?.by_run || m.refs?.turn_id;
-      if (turn) for (const id of new Set([cid, m.thread_id, m.conversation_id])) if (id) setRuns(id, (runs) => (runs.some((r) => r.run === turn) ? runs.filter((r) => r.run !== turn) : runs));
+      if (typeof turn === 'string' && turn) {
+        late.delete(turn);
+        for (const id of new Set([cid, m.thread_id, m.conversation_id])) if (id) setRuns(id, (runs) => (runs.some((r) => r.run === turn) ? runs.filter((r) => r.run !== turn) : runs));
+      }
       // My own message echoed before its POST answered: the pending row gives way now, so it never shows twice.
       if (me && m.sender_id === me) {
         for (const id of new Set([cid, m.thread_id, m.conversation_id])) {
@@ -856,7 +974,10 @@ export function installConversationLive(): void {
       }
     }
   });
+  // The stream starts again from now: every live row goes (a run still working draws its bot status row until its next
+  // piece starts its row again), and no run stays waiting for a piece it may never send.
   onTopic('reset', () => {
+    late.clear();
     for (const [key, runs] of queryClient.getQueriesData<LiveRun[]>({ queryKey: ['thread'] }))
       if (key[2] === 'live' && runs?.length) queryClient.setQueryData(key, []);
   });

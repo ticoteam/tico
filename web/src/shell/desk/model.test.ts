@@ -24,8 +24,8 @@ describe('the desk', () => {
     for (const p of ['/alignment', '/rules', '/permissions', '/limits', '/improve']) expect(of(p)).toBe('alignment');
     for (const p of ['/company/routines', '/company/routines/r1', '/company/listening', '/next/company/listening']) expect(of(p)).toBe('automations');
     expect(of('/calendar')).toBe('calendar');
-    for (const p of ['/library', '/library/files', '/library/doc-1', '/library/contacts']) expect(of(p)).toBe('library');
-    for (const p of ['/company', '/company/', '/company/finance', '/company/risk/disputes', '/company/usage']) expect(of(p)).toBe('company');
+    for (const p of ['/library', '/library/tools', '/library/files', '/library/skills', '/library/doc-1']) expect(of(p)).toBe('library');
+    for (const p of ['/company', '/company/', '/company/finance', '/company/risk/disputes', '/library/contacts', '/company/usage']) expect(of(p)).toBe('company');
     for (const p of ['/', '/tasks', '/team', '/team/ava', '/inbox', '/settings', '/companyx', '/rulesx']) expect(of(p)).toBeUndefined();
   });
 
@@ -33,12 +33,14 @@ describe('the desk', () => {
     const tab = (p: string) => sectionPageOf(p)?.label;
     expect(tab('/company')).toBe('Overview');
     expect(tab('/company/risk/disputes')).toBe('Risk');
+    expect(tab('/library/contacts')).toBe('Contacts');
     expect(tab('/alignment')).toBe('Goals & Plans');
     expect(tab('/improve')).toBe('Suggestions');
     expect(tab('/permissions')).toBe('Access & Budgets');
     // Limits lives inside Access & Budgets: its old address lights the same tab
     expect(tab('/limits')).toBe('Access & Budgets');
     expect(tab('/rules')).toBe('Rules');
+    expect(tab('/library/tools')).toBe('Apps');
     expect(tab('/library/files')).toBe('Files');
     expect(tab('/library/doc-1')).toBeUndefined();
     expect(tab('/calendar')).toBeUndefined();
@@ -49,8 +51,8 @@ describe('the desk', () => {
       ['Alignment', '/alignment', 'Goals & Plans | Rules | Access & Budgets | Suggestions'],
       ['Automations', '/company/routines', 'Routines | Listening'],
       ['Calendar', '/calendar', ''],
-      ['Library', '/library', 'Files | Tools | Skills | Contacts'],
-      ['Company', '/company', 'Overview | Finance | Products | Risk | Usage'],
+      ['Library', '/library', 'Apps | Files | Skills'],
+      ['Company', '/company', 'Overview | Finance | Products | Risk | Contacts | Usage'],
     ]);
     expect(SECTIONS.flatMap((s) => s.pages.filter((p) => p.count).map((p) => `${s.id}:${p.label}:${p.count}`))).toEqual(['alignment:Suggestions:improve']);
   });

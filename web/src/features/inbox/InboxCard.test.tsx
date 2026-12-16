@@ -7,7 +7,7 @@ import { timelineKey } from '@/conversation';
 import { keys, queryClient } from '@/data';
 import { Toasts } from '@/kit/Toast';
 import { Commits, UNDO_MS, useCommits } from './commits';
-import { InboxCard } from './InboxCard';
+import { CardHead, InboxCard } from './InboxCard';
 import { InboxDeck, PUSH_BACK } from './InboxDeck';
 import type { InboxItem } from './queries';
 import type * as TaskExports from '@/features/task/exports';
@@ -53,7 +53,7 @@ interface Sent {
   keepalive: boolean;
 }
 const sent: Sent[] = [];
-let answer: () => Response = () => new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
+let answer: () => Response | Promise<Response> = () => new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
 /** What a GET answers, by its address: unset, `{}`; null, never (still loading). */
 let reads: (url: string) => unknown = () => ({});
 beforeEach(() => {
@@ -246,6 +246,25 @@ describe('a task’s card', () => {
     expect(screen.queryByText('Recent activity')).toBeNull();
     expect(chats).toEqual([]);
   });
+
+  it('uses stage_name or pipeline_name on CardHead without fetching task detail', async () => {
+    const fetchedUrls: string[] = [];
+    reads = (url) => {
+      fetchedUrls.push(url);
+      return {};
+    };
+    const withStage: InboxItem = { ...ASK, stage_name: 'Review', pipeline_name: 'Engineering' };
+    draw(<CardHead item={withStage} />, null);
+    expect(await screen.findByText('Review')).toBeTruthy();
+    expect(fetchedUrls.some((u) => u.includes('/api/v2/tasks/'))).toBe(false);
+
+    cleanup();
+    fetchedUrls.length = 0;
+    const withPipelineOnly: InboxItem = { ...ASK, pipeline_name: 'Engineering' };
+    draw(<CardHead item={withPipelineOnly} />, null);
+    expect(await screen.findByText('Engineering')).toBeTruthy();
+    expect(fetchedUrls.some((u) => u.includes('/api/v2/tasks/'))).toBe(false);
+  });
 });
 
 describe('answered on the card', () => {
@@ -258,7 +277,7 @@ describe('answered on the card', () => {
     expect(await screen.findByLabelText('decision r2')).toBeTruthy();
     // its bar puts it aside or pushes it back, Approve is the card's; the ↗ beside the title opens the task
     const bar = within(screen.getByRole('toolbar', { name: 'Triage' }));
-    expect(bar.getAllByRole('button').filter((b) => !b.classList.contains('ibx-guide-btn')).map((b) => b.textContent)).toEqual(['Snooze', 'Push back']);
+    expect(bar.getAllByRole('button').filter((b) => !b.classList.contains('ibx-guide-btn')).map((b) => b.textContent)).toEqual(['Snooze', 'Push back', 'Pass']);
     expect(screen.getByRole('link', { name: 'Open task' }).getAttribute('href')).toBe('/task/7');
     fireEvent.click(screen.getByRole('button', { name: 'Approve' }));
     expect(t.held).toEqual(['ask:v1:r2']);
@@ -401,7 +420,7 @@ describe('answered on the card', () => {
     );
     expect(await screen.findByText('Full untruncated ask text for the launch note.')).toBeTruthy();
     const bar = within(screen.getByRole('toolbar', { name: 'Triage' }));
-    fireEvent.click(bar.getByRole('button', { name: 'Move forward' }));
+    fireEvent.click(await bar.findByRole('button', { name: 'Move forward' }));
     await waitFor(() => expect(sent.some((x) => x.url.endsWith('/api/v2/tasks/k1/move'))).toBe(true));
     expect(sent.find((x) => x.url.endsWith('/api/v2/tasks/k1/move'))?.body).toEqual({ to: 'next', why: 'Moved forward from Inbox' });
     await waitFor(() => expect(t.held).toEqual(['ask:v1:r2']));
@@ -453,11 +472,56 @@ describe('answered on the card', () => {
       documents: [{ file_id: 'f1', name: 'Launch note', version: 2 }],
     });
     const bar3 = within(await screen.findByRole('toolbar', { name: 'Triage' }));
-    fireEvent.click(bar3.getByRole('button', { name: 'Move forward' }));
+    fireEvent.click(await bar3.findByRole('button', { name: 'Move forward' }));
     await waitFor(() => expect(sent.some((x) => x.url.endsWith('/api/v2/tasks/k1/move'))).toBe(true));
     expect(sent.find((x) => x.url.endsWith('/api/v2/tasks/k1/move'))?.body).toEqual({ to: 'next' });
     expect(await screen.findByText('Held by rule')).toBeTruthy();
     expect(t3.held).toEqual([]);
+  });
+
+  it('falls back to detail.next when pipelinesQuery succeeds without the task’s pipeline (e.g. retired pipeline)', async () => {
+    reads = (url) => (url.includes('/api/v2/pipelines') ? { pipelines: [] } : {});
+    const ask = { requirement_id: 'r2', line: 'Review retired pipeline doc.', met: false, may: ['ok', 'no'], approval: { file_id: 'f1', version: 2 } };
+    draw(<InboxDeck items={[APPROVAL]} current={APPROVAL} triage={triage()} onStep={() => undefined} />, {
+      id: 'k1',
+      number: 7,
+      status: 'open',
+      can_close: true,
+      pipeline_id: 'retired-pipe',
+      stage_id: 'spec',
+      next: { id: 'qa', name: 'QA' },
+      version: 3,
+      to_leave: [ask],
+      documents: [{ file_id: 'f1', name: 'Doc', version: 2 }],
+    });
+    const bar = within(await screen.findByRole('toolbar', { name: 'Triage' }));
+    expect(await bar.findByRole('button', { name: 'Move forward' })).toBeTruthy();
+  });
+
+  it('unkeyed TriageBar clears per-card busy state even when the write settles after switching to another card and back', async () => {
+    let settleAsk!: (r: Response) => void;
+    answer = () => new Promise<Response>((r) => (settleAsk = r));
+    const t = triage();
+    let setActive: ((next: InboxItem) => void) | null = null;
+    const Host = () => {
+      const [cur, setCur] = useState<InboxItem>(APPROVAL);
+      setActive = setCur;
+      return <InboxDeck items={[APPROVAL, THREAD]} current={cur} triage={t} onStep={() => undefined} />;
+    };
+    draw(<Host />);
+    const pushBtn = await screen.findByRole('button', { name: 'Push back' });
+    fireEvent.click(pushBtn);
+    await waitFor(() => expect(pushBtn.hasAttribute('disabled')).toBe(true));
+
+    // Switch to Card B while Card A's Push back is in flight, then fail Card A.
+    act(() => setActive?.(THREAD));
+    await screen.findByTestId('chat');
+    await act(async () => settleAsk(new Response('{}', { status: 500, headers: { 'Content-Type': 'application/json' } })));
+
+    // Returning to Card A must show Push back enabled (not permanently wedged busy).
+    act(() => setActive?.(APPROVAL));
+    const backBtn = await screen.findByRole('button', { name: 'Push back' });
+    expect(backBtn.hasAttribute('disabled')).toBe(false);
   });
 });
 
@@ -652,5 +716,59 @@ describe('card swiping and action info popovers', () => {
     expect(t.hold).not.toHaveBeenCalled();
     swipeTouch(nextStage, 260, 120);
     expect(t.hold).toHaveBeenCalledWith(THREAD, 'read');
+  });
+
+  it('ignores touches near the right edge (Android back gesture) and mounts a fresh swipe wrapper per card', async () => {
+    const commits = new Commits();
+    const t: Triage = { hold: vi.fn(), release: vi.fn(), commits };
+    const onStep = vi.fn();
+    let setActive: ((next: InboxItem | undefined) => void) | null = null;
+    const Host = () => {
+      const [cur, setCur] = useState<InboxItem | undefined>(MAIL);
+      setActive = setCur;
+      return <InboxDeck items={cur ? [cur] : []} current={cur} triage={t} onStep={onStep} />;
+    };
+    const root = createRootRoute({ component: Host });
+    const router = createRouter({ routeTree: root, history: createMemoryHistory({ initialEntries: ['/inbox'] }) });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <RouterProvider router={router} />
+      </QueryClientProvider>,
+    );
+    const stage = await screen.findByTestId('inbox-card-swipe');
+    const firstSlot = document.querySelector('.ibx-slot');
+    const firstCardWrap = document.querySelector('.ibx-swipe-card');
+    // Touch starting within 20px of the right edge must not trigger a card swipe
+    swipeTouch(stage, window.innerWidth - 5, window.innerWidth - 180);
+    expect(t.hold).not.toHaveBeenCalled();
+    // Switching cards keeps the exact same .ibx-slot (no AskSlot portal remount) while mounting a fresh .ibx-swipe-card
+    act(() => setActive?.(THREAD));
+    await screen.findByTestId('chat');
+    expect(document.querySelector('.ibx-slot')).toBe(firstSlot);
+    expect(document.querySelector('.ibx-swipe-card')).not.toBe(firstCardWrap);
+  });
+
+  it('shows Email|Team switch on items with a linked side chat and Send back on delegate cards', async () => {
+    const mailWithSide: InboxItem = {
+      ...MAIL,
+      side: { thread_id: 'side-1', unread: 2, last_line: 'Looks good', members: ['human:ana'], passed: false },
+    };
+    const onSegmentChange = vi.fn();
+    draw(<InboxCard item={mailWithSide} triage={triage()} segment="source" onSegmentChange={onSegmentChange} />);
+    const teamTab = await screen.findByRole('button', { name: 'Team · 2' });
+    fireEvent.click(teamTab);
+    expect(onSegmentChange).toHaveBeenCalledWith('team');
+    cleanup();
+
+    const delegated: InboxItem = {
+      ...THREAD,
+      passed_from: { owner: 'human:ben', owner_name: 'Ben', waiting: true },
+    };
+    const t = triage();
+    draw(<InboxDeck items={[delegated]} current={delegated} triage={t} onStep={() => undefined} />);
+    expect(await screen.findByText('Passed by Ben')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Send back' }));
+    await waitFor(() => expect(sent.some((x) => x.url.endsWith('/api/v2/inbox/pass/return'))).toBe(true));
+    expect(sent.find((x) => x.url.endsWith('/api/v2/inbox/pass/return'))?.body).toEqual({ thread_id: 'th1' });
   });
 });

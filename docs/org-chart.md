@@ -4,7 +4,7 @@ The team is everyone: humans and bots. A **group** is a sub-team, and groups can
 bot. This page is who is in which group, which bots each group holds, and who each bot is mainly for.
 
 The chart in the app is the **Team** sidebar: each group is a section that opens and closes (its arrow), holding its humans
-and bots, with the groups inside it below them. A group's name opens its team page ([Company](overview.md)). A human or bot with no group sits at the top. The top of the chart is not drawn as
+and bots, with the groups inside it below them. A human or bot with no group sits at the top. The top of the chart is not drawn as
 one more level: the owner, when nobody is above them and they are in no group (else the only human nobody is above), is a
 row of its own, and the groups, then the humans and bots, that report to them sit beside it rather than under it. Any other
 human nobody is above follows as an ordinary row with their reports under them. With no such top person it nests as before. The built-in bots (Agent Ops, the
@@ -75,7 +75,10 @@ choose **Add teammate** from that group's **⋯** menu. The menu also has **Rule
 **Access**. Open seats (`tico seat create`, or a cloud agent's request) show on the chart under their manager with a
 **Recruiting** mark.
 
-Clicking a group's name opens its page and unfolds it; its arrow folds it.
+A group has no page of its own. When a group shows as a row of its own, its arrow unfolds or folds it. On a computer,
+clicking the group's name opens the group's menu; on a phone, tapping the name unfolds or folds the group, and a long
+press on it opens the menu. Clicking a teammate's name opens that teammate; when they have reports, the arrow beside it unfolds or
+folds them.
 
 A group is an id, a name, an optional parent group, and its teammates. A teammate is in one group at a time: putting a human or bot in a
 group takes it out of the one it was in. The `org_groups` section in `registry/people.yaml` seeds the roster.

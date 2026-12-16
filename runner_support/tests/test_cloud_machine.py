@@ -724,3 +724,77 @@ def test_a_failed_move_is_in_the_runner_log_even_when_the_runner_execs_at_once(t
             timeout=60,
         )
     assert "could not move the boot unit" in log.read_text()
+
+
+def marked(etc, release):
+    (etc / "tico").mkdir(exist_ok=True)
+    cm.marker_path(etc).write_text(json.dumps({"user": "user", "root": "/home/user/tico", "release": release}))
+
+
+def boat_release(home, release):
+    with (home / ".bashrc").open("a") as handle:
+        handle.write(f"export TICO_RUNNER_RELEASE={release}\n")
+
+
+def test_the_release_hq_was_asked_for_moves_an_older_image_before_it_enrolls_without_asking_the_hub(
+    machine, monkeypatch
+):
+    hub = Healthz({"release": "0.6.64"})
+    monkeypatch.setattr("urllib.request.urlopen", hub)
+    marked(machine.etc, "0.6.470")
+    m, fake = machine()
+    boat_bashrc(machine.home)
+    boat_release(machine.home, "0.6.490")
+    assert cm.boot(m, {}) == 0
+    (update,) = fake.named("--state-dir")
+    assert update[update.index("--version") + 1] == "0.6.490" and hub.urls == []
+    names = [" ".join(c) for c in fake.calls]
+    assert names.index(" ".join(update)) < next(i for i, c in enumerate(names) if " enroll " in f" {c} ")
+    assert any("on release 0.6.490" in line for line in machine.said)
+
+
+@pytest.mark.parametrize("asked", ["0.6.470", "0.6.469", "0.5.999"])
+def test_an_image_already_on_or_past_the_asked_release_is_not_moved(machine, monkeypatch, asked):
+    hub = Healthz({"release": "0.6.490"})
+    monkeypatch.setattr("urllib.request.urlopen", hub)
+    marked(machine.etc, "0.6.470")
+    m, fake = machine()
+    boat_bashrc(machine.home)
+    boat_release(machine.home, asked)
+    assert cm.boot(m, {}) == 0
+    assert not fake.named("--state-dir") and hub.urls == [] and fake.named("enroll") and fake.named("install")
+
+
+@pytest.mark.parametrize("asked", ["0.6.490-rc.1", "v0.6.490", "main", "0.6.490;reboot", ""])
+def test_an_asked_release_that_is_not_plain_falls_back_to_the_hubs(machine, monkeypatch, asked):
+    monkeypatch.setattr("urllib.request.urlopen", Healthz({"release": "0.6.64"}))
+    marked(machine.etc, "0.6.10")
+    m, fake = machine()
+    boat_bashrc(machine.home)
+    boat_release(machine.home, asked)
+    assert cm.boot(m, {}) == 0
+    (update,) = fake.named("--state-dir")
+    assert update[update.index("--version") + 1] == "0.6.64"
+
+
+@pytest.mark.parametrize("failure", [subprocess.TimeoutExpired(["git"], 600), OSError("no network")])
+def test_an_update_that_cannot_run_still_enrolls_on_the_images_release(machine, failure):
+    marked(machine.etc, "0.6.470")
+    m, fake = machine()
+
+    def run(command, **kw):
+        if "runner_support.release_update" in command:
+            raise failure
+        return fake(command, **kw)
+
+    m.run = run
+    boat_bashrc(machine.home)
+    boat_release(machine.home, "0.6.490")
+    assert cm.boot(m, {}) == 0
+    assert fake.named("enroll") and fake.named("install")
+    assert any("could not move to release 0.6.490" in line for line in machine.said)
+
+
+def test_the_asked_release_is_read_from_the_service_environment_first():
+    assert cm.boot_release({cm.RELEASE: " 0.7.1 "}, []) == "0.7.1"
+    assert cm.boot_release({}, []) == ""

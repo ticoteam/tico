@@ -85,6 +85,8 @@ jobs:
       - id: guard
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          OPS_ISSUES_REPO: ${{ vars.OPS_ISSUES_REPO }}
+          OPS_ISSUES_TOKEN: ${{ secrets.OPS_ISSUES_TOKEN }}
           VALIDATION_RUN: ${{ inputs.validation_run }}
           RELEASE_TRAINS: ${{ vars.RELEASE_TRAINS }}
           RELEASE_NEEDS_PERSON: ${{ vars.RELEASE_NEEDS_PERSON }}
@@ -114,6 +116,8 @@ jobs:
       checks: read      # their checks
     env:
       GITHUB_TOKEN: ${{ github.token }}
+      OPS_ISSUES_REPO: ${{ vars.OPS_ISSUES_REPO }}
+      OPS_ISSUES_TOKEN: ${{ secrets.OPS_ISSUES_TOKEN }}
       CANARY_URL: ${{ vars.CANARY_URL }}
       STABLE_URL: ${{ vars.STABLE_URL }}
       CANARY_UPDATE_KEY: ${{ secrets.CANARY_UPDATE_KEY }}
@@ -140,7 +144,7 @@ jobs:
           auth="$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 -w0)"
           git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" fetch --quiet --no-tags --unshallow origin \
             '+refs/heads/main:refs/remotes/origin/main' '+refs/tags/*:refs/tags/*'
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      # imagetools reads and writes the registry directly: it needs no builder.
       - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
         with:
           registry: ghcr.io
@@ -157,6 +161,6 @@ jobs:
           import os, sys
           sys.path.insert(0, "scripts")
           import release_train as t
-          gh = t.GitHub(os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_TOKEN"])
+          gh = t.GitHub.from_env(os.environ)
           t.report(gh, False, ["The release train job ended before it reported (canceled, timed out or crashed); see the run log."])
           EOF

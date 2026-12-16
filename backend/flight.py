@@ -43,6 +43,7 @@ import traceback
 from pathlib import Path
 
 from fastapi import Request
+from starlette.datastructures import MutableHeaders
 
 from . import api_routing, background, hubdb
 from .deps import Injected
@@ -52,6 +53,11 @@ from .store import Problem
 def _now():
     """The wall clock (epoch seconds): a test replaces this and not time.time for the whole process."""
     return time.time()
+
+
+def _monotonic():
+    """The monotonic clock: a test replaces this and not time.monotonic for the whole process."""
+    return time.monotonic()
 
 
 LOG = logging.getLogger("tico.flight")
@@ -64,6 +70,8 @@ STATEMENT_KEYS = 400  # distinct statement texts kept per request; later new one
 STALL_S = 2.0  # the event loop late by this much is a stall
 STACK_GAP = 60  # every thread's stack with a stall, at most this often
 TICK = 0.25
+DRAIN_TICK = 1.0  # seconds between background sample drains on the default tick (buffer holds 200k samples)
+USAGE_TICK = 1.0  # seconds between routine /proc resource counter reads when no stall is active
 DB_WAIT = 2.0  # seconds the recorder's own database writes wait for the write lock; the file has it all
 PENDING_MAX = 120  # table writes kept for the next try while the lock is busy (about two hours of minutes)
 LONG_HOLD_MS = 5000  # a write transaction holding the lock this long is logged with its route and code site
@@ -449,40 +457,44 @@ def watch(timing, every=0.5):
 
 
 def install_middleware(app, recorder):
-    @app.middleware("http")
-    async def request_timing(request, call_next):
+    app.add_middleware(RequestTiming, recorder=recorder)
+
+
+class RequestTiming:
+    """Pure ASGI middleware: each HTTP request's time, from its arrival until its answer starts (a stream's or a
+    download's body is not the request running), in the answer's Server-Timing header and the app's `timing`, with its
+    SQL time and write-lock wait from `recorder` (None: the flight recorder is off). Anything but HTTP passes untouched."""
+
+    def __init__(self, app, *, recorder):
+        self.app = app
+        self.recorder = recorder
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        request = Request(scope)
+        timing = request.app.state.timing
         started = time.perf_counter()
         request.state.auth_ms = 0.0
-        app.state.timing.begin()
+        timing.begin()
         # This request's SQL time and write-lock wait, added to by the threads it runs on.
-        cost, cost_token = request_started(request.method, request.scope) if recorder is not None else (None, None)
-        route = request.url.path
-        response = None
-        try:
-            response = await call_next(request)
-            found = request.scope.get("route")
-            route = getattr(found, "path", None) or ("static" if not route.startswith("/api") else "unmatched")
-            total = (time.perf_counter() - started) * 1000
-            extra = getattr(request.state, "server_timing", "")
-            response.headers["Server-Timing"] = (
-                f"auth;dur={request.state.auth_ms:.1f}, app;dur={total:.1f}"
-                + (f", sql;dur={cost[0]:.1f}, wait;dur={cost[1]:.1f}" if cost is not None else "")
-                + (", " + extra if extra else "")
-            )
-            return response
-        finally:
-            found = request.scope.get("route")
+        cost, cost_token = request_started(request.method, scope) if self.recorder is not None else (None, None)
+        recorded = False
+
+        def record(headers, status):
+            nonlocal recorded
+            recorded = True
+            found = scope.get("route")
+            path = request.url.path
             key = (
                 request.method
                 + " "
-                + (
-                    getattr(found, "path", None)
-                    or ("static" if not request.url.path.startswith("/api") else "unmatched")
-                )
+                + (getattr(found, "path", None) or ("static" if not path.startswith("/api") else "unmatched"))
             )
             # The recorder's caller kind, status and size; a raised error counts as a 500.
             who = getattr(request.state, "identity", None)
-            size = response.headers.get("content-length") if response is not None else None
+            size = headers.get("content-length") if headers is not None else None
             # Screen long-polls wait for new pixels; retain SQL/lock/processing time, exclude only deliberate sleeps.
             active_ms = max(0, (time.perf_counter() - started) * 1000 - getattr(request.state, "idle_wait_ms", 0))
             if cost is not None and cost[4]:  # a route that names its parts: the sign-in is one of them
@@ -490,17 +502,39 @@ def install_middleware(app, recorder):
                 parts["auth"] = request.state.auth_ms
                 if "before" in parts:
                     parts["before"] = max(0.0, parts["before"] - request.state.auth_ms)
-            app.state.timing.end(
+            timing.end(
                 key,
                 request.state.auth_ms,
                 active_ms,
                 caller_kind(who),
-                response.status_code if response is not None else 500,
+                status,
                 int(size) if size and size.isdigit() else 0,
                 getattr(who, "actor", "") or "",
                 cost,
                 client_of(who),
             )
+
+        async def timed(message):
+            if message["type"] == "http.response.start" and not recorded:
+                total = (time.perf_counter() - started) * 1000
+                extra = getattr(request.state, "server_timing", "")
+                headers = MutableHeaders(scope=message)
+                headers["Server-Timing"] = (
+                    f"auth;dur={request.state.auth_ms:.1f}, app;dur={total:.1f}"
+                    + (f", sql;dur={cost[0]:.1f}, wait;dur={cost[1]:.1f}" if cost is not None else "")
+                    + (", " + extra if extra else "")
+                )
+                record(headers, message["status"])
+                # The request is recorded: what a stream's body runs after this is no longer its cost or its route.
+                _COST.set(None)
+                _ROUTE.set(None)
+            await send(message)
+
+        try:
+            await self.app(scope, receive, timed)
+        finally:
+            if not recorded:
+                record(None, 500)
             if cost_token is not None:
                 request_finished(cost_token)
 
@@ -627,6 +661,8 @@ class Recorder:
         self.samples.append(("l", lag_ms))
 
     def drain(self, now=None):
+        if not self.samples:
+            return
         hour = int((now or time.time()) // 3600 * 3600)
         edges, fingerprints, find = EDGES, self.fingerprints, bisect.bisect_left
         with self.lock:
@@ -1215,6 +1251,7 @@ def start_event(settings, check=True):
         "commit": settings.release_commit,
         "repository": settings.release_repo,
         "python": sys.version.split()[0],
+        "gil": getattr(sys, "_is_gil_enabled", lambda: True)(),  # Python 3.12 always has the GIL
         "sqlite": sqlite3.sqlite_version,
         "dependencies": dependency_hash(),
         "config": whole,
@@ -1227,6 +1264,14 @@ def _event(c, kind, detail, now=None):
     c.execute(
         "INSERT INTO flight_events(created_at,kind,detail) VALUES(?,?,?)",
         (int(now or time.time()), kind, json.dumps(detail, separators=(",", ":"))),
+    )
+
+
+def _update_start_event(c, at, detail):
+    c.execute(
+        "UPDATE flight_events SET detail=? WHERE rowid="
+        "(SELECT rowid FROM flight_events WHERE kind='start' AND created_at=? ORDER BY rowid DESC LIMIT 1)",
+        (json.dumps(detail, separators=(",", ":")), int(at)),
     )
 
 
@@ -1698,16 +1743,58 @@ def worst_drop_minutes(c, since, limit):
 # ---------------------------------------------------------------------------- the database itself
 
 
+def _is_virtual(sql):
+    words = str(sql or "").upper().split()
+    return words[:3] == ["CREATE", "VIRTUAL", "TABLE"]
+
+
+def _segments(low, high):
+    """Non-empty inclusive `[s_i, hi]` rowid segments partitioning `[low, high + 1)` into at most SAMPLE_WINDOWS
+    slices (skipping empty slices when `high == low` or `high - low + 1 < SAMPLE_WINDOWS`)."""
+    span = high - low + 1
+    out = []
+    for i in range(SAMPLE_WINDOWS):
+        s_i = low + (span * i) // SAMPLE_WINDOWS
+        s_next = low + (span * (i + 1)) // SAMPLE_WINDOWS
+        if s_next > s_i:
+            out.append((s_i, s_next - 1))
+    return out
+
+
+def _segment_count(c, q, seg_rows, hi):
+    """Estimated row count inside one `[s_i, hi]` segment: exact when `< SAMPLE_ROWS`, else scaled by local density."""
+    n = len(seg_rows)
+    if n == 0:
+        return 0
+    if n < SAMPLE_ROWS:
+        return n
+    first = seg_rows[0][0]
+    sample_end = seg_rows[-1][0]
+    last_row = c.execute(f"SELECT rowid FROM {q} WHERE rowid <= ? ORDER BY rowid DESC LIMIT 1", (hi,)).fetchone()
+    last = max(sample_end, last_row[0]) if last_row is not None else sample_end
+    return min(last - first + 1, max(SAMPLE_ROWS, round(SAMPLE_ROWS * (last - first + 1) / (sample_end - first + 1))))
+
+
 def _rows(c, table):
-    """About how many rows `table` holds, from its rowid span: exact for a log pruned from its oldest end, a little
-    high for one deleted from the middle. count(*) read every page of a table of millions of rows each hour, for
-    minutes, holding a read snapshot that kept the WAL from resetting. A table without rowids is counted."""
+    """Estimated row count of `table` from per-segment density over SAMPLE_WINDOWS rowid slices: exact when a segment
+    holds fewer than SAMPLE_ROWS rows, and bounded on large tables without scanning every page (which held a read
+    snapshot that kept the WAL from resetting). A table without rowids is counted directly."""
+    q = _quote(table)
     try:
         # One aggregate per SELECT: SQLite answers min() or max() from the b-tree's end only when it is alone.
-        low, high = c.execute(f"SELECT (SELECT min(rowid) FROM {table}), (SELECT max(rowid) FROM {table})").fetchone()
+        low, high = c.execute(f"SELECT (SELECT min(rowid) FROM {q}), (SELECT max(rowid) FROM {q})").fetchone()
     except sqlite3.OperationalError:
-        return c.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
-    return 0 if high is None else high - low + 1
+        return c.execute(f"SELECT count(*) FROM {q}").fetchone()[0]
+    if high is None:
+        return 0
+    total = 0
+    for s_i, hi in _segments(low, high):
+        seg_rows = c.execute(
+            f"SELECT rowid FROM {q} WHERE rowid >= ? AND rowid <= ? ORDER BY rowid LIMIT ?",
+            (s_i, hi, SAMPLE_ROWS),
+        ).fetchall()
+        total += _segment_count(c, q, seg_rows, hi)
+    return total
 
 
 def db_stats(store, sizes=True):
@@ -1721,8 +1808,10 @@ def db_stats(store, sizes=True):
     with store.read() as c:
         page_size = c.execute("PRAGMA page_size").fetchone()[0]
         free = c.execute("PRAGMA freelist_count").fetchone()[0] * page_size
-        objects = c.execute("SELECT name, type, tbl_name FROM sqlite_master WHERE type IN ('table','index')").fetchall()
-    present = {name for name, kind, _ in objects if kind == "table"}
+        objects = c.execute(
+            "SELECT name, type, tbl_name, sql FROM sqlite_master WHERE type IN ('table','index')"
+        ).fetchall()
+    present = {name for name, kind, _, _ in objects if kind == "table"}
     if sizes:
         detail["objects"] = _object_sizes(store, page_size, objects)
     for table, column in BIG.items():
@@ -1740,24 +1829,39 @@ def _quote(name):
     return '"' + name.replace('"', '""') + '"'
 
 
-def _sample(c, table):
-    """`(rows, {column: average bytes})` for `table`: `rows` as `_rows` counts them, and the averages from SAMPLE_WINDOWS
-    runs of SAMPLE_ROWS rows spread over its rowid range. Only the values' lengths are read, never sent anywhere."""
-    cols = [r[1] for r in c.execute(f"PRAGMA table_info({_quote(table)})")]
-    rows = _rows(c, table)
+def _sample(c, table, *, exact=False):
+    """`(rows, {column: average bytes})` for `table`: `rows` from per-segment density over SAMPLE_WINDOWS runs of
+    SAMPLE_ROWS rows spread over its rowid range (or exact `count(*)` for WITHOUT ROWID and virtual-table `_data`
+    shadow tables whose rowids are sparse 64-bit block IDs). Only the values' lengths are read, never sent anywhere."""
     q = _quote(table)
+    cols = [r[1] for r in c.execute(f"PRAGMA table_info({q})")]
     exprs = ", ".join(f"coalesce(length(CAST({_quote(col)} AS BLOB)), 0)" for col in cols)
     sample = []
-    if rows and cols:
+    if exact:
+        rows = c.execute(f"SELECT count(*) FROM {q}").fetchone()[0]
+        if rows and cols:
+            sample = c.execute(f"SELECT {exprs} FROM {q} LIMIT ?", (SAMPLE_ROWS * SAMPLE_WINDOWS,)).fetchall()
+    else:
         try:
             low, high = c.execute(f"SELECT (SELECT min(rowid) FROM {q}), (SELECT max(rowid) FROM {q})").fetchone()
-            for i in range(SAMPLE_WINDOWS):
-                start = low + (high - low) * i // SAMPLE_WINDOWS
-                sample += c.execute(
-                    f"SELECT {exprs} FROM {q} WHERE rowid >= ? ORDER BY rowid LIMIT ?", (start, SAMPLE_ROWS)
-                ).fetchall()
-        except sqlite3.OperationalError:  # a table without rowids: its first rows
-            sample = c.execute(f"SELECT {exprs} FROM {q} LIMIT ?", (SAMPLE_ROWS * SAMPLE_WINDOWS,)).fetchall()
+        except sqlite3.OperationalError:  # a table without rowids: count it and sample its first rows
+            rows = c.execute(f"SELECT count(*) FROM {q}").fetchone()[0]
+            if rows and cols:
+                sample = c.execute(f"SELECT {exprs} FROM {q} LIMIT ?", (SAMPLE_ROWS * SAMPLE_WINDOWS,)).fetchall()
+        else:
+            if high is None:
+                rows = 0
+            else:
+                rows = 0
+                select = f"rowid, {exprs}" if cols else "rowid"
+                for s_i, hi in _segments(low, high):
+                    seg_rows = c.execute(
+                        f"SELECT {select} FROM {q} WHERE rowid >= ? AND rowid <= ? ORDER BY rowid LIMIT ?",
+                        (s_i, hi, SAMPLE_ROWS),
+                    ).fetchall()
+                    rows += _segment_count(c, q, seg_rows, hi)
+                    if cols and seg_rows:
+                        sample.extend(r[1:] for r in seg_rows)
     averages = {col: sum(r[i] for r in sample) / len(sample) if sample else 0.0 for i, col in enumerate(cols)}
     return rows, averages
 
@@ -1766,14 +1870,22 @@ def _object_sizes(store, page_size, objects):
     """Estimated bytes of the 40 largest tables and indexes, `{name: bytes}`. A table is its rows times its record size
     (the column averages from `_sample`, plus a few header bytes per row). An index is its table's rows times its
     columns' averages and a rowid, 8 bytes for an expression. Partial indexes count every row, so they read high.
-    Every object is at least one page, as a b-tree always is. Each table and its indexes are one short read."""
+    Virtual tables are skipped (their shadow tables hold the bytes), and `<vt>_data` shadow tables use exact `count(*)`
+    so 64-bit FTS block IDs never inflate row counts. Every object is at least one page, as a b-tree always is. Each
+    table and its indexes are one short read."""
     sizes = {}
-    tables = [("sqlite_schema", "table", "sqlite_schema")] + [obj for obj in objects if obj[1] == "table"]
-    for name, _, _ in tables:
+    virtual_tables = {obj[0] for obj in objects if obj[1] == "table" and _is_virtual(obj[3] if len(obj) > 3 else "")}
+    exact_tables = {f"{vt}_data" for vt in virtual_tables}
+    tables = [("sqlite_schema", "table", "sqlite_schema", "")] + [
+        obj for obj in objects if obj[1] == "table" and obj[0] not in virtual_tables
+    ]
+    for obj in tables:
+        name = obj[0]
         with store.read() as c:
-            rows, averages = _sample(c, name)
+            rows, averages = _sample(c, name, exact=name in exact_tables)
             sizes[name] = rows * (len(averages) + 3 + sum(averages.values()))
-            for index, kind, table in objects:
+            for idx in objects:
+                index, kind, table = idx[0], idx[1], idx[2]
                 if kind == "index" and table == name:
                     columns = [r[2] for r in c.execute(f"PRAGMA index_info({_quote(index)})")]
                     sizes[index] = rows * (5 + sum(averages.get(col, 8) for col in columns))
@@ -1898,6 +2010,9 @@ def _sweep_web(store, cutoff):
 # ---------------------------------------------------------------------------- the background thread
 
 
+PROVENANCE_DELAY_S = 60  # defer cold-disk code hashing and GitHub provenance check past minute 0
+
+
 class Flight(threading.Thread):
     """Drains the samples, watches for stalls, writes once a minute and sizes the database each hour. Everything goes to
     the flight file first (backend/flight_file.py, its own thread, never waiting); the tables after, each write waiting
@@ -1913,12 +2028,16 @@ class Flight(threading.Thread):
         self.halt = threading.Event()
         self.db_every = 3600
         self.db_next = time.time() + 120  # not on the busy first minutes after a start
+        self.provenance_next: float | None = None
+        self._start_at: int | None = None
+        self._start_event: dict | None = None
         self.folder = folder if folder is not None else flight_file.directory(settings.db_path)
         self.file = flight_file.Writer(self.folder)
         self.usage = flight_file.Usage()
         self.stall_s, self.stack_gap, self.tick_s, self.db_wait = stall_s, stack_gap, tick, db_wait
         self.open_stall = None
         self.last_stacks = float("-inf")
+        self._last_usage = float("-inf")
         self.stalls = 0
         self.db_failed = 0
         self.pending = []  # table writes the lock kept out, oldest first: (minute or None, work)
@@ -1928,7 +2047,7 @@ class Flight(threading.Thread):
         from . import releases
 
         self.file.start()
-        self.recorder.start_drain(self.tick_s)
+        self.recorder.start_drain(DRAIN_TICK if self.tick_s >= TICK else self.tick_s)
         self.file.put(
             {
                 "kind": "start",
@@ -1949,6 +2068,8 @@ class Flight(threading.Thread):
                 if now >= minute + 60:
                     self.flush(minute)
                     minute = int(now // 60 * 60)
+                if self.provenance_next is not None and now >= self.provenance_next:
+                    self.record_provenance()
                 if now >= self.db_next:
                     self.size_db(now)
             except Exception as exc:
@@ -1959,19 +2080,47 @@ class Flight(threading.Thread):
             self.flush(minute)
         self.file.close()
 
-    def record_start(self):
+    def record_start(self, *, check: bool = False):
         try:
-            event = start_event(self.settings)
-            at = _now()  # a write the lock defers keeps the time it happened
+            # Capture the start timestamp before start_event() so cold-disk hashing never skews `start.at`.
+            at = _now()
+            event = start_event(self.settings, check=check)
             self.write_db(lambda c: _event(c, "start", event, at))
+            if not check:
+                self._start_at = int(at)
+                self._start_event = dict(event)
+                self.provenance_next = _now() + PROVENANCE_DELAY_S
         except Exception as exc:
             LOG.warning("Flight recorder start event failed: %s", type(exc).__name__)
 
+    def record_provenance(self):
+        self.provenance_next = None
+        if self._start_at is None or self._start_event is None:
+            return
+        try:
+            version = self._start_event.get("version")
+            if not version:
+                return
+            state = provenance(self.settings, version)
+            if state == self._start_event.get("provenance"):
+                return
+            updated = {**self._start_event, "provenance": state}
+            self._start_event = updated
+            at = self._start_at
+            self.write_db(lambda c: _update_start_event(c, at, updated))
+        except Exception as exc:  # noqa: BLE001 - a provenance check failure must not stop the flight recorder
+            LOG.warning("Flight recorder provenance check failed: %s", type(exc).__name__)
+
     def step(self):
-        self.usage.sample(self.recorder.wait_total)
+        now = _monotonic()
+        beat = self.recorder.beat
+        stalling = self.open_stall is not None or (beat is not None and now - beat >= self.stall_s + 0.5)
+        if not self.usage.ring or stalling or now - self._last_usage >= USAGE_TICK:
+            self.usage.sample(self.recorder.wait_total)
+            self._last_usage = now
         for record in self.recorder.pop_slow():
             self.file.put(record)
-        return self.watch()
+        return self.watch(now=now)
 
     def watch(self, now=None):
         """A stall is the event loop not waking for `stall_s` past its half-second sleep. Each one is a `stall` record

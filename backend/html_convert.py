@@ -1,21 +1,24 @@
 # pyright: strict
 """HTML to plain text and to Markdown, for every server path that reads HTML.
 
-beautifulsoup4 with the lxml parser builds the tree a browser would (a missing </td>, </li> or </p> closes where
-HTML says it does), and markdownify writes the Markdown. markdownify is built on beautifulsoup4, so one tree serves
-both. Text that is never shown (script, style, title and the like) is left out, and neither function runs or fetches
-anything the page names. Every pass over the tree is linear in its size, whatever the page's shape.
+Lexbor (selectolax) builds the tree a browser would, as the HTML standard says (a missing </td>, </li> or </p> closes
+where HTML says it does; a template's contents stay in the template), beautifulsoup4 holds it, and markdownify writes
+the Markdown. markdownify is built on beautifulsoup4, so one tree serves both. Text that is never shown (script, style,
+title and the like) is left out, and neither function runs or fetches anything the page names. Every pass over the
+tree, and the parse, is linear in the page's size, whatever its shape.
 """
 
+import html
+from html.parser import HTMLParser
 import re
 import secrets
 
 from bs4 import BeautifulSoup
 from bs4.element import CData, NavigableString, PageElement, Tag
 from markdownify import MarkdownConverter
+from selectolax.lexbor import LexborHTMLParser, LexborNode
 
-# Not "head": libxml2 leaves an element it does not know (header, nav, main) in an implied head, where a browser shows
-# it. What a real head holds is either here (title, style, script) or has no text (meta, link, base).
+# Not "head": what a real head holds is either here (title, style, script) or has no text (meta, link, base).
 HIDDEN = frozenset(("script", "style", "title", "noscript", "template", "svg", "iframe"))
 BLOCKS = frozenset(
     "address article aside blockquote dd div dl dt figcaption figure footer h1 h2 h3 h4 h5 h6 header hr li main "
@@ -26,10 +29,303 @@ BREAK, LINE = "\x00", "\x01"  # a block edge (runs of them are one line break) a
 ORDINAL = "data-tico-ordinal"  # an ordered list item's number, counted once per list
 
 
+# Lexbor builds the tree as the standard says, and the standard's tree building is quadratic on some shapes: it looks
+# down the open elements at block start tags and end tags, and reopens formatting elements an ancestor's end tag closed.
+# So Lexbor never reads the page itself. The page is tokenized (html.parser, which follows the standard's tokenizer) and
+# written out again balanced: every element closed by its own end tag, innermost first, at most DEPTH levels deep (Blink
+# stops nesting at 512 too), with no comments and no attributes but the ones the converters read. Every "<" in text is
+# escaped, so Lexbor reads exactly these tokens whatever state its tokenizer is in, and it can only close an element
+# sooner than the balanced page does, never later: what it holds open stays within a small multiple of DEPTH, and with no
+# attributes on formatting elements the standard keeps at most three alike to reopen.
+DEPTH = 512
+ATTRIBUTES = {"a": ("href",), "img": ("alt",), "ol": ("start",), "td": ("rowspan",), "th": ("rowspan",)}
+NAME = re.compile(r"[a-z][a-z0-9:._-]*\Z")
+VOID = frozenset(
+    "area base basefont bgsound br col embed frame hr image img input keygen link meta param source track wbr".split()
+)
+UNWRITTEN = frozenset(("html", "head", "body"))  # Lexbor opens these; the first <body> is kept to leave head mode
+RAW = frozenset(
+    ("script", "style", "xmp", "iframe", "noembed", "noframes", "noscript", "textarea", "title", "plaintext")
+)
+DROPPED_TEXT = frozenset(("script", "style", "iframe", "noscript"))  # raw text that is never shown
+AS_TEXT = frozenset(("xmp", "noembed", "noframes", "plaintext"))  # raw text that is shown: written as a span of text
+# Skipped whole when met past DEPTH, so leaving their tags out cannot show what they hide.
+HIDDEN_PAST_DEPTH = frozenset(("script", "style", "title", "noscript", "template", "svg", "iframe"))
+# Elements the standard closes when another opens (or that close their own kind), each with the elements an open one
+# must not be behind to be closed: the scopes of the standard's tree building, near enough. None: only the current one.
+SCOPE = frozenset(("applet", "caption", "html", "table", "td", "th", "marquee", "object", "template"))
+TABLE_SCOPE = frozenset(("html", "table", "template"))
+CELLS, ROWS, SECTIONS = ("td", "th"), ("tr",), ("thead", "tbody", "tfoot")
+HEADINGS = ("h1", "h2", "h3", "h4", "h5", "h6")
+CLOSES: dict[str, tuple[tuple[tuple[str, ...], frozenset[str] | None], ...]] = {
+    name: ((("p",), SCOPE | {"button"}),)
+    for name in "address article aside blockquote center details dialog dir div dl fieldset figcaption figure footer "
+    "form h1 h2 h3 h4 h5 h6 header hgroup hr listing main menu nav ol p plaintext pre search section summary table ul "
+    "xmp li dd dt".split()
+}
+for name in HEADINGS:
+    CLOSES[name] += ((HEADINGS, None),)
+CLOSES["li"] += ((("li",), SCOPE | {"ol", "ul"}),)
+CLOSES["dd"] = CLOSES["dt"] = CLOSES["dd"] + ((("dd", "dt"), SCOPE | {"dl"}),)
+CLOSES["table"] += ((("table",), SCOPE - {"table"}),)
+CLOSES["td"] = CLOSES["th"] = ((CELLS, TABLE_SCOPE),)
+CLOSES["tr"] = ((CELLS, TABLE_SCOPE), (ROWS, TABLE_SCOPE))
+for name in (*SECTIONS, "caption", "colgroup"):
+    CLOSES[name] = ((CELLS, TABLE_SCOPE), (ROWS, TABLE_SCOPE), ((*SECTIONS, "caption", "colgroup"), TABLE_SCOPE))
+CLOSES["option"] = ((("option",), None),)
+CLOSES["optgroup"] = ((("option",), None), (("optgroup",), None))
+CLOSES["rb"] = CLOSES["rtc"] = ((("rb", "rt", "rtc", "rp"), SCOPE | {"ruby"}),)
+CLOSES["rt"] = CLOSES["rp"] = ((("rb", "rt", "rp"), SCOPE | {"ruby", "rtc"}),)
+CLOSES["a"] = ((("a",), SCOPE - {"table"}),)
+for name in ("button", "nobr", "select"):
+    CLOSES[name] = CLOSES.get(name, ()) + (((name,), SCOPE),)
+# Where an end tag looks for its element: the scope the standard checks it in.
+END_SCOPES = {name: TABLE_SCOPE for name in ("table", *CELLS, *ROWS, *SECTIONS, "caption", "colgroup")}
+END_SCOPES |= {"p": SCOPE | {"button"}, "li": SCOPE | {"ol", "ul"}, "template": frozenset()}
+# SVG and MathML, where tags in raw text elements are still tags and "/>" closes any element, the elements in them whose
+# contents are HTML again, and the HTML start tags that end them (as the standard's tree building does).
+FOREIGN = ("svg", "math")
+INTEGRATION = ("foreignobject", "desc", "title", "mi", "mo", "mn", "ms", "mtext", "annotation-xml")
+BREAKOUT = frozenset(
+    "b big blockquote body br center code dd div dl dt em embed h1 h2 h3 h4 h5 h6 head hr i img li listing menu meta "
+    "nobr ol p pre ruby s small span strong strike sub sup table tt u ul var".split()
+)
+TABLE_PARTS = frozenset(("caption", "col", "colgroup", "tbody", "td", "tfoot", "th", "thead", "tr"))
+# A script's text ends at its first </script>, unless an "<!--" opened an escape in which "<script" opened another.
+SCRIPT_TOKENS = re.compile(r"<!--|-->|<(/?)script(?=[\t\n\f\r />])", re.I)
+
+
+class _ScriptEnd:
+    """Where a script's text ends, as the standard's script data states find it: html.parser's cdata mode calls
+    search() as it would a pattern's."""
+
+    @staticmethod
+    def search(text: str, start: int) -> re.Match[str] | None:
+        escaped = double = False
+        at = start
+        while token := SCRIPT_TOKENS.search(text, at):
+            at = token.end()
+            if token[0] == "<!--":
+                escaped = True
+                at = token.start() + 2  # its dashes can end the escape: "<!-->"
+            elif token[0] == "-->":
+                escaped = double = False
+            elif token[1]:
+                if not double:
+                    return token
+                double = False
+            elif escaped:
+                double = True
+        return None
+
+
+class _Balanced(HTMLParser):
+    """The page as balanced HTML for Lexbor (see DEPTH). One pass; each element is opened and closed once, and the
+    elements an end tag or a start tag closes are found from the last open element of each name."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True, scripting=True)
+        self.out: list[str] = []
+        self.names: list[str] = []  # the open elements, as the page names them
+        self.written: list[str] = []  # and as they are written
+        self.open: dict[str, list[int]] = {}  # where each name is open
+        self.dropped: dict[str, int] = {}  # tags left out past DEPTH, so their end tags are left out too
+        self.skipping, self.skipped = "", 0  # a hidden element met past DEPTH, and how deep in it
+        self.skip_foreign: list[str] = []  # foreign roots (<svg>/<math>) opened inside a skipped subtree
+        self.html = True  # whether the last start tag was met in HTML, not in SVG or MathML
+        self.body_seen = False
+
+    def _last(self, names: tuple[str, ...] | frozenset[str]) -> int:
+        last = -1
+        for name in names:
+            if (at := self.open.get(name)) and at[-1] > last:
+                last = at[-1]
+        return last
+
+    def _close(self, at: int) -> None:
+        for name, written in zip(reversed(self.names[at:]), reversed(self.written[at:]), strict=True):
+            self.out.append(f"</{written}>")
+            self.open[name].pop()
+        del self.names[at:], self.written[at:]
+        if len(self.names) < DEPTH:
+            self.dropped.clear()
+
+    def _foreign(self) -> bool:
+        root = self._last(FOREIGN)
+        return root >= 0 and root > self._last(INTEGRATION)
+
+    def set_cdata_mode(self, elem: str, *, escapable: bool = False) -> None:
+        if not self.html:
+            return
+        super().set_cdata_mode(elem, escapable=escapable)
+        if elem == "script":
+            self.interesting = _ScriptEnd()  # ty: ignore[invalid-assignment] - html.parser only calls its search()
+
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        # In HTML, "/>" only closes void elements (and <svg>/<math> roots); in SVG or MathML it closes any element.
+        self._start(tag, attrs, self_closing=True)
+        if tag in RAW and self.html:
+            self.set_cdata_mode(tag, escapable=tag in ("textarea", "title"))
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        self._start(tag, attrs, self_closing=False)
+
+    def _start(self, tag: str, attrs: list[tuple[str, str | None]], *, self_closing: bool) -> None:
+        if self.skipping:
+            if self.skip_foreign and (
+                tag in BREAKOUT or (tag == "font" and {"color", "face", "size"} & {key for key, _ in attrs})
+            ):
+                self.skip_foreign.clear()
+            foreign = self._foreign() or bool(self.skip_foreign)
+            self.html = not foreign
+            closed = self_closing and (foreign or tag in FOREIGN)
+            if not closed and tag in FOREIGN and tag != self.skipping:
+                self.skip_foreign.append(tag)
+            self.skipped += tag == self.skipping and not closed
+            return
+        if (tag in BREAKOUT or (tag == "font" and {"color", "face", "size"} & {key for key, _ in attrs})) and (
+            self._foreign()
+        ):
+            self._close(self._last(FOREIGN))
+        self.html = not self._foreign()
+        closed = self_closing and (not self.html or tag in FOREIGN)
+        if tag == "body" and self.html and not self.body_seen and self._last(("template",)) < 0:
+            self.body_seen = True
+            self.out.append("<body>")
+            return
+        if tag in UNWRITTEN or (tag in TABLE_PARTS and self.html and self._last(("table", "template")) < 0):
+            return  # the standard ignores a table's parts outside a table
+        if self.html:
+            for names, scope in CLOSES.get(tag, ()):
+                at = self._last(names)
+                if at >= 0 and (at == len(self.names) - 1 if scope is None else at > self._last(scope)):
+                    self._close(at)
+        written = "span" if tag in AS_TEXT or not NAME.match(tag) else tag
+        kept: dict[str, str] = {}
+        for key, value in attrs:
+            if key in ATTRIBUTES.get(written, ()) and value and key not in kept:
+                kept[key] = value
+        start = f"<{written}" + "".join(f' {key}="{html.escape(value)}"' for key, value in kept.items())
+        if tag in VOID:
+            self.out.append(start + "/>")
+        elif closed:  # "/>" closes only void and foreign elements, so it is written as an end tag either way
+            self.out.append(f"{start}></{written}>")
+        elif len(self.names) >= DEPTH:
+            if tag in HIDDEN_PAST_DEPTH:
+                self.skipping, self.skipped = tag, 1
+            else:
+                self.dropped[tag] = self.dropped.get(tag, 0) + 1
+            self.out.append(" ")
+        else:
+            self.open.setdefault(tag, []).append(len(self.names))
+            self.names.append(tag)
+            self.written.append(written)
+            self.out.append(start + ">")
+
+    def handle_endtag(self, tag: str) -> None:
+        if self.skipping:
+            if self.skip_foreign and tag in ("br", "p"):
+                self.skip_foreign.clear()
+            elif self.skip_foreign and tag == self.skip_foreign[-1]:
+                self.skip_foreign.pop()
+                return
+            if tag == self.skipping:
+                self.skipped -= 1
+                if not self.skipped:
+                    self.skipping = ""
+                    self.skip_foreign.clear()
+            return
+        if len(self.names) >= DEPTH and self.dropped.get(tag):
+            self.dropped[tag] -= 1
+            self.out.append(" ")
+            return
+        if tag in ("br", "p") and self._foreign():  # these end SVG or MathML as their start tags do
+            self._close(self._last(FOREIGN))
+        at = self._last((tag,))
+        if at >= 0 and at >= self._last(FOREIGN) and self._foreign():  # in SVG or MathML, any open one of that name
+            self._close(at)
+            return
+        if at < 0:
+            if tag in ("p", "br"):  # the standard opens these for a stray end tag
+                self.out.append("<p></p>" if tag == "p" else "<br/>")
+            return
+        if at > self._last(END_SCOPES.get(tag, SCOPE) - {tag}):  # behind a table or a cell, the standard ignores it
+            self._close(at)
+
+    def handle_data(self, data: str) -> None:
+        if not self.skipping and not (self.written and self.written[-1] in DROPPED_TEXT):
+            self.out.append(html.escape(data, quote=False))
+
+    def handle_decl(self, decl: str) -> None:
+        if decl[:7].lower() == "doctype":  # it decides quirks mode, which changes how a table meets a paragraph
+            self.out.append("<!" + decl.replace("<", "").replace(">", "") + ">")
+
+
+def _balanced(source: str) -> str:
+    """`source` balanced for Lexbor (see DEPTH)."""
+    parser = _Balanced()
+    parser.feed(source)
+    parser.close()
+    return "".join(parser.out)
+
+
+# Writing the tree out for beautifulsoup4's parser to read back as the same tree: the attributes the converters read and
+# no other, element names that parser reads as written, and nothing its raw text or text-only modes would read anew.
+EMPTIED = frozenset(("script", "style", "iframe", "noscript", "template", "svg"))  # hidden: an edge, their text gone
+TEXT_ONLY = frozenset(("title", "textarea"))  # their text, escaped
+# What that parser's tree builder never gives children (beautifulsoup4's own list): written without an end tag.
+CHILDLESS = frozenset(
+    "area base basefont bgsound br col command embed frame hr image img input isindex keygen link menuitem meta nextid "
+    "param source spacer track wbr".split()
+)
+
+
+def _written(tree: LexborHTMLParser) -> str:
+    """The tree as HTML that beautifulsoup4's parser reads back as the same tree (comments left out). Written without
+    recursion, so a deeply nested page writes like any other."""
+    out: list[str] = []
+    stack: list[LexborNode | str] = [tree.root] if tree.root else []
+    while stack:
+        node = stack.pop()
+        if isinstance(node, str):
+            out.append(node)
+            continue
+        if node.is_text_node:
+            out.append(html.escape(node.text_content or "", quote=False))
+            continue
+        if not node.is_element_node:
+            continue
+        name = (node.tag or "").lower()
+        children: list[LexborNode] = []
+        child = node.last_child
+        while child is not None:
+            children.append(child)
+            child = child.prev
+        if not NAME.match(name) or (name in CHILDLESS and children):
+            name = "span"
+        attributes = node.attributes if name in ATTRIBUTES else {}
+        kept = "".join(
+            f' {key}="{html.escape(value)}"' for key in ATTRIBUTES.get(name, ()) if (value := attributes.get(key))
+        )
+        out.append(f"<{name}{kept}>")
+        if name in CHILDLESS:
+            continue
+        if name in EMPTIED:
+            out.append(f"</{name}>")
+        elif name in TEXT_ONLY:
+            out.append(f"{html.escape(node.text(), quote=False)}</{name}>")
+        else:
+            stack.append(f"</{name}>")
+            stack.extend(children)
+    return "".join(out)
+
+
 def _soup(source: str) -> tuple[BeautifulSoup, str]:
-    """The tree and the page's <title>. huge_tree lets libxml2 read a text or comment node over 10 MB as one node;
-    without it the parser gives up on the node and shows a comment's contents as text."""
-    soup = BeautifulSoup(source.replace(BREAK, "").replace(LINE, ""), "lxml", huge_tree=True)
+    """The tree and the page's <title>. Lexbor, in C, builds the tree as the HTML standard says from the balanced page
+    (lxml's parser turns the GIL back on in the free-threaded server, and html5lib's takes quadratic time on nested
+    tags); beautifulsoup4's own parser reads back the tree Lexbor built, written out by _written."""
+    tree = LexborHTMLParser(_balanced(source.replace(BREAK, "").replace(LINE, "")))
+    soup = BeautifulSoup(_written(tree), "html.parser")
     return soup, " ".join(soup.title.get_text().split()) if soup.title else ""
 
 

@@ -8,6 +8,7 @@ The app's private key and secrets are encrypted at rest and are never returned b
 written to a log. See docs/github-app.md.
 """
 
+import atexit
 import hashlib
 import json
 import logging
@@ -26,7 +27,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple, cast
 from urllib.parse import quote, urlencode, urlparse
 import sqlite3
-from contextlib import AbstractContextManager
+from contextlib import AbstractContextManager, suppress
 
 import httpx
 import jwt
@@ -374,6 +375,32 @@ def _client(base=API):
             "User-Agent": "Tico-GitHub-App",
         },
     )
+
+
+_CLIENTS_LOCK = threading.Lock()
+_CLIENTS: dict[str, httpx.Client] = {}
+
+
+def _pooled_client(base=API):
+    """Shared keep-alive client per base URL for production (`TRANSPORT is None`), using httpx's default pool limits."""
+    with _CLIENTS_LOCK:
+        client = _CLIENTS.get(base)
+        if client is None or getattr(client, "is_closed", False):
+            client = _client(base)
+            _CLIENTS[base] = client
+        return client
+
+
+def _close_clients():
+    with _CLIENTS_LOCK:
+        clients = list(_CLIENTS.values())
+        _CLIENTS.clear()
+    for client in clients:
+        with suppress(Exception):
+            client.close()
+
+
+atexit.register(_close_clients)
 
 
 def _iso(value):
@@ -1005,6 +1032,8 @@ class GitHubApp:
         if self.settings.rehearsal:
             raise Problem("rehearsal", "GitHub is not contacted from a rehearsal", 409)
         try:
+            if TRANSPORT is None:
+                return _pooled_client(base).request(method, path, **kw)
             with _client(base) as http:
                 return http.request(method, path, **kw)
         except httpx.HTTPError as exc:

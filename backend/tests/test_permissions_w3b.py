@@ -706,14 +706,11 @@ def test_blocker7_tasks_delegation_origin_hidden_from_api_and_guarded_sql(api, a
     match = next(t for t in listed if t["id"] == tid)
     assert "delegation_origin" not in match
 
-    # Guarded SQL hides `tasks.delegation_origin` from both explicit SELECT and SELECT *.
-    explicit_sql = api.post(
-        "/api/v2/sql",
-        json={"sql": f"SELECT delegation_origin FROM tasks WHERE id='{tid}'"},
-        headers=headers("ben-test"),
-    )
-    assert explicit_sql.status_code in (400, 403, 422), explicit_sql.text
-    star_sql = post(api, "sql", {"sql": f"SELECT * FROM tasks WHERE id='{tid}'"}, "ben-test")
+    from backend.tests.helpers.sql import query as sql_query
+
+    # Guarded SQL views hide `tasks.delegation_origin` from both explicit SELECT and SELECT *.
+    sql_query(api, f"SELECT delegation_origin FROM tasks WHERE id='{tid}'", token="ben-test", expected=422)
+    star_sql = sql_query(api, f"SELECT * FROM tasks WHERE id='{tid}'", token="ben-test")
     assert "delegation_origin" not in (star_sql.get("columns") or [])
 
 

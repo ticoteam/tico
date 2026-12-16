@@ -67,7 +67,7 @@ function page(items: InboxItem[], more: Partial<Inbox> = {}): Inbox {
     reset: false,
     section: 'main',
     lane: 'all',
-    counts: { main: items.length, hidden: 0, snoozed: 0, capped: false, lanes: { tasks: 0, threads: items.length, mail: 0 } },
+    counts: { main: items.length, hidden: 0, snoozed: 0, passed: 0, capped: false, lanes: { tasks: 0, threads: items.length, mail: 0 } },
     mail_status: 'unconfigured',
     partial_coverage: false,
     ranked_by: 'rules',
@@ -211,7 +211,7 @@ describe('the Inbox page', () => {
   it('says the rules are paused when Decide is off, and nothing about sorting', async () => {
     answer = page([item(1, 0.5)], { ranked_by: 'rules_off' });
     draw();
-    expect(await screen.findByText(/Your Rules are paused/)).toBeTruthy();
+    expect(await screen.findByText(/Your filters are paused/)).toBeTruthy();
     expect(screen.queryByText('Sorting by your rules')).toBeNull();
   });
 
@@ -248,7 +248,7 @@ describe('the Inbox page', () => {
   });
 
   it('Snoozed, from the ⋯, reads the snoozed section and says so; Hidden’s count says 99+ as the read is capped', async () => {
-    answer = page([item(1, 0.5)], { counts: { main: 99, hidden: 40, snoozed: 3, capped: true, lanes: { tasks: 60, threads: 1, mail: 38 } } });
+    answer = page([item(1, 0.5)], { counts: { main: 99, hidden: 40, snoozed: 3, passed: 2, capped: true, lanes: { tasks: 60, threads: 1, mail: 38 } } });
     draw();
     await screen.findByTestId('card');
     fireEvent.click(screen.getByRole('button', { name: 'More' }));
@@ -383,10 +383,10 @@ describe('the Inbox page', () => {
     draw();
     expect((await screen.findByTestId('card')).textContent).toBe('Thread 1');
     expect(screen.queryByRole('button', { name: 'Refresh' })).toBeNull();
-    const head = document.querySelector('header.ibx-top')!;
+    const head = document.querySelector('header.pk-head')!;
     const kids = [...head.children];
-    expect(kids[0]?.tagName).toBe('H1');
-    expect(kids[1]?.getAttribute('aria-label')).toBe('Inbox rules');
+    expect(kids[0]?.querySelector('h1')?.textContent).toBe('Inbox');
+    expect(kids[1]?.getAttribute('aria-label')).toBe('Inbox filters');
 
     vi.mocked(fetch).mockClear();
     act(() => sheetGot.props?.onSaved?.('saved'));
@@ -409,5 +409,37 @@ describe('the Inbox page', () => {
     expect(await screen.findByText('every thread')).toBeTruthy();
     const urls = vi.mocked(fetch).mock.calls.map(([u]) => String(u instanceof Request ? u.url : u));
     expect(urls.some((u) => u.includes('/api/v2/inbox') || u.includes('/api/v2/mail/'))).toBe(false);
+  });
+
+  it('resets .ibx-main scrollTop to 0 on card change, freezes deck order across normal rereads, and supports Z undo without repeated E nuking cards', async () => {
+    answer = page([item(1, 0.9), item(2, 0.5), item(3, 0.2)]);
+    const client = draw();
+    expect((await screen.findByTestId('card')).textContent).toBe('Thread 1');
+    const scroller = document.querySelector<HTMLElement>('.ibx-main')!;
+    expect(scroller.hasAttribute('data-scroll')).toBe(true);
+    scroller.scrollTop = 420;
+    fireEvent.keyDown(window, { key: 'j' });
+    expect(screen.getByTestId('card').textContent).toBe('Thread 2');
+    expect(scroller.scrollTop).toBe(0);
+
+    // Background reread returns a reshuffled order while scoring is false: deck order stays frozen until Re-sort.
+    answer = page([item(3, 0.95), item(1, 0.5), item(2, 0.1)]);
+    await act(() => client.invalidateQueries({ queryKey: ['inbox'] }));
+    expect(await screen.findByRole('button', { name: 'Re-sort' })).toBeTruthy();
+    expect(screen.getByTestId('card').textContent).toBe('Thread 2');
+    // J still advances to Thread 3 (the original neighbor), not reshuffled out from under the person.
+    fireEvent.keyDown(window, { key: 'j' });
+    expect(screen.getByTestId('card').textContent).toBe('Thread 3');
+    // Clicking Re-sort adopts the server order while keeping the current card.
+    fireEvent.click(screen.getByRole('button', { name: 'Re-sort' }));
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Re-sort' })).toBeNull());
+    expect(screen.getByTestId('card').textContent).toBe('Thread 3');
+
+    // Held E (repeat: true) only triages one card; Z undoes it and brings it right back.
+    fireEvent.keyDown(window, { key: 'e' });
+    fireEvent.keyDown(window, { key: 'e', repeat: true });
+    expect(screen.getByTestId('card').textContent).toBe('Thread 1');
+    fireEvent.keyDown(window, { key: 'z' });
+    expect(screen.getByTestId('card').textContent).toBe('Thread 3');
   });
 });

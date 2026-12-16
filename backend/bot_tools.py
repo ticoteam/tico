@@ -404,22 +404,17 @@ def prime_state(c, bots):
     """Each bot's configuration, computer and pending tool requests, read together for every bot's listing (per 500
     bots, not three reads per bot). Outside a snapshot nothing is kept."""
     from .credentials import prime_granted
-    from .read_cache import cache, prime, prime_rows
+    from .read_cache import cache, configs as cached_configs, prime, prime_rows
 
     if cache(c) is None:
         return
     bots = sorted(set(bots))
     prime_granted(c, ["bot:" + bot for bot in bots])
     agent_subscriptions.prime(c, bots)
+    all_configs = {r["bot"]: r for r in cached_configs(c)}
     for part in H.chunks(bots):
         marks = ",".join("?" * len(part))
-        configs = {
-            r["bot"]: r
-            for r in c.execute(
-                f"SELECT bot,{BS.CONFIG} AS config,repo FROM bot_config bc {BS.JOIN} WHERE bot IN ({marks})", part
-            )
-        }
-        prime(c, STATE_CONFIG_SQL, {(s,): configs.get(s) for s in part})
+        prime(c, STATE_CONFIG_SQL, {(s,): all_configs.get(s) for s in part})
         runners = {
             r["bot"]: r
             for r in c.execute(

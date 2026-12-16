@@ -170,14 +170,15 @@ def test_bot_reads_company_and_manager_plans_shared_with_everyone_but_not_privat
     ).json()["pages"]
     assert [p["file_id"] for p in listed] == [co]
 
-    # SQL sandbox also reads page_links cleanly through trusted visibility callbacks for Company & Manager plans
-    sql_res = api.post(
-        "/api/v2/sql",
-        json={"sql": f"SELECT id FROM bot_files WHERE id IN ('{co}', '{mgr}', '{peer}', '{secret}') ORDER BY id"},
-        headers=headers(scout_tok),
-    )
-    assert sql_res.status_code == 200, sql_res.text
-    assert {r[0] for r in sql_res.json()["rows"]} == {co, mgr}
+    from backend.tests.helpers.sql import query as sql_query
+
+    # Guarded SQL views also read page_links cleanly through trusted visibility callbacks for Company & Manager plans
+    sql_rows = sql_query(
+        api,
+        f"SELECT id FROM bot_files WHERE id IN ('{co}', '{mgr}', '{peer}', '{secret}') ORDER BY id",
+        token=scout_tok,
+    )["rows"]
+    assert {r[0] for r in sql_rows} == {co, mgr}
 
     # Scout's ambient prompt includes Company plan and Manager plan, never private or peer plans
     with api.app.state.store.read() as c:

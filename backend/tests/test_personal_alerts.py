@@ -97,10 +97,11 @@ def test_only_the_person_reads_changes_and_removes_their_phone(api, hq):
     )
     api.delete("/api/v2/alerts/me/phone", headers=headers("ben-test")).raise_for_status()
     assert get(api, "alerts/me")["status"] == "verified"
-    # Unknown SQL tables are refused even to the owner; generic SQL cannot reveal another person's number.
-    response = api.post("/api/v2/sql", json={"sql": "SELECT phone FROM alert_preferences"}, headers=headers("ben-test"))
-    assert response.status_code == 422, response.text
-    assert PHONE not in response.text
+    from backend.tests.helpers.sql import query as sql_query
+
+    # Unknown SQL tables are refused even to the owner; guarded views cannot reveal another person's number.
+    response = sql_query(api, "SELECT phone FROM alert_preferences", token="ben-test", expected=422)
+    assert PHONE not in str(response)
     with api.app.state.store.read() as c:
         assert PHONE not in " ".join(r[0] for r in c.execute("SELECT detail FROM events"))
     for who in (
@@ -322,9 +323,11 @@ def test_private_legal_alert_audit_is_recipient_only_and_keeps_task_provenance(a
         A.legal_mail(c, api.app.state.auth, task["id"], "private-letter")
         alert = c.execute("SELECT id FROM personal_alerts WHERE person_id='ben'").fetchone()[0]
     assert api.app.state.personal_alerts.dispatch(alert)["status"] == "accepted"
+    from backend.tests.helpers.sql import query as sql_query
+
     query = "SELECT actor,detail FROM events WHERE action='alerts.accepted'"
-    assert post(api, "sql", {"sql": query})["rows"] == []
-    mine = post(api, "sql", {"sql": query}, "ben-test")["rows"]
+    assert sql_query(api, query)["rows"] == []
+    mine = sql_query(api, query, token="ben-test")["rows"]
     assert len(mine) == 1 and json.loads(mine[0][1])["task_id"] == task["id"]
     with api.app.state.store.read() as c:
         delegated = Identity("human:ben", "human", "ben@acme.example", task_actor="human:ana")
@@ -336,8 +339,8 @@ def test_private_legal_alert_audit_is_recipient_only_and_keeps_task_provenance(a
     # Even a reader of the task cannot read someone else's alert activity.
     with api.app.state.store.transaction() as c:
         c.execute("UPDATE tasks SET readers=json_array('human:ana') WHERE id=?", (task["id"],))
-    assert post(api, "sql", {"sql": query})["rows"] == []
-    assert post(api, "sql", {"sql": "SELECT id FROM events WHERE action='alerts.verified'"})["rows"] == []
+    assert sql_query(api, query)["rows"] == []
+    assert sql_query(api, "SELECT id FROM events WHERE action='alerts.verified'")["rows"] == []
 
 
 def test_recent_alerts_filter_all_non_test_states_after_task_access_is_revoked(api, hq):

@@ -22,6 +22,16 @@ const NONE: SheetControls = { id: null, state: 'open', peek: false, folded: fals
 export const SheetContext = createContext<SheetControls>(NONE);
 export const useSheet = () => use(SheetContext);
 
+/** Desktop SectionStrip slot: when a section page renders directly under its desktop strip, its head controls can
+    portal onto the strip's right end so the strip serves as the page title bar without repeating an h1 row. */
+export interface StripSlot {
+  host: HTMLElement | null;
+  openLabel: string | undefined;
+  setHost: (el: HTMLElement | null) => void;
+}
+export const StripSlotContext = createContext<StripSlot | null>(null);
+export const useStripSlot = () => use(StripSlotContext);
+
 /* The sheets open in the row now, their ids space-separated (a string, so a reader draws again only when it changes).
    Outside a Frame, and on a phone's cards, none: nothing sits side by side there. */
 export const OpenSheetsContext = createContext('');

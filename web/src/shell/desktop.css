@@ -28,6 +28,10 @@
 /* the small call window: the head at the top moves right past them */
 :root[data-desktop="mac"] .shell-callwin>.pane>header:first-child{border-left:var(--desktop-inset-left) solid transparent}
 
+/* full-screen viewers (files, pages, pictures, task modals): start below the Mac traffic lights and title bar */
+:root[data-desktop="mac"]:not([data-layout="cards"]) .vw-viewport{padding-top:calc(max(var(--s-4),var(--desktop-inset-top) + var(--s-2)))}
+:root[data-desktop="mac"][data-layout="cards"] .vw{padding-top:calc(max(env(safe-area-inset-top),var(--desktop-inset-top)))}
+
 /* the small call window (/call/<id>?window=1): the call page alone, the whole window */
 .shell-callwin{height:100dvh;display:flex;background:var(--ground)}
 .shell-callwin>.pane{flex:1;min-width:0;border-radius:0;box-shadow:none}

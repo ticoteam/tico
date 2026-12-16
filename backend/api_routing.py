@@ -3,8 +3,9 @@
 
 `TicoRoute` is what `install_route_class` used to build per app as a closure (backend/names.py). Each route:
 
-- answers its handler's dicts and lists as orjson (backend/fast_json.py), while `route.endpoint` stays the handler;
-- adds display names to a stable v2 JSON answer (names.display_names) and renames `attempt_id` to `run_id`
+- answers its handler's dicts and lists as JSON off the event loop (backend/fast_json.py), while `route.endpoint` stays the handler;
+- adds display names to a stable v2 JSON answer, to a handler's dict or list before its one encoding (names.encoder)
+  and to a JSONResponse it made from its bytes (names.display_names), and renames `attempt_id` to `run_id`
   (names.run_names);
 - shares one person's identical reads (backend/shared_reads.py) and compresses the answer (backend/json_response.py);
 - carries what the request guard (backend/request_guard.py) reads of it, declared on its handler with `guarded`: a
@@ -24,6 +25,7 @@ routes. `include` adds each route to the app itself, as `@app.get` did.
 Not backend/routing.py: that module decides which person takes routed work.
 """
 
+import copy
 import inspect
 import operator
 from collections.abc import Callable
@@ -32,7 +34,7 @@ from typing import Any, Literal, TypeVar, cast
 
 from fastapi import APIRouter, FastAPI, Request
 from fastapi.datastructures import DefaultPlaceholder
-from fastapi.routing import APIRoute
+from fastapi.routing import APIRoute, request_response
 from starlette.responses import Response
 
 from . import fast_json as _fast_json
@@ -121,7 +123,7 @@ def guarded(
 
 class TicoRoute(APIRoute):
     def __init__(self, path: str, endpoint: Callable[..., Any], **options: Any) -> None:
-        # FastAPI calls the handler it was given; the JSON it answers is encoded by orjson (backend/fast_json.py).
+        # FastAPI calls the handler it was given; the JSON it answers is encoded by backend/fast_json.py.
         # `endpoint` stays the handler itself, for the callers that read its dicts.
         plain = isinstance(options.get("response_class", DefaultPlaceholder(None)), DefaultPlaceholder)
         # What the route was declared with, unresolved: `include` declares it again on the app with these, so an
@@ -143,7 +145,13 @@ class TicoRoute(APIRoute):
             store = getattr(request.app.state, "store", None)
 
             async def answer() -> Response:
-                response = await handler(request)
+                # A handler's dict or list gets its display names as it is encoded (names.encoder); a JSONResponse
+                # the handler made itself gets them from its bytes (names.display_names).
+                encoding = fast_json.ENCODE.set(names.encoder(store, request) if store is not None else None)
+                try:
+                    response = await handler(request)
+                finally:
+                    fast_json.ENCODE.reset(encoding)
                 if store is not None:
                     response = await names.display_names(store, request, response)
                 return names.run_names(request, response)
@@ -160,7 +168,7 @@ class TicoRoute(APIRoute):
 
 def router(**options: Any) -> APIRouter:
     """An APIRouter whose routes are TicoRoutes. A route class that is not one is refused: its routes would answer
-    without display names, run names, shared reads or orjson."""
+    without display names, run names, shared reads or fast_json."""
     route_class = options.pop("route_class", TicoRoute)
     if not (isinstance(route_class, type) and issubclass(route_class, TicoRoute)):
         raise TypeError(f"A Tico router's routes are TicoRoutes, not {route_class!r}")
@@ -174,6 +182,48 @@ LIFECYCLE = (
     "A Tico router has no lifespan, on_startup or on_shutdown: include() adds only its routes. "
     "Background work goes in the app's lifespan workers (backend/lifespan_workers.py)"
 )
+
+
+def _same_default(a: Any, b: Any) -> bool:
+    """True when two FastAPI router options (DefaultPlaceholder or concrete value) resolve to the same value."""
+    va = a.value if isinstance(a, DefaultPlaceholder) else a
+    vb = b.value if isinstance(b, DefaultPlaceholder) else b
+    return bool(va == vb)
+
+
+def _can_clone(app: FastAPI, made: APIRouter) -> bool:
+    """True when `app.router` adds no route-level overrides over `made`, so each compiled TicoRoute can be shallow-cloned
+    instead of rebuilding its Dependant, Pydantic TypeAdapters and compiled path regex a second time."""
+    target = app.router
+    return (
+        not target.prefix
+        and not target.dependencies
+        and not target.responses
+        and not target.tags
+        and not target.callbacks
+        and target.deprecated is None
+        and target.include_in_schema is True
+        and _same_default(target.default_response_class, made.default_response_class)
+        and _same_default(target.generate_unique_id_function, made.generate_unique_id_function)
+        and _same_default(target.strict_content_type, made.strict_content_type)
+    )
+
+
+def _clone_route(route: TicoRoute, app: FastAPI) -> TicoRoute:
+    """A fresh TicoRoute for `app` reusing `route`'s stateless compiled Dependant, TypeAdapters and path regex.
+    Top-level mutable containers are copied and `app` is bound as `dependency_overrides_provider`."""
+    cloned = copy.copy(route)
+    cloned.tags = list(route.tags)
+    cloned.dependencies = list(route.dependencies)
+    cloned.responses = dict(route.responses)
+    cloned.methods = set(route.methods) if route.methods is not None else None
+    cloned.callbacks = list(route.callbacks) if route.callbacks else route.callbacks
+    cloned.openapi_extra = dict(route.openapi_extra) if route.openapi_extra is not None else None
+    cloned.declared = dict(route.declared)
+    cloned.param_convertors = dict(route.param_convertors)
+    cloned.dependency_overrides_provider = app.router.dependency_overrides_provider
+    cloned.app = request_response(cloned.get_route_handler())
+    return cloned
 
 
 def include(app: FastAPI, made: APIRouter) -> None:
@@ -197,8 +247,15 @@ def include(app: FastAPI, made: APIRouter) -> None:
             if key in seen:
                 raise ValueError(f"{key!r} is declared twice: the app or this router already has it")
             seen.add(key)
-    for route in adding:
-        app.router.add_api_route(route.path, route.endpoint, route_class_override=type(route), **route.declared)
+    if _can_clone(app, made):
+        for route in adding:
+            app.router.routes.append(_clone_route(route, app))
+        mark = getattr(app.router, "_mark_routes_changed", None)
+        if callable(mark):
+            mark()
+    else:
+        for route in adding:
+            app.router.add_api_route(route.path, route.endpoint, route_class_override=type(route), **route.declared)
     known.update(app.routes, seen)
     if getattr(app.state, "stable_path", None) is not None:
         app.state.stable_path = None  # built again on next use, with these routes (openapi_v2.stable_path)

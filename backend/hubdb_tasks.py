@@ -198,12 +198,14 @@ _BARE_DOMAIN_URL = re.compile(
     rf"|{_HOST_LABEL}\.[A-Za-z]{{2,63}}(?::\d{{1,5}}(?:/\S*)?|/\S*))$"
 )
 _BOT_COLLAB_LINK_KINDS = frozenset({"url", "doc", "issue"})
-SCALAR_METADATA_FIELDS = frozenset({"due", "labels", "rank", "goal_id", "entity", "entity_id", "size", "clear_size"})
+SCALAR_METADATA_FIELDS = frozenset(
+    {"due", "labels_add", "labels_remove", "rank", "goal_id", "entity", "entity_id", "size", "clear_size"}
+)
 
 
 def is_scalar_metadata_update(fields: Any) -> bool:
-    """True when an update changes only low-risk metadata (due, labels, rank, goal/entity, size) without requiring
-    a seen_version match; note that `labels` replaces the task's tag set (last-writer-wins)."""
+    """True when an update changes only low-risk metadata (due, labels_add/labels_remove, rank, goal/entity, size)
+    without requiring a seen_version match; full-list `labels` replacement still enforces seen_version."""
     return set(fields) <= SCALAR_METADATA_FIELDS
 
 
@@ -2299,6 +2301,8 @@ def task_update(
     seen_version: Any = None,
     human_role: Any = None,
     entity_id: Any = None,
+    labels_add: Any = None,
+    labels_remove: Any = None,
 ) -> Any:
     """Edit a task's fields: title, due date, note, labels, lane, rank, goal, the Contacts entity it is for
     (`entity_id`, "" for none; the caller resolved it as one the editor sees), number, privacy, roles, size, its
@@ -2320,6 +2324,8 @@ def task_update(
     H = _H()
     if status is not None and status not in ("open", "done", "closed"):
         raise ValueError(f"a task is open, done or closed, not {status!r}: move it with task_move")
+    if labels is not None and (labels_add is not None or labels_remove is not None):
+        raise ValueError("send either labels or labels_add/labels_remove, not both")
     H._writer(conn, actor, task_id=task_id)
     row = H.task(conn, task_id)
     if not row:
@@ -2331,6 +2337,8 @@ def task_update(
             ("title", title),
             ("note", note),
             ("labels", labels),
+            ("labels_add", labels_add),
+            ("labels_remove", labels_remove),
             ("due", due),
             ("rank", rank),
             ("goal_id", goal_id),
@@ -2357,6 +2365,15 @@ def task_update(
         and int(seen_version) != int(row.get("version") or 0)
     ):
         H.refuse(conn, actor, "task_changed", "The task changed since you looked. Read it again.", task=task_id)
+    if labels_add is not None or labels_remove is not None:
+        drop = set(H._labels(labels_remove or ()))
+        merged = [x for x in H.task_labels(row) if x not in drop]
+        for tag in H._labels(labels_add or ()):
+            if tag not in merged:
+                merged.append(tag)
+        if len(merged) > 20:
+            H.refuse(conn, actor, "kind", "A task can have at most 20 labels", task=task_id)
+        labels = merged
     if private is not None and bool(private) != H.task_private(conn, row):
         if private and not H.task_participant(conn, actor, row):
             H.refuse(conn, actor, "private", "Only the requester, assignee or their managers can change task privacy")

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type DragEvent, type KeyboardEvent } from 'react';
+import { createContext, use, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type DragEvent, type KeyboardEvent } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { directoryQuery, type Actor } from '@/data';
 import { Avatar } from '@/kit/Avatar';
@@ -11,6 +11,9 @@ import { toast } from '@/kit/Toast';
 import { isComposing } from '@/lib/keyboard';
 import { readPref, writePref } from '@/prefs';
 import { mentionAt, mentionMatches, mentionText } from './mentions';
+
+/** A switcher can keep files for the lifetime of its sheet. Never persist them to storage. */
+export const AttachmentDrafts = createContext<Map<string, File[]> | null>(null);
 
 const DRAFT_KEEP_MS = 30 * 86_400_000;
 const PASTE_ATTACH_BYTES = 32 * 1024;
@@ -127,8 +130,8 @@ export interface ComposerProps {
   /** An optimistic send returns nothing. A send without a pending row resolves to whether it accepted the draft. */
   onSend: (text: string, files: File[]) => void | Promise<boolean>;
   /** Words to put in the box (a failed message taken back, a starter); a new object each time. `blank`: only into an
-      empty box, never over words typed there. The box takes the focus, its caret after them. */
-  fill?: { text: string; blank?: boolean } | null;
+      empty box, never over words typed there. `focus`: false to update without moving focus. */
+  fill?: { text: string; blank?: boolean; focus?: boolean } | null;
   /** The box's words in place of "Message <to>" ("Reply to Sam Lee"). */
   label?: string;
   /** false: no files (a mail reply attaches none). */
@@ -159,9 +162,25 @@ const allActors = (d: { actors: Actor[] }) => d.actors;
     people and agents the viewer may see: arrows move, Enter or Tab picks, Escape closes. */
 export function Composer({ id, me, to, onSend, fill, label: own, attach = true, needsText = false, canSend = true, mentions = true, mentionFirst = NOBODY, mentionOnly, chip, onText, hidden = false }: ComposerProps) {
   const cards = useCards();
-  const [text, setText] = useState(() => readDraft(me, id));
-  const [files, setFiles] = useState<File[]>([]);
-  const [sending, setSending] = useState(false);
+  const [text, setText] = useState(() => {
+    const saved = readDraft(me, id);
+    return fill && (!fill.blank || !saved.trim()) ? fill.text : saved;
+  });
+  const attachments = use(AttachmentDrafts);
+  const key = draftKey(me, id);
+  const [files, setFiles] = useState<File[]>(() => attachments?.get(key) ?? []);
+  useLayoutEffect(() => {
+    if (!attachments) return;
+    if (files.length) attachments.set(key, files);
+    else attachments.delete(key);
+  }, [attachments, key, files]);
+  const convKey = `${me}:${id}`;
+  const [sendingKeys, setSendingKeys] = useState<ReadonlySet<string>>(() => new Set());
+  const sending = sendingKeys.has(convKey);
+  const activeConvRef = useRef(convKey);
+  useLayoutEffect(() => {
+    activeConvRef.current = convKey;
+  }, [convKey]);
   const box = useRef<HTMLTextAreaElement>(null);
   const inlinePaste = useRef(false);
   // The app's one offline bar stands right above the box while it is typed in (kit/OfflineBar): this box names its slot
@@ -202,9 +221,9 @@ export function Composer({ id, me, to, onSend, fill, label: own, attach = true, 
     placeAt.current = null;
   });
 
-  // Words put in the box: it takes the focus, the caret after them.
+  // Words put in the box: it takes the focus, the caret after them (unless the caller asked not to move focus).
   useLayoutEffect(() => {
-    if (!filled || !box.current) return;
+    if (!filled || !box.current || filled.focus === false) return;
     const end = box.current.value.length;
     box.current.focus();
     box.current.setSelectionRange(end, end);
@@ -230,17 +249,20 @@ export function Composer({ id, me, to, onSend, fill, label: own, attach = true, 
     return true;
   };
   // Another conversation in the same box: its own draft.
-  if (shownFor !== `${me}:${id}`) {
+  const switched = shownFor !== `${me}:${id}`;
+  const baseText = switched ? readDraft(me, id) : text;
+  if (switched) {
     setShownFor(`${me}:${id}`);
-    setText(readDraft(me, id));
-    setFiles([]);
+    setText(baseText);
+    setFiles(attachments?.get(key) ?? []);
     forget();
   }
   if (fill !== filled) {
     setFilled(fill);
     if (fill) {
-      if (!fill.blank || !text.trim()) {
+      if (!fill.blank || !baseText.trim()) {
         setText(fill.text);
+        if (!fill.blank) writeDraft(me, id, fill.text);
         forget();
       }
     }
@@ -265,14 +287,29 @@ export function Composer({ id, me, to, onSend, fill, label: own, attach = true, 
       box.current?.focus();
       return;
     }
-    setSending(true);
-    void accepted.then((ok) => {
-      if (ok) {
-        clear();
-        if (readDraft(me, id) === text) writeDraft(me, id, '');
-      }
-      setSending(false);
-    }, () => setSending(false));
+    const sentKey = convKey;
+    const sentMe = me;
+    const sentId = id;
+    const sentText = text;
+    setSendingKeys((prev) => new Set(prev).add(sentKey));
+    const finish = () => {
+      setSendingKeys((prev) => {
+        if (!prev.has(sentKey)) return prev;
+        const next = new Set(prev);
+        next.delete(sentKey);
+        return next;
+      });
+    };
+    void accepted.then(
+      (ok) => {
+        if (ok) {
+          if (readDraft(sentMe, sentId) === sentText) writeDraft(sentMe, sentId, '');
+          if (activeConvRef.current === sentKey) clear();
+        }
+        finish();
+      },
+      () => finish(),
+    );
   };
 
   const type = (next: string, at: number | null) => {

@@ -12,7 +12,7 @@ tico db warehouse --query revenue-by-month --param start=2026-01-01 --param end=
 tico db atlas find orders '{"status": "paid"}' --limit 20        # MongoDB: see "MongoDB Atlas" below
 ```
 
-(`tico sql` is a different thing: read-only SQL over Tico's own database, [hub-sql.md](hub-sql.md).)
+(For Tico's own records, use typed endpoints such as `tico task list`, `tico pipeline events`, and `tico stats weekly`.)
 
 ## Where it runs, and why
 

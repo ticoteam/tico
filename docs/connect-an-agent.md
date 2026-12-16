@@ -226,8 +226,8 @@ The token's **Last used** in the dialog moves on the first call.
 
 ## Tool naming
 
-Most MCP tools use `tico_<thing>_<action>`. Four established helpers keep their short names:
-`tico_whoami` (identity), `tico_sql` (read-only query), `tico_classify` (Decision questions) and `tico_brief` (build a brief).
+Most MCP tools use `tico_<thing>_<action>`. Three established helpers keep their short names:
+`tico_whoami` (identity), `tico_classify` (Decision questions) and `tico_brief` (build a brief).
 
 ## Task pipelines
 

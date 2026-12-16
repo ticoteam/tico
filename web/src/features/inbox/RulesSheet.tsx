@@ -130,7 +130,7 @@ export function RulesSheet({
       setDraft(parseRules(saved.rules));
       onOpenChange(false);
       if (onSaved) onSaved(kind);
-      else toast({ text: kind === 'reverted' ? 'Previous rules back' : 'Rules saved' });
+      else toast({ text: kind === 'reverted' ? 'Previous filters back' : 'Filters saved' });
     } catch (e) {
       toast(refusalFor(e, "Couldn't save your rules"));
     } finally {
@@ -149,8 +149,8 @@ export function RulesSheet({
     <Dialog
       open={open}
       onOpenChange={onOpenChange}
-      title="Inbox rules"
-      description="Say what to prioritize, deprioritize, or hide in your Inbox. Hidden items stay in Hidden."
+      title="Inbox filters"
+      description="Say what to prioritize, deprioritize, or hide. High-confidence hidden emails may be archived in Gmail and hidden threads marked done; tasks stay open. Revert restores rule text only."
       actions={
         <>
           {canRevert && (

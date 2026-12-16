@@ -227,4 +227,4 @@ def test_the_taught_label_line_is_sent(line, tmp_path, monkeypatch):
     monkeypatch.setattr(remotecli, "Client", Recorder)
     with contextlib.redirect_stdout(io.StringIO()):
         assert hubcli.main(line) == 0
-    assert sent and sent[0][0] == "tasks/T1" and sent[0][1]["version"] == 1
+    assert sent and sent[0][0] == "tasks/T1" and "labels_add" in sent[0][1]

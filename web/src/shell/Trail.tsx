@@ -54,6 +54,9 @@ export function trailOf(path: string, n: TrailNames): TrailPart[] {
   switch (top) {
     case undefined:
       break;
+    case 'fleet':
+      add('Home');
+      break;
     case 'call':
       // a call is reached from the calendar (its meetings) and goes back there when it ends. Its title is always its
       // own last part, even one that reads like a part above it; before it has loaded it is still a call.
@@ -72,13 +75,28 @@ export function trailOf(path: string, n: TrailNames): TrailPart[] {
       add('Inbox', '/inbox');
       break;
     case 'company':
+      // routines and listening live in the Automations section of the desk
+      if (a === 'routines' || a === 'listening') {
+        add('Automations', '/company/routines');
+        add(words(a), at('company', a));
+        break;
+      }
       add('Company', '/company');
       if (a) add(words(a), at('company', a));
       // Risk's disputes is a page under it; other company pages' second part is a tab
       if (a === 'risk' && b) add(words(b), at('company', a, b));
       break;
     case 'library':
+      if (a === 'contacts') {
+        add('Company', '/company');
+        add('Contacts', '/library/contacts');
+        break;
+      }
       add('Library', '/library');
+      if (a === 'tools') {
+        add('Apps', '/library/tools');
+        break;
+      }
       if (a) add(LIBRARY.has(a) ? words(a) : 'Docs', at('library', LIBRARY.has(a) ? a : 'docs'));
       break;
     case 'team':
@@ -86,19 +104,23 @@ export function trailOf(path: string, n: TrailNames): TrailPart[] {
       if (a) add(n.who ?? '', at('team', a));
       break;
     case 'threads':
-      add('Threads', '/threads');
+      // /threads itself redirects to the Inbox, which lists every thread
+      add('Inbox', '/inbox');
       if (a && THREADS.has(a)) add(words(a), at('threads', a));
       break;
     case 'alignment':
       add('Alignment', '/alignment');
       break;
     case 'improve':
+      add('Alignment', '/alignment');
       add('Suggestions', '/improve');
       break;
     case 'permissions':
+      add('Alignment', '/alignment');
       add('Access & Budgets', '/permissions');
       break;
     case 'rules':
+      add('Alignment', '/alignment');
       add('Rules', '/rules');
       if (a === 'links') add('Links', '/rules/links');
       break;

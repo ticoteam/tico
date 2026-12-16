@@ -1,5 +1,5 @@
 import { useInfiniteQuery, useQuery, type QueryClient } from '@tanstack/react-query';
-import { CatchBoundary, Outlet, createRootRouteWithContext, useLocation, useRouter, useRouterState } from '@tanstack/react-router';
+import { CatchBoundary, Outlet, createRootRouteWithContext, useLocation, useMatch, useRouter, useRouterState } from '@tanstack/react-router';
 import { Suspense, useEffect, useEffectEvent, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { ActionsRoot, run } from '@/actions';
@@ -22,6 +22,7 @@ import {
   useActor,
   useDirectory,
   useDirectoryShape,
+  useIdentities,
   useHeldCount,
   useInitialReleaseRefresh,
   useWorking,
@@ -37,22 +38,21 @@ import { TaskModal } from '@/features/task/exports';
 import { flowCountQuery, flowQuery, pipelinesQuery, useFlowCountRefresh, useFlowListLive } from '@/features/tasks/routing';
 import { teammateAccessQuery, validateTeamSearch, whoHref } from '@/features/team/routing';
 import { ChatSheet, MessagePick } from '@/features/threads/exports';
-import { isDm, othersOf, threadListQuery } from '@/features/threads/routing';
+import { isDm, othersOf, threadListQuery, threadQuery } from '@/features/threads/routing';
 import { countText, inboxCountQuery } from '@/features/inbox/routing';
-import { Avatar } from '@/kit/Avatar';
+import { Avatar, Faces } from '@/kit/Avatar';
 import { Button } from '@/kit/Button';
 import { Icon } from '@/kit/Icon';
 import { Dialog } from '@/kit/Dialog';
 import { MenuItem } from '@/kit/Menu';
 import { OfflineBar, useOfflineSlot } from '@/kit/OfflineBar';
 import { Placeholder } from '@/kit/placeholder/Placeholder';
-import { Segmented } from '@/kit/Segmented';
 import { Toasts, toast } from '@/kit/Toast';
 import { lazyRetry } from '@/kit/lazyRetry';
 import { readAgainFailed, startLive, useLiveStatus } from '@/live';
 import { useMotionRoot } from '@/motion';
 import { PanelHost, usePagePanelOpen } from '@/pagekinds';
-import { THEME_KEY, usePref, useTheme, type Theme } from '@/prefs';
+import { useShownThread, useTheme } from '@/prefs';
 import { openSearch } from '@/search';
 import {
   DeskRail,
@@ -91,10 +91,11 @@ import {
   type OrgNode,
   type TrailPart,
 } from '@/shell';
+import { noteTeammate } from '@/shell/desk/Team';
 import { closedPanel } from '@/shell/panelSearch';
 import { usePhoneCards } from '@/shell/phone';
-import { PageIntro, TicoDock, TicoSheet, useTicoPower } from '@/tico';
-import { dot } from '@/tico/dot';
+import { PageIntro, TicoDock, TicoSheet, useThreadPings, useTicoPower } from '@/tico';
+import { Dot, dot } from '@/tico/dot';
 import { pageName, usePageName } from '@/tico/pageName';
 import { chatAddress, closeTask, hasOpenModal, isComposing, notePlace, OPEN_MODAL_SELECTOR, openOf, pageSearch, watchKeyboard } from '@/lib';
 
@@ -297,6 +298,12 @@ function App() {
   // Tico support is never the second chat: it floats over the frame (SupportPop), so the frame's chat is any other
   const second = at.chat === SUPPORT_CHAT ? undefined : at.chat;
   const arrangement = arrangementFor(at.path, second ? { chat: second } : {}, isActor);
+  // a teammate opened, on a phone too, rises in the rail's Recent list and the phone's sheet of threads; the address is
+  // read as the desk reads it (Desk.tsx), so both note the same key
+  const matePath = arrangement === 'agent' ? at.path.replace(/^\/next(?=\/|$)/, '') || '/' : '';
+  useEffect(() => {
+    if (matePath) noteTeammate(matePath);
+  }, [matePath]);
   // An agent's page opens on its chat (paradigms P12), unless the address asks for a part of the page (`?tab=`).
   const isAgent = useDirectory((d) => (who ? d.byId[who]?.kind === 'agent' : false));
   const mateName = useDirectory((d) => (who ? (d.byId[who] ?? d.byId[`human:${who}`])?.name : undefined)) ?? who;
@@ -383,7 +390,9 @@ function App() {
   const callChat = arrangement === 'page' && !chat && isCallActive(callNow) ? (callNow.chat ?? null) : null;
   if (callChat) chat = <SecondChat chat={callChat} />;
   // On a phone: whose face the Agent icon shows (the page owner's comes with the bar)
-  const chatWho = arrangement === 'agent' ? who : second ? bare(second) : callChat ? bare(callChat) : undefined;
+  const activeChat = arrangement === 'agent' ? undefined : second ?? callChat;
+  const chatWho = activeChat ? bare(activeChat) : who;
+  const thread = useMatch({ from: '/threads/$thread', shouldThrow: false, select: (m) => m.params.thread });
   // Every company page's owner, in the Agent bar beside it (master plan P5): the viewer's own DM with them.
   const place = pageAt(at.path, `?watch=${encodeURIComponent(at.watch ?? '')}`);
   // the phone's card is set again on any change of the page's address (path and search; a task opened over it is not
@@ -417,7 +426,13 @@ function App() {
         </Later>
         <Frame
           arrangement={callChat || barShown ? 'chat' : arrangement}
-          tico={<TicoSheet />}
+          tico={
+            <MateLive.Provider value={useWorking}>
+              <MateRecent value={useDmRecency}>
+                <TicoSheet />
+              </MateRecent>
+            </MateLive.Provider>
+          }
           menu={<AppMenu note={note} />}
           desk={{
             dock: <TicoDock />,
@@ -455,7 +470,12 @@ function App() {
           side={side}
           panel={panel ? <PanelHost /> : undefined}
           trail={trail}
-          marks={{ inbox: <InboxCount />, chat: <ChatFace id={chatWho} /> }}
+          marks={{
+            inbox: <InboxCount />,
+            chat: activeChat?.startsWith('thread:') ? <ThreadMark id={chatWho} /> : <ChatFace id={chatWho} />,
+            thread: thread ? <ThreadMark id={thread} /> : undefined,
+            tico: <TicoMark />,
+          }}
           onSearch={() => openSearch()}
           inbox={at.path === '/inbox'}
           titleBar={<AppTitleBar />}
@@ -800,17 +820,8 @@ function CompanyRows({ name, all }: { name: string; all: Company[] | null }) {
   );
 }
 
-const THEMES = [
-  { value: 'dark', label: 'Dark', icon: 'moon' },
-  { value: 'light', label: 'Light', icon: 'sun' },
-  { value: 'system', label: 'Auto', icon: 'auto' },
-] as const;
-
-/* The pick's bottom half (concept D, Nov 23): you, then Sign out last. Your row opens Settings' Account section, your
-   own settings; the theme sits on its right as three icons. Your page is no row here: the Team list reaches it. Every
-   row is an action; Sign out is the person's own (settings.signOut, tico: false). */
+/* The account row opens personal settings, including Appearance. */
 function AccountRows({ me, email }: { me: MenuMate; email: string }) {
-  const [theme] = usePref<Theme>(THEME_KEY, 'dark');
   return (
     <>
       <div className="acct-me">
@@ -820,7 +831,6 @@ function AccountRows({ me, email }: { me: MenuMate; email: string }) {
           lead={<Avatar decorative kind={me.kind} name={me.name} initials={me.short} hue={me.hue} size={36} />}
           onSelect={press('shell.goTo', { to: '/settings/account' })}
         />
-        <Segmented label="Theme" options={THEMES} value={theme} onValueChange={(v) => void run('settings.setTheme', { theme: v }, { via: 'click' })} />
       </div>
       <MenuItem label="Sign out" onSelect={press('settings.signOut')} />
     </>
@@ -834,7 +844,34 @@ function InboxCount() {
   return data ?? null;
 }
 
-/* The open chat's face at the top of the phone's ≡: the agent or person it is with, else a chat's mark (a thread). */
+/* Only the visible mark subscribes. Shared threads use their members, Tico threads the same
+   teammates shown under the title. The main assistant always keeps its own dot. */
+function ThreadMark({ id }: { id: string }) {
+  const thread = useQuery(threadQuery(id)).data;
+  const me = useQuery(meQuery).data?.id;
+  return <ConversationFaces ids={thread && me ? othersOf(thread, me) : []} fallback={<Icon name="message" />} />;
+}
+
+function TicoMark() {
+  const shown = useShownThread();
+  return shown ? <PingMark /> : <Dot size={20} />;
+}
+
+function PingMark() {
+  const pings = useThreadPings();
+  return <ConversationFaces ids={[...pings.keys()]} fallback={<Dot size={20} />} />;
+}
+
+function ConversationFaces({ ids, fallback }: { ids: string[]; fallback: ReactNode }) {
+  const directory = useIdentities();
+  const people = ids.flatMap((id) => {
+    const a = directory?.byId[id];
+    return a && !a.assistant ? [{ kind: a.kind, name: a.name, hue: a.hue }] : [];
+  });
+  if (!people.length) return fallback;
+  return people.length === 1 ? <Avatar {...people[0]!} size={28} /> : <Faces people={people} max={3} />;
+}
+
 function ChatFace({ id }: { id: string | null | undefined }) {
   const who = useActor(id);
   return who ? <Avatar decorative kind={who.kind} name={who.name} initials={short(who.name)} hue={who.hue ?? 0} size={28} live={who.working} /> : <Icon name="message" />;
@@ -949,6 +986,7 @@ function useOwnerBar(place: PageAt, me: string | undefined, address: string): Ow
   // an amber dot in the chat's head; the wait itself is answered on its task, from Needs you
   const fresh = waitingHere.find((a) => !dismissed.has(a.id));
   const [fold, setFold] = useBarFold(me, place.page);
+  const fromMenu = useLocation({ select: (l) => l.state.phoneBoard });
   if (!owner) return null;
   const name = who?.name ?? 'Agent';
   return {
@@ -956,6 +994,7 @@ function useOwnerBar(place: PageAt, me: string | undefined, address: string): Ow
     name,
     face: <Avatar decorative kind="agent" name={name} initials={short(name)} hue={who?.hue ?? 0} size={28} live={who?.working} />,
     page: place.page,
+    boardFirst: place.page === 'tasks' && fromMenu,
     address,
     fold,
     ask: !!fresh,

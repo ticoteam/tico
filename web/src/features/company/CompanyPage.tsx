@@ -41,9 +41,10 @@ export function CompanyPage({ search }: { search: CompanySearch }) {
   const at = (p: Pipeline) => (open?.pipeline === p.id ? open.stage : null);
   return (
     <Dashboard
-      title="Company"
+      title="Overview"
       path="/company"
       className="co co-floor"
+      keepHead
       after={<CompanyFigures pipelines={pipelines} />}
       more={
         setup.can && (

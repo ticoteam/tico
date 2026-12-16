@@ -8,6 +8,8 @@ Split out of cloud_machines.py, which re-exports every name here, so `cloud_mach
 
 from typing import Any, cast
 
+from .cloud_machines_autoscale import QUIET_DAYS
+
 
 # What cloud_machines re-exports: the private ones too, which cloud_machines itself and its callers use.
 __all__ = [
@@ -34,6 +36,9 @@ __all__ = [
     "change",
     "size_fields",
     "shared_view",
+    "POOL_REASONS",
+    "change_summary",
+    "pool_view",
     "change_shared",
     "manage",
     "removable",
@@ -460,10 +465,174 @@ def size_fields(c: Any, before: Any, size: Any, grow_storage: Any):
 
 
 def shared_view(c: Any):
-    """Base 1 as Settings shows it, with the bots set to run on any shared Base and how many Bases the company runs.
-    Base 1's settings are every Base's (`change_shared`)."""
+    """Base 1 as Settings shows it, with the bots set to run on any shared Base and how many Bases the company runs:
+    `bases` now, `bases_mode` auto (Tico adds and removes Bases, never below `bases_min` nor above `bases_max`) or fixed,
+    and `bases_change`, the count's last change and why. Base 1's settings are every Base's (`change_shared`)."""
     CM = _CM()
-    return {**CM.machine_view(CM.visible_rows(c).get(CM.SHARED)), "bots": CM.members(c), "bases": CM.bases(c)}
+    policy = CM.bases_policy(c)
+    return {
+        **CM.machine_view(CM.visible_rows(c).get(CM.SHARED)),
+        "bots": CM.members(c),
+        "bases": CM.bases(c),
+        "bases_mode": policy["mode"],
+        "bases_min": policy["min"],
+        "bases_max": CM.max_bases(c),
+        "bases_change": CM.bases_change(c),
+        "pool": CM.pool_view(c),
+    }
+
+
+# Why Tico changed the count of Bases (cloud_machines_autoscale), as the pool view's last change says it.
+POOL_REASONS = {
+    "disk": "every Base was nearly full",
+    "disk_critical": "a Base stayed critically low on disk",
+    "load": "overflow busy every day",
+    "quiet": f"{QUIET_DAYS} quiet days",
+    "create_failed": "it couldn't be made",
+}
+
+
+def change_summary(change: Any) -> str:
+    """The count's last change (`bases_change`) in words: "Added a Base: overflow busy every day", "Removed a Base: 3
+    quiet days", "Set to 2 Bases by a person"; '' for none."""
+    if not change:
+        return ""
+    was, to = change["from"], change["to"]
+    if change["reason"] == "person":
+        return f"Set to {to} {'Base' if to == 1 else 'Bases'} by a person"
+    step = abs(to - was)
+    said = f"{'Added' if to > was else 'Removed'} {'a Base' if step == 1 else f'{step} Bases'}"
+    why = POOL_REASONS.get(change["reason"])
+    return f"{said}: {why}" if why else said
+
+
+def _base_number(key: Any) -> int:
+    CM = _CM()
+    return 1 if key == CM.SHARED else int(key.removeprefix(CM.SHARED_PREFIX))
+
+
+DRAIN_STUCK = "Waiting to finish moving bots or saving worktrees"
+DRAIN_STUCK_AFTER = 3 * 3600  # a Base still being emptied this long after the count went down is on Health
+
+
+def draining_stuck(c: Any, runner_id: Any, change: Any):
+    """Whether a Base being emptied (`cloud_machines_bases.drain`) needs a look: DRAIN_STUCK_AFTER has passed since
+    the count's last change, or its computer has used up the fast retries of a moved bot's checkout it cannot save
+    (worktrees CLEANUP_TRIES)."""
+    from .cloud_machines_bases import left_behind_checkouts
+    from .worktrees import CLEANUP_TRIES
+
+    CM = _CM()
+    if change and CM.now() - change["at"] > DRAIN_STUCK_AFTER:
+        return True
+    return bool(runner_id) and any(
+        d.get("cleanup_attempts", 0) >= CLEANUP_TRIES for d in left_behind_checkouts(c, runner_id)
+    )
+
+
+def pool_view(c: Any):
+    """The company's shared cloud compute as one summary, None while it has no shared Base (off Tico Cloud, or before
+    its first bot runs on one): how the count is chosen (`mode`, `min`, `max`, `count`), each Base (at most BASES_MOST:
+    its computer's name, state, bots set to run there, free disk and a problem in words; one being emptied after a
+    lower count is `removing`), the overflow computers running now (online or hosting a guest, at most 8), how many bots
+    have a turn running on any of them (`working_bots`), whether anything needs a look (`health`, `problem`) and the
+    count's last change with its reason in words (`last_change`). A fixed number of reads, whatever the count."""
+    CM = _CM()
+    found = {key: r for key, r in CM.rows(c).items() if CM.shared_key(key)}
+    if CM.SHARED not in found:
+        return None
+    policy, count = CM.bases_policy(c), CM.bases(c)
+    counted = CM.base_keys(count)
+    keys = sorted(set(counted) | set(found), key=_base_number)[: CM.BASES_MOST]
+    shown = CM.visible_rows(c)
+    disks = CM.base_disks(c, keys)
+    bots = {
+        r["base"]: r["n"]
+        for r in c.execute(
+            "SELECT COALESCE(base,?) AS base,count(*) AS n FROM cloud_machines WHERE bot NOT GLOB '_*' "
+            "AND mode='cloud' AND placement='shared' GROUP BY 1",
+            (CM.SHARED,),
+        )
+    }
+    runner_ids = [r["runner_id"] for r in found.values() if r["runner_id"]]
+    labels = (
+        {
+            r["id"]: r["label"]
+            for r in c.execute(
+                f"SELECT id,label FROM runners WHERE id IN ({','.join('?' * len(runner_ids))})", runner_ids
+            )
+        }
+        if runner_ids
+        else {}
+    )
+    change = CM.bases_change(c)
+    bases, problems = [], []
+    for key in keys:
+        current = found.get(key)
+        runner_id = current["runner_id"] if current and not current["deleting"] else None
+        disk = disks.get(key)
+        label = labels.get(runner_id) or CM.base_label(key)
+        if key not in counted:
+            state = "removing"
+        elif current and current["machine_id"]:
+            state = shown[key]["state"]
+        else:
+            state = "none"
+        problem = problem_words(current["problem"]) if current else ""
+        if state == "removing" and not problem and draining_stuck(c, runner_id, change):
+            problem = DRAIN_STUCK
+        low = CM.low_disk(disk)
+        if problem:
+            problems.append(f"{label}: {problem}")
+        elif low:
+            problems.append(f"{label} is nearly out of disk")
+        bases.append(
+            {
+                "key": key,
+                "label": label,
+                "state": state,
+                "runner_id": runner_id,
+                "bots": bots.get(key, 0),
+                "disk_free_pct": round(disk["free_bytes"] * 100 / disk["total_bytes"]) if disk else None,
+                "disk_free_gb": round(disk["free_bytes"] / 1024**3, 1) if disk else None,
+                "low_disk": low,
+                "problem": problem,
+            }
+        )
+    online = CM.runner_online.cutoff()
+    overflow = [
+        {"key": r["bot"], "label": r["label"] or "Overflow", "runner_id": r["runner_id"], "guests": r["guests"]}
+        for r in c.execute(
+            "SELECT m.bot,m.runner_id,r.label,(SELECT count(*) FROM burst_guests g WHERE g.runner_id=m.runner_id) AS guests "
+            "FROM cloud_machines m LEFT JOIN runners_with_state r ON r.id=m.runner_id "
+            "WHERE m.bot GLOB '_burst:[0-9]*' AND m.runner_id IS NOT NULL AND m.state<>'deleted' "
+            "AND ((r.revoked_at IS NULL AND r.last_seen_at>?) "
+            "OR EXISTS (SELECT 1 FROM burst_guests g WHERE g.runner_id=m.runner_id)) "
+            "ORDER BY CAST(substr(m.bot,8) AS INTEGER) LIMIT 8",
+            (online,),
+        )
+        if CM.burst_key(r["bot"])
+    ]
+    working = c.execute(
+        "SELECT count(DISTINCT a.bot_id) FROM cloud_machines m JOIN attempts a ON a.runner_id=m.runner_id "
+        "AND a.state IN ('leased','running') WHERE m.runner_id IS NOT NULL "
+        f"AND ({CM.BASE_ROW} OR m.bot GLOB '_burst:[0-9]*')"
+    ).fetchone()[0]
+    return {
+        "mode": policy["mode"],
+        "min": policy["min"],
+        "max": CM.max_bases(c),
+        "count": count,
+        "always_on": bool(found[CM.SHARED]["always_on"]),
+        "pause_minutes": found[CM.SHARED]["pause_minutes"],
+        "bases": bases,
+        "overflow_running": len(overflow),
+        "overflow": overflow,
+        "working_bots": working,
+        "health": "attention" if problems else "healthy",
+        "problem": problems[0] + (f" (and {len(problems) - 1} more)" if len(problems) > 1 else "") if problems else "",
+        "last_change": {**change, "summary": change_summary(change)} if change else None,
+    }
 
 
 def change_shared(
@@ -475,11 +644,14 @@ def change_shared(
     pause_minutes: Any = None,
     grow_storage: Any = None,
     bases: Any = None,
+    bases_mode: Any = None,
+    bases_min: Any = None,
 ):
     """The company's choice for its shared Bases: their size (a running one restarts at it once its turns finish),
     Always on, Pause after and Grow storage automatically, which is also every own machine's until its bot chooses, and
-    how many Bases it runs (`bases`, 1 to BASES_MOST). Owners and admins only: it spends the company's credit for every
-    bot on them. The route checks the company is on Tico Cloud."""
+    how many Bases it runs: `bases` alone fixes the count (1 to BASES_MOST); `bases_mode` auto lets Tico choose it, never
+    below `bases_min` (raised to it now if under), and fixed keeps the count it has. Owners and admins only: it spends
+    the company's credit for every bot on them. The route checks the company is on Tico Cloud."""
     CM = _CM()
     if not auth.bot_admin(who):
         raise CM.Problem("forbidden", "Only owners and admins change the shared cloud machine", 403)
@@ -488,9 +660,17 @@ def change_shared(
     if pause_minutes is not None:
         CM.checked_pause(pause_minutes)
     CM.ensure_shared(c)
-    was = CM.bases(c)
+    was, policy = CM.bases(c), CM.bases_policy(c)
+    mode = bases_mode if bases_mode is not None else "fixed" if bases is not None else policy["mode"]
+    floor = bases_min if bases_min is not None else policy["min"]
+    if bases is not None or bases_mode is not None or bases_min is not None:
+        CM.set_bases_policy(c, mode, floor)
+    if mode == "auto" and (was if bases is None else bases) < floor:
+        bases = floor
     if bases is not None:
         CM.set_bases(c, bases)
+    if CM.bases(c) != was:
+        CM.record_bases_change(c, was, CM.bases(c), "person", who.actor, CM.now())
     for key in CM.base_keys(CM.bases(c)):
         before: dict[str, Any] | None = CM.row(c, key)
         fields = {"changed_by": who.actor}
@@ -508,6 +688,8 @@ def change_shared(
         }
         if key == CM.SHARED and CM.bases(c) != was:
             changed["bases"] = CM.bases(c)
+        if key == CM.SHARED and CM.bases_policy(c) != policy:
+            changed.update(bases_mode=CM.bases_policy(c)["mode"], bases_min=CM.bases_policy(c)["min"])
         if key == CM.SHARED or changed:
             CM.H.event(c, who.actor, "cloud_machine.changed", key, changed)
     return CM.shared_view(c)
@@ -849,6 +1031,14 @@ def health(c: Any, settings: Any = None, skip: Any = frozenset()):
                 f"{CM.machine_name(c, key)}: still on Tico {failed['release']}; its update to {failed['update_target']} "
                 f"failed{' (' + why + ')' if why else ''}. It tries again when it next starts."
             )
+    # An overflow machine is no bot's home, so the bots above never name its stale image: said once for all of them.
+    stale = sum(
+        1
+        for key, current in machines_by_key.items()
+        if CM.burst_key(key) and current["problem"] == CM.STALE_IMAGE and current["state"] in CM.ON
+    )
+    if stale:
+        lines.append(f"{CM.PROBLEMS[CM.STALE_IMAGE]} ({stale} overflow machine{'s' if stale != 1 else ''}).")
     if not shared_stuck and not stuck and not old and not lines:
         return None
     names: list[str] = []

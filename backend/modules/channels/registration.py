@@ -10,7 +10,8 @@ backend/api_routing.py `register_modules` calls it once a process; calling it ag
   list), Mail settings, sending (the send policy, the queue and its worker, an automation's mail action, a calendar
   invitation), letters and postal mail (who may read a scan or letter, the system relay's deliveries).
 - Calendar: the appointment routes' live read and booking on Google (backend/connectors.py), the calendar_watch
-  worker (backend/drains.py), the daily purge of cancelled events and a person's working hours for routing.
+  worker (backend/drains.py), which also finishes the bookings of availability endpoints, the daily purge of cancelled
+  events and a person's working hours for routing.
 - Calls and Meetings: who reads a call, a meeting and the tasks they made (auth, hubdb, events, live_privacy), imported
   meetings (media, imports, context search, Updates, Settings' connections), live-meeting and voice-call turns on a
   runner (execution, the runner routes), the start-up step that retires capture, and the browser ring (web_push).
@@ -27,7 +28,7 @@ from fastapi import APIRouter
 
 from backend import channel_hooks
 
-from .calendar import calendar_api, calendar_events, calendar_store, gcal_live, gcal_watch
+from .calendar import availability, calendar_api, calendar_events, calendar_store, gcal_live, gcal_watch
 from .calls import (
     call_follow_ups,
     call_ring,
@@ -46,6 +47,7 @@ from .mail import postal_mail
 from .mail.mail_lib import compose, gmail, labels
 from .slack import slack_app, slack_bots, slack_channels
 
+_availability: Any = availability
 _calendar_api: Any = calendar_api  # untyped or loosely typed modules, used with the types they have
 _calendar_events: Any = calendar_events
 _calendar_store: Any = calendar_store
@@ -141,7 +143,9 @@ class Calendar:
         )
 
     def watch(self, store: Any, budget: Any) -> int:
-        return int(_gcal_watch.tick(store, budget=budget))
+        # A budget each, so a slow calendar holds up neither the other calendars' reading nor the bookings.
+        checked = int(_gcal_watch.tick(store, budget=budget))
+        return checked + int(_availability.sweep(store, budget.again() if budget is not None else None))
 
     def purge_cancelled(self, c: Any, now: str) -> int:
         return int(_calendar_store.purge_cancelled(c, now))
@@ -235,6 +239,23 @@ class Mail:
     ) -> dict[str, Any]:
         return dict(_inbox_mail.lane(c, who, demo=demo, refresh=refresh, modes=modes))
 
+    def inbox_mail_prepare(
+        self,
+        c: Any,
+        who: Any,
+        *,
+        demo: bool = False,
+        refresh: bool = False,
+        modes: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
+        return dict(_inbox_mail.prepare(c, who, demo=demo, refresh=refresh, modes=modes))
+
+    def inbox_mail_fetch(self, plan: dict[str, Any]) -> dict[str, Any]:
+        return dict(_inbox_mail.fetch(plan))
+
+    def inbox_mail_finish(self, c: Any, plan: dict[str, Any], fetched: dict[str, Any]) -> dict[str, Any]:
+        return dict(_inbox_mail.finish(c, plan, fetched))
+
     def inbox_mail_owns(self, c: Any, who: Any, mailbox_id: str, modes: dict[str, str] | None = None) -> bool:
         return bool(_inbox_mail.owns(c, who, mailbox_id, modes=modes))
 
@@ -246,6 +267,11 @@ class Mail:
 
     def inbox_mail_archive(self, c: Any, who: Any, mailbox_id: str, thread_id: str) -> list[str]:
         return list(_inbox_mail.archive_thread(c, who, mailbox_id, thread_id))
+
+    def inbox_mail_snapshot(
+        self, c: Any, who: Any, mailbox_id: str, thread_id: str, modes: dict[str, str] | None = None
+    ) -> tuple[str, str, str, bool, int] | None:
+        return _inbox_mail.snapshot_thread(c, who, mailbox_id, thread_id, modes=modes)
 
     def taint_personal_read(self, store: Any, who: Any, mailbox: str) -> None:
         _mail.taint_personal(store, who, mailbox)

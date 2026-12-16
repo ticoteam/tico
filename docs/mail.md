@@ -613,7 +613,7 @@ Reconnect and revoke:
 Where the grant is kept: in the server's database, sealed with its credential key (`google_connects.grant_sealed`) under
 a context that names the person, the connect and the mailbox, so a sealed grant copied to another row, or kept
 after the person's mailbox changed, opens nowhere. Connecting another mailbox ends the old grant and revokes it. No token or
-refresh token reaches a response, a log, an event or `tico sql` (the table is closed to it). Every Gmail and Calendar
+refresh token reaches a response, a log, an event or internal guarded views (the table is closed to them). Every Gmail and Calendar
 call on the server takes its token from one place (`backend/google_tokens.py`), which picks the person's grant over
 the Workspace key. No token leaves the server: bots and people act through its routes.
 

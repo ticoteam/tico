@@ -6,7 +6,7 @@ import { clearHeld, forgetRecentViews, meQuery } from '@/data';
 import { desktopApp, tellDesktopSigningOut } from '@/desktop';
 import { agentsQuery, computersQuery, moveAgentWithFeedback, routeTo } from '@/features/team/routing';
 import { setMotionChoice } from '@/motion';
-import { setThemeChoice, type Theme } from '@/prefs';
+import { choices, setThemeChoice, type Theme } from '@/prefs';
 import { restoredText } from './leaving';
 import {
   addPerson,
@@ -47,6 +47,8 @@ import {
   setBotMail,
   setCoOwners,
   setDefaults,
+  setCloudAlwaysOn,
+  setCloudBases,
   setSleep,
   startServer,
   transferOwner,
@@ -134,7 +136,7 @@ export const setTheme = defineAction({
   id: 'settings.setTheme',
   title: 'Change the theme',
   kind: 'change',
-  input: z.strictObject({ theme: z.enum(['system', 'light', 'dark'] as const) }),
+  input: z.strictObject({ theme: z.enum(choices) }),
   run: (_ctx, { theme }: { theme: Theme }) => setThemeChoice(theme),
   did: ({ theme }) => `Theme set to ${theme}`,
   target: () => setting('theme'),
@@ -652,6 +654,30 @@ export const sleepComputers = defineAction({
   run: (_ctx, { on }) => setSleep({ runners: on }),
   did: ({ on }) => (on ? 'Turned on' : 'Turned off'),
   target: () => setting('sleep'),
+});
+
+export const setCloudBasesAction = defineAction({
+  id: 'settings.setCloudBases',
+  title: 'Choose how many shared cloud Bases run',
+  kind: 'change',
+  input: z.strictObject({ mode: z.enum(['auto', 'fixed'] as const), count: z.int().check(z.minimum(1), z.maximum(8)) }),
+  // Each Base is a Large machine on the company's credit: money, the person's own press (agents use tico_cloud_set).
+  tico: false,
+  run: (_ctx, change) => setCloudBases(change),
+  did: ({ mode, count }) => (mode === 'auto' ? `Automatic, at least ${count}` : `Fixed at ${count}`),
+  target: () => setting('cloud-pool'),
+});
+
+export const setCloudAlwaysOnAction = defineAction({
+  id: 'settings.setCloudAlwaysOn',
+  title: 'Keep shared cloud Bases always on',
+  kind: 'change',
+  input: z.strictObject({ on: z.boolean() }),
+  // Keeps every shared Base awake 24/7 on the company's credit: the person's own press.
+  tico: false,
+  run: (_ctx, change) => setCloudAlwaysOn(change),
+  did: ({ on }) => (on ? 'Always on' : 'Pause when idle'),
+  target: () => setting('cloud-pool'),
 });
 
 export const startHosted = defineAction({

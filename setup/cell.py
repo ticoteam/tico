@@ -99,6 +99,7 @@ import hmac
 import http.client
 import ipaddress
 import json
+import math
 import os
 import re
 import urllib.parse
@@ -139,6 +140,7 @@ LABEL = "tico.cell.company"
 SERVER_SERVICE, SLACK_SERVICE = "server", "slack"  # compose.yaml's service names: the server, its Slack gateway
 SLACK_MEMORY = "1g"  # the Slack gateway's memory limit: one Python process with an outbound websocket
 SERVER_UID = 10001  # the server image's user (Dockerfile)
+BRIEF_NAME = "setup-brief.json"  # backend/setup_brief_apply.py STAGED, beside the database in /data
 TUNNEL_UID = 65532  # cloudflared's image runs as nonroot (uid and gid 65532)
 # py-spy on every cell host, for `profile` (setup/cell_stats.py `t_profile`): the static binary from its PyPI wheel, for
 # each machine type the wheel's url and sha256 and the binary's sha256 (checked without running it). 0.4.3 reads
@@ -347,6 +349,61 @@ HEALTH_TIMEOUT = 300
 MEET_RENEW_EVERY = 600.0  # seconds between the cell updater's checks for a renewed TURN certificate (Cell.meet_renew)
 SNAPSHOTS_KEPT = 2
 SNAPSHOT_SPARE = 1 << 30  # free bytes a snapshot must leave beyond its own copy
+SNAPSHOT_PART_PREFIX = ".snapshot-"
+SNAPSHOT_TIMEOUT_FLOOR = 300
+SNAPSHOT_SECONDS_PER_GB = 60
+# Runs inside the live server container (`docker compose exec -T server python -c ...`): takes a single-snapshot
+# online SQLite backup (`pages=-1`) without blocking concurrent writers or Litestream replication in WAL mode, and
+# advises the kernel not to retain the written pages so the backup does not evict the live database from page cache.
+ONLINE_SNAPSHOT_SCRIPT = """
+import glob, os, sqlite3, sys, threading, time
+part, seconds = sys.argv[1], float(sys.argv[2])
+deadline = time.monotonic() + seconds
+def cleanup():
+    for path in glob.glob(part + "*"):
+        try:
+            os.remove(path)
+        except FileNotFoundError:
+            pass
+err = []
+def run():
+    source = target = None
+    try:
+        source = sqlite3.connect("/data/hub.sqlite", timeout=30)
+        target = sqlite3.connect(part)
+        source.backup(target, pages=-1)
+        target.close()
+        target = None
+        source.close()
+        source = None
+        if hasattr(os, "posix_fadvise") and hasattr(os, "POSIX_FADV_DONTNEED"):
+            fd = os.open(part, os.O_RDONLY)
+            try:
+                os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED)
+            except OSError:
+                pass
+            finally:
+                os.close(fd)
+    except (sqlite3.Error, OSError) as exc:
+        err.append(str(exc))
+    finally:
+        for conn in (target, source):
+            if conn is not None:
+                try:
+                    conn.close()
+                except sqlite3.Error:
+                    pass
+worker = threading.Thread(target=run, daemon=True)
+worker.start()
+worker.join(max(0.0, deadline - time.monotonic()))
+if worker.is_alive():
+    cleanup()
+    print(f"online database snapshot timed out after {int(seconds)}s", file=sys.stderr, flush=True)
+    os._exit(1)
+if err:
+    cleanup()
+    sys.exit(f"online database snapshot failed: {err[0]}")
+"""
 # Release folders, as HQ and the cell updater install them (setup/cell_updater.py CORES), under the host root.
 CORES = "opt/tico-cell"
 CORE_DIR_RE = re.compile(r"core-(v[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.]+)?)")
@@ -633,6 +690,24 @@ def read_secret(path: str, flag: str) -> str:
     return text
 
 
+def read_brief(path: str) -> str:
+    """--brief's onboarding brief, checked as the server checks it (backend/setup_brief.py), in its canonical text. The
+    error names what is wrong, never the content."""
+    from backend import setup_brief
+
+    try:
+        if not os.path.isfile(path):
+            raise CellError("bad_brief", "--brief: not a regular file")
+        with open(path, "rb") as f:
+            data = f.read(setup_brief.MAX_BYTES + 1)
+    except OSError:
+        raise CellError("bad_brief", "--brief: cannot read the file") from None
+    try:
+        return setup_brief.encode(setup_brief.parse(data))
+    except setup_brief.BriefError as e:
+        raise CellError("bad_brief", f"--brief: {e}") from None
+
+
 def check_host(value: str, flag: str, cell_domain: str) -> str:
     """--own-domain's --domain or an --alias: a plain lowercase hostname (DNS labels, a dot, no IP), not the cell's own."""
     host = (value or "").strip().lower()
@@ -832,6 +907,11 @@ def parser() -> Parser:
 
     kms_flags(a)
     a.add_argument("--company-name", help="the team's name (default from the slug)")
+    a.add_argument(
+        "--brief",
+        metavar="F",
+        help="the onboarding brief from tico.dev/start (JSON): the new company is built from it when setup completes",
+    )
     a.add_argument("--memory", help=f"memory limit (default {MEMORY_DEFAULT})")
     a.add_argument("--version", help="the release to run, vX.Y.Z (default the installer's own release)")
     a.add_argument("--hosted", choices=list(st.HOSTED), help=f"TICO_HOSTED (default {HOSTED_DEFAULT})")
@@ -2421,6 +2501,7 @@ class Cell:
                 read_secret(args.kms_credentials_file, "--kms-credentials-file"), "--kms-credentials-file"
             )
             self.secrets.append(kms_keys[1])
+        brief = read_brief(args.brief) if getattr(args, "brief", None) else None
         carried = None
         if args.env_file:
             carried = carried_env(read_secret(args.env_file, "--env-file"))
@@ -2571,6 +2652,8 @@ class Cell:
                     self.place_import(staged, d)
                     changed = True
                 changed = self.write_company(c, envfile.render(env)) or changed
+                if brief is not None:
+                    self.stage_brief(d, brief)
                 self.save(c)
             before = self.containers(slug).get(slug, {})
             routed = []
@@ -2689,6 +2772,13 @@ class Cell:
         if not VERSION_RE.fullmatch(v or ""):
             raise CellError("bad_args", "no release to run: pass --version vX.Y.Z")
         return v
+
+    def stage_brief(self, d: Path, brief: str) -> None:
+        """The onboarding brief in the company's data folder (0600, the server's). The server keeps it for setup at its
+        next start and deletes the file (backend/setup_brief_apply.py ingest); a company already set up ignores it."""
+        path = d / "data" / BRIEF_NAME
+        _write_atomic(path, brief, 0o600)
+        self.system.chown(path, SERVER_UID, SERVER_UID)
 
     def write_company(self, c: dict, env_text: str) -> bool:
         d = self.dir(c["slug"])
@@ -3041,12 +3131,31 @@ class Cell:
             self.make_room(slug, args.version, pending)
             self.pull(args.version)
             self.make_room(slug, args.version, pending)  # the pull may have taken the room
-            try:
-                self.ensure_stopped(slug)
-                # An update still pending keeps its release and snapshot: the database has not moved on since.
-                snap = pending or {"from": c["version"], "snapshot": self.snapshot(slug, c["version"])}
-            except CellError as e:
-                raise self.restarted(c, e, running) from None
+            online = running and self._server_running(slug)
+            if online and not pending:
+                # Snapshot online before stopping the server so downtime is only container stop + start.
+                try:
+                    snap = {"from": c["version"], "snapshot": self.snapshot(slug, c["version"], online=True)}
+                except CellError as e:
+                    raise self.unchanged(c, e) from None
+                try:
+                    self.ensure_stopped(slug)
+                except CellError as e:
+                    if snap.get("snapshot"):
+                        shutil.rmtree(d / "snapshots" / snap["snapshot"], ignore_errors=True)
+                        with contextlib.suppress(OSError):
+                            (d / "snapshots").rmdir()
+                    raise self.restarted(c, e, running) from None
+            else:
+                try:
+                    self.ensure_stopped(slug)
+                    # An update still pending keeps its release and snapshot: the database has not moved on since.
+                    snap = pending or {
+                        "from": c["version"],
+                        "snapshot": self.snapshot(slug, c["version"], online=False),
+                    }
+                except CellError as e:
+                    raise self.restarted(c, e, running) from None
             self.taken = snap.get("snapshot", "")
             if pending and pending["from"] == args.version:
                 # Back to the release its database still belongs to: the pending update's own rollback.
@@ -3064,6 +3173,17 @@ class Cell:
             if not running:
                 return self.answer(c, 0, True)
             return self.answer(c, self.launch(c, started, args.timeout), True)
+
+    def _server_running(self, slug: str) -> bool:
+        """Whether Docker reports this company's server container as currently running."""
+        row = self.labelled(slug).get((slug, SERVER_SERVICE))
+        return bool(row and row.get("state") == "running")
+
+    def unchanged(self, c: dict, err: CellError) -> CellError:
+        """`err` from before an update stopped the server: nothing changed, and the old release stayed running."""
+        err.detail += f"; still on {c['version']}"
+        err.extra = {"version": c["version"]}
+        return err
 
     def restarted(self, c: dict, err: CellError, running: bool) -> CellError:
         """`err` from before an update changed anything, after starting the old release again if it ran."""
@@ -3093,11 +3213,86 @@ class Cell:
             return max(0, size + SNAPSHOT_SPARE - self.system.free_bytes(str(data)))
         return 0
 
-    def snapshot(self, slug: str, version: str) -> str:
-        """The stopped server's database, before a new release migrates it, in snapshots/<name>; the name, or "" when
-        there is no database yet. The last SNAPSHOTS_KEPT are kept, the oldest removed before the copy so the disk
-        never holds one more. A copy that would leave less than SNAPSHOT_SPARE free is refused as disk_full before a
-        byte is copied (`update` has `prune` make room before it stops the server).
+    @staticmethod
+    def _drop_page_cache(fd: int) -> None:
+        if hasattr(os, "posix_fadvise") and hasattr(os, "POSIX_FADV_DONTNEED"):
+            with contextlib.suppress(OSError):
+                os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED)
+
+    @staticmethod
+    def _clean_snapshot_parts(data: Path, prefix: str = SNAPSHOT_PART_PREFIX) -> None:
+        with contextlib.suppress(OSError):
+            for entry in data.iterdir():
+                if not entry.name.startswith(prefix) or ".sqlite.part" not in entry.name:
+                    continue
+                with contextlib.suppress(OSError):
+                    if stat.S_ISREG(os.lstat(entry).st_mode):
+                        entry.unlink()
+
+    def _snapshot_online(self, slug: str, data: Path, dest: Path) -> None:
+        size = os.lstat(data / "hub.sqlite").st_size
+        outer_s = max(SNAPSHOT_TIMEOUT_FLOOR, math.ceil(size / (1 << 30) * SNAPSHOT_SECONDS_PER_GB))
+        inner_s = max(outer_s - 30, outer_s * 4 // 5)
+        stage_name = f"{SNAPSHOT_PART_PREFIX}{secrets.token_hex(8)}.sqlite.part"
+        stage = data / stage_name
+        try:
+            r = self.system.run(
+                self.compose(
+                    slug,
+                    "exec",
+                    "-T",
+                    SERVER_SERVICE,
+                    "python",
+                    "-c",
+                    ONLINE_SNAPSHOT_SCRIPT,
+                    f"/data/{stage_name}",
+                    str(inner_s),
+                ),
+                timeout=outer_s,
+            )
+            if r.returncode:
+                detail = (r.stderr or r.stdout).strip()[-600:] or f"exit {r.returncode}"
+                raise CellError("snapshot_failed", self.scrub(f"online database snapshot: {detail}"))
+            try:
+                # Open with O_NOFOLLOW and compare (st_dev, st_ino) after moving into root-only snapshots/
+                # so a symlink swap in data/ can never trick rollback into copying a host file.
+                fd = os.open(stage, os.O_RDONLY | os.O_NOFOLLOW)
+            except OSError as e:
+                raise CellError(
+                    "snapshot_failed", f"reading the online snapshot at {stage}: {e.strerror or e}"
+                ) from None
+            try:
+                st = os.fstat(fd)
+                if not stat.S_ISREG(st.st_mode):
+                    raise CellError("snapshot_failed", "the online snapshot in data/ is not a plain file")
+                self._drop_page_cache(fd)
+                dest.mkdir(parents=True, exist_ok=True, mode=0o700)
+                target = dest / "hub.sqlite"
+                os.replace(stage, target)
+                moved = os.lstat(target)
+                if (moved.st_dev, moved.st_ino) != (st.st_dev, st.st_ino):
+                    with contextlib.suppress(OSError):
+                        target.unlink()
+                    raise CellError("snapshot_failed", "the online snapshot changed while moving into snapshots/")
+                os.chmod(target, 0o600)
+            except OSError as e:
+                raise CellError("snapshot_failed", f"moving the online snapshot to {dest}: {e.strerror or e}") from None
+            finally:
+                os.close(fd)
+        except CellError:
+            shutil.rmtree(dest, ignore_errors=True)
+            with contextlib.suppress(OSError):
+                dest.parent.rmdir()
+            raise
+        finally:
+            self._clean_snapshot_parts(data, stage_name)
+
+    def snapshot(self, slug: str, version: str, *, online: bool = False) -> str:
+        """The server's database, before a new release migrates it, in snapshots/<name>; the name, or "" when there is
+        no database yet. When `online` is true, takes a single-snapshot SQLite backup (`pages=-1`) inside the running
+        container before stopping it; when false, copies the stopped server's plain files. The last SNAPSHOTS_KEPT are
+        kept, the oldest removed before the copy so the disk never holds one more. A copy that would leave less than
+        SNAPSHOT_SPARE free is refused as disk_full before a byte is copied (`update` has `prune` make room first).
         data/ belongs to the server, and its updater lets the company itself start this, so only plain files are
         copied: a symlink there would have root copy a host file into snapshots/, and a rollback would hand it to the
         server."""
@@ -3110,6 +3305,7 @@ class Cell:
                 "snapshot_failed",
                 "the database in data/ is not plain files (a symlink or other special file); nothing was copied",
             )
+        self._clean_snapshot_parts(data)
         older = sorted(p for p in snaps.iterdir() if p.is_dir()) if snaps.is_dir() else []
         for old in older[: max(0, len(older) - (SNAPSHOTS_KEPT - 1))]:
             shutil.rmtree(old, ignore_errors=True)
@@ -3121,10 +3317,20 @@ class Cell:
                 "Free space on the host or grow its disk",
             )
         dest = snaps / f"{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}-{version}"
+        if online:
+            self._snapshot_online(slug, data, dest)
+            return dest.name
         try:
             dest.mkdir(parents=True, exist_ok=True, mode=0o700)
             for name in found:
-                shutil.copy2(data / name, dest / name, follow_symlinks=False)
+                target = dest / name
+                shutil.copy2(data / name, target, follow_symlinks=False)
+                with contextlib.suppress(OSError):
+                    fd = os.open(target, os.O_RDONLY)
+                    try:
+                        self._drop_page_cache(fd)
+                    finally:
+                        os.close(fd)
         except OSError as e:
             shutil.rmtree(dest, ignore_errors=True)
             raise CellError("snapshot_failed", f"copying the database to {dest}: {e.strerror or e}") from None

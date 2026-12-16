@@ -11,7 +11,7 @@ import pytest
 
 from backend import updates
 from backend.store import H, Problem
-from backend.tests.helpers.api import get, post
+from backend.tests.helpers.api import as_member, get, post
 
 MIGRATION = next((Path(__file__).parents[1] / "migrations").glob("*_update_every_hours.py"))
 
@@ -87,3 +87,30 @@ def test_a_bot_is_due_once_its_cadence_has_passed_since_its_last_post_or_request
         updates.set_settings(c, "ops", 0)
         assert not updates.is_due(c, "ops", H.shift(H.now(), days=60)), "off is never due"
         assert "ops" not in updates.due_bots(c, H.shift(H.now(), days=60))
+
+
+def test_get_update_asks_the_bot_at_once_even_when_its_updates_are_off_or_fresh(api):
+    """A person's Get update is sent now in the usual words, never skipped as not due or off and never held for a warm
+    session; a second press while it is out sends nothing more; a member who may not edit the bot is refused."""
+    post(api, "bots/ops/updates", {"every_hours": 0})
+    with api.app.state.store.transaction() as c:
+        updates.post(c, "ops", "- Shipped the export")
+    got = post(api, "bots/ops/updates/request", {})
+    assert got["bot"] == "ops" and got["state"] == "sent"
+    with api.app.state.store.transaction() as c:
+        row = c.execute("SELECT * FROM update_queue WHERE id=?", (got["request"],)).fetchone()
+        assert row["state"] == "sent" and row["redo"] == 0 and row["message_id"]
+        body = c.execute("SELECT body FROM messages WHERE id=?", (row["message_id"],)).fetchone()["body"]
+        assert "tico_update_create" in body
+        job = c.execute("SELECT held, release FROM jobs WHERE bot_id='ops' ORDER BY rowid DESC LIMIT 1").fetchone()
+        assert job and not job["held"], "a person's request starts at once"
+    again = post(api, "bots/ops/updates/request", {})
+    assert again["request"] == got["request"]
+    with api.app.state.store.read() as c:
+        assert c.execute("SELECT count(*) FROM update_queue WHERE bot='ops'").fetchone()[0] == 1
+    with api.app.state.store.transaction() as c:
+        with pytest.raises(Problem) as refused:
+            updates.request_now(c, H.RULES_OWNER)
+        assert refused.value.status == 422
+    as_member(api, "ben@acme.example")
+    post(api, "bots/ops/updates/request", {}, token="ben-test", expected=403)

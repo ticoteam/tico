@@ -4,6 +4,8 @@ import io
 import json
 import os
 import re
+import shutil
+import sqlite3
 import time
 from pathlib import Path
 import pytest
@@ -127,6 +129,26 @@ class FakeSystem:
                 self.ps[slug] = ("exited", "Exited (0) 1 second ago")
                 if "slack" in argv and slug in self.slack:
                     self.slack[slug] = ("exited", "Exited (0) 1 second ago")
+            elif "exec" in argv:
+                # Online snapshot inside the running server container: real sqlite3.backup when hub.sqlite is a real
+                # SQLite database, or plain copy for synthetic text fixtures ("db v1") in unit tests.
+                proj_dir = Path(argv[argv.index("--project-directory") + 1])
+                data_dir = proj_dir / "data"
+                if any(a.startswith("/data/" + cell.SNAPSHOT_PART_PREFIX) for a in argv):
+                    part_arg = next(a for a in argv if a.startswith("/data/" + cell.SNAPSHOT_PART_PREFIX))
+                    part_path = data_dir / part_arg.removeprefix("/data/")
+                    src = data_dir / "hub.sqlite"
+                    head = src.read_bytes()[:16] if src.exists() else b""
+                    if head == b"SQLite format 3\x00":
+                        source = sqlite3.connect(src, timeout=30)
+                        target = sqlite3.connect(part_path)
+                        try:
+                            source.backup(target, pages=-1)
+                        finally:
+                            target.close()
+                            source.close()
+                    elif src.exists():
+                        shutil.copy2(src, part_path, follow_symlinks=False)
             elif "down" in argv:
                 self.ps.pop(slug, None)
                 self.slack.pop(slug, None)

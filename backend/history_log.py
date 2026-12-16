@@ -6,8 +6,8 @@ Nothing new is recorded. Each kind is read from where Tico already keeps it: run
 (`automation.send_off`), credential reveals and permission changes from `events`, and people's answers to bots'
 questions (decisions) from `messages`.
 
-Every read goes through the reader's own SQL connection (backend/sql.py): each table there is the view of it that
-`POST /api/v2/sql` gives the same person, so the list never holds a row its reader could not already query. A filter
+Every read goes through the reader's own guarded SQL connection (backend/sql.py): each table there is the caller's
+visibility-scoped view, so the list never holds a row its reader is not permitted to see. A filter
 only narrows it: by teammate or team (`bot=`, `person=` or `team=`; a team includes the groups
 nested under it), matching who acted or whom the row is about, and by `kind=`. A credential event on a key of a tool
 the reader may not see (backend/api_tools.py `visible`) is not in it at all, though the reader made it.

@@ -64,6 +64,8 @@ export interface HeadProps {
       it shows while the address says the page was opened from a thread (`via=thread`, lib besideThread). On a phone the
       back arrow does it instead. */
   close?: boolean;
+  /** Keep the full page head inside the sheet even when a desktop SectionStrip above it matches the page title. */
+  keepHead?: boolean;
 }
 
 /** Which body a page shows. The head (and tabs) stay in every state except no access. */

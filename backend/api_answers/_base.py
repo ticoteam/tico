@@ -2,8 +2,8 @@
 """What the answer modules share: the `@answer` decorator every answer TypedDict wears, the field types the contract
 spells its own way, and references to answers still declared by hand in backend/api_schemas/.
 
-An answer is a TypedDict, not a model: handlers keep returning plain dicts, encoded once by orjson
-(backend/fast_json.py), so declaring an answer changes no byte on the wire and costs nothing per request. FastAPI
+An answer is a TypedDict, not a model: handlers keep returning plain dicts, encoded once by
+backend/fast_json.py, so declaring an answer changes no byte on the wire and costs nothing per request. FastAPI
 reads the TypedDict only to write the document (api_contract.api_v2 passes it as the route's 200 `model`).
 
     @answer

@@ -8,14 +8,13 @@ import {
   accessQuery,
   billingQuery,
   changelogQuery,
-  contactTypesQuery,
   healthQuery,
   historyQuery,
   monitorQuery,
   screeningQuery,
   subscriptionsQuery,
 } from './queries';
-import type { SectionId } from './sections';
+import type { SectionId, StatusView } from './sections';
 
 const loadFleet = () => import('./Agents');
 export const Agents = lazyRouteComponent(loadFleet, 'Agents');
@@ -29,7 +28,7 @@ const fleetParts: Partial<Record<SectionId, readonly Pick<AsyncRouteComponent<ob
   agents: [Agents],
   computers: [Computers, AddComputer],
   providers: [Providers],
-  monitor: [Monitor],
+  status: [Monitor],
   social: [SocialSettings],
 };
 
@@ -38,14 +37,14 @@ export const isForbidden = (e: unknown) => (e as { status?: number } | null)?.st
 
 /** Warm the section's read and lazy code on hover or entry without blocking the route transition: Settings keeps its
     header, search and section list mounted while only the section body loads or shows a fault. */
-export const loadSection = (qc: QueryClient, section: SectionId): void => {
+export const loadSection = (qc: QueryClient, section: SectionId, statusView: StatusView = 'health'): void => {
   void qc.prefetchQuery(meQuery);
-  void qc.prefetchQuery(mainQuery(section) as FetchQueryOptions<unknown, Error, unknown, readonly unknown[]>);
+  void qc.prefetchQuery(mainQuery(section, statusView) as FetchQueryOptions<unknown, Error, unknown, readonly unknown[]>);
   for (const part of fleetParts[section] ?? []) void part.preload?.();
 };
 
 /** The one read a section cannot draw without: the route loads it first, and its state is the page's state. */
-export function mainQuery(section: SectionId) {
+export function mainQuery(section: SectionId, statusView: StatusView = 'health') {
   switch (section) {
     case 'general':
       return configQuery;
@@ -61,18 +60,12 @@ export function mainQuery(section: SectionId) {
       return syncConnectionsQuery;
     case 'modules':
       return modulesQuery;
-    case 'contacts':
-      return contactTypesQuery;
     case 'security':
       return screeningQuery;
     case 'billing':
       return billingQuery;
-    case 'history':
-      return historyQuery;
-    case 'monitor':
-      return monitorQuery;
-    case 'health':
-      return healthQuery;
+    case 'status':
+      return statusView === 'monitor' ? monitorQuery : statusView === 'history' ? historyQuery : healthQuery;
     case 'changelog':
       return changelogQuery;
     case 'social':

@@ -29,6 +29,16 @@ it('moved on meanwhile: the other thread stays', async () => {
   expect(openNow()).toBe('y');
 });
 
+it('lets the phone picker decide whether to open a restored thread after a delayed reply', async () => {
+  const pick = vi.fn();
+  const done = restore(X, pick);
+  setOpenNow('y');
+  answer[0]!();
+  expect(await done).toBe(true);
+  expect(pick).toHaveBeenCalledWith('x');
+  expect(openNow()).toBe('y');
+});
+
 it('still on it: Main shows in its place', async () => {
   setOpenNow('x');
   const done = archive(X);

@@ -1,16 +1,16 @@
-import { useLocation, useNavigate, useRouter, type LinkProps } from '@tanstack/react-router';
-import { useEffect, useEffectEvent, useLayoutEffect, useState, type ReactNode } from 'react';
+import { Link, useLocation, useNavigate, useRouter, type LinkProps } from '@tanstack/react-router';
+import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useState, type ReactNode } from 'react';
 import { CardsContext } from '@/kit/Popover';
 import { Icon } from '@/kit/Icon';
 import { IconButton } from '@/kit/IconButton';
 import { hasOpenModal, OPEN_MODAL_SELECTOR } from '@/lib/keyboard';
 import type { Arrangement } from '@/shell/layout';
 import type { PhoneSplit } from '@/shell/phone';
-import { OpenSheetsContext, SheetContext, type SheetControls } from '@/shell/Sheet';
+import { OpenSheetsContext, SheetContext, StripSlotContext, type SheetControls } from '@/shell/Sheet';
 import { TitleTrail } from '@/shell/TitleBar';
 import { Trail, type TrailPart } from '@/shell/Trail';
 import { DeskContext, type DeskControls } from './context';
-import { isInbox, railPage, sectionOf, teammateOf } from './model';
+import { isInbox, railPage, sectionOf, sectionPageOf, teammateOf } from './model';
 import { noteTeammate } from './Team';
 import './desk.css';
 
@@ -145,6 +145,9 @@ export function Desk(p: DeskProps) {
   });
   const mate = center === 'teammate';
   const section = sectionOf(path)?.id;
+  const openLabel = sectionPageOf(path)?.label;
+  const [stripHost, setStripHost] = useState<HTMLElement | null>(null);
+  const stripSlot = useMemo(() => ({ host: stripHost, openLabel, setHost: setStripHost }), [stripHost, openLabel]);
 
   return (
     <CardsContext value={false}>
@@ -157,6 +160,10 @@ export function Desk(p: DeskProps) {
             </header>
             <div className="desk-row">
               <nav className="desk-rail" aria-label="Main" inert={mate || undefined}>
+                <Link to="/fleet" className={top === 'fleet' ? 'desk-mode is-on' : 'desk-mode'} data-target="nav:fleet">
+                  <Icon name="fleet" />
+                  <span className="desk-mode-l">Home</span>
+                </Link>
                 {p.parts.dock}
                 {p.parts.rail}
               </nav>
@@ -178,8 +185,10 @@ export function Desk(p: DeskProps) {
                     <>
                       <div className="desk-wspage" data-target="sheet:page">
                         <SheetContext value={sheet('page', via && p.chatKey ? toChat : undefined)}>
-                          {section && p.parts.strip}
-                          {p.page}
+                          <StripSlotContext value={stripSlot}>
+                            {section && p.parts.strip}
+                            {p.page}
+                          </StripSlotContext>
                         </SheetContext>
                       </div>
                       {p.arr === 'call' && p.side ? <div className="desk-side">{p.side}</div> : null}

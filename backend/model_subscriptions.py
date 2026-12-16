@@ -276,8 +276,29 @@ def codex_access_expires(value):
     return None
 
 
+def _antigravity_email(value):
+    """Display-only Google account email from an Antigravity token JSON (`id_token_email` or `id_token` JWT)."""
+    if not isinstance(value, dict):
+        return ""
+    token = value.get("token") if isinstance(value.get("token"), dict) else {}
+    raw = value.get("id_token_email") or token.get("id_token_email")
+    if isinstance(raw, str):
+        email = raw.strip()
+        if (
+            email
+            and len(email) <= 200
+            and email.count("@") == 1
+            and not any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in email)
+        ):
+            local, domain = email.split("@", 1)
+            if local and domain:
+                return email
+    return _jwt_email(value.get("id_token") or token.get("id_token"))
+
+
 def _antigravity_login(text):
-    """The sign-in `agy acp --login` wrote ({"token": {"access_token", "refresh_token", "expiry"}}), compact, or a Problem."""
+    """The sign-in `agy login --no-browser` or `agy acp --login` wrote ({"token": {"access_token", ...}}) as
+    `(compact_json, email)`, or a Problem."""
     try:
         value = json.loads(text)
     except ValueError:
@@ -285,7 +306,7 @@ def _antigravity_login(text):
     token = value.get("token") if isinstance(value, dict) else None
     if not isinstance(token, dict) or not isinstance(token.get("access_token"), str) or not token["access_token"]:
         raise Problem("secret", "Connect the plan from Settings > Providers", 422)
-    return json.dumps(value, separators=(",", ":"))
+    return json.dumps(value, separators=(",", ":")), _antigravity_email(value)
 
 
 def checked(kind, secret):
@@ -302,7 +323,8 @@ def checked(kind, secret):
         email = _jwt_email((value.get("tokens") or {}).get("id_token"))
         return json.dumps(value, separators=(",", ":")), email or "ChatGPT login"
     if kind == "antigravity_login":
-        return _antigravity_login(text.strip()), "Google sign-in"
+        compact, email = _antigravity_login(text.strip())
+        return compact, email or "Google sign-in"
     text = text.strip()
     if not text or any(ch.isspace() for ch in text) or len(text) > 4096:
         raise Problem("secret", "Paste the token or key on its own", 422)
@@ -1130,10 +1152,11 @@ def _login_state(c, ctx, runner_id, profile, runtime):
 
 
 def _plan_identity(sub):
-    """The account a plan is signed in as, where Tico knows it: a ChatGPT login's email (its preview, from the id_token
-    when it was saved). A Claude token names none, so for it only the time a reading was taken can say whose it is."""
+    """The account a plan is signed in as, where Tico knows it: a ChatGPT, Claude, or Antigravity login's email (its
+    preview, from the id_token / id_token_email when it was saved). A Claude token names none, so for it only the time
+    a reading was taken can say whose it is."""
     preview = sub.get("preview") or ""
-    return preview if sub.get("kind") in ("codex_login", "claude_login") and "@" in preview else ""
+    return preview if sub.get("kind") in ("codex_login", "claude_login", "antigravity_login") and "@" in preview else ""
 
 
 def provenance(reading):
@@ -2069,12 +2092,16 @@ def plan_ready(c):
     )
 
 
-def save(c, vault, settings, auth, who, body, sid=None, *, completing_login_id=None):
-    """A plan saved, then the first run's hand-off to Tico, which waits for one (onboarding.hand_off)."""
-    from . import onboarding
+def save(c, vault, settings, auth, who, body, sid=None, *, completing_login_id=None, onboarding=None):
+    """A plan saved, then the first run's hand-off to Tico, which waits for one (onboarding.hand_off). `onboarding` (the
+    app's) builds a setup brief first; the routes pass it."""
+    from . import onboarding as first_run
 
     saved = _save(c, vault, settings, auth, who, body, sid, completing_login_id=completing_login_id)
-    onboarding.hand_off(c, settings, auth)
+    if onboarding is not None:
+        onboarding.hand_off(c)
+    else:
+        first_run.hand_off(c, settings, auth)
     return saved
 
 
@@ -3118,7 +3145,8 @@ def assignment_fields(c, runner, config, *, bot="", inputs=None):
 def _connect_computers(c, spec, who=None):
     """The computers that can run the sign-in of `spec`'s kind for a Connect, which tries the first: those with nothing
     signing in for that tool first; then, for Antigravity, those whose agy Tico installed, since Tico keeps that one at
-    the release it runs; then the person's own, since the result passes through the computer; then the one seen last."""
+    the release it runs; then the person's own, since the result passes through the computer; then those whose harness
+    is not actively installing/updating; then the one seen last."""
     from . import model_login
 
     runtime, need = spec["runtime"], spec.get("capability")
@@ -3141,11 +3169,17 @@ def _connect_computers(c, spec, who=None):
             found.append(runner)
     found.sort(key=lambda r: r["last_seen_at"] or "", reverse=True)
 
-    def hand_installed(r):
-        tool = (readiness_document(r["readiness"]).get("harnesses") or {}).get(runtime) or {}
-        return runtime == "antigravity" and not tool.get("managed")
+    def tool_state(r):
+        return (readiness_document(r["readiness"]).get("harnesses") or {}).get(runtime) or {}
 
-    found.sort(key=lambda r: (r["id"] in busy, hand_installed(r), r["owner_id"] != me))
+    def tool_busy(r):
+        # Only an active install/update in flight; `failed` update-backoff leaves the existing binary working.
+        return (tool_state(r).get("state") or "") in ("installing", "queued", "updating")
+
+    def hand_installed(r):
+        return runtime == "antigravity" and not tool_state(r).get("managed")
+
+    found.sort(key=lambda r: (r["id"] in busy, hand_installed(r), r["owner_id"] != me, tool_busy(r)))
     return found
 
 
@@ -3358,7 +3392,7 @@ def connect(c, settings, auth, who, body):
     return answer(login, runner, plan_name)
 
 
-def connected(c, vault, settings, auth, who, login_id, body):
+def connected(c, vault, settings, auth, who, login_id, body, onboarding=None):
     """A computer sends what its CLI gave it for a Connect it was asked to run: saved as the person asked, as if they
     had pasted it, and the job is done. A job cancelled or run out by now saves nothing. A value that does not check
     out fails the job, saying why (never the value)."""
@@ -3406,6 +3440,7 @@ def connected(c, vault, settings, auth, who, login_id, body):
                 write,
                 target["subscription_id"] or None,
                 completing_login_id=login_id,
+                onboarding=onboarding,
             )
         except Problem as problem:
             # A fixed word for the history: never the value, nor what the provider said about it.
@@ -3439,11 +3474,14 @@ def connected(c, vault, settings, auth, who, login_id, body):
 @dataclass(frozen=True)
 class Services:
     vault: Vault
+    onboarding: Any = None  # the app's Onboarding: a plan saved hands the first run to Tico, its brief built first
 
 
 def wire(app: FastAPI) -> None:
     """The vault the routes seal with, kept on the app where the old install call stood."""
-    app.state.model_subscriptions_services = Services(vault=app.state.vault)
+    app.state.model_subscriptions_services = Services(
+        vault=app.state.vault, onboarding=getattr(app.state, "onboarding", None)
+    )
 
 
 def _services(request: Request) -> Services:
@@ -3545,7 +3583,7 @@ def add(request: Request, body: SubscriptionWrite, deps: Injected):
         request.headers.get("idempotency-key"),
         body,
         authorize,
-        lambda c: save(c, vault, settings, auth, who, body),
+        lambda c: save(c, vault, settings, auth, who, body, onboarding=_services(request).onboarding),
     )
 
 
@@ -3595,7 +3633,7 @@ def change(request: Request, sid: str, body: SubscriptionWrite, deps: Injected):
         request.headers.get("idempotency-key"),
         body,
         lambda c, actor: _manage_provider(c, auth, actor, sid),
-        lambda c: save(c, vault, settings, auth, who, body, sid),
+        lambda c: save(c, vault, settings, auth, who, body, sid, onboarding=_services(request).onboarding),
     )
 
 
@@ -3712,7 +3750,7 @@ def connect_value(request: Request, lid: str, body: SubscriptionConnected, deps:
             or not c.execute("SELECT 1 FROM runners WHERE id=? AND revoked_at IS NULL", (who.runner_id,)).fetchone()
         ):
             raise Problem("forbidden", "Only a registered computer may send this", 403)
-        return connected(c, vault, settings, auth, who, lid, body)
+        return connected(c, vault, settings, auth, who, lid, body, _services(request).onboarding)
 
 
 @router.post("/api/v2/runner-model-subscription-refresh")

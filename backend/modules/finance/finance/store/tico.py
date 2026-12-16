@@ -9,7 +9,6 @@ from typing import Any, cast
 from ..... import hubdb as _hubdb
 from ..... import task_asks as _task_asks
 from ..core.org import Org, Team
-from ..... import bot_settings as BS
 
 # Tico's own modules are untyped: Finance reaches them only through this file, typed at each call.
 _H: Any = _hubdb
@@ -93,24 +92,26 @@ def _actor(value: str, bots: set[str]) -> str:
 def org(c: sqlite3.Connection, owner: str) -> Org:
     """The org chart now: groups with their leads, who is in which group, and who reports to whom. Archived bots are
     off it."""
-    from ..... import groups, people
+    from ..... import groups, people, read_cache, row_clock
 
     G: Any = groups
     P: Any = people
+    RC: Any = read_cache
+    RCL: Any = row_clock
     doc = _metadata(c, "people")
     roster = cast(dict[str, Any], P.load(doc if isinstance(doc, dict) else {"people": []}))
     configs: dict[str, dict[str, Any]] = {}
-    archived = {str(r[0]) for r in c.execute("SELECT id FROM bots WHERE state='archived'")}
-    for row in c.execute(f"SELECT bot, {BS.CONFIG} AS config, reports_to FROM bot_config bc {BS.JOIN}"):
-        if str(row[0]) in archived:
+    archived = {str(r["id"]) for r in RC.rows(c, RCL.BOTS) if r["state"] == "archived"}
+    for row in RC.configs(c):
+        if str(row["bot"]) in archived:
             continue
         try:
-            config = json.loads(row[1] or "{}")
+            config = json.loads(row["config"] or "{}")
         except ValueError:
             config = {}
         config = cast(dict[str, Any], config) if isinstance(config, dict) else {}
-        config["reports_to"] = row[2] or config.get("reports_to") or ""
-        configs[str(row[0])] = config
+        config["reports_to"] = row["reports_to"] or config.get("reports_to") or ""
+        configs[str(row["bot"])] = config
     slugs = set(configs)
     groups = cast(dict[str, dict[str, Any]], roster.get("org_groups") or {})
     teams: dict[str, Team] = {}

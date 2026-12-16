@@ -229,6 +229,8 @@ class TaskUpdate(Contract):
     entity: str | None = Field(default=None, max_length=500)  # the Contacts entity it is for; "" takes it off
     lane: Lane | None = None
     labels: list[str] | None = Field(default=None, max_length=20)
+    labels_add: list[str] | None = Field(default=None, max_length=20)
+    labels_remove: list[str] | None = Field(default=None, max_length=20)
     rank: float | None = None
     number: TaskNumber | None = None  # a mover's, for a task that has none
     # Replace the people in the roles named: {role: [actors]}; [] clears one.
@@ -246,13 +248,20 @@ class TaskUpdate(Contract):
         sent, and sent as null it is "" (both take the role off): a held edit that never named it replays without it,
         and a null in a held edit is one stored before this (`rule_replay_update` drops it)."""
         out = super().model_dump(**kwargs)
-        if out.get("entity") is None:
-            out.pop("entity", None)
+        for omit_none in ("entity", "labels_add", "labels_remove"):
+            if out.get(omit_none) is None:
+                out.pop(omit_none, None)
         if "human" not in self.model_fields_set:
             out.pop("human", None)
         elif "human" in out and out["human"] is None:
             out["human"] = ""
         return out
+
+    @model_validator(mode="after")
+    def no_mixed_labels(self) -> "TaskUpdate":
+        if self.labels is not None and (self.labels_add is not None or self.labels_remove is not None):
+            raise ValueError("Send either labels or labels_add/labels_remove, not both")
+        return self
 
     @model_validator(mode="before")
     @classmethod

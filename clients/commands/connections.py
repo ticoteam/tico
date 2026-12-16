@@ -857,8 +857,8 @@ REPO = (
 
 
 def add_commands(sub):
-    """Add `tico github ...` and the connection verbs under `tico repo` to the CLI's parser: the specs above, and
-    `github connect`, built here. `tico health ready` is in HEALTH (clients/commands/computers.py)."""
+    """Add `tico github ...` to the CLI's parser: the specs above, and `github connect`, built here. `tico health ready`
+    is in HEALTH (clients/commands/computers.py); the connection verbs of `tico repo` are add_repo_commands."""
     from clients import cli_spec
 
     cli_spec.add(sub, GITHUB)
@@ -886,6 +886,12 @@ def add_commands(sub):
     )
     s.add_argument("--html", dest="html_file", metavar="PATH", help="write the page to open in a browser here")
     cli_spec.add(sub, GITHUB_AFTER_CONNECT, parents={("github",): github})
+
+
+def add_repo_commands(sub):
+    """Add the connection verbs under `tico repo`, a group the CLI's parser has already added."""
+    from clients import cli_spec
+
     cli_spec.add(sub, REPO, parents={("repo",): _group(sub, "repo")})
 
 

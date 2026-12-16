@@ -34,3 +34,27 @@ export function useThreadSheet(): boolean {
     () => false,
   );
 }
+
+let draftTitle = '';
+const titleTold = new Set<() => void>();
+const tellTitle = () => titleTold.forEach((fn) => fn());
+
+/** The name typed on New thread before its first message is sent (this tab only; cleared once the thread starts). */
+export const newThreadTitleNow = (): string => draftTitle;
+
+export function setNewThreadTitle(next: string): void {
+  if (draftTitle === next) return;
+  draftTitle = next;
+  tellTitle();
+}
+
+export function useNewThreadTitle(): string {
+  return useSyncExternalStore(
+    (fn) => {
+      titleTold.add(fn);
+      return () => titleTold.delete(fn);
+    },
+    () => draftTitle,
+    () => '',
+  );
+}

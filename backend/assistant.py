@@ -713,11 +713,13 @@ AGE_BANDS = ((7, "under a week old"), (30, "1 to 4 weeks old"), (None, "over a m
 def groups(c, steps):
     """Card lines that sum a bulk card up by what it does and how old the items are ("Close 11 tasks, over a month
     old"), with the reason when the whole group shares one, above the line for every item."""
+    from . import answers
+
     out = {}
     for s in steps:
         body, path, created = s.get("body") or {}, str(s.get("path") or ""), None
         if m := ANSWERING.fullmatch(path):
-            send_back = body.get("value") == "no"
+            send_back = answers.normalize_for_requirement(c, m.group(2), body.get("value")) == "no"
             verb, noun = ("Send back" if send_back else "Answer"), "bot ask"
             created = (H.task(c, m.group(1)) or {}).get("created_at")
         else:
@@ -865,17 +867,19 @@ def describe(c, method, path, body, viewer=None, admins=()):
         )
 
     def answer_line(tid, rid):
+        from . import answers
         from . import task_requirements as R
 
         requirement = R.get(c, rid) or {}
         card = H.task(c, tid) or {}
-        said = body.get("value")
+        raw = body.get("value")
+        said = answers.normalize_value(str(requirement.get("kind") or ""), raw) if requirement else raw
         verb = "Send back" if said == "no" else "Answer"
         return (
             f"{verb} {who(requirement.get('added_by_id') or card.get('owner_id'))}'s ask "
             f"“{preview(requirement.get('line') or card.get('title'), 80)}”"
             + (f", {age(requirement['created_at'])}" if requirement.get("created_at") else "")
-            + f": {preview(body.get('note') if said == 'no' else said, 120)}"
+            + f": {preview(body.get('note') if said == 'no' else raw, 120)}"
         )
 
     diff = []

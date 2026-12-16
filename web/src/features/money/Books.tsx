@@ -67,7 +67,7 @@ function Page({
   filter?: ReactNode;
   children: ReactNode;
 }) {
-  const head = useFinanceHead();
+  const head = useFinanceHead(useBookSearch().tab);
   return (
     <List
       {...head}
@@ -94,7 +94,7 @@ function usePanel(kind: 'bill' | 'invoice' | 'card' | 'tx'): string | null {
   return open && open[0] === kind ? open[1] : null;
 }
 
-export function BooksPage({ tab }: { tab: Exclude<FinanceTab, 'overview' | 'pnl' | 'budgets' | 'mine' | 'sources' | 'access'> }) {
+export function BooksPage({ tab }: { tab: Exclude<FinanceTab, 'pnl' | 'budgets' | 'mine' | 'sources' | 'access'> }) {
   switch (tab) {
     case 'transactions':
       return <Transactions />;

@@ -80,14 +80,13 @@ def test_the_log_shows_every_recorded_kind_and_a_member_only_what_sql_shows_them
     for hidden in ("Acme layoffs plan", secret["id"], "Stripe", "k1", "auto-1"):
         assert hidden not in seen
     assert not {"credential.revealed", "outbound.blocked"} & set(kinds(cara))
-    # Each of Cara's rows is one her own SQL reads.
-    sql = post(
+    # Each of Cara's rows is one her own guarded SQL views read.
+    from backend.tests.helpers.sql import query as sql_query
+
+    sql = sql_query(
         api,
-        "sql",
-        {
-            "sql": "SELECT 'task:'||id FROM history_events WHERE subject_type='task' UNION ALL SELECT 'decision:'||id FROM messages "
-            "UNION ALL SELECT 'permission.changed:'||id FROM events"
-        },
+        "SELECT 'task:'||id FROM history_events WHERE subject_type='task' UNION ALL SELECT 'decision:'||id FROM messages "
+        "UNION ALL SELECT 'permission.changed:'||id FROM events",
         token="cara-test",
     )
     assert {i["id"] for i in cara["items"]} <= {row[0] for row in sql["rows"]}

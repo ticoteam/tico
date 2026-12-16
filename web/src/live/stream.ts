@@ -4,8 +4,8 @@ import { ApiError, api, onApiReachable } from '@/api/client';
 import type { GetMeResponse } from '@/api/schema';
 import { clearHeld, connectionChanged } from '@/data/held';
 import { keys } from '@/data/keys';
-import { invalidateOnScreen } from '@/data/onScreen';
-import { refetchQuiet } from '@/data/optimistic';
+import { invalidateOnScreen, tabHidden } from '@/data/onScreen';
+import { cancelQuietRefetch, refetchQuiet } from '@/data/optimistic';
 import { queryClient } from '@/data/query-client';
 import { desktop, inIosApp } from '@/desktop';
 import { sawBuild } from '@/lib/build';
@@ -54,7 +54,19 @@ export interface StreamScope {
 }
 
 const MAX_FILTER = 20; // backend/events.py MAX_FILTER
-const FIRST_RETRY_MS = 250; // a stream the server ended on time reconnects at once
+const FIRST_RETRY_MS = 250; // minimum wait before first reconnect after a drop or server end
+const FIRST_RETRY_JITTER_MS = 1_500; // spreads tabs across ~1.5s on a server restart instead of lockstep
+const RESET_JITTER_MS = 3_000; // spreads visible tabs' full-cache reloads after an SSE `reset`
+const defaultRetryJitter = () => (import.meta.env.MODE === 'test' ? 0 : FIRST_RETRY_JITTER_MS);
+const defaultResetJitter = () => (import.meta.env.MODE === 'test' ? 0 : RESET_JITTER_MS);
+let retryJitterMs = defaultRetryJitter();
+let resetJitterMs = defaultResetJitter();
+
+/** Override reconnect/reset jitter windows in unit tests (production always uses FIRST_RETRY_JITTER_MS / RESET_JITTER_MS). */
+export function setStreamJitterForTest(opts?: { firstRetryMs?: number; resetMs?: number }): void {
+  retryJitterMs = opts?.firstRetryMs ?? defaultRetryJitter();
+  resetJitterMs = opts?.resetMs ?? defaultResetJitter();
+}
 const BACKOFF_MS = [1000, 2000, 5000, 10_000]; // then 10 s steady (platforms.md 2.11), with jitter
 const OFFLINE_AFTER_MS = 10_000; // under this a drop shows nothing (platforms.md 7)
 // An EventSource that never emits 'ready' (a half-open HTTP/2 or WKWebView socket after sleep/network handoff)
@@ -68,6 +80,9 @@ const AWAY_MS = 30_000;
 // closed after this, and opens again from the newest change seen as soon as it shows. Shown again sooner, it
 // reconnects at once all the same, since a frozen page's socket may be dead with nothing to say so.
 const IOS_HIDDEN_MS = 60_000;
+// A hidden browser tab keeps its EventSource open across short tab switches, then suspends so background tabs do not
+// hold open SSE connections or reconnect in a herd on restarts; showing the tab resumes cleanly from `after`.
+const BROWSER_HIDDEN_MS = 150_000;
 const RESTART_MS = 30; // several follows changing at once reconnect once
 
 let scopeOf: () => StreamScope = () => ({
@@ -94,6 +109,7 @@ let restartTimer: ReturnType<typeof setTimeout> | undefined;
 let offlineTimer: ReturnType<typeof setTimeout> | undefined;
 let hiddenTimer: ReturnType<typeof setTimeout> | undefined;
 let connectTimer: ReturnType<typeof setTimeout> | undefined;
+let resetTimer: ReturnType<typeof setTimeout> | undefined;
 let stopReachable: (() => void) | undefined;
 let probesInFlight = 0;
 let liveConfirmed = false;
@@ -183,7 +199,10 @@ function handleFailure(source: EventSource): void {
   const lived = Date.now() - openedAt;
   down(source);
   if (lived > 20_000) tries = 0;
-  const wait = tries === 0 ? FIRST_RETRY_MS : jitter(BACKOFF_MS[Math.min(tries - 1, BACKOFF_MS.length - 1)] as number);
+  const wait =
+    tries === 0
+      ? FIRST_RETRY_MS + Math.round(Math.random() * retryJitterMs)
+      : jitter(BACKOFF_MS[Math.min(tries - 1, BACKOFF_MS.length - 1)] as number);
   // A second failure in a row with the network up may be a sign-out: EventSource cannot say 401.
   if (tries++ > 0 && navigator.onLine !== false) void probe(false);
   clearTimeout(retryTimer);
@@ -243,8 +262,22 @@ function connect(): void {
     // Further behind than the server keeps: what is queued is older than what a read in full will bring.
     after = seqOf(parse(e)) ?? after;
     dropFrame();
-    // a hidden tab reads it all once it shows (data/onScreen.ts), not while nothing of it can be seen
-    invalidateOnScreen({}, { cancelRefetch: false });
+    // A hidden tab defers all reads until shown (data/onScreen.ts); visible tabs mark stale immediately and
+    // stagger the full-cache refetch with jitter so open tabs do not stampede the server together.
+    const delay = tabHidden() ? 0 : Math.round(Math.random() * resetJitterMs);
+    if (delay === 0) {
+      clearTimeout(resetTimer);
+      resetTimer = undefined;
+      invalidateOnScreen({}, { cancelRefetch: false });
+    } else {
+      void queryClient.invalidateQueries({ refetchType: 'none' });
+      clearTimeout(resetTimer);
+      resetTimer = setTimeout(() => {
+        resetTimer = undefined;
+        if (!started || status === 'signed-out') return;
+        invalidateOnScreen({}, { cancelRefetch: false });
+      }, delay);
+    }
     dispatch('reset', [{ seq: after }]);
   });
   source.addEventListener('expired', () => {
@@ -352,8 +385,13 @@ function halt(): void {
   clearTimeout(retryTimer);
   clearTimeout(restartTimer);
   clearTimeout(hiddenTimer);
+  clearTimeout(resetTimer);
+  resetTimer = undefined;
   clearConnect();
   clearOffline();
+  cancelQuietRefetch();
+  retryJitterMs = defaultRetryJitter();
+  resetJitterMs = defaultResetJitter();
   es?.close();
   es = null;
   liveConfirmed = false;
@@ -398,8 +436,9 @@ function suspend(): void {
 const WAKE_COALESCE_MS = 1_500;
 
 function onVisibility(): void {
+  const hiddenDelay = inIosApp() ? IOS_HIDDEN_MS : !desktop() ? BROWSER_HIDDEN_MS : 0;
   clearTimeout(hiddenTimer);
-  hiddenTimer = document.visibilityState === 'hidden' && inIosApp() ? setTimeout(suspend, IOS_HIDDEN_MS) : undefined;
+  hiddenTimer = document.visibilityState === 'hidden' && hiddenDelay ? setTimeout(suspend, hiddenDelay) : undefined;
   if (document.visibilityState === 'hidden') {
     hiddenAt = Date.now();
     return;
@@ -492,8 +531,13 @@ export function stopLive(): void {
   clearTimeout(restartTimer);
   clearTimeout(hiddenTimer);
   hiddenTimer = undefined;
+  clearTimeout(resetTimer);
+  resetTimer = undefined;
   clearConnect();
   clearOffline();
+  cancelQuietRefetch();
+  retryJitterMs = defaultRetryJitter();
+  resetJitterMs = defaultResetJitter();
   stopReachable?.();
   stopReachable = undefined;
   es?.close();

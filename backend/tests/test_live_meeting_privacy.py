@@ -898,7 +898,7 @@ def test_settled_run_unsettles_when_a_moved_input_room_joins_a_private_meeting(l
             "SELECT room_key FROM conversations WHERE id=?", (attempt["message"]["conversation_id"],)
         ).fetchone()[0]
     readers = {
-        token: auth.authenticate({"authorization": "Bearer " + token}, "/api/v2/sql", "POST")
+        token: auth.authenticate({"authorization": "Bearer " + token}, "/api/v2/history", "GET")
         for token in ("ana-test", "finance-live", "ben-test", "ops-live")
     }
 
@@ -964,7 +964,7 @@ def test_meeting_turn_writes_unsettle_only_the_rooms_naming_the_turn(live, deriv
             c, "human:ana", "bot:ops", "Synthetic follow-up", conversation_id=root_room, in_reply_to=beside["id"]
         )
     readers = {
-        token: auth.authenticate({"authorization": "Bearer " + token}, "/api/v2/sql", "POST")
+        token: auth.authenticate({"authorization": "Bearer " + token}, "/api/v2/history", "GET")
         for token in ("ana-test", "finance-live", "ben-test", "ops-live")
     }
 

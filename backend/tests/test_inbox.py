@@ -632,11 +632,12 @@ def test_inbox_sources_roundtrip_controls_external_feeds_and_validates_modes(api
         )
 
     monkeypatch.setattr(gmail_watch, "watched", lambda c, addr: True)
-    monkeypatch.setattr(gmail_live, "labels", lambda c, addr: [])
+    monkeypatch.setattr(gmail_live, "_token", lambda *a, **k: "token")
+    monkeypatch.setattr(gmail_live, "labels", lambda c, addr, **k: [])
     monkeypatch.setattr(
         gmail_live,
         "inbox_unread",
-        lambda c, addr, limit: [
+        lambda c, addr, limit, **k: [
             {
                 "id": f"m-{addr}",
                 "thread_id": f"t-{addr}",
@@ -679,6 +680,37 @@ def test_inbox_sources_roundtrip_controls_external_feeds_and_validates_modes(api
     assert "mail:box-ben:t-ben@acme.example" not in updated_refs
     assert "mail:box-shared:t-team@acme.example" in updated_refs
     assert f"thread:{ch_id}" in updated_refs
+
+
+def test_setting_unfollowed_slack_channel_to_all_subscribes_for_new_messages_while_mentions_work_by_default(api):
+    """A teammate does not need to follow a company Slack channel separately: mentions surface by default, and
+    switching the channel to `all` in Inbox Sources follows it at `live` so new non-mention messages land in Inbox."""
+    now = H.now()
+    with api.app.state.store.transaction() as c:
+        dev_id = threads.create(c, ANA, audience="company", title="#developer")["id"]
+        other_id = threads.create(c, ANA, audience="company", title="#general")["id"]
+        for lid, tid, ref, cid, name in (
+            ("lnk-dev", dev_id, "#developer", "C000DEV01", "developer"),
+            ("lnk-gen", other_id, "#general", "C000GEN01", "general"),
+        ):
+            c.execute(
+                "INSERT INTO slack_thread_links(id,thread_id,channel_ref,channel_id,channel_name,state,linked_by,"
+                "created_at,updated_at) VALUES (?,?,?,?,?,'active',?,?,?)",
+                (lid, tid, ref, cid, name, ANA, now, now),
+            )
+        threads.post(c, ANA, dev_id, "Earlier chatter before Ben subscribed")
+        threads.post(c, ANA, other_id, "Hey @ben can you check this?")
+
+    # Default mode is `mentions`: Ben sees the @mention in #general even without following, and not chatter in #developer.
+    initial = refs(api)
+    assert f"thread:{other_id}" in initial
+    assert f"thread:{dev_id}" not in initial
+
+    # Switching #developer to `all` automatically follows it at `live` so new messages land in Inbox.
+    put(api, "inbox/sources", {"modes": {f"slack:{dev_id}": "all"}}, token="ben-test")
+    with api.app.state.store.transaction() as c:
+        threads.post(c, ANA, dev_id, "New deploy alert in developer")
+    assert f"thread:{dev_id}" in refs(api)
 
 
 def test_duplicate_task_thread_dedupes_in_all_lane_only_and_stays_in_threads_lane(api):
@@ -731,11 +763,12 @@ def test_delegated_personal_mailbox_in_sources_taints_assistant_turn_while_share
         )
 
     monkeypatch.setattr(gmail_watch, "watched", lambda c, addr: True)
-    monkeypatch.setattr(gmail_live, "labels", lambda c, addr: [])
+    monkeypatch.setattr(gmail_live, "_token", lambda *a, **k: "token")
+    monkeypatch.setattr(gmail_live, "labels", lambda c, addr, **k: [])
     monkeypatch.setattr(
         gmail_live,
         "inbox_unread",
-        lambda c, addr, limit: [
+        lambda c, addr, limit, **k: [
             {
                 "id": f"m-{addr}",
                 "thread_id": f"t-{addr}",
@@ -758,3 +791,26 @@ def test_delegated_personal_mailbox_in_sources_taints_assistant_turn_while_share
     put(api, "inbox/sources", {"modes": {"email:box-exec": "all", "email:box-team": "off"}}, token="ben-test")
     assert "mail:box-exec:t-ana@acme.example" in refs(api)
     assert tainted == ["ana@acme.example"]
+
+
+def test_hidden_by_factual_reason_attached_only_on_hidden_items():
+    from backend import inbox as inbox_mod
+    from backend import inbox_rank as rank_
+
+    assert inbox_mod._hidden_by({"lane": "mail", "list_id": "news.acme.example"}) == "Mailing list · matched Hide rules"
+    assert (
+        inbox_mod._hidden_by({"lane": "mail", "_labels": ["CATEGORY_PROMOTIONS"]}) == "Promotion · matched Hide rules"
+    )
+    assert (
+        inbox_mod._hidden_by({"lane": "mail", "sender": "Receipts <billing@vendor.example>"})
+        == "From vendor.example · matched Hide rules"
+    )
+    assert inbox_mod._hidden_by({"lane": "threads", "audience": "company"}) == "Company thread · matched Hide rules"
+    assert inbox_mod._hidden_by({"lane": "tasks"}) == "Task · matched Hide rules"
+
+    item = rank_.Item("mail:b:t1", "mail", "2026-12-10T00:00:00Z", "v1")
+    cd = {"item_ref": "mail:b:t1", "lane": "mail", "sender": "News <a@digest.example>", "list_id": "digest"}
+    pub_hidden = inbox_mod._public(None, cd, rank_.Ranked(item, "hidden", 0.2), False)
+    pub_main = inbox_mod._public(None, cd, rank_.Ranked(item, "main", 0.6), False)
+    assert pub_hidden["hidden_by"] == "Mailing list · matched Hide rules"
+    assert "hidden_by" not in pub_main

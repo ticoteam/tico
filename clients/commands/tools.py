@@ -2,7 +2,6 @@
 
 Moved from clients/hubtools.py; clients/commands/__init__.py says how the table is put together."""
 
-import hashlib
 import json
 import re
 from urllib.parse import quote
@@ -225,11 +224,12 @@ def slack_channel_list(api, args):
 
 @tool(
     "tico_slack_channel_add",
-    "Let a bot read a Slack channel: add the channel to the team's list with the bots that read it, "
-    "or add readers to (or change) one already there, as the person who asked you (an owner or an admin; anyone else is "
-    "refused, with who to ask). A reader follows the channel's thread and gets what is new there about once an hour. Posting in the channel "
-    "is on unless you set post false. A channel shared outside the workspace is refused by Tico whatever this says. "
-    "Safe to repeat. Say what you did in one line.",
+    "Connect a Slack channel to Tico, or add bot readers to (or change) one already connected, as the person who asked "
+    "you (an owner or an admin; anyone else is refused, with who to ask). Connected channels default to two-way "
+    "read-write threads (including Slack threads), so people can read and reply in Tico unless you set read_only true. "
+    "A reader follows the channel's thread and gets what is new there about once an hour. Bot posting in the channel "
+    "is on unless you set post false. Channels shared outside the workspace (Slack Connect) or containing guests are "
+    "refused. Safe to repeat. Say what you did in one line.",
     {
         "channel": _CHANNEL,
         "readers": {
@@ -241,6 +241,10 @@ def slack_channel_list(api, args):
             "type": "boolean",
             "description": "May bots post there? On for a new channel; leave out to keep it as is",
         },
+        "read_only": {
+            "type": "boolean",
+            "description": "Keep the channel link read-only (no replies sent back to Slack)? Off by default (two-way read-write); leave out to keep it as is",
+        },
         "note": _s("What the channel is for"),
         "name": _s("Its name, when you give the id"),
     },
@@ -248,7 +252,7 @@ def slack_channel_list(api, args):
     writes=True,
 )
 def slack_channel_add(api, args):
-    body = {k: args[k] for k in ("channel", "readers", "post", "note", "name") if args.get(k) is not None}
+    body = {k: args[k] for k in ("channel", "readers", "post", "read_only", "note", "name") if args.get(k) is not None}
     return _as_person(api).post("slack/channels", body, key=_key(args))
 
 
@@ -541,11 +545,13 @@ SLACK = (
     ),
     Command(
         "slack channel add",
-        "list a channel, or add readers to one already listed (an owner or an admin)",
+        "connect a channel (two-way by default), or add readers to one already listed (an owner or an admin)",
         args=(
             Arg("readers", flag="--reader", metavar="BOT"),
             Arg("post", flag="--post", action="store_const", const=True),
             Arg("post", flag="--no-post", action="store_const", const=False),
+            Arg("read_only", flag="--read-only", action="store_const", const=True),
+            Arg("read_only", flag="--read-write", action="store_const", const=False),
         ),
         example="tico slack channel add '#launches' --reader growth --no-post",
     ),
@@ -632,6 +638,8 @@ def repo_update(api, args):
     writes=True,
 )
 def repo_review(api, args):
+    import hashlib  # here: loading OpenSSL costs every command line that only parses
+
     body = {key: args[key] for key in ("repository", "number", "head", "verdict", "body")}
     key = args.get("operation_id") or "review-" + hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()
     return api.post("github/reviews", body, key=key)

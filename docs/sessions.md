@@ -147,11 +147,13 @@ and in the Home, still take turns.
 
 Nothing caps a bot below the computer's turns. When a turn frees, it goes to the bot holding the fewest turns
 there, then to the work that has waited longest, so bots that share a computer take turns between them. A bot's own
-**Turns at once** (set in its editor) caps its turns across every computer together, a person's message included: at
-its limit its queued work waits on every computer, and its other bots keep their turns. Work held back this way says
-"Waiting for a
-free turn on <computer>" in its thread and on its task. The task shows the same waiting reason as the thread (a paused bot,
-an update, a computer being set up) to anyone who can read the task.
+**Turns at once** (set in its editor) caps its turns across every computer together: at its limit its queued work
+waits on every computer, and its other bots keep their turns. A person's message to the bot is the one exception: while
+none of the bot's turns answers a person, it may start one turn past the limit, so a chat never waits behind the bot's
+routines, sweeps and task turns. That is one extra turn at most; a second person's message waits like any other work, a
+thread still runs one turn at a time, and a pause, a move, a usage limit or a held plan still holds it. Work held
+back this way says "Waiting for a free turn on <computer>" in its thread and on its task. The task shows the same
+waiting reason as the thread (a paused bot, an update, a computer being set up) to anyone who can read the task.
 
 Each task session has a git worktree at `sessions/bot-<slug>/<task>` on branch `tico-session/<task>`. A bot holds
 up to 30 of these session worktrees on a computer, and a new one is made only while the computer has at least 5 GB

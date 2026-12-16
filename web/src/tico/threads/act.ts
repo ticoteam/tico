@@ -46,12 +46,12 @@ export async function archive(t: AsstThread): Promise<void> {
 }
 
 /** Brings an archived thread back and opens it; resolves whether the server took it. */
-export async function restore(t: AsstThread): Promise<boolean> {
+export async function restore(t: AsstThread, open: (id: string) => void = setOpenNow): Promise<boolean> {
   if (busy.has(t.id)) return false;
   mark(t.id, true);
   try {
     await archiveThread(t, false);
-    setOpenNow(t.id);
+    open(t.id);
     return true;
   } catch (e) {
     toast({ name: short(t.title), ...refusalFor(e, "Couldn't bring back") });

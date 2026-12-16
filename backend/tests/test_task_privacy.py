@@ -45,9 +45,10 @@ def test_private_two_party_matrix(api, requester, owner):
             assert response.status_code == (200 if actor in readers else 404), (actor, response.text)
             listed = get(api, 'tasks', token=token)['tasks']
             assert (task['id'] in {row['id'] for row in listed}) == (actor in readers), actor
-            response = api.post('/api/v2/sql', json={'sql': 'SELECT id,title FROM tasks'}, headers=headers(token))
-            assert response.status_code == 200, response.text
-            assert ('Sensitive packet' in response.text or task['id'] in response.text) == (actor in readers), actor
+            from backend.tests.helpers.sql import query as sql_query
+
+            rows_text = str(sql_query(api, 'SELECT id,title FROM tasks', token=token)['rows'])
+            assert ('Sensitive packet' in rows_text or task['id'] in rows_text) == (actor in readers), actor
 
     # Ana is the chart's root above cpo even when she is not a task party.
     parties = {requester, owner, 'human:ana'}
