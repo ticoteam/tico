@@ -483,6 +483,36 @@ def test_connect_signs_in_on_the_agy_tico_installed_before_a_hand_installed_one(
     assert connect(api)["runner_id"] == own["runner_id"]
 
 
+def test_connect_prefers_an_idle_computer_over_one_whose_antigravity_harness_is_updating(api):
+    setup(api)
+    company(api)
+    idle = computer(api, "Shared 2", installed=True, state="idle")
+    updating = computer(api, "Shared 1", installed=True, state="updating")
+    beat(api, updating, installed=True, state="updating")  # seen more recently, but updating
+    assert connect(api)["runner_id"] == idle["runner_id"]
+
+
+def test_antigravity_plan_preview_reads_google_email_from_token_json(api):
+    from backend import model_subscriptions as MS
+
+    unified = json.dumps(
+        {
+            "token": {"access_token": "ya29.synthetic-unified-token", "expiry": "2099-01-01T00:00:00Z"},
+            "unified": True,
+            "auth_method": "consumer",
+            "id_token_email": "ana@acme.example",
+        }
+    )
+    _, preview = MS.checked("antigravity_login", unified)
+    assert preview == "ana@acme.example"
+    assert MS._plan_identity({"kind": "antigravity_login", "preview": preview}) == "ana@acme.example"
+
+    legacy_no_email = json.dumps({"token": {"access_token": "ya29.synthetic-legacy-token"}})
+    _, fallback = MS.checked("antigravity_login", legacy_no_email)
+    assert fallback == "Google sign-in"
+    assert MS._plan_identity({"kind": "antigravity_login", "preview": fallback}) == ""
+
+
 def test_the_api_schema_names_every_plan_kind_and_runtime():
     from backend.api_schemas import model_subscriptions as schema
     from backend.model_subscriptions import KINDS, RUNTIMES

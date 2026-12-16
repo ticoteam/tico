@@ -335,9 +335,19 @@ const AGY_NOT_STARTED: &str =
     "Antigravity has not started after 90 seconds. Its runtime may be stuck starting on this machine.";
 const AGY_NO_LINK: &str = "Antigravity has not reached Google after 30 seconds. Check this machine's network connection. Broken IPv6 is a common cause.";
 const AGY_EXPIRED: &str = "Google sign-in expired. Start sign-in again.";
+const AGY_BAD_CODE: &str = "Google didn't accept that code. Start sign-in again to get a new one.";
 const AGY_NOT_APPROVED: &str = "Google sign-in was not approved. Start sign-in again.";
 const AGY_SUBSCRIPTION: &str =
     "Google requires an eligible Antigravity subscription for this account.";
+const AGY_INELIGIBLE: &str = "This Google account is not eligible for Antigravity.";
+const AGY_UNIFIED_ACTIVE: &str =
+    "Antigravity is signed in with a unified Google session. Run `agy login` in a terminal to sign in again.";
+const AGY_UNIFIED_ACTIVE_CONNECT: &str =
+    "Antigravity sign-in on this computer hit an existing unified Google session. Update the runner or try another computer.";
+const AGY_PLAN_SELECTION: &str =
+    "Antigravity needs a billing plan chosen for this account. Run `agy login` in a terminal to choose one, then try again.";
+const AGY_PLAN_SELECTION_CONNECT: &str =
+    "This Google account has multiple Antigravity billing plans and needs a default plan chosen before connecting.";
 const AGY_NO_SESSION: &str =
     "Antigravity authenticated, but could not initialize a session or load models.";
 const AGY_NOT_FINISHED: &str = "Antigravity could not finish Google sign-in. Start sign-in again.";
@@ -363,16 +373,87 @@ const AGY_LOGOUT: Duration = Duration::from_secs(if cfg!(test) { 10 } else { 90 
 /// How often a wait on agy looks whether a hint is due.
 const HINT_TICK: Duration = Duration::from_millis(200);
 
-/// What a person reads for an Antigravity Connect that got no sign-in: what its session check found (`checked`), else
-/// what `agy acp --login` said, else how it exited. The CLI's own text never leaves this computer.
-fn agy_failure(raw: &str, checked: Option<&str>, code: Option<i32>) -> String {
+/// Whether an older `agy` rejected `agy login --no-browser` as syntax it predates (Orca #67565 / #70878).
+fn is_unsupported_agy_login_command(raw: &str) -> bool {
+    static UNSUPPORTED: OnceLock<Regex> = OnceLock::new();
+    let text = plain(raw);
+    UNSUPPORTED
+        .get_or_init(|| {
+            Regex::new(
+                r#"(?i)(?:unknown command|unexpected argument) "login"|(?:unknown flag|flag provided but not defined): --?no-browser(?:$|[^A-Za-z0-9_-])"#,
+            )
+            .unwrap()
+        })
+        .is_match(&text)
+}
+
+/// Whether `env` points Antigravity at `$HOME/.gemini` (unset `GEMINI_HOME`, or equal to `$HOME/.gemini`), where
+/// `agy login --no-browser` writes its credentials.
+fn agy_uses_default_home(env: &Env) -> bool {
+    let Some(home) = env.get("HOME").filter(|h| !h.is_empty()) else {
+        return false;
+    };
+    match env.get("GEMINI_HOME").filter(|g| !g.is_empty()) {
+        None => true,
+        Some(g) => std::path::Path::new(g) == std::path::Path::new(home).join(".gemini"),
+    }
+}
+
+/// Whether `agy` is prompting interactively to pick among multiple Gemini Enterprise billing plans (Orca #67565).
+fn agy_plan_selection(text: &str) -> bool {
+    static PLAN_SELECT: OnceLock<Regex> = OnceLock::new();
+    PLAN_SELECT
+        .get_or_init(|| {
+            Regex::new(
+                r"(?i)billing plan selection is required|select a plan(?:\s+for\b[^:\n]*)?:|enter plan number\s*\(",
+            )
+            .unwrap()
+        })
+        .is_match(text)
+}
+
+/// What a person reads for an Antigravity sign-in that got no credential: what its session check found (`checked`),
+/// else what `agy login --no-browser` / `agy acp --login` said, else how it exited. The CLI's own text never leaves
+/// this computer. Ordering follows Orca #67565/#69067 so multi-plan Enterprise prompts and network/DNS errors are
+/// classified before generic `cancelled` / failure text, and `checked.is_some()` precedes `invalid_grant` so a
+/// post-login session-check failure is never misreported as a bad pasted code.
+fn agy_failure(raw: &str, checked: Option<&str>, code: Option<i32>, connect: bool) -> String {
     static DENIED: OnceLock<Regex> = OnceLock::new();
+    static INELIGIBLE: OnceLock<Regex> = OnceLock::new();
     let text = format!("{} {}", checked.unwrap_or_default(), plain(raw)).to_lowercase();
     if text.contains("subscription_required") {
         return AGY_SUBSCRIPTION.into();
     }
+    if text.contains("unified google session is active") {
+        return if connect {
+            AGY_UNIFIED_ACTIVE_CONNECT
+        } else {
+            AGY_UNIFIED_ACTIVE
+        }
+        .into();
+    }
+    if agy_plan_selection(&text) {
+        return if connect {
+            AGY_PLAN_SELECTION_CONNECT
+        } else {
+            AGY_PLAN_SELECTION
+        }
+        .into();
+    }
+    if INELIGIBLE
+        .get_or_init(|| Regex::new(r"onboarding failed|ineligible").unwrap())
+        .is_match(&text)
+    {
+        return AGY_INELIGIBLE.into();
+    }
+    if crate::hosts::antigravity::is_network_transport_error(&text) {
+        return AGY_UNREACHABLE.into();
+    }
     if checked.is_some() {
         return AGY_NO_SESSION.into();
+    }
+    if text.contains("invalid_grant") {
+        return AGY_BAD_CODE.into();
     }
     if DENIED
         .get_or_init(|| Regex::new(r"access_denied|denied access|cancelled").unwrap())
@@ -380,7 +461,7 @@ fn agy_failure(raw: &str, checked: Option<&str>, code: Option<i32>) -> String {
     {
         return AGY_NOT_APPROVED.into();
     }
-    if text.contains("invalid_grant") || text.contains("expired") {
+    if text.contains("expired") {
         return AGY_EXPIRED.into();
     }
     match code {
@@ -1562,13 +1643,19 @@ fn run_session(s: Arc<Session>, runner: Arc<Runner>, config: Config, lifetime: D
     };
     let plan_home = crate::model_subscriptions::turn_home(&s.runtime).filter(|_| connect);
     if let Some(t) = plan_home {
-        // Signed in as a turn on the plan runs (hosts/antigravity.rs): told it runs over SSH and to store files, so the
-        // sign-in is the file in its side home and never the computer's keyring (macOS's keychain included), and with no
-        // display, so it prints its link.
+        // Signed in as a turn on the plan runs (hosts/antigravity.rs): forced file token storage (agy 1.5.16+ /
+        // 1.5.30+ unified sessions) plus SSH fallback, so the sign-in stays in its side home and never touches the
+        // computer's keyring (macOS Keychain included), and with no display so it prints its link.
         for key in t.strip.iter().chain(&["DISPLAY", "WAYLAND_DISPLAY"]) {
             env.remove(*key);
         }
         env.extend(t.env.iter().map(|(k, v)| (k.to_string(), v.to_string())));
+    } else if !login.unified.is_empty() {
+        // `login_env` already applied the manifest `[env]` (including forced file token storage); only drop display
+        // and ambient unified-login overrides so `agy login --no-browser` never pops a host browser or disables slots.
+        for key in ["DISPLAY", "WAYLAND_DISPLAY", "AGY_UNIFIED_LOGIN"] {
+            env.remove(key);
+        }
     }
     let side_home = switch
         .as_ref()
@@ -1579,7 +1666,7 @@ fn run_session(s: Arc<Session>, runner: Arc<Runner>, config: Config, lifetime: D
         .iter()
         .map(|a| a.replace("{home}", &side_home))
         .collect();
-    let command = if connect && !full {
+    let default_command = if connect && !full {
         &connect_argv
     } else {
         &login.command
@@ -1589,72 +1676,11 @@ fn run_session(s: Arc<Session>, runner: Arc<Runner>, config: Config, lifetime: D
     } else {
         String::new()
     };
-    let (mut child, read_fd, writer) = match spawn(&exe, command, &env, login.terminal) {
-        Ok(x) => x,
-        Err(e) => {
-            if let Some((_, side)) = &switch {
-                discard(side);
-            }
-            return fail(
-                "failed",
-                &format!("The sign-in command could not start ({:?})", e.kind()),
-            );
-        }
-    };
-    s.trace("cli_started", None);
-    let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
-    let reader = {
-        let s = s.clone();
-        let token_prefix = token_prefix.clone();
-        std::thread::spawn(move || {
-            let mut file = std::fs::File::from(read_fd);
-            let mut buf = [0u8; 4096];
-            while let Ok(n) = file.read(&mut buf) {
-                if n == 0 {
-                    break;
-                }
-                let (raw, hide) = {
-                    let mut i = s.inner.lock().unwrap();
-                    i.raw.push_str(&String::from_utf8_lossy(&buf[..n]));
-                    i.seen += n;
-                    if i.raw.len() > KEEP_RAW {
-                        let mut cut = i.raw.len() - KEEP_RAW;
-                        while !i.raw.is_char_boundary(cut) {
-                            cut += 1;
-                        }
-                        i.raw.drain(..cut);
-                    }
-                    (i.raw.clone(), i.typed.clone().unwrap_or_default())
-                };
-                // A Connect relays its link and code from before the token, and none of what it prints.
-                let shown = match raw.find(&token_prefix) {
-                    Some(at) if !token_prefix.is_empty() => &raw[..at],
-                    _ => raw.as_str(),
-                };
-                let (url, code, mut lines, _) = parse(shown, &hide);
-                if connect {
-                    lines.clear();
-                }
-                let mut i = s.inner.lock().unwrap();
-                if (i.url.as_str(), i.code.as_str(), &i.lines)
-                    != (url.as_str(), code.as_str(), &lines)
-                {
-                    i.url = url;
-                    i.code = code;
-                    i.lines = lines;
-                    i.dirty = true;
-                }
-                if i.state == "starting" && (!i.url.is_empty() || !i.code.is_empty()) {
-                    i.state = "waiting".into();
-                    // A hint that it was slow to start (`Session::hint`) no longer holds.
-                    i.message.clear();
-                    i.dirty = true;
-                    s.trace("instructions_ready", None);
-                }
-            }
-            let _ = done_tx.send(());
-        })
-    };
+    // On agy 1.5.30+, prefer the manifest's `login.unified` (`agy login --no-browser`, Orca #67565 / #70878) and fall
+    // back once to `default_command` (`acp --login`) if an older agy exits before printing a link with an unsupported
+    // command/flag error.
+    let try_agy_login = !login.unified.is_empty()
+        && (plan_home.is_some() || (!connect && agy_uses_default_home(&env)));
     let started_at = Instant::now();
     // An Antigravity Connect has T3 Code's five minutes, its session check included.
     let deadline = started_at
@@ -1663,129 +1689,273 @@ fn run_session(s: Arc<Session>, runner: Arc<Runner>, config: Config, lifetime: D
         } else {
             lifetime
         };
-    // A Connect's command that printed its token and then would not end: its token still counts.
-    let mut token_at = None;
-    let mut stopped_after_token = false;
-    // After a Connect's code is typed: what the command shows, as a scrubbed line, when it changes (`after_code`).
-    let mut watch: Option<AfterCode> = None;
-    let mut enter_at: Option<Instant> = None;
-    // What an Antigravity Connect is told while agy is slow to show Google's link.
-    let mut hints = AgyHints::new(started_at);
+    let mut used_agy_login = try_agy_login;
+    let mut stopped_after_token;
+    let mut watch;
+    let exit_status;
     let verdict: Option<(String, String)> = loop {
-        match child.try_wait() {
-            Ok(Some(_)) | Err(_) => break None,
-            Ok(None) => {}
-        }
-        if s.canceled.load(Ordering::SeqCst) {
-            kill(&mut child);
-            break Some(("cancelled".into(), "Canceled".into()));
-        }
-        if Instant::now() > deadline {
-            s.trace("timed_out", None);
-            kill(&mut child);
+        let mut cmd_env = env.clone();
+        let command: &[String] = if used_agy_login {
+            if let Some((_, side)) = &switch {
+                // `agy login --no-browser` writes under `$HOME/.gemini/antigravity-cli/`. Point HOME at the isolated
+                // side directory so the computer's own `$HOME/.gemini` is never touched.
+                cmd_env.insert("HOME".into(), side.display().to_string());
+                cmd_env.insert(
+                    "GEMINI_HOME".into(),
+                    side.join(".gemini").display().to_string(),
+                );
+            }
+            &login.unified
+        } else {
+            default_command
+        };
+        let (mut child, read_fd, writer) = match spawn(&exe, command, &cmd_env, login.terminal) {
+            Ok(x) => x,
+            Err(e) => {
+                if let Some((_, side)) = &switch {
+                    discard(side);
+                }
+                return fail(
+                    "failed",
+                    &format!("The sign-in command could not start ({:?})", e.kind()),
+                );
+            }
+        };
+        s.trace("cli_started", None);
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+        let stop_reader = Arc::new(AtomicBool::new(false));
+        let reader = {
+            let s = s.clone();
+            let token_prefix = token_prefix.clone();
+            let stop_reader = stop_reader.clone();
+            std::thread::spawn(move || {
+                let mut file = std::fs::File::from(read_fd);
+                let mut buf = [0u8; 4096];
+                while let Ok(n) = file.read(&mut buf) {
+                    if n == 0 || stop_reader.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    let (raw, hide) = {
+                        let mut i = s.inner.lock().unwrap();
+                        if stop_reader.load(Ordering::SeqCst) {
+                            break;
+                        }
+                        i.raw.push_str(&String::from_utf8_lossy(&buf[..n]));
+                        i.seen += n;
+                        if i.raw.len() > KEEP_RAW {
+                            let mut cut = i.raw.len() - KEEP_RAW;
+                            while !i.raw.is_char_boundary(cut) {
+                                cut += 1;
+                            }
+                            i.raw.drain(..cut);
+                        }
+                        (i.raw.clone(), i.typed.clone().unwrap_or_default())
+                    };
+                    // A Connect relays its link and code from before the token, and none of what it prints.
+                    let shown = match raw.find(&token_prefix) {
+                        Some(at) if !token_prefix.is_empty() => &raw[..at],
+                        _ => raw.as_str(),
+                    };
+                    let (url, code, mut lines, _) = parse(shown, &hide);
+                    if connect {
+                        lines.clear();
+                    }
+                    let mut i = s.inner.lock().unwrap();
+                    if (i.url.as_str(), i.code.as_str(), &i.lines)
+                        != (url.as_str(), code.as_str(), &lines)
+                    {
+                        i.url = url;
+                        i.code = code;
+                        i.lines = lines;
+                        i.dirty = true;
+                    }
+                    if i.state == "starting" && (!i.url.is_empty() || !i.code.is_empty()) {
+                        i.state = "waiting".into();
+                        // A hint that it was slow to start (`Session::hint`) no longer holds.
+                        i.message.clear();
+                        i.dirty = true;
+                        s.trace("instructions_ready", None);
+                    }
+                }
+                let _ = done_tx.send(());
+            })
+        };
+        // A Connect's command that printed its token and then would not end: its token still counts.
+        let mut token_at = None;
+        stopped_after_token = false;
+        // After a Connect's code is typed: what the command shows, as a scrubbed line, when it changes (`after_code`).
+        watch = None;
+        let mut enter_at: Option<Instant> = None;
+        // What an Antigravity Connect is told while agy is slow to show Google's link.
+        let mut hints = AgyHints::new(started_at);
+        let attempt_verdict: Option<(String, String)> = loop {
+            match child.try_wait() {
+                Ok(Some(_)) | Err(_) => break None,
+                Ok(None) => {}
+            }
+            if s.canceled.load(Ordering::SeqCst) {
+                kill(&mut child);
+                break Some(("cancelled".into(), "Canceled".into()));
+            }
+            if Instant::now() > deadline {
+                s.trace("timed_out", None);
+                kill(&mut child);
+                if plan_home.is_some() {
+                    s.why(None);
+                    let (printed, linked) = {
+                        let i = s.inner.lock().unwrap();
+                        (i.seen > 0, !i.url.is_empty())
+                    };
+                    let message = match () {
+                        _ if linked => AGY_EXPIRED,
+                        _ if printed => AGY_UNREACHABLE,
+                        _ => AGY_NOT_RESPONDING,
+                    };
+                    break Some(("failed".into(), message.into()));
+                }
+                break Some((
+                    "failed".into(),
+                    "The sign-in was not finished in time".into(),
+                ));
+            }
+            // Antigravity shows Google's link within seconds once it runs: until it does, a slow start is said, never
+            // failed (T3 Code's AntigravityAuth hints).
             if plan_home.is_some() {
-                s.why(None);
                 let (printed, linked) = {
                     let i = s.inner.lock().unwrap();
                     (i.seen > 0, !i.url.is_empty())
                 };
-                let message = match () {
-                    _ if linked => AGY_EXPIRED,
-                    _ if printed => AGY_UNREACHABLE,
-                    _ => AGY_NOT_RESPONDING,
+                if printed {
+                    hints.printed(Instant::now());
+                }
+                if !linked {
+                    if let Some(message) = hints.due(Instant::now()) {
+                        s.hint(message, true);
+                    }
+                }
+            }
+            if connect && oauth_retry(&s.inner.lock().unwrap().raw) {
+                let reason = s.why(None);
+                kill(&mut child);
+                break Some(("failed".into(), failure_message(reason, true).into()));
+            }
+            // In a PTY (unlike a closed pipe), a multi-plan Gemini Enterprise account prints `Select a plan:` /
+            // `Enter plan number (` and blocks waiting for input until the 5-minute deadline; detect it live once the
+            // code has been submitted so the user sees the real reason immediately instead of timing out as expired.
+            if !login.unified.is_empty() {
+                let needs_plan = {
+                    let i = s.inner.lock().unwrap();
+                    i.typed.is_some() && agy_plan_selection(&plain(&i.raw))
                 };
-                break Some(("failed".into(), message.into()));
+                if needs_plan {
+                    s.why(None);
+                    kill(&mut child);
+                    let msg = if connect {
+                        AGY_PLAN_SELECTION_CONNECT
+                    } else {
+                        AGY_PLAN_SELECTION
+                    };
+                    break Some(("failed".into(), msg.into()));
+                }
             }
-            break Some((
-                "failed".into(),
-                "The sign-in was not finished in time".into(),
-            ));
+            // The token is all a Connect wants. The command gets to end by itself, so a failure it reports still counts.
+            if !token_prefix.is_empty()
+                && printed_token(&s.inner.lock().unwrap().raw, &token_prefix, false).is_some()
+                && token_at.get_or_insert_with(Instant::now).elapsed() > TOKEN_GRACE
+            {
+                kill(&mut child);
+                stopped_after_token = true;
+                break None;
+            }
+            if let Some(w) = &writer {
+                let code = s.inner.lock().unwrap().pending.take();
+                if let Some(code) = code {
+                    // The code alone; Enter follows on its own write (ENTER_AFTER_CODE).
+                    let wrote = unsafe {
+                        libc::write(w.as_raw_fd(), code.as_ptr() as *const _, code.len())
+                    };
+                    if wrote == code.len() as isize {
+                        let mut i = s.inner.lock().unwrap();
+                        i.typed = Some(code);
+                        i.taken = true;
+                        i.dirty = true;
+                        s.trace("code_written", None);
+                        watch = connect.then(|| AfterCode::new(i.seen));
+                        enter_at = Some(Instant::now() + ENTER_AFTER_CODE);
+                    } else {
+                        s.trace("code_delivery_failed", None);
+                        kill(&mut child);
+                        break Some((
+                            "failed".into(),
+                            "The code could not reach the sign-in command. Choose Try again."
+                                .into(),
+                        ));
+                    }
+                }
+            }
+            if let (Some(w), Some(at)) = (&writer, enter_at) {
+                if Instant::now() >= at {
+                    enter_at = None;
+                    let wrote =
+                        unsafe { libc::write(w.as_raw_fd(), b"\r".as_ptr() as *const _, 1) };
+                    if wrote == 1 {
+                        s.trace("enter_written", None);
+                    } else {
+                        s.trace("code_delivery_failed", None);
+                        kill(&mut child);
+                        break Some((
+                            "failed".into(),
+                            "The code could not reach the sign-in command. Choose Try again."
+                                .into(),
+                        ));
+                    }
+                }
+            }
+            if let Some(w) = watch.as_mut() {
+                w.check(&s);
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        };
+        drop(writer); // the master closes, so the reader ends on a pty too
+        if done_rx.recv_timeout(Duration::from_secs(3)).is_ok() {
+            let _ = reader.join();
         }
-        // Antigravity shows Google's link within seconds once it runs: until it does, a slow start is said, never
-        // failed (T3 Code's AntigravityAuth hints).
-        if plan_home.is_some() {
-            let (printed, linked) = {
+        stop_reader.store(true, Ordering::SeqCst);
+        let status = if attempt_verdict.is_some() {
+            child.try_wait().ok().flatten()
+        } else {
+            child
+                .try_wait()
+                .ok()
+                .flatten()
+                .or_else(|| child.wait().ok())
+        };
+        s.trace("cli_exited", status.and_then(|st| st.code()));
+        let fallback = used_agy_login
+            && attempt_verdict.is_none()
+            && !s.canceled.load(Ordering::SeqCst)
+            && !status.is_some_and(|st| st.success())
+            && {
                 let i = s.inner.lock().unwrap();
-                (i.seen > 0, !i.url.is_empty())
+                i.url.is_empty() && is_unsupported_agy_login_command(&i.raw)
             };
-            if printed {
-                hints.printed(Instant::now());
+        if fallback {
+            log("Tico runner: antigravity `agy login --no-browser` unsupported; falling back to `agy acp --login`");
+            s.trace("cli_fallback", None);
+            {
+                let mut i = s.inner.lock().unwrap();
+                i.raw.clear();
+                i.seen = 0;
+                i.url.clear();
+                i.code.clear();
+                i.lines.clear();
             }
-            if !linked {
-                if let Some(message) = hints.due(Instant::now()) {
-                    s.hint(message, true);
-                }
-            }
+            used_agy_login = false;
+            continue;
         }
-        if connect && oauth_retry(&s.inner.lock().unwrap().raw) {
-            let reason = s.why(None);
-            kill(&mut child);
-            break Some(("failed".into(), failure_message(reason, true).into()));
-        }
-        // The token is all a Connect wants. The command gets to end by itself, so a failure it reports still counts.
-        if !token_prefix.is_empty()
-            && printed_token(&s.inner.lock().unwrap().raw, &token_prefix, false).is_some()
-            && token_at.get_or_insert_with(Instant::now).elapsed() > TOKEN_GRACE
-        {
-            kill(&mut child);
-            stopped_after_token = true;
-            break None;
-        }
-        if let Some(w) = &writer {
-            let code = s.inner.lock().unwrap().pending.take();
-            if let Some(code) = code {
-                // The code alone; Enter follows on its own write (ENTER_AFTER_CODE).
-                let wrote =
-                    unsafe { libc::write(w.as_raw_fd(), code.as_ptr() as *const _, code.len()) };
-                if wrote == code.len() as isize {
-                    let mut i = s.inner.lock().unwrap();
-                    i.typed = Some(code);
-                    i.taken = true;
-                    i.dirty = true;
-                    s.trace("code_written", None);
-                    watch = connect.then(|| AfterCode::new(i.seen));
-                    enter_at = Some(Instant::now() + ENTER_AFTER_CODE);
-                } else {
-                    s.trace("code_delivery_failed", None);
-                    kill(&mut child);
-                    break Some((
-                        "failed".into(),
-                        "The code could not reach the sign-in command. Choose Try again.".into(),
-                    ));
-                }
-            }
-        }
-        if let (Some(w), Some(at)) = (&writer, enter_at) {
-            if Instant::now() >= at {
-                enter_at = None;
-                let wrote = unsafe { libc::write(w.as_raw_fd(), b"\r".as_ptr() as *const _, 1) };
-                if wrote == 1 {
-                    s.trace("enter_written", None);
-                } else {
-                    s.trace("code_delivery_failed", None);
-                    kill(&mut child);
-                    break Some((
-                        "failed".into(),
-                        "The code could not reach the sign-in command. Choose Try again.".into(),
-                    ));
-                }
-            }
-        }
-        if let Some(w) = watch.as_mut() {
-            w.check(&s);
-        }
-        std::thread::sleep(Duration::from_millis(100));
+        exit_status = status;
+        break attempt_verdict;
     };
-    drop(writer); // the master closes, so the reader ends on a pty too
-    let _ = done_rx.recv_timeout(Duration::from_secs(3));
-    s.trace(
-        "cli_exited",
-        child
-            .try_wait()
-            .ok()
-            .flatten()
-            .and_then(|status| status.code()),
-    );
     // Kept only when the old login's files are still in it, so a failed restore never deletes them.
     let mut keep_side = false;
     let mut captured = false;
@@ -1793,7 +1963,7 @@ fn run_session(s: Arc<Session>, runner: Arc<Runner>, config: Config, lifetime: D
         Some(v) => v,
         None if s.canceled.load(Ordering::SeqCst) => ("cancelled".into(), "Canceled".into()),
         None if connect => {
-            let status = child.wait().ok();
+            let status = exit_status;
             let finished = status.is_some_and(|st| st.success());
             // Why Antigravity's own check refused a sign-in its command finished.
             let mut checked = None;
@@ -1802,22 +1972,27 @@ fn run_session(s: Arc<Session>, runner: Arc<Runner>, config: Config, lifetime: D
                 Some((_, side)) if full => full_login(side, &real_env),
                 // A sign-in a turn reads from its own home only counts once a session starts on it there, within what
                 // is left of the sign-in's time.
-                Some((_, side)) if plan_home.is_some() => match agy_session(
-                    &exe,
-                    side,
-                    &env,
-                    deadline.saturating_duration_since(Instant::now()),
-                    &|message| s.hint(message, false),
-                    &|| s.canceled.load(Ordering::SeqCst),
-                ) {
-                    Ok(()) => {
-                        crate::model_subscriptions::read_codex_auth(&side.join(&login.connect_file))
+                Some((_, side)) if plan_home.is_some() => {
+                    let agy_home = if used_agy_login {
+                        side.join(".gemini")
+                    } else {
+                        side.clone()
+                    };
+                    match agy_session(
+                        &exe,
+                        &agy_home,
+                        &env,
+                        deadline.saturating_duration_since(Instant::now()),
+                        &|message| s.hint(message, false),
+                        &|| s.canceled.load(Ordering::SeqCst),
+                    ) {
+                        Ok(()) => crate::model_subscriptions::read_agy_login(&agy_home),
+                        Err(why) => {
+                            checked = Some(why);
+                            None
+                        }
                     }
-                    Err(why) => {
-                        checked = Some(why);
-                        None
-                    }
-                },
+                }
                 // A plain file, read bounded and never through a link (a pipe or link there stalls nothing).
                 Some((_, side)) => {
                     crate::model_subscriptions::read_codex_auth(&side.join(&login.connect_file))
@@ -1846,6 +2021,7 @@ fn run_session(s: Arc<Session>, runner: Arc<Runner>, config: Config, lifetime: D
                             &s.inner.lock().unwrap().raw,
                             checked.as_deref(),
                             status.and_then(|st| st.code()),
+                            true,
                         )
                     } else {
                         failure_message(reason, false).into()
@@ -1854,10 +2030,19 @@ fn run_session(s: Arc<Session>, runner: Arc<Runner>, config: Config, lifetime: D
                 }
             }
         }
-        None if !child.wait().map(|st| st.success()).unwrap_or(false) => (
-            "failed".into(),
-            "The sign-in command stopped without signing in".into(),
-        ),
+        None if !exit_status.is_some_and(|st| st.success()) => {
+            let msg = if s.runtime == "antigravity" {
+                agy_failure(
+                    &s.inner.lock().unwrap().raw,
+                    None,
+                    exit_status.and_then(|st| st.code()),
+                    false,
+                )
+            } else {
+                "The sign-in command stopped without signing in".into()
+            };
+            ("failed".into(), msg)
+        }
         None if switch.is_some() => {
             // Signed in on the side? Then, once the server agrees, that login takes the old one's place and is checked
             // where it now is; if it does not work there, the old one goes back.
@@ -1931,9 +2116,6 @@ fn run_session(s: Arc<Session>, runner: Arc<Runner>, config: Config, lifetime: D
         i.typed = None;
         i.pending = None;
         i.raw.clear();
-    }
-    if reader.is_finished() {
-        let _ = reader.join();
     }
 }
 

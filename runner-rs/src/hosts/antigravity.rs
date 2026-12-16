@@ -288,15 +288,22 @@ pub fn acp_argv(cmd: &[String], home: &str) -> Vec<String> {
 }
 
 /// The environment `agy acp` runs in (T3 Code's antigravityEnvironment): `env` without what would point it at another
-/// home or open a browser, then its home, no self-update, unbuffered output and, on Linux, a CA bundle its own Python
-/// may not find. Its TMPDIR is the turn's own, as T3 Code's since 30 Nov 2026: the shell commands it runs see the same
-/// temp folder as the bot's Claude or Codex turns, and what they leave there outlives the process. A Google sign-in is kept in a file of its home, never the keychain or keyring: it
-/// is told it runs over SSH, which the 1.5 CLI needs for that (the manifest's [env]). A plan's (`plan`) also goes
-/// without any other Google sign-in; any other keeps the computer's own key or Application Default Credentials, and,
-/// signed in with one of those, is not told it runs over SSH.
+/// home, override file-storage / unified-login isolation, or open a browser, then its home, no self-update, unbuffered
+/// output and, on Linux, a CA bundle its own Python may not find. Its TMPDIR is the turn's own, as T3 Code's since
+/// 30 Nov 2026: the shell commands it runs see the same temp folder as the bot's Claude or Codex turns, and what they
+/// leave there outlives the process. A Google sign-in is kept in files of its home, never the keychain or keyring: it
+/// sets `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` (required by agy 1.5.16+ and 1.5.30+ unified sessions, T3 Code #55951)
+/// alongside `SSH_CONNECTION` for older 1.5 releases. A plan's (`plan`) also goes without any other Google sign-in;
+/// any other keeps the computer's own key or Application Default Credentials, and, signed in with one of those, gets
+/// neither forced file token storage nor fake `SSH_CONNECTION`.
 pub fn acp_env(env: &Env, home: &str, plan: bool) -> Env {
     let t = crate::model_subscriptions::turn_home("antigravity");
-    let mut strip: Vec<String> = vec!["GEMINI_HOME".into(), "BROWSER".into()];
+    let mut strip: Vec<String> = vec![
+        "GEMINI_HOME".into(),
+        "BROWSER".into(),
+        "AGY_CLI_FORCE_FILE_TOKEN_STORAGE".into(),
+        "AGY_UNIFIED_LOGIN".into(),
+    ];
     if plan {
         strip.extend(t.iter().flat_map(|t| t.strip.iter().map(|k| k.to_string())));
         strip.extend(crate::harness_tools::api_key_env("antigravity"));
@@ -326,10 +333,13 @@ pub fn acp_env(env: &Env, home: &str, plan: bool) -> Env {
                 .flat_map(|t| t.env.iter().map(|(k, v)| (k.to_string(), v.to_string()))),
         );
     } else if auth_method(env, false) == AUTH_METHOD {
+        let (fk, fv) = crate::model_subscriptions::CLI_FILE_STORAGE;
+        out.insert(fk.into(), fv.into());
         let (k, v) = crate::model_subscriptions::OVER_SSH;
         let own = env.get(k).filter(|v| !v.is_empty());
         out.insert(k.into(), own.map_or(v, String::as_str).into());
     } else {
+        out.remove(crate::model_subscriptions::CLI_FILE_STORAGE.0);
         match env.get("SSH_CONNECTION") {
             Some(v) => out.insert("SSH_CONNECTION".into(), v.clone()),
             None => out.remove("SSH_CONNECTION"),
@@ -523,22 +533,76 @@ fn servers(settings: &Settings, init: &Value, token: Option<&Path>) -> Value {
     json!(out)
 }
 
-/// A sign-in agy has not got (T3 Code's isAntigravitySignInRequiredError): `Authentication required` (-32000), or the
-/// 1.5 CLI's -32603 when it has no sign-in and no browser.
+/// Shared network-transport failure markers for OAuth / Google endpoints (Orca #69067).
+pub(crate) fn is_network_transport_error(message: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+    [
+        "no such host",
+        "dial tcp",
+        "connection refused",
+        "i/o timeout",
+        "network is unreachable",
+        "temporary failure in name resolution",
+        "tls: ",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+}
+
+/// Transient OAuth / Google network errors in ACP replies (requiring an OAuth/Google context so a local MCP
+/// server's `connection refused` is never misreported as "could not reach Google").
+fn is_oauth_network_error(message: &str) -> bool {
+    if !is_network_transport_error(message) {
+        return false;
+    }
+    let lower = message.to_ascii_lowercase();
+    [
+        "oauth",
+        "googleapis",
+        "accounts.google",
+        "token refresh",
+        "token exchange",
+    ]
+    .iter()
+    .any(|ctx| lower.contains(ctx))
+}
+
+/// Full ACP error text (message + data) in memory only, for classification. Never emitted raw.
+fn acp_error_all(error: &Value) -> String {
+    let message = error["message"].as_str().unwrap_or_default();
+    let data = error.get("data").map(|d| match d {
+        Value::String(d) => d.clone(),
+        d => d.to_string(),
+    });
+    format!("{message} {}", data.unwrap_or_default())
+}
+
+/// Whether an ACP error (message or data) is a transient OAuth / transport network failure (Orca #69067).
+fn is_acp_network_error(error: &Value) -> bool {
+    is_oauth_network_error(&acp_error_all(error))
+}
+
+/// A sign-in agy has not got (T3 Code's isAntigravitySignInRequiredError): `Authentication required` (-32000) unless
+/// it is an OAuth DNS/network error (Orca #69067), or the 1.5 CLI's -32603 when it has no sign-in and no browser.
 fn signed_out(error: &Value) -> bool {
+    if is_acp_network_error(error) {
+        return false;
+    }
+    let message = error["message"].as_str().unwrap_or_default();
     match error["code"].as_i64() {
         Some(-32000) => true,
-        Some(-32603) => error["message"]
-            .as_str()
-            .is_some_and(|m| m.starts_with("No browser is available here")),
+        Some(-32603) => message.starts_with("No browser is available here"),
         _ => false,
     }
 }
 
 /// What agy said refusing a request: its message, scrubbed of credentials and bounded, never its `data` as it is. The
-/// data is read in memory only, for a usage limit or a sign-in agy has not got (hosts::is_auth_rejected_on), which
-/// the text then names.
+/// data is read in memory only, for a network failure, usage limit, or sign-in agy has not got
+/// (hosts::is_auth_rejected_on), which the text then names.
 fn said(error: &Value, scrub: &crate::redact::Redactor) -> String {
+    if is_acp_network_error(error) {
+        return "Antigravity could not reach Google (network error)".into();
+    }
     let message = error["message"].as_str().unwrap_or_default();
     let text: String = crate::run_diagnostics::safe(message.trim(), scrub)
         .chars()
@@ -549,11 +613,7 @@ fn said(error: &Value, scrub: &crate::redact::Redactor) -> String {
     } else {
         text
     };
-    let data = error.get("data").map(|d| match d {
-        Value::String(d) => d.clone(),
-        d => d.to_string(),
-    });
-    let all = format!("{message} {}", data.unwrap_or_default());
+    let all = acp_error_all(error);
     let auth = |t: &str| super::is_auth_rejected_on("antigravity", t);
     if (signed_out(error) || auth(&all)) && !auth(&text) {
         format!("Authentication required: {text}")
@@ -2555,7 +2615,7 @@ impl AntigravityHost {
             };
             match answer {
                 Answer::Ok(v) => resumed = Some((saved, v)),
-                Answer::Err(e) if signed_out(&e) => {
+                Answer::Err(e) if signed_out(&e) || is_acp_network_error(&e) => {
                     return Err(End::Failed(refused(method, Answer::Err(e), c.scrub).into()))
                 }
                 Answer::Err(_) if settings.require_existing_session => {
@@ -6606,5 +6666,93 @@ while True:
             "antigravity Proc::reap must blank lease-token before SIGTERM"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn acp_env_forces_file_token_storage_for_google_oauth_only_and_strips_ambient_overrides() {
+        let mut base = Env::new();
+        base.insert("HOME".into(), "/home/bot".into());
+        base.insert("AGY_CLI_FORCE_FILE_TOKEN_STORAGE".into(), "0".into());
+        base.insert("AGY_UNIFIED_LOGIN".into(), "0".into());
+        base.insert("AGY_ACP_FORCE_FILE_STORAGE".into(), "0".into());
+        base.insert("GEMINI_API_KEY".into(), "AIza-key".into());
+
+        // Plan turn: always Google OAuth, strips API key & ambient overrides, sets forced file token storage.
+        let plan_env = acp_env(&base, "/tmp/plan-home", true);
+        assert_eq!(
+            plan_env
+                .get("AGY_CLI_FORCE_FILE_TOKEN_STORAGE")
+                .map(String::as_str),
+            Some("1")
+        );
+        assert_eq!(
+            plan_env.get("SSH_CONNECTION").map(String::as_str),
+            Some("127.0.0.1 0 127.0.0.1 0")
+        );
+        assert!(!plan_env.contains_key("AGY_UNIFIED_LOGIN"));
+        assert!(!plan_env.contains_key("GEMINI_API_KEY"));
+
+        // Non-plan API-key turn: keeps GEMINI_API_KEY, omits forced file token storage and fake SSH_CONNECTION.
+        let key_env = acp_env(&base, "/home/bot/.gemini", false);
+        assert_eq!(
+            key_env.get("GEMINI_API_KEY").map(String::as_str),
+            Some("AIza-key")
+        );
+        assert!(!key_env.contains_key("AGY_CLI_FORCE_FILE_TOKEN_STORAGE"));
+        assert!(!key_env.contains_key("SSH_CONNECTION"));
+
+        // Non-plan personal Google turn: forces file token storage and sets SSH_CONNECTION.
+        base.remove("GEMINI_API_KEY");
+        let personal_env = acp_env(&base, "/home/bot/.gemini", false);
+        assert_eq!(
+            personal_env
+                .get("AGY_CLI_FORCE_FILE_TOKEN_STORAGE")
+                .map(String::as_str),
+            Some("1")
+        );
+        assert_eq!(
+            personal_env.get("SSH_CONNECTION").map(String::as_str),
+            Some("127.0.0.1 0 127.0.0.1 0")
+        );
+        assert!(!personal_env.contains_key("AGY_UNIFIED_LOGIN"));
+    }
+
+    #[test]
+    fn signed_out_ignores_oauth_network_and_dns_errors() {
+        assert!(signed_out(
+            &json!({"code": -32000, "message": "Authentication required"})
+        ));
+        assert!(signed_out(
+            &json!({"code": -32603, "message": "No browser is available here"})
+        ));
+        assert!(!signed_out(&json!({
+            "code": -32000,
+            "message": "Post \"https://oauth2.googleapis.com/token\": dial tcp: lookup oauth2.googleapis.com: no such host"
+        })));
+        assert!(!signed_out(&json!({
+            "code": -32000,
+            "message": "token refresh failed: connection refused"
+        })));
+        let data_dns = json!({
+            "code": -32000,
+            "message": "Authentication required",
+            "data": {"detail": "dial tcp: lookup oauth2.googleapis.com: no such host"}
+        });
+        assert!(!signed_out(&data_dns));
+        assert!(is_acp_network_error(&data_dns));
+        let scrub = crate::redact::Redactor::new(&[]);
+        let emitted = said(&data_dns, &scrub);
+        assert_eq!(
+            emitted,
+            "Antigravity could not reach Google (network error)"
+        );
+        assert!(!crate::hosts::is_auth_rejected_on("antigravity", &emitted));
+        // Non-OAuth localhost transport error (e.g. MCP server) must NOT be misreported as "could not reach Google".
+        let mcp_err = json!({
+            "code": -32603,
+            "message": "MCP server failed: dial tcp 127.0.0.1:9999: connection refused"
+        });
+        assert!(!is_acp_network_error(&mcp_err));
+        assert!(said(&mcp_err, &scrub).contains("MCP server failed"));
     }
 }

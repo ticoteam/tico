@@ -69,6 +69,9 @@ fn re(p: &str) -> Regex {
 #[derive(Clone, Debug)]
 pub struct Login {
     pub command: Vec<String>,
+    /// Preferred unified sign-in command (e.g. `agy login --no-browser` on agy 1.5.30+); falls back to `command` /
+    /// `connect` when an older CLI rejects it before printing a link.
+    pub unified: Vec<String>,
     pub terminal: bool,
     /// The CLI's own sign-out (`codex logout`), run by Sign out in Settings > Computers. Empty: not offered.
     pub logout: Vec<String>,
@@ -583,6 +586,7 @@ pub fn parse(data: &toml::Table, source: &str) -> Result<Manifest, String> {
             ));
         }
         let flag = |k: &str| raw.get(k).and_then(|v| v.as_bool()).unwrap_or(false);
+        let unified = strings(raw.get("unified"), "login.unified", &at, None, 0, &[])?;
         let logout = strings(raw.get("logout"), "login.logout", &at, None, 0, &[])?;
         // Paths inside the runtime's home: never absolute (a leading / leaves an empty part), never climbing out of it.
         let inside = |k: &str| -> Result<Vec<String>, String> {
@@ -629,6 +633,7 @@ pub fn parse(data: &toml::Table, source: &str) -> Result<Manifest, String> {
         }
         Some(Login {
             command,
+            unified,
             terminal: flag("terminal"),
             logout,
             files,
@@ -2723,6 +2728,7 @@ mod tests {
             [
                 crate::model_subscriptions::FILE_STORAGE,
                 ("AGY_CLI_DISABLE_AUTO_UPDATE", "true"),
+                crate::model_subscriptions::CLI_FILE_STORAGE,
                 crate::model_subscriptions::OVER_SSH,
             ]
             .map(|(k, v)| (k.to_string(), v.to_string()))
