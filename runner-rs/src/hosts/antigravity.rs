@@ -552,13 +552,28 @@ fn is_oauth_network_error(message: &str) -> bool {
     .any(|needle| lower.contains(needle))
 }
 
+/// Full ACP error text (message + data) in memory only, for classification. Never emitted raw.
+fn acp_error_all(error: &Value) -> String {
+    let message = error["message"].as_str().unwrap_or_default();
+    let data = error.get("data").map(|d| match d {
+        Value::String(d) => d.clone(),
+        d => d.to_string(),
+    });
+    format!("{message} {}", data.unwrap_or_default())
+}
+
+/// Whether an ACP error (message or data) is a transient OAuth / transport network failure (Orca #69067).
+fn is_acp_network_error(error: &Value) -> bool {
+    is_oauth_network_error(&acp_error_all(error))
+}
+
 /// A sign-in agy has not got (T3 Code's isAntigravitySignInRequiredError): `Authentication required` (-32000) unless
 /// it is an OAuth DNS/network error (Orca #69067), or the 1.5 CLI's -32603 when it has no sign-in and no browser.
 fn signed_out(error: &Value) -> bool {
-    let message = error["message"].as_str().unwrap_or_default();
-    if is_oauth_network_error(message) {
+    if is_acp_network_error(error) {
         return false;
     }
+    let message = error["message"].as_str().unwrap_or_default();
     match error["code"].as_i64() {
         Some(-32000) => true,
         Some(-32603) => message.starts_with("No browser is available here"),
@@ -567,9 +582,12 @@ fn signed_out(error: &Value) -> bool {
 }
 
 /// What agy said refusing a request: its message, scrubbed of credentials and bounded, never its `data` as it is. The
-/// data is read in memory only, for a usage limit or a sign-in agy has not got (hosts::is_auth_rejected_on), which
-/// the text then names.
+/// data is read in memory only, for a network failure, usage limit, or sign-in agy has not got
+/// (hosts::is_auth_rejected_on), which the text then names.
 fn said(error: &Value, scrub: &crate::redact::Redactor) -> String {
+    if is_acp_network_error(error) {
+        return "Antigravity could not reach Google (network error)".into();
+    }
     let message = error["message"].as_str().unwrap_or_default();
     let text: String = crate::run_diagnostics::safe(message.trim(), scrub)
         .chars()
@@ -580,11 +598,7 @@ fn said(error: &Value, scrub: &crate::redact::Redactor) -> String {
     } else {
         text
     };
-    let data = error.get("data").map(|d| match d {
-        Value::String(d) => d.clone(),
-        d => d.to_string(),
-    });
-    let all = format!("{message} {}", data.unwrap_or_default());
+    let all = acp_error_all(error);
     let auth = |t: &str| super::is_auth_rejected_on("antigravity", t);
     if (signed_out(error) || auth(&all)) && !auth(&text) {
         format!("Authentication required: {text}")
@@ -2586,7 +2600,7 @@ impl AntigravityHost {
             };
             match answer {
                 Answer::Ok(v) => resumed = Some((saved, v)),
-                Answer::Err(e) if signed_out(&e) => {
+                Answer::Err(e) if signed_out(&e) || is_acp_network_error(&e) => {
                     return Err(End::Failed(refused(method, Answer::Err(e), c.scrub).into()))
                 }
                 Answer::Err(_) if settings.require_existing_session => {
@@ -6705,5 +6719,19 @@ while True:
             "code": -32000,
             "message": "token refresh failed: connection refused"
         })));
+        let data_dns = json!({
+            "code": -32000,
+            "message": "Authentication required",
+            "data": {"detail": "dial tcp: lookup oauth2.googleapis.com: no such host"}
+        });
+        assert!(!signed_out(&data_dns));
+        assert!(is_acp_network_error(&data_dns));
+        let scrub = crate::redact::Redactor::new(&[]);
+        let emitted = said(&data_dns, &scrub);
+        assert_eq!(
+            emitted,
+            "Antigravity could not reach Google (network error)"
+        );
+        assert!(!crate::hosts::is_auth_rejected_on("antigravity", &emitted));
     }
 }

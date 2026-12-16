@@ -731,8 +731,14 @@ fn hold(d: &mut Delivered, env: &mut Env) -> Result<Vec<String>, String> {
             let written = place(&d.root, &home, &name, &d.value, d.revision)?;
             if d.runtime == "antigravity" && name == AGY_UNIFIED_TOKEN {
                 let flag = home.join(AGY_UNIFIED_SESSION);
-                if let (Some(parent), Some(leaf)) = (flag.parent(), flag.file_name()) {
-                    Folder::open(&d.root, parent, true)?.write(&c_name(leaf)?, "")?;
+                let marked = match (flag.parent(), flag.file_name()) {
+                    (Some(parent), Some(leaf)) => Folder::open(&d.root, parent, true)
+                        .and_then(|dir| dir.write(&c_name(leaf)?, "")),
+                    _ => Err(refused()),
+                };
+                if let Err(e) = marked {
+                    let_go(&mut homes(), &d.root, &home);
+                    return Err(e);
                 }
             }
             written

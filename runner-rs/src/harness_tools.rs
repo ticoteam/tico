@@ -2723,6 +2723,7 @@ mod tests {
             [
                 crate::model_subscriptions::FILE_STORAGE,
                 ("AGY_CLI_DISABLE_AUTO_UPDATE", "true"),
+                crate::model_subscriptions::CLI_FILE_STORAGE,
                 crate::model_subscriptions::OVER_SSH,
             ]
             .map(|(k, v)| (k.to_string(), v.to_string()))

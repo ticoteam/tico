@@ -1739,18 +1739,23 @@ fn run_session(s: Arc<Session>, runner: Arc<Runner>, config: Config, lifetime: D
         };
         s.trace("cli_started", None);
         let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+        let stop_reader = Arc::new(AtomicBool::new(false));
         let reader = {
             let s = s.clone();
             let token_prefix = token_prefix.clone();
+            let stop_reader = stop_reader.clone();
             std::thread::spawn(move || {
                 let mut file = std::fs::File::from(read_fd);
                 let mut buf = [0u8; 4096];
                 while let Ok(n) = file.read(&mut buf) {
-                    if n == 0 {
+                    if n == 0 || stop_reader.load(Ordering::SeqCst) {
                         break;
                     }
                     let (raw, hide) = {
                         let mut i = s.inner.lock().unwrap();
+                        if stop_reader.load(Ordering::SeqCst) {
+                            break;
+                        }
                         i.raw.push_str(&String::from_utf8_lossy(&buf[..n]));
                         i.seen += n;
                         if i.raw.len() > KEEP_RAW {
@@ -1912,7 +1917,16 @@ fn run_session(s: Arc<Session>, runner: Arc<Runner>, config: Config, lifetime: D
         if done_rx.recv_timeout(Duration::from_secs(3)).is_ok() {
             let _ = reader.join();
         }
-        let status = child.wait().ok();
+        stop_reader.store(true, Ordering::SeqCst);
+        let status = if attempt_verdict.is_some() {
+            child.try_wait().ok().flatten()
+        } else {
+            child
+                .try_wait()
+                .ok()
+                .flatten()
+                .or_else(|| child.wait().ok())
+        };
         s.trace("cli_exited", status.and_then(|st| st.code()));
         let fallback = used_agy_login
             && attempt_verdict.is_none()
