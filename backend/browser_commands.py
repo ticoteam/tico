@@ -6,7 +6,7 @@ A bot never gets the browser itself: it sends one verb (`POST /api/v2/browser/co
 (backend/website_tools.py `pick`), decides where it runs and holds the request open until that computer reports, at most
 REPLY_WAIT seconds. Where it runs: the company's browser host (one computer an admin picks, `registry_metadata`
 `browser-host`) when it is online and has Chrome; else, unless the tool is central only, the caller's own computer;
-else 409. A computer collects its commands with a long poll (`GET /api/v2/runner-browser-commands?wait=25`) and reports
+else 409. A computer collects its commands with a long poll (`GET /api/v2/runner-browser-commands?wait=20`) and reports
 each one (`POST .../{id}/report`, a download's bytes first through `POST .../{id}/file`).
 
 One caller at a time per account: a bot's commands hold it HOLD_SECONDS after its last one (409 `busy` for anyone
@@ -39,12 +39,12 @@ from fastapi import Request
 from fastapi.responses import Response
 from pydantic import BaseModel, ConfigDict, Field
 
-from . import api_routing
+from . import api_routing, runner_online
 from . import hubdb
 from . import auth as auth_module
 from .models import Contract
 from .store import Problem
-from .api_contract import api_v2
+from .api_contract import api_v2, error
 from .deps import Injected
 
 if TYPE_CHECKING:
@@ -60,11 +60,13 @@ AUTH: Any = auth_module
 KEY = "browser-host"  # registry_metadata: the company's browser host, a runner id
 CAPABILITY = "browser_v1"
 TOOLS_MANAGER = "tools-manager"  # the one bot a browser host also takes
-POLL_FRESH = 40.0  # the browser transport, rather than a task heartbeat, proves this computer is reachable
+# Cover a lost 30-second read and its replacement even if the first response never reaches the runner.
+POLL_FRESH = 65.0
+RECONNECT_WAIT = 5.0
 HOLD_SECONDS = 120.0
 PERSON_IDLE = 300.0
 REPLY_WAIT = 120.0
-POLL_WAIT = 25.0
+POLL_WAIT = 20.0
 FRAME_EVERY = 1.0
 FRAME_WAIT = 10.0
 FRAME_KEEP = 600.0
@@ -85,6 +87,7 @@ HEADERS = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
 
 Verb = Literal[
     "open",
+    "reset",
     "read",
     "click",
     "type",
@@ -100,7 +103,7 @@ Verb = Literal[
     "close",
 ]
 # Typing is logged too (E-607): its row holds the verb and the page path, never the text typed.
-LOGGED = ("open", "type", "fill", "copy", "code", "download", "upload")
+LOGGED = ("open", "reset", "type", "fill", "copy", "code", "download", "upload")
 FIELDS = ("username", "password", "code")
 REF = re.compile(r"^[A-Za-z0-9_-]{1,40}$")
 REQUEST_ERRORS = ("not_on_site", "not_a_password_field")
@@ -249,6 +252,7 @@ class SessionFacts:
     sites: list[str] = field(default_factory=list)
     tool_id: str = ""
     bot: str | None = None
+    reset_at: float = 0.0
 
 
 @dataclass
@@ -282,6 +286,7 @@ class Mailbox:
         self.queues: dict[str, list[Command]] = {}
         self.inflight: dict[str, Command] = {}
         self.wakers: dict[str, asyncio.Event] = {}
+        self.arrivals: dict[str, asyncio.Event] = {}
         self.polls: dict[str, int] = {}
         self.polled_at: dict[str, float] = {}
         self.holds: dict[str, Hold] = {}
@@ -354,6 +359,8 @@ class Mailbox:
         with self.lock:
             mine = self.polls[runner_id] = self.polls.get(runner_id, 0) + 1
             self.polled_at[runner_id] = time.monotonic()
+        if arrived := self.arrivals.pop(runner_id, None):
+            arrived.set()
         self.waker(runner_id).set()
         return mine
 
@@ -442,7 +449,9 @@ class Mailbox:
                 )
             if held is None or held.actor != cmd.identity.actor:
                 return Problem("busy", "This account's control changed; open the website again.", 409)
-        elif cmd.verb.startswith("input_") and (held is None or not held.person or held.actor != cmd.identity.actor):
+        elif (cmd.verb.startswith("input_") or cmd.verb == "reset") and (
+            held is None or not held.person or held.actor != cmd.identity.actor
+        ):
             return Problem("no_control", "Take control of the browser in Tico before sending input.", 409)
         return None
 
@@ -455,8 +464,26 @@ class Mailbox:
             return held
 
     # -------------------------------------------------------------------- commands
+    def forget_page(self, reset: Command) -> None:
+        """A reset invalidates the old page, including delayed screenshots, but keeps placement and any open ask."""
+        with self.lock:
+            account_id = reset.account_id
+            facts = self.facts(account_id)
+            facts.reset_at = reset.at
+            facts.url = facts.title = ""
+            self.frames.pop(account_id, None)
+            stale = Problem("browser_reset", "This browser is resetting. Open it again before continuing.", 409)
+            self.cancel_queued(account_id, lambda cmd: not cmd.cleanup, stale)
+            for cmd in list(self.inflight.values()):
+                if cmd.account_id == account_id and not cmd.cleanup:
+                    self.settle(cmd, stale)
+
     def enqueue(self, cmd: Command) -> None:
         with self.lock:
+            if cmd.verb == "reset":
+                if refused := self.control_problem(cmd):
+                    raise refused
+                self.forget_page(cmd)
             queue = self.queues.setdefault(cmd.runner_id, [])
             if len(queue) >= QUEUE_MAX:
                 refused = Problem(
@@ -612,6 +639,9 @@ class Mailbox:
         """What a report says about the session (and, from the browser host, its newest picture)."""
         with self.lock:
             facts = self.sessions.setdefault(cmd.account_id, SessionFacts())
+            # A report may already have settled, with its frame callback still on the event loop.
+            if cmd.at < facts.reset_at:
+                return
             facts.tool_id, facts.sites = cmd.tool_id, cmd.sites
             facts.where = "central" if cmd.central else "own"
             facts.runner_id, facts.computer = cmd.runner_id, cmd.label
@@ -787,8 +817,12 @@ def _computer(c: sqlite3.Connection, runner_id: str | None) -> dict[str, Any] | 
 
 
 def _online(row: dict[str, Any] | None) -> bool:
+    return row is not None and _poll_fresh(str(row["id"]))
+
+
+def _poll_fresh(runner_id: str) -> bool:
     with MAILBOX.lock:
-        at = MAILBOX.polled_at.get(str(row["id"])) if row is not None else None
+        at = MAILBOX.polled_at.get(runner_id)
     return at is not None and time.monotonic() - at < POLL_FRESH
 
 
@@ -945,6 +979,37 @@ class Place:
     central: bool
 
 
+class _Reconnecting(Problem):
+    def __init__(self, runner_id: str, label: str):
+        self.runner_id = runner_id
+        super().__init__(
+            "browser_host_offline",
+            f"{label} is offline for browser commands. When it reconnects, open the website again or retry a read.",
+            409,
+            retryable=True,
+            extra={"computer": label},
+        )
+
+
+async def _when_polling[T](request: Request, prepare: Callable[[], T]) -> T:
+    """Wait only before enqueue, outside the database transaction. Never repeat a delivered command."""
+    try:
+        return await asyncio.to_thread(prepare)
+    except _Reconnecting as gap:
+        rid = gap.runner_id
+        # A poll may have arrived while the worker thread was returning the refusal.
+        if not _poll_fresh(rid):
+            arrived = MAILBOX.arrivals.setdefault(rid, asyncio.Event())
+            began = time.perf_counter()
+            try:
+                await asyncio.wait_for(arrived.wait(), RECONNECT_WAIT)
+            except TimeoutError:
+                raise gap from None
+            finally:
+                _idle(request, began)
+    return await asyncio.to_thread(prepare)
+
+
 def _offline(row: dict[str, Any] | None) -> Problem:
     if row is None:
         return Problem(
@@ -953,7 +1018,9 @@ def _offline(row: dict[str, Any] | None) -> Problem:
             409,
         )
     label = str(row["label"] or row["id"])
-    why = f"Chrome is missing on {label}" if _online(row) else f"{label} is offline"
+    if _has_browser(row) and runner_online.is_online(row["last_seen_at"]):
+        return _Reconnecting(str(row["id"]), label)
+    why = f"Chrome is missing on {label}" if not _has_browser(row) else f"{label} is offline"
     return Problem(
         "browser_host_offline",
         why + "; ask an admin to check it in Settings > Computers.",
@@ -973,10 +1040,12 @@ def session_place(c: sqlite3.Connection, picked: Any, who: Any = None) -> Place:
     """A browser stays on its computer until open chooses again; person viewers follow that same session."""
     facts = MAILBOX.facts(str(picked["account_id"]))
     row = _computer(c, facts.runner_id)
-    if row is not None and _online(row) and _has_browser(row):
+    if row is not None and _has_browser(row):
         central = facts.where == "central"
         allowed = host_id(c) == facts.runner_id if central else not picked["central_only"]
         if allowed and (who is None or central or who.runner_id == facts.runner_id):
+            if not _online(row):
+                raise _offline(row)
             return Place(str(row["id"]), str(row["label"] or row["id"]), central)
     raise Problem("browser_host_offline", "This browser session is unavailable; open the website again.", 409)
 
@@ -998,7 +1067,7 @@ def place(c: sqlite3.Connection, who: Any, picked: Any, verb: str) -> Place:
                 409,
             )
         return Place(str(own["id"]), str(own["label"] or own["id"]), False)
-    if verb != "open":
+    if verb != "open" and (verb != "reset" or MAILBOX.facts(str(picked["account_id"])).runner_id):
         return session_place(c, picked, who)
     host = _computer(c, host_id(c))
     if host is not None and _online(host) and _has_browser(host):
@@ -1033,6 +1102,8 @@ def _ref(args: dict[str, Any], required: bool = True) -> str | None:
 
 def clean_args(verb: str, args: dict[str, Any], sites: list[str], site_matches: Callable[..., bool]) -> dict[str, Any]:
     """The arguments the computer gets, checked; an open's address must be one of the tool's sites."""
+    if verb == "reset":
+        return {"url": first_url(sites)}
     if verb == "open":
         url = _text(args, "url", 4000, required=False) or first_url(sites)
         if not url.startswith(("https://", "http://")) or not site_matches(sites, url):
@@ -1080,8 +1151,12 @@ async def wait_reply(request: Request, cmd: Command, within: float) -> BrowserRe
     began = time.perf_counter()
     deadline = cmd.deadline_at = min(cmd.deadline_at, time.monotonic() + within)
     next_step = (
-        "open the website again" if cmd.verb == "open" else "read the page to check its state before trying again"
+        "open the website again" if cmd.verb in ("open", "reset") else "read the page before repeating any action"
     )
+    if cmd.attempt_id:
+        next_step += (
+            ". If Chrome stays stuck, run tico browser reset <site>. For a sign-in challenge use tico browser needs-you"
+        )
     try:
         while True:
             left = deadline - time.monotonic()
@@ -1122,6 +1197,10 @@ async def wait_reply(request: Request, cmd: Command, within: float) -> BrowserRe
             )
     if isinstance(outcome, Problem):
         raise outcome
+    return _checked_report(cmd, outcome, next_step)
+
+
+def _checked_report(cmd: Command, outcome: BrowserReport, next_step: str) -> BrowserReport:
     if not outcome.ok:
         # The computer supplies a code, never the refusal sentence: page text and login values cannot become errors.
         details = {
@@ -1139,7 +1218,7 @@ async def wait_reply(request: Request, cmd: Command, within: float) -> BrowserRe
             "no_chrome": "Chrome is unavailable on this computer; ask a person to install Chrome or pick another browser host.",
             "navigation_failed": "The browser could not open that page; check the address and try tico browser open again.",
             "browser_timeout": f"The browser did not finish in time; {next_step}.",
-            "browser_failed": "The browser could not start; ask a person to check Chrome on this computer and try again.",
+            "browser_failed": "The browser could not start. Run tico browser reset <site> or ask a person to check Chrome on this computer.",
             "page_error": "The browser could not read this page; reopen the website and try again.",
             "bad_request": "The computer could not understand that command; check the browser command's arguments and try again.",
             "screenshot_failed": "The browser could not capture this page; read or reopen the page and try again.",
@@ -1149,7 +1228,12 @@ async def wait_reply(request: Request, cmd: Command, within: float) -> BrowserRe
         detail = details.get(
             code, "The browser could not do that; run tico browser read to check the page before trying again."
         )
-        raise Problem(code, detail, 422 if code in REQUEST_ERRORS else 409)
+        raise Problem(
+            code,
+            detail,
+            422 if code in REQUEST_ERRORS else 409,
+            retryable=code == "browser_timeout" and cmd.verb == "open",
+        )
     return outcome
 
 
@@ -1321,7 +1405,7 @@ async def _run_command(
                 cmd.spent_at = wt.spend(str(picked["account_id"]))
             return picked, cmd, None
 
-    picked, cmd, answered = await asyncio.to_thread(prepare)
+    picked, cmd, answered = await _when_polling(request, prepare)
     if answered is not None:
         MAILBOX.clear_needs_you(str(picked["account_id"]))
         return answered
@@ -1351,7 +1435,9 @@ async def _run_command(
     MAILBOX.clear_needs_you(cmd.account_id)  # the bot is past what it needed a person for
     if cmd.verb in LOGGED:
         page = page_of(
-            report.url or (cmd.args.get("url") if cmd.verb == "open" else "") or MAILBOX.facts(cmd.account_id).url
+            report.url
+            or (cmd.args.get("url") if cmd.verb in ("open", "reset") else "")
+            or MAILBOX.facts(cmd.account_id).url
         )
         await asyncio.to_thread(_log, store, picked, who, cmd.verb, page, where)
     out: dict[str, Any] = {"ok": True, "where": where}
@@ -1467,13 +1553,24 @@ async def runner_browser_commands(request: Request, deps: Injected, wait: float 
     deadline = time.monotonic() + max(0.0, min(wait, POLL_WAIT))
     waker = MAILBOX.waker(runner_id)
     mine = MAILBOX.poll(runner_id)
+    try:
+        return await _collect(request, deps.store, runner_id, mine, waker, deadline)
+    finally:
+        with MAILBOX.lock:
+            if MAILBOX.current(runner_id, mine):
+                MAILBOX.polled_at[runner_id] = time.monotonic()
+
+
+async def _collect(
+    request: Request, store: "Store", runner_id: str, mine: int, waker: asyncio.Event, deadline: float
+) -> dict[str, Any]:
     while True:
         waker.clear()
         if not MAILBOX.current(runner_id, mine):
             return {"commands": []}
         queued = MAILBOX.queued(runner_id)
         if queued:
-            refused = await asyncio.to_thread(_check_commands, deps.store, queued)
+            refused = await asyncio.to_thread(_check_commands, store, queued)
             if not MAILBOX.current(runner_id, mine):
                 return {"commands": []}
             for cmd in queued:
@@ -1509,7 +1606,9 @@ def _check(c: sqlite3.Connection, cmd: Command) -> None:
     if time.monotonic() >= cmd.deadline_at:
         raise Problem("browser_timeout", "This browser command expired; open the website again.", 504)
     computer = _computer(c, cmd.runner_id)
-    if computer is None or not _online(computer) or not _has_browser(computer):
+    if computer is not None and not _online(computer):
+        raise _offline(computer)
+    if computer is None or not _has_browser(computer):
         raise Problem("browser_host_offline", "This browser session is unavailable; open the website again.", 409)
     if cmd.cleanup:
         return
@@ -1601,6 +1700,12 @@ async def runner_browser_file(request: Request, cid: str, deps: Injected, name: 
 
 # ------------------------------------------------------------------------------------------------ a person's view
 _BASE = "/api/v2/website-tools/{tool_id}/accounts/{account_id}/browser"
+_VIEW_ERRORS = {
+    "403": error("Only a signed-in person can use the live view"),
+    "404": error("The website account is unavailable to this person"),
+    "409": error("The browser is unavailable or in use. A reconnecting host sets retryable"),
+    "504": error("The browser did not answer in time"),
+}
 
 
 def _viewer(store: "Store", request: Request, tool_id: str, account_id: str) -> Any:
@@ -1610,10 +1715,14 @@ def _viewer(store: "Store", request: Request, tool_id: str, account_id: str) -> 
         return _wt().picked_account(c, who, tool_id, account_id)
 
 
-def _view_place(store: "Store", picked: Any) -> Place:
+def _view_place(store: "Store", picked: Any, *, reset: bool = False) -> Place:
     with _read(store) as c:
+        if reset and MAILBOX.facts(str(picked["account_id"])).runner_id:
+            return session_place(c, picked)
         try:
             return session_place(c, picked)
+        except _Reconnecting:
+            raise
         except Problem:
             pass
         return central(c)
@@ -1626,26 +1735,57 @@ def _view_place(store: "Store", picked: Any) -> Place:
         "openWebsiteBrowser",
         "Open, or wake, the account's browser for your live view: on the computer its session runs on, else the browser host. A live session is woken without changing its page",
         "BrowserOpened",
+        responses=_VIEW_ERRORS,
     ),
 )
 async def browser_open(request: Request, tool_id: str, account_id: str, body: BrowserOpen, deps: Injected) -> Any:
     """Wake an existing session for the person's live view, or open one on the browser host."""
-    store = deps.store
+    picked = await asyncio.to_thread(_viewer, deps.store, request, tool_id, account_id)
+    return await _open_view(request, deps.store, picked, reset=False)
+
+
+@router.post(
+    _BASE + "/reset",
+    **api_v2(
+        "Tools",
+        "resetWebsiteBrowser",
+        "Restart the account's browser and open the first site, keeping the saved sign-in",
+        "BrowserOpened",
+        responses=_VIEW_ERRORS,
+    ),
+)
+async def browser_reset(request: Request, tool_id: str, account_id: str, body: BrowserOpen, deps: Injected) -> Any:
+    """Only a person with access to this live view can restart its browser."""
+    picked = await asyncio.to_thread(_viewer, deps.store, request, tool_id, account_id)
+    return await _once(
+        request, request.state.identity.actor, lambda: _open_view(request, deps.store, picked, reset=True)
+    )
+
+
+async def _open_view(request: Request, store: "Store", picked: Any, *, reset: bool) -> Any:
     who = request.state.identity
     loop = MAILBOX.bind()
-    picked = await asyncio.to_thread(_viewer, store, request, tool_id, account_id)
-    spot = await asyncio.to_thread(_view_place, store, picked)
+    account_id = str(picked["account_id"])
+    spot = await _when_polling(request, partial(_view_place, store, picked, reset=reset))
     facts = MAILBOX.facts(account_id)
     sites = list(picked["sites"])
-    url = facts.url if facts.url and _wt().site_matches(sites, facts.url) else first_url(sites)
-    args = {"url": url, "keep": True}
+    url = facts.url if not reset and facts.url and _wt().site_matches(sites, facts.url) else first_url(sites)
+    verb = "reset" if reset else "open"
+    args = {"url": url} if reset else {"url": url, "keep": True}
     by = await asyncio.to_thread(lambda: _with_read(store, lambda c: who_of(c, who.actor)))
-    cmd = _new(loop, spot, picked, "open", args, by=by, identity=who)
-    MAILBOX.enqueue(cmd)
-    report = await wait_reply(request, cmd, REPLY_WAIT)
+    cmd = _new(loop, spot, picked, verb, args, by=by, identity=who)
+    held = MAILBOX.holder(account_id)
+    if reset:
+        MAILBOX.take(account_id, who.actor, by, person=True)
+    try:
+        MAILBOX.enqueue(cmd)
+        report = await wait_reply(request, cmd, REPLY_WAIT)
+    finally:
+        if reset and not (held and held.person):
+            MAILBOX.release(account_id, who.actor, person=True)
     MAILBOX.note(cmd, report)
     where = "central" if spot.central else "own"
-    await asyncio.to_thread(_log, store, picked, who, "open", page_of(report.url or facts.url or url), where)
+    await asyncio.to_thread(_log, store, picked, who, verb, page_of(report.url or facts.url or url), where)
     with MAILBOX.lock:
         frame = MAILBOX.frames.get(account_id)
         if frame:
@@ -1669,6 +1809,7 @@ def _with_read(store: "Store", fn: Callable[[sqlite3.Connection], Any]) -> Any:
         "Tools",
         "getWebsiteBrowserFrame",
         "The newest picture of the account's browser (JPEG; 204 before the first), with X-Page-Url, X-Page-Width and X-Page-Height. From the computer the session runs on, at most one a second however many people watch",
+        responses=_VIEW_ERRORS,
     ),
 )
 async def browser_frame(request: Request, tool_id: str, account_id: str, deps: Injected) -> Response:
@@ -1677,7 +1818,7 @@ async def browser_frame(request: Request, tool_id: str, account_id: str, deps: I
     store = deps.store
     loop = MAILBOX.bind()
     picked = await asyncio.to_thread(_viewer, store, request, tool_id, account_id)
-    spot = await asyncio.to_thread(_view_place, store, picked)
+    spot = await _when_polling(request, partial(_view_place, store, picked))
     now = time.monotonic()
     with MAILBOX.lock:
         MAILBOX.frames = {
@@ -1699,6 +1840,7 @@ async def browser_frame(request: Request, tool_id: str, account_id: str, deps: I
         if issue:
             # The slot and the command in one step: a watcher who comes in now waits for this picture.
             frame.issued = now
+            frame.data = b""  # a failed capture must never leave an actionable old picture
             frame.pending = pending = cmd = _new(loop, spot, picked, "screenshot", {}, identity=request.state.identity)
             cmd.reply.add_done_callback(lambda fut, c=cmd: _noted(c, fut))
     if issue and pending is not None:
@@ -1714,8 +1856,11 @@ async def browser_frame(request: Request, tool_id: str, account_id: str, deps: I
             outcome = await asyncio.wait_for(asyncio.shield(pending.reply), FRAME_WAIT)
             if isinstance(outcome, Problem):
                 raise outcome
+            _checked_report(pending, outcome, "retry or reset the browser")
         except TimeoutError:
-            pass
+            raise Problem(
+                "browser_timeout", "The browser did not send a picture in time. Retry or reset it.", 504
+            ) from None
         finally:
             MAILBOX.watch(account_id, -1)
             _idle(request, began)
@@ -1806,7 +1951,7 @@ async def browser_input(request: Request, tool_id: str, account_id: str, body: B
         verb, args = "input_scroll", {"dy": body.dy if body.dy is not None else 600}
 
     async def run() -> Any:
-        spot = await asyncio.to_thread(_view_place, store, picked)
+        spot = await _when_polling(request, partial(_view_place, store, picked))
         cmd = _new(loop, spot, picked, verb, args, by=held.who, identity=who)
         MAILBOX.enqueue(cmd)
         report = await wait_reply(request, cmd, REPLY_WAIT)

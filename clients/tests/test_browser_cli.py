@@ -63,6 +63,7 @@ def verb(which, **args):
     "argv, answer, call, printed",
     [
         (["browser", "open", SITE], PAGE, verb("open"), "Home — https://app.example.com/home"),
+        (["browser", "reset", SITE], PAGE, verb("reset"), "Home — https://app.example.com/home"),
         (
             ["browser", "open", SITE, "https://app.example.com/billing"],
             PAGE,
@@ -194,6 +195,24 @@ def test_a_timeout_keeps_the_servers_detail_and_exits_as_retryable(api, capsys):
     assert run(["login", "fill", SITE, "password"], capsys) == (1, detail)
 
 
+def test_a_reconnecting_host_keeps_the_retry_flag_without_repeating_the_command(api, capsys):
+    from io import BytesIO
+    from urllib.error import HTTPError
+
+    from clients.tico import http_failure
+
+    body = BytesIO(b'{"error":{"code":"browser_host_offline","retryable":true,"detail":"Reconnecting"}}')
+    with HTTPError("https://acme.example", 409, "Conflict", {}, body) as error:
+        api.answer = http_failure(error, "operation")
+    code, out = run(["browser", "open", SITE, "--json"], capsys)
+    assert code == 1 and json.loads(out)["retryable"] is True
+    assert api.calls == [verb("open")]
+    api.answer = APIError("unavailable", "network", retryable=True, operation_id="click")
+    code, out = run(["browser", "click", SITE, "e1", "--json"], capsys)
+    assert code == 1 and json.loads(out)["operation_id"] == "click"
+    assert api.calls[1:] == [verb("click", ref="e1")]
+
+
 def test_json_keeps_the_refusal_as_json(api, capsys):
     api.answer = APIError("busy", "held", 409)
     code, out = run(["browser", "read", SITE, "--json"], capsys)
@@ -202,7 +221,7 @@ def test_json_keeps_the_refusal_as_json(api, capsys):
 
 def test_only_a_bots_own_runs_are_offered_the_browser_and_login_tools():
     names = [t["name"] for t in hubtools.TOOLS if t["name"].startswith(("tico_browser_", "tico_login_"))]
-    assert names, "the tool table has no browser or login tool to check"
+    assert "tico_browser_reset" in names and hubtools.BY_NAME["tico_browser_reset"]["writes"]
     for name in names:
         assert set(hubtools.offered_to(hubtools.BY_NAME[name])) == {"bot", "botops", "agent"}, name
     # The tools that touch this computer's files are served by the local MCP server only, never by the Tico server.

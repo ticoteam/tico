@@ -22,7 +22,7 @@ const LOGIN: &str = r#"<!doctype html><html><head><title>Practice sign-in</title
 </body></html>"#;
 
 /// A one-page server on 127.0.0.1 for as long as the test runs.
-fn serve() -> u16 {
+pub(super) fn serve() -> u16 {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     std::thread::spawn(move || {

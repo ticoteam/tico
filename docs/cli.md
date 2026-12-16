@@ -89,6 +89,7 @@ are bot commands: a bot's turn (and Agent Ops) runs them; a person uses the tool
 
 ```
 tico browser open <site> [url]          # opens a page on the tool's sites, signed in as your account
+tico browser reset <site>               # restarts a stuck browser at the first site, keeping the saved sign-in
 tico browser read <site>                # the page as text; each control on its own line with a ref (e12)
 tico browser click <site> <ref>
 tico browser type <site> <ref> <text> [--submit]

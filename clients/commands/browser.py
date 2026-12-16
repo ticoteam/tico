@@ -26,7 +26,19 @@ SCROLL = 600  # pixels, about two-thirds of the browser's 900 px window
 def command(api, args, verb, more=None, writes=False):
     """Run one verb on the site's browser: the server's answer, or its refusal in plain words."""
     body = {"site": args["site"], "verb": verb, "args": {k: v for k, v in (more or {}).items() if v is not None}}
-    return api.post("browser/commands", body, key=_key(args) if writes else None)
+    try:
+        return api.post("browser/commands", body, key=_key(args) if writes else None)
+    except APIError as exc:
+        if exc.code != "unavailable" or exc.status:
+            raise
+        # A lost reply cannot tell us whether a click landed. Never advise replaying it.
+        check = "open the website again" if verb in ("open", "reset") else "read the page before repeating any action"
+        raise APIError(
+            exc.code,
+            f"Tico lost the connection. When it returns, {check}. If Chrome stays stuck, run tico browser reset <site>.",
+            retryable=True,
+            operation_id=exc.operation_id,
+        ) from exc
 
 
 def page_line(result):
@@ -67,6 +79,19 @@ def _render_path(args, result):
 )
 def browser_open(api, args):
     return command(api, args, "open", {"url": args.get("url")}, writes=True)
+
+
+@tool(
+    "tico_browser_reset",
+    "Restart a stuck website browser and reopen its first site, keeping the saved sign-in. "
+    "Unsaved page changes are lost. Read the new page before using its controls.",
+    {"site": SITE},
+    required=("site",),
+    writes=True,
+)
+def browser_reset(api, args):
+    """Restart a wedged browser session without removing its saved sign-in."""
+    return command(api, args, "reset", writes=True)
 
 
 @tool(
@@ -250,6 +275,12 @@ CLI = (
         "open a page of a website tool",
         args=(Arg("url", positional=True, nargs="?"),),
         example='tico browser open slack https://app.slack.com/client',
+        render=_render_page,
+    ),
+    Command(
+        "browser reset",
+        "restart a stuck browser and reopen the site, keeping the saved sign-in",
+        example="tico browser reset acme.example",
         render=_render_page,
     ),
     Command(

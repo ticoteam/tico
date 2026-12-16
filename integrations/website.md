@@ -28,7 +28,7 @@ itself.
 
 ## What data it has
 
-Whatever the account sees on the site. The tool's page in Tools shows its Activity: each open, fill, copy, code,
+Whatever the account sees on the site. The tool's page in Tools shows its Activity: each open, reset, fill, copy, code,
 download, upload and ask, with who, the page and where it ran (own or central). Never a value.
 
 ## How a bot uses it
@@ -47,6 +47,7 @@ tico browser screenshot app.example.com                # prints the JPEG's path 
 tico browser download app.example.com --out reports/   # the newest download; prints its path
 tico browser upload app.example.com e20 reports/march.csv   # a file in your checkout, at most 10 MB
 tico browser close app.example.com                     # let go of the account; the sign-in stays
+tico browser reset acme.example                        # restart a stuck browser and open its first site
 tico login fill app.example.com username --ref e13
 tico login fill app.example.com password --ref e14
 tico login fill app.example.com code --ref e15         # the current 2FA code, when the account has a 2FA key
@@ -107,8 +108,11 @@ to do next. `--json` prints the answer as JSON. Exit 0 is done, 2 refused, 1 whe
 - "No account" means nobody shared one with you: ask a person on your task to share an account or add yours.
 - An account may have no password (or no username): a person signs in to it by hand. Fill and copy of it are refused
   with `no_password`; never ask for a password, use `tico browser needs-you` so they sign in through the live view.
-- The browser host offline means wait, or ask a person to start it. On your own computer the browser needs Google
-  Chrome (or Chromium on Linux) installed.
+- If the browser host is reconnecting, retry an open or read when it returns. Ask an admin to check a host
+  that stays offline. Your own computer needs Google Chrome or Chromium on Linux.
+- After a timeout, read the page before repeating an action that may have worked. If the browser stays stuck,
+  run `tico browser reset <site>` and read again. Reset keeps the saved sign-in but discards unsaved page changes
+  and old refs. For a sign-in challenge, use `tico browser needs-you`.
 - Screenshots and downloads are saved on the computer you run on; a download never overwrites a file of the same name
   (it gets `-1`, `-2`).
 

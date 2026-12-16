@@ -179,6 +179,7 @@ pub(super) const HUB_PATHS: &[&str] = &[
     "browser open",
     "browser press",
     "browser read",
+    "browser reset",
     "browser screenshot",
     "browser scroll",
     "browser type",

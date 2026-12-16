@@ -34,7 +34,19 @@ WEBSITE_ACTIVITY_ROW = obj(
         'at': 's',
         'who': WEBSITE_WHO,
         'verb': {
-            'enum': ['open', 'type', 'fill', 'copy', 'code', 'needs_you', 'control', 'sign_in', 'download', 'upload']
+            'enum': [
+                'open',
+                'reset',
+                'type',
+                'fill',
+                'copy',
+                'code',
+                'needs_you',
+                'control',
+                'sign_in',
+                'download',
+                'upload',
+            ]
         },
         'page': 's',
         'account': {'enum': ['shared', 'own']},
