@@ -721,44 +721,6 @@
   "argv": [
    "gateway",
    "people",
-   "emails",
-   "Ana Diaz, acme.example",
-   "https://www.linkedin.com/in/bo-li"
-  ],
-  "tools": [
-   [
-    "tico_gateway_people",
-    {
-     "op": "emails",
-     "operation_id": null,
-     "people": [
-      "Ana Diaz, acme.example",
-      "https://www.linkedin.com/in/bo-li"
-     ]
-    }
-   ]
-  ],
-  "http": [
-   [
-    "POST",
-    "gateway/data/people",
-    {
-     "people": [
-      "Ana Diaz, acme.example",
-      "https://www.linkedin.com/in/bo-li"
-     ],
-     "op": "emails"
-    }
-   ]
-  ],
-  "stdout": "{\n  \"ok\": true\n}\n",
-  "stderr": "",
-  "exit": 0
- },
- {
-  "argv": [
-   "gateway",
-   "people",
    "trace",
    "Ana Diaz",
    "--address",
@@ -867,5 +829,708 @@
   "stdout": "{\n  \"error\": \"ValueError: Use the job id a Gateway lookup answered (gd_ and 24 hex digits)\"\n}\n",
   "stderr": "",
   "exit": 1
+ },
+ {
+  "argv": [
+   "gateway",
+   "seo",
+   "traffic",
+   "acme.example"
+  ],
+  "tools": [
+   [
+    "tico_gateway_seo",
+    {
+     "domain": "acme.example",
+     "op": "traffic",
+     "operation_id": null
+    }
+   ]
+  ],
+  "http": [
+   [
+    "POST",
+    "gateway/data/seo",
+    {
+     "domain": "acme.example",
+     "op": "traffic"
+    }
+   ]
+  ],
+  "stdout": "{\n  \"ok\": true\n}\n",
+  "stderr": "",
+  "exit": 0
+ },
+ {
+  "argv": [
+   "gateway",
+   "seo",
+   "trends",
+   "crm for plumbers",
+   "plumbing software",
+   "--period",
+   "past_5_years"
+  ],
+  "tools": [
+   [
+    "tico_gateway_seo",
+    {
+     "keywords": [
+      "crm for plumbers",
+      "plumbing software"
+     ],
+     "op": "trends",
+     "operation_id": null,
+     "period": "past_5_years"
+    }
+   ]
+  ],
+  "http": [
+   [
+    "POST",
+    "gateway/data/seo",
+    {
+     "keywords": [
+      "crm for plumbers",
+      "plumbing software"
+     ],
+     "period": "past_5_years",
+     "op": "trends"
+    }
+   ]
+  ],
+  "stdout": "{\n  \"ok\": true\n}\n",
+  "stderr": "",
+  "exit": 0
+ },
+ {
+  "argv": [
+   "gateway",
+   "ads",
+   "linkedin",
+   "Acme"
+  ],
+  "tools": [
+   [
+    "tico_gateway_ads",
+    {
+     "company": "Acme",
+     "op": "linkedin",
+     "operation_id": null
+    }
+   ]
+  ],
+  "http": [
+   [
+    "POST",
+    "gateway/data/competitor-ads",
+    {
+     "company": "Acme",
+     "op": "linkedin"
+    }
+   ]
+  ],
+  "stdout": "{\n  \"ok\": true\n}\n",
+  "stderr": "",
+  "exit": 0
+ },
+ {
+  "argv": [
+   "gateway",
+   "ads",
+   "linkedin",
+   "--keyword",
+   "crm",
+   "--limit",
+   "5"
+  ],
+  "tools": [
+   [
+    "tico_gateway_ads",
+    {
+     "keyword": "crm",
+     "limit": 5,
+     "op": "linkedin",
+     "operation_id": null
+    }
+   ]
+  ],
+  "http": [
+   [
+    "POST",
+    "gateway/data/competitor-ads",
+    {
+     "keyword": "crm",
+     "limit": 5,
+     "op": "linkedin"
+    }
+   ]
+  ],
+  "stdout": "{\n  \"ok\": true\n}\n",
+  "stderr": "",
+  "exit": 0
+ },
+ {
+  "argv": [
+   "gateway",
+   "ads",
+   "tiktok",
+   "--keyword",
+   "plumbing software"
+  ],
+  "tools": [
+   [
+    "tico_gateway_ads",
+    {
+     "keyword": "plumbing software",
+     "op": "tiktok",
+     "operation_id": null
+    }
+   ]
+  ],
+  "http": [
+   [
+    "POST",
+    "gateway/data/competitor-ads",
+    {
+     "keyword": "plumbing software",
+     "op": "tiktok"
+    }
+   ]
+  ],
+  "stdout": "{\n  \"ok\": true\n}\n",
+  "stderr": "",
+  "exit": 0
+ },
+ {
+  "argv": [
+   "gateway",
+   "ads",
+   "linkedin",
+   "Acme",
+   "--keyword",
+   "crm"
+  ],
+  "tools": [],
+  "http": [],
+  "stdout": "",
+  "stderr": "tico gateway ads linkedin: error: argument --keyword: not allowed with argument company",
+  "exit": 64
+ },
+ {
+  "argv": [
+   "gateway",
+   "reviews",
+   "--trustpilot",
+   "acme.example",
+   "--limit",
+   "50"
+  ],
+  "tools": [
+   [
+    "tico_gateway_reviews",
+    {
+     "limit": 50,
+     "operation_id": null,
+     "trustpilot": "acme.example"
+    }
+   ]
+  ],
+  "http": [
+   [
+    "POST",
+    "gateway/data/reviews",
+    {
+     "limit": 50,
+     "op": "trustpilot",
+     "domain": "acme.example"
+    }
+   ]
+  ],
+  "stdout": "{\n  \"ok\": true\n}\n",
+  "stderr": "",
+  "exit": 0
+ },
+ {
+  "argv": [
+   "gateway",
+   "reviews",
+   "--tripadvisor",
+   "https://www.tripadvisor.com/Hotel_Review-g1-d2-Reviews-Acme.html"
+  ],
+  "tools": [
+   [
+    "tico_gateway_reviews",
+    {
+     "operation_id": null,
+     "tripadvisor": "https://www.tripadvisor.com/Hotel_Review-g1-d2-Reviews-Acme.html"
+    }
+   ]
+  ],
+  "http": [
+   [
+    "POST",
+    "gateway/data/reviews",
+    {
+     "op": "tripadvisor",
+     "url": "https://www.tripadvisor.com/Hotel_Review-g1-d2-Reviews-Acme.html"
+    }
+   ]
+  ],
+  "stdout": "{\n  \"ok\": true\n}\n",
+  "stderr": "",
+  "exit": 0
+ },
+ {
+  "argv": [
+   "gateway",
+   "reviews",
+   "--app",
+   "123456789",
+   "--country",
+   "GB"
+  ],
+  "tools": [
+   [
+    "tico_gateway_reviews",
+    {
+     "app": "123456789",
+     "country": "GB",
+     "operation_id": null
+    }
+   ]
+  ],
+  "http": [
+   [
+    "POST",
+    "gateway/data/reviews",
+    {
+     "country": "GB",
+     "op": "appstore",
+     "app": "123456789"
+    }
+   ]
+  ],
+  "stdout": "{\n  \"ok\": true\n}\n",
+  "stderr": "",
+  "exit": 0
+ },
+ {
+  "argv": [
+   "gateway",
+   "reviews",
+   "Acme",
+   "--app",
+   "123456789"
+  ],
+  "tools": [],
+  "http": [],
+  "stdout": "",
+  "stderr": "tico gateway reviews: error: argument --app: not allowed with argument business",
+  "exit": 64
+ },
+ {
+  "argv": [
+   "gateway",
+   "people",
+   "email",
+   "Ana Diaz, acme.example"
+  ],
+  "tools": [
+   [
+    "tico_gateway_people",
+    {
+     "op": "email",
+     "operation_id": null,
+     "person": "Ana Diaz, acme.example"
+    }
+   ]
+  ],
+  "http": [
+   [
+    "POST",
+    "gateway/data/people",
+    {
+     "person": "Ana Diaz, acme.example",
+     "op": "email"
+    }
+   ]
+  ],
+  "stdout": "{\n  \"ok\": true\n}\n",
+  "stderr": "",
+  "exit": 0
+ },
+ {
+  "argv": [
+   "gateway",
+   "companies",
+   "lookup",
+   "acme.example"
+  ],
+  "tools": [
+   [
+    "tico_gateway_companies",
+    {
+     "domain": "acme.example",
+     "op": "lookup",
+     "operation_id": null
+    }
+   ]
+  ],
+  "http": [
+   [
+    "POST",
+    "gateway/data/companies",
+    {
+     "domain": "acme.example",
+     "op": "lookup"
+    }
+   ]
+  ],
+  "stdout": "{\n  \"ok\": true\n}\n",
+  "stderr": "",
+  "exit": 0
+ },
+ {
+  "argv": [
+   "gateway",
+   "companies",
+   "search",
+   "vacation rental managers in Tennessee",
+   "--limit",
+   "20"
+  ],
+  "tools": [
+   [
+    "tico_gateway_companies",
+    {
+     "limit": 20,
+     "op": "search",
+     "operation_id": null,
+     "query": "vacation rental managers in Tennessee"
+    }
+   ]
+  ],
+  "http": [
+   [
+    "POST",
+    "gateway/data/companies",
+    {
+     "query": "vacation rental managers in Tennessee",
+     "limit": 20,
+     "op": "search"
+    }
+   ]
+  ],
+  "stdout": "{\n  \"ok\": true\n}\n",
+  "stderr": "",
+  "exit": 0
+ },
+ {
+  "argv": [
+   "gateway",
+   "companies",
+   "jobs",
+   "property manager",
+   "--location",
+   "Nashville, TN"
+  ],
+  "tools": [
+   [
+    "tico_gateway_companies",
+    {
+     "location": "Nashville, TN",
+     "op": "jobs",
+     "operation_id": null,
+     "query": "property manager"
+    }
+   ]
+  ],
+  "http": [
+   [
+    "POST",
+    "gateway/data/companies",
+    {
+     "query": "property manager",
+     "location": "Nashville, TN",
+     "op": "jobs"
+    }
+   ]
+  ],
+  "stdout": "{\n  \"ok\": true\n}\n",
+  "stderr": "",
+  "exit": 0
+ },
+ {
+  "argv": [
+   "gateway",
+   "social",
+   "reddit",
+   "crm for plumbers",
+   "--since",
+   "month"
+  ],
+  "tools": [
+   [
+    "tico_gateway_social",
+    {
+     "op": "reddit",
+     "operation_id": null,
+     "query": "crm for plumbers",
+     "since": "month"
+    }
+   ]
+  ],
+  "http": [
+   [
+    "POST",
+    "gateway/data/social",
+    {
+     "query": "crm for plumbers",
+     "since": "month",
+     "op": "reddit"
+    }
+   ]
+  ],
+  "stdout": "{\n  \"ok\": true\n}\n",
+  "stderr": "",
+  "exit": 0
+ },
+ {
+  "argv": [
+   "gateway",
+   "social",
+   "x",
+   "crm for plumbers",
+   "--limit",
+   "5"
+  ],
+  "tools": [
+   [
+    "tico_gateway_social",
+    {
+     "limit": 5,
+     "op": "x",
+     "operation_id": null,
+     "query": "crm for plumbers"
+    }
+   ]
+  ],
+  "http": [
+   [
+    "POST",
+    "gateway/data/social",
+    {
+     "query": "crm for plumbers",
+     "limit": 5,
+     "op": "x"
+    }
+   ]
+  ],
+  "stdout": "{\n  \"ok\": true\n}\n",
+  "stderr": "",
+  "exit": 0
+ },
+ {
+  "argv": [
+   "gateway",
+   "social",
+   "linkedin",
+   "crm for plumbers",
+   "--since",
+   "week"
+  ],
+  "tools": [
+   [
+    "tico_gateway_social",
+    {
+     "op": "linkedin",
+     "operation_id": null,
+     "query": "crm for plumbers",
+     "since": "week"
+    }
+   ]
+  ],
+  "http": [
+   [
+    "POST",
+    "gateway/data/social",
+    {
+     "query": "crm for plumbers",
+     "since": "week",
+     "op": "linkedin"
+    }
+   ]
+  ],
+  "stdout": "{\n  \"ok\": true\n}\n",
+  "stderr": "",
+  "exit": 0
+ },
+ {
+  "argv": [
+   "gateway",
+   "social",
+   "tiktok",
+   "plumbing tips"
+  ],
+  "tools": [
+   [
+    "tico_gateway_social",
+    {
+     "op": "tiktok",
+     "operation_id": null,
+     "query": "plumbing tips"
+    }
+   ]
+  ],
+  "http": [
+   [
+    "POST",
+    "gateway/data/social",
+    {
+     "query": "plumbing tips",
+     "op": "tiktok"
+    }
+   ]
+  ],
+  "stdout": "{\n  \"ok\": true\n}\n",
+  "stderr": "",
+  "exit": 0
+ },
+ {
+  "argv": [
+   "gateway",
+   "social",
+   "instagram",
+   "acme"
+  ],
+  "tools": [
+   [
+    "tico_gateway_social",
+    {
+     "handle": "acme",
+     "op": "instagram",
+     "operation_id": null
+    }
+   ]
+  ],
+  "http": [
+   [
+    "POST",
+    "gateway/data/social",
+    {
+     "handle": "acme",
+     "op": "instagram"
+    }
+   ]
+  ],
+  "stdout": "{\n  \"ok\": true\n}\n",
+  "stderr": "",
+  "exit": 0
+ },
+ {
+  "argv": [
+   "gateway",
+   "social",
+   "youtube",
+   "https://www.youtube.com/watch?v=0123456789a"
+  ],
+  "tools": [
+   [
+    "tico_gateway_social",
+    {
+     "op": "youtube",
+     "operation_id": null,
+     "video": "https://www.youtube.com/watch?v=0123456789a"
+    }
+   ]
+  ],
+  "http": [
+   [
+    "POST",
+    "gateway/data/social",
+    {
+     "video": "https://www.youtube.com/watch?v=0123456789a",
+     "op": "youtube"
+    }
+   ]
+  ],
+  "stdout": "{\n  \"ok\": true\n}\n",
+  "stderr": "",
+  "exit": 0
+ },
+ {
+  "argv": [
+   "gateway",
+   "listings",
+   "airbnb",
+   "Gatlinburg, TN",
+   "--check-in",
+   "2027-06-01",
+   "--check-out",
+   "2027-06-04",
+   "--guests",
+   "4"
+  ],
+  "tools": [
+   [
+    "tico_gateway_listings",
+    {
+     "check_in": "2027-06-01",
+     "check_out": "2027-06-04",
+     "guests": 4,
+     "location": "Gatlinburg, TN",
+     "op": "airbnb",
+     "operation_id": null
+    }
+   ]
+  ],
+  "http": [
+   [
+    "POST",
+    "gateway/data/listings",
+    {
+     "location": "Gatlinburg, TN",
+     "check_in": "2027-06-01",
+     "check_out": "2027-06-04",
+     "guests": 4,
+     "op": "airbnb"
+    }
+   ]
+  ],
+  "stdout": "{\n  \"ok\": true\n}\n",
+  "stderr": "",
+  "exit": 0
+ },
+ {
+  "argv": [
+   "gateway",
+   "listings",
+   "zillow",
+   "https://www.zillow.com/homedetails/1-Main-St/123_zpid/"
+  ],
+  "tools": [
+   [
+    "tico_gateway_listings",
+    {
+     "op": "zillow",
+     "operation_id": null,
+     "url": "https://www.zillow.com/homedetails/1-Main-St/123_zpid/"
+    }
+   ]
+  ],
+  "http": [
+   [
+    "POST",
+    "gateway/data/listings",
+    {
+     "url": "https://www.zillow.com/homedetails/1-Main-St/123_zpid/",
+     "op": "zillow"
+    }
+   ]
+  ],
+  "stdout": "{\n  \"ok\": true\n}\n",
+  "stderr": "",
+  "exit": 0
  }
 ]
