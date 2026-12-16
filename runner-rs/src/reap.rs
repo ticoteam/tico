@@ -99,10 +99,12 @@ pub fn main(args: &[String]) -> i32 {
     command.args(&argv[1..]);
     #[cfg(target_os = "linux")]
     {
+        use std::os::fd::AsRawFd;
         use std::os::unix::process::CommandExt;
-        // SAFETY: the closure only calls prctl, and resets the handlers this process set.
+        let named = status.as_raw_fd();
+        // SAFETY: the closure only calls prctl, resets the handlers this process set, and writes to an open file.
         unsafe {
-            command.pre_exec(|| {
+            command.pre_exec(move || {
                 // Claude dies with this process, so a stop that has to kill it leaves nothing behind.
                 libc::prctl(
                     libc::PR_SET_PDEATHSIG,
@@ -114,6 +116,9 @@ pub fn main(args: &[String]) -> i32 {
                 libc::signal(libc::SIGTERM, libc::SIG_DFL);
                 libc::signal(libc::SIGINT, libc::SIG_DFL);
                 libc::signal(KEEP, libc::SIG_DFL);
+                // Who Claude is, written by Claude's own process before it runs: the runner reads it as soon as Claude
+                // says it is up (hosts::claude `descendants`), and this parent may not be scheduled again before then.
+                name_self(named);
                 Ok(())
             })
         };
@@ -126,11 +131,17 @@ pub fn main(args: &[String]) -> i32 {
         }
     };
     let pid = child.id() as i32;
+    #[cfg(test)]
+    tests::hold_until_claude_exits(pid);
     CHILD.store(pid, Ordering::SeqCst);
     deliver_pending(pid);
-    // Who Claude is among this parent's children, which come to include what it leaves behind.
-    let _ = writeln!(status, "claude {pid}");
-    let _ = status.flush();
+    // Who Claude is among this parent's children, which come to include what it leaves behind: on Linux Claude's
+    // own process wrote it before it ran.
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = writeln!(status, "claude {pid}");
+        let _ = status.flush();
+    }
     // Claude's pipes are Claude's: the runner reads its end of the turn from their closing, which must not wait for
     // this parent.
     if let Ok(null) = std::fs::OpenOptions::new()
@@ -173,6 +184,30 @@ pub fn main(args: &[String]) -> i32 {
     }
 }
 
+/// `claude <pid>` for the calling process, appended to `fd`. Between fork and exec: no allocation, no lock.
+#[cfg(target_os = "linux")]
+fn name_self(fd: std::os::fd::RawFd) {
+    let mut line = [0u8; 32];
+    line[..7].copy_from_slice(b"claude ");
+    let mut digits = [0u8; 10];
+    let mut at = digits.len();
+    // SAFETY: getpid has no preconditions.
+    let mut n = unsafe { libc::getpid() } as u32;
+    loop {
+        at -= 1;
+        digits[at] = b'0' + (n % 10) as u8;
+        n /= 10;
+        if n == 0 {
+            break;
+        }
+    }
+    let end = 7 + digits.len() - at;
+    line[7..end].copy_from_slice(&digits[at..]);
+    line[end] = b'\n';
+    // SAFETY: write is async-signal-safe; `line` outlives the call.
+    unsafe { libc::write(fd, line.as_ptr().cast(), end + 1) };
+}
+
 /// Claude's pid, from its parent's status file.
 pub fn claude(path: &std::path::Path) -> Option<u32> {
     std::fs::read_to_string(path)
@@ -201,6 +236,54 @@ pub mod tests {
 
     thread_local! {
         pub static STATUS_PATH: std::cell::RefCell<Option<std::path::PathBuf>> = const { std::cell::RefCell::new(None) };
+    }
+
+    /// Set for `as_parent`: the parent does nothing after starting Claude until Claude has exited, as a parent the
+    /// computer does not schedule again in time.
+    const HOLD: &str = "TICO_REAP_TEST_HOLD";
+
+    pub fn hold_until_claude_exits(pid: i32) {
+        if std::env::var_os(HOLD).is_none() {
+            return;
+        }
+        // SAFETY: waits on this process's own child; WNOWAIT leaves it to be reaped as usual.
+        unsafe {
+            let mut info: libc::siginfo_t = std::mem::zeroed();
+            libc::waitid(
+                libc::P_PID,
+                pid as libc::id_t,
+                &mut info,
+                libc::WEXITED | libc::WNOWAIT,
+            );
+        }
+    }
+
+    /// The runner reads Claude's pid from the status file as soon as Claude says it has started (hosts::claude
+    /// `descendants`); without it, it cannot tell what Claude runs and keeps no process for the thread's next turn.
+    #[test]
+    fn claude_is_named_in_the_status_file_before_it_runs() {
+        let dir =
+            std::env::temp_dir().join(format!("tico-reap-named-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let status = dir.join("status");
+        // Claude's first act: say whether the status file names it yet.
+        let first_act = r#"grep -qx "claude $$" "$0" && echo named || echo unnamed"#;
+        let args = serde_json::json!([status, "--", "/bin/sh", "-c", first_act, status]);
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "reap::tests::as_parent",
+                "--exact",
+                "--test-threads=1",
+                "--nocapture",
+                "-q",
+            ])
+            .env(ARGS, args.to_string())
+            .env(HOLD, "1")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stdout).into_owned();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(said.lines().any(|l| l == "named"), "Claude said: {said:?}");
     }
 
     #[test]
