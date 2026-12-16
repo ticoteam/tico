@@ -8,12 +8,15 @@ in success. Exits 0 once all N succeeded; 1 at once when one is missing or did n
 
 On attempt 2 of run 48444715106 (Dec 9) GitHub answered every 100-job request with HTTP 502 while 30-job pages of the
 same attempt answered, and the old bash loop, bounded by a count of polls rather than by time, retried for nearly 30
-minutes before the job was cancelled. Here M minutes is elapsed time from the start, each request is cut off at the
-deadline, and when GitHub cannot be read until then the error says so, with the last failure, instead of claiming the
-build was not made. A 4xx other than 429 is not transient (a missing permission): it fails at once.
+minutes before the job was cancelled. Here M minutes is elapsed time from the start: no page is requested once it has
+passed, each request gets only the time left (connecting and reading the whole answer), and a listing that ends after
+it does not count. When GitHub cannot be read until then the error says so, with the last failure, instead of claiming
+the build was not made. A truncated answer, or a listing shorter than its own total_count, is such a failure, never an
+empty listing. A 4xx other than 429 is not transient (a missing permission): it fails at once.
 """
 
 import argparse
+import http.client
 import json
 import os
 import sys
@@ -35,6 +38,10 @@ class Lookup(Exception):
         self.permanent = permanent
 
 
+def _now():
+    return time.monotonic()
+
+
 def github_fetch(token):
     def fetch(url, timeout):
         request = urllib.request.Request(
@@ -45,27 +52,43 @@ def github_fetch(token):
                 "X-GitHub-Api-Version": "2022-11-28",
             },
         )
+        end = _now() + timeout
+        chunks = []
         with urllib.request.urlopen(request, timeout=timeout) as answer:
-            return json.load(answer)
+            # The socket timeout bounds each read, not the whole answer: a body that trickles in is cut off here.
+            while chunk := answer.read(65536):
+                chunks.append(chunk)
+                if _now() > end:
+                    raise TimeoutError(f"the answer took longer than {timeout:.0f}s")
+        return json.loads(b"".join(chunks))
 
     return fetch
 
 
-def _jobs(fetch, url, timeout):
-    """Every job of the attempt, page by page; Lookup on any failed or malformed page."""
+def _jobs(fetch, url, remaining):
+    """Every job of the attempt, page by page, all read before the deadline; Lookup on any failed, malformed, late or
+    incomplete page."""
     jobs, page = [], 1
     while True:
+        left = min(REQUEST_SECONDS, remaining())
+        if left <= 0:
+            raise Lookup(f"the deadline passed before page {page} was read")
         try:
-            data = fetch(f"{url}?per_page={PER_PAGE}&page={page}", timeout())
+            data = fetch(f"{url}?per_page={PER_PAGE}&page={page}", left)
             batch, total = data["jobs"], data["total_count"]
         except urllib.error.HTTPError as error:
             permanent = 400 <= error.code < 500 and error.code != 429
             raise Lookup(f"HTTP {error.code} {error.reason} on page {page}", permanent) from error
-        except (OSError, ValueError, KeyError, TypeError) as error:  # URLError, timeouts, resets, bad JSON
+        # URLError, timeouts, resets, a truncated body (http.client.IncompleteRead), bad JSON
+        except (OSError, http.client.HTTPException, ValueError, KeyError, TypeError) as error:
             raise Lookup(f"{type(error).__name__}: {error} on page {page}") from error
+        if remaining() <= 0:
+            raise Lookup(f"the deadline passed while page {page} was read")
         jobs += batch
-        if len(batch) < PER_PAGE or len(jobs) >= total:
+        if len(jobs) >= total:
             return jobs
+        if len(batch) < PER_PAGE:
+            raise Lookup(f"the listing ended at page {page} with {len(jobs)} of {total} jobs")
         page += 1
 
 
@@ -79,7 +102,7 @@ def wait(*, fetch, url, prefix, contains, count, minutes, what, clock=time):
 
     while True:
         try:
-            jobs = _jobs(fetch, url, lambda: max(1.0, min(REQUEST_SECONDS, remaining())))
+            jobs = _jobs(fetch, url, remaining)
         except Lookup as error:
             if error.permanent:
                 print(
