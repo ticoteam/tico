@@ -1033,6 +1033,11 @@ LITESTREAM_SECRET_ACCESS_KEY=...
 from `1s` to `1h` (for example `10s`, `5m`, `1h`). The default `1m` is the most that can be lost if the server is
 lost, and a shorter interval means more bucket writes. Any other value stops the container at start with an error.
 
+`TICO_BACKUP_RETENTION` sets how long Litestream keeps database snapshots on the backup volume or in the bucket.
+The default is `48h` (two days). Use whole hours or days from `1h` to `8760h` (`365d`). For example, set
+`TICO_BACKUP_RETENTION=7d` for a week or `TICO_BACKUP_RETENTION=30d` before upgrading to keep the previous
+30-day window. This setting leaves attachment and key file copies alone.
+
 `python3 -m setup` offers to create that storage: on AWS a versioned, encrypted, private S3 bucket and an IAM user
 limited to it, on Cloudflare an R2 bucket (with an API token that has Workers R2 Storage: Edit), or a bucket you
 already have. Turn on bucket versioning yourself if you make one by hand; a deleted or overwritten backup is then

@@ -396,13 +396,15 @@ class LocalMirror:
 class S3Mirror:
     def __init__(self, client, bucket, prefix):
         self.s3, self.bucket, self.prefix = client, bucket, prefix.strip("/")
+        self._last_ltx = {}
 
     def _key(self, key):
         return (self.prefix + "/" if self.prefix else "") + key
 
-    def _objects(self, prefix):
+    def _objects(self, prefix, start_after=None):
         base = self._key(prefix) + "/"
-        for page in self.s3.get_paginator("list_objects_v2").paginate(Bucket=self.bucket, Prefix=base):
+        options = {"StartAfter": base + start_after} if start_after else {}
+        for page in self.s3.get_paginator("list_objects_v2").paginate(Bucket=self.bucket, Prefix=base, **options):
             for item in page.get("Contents", []):
                 yield item["Key"][len(base) :], item["LastModified"]
 
@@ -427,7 +429,20 @@ class S3Mirror:
             raise
 
     def _files(self, prefix):
-        return [(key.rsplit("/", 1)[-1], modified.timestamp()) for key, modified in self._objects(prefix)]
+        # The prefix includes the generation. Omit the suffix from StartAfter so the last file itself is listed
+        # even on an idle level. If it disappeared, compaction or a reset may have left only smaller TXIDs.
+        previous = self._last_ltx.pop(prefix, None)
+        files = list(self._objects(prefix, previous.removesuffix(".ltx") if previous else None))
+        if previous and (not files or files[0][0] != previous):
+            files = list(self._objects(prefix))
+            previous = None
+        if files and (previous or len(files) > 1000):
+            # S3 pages hold up to 1,000 objects. Skip older pages only if the last key covers both status values.
+            key, modified = files[-1]
+            span = ltx_range(key)
+            if span and modified == max(t for _, t in files) and span[1] == max_txid(k for k, _ in files):
+                self._last_ltx[prefix] = key
+        return [(key.rsplit("/", 1)[-1], modified.timestamp()) for key, modified in files]
 
     def latest(self, prefixes, replica=""):
         """As LocalMirror.latest, from the listing: names and dates only, nothing downloaded."""
@@ -457,7 +472,7 @@ def max_txid(names):
 def _first_level(levels):
     """(newest time, highest end TXID) of the first level that has any file, the levels given in the order to try them.
     Litestream writes level 0 first and compacts upward, and compaction keeps the highest TXID, so the first non-empty
-    level is where the replica is. The levels after it are not listed: the higher ones keep the 30-day history (tens of
+    level is where the replica is. The levels after it are not listed: the higher ones keep the replica history (tens of
     thousands of files) that a status check run every 30 seconds must not list each time."""
     for files in levels:
         if files:
@@ -628,15 +643,28 @@ def _blob_files(blob_dir):
     }
 
 
-def sync_blobs(blob_dir, mirror):
-    """Uploads the blobs the mirror lacks; returns how many."""
-    have = mirror.keys(FILES_PREFIX + "/blobs")
-    sent = 0
-    for key, path in sorted(_blob_files(blob_dir).items()):
-        if key not in have:
-            mirror.put(FILES_PREFIX + "/blobs/" + key, path)
-            sent += 1
-    return sent
+class BlobSync:
+    """The mirror only gains blobs, shared by all backup generations. One complete listing lasts for the loop."""
+
+    def __init__(self, mirror, known=None):
+        self.mirror, self.known = mirror, known
+
+    def sync(self, blob_dir):
+        files = _blob_files(blob_dir)
+        if not files:
+            return 0
+        if self.known is None:
+            self.known = set(self.mirror.keys(FILES_PREFIX + "/blobs"))
+        missing = files.keys() - self.known
+        for key in sorted(missing):
+            self.mirror.put(FILES_PREFIX + "/blobs/" + key, files[key])
+            self.known.add(key)
+        return len(missing)
+
+
+def sync_blobs(blob_dir, mirror, known=None):
+    """Uploads the blobs the mirror lacks and returns how many. A supplied set of known keys is updated in place."""
+    return BlobSync(mirror, known).sync(blob_dir)
 
 
 def restore_blobs(mirror, blob_dir):
@@ -1570,6 +1598,7 @@ def loop(env=None, interval=30, warn_every=3600, sleep=time.sleep, rounds=None, 
         return
     mirror = mirror_from_env(env)
     blob_dir = env.get("TICO_BLOB_DIR", "/data/blobs")
+    blobs = BlobSync(mirror)
     path = env.get("TICO_BACKUP_STATUS_FILE") or STATUS_FILE
     warning = status(env, path)["warning"]
     last_warned, done = 0.0, 0
@@ -1587,7 +1616,7 @@ def loop(env=None, interval=30, warn_every=3600, sleep=time.sleep, rounds=None, 
             last_warned = time.monotonic()
         try:
             if not env.get("TICO_BLOB_BUCKET"):
-                sync_blobs(blob_dir, mirror)
+                blobs.sync(blob_dir)
         except Exception as exc:  # keep trying: the next round may find the bucket back
             print("tico: warning: backup sync failed: " + type(exc).__name__ + ": " + str(exc)[:200], flush=True)
         try:
