@@ -549,14 +549,11 @@ pub(crate) fn is_network_transport_error(message: &str) -> bool {
     .any(|needle| lower.contains(needle))
 }
 
-/// Transient OAuth / Google network errors in ACP replies (requiring an OAuth/Google context so a local MCP
-/// server's `connection refused` is never misreported as "could not reach Google").
+/// Transient OAuth / Google network or 5xx errors in ACP replies (requiring an OAuth/Google context so a local MCP
+/// server's `connection refused` or 503 is never misreported as "could not reach Google").
 fn is_oauth_network_error(message: &str) -> bool {
-    if !is_network_transport_error(message) {
-        return false;
-    }
     let lower = message.to_ascii_lowercase();
-    [
+    let oauth_ctx = [
         "oauth",
         "googleapis",
         "accounts.google",
@@ -564,7 +561,25 @@ fn is_oauth_network_error(message: &str) -> bool {
         "token exchange",
     ]
     .iter()
-    .any(|ctx| lower.contains(ctx))
+    .any(|ctx| lower.contains(ctx));
+    if !oauth_ctx {
+        return false;
+    }
+    is_network_transport_error(message)
+        || [
+            "500 internal server error",
+            "502 bad gateway",
+            "503 service unavailable",
+            "504 gateway timeout",
+            "service unavailable",
+            "bad gateway",
+            "gateway timeout",
+            "status 502",
+            "status 503",
+            "status 504",
+        ]
+        .iter()
+        .any(|needle| lower.contains(needle))
 }
 
 /// Full ACP error text (message + data) in memory only, for classification. Never emitted raw.
@@ -812,11 +827,58 @@ fn lost_answer(text: &str, answered: bool) -> bool {
     answered && api_error(text).is_some_and(|(code, _, _)| code == "404")
 }
 
-/// A failure from what an error step says (T3 Code's turnFailure): the quota (any step of a typed `refusal`), else a
-/// conversation the model will no longer take (BROKEN), else a Google account to verify (with its link, scrubbed of
-/// known secrets only), else the model API's own message and status (a 404 before the model answered names a model the
-/// account cannot use), else that there was an error. A quota or a rate limit keeps the reset it names (`reset_at`, from
-/// `now`). Scrubbed of credentials and bounded.
+/// Google Cloud Code API's structured quota exhaustion marker in Antigravity session error steps / ACP error payloads.
+fn quota_exhausted_re() -> &'static regex::Regex {
+    use std::sync::OnceLock;
+    static R: OnceLock<regex::Regex> = OnceLock::new();
+    R.get_or_init(|| regex::Regex::new(r"\breason:QUOTA_EXHAUSTED\b").unwrap())
+}
+
+/// Shared classification for a parsed Google / Antigravity HTTP error (`code`, `name`):
+/// - `429` / `RESOURCE_EXHAUSTED` with quota or a reset -> `usage_limit` / `api_error_429` (shared login hold).
+/// - `429` / `RESOURCE_EXHAUSTED` that is temporary capacity only (no reset, `is_capacity`) -> `usage_limit` /
+///   `api_error_529` with `capacity: true` (matches `hosts::failure::claude`, never falsely parking a shared plan or
+///   overriding `drive.rs`'s `capacity && acted` continuation).
+/// - `401` / `UNAUTHENTICATED` -> `permission_error` / `api_error_401`.
+/// - Anything else (503, 500, 404, ...) -> unclassified plain failure.
+fn classify_api_error(
+    code: &str,
+    name: &str,
+    text: String,
+    raw: &str,
+    now: f64,
+    append_reset: bool,
+) -> Failure {
+    if code == "429" || name == "RESOURCE_EXHAUSTED" {
+        let reset = reset_at(raw, now);
+        if reset.is_none() && super::is_capacity(raw) {
+            return Failure::capacity_limit(text);
+        }
+        let text = match &reset {
+            Some(at) if append_reset => format!("{text}; it resets at {at}"),
+            _ => text,
+        };
+        return Failure::usage_limit(text, reset);
+    }
+    if code == "401" || name == "UNAUTHENTICATED" {
+        return Failure::auth_error(text, "api_error_401");
+    }
+    text.into()
+}
+
+/// An anchored agy CLI error line (`Error: STATUS (code NNN): ...` or `Error: Error NNN, Message: ...`), ignoring
+/// unanchored child-process/MCP stderr noise.
+fn cli_line_error(line: &str) -> Option<(String, String, String)> {
+    let rest = line.trim().strip_prefix("Error:")?.trim();
+    api_error(rest)
+}
+
+/// A failure from what an error step says (T3 Code's turnFailure): quota exhaustion, broken thinking signature,
+/// Google account verification (with its link, scrubbed of known secrets only), or the model API's own message and
+/// status (a 404 before the model answered names a model the account cannot use). When ACP returned `stopReason:
+/// "refusal"`, specific non-quota step errors (verification, 401, 5xx) still win; quota/429 or an unparsed step
+/// reports `QUOTA` with its reset. Structured `usage_limit` / `api_error_429` and `permission_error` / `api_error_401`
+/// fields travel to `backend/login_holds.py` so pools rotate off spent or revoked plans.
 fn step_failure(
     text: &str,
     answered: bool,
@@ -826,17 +888,15 @@ fn step_failure(
 ) -> Failure {
     use regex::Regex;
     use std::sync::OnceLock;
-    static R: OnceLock<[Regex; 2]> = OnceLock::new();
-    let [quota, broken] = R.get_or_init(|| {
-        [
-            Regex::new(r"\breason:QUOTA_EXHAUSTED\b").unwrap(),
-            // The model refuses a thinking block saved without a valid signature. It sits in agy's own history, so every
-            // later prompt in that conversation fails the same way (T3 Code's INVALID_THINKING_SIGNATURE).
-            Regex::new(r"\bmessages\.\d+\.content\.\d+(?:\.thinking\.signature: Field required|: Invalid `signature` in `thinking` block)").unwrap(),
-        ]
+    static BROKEN_RE: OnceLock<Regex> = OnceLock::new();
+    let broken = BROKEN_RE.get_or_init(|| {
+        // The model refuses a thinking block saved without a valid signature. It sits in agy's own history, so every
+        // later prompt in that conversation fails the same way (T3 Code's INVALID_THINKING_SIGNATURE).
+        Regex::new(r"\bmessages\.\d+\.content\.\d+(?:\.thinking\.signature: Field required|: Invalid `signature` in `thinking` block)").unwrap()
     });
-    if refused || quota.is_match(text) {
-        return quota_failure(reset_at(text, now)).into();
+    if quota_exhausted_re().is_match(text) {
+        let reset = reset_at(text, now);
+        return Failure::usage_limit(quota_failure(reset.clone()), reset);
     }
     if broken.is_match(text) {
         return BROKEN.into();
@@ -845,32 +905,37 @@ fn step_failure(
         return Failure {
             text: VERIFY.into(),
             verify: Some(scrub.scrub_text(&link).into_owned()),
+            ..Failure::default()
         };
     }
-    let Some((code, message, name)) = api_error(text) else {
-        return "Antigravity stopped this turn because of an error".into();
-    };
-    let unknown = if code == "404" && !answered {
-        "the model is unknown or not allowed for this account: "
-    } else {
-        ""
-    };
-    let bounded = |text: &str, most: usize| -> String {
-        crate::run_diagnostics::safe(text.trim(), scrub)
-            .chars()
-            .take(most)
-            .collect()
-    };
-    let said = format!(
-        "Antigravity stopped this turn: HTTP {code} {}: {unknown}{}",
-        bounded(&name, KEPT_CHARS),
-        bounded(&message, ERROR_CHARS)
-    );
-    match reset_at(text, now).filter(|_| code == "429" || name == "RESOURCE_EXHAUSTED") {
-        Some(at) => format!("{said}; it resets at {at}"),
-        None => said,
+    if let Some((code, message, name)) = api_error(text) {
+        if refused && (code == "429" || name == "RESOURCE_EXHAUSTED") {
+            let reset = reset_at(text, now);
+            return Failure::usage_limit(quota_failure(reset.clone()), reset);
+        }
+        let unknown = if code == "404" && !answered {
+            "the model is unknown or not allowed for this account: "
+        } else {
+            ""
+        };
+        let bounded = |text: &str, most: usize| -> String {
+            crate::run_diagnostics::safe(text.trim(), scrub)
+                .chars()
+                .take(most)
+                .collect()
+        };
+        let said = format!(
+            "Antigravity stopped this turn: HTTP {code} {}: {unknown}{}",
+            bounded(&name, KEPT_CHARS),
+            bounded(&message, ERROR_CHARS)
+        );
+        return classify_api_error(&code, &name, said, text, now, true);
     }
-    .into()
+    if refused {
+        let reset = reset_at(text, now);
+        return Failure::usage_limit(quota_failure(reset.clone()), reset);
+    }
+    "Antigravity stopped this turn because of an error".into()
 }
 
 /// A turn the Cloud Code API refused until a person verifies the Google account agy signs in with: worded as a sign-in
@@ -881,17 +946,83 @@ const VERIFY: &str = "Authentication required: verify the Google account Antigra
 /// The longest verification link passed on (backend/reconnects.py LINK_CHARS).
 const LINK_CHARS: usize = 2048;
 
-/// A turn's failure: its words, and when the Google account must be verified first (`verification`), the link to do it
+/// A turn's failure: its words, optional structured failure classification (shared rate-limit / auth holds in
+/// `backend/login_holds.py`), and when the Google account must be verified first (`verification`), the link to do it
 /// at ("" when agy gave none on a Google host).
-#[derive(Debug)]
+#[derive(Debug, Default)]
 struct Failure {
     text: String,
     verify: Option<String>,
+    class: Option<&'static str>,
+    code: Option<&'static str>,
+    resets_at: Option<String>,
+    capacity: bool,
+    retryable: Option<bool>,
+}
+
+impl Failure {
+    fn usage_limit(text: String, resets_at: Option<String>) -> Failure {
+        Failure {
+            text,
+            class: Some(super::failure::USAGE_LIMIT),
+            code: Some("api_error_429"),
+            resets_at,
+            capacity: false,
+            retryable: Some(true),
+            verify: None,
+        }
+    }
+
+    fn capacity_limit(text: String) -> Failure {
+        Failure {
+            text,
+            class: Some(super::failure::USAGE_LIMIT),
+            code: Some("api_error_529"),
+            resets_at: None,
+            capacity: true,
+            retryable: Some(true),
+            verify: None,
+        }
+    }
+
+    fn auth_error(text: String, code: &'static str) -> Failure {
+        Failure {
+            text,
+            class: Some(super::failure::PERMISSION_ERROR),
+            code: Some(code),
+            retryable: Some(false),
+            ..Failure::default()
+        }
+    }
+
+    fn apply_fields(&self, fields: &mut Value) {
+        if let Some(class) = self.class {
+            fields["class"] = json!(class);
+            if class == super::failure::USAGE_LIMIT {
+                fields["capacity"] = json!(self.capacity);
+            }
+        }
+        if let Some(code) = self.code {
+            fields["code"] = json!(code);
+        }
+        if let Some(retryable) = self.retryable {
+            fields["retryable"] = json!(retryable);
+        }
+        if let Some(resets_at) = &self.resets_at {
+            fields["resets_at"] = json!(resets_at);
+        }
+        if let Some(link) = &self.verify {
+            fields["verify_url"] = json!(link);
+        }
+    }
 }
 
 impl From<String> for Failure {
     fn from(text: String) -> Failure {
-        Failure { text, verify: None }
+        Failure {
+            text,
+            ..Failure::default()
+        }
     }
 }
 
@@ -1028,15 +1159,18 @@ fn silent(quiet: Duration) -> String {
 }
 
 /// What a stop reason that ends the turn unfinished means, as the turn's failure: None for `end_turn` and `cancelled`.
-fn stopped(stop: &str) -> Option<String> {
-    let why = match stop {
-        "refusal" => QUOTA,
-        "error" => "Antigravity stopped: error",
-        "max_tokens" => "Antigravity stopped: the answer reached the model's output token limit",
-        "max_turn_requests" => "Antigravity stopped: the turn reached its limit of model requests",
-        _ => return None,
-    };
-    Some(why.into())
+fn stopped(stop: &str) -> Option<Failure> {
+    match stop {
+        "refusal" => Some(Failure::usage_limit(QUOTA.into(), None)),
+        "error" => Some("Antigravity stopped: error".into()),
+        "max_tokens" => {
+            Some("Antigravity stopped: the answer reached the model's output token limit".into())
+        }
+        "max_turn_requests" => {
+            Some("Antigravity stopped: the turn reached its limit of model requests".into())
+        }
+        _ => None,
+    }
 }
 
 /// Python's `str(uuid.UUID(text))`: the canonical lower-case hyphenated form, or None when it is no uuid.
@@ -1865,11 +1999,50 @@ enum Answer {
     Late,
 }
 
+/// Structured failure from an ACP JSON-RPC error object: carries `api_error_429`, `api_error_401`, or
+/// `authentication_failed` only when the ACP response itself signals a structured rate limit, quota, or auth refusal
+/// (never for transient OAuth network errors or plain generic error text).
+fn said_failure(error: &Value, scrub: &crate::redact::Redactor, now: f64) -> Failure {
+    if is_acp_network_error(error) {
+        return "Antigravity could not reach Google (network error)".into();
+    }
+    let text = said(error, scrub);
+    if signed_out(error) {
+        return Failure::auth_error(text, "authentication_failed");
+    }
+    let all = acp_error_all(error);
+    if quota_exhausted_re().is_match(&all) {
+        let reset = reset_at(&all, now);
+        return Failure::usage_limit(text, reset);
+    }
+    if let Some((code, _, name)) = api_error(&all) {
+        return classify_api_error(&code, &name, text, &all, now, false);
+    }
+    text.into()
+}
+
 /// `method` refused (or not answered in time) before the prompt went.
 fn refused(method: &str, answer: Answer, scrub: &crate::redact::Redactor) -> String {
     match answer {
         Answer::Err(e) => format!("Antigravity {method} failed: {}", said(&e, scrub)),
         _ => format!("Antigravity did not answer {method} in time"),
+    }
+}
+
+/// `method` refused (or not answered in time) before the prompt went, preserving structured failure fields.
+fn refused_failure(
+    method: &str,
+    answer: Answer,
+    scrub: &crate::redact::Redactor,
+    now: f64,
+) -> Failure {
+    match answer {
+        Answer::Err(e) => {
+            let mut failure = said_failure(&e, scrub, now);
+            failure.text = format!("Antigravity {method} failed: {}", failure.text);
+            failure
+        }
+        _ => format!("Antigravity did not answer {method} in time").into(),
     }
 }
 
@@ -2504,7 +2677,7 @@ impl AntigravityHost {
             // A continuation that failed: the first answer's usage is still the turn's.
             End::Failed(error) => {
                 self.tokens(tid, turn, stream.spent);
-                self.fail(tid, turn, &error.text, error.verify.as_deref(), &stderr)
+                self.fail(tid, turn, &error, &stderr)
             }
             End::Closed(why) => {
                 self.tokens(tid, turn, stream.spent);
@@ -2575,7 +2748,14 @@ impl AntigravityHost {
             .await
         {
             Ok(Answer::Ok(v)) => v,
-            Ok(a) => return Err(End::Failed(refused("initialize", a, c.scrub).into())),
+            Ok(a) => {
+                return Err(End::Failed(refused_failure(
+                    "initialize",
+                    a,
+                    c.scrub,
+                    crate::util::epoch_s(),
+                )))
+            }
             Err(why) => return Err(End::Closed(why)),
         };
         c.agent.steers = steers_with_prompt(&init);
@@ -2590,7 +2770,14 @@ impl AntigravityHost {
             .await
         {
             Ok(Answer::Ok(_)) => {}
-            Ok(a) if plan => return Err(End::Failed(refused("authenticate", a, c.scrub).into())),
+            Ok(a) if plan => {
+                return Err(End::Failed(refused_failure(
+                    "authenticate",
+                    a,
+                    c.scrub,
+                    crate::util::epoch_s(),
+                )))
+            }
             // The session says whether the computer's own sign-in holds at all.
             Ok(a) => log(&format!(
                 "Antigravity: {}",
@@ -2616,7 +2803,12 @@ impl AntigravityHost {
             match answer {
                 Answer::Ok(v) => resumed = Some((saved, v)),
                 Answer::Err(e) if signed_out(&e) || is_acp_network_error(&e) => {
-                    return Err(End::Failed(refused(method, Answer::Err(e), c.scrub).into()))
+                    return Err(End::Failed(refused_failure(
+                        method,
+                        Answer::Err(e),
+                        c.scrub,
+                        crate::util::epoch_s(),
+                    )))
                 }
                 Answer::Err(_) if settings.require_existing_session => {
                     return Err(End::Mismatch(LOST))
@@ -2637,7 +2829,14 @@ impl AntigravityHost {
                     .await
                 {
                     Ok(Answer::Ok(v)) => v,
-                    Ok(a) => return Err(End::Failed(refused("session/new", a, c.scrub).into())),
+                    Ok(a) => {
+                        return Err(End::Failed(refused_failure(
+                            "session/new",
+                            a,
+                            c.scrub,
+                            crate::util::epoch_s(),
+                        )))
+                    }
                     Err(why) => return Err(End::Closed(why)),
                 };
                 // Kept as agy named it, which its updates name it by too.
@@ -2788,7 +2987,7 @@ impl AntigravityHost {
                 }
                 End::Result(result, failure)
             }
-            Answer::Err(e) => End::Failed(said(&e, c.scrub).into()),
+            Answer::Err(e) => End::Failed(said_failure(&e, c.scrub, crate::util::epoch_s())),
             // agy went silent on the prompt: the turn fails, and its process goes with it (`run`).
             Answer::Late => End::Failed(failure.unwrap_or_else(|| silent(PROMPT_SILENCE).into())),
         }
@@ -2822,9 +3021,12 @@ impl AntigravityHost {
                     now
                 }
             }),
-            Ok(a) => Err(End::Failed(
-                refused("session/set_config_option", a, c.scrub).into(),
-            )),
+            Ok(a) => Err(End::Failed(refused_failure(
+                "session/set_config_option",
+                a,
+                c.scrub,
+                crate::util::epoch_s(),
+            ))),
             Err(why) => Err(End::Closed(why)),
         }
     }
@@ -3258,10 +3460,10 @@ impl AntigravityHost {
         // A refusal's failure from the session log is the quota with its reset; any other stop says why it stopped.
         let failure = match (stop, failure) {
             ("refusal", Some(f)) => Some(f),
-            (_, f) => stopped(stop).map(Failure::from).or(f),
+            (_, f) => stopped(stop).or(f),
         };
         if let Some(failure) = failure {
-            return self.fail(tid, turn, &failure.text, failure.verify.as_deref(), stderr);
+            return self.fail(tid, turn, &failure, stderr);
         }
         let reply = std::iter::once(stream.reply.trim())
             .filter(|text| !text.is_empty())
@@ -3305,27 +3507,30 @@ impl AntigravityHost {
     }
 
     /// A turn agy refused: one failure carrying what it printed too (stderr, redacted and bounded:
-    /// run_diagnostics::Stderr), which may name the reason a refusal does not, a sign-in or a quota. `verify` is the
-    /// link a person verifies the Google account at, when that is why: kept whole in its own field (`verify_url`),
-    /// since the error's words are cut and scrubbed of long runs on their way to the server.
-    fn fail(&self, tid: &str, turn: &str, error: &str, verify: Option<&str>, stderr: &str) {
+    /// run_diagnostics::Stderr), which may name the reason a refusal does not, a sign-in or a quota. Structured
+    /// `class` / `code` / `resets_at` / `capacity` fields travel with the event so `backend/login_holds.py` can hold
+    /// spent or signed-out pool plans and rotate to healthy ones. `verify` is the link a person verifies the Google
+    /// account at, when that is why: kept whole in its own field (`verify_url`), since the error's words are cut and
+    /// scrubbed of long runs on their way to the server.
+    fn fail(&self, tid: &str, turn: &str, failure: &Failure, stderr: &str) {
         // The quota (a typed refusal, or the session log's QUOTA_EXHAUSTED) is a usage limit whatever stderr says.
-        let quota = error.starts_with(QUOTA);
-        let error = with_said(error, stderr.trim());
-        let mut failed = event(
-            "turn_failed",
-            Some(tid),
-            Some(turn),
-            json!({"error": error, "limit": quota || is_limit(&error)}),
+        let usage_limit =
+            failure.class == Some(super::failure::USAGE_LIMIT) || failure.text.starts_with(QUOTA);
+        let error = with_said(&failure.text, stderr.trim());
+        let limit = failure.class != Some(super::failure::PERMISSION_ERROR)
+            && (usage_limit || is_limit(&error));
+        let mut fields = json!({"error": error, "limit": limit});
+        failure.apply_fields(&mut fields);
+        self.end(
+            tid,
+            turn,
+            event("turn_failed", Some(tid), Some(turn), fields),
         );
-        if let Some(link) = verify {
-            failed["verify_url"] = json!(link);
-        }
-        self.end(tid, turn, failed);
     }
 
     /// A process that ended with no answer: one failure carrying what it said, so a refusal it printed (on stderr or as
-    /// a plain line) is read as one.
+    /// a plain line) is read as one. Anchored `Error: STATUS (code NNN): ...` lines from agy itself carry structured
+    /// `api_error_429` / `api_error_401` codes so spent or revoked pool plans still rotate on early process exit.
     fn fail_closed(
         &self,
         tid: &str,
@@ -3349,12 +3554,23 @@ impl AntigravityHost {
             .filter(|l| !l.is_empty())
             .collect();
         let error = with_said(&reason, &said.join("\n"));
-        let mut failure = event(
-            "turn_failed",
-            Some(tid),
-            Some(turn),
-            json!({"error": error, "limit": is_limit(&error)}),
-        );
+        let classified = said
+            .iter()
+            .rev()
+            .find_map(|line| cli_line_error(line).map(|(c, _, n)| (line, c, n)))
+            .map(|(line, c, n)| {
+                classify_api_error(&c, &n, error.clone(), line, crate::util::epoch_s(), false)
+            });
+        let limit = match classified.as_ref().and_then(|f| f.class) {
+            Some(super::failure::PERMISSION_ERROR) => false,
+            Some(super::failure::USAGE_LIMIT) => true,
+            _ => is_limit(&error),
+        };
+        let mut fields = json!({"error": error, "limit": limit});
+        if let Some(f) = &classified {
+            f.apply_fields(&mut fields);
+        }
+        let mut failure = event("turn_failed", Some(tid), Some(turn), fields);
         if let Some(c) = code.filter(|c| *c != 0) {
             failure["exit_code"] = json!(c);
             failure["process_exit"] = json!(true);
@@ -4233,8 +4449,28 @@ for line in sys.stdin:
             let (host, mut rx) = rig.host();
             let s = rig.settings(&[("FIXTURE", path.display().to_string())]);
             let thread = host.start_thread(&s);
+            let before = crate::util::epoch_s();
             host.start_turn(&thread, "hello", None).await.unwrap();
-            assert_eq!(turn_events(&mut rx).await, expected, "{}", path.display());
+            let mut got = turn_events(&mut rx).await;
+            let after = crate::util::epoch_s();
+            if path.file_name().and_then(|n| n.to_str()) == Some("quota.jsonl") {
+                // quota.jsonl's fixed timestamp is in the past, so reset_at falls back to quotaResetDelay:3600s.
+                let failed = got
+                    .iter_mut()
+                    .find(|e| e["kind"] == "turn_failed")
+                    .expect("quota fixture fails");
+                let at = failed
+                    .as_object_mut()
+                    .and_then(|o| o.remove("resets_at"))
+                    .expect("quota fixture carries resets_at");
+                let iso = at.as_str().expect("resets_at is a string");
+                let parsed = crate::util::parse_iso(iso);
+                assert!(
+                    parsed >= (before + 3600.0).floor() && parsed <= after + 3601.0,
+                    "quota resets_at {iso} outside expected +3600s window"
+                );
+            }
+            assert_eq!(got, expected, "{}", path.display());
             host.stop().await;
         }
         // The tool's permission agy asked for was given, once and never always: an always saves a consent rule that
@@ -6754,5 +6990,147 @@ while True:
         });
         assert!(!is_acp_network_error(&mcp_err));
         assert!(said(&mcp_err, &scrub).contains("MCP server failed"));
+    }
+
+    #[tokio::test]
+    async fn antigravity_429_quota_and_auth_refusals_emit_structured_failure_codes() {
+        use crate::hosts::failure;
+        let rig = Rig::new();
+        let now = 1_797_459_500.0; // 2026-12-16T22:18:20Z
+        let scrub = crate::redact::Redactor::new(&[]);
+
+        // 1. Live Antigravity 1.5 quota exhaustion ("HTTP 429 RESOURCE_EXHAUSTED: Individual quota reached...").
+        let quota_429 = "RESOURCE_EXHAUSTED (code 429): Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 78h4m15s.";
+        let f = step_failure(quota_429, false, false, now, &scrub);
+        assert_eq!(f.class, Some(failure::USAGE_LIMIT));
+        assert_eq!(f.code, Some("api_error_429"));
+        assert_eq!(f.retryable, Some(true));
+        assert!(!f.capacity);
+        assert!(f.resets_at.is_some());
+
+        // 2. End-to-end host turn_failed event carries class/code/resets_at/capacity so login_holds holds & rotates the pool.
+        let s = rig.settings(&[("STEP", "17".into()), ("STEP_TEXT", quota_429.into())]);
+        let (host, mut rx) = rig.host();
+        let thread = host.start_thread(&s);
+        host.start_turn(&thread, "hi", None).await.unwrap();
+        let events = turn_events(&mut rx).await;
+        host.stop().await;
+        let failed = events.iter().find(|e| e["kind"] == "turn_failed").unwrap();
+        assert_eq!(failed["limit"], true, "{failed}");
+        assert_eq!(failed["class"], "usage_limit", "{failed}");
+        assert_eq!(failed["code"], "api_error_429", "{failed}");
+        assert_eq!(failed["capacity"], false, "{failed}");
+        assert_eq!(failed["retryable"], true, "{failed}");
+        assert!(failed["resets_at"].as_str().is_some(), "{failed}");
+
+        // 3. Typed ACP refusal without a readable session log still emits structured api_error_429, while a refusal
+        // whose session log names a specific non-quota error (503, 401, verification) lets that step win.
+        let refusal = json!({"jsonrpc": "2.0", "id": "@ID@", "result": {"stopReason": "refusal"}});
+        let (host, _, events) = played(&rig, "structured-refusal", &[refusal], None).await;
+        host.stop().await;
+        let failed = events.iter().find(|e| e["kind"] == "turn_failed").unwrap();
+        assert_eq!(failed["limit"], true, "{failed}");
+        assert_eq!(failed["class"], "usage_limit", "{failed}");
+        assert_eq!(failed["code"], "api_error_429", "{failed}");
+        assert_eq!(failed["capacity"], false, "{failed}");
+
+        let overload_503 = "Error 503, Message: The model is overloaded., Status: UNAVAILABLE";
+        let f = step_failure(overload_503, false, true, now, &scrub);
+        assert_eq!(f.class, None);
+        assert_eq!(f.code, None);
+        let unauth = "Error 401, Message: Request had invalid authentication credentials., Status: UNAUTHENTICATED";
+        let f = step_failure(unauth, false, true, now, &scrub);
+        assert_eq!(f.class, Some(failure::PERMISSION_ERROR));
+        assert_eq!(f.code, Some("api_error_401"));
+
+        // 4. Temporary capacity 429 with no reset uses api_error_529 (capacity=true), never api_error_429, so it
+        // neither falsely parks a shared pool plan nor overrides drive.rs's capacity && acted continuation.
+        let cap_429 =
+            "Error 429, Message: Selected model is at capacity., Status: RESOURCE_EXHAUSTED";
+        let f = step_failure(cap_429, false, false, now, &scrub);
+        assert_eq!(f.class, Some(failure::USAGE_LIMIT));
+        assert_eq!(f.code, Some("api_error_529"));
+        assert!(f.capacity);
+        assert!(f.resets_at.is_none());
+
+        // 5. HTTP 401 UNAUTHENTICATED and ACP signed_out (-32000) emit structured permission_error codes (limit=false).
+        let f = step_failure(unauth, false, false, now, &scrub);
+        assert_eq!(f.class, Some(failure::PERMISSION_ERROR));
+        assert_eq!(f.code, Some("api_error_401"));
+        assert_eq!(f.retryable, Some(false));
+
+        let rpc_signed_out = json!({"code": -32000, "message": "Authentication required"});
+        let f = said_failure(&rpc_signed_out, &scrub, now);
+        assert_eq!(f.class, Some(failure::PERMISSION_ERROR));
+        assert_eq!(f.code, Some("authentication_failed"));
+        assert_eq!(f.retryable, Some(false));
+
+        // 6. ACP JSON-RPC 429 error emits api_error_429.
+        let rpc_429 = json!({
+            "code": -32603,
+            "message": "RESOURCE_EXHAUSTED (code 429): Individual quota reached. Resets in 2h."
+        });
+        let f = said_failure(&rpc_429, &scrub, now);
+        assert_eq!(f.class, Some(failure::USAGE_LIMIT));
+        assert_eq!(f.code, Some("api_error_429"));
+        assert!(!f.capacity);
+        assert!(f.resets_at.is_some());
+
+        // 7. fail_closed classifies agy's own anchored CLI error lines (401/429) while ignoring unanchored MCP lines.
+        assert_eq!(
+            cli_line_error(
+                "Error: UNAUTHENTICATED (code 401): Request had invalid authentication credentials."
+            )
+            .map(|(c, _, n)| (c, n)),
+            Some(("401".into(), "UNAUTHENTICATED".into()))
+        );
+        assert_eq!(
+            cli_line_error("Error: RESOURCE_EXHAUSTED (code 429): Individual quota reached.")
+                .map(|(c, _, n)| (c, n)),
+            Some(("429".into(), "RESOURCE_EXHAUSTED".into()))
+        );
+        assert!(
+            cli_line_error("mcp-server: RESOURCE_EXHAUSTED (code 429): upstream busy").is_none()
+        );
+
+        let closed_429 = rig.dir.join("closed-429.jsonl");
+        std::fs::write(&closed_429, "").unwrap();
+        std::fs::write(
+            rig.dir.join("closed-429.stderr"),
+            "Error: RESOURCE_EXHAUSTED (code 429): Individual quota reached. Resets in 2h.\n",
+        )
+        .unwrap();
+        let s = rig.settings(&[("FIXTURE", closed_429.display().to_string())]);
+        let (host, mut rx) = rig.host();
+        let thread = host.start_thread(&s);
+        host.start_turn(&thread, "hi", None).await.unwrap();
+        let events = turn_events(&mut rx).await;
+        host.stop().await;
+        let failed = events.iter().find(|e| e["kind"] == "turn_failed").unwrap();
+        assert_eq!(failed["limit"], true, "{failed}");
+        assert_eq!(failed["class"], "usage_limit", "{failed}");
+        assert_eq!(failed["code"], "api_error_429", "{failed}");
+        assert_eq!(failed["capacity"], false, "{failed}");
+
+        // 8. Non-429/401 failures (503 overloaded, OAuth DNS network error, OAuth 503) emit NO shared failure code.
+        let f = step_failure(overload_503, false, false, now, &scrub);
+        assert_eq!(f.class, None);
+        assert_eq!(f.code, None);
+
+        for transient in [
+            json!({
+                "code": -32000,
+                "message": "Post \"https://oauth2.googleapis.com/token\": dial tcp: lookup oauth2.googleapis.com: no such host"
+            }),
+            json!({
+                "code": -32000,
+                "message": "oauth2: cannot fetch token: 503 Service Unavailable"
+            }),
+        ] {
+            assert!(!signed_out(&transient), "{transient}");
+            let f = said_failure(&transient, &scrub, now);
+            assert_eq!(f.class, None, "{transient}");
+            assert_eq!(f.code, None, "{transient}");
+        }
     }
 }
