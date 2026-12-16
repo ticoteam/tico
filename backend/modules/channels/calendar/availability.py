@@ -1007,7 +1007,9 @@ def _claim(c: Any, who: Any, ep: Row, views: list[View], ask: Ask, token: str) -
         return dict(prior), []
     live = c.execute(
         f"SELECT id,start_at FROM availability_bookings WHERE endpoint_id=? AND booker_email=? AND status IN {_LIVE_SQL} "
-        "AND end_at>? LIMIT 1",
+        # One that moved to another host is over for its booker, though its old event is still to be taken down.
+        "AND end_at>? AND NOT EXISTS (SELECT 1 FROM availability_bookings r "
+        f"WHERE r.replaces=availability_bookings.id AND r.{_REACHED_SQL}) LIMIT 1",
         (ep["id"], ask.email, cal._z(_now())),
     ).fetchone()
     if live is not None:
@@ -1482,7 +1484,7 @@ def _write(store: Any, booking_id: str, *, last: bool = False) -> None:
         if not done:
             return
         if moved is not None and action == "changed":
-            _move(c, row["caller"], moved["id"], "confirmed", "rescheduled")
+            _move(c, row["caller"], moved["id"], "confirmed", "rescheduled", reason="")
         _record(c, row, host, action, occ)
         name = "booking.rescheduled" if row["replaces"] else "booking.confirmed" if row["decided_by"] else None
         _publish(c, name or "booking.created", booking_id, row["caller"])
@@ -1664,30 +1666,50 @@ def _not_cancelling(c: Any, booking_id: str) -> None:
         raise Problem("busy", "This booking is being cancelled; try again in a moment", 409, retryable=True)
 
 
-def _claim_cancel(c: Any, booking_id: str) -> bool:
+def _still_movable(c: Any, old_id: str) -> None:
+    """Refuse a failed move's second try once the booking it moves is over, or has moved or is moving another way."""
+    old = _booking(c, old_id)
+    moving = f"SELECT 1 FROM availability_bookings WHERE replaces=? AND status IN {_LIVE_SQL}"
+    if old["status"] != "confirmed" or c.execute(moving, (old_id,)).fetchone() or _replaced(c, old_id):
+        raise _not_live(c, old)
+    _not_cancelling(c, old_id)
+
+
+def _claim_cancel(c: Any, booking_id: str) -> str:
     """Keep a confirmed booking's event for the cancel about to delete it, so no move takes it over meanwhile. It stays
-    `confirmed` until the event is gone, and the claim lapses after WRITING_SECONDS if the request stops. False when
-    the booking is over already."""
+    `confirmed` until the event is gone, and the claim lapses after WRITING_SECONDS if the request stops. Answers when
+    it was claimed, which tells this claim from a later one, or '' when the booking is over already."""
     row = _booking(c, booking_id)
     if row["status"] != "confirmed":
-        return False
+        return ""
     _not_cancelling(c, booking_id)
     if _replaced(c, booking_id):
         raise _not_live(c, row)
     moving = f"SELECT 1 FROM availability_bookings WHERE replaces=? AND status IN {_LIVE_SQL}"
     if c.execute(moving, (booking_id,)).fetchone():
         raise Problem("busy", "This booking is being moved; try again in a moment", 409, retryable=True)
-    c.execute("UPDATE availability_bookings SET reason=?, updated_at=? WHERE id=?", (CANCELLING, H.now(), booking_id))
-    return True
+    claimed_at = str(H.now())
+    c.execute(
+        "UPDATE availability_bookings SET reason=?, updated_at=? WHERE id=?", (CANCELLING, claimed_at, booking_id)
+    )
+    return claimed_at
 
 
-def _drop_cancel(store: Any, booking_id: str) -> None:
-    """The event was not deleted, so the booking stands and may be moved or cancelled again."""
+def _drop_cancel(store: Any, booking_id: str, claimed_at: str) -> None:
+    """Give one cancel's claim back, never a later one's: the booking stands and may be moved or cancelled again."""
     with store.transaction() as c:
         c.execute(
-            "UPDATE availability_bookings SET reason='' WHERE id=? AND status='confirmed' AND reason=?",
-            (booking_id, CANCELLING),
+            "UPDATE availability_bookings SET reason='' WHERE id=? AND status='confirmed' AND reason=? AND updated_at=?",
+            (booking_id, CANCELLING, claimed_at),
         )
+
+
+def _lapse_cancel(store: Any, booking_id: str) -> None:
+    """Clear the claim of a cancel whose request stopped."""
+    with store.read() as c:
+        row = _booking(c, booking_id)
+    if row["updated_at"] <= H.shift(H.now(), seconds=-WRITING_SECONDS):
+        _drop_cancel(store, booking_id, row["updated_at"])
 
 
 def _not_held(row: Row) -> Problem:
@@ -1803,15 +1825,21 @@ def cancel_booking(
             _company_allows(c)
     if row["status"] == "writing":
         raise Problem("busy", "This booking is being put on the calendar; try again in a moment", 409, retryable=True)
-    host = None
-    if row["status"] == "confirmed" and store.write(who, lambda c: _claim_cancel(c, booking_id)):
+    host, claimed_at = None, ""
+    if row["status"] == "confirmed":
+        claimed_at = store.write(who, lambda c: _claim_cancel(c, booking_id))
+    if claimed_at:
         try:
             host = _delete_event(store, row)
         except Exception:
-            _drop_cancel(store, booking_id)
+            _drop_cancel(store, booking_id, claimed_at)
             raise
 
     def work(c: Any) -> Row:
+        held = _booking(c, booking_id)
+        if held["status"] == "confirmed" and (held["reason"], held["updated_at"]) != (CANCELLING, claimed_at):
+            # This request took so long that its claim lapsed: whoever has the booking now decides.
+            raise Problem("busy", "This booking changed meanwhile; try again in a moment", 409, retryable=True)
         stands = ("evaluating", "held", "calendar_failed") if row["status"] != "confirmed" else "confirmed"
         if _move(c, who.actor, booking_id, stands, "cancelled", reason=given.reason.strip()):
             _close_task(c, row, "The booking was cancelled.")
@@ -1997,7 +2025,7 @@ def retry_booking(request: Request, response: Response, deps: Injected, slug: st
         if state == "busy" or start <= _now() or not _clear(free, policy, others, start):
             raise Problem("slot_taken", "That time is no longer open", 409)
         if row["replaces"]:
-            _not_cancelling(c, row["replaces"])
+            _still_movable(c, row["replaces"])
         if not _move(c, who.actor, booking_id, "calendar_failed", "writing"):
             raise _not_live(c, _booking(c, booking_id))
         _close_task(c, row, "Trying again.")
@@ -2021,7 +2049,7 @@ def event_cancelled(c: Any, event_id: str, mailbox: str) -> None:
     if row is None:
         return
     if _replaced(c, row["id"]):
-        _move(c, H.TICO_ACTOR, row["id"], "confirmed", "rescheduled")
+        _move(c, H.TICO_ACTOR, row["id"], "confirmed", "rescheduled", reason="")
     elif _move(c, H.TICO_ACTOR, row["id"], "confirmed", "cancelled", reason="calendar"):
         _publish(c, "booking.cancelled", row["id"], H.TICO_ACTOR)
 
@@ -2081,6 +2109,11 @@ def sweep(store: Any, budget: Any = None) -> int:
             (
                 lambda s, booking_id: _write(s, booking_id, last=True),
                 "status='writing' AND updated_at<?",
+                H.shift(now, seconds=-WRITING_SECONDS),
+            ),
+            (
+                _lapse_cancel,
+                f"status='confirmed' AND reason='{CANCELLING}' AND updated_at<=?",
                 H.shift(now, seconds=-WRITING_SECONDS),
             ),
             (

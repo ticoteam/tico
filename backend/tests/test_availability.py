@@ -922,6 +922,58 @@ def test_a_failed_move_is_not_tried_again_while_its_booking_is_being_cancelled(s
     google.during = retry
     assert site.call("DELETE", path, token)["booking"]["status"] == "cancelled"
     assert codes == ["busy"] and google.live(ANA) == [] and site.row(failed)["status"] == "calendar_failed"
+    retry()
+    assert codes[1:] == ["booking_changed"] and google.live(ANA) == [], "a cancelled booking does not come back"
+
+
+def test_a_failed_move_is_not_tried_again_once_its_booking_moved_another_way(site, google, api):
+    made = site.book(at(10))["booking"]
+    token, path = {"manage_token": made["manage_token"]}, f"demo/bookings/{made['id']}"
+    google.refuse = True
+    failed = site.call("PATCH", path, {"start": z(at(11)), **token}, expected=503)["error"]["booking"]["id"]
+    # It goes to the other host, and the old event is still to be taken down.
+    google.refuse, google.busy[ANA], google.stuck = False, [(at(14), at(15))], {ANA}
+    availability._VIEWS.clear()
+    moved = site.call("PATCH", path, {"start": z(at(14)), **token})["booking"]
+    assert site.row(made["id"])["status"] == "confirmed"
+    refused = post(api, f"availability/demo/bookings/{failed}/retry", {}, expected=409)["error"]
+    assert refused["code"] == "booking_changed" and refused["booking"]["id"] == moved["id"]
+    assert len(google.live(BEN)) == 1 and site.row(failed)["status"] == "calendar_failed"
+
+
+@pytest.mark.parametrize("stuck", [True, False])
+def test_a_stalled_cancel_never_undoes_a_later_ones_claim(site, google, stuck):
+    site.endpoint("solo")
+    made = site.book(at(10), slug="solo")["booking"]
+    google.stuck = {ANA} if stuck else set()
+    later = []
+
+    def stall():
+        site.age(made["id"], updated_at=old())
+        availability.sweep(site.store)
+        assert site.row(made["id"])["reason"] == "", "a claim whose request stopped is cleared"
+        with site.store.transaction() as c:
+            later.append(availability._claim_cancel(c, made["id"]))
+
+    google.during = stall
+    path, token = f"solo/bookings/{made['id']}", {"manage_token": made["manage_token"]}
+    code = site.call("DELETE", path, token, expected=502 if stuck else 409)["error"]["code"]
+    assert code == ("gcal_unavailable" if stuck else "busy")
+    row = site.row(made["id"])
+    assert (row["status"], row["reason"], row["updated_at"]) == ("confirmed", availability.CANCELLING, later[0])
+
+
+def test_a_guest_who_cancels_right_after_moving_to_another_host_may_book_again(site, google):
+    made = site.book(at(10))["booking"]
+    token = {"manage_token": made["manage_token"]}
+    google.busy[ANA], google.stuck = [(at(14), at(15))], {ANA}
+    availability._VIEWS.clear()
+    moved = site.call("PATCH", f"demo/bookings/{made['id']}", {"start": z(at(14)), **token})["booking"]
+    # While it stands, the one named is the one they can still change.
+    assert site.book(at(16), expected=409)["booking"]["id"] == moved["id"]
+    site.call("DELETE", f"demo/bookings/{moved['id']}", token)
+    assert site.row(made["id"])["status"] == "confirmed", "its old event is still to be taken down"
+    assert site.book(at(16))["booking"]["status"] == "confirmed"
 
 
 def test_a_booking_is_cancelled_once_and_its_time_opens(site, google, told):
