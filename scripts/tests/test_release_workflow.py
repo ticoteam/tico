@@ -443,20 +443,42 @@ def test_an_incremental_validation_runs_its_critical_path_on_runson_and_its_test
     assert "hosted_release_check.py prepare" in preflight["run"]
 
 
-def test_a_failed_poll_of_this_runs_jobs_is_one_more_poll_not_a_failed_validation():
+def test_the_waits_for_this_runs_jobs_page_by_30_within_an_elapsed_time_bound():
     """The waits for the Linux binaries and the images poll this run's jobs. One 502 or dropped connection failed whole
-    validations (Nov 18); a failed call now sleeps and polls again, inside the same time bound."""
+    validations (Nov 18), so a failed poll became one more poll; then every 100-job request of run 48444715106's second
+    attempt answered 502 for nearly 30 minutes while 30-job pages answered (Dec 9). Each wait now runs
+    scripts/ci/wait_for_jobs.py (its own tests: test_wait_for_jobs.py) from the reviewed workflow commit, with the
+    same required builds and bounds."""
     ci, _ = _workflow("ci.yml")
-    waits = [
-        step
-        for job in ci["jobs"].values()
+    waits = {
+        (name, step["name"]): step
+        for name, job in ci["jobs"].items()
         for step in job.get("steps", [])
         if step.get("name", "").startswith("Wait for the release")
+    }
+    assert sorted(waits) == [
+        ("gate", "Wait for the release Linux binaries"),
+        ("gate", "Wait for the release images"),
+        ("images", "Wait for the release Linux binaries"),
     ]
-    assert len(waits) == 3
-    for step in waits:
-        assert "jobs?per_page=100" in step["run"]
-        assert "|| { sleep 10; continue; }" in step["run"], step["name"]
+    for (job, name), step in waits.items():
+        assert "per_page" not in step["run"] and "gh api" not in step["run"], name
+        assert "-control/scripts/ci/wait_for_jobs.py" in step["run"], name
+    assert "--contains \"$NAME\" --count 1" in waits["images", "Wait for the release Linux binaries"]["run"]
+    assert "--minutes 12" in waits["images", "Wait for the release Linux binaries"]["run"]
+    assert "--contains linux-x86_64" in waits["gate", "Wait for the release Linux binaries"]["run"]
+    assert "--minutes 25" in waits["gate", "Wait for the release Linux binaries"]["run"]
+    assert "--count 3" in waits["gate", "Wait for the release images"]["run"]
+    assert "--minutes 20" in waits["gate", "Wait for the release images"]["run"]
+    # The images job builds from the candidate's checkout: the control script comes from the workflow commit and is
+    # removed before any image build uses the tree as its context.
+    steps = ci["jobs"]["images"]["steps"]
+    at = next(i for i, step in enumerate(steps) if step.get("name") == "Wait for the release Linux binaries")
+    control = steps[at - 1]["with"]
+    assert control["ref"] == "${{ github.workflow_sha }}" and control["path"] == "job-wait-control"
+    assert control["sparse-checkout"] == "scripts/ci/wait_for_jobs.py"
+    assert "rm -rf job-wait-control" in steps[at]["run"]
+    assert steps[at]["run"].rstrip().endswith('exit "$status"')
 
 
 def test_the_full_validation_ceiling_is_hosted_and_every_runson_job_waits_for_it():
