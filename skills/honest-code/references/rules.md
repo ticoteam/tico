@@ -67,7 +67,7 @@ These belong in CI code, not in `landmines.py`.
 - **A pass on retry.** Today `scripts/pr_checks.py` prints `Flaky (failed, then passed on retry): <id>` and passes the
   leg. See `../OPEN-DECISIONS.md` item 1.
 - **Suppression counts across a rebase or a formatter run.** Count `noqa`, `pragma`, `type: ignore` and `fmt: skip`
-  before and after; fail when one the branch added is gone (L15). Home: `scripts/format_rebase.sh`.
+  before and after; fail when one the branch added is gone (L15). Not built yet.
 - **Alarm canary.** Each alarm runs once in CI against a known-red input (L18).
 - **Gate stability.** A new report-only tool runs twice on one base before it blocks; a different result is a flaky
   gate (L20).

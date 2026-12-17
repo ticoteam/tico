@@ -122,7 +122,7 @@ CONTENT_SWEEPS = {
 #   failed three of them (fixed by #4683). A changed or deleted workflow turns on the slow tests of the SCRIPT_TESTS
 #   files that name it.
 # - d2f26f0d (Remove the old web app) deleted ui/ and 1,271 files; test_pr_checks.py's install test (build:ui) and
-#   test_replay_red_main.py's replay (scripts/ui-tests.cts) are slow and failed at release (#4679, 3035ce8b). A deleted
+#   the red-main replay test (scripts/ui-tests.cts) were slow and failed at release (#4679, 3035ce8b). A deleted
 #   top-level folder, or more than LARGE_DELETION gone files, runs every SCRIPT_TESTS file, slow tests included.
 SCRIPT_TESTS = "scripts/tests/"
 WORKFLOW = re.compile(r"\.github/workflows/[^/]+\.ya?ml")
