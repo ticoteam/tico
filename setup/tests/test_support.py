@@ -111,6 +111,23 @@ def test_home_folders_and_ssh_logins_lose_the_account_name():
     assert support.scrub("write to me@12.34.example.com") == "write to [email]"
 
 
+def test_the_install_folder_is_named_before_redaction_so_its_digits_are_not_a_secret(monkeypatch):
+    folder = "/Volumes/SSD2TB4X/orca/workspaces/acme/tico"
+    error = f'docker compose up failed in {folder}. See why: cd "{folder}" && docker compose logs'
+    monkeypatch.delenv("TICO_INSTALL_DIR", raising=False)
+    assert "[secret]" in support.scrub(error)  # what the diagnostics rules alone make of it
+    monkeypatch.setenv("TICO_INSTALL_DIR", folder + "/")
+    text = support.scrub(f"{error}; {folder}/compose.yaml; {folder}2/x")
+    assert text.startswith('docker compose up failed in [install dir]. See why: cd "[install dir]" && docker compose')
+    assert "[install dir]/compose.yaml" in text and "[install dir]2" not in text
+    # A folder under a home folder still loses the account name.
+    monkeypatch.setenv("TICO_INSTALL_DIR", "/home/ana/tico")
+    assert (
+        support.scrub("failed in /home/ana/tico and /home/ana/other")
+        == "failed in [install dir] and /home/[user]/other"
+    )
+
+
 @pytest.mark.parametrize("answer", ["", "n", "no"])
 def test_anything_but_yes_sends_nothing(tty, answer):
     io, post = AnswerIO([answer]), Post()

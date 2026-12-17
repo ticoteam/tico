@@ -7,6 +7,7 @@ when Docker is not available."""
 
 import hashlib
 import os
+import pty
 import shutil
 import subprocess
 import sys
@@ -16,6 +17,7 @@ import uuid
 from pathlib import Path
 
 import pytest
+from setup.tests.helpers.install_runner import box, install  # noqa: F401  (box is a fixture)
 from setup.tests.helpers.install_sh import SCRIPTS, build
 
 sys_path = str(SCRIPTS)
@@ -263,3 +265,126 @@ def test_install_sh_is_shellcheck_clean_posix_sh():
         pytest.fail("shellcheck is required on CI (CI is set) and is not installed")
     r = subprocess.run(["shellcheck", "-s", "sh", str(SCRIPTS / "install.sh")], capture_output=True, text=True)
     assert r.returncode == 0, r.stdout
+
+
+def on_a_terminal(script: str, env: dict) -> str:
+    """`sh -c script` with a controlling terminal (so /dev/tty opens) and the terminal as stdin; what it printed."""
+    pid, fd = pty.fork()
+    if pid == 0:
+        os.execve("/bin/sh", ["sh", "-c", script], env)
+    out = b""
+    while True:
+        try:
+            chunk = os.read(fd, 4096)
+        except OSError:
+            break
+        if not chunk:
+            break
+        out += chunk
+    os.waitpid(pid, 0)
+    return out.decode(errors="replace")
+
+
+@pytest.mark.filterwarnings("ignore:This process .* is multi-threaded, use of forkpty:DeprecationWarning")
+def test_the_support_offer_waits_for_no_one_with_yes_or_a_script_on_stdin(tmp_path):
+    # The offer reads its answer from /dev/tty, which opens on a terminal even when nobody is there to type: with --yes
+    # or stdin not a terminal it must not start, or the failed install waits for good.
+    for path in ("setup/support.py", "backend/redaction.py"):
+        (tmp_path / path).parent.mkdir(exist_ok=True)
+        (tmp_path / path).write_text("")
+    stubs = tmp_path / "bin"
+    stubs.mkdir()
+    (stubs / "python3").write_text('#!/bin/sh\n[ "$1" = -c ] && exit 0\necho "$*" >> "$CAPTURE"\n')
+    (stubs / "python3").chmod(0o755)
+    source = (SCRIPTS / "install.sh").read_text()
+    function = "offer_support() {" + source.split("offer_support() {", 1)[1].split("\n}\n", 1)[0] + "\n}\n"
+    env = {"PATH": f"{stubs}:/usr/bin:/bin", "DIR": str(tmp_path), "CAPTURE": str(tmp_path / "asked")}
+    cases = (("YES=", ""), ("YES=1", ""), ("YES=", "</dev/null"))
+    for preset, stdin in cases:
+        on_a_terminal(f"set -eu\n{preset} BUNDLED=1 SUPPORT_ASKED=\n{function}offer_support 6 boom {stdin}\n", env)
+    # Only the run with a person at the terminal (no --yes, stdin the terminal) asked.
+    assert (tmp_path / "asked").read_text().splitlines() == ["-m setup support --step 6 --error boom"]
+
+
+PULL_DOCKER = """#!/bin/sh
+echo "docker $*" >> "$STUB_LOG"
+case "$*" in
+  "compose version --short") echo 2.29.7 ;;
+  "version --format"*) echo 27.0.0 ;;
+  *" pull --quiet") [ -z "${STUB_PULL:-}" ] || { echo "$STUB_PULL" >&2; exit 1; } ;;
+  *" up -d") [ -z "${STUB_UP_FAIL:-}" ] || exit 1 ;;
+  "compose exec -T server cat /data/local-owner.token") exit 1 ;;
+esac
+exit 0
+"""
+HEALTHY_CURL = '#!/bin/sh\ncase "$*" in *healthz*) echo ok ;; *) exec /usr/bin/curl "$@" ;; esac\n'
+
+
+@pytest.fixture
+def stack(box):  # noqa: F811
+    for name, text in (("docker", PULL_DOCKER), ("curl", HEALTHY_CURL)):
+        (box["stubs"] / name).write_text(text)
+        (box["stubs"] / name).chmod(0o755)
+    return box
+
+
+LOCAL = ("--local", "--owner-email", "ana@acme.example", "--yes")
+
+
+def test_a_refused_pull_says_to_log_out_of_ghcr_and_only_a_failed_start_points_at_the_logs(stack):
+    r = install(stack, *LOCAL, STUB_PULL="Error response from daemon: Head ghcr.io/ticoteam/tico: denied: denied")
+    assert r.returncode == 6, r.stdout + r.stderr
+    assert "Could not download the Tico images." in r.stderr and "denied: denied" in r.stderr
+    assert "docker logout ghcr.io" in r.stderr and "logs" not in r.stderr
+    assert " up -d" not in stack["log"].read_text()
+    r = install(stack, *LOCAL, STUB_PULL="dial tcp: lookup ghcr.io: no such host")
+    assert r.returncode == 6 and "Could not download the Tico images." in r.stderr
+    assert "docker logout" not in r.stderr and "logs" not in r.stderr
+    r = install(stack, *LOCAL, STUB_UP_FAIL="1")
+    assert r.returncode == 6 and f'cd "{stack["dir"]}" && docker compose logs' in r.stderr, r.stderr
+    assert "Could not download" not in r.stderr
+
+
+def test_a_dir_with_a_space_installs_upgrades_and_is_quoted_in_hints_and_shell_text_is_refused(stack):
+    folder = stack["tmp"] / "Application Support" / "tico"
+    r = install(stack, *LOCAL, "--dir", str(folder))
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert f'Recover the sign-in token: cd "{folder}" && docker compose exec server cat' in r.stdout
+    # An older TICO_TAG is moved to this release by pin_tag, every other line kept.
+    env = folder / ".env"
+    env.write_text(env.read_text().replace("TICO_TAG=v0.6.452", "TICO_TAG=v0.6.451"))
+    before = env.read_text()
+    r = install(stack, "--dir", str(folder), "--yes")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert env.read_text() == before.replace("TICO_TAG=v0.6.451\n", "") + "TICO_TAG=v0.6.452\n"
+    for bad in (
+        "/tmp/it's",
+        '/tmp/a"b',
+        "/tmp/$HOME",
+        "/tmp/`id`",
+        "/tmp/a\\b",
+        "/tmp/a\nb",
+        "/tmp/a\tb",
+        "/ ",
+        "tmp/x",
+    ):
+        r = install(stack, *LOCAL, "--dir", bad)
+        assert r.returncode == 2 and "--dir must be an absolute path" in r.stderr, (bad, r.stderr)
+
+
+@pytest.mark.parametrize(
+    "system, uid, sudo", [("Linux", "1000", True), ("Linux", "0", False), ("Darwin", "1000", False)]
+)
+def test_the_printed_compose_commands_use_sudo_where_env_is_roots(stack, system, uid, sudo):
+    stubs = stack["stubs"]
+    (stubs / "id").write_text(f'#!/bin/sh\nif [ "$1" = -u ]; then echo {uid}; else exec /usr/bin/id "$@"; fi\n')
+    (stubs / "uname").write_text(
+        f'#!/bin/sh\ncase "$1" in -s) echo {system};; -m) echo x86_64;; *) exec /usr/bin/uname "$@";; esac\n'
+    )
+    # A sudo that runs the command as it is, past its own options.
+    (stubs / "sudo").write_text('#!/bin/sh\nwhile case "$1" in -*) true;; *) false;; esac; do shift; done\nexec "$@"\n')
+    (stubs / "sudo").chmod(0o755)
+    r = install(stack, *LOCAL)
+    assert r.returncode == 0, r.stdout + r.stderr
+    hint = f'Recover the sign-in token: cd "{stack["dir"]}" && {"sudo " if sudo else ""}docker compose exec server cat'
+    assert hint in r.stdout and ("sudo docker compose" in r.stdout) is sudo, r.stdout

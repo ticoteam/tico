@@ -100,11 +100,22 @@ SSH_USER = re.compile(
 )
 
 
+def install_dirs() -> list[str]:
+    """Where this setup is installed, longest first: the bundle's own folder and the installer's TICO_INSTALL_DIR. Each
+    becomes [install dir] before the diagnostics rules run, which take a long path with digits in it (a drive named
+    SSD2TB4X) for a secret; an install under a home folder loses the account name with it."""
+    found = {str(ROOT), os.environ.get("TICO_INSTALL_DIR", "").strip().rstrip("/")}
+    return sorted({d for d in found if d.startswith("/") and len(d) > 1}, key=len, reverse=True)
+
+
 def scrub(text: str, *, domains=(), secrets=(), names=()) -> str:
-    """The text as it may leave: the run's own secrets and names first, then the diagnostics rules with its domains."""
+    """The text as it may leave: the run's own secrets, install folder and names first, then the diagnostics rules with
+    its domains."""
     text = str(text or "")
     for secret in sorted({s for s in secrets if s and len(s) >= 6}, key=len, reverse=True):
         text = text.replace(secret, "[secret]")
+    for folder in install_dirs():
+        text = re.sub(re.escape(folder) + r"(?![\w-]|\.[\w-])", "[install dir]", text)  # not /opt/tico2 or tico.bak
     for name in sorted({n.strip() for n in names if n and len(n.strip()) >= 3}, key=len, reverse=True):
         text = re.sub(r"(?<![A-Za-z0-9])%s(?![A-Za-z0-9])" % re.escape(name), "[team]", text, flags=re.I)
     text = HOME.sub(lambda m: m.group(1) + "[user]", text)

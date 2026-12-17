@@ -91,13 +91,15 @@ die() {
 
 # After a failure, the setup this run unpacked offers to send the error to Tico support (setup/support.py): only on a
 # terminal, at most once a run (a wizard that asked leaves the marker), and the exit code stays the failure's. Before
-# the bundle is unpacked there is no redaction to apply, so nothing is offered.
+# the bundle is unpacked there is no redaction to apply, so nothing is offered. --yes, or a script read from stdin
+# (curl | sh, automation), means nobody is there to answer, and asking on /dev/tty would wait for good.
 offer_support() {
+  [ -z "$YES" ] && [ -t 0 ] || return 0
   [ -n "$BUNDLED" ] && [ -f "$DIR/setup/support.py" ] && [ -f "$DIR/backend/redaction.py" ] || return 0
   [ -z "$SUPPORT_ASKED" ] || [ ! -e "$SUPPORT_ASKED" ] || return 0
   ( : </dev/tty ) 2>/dev/null || return 0
   python3 -c 'import sys; sys.exit(sys.version_info < (3, 10))' 2>/dev/null || return 0
-  ( cd "$DIR" && TICO_SETUP_HOME="$DIR/.setup" python3 -m setup support --step "$1" --error "$2" </dev/tty ) || true
+  ( cd "$DIR" && TICO_INSTALL_DIR="$DIR" TICO_SETUP_HOME="$DIR/.setup" python3 -m setup support --step "$1" --error "$2" </dev/tty ) || true
 }
 
 usage() {
@@ -140,6 +142,11 @@ EOF
 as_root() {
   if [ "$(id -u)" = 0 ] || [ -n "$MAC" ]; then "$@"; else sudo "$@"; fi
 }
+
+# The compose command a person types afterwards: where as_root uses sudo, .env is root's and private (0600), so compose
+# without sudo stops at "open .env: permission denied".
+DC_HINT="docker compose"
+if [ "$(id -u)" != 0 ] && [ -z "$MAC" ]; then DC_HINT="sudo docker compose"; fi
 
 # Whether the install was started with any argument at all: the setup question is only for a bare `sh install.sh`.
 ARGC=$#
@@ -267,7 +274,16 @@ fi
 if [ -n "$LOCAL" ] && [ -n "$RUNNER_URL" ]; then
   printf '%s' "$RUNNER_URL" | grep -Eq '^http://(127\.0\.0\.1|localhost|\[::1\])(:[0-9]+)?$' || die 2 "--local --url needs a loopback address such as http://localhost:8765."
 fi
-printf '%s' "$DIR" | grep -Eq '^/[A-Za-z0-9._/-]+$' || die 2 "--dir must be an absolute path made of letters, digits and . _ - /"
+# The directory reaches commands and the hints printed for a person to paste, always in double quotes, so a space is
+# fine and anything a shell reads inside double quotes (quotes, $, backticks, backslashes) or a line break is not.
+dir_ok=
+case $DIR in
+  /*[ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789]*) dir_ok=1 ;;
+esac
+case $DIR in
+  *[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._/\ -]*) dir_ok= ;;
+esac
+[ -n "$dir_ok" ] || die 2 "--dir must be an absolute path made of letters, digits, spaces and . _ - /"
 
 # ---------------------------------------------------------------------------------------------- preflight
 
@@ -488,20 +504,40 @@ fetch_bundle() {
 
 pin_tag() {
   # Only the TICO_TAG line changes; every other setting in .env is kept as it is.
-  as_root sh -c "umask 077; { grep -v '^TICO_TAG=' '$DIR/.env' || true; printf 'TICO_TAG=%s\n' '$VERSION'; } > '$DIR/.env.new' && chmod 600 '$DIR/.env.new' && mv '$DIR/.env.new' '$DIR/.env'"
+  # shellcheck disable=SC2016  # the inner shell expands $1 and $2: the directory and version stay arguments, not code
+  as_root sh -c 'umask 077; { grep -v "^TICO_TAG=" "$1/.env" || true; printf "TICO_TAG=%s\n" "$2"; } > "$1/.env.new" && chmod 600 "$1/.env.new" && mv "$1/.env.new" "$1/.env"' sh "$DIR" "$VERSION"
+}
+
+# Pulls the images, then starts them, in $DIR. A failed pull says so, with a hint when the registry refused (the images
+# are public, so that is a stale login); only a failed start points at the logs. $1 is the compose command for that hint
+# and the rest is the command to run.
+compose_up() {
+  logs_hint=$1; shift
+  pull_out=$(mktemp)
+  if ! ( cd "$DIR" && "$@" pull --quiet ) >"$pull_out" 2>&1; then
+    cat "$pull_out" >&2
+    hint=
+    if grep -Eqi 'denied|unauthorized' "$pull_out"; then
+      hint=" The images are public; a stale ghcr.io login may be in your Docker credentials. Run 'docker logout ghcr.io' and try again."
+    fi
+    rm -f "$pull_out"
+    die 6 "Could not download the Tico images.$hint"
+  fi
+  rm -f "$pull_out"
+  ( cd "$DIR" && "$@" up -d ) || die 6 "docker compose up failed in $DIR. See why: cd \"$DIR\" && $logs_hint logs"
 }
 
 start_stack() {
   step "Starting Tico"
   installed_port=$(as_root sed -n 's/^TICO_PORT=//p' "$DIR/.env" | head -n 1 | tr -d '\"\047')
   HEALTH_URL=${TICO_INSTALL_HEALTH_URL:-http://127.0.0.1:${installed_port:-8765}/healthz}
-  ( cd "$DIR" && as_root docker compose pull --quiet && as_root docker compose up -d ) || die 6 "docker compose failed in $DIR. Run 'docker compose logs' there."
+  compose_up "$DC_HINT" as_root docker compose
   i=0
   while [ "$i" -lt "$HEALTH_TRIES" ]; do
     if curl -fsS "$HEALTH_URL" >/dev/null 2>&1; then say "ok: the server answers on $HEALTH_URL"; return 0; fi
     i=$((i + 1)); sleep 5
   done
-  die 6 "The server did not become healthy. Look at: cd $DIR && docker compose logs server"
+  die 6 "The server did not become healthy. Look at: cd \"$DIR\" && $DC_HINT logs server"
 }
 
 run_wizard() {
@@ -578,8 +614,8 @@ run_local() {
   say ""
   say "Tico is running on this computer only."
   if [ -n "$token" ]; then say "Keep this reusable owner sign-in link private. Sign in as $OWNER_EMAIL: ${RUNNER_URL:-http://127.0.0.1:${PORT:-8765}}/api/v2/local-signin?token=$token"
-  else say "Sign in as $OWNER_EMAIL with the token from: cd $DIR && docker compose exec server cat /data/local-owner.token"; fi
-  say "Recover the sign-in token: cd $DIR && docker compose exec server cat /data/local-owner.token"
+  else say "Sign in as $OWNER_EMAIL with the token from: cd \"$DIR\" && $DC_HINT exec server cat /data/local-owner.token"; fi
+  say "Recover the sign-in token: cd \"$DIR\" && $DC_HINT exec server cat /data/local-owner.token"
   if [ -n "$RECOMMENDED" ]; then
     say "Tico Support is ${SUPPORT}. Set up your team in the app."
     if [ -n "$GATEWAY_INVITE" ]; then say "Tico Gateway: it connects on the first start, from the invite this install was given."
@@ -705,7 +741,8 @@ run_runner() {
       say "Keeping the settings in $DIR/.env."
     fi
     if [ -n "$FORCED" ]; then
-      as_root sh -c "umask 077; { grep -v -e '^TICO_TAG=' -e '^TICO_UPDATER_TAG=' '$DIR/.env' || true; printf 'TICO_TAG=%s\nTICO_UPDATER_TAG=%s\n' '$VERSION' '$VERSION'; } > '$DIR/.env.new' && mv '$DIR/.env.new' '$DIR/.env'"
+      # shellcheck disable=SC2016  # the inner shell expands $1 and $2
+      as_root sh -c 'umask 077; { grep -v -e "^TICO_TAG=" -e "^TICO_UPDATER_TAG=" "$1/.env" || true; printf "TICO_TAG=%s\nTICO_UPDATER_TAG=%s\n" "$2" "$2"; } > "$1/.env.new" && mv "$1/.env.new" "$1/.env"' sh "$DIR" "$VERSION"
     fi
   else
     work_env=$(mktemp)
@@ -713,7 +750,8 @@ run_runner() {
   fi
   if [ -n "$SCREEN" ]; then
     # The runner image has the display and VNC programs; the runner starts them while TICO_SCREEN is 1.
-    as_root sh -c "umask 077; { grep -v '^TICO_SCREEN=' '$DIR/.env' || true; echo TICO_SCREEN=$SCREEN; } > '$DIR/.env.new' && mv '$DIR/.env.new' '$DIR/.env'"
+    # shellcheck disable=SC2016  # the inner shell expands $1 and $2
+    as_root sh -c 'umask 077; { grep -v "^TICO_SCREEN=" "$1/.env" || true; echo "TICO_SCREEN=$2"; } > "$1/.env.new" && mv "$1/.env.new" "$1/.env"' sh "$DIR" "$SCREEN"
   fi
   if as_root grep -qx 'TICO_SCREEN=1' "$DIR/.env"; then
     say "Screen on: TICO_SCREEN=1 in $DIR/.env (set it to 0, or run again with --no-screen, to turn it off)."
@@ -747,9 +785,8 @@ run_runner() {
   fi
   files="-f runner.compose.yaml"
   [ -f "$DIR/runner.override.yaml" ] && files="$files -f runner.override.yaml"
-  # shellcheck disable=SC2086  # $files is two or four words on purpose
-  ( cd "$DIR" && as_root env $memory_env docker compose $files pull --quiet && as_root env $memory_env docker compose $files up -d ) \
-    || die 6 "docker compose failed in $DIR. Run 'docker compose $files logs' there."
+  # shellcheck disable=SC2086  # $files is two or four words on purpose, and $memory_env none or one
+  compose_up "$DC_HINT $files" as_root env $memory_env docker compose $files
   say ""
   say "The runner is starting; it shows online in Settings > Computers in a minute."
   [ -z "$RUNNER_SLUG" ] || say "Its files are in $DIR and its container is $RUNNER_PROJECT."
@@ -807,4 +844,4 @@ if [ -n "$LOCAL" ]; then run_local; exit 0; fi
 run_wizard "$@" || die 6 "The setup wizard did not finish. Run this again: it resumes where it stopped, and finished steps are skipped."
 say ""
 say "Next: add the computers that run your bots (Settings > Computers > Add computer in the app)."
-say "Later checks: cd $DIR && sudo ./scripts/tico-setup doctor --domain <your domain>"
+say "Later checks: cd \"$DIR\" && sudo ./scripts/tico-setup doctor --domain <your domain>"
