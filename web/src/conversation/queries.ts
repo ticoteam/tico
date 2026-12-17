@@ -217,9 +217,9 @@ export const proposalQuery = (aid: string) =>
     queryFn: async ({ signal }) => (await api.get<{ action: Proposal }>(`/api/v2/assistant/actions/${enc(aid)}`, { signal })).action,
   });
 
-/* This client's card shows each line of an Inbox Rules card (`proposalSteps` in Message.tsx); the server refuses a
-   confirm of one from a client that does not say so. */
-const SHOWN = { shown: ['inbox_rules'] };
+/* This client's card shows each line of an Inbox Rules card (`proposalSteps` in Message.tsx), and a value a tap answers
+   with once (`shown_once`, a new API token); the server refuses a confirm of either from a client that does not say so. */
+const SHOWN = { shown: ['inbox_rules', 'shown_once'] };
 
 /** A value a card's tap answers with once (a new API token: backend/assistant.py SHOWN_ONCE). The server keeps it
  * nowhere, so neither does this tab: not in the query cache or the action's result, only here until the card that was

@@ -190,10 +190,13 @@ tap only), deleting a person or a team, and deleting the company's storage or it
 your words, whatever **Direct delegated writes** says (`403 confirm_required`). On your own words only (never its
 background run or text from elsewhere), the Assistant says in one line what happens at once or can't be undone and
 proposes a card that names exactly who or what it acts on, with that warning. Only your tap in your own signed-in
-session runs it (not a personal API token, support, view-as or a bot: `403`), as you, through the route's own checks
-(rights, last owner, last admin). A new token is in the answer to your tap only, shown once on the card: the card, its
-result, the chat's Done line, events and the retry receipt hold its name and expiry, never its value
-(`backend/route_policy.py` `person_tap`).
+session runs it (not a personal API token, the server's local owner token, support, view-as or a bot: `403`), as you,
+through the route's own checks (rights, last owner, last admin). The card acts only on what it named when it was made:
+if the team was deleted and made again, the person's address changed, ownership moved, or another storage place or
+company link took over, the tap answers `409` and the card asks again (`backend/assistant.py` `tap_target`). A new token
+is in the answer to your tap only, shown once on the card; a tab opened before these cards is asked to reload first
+(`409 reload`). The card, its result, the chat's Done line, events and the retry receipt hold its name and expiry, never
+its value (`backend/route_policy.py` `person_tap`).
 
 **Only you, signed in.** These are refused on your words (`403 person_only`, `backend/route_policy.py`): reading
 back a stored secret (a credential's value, a login's 2FA code) or making a key that hands one back (a service key, call

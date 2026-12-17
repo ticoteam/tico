@@ -10,7 +10,7 @@ import json
 
 import pytest
 
-from backend import assistant, route_policy
+from backend import assistant, groups, route_policy
 from backend.store import H
 from backend.tests.helpers.api import get, headers, post, put, setup_attempt
 from backend.tests.helpers.assistant import assistant_turn
@@ -105,7 +105,7 @@ def test_a_new_token_is_a_card_and_its_value_is_shown_once_to_the_person_only(ap
     post(api, f"assistant/actions/{action['id']}/confirm", {}, token=attempt["token"], expected=403)
     with api.app.state.store.read() as c:
         assert c.execute("SELECT count(*) FROM human_tokens").fetchone()[0] == 0
-    tapped = api.post(f"/api/v2/assistant/actions/{action['id']}/confirm", json={}, headers=headers("ana-test"))
+    tapped = api.post(f"/api/v2/assistant/actions/{action['id']}/confirm", json=SHOWS, headers=headers("ana-test"))
     assert tapped.status_code == 200, tapped.text
     assert "no-store" in tapped.headers.get("cache-control", "")
     done = tapped.json()
@@ -210,3 +210,122 @@ def test_ownership_moves_only_on_the_current_owners_tap(api):
     assert api.app.state.auth.owner_email == "ana@acme.example"
     post(api, f"assistant/actions/{action['id']}/confirm", {}, token="ana-test")
     assert api.app.state.auth.owner_email == "ben@acme.example"
+
+
+# ------------------------------------------------------------------ review of PR 6438: who taps, what it acts on
+SHOWS = {"shown": ["inbox_rules", "shown_once"]}  # what the web client says it shows (web/src/conversation/queries.ts)
+LOCAL_TOKEN = "local-owner-bearer-token-32chars!!"
+
+
+def tap(api, aid, token="ana-test", shows=SHOWS):
+    return api.post(f"/api/v2/assistant/actions/{aid}/confirm", json=shows, headers=headers(token))
+
+
+def status_of(api, aid):
+    with api.app.state.store.read() as c:
+        return c.execute("SELECT status FROM assistant_actions WHERE id=?", (aid,)).fetchone()["status"]
+
+
+def test_a_local_owner_bearer_is_not_the_signed_in_person(api):
+    """The server's local owner token is a bearer like a personal token: it never taps a person's tap card."""
+    settings = api.app.state.auth.settings
+    settings.local_owner_email, settings.local_owner_token = "ana@acme.example", LOCAL_TOKEN
+    _, attempt = assistant_turn(api, "ana-test", "Make me an API token")
+    action = propose(api, attempt, "POST", "/api/v2/me/tokens", {"label": "CI"}, "Make it").json()["action"]
+    refused = api.post(
+        f"/api/v2/assistant/actions/{action['id']}/confirm",
+        json=SHOWS,
+        headers={"Authorization": "Bearer " + LOCAL_TOKEN},
+    )
+    assert refused.status_code == 403, refused.text
+    assert status_of(api, action["id"]) == "pending"
+    with api.app.state.store.read() as c:
+        assert c.execute("SELECT count(*) FROM human_tokens WHERE label='CI'").fetchone()[0] == 0
+
+
+def test_a_tab_that_cannot_show_the_token_is_asked_to_reload(api):
+    """A tab opened before tap cards drops `shown_once` from the answer: it may not make a token it would never show."""
+    _, attempt = assistant_turn(api, "ana-test", "Make me an API token")
+    action = propose(api, attempt, "POST", "/api/v2/me/tokens", {"label": "CI"}, "Make it").json()["action"]
+    old = tap(api, action["id"], shows={"shown": ["inbox_rules"]})
+    assert old.status_code == 409 and old.json()["error"]["code"] == "reload", old.text
+    assert status_of(api, action["id"]) == "pending"
+    with api.app.state.store.read() as c:
+        assert c.execute("SELECT count(*) FROM human_tokens").fetchone()[0] == 0
+    new = tap(api, action["id"])
+    assert new.status_code == 200 and new.json()["shown_once"]["token"], new.text
+
+
+def stale(api, out, aid):
+    assert out.status_code == 409, out.text
+    assert "ask again" in out.json()["error"]["detail"], out.text
+    assert status_of(api, aid) == "invalidated"
+
+
+def test_a_team_made_again_with_the_same_name_is_not_deleted_by_the_old_card(api):
+    post(api, "groups", {"name": "Sales"}, token="ana-test")
+    _, attempt = assistant_turn(api, "ana-test", "Delete the Sales team")
+    action = propose(api, attempt, "DELETE", "/api/v2/groups/sales", None, "Delete Sales").json()["action"]
+    assert "“Sales”" in action["description"], action
+    assert api.delete("/api/v2/groups/sales", headers=headers("ana-test")).status_code == 200
+    assert post(api, "groups", {"name": "Sales"}, token="ana-test")["id"] == "sales"
+    stale(api, tap(api, action["id"]), action["id"])
+    with api.app.state.store.read() as c:
+        assert groups.names(c).get("sales") == "Sales"
+
+
+def test_an_admin_card_is_bound_to_the_address_it_named(api):
+    """Admins are kept by address: once Cara's address changes, the card made for the old one does nothing."""
+    auth = api.app.state.auth
+    _, attempt = assistant_turn(api, "ana-test", "Make Cara an admin")
+    action = propose(api, attempt, "POST", "/api/v2/access/humans/cara", {"bot_admin": True}, "Admin").json()["action"]
+    post(api, "access/humans/cara", {"email": "cara.new@acme.example"}, token="ana-test")
+    stale(api, tap(api, action["id"]), action["id"])
+    assert "cara.new@acme.example" not in auth.bot_admins
+
+
+def test_an_ownership_card_is_bound_to_the_recipients_address(api):
+    revision = get(api, "access")["owner"]["revision"]
+    body = {"person": "ben", "expected_revision": revision, "confirm": True}
+    _, attempt = assistant_turn(api, "ana-test", "Hand the company to Ben")
+    action = propose(api, attempt, "POST", "/api/v2/access/owner", body, "Make Ben the owner").json()["action"]
+    post(api, "access/humans/ben", {"email": "ben.new@acme.example"}, token="ana-test")
+    stale(api, tap(api, action["id"]), action["id"])
+    assert api.app.state.auth.owner_email == "ana@acme.example"
+
+
+def storage(c, sid, bucket):
+    c.execute("UPDATE company_storage SET active=0")
+    c.execute(
+        "INSERT INTO company_storage(id,bucket,prefix,region,access_key_id,secret,active,created_at,created_by) "
+        "VALUES(?,?,'',?,?,?,1,?,?)",
+        (sid, bucket, "us-east-1", "AKIA0000", "x", H.now(), "human:ana"),
+    )
+
+
+def test_a_storage_card_names_its_place_and_does_not_turn_off_a_newer_one(api):
+    with api.app.state.store.transaction() as c:
+        storage(c, "s1", "acme-old")
+    _, attempt = assistant_turn(api, "ana-test", "Stop using our storage")
+    action = propose(api, attempt, "DELETE", "/api/v2/system/storage", None, "Stop").json()["action"]
+    assert "acme-old" in action["description"], action
+    with api.app.state.store.transaction() as c:
+        storage(c, "s2", "acme-new")
+    stale(api, tap(api, action["id"]), action["id"])
+    with api.app.state.store.read() as c:
+        assert c.execute("SELECT id FROM company_storage WHERE active=1").fetchone()["id"] == "s2"
+
+
+def test_a_server_connection_card_names_its_company_and_does_not_end_a_newer_link(api):
+    from backend import company_server
+
+    with api.app.state.store.transaction() as c:
+        company_server._write(c, {"key": "k1", "company": {"id": "co1", "name": "Acme"}, "connected_at": "1"})
+    _, attempt = assistant_turn(api, "ana-test", "Disconnect from the company server")
+    action = propose(api, attempt, "DELETE", "/api/v2/company/server-connection", None, "Stop").json()["action"]
+    assert "Acme" in action["description"], action
+    with api.app.state.store.transaction() as c:
+        company_server._write(c, {"key": "k2", "company": {"id": "co2", "name": "Beta"}, "connected_at": "2"})
+    stale(api, tap(api, action["id"]), action["id"])
+    with api.app.state.store.read() as c:
+        assert company_server._row(c)["company"]["id"] == "co2"

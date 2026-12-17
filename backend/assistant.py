@@ -823,8 +823,10 @@ def describe(c, method, path, body, viewer=None, admins=()):
         return who(resolved) if resolved and resolved != a else a
 
     def group(gid):
-        row = c.execute("SELECT name FROM groups WHERE id=?", (gid,)).fetchone()
-        return "“" + plain_line(row["name"]) + "”" if row and row["name"] else gid
+        from . import groups
+
+        name = groups.names(c).get(gid)
+        return "“" + plain_line(name) + "”" if name else gid
 
     body = body if isinstance(body, dict) else {}
     from .repositories import plain_request
@@ -1110,10 +1112,17 @@ def describe(c, method, path, body, viewer=None, admins=()):
         ),
         (r"/api/v2/assistant/turn-on", lambda g: "Turn the Assistant on for the team"),
         (r"/api/v2/system/usage-count/reset", lambda g: "Reset this Tico's install ID for the usage count"),
-        (r"/api/v2/company/server-connection", lambda g: "Disconnect this Tico from the Tico company server"),
+        (
+            r"/api/v2/company/server-connection",
+            lambda g: "Disconnect this Tico from the Tico company server" + linked_company(c),
+        ),
         (
             r"/api/v2/system/storage",
-            lambda g: "Stop storing new files in company storage (files already there are still read from it)",
+            lambda g: (
+                "Stop storing new files in company storage"
+                + storage_place(c)
+                + " (files already there are still read from it)"
+            ),
         ),
         (
             r"/api/v2/system/storage/move",
@@ -1809,6 +1818,9 @@ def create_proposal(
         attempt_id=str(H.RUN.get() or getattr(who, "attempt_id", "") or ""),
         confirmed=False,
     )
+    if tap:
+        # What the card acts on as it is now: its tap runs only while it is the same (`stale_tap`).
+        origin = {**origin, "target": json.loads(json.dumps(tap_target(c, settings, method, path, body), default=str))}
     row = {
         "id": H.new_id(),
         "owner": who.actor,
@@ -2067,7 +2079,84 @@ TAP_SIGNED_IN = "Only you can do this, signed in to Tico yourself: not with an A
 def signed_in_person(who):
     from .credentials import signed_in_person as signed_in
 
-    return signed_in(who) and not getattr(who, "view", None)
+    # The server's local owner token is a bearer like a personal token (auth.py `local_bearer`), not a session.
+    return signed_in(who) and not getattr(who, "view", None) and not getattr(who, "local_bearer", False)
+
+
+def linked_company(c):
+    """`, for <company>`: the company this server is linked to now (backend/company_server.py), or ''."""
+    from . import company_server
+
+    company = (company_server.view(c) or {}).get("company") or {}
+    return ", for " + plain_line(str(company["name"])) if isinstance(company, dict) and company.get("name") else ""
+
+
+def storage_place(c):
+    """` at <bucket/prefix>`: the company storage new files go to now (backend/company_storage.py), or ''."""
+    row = c.execute("SELECT bucket,prefix FROM company_storage WHERE active=1").fetchone()
+    return " at " + plain_line(row["bucket"] + ("/" + row["prefix"] if row["prefix"] else "")) if row else ""
+
+
+def _person_stamp(c, pid):
+    """A person as a tap card names them: their address (Admins and the owner are kept by address), and the last
+    time someone at this id was removed or changed address, so a person added again at the same id is not the one the
+    card named."""
+    row = H.human(c, pid) or {}
+    last = c.execute(
+        "SELECT id FROM events WHERE target=? AND action IN ('person.removed','person.email_changed') "
+        "ORDER BY created_at DESC, id DESC LIMIT 1",
+        (pid,),
+    ).fetchone()
+    return {"id": pid, "email": str(row.get("email") or "").lower(), "since": last["id"] if last else ""}
+
+
+def tap_target(c, settings, method, path, body):
+    """What a person's tap card acts on, as it is when the card is made: its tap runs only while it is still the same
+    (Guard C, the Security Owner's 8 Dec decision). A team made again with the same name, an Admin's or new owner's
+    address changed, another storage place or another company link each make the card stale."""
+    body = body if isinstance(body, dict) else {}
+    if method == "DELETE" and (m := re.fullmatch(r"/api/v2/groups/([^/]+)", path or "")):
+        from . import groups
+
+        last = c.execute(
+            "SELECT id FROM events WHERE target=? AND action IN ('group.created','group.deleted') "
+            "ORDER BY created_at DESC, id DESC LIMIT 1",
+            (m.group(1),),
+        ).fetchone()
+        return {"team": m.group(1), "name": groups.names(c).get(m.group(1)), "since": last["id"] if last else ""}
+    if method == "DELETE" and (m := re.fullmatch(r"/api/v2/humans/([^/]+)", path or "")):
+        return {"person": _person_stamp(c, m.group(1))}
+    if method == "POST" and (m := re.fullmatch(r"/api/v2/access/humans/([^/]+)", path or "")):
+        from . import access as Access
+
+        person = _person_stamp(c, m.group(1))
+        return {"person": person, "admin": person["email"] in Access.load_access(c, settings)["admins"]}
+    if method == "POST" and path == "/api/v2/access/owner":
+        from . import access as Access
+
+        owner = Access.load_owner(c, settings)
+        to = _person_stamp(c, str(body.get("person") or ""))
+        return {"owner": owner["email"], "revision": owner["revision"], "to": to}
+    if method == "DELETE" and path == "/api/v2/system/storage":
+        row = c.execute("SELECT id,bucket,prefix FROM company_storage WHERE active=1").fetchone()
+        return {"storage": dict(row) if row else None}
+    if method == "DELETE" and path == "/api/v2/company/server-connection":
+        from . import company_server
+
+        view = company_server.view(c) or {}
+        return {"company": view.get("company"), "connected_at": view.get("connected_at")}
+    return {}
+
+
+def stale_tap(c, settings, row, path, body):
+    """The reason a person's tap card no longer acts on what it named (`tap_target`), or ''."""
+    origin = row.get("delegation_origin")
+    origin = json.loads(origin) if isinstance(origin, str) and origin else origin
+    if not isinstance(origin, dict) or "target" not in origin:
+        return "This card was made before it named what it acts on; ask again"
+    if origin["target"] != json.loads(json.dumps(tap_target(c, settings, row["method"], path, body), default=str)):
+        return "What this card acts on changed since it was proposed; ask again"
+    return ""
 
 
 def person_tap(row, path=None):
@@ -2114,7 +2203,16 @@ def action_view(row, c=None):
         "description": row.get("description") or "",
         "diff": json.loads(row.get("diff") or "[]"),
         "result": result,
-        **({"delegation_origin": origin} if origin is not None else {}),
+        # A tap card's `target` (`tap_target`) is the server's own check, not part of what the card shows.
+        **(
+            {
+                "delegation_origin": {k: v for k, v in origin.items() if k != "target"}
+                if isinstance(origin, dict)
+                else origin
+            }
+            if origin is not None
+            else {}
+        ),
     }
     if comment_card(origin):
         # Its own list, for its owner (who alone reads this view): the sub-tasks it closes too, or the file by name.
@@ -3524,8 +3622,14 @@ async def action_confirm(request: Request, aid: str, deps: Injected, body: M.Ass
                 )
             if row["status"] != "pending":
                 raise Problem("state", "This proposal is already " + row["status"], 409)
-            if person_tap(row, saved_spelling(row["path"])) and not signed_in_person(who):
+            tapping = person_tap(row, saved_spelling(row["path"]))
+            if tapping and not signed_in_person(who):
                 raise Problem("forbidden", TAP_SIGNED_IN, 403)
+            if tapping and saved_spelling(row["path"]) in SHOWN_ONCE and "shown_once" not in client_shows:
+                # A tab from before tap cards drops the one-time value from the answer: it would be made and never shown.
+                raise Problem(
+                    "reload", "Reload " + settings.app_name + " to see what this makes before you confirm", 409
+                )
             if saved_spelling(row["path"]) == INBOX_RULES_PATH and "inbox_rules" not in client_shows:
                 # A client from before rules cards shows no lines: the person would confirm text they never saw.
                 raise Problem("reload", "Reload " + settings.app_name + " to see these rules before you confirm", 409)
@@ -3554,8 +3658,11 @@ async def action_confirm(request: Request, aid: str, deps: Injected, body: M.Ass
                 }
             else:
                 path, sent = runnable(c, row["method"], path, sent)
-            # Atomic live caller authority + target revision check right before claiming the card.
-            invalid = _precheck_authority_and_revision(c, auth, settings, who, row["method"], path, sent)
+            # Atomic live caller authority + target revision check right before claiming the card. A person's tap
+            # card acts only on what it named when it was made (`stale_tap`).
+            stale = stale_tap(c, settings, row, path, sent) if tapping else ""
+            invalid = ("revision", 409, stale) if stale else None
+            invalid = invalid or _precheck_authority_and_revision(c, auth, settings, who, row["method"], path, sent)
             if invalid:
                 reason, status_code, detail = invalid
                 inv_result = {"status_code": status_code, "error": detail, "reason": reason}

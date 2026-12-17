@@ -249,7 +249,11 @@ def test_another_persons_assistant_neither_reads_nor_sends_back_her_ok(api):
 
 def test_the_person_alone_decides_these_on_the_turn(api):
     token = turn(api, "Do it")
-    person_only(api, token, "POST", "me/tokens", {"name": "new"})
+    # A new API token is the person's own tap on a card (backend/route_policy.py `person_tap`), never run on the turn;
+    # reading a stored secret back stays theirs alone.
+    tapped = api.post("/api/v2/me/tokens", json={"label": "new"}, headers=headers(token))
+    assert tapped.status_code == 403 and tapped.json()["error"]["code"] == "confirm_required", tapped.text
+    person_only(api, token, "POST", "credentials/x1/reveal", {})
     stats = api.get("/api/v2/stats/weekly?metric=runs", headers=headers(token))
     assert stats.status_code == 200 and stats.json()["metric"] == "runs", stats.text
     # The rest run as the person: the route's own checks answer, never a card.
