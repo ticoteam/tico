@@ -67,9 +67,11 @@ def sync_default(c, mode=None):
             grow_storage=CM.grows(shared),
         ),
     )
-    c.execute(
+    # Keep mappings for machines still draining, but never adopt another Pool's numbered slots.
+    c.executemany(
         """INSERT OR IGNORE INTO cloud_machine_pools(bot,pool_id)
-        SELECT bot,'default' FROM cloud_machines WHERE bot='_shared' OR bot GLOB '_shared:[0-9]*'"""
+        SELECT bot,'default' FROM cloud_machines WHERE bot=?""",
+        [(key,) for key in CM.base_keys(CM.bases(c))],
     )
 
 
@@ -121,11 +123,14 @@ def add(c, pid, rid, actor):
 
 
 def remove(c, pid, rid):
+    from .cloud_machines_bases import unsaved
+
     busy = c.execute(
         """SELECT 1 FROM assignments a JOIN bot_pools b ON b.bot=a.bot
-        WHERE a.runner_id=? AND b.pool_id=?""",
-        (rid, pid),
-    ).fetchone()
+        LEFT JOIN burst_guests g ON g.bot=a.bot
+        WHERE (a.runner_id=? OR g.base_runner=?) AND b.pool_id=?""",
+        (rid, rid, pid),
+    ).fetchone() or unsaved(c, rid)
     action = "UPDATE compute_pool_members SET draining=1" if busy else "DELETE FROM compute_pool_members"
     if not c.execute(action + " WHERE pool_id=? AND runner_id=?", (pid, rid)).rowcount:
         raise Problem("not_found", "Computer is not in this Pool", 404)

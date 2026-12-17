@@ -134,6 +134,12 @@ def up_reason(c: Any, at: Any, since: Any = None, critical_since: Any = None):
     disks = CM.base_disks(c, made, at)
     since = low_disk_since(c) if since is None else since
     critical_since = critical_disk_since(c) if critical_since is None else critical_since
+    return triggers(disks, since, critical_since, pressure.ledger(c, at), at)
+
+
+def triggers(disks, since, critical_since, buckets, at):
+    CM = _CM()
+    made = list(disks)
     no_room = bool(made) and all(disks[k] and not CM.roomy(disks[k]) for k in made)
     if no_room and any(CM.low_disk(disks[k]) and k in since and at - since[k] >= LOW_DISK_FOR for k in made):
         return "disk"
@@ -141,22 +147,21 @@ def up_reason(c: Any, at: Any, since: Any = None, critical_since: Any = None):
         critical_disk(disks[k]) and k in critical_since and at - critical_since[k] >= CRITICAL_DISK_FOR for k in made
     ):
         return "disk_critical"
-    buckets = pressure.ledger(c, at)
     if _within(buckets, at, SAT_HOURS, "sat") >= SAT_LEAST and _within(buckets, at, OVF_HOURS, "ovf") >= OVF_LEAST:
         return "load"
     return None
 
 
-def quiet(c: Any, at: Any):
+def quiet(c: Any, at: Any, pid="default"):
     """Whether each of the last QUIET_DAYS days had no waiting turn and at most QUIET_OVF overflow VM-minutes, with the
     ledger kept for all of them (`pressure.since`: a fresh ledger is not a quiet one, an empty old one is)."""
     from . import cloud_machines_pressure as pressure
 
     hour = int(at // 3600)
-    began = pressure.since(c)
+    began = pressure.since(c, pid)
     if began is None or began > hour - 24 * QUIET_DAYS:
         return False
-    buckets = pressure.ledger(c, at)
+    buckets = pressure.ledger(c, at, pid)
     for day in range(QUIET_DAYS):
         found = [b for b in buckets if hour - 24 * (day + 1) < b["h"] <= hour - 24 * day]
         if sum(b["sat"] for b in found) or sum(b["ovf"] for b in found) > QUIET_OVF:
@@ -167,21 +172,25 @@ def quiet(c: Any, at: Any):
 def fits(c: Any, at: Any, keys: Any):
     """Whether the work on Bases `keys` fits on all but the last: their used disk within FIT_USED of the rest's disks,
     and the busiest hour of the last QUIET_DAYS within FIT_PEAK of the rest's turn places."""
-    from . import cloud_machines_pressure as pressure
-
     CM = _CM()
     rows = [CM.row(c, k) for k in keys]
     if not all(r and r["runner_id"] for r in rows):
         return False
     disks = CM.base_disks(c, keys, at)
-    if not all(disks[k] for k in keys):
+    return fits_on(c, at, keys, disks, [r["runner_id"] for r in rows], "default")
+
+
+def fits_on(c, at, keys, disks, runners, pid):
+    from . import cloud_machines_pressure as pressure
+
+    if len(keys) < 2 or not all(disks[k] for k in keys):
         return False
     used = sum(disks[k]["total_bytes"] - disks[k]["free_bytes"] for k in keys)
     if used > sum(disks[k]["total_bytes"] for k in keys[:-1]) * FIT_USED:
         return False
     hour = int(at // 3600)
-    peak = max((b["peak"] for b in pressure.ledger(c, at) if b["h"] > hour - 24 * QUIET_DAYS), default=0)
-    return peak <= FIT_PEAK * sum(_slots(c, r["runner_id"]) for r in rows[:-1])
+    peak = max((b["peak"] for b in pressure.ledger(c, at, pid) if b["h"] > hour - 24 * QUIET_DAYS), default=0)
+    return peak <= FIT_PEAK * sum(_slots(c, rid) for rid in runners[:-1])
 
 
 def create_failed(c: Any, policy: Any, count: int, change: Any):
@@ -301,4 +310,154 @@ def scale(c: Any, execution: Any, at: Any, up: bool = True, down: bool = True):
             if B.move(c, execution, bot, new, "base_added"):
                 B.settle(c, bot, at)
                 return True
+    return True
+
+
+def room_for_base(c, pool):
+    """Reserve one overflow VM and count paid machines across all Pools, including pending creates."""
+    CM = _CM()
+    rows = c.execute(f"""SELECT m.size,m.machine_size FROM cloud_machines m
+        WHERE {CM.BASE_ROW} AND (m.runner_id IS NOT NULL OR m.state NOT IN ('none','deleted')
+        OR EXISTS (SELECT 1 FROM cloud_machine_pools p WHERE p.bot=m.bot))""").fetchall()
+    if len(rows) >= CM.BASES_MOST:
+        return False
+    cap = CM.listed_caps(c).get("max_cpu")
+    if not isinstance(cap, int):
+        return not rows
+    sizes = {s["name"]: s.get("cpu") or 0 for s in CM.sizes(c)}
+    own = c.execute(
+        "SELECT size,machine_size FROM cloud_machines WHERE mode='cloud' AND placement='own' AND bot NOT GLOB '_*'"
+    ).fetchall()
+
+    def cpu(r):
+        return max(sizes.get(r[0], 0), sizes.get(r[1], 0))
+
+    return (
+        sum(cpu(r) for r in own)
+        + sum(max(CM.BASE_CPU, cpu(r)) for r in rows)
+        + CM.BASE_CPU
+        + max(CM.BASE_CPU, sizes.get(pool["tico_machines_size"], 0))
+        <= cap
+    )
+
+
+def pool_scale(c, execution, pool, members, at, looks, cloud):
+    from . import (
+        pool_scheduler as scheduler,
+        cloud_machines_pressure as pressure,
+        hubdb_pools,
+        cloud_machines_bases as bases,
+    )
+
+    CM = _CM()
+    pid = pool["id"]
+    mode = pool["tico_machines_mode"]
+    paid = sorted((k for k, m in members.items() if m["tier"] and not m["draining"]), key=lambda k: (len(k), k))
+    count = len(paid)
+    floor = pool["tico_machines_min"]
+    target = max(pool["tico_machines_count"], floor if mode == "auto" else 0)
+    disks = {k: m["disk"] for k, m in members.items() if m["id"] and not m["draining"] and not m["revoked_at"]}
+    changed = False
+
+    def track(key, test):
+        nonlocal changed
+        key = pressure.scoped(key, pid)
+        old = CM._stored_json(c, key)
+        old = {k: v for k, v in old.items() if type(v) in (int, float)} if isinstance(old, dict) else {}
+        now = {k: old.get(k, at) for k, d in disks.items() if test(d)}
+        if old != now:
+            changed = True
+            if execution:
+                CM._put(c, key, now)
+        return now
+
+    if "up" in looks:
+        low = track(LOW_DISK_KEY, CM.low_disk)
+        critical = track(CRITICAL_SINCE_KEY, critical_disk)
+    if not cloud or mode == "off" or any(m["draining"] for m in members.values()):
+        return changed
+    change_key = pressure.scoped(CM.BASES_CHANGE_KEY, pid)
+    change = CM._stored_json(c, change_key) or {}
+    if not isinstance(change, dict) or not all(type(change.get(k)) in (int, float) for k in ("at", "from", "to")):
+        change = {}
+    after = at - change.get("at", float("-inf"))
+    reason = None
+    sources = []
+    if mode == "auto" and count == target and len(disks) == len(members):
+        if "up" in looks and after >= UP_COOLDOWN:
+            reason = triggers(disks, low, critical, pressure.ledger(c, at, pid), at)
+            if reason:
+                sources = [
+                    m
+                    for k, m in members.items()
+                    if (reason != "disk_critical" or critical_disk(disks[k]))
+                    and scheduler.movable(c, m, "base_added", at)
+                ]
+                if sources:
+                    target += 1
+        if (
+            "down" in looks
+            and count > floor
+            and after >= DOWN_COOLDOWN
+            and (change.get("to", 0) <= change.get("from", 0) or after >= DOWN_AFTER_ADD)
+            and quiet(c, at, pid)
+        ):
+            keys = [k for k, m in members.items() if not m["tier"] and scheduler.available(c, m)] + paid
+            if (
+                target == count
+                and fits_on(c, at, keys, disks, [members[k]["id"] for k in keys], pid)
+                and all(
+                    scheduler.ranked(c, bot, [members[k] for k in keys[:-1]], at)
+                    for bot in scheduler.hosted(c, members[paid[-1]])
+                )
+            ):
+                target = count - 1
+                reason = "quiet"
+    if target == count or (target > count and (_closed(c) or not room_for_base(c, pool))):
+        return changed
+    if not execution:
+        return True
+    if target < count:
+        key = paid[-1]
+        if not members[key]["id"]:
+            return scheduler.drain(c, execution, members[key], [], at, True)
+        c.execute("UPDATE compute_pool_members SET draining=1 WHERE runner_id=?", (members[key]["id"],))
+    else:
+        # Numbered slots above the legacy range never collide with Default's contiguous Base keys.
+        candidates = CM.base_keys(CM.BASES_MOST * 2)
+        choices = candidates[: CM.BASES_MOST] if pid == "default" else candidates[CM.BASES_MOST :]
+        key = next(
+            k
+            for k in choices
+            if not c.execute(
+                """SELECT 1 FROM cloud_machine_pools WHERE bot=?
+                UNION ALL SELECT 1 FROM cloud_machines WHERE bot=? AND (runner_id IS NOT NULL OR state NOT IN ('none','deleted'))""",
+                (k, k),
+            ).fetchone()
+        )
+        CM.ensure_shared(c, key)
+        CM.save(
+            c,
+            key,
+            state="none",
+            size=pool["tico_machines_size"],
+            always_on=pool["always_on"],
+            pause_minutes=pool["pause_minutes"],
+            grow_storage=pool["grow_storage"],
+        )
+        c.execute("INSERT INTO cloud_machine_pools VALUES(?,?)", (key, pid))
+        if sources:
+            if reason == "load":
+                sources.sort(key=lambda m: -sum(bases.turn_minutes(c, scheduler.hosted(c, m), at).values()))
+            else:
+                sources.sort(key=lambda m: bases._pct(m["disk"]) if m["disk"] else float("inf"))
+            new = scheduler.fleet(c, pid, at)[key]
+            scheduler.transfer(c, execution, sources[0], [new], "base_added", at)
+    if reason or target != pool["tico_machines_count"]:
+        hubdb_pools.update(c, pid, {"tico_machines_count": target})
+        detail = {"from": count, "to": target, "reason": reason or "floor", "by": CM.H.TICO_ACTOR}
+        CM._put(c, change_key, {"at": at, **detail})
+        CM.H.event(c, CM.H.TICO_ACTOR, "cloud_machine.bases_changed", CM.SHARED if pid == "default" else pid, detail)
+        if pid == "default":
+            CM._put(c, CM.BASES_KEY, target)
     return True

@@ -42,6 +42,7 @@ def candidates(c, auth, bot):
     from .cloud_machines import cloud_runners
 
     others = cloud_runners(c, but=bot)  # a cloud machine (another bot's own, or the shared one) never is
+    others.update(r[0] for r in c.execute("SELECT runner_id FROM compute_pool_members"))
     rows = [
         r
         for r in c.execute("SELECT * FROM runners_with_state WHERE revoked_at IS NULL")
@@ -69,13 +70,20 @@ def auto_place(c, execution, bot, requester=None):
     from . import cloud_machines
 
     actor = requester.actor if requester else H.TICO_ACTOR
-    if cloud_machines.offered(c, execution.store.settings) and cloud_machines.adopt(c, bot, actor):
+    from . import pool_scheduler
+
+    pool = c.execute("SELECT pool_id FROM bot_pools WHERE bot=?", (bot,)).fetchone()
+    if not pool and cloud_machines.offered(c, execution.store.settings) and cloud_machines.adopt(c, bot, actor):
         return None  # its cloud machine is made when it has work (backend/cloud_machines.py)
     try:
         who = requester if requester and requester.role in ("owner", "human") else execution.auth.owner_identity(c)
     except Problem:
         return None
-    for runner in candidates(c, execution.auth, bot):
+    choices = pool_scheduler.options(c, pool[0], bot) if pool else candidates(c, execution.auth, bot)
+    for runner in choices:
+        if not runner["id"]:
+            pool_scheduler.reserve(c, bot, runner["key"], actor)
+            return None
         c.execute("SAVEPOINT auto_place")
         try:
             execution.assign(
