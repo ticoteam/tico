@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from . import releases
+from .markdown_outline import body_start, headings
 
 DOCS_DIR = Path(__file__).resolve().parents[1] / "docs"
 LABEL = "Tico manual"
@@ -24,9 +25,7 @@ STOP = frozenset(
     "a an and are as at be but by do does for from how i in is it my of on or our the to us was we what "
     "when where which who why with you your can could should would please tell me about into new say says next long its want like help know".split()
 )
-HEADING = re.compile(r"^(#{1,6})\s+(.+?)\s*#*\s*$")
 SECTION_LEVEL = 3  # deeper headings stay in their section's text
-FRONTMATTER = re.compile(r"\A---[ \t]*\r?\n(?:.*?\r?\n)??(?:---|\.\.\.)[ \t]*(?:\r?\n|\Z)", re.S)
 INDEX_PAGE = "README"  # docs/README.md is the table of contents for GitHub readers, never an answer
 RACY_NS = 3_000_000_000  # a file changed this close to a snapshot may change again with the same stat (2 s FAT clocks)
 _lock = threading.Lock()
@@ -38,39 +37,6 @@ def manual_url(version, name, anchor=""):
     not in this repository), or `main` on a build with no release version."""
     ref = "v" + version if re.fullmatch(r"\d+\.\d+\.\d+(?:[-.][0-9A-Za-z.]+)?", str(version or "")) else "main"
     return f"{GITHUB}{ref}/docs/{name}.md" + ("#" + anchor if anchor else "")
-
-
-def _plain(markdown):
-    """A heading's text outside code spans as GitHub shows it: no links, tags or emphasis marks."""
-    text = re.sub(r"!?\[([^\]]*)\]\([^)]*\)", r"\1", markdown)
-    text = re.sub(r"<[^>]*>", "", text)
-    text = re.sub(r"(?<!\w)(_{1,2})(?=\S)(.+?)(?<=\S)\1(?!\w)", r"\2", text)  # emphasis; snake_case keeps its `_`
-    return text.replace("*", "")
-
-
-def slug(heading):
-    """The anchor GitHub gives a heading: its shown text in lower case, without punctuation but `-` and `_`, each
-    space a `-`. A page's later heading with the same anchor gets `-1`, `-2` (`anchors`)."""
-    parts = re.split(r"(`+)(.+?)\1", heading)  # code spans keep their text as written
-    text = "".join(part if i % 3 == 2 else "" if i % 3 == 1 else _plain(part) for i, part in enumerate(parts))
-    return re.sub(r"\s", "-", re.sub(r"[^\w\s-]", "", text.strip().lower()))
-
-
-def unique_anchor(anchor, seen):
-    """`anchor`, or the first free `anchor-1`, `anchor-2`... as GitHub numbers a page's repeated headings. `seen`
-    holds the page's anchors so far and is updated."""
-    found = anchor
-    while found in seen:
-        seen[anchor] += 1
-        found = f"{anchor}-{seen[anchor]}"
-    seen[found] = 0
-    return found
-
-
-def body_start(text):
-    """Where a page's Markdown starts: after its YAML front matter (`---` ... `---` at the very top), if any."""
-    m = FRONTMATTER.match(text)
-    return m.end() if m else 0
 
 
 def _words(text):
@@ -86,31 +52,17 @@ def page_text(name, text, title=None):
     """A page's sections, each its heading, anchor, span of `text` (`section_text`) and word vocabularies. Front
     matter is in no section."""
     provided_title = title
-    at = body_start(text)
-    title, sections, current, in_code, seen = (
-        title or name.replace("-", " ").title(),
-        [],
-        {"heading": "", "anchor": "", "start": at, "filled": False},
-        False,
-        {},
-    )
-    for raw in text[at:].splitlines(keepends=True):
-        line, at = raw.splitlines()[0], at + len(raw)
-        if line.lstrip().startswith("```"):
-            in_code = not in_code
-        m = None if in_code else HEADING.match(line)
-        if m:
-            anchor = unique_anchor(slug(m.group(2)), seen)  # every level counts toward GitHub's numbering
-        if m and len(m.group(1)) <= SECTION_LEVEL:
-            if m.group(1) == "#" and not sections and not current["filled"]:
-                title, current["heading"] = provided_title or m.group(2), m.group(2)
-                current.update(anchor=anchor, start=at)  # only empty lines came before
-                continue
-            sections.append({**current, "end": at - len(raw)})
-            current = {"heading": m.group(2), "anchor": anchor, "start": at, "filled": False}
+    title = title or name.replace("-", " ").title()
+    sections, current = [], {"heading": "", "anchor": "", "start": body_start(text)}
+    for start, end, level, heading, anchor in headings(text):
+        if level > SECTION_LEVEL:
+            continue  # in its section's text, though it counts toward the anchors' numbering
+        if level == 1 and not sections and not text[current["start"] : start].strip():
+            title = provided_title or heading  # only empty lines came before
         else:
-            current["filled"] = current["filled"] or bool(line)
-    sections.append({**current, "end": at})
+            sections.append({**current, "end": start})
+        current = {"heading": heading, "anchor": anchor, "start": end}
+    sections.append({**current, "end": len(text)})
     out = []
     for s in sections:
         body = " ".join(text[s["start"] : s["end"]].split())
@@ -146,7 +98,7 @@ def _stat(files):
     out = []
     for f in files:
         st = f.stat()
-        out.append((f.stem, st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_ino))
+        out.append((f.stem, st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_dev, st.st_ino))
     return tuple(out)
 
 
@@ -317,20 +269,15 @@ def listing():
 def _section(body, section):
     """(start, end, anchor) of the heading named `section` (its anchor, or its text in any case) and what is under it,
     deeper headings included, up to the next heading of its level or higher; None when there is no such heading."""
-    want = str(section).strip().removeprefix("#")
-    at, in_code, seen, found = body_start(body), False, {}, None
-    for raw in body[at:].splitlines(keepends=True):
-        line, start, at = raw.splitlines()[0], at, at + len(raw)
-        if line.lstrip().startswith("```"):
-            in_code = not in_code
-        m = None if in_code else HEADING.match(line)
-        if not m:
-            continue
-        if found and len(m.group(1)) <= found[1]:
+    want = str(section).strip().removeprefix("#").strip().casefold()
+    if not want:
+        return None  # an empty name would match a heading whose anchor is empty (`## ???`)
+    found = None
+    for start, _, level, heading, anchor in headings(body):
+        if found and level <= found[1]:
             return found[0], start, found[2]
-        anchor = unique_anchor(slug(m.group(2)), seen)
-        if not found and want.casefold() in (m.group(2).strip().casefold(), anchor):
-            found = (start, len(m.group(1)), anchor)
+        if not found and want in (heading.strip().casefold(), anchor.casefold()):
+            found = (start, level, anchor)
     return (found[0], len(body), found[2]) if found else None
 
 

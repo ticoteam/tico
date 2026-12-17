@@ -76,12 +76,28 @@ def test_retired_names_are_caught_outside_code_and_hub_commands_inside_it(tmp_pa
     ]
 
 
-def test_anchors_match_the_manuals(tmp_path):
-    from backend import manual
-
-    text = (
-        "# T\n\n## automation_runs.status\n\n#### Setup\n\n## Setup\n\n## _Em_ `__init__.py` [link](x.md)\n\n"
-        "## Foo & Bar: baz?\n\n## Straße\n"
+def test_a_heading_inside_any_fence_is_no_anchor(tmp_path):
+    page = (
+        "# A\n\n[fake](#fake-heading) [tilde](#tilde-fake) [real](#real)\n\n````markdown\n```\n## Fake heading\n"
+        "```\n````\n\n~~~\n## Tilde fake\n```\n~~~\n\n## Real\n"
     )
-    sections = {s["anchor"] for s in manual.page_text("t", text)["sections"]}
-    assert sections == check_docs.anchors(text) - {"setup"}  # the h4 is in no section of the manual
+    root = docs(tmp_path, {"README.md": index("a.md"), "a.md": page})
+    assert [p.split(": ")[2] for p in check_docs.check(root)] == [
+        "#fake-heading names no heading or <a id> in docs/a.md",
+        "#tilde-fake names no heading or <a id> in docs/a.md",
+    ]
+
+
+def test_hub_is_flagged_only_as_a_command_not_in_a_rename_note_or_another_language(tmp_path):
+    page = (
+        "# A\n\n`hub recordings ...` became `tico meeting ...`.\n`hub task` was renamed to `tico task`.\n"
+        "Run `hub worktree` now.\nOpen Settings › Bots.\n```python\nhub = connect()\nhub run(x)\n```\n"
+        "```console\n$ hub doc read x\n```\n```\nhub file ls\n```\n"
+    )
+    root = docs(tmp_path, {"README.md": index("a.md"), "a.md": page})
+    assert [p.split(": wording: ")[0] for p in check_docs.check(root)] == [
+        "docs/a.md:5",
+        "docs/a.md:6",
+        "docs/a.md:12",
+        "docs/a.md:15",
+    ]

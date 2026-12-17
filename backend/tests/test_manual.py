@@ -65,6 +65,16 @@ def test_anchors_are_the_ones_github_gives(monkeypatch, tmp_path):
     assert manual.search("polish step")[0]["url"].endswith("/docs/states.md#setup-2")
 
 
+def test_code_is_never_a_heading_whatever_its_fence(monkeypatch, tmp_path):
+    (tmp_path / "fences.md").write_text(
+        "# Fences\n\n````markdown\n```\n## Fake heading\n```\n## Still fake\n````\n\n~~~\n## Tilde fake\n```\n"
+        "## Still tilde\n~~~\n\n    ## Indented code\n\n```inline``` text\n\n## Real\n\nThe zebra step.\n"
+    )
+    monkeypatch.setattr(manual, "DOCS_DIR", tmp_path)
+    assert [s["anchor"] for s in manual.pages()["fences"]["sections"]] == ["fences", "real"]
+    assert manual.search("zebra")[0]["url"].endswith("/docs/fences.md#real")
+
+
 def test_front_matter_is_neither_title_nor_text(monkeypatch, tmp_path):
     (tmp_path / "widgets.md").write_text(
         "---\ntitle: wrong\ntags: [zanzibar]\n---\n# Widgets\n\n## Polishing\n\nUse the polish command.\n"
@@ -96,6 +106,15 @@ def test_a_section_reads_alone_and_the_page_reads_whole(monkeypatch, tmp_path):
     assert second["body"] == "## Polishing\n\nAgain.\n\n" and second["url"].endswith("#polishing-1")
     assert manual.read("widgets", section="Storing")["body"] == "## Storing\n\nDry.\n"
     assert manual.read("widgets", section="no such heading") is None
+
+
+def test_a_section_is_found_by_its_unicode_anchor_and_never_by_an_empty_name(monkeypatch, tmp_path):
+    (tmp_path / "streets.md").write_text("# Streets\n\n## ???\n\nOdd.\n\n## Straße\n\nOne.\n\n## Straße\n\nTwo.\n")
+    monkeypatch.setattr(manual, "DOCS_DIR", tmp_path)
+    second = manual.read("streets", section="straße-1")
+    assert second["body"] == "## Straße\n\nTwo.\n" and second["url"].endswith("#straße-1")
+    assert manual.read("streets", section="STRASSE-1")["body"] == second["body"]
+    assert manual.read("streets", section="#") is None and manual.read("streets", section=" # ") is None
 
 
 def test_an_agent_reads_one_section_of_a_manual_page(api, monkeypatch, tmp_path):

@@ -7,9 +7,10 @@
 It reads files only, in well under a second. It checks:
 - links: a relative link to a .md file in docs/*.md or README.md names a file that exists;
 - anchors: a link's #fragment is a heading's anchor in the page it names, as GitHub makes them (backend/manual.py
-  `slug`, repeated headings numbered -1, -2), or an `<a id="...">` / `<a name="...">` there;
+  and this read pages through backend/markdown_outline.py), or an `<a id="...">` / `<a name="...">` there;
 - index: docs/README.md links every docs/*.md page;
-- wording: docs/*.md names no retired screen or command (`BANNED`), outside code; `hub <command>` in code is one.
+- wording: docs/*.md names no retired screen or command (`BANNED`), outside code; `hub <command>` in code is one,
+  but not in a fence of another language than a shell's, nor where the line says what it became.
 Each problem is one `path:line: rule: detail` line; the exit status is 1 when there is one, else 0.
 """
 
@@ -20,15 +21,17 @@ from pathlib import Path
 from urllib.parse import unquote
 
 ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))  # backend/markdown_outline.py, standard library only
+
+from backend.markdown_outline import Fences, anchors
+
 INDEX = "docs/README.md"
-FENCE = re.compile(r"^\s*(`{3,}|~{3,})")
-HEADING = re.compile(r"^\s{0,3}(#{1,6})\s+(.+?)\s*#*\s*$")
 CODE_SPAN = re.compile(r"(`+)(.+?)\1")
 INLINE_LINK = re.compile(r"\]\(\s*<?([^)\s>]*)>?(?:\s+[\"'(][^)]*)?\)")
 REFERENCE = re.compile(r"^\s{0,3}\[[^\]]+\]:\s*<?([^\s>]+)>?")
-HTML_ANCHOR = re.compile(r"<a\s[^>]*\b(?:id|name)\s*=\s*[\"']([^\"']+)[\"']", re.I)
 SCHEME = re.compile(r"^(?:[a-z][a-z0-9+.-]*:|//)", re.I)
-ARROW = r"\s*(?:>|→|&gt;)\s*"
+ARROW = r"\s*(?:>|→|›|&gt;)\s*"
 BANNED = (
     (re.compile(r"\bBot\s?Ops\b"), "Agent Ops is the built-in's name (BotOps is retired)"),
     (re.compile(rf"\bSettings{ARROW}Bots\b"), "Settings > Bots is now Settings > Agents"),
@@ -39,66 +42,20 @@ BANNED = (
     (re.compile(rf"\bSettings{ARROW}History\b"), "Settings > History is now Settings > Status > History"),
 )  # the screens' names are web/src/features/settings/sections.ts
 HUB_COMMAND = re.compile(r"^\s*(?:\$\s+)?hub\s+[a-z]")
-
-
-def _plain(markdown):
-    text = re.sub(r"!?\[([^\]]*)\]\([^)]*\)", r"\1", markdown)
-    text = re.sub(r"<[^>]*>", "", text)
-    text = re.sub(r"(?<!\w)(_{1,2})(?=\S)(.+?)(?<=\S)\1(?!\w)", r"\2", text)
-    return text.replace("*", "")
-
-
-def slug(heading):
-    """The anchor GitHub gives a heading; backend/manual.py `slug` is the same and a test holds them together."""
-    parts = re.split(r"(`+)(.+?)\1", heading)
-    text = "".join(part if i % 3 == 2 else "" if i % 3 == 1 else _plain(part) for i, part in enumerate(parts))
-    return re.sub(r"\s", "-", re.sub(r"[^\w\s-]", "", text.strip().lower()))
+RENAMED = re.compile(r"^\W{0,2}\s*(?:became|was renamed to|was replaced by|is now|previously)\b", re.I)
+SHELLS = frozenset(("", "sh", "bash", "zsh", "shell", "console", "text"))  # fences whose lines may be commands
 
 
 def lines(text):
-    """(line number, line, in code) for each line; a fence line counts as code."""
-    out, fence = [], None
-    for number, line in enumerate(text.splitlines(), 1):
-        m = FENCE.match(line)
-        if m and (fence is None or m.group(1)[0] == fence[0] and len(m.group(1)) >= len(fence)):
-            fence = m.group(1) if fence is None else None
-            out.append((number, line, True))
-        else:
-            out.append((number, line, fence is not None))
-    return out
-
-
-def front_matter_end(text):
-    """The number of lines of YAML front matter at the top of a page (0 when there is none)."""
-    rows = text.splitlines()
-    if not rows or rows[0].strip() != "---":
-        return 0
-    return next((i + 1 for i in range(1, len(rows)) if rows[i].strip() in ("---", "...")), 0)
-
-
-def anchors(text):
-    """Every fragment a link into this page may name: its headings' anchors and its HTML anchors."""
-    found, seen, skip = set(), {}, front_matter_end(text)
-    for number, line, code in lines(text):
-        if code or number <= skip:
-            continue
-        m = HEADING.match(line)
-        if m:
-            base = slug(m.group(2))
-            anchor = base
-            while anchor in seen:
-                seen[base] += 1
-                anchor = f"{base}-{seen[base]}"
-            seen[anchor] = 0
-            found.add(anchor)
-        found.update(HTML_ANCHOR.findall(line))
-    return {a.lower() for a in found}
+    """(line number, line, in code, the fence's language) for each line; a fence line counts as code."""
+    fences = Fences()
+    return [(number, line, fences.code(line), fences.language) for number, line in enumerate(text.splitlines(), 1)]
 
 
 def links(text):
     """(line number, target) for each Markdown link outside code."""
     out = []
-    for number, line, code in lines(text):
+    for number, line, code, _ in lines(text):
         if code:
             continue
         line = CODE_SPAN.sub("", line)
@@ -155,13 +112,13 @@ def check_index(root):
 def check_wording(root, page, text):
     """Retired screen and command names in one page."""
     problems, name = [], page.relative_to(root).as_posix()
-    for number, line, code in lines(text):
+    for number, line, code, language in lines(text):
         if code:
-            if HUB_COMMAND.match(line):
+            if language in SHELLS and HUB_COMMAND.match(line):
                 problems.append(f"{name}:{number}: wording: `{line.strip()}` (the command is `tico`)")
             continue
         for span in CODE_SPAN.finditer(line):
-            if HUB_COMMAND.match(span.group(2)):
+            if HUB_COMMAND.match(span.group(2)) and not RENAMED.match(line[span.end() :]):  # a rename note names it
                 problems.append(f"{name}:{number}: wording: `{span.group(2)}` (the command is `tico`)")
         prose = CODE_SPAN.sub("", line)
         problems += [f"{name}:{number}: wording: {why}" for pattern, why in BANNED if pattern.search(prose)]

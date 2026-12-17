@@ -7,7 +7,7 @@ import os
 import re
 import sys
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 from clients import cli_spec
 from clients.cli_spec import NULL, Arg, Command, Group
 from clients.tico import APIError
@@ -908,7 +908,7 @@ def docs_read(api, args):
         try:
             name, _, section = str(args["ref"])[7:].partition("#")
             page = name.removeprefix("docs/").removesuffix(".md")
-            return api.get("docs/manual/" + quote(page, safe=""), section=section or None)
+            return api.get("docs/manual/" + quote(page, safe=""), section=unquote(section) or None)
         except Exception as exc:
             if getattr(exc, "status", 0) == 404:
                 return {
