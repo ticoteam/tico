@@ -26,6 +26,7 @@ class FakeHQ:
         self.clock = None  # a test's fake clock (an ISO time): start and stop then stamp as HQ does
         self.sizes = None  # None offers the module's SIZES (a test may patch them); a test sets its own list
         self.caps = {"machines": 10}
+        self.providers = None  # None is an HQ from before providers, which lists none; a test sets its own list
         self.launch_options = []
         self.switch = False  # HQ's helper switch for Tico support
 
@@ -44,7 +45,8 @@ class FakeHQ:
         self.calls.append(("list",))
         self._check("list")
         sizes = SIZES if self.sizes is None else self.sizes
-        return {"machines": [dict(m) for m in self.machines.values()], "sizes": sizes, "caps": self.caps}
+        listed = {"machines": [dict(m) for m in self.machines.values()], "sizes": sizes, "caps": self.caps}
+        return listed if self.providers is None else {**listed, "providers": self.providers}
 
     def create(self, key, size, enroll_token, hub_url, **options):
         if options:

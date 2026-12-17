@@ -100,6 +100,7 @@ mod repositories;
 mod run_diagnostics;
 mod runner;
 mod safegit;
+mod sandbox;
 mod screen;
 mod session_sizes;
 mod sessions;
@@ -664,14 +665,18 @@ async fn start(command: Command, config: config::Config) -> i32 {
     );
     browser_exit::start(client.clone());
     browser::start(service.config.clone());
-    service.run().await;
+    let idle = service.run().await;
     browser::shutdown().await;
     screen::shutdown().await;
     if let Some((task, stop)) = side {
         stop.notify_one();
         let _ = task.await;
     }
-    0
+    if idle {
+        0
+    } else {
+        sandbox::restart_code()
+    }
 }
 
 #[cfg(test)]

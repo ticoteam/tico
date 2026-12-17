@@ -529,6 +529,10 @@ fn memory_psi_for(container: bool) -> Option<f64> {
             return Some(psi);
         }
     }
+    // A sandbox without systemd shows its host's pressure, or a made-up one, which says nothing of this runner's.
+    if crate::follow::kind() != "docker" && !crate::sandbox::systemd_booted() {
+        return None;
+    }
     std::fs::read_to_string("/proc/pressure/memory")
         .ok()
         .and_then(|s| parse_memory_psi(&s))

@@ -373,6 +373,7 @@ ROUTE_POLICIES: tuple[RoutePolicy, ...] = (
     _p(None, rf"runner-logins/{_S}/(?:report|subscription)", assistant="person"),
     _p("POST", r"cloud-machines/shared", assistant="card", proposable=("botops",)),
     _p("DELETE", r"cloud-machines/shared", assistant="card", proposable=("botops",)),
+    _p("POST", r"cloud-machines/cluster", assistant="card", proposable=("botops",)),
     _p("POST", r"pools", assistant="card", proposable=("botops",)),
     _p("PATCH", rf"pools/{_S}", assistant="card", proposable=("botops",)),
     _p("DELETE", rf"pools/{_S}", assistant="card", proposable=("botops",)),

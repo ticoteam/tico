@@ -1104,6 +1104,18 @@ ENTRIES = TEAM_RULES + [
         "storage disk",
     ),
     S(
+        "cloud.cluster",
+        "Compute providers",
+        COMPUTERS,
+        "admin",
+        "confirm",
+        "POST",
+        "cloud-machines/cluster",
+        value="json",
+        card=_card("computers"),
+        words="compute provider boat agent37 aws sandbox gvisor vm default enable disable cloud cluster",
+    ),
+    S(
         "cloud.shared_machine.replace",
         "Replace the shared cloud machine",
         COMPUTERS,

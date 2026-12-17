@@ -496,6 +496,40 @@ HQ makes, check:
 - HQ creates the machines without the account's stored secrets (the API's equivalent of `--no-env`); otherwise every
   bot machine gets them.
 
+## Other providers
+
+Boat makes every cloud machine unless an owner or admin chooses otherwise. `GET /api/v2/cloud-machines` answers
+`cluster` (null where cloud machines are not offered): the default provider, each provider's `enabled` (here),
+`available` (HQ offers it), runtime, sizes and machine count, and the routing. `POST /api/v2/cloud-machines/cluster` changes it
+(`default_provider`, `providers.{id}.{enabled,runtime,size}`, `routing.docker_or_heavy_provider`), as do `tico cloud set
+--enable-provider agent37 --default-provider agent37` and `--disable-provider`. `tico cloud show` prints it.
+
+- **Providers.** `boat` (a VM, always enabled: overflow runs there), `agent37` (a sandbox per bot, gVisor or a VM) and
+  `aws` (a VM). One HQ does not offer is refused with 409 `provider_unavailable`.
+- **Which one.** With Agent37 the default, each bot nobody placed gets its own sandbox. The shared Bases, Engineering
+  bots and the Video Owner need a VM, so they go to the routing's `docker_or_heavy_provider` (`boat` or `aws`). A bot's
+  own choice (`provider` and `runtime` on `POST /api/v2/bots/{bot}/cloud-machine`, `auto` for the default) comes first.
+- **Machines that exist never move.** A change decides where the next machine is made. A bot whose own machine is live
+  is refused another provider (409 `machine_exists`): put it on the shared machine and delete its own first.
+- A row with no `provider` is Boat's, and HQ is then asked with no provider at all, as before there was a choice.
+
+### A sandbox without systemd
+
+Where nothing runs `tico-cloud-machine.service`, the sandbox's entry command is
+`python -m runner_support.cloud_machine sandbox`, as the bots' user (never root). It reads the same `TICO_ENROLL_TOKEN`,
+`TICO_HUB_URL` and `TICO_RUNNER_RELEASE`, catches up and enrolls like a first boot, then keeps the runner running: it
+starts it again after an update (exit 75) or a crash, and passes a SIGTERM on. The image needs the checkout, the
+runner's venv and the marker `/etc/tico/cloud-machine.json`; `base` itself still expects systemd.
+
+- `TICO_IDLE_EXIT_SECS`: after this many seconds with no turn, queued work, watcher, sign-in or background command, the
+  runner and the entry command both exit 0, so the provider can stop the sandbox. Unset or 0, they never do. Any
+  failed request to the server starts the time over.
+- `TICO_SANDBOX_RUNTIME=gvisor`: Chrome and Chromium start with `--no-sandbox`, since gVisor has no user namespaces for
+  their own sandbox and is the isolation boundary itself. A turn also gets it in `CHROMIUM_FLAGS`, and
+  `PLAYWRIGHT_MCP_SANDBOX=false`.
+- Without systemd there are no per-turn scopes and no memory-pressure (PSI) reading; the runner logs nothing about
+  either. The sandbox's own size is the limit.
+
 ## Overflow computers
 
 A company owner or admin turns overflow on with `tico settings burst-rehome on` and `tico settings burst-autoscale on`

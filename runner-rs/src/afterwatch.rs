@@ -90,6 +90,11 @@ pub fn keep(
     save(dir, &w.turns);
 }
 
+/// Whether commands a turn left running are still watched.
+pub fn watching() -> bool {
+    !watched().lock().unwrap().turns.is_empty()
+}
+
 /// One line for a new turn on a session whose earlier turn left commands running, so the model does not start
 /// them again. Claude itself says on resuming that they did not finish, which is wrong.
 pub fn still_running(bot: &str, session: &str) -> Option<String> {

@@ -646,7 +646,17 @@ class Manager:
             if listed["sizes"]:
                 c.execute(
                     "INSERT INTO registry_metadata VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                    (CM.SIZES_KEY, CM.json.dumps({"sizes": listed["sizes"], "caps": listed["caps"], "at": CM.H.now()})),
+                    (
+                        CM.SIZES_KEY,
+                        CM.json.dumps(
+                            {
+                                "sizes": listed["sizes"],
+                                "caps": listed["caps"],
+                                **({"providers": listed["providers"]} if "providers" in listed else {}),
+                                "at": CM.H.now(),
+                            }
+                        ),
+                    ),
                 )
             mine = CM.rows(c)
             by_id = {machine["id"]: machine for machine in listed["machines"]}
@@ -1192,7 +1202,13 @@ class Manager:
             on = CM.grows(current, None if key == CM.SHARED else CM.row(c, CM.SHARED))
             target, why, full = (
                 CM.grow_plan(
-                    current, disk, CM.sizes(c), CM.listed_caps(c), CM.others_cpu(c, key), at, shared=CM.shared_key(key)
+                    current,
+                    disk,
+                    CM.machine_sizes(c, current),
+                    CM.listed_caps(c),
+                    CM.others_cpu(c, key),
+                    at,
+                    shared=CM.shared_key(key),
                 )
                 if on
                 else (None, None, None)
@@ -1241,6 +1257,7 @@ class Manager:
     def act(self, hq: Any, current: Any, action: Any, found: Any, at: Any, *, reserved: Any = False, code: Any = None):
         CM = _CM()
         key = current["bot"]
+        provider: dict[str, str] = {}  # what a create tells HQ of where to make the machine: nothing for Boat
         burst = CM.burst_key(key)
         managed = bool(burst and current["burst_managed"])
         # The stop half of an offline restart (`offline_restart_ready`), or the start that follows it.
@@ -1265,6 +1282,7 @@ class Manager:
                     code = self.reserve_create(c, current, at)
                     if code is None:
                         return
+                    current, provider = CM.cluster.prepare(c, current)
         restarting = action == "start" and current["problem"] == CM.OFFLINE_RESTARTING
         restarting_since = current["problem_at"] if restarting else None
         resize = current["size"] if action == "start" and current["size"] != current["machine_size"] else None
@@ -1286,7 +1304,7 @@ class Manager:
             options["runner_release"] = release
         try:
             if action == "create":
-                machine = hq.create(key, current["size"], code, self.settings.runner_url, **options)
+                machine = hq.create(key, current["size"], code, self.settings.runner_url, **provider, **options)
             elif action == "start":
                 machine = hq.start(current["machine_id"], resize, **options)
             elif action == "stop":
@@ -1621,7 +1639,7 @@ class Manager:
                 CM.burst_backoff(c, max(at + wait, fields.get("next_try_at") or 0))
             if plan and "grow_refused_size" in fields:
                 # A resize the plan cannot run: it starts at the size it has (above), and whoever chose is told.
-                fields["grow_note"] = CM.fallback_note(CM.sizes(c), current["size"], plan)
+                fields["grow_note"] = CM.fallback_note(CM.machine_sizes(c, current), current["size"], plan)
                 CM.save(c, key, **fields)
                 self.tell(c, current, current["machine_size"], plan, at)
             elif plan and self.fall_back(c, current, current["size"], plan, at, action, fields):
@@ -1680,7 +1698,7 @@ class Manager:
         smallest size: the refusal is then an ordinary one."""
         CM = _CM()
         key = current["bot"]
-        target = CM.fallback_size(CM.sizes(c), refused_size)
+        target = CM.fallback_size(CM.machine_sizes(c, current), refused_size)
         if target is None:
             return False
         fields = dict(fields or {})
@@ -1688,7 +1706,7 @@ class Manager:
             size=target,
             grow_refused_size=refused_size,
             grow_blocked_until=None,
-            grow_note=CM.fallback_note(CM.sizes(c), refused_size, code),
+            grow_note=CM.fallback_note(CM.machine_sizes(c, current), refused_size, code),
             failures=0,
             next_try_at=None,
             problem="",
@@ -1740,7 +1758,7 @@ class Manager:
             c,
             CM.H.TICO_ACTOR,
             chooser,
-            f"{name} couldn't start at {CM.cloud_size_name(refused_size)} ({CM.fallback_words(CM.sizes(c), refused_size, code)}), "
+            f"{name} couldn't start at {CM.cloud_size_name(refused_size)} ({CM.fallback_words(CM.machine_sizes(c, current), refused_size, code)}), "
             f"so it runs at {CM.cloud_size_name(runs_at)}. Its work isn't waiting. To change it, pick another size in "
             "its Computer settings.",
             refs={"cloud_machine": key},

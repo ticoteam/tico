@@ -12,6 +12,7 @@ use serde_json::Value;
 use crate::client::ApiError;
 use crate::events::{is_hub_down, BACKUP_POLL_S};
 use crate::runner::{describe, Runner};
+use crate::sandbox::Activity;
 use crate::util::{log, text_of};
 
 type Slot<T> = Arc<tokio::sync::Mutex<T>>;
@@ -104,6 +105,26 @@ fn note(runner: &Runner, what: &'static str, result: Result<(), ApiError>, says:
                 errors.insert(what, text);
             }
         }
+    }
+}
+
+/// What the relays keep the computer awake for: a person's sign-in or a plan's read under way is work; a relay that is
+/// merely asking the server now, or installing, is let finish.
+pub fn activity() -> Activity {
+    let r = relays();
+    let (logins, refresh) = (r.logins.try_lock(), r.refresh.try_lock());
+    if logins.as_ref().is_ok_and(|l| l.busy()) || refresh.as_ref().is_ok_and(|r| r.busy()) {
+        return Activity::Busy;
+    }
+    let free = logins.is_ok()
+        && refresh.is_ok()
+        && r.claude.try_lock().is_ok()
+        && r.imports.try_lock().is_ok()
+        && r.harness.try_lock().is_ok();
+    if free {
+        Activity::Idle
+    } else {
+        Activity::Settling
     }
 }
 
