@@ -257,6 +257,13 @@ else
   skip "status value lists (docs/status-and-state.md)" "no status list or its page changed"
 fi
 
+# 6b''. Documentation links, anchors, docs/README.md index completeness, and retired UI/CLI wording.
+if touched '^docs/|^README\.md$|^scripts/check_docs\.py$|^backend/markdown_outline\.py$'; then
+  job "docs drift (links, index, wording)" python3 scripts/check_docs.py
+else
+  skip "docs drift (links, index, wording)" "no docs or docs checker changed"
+fi
+
 # 6c. The TypeScript Node runs (scripts/ and bench/ .cts, .mts and .d.ts files) type-checks strictly, with no baseline
 # (scripts/check_node_types.py). Any TypeScript file is an input: it must sit in a project. The base config and the
 # npm packages whose types the scripts read are inputs too.
