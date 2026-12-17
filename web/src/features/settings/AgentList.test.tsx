@@ -921,7 +921,7 @@ describe('Settings › Agents › a computer', () => {
     });
     show(<SettingsPage section="computers" open="r1" />, '/settings/computers?open=r1');
     const panel = await screen.findByRole('complementary', { name: 'Shared One' });
-    expect(within(panel).getByText('Cloud shared')).toBeTruthy();
+    expect(within(panel).getByText('Tico machine')).toBeTruthy();
     const gateway = within(panel).getByRole('switch', { name: 'Fall back to Tico Gateway', checked: true });
     expect(reads).toBe(1);
     fireEvent.click(gateway);
@@ -949,9 +949,9 @@ describe('Settings › Computers', () => {
     const cloud = screen.getByRole('link', { name: /^Build Cloud/ });
     const own = screen.getByRole('link', { name: /^Studio/ });
     for (const [row, facts] of [
-      [shared, ['Cloud shared', 'Online', '0.0.9', '2 agents']],
-      [cloud, ['Cloud', 'Restarting', '0.0.8', '1 agent']],
-      [own, ['Your own', 'Offline', '0.0.7', '0 agents']],
+      [shared, ['Tico machine', 'Online', '0.0.9', '2 agents']],
+      [cloud, ['Tico machine (dedicated)', 'Restarting', '0.0.8', '1 agent']],
+      [own, ['Your computer', 'Offline', '0.0.7', '0 agents']],
     ] as const) {
       for (const fact of facts) expect(within(row).getByText(fact)).toBeTruthy();
     }

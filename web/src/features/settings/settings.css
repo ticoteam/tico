@@ -216,15 +216,19 @@ html[data-layout="cards"] .g-fleet>.fl-more{display:inline-grid;justify-self:end
 .fl-sum:hover,.fl-sum.is-on{background:var(--well-2);color:var(--ink)}
 .fl-sum .word{margin:0}
 .fl-sum>.ico{width:14px;height:14px;color:var(--faint)}
-/* Tico Cloud cluster card: always open above "Your computers" with minimal chrome */
+/* Pools */
 .cpool-card{border:1px solid var(--line);border-radius:var(--r-row);margin-bottom:var(--s-4);overflow:hidden;container:cpool / inline-size}
-.cpool-head{display:flex;align-items:center;justify-content:space-between;gap:var(--s-2);padding:var(--s-2) var(--s-3);border-bottom:1px solid var(--line)}
-.cpool-title{display:flex;align-items:baseline;gap:var(--s-2);min-width:0}
-.cpool-list{display:grid}
+.cpool-head{display:flex;flex-wrap:wrap;overflow-wrap:anywhere;align-items:center;justify-content:space-between;gap:var(--s-2);padding:var(--s-2) var(--s-3);border-bottom:1px solid var(--line)}
+.cpool-title{display:flex;flex-wrap:wrap;align-items:baseline;gap:var(--s-2);min-width:0}
+.cpool-list,.cpool-settings{display:grid;grid-template-columns:minmax(0,1fr)}
 .g-cpool-base{--g:minmax(164px,1.6fr) minmax(72px,.8fr) minmax(140px,1.6fr) minmax(64px,auto) 14px;border-bottom:1px solid var(--line);border-radius:0;padding-inline:var(--s-3);color:var(--ink);text-decoration:none}
 .g-cpool-base>.ico{width:14px;height:14px;color:var(--faint)}
 .g-cpool-base.is-quiet .row-title,.g-cpool-base.is-quiet .row-cell,.g-cpool-base.is-quiet .row-fig{color:var(--muted)}
+.g-cpool-base .row-cell{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s-1)}
+.row.g-cpool-base{height:auto;min-height:var(--row);padding-block:var(--s-1)}
+.cpool-badge{border-radius:var(--r-pill);background:var(--well-2);padding:0 var(--s-1);font-size:var(--t-sm);color:var(--ink)}
 .cpool-name{display:grid;grid-template-columns:minmax(0,1fr) 104px;align-items:baseline;gap:var(--s-2);min-width:0}
+.cpool-name>.row-title:only-child{grid-column:1 / -1}
 .cpool-live{color:var(--ink)}
 .cpool-disk{display:flex;align-items:center;gap:var(--s-2);font-size:var(--t-sm);color:var(--muted);min-width:0;white-space:nowrap}
 .cpool-disk.is-warn{color:var(--ink);font-weight:var(--w-strong)}
@@ -232,7 +236,7 @@ html[data-layout="cards"] .g-fleet>.fl-more{display:inline-grid;justify-self:end
 .cpool-meter{width:64px;height:5px;border-radius:var(--r-pill);background:var(--well-2);overflow:hidden;flex:none}
 .cpool-meter-fill{display:block;height:100%;border-radius:var(--r-pill);background:var(--muted)}
 .cpool-meter-fill.is-warn{background:var(--ink)}
-.cpool-settings{display:grid}
+
 .g-cpool-foot{--g:minmax(0,auto) minmax(0,1fr);justify-content:space-between;border-radius:0;padding-inline:var(--s-3);font-size:var(--t-sm)}
 .cpool-foot-label{display:inline-flex;align-items:center;gap:var(--s-1);color:var(--ink)}
 .cpool-foot-label>.ico{width:14px;height:14px;color:var(--faint)}
@@ -242,6 +246,10 @@ html[data-layout="cards"] .g-fleet>.fl-more{display:inline-grid;justify-self:end
 .cpool-settings-body .fact-v{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s-1) var(--s-2)}
 .cpool-subhead{margin:0 0 var(--s-1);font-size:var(--t-sm);font-weight:var(--w-strong);color:var(--muted)}
 @container cpool (max-width:560px){
+  .cpool-settings-body .facts .fact{grid-template-columns:minmax(0,1fr);gap:var(--s-1)}
+  .cpool-meter{width:32px}
+  .g-cpool-base .row-cell{flex-direction:column;align-items:end}
+  .cpool-disk{flex-wrap:wrap}
   .row.g-cpool-base{--g:minmax(0,1fr) auto 14px;height:auto;min-height:var(--row);padding-block:var(--s-2);row-gap:var(--s-1)}
   .g-cpool-base>.cpool-name{grid-column:1;grid-row:1;grid-template-columns:minmax(0,auto) auto;justify-content:start}
   .g-cpool-base .row-cell{grid-column:2;grid-row:1;text-align:right}

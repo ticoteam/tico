@@ -15,6 +15,8 @@ import type {
   HealthStuck,
   ModelSubscriptionList,
   PlanExit,
+  PoolChange,
+  PoolDetail,
   ScreeningModes,
   ScreeningView,
   TaskModelSetting,
@@ -709,43 +711,52 @@ export const cloudMachinesQuery = queryOptions({
   queryFn: ({ signal }) => api.get<CloudMachines>('/api/v2/cloud-machines', { signal }),
 });
 
-/** How many shared Bases: Tico chooses, keeping at least `count`, or a fixed `count`. Owners and admins. */
-export type CloudBases = { mode: 'auto' | 'fixed'; count: number };
+export const poolQuery = (pool: string) => queryOptions({
+  queryKey: ['settings', 'pools', pool],
+  queryFn: ({ signal }) => operation('GET /api/v2/pools/{pool}', { path: { pool } }, { signal }),
+});
 
-export const setCloudBases = ({ mode, count }: CloudBases) =>
-  write({
-    key: cloudMachinesQuery.queryKey,
-    optimistic: (v: CloudMachines | undefined) => {
-      const pool = v?.shared?.pool;
-      if (!v?.shared || !pool) return v;
-      const shown = mode === 'auto' ? { mode, min: count, count: Math.max(pool.count, count) } : { mode, count };
-      return { ...v, shared: { ...v.shared, pool: { ...pool, ...shown } } };
-    },
-    send: (idempotencyKey) =>
-      api.post<{ shared: CloudMachines['shared'] }>(
-        '/api/v2/cloud-machines/shared',
-        mode === 'auto' ? { bases_mode: 'auto', bases_min: count } : { bases_mode: 'fixed', bases: count },
-        { idempotencyKey },
-      ),
-    settle: (v: CloudMachines | undefined, answer) => v && { ...v, shared: answer.shared },
-  });
+// Resolve a complete page before offering standalone computers. A missing membership could let
+// someone pick a machine already in a different Pool.
+export const poolsQuery = queryOptions({
+  queryKey: ['settings', 'pools'],
+  queryFn: async ({ client, signal }) => {
+    const pools: PoolDetail[] = [];
+    let offset: number | null = 0;
+    while (offset !== null) {
+      const page: OperationAnswer<'GET /api/v2/pools'> = await operation('GET /api/v2/pools', { query: { offset } }, { signal });
+      pools.push(...await Promise.all(page.pools.map(({ id }) => client.fetchQuery({ ...poolQuery(id), staleTime: 0 }))));
+      offset = page.next_offset;
+    }
+    return pools;
+  },
+});
 
-export const setCloudAlwaysOn = ({ on }: { on: boolean }) =>
-  write({
-    key: cloudMachinesQuery.queryKey,
-    optimistic: (v: CloudMachines | undefined) => {
-      const pool = v?.shared?.pool;
-      if (!v?.shared || !pool) return v;
-      return { ...v, shared: { ...v.shared, pool: { ...pool, always_on: on } } };
-    },
-    send: (idempotencyKey) =>
-      api.post<{ shared: CloudMachines['shared'] }>(
-        '/api/v2/cloud-machines/shared',
-        { always_on: on },
-        { idempotencyKey },
-      ),
-    settle: (v: CloudMachines | undefined, answer) => v && { ...v, shared: answer.shared },
-  });
+export function pooledIds(pools: PoolDetail[], cloud?: CloudPool | null) {
+  return new Set([
+    ...pools.flatMap((p) => p.members.map((m) => m.runner_id)),
+    ...(cloud?.overflow ?? []).map((o) => o.runner_id),
+  ]);
+}
+
+async function changePool<T>(request: Promise<T>) {
+  const answer = await request;
+  await Promise.all([poolsQuery.queryKey, cloudMachinesQuery.queryKey, ['team', 'computers']].map(
+    (queryKey) => queryClient.invalidateQueries({ queryKey }),
+  ));
+  return answer;
+}
+
+export const createPool = (name: string) =>
+  changePool(operation('POST /api/v2/pools', { body: { name } }));
+export const updatePool = (pool: string, body: PoolChange) =>
+  changePool(operation('PATCH /api/v2/pools/{pool}', { path: { pool }, body }));
+export const deletePool = (pool: string) =>
+  changePool(operation('DELETE /api/v2/pools/{pool}', { path: { pool } }));
+export const addPoolMember = (pool: string, runner_id: string) =>
+  changePool(operation('POST /api/v2/pools/{pool}/members', { path: { pool }, body: { runner_id } }));
+export const removePoolMember = (pool: string, runner_id: string) =>
+  changePool(operation('DELETE /api/v2/pools/{pool}/members/{runner_id}', { path: { pool, runner_id } }));
 
 /** What changes in the cluster; what is left out stays. Boat is always enabled: overflow runs there. */
 export type CloudClusterChange = {
