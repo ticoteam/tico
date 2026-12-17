@@ -158,7 +158,8 @@ def due(c: Any, at: Any):
 def extra(c: Any):
     """The shared Bases' rows past the company's count (`bases`): emptied and deleted by `drain`."""
     CM = _CM()
-    kept = CM.base_keys(CM.bases(c))
+    # Base 1 holds the shared settings even at zero. Only numbered rows can be removed.
+    kept = CM.base_keys(CM.bases(c)) or [CM.SHARED]
     return [
         r["bot"] for r in c.execute(f"SELECT m.bot FROM cloud_machines m WHERE {CM.BASE_ROW}") if r["bot"] not in kept
     ]

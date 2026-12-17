@@ -649,7 +649,7 @@ def change_shared(
 ):
     """The company's choice for its shared Bases: their size (a running one restarts at it once its turns finish),
     Always on, Pause after and Grow storage automatically, which is also every own machine's until its bot chooses, and
-    how many Bases it runs: `bases` alone fixes the count (1 to BASES_MOST); `bases_mode` auto lets Tico choose it, never
+    how many Bases it runs: `bases` alone fixes the count (0 to BASES_MOST); `bases_mode` auto lets Tico choose it, never
     below `bases_min` (raised to it now if under), and fixed keeps the count it has. Owners and admins only: it spends
     the company's credit for every bot on them. The route checks the company is on Tico Cloud."""
     CM = _CM()
@@ -671,7 +671,7 @@ def change_shared(
         CM.set_bases(c, bases)
     if CM.bases(c) != was:
         CM.record_bases_change(c, was, CM.bases(c), "person", who.actor, CM.now())
-    for key in CM.base_keys(CM.bases(c)):
+    for key in CM.base_keys(CM.bases(c)) or [CM.SHARED]:
         before: dict[str, Any] | None = CM.row(c, key)
         fields = {"changed_by": who.actor}
         fields.update(CM.size_fields(c, before, size, grow_storage))

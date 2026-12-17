@@ -1979,8 +1979,9 @@ def _configure_features(
 
     sleep_idle.wire(app, settings=settings, store=store, auth=auth)
     api_routing.include(app, sleep_idle.router)
-    from . import cloud_machines
+    from . import cloud_machines, pools
 
+    api_routing.include(app, pools.router)
     cloud_machines.wire(app, settings, store, execution)
     api_routing.include(app, cloud_machines.router)
     from . import compute_pool

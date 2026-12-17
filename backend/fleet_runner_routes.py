@@ -1,7 +1,7 @@
 """Computer, placement, runner, agent sync and attempt routes."""
 
 from . import area_hooks
-from . import built_on
+from . import built_on, hubdb_pools
 from . import cloud_machines
 from .channel_hooks import CLOSED_COMPLETION, VoicePhase, calls
 from . import runner_online
@@ -142,7 +142,7 @@ def placement(
         service = getattr(app.state, "github_app", None)
         return service.repository_history(repository) if service and repository else None
 
-    def place_now(c, who, bot, computer="", history=None, verified_repository=None):
+    def place_now(c, who, bot, computer="", history=None, verified_repository=None, pool_id=None):
         """`tico bot place`: on the computer named, or the one the company's own rule picks (backend/placement.py).
         A new bot whose history is only on the computer that built it goes there first (`history` is not True): that
         computer publishes it to GitHub, and from then on it can move like any other."""
@@ -155,7 +155,12 @@ def placement(
             (bot,),
         ).fetchone()
         wanted = find_computer(c, computer) if computer else None
-        if current and not current["revoked_at"] and (not wanted or wanted["id"] == current["runner_id"]):
+        if (
+            current
+            and not current["revoked_at"]
+            and not pool_id
+            and (not wanted or wanted["id"] == current["runner_id"])
+        ):
             return {"bot": bot, "computer": current["label"], "placed": False, "already": True}
         from .agents import external_harness
 
@@ -171,9 +176,18 @@ def placement(
                 f"\"{built['label']}\"`): {built['label']} publishes it to GitHub, and then it can move",
                 409,
             )
-        options = [wanted] if wanted else [built] if built else placing.candidates(c, auth, bot)
         from . import cloud_machines
 
+        if pool_id:
+            options = [
+                {"id": m["runner_id"], "label": m["label"]}
+                for m in hubdb_pools.members(c, pool_id)
+                if m["online"] and not m["draining"] and (not built or built["id"] == m["runner_id"])
+            ]
+            if not options:
+                return {"bot": bot, "placed": False, "already": False, "waiting": True}
+        else:
+            options = [wanted] if wanted else [built] if built else placing.candidates(c, auth, bot)
         if not options and (first := cloud_machines.first_home(c, bot)):
             options = [first]  # a cloud-mode bot whose own machine is not made yet: the shared one first
         if not options and cloud_machines.offered(c, settings) and cloud_machines.adopt(c, bot, who.actor):
@@ -199,6 +213,8 @@ def placement(
         generation = current["generation"] if current else 0
         refusal = None
         for runner in options:
+            if current and current["runner_id"] == runner["id"]:
+                return {"bot": bot, "computer": runner["label"], "placed": False, "already": True}
             if risky(who) and closed_computer(c, who, bot, runner["id"]):
                 return propose_card(
                     c,
@@ -545,16 +561,26 @@ def computers(request: Request, deps: Injected):
         }
 
 
-@router.post("/api/v2/bots/{bot}/place")
+@router.post("/api/v2/bots/{bot}/place", **api_v2("Computers", "placeBot", "Place a bot in a Pool or on a computer"))
 def place_bot(request: Request, bot: str, body: M.BotPlace, deps: Injected):
     who = request.state.identity
     with deps.store.read() as c:
         bot = (H.resolve_bot(c, bot) or {}).get("id", bot)
     history = services(request).history_on_github(bot)
     verified = verified_revoked_repository(deps.store, request.app.state.github_app, deps.auth, who, bot)
-    return deps.mutate(
-        request, body, lambda c: services(request).place_now(c, who, bot, body.computer, history, verified)
-    )
+
+    def run(c):
+        if body.pool and body.computer:
+            raise Problem("validation", "Choose either a Pool or a computer", 400)
+        pid = hubdb_pools.find(c, body.pool)["id"] if body.pool else None
+        result = services(request).place_now(c, who, bot, body.computer, history, verified, pool_id=pid)
+        if (pid or body.computer) and any(result.get(k) for k in ("placed", "already", "waiting")):
+            hubdb_pools.set_bot(c, bot, pid, who.actor)
+            if pid:
+                result["pool"] = pid
+        return result
+
+    return deps.mutate(request, body, run)
 
 
 # The routes go_live_routes adds come here (placement).

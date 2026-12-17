@@ -1,0 +1,141 @@
+"""Pool membership and bot intent share the placement transaction."""
+
+import re
+from uuid import uuid4
+
+from . import runner_online
+from .store import H, Problem
+
+SUMMARY = """SELECT p.*,
+    (SELECT count(*) FROM compute_pool_members WHERE pool_id=p.id AND tier=0) AS byo_count,
+    (SELECT count(*) FROM compute_pool_members WHERE pool_id=p.id AND tier=1) AS tico_count,
+    (SELECT count(*) FROM bot_pools WHERE pool_id=p.id) AS bot_count
+    FROM compute_pools p"""
+
+
+def summary(row):
+    result = dict(row)
+    for key in ("is_default", "always_on", "grow_storage", "burst_enabled"):
+        result[key] = bool(result[key])
+    return result
+
+
+def find(c, ref):
+    row = c.execute(SUMMARY + " WHERE p.id=? OR p.slug=?", (ref, ref)).fetchone()
+    if not row:
+        raise Problem("not_found", "Pool not found", 404)
+    return summary(row)
+
+
+def create(c, name, slug):
+    slug = slug or re.sub("[^a-z0-9]+", "-", name.lower()).strip("-")
+    if not slug:
+        raise Problem("validation", "Give this Pool a slug with letters or digits", 422)
+    if c.execute("SELECT 1 FROM compute_pools WHERE slug=? OR id=?", (slug, slug)).fetchone():
+        raise Problem("conflict", "Pool slug already taken", 409)
+    default = slug == "default"
+    now = H.now()
+    c.execute(
+        "INSERT INTO compute_pools(id,slug,name,is_default,created_at,updated_at) VALUES(?,?,?,?,?,?)",
+        (slug if default else str(uuid4()), slug, name, default, now, now),
+    )
+    return find(c, slug)
+
+
+def update(c, pid, fields):
+    fields = {**fields, "updated_at": H.now()}
+    c.execute("UPDATE compute_pools SET " + ",".join(k + "=?" for k in fields) + " WHERE id=?", (*fields.values(), pid))
+
+
+def sync_default(c, mode=None):
+    from . import cloud_machines as CM
+
+    if not c.execute("SELECT 1 FROM compute_pools WHERE id='default'").fetchone():
+        return
+    shared = CM.row(c, CM.SHARED)
+    policy = CM.bases_policy(c)
+    update(
+        c,
+        "default",
+        dict(
+            tico_machines_mode=mode or policy["mode"],
+            tico_machines_count=CM.bases(c),
+            tico_machines_min=policy["min"],
+            tico_machines_size=shared["size"],
+            always_on=shared["always_on"],
+            pause_minutes=shared["pause_minutes"],
+            grow_storage=CM.grows(shared),
+        ),
+    )
+    c.execute(
+        "UPDATE cloud_machines SET pool_id='default' WHERE pool_id IS NULL AND (bot='_shared' OR bot GLOB '_shared:[0-9]*')"
+    )
+
+
+def members(c, pid):
+    online = {r["id"] for r in runner_online.online_rows(c)}
+    return [
+        {**dict(r), "draining": bool(r["draining"]), "online": r["runner_id"] in online}
+        for r in c.execute(
+            """SELECT m.runner_id,r.label,r.platform,m.draining,m.tier FROM compute_pool_members m
+           JOIN runners r ON r.id=m.runner_id WHERE m.pool_id=? ORDER BY m.tier,m.added_at,m.runner_id""",
+            (pid,),
+        )
+    ]
+
+
+def computer(c, ref, *, removing=False):
+    rows = c.execute(
+        "SELECT id,revoked_at FROM runners WHERE id=? OR lower(trim(label))=lower(trim(?)) ORDER BY id=? DESC LIMIT 2",
+        (ref, ref, ref),
+    ).fetchall()
+    if not rows or (rows[0]["revoked_at"] and not removing):
+        raise Problem("not_found", "Computer missing or revoked", 404)
+    if len(rows) > 1 and rows[0]["id"] != ref:
+        raise Problem("conflict", "Ambiguous computer label, use the id", 409)
+    return rows[0]["id"]
+
+
+def add(c, pid, rid, actor):
+    from . import cloud_machines as CM
+
+    machine = c.execute("SELECT bot FROM cloud_machines WHERE runner_id=?", (rid,)).fetchone()
+    if machine and not CM.shared_key(machine["bot"]):
+        raise Problem("conflict", "Dedicated and overflow machines cannot join a Pool", 409)
+    changed = c.execute(
+        """INSERT INTO compute_pool_members(runner_id,pool_id,tier,added_at,added_by)
+        VALUES(?,?,?,?,?) ON CONFLICT(runner_id) DO UPDATE SET draining=0,tier=excluded.tier
+        WHERE pool_id=excluded.pool_id""",
+        (rid, pid, int(bool(machine)), H.now(), actor),
+    )
+    if not changed.rowcount:
+        raise Problem("conflict", "Computer is already in another Pool", 409)
+    if machine:
+        c.execute("UPDATE cloud_machines SET pool_id=? WHERE bot=?", (pid, machine["bot"]))
+    return {"runner_id": rid, "tier": int(bool(machine)), "draining": False}
+
+
+def remove(c, pid, rid):
+    busy = c.execute(
+        """SELECT 1 FROM assignments a JOIN bot_pools b ON b.bot=a.bot
+        WHERE a.runner_id=? AND b.pool_id=?""",
+        (rid, pid),
+    ).fetchone()
+    action = "UPDATE compute_pool_members SET draining=1" if busy else "DELETE FROM compute_pool_members"
+    if not c.execute(action + " WHERE pool_id=? AND runner_id=?", (pid, rid)).rowcount:
+        raise Problem("not_found", "Computer is not in this Pool", 404)
+    if not busy:
+        c.execute("UPDATE cloud_machines SET pool_id=NULL WHERE runner_id=? AND pool_id=?", (rid, pid))
+    return {"runner_id": rid, "draining": bool(busy)}
+
+
+def set_bot(c, bot, pid, actor):
+    if pid is None:
+        c.execute("DELETE FROM bot_pools WHERE bot=?", (bot,))
+        return
+    c.execute(
+        """INSERT INTO bot_pools(bot,pool_id,updated_at,updated_by) VALUES(?,?,?,?)
+        ON CONFLICT(bot) DO UPDATE SET pool_id=excluded.pool_id,updated_at=excluded.updated_at,
+        updated_by=excluded.updated_by""",
+        (bot, pid, H.now(), actor),
+    )

@@ -255,12 +255,19 @@ def bot_ready(api, args):
     "Put a bot on a computer, as the person who asked you: the one named (label or id), or the best one that "
     "takes it (the only computer, else the least busy that accepts it). Safe to repeat. A computer that does not take "
     "members' bots is a Confirm card for an admin.",
-    {"bot": _s("The bot's slug"), "computer": _s("A computer's label or id; leave out to pick one")},
+    {
+        "bot": _s("The bot's slug"),
+        "computer": _s("Computer label or id. An explicit choice leaves the Pool."),
+        "pool": _s("Pool id or slug instead of a computer"),
+    },
     required=("bot",),
     writes=True,
 )
 def bot_place(api, args):
-    return _as_person(api).post(f"bots/{args['bot']}/place", {"computer": args.get("computer") or ""}, key=_key(args))
+    if args.get("pool") and args.get("computer"):
+        raise ValueError("Choose either a Pool or a computer")
+    body = {"pool": args["pool"]} if args.get("pool") else {"computer": args.get("computer") or ""}
+    return _as_person(api).post(f"bots/{args['bot']}/place", body, key=_key(args))
 
 
 @tool(
@@ -1265,7 +1272,8 @@ BOT = (
     Command(
         "bot place",
         "put a bot on a computer, as the person who asked (Agent Ops)",
-        example="tico bot place builder --computer studio",
+        exclusive=(("pool", "computer"),),
+        example="tico bot place builder --pool dev",
     ),
     Command(
         "bot go-live",
