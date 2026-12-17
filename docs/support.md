@@ -79,7 +79,7 @@ error lines as it last reported them, scrubbed on the computer and again on the 
 `subscription.rejected` and `attempt.auth_rejected`. A computer's log file itself never leaves it: the server has only
 the last 50 error lines of its latest heartbeat (`runners[].log`).
 
-**Where to read them.** The owner reads recent history in `GET /api/v2/history` (Settings > History > Log). Support reads the last
+**Where to read them.** The owner reads recent history in `GET /api/v2/history` (Settings > Status > History > Log). Support reads the last
 week's, at most 30, in the diagnostics bundle's `failures` list, on a ticket or through a support session
 (`GET /api/v2/support/diagnostics`), with people, bots and computers as labels.
 
@@ -106,7 +106,7 @@ Background refresh preserves your draft, focus and scroll position.
 - **The Tico support chat** opens from the **?** and from any link to `#/support` (an Assistant reply's "Message Tico
   support", an old `#/help` link); a `#/support/manage` link opens it with a message asking for full management in the box.
   The Assistant's DM never goes to Tico support ([The Assistant](assistant.md)).
-- **Report this** appears on every error message (toast), on a failed run (a task's Runs section and Settings → History → Runs), on a red
+- **Report this** appears on every error message (toast), on a failed run (a task's Runs section and Settings → Status → History → Runs), on a red
   Health line and on a stuck bot. It opens the chat with what failed named in the box and attached as
   diagnostics in a `report` section: its kind (`toast`, `run`, `health`, `stuck`, `setup_check`), the words on screen,
   the run, check or bot it is about, and a `group` that names the same problem the same way each time (numbers and quoted
@@ -382,7 +382,7 @@ required for Discussions) and optionally
 Legacy files can be imported for migration; a new watcher does not load `secrets/support.env`.
 
 Without an HQ read or staff key the ticket watcher does nothing. To watch GitHub, list the repositories in `config/github.yaml` or
-`GH_SUPPORT_REPOS`. Check Settings > General > Health > Details for a "Watchers" line: it appears only when a watcher fails or has stopped.
+`GH_SUPPORT_REPOS`. Check Settings > Status > Health > Details for a "Watchers" line: it appears only when a watcher fails or has stopped.
 
 The Support Agent's reply commands queue through [Outbound actions](outbound-actions.md#help-tickets).
 For queued replies, set `TICO_HQ_STAFF_KEY` to HQ's full staff key in the Support server's `.env`. Set

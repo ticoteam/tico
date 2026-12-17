@@ -258,7 +258,7 @@ def test_a_run_records_the_lists_its_claim_offered_and_what_the_runner_says_its_
     task_for("cpo", "Fix the smoke test")
     second = claim(api, r)
     assert run(second, {"pipeline": "given"}) == ("pipeline", '{"pipeline": "given"}')
-    # An older runner sends no report: the query docs/hub-sql.md gives finds that run, through tico sql.
+    # An older runner sends no report: the query docs/dev/hub-sql.md gives finds that run, through tico sql.
     task_for("cpo", "Fix the flaky upload")
     older = claim(api, r)
     assert run(older) == ("pipeline", None)

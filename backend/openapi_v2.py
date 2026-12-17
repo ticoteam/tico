@@ -70,7 +70,7 @@ TAGS = {
     # Automations (backend/automations.py).
     'Automations': "A trigger and a tree of steps (filter, decide, llm, find, bot_turn, paths, action), saved as versions; "
     "one permission rule for UI, CLI and MCP.",
-    'Requesters': "Who asked for a task: teammates and outside contacts, and the moderation of a task's public comments (docs/roadmaps.md).",
+    'Requesters': "Who asked for a task: teammates and outside contacts, and the moderation of a task's public comments (docs/tasks.md).",
     'Support': 'Reports to Tico support (docs/support.md).',
     'Improve': "Improve (docs/improve.md): the changes the Loop Agent and the daily pre-pass propose for the company and each "
     "shared pipeline, on its org chart, each accepted, dismissed or undone by a person through the object's own path.",
@@ -118,7 +118,7 @@ TAGS = {
     'Mailboxes': "Which mailboxes Tico uses and who may use each: Read, or Read and write (organize, draft and send, as far as the company allows).",
     'Email': "Live Gmail organizing; Gmail holds the mail and Tico records only action details and ids.",
     'Letters out': "Physical letters sent through the Gateway; approvals bind the saved proof and price.",
-    'Physical mail': "Company letters, explicit Read grants and legal mail routing (docs/physical-mail.md).",
+    'Physical mail': "Company letters, explicit Read grants and legal mail routing (docs/dev/physical-mail.md).",
     'Email sending': "One sending policy and durable undo queue for bots, automations and people acting through Tico.",
     'Alerts': "Personal phone verification, consent and opt-in paging, paid by the company at $1 per accepted alert.",
     # The company skills directory (backend/skills.py): the web's reads and proposal answers are declared

@@ -77,7 +77,7 @@ tag, run `python3 scripts/build_api_docs.py`; `--check` verifies the guide match
 | Events | The catalog of named events ([guide](routines.md)). |
 | Finance | Budgets, the P&L, expenses, bills, invoices, contacts, reports and the work inbox, as far as the caller sees; Finance actions, committed or sent to one person for approval. |
 | Automations | A trigger and a tree of steps (filter, decide, llm, find, bot_turn, paths, action), saved as versions; one permission rule for UI, CLI and MCP. |
-| Requesters | Who asked for a task: teammates and outside contacts, and the moderation of a task's public comments ([guide](roadmaps.md)). |
+| Requesters | Who asked for a task: teammates and outside contacts, and the moderation of a task's public comments ([guide](tasks.md)). |
 | Support | Reports to Tico support ([guide](support.md)). |
 | Improve | Improve ([guide](improve.md)): the changes the Loop Agent and the daily pre-pass propose for the company and each shared pipeline, on its org chart, each accepted, dismissed or undone by a person through the object's own path. |
 | Rules | Org rules: what teammates follow (internal) and what someone outside requires (external), with their due dates and sources. |
@@ -103,7 +103,7 @@ tag, run `python3 scripts/build_api_docs.py`; `--check` verifies the guide match
 | Mailboxes | Which mailboxes Tico uses and who may use each: Read, or Read and write (organize, draft and send, as far as the company allows). |
 | Email | Live Gmail organizing; Gmail holds the mail and Tico records only action details and ids. |
 | Letters out | Physical letters sent through the Gateway; approvals bind the saved proof and price. |
-| Physical mail | Company letters, explicit Read grants and legal mail routing ([guide](physical-mail.md)). |
+| Physical mail | Company letters, explicit Read grants and legal mail routing ([guide](dev/physical-mail.md)). |
 | Email sending | One sending policy and durable undo queue for bots, automations and people acting through Tico. |
 | Alerts | Personal phone verification, consent and opt-in paging, paid by the company at $1 per accepted alert. |
 | Skills | The company's approved skills: proposals and approval, screening state, and installs for bots and people ([guide](skills.md)). |
@@ -143,7 +143,7 @@ generates the same bytes twice.
 
 ## History
 
-`GET /api/v2/history` is the audit log behind Settings > History > Log, newest first. Each item has `id`, `at`,
+`GET /api/v2/history` is the audit log behind Settings > Status > History > Log, newest first. Each item has `id`, `at`,
 `kind`, `actor`, `about` (the teammate it concerns), `subject`, `result` and `link`; `names` gives display names, and
 `next` is the `before` that continues the list. Pages are at most `limit` rows (200 at most, 100 by default) and
 256 KB.
@@ -303,7 +303,7 @@ MCP uses `tico_bot_branch(bot, runner_id?)` and `tico_bot_update(slug, shared=)`
 New tasks and canonical chats to an original route to the caller's active branch when branches are allowed.
 Stored keys, room-mode `shared`, independent copy routes and older runner payloads keep their meanings.
 
-Requesters and the Roadmap are described in [Roadmap](roadmaps.md).
+Requesters are described in [Tasks](tasks.md#requesters).
 
 ## Threads
 

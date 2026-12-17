@@ -72,7 +72,7 @@ run on** says which bots ran on something other than what they are set to, for e
 (gpt-6-luna) and runs on Tico Medium: its computer has no Codex subscription", or one line when every bot that ran did.
 Two bots set to different models for independent work, such as two reviewers, are the same model until then.
 
-When a used-up login has its bots on the Gateway, **Settings → Health** says so in one line, for example "Team box's
+When a used-up login has its bots on the Gateway, **Settings → Status → Health** says so in one line, for example "Team box's
 Claude login is used up. Bots are on Tico Gateway until it resets." When the bot's computer can't run Gateway work,
 Health says the bot stopped and what to do: sign in another login, or add a Docker runner. When the gateway key reaches
 its monthly cap, the Gateway work stops and Health says **Gateway cap reached** ([What the card says](#what-the-card-says)).
@@ -117,7 +117,7 @@ The card shows your company and its credit. For example, connecting to Acme show
 With automatic connection enabled, the server asks for a Gateway key immediately, then retries hourly while it has none.
 Gateway use spends that company's credit.
 If linking fails, check the error beside the form. Tico must be able to reach your server's
-[connection proof](install.md#cloudflare-tunnel). If the Gateway remains disconnected, check **Settings → Health**.
+[connection proof](install.md#cloudflare-tunnel). If the Gateway remains disconnected, check **Settings → Status → Health**.
 The company Gateway endpoint also needs to be available at Tico HQ.
 
 An existing key stays in use when you link the server. A pasted or environment key takes precedence over automatic enrollment.
@@ -160,7 +160,7 @@ Only the owner can change the Gateway, so the owner decides. If Agent Ops makes 
 in your Agent Ops chat, and only you can tap it.
 
 Each move is recorded once in Tico's audit log as `integration.destination_changed`: who made it and when, the old and
-new scheme, host and port, and whether the key was kept or cleared. The key never appears in it. Settings > History does
+new scheme, host and port, and whether the key was kept or cleared. The key never appears in it. Settings > Status > History does
 not list it.
 
 ## Pick a Tico model for a bot
@@ -217,7 +217,7 @@ status and **Needs you** say so.
 ## What the card says
 
 Tico checks the key when you save it, when the owner opens Providers (at most once a minute), and every hour.
-**Settings → Health** shows Gateway warnings to the owner and links back to Providers.
+**Settings → Status → Health** shows Gateway warnings to the owner and links back to Providers.
 
 | The card says | What it means | What to do |
 |---|---|---|

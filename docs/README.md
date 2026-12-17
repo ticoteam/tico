@@ -25,43 +25,55 @@ Use `releases/download/vX.Y.Z/install.sh` to pin a release. For a shared server,
 - [Connect tools](connect-tools.md) (including [a specialist outside Tico](connect-tools.md#work-with-a-specialist-outside-tico) and [hiring an external AI specialist](connect-tools.md#hire-an-external-ai-specialist)), [Credentials](credential-vault.md), [Auth types](auth-types.md) and [Permissions](permissions.md).
   [Tico AI Gateway](ai-gateway.md) runs bots on Tico picks (a level from X-Low to X-High, Fast or not) with one key from Tico.
   Members can have 25 active bots by default; the owner can change the limit.
-- Tico Cloud: [Your Tico account page](account.md), with credit, usage and sleep when idle, and
-  [Contact support](ask-for-credit.md). Model usage and its estimated cost are on [Usage](usage.md).
-- Keep Tico running: [Health and recovery](install.md#operating-it), [Updates](updates.md),
-  [Backups and restore](install.md#backups-and-restore) and [Support](support.md).
+- Tico Cloud: [Your Tico account page](account.md), with credit, usage, sleep when idle and
+  [help with credit](account.md#help-with-credit). Model usage and its estimated cost are on [Usage](usage.md).
+- Keep Tico running: [Server configuration](configuration.md), [Health and recovery](install.md#operating-it),
+  [Check health](health-monitor.md), [Updates](updates.md), [Backups and restore](install.md#backups-and-restore) and
+  [Support](support.md).
 
 ## Team member: use it every day
 
-- [Use Tico](using-tico.md): your team's address, tasks, threads, results and Needs you.
+- [Use Tico](using-tico.md): your team's address, tasks, threads, results and Needs you. [Company](overview.md) is
+  where Tico opens.
+- [Tasks](tasks.md): pipelines and stages, asks and OKs, snooze, and the CLI, MCP and API; editing and deleting your
+  own comments.
 - [How Tico works](how-it-works.md): the server, the runners on your computers, and how work moves between them.
-- [Threads](threads.md): where people and bots talk: the Home, DMs, sub-threads and calls.
+- [Threads](threads.md): where people and bots talk: the Home, DMs, sub-threads and calls. In a thread:
+  [Chat goals and commands](chat-goals.md), the [Thread helper](thread-helper.md), [Calls](meet.md) and
+  [Phone and browser push](push.md).
 - [Sessions](sessions.md): each task a bot owns is its own session, apart from its Home thread.
 - [Desktop app](desktop.md), [Your Assistant](assistant.md), [External agents](connect-an-agent.md) and [Work from a terminal](terminal.md).
-- Knowledge and results: [Docs](docs.md), [Librarian](librarian.md), [Files](files.md), [Pages](pages.md), [Meetings](meetings.md), [Listening](listening.md), [Physical mail](physical-mail.md), [Message bots](mail.md).
+- Knowledge and results: [Docs](docs.md), [Librarian](librarian.md), [Files](files.md), [Pages](pages.md), [Meetings](meetings.md), [Listening](listening.md).
+- Message bots: [How a bot reads and files email](mail.md), [How a message reaches a bot](messaging.md),
+  [The shared email and calendar service](mail-service.md) and [Slack](slack.md).
 - [General Manager](general-manager.md): the built-in helper that manages the General pipeline.
 - [Finance Owner](bookkeeper.md): the built-in helper that keeps the books, and the [Finance tools](finance-tools.md) it and every bot use.
-- [Goals](goals-and-kpis.md), [People](people.md), [Groups](org-chart.md) and [Access](permissions.md).
+- [Goals](goals-and-kpis.md), [People](people.md), [Groups](org-chart.md), [Access](permissions.md) and
+  [Reach](reach.md).
 - [Glossary](glossary.md) and [Help](support.md).
 
 ## Developer or computer operator
 
-- [Register a computer](install.md#add-computers-to-run-your-bots), its logins and usage on [Computers](computers.md), [Harnesses](harnesses.md) and [Environments](environments.md).
-- [The software factory](software-factory.md): building software with a team of bots, and [the GitHub App](github-app.md) that gives them repository access.
-- [Build a bot](creating-bots.md), [Visuals in replies](visuals.md), [Routines](routines.md), [Outbound actions](outbound-actions.md), [Webhooks](webhooks.md) (recipes for [GitHub](webhooks-github.md), [Stripe](webhooks-stripe.md), [Zapier, Make and n8n](webhooks-zapier-make-n8n.md)), [System routines](system-routines.md), [Maintenance](maintenance.md), [Improve](improve.md), [Heartbeat](heartbeat.md), [Agent context](agent-context.md), [Watchers](watchers.md),
+- [Register a computer](install.md#add-computers-to-run-your-bots), its logins and usage on [Computers](computers.md), [Harnesses](harnesses.md) (and the [Antigravity harness](antigravity-runner.md)) and [Environments](environments.md).
+- [The software factory](software-factory.md): building software with a team of bots, and [the GitHub App](github-app.md) that gives them repository access, with the
+  [Repositories](repositories.md) it works on.
+- [Build a bot](creating-bots.md), [Visuals in replies](visuals.md), [Routines](routines.md), [Outbound actions](outbound-actions.md), [Webhooks](webhooks.md) (recipes for [GitHub](webhooks-github.md), [Stripe](webhooks-stripe.md), [Zapier, Make and n8n](webhooks-zapier-make-n8n.md)), [System routines](system-routines.md), [Maintenance](maintenance.md), [Improve](improve.md), [Heartbeat](heartbeat.md), [Agent context](agent-context.md), [Memory and Dream](learnings.md), [Watchers](watchers.md),
   [Sessions](sessions.md) and [Task worktrees](worktrees.md).
 - [The `tico` CLI from a terminal](cli.md) (profiles for several companies, `--fields`, `tico events tail`, exit codes).
 - [API](api.md), [Custom frontend](custom-frontend.md), [Listening API](listening.md#read-and-save) and
   [Service keys](service-keys.md), for another system that files tasks, and [Availability endpoints](availability.md), for a
-  site, app or bot that books time with your team.
+  site, app or bot that books time with your team. [Live Meetings API](live-meetings-api.md) is the wire contract for
+  live meetings.
   [Company skills in your own Claude Code](skills.md#peoples-claude-code): the skills helper, its device token and its usage reports.
 - External agents: [Common setup](connect-an-agent.md), [Hermes](hermes-agents.md), [OpenClaw](openclaw-agents.md), [Grok Bot and Dots](external-agent-sync.md).
-- Advanced operations: [Cloud provisioning](install-advanced.md), [Cloud machines](cloud-machines.md), [Sizing](sizing.md), [Observability](observability.md),
-  [Databases](databases.md), [Query Tico data](hub-sql.md), [Slack gateway](slack-gateway.md).
+- Advanced operations: [Server configuration](configuration.md), [Cloud provisioning](install-advanced.md), [Cloud machines](cloud-machines.md), [Sizing](sizing.md), [Observability](observability.md),
+  [Databases](databases.md), [Guarded SQL views](dev/hub-sql.md), [Slack gateway](slack-gateway.md).
 - Project maintenance: [Architecture](architecture.md), [Contributing](../CONTRIBUTING.md), [Releasing](releasing.md),
-  [Runner wire contract](runner-wire-contract.md) and [Telemetry](telemetry.md).
-  Pipelines in Tico 0.6.0: [the build spec](dev/pipelines-v3.md) and [its validation](history/pipelines-v3-validation.md).
+  [Runner wire contract](runner-wire-contract.md), [Telemetry](telemetry.md),
+  [Status and state columns](status-and-state.md), [Token efficiency](token-efficiency.md) and
+  [Formal verification](dev/formal-verification.md).
+- Architecture notes: Pipelines (Tico 0.6.0): [the build spec](dev/pipelines-v3.md) and
+  [its validation](history/pipelines-v3-validation.md). [Physical mail](dev/physical-mail.md) is unreleased: Tico
+  Gateway's mailboxes are not on sale yet.
 - How Tico Cloud runs: [Tico HQ](tico-hq.md), [Many companies on one host](cell.md) and its
   [stats and debug tools](cell-stats.md).
-
-[Tasks](tasks.md): pipelines and stages, asks and OKs, snooze, and the CLI, MCP and API;
-editing and deleting your own comments.

@@ -54,7 +54,7 @@ The top of Goals is the team's **Vision** (up to 400 characters) and **Descripti
 [Why](#a-goals-why) ties to. Only the owner writes them, and each save is live; an admin cannot, and no bot writes them.
 `GET /api/v2/company` answers both, with whether you may edit, and `POST /api/v2/company` saves them (the owner only).
 
-A [hub SQL](hub-sql.md) read of `company_profile.vision` returns the same team-visible vision.
+A [hub SQL](dev/hub-sql.md) read of `company_profile.vision` returns the same team-visible vision.
 
 ### A goal's Why
 

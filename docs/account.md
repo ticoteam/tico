@@ -94,4 +94,8 @@ If the stop request fails, Health says so and the server keeps running.
 
 ## Help with credit
 
-For anything about credit or billing that **Add credit** does not cover, see [Contact support](ask-for-credit.md).
+For anything about credit or billing that **Add credit** does not cover, sign in at [app.tico.dev](https://app.tico.dev/)
+with the Tico account that belongs to your company, select the company from the **Company** menu, and open
+**Support** ([app.tico.dev/support](https://app.tico.dev/support)); it lists your company's support requests. If the
+company is missing from the menu, check that you signed in with the account that belongs to it. From inside Tico,
+**Help** writes to [Tico support](support.md) too.

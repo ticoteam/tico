@@ -385,7 +385,7 @@ or any `state-*` directory exists. Repeat with `--delete-data` once the services
 backup is taken. Logs are not on that list. **The workspace is never deleted either way**, so the
 bot repositories survive. Neither form revokes the runner on the server. In **Settings → Computers**,
 choose **Remove computer** to revoke its registration (`POST /api/v2/computers/<runner_id>/revoke`).
-Its bots remain visible; reassign them to another computer in **Settings → Bots**. Removal does not
+Its bots remain visible; reassign them to another computer in **Settings → Agents**. Removal does not
 stop the local runner or delete its files; follow the stop command shown on the Computers page.
 
 ## Troubleshooting

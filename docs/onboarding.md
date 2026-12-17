@@ -351,7 +351,7 @@ Agent Ops' refused writes, and runs its own routines.
 None can be archived or deleted by anyone, the owner included, through Settings, the API, `tico` or Agent Ops itself:
 the archive route answers `409 system_bot`. Pausing, renaming and editing their instructions stay allowed. Settings >
 Bots lists them as **Built-in**, with no Archive or Delete control. Like every bot they start open to everyone; their
-**Access** can be narrowed in Settings > Bots ([permissions](permissions.md)), and the owner keeps full access to them
+**Access** can be narrowed in Settings > Agents ([permissions](permissions.md)), and the owner keeps full access to them
 whatever it says.
 
 The third, the [Librarian](librarian.md#built-in), answers questions from the team's docs. A team from before it existed gets it on
@@ -450,7 +450,7 @@ Everyone else gets `403` on `GET /api/v2/setup`. To see the finished record agai
 
 **Bots stay "Missing bot repository or AGENTS.md".** For the assistant or Agent Ops it means no computer
 is enrolled, or the bot sits on a computer that is not running, because a computer only materializes
-its own assignments. Check **Settings → Bots** for the computer column and **Settings → Computers**
+its own assignments. Check **Settings → Agents** for the computer column and **Settings → Computers**
 for the last heartbeat. A starter bot needs the same: the computer it is placed on sets it up, and until that computer
 is online its row says *setting up*. For any other bot it means Agent Ops has not built it yet:
 check that Agent Ops is `active`, that its repository exists, and read its setup task.

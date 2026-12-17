@@ -486,7 +486,7 @@ later one only once the earlier one has merged ([Pipelines](dev/pipelines-v3.md)
 "After #40 · Merge" and "Before #42", read-only.
 
 The API is `POST /api/v2/tasks/{id}/relations` with `{"task": "<other id>", "kind": "...", "remove": false}`. In SQL
-they are the `task_relations` table ([Hub SQL](hub-sql.md)).
+they are the `task_relations` table ([Hub SQL](dev/hub-sql.md)).
 
 ## Links and pull requests
 
@@ -734,6 +734,19 @@ python -m backend.manage delete-tasks /data/hub.sqlite --ids-file ids.txt --appl
 python -m backend.manage restore-tasks /data/hub.sqlite --ids-file ids.txt         # puts them back
 python -m backend.manage purge-deleted-tasks /data/hub.sqlite --older-than-days 30 --apply  # removes for good
 ```
+
+## Requesters
+
+A task's requesters are who asked for it, teammates and outside contacts. They show in its Facts panel and are
+internal: `GET`/`POST /api/v2/tasks/{id}/requesters`, `POST .../requesters/{requester_id}` (partial update: omitted
+fields keep their current values, and an empty update is rejected) and `POST .../requesters/{requester_id}/delete`,
+and `tico task requesters`, `tico task requester-save`, `tico task requester-remove`. Lists are paged and never return
+tokens. Teammate status comes from a verified actor, never from an email claim.
+
+The public roadmap, its pages under `/public/roadmaps/{label}`, its settings and its visitor routes, is removed, but
+for one: `DELETE /public/roadmaps/{label}/tasks/{id}/requesters/{token}` still removes an outside requester's details
+with no sign-in, so the token handed back when they were recorded always takes them back, from a task in the trash
+too. Tokens are bound to one task; an unknown or spent token gets 404. The old `/roadmap` address opens Tasks.
 
 ## CLI and MCP
 

@@ -28,7 +28,7 @@ model subscriptions and sends the results back. The in-app Help page (**?** in t
 
 | Teammate | For | Find it | Ask |
 |---|---|---|---|
-| Assistant (built-in) | Your own helper: finds things, makes tasks, drafts the rest for your click | Sidebar, or ⌘K | “What needs me today?” |
+| Assistant (built-in) | Your own helper: finds things, makes tasks, drafts the rest for your click | Sidebar, or ⌘J | “What needs me today?” |
 | Agent Ops (built-in) | Sets up and fixes bots, computers, Tools and Credentials | Sidebar | “Add a bot that answers #support” |
 | Librarian (built-in) | Answers from your docs and the Tico manual, with sources | Ask the Librarian on Docs | “What is our refund limit?” |
 | General Manager (built-in) | Manages General: a General task that is stuck, Late or unassigned | The General tasks handed to it; its bot page → Settings | `tico general-manager status` |
@@ -137,7 +137,7 @@ Tico chat page and no Tico Live; humans can also act across Tico through their o
 MCP ([Connect an external agent](connect-an-agent.md)).
 Structured reads go through typed REST endpoints (such as `GET /api/v2/tasks`, `GET /api/v2/pipelines/{id}/events`,
 `GET /api/v2/history`, and `GET /api/v2/stats/weekly`), each enforcing the caller's visibility and excluding
-credentials ([Internal guarded SQL views](hub-sql.md)).
+credentials ([Internal guarded SQL views](dev/hub-sql.md)).
 
 **Your Mac's runner** — the Rust runner `tico-runner` (`runner-rs/`), with Python helpers in `runner_support/` for the side
 jobs, registered once with **Add computer** in **Settings → Computers** (`scripts/setup-runner.sh`, credential in
@@ -263,7 +263,7 @@ work wakes (an assignment, a blocker, a routine, a due date, a snooze ending, a 
 no rule names waits as a note (`default_note`). Teams, pipelines, departments, bots and
 single tasks can override these with rules of their own (the **What wakes** automations on the Automations page). Every message to a bot records the
 rule that decided it, and every run records the rule that woke it, so `tico stats weekly rules` shows runs, tokens and
-runs that did nothing per rule ([Guarded SQL views](hub-sql.md)).
+runs that did nothing per rule ([Guarded SQL views](dev/hub-sql.md)).
 
 Urgent task news covered by an existing urgent rule can still reach the bot when the task waits on an open
 dependency: incident news, a party's blocker or action request, and direct review or sign-off requests keep their
@@ -359,12 +359,12 @@ messages still run: nothing about them is uncertain.
 **Needs you.** Every issue Tico derives says whether a human has to act. Those that do reach a person only in Needs you,
 from the task Agent Ops holds for it. The status dot left of your name shows only two states: "Can't reach Tico", and "Tico
 stopped / bots aren't running" (which includes no computer online). Health checks are not in the account menu or on the
-dot; they are listed on **Settings → General → Health → Details**, one line per problem, each with its fix (a computer
+dot; they are listed on **Settings → Status → Health → Details**, one line per problem, each with its fix (a computer
 with a Tico update waiting gets *Restart* on its line). Stopped runs and quarantined bots are Agent Ops's to review, so
-they stay off the dot; **Settings → General → Health → Details** lists them as notes, with *Review stopped runs* for a
+they stay off the dot; **Settings → Status → Health → Details** lists them as notes, with *Review stopped runs* for a
 bot's stopped runs. Issues Tico resolves itself (a computer that
 just dropped off, a usage limit that is retrying) stay out of the way as *resolves on its own* in
-**Settings → General → Health → Details**, one row per computer rather than one per bot. A cloud deploy is different: hub.acme.example is
+**Settings → Status → Health → Details**, one row per computer rather than one per bot. A cloud deploy is different: hub.acme.example is
 unreachable for a few minutes, the runner keeps the run going and the server extends every
 running lease when it comes back, so the finished reply still lands. The same forgiveness covers
 a server that stalls without restarting (the daily backup runs at the lowest CPU and I/O
@@ -409,7 +409,7 @@ The fallback's failed start does not hold its login, since it never ran.
 A structured 429 or 401 holds the login that returned it, including an intermediate fallback's login when
 a later one finishes the turn; a subscription profile that shares the computer's own sign-in counts as that one login; and only a run claimed
 after a hold began can end it by working, so a run that started earlier and finishes later does not. When it ends, one queued run goes first; the others on the login wait for
-its result, so a login sees one try per window however many runs wait. **Settings → General → Health → Details** says whose login it is
+its result, so a login sees one try per window however many runs wait. **Settings → Status → Health → Details** says whose login it is
 and when it resumes. When the provider gave no known reset time, a person's message written after the limit
 lets it try once at once. A known reset keeps new messages queued until then. The hold is the only record of the
 limit that decides anything: the bot shows *limited* exactly while a hold keeps its next run waiting (its own login's,
@@ -421,10 +421,10 @@ hold for that bot and every bot limited on the same runtime on the same computer
 the subscription (`limit.cleared` in the event log). As when a hold runs out, one queued run goes first and the rest
 wait for its result: a success resumes them all, and another limit puts the hold back with the end it had, so a plan
 that is still spent sees one run, not one per bot. While that run is out, Try now is refused as not limited. If the bot has a fallback
-harness in **Settings → Bots**, the runner reruns that run at once on the fallback (fresh
+harness in **Settings → Agents**, the runner reruns that run at once on the fallback (fresh
 session, given the thread's latest messages, up to about 16,000 tokens, marked as history; never a
 person's private Assistant DM) and
-reports `fallback` as that harness, which **Settings → History → Runs** shows beside the model. A named fallback on the same
+reports `fallback` as that harness, which **Settings → Status → History → Runs** shows beside the model. A named fallback on the same
 login as the spent one is skipped (it would hit the same limit). While automatic fallback is enabled, the turn goes to the company's other providers as
 described below.
 **None** in a bot's fallback picker (History shows *None (fail)*) means no named hop: the bot still takes
@@ -456,7 +456,7 @@ its confirmed side session is then saved locally and on the server while the tur
 can therefore continue that session once, even before any quota/capacity result. An unconfirmed side session never
 resumes the old primary; unknown effects and final answers keep their settlement safeguards. Late diagnostics cannot
 erase an already recorded continuation decision. The result field is sent to every runner the server accepts (each advertises `source_continue_v1`). Other turns try the bot's own provider first, so the
-bot moves back on its own once the limit resets. The owner can turn this off with the `auto_fallback` setting. Settings › Health's *What bots run on* check lists the bots running
+bot moves back on its own once the limit resets. The owner can turn this off with the `auto_fallback` setting. Settings › Status › Health's *What bots run on* check lists the bots running
 on a fallback, and `GET /api/v2/health` names them (`on_fallback`, `limited`).
 
 **Held runs after a usage limit (Unreleased).** Safe runs previously held after the primary hit its limit and the fallback failed to start recover automatically.
@@ -499,7 +499,7 @@ fails within a minute again waits twice as long (up to 8 hours). The try is the 
 message ahead of the rest; only one is handed out per window, however many lanes or computers the bot has. A run that completes
 normally releases the bot (its Needs-you item closes, event `bot.run_recovered`), so a provider outage or a network drop that has
 ended lets every bot it held go again without anyone, while a bot that is really broken makes only a few runs a day. A try that
-fails after more than a minute changes nothing. **Release** (Settings → Bots, `tico bot release <bot>`,
+fails after more than a minute changes nothing. **Release** (Settings → Agents, `tico bot release <bot>`,
 `POST /api/v2/bots/{bot}/release`, MCP `tico_bot_release`) lifts the hold and its Needs-you item at once; `GET /api/v2/bots/{bot}/budget`
 shows the hold's `next_try_at`.
 
@@ -552,7 +552,7 @@ The supervisor can still stop jobs already identified before a mark reader failu
 and mask credentials from the current Codex sign-in file.
 Claude shells kept on a background wait can keep running.
 
-**Settings → General → Health → Details** counts this company fallback: a limited bot covered by it gets no "has no fallback
+**Settings → Status → Health → Details** counts this company fallback: a limited bot covered by it gets no "has no fallback
 model" finding. When a computer's default login (no subscription) keeps stopping on a usage limit, Health
 says so once per computer and tool, e.g. "Team box's default Codex login is out of quota", until a turn on
 it completes or the reset time passes ([Check health](health-monitor.md), `default_login_limited`).
@@ -620,7 +620,7 @@ the reply is saved in the thread. When that was the last stage, the task is Done
 **Tasks**, with the bot's note, and a bot that requested it gets a *Finished: <title>* message
 (`/api/v2/messages?unread=1`). A task
 in Done can be reopened with a note ([Done, closed and reopen](tasks.md#done-closed-and-reopen)). Every run is
-listed under **Settings → History → Runs** and on the bot's **More** tab.
+listed under **Settings → Status → History → Runs** and on the bot's **More** tab.
 
 **You change a bot's Instructions.** Open **Bot → More → Instructions → Edit Instructions**
 and ask Agent Ops to make the change. It commits and pushes the update for the next run. For a manual edit, change `AGENTS.md` (or a playbook, `memory/`, `knowledge/`) in
@@ -632,7 +632,7 @@ if you edited elsewhere. Do not edit while the bot is running there.
 Automations page, or a bot changes its own with `tico automation update`. The change is in
 the table at once; a sleeping Mac does not block it. **You change a bot's switches.** Tools
 read `tools:` from the Mac checkout each time a bot sends or posts; whether a send goes is decided by Tico's send queue under the sending policy a person sets in Tico (On their own, Ask first or Never). Model, effort, computer, humans, name,
-status and reporting line are changed in **Settings → Bots**, not in the file.
+status and reporting line are changed in **Settings → Agents**, not in the file.
 
 ### Profiles
 
@@ -663,7 +663,7 @@ snooze ending wakes a Lead, Manager and Monitor; a Responder has no routines. Th
 Custom bot that keeps them on); a Reviewer, Lead, Responder or Monitor is listed only its asks and its own follow-up
 times. Doers pull open tasks themselves; the others start a task only when it is handed to them.
 **Custom** copies the profile's rows into the Rules table, marked as the profile's, to edit there; choosing a named profile
-again deletes them after a confirm. Set a profile in **Settings → Bots → Edit**, with `tico bot profile <bot> [name]`, MCP
+again deletes them after a confirm. Set a profile in **Settings → Agents → Edit**, with `tico bot profile <bot> [name]`, MCP
 `tico_bot_profile`, or `POST /api/v2/bots/{bot}/profile` with `expected_revision` (`GET /api/v2/profiles` lists the choices
 with a line each); the bot's owner, operator, a person it reports up to, or Agent Ops may. The profile also shows on every bot read.
 

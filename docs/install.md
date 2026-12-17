@@ -95,10 +95,10 @@ Open the link in your browser: the app opens on **Finish setup**. Then:
    Open the provider link and enter its device code, or paste the returned code into Tico when asked.
    Wait for the computer's model sign-in to show **ready**. Other harnesses use their own terminal sign-in; API credentials and
    profiles are explained in [Harnesses](harnesses.md). Pick a provider in **Settings > Providers** if you skipped it,
-   then choose the starter's model in **Settings > Bots**.
+   then choose the starter's model in **Settings > Agents**.
 
 **Unreleased wizard layout:** Provider checkboxes appear only under **Your company's plans or API keys**.
-The Computer step shows sign-in commands for your provider choice ([Finish setup](onboarding.md#the-screens)).
+The Computer step shows sign-in commands for your provider choice ([Finish setup](onboarding.md#the-steps)).
 
 ### Your first result
 
@@ -109,7 +109,7 @@ like the one above.
 **You need** the install above with its computer online, and one model sign-in on that computer: a ChatGPT sign-in for Codex,
 a Claude sign-in for Claude Code, or an API key ([Harnesses](harnesses.md)). No GitHub account, outside Tool or real company data.
 
-1. **Check the AI provider is ready** before any real work. Open **Settings > General > Health > Details**: **Models** should read "Codex is signed
+1. **Check the AI provider is ready** before any real work. Open **Settings > Status > Health > Details**: **Models** should read "Codex is signed
    in." (or Claude Code), or "Bots run on Tico AI Gateway until Claude Code is signed in." while the Gateway runs the bots
    meanwhile. "No AI provider is chosen yet" or "No online computer is signed in to your model" means stop and follow
    [First-result recovery](#first-result-recovery). Runs cost what your provider charges; [Usage](usage.md) shows the estimate.
@@ -168,7 +168,7 @@ to `.env`, keep only these lines, and run `docker compose up -d`:
 ```
 TICO_TEAM_NAME=Acme
 TICO_OWNER_EMAIL=you@example.com
-TICO_TAG=v0.3.3
+TICO_TAG=v0.6.535
 TICO_PORT=8765
 COMPOSE_PROFILES=updater
 TICO_UPDATER_URL=http://updater:8080
@@ -617,7 +617,7 @@ For an agent using a saved plan or key, add the provider in **Settings → Provi
 for each bot through `tico_credential_grant`.
 
 For an agent using the computer's own login, open the agent's **Computer** tab and sign in to the tool there,
-or ask Agent Ops to start the sign-in and finish it in your browser. **Settings → Health** links to the agent's
+or ask Agent Ops to start the sign-in and finish it in your browser. **Settings → Status → Health** links to the agent's
 **Computer** tab when its login needs attention. **Switch account** keeps the old sign-in working until the new one
 is verified. **Sign out** shows the affected bots before it runs. See [Computers](computers.md#signing-out-and-switching-accounts).
 
@@ -631,7 +631,7 @@ curl -fsSL https://github.com/ticoteam/tico/releases/download/vX.Y.Z/install.sh 
   sh install.sh --runner --url https://tico.example.com --code <code> --label "Build computer"
 ```
 
-`vX.Y.Z` is your server's release (Settings and Settings > General > Health > Details show it); `--runner` exists from v0.2.1.
+`vX.Y.Z` is your server's release (Settings and Settings > Status > Health > Details show it); `--runner` exists from v0.2.1.
 
 `install.sh --runner` installs Docker if it is missing, puts that release's `runner.compose.yaml` and a `.env`
 (`TICO_URL`, `TICO_CODE`, `TICO_RUNNER_LABEL`, and `TICO_TAG` and `TICO_UPDATER_TAG` pinned to the release) in
@@ -698,7 +698,7 @@ docker run -d --name tico-runner --restart unless-stopped -v tico-runner:/home/r
 
 The `--user 0` and capabilities are what keep the runner's own login out of the bots' reach (below); without them the
 container runs as one user, as it did before. It has no updater: it stays on the release you pinned until you pull a newer image and recreate the container, and
-Settings > General > Health > Details says so.
+Settings > Status > Health > Details says so.
 
 **Who runs what.** The container's entrypoint starts as root, with five capabilities and nothing else, only to prepare
 the volume; the runner itself is the `ticorun` user that owns `/home/runner/runner.json`, its state and the tools
@@ -753,7 +753,7 @@ A key Codex refuses is tried again after ten minutes or when the key changes.
 The `.codex` folder in the volume belongs to `bot`, is group-writable and setgid, and its login files are
 readable by the runner's group, so a `codex login` you run yourself as `bot` works too.
 
-Check with **Settings > Bots**, or
+Check with **Settings > Agents**, or
 `docker exec '<container-name>' tico-runner --config /home/runner/runner.json doctor`.
 
 To write the compose setup by hand instead of using the installer, copy `docker/runner.compose.yaml` from the release
@@ -873,7 +873,7 @@ rolls back and its message names these settings. After setting them, run `docker
 Docker keeps an existing network's subnet, so to move an edge network that was already created, run
 `docker compose down` once first. With your own reverse proxy, set `TICO_TRUSTED_PROXIES` to its addresses plus loopback.
 `TICO_CLIENT_IP_HEADER` defaults to `x-forwarded-for`; use `cf-connecting-ip` only when cloudflared is the only trusted
-ingress. See [client addresses behind a proxy](roadmaps.md#client-addresses-behind-a-proxy).
+ingress. See [client addresses behind a proxy](configuration.md#client-addresses-behind-a-proxy).
 
 Former pilot installations should stop their own `screen-proxy` and `screen-relay` services and
 return to the standard Compose file. The old overlay is an empty compatibility file. For a manually

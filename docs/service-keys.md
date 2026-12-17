@@ -73,7 +73,7 @@ curl -sS https://tico.acme.example/api/v2/inbound/tasks \
 ## Update keys
 
 An update key lets a release bot on another Tico install update this one, which is how one team's Release Owner rolls
-a release out to several installs ([Releasing](releasing.md#the-release-managers-rollout)). Only the owner makes one,
+a release out to several installs ([Releasing](releasing.md#the-release-owners-rollout)). Only the owner makes one,
 because only the owner updates the install:
 
 ```sh

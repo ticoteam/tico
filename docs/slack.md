@@ -20,7 +20,7 @@ How messages are routed and stored is in [slack-gateway.md](slack-gateway.md).
 the gateway on for that company with `python3 -m setup cell set-slack --company <slug> on` ([cell.md](cell.md#the-slack-gateway)),
 and it stays on through updates. Until then the Slack card says the tokens are saved and the service is not running.
 
-Within a minute the Slack card on Tools and on the Health page (Settings > General > Health > Details) say **Connected**. The first connection pins the workspace
+Within a minute the Slack card on Tools and on the Health page (Settings > Status > Health > Details) say **Connected**. The first connection pins the workspace
 the tokens belong to; to pin it in advance, set `SLACK_TEAM_ID` in `.env`. To change workspace, disconnect and
 paste the new tokens. Invite Tico to a channel with `/invite @Tico`.
 
@@ -111,7 +111,7 @@ at a time (`limit`, `cursor`; follow `next_cursor`).
 
 ## Troubleshooting
 
-| Tools card or the Health page (Settings > General > Health > Details) says | Do this |
+| Tools card or the Health page (Settings > Status > Health > Details) says | Do this |
 |---|---|
 | Tokens saved, waiting | The service is not running: `slack` is missing from `COMPOSE_PROFILES`, or run `docker compose logs slack`. |
 | `invalid_auth` | The bot token is wrong or was revoked; reinstall the app and paste the new token. |

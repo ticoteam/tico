@@ -48,7 +48,7 @@ Rules marked "proposed" in `references/rules.md` are not built yet: read your ow
 - **The rule is wrong for this line.** Fix the rule's pattern and its test case in the same pull request. Do not
   rewrite the line so the pattern misses it.
 - **Ruff.** Fix the finding. If the rule is wrong for this line, write `# noqa: CODE - <reason>` a reviewer can check.
-- **A model.** `python3 scripts/check_formal.py` failed (`docs/formal-verification.md`): fix the code or the model.
+- **A model.** `python3 scripts/check_formal.py` failed (`docs/dev/formal-verification.md`): fix the code or the model.
 
 ## Judgment calls
 

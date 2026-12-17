@@ -17,7 +17,7 @@ it through Tico's MCP. Each task shows who added it: you, another human, or a bo
 **Where are the built-in bots?**
 **Assistant** and **Agent Ops** have no rail entry. **Tico Assistant**, at the bottom of the sidebar (⌘J), opens your private
 Assistant DM from any page except the Assistant page and setup, even while the signed-out banner shows, and the Assistant hands Agent Ops what needs Agent Ops. At the top of that chat, **Tracking** counts the open tasks you asked for that someone else holds; open it for Needs you, Open and Back (what finished since you last opened it, up to 7 days). **Docs** has **Ask the Librarian** on the right (a button on a
-phone). The built-ins are managed in **Settings > Bots**; they stay out of the team chart and the goal owner list.
+phone). The built-ins are managed in **Settings > Agents**; they stay out of the team chart and the goal owner list.
 
 **What is on a bot's page?**
 Its name, the mark for the harness it runs on, up to three tool icons and its goal across the top, the Home below,
@@ -102,12 +102,12 @@ If Tico retries the upload, the line adds **trying again**.
 **How do I know my bot ran?**
 The thread goes *Saved — queued* → *Starting* → *Working* → the reply. When the bot marks
 a task done, it is under the archive button on **Tasks**, in **Done**, with the bot's note.
-Every run is under **Settings → History → Runs** (the owner also sees **Changes**, the bot settings history), and
+Every run is under **Settings → Status → History → Runs** (the owner also sees **Changes**, the bot settings history), and
 on the bot’s **History** tab. The end reason distinguishes a planned pause for a computer update or shared login,
 a run handed back before starting, a reported runner restart, and a lost heartbeat.
 
 **What did every bot do and ask?**
-**Settings → History → Log** is the audit log, newest first. It lists runs, task moves, asks and their answers, sends
+**Settings → Status → History → Log** is the audit log, newest first. It lists runs, task moves, asks and their answers, sends
 kept as drafts because the send switch was off, credential reveals, permission changes, and
 answers people gave bots (decisions). Filter by teammate, team (with the teams nested under it) or kind. The filters are
 in the address, so a filtered view can be shared; whoever opens it sees only the rows they may read. The owner and the
