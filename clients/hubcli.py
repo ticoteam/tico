@@ -1629,9 +1629,11 @@ def _github(sub, off):
     connections.add_commands(sub)  # `tico github`
 
 
-@_section("upgrade", "cloud", "subscription", "pipeline", "stage", "company", "requirement")
+@_section("pool", "upgrade", "cloud", "subscription", "pipeline", "stage", "company", "requirement")
 def _upkeep_and_pipelines(sub, off):
-    from clients.commands import computer_upkeep, pipelines as pipeline_commands
+    from clients.commands import computer_upkeep, pools, pipelines as pipeline_commands
+
+    cli_spec.add(sub, pools.CLI)
 
     cli_spec.add(sub, computer_upkeep.UPKEEP)  # tico upgrade, cloud, subscription: clients/commands/computer_upkeep.py
     cli_spec.add(sub, pipeline_commands.CLI)  # tico pipeline, stage, company, requirement: commands/pipelines.py

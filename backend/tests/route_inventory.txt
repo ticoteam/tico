@@ -42,6 +42,8 @@ DELETE /api/v2/page-history
 DELETE /api/v2/pages/{fid}/data/{collection}/{row_id}
 DELETE /api/v2/pages/{fid}/links
 DELETE /api/v2/pins/{pid}
+DELETE /api/v2/pools/{pool}
+DELETE /api/v2/pools/{pool}/members/{runner_id}
 DELETE /api/v2/postal/addresses/{address_id}/grants/{grantee_type}/{grantee_id}
 DELETE /api/v2/providers/gateway
 DELETE /api/v2/push/subscriptions
@@ -95,6 +97,7 @@ PATCH /api/v2/maintenance
 PATCH /api/v2/messages/{message_id}
 PATCH /api/v2/pages/{fid}
 PATCH /api/v2/pins/{pid}
+PATCH /api/v2/pools/{pool}
 PATCH /api/v2/release-schedule
 PATCH /api/v2/seats/{seat_id}
 PATCH /api/v2/skills/devices/{device_id}
@@ -483,6 +486,8 @@ POST /api/v2/pipelines/{pipeline_id}/notes
 POST /api/v2/pipelines/{pipeline_id}/retire
 POST /api/v2/pipelines/{pipeline_id}/stages/{stage_id}/preview
 POST /api/v2/places/{place}/order
+POST /api/v2/pools
+POST /api/v2/pools/{pool}/members
 POST /api/v2/postal/items/{item_id}/retry
 POST /api/v2/postal/orders
 POST /api/v2/preferences/{key}

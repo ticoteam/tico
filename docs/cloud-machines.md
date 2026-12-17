@@ -63,13 +63,15 @@ this.
   or `POST /api/v2/bots/{bot}/cloud-machine/replace` with an `Idempotency-Key`: it uses the same deletion, keeps size, Always on, Pause after and placement, and refuses while a turn is running (409).
   The next work makes a fresh machine; its first enrollment gets the company plan under the admin placement rule below.
   Explicit replacement of an own or shared machine resets its retry budget even while old ids still await deletion.
-- **Several Bases.** A company runs 1 to 8 shared Bases. Base 1 is `_shared`; Base 2 and up are `_shared:2` and so
+- **Several Bases.** The default Pool accepts a count of 0 to 8 Tico machines (shared Bases). Base 1 is `_shared`; Base 2 and up are `_shared:2` and so
   on, each its own HQ machine named "Shared cloud machine 2" and so on, made with its first bot's work. A new Base starts
   with Base 1's size, Always on, Pause after and Grow storage, and a change to them changes every Base.
   - **How many.** By default Tico chooses (`auto`, with a floor of 1 Base). Owners and admins may fix the count
     (`bases` on `POST /api/v2/cloud-machines/shared`, `tico cloud set --bases 2`) or go back to auto with a floor
     (`bases_mode: "auto"` and `bases_min`, `tico cloud set --bases auto --min 2`; a count under the floor rises to it
-    now). `GET /api/v2/cloud-machines` shows `bases`, `bases_mode`, `bases_min`, `bases_max` (the most auto adds: what
+    now). The count and floor also accept zero (`tico cloud set --bases 0` or `tico pool set default --tico-machines auto --min 0`).
+    A zero count preserves the shared settings. It does not automatically migrate bots to your computers.
+    `GET /api/v2/cloud-machines` shows `bases`, `bases_mode`, `bases_min`, `bases_max` (the most auto adds: what
     HQ's CPU cap leaves after the company's own machines and one overflow machine, each Base at Base 1's size and at
     least 8 CPUs) and `bases_change`, the last change (`at`, `from`, `to`, `reason`: person, disk, disk_critical, load,
     quiet or create_failed; `by`). Each change is a

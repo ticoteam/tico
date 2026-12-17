@@ -1,0 +1,192 @@
+"""Pool migration, placement and compatibility with shared machines."""
+
+from importlib import import_module
+
+from backend import cloud_machines as CM
+from backend.tests.helpers.api import get, headers, post, ready, runner
+from backend.tests.helpers.cloud_machines import adopt, cloud, enroll_made, work
+
+
+def change(api, method, path, body=None, status=200, token="ana-test"):
+    response = api.request(method, "/api/v2/" + path, json=body, headers=headers(token))
+    assert response.status_code == status, response.text
+    return response.json()
+
+
+def test_backfill_only_shared_machines_and_bots(api):
+    migration = import_module("backend.migrations.20261217071708_compute_pools")
+    first, second, own, byo, revoked = [runner(api, label=str(i))["runner_id"] for i in range(5)]
+    with api.app.state.store.transaction() as c:
+        CM.ensure_shared(c)
+        CM.set_bases(c, 2)
+        CM.set_bases_policy(c, "fixed", 0)
+        CM.save(c, "_shared", runner_id=first, size="large", always_on=1, pause_minutes=45, grow_storage=0)
+        CM.save(c, "_shared:2", runner_id=second)
+        c.execute("UPDATE runners SET revoked_at='gone' WHERE id=?", (revoked,))
+        c.executemany(
+            "INSERT INTO cloud_machines(bot,placement,runner_id,changed_by,updated_at) VALUES(?,?,?,'test','now')",
+            [
+                ("ops", "shared", None),
+                ("assistant", "shared", None),
+                ("cpo", "own", own),
+                ("_burst:1", "shared", None),
+                ("_shared:3", "shared", revoked),
+            ],
+        )
+        migration.up(c)
+        migration.up(c)
+        assert {r[0] for r in c.execute("SELECT bot FROM cloud_machine_pools WHERE pool_id='default'")} == {
+            "_shared",
+            "_shared:2",
+            "_shared:3",
+            "_burst:1",
+        }
+        assert not c.execute("SELECT 1 FROM compute_pool_members WHERE runner_id IN (?,?)", (own, byo)).fetchone()
+    post(api, "pools/default/members", {"runner_id": revoked}, expected=404)
+    post(api, "pools/default/members", {"runner_id": own}, expected=409)
+    pool = get(api, "pools/default")
+    assert pool["bots"] == ["assistant", "ops"]
+    assert {m["runner_id"] for m in pool["members"]} == {first, second}
+    assert pool["tico_count"] == 2 and pool["byo_count"] == 0
+    assert (pool["tico_machines_mode"], pool["tico_machines_count"], pool["tico_machines_min"]) == ("fixed", 2, 0)
+    assert pool["always_on"] and pool["pause_minutes"] == 45 and not pool["grow_storage"]
+
+
+def test_pool_controls_and_access(api):
+    post(api, "pools", {"name": "No"}, token="cara-test", expected=403)
+    dev = post(api, "pools", {"name": "Dev Pool"}, token="ben-test")
+    assert dev["slug"] == "dev-pool"
+    post(api, "pools", {"name": "Dev Pool"}, expected=409)
+    post(api, "pools", {"name": "Default"})
+    page = get(api, "pools?limit=1")
+    assert page["next_offset"] == 1 and page["pools"][0]["is_default"]
+    assert get(api, "pools?offset=1")["pools"] == [dev]
+    change(api, "DELETE", "pools/default", status=409)
+    change(api, "PATCH", "pools/dev-pool", {"name": "No"}, 403, "cara-test")
+    change(api, "PATCH", "pools/dev-pool", {"tico_machines_count": 9}, 422)
+    changed = change(
+        api,
+        "PATCH",
+        "pools/" + dev["id"],
+        {"name": "Build", "burst_enabled": False, "tico_machines_mode": "auto", "tico_machines_min": 0},
+    )
+    assert changed["name"] == "Build" and not changed["burst_enabled"]
+    change(api, "DELETE", "pools/dev-pool")
+    get(api, "pools/dev-pool", expected=404)
+
+
+def test_pool_placement_drain_and_standalone(cloud):
+    api = cloud.api
+    post(api, "pools", {"name": "Default"})
+    adopt(cloud, "ops", "shared")
+    work(cloud, "ops")
+    enrolled = enroll_made(cloud, CM.SHARED)
+    ready(api, enrolled, ["ops"])
+    base = enrolled["runner_id"]
+    member = get(api, "pools/default")["members"][0]
+    assert member["runner_id"] == base
+    assert member["online"]
+    assert post(api, "pools/default/members", {"runner_id": base})["tier"] == 1
+    dev = post(api, "pools", {"name": "Dev"})
+    r = runner(api, label="Studio")
+    ready(api, r, [])
+    assert post(api, "pools/default/members", {"runner_id": "studio"})["tier"] == 0
+    post(api, "pools/dev/members", {"runner_id": r["runner_id"]}, expected=409)
+    post(api, "bots/cpo/place", {"pool": "default", "computer": "Studio"}, expected=400)
+    result = post(api, "bots/cpo/place", {"pool": "default"})
+    assert result["computer"] == "Studio" and result["placed"]
+    assert get(api, "pools/default")["bots"] == ["cpo"]
+    before = list(cloud.hq.calls)
+    assert change(api, "DELETE", "pools/default/members/Studio")["draining"]
+    assert post(api, "bots/cpo/place", {"computer": "Studio"})["already"]
+    assert not get(api, "pools/default")["bots"]
+    assert not change(api, "DELETE", "pools/default/members/Studio")["draining"]
+    assert cloud.hq.calls == before
+    post(api, "pools/dev/members", {"runner_id": "Studio"})
+    change(api, "DELETE", "pools/dev", status=409)
+    change(api, "DELETE", "pools/dev/members/Studio")
+    assert post(api, "bots/cpo/place", {"pool": dev["id"]})["waiting"]
+    change(api, "DELETE", "pools/dev", status=409)
+
+
+def test_enrollment_preserves_an_explicit_machine_pool(cloud):
+    api = cloud.api
+    post(api, "pools", {"name": "Default"})
+    dev = post(api, "pools", {"name": "Dev"})
+    adopt(cloud, "ops", "shared")
+    with cloud.store.transaction() as c:
+        c.execute("INSERT INTO cloud_machine_pools(bot,pool_id) VALUES(?,?)", (CM.SHARED, dev["id"]))
+    post(api, "cloud-machines/shared", {"bases": 1})
+    work(cloud, "ops")
+    rid = enroll_made(cloud, CM.SHARED)["runner_id"]
+    assert get(api, "pools/dev")["members"][0]["runner_id"] == rid
+    assert not get(api, "pools/default")["members"]
+    change(api, "DELETE", f"pools/dev/members/{rid}")
+    with cloud.store.read() as c:
+        assert not c.execute("SELECT 1 FROM cloud_machine_pools WHERE bot=?", (CM.SHARED,)).fetchone()
+
+
+def test_default_settings_both_directions(cloud):
+    api = cloud.api
+    post(api, "pools", {"name": "Default"})
+    post(api, "cloud-machines/shared", {"bases": 0, "bases_min": 0, "always_on": True, "pause_minutes": 15})
+    pool = get(api, "pools/default")
+    assert pool["tico_machines_count"] == pool["tico_machines_min"] == 0
+    assert pool["always_on"] and pool["pause_minutes"] == 15
+    change(
+        api,
+        "PATCH",
+        "pools/default",
+        {
+            "tico_machines_mode": "auto",
+            "tico_machines_count": 2,
+            "tico_machines_min": 0,
+            "grow_storage": False,
+            "always_on": False,
+            "pause_minutes": 30,
+            "tico_machines_size": "large",
+        },
+    )
+    shared = get(api, "cloud-machines")["shared"]
+    assert shared["bases"] == 2 and shared["bases_mode"] == "auto" and shared["bases_min"] == 0
+    assert not shared["grow_storage"] and not shared["always_on"] and shared["pause_minutes"] == 30
+    change(api, "PATCH", "pools/default", {"tico_machines_mode": "off"})
+    cloud.tick()
+    assert get(api, "cloud-machines")["shared"]["bases"] == 0
+    assert cloud.row(CM.SHARED)["pause_minutes"] == 30
+
+
+def test_cli_and_mcp_share_pool_arguments(cloud):
+    from backend.tests.helpers.automation_cli import Client
+    from backend.tests.helpers.mcp import call
+    from clients import cli_spec, hubcli
+
+    api = cloud.api
+    client = Client(api, "ana-test")
+
+    def cli(*argv):
+        args = hubcli.parser_for(argv).parse_args(argv)
+        return cli_spec.of(args).call(client, args)
+
+    pool = cli("pool", "create", "Dev")
+    assert cli("pool", "list")["pools"] == [pool]
+    updated = cli(
+        "pool", "set", "dev", "--tico-machines", "auto", "--min", "0", "--no-burst", "--always-on", "--no-grow-storage"
+    )
+    assert (
+        updated["tico_machines_min"] == 0
+        and updated["always_on"]
+        and not updated["grow_storage"]
+        and not updated["burst_enabled"]
+    )
+    r = runner(api, label="Test Studio")
+    ready(api, r, [])
+    cli("pool", "add", "dev", "Test Studio")
+    err, shown = call(api, "tico_pool_show", {"pool": "dev"})
+    assert not err and shown == cli("pool", "show", "dev")
+    cli("pool", "remove", "dev", "Test Studio")
+    assert cli("pool", "delete", "dev")["deleted"]
+    cli("pool", "create", "Default")
+    assert cli("cloud", "set", "--bases", "0", "--min", "0")["shared"]["bases"] == 0
+    assert cli("bot", "place", "cpo", "--pool", "default")["waiting"]
+    assert cli("bot", "place", "cpo", "--computer", "Test Studio")["placed"]

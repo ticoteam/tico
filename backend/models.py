@@ -1579,6 +1579,7 @@ class BotPlace(Contract):
     """Put a bot on a computer: the one named (its label or id), or the best one that takes it."""
 
     computer: str = Field(default="", max_length=200)
+    pool: str = Field(default="", max_length=100)
 
 
 class BotGoLive(Contract):

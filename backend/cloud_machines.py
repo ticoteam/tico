@@ -594,22 +594,22 @@ def base_label(key):
 
 
 def bases(c):
-    """How many shared Bases the company runs (BASES_KEY, 1 to BASES_MOST): 1 until a person or the
+    """How many shared Bases the company runs (BASES_KEY, 0 to BASES_MOST): 1 until a person or the
     autoscaler (cloud_machines_autoscale, on `auto`) chooses more."""
     found = c.execute("SELECT value FROM registry_metadata WHERE key=?", (BASES_KEY,)).fetchone()
     try:
         count = json.loads(found[0]) if found else 1
     except (ValueError, TypeError):
         count = 1
-    return count if type(count) is int and 1 <= count <= BASES_MOST else 1
+    return count if type(count) is int and 0 <= count <= BASES_MOST else 1
 
 
 def set_bases(c, count):
     """A person's choice of how many shared Bases the company runs. More: each new Base's row is made now, and its
     machine with its first bot's work. Fewer: the manager moves the highest Bases' bots onto the others, one idle bot
     at a time, then deletes each emptied Base (cloud_machines_bases.drain)."""
-    if type(count) is not int or not 1 <= count <= BASES_MOST:
-        raise Problem("validation", f"Bases takes a whole number from 1 to {BASES_MOST}", 422)
+    if type(count) is not int or not 0 <= count <= BASES_MOST:
+        raise Problem("validation", f"Bases takes a whole number from 0 to {BASES_MOST}", 422)
     _put(c, BASES_KEY, count)
     ensure_bases(c)
 
@@ -652,15 +652,15 @@ def bases_policy(c):
     floor = value.get("min")
     return {
         "mode": value["mode"] if value.get("mode") in BASES_MODES else "auto",
-        "min": floor if type(floor) is int and 1 <= floor <= BASES_MOST else 1,
+        "min": floor if type(floor) is int and 0 <= floor <= BASES_MOST else 1,
     }
 
 
 def set_bases_policy(c, mode, floor):
     if mode not in BASES_MODES:
         raise Problem("validation", "Bases mode is auto or fixed", 422)
-    if type(floor) is not int or not 1 <= floor <= BASES_MOST:
-        raise Problem("validation", f"The least number of Bases is a whole number from 1 to {BASES_MOST}", 422)
+    if type(floor) is not int or not 0 <= floor <= BASES_MOST:
+        raise Problem("validation", f"The least number of Bases is a whole number from 0 to {BASES_MOST}", 422)
     _put(c, BASES_POLICY_KEY, {"mode": mode, "min": floor})
 
 
@@ -796,7 +796,7 @@ def roomiest_base(c, keys=None, at=None):
     number."""
     from .cloud_machines_bases import base_load
 
-    keys = list(keys or base_keys(bases(c)))
+    keys = list(keys or base_keys(bases(c)) or [SHARED])
     if len(keys) == 1:
         return keys[0]
     at = now() if at is None else at
@@ -1630,6 +1630,15 @@ def enrolled(c, execution, runner_id, key):
             if source and source != runner_id:
                 performance.carry_over(c, source, runner_id)
     save(c, key, runner_id=runner_id, enroll_by=0, enroll_fails=0)
+    if shared_key(key):
+        from . import hubdb_pools
+
+        mapping = c.execute("SELECT pool_id FROM cloud_machine_pools WHERE bot=?", (key,)).fetchone()
+        pid = mapping["pool_id"] if mapping else "default"
+        if c.execute("SELECT 1 FROM compute_pools WHERE id=?", (pid,)).fetchone():
+            if old and old != runner_id:
+                c.execute("DELETE FROM compute_pool_members WHERE runner_id=? AND tier=1", (old,))
+            hubdb_pools.add(c, pid, runner_id, H.TICO_ACTOR)
     checked_in(c, runner_id)
     H.event(c, H.TICO_ACTOR, "cloud_machine.enrolled", key, {"runner": runner_id})
     if gone:
@@ -2526,9 +2535,9 @@ class SharedChange(BaseModel):
     always_on: bool | None = None
     pause_minutes: int | None = None
     grow_storage: bool | None = None
-    bases: int | None = Field(None, ge=1, le=BASES_MOST)
+    bases: int | None = Field(None, ge=0, le=BASES_MOST)
     bases_mode: Literal["auto", "fixed"] | None = None
-    bases_min: int | None = Field(None, ge=1, le=BASES_MOST)
+    bases_min: int | None = Field(None, ge=0, le=BASES_MOST)
 
 
 class Empty(BaseModel):
@@ -2751,12 +2760,14 @@ def cloud_machine_sizes(request: Request, deps: Injected):
         }
 
 
-@router.post("/api/v2/cloud-machines/shared")
+@router.post(
+    "/api/v2/cloud-machines/shared", **api_v2("Computers", "setSharedMachines", "Set default Pool Tico machines")
+)
 def cloud_machine_shared_set(request: Request, body: SharedChange, deps: Injected):
     """The shared cloud machines' `size` (a running one restarts at it once its turns finish), `always_on`,
     `pause_minutes` (5 to 1440), `grow_storage` (the company's: also each own machine's until its bot chooses) and how
-    many shared Bases the company runs: `bases` (1 to 8) alone fixes the count; `bases_mode` auto lets Tico add and
-    remove Bases, never below `bases_min` (1 to 8), and fixed keeps today's count. Owners and admins only."""
+    many shared Bases the company runs: `bases` (0 to 8) alone fixes the count; `bases_mode` auto lets Tico add and
+    remove Bases, never below `bases_min` (0 to 8), and fixed keeps today's count. Owners and admins only."""
     auth, mutate, settings = deps.auth, deps.mutate, deps.settings
     who = request.state.identity
     auth.domain(who)
@@ -2764,21 +2775,22 @@ def cloud_machine_shared_set(request: Request, body: SharedChange, deps: Injecte
     def run(c):
         if not offered(c, settings):
             raise Problem("not_cloud", "Cloud machines are for Tico Cloud companies", 409)
-        return {
-            "shared": change_shared(
-                c,
-                auth,
-                who,
-                body.size,
-                body.always_on,
-                body.pause_minutes,
-                body.grow_storage,
-                body.bases,
-                body.bases_mode,
-                body.bases_min,
-            ),
-            **note_field(c, body.size),
-        }
+        from . import hubdb_pools
+
+        shared = change_shared(
+            c,
+            auth,
+            who,
+            body.size,
+            body.always_on,
+            body.pause_minutes,
+            body.grow_storage,
+            body.bases,
+            body.bases_mode,
+            body.bases_min,
+        )
+        hubdb_pools.sync_default(c)
+        return {"shared": shared, **note_field(c, body.size)}
 
     return mutate(request, body, run)
 

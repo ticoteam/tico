@@ -172,6 +172,21 @@ def test_task_session_upload_policy():
     assert route_policy.support_allowed("full", "POST", path)[0] is True
 
 
+def test_pool_writes_require_confirmation_and_full_support_access():
+    for method, path in (
+        ("POST", "/api/v2/pools"),
+        ("PATCH", "/api/v2/pools/dev"),
+        ("DELETE", "/api/v2/pools/dev"),
+        ("POST", "/api/v2/pools/dev/members"),
+        ("DELETE", "/api/v2/pools/dev/members/studio"),
+    ):
+        assert assistant.allowed(method, path, {}) == "card"
+        assert assistant.valid_operation(method, path, proposer="botops")
+        assert route_policy.agent_ops_classify(method, path) is None
+        assert not route_policy.support_allowed("app", method, path)[0]
+        assert route_policy.support_allowed("full", method, path)[0]
+
+
 def test_settings_catalog_zero_drift_with_route_policy():
     """Every non-browser, non-upload Settings catalog entry names a live route and aligns with Confirm-card gates."""
     templates = [(line.split(" ", 1)[0], _template_regex(line.split(" ", 1)[1])) for line in _inventory()]

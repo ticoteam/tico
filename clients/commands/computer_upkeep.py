@@ -197,7 +197,7 @@ def pool_line(pool):
 
 @tool(
     "tico_cloud_show",
-    "The company's cloud machines (Tico Cloud): a one-line `summary` of the shared cloud compute (Automatic or Fixed N, "
+    "The default Pool's Tico machines: a one-line `summary` of the shared cloud compute (Automatic or Fixed N, "
     "healthy or what needs a look, bots working, Bases and overflow running), the shared machine's size, state, Always "
     "on, Pause after, Grow storage, this month's cost and starts, the computer it is and the bots set to run there, its "
     "`pool` (each Base's state, free disk and bots, the overflow running and the last change of the count and why); the "
@@ -237,10 +237,10 @@ def cloud_show(api, args):
 
 @tool(
     "tico_cloud_set",
-    "Change the shared cloud machines (the Owner or an admin; it spends the company's credit): their `size` (a running "
+    "Change the default Pool's Tico machines (the Owner or an admin; it spends the company's credit): their `size` (a running "
     "machine restarts at it once its turns finish), `always_on`, `pause_minutes` (5 to 1440 idle minutes before it "
     "pauses), `grow_storage`, and how many shared Bases the company runs: `bases` auto (the default: Tico adds a Base "
-    "when they are full or busy every day and removes one after a quiet week, never below `min`) or a fixed 1 to 8 (a new "
+    "when they are full or busy every day and removes one after a quiet week, never below `min`) or a fixed 0 to 8 (a new "
     "bot goes on the one with the most room and least load; fewer moves idle bots off the highest and deletes it once "
     "empty). Left out: unchanged. "
     "Large is the size Tico recommends: XLarge costs about as much as three Large machines, so for more room add a "
@@ -258,15 +258,15 @@ def cloud_show(api, args):
         "grow_storage": {"type": "boolean", "description": "Move to the next size with more disk when nearly full"},
         "bases": {
             "type": ["integer", "string"],
-            "minimum": 1,
+            "minimum": 0,
             "maximum": 8,
-            "description": "auto (Tico chooses), or a fixed number of shared Bases, 1-8",
+            "description": "auto (Tico chooses), or a fixed number of shared Bases, 0-8",
         },
         "min": {
             "type": "integer",
-            "minimum": 1,
+            "minimum": 0,
             "maximum": 8,
-            "description": "The fewest shared Bases Tico keeps on auto, 1-8",
+            "description": "The fewest shared Bases Tico keeps on auto, 0-8",
         },
     },
     writes=True,
@@ -280,7 +280,7 @@ def cloud_set(api, args):
         try:
             body["bases"] = int(bases)
         except ValueError:
-            raise ValueError(f"--bases takes auto or a number from 1 to 8, not {bases!r}") from None
+            raise ValueError(f"--bases takes auto or a number from 0 to 8, not {bases!r}") from None
     if args.get("min") is not None:
         body["bases_min"] = args["min"]
     if not body:
@@ -420,7 +420,7 @@ UPKEEP = (
         "update to a release, self-hosted; running turns resume after",
         example="tico upgrade start 0.6.0",
     ),
-    Group("cloud", "the company's Tico Cloud machines"),
+    Group("cloud", "the default Pool's Tico machines"),
     Command(
         "cloud show",
         "the shared cloud compute in a line, its Bases and overflow, the sizes on offer and the caps",
