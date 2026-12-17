@@ -234,13 +234,18 @@ def base_busy(c: Connection, executor: "Execution", base: Any, job: Row) -> bool
 
 
 def base_saturated(at: float) -> bool:
-    """Whether, at its last look within BASE_WAIT_SEEN of `at`, some queued job had already waited BURST_WAIT on its
-    Base (`base_busy`): the pool pressure ledger's saturated minute (cloud_machines_pressure)."""
+    return bool(saturated_jobs(at))
+
+
+def saturated_jobs(at: float) -> set[str]:
+    """Jobs that waited BURST_WAIT at their most recent look within BASE_WAIT_SEEN."""
     from . import cloud_machines
 
     wait: float = cast(Any, cloud_machines).BURST_WAIT
     with _BASE_WAITS_LOCK:
-        return any(seen >= at - BASE_WAIT_SEEN and seen - since >= wait for since, seen in _BASE_WAITS.values())
+        return {
+            job for job, (since, seen) in _BASE_WAITS.items() if seen >= at - BASE_WAIT_SEEN and seen - since >= wait
+        }
 
 
 def stays_put(worktrees: bool = True) -> str:
@@ -267,25 +272,29 @@ def stays_put(worktrees: bool = True) -> str:
 
 
 def bases(c: Connection) -> list[Row]:
-    """Each shared Base's computer that has enrolled and is not revoked, Base 1 first (`cloud_machines.base_keys`)."""
+    """Enrolled homes with burst enabled, including the shared fleet before a Pool is configured."""
     from .cloud_machines import BASE_ROW
 
     return c.execute(
-        "SELECT r.* FROM cloud_machines m JOIN runners_with_state r ON r.id=m.runner_id AND r.revoked_at IS NULL "
-        f"WHERE {BASE_ROW} ORDER BY length(m.bot),m.bot"
+        f"""SELECT r.*,p.id AS pool_id,x.tier AS pool_tier FROM runners_with_state r
+        LEFT JOIN compute_pool_members x ON x.runner_id=r.id
+        LEFT JOIN compute_pools p ON p.id=x.pool_id
+        LEFT JOIN cloud_machines m ON m.runner_id=r.id
+        WHERE r.revoked_at IS NULL AND (
+          (p.burst_enabled=1 AND x.draining=0 AND (m.bot IS NULL OR {BASE_ROW}))
+          OR ({BASE_ROW} AND NOT EXISTS (SELECT 1 FROM compute_pools)))
+        ORDER BY length(m.bot),m.bot,r.id"""
     ).fetchall()
 
 
 def job_base(c: Connection, job: Row) -> Row | None:
-    """The shared Base computer queued `job`'s bot is assigned to, or None when it is on no Base's."""
-    from .cloud_machines import BASE_ROW
-
-    return c.execute(
-        "SELECT r.* FROM assignments a JOIN cloud_machines m ON m.runner_id=a.runner_id "
-        "JOIN runners_with_state r ON r.id=a.runner_id AND r.revoked_at IS NULL "
-        f"WHERE a.bot=? AND {BASE_ROW} LIMIT 1",
+    """A queued job can borrow only from its own Pool."""
+    home = c.execute(
+        """SELECT a.runner_id,b.pool_id FROM assignments a LEFT JOIN bot_pools b ON b.bot=a.bot
+        WHERE a.bot=?""",
         (job["bot_id"],),
     ).fetchone()
+    return next((r for r in bases(c) if home and r["id"] == home[0] and r["pool_id"] == home[1]), None)
 
 
 def candidate(
@@ -304,9 +313,19 @@ def candidate(
     """The queued turn pool computer `runner` would take off a busy Base, or None: each Base's bots in turn, Base 1
     first, each waiting on its own Base (`base_busy`)."""
     auth: Any = executor.auth  # pyright: ignore[reportUnknownMemberType] - Execution receives the server's auth service
-    if runner["owner_id"] != auth.owner_id(c):
+    if runner["owner_id"] != auth.owner_id(c) and not (
+        demand and company_paid and runner["id"] in {r["id"] for r in bases(c)}
+    ):
         return None
+    bound = c.execute(
+        "SELECT pool_id FROM cloud_machine_pools WHERE bot GLOB '_burst:[0-9]*' AND bot IN (SELECT bot FROM cloud_machines WHERE runner_id=?)",
+        (runner["id"],),
+    ).fetchone()
     for base in bases(c):
+        if bound and bound[0] != base["pool_id"] and not (company_paid and demand and not check_mismatch):
+            continue
+        if base["pool_tier"] == 0 and not runner_online.is_online(base["last_seen_at"]):
+            continue
         found = _candidate_on(
             c,
             executor,
@@ -347,12 +366,22 @@ def _candidate_on(
         for row in c.execute(
             f"""SELECT a.bot,a.runner_id,b.slug,{BS.CONFIG} AS config
         FROM assignments a
-        JOIN cloud_machines p ON p.bot=a.bot AND p.mode='cloud' AND p.placement='shared'
+        LEFT JOIN cloud_machines p ON p.bot=a.bot
+        LEFT JOIN bot_pools intent ON intent.bot=a.bot
         JOIN bots b ON b.id=a.bot AND b.state='active'
         JOIN bot_config bc ON bc.bot=a.bot {BS.JOIN}
         WHERE a.runner_id=? AND a.bot<>? AND (? IS NULL OR a.bot=?)
+          AND ((? IS NULL AND p.mode='cloud' AND p.placement='shared') OR intent.pool_id=?)
+          AND NOT EXISTS (SELECT 1 FROM cloud_machines own WHERE own.bot=a.bot AND own.mode='cloud' AND own.placement='own')
           AND {stays_put(worktrees=False)}""",
-            (base["id"], relationship_runs.BOT, job["bot_id"] if job else None, job["bot_id"] if job else None),
+            (
+                base["id"],
+                relationship_runs.BOT,
+                job["bot_id"] if job else None,
+                job["bot_id"] if job else None,
+                base["pool_id"],
+                base["pool_id"],
+            ),
         )
     }
     document: Row = _runner_readiness.local_sign_ins(readiness_document(runner["readiness"]))
@@ -496,6 +525,15 @@ def ready(runner: Any, entry: Row, config: Row | None = None) -> bool:
     runtime, harness = entry["runtime"], entry["harness"]
     if config is not None and (config.get("runtime"), resolve_harness(config)) != (runtime, harness):
         return False
+    if "burst_preparation" not in entry:
+        # A new home has no checkout until assignment. Check the tools now and any checkout it already has.
+        return tools_ready(document, runtime, harness) and (
+            not check.get("repository_present")
+            or (
+                check.get("configuration_valid") is True
+                and (check.get("runtime"), check.get("harness")) == (runtime, harness)
+            )
+        )
     checkout = entry["config"]
     return (
         check.get("burst_preparation") == entry["burst_preparation"]
@@ -536,6 +574,13 @@ def move(c: Connection, entry: Row, generation: int) -> bool:
     c.execute(
         "INSERT INTO burst_guests(bot,runner_id,generation,base_runner) VALUES(?,?,?,?)",
         (bot, runner, generation, base),
+    )
+    # An existing unbound overflow machine belongs to the first Pool that borrows it.
+    c.execute(
+        """INSERT OR IGNORE INTO cloud_machine_pools(bot,pool_id)
+        SELECT m.bot,p.pool_id FROM cloud_machines m JOIN bot_pools p ON p.bot=?
+        WHERE m.runner_id=? AND m.bot GLOB '_burst:[0-9]*'""",
+        (bot, runner),
     )
     changed(c, bot, runner, generation)
     return True
@@ -779,8 +824,8 @@ def homed_on(c: Connection, runner_id: str) -> list[str]:
     return [
         str(row[0])
         for row in c.execute(
-            "SELECT g.bot FROM burst_guests g LEFT JOIN cloud_machines p ON p.bot=g.bot WHERE g.base_runner=? OR EXISTS "
-            "(SELECT 1 FROM cloud_machines m WHERE m.bot=coalesce(p.base,'_shared') AND m.runner_id=?) ORDER BY g.bot",
+            "SELECT g.bot FROM burst_guests g LEFT JOIN cloud_machines p ON p.bot=g.bot WHERE g.base_runner=? OR (p.mode='cloud' AND p.placement='shared' AND EXISTS "
+            "(SELECT 1 FROM cloud_machines m WHERE m.bot=coalesce(p.base,'_shared') AND m.runner_id=?)) ORDER BY g.bot",
             (runner_id, runner_id),
         )
     ]
@@ -841,7 +886,7 @@ def return_guests(c: Connection, runner: str) -> bool:
         -- Its shared Base (`base`, NULL for Base 1). One being deleted is no home (an HQ refusal can leave the intent
         -- with its computer still enrolled): treat it as no shared machine, so the fallbacks below apply.
         LEFT JOIN cloud_machines p ON p.bot=g.bot
-        LEFT JOIN cloud_machines m ON m.bot=coalesce(p.base,'_shared')
+        LEFT JOIN cloud_machines m ON m.bot=coalesce(p.base,'_shared') AND p.mode='cloud' AND p.placement='shared'
                                   AND NOT EXISTS (SELECT 1 FROM cloud_machine_deletions d WHERE d.machine_id=m.machine_id)
         LEFT JOIN runners shared ON shared.id=m.runner_id AND m.state NOT IN ('deleted','failed')
                                 AND shared.revoked_at IS NULL AND shared.id<>g.runner_id

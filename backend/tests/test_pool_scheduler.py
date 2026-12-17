@@ -1,0 +1,320 @@
+"""Named Pool scheduling with real assignments, a fake clock and no external machines."""
+
+from backend import cloud_machines as CM, cloud_machines_bases as bases, cloud_machines_pressure as pressure
+from backend import compute_pool, hubdb_pools as pools, placement, pool_scheduler as scheduler, providers
+from backend.store import H, encode
+from backend.tests.helpers.api import assign, claim, get, post, put, runner
+from backend.tests.helpers.cloud_machines import cloud, work
+from backend.tests.helpers.cloud_machines_shared import base_computer, balance
+from backend.tests.helpers.model_subscriptions import on
+from backend.tests.helpers.compute_pool import heartbeat, machine, prepare, saturate_base, SWITCH, PREP
+
+
+def pool(api, name="Production", **fields):
+    with api.app.state.store.transaction() as c:
+        pid = pools.create(c, name, None)["id"]
+        if fields:
+            pools.update(c, pid, fields)
+        return pid
+
+
+def report(api, r, free, *bots, installed=True):
+    tools = {name: {"installed": installed} for name in ("fake", "pi", "codex", "claude", "claude-code")}
+    doc = dict(
+        schema_version=1,
+        isolated=True,
+        harnesses=tools,
+        runtimes=tools,
+        disk=dict(total_bytes=100 * 1024**3, free_bytes=free * 1024**3),
+        bots={bot: {"published": True} for bot in bots},
+    )
+    with api.app.state.store.transaction() as c:
+        c.execute(
+            "UPDATE runner_states SET readiness=?,last_seen_at=? WHERE runner_id=?",
+            (encode(doc), H.now(), r["runner_id"]),
+        )
+
+
+def add(api, pid, free=70, paid=None):
+    r = paid or runner(api, label="BYO")
+    heartbeat(api, r, bots={})
+    report(api, r, free)
+    with api.app.state.store.transaction() as c:
+        pools.add(c, pid, r["runner_id"], "human:ana")
+    return r
+
+
+def host(api, pid, r, *bots):
+    for bot in bots:
+        assign(api, r, bot)
+        with api.app.state.store.transaction() as c:
+            pools.set_bot(c, bot, pid, "human:ana")
+
+
+def where(api, bot="ops"):
+    with api.app.state.store.read() as c:
+        return c.execute("SELECT runner_id FROM assignments WHERE bot=?", (bot,)).fetchone()[0]
+
+
+def away(api, r, seconds):
+    with api.app.state.store.transaction() as c:
+        c.execute(
+            "UPDATE runner_states SET last_seen_at=? WHERE runner_id=?",
+            (H.shift(H.now(), seconds=-seconds), r["runner_id"]),
+        )
+
+
+def sleeping(cloud, pid):
+    r = add(cloud.api, pid, paid=base_computer(cloud, CM.SHARED, 75, hq=True))
+    away(cloud.api, r, 900)
+    with cloud.store.transaction() as c:
+        CM.save(c, CM.SHARED, state="stopped")
+    cloud.hq.machines["m-_shared"]["state"] = "stopped"
+    return r
+
+
+def test_byo_first_and_wakeable_fallback(cloud):
+    api = cloud.api
+    pid = pool(api)
+    byo = add(api, pid)
+    paid = sleeping(cloud, pid)
+    assert post(api, "bots/ops/place", {"pool": pid})["computer"] == "BYO"
+    assert where(api) == byo["runner_id"]
+    report(api, byo, 5)
+    with cloud.store.transaction() as c:
+        pools.set_bot(c, "finance", pid, "human:ana")
+        assert placement.auto_place(c, cloud.execution, "finance")["runner_id"] == paid["runner_id"]
+    report(api, byo, 70, installed=False)
+    with cloud.store.read() as c:
+        assert [m["id"] for m in scheduler.options(c, pid, "ops")] == [paid["runner_id"]]
+    report(api, byo, 70)
+    with cloud.store.transaction() as c:
+        pools.remove(c, pid, byo["runner_id"])
+        assert scheduler.options(c, pid, "ops")[0]["id"] == paid["runner_id"]
+
+
+def test_offline_only_evacuates_published_claimable_work(cloud):
+    api = cloud.api
+    pid = pool(api)
+    byo = add(api, pid)
+    paid = sleeping(cloud, pid)
+    host(api, pid, byo, "ops", "finance")
+    report(api, byo, 75, "ops")
+    work(cloud, "ops")
+    work(cloud, "finance")
+    with cloud.store.transaction() as c:
+        c.execute(
+            """UPDATE runner_states SET readiness=json_set(readiness,'$.bots.finance.published',json('false'))
+            WHERE runner_id=?""",
+            (byo["runner_id"],),
+        )
+    away(api, byo, 590)
+    balance(cloud)
+    assert where(api) == byo["runner_id"]
+    away(api, byo, 610)
+    balance(cloud)
+    assert where(api) == paid["runner_id"]
+    assert where(api, "finance") == byo["runner_id"]
+    cloud.tick()
+    assert "start" in cloud.hq.actions()
+
+
+def test_reclaim_paces_clones_and_skips_recent_moves(cloud):
+    api = cloud.api
+    pid = pool(api)
+    paid = add(api, pid, paid=base_computer(cloud, CM.SHARED, 70))
+    byo = add(api, pid)
+    host(api, pid, paid, "ops", "finance", "cpo")
+    report(api, paid, 70, "ops", "finance", "cpo")
+    with cloud.store.transaction() as c:
+        bases.settle(c, "cpo", cloud.at[0])
+    balance(cloud)
+    assert where(api, "finance") == byo["runner_id"]
+    cloud.at[0] += 1799
+    balance(cloud)
+    assert where(api) == paid["runner_id"]
+    cloud.at[0] += 1
+    balance(cloud)
+    assert where(api) == byo["runner_id"]
+    assert where(api, "cpo") == paid["runner_id"]
+
+
+def test_drain_preserves_runner_and_standalone_bots(cloud):
+    api = cloud.api
+    pid = pool(api)
+    src = add(api, pid)
+    dst = add(api, pid, 40)
+    add(api, pool(api, "Dev"), 95)
+    host(api, pid, src, "ops")
+    assign(api, src, "finance")
+    report(api, src, 50, "ops", "finance")
+    with cloud.store.transaction() as c:
+        assert pools.remove(c, pid, src["runner_id"])["draining"]
+        assert not placement.candidates(c, cloud.execution.auth, "cpo")
+        bases.drain(c, cloud.execution, cloud.at[0])
+    balance(cloud)
+    assert where(api) == dst["runner_id"] and where(api, "finance") == src["runner_id"]
+    with cloud.store.read() as c:
+        assert not c.execute("SELECT 1 FROM compute_pool_members WHERE runner_id=?", (src["runner_id"],)).fetchone()
+        assert c.execute("SELECT revoked_at FROM runners WHERE id=?", (src["runner_id"],)).fetchone()[0] is None
+    assert "delete" not in cloud.hq.actions()
+
+
+def test_self_hosted_disk_and_gentle_moves(api):
+    pid = pool(api)
+    src = add(api, pid, 8)
+    dst = add(api, pid, 80)
+    host(api, pid, src, "ops", "finance")
+    report(api, src, 8, "ops", "finance")
+    manager = api.app.state.cloud_machines
+    with api.app.state.store.read() as c:
+        assert not CM.cloud_company(c, manager.settings)
+    manager.tick()
+    manager.tick()
+    assert where(api, "finance") == dst["runner_id"] and where(api) == src["runner_id"]
+    report(api, src, 28, "ops")
+    manager.looked.clear()
+    manager.tick()
+    assert where(api) == dst["runner_id"]
+    with api.app.state.store.read() as c:
+        assert pressure.since(c, pid) is not None and not CM.rows(c)
+
+
+def test_scale_to_zero_with_room_on_byo(cloud):
+    api = cloud.api
+    pid = pool(api, tico_machines_mode="auto", tico_machines_count=1)
+    paid = add(api, pid, 90, base_computer(cloud, CM.SHARED, 90))
+    byo = add(api, pid, 85)
+    host(api, pid, byo, "ops")
+    with cloud.store.transaction() as c:
+        pressure.begin(c, cloud.at[0] - 4 * 86400, pid)
+    balance(cloud)
+    with cloud.store.read() as c:
+        assert pools.find(c, pid)["tico_machines_count"] == 0
+        assert CM.row(c, CM.SHARED)["deleting"]
+        assert paid["runner_id"] != where(api)
+
+
+def test_scale_from_byo_only_respects_global_cpu_and_isolates_pressure(cloud):
+    api = cloud.api
+    with cloud.store.transaction() as c:
+        listed = CM._stored_json(c, CM.SIZES_KEY)
+        CM._put(c, CM.SIZES_KEY, {**listed, "caps": {"max_cpu": 16}})
+    pid = pool(api, tico_machines_mode="auto")
+    dev = pool(api, "Dev", tico_machines_mode="auto")
+    src = add(api, pid, 4)
+    host(api, pid, src, "ops")
+    report(api, src, 4, "ops")
+    balance(cloud)
+    cloud.at[0] += 3 * 3600
+    balance(cloud)
+    with cloud.store.transaction() as c:
+        assert pools.find(c, pid)["tico_machines_count"] == 1
+        assert CM.row(c, "ops")["base"] == scheduler.options(c, pid, "ops")[0]["key"]
+        pools.update(c, dev, {"tico_machines_min": 1})
+    balance(cloud)
+    with cloud.store.read() as c:
+        assert not scheduler.fleet(c, dev, cloud.at[0])
+
+
+def test_byo_burst_waits_for_capacity_and_returns_to_same_runner(api, monkeypatch):
+    store = api.app.state.store
+    pid = pool(api)
+    byo = add(api, pid)
+    machine(api, "_shared")
+    burst = machine(api, "_burst:1")
+    on(api, "ops", "codex", providers.recommended("openai", "codex"))
+    assign(api, byo, "ops")
+    heartbeat(api, byo)
+    with store.transaction() as c:
+        c.execute("UPDATE bot_config SET repo='acme/ops' WHERE bot='ops'")
+    put(api, SWITCH, {"enabled": True})
+    post(api, "chat/ops", {"text": "Work"})
+    assert get(api, PREP, token=burst["token"]) == []
+    with store.transaction() as c:
+        pools.set_bot(c, "ops", pid, "human:ana")
+        pools.update(c, pid, {"burst_enabled": 0})
+    assert get(api, PREP, token=burst["token"]) == []
+    with store.transaction() as c:
+        pools.update(c, pid, {"burst_enabled": 1})
+    prepare(api, burst)
+    clock = [CM.now()]
+    monkeypatch.setattr(CM, "now", lambda: clock[0])
+    monkeypatch.setattr(compute_pool, "_BASE_WAITS", {})
+    assert claim(api, burst, "ops") is None
+    saturate_base(api, store, byo)
+    assert claim(api, burst, "ops") is None
+    clock[0] += CM.BURST_WAIT + 1
+    dev = pool(api, "Dev")
+    api.app.state.cloud_machines.pressure(clock[0])
+    with store.read() as c:
+        assert pressure.ledger(c, clock[0], pid)[0]["sat"] == 1
+        assert not pressure.ledger(c, clock[0], dev)
+    attempt = claim(api, burst, "ops")
+    assert attempt and where(api) == burst["runner_id"]
+    with store.read() as c:
+        assert compute_pool.homed_on(c, byo["runner_id"]) == ["ops"]
+        reading = pressure.reading(c, True, pid)
+        assert reading["peak"] == reading["ovf"] == 1
+        assert pressure.reading(c, False, dev)["ovf"] == 0
+    put(api, SWITCH, {"enabled": False})
+    post(api, f"attempts/{attempt['id']}/started", {"thread_id": "thread"}, token=burst["token"])
+    post(api, f"attempts/{attempt['id']}/complete", {"outcome": "completed", "last_seq": 0}, burst["token"])
+    assert where(api) == byo["runner_id"]
+
+
+def test_a_dedicated_machine_is_outside_the_scheduler_even_with_stale_intent(cloud):
+    from backend.tests.helpers.cloud_machines import own_computer
+
+    api = cloud.api
+    pid = pool(api)
+    add(api, pid)
+    own = own_computer(cloud)
+    report(api, own, 4, "ops")
+    with cloud.store.transaction() as c:
+        pools.set_bot(c, "ops", pid, "human:ana")
+        assert own["runner_id"] not in {r["id"] for r in compute_pool.bases(c)}
+        assert compute_pool.job_base(c, {"bot_id": "ops"}) is None
+    balance(cloud)
+    assert where(api) == own["runner_id"]
+    assert not cloud.row("ops")["deleting"]
+
+
+def test_drain_waits_for_left_behind_worktrees(cloud):
+    api = cloud.api
+    pid = pool(api)
+    src = add(api, pid)
+    dst = add(api, pid)
+    host(api, pid, src, "ops")
+    report(api, src, 60, "ops")
+    with cloud.store.transaction() as c:
+        task = H.task_create(c, "human:ana", "Work", "Keep checkout", "bot:ops")
+        link = H.new_id()
+        c.execute(
+            """INSERT INTO task_links(id,task_id,kind,url,created_at,state,added_by,computer_id,repo,branch,path,detail)
+            VALUES(?,?,'worktree','',?,'present','bot:ops',?,'Acme/product','tico/work','tasks/work',?)""",
+            (link, task["id"], H.now(), src["runner_id"], encode({"owner": "bot:ops", "checkout_state": "ready"})),
+        )
+        c.execute("UPDATE jobs SET state='canceled'")
+        pools.remove(c, pid, src["runner_id"])
+    balance(cloud)
+    assert where(api) == dst["runner_id"]
+    with cloud.store.transaction() as c:
+        assert pools.remove(c, pid, src["runner_id"])["draining"]
+        c.execute("UPDATE task_links SET state='removed' WHERE id=?", (link,))
+    balance(cloud)
+    with cloud.store.read() as c:
+        assert [m["runner_id"] for m in pools.members(c, pid)] == [dst["runner_id"]]
+
+
+def test_frozen_company_can_place_on_byo_but_cannot_wake_paid_machines(cloud):
+    from backend import cloud_access
+    from backend.tests.helpers.cloud_access import signals
+
+    api = cloud.api
+    pid = pool(api)
+    sleeping(cloud, pid)
+    byo = add(api, pid)
+    cloud_access.apply(cloud.store, cloud_access.parse(signals("frozen")))
+    with cloud.store.read() as c:
+        assert [m["id"] for m in scheduler.options(c, pid, "ops")] == [byo["runner_id"]]

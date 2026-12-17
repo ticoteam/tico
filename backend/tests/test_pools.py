@@ -89,7 +89,17 @@ def test_pool_placement_drain_and_standalone(cloud):
     assert post(api, "pools/default/members", {"runner_id": base})["tier"] == 1
     dev = post(api, "pools", {"name": "Dev"})
     r = runner(api, label="Studio")
-    ready(api, r, [])
+    tool = {"installed": True}
+    post(
+        api,
+        "runners/heartbeat",
+        {
+            "version": "test",
+            "platform": "test",
+            "readiness": {"schema_version": 1, "bots": {}, "runtimes": {"fake": tool}, "harnesses": {"fake": tool}},
+        },
+        token=r["token"],
+    )
     assert post(api, "pools/default/members", {"runner_id": "studio"})["tier"] == 0
     post(api, "pools/dev/members", {"runner_id": r["runner_id"]}, expected=409)
     post(api, "bots/cpo/place", {"pool": "default", "computer": "Studio"}, expected=400)

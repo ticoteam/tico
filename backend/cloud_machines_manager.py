@@ -111,11 +111,12 @@ class Manager:
 
         at = CM.now()
         with self.store.read() as c:
-            if not CM.cloud_company(c, self.settings):
-                return
-            hq = self.hq(c)
-            if hq is None:
-                return
+            hq = self.hq(c) if CM.cloud_company(c, self.settings) else None
+            pools = bool(c.execute("SELECT 1 FROM compute_pools").fetchone())
+        if hq is None:
+            if pools:
+                self.local_pools(at)
+            return
         if self.synced is None or at - self.synced >= CM.SYNC:
             try:
                 self.sync(hq, at)  # also how this server learns HQ makes machines at all
@@ -125,9 +126,13 @@ class Manager:
                 self.cleanup_deletions(hq, at)
         else:
             self.cleanup_deletions(hq, at)
+        with self.store.read() as c:
+            offered = CM.offered(c, self.settings)
+        if not offered:
+            if pools:
+                self.local_pools(at)
+            return
         with self.store.read_transaction() as c:
-            if not CM.offered(c, self.settings):
-                return
             keys = [r["bot"] for r in c.execute("SELECT bot FROM cloud_machines ORDER BY bot")]
             unshared = CM.SHARED not in keys and bool(CM.members(c))
             configured = CM.base_keys(CM.bases(c))
@@ -165,6 +170,17 @@ class Manager:
         except Exception:  # the ledger only observes: a failed reading never holds the machines
             CM.log.exception("Reading the cloud pool's pressure failed")
 
+    def local_pools(self, at: Any):
+        from . import cloud_machines_bases as bases
+
+        looks = self.base_looks(at)
+        with self.store.read_transaction() as c:
+            due = self.execution is not None and bases.wanted(c, at, looks, cloud=False)
+        if due:
+            with self.store.transaction() as c:
+                bases.balance(c, self.execution, at, looks, cloud=False)
+        self.pressure(at)
+
     def base_looks(self, at: Any):
         """The slower looks over the shared Bases due at `at` (cloud_machines_bases.LOOKS), each then taken: a look for
         a Base to add or a gentle move every UP_LOOK, for one to remove every DOWN_LOOK. Kept in memory, so a look that
@@ -187,14 +203,30 @@ class Manager:
             return
         self.pressure_minute = minute
         waiting = self.burst_waiting
-        saturated = CM.compute_pool.base_saturated(at) or bool(waiting and at - waiting[1] >= CM.BURST_WAIT)
         with self.store.read() as c:
-            now = pressure.reading(c, saturated)
-            if pressure.merged(pressure.ledger(c, at), now, at) is None and pressure.since(c) is not None:
-                return
-        with self.store.transaction() as c:  # the first reading also records when the ledger began
-            pressure.begin(c, at)
-            pressure.record(c, now, at)
+            ids = [r[0] for r in c.execute("SELECT id FROM compute_pools")]
+            waits = CM.compute_pool.saturated_jobs(at)
+            if waiting and at - waiting[1] >= CM.BURST_WAIT:
+                waits.add(waiting[0][0])
+            saturated = {
+                r[0]
+                for job in waits
+                for r in c.execute(
+                    "SELECT b.pool_id FROM jobs j JOIN bot_pools b ON b.bot=j.bot_id WHERE j.id=?", (job,)
+                )
+            }
+            if ids:
+                saturated.update(pressure.queued_at_capacity(c, at))
+            pending = {}
+            for pid in ids or ["default"]:
+                now = pressure.reading(c, pid in saturated or (not ids and bool(waits)), pid)
+                if pressure.merged(pressure.ledger(c, at, pid), now, at) is not None or pressure.since(c, pid) is None:
+                    pending[pid] = now
+        if pending:
+            with self.store.transaction() as c:
+                for pid, now in pending.items():
+                    pressure.begin(c, at, pid)
+                    pressure.record(c, now, at, pid)
 
     def burst_base(self, c: Any):
         """The first shared Base's computer (Base 1 when it has one): the company's, for its owner and the readiness a
@@ -208,12 +240,14 @@ class Manager:
         or running with a free place for it. False means a pool computer may take the job's bot. A Base being deleted
         or out of credit has no slot."""
         CM = _CM()
-        from .models import Claim
-
         key = CM.base_of(c, base["id"])
         current = CM.row(c, key) if key else None
         if current is None:
-            return False
+            if not c.execute(
+                "SELECT 1 FROM compute_pool_members WHERE tier=0 AND runner_id=?", (base["id"],)
+            ).fetchone():
+                return False
+            return Manager.free_slot(c, execution, base, job)
         if current["deleting"] or CM.cloud_access.frozen(c) or current["problem"] == "out_of_credit":
             return False
         if (
@@ -229,10 +263,15 @@ class Manager:
         if current["state"] in CM.GOING:
             # The Base wake runs independently once the machine finishes parking.
             return current["problem"] not in ("stuck", "no_enroll")
-        people_only = CM.compute_pool.slot_admission(c, execution, base)
+        return current["state"] == "running" and Manager.free_slot(c, execution, base, job)
+
+    @staticmethod
+    def free_slot(c: Any, execution: Any, base: Any, job: Any) -> bool:
+        from .models import Claim
+
+        people_only = _CM().compute_pool.slot_admission(c, execution, base)
         return (
-            current["state"] == "running"
-            and people_only is not None
+            people_only is not None
             and execution._candidate(c, Claim(), base, job["id"], people_only, None, (), base["id"]) is not None
         )
 
@@ -254,7 +293,7 @@ class Manager:
         base = self.burst_base(c)
         if not base:
             return None, None
-        slot, offer = CM.compute_pool.preparation_slot(c, self.execution, base["owner_id"])
+        slot, offer = CM.compute_pool.preparation_slot(c, self.execution, self.execution.auth.owner_id(c))
         if slot:
             return offer, slot
         # Base and Burst boot from the same image. Use Burst readiness once a worker has confirmed its lease.
@@ -268,7 +307,7 @@ class Manager:
                     CM.json.loads(runner["capabilities"])
                 ):
                     images.append(runner)
-        for runner in images or [base]:
+        for runner in images or CM.compute_pool.bases(c):
             if job := CM.compute_pool.candidate(c, self.execution, runner, demand=True, company_paid=True):
                 return job, None if self.burst_base_slot(c, base, job, CM.now()) else ""
         return None, None
@@ -317,7 +356,7 @@ class Manager:
                 if hint:
                     base = self.burst_base(c)
                     current_slot, _ = (
-                        CM.compute_pool.preparation_slot(c, self.execution, base["owner_id"], job)
+                        CM.compute_pool.preparation_slot(c, self.execution, self.execution.auth.owner_id(c), job)
                         if base and CM.compute_pool.autoscale(c)
                         else (None, None)
                     )
@@ -376,7 +415,7 @@ class Manager:
                 not live
                 or (live["id"], live["attempt_id"], live["burst"]["generation"]) != waiting
                 or self.burst_base_slot(c, base, live, at)
-                or CM.compute_pool.preparation_slot(c, self.execution, base["owner_id"], live)[0]
+                or CM.compute_pool.preparation_slot(c, self.execution, self.execution.auth.owner_id(c), live)[0]
             ):
                 return
             reserved = self.reserve_burst(c, workers, live, at, self.inventory)
@@ -544,6 +583,11 @@ class Manager:
             code = self.reserve_create(c, CM.row(c, key), at)
             if code is None:
                 return None
+        c.execute(
+            """INSERT OR REPLACE INTO cloud_machine_pools(bot,pool_id)
+        SELECT ?,pool_id FROM bot_pools WHERE bot=?""",
+            (key, job["bot_id"]),
+        )
         CM.save(c, key, burst_launch_at=at, wake_key="burst-job:" + job["id"], ttl_s=None)
         CM.burst_backoff(c, at + CM.BURST_WAIT)
         return CM.row(c, key), action, code
@@ -784,6 +828,7 @@ class Manager:
         if intent["reason"] == "never_enrolled":
             CM.count_enrollment_failure(c, intent["bot"], intent["machine_id"])
         if intent["runner_id"]:
+            c.execute("DELETE FROM compute_pool_members WHERE tier=1 AND runner_id=?", (intent["runner_id"],))
             CM.mark_revoked(c, intent["runner_id"], execution=self.execution if CM.burst_key(intent["bot"]) else None)
         current = CM.row(c, intent["bot"])
         if current and current["machine_id"] == intent["machine_id"] and current["state"] != "deleted":
@@ -791,6 +836,8 @@ class Manager:
                 self.never_enrolled(current, c)
             else:
                 CM.deleted(c, current, CM.H.TICO_ACTOR, execution=self.execution)
+        if intent["reason"] == "base_removed" and current and current["machine_id"] == intent["machine_id"]:
+            c.execute("DELETE FROM cloud_machine_pools WHERE bot=?", (intent["bot"],))
         c.execute("DELETE FROM cloud_machine_deletions WHERE machine_id=?", (intent["machine_id"],))
 
     def reconcile_delete(self, hq: Any, machine_id: Any):

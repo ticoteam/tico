@@ -1,7 +1,7 @@
 """Computer, placement, runner, agent sync and attempt routes."""
 
 from . import area_hooks
-from . import built_on, hubdb_pools
+from . import built_on, hubdb_pools, pool_scheduler
 from . import cloud_machines
 from .channel_hooks import CLOSED_COMPLETION, VoicePhase, calls
 from . import runner_online
@@ -179,11 +179,7 @@ def placement(
         from . import cloud_machines
 
         if pool_id:
-            options = [
-                {"id": m["runner_id"], "label": m["label"]}
-                for m in hubdb_pools.members(c, pool_id)
-                if m["online"] and not m["draining"] and (not built or built["id"] == m["runner_id"])
-            ]
+            options = [m for m in pool_scheduler.options(c, pool_id, bot) if not built or built["id"] == m["id"]]
             if not options:
                 return {"bot": bot, "placed": False, "already": False, "waiting": True}
         else:
@@ -213,6 +209,13 @@ def placement(
         generation = current["generation"] if current else 0
         refusal = None
         for runner in options:
+            if not runner["id"]:
+                from .execution import stranded
+
+                if current and (blocked := stranded(c, settings, bot, current["runner_id"], None, verified_repository)):
+                    raise Problem("repository_unpublished", blocked, 409)
+                pool_scheduler.reserve(c, bot, runner["key"], who.actor)
+                return {"bot": bot, "placed": False, "already": False, "waiting": True}
             if current and current["runner_id"] == runner["id"]:
                 return {"bot": bot, "computer": runner["label"], "placed": False, "already": True}
             if risky(who) and closed_computer(c, who, bot, runner["id"]):
