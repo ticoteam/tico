@@ -1278,12 +1278,13 @@ def manual_list(request: Request):
 
 
 @router.get("/api/v2/docs/manual/{name}")
-def manual_page(request: Request, name: str):
+def manual_page(request: Request, name: str, section: str = Query(default="", max_length=300)):
+    """A manual page, or with `section` (a heading or its anchor) only that heading and what is under it."""
     docs = _services(request).docs
     docs.reader(request.state.identity)
-    page = manual.read(name)
+    page = manual.read(name, section or None)
     if not page:
-        raise Problem("not_found", "No such page in the Tico manual", 404)
+        raise Problem("not_found", "No such page or section in the Tico manual", 404)
     return {"doc": page}
 
 
