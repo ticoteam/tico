@@ -128,8 +128,13 @@ EMPTY = (
     "assignments",
     "assignment_pins",
     "burst_guests",  # an agent borrowed by a Burst worker: placement, like assignments
+    "bot_pools",
+    "compute_pool_members",
+    "cloud_machine_pools",
+    "compute_pools",
     "cloud_machines",
     "burst_launches",
+    "cloud_machine_providers",
     "cloud_machine_codes",
     "agent_pairings",
     "bot_sessions",
@@ -175,6 +180,10 @@ EMPTY = (
     "oauth_clients",
     "service_keys",
     "service_key_tasks",
+    # Booking pages call these with a service key and reach a host's real calendar, and a booking holds an outside
+    # person's address and the means to move it (availability.py): a copy starts with neither.
+    "availability_bookings",
+    "availability_endpoints",
     "owner_links",
     "setup_handoffs",
     # credentials

@@ -6,7 +6,11 @@
  {
   "kind": "turn_failed",
   "error": "Error 429, Message: Quota exhausted for gemini-4-neon., Status: RESOURCE_EXHAUSTED, Details: [map[@type:type.googleapis.com/google.rpc.ErrorInfo domain:googleapis.com metadata:map[quotaResetDelay:3600s quotaResetTimeStamp:2026-11-23T18:05:00Z] reason:QUOTA_EXHAUSTED]]",
-  "limit": true
+  "limit": true,
+  "class": "usage_limit",
+  "code": "api_error_429",
+  "capacity": false,
+  "retryable": true
  },
  {
   "kind": "status",

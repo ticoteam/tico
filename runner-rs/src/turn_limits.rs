@@ -361,6 +361,10 @@ fn detect() -> Result<Setup, Option<String>> {
     if !forced && !crate::cloud_machine::detected() {
         return Err(None);
     }
+    // A provider's sandbox is the limit on its own turns, and has no systemd to ask for another.
+    if !crate::sandbox::systemd_booted() {
+        return Err(forced.then(|| "systemd does not run this computer".into()));
+    }
     let runner_unit = std::env::var("TICO_SYSTEMD_UNIT").unwrap_or_default();
     if !runner_unit.ends_with(".service") || runner_unit.contains('/') {
         return Err(Some(

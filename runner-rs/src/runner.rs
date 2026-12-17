@@ -15,6 +15,7 @@ use crate::config::{machine_capacity, Config};
 use crate::events::{is_hub_down, Events, BACKUP_POLL_S, HEARTBEAT_LIVE_S};
 use crate::gitcred::{CredentialSocket, TokenCache};
 use crate::readiness;
+use crate::sandbox::Activity;
 use crate::state::{State, Unfinished};
 use crate::util::{log, mark, text_of};
 use crate::wire::{decode, ClaimAnswer, EventsAnswer, HeartbeatAnswer};
@@ -878,9 +879,38 @@ impl Runner {
                     .into_iter()
                     .map(|p| p.directory),
             );
+            let mut assigned_dirs: HashSet<String> = HashSet::new();
+            let mut record_bot = |key: &str, cfg: &Value| {
+                if key.is_empty() {
+                    return;
+                }
+                assigned_dirs.insert(format!("bot-{key}"));
+                assigned_dirs.insert(format!("emp-{key}"));
+                if let Some(name) = crate::sessions::local_path(&config, key, cfg)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                {
+                    assigned_dirs.insert(name.to_string());
+                }
+            };
+            // `candidates` excludes archived bots so their orphaned `.data` folders can be reclaimed.
+            for entry in &candidates {
+                let rid = text_of(&entry["runner_id"]);
+                if !rid.is_empty() && rid != self.config.runner_id() {
+                    continue;
+                }
+                let cfg = &entry["config"];
+                record_bot(&text_of(&entry["bot"]), cfg);
+                record_bot(&text_of(&entry["slug"]), cfg);
+            }
+            // Protect any bot currently running or leased here (including overflow visitors).
+            for bot in self.attempt_bots.lock().unwrap().values() {
+                record_bot(bot, &Value::Null);
+            }
             self.disk_clean.check(
                 &self.config.projects_dir(),
                 keep,
+                Some(assigned_dirs),
                 &self.client,
                 self.lanes.clone(),
                 self.worktrees.clone(),
@@ -1515,7 +1545,30 @@ impl Runner {
         }
     }
 
-    pub async fn run(self: Arc<Self>) {
+    /// What keeps a sandbox that sleeps when idle awake. `asked`: the hub answered this tick and the last claim found
+    /// nothing queued.
+    fn activity(&self, asked: bool, turns: bool, maintaining: bool) -> Activity {
+        if !asked
+            || turns
+            || self.has_unanswered_claim()
+            || self.perbot.watchers.busy()
+            || crate::afterwatch::watching()
+            || crate::follow::shared().is_some_and(|f| f.draining())
+        {
+            return Activity::Busy;
+        }
+        match crate::relays::activity() {
+            Activity::Idle
+                if maintaining || crate::follow::shared().is_some_and(|f| f.main_busy()) =>
+            {
+                Activity::Settling
+            }
+            other => other,
+        }
+    }
+
+    /// Runs until a stop, a restart or, where TICO_IDLE_EXIT_SECS is set, enough idle time: true for the last.
+    pub async fn run(self: Arc<Self>) -> bool {
         if let Err(e) = tokio::task::spawn_blocking(crate::turn_users::initialize)
             .await
             .unwrap_or_else(|e| Err(e.to_string()))
@@ -1561,6 +1614,8 @@ impl Runner {
         let mut maintenance: Option<JoinHandle<Result<(), ApiError>>> = None;
         let mut failures = 0u32;
         let mut paused_note = String::new();
+        let mut idle_exit = crate::sandbox::IdleExit::from_env();
+        let mut slept = false;
         while !self.stopping() {
             let delay = match self
                 .tick(&mut clock, &mut workers, &mut maintenance, &mut paused_note)
@@ -1608,6 +1663,18 @@ impl Runner {
                 log("Tico runner: no turn running; exiting so the supervisor starts the updated runner");
                 break;
             }
+            if idle_exit.enabled() && shutdown.is_none() && self.restart.lock().unwrap().is_none() {
+                let activity = self.activity(
+                    failures == 0 && clock.idle_claims > 0,
+                    !workers.is_empty(),
+                    maintenance.as_ref().is_some_and(|m| !m.is_finished()),
+                );
+                if idle_exit.due(Instant::now(), activity) {
+                    log("Tico runner: no work for TICO_IDLE_EXIT_SECS; exiting so this computer can sleep");
+                    slept = true;
+                    break;
+                }
+            }
             // The stream's word (a `work` event) wakes the loop at once instead of at the next quarter second, and a
             // release's catch-up pass is not left waiting behind a failing hub's longer retry.
             let wait = Duration::from_secs_f64(delay).min(
@@ -1635,6 +1702,7 @@ impl Runner {
         // Git the runner started for mirrors, checkouts and worktrees goes with it, credential helpers included.
         crate::gitrun::stop_all();
         self.worktrees.settle().await;
+        slept
     }
 
     async fn tick(

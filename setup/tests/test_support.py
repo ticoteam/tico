@@ -111,6 +111,39 @@ def test_home_folders_and_ssh_logins_lose_the_account_name():
     assert support.scrub("write to me@12.34.example.com") == "write to [email]"
 
 
+def test_the_install_folder_is_named_before_redaction_so_its_digits_are_not_a_secret(monkeypatch):
+    folder = "/Volumes/SSD2TB4X/orca/workspaces/acme/tico"
+    error = f'docker compose up failed in {folder}. See why: cd "{folder}" && docker compose logs'
+    monkeypatch.delenv("TICO_INSTALL_DIR", raising=False)
+    assert "[secret]" in support.scrub(error)  # what the diagnostics rules alone make of it
+    monkeypatch.setenv("TICO_INSTALL_DIR", folder + "/")
+    text = support.scrub(f"{error}; {folder}/compose.yaml; {folder}2/x")
+    assert text.startswith('docker compose up failed in [install dir]. See why: cd "[install dir]" && docker compose')
+    assert "[install dir]/compose.yaml" in text and "[install dir]2" not in text
+    # A folder under a home folder still loses the account name.
+    monkeypatch.setenv("TICO_INSTALL_DIR", "/home/ana/tico")
+    assert (
+        support.scrub("failed in /home/ana/tico and /home/ana/other")
+        == "failed in [install dir] and /home/[user]/other"
+    )
+
+
+def test_the_install_folder_matches_only_a_whole_path_and_keeps_a_secret_field_whole(monkeypatch, tmp_path):
+    monkeypatch.setenv("TICO_INSTALL_DIR", "/tmp")
+    assert support.scrub("in /tmp/x and /var/tmp/y") == "in [install dir]/x and /var/tmp/y"
+    monkeypatch.setenv("TICO_INSTALL_DIR", "/a")
+    assert support.scrub("see https://example.com/a/b") == "see https://[host]/a/b"
+    # The folder in a secret field's value must not end the value early and let the rest out.
+    monkeypatch.setenv("TICO_INSTALL_DIR", "/opt/tico")
+    assert support.scrub("api_key=foo /opt/tico bar=secret") == "api_key=[redacted]"
+    # A folder reached through a link is named by its real path too.
+    real = tmp_path / "real"
+    real.mkdir()
+    (tmp_path / "link").symlink_to(real)
+    monkeypatch.setenv("TICO_INSTALL_DIR", str(tmp_path / "link"))
+    assert support.scrub(f"{real.resolve()}/x and {tmp_path / 'link'}/y") == "[install dir]/x and [install dir]/y"
+
+
 @pytest.mark.parametrize("answer", ["", "n", "no"])
 def test_anything_but_yes_sends_nothing(tty, answer):
     io, post = AnswerIO([answer]), Post()

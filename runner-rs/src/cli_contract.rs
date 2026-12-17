@@ -788,6 +788,47 @@ fn antigravity_connect_shows_a_google_link_and_a_code_prompt() {
     let plan_home = home.0.join("plan");
     std::fs::create_dir(&plan_home).unwrap();
     let login = m.login.unwrap();
+
+    // Primary Connect path (`agy login --no-browser`) with isolated HOME: verify parse() reads its link & prompt and
+    // nothing is written before sign-in.
+    assert!(
+        !login.unified.is_empty(),
+        "antigravity.toml must define login.unified"
+    );
+    let unified_home = Home::with_env(&m.env);
+    let mut unified_screen =
+        Screen::start(&unified_home, &m.executable, &login.unified, login.terminal);
+    let unified_ready = unified_screen.wait(60, |raw| {
+        let (url, _, _, prompt) = parse(raw, "");
+        !url.is_empty() && prompt
+    });
+    let (unified_url, _, _, unified_prompt) = parse(&unified_screen.raw(), "");
+    assert!(
+        unified_ready,
+        "`agy login --no-browser` did not show a readable Google link and code prompt within 60 s (link: {}, prompt: {unified_prompt})",
+        !unified_url.is_empty()
+    );
+    assert!(
+        url::Url::parse(&unified_url)
+            .is_ok_and(|u| u.scheme() == "https" && u.host_str() == Some("accounts.google.com")),
+        "`agy login --no-browser` did not show an HTTPS link to Google's sign-in"
+    );
+    drop(unified_screen);
+    assert!(
+        !unified_home
+            .0
+            .join(".gemini")
+            .join(crate::model_subscriptions::AGY_UNIFIED_TOKEN)
+            .exists()
+            && !unified_home
+                .0
+                .join(".gemini")
+                .join(crate::model_subscriptions::AGY_TOKEN)
+                .exists(),
+        "Antigravity wrote a unified Connect token before sign-in"
+    );
+
+    // Fallback Connect path (`agy acp --login`) for older agy builds.
     let argv: Vec<String> = login
         .connect
         .iter()

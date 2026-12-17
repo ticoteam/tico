@@ -137,8 +137,11 @@ def _told_tasks(c, v, me, limit=TOLD_TASKS):
         deduped.append(r)
     if not deduped:
         return {}, capped
+    from . import task_privacy
+
     conv_rows = R._rows_by_id(c, list(seen_roots))
     T.prime_members(c, v, list(conv_rows), roots=list(conv_rows))
+    task_privacy.prime_rooms(c, list(conv_rows))
     readable_roots = {}
     for rid, crow in conv_rows.items():
         trow = T.thread_row(c, crow)
@@ -267,8 +270,9 @@ def _raisers(c, v, roots, opened, seen):
     thread_rail._readable_rows): never a message the reader already read, nor one they may not read. A bot alone raised
     it when none of those is a person's and the newest is that bot's; `when` is that message's time."""
     found = {rid: list(opened.get(rid, ())) for rid in roots}
+    need_sql = [rid for rid, raised in found.items() if not any(H.is_human(s) and s != v.actor for _, s, _ in raised)]
     rows = []
-    for part in H.chunks(list(found)):
+    for part in H.chunks(need_sql):
         unread_sql, args = T._subtree_unread_sql(c, v, part)
         rows += [
             dict(r)
@@ -311,11 +315,26 @@ def left_out(cards):
 
 def _finished_tasks(c, task_ids):
     """Task ids in `task_ids` that are finished (done or closed): their task threads never appear in Inbox."""
+    from . import read_cache
+
     ids = sorted({str(t) for t in task_ids if t})
     if not ids:
         return set()
     out = set()
-    for part in H.chunks(ids):
+    values = read_cache.cache(c)
+    missing = []
+    if values is not None:
+        for tid in ids:
+            key = ("one", H.TASK_SQL, (tid,))
+            if key in values:
+                row = values[key]
+                if row is not None and row["status"] in FINISHED_TASK_STATUSES:
+                    out.add(tid)
+            else:
+                missing.append(tid)
+    else:
+        missing = ids
+    for part in H.chunks(missing):
         for r in c.execute(
             f"SELECT tasks.id FROM tasks WHERE tasks.id IN (SELECT value FROM json_each(?)) "
             f"AND tasks.status IN ({_in(FINISHED_TASK_STATUSES)})",
@@ -327,11 +346,26 @@ def _finished_tasks(c, task_ids):
 
 def _task_owners(c, task_ids):
     """{task_id: owner_id} for `task_ids`: used to tell when a reader is not the task's active owner."""
+    from . import read_cache
+
     ids = sorted({str(t) for t in task_ids if t})
     if not ids:
         return {}
     out = {}
-    for part in H.chunks(ids):
+    values = read_cache.cache(c)
+    missing = []
+    if values is not None:
+        for tid in ids:
+            key = ("one", H.TASK_SQL, (tid,))
+            if key in values:
+                row = values[key]
+                if row is not None:
+                    out[tid] = str(row["owner_id"] or "")
+            else:
+                missing.append(tid)
+    else:
+        missing = ids
+    for part in H.chunks(missing):
         for r in c.execute(
             "SELECT id, owner_id FROM tasks WHERE id IN (SELECT value FROM json_each(?))",
             (json.dumps(part),),
@@ -715,8 +749,11 @@ def _unread_dms(c, v):
         "AND cv.closed_at IS NULL AND cv.archived_at IS NULL AND cv.last_unread_seq>f.last_read_seq",
         (me,),
     ).fetchall()
-    # Each DM's row and members are read together (threads.read_threads), not once per DM.
+    # Each DM's row, members and room provenance are read together, not once per DM.
+    from . import task_privacy
+
     rows, members = T.read_threads(c, v, [cv["id"] for cv in found])
+    task_privacy.prime_rooms(c, list(rows))
     out, seen = [], {}
     for cv in found:
         if not T.readable(c, v, rows[cv["id"]]):

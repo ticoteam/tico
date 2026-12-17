@@ -132,36 +132,36 @@ realtime: `@Tico` for a faster response, otherwise within the hour, if there are
   the author's kind and name. An edit (`message_changed`) replaces the stored text and marks the
   row edited; a deletion marks it deleted. Message automations on the channel hear these rows,
   and bots' `history` reads are answered from Slack.
-- **Read-only thread.** A channel bots read is linked to a Tico thread that only takes Slack in
-  (`slack_thread_links.read_only`, see [threads.md](threads.md)): a members thread named for the
-  channel, owned by the person who listed it, with the readers as members. Each message goes in as
-  its roster author through screening and the org rule check, like a two-way link's, and nothing
-  goes back to Slack: no copies of the thread, and no private note when a message is held. The
-  channel's members are not mapped, so someone who is not on the roster suspends nothing; their
-  messages are skipped. Only a definite answer from `users.info` (`user_not_found`, `user_not_visible`,
-  `account_inactive`) counts as not on the roster: a rate limit or no answer keeps the message queued and tries
-  again, up to five times with a growing wait, each logged as `slack.inbound.sender` with the link and event.
-  Another app's post (an alert, a deploy) is carried in by Tico under the app's name, a plain line that reaches
-  the readers; Tico's own posts never are. A two-way link still carries no app's post. Slack Connect is still
-  refused.
-- **Catch-up.** A read-only link remembers the newest Slack message it has read (`read_ts`). Once an hour, and
+- **Linked channel thread (two-way by default).** A connected channel is linked to a Tico thread
+  (`slack_thread_links`, see [threads.md](threads.md))—two-way (`read_only=0`) by default unless created with
+  `read_only=true`. Public channels become company threads so teammates can subscribe in Inbox Sources and reply
+  back to Slack (including in Slack threads / Tico sub-threads); private channels stay members threads with mapped
+  channel members and bot readers. Each roster member's message goes in as that person through screening and the org
+  rule check; other Slack apps' posts (alerts, deploys) and non-roster internal teammates' posts are carried in by
+  Tico under their Slack name; Tico's own posts are never echoed back. Slack Connect channels, guests, and users from
+  another workspace are still refused or suspended. Only a definite answer from `users.info` (`user_not_found`,
+  `user_not_visible`, `account_inactive`) skips an unknown sender: a rate limit or no answer keeps the message queued
+  and tries again, up to five times with a growing wait, each logged as `slack.inbound.sender` with the link and event.
+- **Catch-up.** Every active link remembers the newest Slack message it has read (`read_ts`). Once an hour, and
   right after the gateway reconnects, it reads the channel's history (replies included) from there and carries
   what the socket missed through the same queue; a message the thread already has is not carried twice. A
   failed read is logged (`slack.catch_up`) and starts from the same place next time.
-- **Replies.** A Slack thread reply goes into a sub-thread of the message it answers; the readers follow the
-  sub-thread at `digest` before the reply is written, so it is in their digest too.
+- **Replies.** A Slack thread reply goes into a sub-thread of the message it answers; replies in that sub-thread go
+  back to the matching Slack thread, and any bot readers follow the sub-thread at `digest` before the reply is
+  written, so it is in their digest too.
 - **Readers.** Each reader follows the thread at `digest`. The hourly bot digest
   (`thread_bot_digest`) wakes an active reader once with every thread it follows that has news,
   so an engineering bot's twenty alert channels are one run an hour, not twenty. A paused bot
   waits until it is back.
 
-Readers are named per channel in the Slack channel list, which lives in the database and is managed
-in the app (Tools > Slack channels, `tico slack channel add '#name' --reader cto`, or Agent Ops
-as the person who asked). Only an owner or an admin changes it, like turning posting off. Adding a reader to a
-channel with no link makes the read-only link; a channel already linked both ways keeps its link, and the reader
-follows that thread. Taking the last reader off, or the channel off the list, ends a read-only link. A channel may be
-listed by name alone: the gateway asks Slack for its id. Reading grants no posting right: a reader that wants to say
-something in the channel is bound by `post:` and the solicited-reply rule exactly as before.
+Connected channels and their readers live in the database and are managed in the app (Tools > Slack channels,
+`tico slack channel add '#name' --reader cto`, or Agent Ops as the person who asked). Only an owner or an admin
+changes it, like turning posting off or passing `--read-only`. Connecting a channel with no link makes a two-way
+channel thread by default; a channel already linked both ways keeps its link, and any added readers follow that
+thread. Removing the channel from the list ends a channel-managed link (a manually linked thread keeps its link);
+removing the last bot reader keeps a two-way channel active for humans (and ends an explicit read-only link). A
+channel may be listed by name alone: the gateway asks Slack for its id. Reading grants no posting right: a reader
+that wants to say something in the channel is bound by `post:` and the solicited-reply rule exactly as before.
 
 The gateway used to read these channels itself, once an hour, into a digest message per reader. The upgrade
 moves each channel's readers to a read-only link and follows (`20261117104315_slack_readers_to_links`). The link
@@ -251,7 +251,7 @@ the preview is sent again with the same link as text.
 | `slack_digests` | digest the old hourly pass wrote (read-only; nothing writes it) | |
 
 The owner can read safe columns of Slack outbound actions through internal guarded views backing `GET /api/v2/history`. See
-[Guarded SQL views](hub-sql.md).
+[Guarded SQL views](dev/hub-sql.md).
 
 ## Running it
 
@@ -303,11 +303,11 @@ FROM slack_events WHERE state NOT IN ('routed', 'recorded', 'denied') ORDER BY r
 SELECT id, state, attempts, next_attempt_at
 FROM outbound_actions WHERE channel='slack' AND state<>'done' ORDER BY created_at;
 
--- each read channel's link and readers
-SELECT l.channel_ref, l.channel_id, l.state, l.reason, f.actor
+-- each connected channel's link and readers
+SELECT l.channel_ref, l.channel_id, l.read_only, l.state, l.reason, f.actor
 FROM slack_thread_links l LEFT JOIN thread_followers f
   ON f.thread_id=l.thread_id AND f.following=1 AND f.notify='digest' AND f.actor LIKE 'bot:%'
-WHERE l.read_only=1 AND l.state<>'unlinked' ORDER BY l.channel_ref, f.actor;
+WHERE l.state<>'unlinked' ORDER BY l.channel_ref, f.actor;
 ```
 
 A read-only link that stays `requested` or is `refused` names why in `reason`; invite Tico to the channel, then

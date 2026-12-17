@@ -23,6 +23,7 @@ import {
   makeCopy,
   makePassword,
   moveAgent,
+  placeAgent,
   moveToTeam,
   newCredential,
   openBrowser,
@@ -264,6 +265,20 @@ export const profile = defineAction({
 });
 
 export const moveAgentWithFeedback = (slug: string, computer: string) => said("Couldn't move it", () => moveAgent(slug, computer));
+
+export const placeComputer = defineAction({
+  id: 'agents.place',
+  tico: false,
+  title: 'Place an agent in a Pool or on a computer',
+  kind: 'change',
+  input: z.union([
+    z.strictObject({ slug, computer: z.string().check(z.minLength(1), z.maxLength(200)) }),
+    z.strictObject({ slug, pool: z.string().check(z.minLength(1), z.maxLength(100)) }),
+  ]),
+  run: (_ctx, { slug, ...target }) => said("Couldn't place it", () => placeAgent(slug, target)),
+  did: (_, waiting) => waiting ? 'Waiting for an available computer' : 'Updated the agent’s computer',
+  target: ({ slug }) => onPage(slug),
+});
 
 export const moveComputer = defineAction({
   id: 'agents.move',

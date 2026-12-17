@@ -61,7 +61,7 @@ fallbacks. The new session gets the checkpoint and a bounded page of messages si
 the bot's own replies and the parent room when they share a session. A released routine can fork only a current thread
 on its computer. An exact continuation waits for the computer that saved it while that computer is registered. If the
 computer is retired and the saved thread is lost, the run goes to interrupted-work review.
-Every run records how its session began (`attempts.session_kind`, `attempts.session_why`, [hub sql](hub-sql.md)): resumed or new,
+Every run records how its session began (`attempts.session_kind`, `attempts.session_why`, [hub sql](dev/hub-sql.md)): resumed or new,
 with the reason (`none_saved`, `not_found`, `resume_failed`, `compact_failed`, `interrupted`, `fallback_side`). A new
 session other than the first also leaves a line in the run's diagnostics and in the task's history ("Started a new
 session: the old one wasn't on this computer"), and Health names a bot that lost its session more than twice in a day.
@@ -124,7 +124,7 @@ Every minute the never-stuck check asks, for each open task, what is missing, wh
 on it. A bot that stopped early gets 3 tries, then its manager bot, then a person
 ([When a bot stops early](tasks.md#when-a-bot-stops-early)). A task a timer stage rule catches is Late.
 
-Human messages still wake the bot as before ([details](hub-sql.md#what-woke-each-run-and-what-it-did)).
+Human messages still wake the bot as before ([details](dev/hub-sql.md#what-woke-each-run-and-what-it-did)).
 
 ## Task goals
 

@@ -42,9 +42,13 @@ def _CM() -> Any:
     return cloud_machines
 
 
-def _stored(c: Any) -> list[dict[str, int]]:
+def scoped(key: str, pid: str):
+    return key if pid == "default" else f"{key}:{pid}"
+
+
+def _stored(c: Any, pid: str = "default") -> list[dict[str, int]]:
     """The stored buckets, oldest first; anything unreadable is left out."""
-    found = c.execute("SELECT value FROM registry_metadata WHERE key=?", (KEY,)).fetchone()
+    found = c.execute("SELECT value FROM registry_metadata WHERE key=?", (scoped(KEY, pid),)).fetchone()
     try:
         raw = json.loads(found[0]) if found else []
     except (TypeError, ValueError):
@@ -59,15 +63,15 @@ def _stored(c: Any) -> list[dict[str, int]]:
     return [out[h] for h in sorted(out)]
 
 
-def ledger(c: Any, at: float | None = None) -> list[dict[str, int]]:
+def ledger(c: Any, at: float | None = None, pid: str = "default") -> list[dict[str, int]]:
     """The buckets of the last HOURS hours up to `at` (now), oldest first. An hour with no bucket had no pressure."""
     hour = int((_CM().now() if at is None else at) // 3600)
-    return [b for b in _stored(c) if hour - HOURS < b["h"] <= hour]
+    return [b for b in _stored(c, pid) if hour - HOURS < b["h"] <= hour]
 
 
-def since(c: Any) -> int | None:
+def since(c: Any, pid: str = "default") -> int | None:
     """The epoch hour the ledger began keeping readings, or None before its first."""
-    found = c.execute("SELECT value FROM registry_metadata WHERE key=?", (SINCE_KEY,)).fetchone()
+    found = c.execute("SELECT value FROM registry_metadata WHERE key=?", (scoped(SINCE_KEY, pid),)).fetchone()
     try:
         hour = json.loads(found[0]) if found else None
     except (TypeError, ValueError):
@@ -75,24 +79,58 @@ def since(c: Any) -> int | None:
     return hour if type(hour) is int and hour >= 0 else None
 
 
-def begin(c: Any, at: float) -> None:
+def begin(c: Any, at: float, pid: str = "default") -> None:
     """Record when the ledger began, once: its oldest bucket's hour, else `at`'s. Called in a write transaction."""
-    if since(c) is not None:
+    if since(c, pid) is not None:
         return
-    buckets = _stored(c)
+    buckets = _stored(c, pid)
     hour = min([int(at // 3600), *(b["h"] for b in buckets)])
-    _CM().put_meta(c, SINCE_KEY, json.dumps(hour))
+    _CM().put_meta(c, scoped(SINCE_KEY, pid), json.dumps(hour))
 
 
-def reading(c: Any, saturated: bool) -> dict[str, int]:
+def queued_at_capacity(c, at):
+    """A BYO-only Pool can have waiting work even when no overflow computer polls for it."""
+    from . import start_places
+    from .lifecycle import claim_message_sql
+
+    CM = _CM()
+    rows = c.execute(
+        f"""SELECT DISTINCT x.pool_id,r.id,r.capacity,r.turns_at_once
+        FROM jobs j JOIN messages m ON m.id=j.message_id JOIN bot_pools b ON b.bot=j.bot_id
+        JOIN assignments a ON a.bot=b.bot JOIN compute_pool_members x ON x.runner_id=a.runner_id AND x.pool_id=b.pool_id
+        JOIN runners_with_state r ON r.id=x.runner_id WHERE j.state='queued' AND j.held=0 AND j.created_at<=?
+        AND r.revoked_at IS NULL AND r.last_seen_at>? AND {claim_message_sql()}""",
+        (CM.stamp(at - CM.BURST_WAIT), CM.runner_online.cutoff()),
+    )
+    return {r["pool_id"] for r in rows if sum(start_places.held(c, r["id"]).values()) >= start_places.turn_limit(r)}
+
+
+def reading(c: Any, saturated: bool, pid: str = "default") -> dict[str, int]:
     """This minute's reading: `saturated` is whether a queued job has waited BURST_WAIT on its Base."""
     CM = _CM()
-    running = [r[0] for r in c.execute(OVERFLOW_SQL)]
+    running = [
+        r[0]
+        for r in c.execute(
+            OVERFLOW_SQL
+            + """
+        AND coalesce((SELECT pool_id FROM cloud_machine_pools p WHERE p.bot=cloud_machines.bot),'default')=?""",
+            (pid,),
+        )
+    ]
+    peak = c.execute(
+        """SELECT count(*) FROM attempts a JOIN bot_pools b ON b.bot=a.bot_id
+        WHERE b.pool_id=? AND a.state IN ('leased','running') AND (EXISTS
+        (SELECT 1 FROM compute_pool_members m WHERE m.runner_id=a.runner_id AND m.pool_id=b.pool_id)
+        OR EXISTS (SELECT 1 FROM burst_guests g WHERE g.bot=a.bot_id AND g.runner_id=a.runner_id))""",
+        (pid,),
+    ).fetchone()[0]
+    if pid == "default" and not c.execute("SELECT 1 FROM compute_pools").fetchone():
+        peak = c.execute(TURNS_SQL).fetchone()[0]
     return {
         "sat": int(saturated),
         "ovf": len(running),
         "ovb": sum(1 for runner_id in running if CM.burst_work(c, runner_id)),
-        "peak": c.execute(TURNS_SQL).fetchone()[0],
+        "peak": peak,
     }
 
 
@@ -115,10 +153,10 @@ def merged(buckets: list[dict[str, int]], now: dict[str, int], at: float) -> lis
     return kept[-HOURS:]
 
 
-def record(c: Any, now: dict[str, int], at: float) -> bool:
+def record(c: Any, now: dict[str, int], at: float, pid: str = "default") -> bool:
     """Add reading `now` to the ledger; whether that wrote. Called in a write transaction."""
-    changed = merged(_stored(c), now, at)
+    changed = merged(_stored(c, pid), now, at)
     if changed is None:
         return False
-    _CM().put_meta(c, KEY, json.dumps(changed, separators=(",", ":")))
+    _CM().put_meta(c, scoped(KEY, pid), json.dumps(changed, separators=(",", ":")))
     return True

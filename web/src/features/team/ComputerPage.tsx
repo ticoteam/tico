@@ -15,7 +15,7 @@ import { ModelPicker } from './ModelPicker';
 import { ConfirmDialog, Foot } from './parts';
 import { Screen, ScreenTools, type ScreenMode } from './Screen';
 import { SignIns } from './SignIns';
-import { agentsQuery, computersQuery, modelsQuery, performanceQuery, type AgentRow, type Computer } from './queries';
+import { agentsQuery, computersQuery, machineLabel, modelsQuery, performanceQuery, type AgentRow, type Computer } from './queries';
 
 const time = (d: Date) => fmtDate(d);
 const pct = (n: number | undefined) => (n === undefined || !Number.isFinite(n) ? '' : `${Math.round(n)}%`);
@@ -37,7 +37,7 @@ export function ComputerPage({ agent, actor, base, tab }: ComputerPageProps) {
   const restart = useAction('computers.restart');
   const [asking, setAsking] = useState(false);
   const [mode, setMode] = useState<ScreenMode>('view');
-  const title = c?.label ?? agent?.machine?.label ?? (agent?.cloud_machine?.shared ? 'Shared computer' : 'Computer');
+  const title = machineLabel(c?.label ?? agent?.machine?.label ?? (agent?.cloud_machine?.shared ? 'Tico machine' : 'Computer'));
   return (
     <RecordPage
       title={title}
@@ -64,7 +64,7 @@ export function ComputerPage({ agent, actor, base, tab }: ComputerPageProps) {
       ]}
       tabsAfter={tab === 'screen' && c && <ScreenTools c={c} mode={mode} onMode={setMode} />}
       state={c ? 'ready' : 'empty'}
-      empty={{ title: agent?.cloud_machine?.shared ? 'It runs on the shared computer' : 'Not on a computer yet' }}
+      empty={{ title: agent?.cloud_machine?.shared ? 'It runs on a Tico machine' : 'Not on a computer yet' }}
       sections={
         c && (
           <>
@@ -139,7 +139,7 @@ function Info({ c, onRestart }: { c: Computer; onRestart: () => void }) {
       <SignIns c={c} />
       <Section name="Computer">
         <Facts label="Computer">
-          <LabelValue label="Kind">{c.overflow ? 'Overflow' : c.cloud_machine ? 'Cloud machine' : 'Own computer'}</LabelValue>
+          <LabelValue label="Kind">{c.overflow ? 'Overflow' : c.cloud_machine ? 'Tico machine' : 'Your computer'}</LabelValue>
           {c.cloud_machine && !c.overflow && <LabelValue label="Shared">{c.cloud_machine.shared ? 'Yes' : 'No'}</LabelValue>}
           {c.cloud_machine?.size && <LabelValue label="Size">{c.cloud_machine.size}</LabelValue>}
           {c.platform && <LabelValue label="Platform">{c.platform}</LabelValue>}

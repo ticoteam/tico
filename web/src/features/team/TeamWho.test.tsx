@@ -61,6 +61,7 @@ function serve(reply: (url: string, method: string, body: unknown) => Reply | Pr
 }
 const ok = (body: unknown = {}): Reply => ({ status: 200, body });
 const fallback = (url: string): Reply => {
+  if (url.includes('/api/v2/pools')) return ok({ pools: [], next_offset: null });
   if (url.includes('/api/v2/groups')) return ok(groups);
   if (url.includes('/api/employees')) return ok(roster);
   if (url.includes('/api/runs')) return ok([]);
@@ -507,6 +508,28 @@ describe("An agent's Settings", () => {
     expect((await screen.findByText(new RegExp(TOKEN))).textContent).toContain(`--bot ana --token ${TOKEN}`);
     expect(screen.getByRole('button', { name: 'Copy token' })).toBeTruthy();
     expect(cached()).not.toContain(TOKEN);
+  });
+
+  it('places an agent in a Pool or back on a standalone computer using separate destinations', async () => {
+    const dev = { id: 'dev', name: 'Dev', bots: ['ana'], members: [{ runner_id: 'r1' }] };
+    queryClient.setQueryData(computersQuery.queryKey, [studio, annex(studio)]);
+    serve((url, method, body) => {
+      if (url.includes('/pools/dev')) return ok(dev);
+      if (url.includes('/pools')) return ok({ pools: [dev], next_offset: null });
+      if (url.endsWith('/operations')) return ok({ computers: [studio, annex(studio)] });
+      if (method === 'POST' && url.endsWith('/place')) {
+        dev.bots = 'computer' in (body as object) ? [] : ['ana'];
+        return ok({ placed: true });
+      }
+    });
+    show(<TeamWho who="ana" tab="settings" />, '/team/ana?tab=settings');
+    await screen.findByText('Pool · Dev (on Studio)');
+    const box = () => screen.getByRole('combobox', { name: 'Computer' });
+    await pick(box(), 'Annex');
+    await waitFor(() => expect(posted('/bots/ana/place')?.body).toEqual({ computer: 'r2' }));
+    await waitFor(() => expect(screen.queryByText('Pool · Dev (on Studio)')).toBeNull());
+    await pick(box(), 'Pool · Dev');
+    await waitFor(() => expect(sent.filter((s) => s.url.endsWith('/place')).at(-1)?.body).toEqual({ pool: 'dev' }));
   });
 
   it('shows its lines read-only to someone who may not manage it', async () => {
@@ -1224,11 +1247,11 @@ describe('Move agent, and Change model settings @s715', () => {
     expect(sent[0]?.body).toEqual({ compact_at: 400000, expected_revision: 3 });
   });
 
-  it('moves it to another computer the same way, on pick', async () => {
-    serve((url, method) => (method === 'POST' && url.includes('/transitions') ? ok({ id: 'tr2' }) : undefined));
+  it('places it directly on a standalone computer when there are no Pools', async () => {
+    serve((url, method) => (method === 'POST' && url.endsWith('/place') ? ok({ placed: true }) : undefined));
     show(<TeamWho who="ana" tab="settings" />, '/team/ana?tab=settings');
     await pick(await screen.findByRole('combobox', { name: 'Computer' }), 'Annex');
-    await waitFor(() => expect(posted('/bots/ana/transitions')?.body).toMatchObject({ kind: 'machine', runner_id: 'r2', expected_generation: 2, expected_revision: 3 }));
+    await waitFor(() => expect(posted('/bots/ana/place')?.body).toEqual({ computer: 'r2' }));
   });
 
   it('a move shows the agent on its new computer at once', async () => {

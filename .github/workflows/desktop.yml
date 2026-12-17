@@ -2,7 +2,8 @@
 # tag whose desktop/ changed calls it from release.yml, which adds the files to the published release; electron-builder
 # never publishes. The Tauri app (app/, app.yml) is built beside it until installed Tauri apps have moved over.
 # Mac signing and notarization happen only when their secrets exist (DESKTOP_MAC_CERT, DESKTOP_MAC_CERT_PASSWORD;
-# DESKTOP_NOTARY_KEY, DESKTOP_NOTARY_KEY_ID, DESKTOP_NOTARY_ISSUER); without them the app is unsigned, which runs but
+# DESKTOP_NOTARY_KEY, DESKTOP_NOTARY_KEY_ID, DESKTOP_NOTARY_ISSUER, falling back to IOS_ASC_KEY_P8, IOS_ASC_KEY_ID,
+# IOS_ASC_ISSUER_ID when the dedicated notary secrets are unset); without them the app is unsigned, which runs but
 # cannot install its own updates on a Mac. Windows is unsigned for now. See docs/releasing.md.
 name: Electron desktop app
 
@@ -52,7 +53,11 @@ jobs:
           NOTARY_KEY: ${{ secrets.DESKTOP_NOTARY_KEY }}
           NOTARY_KEY_ID: ${{ secrets.DESKTOP_NOTARY_KEY_ID }}
           NOTARY_ISSUER: ${{ secrets.DESKTOP_NOTARY_ISSUER }}
+          IOS_NOTARY_KEY: ${{ secrets.IOS_ASC_KEY_P8 }}
+          IOS_NOTARY_KEY_ID: ${{ secrets.IOS_ASC_KEY_ID }}
+          IOS_NOTARY_ISSUER: ${{ secrets.IOS_ASC_ISSUER_ID }}
         run: |
+          umask 077
           if [ -z "$CERT" ]; then
             echo "::warning::No DESKTOP_MAC_CERT: the Mac app is unsigned and cannot install its own updates."
             { echo "CSC_IDENTITY_AUTO_DISCOVERY=false"; echo "MAC_FLAGS=-c.mac.identity=null"; } >> "$GITHUB_ENV"
@@ -61,8 +66,13 @@ jobs:
           # electron-builder imports the certificate into a temporary keychain of its own.
           printf '%s' "$CERT" | base64 --decode > "$RUNNER_TEMP/desktop-cert.p12"
           { echo "CSC_LINK=$RUNNER_TEMP/desktop-cert.p12"; echo "CSC_KEY_PASSWORD=$CERT_PASSWORD"; echo "MAC_SIGNED=true"; } >> "$GITHUB_ENV"
+          if [ -z "$NOTARY_KEY" ] && [ -z "$NOTARY_KEY_ID" ] && [ -z "$NOTARY_ISSUER" ]; then
+            NOTARY_KEY="$IOS_NOTARY_KEY"
+            NOTARY_KEY_ID="$IOS_NOTARY_KEY_ID"
+            NOTARY_ISSUER="$IOS_NOTARY_ISSUER"
+          fi
           if [ -z "$NOTARY_KEY" ] || [ -z "$NOTARY_KEY_ID" ] || [ -z "$NOTARY_ISSUER" ]; then
-            echo "::warning::No DESKTOP_NOTARY_KEY, DESKTOP_NOTARY_KEY_ID and DESKTOP_NOTARY_ISSUER: the Mac app is signed but not notarized."
+            echo "::warning::No DESKTOP_NOTARY_* or IOS_ASC_* secrets: the Mac app is signed but not notarized."
             exit 0
           fi
           printf '%s\n' "$NOTARY_KEY" > "$RUNNER_TEMP/desktop-notary.p8"
@@ -93,6 +103,8 @@ jobs:
           codesign --verify --deep --strict "$app" >/dev/null 2>&1 || { echo '::error::Tico.app does not verify (codesign --verify --deep --strict).'; exit 1; }
           echo "codesign: Tico.app verifies"
           if [ "${MAC_NOTARIZED:-}" = true ]; then
+            xcrun stapler validate "$app" >/dev/null 2>&1 || { echo '::error::Notarization ticket is not stapled to Tico.app (xcrun stapler validate).'; exit 1; }
+            echo "stapler: Tico.app notarization ticket validates"
             spctl -a -vv "$app" >/dev/null 2>&1 || { echo '::error::Gatekeeper rejects Tico.app (spctl -a -vv).'; exit 1; }
             echo "spctl: Gatekeeper accepts Tico.app"
           fi

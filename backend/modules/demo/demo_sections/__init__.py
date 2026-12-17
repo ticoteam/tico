@@ -10,6 +10,7 @@ from . import (
     alerts,
     automations_learnings,
     budgets,
+    calendars,
     directory,
     finance,
     floor,
@@ -56,6 +57,7 @@ SECTIONS = (
     social,
     improve,
     monitor,
+    calendars,
 )
 
 

@@ -1,8 +1,23 @@
-# Cloud machines
+# Tico machines
 
-On Tico Cloud a bot can run on a cloud machine: a boat sandbox that Tico HQ starts, stops and deletes for the
+A **Tico machine** is a Boat sandbox that Tico HQ starts, stops and deletes for the
 server (`backend/cloud_machines.py` decides when; HQ talks to boat). This page is for whoever builds the machine
 image: how the base snapshot is made and refreshed, and how a new machine becomes a runner.
+
+## Pools and scaling
+
+In **Settings → Computers**, [create a Pool](computers.md#pools) for each group of machines that can
+share work. A Pool can combine your own enrolled computers with Tico machines. The default Pool holds
+the existing shared fleet. Dedicated Tico machines and temporary overflow machines stay out of the picker.
+
+Open a Pool’s **Settings** to set how many Tico machines it uses. **Off** leaves the Pool to your machines.
+**Fixed** sets a count from 0 to 8. **Automatic** sets a minimum from 0 to 8. A minimum of zero lets all
+Tico machines scale down while your machines remain in the Pool. For example,
+`tico pool set production --tico-machines auto --min 0` sets that policy for Production alone.
+**Always on** keeps provisioned machines awake when idle. **Burst overflow** controls temporary capacity
+separately. The default Pool shows active overflow machines and their visiting agents.
+
+## Machine status
 
 Machine status follows live runner contact: a runner seen within the normal online window shows **Running** when
 HQ's last machine record still says **Starting**. **Stopping**, **Stopped**, **Deleted** and **Failed** stay as recorded,
@@ -31,13 +46,13 @@ it again too.
 
 ## Shared or own
 
-A bot in cloud mode is either on the company's **shared** cloud machine (Base) or on its **own**. Every new bot starts
+A bot in cloud mode is either on the company's shared **Tico machine** (Base) or on its **own**. Every new bot starts
 on the shared one, Builders and the Video Owner included: Tico makes Base Large with **Always on** off (so it pauses after
 30 minutes idle instead of spending credit while idle; owners and admins can turn **Always on** on anytime with
 `tico cloud set --always-on` or the `tico_cloud_set` MCP tool), and when it is busy, heavy
 turns spill onto the company's Large overflow computers (see [Overflow computers](#overflow-computers)) instead of each
 bot keeping a machine of its own. That default is read once, when the bot first gets a cloud machine row; after that a
-person switches it in the bot editor ("Shared cloud machine" / "Own cloud machine" under Computer), and a bot already
+person can change placement under **Computer**, and a bot already
 set to its own machine keeps it. A bot on **Your Computer** (a laptop or a server of your own) is never moved by any of
 this.
 
@@ -63,28 +78,23 @@ this.
   or `POST /api/v2/bots/{bot}/cloud-machine/replace` with an `Idempotency-Key`: it uses the same deletion, keeps size, Always on, Pause after and placement, and refuses while a turn is running (409).
   The next work makes a fresh machine; its first enrollment gets the company plan under the admin placement rule below.
   Explicit replacement of an own or shared machine resets its retry budget even while old ids still await deletion.
-- **Several Bases.** A company runs 1 to 8 shared Bases. Base 1 is `_shared`; Base 2 and up are `_shared:2` and so
+- **Several Bases.** The default Pool accepts a count of 0 to 8 Tico machines (shared Bases). Base 1 is `_shared`; Base 2 and up are `_shared:2` and so
   on, each its own HQ machine named "Shared cloud machine 2" and so on, made with its first bot's work. A new Base starts
   with Base 1's size, Always on, Pause after and Grow storage, and a change to them changes every Base.
   - **How many.** By default Tico chooses (`auto`, with a floor of 1 Base). Owners and admins may fix the count
     (`bases` on `POST /api/v2/cloud-machines/shared`, `tico cloud set --bases 2`) or go back to auto with a floor
     (`bases_mode: "auto"` and `bases_min`, `tico cloud set --bases auto --min 2`; a count under the floor rises to it
-    now). `GET /api/v2/cloud-machines` shows `bases`, `bases_mode`, `bases_min`, `bases_max` (the most auto adds: what
+    now). The count and floor also accept zero (`tico cloud set --bases 0` or `tico pool set default --tico-machines auto --min 0`).
+    A zero count preserves the shared settings. It does not automatically migrate bots to your computers.
+    `GET /api/v2/cloud-machines` shows `bases`, `bases_mode`, `bases_min`, `bases_max` (the most auto adds: what
     HQ's CPU cap leaves after the company's own machines and one overflow machine, each Base at Base 1's size and at
     least 8 CPUs) and `bases_change`, the last change (`at`, `from`, `to`, `reason`: person, disk, disk_critical, load,
     quiet or create_failed; `by`). Each change is a
     `cloud_machine.bases_changed` event.
-  - **What people see.** Settings > Computers heads the list with one row, "Cloud compute · Automatic" (or "Fixed N"):
-    healthy or what needs a look, how many bots have a turn running, how many Bases and, only while some run, overflow
-    machines. Opening it lists each Base's state, bots and free disk, the overflow machines running, and the count's
-    last change and why ("Added a Base: overflow busy every day"). Owners and admins get **Advanced**: Bases Automatic
-    with "Keep at least N", or Fixed N. The row comes from `shared.pool` on `GET /api/v2/cloud-machines` (also in the
-    answer to `POST /api/v2/cloud-machines/shared`): `mode`, `min`, `max`, `count`, `bases` (at most 8: `key`,
-    `label`, `state`, `none` before it is made and `removing` while a lower count empties it, `runner_id`, `bots`,
-    `disk_free_pct`, `disk_free_gb`, `low_disk`, `problem`), `overflow_running` and `overflow` (at most 8),
-    `working_bots`, `health` (healthy or attention) with its `problem`, and `last_change` (`bases_change` with its
-    `summary`). `pool` is null until the company has a shared Base, and off Tico Cloud there is no `shared` at all, so a
-    self-hosted company sees no row. `tico cloud show` starts with the same line as `summary`.
+  - **What people see.** Settings → Computers lists all named Pools from `GET /api/v2/pools`.
+    Each Pool shows working and assigned agents, machine status and free disk where reported.
+    The default Pool also uses `shared.pool` from `GET /api/v2/cloud-machines` for machine state,
+    disk warnings, overflow and the last scaling change. Self-hosted companies can use Pools without this data.
   - **Auto adds a Base**, one at a time, when no Base is being made or emptied, 6 hours after the last change, and the
     company is open: when no Base has over 25% or 25 GB free and one has been under 15% or 10 GB free for 6 hours
     (disk), when any Base has been under 8% or 8 GB free for 2 hours even if another Base has room (disk_critical), or
@@ -485,6 +495,40 @@ HQ makes, check:
 - `test ! -e /.dockerenv`: the runner takes a machine with that file for a container and would not update itself.
 - HQ creates the machines without the account's stored secrets (the API's equivalent of `--no-env`); otherwise every
   bot machine gets them.
+
+## Other providers
+
+Boat makes every cloud machine unless an owner or admin chooses otherwise. `GET /api/v2/cloud-machines` answers
+`cluster` (null where cloud machines are not offered): the default provider, each provider's `enabled` (here),
+`available` (HQ offers it), runtime, sizes and machine count, and the routing. `POST /api/v2/cloud-machines/cluster` changes it
+(`default_provider`, `providers.{id}.{enabled,runtime,size}`, `routing.docker_or_heavy_provider`), as do `tico cloud set
+--enable-provider agent37 --default-provider agent37` and `--disable-provider`. `tico cloud show` prints it.
+
+- **Providers.** `boat` (a VM, always enabled: overflow runs there), `agent37` (a sandbox per bot, gVisor or a VM) and
+  `aws` (a VM). One HQ does not offer is refused with 409 `provider_unavailable`.
+- **Which one.** With Agent37 the default, each bot nobody placed gets its own sandbox. The shared Bases, Engineering
+  bots and the Video Owner need a VM, so they go to the routing's `docker_or_heavy_provider` (`boat` or `aws`). A bot's
+  own choice (`provider` and `runtime` on `POST /api/v2/bots/{bot}/cloud-machine`, `auto` for the default) comes first.
+- **Machines that exist never move.** A change decides where the next machine is made. A bot whose own machine is live
+  is refused another provider (409 `machine_exists`): put it on the shared machine and delete its own first.
+- A row with no `provider` is Boat's, and HQ is then asked with no provider at all, as before there was a choice.
+
+### A sandbox without systemd
+
+Where nothing runs `tico-cloud-machine.service`, the sandbox's entry command is
+`python -m runner_support.cloud_machine sandbox`, as the bots' user (never root). It reads the same `TICO_ENROLL_TOKEN`,
+`TICO_HUB_URL` and `TICO_RUNNER_RELEASE`, catches up and enrolls like a first boot, then keeps the runner running: it
+starts it again after an update (exit 75) or a crash, and passes a SIGTERM on. The image needs the checkout, the
+runner's venv and the marker `/etc/tico/cloud-machine.json`; `base` itself still expects systemd.
+
+- `TICO_IDLE_EXIT_SECS`: after this many seconds with no turn, queued work, watcher, sign-in or background command, the
+  runner and the entry command both exit 0, so the provider can stop the sandbox. Unset or 0, they never do. Any
+  failed request to the server starts the time over.
+- `TICO_SANDBOX_RUNTIME=gvisor`: Chrome and Chromium start with `--no-sandbox`, since gVisor has no user namespaces for
+  their own sandbox and is the isolation boundary itself. A turn also gets it in `CHROMIUM_FLAGS`, and
+  `PLAYWRIGHT_MCP_SANDBOX=false`.
+- Without systemd there are no per-turn scopes and no memory-pressure (PSI) reading; the runner logs nothing about
+  either. The sandbox's own size is the limit.
 
 ## Overflow computers
 

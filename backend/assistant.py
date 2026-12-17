@@ -1166,6 +1166,7 @@ def describe(c, method, path, body, viewer=None, admins=()):
                 else "Change the shared cloud machine: " + values(body)
             ),
         ),
+        (r"/api/v2/cloud-machines/cluster", lambda g: "Change where new cloud machines are made: " + values(body)),
         (r"/api/v2/postal/orders", lambda g: "Order a postal address for the mailbox: " + values(body)),
         (r"/api/v2/bots/([^/]+)/budget", lambda g: f"Change bot {bot(g[0])}'s run budget: " + values(body)),
         (r"/api/v2/limits", lambda g: f"Change limit ({body.get('target', 'limit')}): " + values(body)),

@@ -97,6 +97,13 @@ PAGES = {
     "connections": page("tool-index", "rows"),
     "meetings": page("meetings", "meetings"),
     "meetings-live": page("live-meetings", "meetings"),
+    # Calls › Calendar (web/src/features/calls): the team's week, and the pages where guests book (demo_sections/calendars.py).
+    "calendar": page(
+        "calendar/events",
+        "occurrences",
+        **{"who": "human:ana,human:ben", "from": NOW.isoformat(), "to": (NOW + timedelta(days=7)).isoformat()},
+    ),
+    "calendar-links": page("availability/links", "links"),
     "threads": page("threads", "threads"),
     # The Inbox (web/src/routes/inbox.tsx): Ana's asks, threads and her own mail (demo_sections/inbox.py).
     "inbox": page("inbox", "items"),

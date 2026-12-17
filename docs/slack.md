@@ -20,7 +20,7 @@ How messages are routed and stored is in [slack-gateway.md](slack-gateway.md).
 the gateway on for that company with `python3 -m setup cell set-slack --company <slug> on` ([cell.md](cell.md#the-slack-gateway)),
 and it stays on through updates. Until then the Slack card says the tokens are saved and the service is not running.
 
-Within a minute the Slack card on Tools and on the Health page (Settings > General > Health > Details) say **Connected**. The first connection pins the workspace
+Within a minute the Slack card on Tools and on the Health page (Settings > Status > Health > Details) say **Connected**. The first connection pins the workspace
 the tokens belong to; to pin it in advance, set `SLACK_TEAM_ID` in `.env`. To change workspace, disconnect and
 paste the new tokens. Invite Tico to a channel with `/invite @Tico`.
 
@@ -44,11 +44,14 @@ list in Tico's database, not a file:
 - **By asking Agent Ops.** "Let the support bot read #customer_success": Agent Ops adds it as the person who asked,
   so a member is told who to ask. The MCP tools are `tico_slack_channel_add`, `_list` and `_remove`.
 
-A channel with readers is linked to a read-only thread: the channel's messages come in, nothing goes back to Slack,
-and each reader follows the thread and gets what is new about once an hour ([slack-gateway.md](slack-gateway.md)).
+A connected channel defaults to a two-way (read-write) thread, including Slack threads (sub-threads in Tico):
+messages and thread replies flow both ways, any listed bot readers follow the thread and get what is new about once
+an hour ([slack-gateway.md](slack-gateway.md)), and people can subscribe to the channel in Inbox Sources and reply
+back to Slack. Pass `read_only: true` (`--read-only`) to keep a channel read-only (nothing goes back to Slack).
 The channel's name in Tools > Slack channels opens that thread. A channel already linked both ways keeps its link,
 and its readers follow that thread. A bot's own `history` reads through `connectors/slack.py` follow the same
-list and its `tools:` entry, checked by Tico and answered by the gateway. Channels shared outside the workspace are always refused, whatever the list says.
+list and its `tools:` entry, checked by Tico and answered by the gateway. Channels shared outside the workspace
+(Slack Connect) or containing guests are always refused, whatever the list says.
 
 A bot's `service: slack` entry can instead read every channel the gateway can see: `channels: all`, or `channels: "*"`
 (quoted, since a bare `*` is YAML syntax). Its history and file reads then need no list entry, and Slack Connect
@@ -64,22 +67,26 @@ A channel can be linked to a Tico thread, and the two carry each other's message
 
 - A **public** channel links to a **company** thread; a **private** channel links to a **members** thread. Only the
   root of a thread links.
-- Every member of the channel must be a roster person who can read the thread. If one is not, the link is refused and
-  the reason names the problem.
-- An owner or an admin asks for the link with `POST /api/v2/slack/links` (`thread_id`, `channel`, `history`). The gateway
-  checks it on its next pass and activates or refuses it. The API never holds Slack's tokens.
-- A message said in the channel is written in the thread as the person who said it. A message written in the thread
-  goes to the channel as the Tico app, with "*Name* · via Tico" first. Edits and deletes follow. A sub-thread two levels
-  down is flattened into its root's Slack thread with a `↳ title` line.
+- Slack Connect channels (shared outside the workspace), guests, and users from another workspace are refused.
+  Other Slack bots/apps, deactivated users, and internal workspace teammates not yet on Tico's roster are allowed;
+  on a manually linked existing thread, every mapped roster member of the channel must be able to read the thread.
+- An owner or an admin asks for the link with `POST /api/v2/slack/links` (`thread_id`, `channel`, `history`), or
+  connects a channel through Tools > Slack channels (`POST /api/v2/slack/channels`, which defaults to two-way). The
+  gateway checks it on its next pass and activates or refuses it. The API never holds Slack's tokens.
+- A message said in the channel is written in the thread as the roster person who said it (other apps' posts and
+  non-roster internal teammates' posts are carried in under their Slack name). A message written in the thread
+  goes to the channel as the Tico app, with "*Name* · via Tico" first. Edits and deletes follow. A Slack thread
+  reply maps to a Tico sub-thread both ways; a sub-thread two levels down is flattened into its root's Slack thread
+  with a `↳ title` line.
 - A message a screening rule holds (a Block), or that breaks an org rule in force, is not written, and its author gets a
   private note. Edits of a held message are held too. A rule's owner or editor can send it anyway; it is then written as
   its author.
-- If the channel becomes a Slack Connect channel, gains a member who does not map, or the thread narrows, the link is
-  suspended and one Needs-you item asks an owner to look. Nothing moves until the link is checked again
-  (`POST /api/v2/slack/links/{id}/resume`). A message that arrives while the link is suspended is kept, and posted in order
-  when the link resumes.
-- A link made for bots that read the channel (above) is read-only: none of the member checks, notes or posts back to
-  Slack apply, and a sender who is not on the roster is skipped. It ends with its last reader.
+- If the channel becomes a Slack Connect channel, gains a guest or outside-workspace member, or the thread narrows,
+  the link is suspended and one Needs-you item asks an owner to look. Nothing moves until the link is checked again
+  (`POST /api/v2/slack/links/{id}/resume`). A message that arrives while the link is suspended is kept, and posted in
+  order when the link resumes.
+- An explicit read-only link (`read_only: true`) carries messages into a members thread and sends nothing back to
+  Slack. It ends with its last reader.
 - Unlinking (`DELETE /api/v2/slack/links/{id}`) stops both ways at once: the channel stops being one of the thread's
   readers, and anything not yet sent is not sent.
 - Slack senders are looked up once an hour, not once a message. A repeated edit event (Slack retries) is one revision,
@@ -104,7 +111,7 @@ at a time (`limit`, `cursor`; follow `next_cursor`).
 
 ## Troubleshooting
 
-| Tools card or the Health page (Settings > General > Health > Details) says | Do this |
+| Tools card or the Health page (Settings > Status > Health > Details) says | Do this |
 |---|---|
 | Tokens saved, waiting | The service is not running: `slack` is missing from `COMPOSE_PROFILES`, or run `docker compose logs slack`. |
 | `invalid_auth` | The bot token is wrong or was revoked; reinstall the app and paste the new token. |

@@ -12,7 +12,7 @@ every message about to be written to a bot that would start one (H._write_messag
 A skipped wake is never dropped. The message is written to its task's room as before, quietly, and a quiet note
 linked to it (the one bot_to_bot.hold leaves, carried and marked read by execution.claim) takes it to the bot's
 next run whatever starts it, in the order it came. Every skip leaves one `wake.skipped` event (bot, task, the
-message, its trigger and the rule) for the weekly audit's sample (docs/hub-sql.md). A bot's own comment on its
+message, its trigger and the rule) for the weekly audit's sample (docs/dev/hub-sql.md). A bot's own comment on its
 task leaves one too (`own_comment`): it is written to the other side, so the bot's own wake never exists to gate.
 
 `ALWAYS_WAKE` is the list nothing filters, neither these rules nor any later one (token saving 3/9, 4/9, 9/9 and

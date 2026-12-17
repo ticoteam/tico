@@ -141,8 +141,8 @@ describe('Meetings in List', () => {
     seedList('live', meeting());
     queryClient.setQueryData(meetingsQuery('pending').queryKey, { meetings: [], count: 0, pending_count: 0 });
     const router = show('/calendar?view=list&review=pending');
-    fireEvent.click(await screen.findByRole('button', { name: 'Filter' }));
-    fireEvent.click(await screen.findByRole('menuitem', { name: 'All meetings' }));
+    fireEvent.click(await screen.findByRole('button', { name: /^Filter calendars/ }));
+    fireEvent.click(await screen.findByRole('checkbox', { name: /^Pending/, checked: true }));
     await waitFor(() => expect((router.state.location.search as { review?: string }).review).toBeUndefined());
     expect(await screen.findByRole('button', { name: /Past/ })).toBeTruthy();
     fireEvent.click(screen.getByRole('link', { name: 'Weekly sync' }));
@@ -155,8 +155,8 @@ describe('Meetings in List', () => {
     seedList('pending', m);
     answer = (url, init) => (url.endsWith('/api/v2/meetings/mt1/review') && init?.method === 'POST' ? json({ ...m, review_state: 'live' }) : undefined);
     show('/calendar?view=list&review=pending');
-    fireEvent.click(await screen.findByRole('button', { name: 'Filter' }));
-    expect((await screen.findByRole('menuitem', { name: /Pending/ })).textContent).toContain('1');
+    fireEvent.click(await screen.findByRole('button', { name: /^Filter calendars/ }));
+    expect((await screen.findByRole('checkbox', { name: /^Pending/ })).textContent).toContain('1');
     fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
     fireEvent.click(await screen.findByRole('link', { name: 'Weekly sync' }));
     const panel = await screen.findByRole('complementary', { name: 'Weekly sync' });
@@ -545,7 +545,7 @@ describe('Meeting details', () => {
 });
 
 describe('Schedule or change a call', () => {
-  it('New event books a voice call for later: Start now and Schedule @s1018', async () => {
+  it('Add event books a voice call for later: Start now and Schedule @s1018', async () => {
     queryClient.setQueryData(['config'], { features: { tico_meet: true } });
     answer = (url, init) =>
       url.includes('/api/v2/threads/dm?with=human%3Aana')
@@ -553,9 +553,9 @@ describe('Schedule or change a call', () => {
         : url.endsWith('/api/v2/threads/th1/calls') && init?.method === 'POST'
           ? json({ id: CALL, thread_id: 'th1', state: 'scheduled' })
           : undefined;
-    show(`/calendar?view=week&date=${DAY}`);
-    fireEvent.click(await screen.findByRole('button', { name: 'New event' }));
-    const dialog = await screen.findByRole('dialog', { name: 'New event' });
+    show('/calendar?view=week');
+    fireEvent.click(await screen.findByRole('button', { name: 'Add event' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Add event' });
     fireEvent.click(within(dialog).getByRole('button', { name: 'Voice call' }));
     await screen.findByRole('dialog', { name: 'New call' });
     expect(within(dialog).getByRole('button', { name: 'Start now' })).toBeTruthy();
@@ -573,8 +573,8 @@ describe('Schedule or change a call', () => {
   it('keeps start and schedule off when the server has no Tico Meet', async () => {
     queryClient.setQueryData(['config'], { features: { tico_meet: false } });
     show(`/calendar?view=week&date=${DAY}`);
-    fireEvent.click(await screen.findByRole('button', { name: 'New event' }));
-    fireEvent.click(within(await screen.findByRole('dialog', { name: 'New event' })).getByRole('button', { name: 'Voice call' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Add event' }));
+    fireEvent.click(within(await screen.findByRole('dialog', { name: 'Add event' })).getByRole('button', { name: 'Voice call' }));
     const dialog = within(await screen.findByRole('dialog', { name: 'New call' }));
     fireEvent.change(dialog.getByLabelText('Who'), { target: { value: 'Ana' } });
     fireEvent.keyDown(dialog.getByLabelText('Who'), { key: 'Enter' });
@@ -662,12 +662,23 @@ describe('Calendar, checked against the old app', () => {
   it("a List the server refuses is the page's fault, with Try again", async () => {
     let fail = true;
     answer = (url) => (url.includes('/api/v2/meetings') ? (fail ? json({ error: { code: 'boom' } }, 409) : json({ meetings: [{ id: 'mt1', title: 'Weekly sync', review_state: 'live', started: at(9) }], count: 1, pending_count: 0 })) : undefined);
-    show('/calendar?view=list');
+    show('/calendar?view=list&review=pending');
     expect(await screen.findByText("Calendar didn't load · request refused")).toBeTruthy();
     expect(screen.queryByText('No meetings or calls yet')).toBeNull();
     fail = false;
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
     expect(await screen.findByText('Weekly sync')).toBeTruthy();
+  });
+
+  it('past meetings the server refuses are said to be missing beside a calendar that loaded, with Try again', async () => {
+    let fail = true;
+    answer = (url) => (url.includes('/api/v2/meetings') ? (fail ? json({ error: { code: 'boom' } }, 409) : json({ meetings: [{ id: 'mt1', title: 'Weekly sync', review_state: 'live', started: at(9) }], count: 1, pending_count: 0 })) : undefined);
+    show('/calendar?view=list');
+    expect(await screen.findByText("Past meetings didn't load")).toBeTruthy();
+    fail = false;
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(await screen.findByText('Weekly sync')).toBeTruthy();
+    expect(screen.queryByText("Past meetings didn't load")).toBeNull();
   });
 });
 

@@ -546,6 +546,11 @@ impl Default for Watchers {
 }
 
 impl Watchers {
+    /// Whether a watcher's program is running now.
+    pub fn busy(&self) -> bool {
+        !self.book.lock().unwrap().running.is_empty()
+    }
+
     fn problem(&self, key: &(String, String), text: &str) {
         let mut book = self.book.lock().unwrap();
         if book.noted.get(key).map(String::as_str) != Some(text) {

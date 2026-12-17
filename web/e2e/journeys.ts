@@ -393,6 +393,8 @@ test("an agent answering: an @mention in a task's comments shows it got it, its 
 
   const box = chat.getByRole('textbox', { name: 'Comment', exact: true });
   await box.fill('@engineering-manager can you check the launch note reads well?');
+  // The comment box keeps a draft while the comments load, but Enter only sends once they have.
+  await expect(chat.getByRole('button', { name: 'Send', exact: true })).toBeEnabled();
   await box.press('Enter');
   await expect(kind(chat, 'message').filter({ hasText: 'can you check the launch note reads well?' }).first()).toBeVisible();
   for (const c of both) await expect(tid(c, 'live')).toContainText('Got it');
@@ -1123,5 +1125,40 @@ test('Home uses the theme from account settings and adds a goal', async ({ brows
   await expect(page.locator('html')).toHaveAttribute('data-skin', 'sky');
   await main.getByRole('button', { name: 'Goals', exact: true }).click();
   await expect(main.getByText('Lower operating costs', { exact: true }).first()).toBeVisible();
+  clean(page);
+});
+
+test('settings: create a Pool and add a standalone computer on desktop, then check it on a phone', async ({ browser, hub }) => {
+  const page = await open(browser, hub, '/settings/computers', DESKTOP);
+  await page.getByRole('button', { name: 'New pool' }).click();
+  const dialog = page.getByRole('dialog', { name: 'New pool' });
+  await dialog.getByRole('textbox').fill('Production');
+  await dialog.getByRole('button', { name: 'Create pool' }).click();
+  const card = page.getByRole('region', { name: 'Production' });
+  await card.getByRole('combobox', { name: 'Add machine' }).click();
+  await page.getByRole('option').first().click();
+  const machine = kind(card, 'computer');
+  await expect(machine).toHaveCount(1);
+  const key = await machine.getAttribute('data-target');
+  await expect(target(page, key!)).toHaveCount(1);
+  await card.getByRole('button', { name: /Settings/ }).click();
+  await card.getByRole('button', { name: 'Automatic', exact: true }).click();
+  await expect(card.getByRole('combobox', { name: 'Min' })).toHaveText('0');
+  const phone = await open(browser, hub, '/settings/computers', PHONE);
+  await phone.getByRole('region', { name: 'Production' }).getByRole('button', { name: /Settings/ }).click();
+  for (const view of [page, phone]) {
+    const pool = view.getByRole('region', { name: 'Production' });
+    await expect(target(pool, key!)).toBeVisible();
+    await expect(pool.getByRole('combobox', { name: 'Min' })).toHaveText('0');
+    expect(await pool.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+    clean(view);
+  }
+  await machine.click();
+  await page.getByRole('combobox', { name: 'Pool', exact: true }).click();
+  await page.getByRole('option', { name: 'None (standalone)' }).click();
+  await expect(machine).toHaveCount(0);
+  await card.getByRole('button', { name: 'Delete pool' }).click();
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Delete pool' }).click();
+  await expect(card).toHaveCount(0);
   clean(page);
 });

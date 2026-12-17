@@ -102,3 +102,43 @@ def test_tico_task_worktree_reads_the_version_the_shim_imports():
     from clients import runner_binary
 
     assert runner_binary.runner_version(runner_binary.ROOT) == RUNNER_VERSION
+
+
+def test_fetch_prunes_stale_dist_binaries_keeping_current_and_recent(tmp_path):
+    import os
+
+    root = checkout(tmp_path)
+    name = engine.asset()
+    if not name:
+        pytest.skip("no release binary for this platform")
+    dist_dir = root / "runner-rs" / "target" / "dist"
+    dist_dir.mkdir(parents=True)
+    stale_ids = [f"{i:016x}" for i in range(1, 6)]
+    for idx, sid in enumerate(stale_ids):
+        d = dist_dir / sid
+        d.mkdir()
+        (d / "tico-runner").write_bytes(b"old")
+        ts = 1_700_000_000 + idx * 100
+        os.utime(d, (ts, ts))
+    keep_non_hex = dist_dir / "custom-keep"
+    keep_non_hex.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    link = dist_dir / ("a" * 16)
+    link.symlink_to(outside)
+
+    script = fake_binary(tmp_path / "built" / "tico-runner", RUNNER_VERSION, engine.source_id(root)).read_bytes()
+    release = tmp_path / "releases" / "download" / "v0.3.49"
+    release.mkdir(parents=True)
+    (release / name).write_bytes(gzip.compress(script))
+    (release / engine.SUMS).write_text(f"{hashlib.sha256((release / name).read_bytes()).hexdigest()}  {name}\n")
+    env = {"TICO_RUNNER_RELEASES": (tmp_path / "releases").as_uri()}
+
+    assert engine.fetch(root, env, release="0.3.49") == ""
+    assert engine.dist(root).is_file()
+    remaining_hex = sorted(
+        p.name for p in dist_dir.iterdir() if not p.is_symlink() and p.is_dir() and engine._DIST_ID.fullmatch(p.name)
+    )
+    # Keeps the active downloaded source_id plus the 2 newest prior hex dirs (DIST_KEEP = 3).
+    assert remaining_hex == sorted([engine.source_id(root), stale_ids[-1], stale_ids[-2]])
+    assert keep_non_hex.is_dir() and link.is_symlink() and outside.is_dir()

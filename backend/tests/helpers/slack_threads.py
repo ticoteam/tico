@@ -18,6 +18,16 @@ USERS = {
     "U3": {"id": "U3", "team_id": TEAM, "name": "contractor", "profile": {"email": "contractor@example.com"}},
     # A workspace member with an acme.example address who is not on the roster.
     "U4": {"id": "U4", "team_id": TEAM, "name": "newhire", "profile": {"email": "newhire@acme.example"}},
+    "U5": {
+        "id": "U5",
+        "team_id": TEAM,
+        "name": "guest",
+        "is_restricted": True,
+        "profile": {"email": "guest@acme.example"},
+    },
+    "U6": {"id": "U6", "team_id": TEAM, "name": "gone", "deleted": True, "profile": {"email": "gone@acme.example"}},
+    "U7": {"id": "U7", "team_id": TEAM, "name": "sentry-bot", "is_bot": True, "profile": {"email": ""}},
+    "U8": {"id": "U8", "team_id": "T0OTHER", "name": "external", "profile": {"email": "ext@other.example"}},
 }
 
 
@@ -29,7 +39,7 @@ CHANNELS = {
 }
 
 
-CHANNEL_MEMBERS = {MARKETING: ["U1", "U2", BOT_USER], PRIVATE: ["U1"], LOUNGE: ["U1", "U3"], PARTNERS: ["U1"]}
+CHANNEL_MEMBERS = {MARKETING: ["U1", "U2", BOT_USER], PRIVATE: ["U1"], LOUNGE: ["U1", "U5"], PARTNERS: ["U1"]}
 
 
 class FakeSlack:

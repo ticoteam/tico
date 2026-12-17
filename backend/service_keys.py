@@ -4,7 +4,9 @@ A key has one scope. A `tasks` key (the default) lets a product backend put work
 when something happens there (a weekly report is ready for its account manager to review) and take it
 away when the work is done there: one route, POST /api/v2/inbound/tasks. An `update` key lets a release
 bot on another install update this one: check for updates, start an update to a named release and read
-how it stands (the owner's "Update now", UPDATE_ROUTES). A person's own token would carry everything
+how it stands (the owner's "Update now", UPDATE_ROUTES). An `availability` key lets a site's booking page
+read the open slots of the availability endpoints that list it, and book, move and cancel on them
+(backend/modules/channels/calendar/availability.py); the endpoint's own `callers` decide which. A person's own token would carry everything
 that person may do; `Auth.authenticate` refuses a key on every route outside its scope. It is stored as a
 hash, shown once, and lasts until it is revoked; the owner and the bot administrators make, list and
 revoke keys, and only the owner makes an `update` key, since only the owner updates the install. A key made with
@@ -18,6 +20,7 @@ Tasks are filed by Tico itself, as routines file theirs, with every rule a creat
 has, and their description ends with a line naming the key's label, which is what a person sees.
 """
 
+import re
 import secrets
 
 from fastapi import Request
@@ -43,6 +46,13 @@ ROUTES = {
         ("GET", UPDATE_PATH + "/speed"),  # backend/flight.py `update_speed`
     },
 }
+# An availability key's routes name an endpoint and a booking, so they are a pattern; listing or changing endpoints,
+# and approving a held booking, are people's.
+AVAILABILITY_PATH = "/api/v2/availability"
+AVAILABILITY_ROUTE = re.compile(
+    AVAILABILITY_PATH + r"/[a-z0-9-]{2,60}/(slots|book|bookings/bk_[A-Za-z0-9_-]{8,48})", re.ASCII
+)
+AVAILABILITY_METHODS = frozenset({"GET", "POST", "PATCH", "DELETE"})
 FIELDS = (
     "id",
     "label",
@@ -57,6 +67,8 @@ FIELDS = (
 
 
 def allowed(scope, method, path):
+    if scope == "availability":
+        return method in AVAILABILITY_METHODS and AVAILABILITY_ROUTE.fullmatch(path) is not None
     return (method, path) in ROUTES.get(scope or "tasks", set())
 
 
@@ -71,6 +83,12 @@ def token_ended(c, token_id):
 def refusal(scope):
     if scope == "update":
         return "An update key only checks for updates, starts one and reads its status and speed (" + UPDATE_PATH + ")"
+    if scope == "availability":
+        return (
+            "An availability key only reads open slots and books, moves or cancels a booking ("
+            + AVAILABILITY_PATH
+            + "/<endpoint>/slots, /book and /bookings/<id>)"
+        )
     return "A service key only files tasks, with POST " + INBOUND_PATH
 
 
@@ -263,7 +281,7 @@ def list_service_keys(request: Request, deps: Injected):
     **api_v2(
         "Session",
         "createServiceKey",
-        "Make a key another system uses to file, update and close tasks (scope tasks), or to update this install (scope update, owner only), and nothing else; shown once (owner and admins; a key made with a personal token ends with it)",
+        "Make a key another system uses to file, update and close tasks (scope tasks), to update this install (scope update, owner only) or to read slots and book on the availability endpoints that list it (scope availability), and nothing else; shown once (owner and admins; a key made with a personal token ends with it)",
     ),
 )
 def create_service_key(request: Request, deps: Injected, body: M.ServiceKeyCreate):

@@ -483,6 +483,36 @@ def test_connect_signs_in_on_the_agy_tico_installed_before_a_hand_installed_one(
     assert connect(api)["runner_id"] == own["runner_id"]
 
 
+def test_connect_prefers_an_idle_computer_over_one_whose_antigravity_harness_is_updating(api):
+    setup(api)
+    company(api)
+    idle = computer(api, "Shared 2", installed=True, state="idle")
+    updating = computer(api, "Shared 1", installed=True, state="updating")
+    beat(api, updating, installed=True, state="updating")  # seen more recently, but updating
+    assert connect(api)["runner_id"] == idle["runner_id"]
+
+
+def test_antigravity_plan_preview_reads_google_email_from_token_json(api):
+    from backend import model_subscriptions as MS
+
+    unified = json.dumps(
+        {
+            "token": {"access_token": "ya29.synthetic-unified-token", "expiry": "2099-01-01T00:00:00Z"},
+            "unified": True,
+            "auth_method": "consumer",
+            "id_token_email": "ana@acme.example",
+        }
+    )
+    _, preview = MS.checked("antigravity_login", unified)
+    assert preview == "ana@acme.example"
+    assert MS._plan_identity({"kind": "antigravity_login", "preview": preview}) == "ana@acme.example"
+
+    legacy_no_email = json.dumps({"token": {"access_token": "ya29.synthetic-legacy-token"}})
+    _, fallback = MS.checked("antigravity_login", legacy_no_email)
+    assert fallback == "Google sign-in"
+    assert MS._plan_identity({"kind": "antigravity_login", "preview": fallback}) == ""
+
+
 def test_the_api_schema_names_every_plan_kind_and_runtime():
     from backend.api_schemas import model_subscriptions as schema
     from backend.model_subscriptions import KINDS, RUNTIMES
@@ -498,3 +528,99 @@ def test_plan_exit_owners_name_every_plan_kind():
     from backend.model_subscriptions import POOL_KINDS
 
     assert re.findall(r"'([a-z_]+)'", plan_exits.PLAN_OWNERS) == list(POOL_KINDS)
+
+
+def test_antigravity_pool_rotates_on_runner_structured_429_and_401_but_not_on_503(api):
+    from pathlib import Path
+
+    from backend import login_holds
+
+    fixtures = Path(__file__).resolve().parents[2] / "runner-rs" / "tests" / "fixtures" / "antigravity"
+    quota_ev = next(e for e in json.loads((fixtures / "quota.expected.json").read_text()) if e["kind"] == "turn_failed")
+    unauth_ev = next(e for e in json.loads((fixtures / "junk.expected.json").read_text()) if e["kind"] == "turn_failed")
+
+    def complete_from_runner(m, attempt, ev):
+        post(api, f"attempts/{attempt['id']}/started", {"thread_id": "t-" + attempt["id"]}, m["token"])
+        payload = {k: v for k, v in ev.items() if k != "kind"}
+        post(
+            api,
+            f"attempts/{attempt['id']}/events",
+            {"events": [{"seq": 1, "kind": "error", "payload": payload}]},
+            m["token"],
+        )
+        body = {"outcome": "failed", "last_seq": 1, "limited": bool(ev.get("limit")), "text": ""}
+        if "class" in ev:
+            body["failure"] = {
+                "kind": ev["class"],
+                "code": ev.get("code"),
+                "retryable": ev.get("retryable"),
+                "capacity": bool(ev.get("capacity")),
+            }
+        post(api, f"attempts/{attempt['id']}/complete", body, m["token"])
+
+    setup(api)
+    company(api, enabled=("anthropic", "openai", "google"))
+    m = computer(api, "Shared cloud", installed=True, version="1.5.31")
+    on(api, "ops", "antigravity", "gemini-4-neon")
+    assign(api, m, "ops")
+    beat(api, m, installed=True, version="1.5.31", bots={"ops": {"runtime": "antigravity", "ready": True}})
+
+    def add_agy_plan(email: str, token_suffix: str) -> str:
+        login = connect(api)
+        post(api, f"runner-logins/{login['id']}/report", {"state": "waiting", "url": LINK}, m["token"])
+        post(api, f"computers/{m['runner_id']}/logins/{login['id']}/code", {"code": ENDED})
+        val = json.dumps(
+            {
+                "token": {"access_token": f"ya29.synthetic-{token_suffix}", "expiry": "2099-01-01T00:00:00Z"},
+                "unified": True,
+                "id_token_email": email,
+            }
+        )
+        done = post(api, f"runner-logins/{login['id']}/subscription", {"value": val}, m["token"])
+        assert done["state"] == "done"
+        subs = get(api, "model-subscriptions")["subscriptions"]
+        return next(s["id"] for s in subs if s["preview"] == email)
+
+    plan1 = add_agy_plan("first@acme.example", "plan-one-0123456789")
+    plan2 = add_agy_plan("second@acme.example", "plan-two-0123456789")
+    plan3 = add_agy_plan("third@acme.example", "plan-three-0123456789")
+    pick(api, "ops", "antigravity", person="ana")
+
+    # 1. A non-shared 503 error (no structured code) does NOT park plan1.
+    post(api, "chat/ops", {"text": "First review."})
+    first = claim(api, m)
+    assert first and first["attempt_credential"]["id"] == plan1
+    complete_from_runner(
+        m,
+        first,
+        {
+            "kind": "turn_failed",
+            "error": "Antigravity stopped this turn: HTTP 503 UNAVAILABLE: The model is overloaded.",
+            "limit": True,
+        },
+    )
+    with api.app.state.store.read() as c:
+        assert not login_holds.get(c, "", login_holds.subscription_login(plan1), "antigravity")
+
+    # 2. Structured api_error_429 (from runner's quota fixture) holds plan1 and rotates immediately to plan2.
+    post(api, "chat/ops", {"text": "Second review."})
+    second = claim(api, m)
+    assert second and second["attempt_credential"]["id"] == plan1
+    complete_from_runner(m, second, quota_ev)
+    with api.app.state.store.read() as c:
+        hold1 = login_holds.get(c, "", login_holds.subscription_login(plan1), "antigravity")
+        assert hold1 and hold1.get("until") > H.now()
+
+    third = claim(api, m)
+    assert third and third["job_id"] == second["job_id"]
+    assert third["attempt_credential"]["id"] == plan2
+
+    # 3. Structured api_error_401 (from runner's junk/fail_closed fixture) holds plan2 and rotates immediately to plan3.
+    complete_from_runner(m, third, unauth_ev)
+    with api.app.state.store.read() as c:
+        hold2 = login_holds.get(c, "", login_holds.subscription_login(plan2), "antigravity")
+        assert hold2 and hold2.get("until") > H.now()
+
+    fourth = claim(api, m)
+    assert fourth and fourth["job_id"] == second["job_id"]
+    assert fourth["attempt_credential"]["id"] == plan3

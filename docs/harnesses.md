@@ -309,7 +309,7 @@ Use **Task model** for a bot's task sessions. Like every model picker it has **H
 on **Same as bot**, tasks run on the bot's model at that effort, and the picker reads **Same as bot HIGH**. Chat
 keeps the bot's own model, effort and **Compact at**.
 
-1. Open **Settings > Bots** and click **Tasks** beside the bot's model.
+1. Open **Settings > Agents** and click **Tasks** beside the bot's model.
 2. In the row that opens, open **Task model**, choose the harness, model, effort and window, and click **Apply**.
    All of them save together.
 

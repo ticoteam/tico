@@ -175,7 +175,7 @@ else
   skip "tests collect (pytest --collect-only)" "no Python file or pytest config changed"
 fi
 
-# 1c. The TLA+ models under formal/ (docs/formal-verification.md): each fixed model passes, each model of main before
+# 1c. The TLA+ models under formal/ (docs/dev/formal-verification.md): each fixed model passes, each model of main before
 # its fix fails, and fresh runs of web/src/data/held.ts, web/src/live/stream.ts, web/src/features/calls/session.ts, of
 # the backend's execution and call code and of the runner (runner-rs fv_trace tests, when cargo is here) conform to
 # their models. Offline: it uses an everystate already installed and never downloads one.
@@ -255,6 +255,13 @@ if touched '^backend/status_values\.py$|^docs/status-and-state\.md$|^scripts/bui
   job "status value lists (docs/status-and-state.md)" python3 scripts/build_status_docs.py --check
 else
   skip "status value lists (docs/status-and-state.md)" "no status list or its page changed"
+fi
+
+# 6b''. Documentation links, anchors, docs/README.md index completeness, and retired UI/CLI wording.
+if touched '^docs/|^README\.md$|^scripts/check_docs\.py$|^backend/markdown_outline\.py$'; then
+  job "docs drift (links, index, wording)" python3 scripts/check_docs.py
+else
+  skip "docs drift (links, index, wording)" "no docs or docs checker changed"
 fi
 
 # 6c. The TypeScript Node runs (scripts/ and bench/ .cts, .mts and .d.ts files) type-checks strictly, with no baseline

@@ -1,0 +1,343 @@
+"""Placement and moves within one named Pool. A paid home can exist before its runner enrolls."""
+
+from types import SimpleNamespace
+
+from . import bot_settings, cloud_machines as CM, cloud_machines_autoscale as scale
+from . import cloud_machines_bases as bases, compute_pool, gateway_connection, models_preset, performance
+from . import runner_online, start_places
+from .store import H, Problem, readiness_document, bot_readiness
+
+OFFLINE_EVICT_DELAY = 10 * 60
+RECLAIM_GAP = 30 * 60
+RECLAIM_KEY = "cloud-machine-base-reclaim:"
+
+
+def fleet(c, pid, at):
+    """Key paid machines by their stable HQ key, BYO computers by runner id."""
+    rows = c.execute(
+        f"""SELECT r.*,x.tier,x.draining,m.bot AS machine FROM compute_pool_members x
+        JOIN runners_with_state r ON r.id=x.runner_id
+        LEFT JOIN cloud_machines m ON m.runner_id=r.id
+        WHERE x.pool_id=? AND ((x.tier=0 AND m.bot IS NULL) OR (x.tier=1 AND {CM.BASE_ROW}))""",
+        (pid,),
+    ).fetchall()
+    disks = performance.latest_disks(c, [r["id"] for r in rows], at)
+    result = {}
+    for row in rows:
+        rid, key = row["id"], row["machine"] or row["id"]
+        machine = CM.row(c, key) if row["tier"] else {}
+        doc = readiness_document(row["readiness"])
+        disk = CM.fresh_disk(machine, disks.get(rid)) or doc.get("disk")
+        if not isinstance(disk, dict) or not disk.get("total_bytes") or not isinstance(disk.get("free_bytes"), int):
+            disk = None
+        result[key] = {
+            **dict(row),
+            "key": key,
+            "pool_id": pid,
+            "disk": disk,
+            "doc": doc,
+            "online": runner_online.is_online(row["last_seen_at"]),
+            "cloud": machine,
+        }
+    for row in c.execute(
+        f"""SELECT m.bot FROM cloud_machine_pools p JOIN cloud_machines m ON m.bot=p.bot
+            WHERE p.pool_id=? AND m.runner_id IS NULL AND {CM.BASE_ROW}""",
+        (pid,),
+    ):
+        key = row[0]
+        result[key] = dict(
+            id=None,
+            key=key,
+            pool_id=pid,
+            tier=1,
+            cloud=CM.row(c, key),
+            online=False,
+            disk=None,
+            draining=False,
+            revoked_at=None,
+            label=CM.base_label(key),
+        )
+    return result
+
+
+def compatible(member, bot, config):
+    doc = member["doc"]
+    runtime = config.get("runtime")
+    if gateway_connection.is_tico(config.get("model")) and not (
+        models_preset.runs_gateway(doc) or member["gateway_fallback"]
+    ):
+        return False
+    return bool(
+        runtime
+        and compute_pool.ready(member, dict(bot=bot, runtime=runtime, harness=compute_pool.resolve_harness(config)))
+    )
+
+
+def available(c, m):
+    if m["revoked_at"] or m["draining"]:
+        return False
+    if m["tier"]:
+        machine = m["cloud"]
+        if (
+            not CM.base_open(machine)
+            or machine["problem"] == "out_of_credit"
+            or CM.cloud_access.frozen(c)
+            or not CM.cloud_company(c)
+        ):
+            return False
+        if not m["online"] and machine["state"] in ("none", "stopped", "stopping"):
+            return True
+    return m["online"]
+
+
+def active(c, m):
+    return [
+        r[0]
+        for r in c.execute(
+            """SELECT a.bot FROM assignments a JOIN bots b ON b.id=a.bot
+        WHERE a.runner_id=? AND b.state='active'""",
+            (m["id"],),
+        )
+    ]
+
+
+def ranked(c, bot, members, at):
+    config = H._json((bot_settings.one(c, bot) or {"config": "{}"})["config"], {}) or {}
+    eligible = [m for m in members if available(c, m) and (not m["online"] or compatible(m, bot, config))]
+
+    def rank(m):
+        bots = active(c, m)
+        free = (m["disk"] or {}).get("free_bytes", 0)
+        return (
+            m["tier"],
+            CM.low_disk(m["disk"]),
+            not m["online"],
+            -(free // CM.PLACE_DISK_STEP),
+            sum(bases.turn_minutes(c, bots, at).values()),
+            len(bots),
+            m["id"] or m["key"],
+        )
+
+    return sorted([m for m in eligible if not scale.critical_disk(m["disk"])] or eligible, key=rank)
+
+
+def options(c, pid, bot):
+    at = CM.now()
+    members = fleet(c, pid, at)
+    return ranked(c, bot, members.values(), at)
+
+
+def reserve(c, bot, key, actor):
+    """Give an unmade Base demand. The manager binds through Execution.assign on enrollment."""
+    c.execute(
+        """INSERT INTO cloud_machines(bot,mode,placement,base,changed_by,updated_at)
+        VALUES(?,'cloud','shared',?,?,?) ON CONFLICT(bot) DO UPDATE SET mode='cloud', placement='shared',
+        base=excluded.base,changed_by=excluded.changed_by,updated_at=excluded.updated_at""",
+        (bot, None if key == CM.SHARED else key, actor, H.now()),
+    )
+
+
+def hosted(c, m):
+    return [
+        r[0]
+        for r in c.execute(
+            """SELECT b.bot FROM bot_pools b LEFT JOIN assignments a ON a.bot=b.bot
+        LEFT JOIN burst_guests g ON g.bot=b.bot WHERE b.pool_id=? AND (a.runner_id=? OR g.base_runner=?)""",
+            (m["pool_id"], m["id"], m["id"]),
+        )
+    ]
+
+
+def movable(c, m, reason, at):
+    from .lifecycle import claim_message_sql
+    from .execution_claims import queued_jobs_sql
+
+    offline = reason == "offline"
+    queued = f"""EXISTS (SELECT 1 FROM jobs j JOIN messages m ON m.id=j.message_id
+        WHERE j.bot_id=a.bot AND j.state='queued' AND j.held=0 AND {claim_message_sql()})"""
+    rows = c.execute(
+        f"""SELECT a.bot,a.generation FROM assignments a JOIN bot_pools b ON b.bot=a.bot
+        WHERE a.runner_id=? AND b.pool_id=? AND {compute_pool.stays_put(reason not in ('offline', 'drain'))}
+        AND NOT EXISTS (SELECT 1 FROM cloud_machines p WHERE p.bot=a.bot AND p.mode='cloud' AND
+            (p.placement='own' OR coalesce(p.base,'_shared')<>?))
+        AND NOT EXISTS (SELECT 1 FROM jobs q WHERE q.bot_id=a.bot AND q.state='queued' AND q.attempt_id IS NOT NULL)
+        AND {'' if offline else 'NOT'} {queued}
+        AND NOT EXISTS (SELECT 1 FROM bot_control d WHERE d.bot=a.bot AND d.draining=1)
+        ORDER BY a.bot""",
+        (m["id"], m["pool_id"], m["key"]),
+    ).fetchall()
+    return [
+        r
+        for r in rows
+        if bot_readiness(m["doc"], r["bot"]).get("published") is True
+        and (reason not in ("reclaim", "gentle") or not bases.settled(c, r["bot"], at))
+        and (
+            not offline
+            or any(j["free"] and j["in_scope"] and j["lane_head"] for j in c.execute(queued_jobs_sql(), (r["bot"],)))
+        )
+    ]
+
+
+def transfer(c, execution, source, targets, reason, at, only=None):
+    for row in movable(c, source, reason, at):
+        bot = row["bot"]
+        if only and bot != only:
+            continue
+        for target in ranked(c, bot, targets, at):
+            if execution is None:
+                return True
+            c.execute("SAVEPOINT pool_move")
+            try:
+                if target["id"]:
+                    execution.assign(
+                        c,
+                        execution.auth.owner_identity(c),
+                        bot,
+                        SimpleNamespace(runner_id=target["id"], expected_generation=row["generation"]),
+                    )
+                else:
+                    reserve(c, bot, target["key"], H.TICO_ACTOR)
+            except Problem:
+                c.execute("ROLLBACK TO pool_move")
+                continue
+            finally:
+                c.execute("RELEASE pool_move")
+            bases.settle(c, bot, at)
+            H.event(
+                c,
+                H.TICO_ACTOR,
+                "cloud_machine.base_moved",
+                bot,
+                {"from": source["key"], "to": target["key"], "reason": reason},
+            )
+            if reason == "reclaim":
+                CM.put_meta(c, RECLAIM_KEY + target["id"], str(at))
+            return True
+    return False
+
+
+def elapsed(c, key, at, gap):
+    last = CM.meta_float(c, key)
+    return last is None or at - last >= gap
+
+
+def reclaimable(c, m, at):
+    disk = m["disk"]
+    rid = m["id"]
+    return (
+        not m["tier"]
+        and disk
+        and disk["free_bytes"] >= 25 * 1024**3
+        and bases._pct(disk) > 30
+        and elapsed(c, RECLAIM_KEY + rid, at, RECLAIM_GAP)
+        and not start_places.computer_hold(c, rid)
+        and not start_places.ready_waiting(c, rid)
+        and sum(start_places.held(c, rid).values()) < start_places.turn_limit(m)
+        and sum(start_places.live(c, rid).values()) < start_places.live_limit(m)
+    )
+
+
+def drain(c, execution, m, targets, at, cloud):
+    moved = False
+    if hosted(c, m):
+        if not transfer(c, execution, m, targets, "drain", at):
+            return False
+        moved = True
+        if not execution or hosted(c, m):
+            return True
+    rid = m["id"]
+    if rid and bases.unsaved(c, rid):
+        return moved
+    if m["tier"]:
+        machine = m["cloud"]
+        if not cloud or machine["deleting"] or machine["create_asked_at"] is not None or CM.members(c, m["key"]):
+            return False
+        if (
+            rid
+            and c.execute(
+                """SELECT 1 FROM assignments WHERE runner_id=? UNION ALL
+            SELECT 1 FROM attempts WHERE runner_id=? AND state IN ('leased','running')""",
+                (rid, rid),
+            ).fetchone()
+        ):
+            return False
+        if execution:
+            if machine["machine_id"] and machine["state"] != "deleted":
+                CM.intend_delete(c, machine, "base_removed")
+                return True
+            c.execute("DELETE FROM cloud_machine_pools WHERE bot=?", (m["key"],))
+            if m["key"] != CM.SHARED:
+                c.execute("DELETE FROM cloud_machines WHERE bot=?", (m["key"],))
+    if execution:
+        c.execute("DELETE FROM compute_pool_members WHERE runner_id=? AND pool_id=?", (rid, m["pool_id"]))
+    return True
+
+
+def configured(c):
+    return bool(c.execute("SELECT 1 FROM compute_pools").fetchone())
+
+
+def balance(c, execution, at, looks, cloud, drain_only=False):
+    """With no executor, preview in a read snapshot so idle ticks never open a write."""
+    any_changed = False
+    for pool in c.execute("SELECT * FROM compute_pools ORDER BY id").fetchall():
+        changed = False
+        pid = pool["id"]
+        members = fleet(c, pid, at)
+        if not drain_only and scale.pool_scale(c, execution, pool, members, at, looks, cloud):
+            any_changed = True
+            members = fleet(c, pid, at)
+        targets = [m for m in members.values() if (cloud or not m["tier"]) and available(c, m)]
+        for key, m in members.items():
+            others = [t for t in targets if t["key"] != key]
+            if m["draining"]:
+                changed |= drain(c, execution, m, others, at, cloud)
+            elif drain_only or not m["id"] or m["revoked_at"]:
+                continue
+            elif not m["tier"] and not m["online"]:
+                seen = CM.epoch(m["last_seen_at"])
+                if seen and at - seen >= OFFLINE_EVICT_DELAY:
+                    changed |= transfer(c, execution, m, others, "offline", at)
+            elif CM.low_disk(m["disk"]) and elapsed(c, bases.MOVED_KEY + key, at, bases.BASE_MOVE_GAP):
+                roomy = [t for t in others if CM.roomy(t["disk"]) or not t["id"]]
+                if roomy and transfer(c, execution, m, roomy, "low_disk", at):
+                    changed = True
+                    if execution:
+                        CM.put_meta(c, bases.MOVED_KEY + key, str(at))
+            elif m["tier"]:
+                byo = [t for t in others if reclaimable(c, t, at)]
+                if byo:
+                    changed |= transfer(c, execution, m, byo, "reclaim", at)
+        if not drain_only and "gentle" in looks and not changed:
+            changed |= gentle(c, execution, members, targets, pid, at)
+        any_changed |= changed
+    return any_changed
+
+
+def gentle(c, execution, members, targets, pid, at):
+    from .cloud_machines_pressure import scoped
+
+    change = CM._stored_json(c, scoped(CM.BASES_CHANGE_KEY, pid))
+    if (
+        isinstance(change, dict) and isinstance(change.get("at"), (float, int)) and at - change["at"] < bases.GENTLE_GAP
+    ) or any(m["draining"] or not m["id"] for m in members.values()):
+        return False
+    for tier in (0, 1):
+        keys = [m["key"] for m in targets if m["tier"] == tier]
+        if len(keys) < 2:
+            continue
+        moves = bases.spread(
+            c,
+            at,
+            keys,
+            {k: members[k]["disk"] for k in keys},
+            lambda k: [r["bot"] for r in movable(c, members[k], "gentle", at)],
+            lambda k: sum(bases.turn_minutes(c, hosted(c, members[k]), at).values()),
+            pid,
+        )
+        for bot, source, target, _ in moves:
+            if transfer(c, execution, members[source], [members[target]], "gentle", at, bot):
+                if execution:
+                    CM.put_meta(c, bases.GENTLE_KEY + source, str(at))
+                return True
+    return False

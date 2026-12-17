@@ -254,7 +254,8 @@ def test_a_chat_turn_streams_completes_and_resumes_its_own_thread_only(api, comp
     if computer.harness == "claude":
         # The follow-up goes on in the Claude kept for the thread, on its session; another thread begins its own.
         session = calls[0]["argv"][calls[0]["argv"].index("--session-id") + 1]
-        assert calls[1]["pid"] == calls[0]["pid"] and session_named(calls[1]) == session
+        assert calls[1]["pid"] == calls[0]["pid"], computer.warm_report()
+        assert session_named(calls[1]) == session
         assert calls[-1]["pid"] != calls[0]["pid"]
         assert "--resume" not in calls[-1]["argv"] and session not in calls[-1]["argv"]
     elif computer.harness == "antigravity":

@@ -67,6 +67,13 @@ CEILINGS: dict[str, dict[str, int]] = {
     "task.for_person": {"hr": 15, "day": 50},
     # Daily/hourly Decide call cap for Task Creation Rule checks so they never starve company Block gates.
     "decide.task_create": {"hr": 200, "day": 1_000},
+    # Bookings made through an availability endpoint (backend/modules/channels/calendar/availability.py): per endpoint,
+    # per booker (a hash of the address or the IP, never itself), and the bookings held for the endpoint's owner.
+    "availability.book": {"min": 10, "hr": 60, "day": 300},
+    "availability.book_email": {"day": 3},
+    "availability.book_ip": {"hr": 5, "day": 10},
+    "availability.hold": {"hr": 10},
+    "decide.availability": {"hr": 120, "day": 1_000},
 }
 SEMANTICS: dict[str, str] = {
     "task.auto_run": DEFER,
@@ -94,6 +101,11 @@ SEMANTICS: dict[str, str] = {
     "task.ended_note": REFUSE,
     "task.for_person": REFUSE,
     "decide.task_create": REFUSE,
+    "availability.book": REFUSE,
+    "availability.book_email": REFUSE,
+    "availability.book_ip": REFUSE,
+    "availability.hold": REFUSE,
+    "decide.availability": REFUSE,
 }
 
 
@@ -402,10 +414,13 @@ def count(conn: Any, scope: str, action: str, since_ms: int) -> int:
     )
 
 
-def release_action(conn: Any, action_id: str) -> int:
+def release_action(conn: Any, action_id: str, *, only: Iterable[str] | None = None) -> int:
     """Give back every hit of `action_id`: the action it was charged for never happened (a leased run that expired
-    before it started). Answers how many went."""
-    return int(conn.execute("DELETE FROM limit_hits WHERE action_id=?", (action_id,)).rowcount or 0)
+    before it started). `only`: just the hits of these actions. Answers how many went."""
+    if only is None:
+        return int(conn.execute("DELETE FROM limit_hits WHERE action_id=?", (action_id,)).rowcount or 0)
+    sql = "DELETE FROM limit_hits WHERE action_id=? AND action IN (SELECT value FROM json_each(?))"
+    return int(conn.execute(sql, (action_id, json.dumps(list(only)))).rowcount or 0)
 
 
 def prune(conn: Any, now_ms: int | None = None) -> int:

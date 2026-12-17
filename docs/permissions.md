@@ -25,7 +25,7 @@ New bots, and every bot after an upgrade, start **Open**: Everyone for all three
 
 ## Setting it
 
-Settings > Bots has an **Access** column. **Edit** opens the editor, with three presets and a custom mode:
+Settings > Agents has an **Access** column. **Edit** opens the editor, with three presets and a custom mode:
 
 | Preset | See | Read | Write |
 | --- | --- | --- | --- |
@@ -217,7 +217,7 @@ of this with the rights of the person who asked (`tico pin`).
 
 ## History's Log
 
-Settings > History > Log reads through the reader's own guarded SQL views ([Guarded SQL views](hub-sql.md)): a row shows when that
+Settings > Status > History > Log reads through the reader's own guarded SQL views ([Guarded SQL views](dev/hub-sql.md)): a row shows when that
 person or bot could select it from those views, and never otherwise. A member sees their own rows and those of
 the tasks, chats and bots they may read. Not even the owner sees a decision made in someone else's personal chat. Filtering by a bot needs Read on that bot. A credential's name shows
 only to someone who may see the credential. A blocked send names its automation only while the reader may see that
@@ -396,7 +396,7 @@ is the same humans who always have full access to it. A bot owner can:
 - edit its configuration: instructions, model, routines, name and description, repository;
 - set its See, Read and Write access;
 - pause it, rename it, archive it (never the built-in Assistant, Agent Ops, Librarian, General Manager, Tools Owner or Loop Agent);
-- add or remove owners (`POST /api/v2/bots/{bot}/co-owners`, Settings > Bots, **Owned by**);
+- add or remove owners (`POST /api/v2/bots/{bot}/co-owners`, Settings > Agents, **Owned by**);
 - give it a stored credential they hold themselves or stored themselves, and no one else's.
 
 A member cannot change a bot that is not theirs, through Settings, the API or Agent Ops. A bot's manager bot may change
@@ -756,7 +756,10 @@ The commands (with MCP tools of the same names):
 | `tico group list`, `tico group update [<group>] [--name] [--parent] [--lead] [--add-human] [--add-bot] [--remove-human] [--remove-bot]`, `tico group delete <group>` | the groups; create (no group given), rename, move, lead, fill or delete one, owners and admins only (a lead within its groups) |
 | `tico org reports-to <bot:slug\|human:id> <manager>` | change who a teammate reports to, with the asker's rights |
 
-| `tico bot place <bot> [--computer C]` | puts a bot on a computer: the one named, or the only one, or the least busy that takes it |
+| `tico bot place <bot> [--computer C]` | chooses a computer automatically when omitted. Naming a computer explicitly clears Pool membership even if that computer belongs to the Pool |
+| `tico bot place <bot> --pool P` | assigns the bot to a Pool and tries its online computers, preferring your own machines. With none available, placement waits |
+| `tico pool list`, `tico pool show P` | lists Pools and shows computers, settings and visible bots |
+| `tico pool create NAME`, `set P`, `delete P`, `add P COMPUTER`, `remove P COMPUTER` | owners and admins manage Pools. Removing a busy computer marks it draining. Removing an idle one leaves it enrolled |
 | `tico bot go-live <bot> [--computer C]` | places it if it has no computer, turns it on, and for a starter bot starts its setup chat as the requester. When the computer does not have the bot's repository yet but GitHub does (or GitHub cannot be asked), the placement is kept and the answer is HTTP 202 `waiting_for_repository` (the CLI says so and exits 0): the computer clones it, and the readiness report that says it has the repository finishes the go-live, once, with the requester's rights. When GitHub could not be asked the answer says so, since a repository that doesn't exist never arrives. Health lists each waiting go-live for the owner, admins and whoever manages the bot. One that can't finish, or hasn't finished within 7 days, stops, and the requester gets one notice to run go-live again. A repository GitHub does not have is refused (`repository_missing`) with how to create it; when it is waiting for the GitHub App's permission to create repositories, the refusal is `repository_waiting_for_permission` and names the owner's Needs you task with the two fixes. |
 | `tico bot model <bot> [<model>] [--effort E] [--on-behalf-of <task>]`, `tico bot pause\|resume <bot>` | the model (none: list the choices; a change answers with the computer's `readiness`), stop and restart; a manager bot may set its direct report's model ([Managers and their reports](#managers-and-their-reports)) |
 | `tico bot profile <bot> [name] [--digest-hour H]`, `POST /api/v2/bots/{bot}/profile` | a bot's profile (doer, reviewer, lead, manager, responder, monitor, custom): what wakes it and which tasks it takes; its owner, operator, a person it reports up to, or Agent Ops; an Admin or the owner. A profile grants no right |
@@ -787,8 +790,9 @@ A Credential never travels in a `tico api` body (a key named `secret`, `password
 Everyday edits, requested bot deletion, outside-domain invites by an Owner or Admin, Tico updates, and the Owner's
 Team rule changes run directly with the requester's rights. Sending to outsiders stays off until enabled for that bot.
 Archiving removes Routines and placement and may revoke its External agent Credential; restoring the bot does not
-recover those. Other settings edits have history for undo. The four Built-in bots cannot be deleted, and the Librarian
-cannot be copied.
+recover those. Other settings edits have history for undo. Seven built-in bots are required (the Assistant, Agent Ops,
+the Librarian, the General Manager, the Rules Owner, the Tools Owner and the Loop Agent); all but the Rules Owner cannot be
+archived or deleted, and no built-in bot can be copied.
 
 A bot's Instructions and the text it reads cannot select a human whose rights Agent Ops should borrow. The server resolves
 the requester from the run's message or task, checks that human is still on the roster, and applies only that identity's
@@ -917,7 +921,7 @@ under a hidden bot hang from the nearest thing above it that is still shown.
 The Legal bot reviews contracts. Everyone should be able to send it a request, but its work is
 Legal's business.
 
-1. Settings > Bots, **Edit** in Legal's Access column.
+1. Settings > Agents, **Edit** in Legal's Access column.
 2. Choose **Requests only**.
 3. Under *Who can read its work* tick the **Legal** group. Save.
 
@@ -945,15 +949,15 @@ An unchanged save answers `409 unchanged`.
 
 `private_owners` and `routing_permissions` in `registry/hub-access.yaml` no longer decide anything, and
 neither does a bot's "Can use" list (`owner_ids`), which now only says who a bot works for. The first start after upgrading resets every bot to **Open**. If either list was in the
-file, the server logs one warning and the owner finds a note on Settings > General > Health > Details, "hub-access.yaml
-private/routing lists are no longer used; bots are now Open; set access in Settings > Bots". Set the
+file, the server logs one warning and the owner finds a note on Settings > Status > Health > Details, "hub-access.yaml
+private/routing lists are no longer used; bots are now Open; set access in Settings > Agents". Set the
 access you meant there; saving any bot's access, or dismissing the note, clears it.
 
 ## In internal guarded views
 
 Internal guarded SQL views (`backend/sql.py`, backing `GET /api/v2/history` and `GET /api/v2/stats/weekly`) are the one place a bot the caller may only see or write to does not appear: the
 `bots`, `bot_status`, `schedules`, `bot_config`, `bot_settings`, `attempts`, `jobs` and related tables hold the bots the caller can read,
-and tasks follow the rule above ([Guarded SQL views](hub-sql.md)).
+and tasks follow the rule above ([Guarded SQL views](dev/hub-sql.md)).
 
 ## Tags
 

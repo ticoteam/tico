@@ -24,78 +24,16 @@ from backend.tests.helpers.cloud_machines import SIZES, FakeHQ
 from backend.tests.helpers.login_holds import events
 from backend.tests.helpers.model_subscriptions import add, on, pick
 
+from backend.tests.helpers.compute_pool import heartbeat, machine, prepare, saturate_base, SWITCH, PREP
+
 REAL_BASE_BUSY = compute_pool.base_busy
-SWITCH = "settings/burst-rehome"
 AUTOSCALE = "settings/burst-autoscale"
-PREP = "runners/assignments?burst=true"
-
-
-def heartbeat(
-    api,
-    runner,
-    entry=None,
-    *,
-    runtime="codex",
-    signed_in=True,
-    capable=True,
-    worktrees=False,
-    bots=None,
-    lease=False,
-    revision=None,
-):
-    config = entry["config"] if entry else {}
-    runtime = config.get("runtime", runtime)
-    harness = config.get("harness", runtime)
-    installed = {"installed": True, "authenticated": "ready"}
-    manifest = {"claude": "claude-code"}.get(harness, harness)
-    runtimes = {"pi": installed, runtime: {**installed, "authenticated": "ready" if signed_in else "missing"}}
-    bot = {
-        "ready": signed_in,
-        "runtime": runtime,
-        "harness": harness,
-        "published": True,
-        "repository_present": True,
-        "configuration_valid": True,
-    }
-    if entry:
-        bot["burst_preparation"] = entry["burst_preparation"]
-    if revision:
-        bot["repository_revision"] = revision
-    body = {
-        "version": "test",
-        "platform": "test",
-        "capabilities": ["attempt_credentials_v1", execution.FRESH_SESSION]
-        + (["burst_preparation_v1"] if capable else [])
-        + ([compute_pool.LEASE] if lease else []),
-        "readiness": {
-            "schema_version": 1,
-            "isolated": True,
-            "runtimes": runtimes,
-            "harnesses": {"pi": installed, manifest: installed},
-            "bots": bots if bots is not None else {entry["bot"] if entry else "ops": bot},
-            "worktrees": worktrees,
-        },
-    }
-    post(api, "runners/heartbeat", body, token=runner["token"])
-    return body
-
-
-def machine(api, key):
-    store = api.app.state.store
-    with store.transaction() as c:
-        c.execute(
-            "INSERT INTO cloud_machines(bot,machine_id,state,placement,heartbeat_at,ttl_s) "
-            "VALUES(?,?,'running','own',?,300)",
-            (key, key, cloud_machines.now()),
-        )
-        code = cloud_machines.mint(c, key, "ana")
-    result = post(api, "runners/enroll", {"code": code, "label": key, "platform": "test"})
-    heartbeat(api, result)
-    return result
 
 
 @pytest.fixture
 def fleet(api, monkeypatch):
+    # Tests that exercise the real gate can leave waits recorded on an advanced clock.
+    monkeypatch.setattr(compute_pool, "_BASE_WAITS", {})
     # Base is busy unless a test says otherwise: the gate itself is tested on its own (base_busy).
     monkeypatch.setattr(compute_pool, "base_busy", lambda *_: True)
     store = api.app.state.store
@@ -109,12 +47,6 @@ def fleet(api, monkeypatch):
 
 def queue(api, text="Take the next turn"):
     return post(api, "chat/ops", {"text": text})
-
-
-def prepare(api, burst):
-    (entry,) = get(api, PREP, token=burst["token"])
-    heartbeat(api, burst, entry)
-    return entry
 
 
 def queue_prepared(api, burst):
@@ -1106,19 +1038,6 @@ def enable_scaler(api, store):
     with store.transaction() as c:
         assert not cloud_machines.row(c, "_burst:1")["burst_managed"]
         cloud_machines.save(c, "_burst:1", burst_managed=1)
-
-
-def saturate_base(api, store, base):
-    on(api, "finance", "codex", providers.recommended("openai", "codex"))
-    assign(api, base, "finance")
-    report = heartbeat(api, base, runtime="pi")["readiness"]["bots"]["ops"]
-    heartbeat(api, base, runtime="pi", bots={"ops": report, "finance": {**report, "runtime": "codex"}})
-    with store.transaction() as c:
-        c.execute("UPDATE runners SET turns_at_once=1 WHERE id=?", (base["runner_id"],))
-    post(api, "chat/finance", {"text": "Occupy the Base slot"})
-    turn = claim(api, base, "finance")
-    assert turn
-    post(api, f"attempts/{turn['id']}/started", {"thread_id": "base"}, base["token"])
 
 
 def test_autoscale_defaults_off_requires_admin_and_rehome_but_no_daily_budget(api, fleet, scaler):

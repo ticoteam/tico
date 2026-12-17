@@ -4,6 +4,7 @@
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -798,3 +799,87 @@ def test_an_update_that_cannot_run_still_enrolls_on_the_images_release(machine, 
 def test_the_asked_release_is_read_from_the_service_environment_first():
     assert cm.boot_release({cm.RELEASE: " 0.7.1 "}, []) == "0.7.1"
     assert cm.boot_release({}, []) == ""
+
+
+# -- a sandbox without systemd ----------------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def sandbox(machine):
+    m, fake = machine()
+    return cm.Sandbox(**vars(m)), fake
+
+
+class Runners:
+    """Stands in for the runner's starts: each runs for `seconds` and ends with its code, or is told to stop."""
+
+    def __init__(self, *ends, stop_in=None):
+        self.ends, self.stop_in, self.now, self.envs, self.signals = list(ends), stop_in, 0.0, [], []
+
+    def __call__(self, command, cwd, env):
+        assert command[1:] == ["-m", "runner_support", "run"]
+        self.envs.append(env)
+        return self
+
+    def poll(self):
+        return None
+
+    def send_signal(self, number):
+        self.signals.append(number)
+
+    def wait(self):
+        if self.stop_in == len(self.envs):
+            os.kill(os.getpid(), signal.SIGTERM)
+        code, seconds = self.ends.pop(0)
+        self.now += seconds
+        return code
+
+    def clock(self):
+        return self.now
+
+
+def test_a_sandbox_enrolls_as_its_own_user_and_never_hands_the_code_to_the_runner(sandbox, machine):
+    m, fake = sandbox
+    boat_bashrc(machine.home)
+    given = []
+    environ = {"TICO_ENROLL_TOKEN": CODE, "TICO_HUB_URL": HUB, "TICO_IDLE_EXIT_SECS": "300", "PATH": "/usr/bin"}
+    assert cm.sandbox(m, environ, run=lambda m, env: given.append(env) or 0) == 0
+    assert m.config.exists() and len(fake.named("enroll")) == 1
+    assert not fake.named("runuser") and not fake.named("systemctl") and not fake.named("install")
+    assert not any(CODE in " ".join(c) for c in fake.calls)
+    assert CODE not in (machine.home / ".bashrc").read_text()
+    (env,) = given
+    assert CODE not in env.values() and env["TICO_IDLE_EXIT_SECS"] == "300"
+    assert env["TICO_SUPERVISED"] == "1" and env["TICO_RESTART_EXIT_CODE"] == str(cm.RESTART_CODE)
+    # Awake again with the same disk: no second enroll.
+    assert cm.sandbox(m, environ, run=lambda m, env: 0) == 0
+    assert len(fake.named("enroll")) == 1
+
+
+def test_a_sandbox_that_cannot_enroll_never_starts_a_runner(sandbox):
+    m, _ = sandbox
+
+    def never(m, env):
+        raise AssertionError("the runner started")
+
+    assert cm.sandbox(m, {}, run=never) == 1
+
+
+def test_the_supervisor_restarts_an_updated_runner_and_ends_with_an_idle_one(sandbox):
+    m, _ = sandbox
+    runners = Runners((cm.RESTART_CODE, 600), (-9, 600), (0, 600))
+    waited = []
+    m.say = waited.append
+    assert cm.supervise(m, {"TICO_IDLE_EXIT_SECS": "300"}, start=runners, clock=runners.clock) == 0
+    assert len(runners.envs) == 3
+    assert [line for line in waited if "again" in line] == ["the runner ended (-9); starting it again in 1 s"]
+
+
+def test_stopping_the_supervisor_stops_the_runner_and_starts_no_other(sandbox):
+    m, _ = sandbox
+    before = signal.getsignal(signal.SIGTERM)
+    # Without an idle time a clean exit is not a sleep: the runner starts again, and the second one is stopped.
+    runners = Runners((0, 600), (cm.RESTART_CODE, 600), stop_in=2)
+    assert cm.supervise(m, {}, start=runners, clock=runners.clock) == 0
+    assert len(runners.envs) == 2 and runners.signals == [signal.SIGTERM]
+    assert signal.getsignal(signal.SIGTERM) is before

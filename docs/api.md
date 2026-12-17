@@ -60,6 +60,7 @@ tag, run `python3 scripts/build_api_docs.py`; `--check` verifies the guide match
 | Changelog | Product announcements and the signed-in person's read state ([guide](updates.md)). |
 | Needs you | What is waiting on the signed-in person: approvals, tasks and what holds them up. |
 | Inbox | Everything waiting on the signed-in person in one derived list: their tasks' asks, threads with something new or an open @ of them, and their own mailbox's unread mail, with their snoozes, pins and Inbox Rules. |
+| Availability | Availability endpoints ([guide](availability.md)): pools of hosts whose open slots a site or a bot reads and books, with plain-English rules a decision model applies. |
 | Meetings | Recorded meetings. |
 | Calls | Calls in a thread ([guide](meet.md)): a Google Meet, or a Tico Meet call with audio and screen share, a live transcript posted to the thread when it ends, and bots that listen and, in Tico Meet, answer aloud. Joining a Tico Meet call hands back a token for audio and screen share only, never a camera; joining a Google Meet hands back its link. |
 | Files | What a bot creates, revises or delivers, listed on its page ([guide](files.md)). |
@@ -76,7 +77,7 @@ tag, run `python3 scripts/build_api_docs.py`; `--check` verifies the guide match
 | Events | The catalog of named events ([guide](routines.md)). |
 | Finance | Budgets, the P&L, expenses, bills, invoices, contacts, reports and the work inbox, as far as the caller sees; Finance actions, committed or sent to one person for approval. |
 | Automations | A trigger and a tree of steps (filter, decide, llm, find, bot_turn, paths, action), saved as versions; one permission rule for UI, CLI and MCP. |
-| Requesters | Who asked for a task: teammates and outside contacts, and the moderation of a task's public comments ([guide](roadmaps.md)). |
+| Requesters | Who asked for a task: teammates and outside contacts, and the moderation of a task's public comments ([guide](tasks.md)). |
 | Support | Reports to Tico support ([guide](support.md)). |
 | Improve | Improve ([guide](improve.md)): the changes the Loop Agent and the daily pre-pass propose for the company and each shared pipeline, on its org chart, each accepted, dismissed or undone by a person through the object's own path. |
 | Rules | Org rules: what teammates follow (internal) and what someone outside requires (external), with their due dates and sources. |
@@ -102,7 +103,7 @@ tag, run `python3 scripts/build_api_docs.py`; `--check` verifies the guide match
 | Mailboxes | Which mailboxes Tico uses and who may use each: Read, or Read and write (organize, draft and send, as far as the company allows). |
 | Email | Live Gmail organizing; Gmail holds the mail and Tico records only action details and ids. |
 | Letters out | Physical letters sent through the Gateway; approvals bind the saved proof and price. |
-| Physical mail | Company letters, explicit Read grants and legal mail routing ([guide](physical-mail.md)). |
+| Physical mail | Company letters, explicit Read grants and legal mail routing ([guide](dev/physical-mail.md)). |
 | Email sending | One sending policy and durable undo queue for bots, automations and people acting through Tico. |
 | Alerts | Personal phone verification, consent and opt-in paging, paid by the company at $1 per accepted alert. |
 | Skills | The company's approved skills: proposals and approval, screening state, and installs for bots and people ([guide](skills.md)). |
@@ -142,7 +143,7 @@ generates the same bytes twice.
 
 ## History
 
-`GET /api/v2/history` is the audit log behind Settings > History > Log, newest first. Each item has `id`, `at`,
+`GET /api/v2/history` is the audit log behind Settings > Status > History > Log, newest first. Each item has `id`, `at`,
 `kind`, `actor`, `about` (the teammate it concerns), `subject`, `result` and `link`; `names` gives display names, and
 `next` is the `before` that continues the list. Pages are at most `limit` rows (200 at most, 100 by default) and
 256 KB.
@@ -168,7 +169,8 @@ the owner's and the Admins' (403 for others). A cell that would start a spreadsh
 Whatever the credential, the caller is a human on your roster and sees what that human sees. Another system that
 only files, updates and closes tasks, such as your product's backend, uses a service key instead,
 `Authorization: Bearer tico_sk_...`: it is no one on your roster and reaches `POST /api/v2/inbound/tasks` and nothing
-else ([service-keys.md](service-keys.md)).
+else ([service-keys.md](service-keys.md)). A booking page uses one of scope `availability`, which reads open times and books
+([availability.md](availability.md)).
 A person's skills helper holds a device token, `Authorization: Bearer tico_sd_...`: it is that person, but reaches only
 the skills marketplace, its zips and the helper's two reports ([skills.md](skills.md#peoples-claude-code)).
 
@@ -301,7 +303,7 @@ MCP uses `tico_bot_branch(bot, runner_id?)` and `tico_bot_update(slug, shared=)`
 New tasks and canonical chats to an original route to the caller's active branch when branches are allowed.
 Stored keys, room-mode `shared`, independent copy routes and older runner payloads keep their meanings.
 
-Requesters and the Roadmap are described in [Roadmap](roadmaps.md).
+Requesters are described in [Tasks](tasks.md#requesters).
 
 ## Threads
 

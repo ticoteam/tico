@@ -370,7 +370,7 @@ fn owner_mode(path: &Path) -> (u32, u32) {
     (m.uid(), m.mode() & 0o7777)
 }
 
-// HotMic 0.3.46 leftovers: checkout proofs the supervisor wrote as ticorun (10002), 0600 in a 0700 folder.
+// A customer's 0.3.46 leftovers: checkout proofs the supervisor wrote as ticorun (10002), 0600 in a 0700 folder.
 #[cfg(target_os = "linux")]
 #[tokio::test]
 #[ignore = "requires a disposable Linux two-user environment"]
@@ -580,7 +580,7 @@ async fn isolated_existing_task_locks_go_to_the_bot_without_replacing_inodes_or_
     assert_eq!(owner_mode(&private), (0, 0o600));
 }
 
-// HotMic 0.3.46 leftovers: a managed base clone (repos/<name>/.git, its config and tico-managed) owned by
+// A customer's 0.3.46 leftovers: a managed base clone (repos/<name>/.git, its config and tico-managed) owned by
 // ticorun, directories 755, files 644. Refreshing it hands it to the bot, whose worktree add and
 // mark_managed (repositories.rs) then work.
 #[cfg(target_os = "linux")]

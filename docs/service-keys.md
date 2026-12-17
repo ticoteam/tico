@@ -2,7 +2,8 @@
 
 A service key lets another system, such as your product's backend, put work in front of a person or a bot in Tico,
 change it, and take it away when the work is done over there. An [update key](#update-keys) instead lets a release bot
-on another install update this one. A weekly report is ready, so its account manager gets a
+on another install update this one, and an [availability key](#availability-keys) lets a booking page read open times
+and book. A weekly report is ready, so its account manager gets a
 task to review it; the report is sent, so the task closes. The key files, updates and closes tasks and does nothing
 else. Do not put a personal API token in a product backend: it carries everything its person may do.
 
@@ -72,7 +73,7 @@ curl -sS https://tico.acme.example/api/v2/inbound/tasks \
 ## Update keys
 
 An update key lets a release bot on another Tico install update this one, which is how one team's Release Owner rolls
-a release out to several installs ([Releasing](releasing.md#the-release-managers-rollout)). Only the owner makes one,
+a release out to several installs ([Releasing](releasing.md#the-release-owners-rollout)). Only the owner makes one,
 because only the owner updates the install:
 
 ```sh
@@ -94,6 +95,25 @@ routes included, and a tasks key answers `403` on these. The update is recorded 
 (`system.update.started` with actor `service:<id>`). The updater checks, snapshots and rolls back exactly as for the
 owner's click ([Updates](updates.md#the-servers-own-updater)). `tico service-key list` shows each key's `scope`.
 
+## Availability keys
+
+An availability key lets a website or another team's app book with your team through an
+[availability endpoint](availability.md). The owner and the admins make one, then list it on the endpoint:
+
+```sh
+tico service-key create --label "Acme website" --scope availability
+tico availability update acme-demo --caller service:<key id>
+```
+
+It reaches these routes, and only on endpoints whose `callers` list it; any other endpoint answers `404`, and every other
+route `403`:
+
+| Route | |
+|---|---|
+| `GET /api/v2/availability/{slug}/slots` | Open times |
+| `POST /api/v2/availability/{slug}/book` | Book one |
+| `PATCH`, `DELETE /api/v2/availability/{slug}/bookings/{id}` | Move or cancel a booking, with its `manage_token` or as the key that made it |
+
 ## What a person sees
 
 The task arrives like any other, added by Tico, which files it as it files a routine's tasks. Its first message ends
@@ -102,8 +122,9 @@ as made by Tico.
 
 ## Security
 
-- A tasks key works on `POST /api/v2/inbound/tasks` only, an update key on the three update routes only. Anywhere else that needs a sign-in it is refused with `403`, the
-  SQL page, MCP and the service key routes included. It returns only a task id and write flags; task contents, comments, links and attachments are never returned.
+- A tasks key works on `POST /api/v2/inbound/tasks` only, an update key on the four update routes only, an
+  availability key on the slots and bookings of the endpoints that list it. Anywhere else that needs a sign-in it is refused with `403`, the
+  SQL page, MCP and the service key routes included. A tasks key is told only a task id and write flags; task contents, comments, links and attachments are never returned.
 - A task marked private is refused with `403` before any update, reopen or close, even when this key filed it.
 - Tico keeps a hash of the key, never the key; SQL cannot read either.
 - Revoking a key stops it at once. The tasks it filed stay. A new key has its own `key`s: work filed with the old key is

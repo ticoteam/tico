@@ -281,7 +281,10 @@ def view(c: Any, bot: Any, settings: Any = None):
     assigned = bool(c.execute("SELECT 1 FROM assignments WHERE bot=?", (bot,)).fetchone())
     found = CM.visible_rows(c)
     current = found.get(bot)
-    return CM.shown(bot, current, assigned, found.get((current or {}).get("base") or CM.SHARED))
+    shared = found.get((current or {}).get("base") or CM.SHARED)
+    machine = shared if current is None or current["placement"] == "shared" else current
+    provider, runtime = CM.cluster.placed(c, machine["bot"] if machine else CM.SHARED, machine)
+    return {**CM.shown(bot, current, assigned, shared), "provider": provider, "runtime": runtime}
 
 
 def shown_note(current: Any):
@@ -356,11 +359,13 @@ def change(
     placement: Any = None,
     pause_minutes: Any = None,
     grow_storage: Any = None,
+    provider: Any = None,
+    runtime: Any = None,
 ):
     """A person's choice for the bot: a cloud machine (`mode` cloud), which one (`placement` shared or own), its own
     machine's size (a running machine restarts at it once its turns finish), Always on, Pause after (`pause_minutes`,
-    whole minutes) and Grow storage automatically (`grow_storage`; until set, the company's). None leaves a choice as it
-    is. Moving to another computer is Execution.assign's (which sets `computer`). Those who manage the bot only."""
+    whole minutes) and Grow storage automatically (`grow_storage`; until set, the company's), and the provider and runtime its own machine is made
+    on (`cluster.choice`). None leaves a choice as it is. Moving to another computer is Execution.assign's (which sets `computer`). Those who manage the bot only."""
     CM = _CM()
     auth = execution.auth
     CM.manage(c, auth, who, bot)
@@ -370,8 +375,6 @@ def change(
 
     if cast(Any, agents).external_harness(c, bot):
         raise CM.Problem("harness", "This bot is run by an external agent; it has no computer", 422)
-    if size is not None and size not in CM.size_names(c):
-        raise CM.Problem("validation", "Choose one of: " + ", ".join(CM.size_names(c)), 422)
     if mode is not None and mode != "cloud":
         raise CM.Problem("validation", "Choose a computer to move it there; mode only takes cloud", 422)
     if placement is not None and placement not in CM.PLACEMENTS:
@@ -389,7 +392,20 @@ def change(
         ),
     ).rowcount
     before: dict[str, Any] | None = CM.row(c, bot)
-    fields = {"changed_by": who.actor}
+    moved: dict[str, Any] = {}
+    if provider is not None or runtime is not None:
+        moved = CM.cluster.choice(c, bot, _got(before), provider, runtime, placement)
+        placement = moved.pop("placement", placement)
+    # Its size is one of the provider's its machine is on, or is made on next.
+    on = CM.cluster.placed(c, bot, {**_got(before), **moved})[0]
+    names = CM.size_names(c, on)
+    if size is not None and size not in names:
+        raise CM.Problem("validation", "Choose one of: " + ", ".join(names), 422)
+    if moved and size is None and (_got(before)["size"] not in names or on != CM.cluster.placed(c, bot, before)[0]):
+        size = CM.cluster.size_for(c, on)
+    if size is not None and on != CM.cluster.BOAT and not _got(before)["provider"] and not moved:
+        moved = {"provider": on}  # a size is one provider's: choosing it for the next machine chooses that too
+    fields = {"changed_by": who.actor, **moved}
     # The same choice again is no change: a refusal it has (a start HQ said no to) and its wake guard stay, so a repost
     # that only reads the view does not hide why the machine is not running.
     if mode is not None and mode != _got(before)["mode"]:
@@ -398,7 +414,7 @@ def change(
         fields.update(placement=placement, wake_key=None)
     if "wake_key" in fields and not _got(before)["deleting"] and _got(before)["problem"] != "no_enroll":
         fields["problem"] = ""
-    fields.update(CM.size_fields(c, before, size, grow_storage))
+    fields.update(CM.size_fields(c, before, size, grow_storage, on))
     if always_on is not None:
         fields["always_on"] = int(always_on)
     if pause_minutes is not None:
@@ -421,22 +437,31 @@ def change(
         bot,
         {
             key: after[key]
-            for key in ("mode", "placement", "size", "always_on", "pause_minutes", "grow_storage")
+            for key in (
+                "mode",
+                "placement",
+                "size",
+                "always_on",
+                "pause_minutes",
+                "grow_storage",
+                "provider",
+                "runtime",
+            )
             if after[key] != _got(before)[key]
         },
     )
     return CM.view(c, bot, execution.store.settings)
 
 
-def size_fields(c: Any, before: Any, size: Any, grow_storage: Any):
+def size_fields(c: Any, before: Any, size: Any, grow_storage: Any, provider: Any = "boat"):
     """A person's size and Grow storage choice as row fields. A real change of either clears a refused size (it may be
     asked again) and a fallback's note; the same value again changes nothing. A size HQ says the plan cannot start is
     refused (`size_unavailable`, with the sizes it can), and so is one with less disk than the machine has: a disk
-    cannot shrink, so HQ would refuse the restart."""
+    cannot shrink, so HQ would refuse the restart. The sizes are `provider`'s."""
     CM = _CM()
     fields: dict[str, Any] = {}
     if size is not None and size != before["size"]:
-        offered_now = CM.sizes(c)
+        offered_now = CM.sizes(c, provider)
         why = CM.unavailable(offered_now, size)
         if why:
             # The same answer a person gets in Settings, where the size is greyed out: an agent learns it here.
@@ -586,10 +611,13 @@ def pool_view(c: Any):
             problems.append(f"{label}: {problem}")
         elif low:
             problems.append(f"{label} is nearly out of disk")
+        provider, runtime = CM.cluster.placed(c, key, current)
         bases.append(
             {
                 "key": key,
                 "label": label,
+                "provider": provider,
+                "runtime": runtime,
                 "state": state,
                 "runner_id": runner_id,
                 "bots": bots.get(key, 0),
@@ -601,9 +629,16 @@ def pool_view(c: Any):
         )
     online = CM.runner_online.cutoff()
     overflow = [
-        {"key": r["bot"], "label": r["label"] or "Overflow", "guests": r["guests"]}
+        {
+            "key": r["bot"],
+            "label": r["label"] or "Overflow",
+            "provider": CM.cluster.BOAT,  # overflow is always Boat's (cluster.wanted)
+            "runtime": "vm",
+            "runner_id": r["runner_id"],
+            "guests": r["guests"],
+        }
         for r in c.execute(
-            "SELECT m.bot,r.label,(SELECT count(*) FROM burst_guests g WHERE g.runner_id=m.runner_id) AS guests "
+            "SELECT m.bot,m.runner_id,r.label,(SELECT count(*) FROM burst_guests g WHERE g.runner_id=m.runner_id) AS guests "
             "FROM cloud_machines m LEFT JOIN runners_with_state r ON r.id=m.runner_id "
             "WHERE m.bot GLOB '_burst:[0-9]*' AND m.runner_id IS NOT NULL AND m.state<>'deleted' "
             "AND ((r.revoked_at IS NULL AND r.last_seen_at>?) "
@@ -623,6 +658,8 @@ def pool_view(c: Any):
         "min": policy["min"],
         "max": CM.max_bases(c),
         "count": count,
+        "always_on": bool(found[CM.SHARED]["always_on"]),
+        "pause_minutes": found[CM.SHARED]["pause_minutes"],
         "bases": bases,
         "overflow_running": len(overflow),
         "overflow": overflow,
@@ -647,17 +684,18 @@ def change_shared(
 ):
     """The company's choice for its shared Bases: their size (a running one restarts at it once its turns finish),
     Always on, Pause after and Grow storage automatically, which is also every own machine's until its bot chooses, and
-    how many Bases it runs: `bases` alone fixes the count (1 to BASES_MOST); `bases_mode` auto lets Tico choose it, never
+    how many Bases it runs: `bases` alone fixes the count (0 to BASES_MOST); `bases_mode` auto lets Tico choose it, never
     below `bases_min` (raised to it now if under), and fixed keeps the count it has. Owners and admins only: it spends
     the company's credit for every bot on them. The route checks the company is on Tico Cloud."""
     CM = _CM()
     if not auth.bot_admin(who):
         raise CM.Problem("forbidden", "Only owners and admins change the shared cloud machine", 403)
-    if size is not None and size not in CM.size_names(c):
-        raise CM.Problem("validation", "Choose one of: " + ", ".join(CM.size_names(c)), 422)
     if pause_minutes is not None:
         CM.checked_pause(pause_minutes)
     CM.ensure_shared(c)
+    names = CM.size_names(c, CM.cluster.placed(c, CM.SHARED, CM.row(c, CM.SHARED))[0])
+    if size is not None and size not in names:
+        raise CM.Problem("validation", "Choose one of: " + ", ".join(names), 422)
     was, policy = CM.bases(c), CM.bases_policy(c)
     mode = bases_mode if bases_mode is not None else "fixed" if bases is not None else policy["mode"]
     floor = bases_min if bases_min is not None else policy["min"]
@@ -669,10 +707,15 @@ def change_shared(
         CM.set_bases(c, bases)
     if CM.bases(c) != was:
         CM.record_bases_change(c, was, CM.bases(c), "person", who.actor, CM.now())
-    for key in CM.base_keys(CM.bases(c)):
+    for key in CM.base_keys(CM.bases(c)) or [CM.SHARED]:
         before: dict[str, Any] | None = CM.row(c, key)
         fields = {"changed_by": who.actor}
-        fields.update(CM.size_fields(c, before, size, grow_storage))
+        on = CM.cluster.placed(c, key, before)[0]
+        # Bases made before the provider changed keep their own provider's size when it has none of this name.
+        fitting = size if size in CM.size_names(c, on) else None
+        if fitting and on != CM.cluster.BOAT and not _got(before)["provider"]:
+            fields["provider"] = on
+        fields.update(CM.size_fields(c, before, fitting, grow_storage, on))
         if always_on is not None:
             fields["always_on"] = int(always_on)
         if pause_minutes is not None:
@@ -939,7 +982,7 @@ def disk_words(c: Any):
     CM = _CM()
     from . import performance
 
-    shared, offered, found = CM.row(c, CM.SHARED), CM.sizes(c), CM.rows(c)
+    shared, found = CM.row(c, CM.SHARED), CM.rows(c)
     disks: dict[str, Any] = cast(Any, performance).latest_disks(
         c, [m["runner_id"] for m in found.values() if m["runner_id"]]
     )
@@ -950,7 +993,7 @@ def disk_words(c: Any):
         disk = CM.fresh_disk(current, disks.get(current["runner_id"])) if current["state"] in CM.ON else None
         if disk is None:
             advice = ""
-        elif CM.unresized(current, disk, offered):
+        elif CM.unresized(current, disk, CM.machine_sizes(c, current)):
             advice = f"Its disk was not resized to {CM.cloud_size_name(current['machine_size'])}. Free space on it."
         elif CM.resizing(current):
             advice = f"It restarts at {CM.cloud_size_name(current['size'])} once its turns finish."

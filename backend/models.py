@@ -606,7 +606,8 @@ class DiskReadiness(Contract):
 
 
 class DiskCleanupClass(Contract):
-    # tmp, finished_task_cache, home_cache, git, docker_build_cache or idle_session_worktree (runner-rs/src/disk_clean.rs Class)
+    # tmp, finished_task_cache, orphaned_bot_data, home_cache, git, docker_build_cache or idle_session_worktree
+    # (runner-rs/src/disk_clean.rs Class)
     kind: str = Field(max_length=40)
     count: int = Field(ge=0)
     bytes: int = Field(ge=0)
@@ -1578,6 +1579,7 @@ class BotPlace(Contract):
     """Put a bot on a computer: the one named (its label or id), or the best one that takes it."""
 
     computer: str = Field(default="", max_length=200)
+    pool: str = Field(default="", max_length=100)
 
 
 class BotGoLive(Contract):
@@ -2018,10 +2020,11 @@ class SetupHandoff(Contract):
 
 class ServiceKeyCreate(Contract):
     """A service key (backend/service_keys.py): the label names the system that holds it, on every
-    task it files. `tasks` files tasks; `update` checks for, starts and follows an update of this install."""
+    task it files. `tasks` files tasks; `update` checks for, starts and follows an update of this install;
+    `availability` reads slots and books on the availability endpoints that list it."""
 
     label: str = Field(min_length=1, max_length=80)
-    scope: Literal["tasks", "update"] = "tasks"
+    scope: Literal["tasks", "update", "availability"] = "tasks"
 
 
 class InboundTask(Contract):

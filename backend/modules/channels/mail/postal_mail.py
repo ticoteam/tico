@@ -1,4 +1,4 @@
-"""Physical mail (Tico Mail), the install's side (docs/physical-mail.md).
+"""Physical mail (Tico Mail), the install's side (docs/dev/physical-mail.md).
 
 A scanned letter reaches the company one of two ways, and each is a provider here:
 

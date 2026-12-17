@@ -8,30 +8,26 @@ This page covers an agent outside Tico that comes in to use it. When a bot in Ti
 elsewhere, such as a cleaning company's MCP server, give the bot a Tool instead:
 [Work with a specialist outside Tico](connect-tools.md#work-with-a-specialist-outside-tico).
 
-**Connect an external agent** opens from **Add existing bot** in the **+** menu beside **Team** or on any group (and
-is a step in Finish setup). Any human can
-make a personal token, and it sees what they see; the owner may limit tokens to admins (Settings > People).
+Make the token in **Settings > Account > API tokens**. Any human can make one, and it sees what they see.
 
-1. Pick the agent.
-2. **Create token**. It is named after the agent and the day (`Grok · 2026-09-30`), lasts 90 days, and
-   is shown once. Copy it now; Tico keeps only its hash.
-3. Copy the **MCP server URL** and follow that agent's steps below. The dialog fills the token and
-   URL into each block to paste.
-4. The dialog shows **Connected** once the agent's first call reaches Tico. It checks every 3 seconds
-   for 5 minutes; **Check again** starts another 5 minutes.
+1. **Make token**: give it a **Name** (the agent's, such as `Grok`) and pick when it **Expires**: 7 days, 30 days,
+   90 days (the default) or 1 year.
+2. Copy it from **Your new token**: it is shown once, and Tico keeps only its hash. **Copy line** copies a shell line
+   instead, `export HUB_API_URL=<your Tico address> HUB_TOKEN=<token>`, for the `tico` CLI or a script.
+3. Give the agent the MCP server URL, `https://<your Tico address>/api/v2/mcp`, and the token, following its steps
+   [below](#each-agent).
 
-Connected external agents are listed under the tiles with when each was last used. **Revoke** stops one at
-once. The same tokens are under **Settings > Account > API tokens**, where the owner and the Admins also see everyone's
-tokens and revoke any of them.
+The list shows each token with when it was made and last used. **Revoke** stops one at once. Owners and admins also
+see everyone's tokens there and can revoke any of them.
 
 ## The server
 
 | | |
 |---|---|
-| URL | `https://<your team hostname>/api/v2/mcp`: `TICO_RUNNER_URL`, or `TICO_PUBLIC_URL` when that is unset. The dialog shows the right one |
+| URL | `https://<your team hostname>/api/v2/mcp`: `TICO_RUNNER_URL`, or `TICO_PUBLIC_URL` when that is unset |
 | Transport | Streamable HTTP, JSON replies, stateless (no session id; `GET` answers 405) |
 | Auth | `Authorization: Bearer <token>`, or [OAuth sign-in](#oauth-sign-in) for agents that cannot send a header |
-| Tools | The `tico` command set (`clients/hubtools.py`): tasks, goals, docs, bots, messages, asks and OKs, updates, SQL. Each call runs as the token's human through the same routes the web app uses |
+| Tools | The `tico` command set (`clients/hubtools.py`): tasks, goals, docs, bots, messages, asks and OKs, updates. Each call runs as the token's human through the same routes the web app uses |
 | Instructions | The server's `initialize` reply carries the "who needs me" skill (`skills/who-needs-me/SKILL.md`), so nothing else needs pasting |
 
 A personal token can use `tico_api` on v2 routes and `tico_bot_update` with the human's own rights. It never sends
@@ -82,8 +78,8 @@ Your regular CLI configuration stays in its own directory.
 ## Each agent
 
 **Grok** (xAI). To put every Grok Bot on the team chart under you, see [External agent sync](external-agent-sync.md#grok-bot).
-- A Grok Bot: ask it to add a custom MCP server with the dialog's block (name, URL, `Authorization`
-  header). Grok adds it to the whole account.
+- A Grok Bot: ask it to add a custom MCP server with a name, the URL and the `Authorization`
+  header. Grok adds it to the whole account.
 - grok.com: **Connectors > New Connector > Custom**, paste the URL, then give the token if it asks. On
   Grok Business an admin adds it first under **console.x.ai > Grok Business > Connectors**. xAI's
   docs do not say whether this form takes a bearer header, and grok.com refuses private and
@@ -121,7 +117,7 @@ token written into the file.
 
 **Other.** Any agent that takes a remote MCP server: the URL, Streamable HTTP, and the header
 `Authorization: Bearer <token>`. An agent that only runs local servers from a JSON config can use
-[`mcp-remote`](https://github.com/geelen/mcp-remote), which the dialog's JSON block sets up:
+[`mcp-remote`](https://github.com/geelen/mcp-remote):
 `npx -y mcp-remote <URL> --header "Authorization:${TICO_AUTH}"` with `TICO_AUTH` set to `Bearer <token>`.
 Leave no space around that `:`.
 
@@ -168,12 +164,12 @@ tokens). The owner's person row exists from the server's first start, so this wo
 - The secret is never logged, shown or kept: the server stores its hash and the token's hash, and the audit trail records
   only that a token was made.
 
-What the agent can do from there, for each part of **Finish setup**:
+What the agent can do from there, for each part of setup:
 
 | Step | How |
 |---|---|
-| See where setup stands | `tico_setup_show`: whether the welcome wizard is finished, its saved answers and the getting-started checklist |
-| Finish setup | `tico_setup_complete` (the owner's finish in Tico's first run); the picks are saved first with `tico_api` `PUT /api/v2/setup` |
+| See where setup stands | `tico_setup_show`: whether setup is finished, its saved answers and picks, and the getting-started checklist |
+| Finish setup and go live | `tico_setup_complete` (the owner's finish in Tico's first run); the picks are saved first with `tico_api` `PUT /api/v2/setup` |
 | Choose models (your subscriptions or the Gateway default) | `tico_settings_set` on `models.providers` (`tico_settings_find` and `tico_settings_show` read it first); the Gateway's own setting is `models.gateway` |
 | Add a Tico Cloud computer | `tico_api` `POST /api/v2/bots/<bot>/cloud-machine` with `{"mode": "cloud", "placement": "shared"}`: the company's shared cloud machine is made when its first bot runs there. `tico_bot_place` puts a bot on a computer that is already connected |
 | Skip an optional getting-started step | `tico_api` `POST /api/v2/setup/getting-started/state` with `{"skip": "subscription"}`, the one optional step (not on Tico Cloud). GitHub is required: bots need it for their repositories. The other steps tick by themselves as they come true |
@@ -189,7 +185,7 @@ a "Tico sync" skill and one scheduled job on the agent, so it looks at its messa
 ## Behind Cloudflare Access or another sign-in proxy
 
 An outside agent cannot pass a sign-in page. When Access guards the hostname in the MCP URL, it
-answers the agent with its login page, and the dialog says so under the URL. Either:
+answers the agent with its login page instead of Tico. Either:
 
 - In Cloudflare Zero Trust, add an Access application for `<hostname>/api/v2/mcp` with a **Bypass**
   policy (Everyone). Tico still refuses any call without a valid token (401). Or
@@ -222,7 +218,7 @@ async def main(url, token):
             print((await session.call_tool("tico_whoami", {})).content[0].text)
 ```
 
-The token's **Last used** in the dialog moves on the first call.
+The token's **Last used** in Settings > Account > API tokens moves on the first call.
 
 ## Tool naming
 

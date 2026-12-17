@@ -269,6 +269,45 @@ def _build():
         calendar,
         outbound=False,
     )
+    # Bookings made through an availability endpoint (backend/modules/channels/calendar/availability.py). `context` is
+    # what the caller sent with the booking, handed back unread.
+    booking = {
+        "id": "bk_3f9a1c7e5b2d4860",
+        "endpoint": "acme-demo",
+        "status": "confirmed",
+        "start": "2026-03-02T17:00:00Z",
+        "end": "2026-03-02T17:15:00Z",
+        "host_name": "Ana",
+        "booker": {"email": "sam@shop.example", "name": "Sam"},
+        "answers": {"company": "Example Shop"},
+        "context": {"campaign": "spring"},
+        "meet_url": "https://meet.google.com/abc-defg-hij",
+    }
+    add(
+        "booking.created",
+        "A time was booked on an availability endpoint, confirmed or held for its owner.",
+        "Booking made",
+        booking,
+    )
+    add("booking.confirmed", "A held booking was approved and is on the calendar.", "Booking approved", booking)
+    add(
+        "booking.cancelled",
+        "A booking was cancelled, in Tico or in Google Calendar.",
+        "Booking cancelled",
+        {**booking, "status": "cancelled"},
+    )
+    add(
+        "booking.rescheduled",
+        "A booking moved to another time; `replaces` is the booking it took the place of.",
+        "Booking moved",
+        {**booking, "replaces": "bk_91d0c4be7a3f5526"},
+    )
+    add(
+        "booking.declined",
+        "A booking was declined, by its endpoint's owner or by the booking check.",
+        "Booking declined",
+        {**{k: v for k, v in booking.items() if k != "meet_url"}, "status": "declined"},
+    )
     # Rules take these two as they happen (backend/triggers.py, backend/tico_notices.py); no endpoint hears them.
     add(
         "webhook.received",

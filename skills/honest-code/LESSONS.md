@@ -125,6 +125,8 @@ Seeded 2026-11-18 from merged pull requests and commits on `origin/main` at `7e7
 | L61 | Track WriterGate admission on the thread doing the storage call. | 2026-12-11 71a78d3ecb (queue run 48688018912 saw a shared queue occupied during visual preparation outside the gate) | judgment | 1 | open | `backend/tests/test_visuals_write_lock.py` |
 | L62 | Count reads of the endpoint under test and wait for the UI to show the response. | 2026-12-11 915007a39d (queue run 48798021385 counted all fetches while testing Outline recovery) | judgment | 1 | open | `web/src/conversation/Conversation.test.tsx` |
 | L63 | Run Python import footprint probes without site startup so coverage cannot preload the modules they check. | 2026-12-14 135ed0d030 (queue run 49397772095 loaded hashlib before CLI startup) | judgment | 1 | open | `clients/tests/test_hubcli_sections.py` |
+| L64 | Keep rolling-window inputs steady on both sides of a cooldown assertion when the fake clock crosses a bucket boundary. | 2026-12-15 23265e97b0 (validation 49450819367 crossed an hour and dropped a required saturation sample) | judgment | 1 | open | `backend/tests/test_cloud_machines_autoscale.py` |
+| L65 | Give each fake-clock fleet its own Base wait history so a later test starts with its own pressure. | 2026-12-15 481d4de230 (queue 49625342316: a wait from the preceding fleet moved a bot before the autoscale test seeded pressure) | judgment | 1 | open | `backend/tests/test_compute_pool.py` |
 
 ## Ids not used
 

@@ -363,6 +363,11 @@ def run(args, who=None):
         if fn == "service-key revoke":
             return client.post("service-keys/" + args.id + "/revoke", {}, key=os.environ.get("HUB_OPERATION_ID"))
         return client.get("service-keys")["keys"]
+    if args.cmd == "availability":
+        from clients.commands import availability
+
+        if fn in availability.COMMANDS:
+            return availability.run(client, args)
     if args.cmd == "ok":
         return unwrap(via_tool(client, args))
     identity = []  # GET /me, read the first time a command needs the caller: most of these never do

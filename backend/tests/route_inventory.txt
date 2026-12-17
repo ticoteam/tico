@@ -6,6 +6,7 @@ DELETE /api/v2/api-tools/{tool_id}/settings/{setting_id}
 DELETE /api/v2/assistant/learned/{eid}
 DELETE /api/v2/automations/{aid}
 DELETE /api/v2/automations/{aid}/versions/{n}
+DELETE /api/v2/availability/{slug}/bookings/{booking_id}
 DELETE /api/v2/bots/{bot}/cloud-machine
 DELETE /api/v2/bots/{bot}/tool-guides/{slug}
 DELETE /api/v2/bots/{bot}/tools/{tool_id}
@@ -41,6 +42,8 @@ DELETE /api/v2/page-history
 DELETE /api/v2/pages/{fid}/data/{collection}/{row_id}
 DELETE /api/v2/pages/{fid}/links
 DELETE /api/v2/pins/{pid}
+DELETE /api/v2/pools/{pool}
+DELETE /api/v2/pools/{pool}/members/{runner_id}
 DELETE /api/v2/postal/addresses/{address_id}/grants/{grantee_type}/{grantee_id}
 DELETE /api/v2/providers/gateway
 DELETE /api/v2/push/subscriptions
@@ -70,6 +73,8 @@ PATCH /api/v2/api-tools/{tool_id}/keys/{key_id}
 PATCH /api/v2/api-tools/{tool_id}/settings/{setting_id}
 PATCH /api/v2/assistant/learned/{eid}
 PATCH /api/v2/automations/{aid}
+PATCH /api/v2/availability/{slug}
+PATCH /api/v2/availability/{slug}/bookings/{booking_id}
 PATCH /api/v2/bots/{bot}/task-tabs/widgets/{widget}
 PATCH /api/v2/calendar/events/{occurrence_id:path}
 PATCH /api/v2/calls/{call_id}
@@ -92,6 +97,7 @@ PATCH /api/v2/maintenance
 PATCH /api/v2/messages/{message_id}
 PATCH /api/v2/pages/{fid}
 PATCH /api/v2/pins/{pid}
+PATCH /api/v2/pools/{pool}
 PATCH /api/v2/release-schedule
 PATCH /api/v2/seats/{seat_id}
 PATCH /api/v2/skills/devices/{device_id}
@@ -155,6 +161,11 @@ POST /api/v2/automations/{aid}/delete
 POST /api/v2/automations/{aid}/held
 POST /api/v2/automations/{aid}/run
 POST /api/v2/automations/{aid}/versions/{n}/restore
+POST /api/v2/availability
+POST /api/v2/availability/{slug}/book
+POST /api/v2/availability/{slug}/bookings/{booking_id}/approve
+POST /api/v2/availability/{slug}/bookings/{booking_id}/decline
+POST /api/v2/availability/{slug}/bookings/{booking_id}/retry
 POST /api/v2/bots
 POST /api/v2/bots/register
 POST /api/v2/bots/{bot}/access
@@ -231,6 +242,7 @@ POST /api/v2/ci/extensions
 POST /api/v2/ci/permits
 POST /api/v2/cloud-agents/{agent_id}/add
 POST /api/v2/cloud-agents/{agent_id}/request
+POST /api/v2/cloud-machines/cluster
 POST /api/v2/cloud-machines/shared
 POST /api/v2/company
 POST /api/v2/company/pause
@@ -475,6 +487,8 @@ POST /api/v2/pipelines/{pipeline_id}/notes
 POST /api/v2/pipelines/{pipeline_id}/retire
 POST /api/v2/pipelines/{pipeline_id}/stages/{stage_id}/preview
 POST /api/v2/places/{place}/order
+POST /api/v2/pools
+POST /api/v2/pools/{pool}/members
 POST /api/v2/postal/items/{item_id}/retry
 POST /api/v2/postal/orders
 POST /api/v2/preferences/{key}
@@ -730,6 +744,7 @@ PUT /api/v2/bots/{bot}/subscriptions
 PUT /api/v2/bots/{bot}/task-tabs
 PUT /api/v2/bots/{bot}/tool-guides/{slug}
 PUT /api/v2/calendar/settings
+PUT /api/v2/calendar/settings/{person}
 PUT /api/v2/calendar/shared/{calendar_id}/access
 PUT /api/v2/calls/{call_id}/stage
 PUT /api/v2/cloud-machines/support

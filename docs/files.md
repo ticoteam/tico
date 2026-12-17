@@ -553,7 +553,7 @@ storage for when file hosting stops or Gateway credits run out.
 
 Files already stored keep opening: Tico tries the bucket taking new files, earlier buckets (newest first), then
 the server's storage. When the company's own bucket takes new files, Tico also copies files from the server's disk
-into it in the background (**Settings › General › Health › Details** shows progress). Files in another bucket stay where they are.
+into it in the background (**Settings › Status › Health › Details** shows progress). Files in another bucket stay where they are.
 **Use the server's storage** selects the server's storage instead of the company's own bucket; it does not stop
 Tico file hosting. The bucket stays on the list of places files are read from. Backups (docs/install.md) read each
 file from wherever it is stored, so they use the company's keys for its bucket.

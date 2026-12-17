@@ -1222,7 +1222,7 @@ def test_only_the_composition_root_imports_an_app_area():
     assert hits == {}
 
 
-# The three state-race rules: each was a bug a model checker found (docs/formal-verification.md).
+# The three state-race rules: each was a bug a model checker found (docs/dev/formal-verification.md).
 JOBS = "backend/execution.py"
 RELAY = "relay-rs/src/gateway.rs"
 LIVE = "web/src/live/stream.ts"

@@ -17,7 +17,7 @@ import logging
 import re
 import threading
 import time
-from concurrent.futures import Future
+from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import datetime, timezone
 
 from backend import gmail_live, gmail_watch
@@ -405,11 +405,21 @@ def _fetch_singleflight(box_id, address, gen, token):
     return [_copy(t) for t in threads]
 
 
+def _fetch_one(entry):
+    addr = entry["address"]
+    try:
+        threads = _fetch_singleflight(entry["id"], addr, entry["gen"], entry["token"])
+    except Exception as exc:  # noqa: BLE001 - Gmail or the network failed: the other lanes still show
+        return addr, (_error_status(exc), [])
+    return addr, ("ok", threads)
+
+
 def fetch(plan):
     """Phase 2 (no SQLite connection held): fetch cold mailboxes from Gmail with `(address, gen)` single-flight."""
     if plan.get("demo") or not plan.get("entries"):
         return {}
     fetched = {}
+    cold = []
     for entry in plan["entries"]:
         addr = entry["address"]
         if "warm" in entry:
@@ -417,12 +427,14 @@ def fetch(plan):
         elif "error" in entry:
             fetched[addr] = (entry["error"], [])
         else:
-            try:
-                threads = _fetch_singleflight(entry["id"], addr, entry["gen"], entry["token"])
-            except Exception as exc:  # noqa: BLE001 - Gmail or the network failed: the other lanes still show
-                fetched[addr] = (_error_status(exc), [])
-            else:
-                fetched[addr] = ("ok", threads)
+            cold.append(entry)
+    if len(cold) == 1:
+        addr, result = _fetch_one(cold[0])
+        fetched[addr] = result
+    elif cold:
+        with ThreadPoolExecutor(max_workers=min(len(cold), MAX_ENABLED_MAILBOXES)) as pool:
+            for addr, result in pool.map(_fetch_one, cold):
+                fetched[addr] = result
     return fetched
 
 

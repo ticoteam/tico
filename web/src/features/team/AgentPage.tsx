@@ -1,3 +1,4 @@
+import { poolsQuery, pooledIds } from '@/features/settings/routing';
 import { useInfiniteQuery, useQuery, useSuspenseQuery } from '@tanstack/react-query';
 import { useState, type ReactNode } from 'react';
 import { useAction } from '@/actions';
@@ -44,6 +45,7 @@ import {
   agentWakeRulesQuery,
   changesQuery,
   computersQuery,
+  machineLabel,
   doneTasksQuery,
   dreamQuery,
   groupsQuery,
@@ -468,6 +470,16 @@ function AgentSettings({ slug, actor, row, path, head, pick }: { slug: string; a
   const bossName = detail.data?.reports_to_name;
   const boss = reportsTo ? actors.find((a) => bareId(a.id) === bareId(reportsTo)) : bossName ? actors.find((a) => a.name === bossName) : undefined;
   const computer = computers.data?.find((c) => c.id === row?.machine?.runner_id) ?? computers.data?.find((c) => c.bots?.includes(botId));
+  const { data: pools } = useQuery(poolsQuery);
+  const pool = pools?.find((p) => p.bots.includes(slug));
+  const taken = pooledIds(pools ?? []);
+  const machine = machineLabel(computer?.label ?? row?.machine?.label ?? '');
+  const destinations = [
+    ...(pools ?? []).map((p) => ({
+      value: `pool:${p.id}`, label: `Pool · ${p.name}${pool === p && machine ? ` (on ${machine})` : ''}`,
+    })),
+    ...(computers.data ?? []).filter((c) => !c.overflow && !taken.has(c.id)).map((c) => ({ value: c.id, label: machineLabel(c.label || c.id) })),
+  ];
   const role = row?.description ?? detail.data?.description ?? '';
   const manage = row?.can_manage !== false;
   const users = row?.users ?? [];
@@ -546,11 +558,11 @@ function AgentSettings({ slug, actor, row, path, head, pick }: { slug: string; a
               </LabelValue>
               <PickLine
                 label="Computer"
-                options={(computers.data ?? []).map((c) => ({ value: c.id, label: c.label }))}
-                value={row?.machine?.runner_id ?? computer?.id ?? ''}
-                shown={row?.machine?.label ?? (row?.cloud_machine?.shared ? 'Shared' : 'None')}
-                action={manage && computers.data?.length ? 'agents.move' : undefined}
-                input={(c) => ({ slug, computer: c })}
+                options={destinations}
+                value={pool ? `pool:${pool.id}` : row?.machine?.runner_id ?? computer?.id ?? ''}
+                shown={machine || (row?.cloud_machine?.shared ? 'Tico machine' : 'None')}
+                action={manage && pools && destinations.length ? 'agents.place' : undefined}
+                input={(c) => c.startsWith('pool:') ? { slug, pool: c.slice(5) } : { slug, computer: c }}
                 trail={
                   <Link className="ib ib-sm" href={`${path}?tab=computer`} aria-label="Open the computer" title="Open the computer">
                     <Icon name="arrow" />

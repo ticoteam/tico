@@ -205,7 +205,7 @@ def test_closing_a_task_closes_the_open_tasks_it_filed_and_nesting_stops_at_five
 
 
 def test_closing_a_task_that_depends_on_the_task_it_filed_closes_both(c, general):
-    """A Health task files an ask for a person and waits on it (HotMic #95 and #188): closing the Health task closes
+    """A Health task files an ask for a person and waits on it (a customer's #95 and #188): closing the Health task closes
     the ask, and the ask's end must not move the Health task on from inside its own close."""
     from backend import task_relations as TR
 

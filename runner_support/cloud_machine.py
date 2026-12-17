@@ -36,6 +36,11 @@ and ~/.profile. Files are parsed, never sourced. The code never reaches a log or
 from a 0600 file that is removed right after, every printed line has it masked, and once the runner is enrolled every
 line that sets TICO_ENROLL_TOKEN is taken out of those files (on every boot, in case boat writes its block again).
 The code is single-use and lasts 15 minutes, so one that survives somewhere still enrolls nothing.
+
+`sandbox` is the entry command of a provider's sandbox, which has no systemd: the same catch-up and enroll, then it runs
+the runner itself, as the user it was started as, and starts it again after an update or a crash. With
+TICO_IDLE_EXIT_SECS set, a runner that found no work for that long exits 0 and so does this command, so the provider
+can stop the sandbox.
 """
 
 from __future__ import annotations
@@ -47,9 +52,11 @@ import platform
 import pwd
 import re
 import shlex
+import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -88,6 +95,11 @@ ATTEMPTS, BACKOFF_S = 5, 5
 # tries a refused update this many times, this far apart (six minutes, inside the enroll code's 15), before it enrolls
 # and leaves the update to the runner.
 CATCH_UP_TRIES, CATCH_UP_WAIT_S = 12, 30
+IDLE_EXIT = "TICO_IDLE_EXIT_SECS"
+# What the runner exits with when it wants a new one (runner-rs/src/sandbox.rs), so 0 can mean "let the sandbox sleep".
+RESTART_CODE = 75
+# A runner that ends sooner than this did not work: the next start waits, twice as long each time, up to the maximum.
+STEADY_S, RESTART_MAX_S = 60, 60
 
 
 class Refused(Exception):
@@ -543,6 +555,32 @@ def move_at_start(
         say(f"Tico runner: could not move the boot unit to runner_support: {type(exc).__name__}")
 
 
+def enroll_here(m: Machine, environ: dict[str, str], files: list[Path]) -> bool | None:
+    """Enrolls with the code and hub found here: None when there is nothing usable to enroll with, False on a failure."""
+    code, hub, where = inputs(environ, files)
+    if not code or not hub:
+        m.say("not enrolled, and no enroll code here yet: nothing to do")
+        return None
+    if not CODE_RE.match(code) or not URL_RE.match(hub):
+        m.say(f"the enroll code or hub URL from {where} is not well formed: nothing to do")
+        return None
+    catch_up(m, hub, release=boot_release(environ, files))
+    m.say(f"enrolling with {hub} (the code from {where})")
+    if not enroll(m, code, hub):
+        return False
+    m.say("enrolled")
+    return True
+
+
+def scrub_all(m: Machine, files: list[Path]) -> None:
+    for path in files:
+        try:
+            if scrub(path):
+                m.say(f"took the enroll code out of {path}")
+        except OSError as exc:
+            m.say(f"could not take the enroll code out of {path}: {exc.strerror or type(exc).__name__}")
+
+
 def boot(m: Machine | None, environ: dict[str, str], unit_dir: Path = UNIT_DIR) -> int:
     """One boot's work; 0 when there is nothing left to do, 1 to have systemd try again."""
     if m is None:
@@ -558,24 +596,10 @@ def boot(m: Machine | None, environ: dict[str, str], unit_dir: Path = UNIT_DIR) 
     move_boot_unit(m, unit_dir)
     files = env_files(m.home, environ, m.etc / "environment")
     if not m.config.exists():
-        code, hub, where = inputs(environ, files)
-        if not code or not hub:
-            m.say("not enrolled, and no enroll code here yet: nothing to do")
-            return 0
-        if not CODE_RE.match(code) or not URL_RE.match(hub):
-            m.say(f"the enroll code or hub URL from {where} is not well formed: nothing to do")
-            return 0
-        catch_up(m, hub, release=boot_release(environ, files))
-        m.say(f"enrolling with {hub} (the code from {where})")
-        if not enroll(m, code, hub):
-            return 1
-        m.say("enrolled")
-    for path in files:
-        try:
-            if scrub(path):
-                m.say(f"took the enroll code out of {path}")
-        except OSError as exc:
-            m.say(f"could not take the enroll code out of {path}: {exc.strerror or type(exc).__name__}")
+        enrolled = enroll_here(m, environ, files)
+        if enrolled is not True:
+            return 0 if enrolled is None else 1
+    scrub_all(m, files)
     if environ.get(TOKEN):
         m.system("systemctl", "unset-environment", TOKEN)
     if not installed(m):
@@ -586,6 +610,87 @@ def boot(m: Machine | None, environ: dict[str, str], unit_dir: Path = UNIT_DIR) 
         return 0
     done = m.as_user("systemctl", "--user", "start", *(f"tico-{job}.service" for job in JOBS), timeout=120)
     return 1 if done.returncode else 0
+
+
+# -- a sandbox without systemd ----------------------------------------------------------------------------------------
+
+
+class Sandbox(Machine):
+    """A provider's sandbox, where this command already runs as the user the bots run as."""
+
+    def as_user(self, *args: str, timeout: int = 900, secret: str = "") -> subprocess.CompletedProcess:
+        done = self.run([*self.user_env(), *args], cwd=str(self.root), capture_output=True, text=True, timeout=timeout)
+        for line in ((done.stdout or "") + (done.stderr or "")).splitlines():
+            if line.strip():
+                self.say("  " + mask(line, secret))
+        return done
+
+
+def sandbox_env(m: Machine, environ: dict[str, str]) -> dict[str, str]:
+    """The runner's environment: this command's, without the enroll code, and told who supervises it."""
+    env = {k: v for k, v in environ.items() if k != TOKEN}
+    path = env.get("PATH") or "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+    return env | {
+        "HOME": str(m.home),
+        "PATH": f"{m.home}/.local/bin:{path}",
+        "TICO_ROOT": str(m.root),
+        "TICO_RUNNER_PYTHON": str(m.python),
+        "TICO_RUNNER_KIND": "linux",  # a checkout that updates itself, also where the provider's sandbox is a container
+        "TICO_SUPERVISED": "1",
+        "TICO_RESTART_EXIT_CODE": str(RESTART_CODE),
+        "TICO_SIDE_JOBS": "1",  # no units here for the importers and close-calls: the runner runs them
+    }
+
+
+def sleeps_when_idle(environ: dict[str, str]) -> bool:
+    value = (environ.get(IDLE_EXIT) or "").strip()
+    return value.isdecimal() and int(value) > 0
+
+
+def supervise(m: Machine, env: dict[str, str], start=subprocess.Popen, clock=time.monotonic) -> int:
+    """Runs the runner until it has been idle long enough to sleep, or this command is told to stop: 0 for both.
+    Anything else it ends with (an update's restart, a crash) starts it again."""
+    stop = threading.Event()
+    child = None
+
+    def asked_to_stop(number, _frame):
+        stop.set()
+        if child is not None and child.poll() is None:
+            child.send_signal(number)
+
+    before = {number: signal.signal(number, asked_to_stop) for number in (signal.SIGTERM, signal.SIGINT)}
+    wait = 1
+    try:
+        while not stop.is_set():
+            began = clock()
+            child = start([str(m.python), "-m", "runner_support", "run"], cwd=str(m.root), env=env)
+            if stop.is_set():  # the signal came before there was a child to pass it to
+                child.send_signal(signal.SIGTERM)
+            code = child.wait()
+            if stop.is_set():
+                break
+            if code == 0 and sleeps_when_idle(env):
+                m.say("the runner is idle: letting this sandbox sleep")
+                break
+            if clock() - began >= STEADY_S:
+                wait = 1
+                if code == RESTART_CODE:
+                    continue
+            m.say(f"the runner ended ({code}); starting it again in {wait} s")
+            stop.wait(wait)
+            wait = min(wait * 2, RESTART_MAX_S)
+        return 0
+    finally:
+        for number, handler in before.items():
+            signal.signal(number, handler)
+
+
+def sandbox(m: Machine, environ: dict[str, str], run=supervise) -> int:
+    files = env_files(m.home, environ, m.etc / "environment")
+    if not m.config.exists() and not enroll_here(m, environ, files):
+        return 1
+    scrub_all(m, files)
+    return run(m, sandbox_env(m, environ))
 
 
 # -- base -------------------------------------------------------------------------------------------------------------
@@ -821,8 +926,14 @@ def main(argv=None) -> int:
     b = sub.add_parser("base", help="prepare the sandbox a base snapshot is saved from (as root, once)")
     b.add_argument("--user", default=DEFAULT_USER, help=f"the user the runner runs as (default {DEFAULT_USER})")
     sub.add_parser("boot", help="the boot service: enroll once, then start the runner")
+    sub.add_parser("sandbox", help="a sandbox without systemd: enroll once, then keep the runner running (not as root)")
     sub.add_parser("move-unit", help="point the boot unit at runner_support now (a runner's start runs it)")
     args = parser.parse_args(argv)
+    if args.cmd == "sandbox":
+        if os.geteuid() == 0:
+            print("sandbox runs as the user the bots run as, never as root", file=sys.stderr)
+            return 2
+        return sandbox(Sandbox.for_user(pwd.getpwuid(os.geteuid()).pw_name, ROOT), dict(os.environ))
     if os.geteuid() != 0:
         print(f"{args.cmd} runs as root (sudo python3 -m runner_support.cloud_machine {args.cmd})", file=sys.stderr)
         return 2

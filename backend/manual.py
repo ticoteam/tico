@@ -11,9 +11,12 @@ import functools
 import math
 import re
 import threading
+import time
 from pathlib import Path
+from typing import Any
 
 from . import releases
+from .markdown_outline import body_start, headings
 
 DOCS_DIR = Path(__file__).resolve().parents[1] / "docs"
 LABEL = "Tico manual"
@@ -22,9 +25,11 @@ STOP = frozenset(
     "a an and are as at be but by do does for from how i in is it my of on or our the to us was we what "
     "when where which who why with you your can could should would please tell me about into new say says next long its want like help know".split()
 )
-HEADING = re.compile(r"^(#{1,3})\s+(.+?)\s*#*\s*$")
+SECTION_LEVEL = 3  # deeper headings stay in their section's text
+INDEX_PAGE = "README"  # docs/README.md is the table of contents for GitHub readers, never an answer
+RACY_NS = 3_000_000_000  # a file changed this close to a snapshot may change again with the same stat (2 s FAT clocks)
 _lock = threading.Lock()
-_cache = {"key": None, "pages": {}}
+_cache: dict[str, Any] = {"key": None, "stat": None, "trusted": False, "pages": {}}
 
 
 def manual_url(version, name, anchor=""):
@@ -32,12 +37,6 @@ def manual_url(version, name, anchor=""):
     not in this repository), or `main` on a build with no release version."""
     ref = "v" + version if re.fullmatch(r"\d+\.\d+\.\d+(?:[-.][0-9A-Za-z.]+)?", str(version or "")) else "main"
     return f"{GITHUB}{ref}/docs/{name}.md" + ("#" + anchor if anchor else "")
-
-
-def slug(heading):
-    """The anchor GitHub gives a heading."""
-    text = re.sub(r"[`*_]|\[([^\]]*)\]\([^)]*\)", lambda m: m.group(1) or "", heading).strip().lower()
-    return re.sub(r"\s", "-", re.sub(r"[^\w\s-]", "", text))
 
 
 def _words(text):
@@ -50,30 +49,20 @@ def _vocabulary(text):
 
 
 def page_text(name, text, title=None):
-    """A page's sections, each its heading, anchor, span of `text` (`section_text`) and word vocabularies."""
+    """A page's sections, each its heading, anchor, span of `text` (`section_text`) and word vocabularies. Front
+    matter is in no section."""
     provided_title = title
-    title, sections, current, in_code, at = (
-        title or name.replace("-", " ").title(),
-        [],
-        {"heading": "", "anchor": "", "start": 0, "filled": False},
-        False,
-        0,
-    )
-    for raw in text.splitlines(keepends=True):
-        line, at = raw.splitlines()[0], at + len(raw)
-        if line.lstrip().startswith("```"):
-            in_code = not in_code
-        m = None if in_code else HEADING.match(line)
-        if m:
-            if m.group(1) == "#" and not sections and not current["filled"]:
-                title, current["heading"] = provided_title or m.group(2), m.group(2)
-                current.update(anchor=slug(m.group(2)), start=at)  # only empty lines came before
-                continue
-            sections.append({**current, "end": at - len(raw)})
-            current = {"heading": m.group(2), "anchor": slug(m.group(2)), "start": at, "filled": False}
+    title = title or name.replace("-", " ").title()
+    sections, current = [], {"heading": "", "anchor": "", "start": body_start(text)}
+    for start, end, level, heading, anchor in headings(text):
+        if level > SECTION_LEVEL:
+            continue  # in its section's text, though it counts toward the anchors' numbering
+        if level == 1 and not sections and not text[current["start"] : start].strip():
+            title = provided_title or heading  # only empty lines came before
         else:
-            current["filled"] = current["filled"] or bool(line)
-    sections.append({**current, "end": at})
+            sections.append({**current, "end": start})
+        current = {"heading": heading, "anchor": anchor, "start": end}
+    sections.append({**current, "end": len(text)})
     out = []
     for s in sections:
         body = " ".join(text[s["start"] : s["end"]].split())
@@ -105,16 +94,33 @@ def section_text(page, section):
     return " ".join(page["body"][section["start"] : section["end"]].split())
 
 
+def _stat(files):
+    out = []
+    for f in files:
+        st = f.stat()
+        out.append((f.stem, st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_dev, st.st_ino))
+    return tuple(out)
+
+
 def pages():
-    """{name: page} for the running release; rebuilt when the version or a file changes."""
+    """{name: page} for the running release; rebuilt when the version or a file changes.
+
+    Files are read again only when their stat changed, or when the last read was racy: a file changed within
+    `RACY_NS` of it may change again with the same stat on a coarse clock. A write always sets ctime (a tool that
+    keeps mtime cannot keep it), so an edit after a trusted read changes the stat."""
     version = releases.version()
-    files = sorted(DOCS_DIR.glob("*.md")) if DOCS_DIR.is_dir() else []
+    files = sorted(f for f in DOCS_DIR.glob("*.md") if f.stem != INDEX_PAGE) if DOCS_DIR.is_dir() else []
     with _lock:
-        # Coarse or preserved timestamps can hide edits; compare the same text snapshots we index.
+        now = time.time_ns()
+        stat = (version, str(DOCS_DIR), _stat(files))
+        if _cache["trusted"] and _cache["stat"] == stat:
+            return _cache["pages"]
         sources = tuple((f.stem, f.read_text(encoding="utf-8", errors="replace")) for f in files)
         key = (version, str(DOCS_DIR), sources)
         if _cache["key"] != key:
             _cache.update(key=key, pages={name: page_text(name, text) for name, text in sources})
+        newest = max((max(s[2], s[3]) for s in stat[2]), default=0)
+        _cache.update(stat=stat, trusted=newest < now - RACY_NS)
         return _cache["pages"]
 
 
@@ -260,20 +266,42 @@ def listing():
     ]
 
 
-def read(ref):
-    """One manual page in full, or None."""
+def _section(body, section):
+    """(start, end, anchor) of the heading named `section` (its anchor, or its text in any case) and what is under it,
+    deeper headings included, up to the next heading of its level or higher; None when there is no such heading."""
+    want = str(section).strip().removeprefix("#").strip().casefold()
+    if not want:
+        return None  # an empty name would match a heading whose anchor is empty (`## ???`)
+    found = None
+    for start, _, level, heading, anchor in headings(body):
+        if found and level <= found[1]:
+            return found[0], start, found[2]
+        if not found and want in (heading.strip().casefold(), anchor.casefold()):
+            found = (start, level, anchor)
+    return (found[0], len(body), found[2]) if found else None
+
+
+def read(ref, section=None):
+    """One manual page in full, or None. With `section` (a heading or its anchor), only that heading and what is
+    under it, its `url` at the heading; None when the page has no such heading."""
     page = pages().get(_name(ref))
     if not page:
         return None
     version = releases.version()
+    body, anchor = page["body"], ""
+    if section:
+        found = _section(body, section)
+        if not found:
+            return None
+        body, anchor = body[found[0] : found[1]], found[2]
     return {
         "id": "manual:" + page["name"],
         "path": f"docs/{page['name']}.md",
         "title": page["title"],
-        "body": page["body"],
+        "body": body,
         "collection": "manual",
         "label": LABEL,
         "read_only": True,
         "version": version,
-        "url": manual_url(version, page["name"]),
+        "url": manual_url(version, page["name"], anchor),
     }

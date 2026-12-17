@@ -54,7 +54,7 @@ describe('ComputerList overflow visibility', () => {
       [OPS],
       'computer:r-mac',
     );
-    expect((await screen.findAllByText('Your own')).length).toBeGreaterThan(0);
+    expect((await screen.findAllByText('Your computer')).length).toBeGreaterThan(0);
     expect(screen.queryByText(/Overflow:/)).toBeNull();
     expect(screen.getByRole('button', { name: 'Rename' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Remove' })).toBeTruthy();

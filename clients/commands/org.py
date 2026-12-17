@@ -612,6 +612,30 @@ def human_availability_set(api, args):
     return api.call("PUT", f"humans/{quote(pid, safe='')}/availability", body, _key(args))
 
 
+@tool(
+    "tico_human_hours_set",
+    "Set a person's time zone and working hours, which their calendar, free times and booking links follow. Only what "
+    "you give changes. Your own, or anyone's as the owner or an admin.",
+    {
+        "human": _s("The person: their id, email or exact name, or me"),
+        "time_zone": _s("An IANA zone such as America/Los_Angeles"),
+        "starts": _s("When their day starts, HH:MM in that zone"),
+        "ends": _s("When their day ends, HH:MM in that zone"),
+        "days": _s("Their working days: mon,tue,wed,thu,fri"),
+    },
+    required=("human",),
+    writes=True,
+    audience=PEOPLE,
+)
+def human_hours_set(api, args):
+    names = {"time_zone": "time_zone", "starts": "work_starts", "ends": "work_ends", "days": "work_days"}
+    body = {field: args[name] for name, field in names.items() if args.get(name)}
+    if not body:
+        raise APIError("validation", "Give a time zone, starts, ends or days", 422)
+    pid = _me_or_person(api, args["human"])
+    return api.call("PUT", f"calendar/settings/{quote(pid, safe='')}", body, _key(args))
+
+
 def _me_or_person(api, ref):
     """A person's id: `me` is the caller (a person), else one on the roster by id, email or exact name."""
     if str(ref).strip().lower() == "me":
@@ -892,6 +916,17 @@ HUMAN = (
         "set a person's availability for routed work (yours, or anyone's as an admin)",
         args=(Arg("availability", "--availability"), Arg("until", "--until"), Arg("clear", default=None)),
         example="tico human availability-set me --availability async --until 2030-01-01T09:00:00Z",
+    ),
+    Command(
+        "human hours-set",
+        "set a person's time zone and working hours (yours, or anyone's as an admin)",
+        args=(
+            Arg("time_zone", "--time-zone"),
+            Arg("starts", "--starts"),
+            Arg("ends", "--ends"),
+            Arg("days", "--days"),
+        ),
+        example="tico human hours-set ben --time-zone America/Los_Angeles --starts 08:00 --ends 17:00",
     ),
     Command(
         "human leaving",

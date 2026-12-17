@@ -351,13 +351,19 @@ company's meeting model when that is a Tico model, to draft its summary and acti
 **Gateway tools:** whatever model a bot runs on, it or a person can use the Gateway's tools: web search, reading a web
 page or PDF, grouping items into a digest, making images and videos, and marketing data lookups. The server sends each
 request with the gateway key (and, for a bot, its opaque ID): the search query; the page's address; the items and the
-focus; the prompt and any reference images or frames; or the lookup's fields. HQ sends them all through OpenRouter:
+focus; the prompt and any reference images or frames; or the lookup's fields (for a
+person's listed contacts, their name and street address). HQ sends all but data lookups through OpenRouter:
 search, reading and digests to Anthropic's Claude Haiku, images to Google's or OpenAI's image model or Recraft (vector
 images), and videos to Google's video model. None of these tools runs with zero retention: search and reading use Exa or
 Parallel, which keep the queries and addresses they are sent, so a call that asks for it is refused, and the other tools
 never ask for it. Data lookups (keywords, search results, a site's rankings and backlinks, competitors' ads, a
-business's reviews, business listings near a place, and email checks of up to 20 addresses each) go to Monid, which
-passes them to DataForSEO, Apify (Meta ads) or AnyAPI (email checks). HQ keeps a lookup's results for a day and its
+business's reviews, business listings near a place, people by job and company, their work emails, the contacts listed
+for a person at an address, companies and their open jobs, public social posts and video transcripts, Airbnb and Zillow
+homes, a site's traffic, search trends, and email checks of up to 20 addresses each) go to Monid, which passes them to
+the vendor that answers: DataForSEO, Apify, AnyAPI, ScrapeCreators, Crawl4AI, Litescrape, Reverse Contact (people and
+companies), Hunter (work emails and companies) or Data Legion (work emails). When that vendor refuses or fails a lookup,
+HQ may ask a second one, through Monid or through treg, which passes it to AnyAPI, Crawl4AI, Litescrape, TikHub or
+DataForSEO. HQ keeps a lookup's results for a day and its
 record (which lookup, its status, cost, key and bot ID) for a week, and nothing of an email check's addresses or
 answers. HQ stores no other request content or answer: for a video it keeps the job's length, size, sound and status,
 and the finished video stays with OpenRouter. If OpenRouter refuses a video request, HQ logs and returns up to 300

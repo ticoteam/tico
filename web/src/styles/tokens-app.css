@@ -32,6 +32,15 @@
   --phone-up:rgba(0,0,0,.6);--phone-dim:.64;
 }
 
+/* One colour to a calendar when several are laid over each other: a thin bar on the event, a box in the filter. Never
+   the only sign of whose it is: the event's tip, the day's columns and List say the name. */
+:root,[data-theme="light"]{
+  --cal-1:#3E74DB;--cal-2:#1F9A6D;--cal-3:#8A5FD3;--cal-4:#C9741F;--cal-5:#CF4F82;--cal-6:#A58A0C;--cal-7:#1C93A8;--cal-8:#C4503F;
+}
+[data-theme="dark"]{
+  --cal-1:#7FA8F5;--cal-2:#5FC9A4;--cal-3:#B79AF2;--cal-4:#E9A562;--cal-5:#EC91B3;--cal-6:#DFC861;--cal-7:#6CC7DB;--cal-8:#EE8C7C;
+}
+
 /* A control on the full-screen dim's bar (the Viewer) under the pointer: a light wash over the scrim, in both themes. */
 :root{--scrim-hover:rgba(255,255,255,.14);--scrim-active:rgba(255,255,255,.22)}
 

@@ -75,7 +75,7 @@ the goal needs.
      - **L5:** reproduced and checked in the running app.
    - If you cannot prove it, mark it **unproven**.
    - For a lock, queue, retry, reconnect, lease or lifecycle change, walk the lead ledger
-     (`docs/formal-verification.md`) on your own diff before the reviewer does: **Suspension** (state re-read after
+     (`docs/dev/formal-verification.md`) on your own diff before the reviewer does: **Suspension** (state re-read after
      each `await`, dropped lock or timer), **Sibling** (every other writer of the same field), **Exit** (each error,
      cancel or timeout gives back what was taken) and **State parity** (fields that move together stay together on
      every path). If it edits a modeled subsystem, run `python3 scripts/check_formal.py` where the repository has it.

@@ -63,7 +63,7 @@
    ]
   ],
   "http": [],
-  "stdout": "{\n  \"error\": \"ValueError: Name something to change: --size, --always-on/--no-always-on, --pause-minutes, --grow-storage, --bases or --min\"\n}\n",
+  "stdout": "{\n  \"error\": \"ValueError: Name something to change: --size, --always-on/--no-always-on, --pause-minutes, --grow-storage, --bases, --min, --default-provider, --enable-provider or --disable-provider\"\n}\n",
   "stderr": "",
   "exit": 1
  },
@@ -247,5 +247,108 @@
   "stdout": "{\n  \"ok\": true\n}\n",
   "stderr": "",
   "exit": 0
+ },
+ {
+  "argv": [
+   "cloud",
+   "set",
+   "--enable-provider",
+   "agent37",
+   "--default-provider",
+   "agent37"
+  ],
+  "tools": [
+   [
+    "tico_cloud_set",
+    {
+     "default_provider": "agent37",
+     "enable_provider": "agent37",
+     "operation_id": null
+    }
+   ]
+  ],
+  "http": [
+   [
+    "GET",
+    "me",
+    null
+   ],
+   [
+    "POST",
+    "cloud-machines/cluster",
+    {
+     "default_provider": "agent37",
+     "providers": {
+      "agent37": {
+       "enabled": true
+      }
+     }
+    }
+   ]
+  ],
+  "stdout": "{\n  \"ok\": true\n}\n",
+  "stderr": "",
+  "exit": 0
+ },
+ {
+  "argv": [
+   "cloud",
+   "set",
+   "--disable-provider",
+   "aws",
+   "--size",
+   "size-1"
+  ],
+  "tools": [
+   [
+    "tico_cloud_set",
+    {
+     "disable_provider": "aws",
+     "operation_id": null,
+     "size": "size-1"
+    }
+   ]
+  ],
+  "http": [
+   [
+    "GET",
+    "me",
+    null
+   ],
+   [
+    "POST",
+    "cloud-machines/cluster",
+    {
+     "providers": {
+      "aws": {
+       "enabled": false
+      }
+     }
+    }
+   ],
+   [
+    "POST",
+    "cloud-machines/shared",
+    {
+     "size": "size-1"
+    }
+   ]
+  ],
+  "stdout": "{\n  \"ok\": true\n}\n",
+  "stderr": "",
+  "exit": 0
+ },
+ {
+  "argv": [
+   "cloud",
+   "set",
+   "--enable-provider",
+   "moon"
+  ],
+  "tools": [],
+  "http": [],
+  "stdout": "",
+  "stderr": "tico cloud set: error: argument --enable-provider: invalid choice: 'moon' (choose from boat, agent37, aws)",
+  "exit": 64
  }
 ]

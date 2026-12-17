@@ -282,6 +282,7 @@ description and an example (`--group task` narrows it). A few:
 | `task` | `task.created`, `assigned`, `step_changed` (moved to another stage, Done and Closed included), `moved` (to another pipeline: `change` has from_pipeline, from_stage, to_pipeline, to_stage, by, batch_id), `commented`, `done`, `closed`, `reopened` |
 | `bot` | `bot.run_failed`, `held`, `released` |
 | `thread` | `thread.created`, `message.created` (outgoing webhooks only), `message.held` ([Threads](threads.md)) |
+| `booking` | `booking.created`, `confirmed`, `rescheduled`, `cancelled`, `declined`, on an [availability endpoint](availability.md); for the owner, the admins, that endpoint's owner and the bots it lists |
 | other | `meeting.ready`, `strategy.published`, `inbound.received`, `health.finding` |
 | `custom` | `custom.<name>`, which only a person or a rule sends (below) |
 
@@ -442,7 +443,7 @@ is refused (`tico webhook example` too); turn the endpoint back on first.
   ([Asks and OKs](tasks.md#asks-and-oks)). Once the person OKs it from its preview, the bot repeats the call and the
   endpoint is made, owned by that person.
 - Bots can list endpoints without the full address. They cannot read send logs.
-- A bot sends a custom event only while its sending policy is **On their own** (Settings → Bots → <bot> → Email
+- A bot sends a custom event only while its sending policy is **On their own** (Settings → Agents → <bot> → Email
   sending), and only to an endpoint that listens for it.
 - An endpoint hears about a task or bot only if its owner could read it. A thread or message event goes only to an
   endpoint whose owner may read that thread. `message.held` goes to owner and admin endpoints, as does a health, inbound or
@@ -477,7 +478,7 @@ in a Confirm card in that person's Agent Ops chat, and only that person can tap 
 
 Each move is recorded once in Tico's audit log as `integration.destination_changed`: who made it and when, the old and
 new scheme, host and port, whether the path is the same, and which secret headers were kept or cleared. Values never
-appear in it. Settings > History does not list it.
+appear in it. Settings > Status > History does not list it.
 
 ## Sleep when idle
 

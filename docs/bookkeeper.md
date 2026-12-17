@@ -2,7 +2,7 @@
 
 The Finance Owner is a built-in helper bot that keeps the books: categorizing bank and card rows, entering bills,
 scheduling payments, chasing overdue invoices, matching receipts, reconciling, the month's close and a monthly report.
-It reports to the owner (a Corporate Manager hired later takes it along) and is listed under Settings → Bots.
+It reports to the owner (a Corporate Manager hired later takes it along) and is listed under Settings → Agents.
 
 ## When it appears
 

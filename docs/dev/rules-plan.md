@@ -519,7 +519,7 @@ Refusals, appeals and Allow once come next.
 
 laws.sh would be a cloud lookup: give it a company profile (states, industry, vendors) and it returns suggested
 government rules with citations into the same Suggested tab. Tico works fully without it. The domain is registered
-(HotMic AWS) but not live.
+(a customer's AWS) but not live.
 
 ## Phases
 

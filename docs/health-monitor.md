@@ -4,13 +4,13 @@ Check health keeps an install healthy without anyone having to look. It is a mai
 model and no bot. It runs on each [Maintenance](maintenance.md) run, hourly by default in company time. Its switch and
 Run now are part of Maintenance; the separate Health scan system routine is removed.
 
-Settings > General > Health > Details lists what it found.
+Settings > Status > Health > Details lists what it found.
 
 For a runner update blocked by changed files, Health and Agent Ops say when only flattened Tico links remain.
 The runner checks their bytes and targets: these links are repaired on the next update, with no decision about
 local work. Other changes still need a commit or stash. See [Updates](updates.md#a-mac-or-linux-checkout).
 
-Settings > General > Health > Details also lists checks that belong to one feature, documented on that feature's page: the
+Settings > Status > Health > Details also lists checks that belong to one feature, documented on that feature's page: the
 Tico AI Gateway key (near or at its monthly cap, not recognised, or not ready) is in
 [Tico AI Gateway](ai-gateway.md#what-the-card-says).
 
@@ -26,7 +26,7 @@ Health's **Stuck bots** check and `tico health check` name the bot, its queue sp
 that can start, jobs behind an interrupted run awaiting review, jobs held after repeated refusals until cooldown,
 jobs held on purpose), the oldest age, why it cannot
 start, and a fix or a command to inspect its runs. Work held on purpose never makes a bot stuck. The web Stuck list
-and the silent-computer line split the queue the same way. Settings > General > Health > Details
+and the silent-computer line split the queue the same way. Settings > Status > Health > Details
 shows the same summaries.
 
 **Tasks** shows the hourly never-stuck reading. It counts broken rules and tasks on a retry, with a manager, at the
@@ -113,7 +113,7 @@ them gets an Agent Ops task:
   limits.
 
 A Health task's title is its problem's fixed meaning; which bot, computer or task has it is in the task's text. The
-Health Monitor keeps no history of its signals and has no preview: Settings > General > Health > Details shows what it
+Health Monitor keeps no history of its signals and has no preview: Settings > Status > Health > Details shows what it
 finds. A run that read before another run wrote its findings writes nothing, and the next run reads again.
 
 ## Findings and tasks
@@ -148,7 +148,7 @@ task text, message text and people's words are never sent. A busy process is nam
 anything else is "a process" or "a Tico container". When the problem comes back, a "Seen again" message goes on the
 same ticket. The ticket is the owner's: replies show on their Support page.
 
-The team rule `health_monitor_reports` (on by default; in Settings > General > Health > Details and `PUT /api/v2/access/rules`) files
+The team rule `health_monitor_reports` (on by default; in Settings > Status > Health > Details and `PUT /api/v2/access/rules`) files
 tickets without asking anyone. When it is off, each report is an OK asked of the owner on a task, bound to exactly that
 message: they read it first, and it is sent with `tico support send --ok <id>` once OK'd. An OK sent back or
 withdrawn clears the report, so the next report of that problem asks again. `TICO_SUPPORT=off` turns reporting off with the rest of support.
@@ -170,7 +170,7 @@ close each HQ ticket after its reply is confirmed. Each company reads its reply 
 
 - The account menu and the status dot show only two states: "Can't reach Tico", and "Tico stopped / bots aren't
   running" (which includes no computer online). Health check lines are not in the menu or on the dot; they are listed
-  only on Settings > General > Health > Details, where each finding shows as "seen N times, last ...".
+  only on Settings > Status > Health > Details, where each finding shows as "seen N times, last ...".
 - The "Review" action for uncertain work is on the bot's page.
 
 ## Commands

@@ -1,4 +1,4 @@
-//! Recorded runs of the real runner for `everystate conform` (docs/formal-verification.md, scripts/check_formal.py).
+//! Recorded runs of the real runner for `everystate conform` (docs/dev/formal-verification.md, scripts/check_formal.py).
 //!
 //! A `fv_trace_*` test drives the real code through one schedule of a model under formal/ and records, after each
 //! step, the model action it took and the model variables it can see. With FV_TRACE_DIR set, `finish` writes the run

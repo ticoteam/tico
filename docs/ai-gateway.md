@@ -36,27 +36,32 @@ still runs as that level.
 
 ## Choose how bots get their models
 
-The setup choice determines whether bots can use the Gateway while their computers wait for a sign-in. To let a
-computer's bots use the Gateway when their plans run out, open the computer in **Settings → Computers** and use
-**Fall back to Tico Gateway** ([Computers](computers.md#subscriptions)).
+The company's models choice decides whether bots can use the Gateway while their computers wait for a sign-in
+(`backend/models_preset.py`). To let one computer's bots use the Gateway when their plans run out, whatever the choice,
+open the computer in **Settings → Computers** and use **Fall back to Tico Gateway** ([Computers](computers.md#subscriptions)).
 
 The four choices:
 
-- **Your Claude and ChatGPT subscriptions, plus Tico Gateway**. Bots do their main work on your Claude
+- **Your Claude and ChatGPT subscriptions, plus Tico Gateway** (`subscriptions-gateway`). Bots do their main work on your Claude
   and ChatGPT subscriptions. Personal plans are fine. Sign in with your own Claude and ChatGPT accounts in
   **Settings → Providers**, and don't share one login across your team. Until you sign in, bots run on Tico Medium 1.0
   through the Gateway, and they move to your subscriptions on their next turn once you do, with no restart. When a
   plan runs out, the bot finishes on the Gateway, after any other provider signed in on its computer. Decide and
   update drafts run on the Gateway.
-- **Your Claude and ChatGPT subscriptions only** (recommended). Bots wait until a Claude or ChatGPT account is signed in on their
-  computer, and never spend the gateway key unless you pick a Tico model for them.
-- **Tico Gateway only**. Bots run on the Tico models you pick for them. A bot whose plan runs out finishes on the
+- **Your Claude and ChatGPT subscriptions only** (`subscriptions`, recommended). Bots wait until a Claude or ChatGPT
+  account is signed in on their computer, and never spend the gateway key unless you pick a Tico model for them. Decide,
+  search and Tico's other Gateway services still run on the Gateway when it is connected.
+- **Tico Gateway only** (`gateway`). Bots run on the Tico models you pick for them. A bot whose plan runs out finishes on the
   Gateway too.
-- **Your company's plans or API keys**. Bring your own: tick the providers, then sign in or add API keys in
-  **Settings → Providers**. As with subscriptions only, the gateway key is spent only for a bot you put on a Tico model.
+- **Your company's plans or API keys** (`own-keys`). Bring your own: sign in or add API keys in **Settings →
+  Providers**. As with subscriptions only, the gateway key is spent only for a bot you put on a Tico model.
 
-Tico's installer sets the recommended choice, subscriptions only (`TICO_MODELS_PRESET=subscriptions` in the server's environment)
-until the owner saves another one here.
+The installer's recommended setup (`install.sh --recommended`, [Recommended setup](install.md#recommended-setup))
+writes the recommended choice, subscriptions only (`TICO_MODELS_PRESET=subscriptions`, read on the server's first start),
+and connects the Gateway too when the install was given an invite ([Connected automatically](#connected-automatically)).
+Any other install starts with no choice, which keeps the rules from before the choices existed. The web app has no
+picker for it: the owner changes it with `PUT /api/v2/providers` and `preset` set to one of the four ids, or
+`tico_settings_set` on `models.providers`.
 
 While a subscriptions choice waits for a sign-in, the owner sees one **Needs you** item, "Sign in to Claude and
 ChatGPT, or add API keys", with **Open Settings → Computers**. It goes away by itself once both are signed in on a
@@ -72,7 +77,7 @@ run on** says which bots ran on something other than what they are set to, for e
 (gpt-6-luna) and runs on Tico Medium: its computer has no Codex subscription", or one line when every bot that ran did.
 Two bots set to different models for independent work, such as two reviewers, are the same model until then.
 
-When a used-up login has its bots on the Gateway, **Settings → Health** says so in one line, for example "Team box's
+When a used-up login has its bots on the Gateway, **Settings → Status → Health** says so in one line, for example "Team box's
 Claude login is used up. Bots are on Tico Gateway until it resets." When the bot's computer can't run Gateway work,
 Health says the bot stopped and what to do: sign in another login, or add a Docker runner. When the gateway key reaches
 its monthly cap, the Gateway work stops and Health says **Gateway cap reached** ([What the card says](#what-the-card-says)).
@@ -117,7 +122,7 @@ The card shows your company and its credit. For example, connecting to Acme show
 With automatic connection enabled, the server asks for a Gateway key immediately, then retries hourly while it has none.
 Gateway use spends that company's credit.
 If linking fails, check the error beside the form. Tico must be able to reach your server's
-[connection proof](install.md#cloudflare-tunnel). If the Gateway remains disconnected, check **Settings → Health**.
+[connection proof](install.md#cloudflare-tunnel). If the Gateway remains disconnected, check **Settings → Status → Health**.
 The company Gateway endpoint also needs to be available at Tico HQ.
 
 An existing key stays in use when you link the server. A pasted or environment key takes precedence over automatic enrollment.
@@ -160,7 +165,7 @@ Only the owner can change the Gateway, so the owner decides. If Agent Ops makes 
 in your Agent Ops chat, and only you can tap it.
 
 Each move is recorded once in Tico's audit log as `integration.destination_changed`: who made it and when, the old and
-new scheme, host and port, and whether the key was kept or cleared. The key never appears in it. Settings > History does
+new scheme, host and port, and whether the key was kept or cleared. The key never appears in it. Settings > Status > History does
 not list it.
 
 ## Pick a Tico model for a bot
@@ -217,7 +222,7 @@ status and **Needs you** say so.
 ## What the card says
 
 Tico checks the key when you save it, when the owner opens Providers (at most once a minute), and every hour.
-**Settings → Health** shows Gateway warnings to the owner and links back to Providers.
+**Settings → Status → Health** shows Gateway warnings to the owner and links back to Providers.
 
 | The card says | What it means | What to do |
 |---|---|---|
@@ -353,12 +358,26 @@ period ends.
 
 ## Data lookups
 
-`tico gateway seo keywords|serp|ai-answer|rankings|backlinks`, `tico gateway ads meta|advertisers|google`, `tico gateway reviews`,
-`tico gateway places` and `tico gateway email-check` look up SEO data, competitors' ads, Google reviews, business
-listings and email deliverability. The MCP tools are `tico_gateway_seo`, `tico_gateway_ads`,
-`tico_gateway_reviews`, `tico_gateway_places` and `tico_gateway_email_check`. Calls go through
-`POST /api/v2/gateway/data/{service}`, take an Idempotency-Key and are billed at the vendor's cost plus 25% from the
-company's Gateway cap. Each returns up to 100 rows (50 ads or 20 addresses).
+| Command | What it looks up |
+| --- | --- |
+| `tico gateway seo keywords\|serp\|ai-answer\|rankings\|backlinks\|traffic\|trends` | Search data, a site's visits, Google Trends |
+| `tico gateway ads meta\|advertisers\|google\|linkedin\|tiktok` | Competitors' ads |
+| `tico gateway reviews` | Google, Trustpilot, Tripadvisor and App Store reviews |
+| `tico gateway places` | Google business listings near a point |
+| `tico gateway people search\|email\|trace` | People by job, a work email, listed contacts by name and address |
+| `tico gateway companies lookup\|search\|jobs` | Companies and their open jobs |
+| `tico gateway social reddit\|x\|linkedin\|tiktok\|instagram\|youtube` | Public posts, and a YouTube video's transcript |
+| `tico gateway listings airbnb\|zillow` | Airbnb homes in a place, one Zillow home |
+| `tico gateway email-check` | Whether addresses can receive mail |
+
+The MCP tools are `tico_gateway_seo`, `tico_gateway_ads`, `tico_gateway_reviews`, `tico_gateway_places`,
+`tico_gateway_people`, `tico_gateway_companies`, `tico_gateway_social`, `tico_gateway_listings` and
+`tico_gateway_email_check`. Calls go through `POST /api/v2/gateway/data/{service}`, take an Idempotency-Key and are billed at the
+vendor's cost plus 25% from the company's Gateway cap. Each returns up to 100 rows; many return fewer, as each tool says.
+Most lookups have a second vendor, asked once when the first refuses or fails the call. The fields are the same; some may
+be null. A trace takes one person's name and US street address and answers the emails and phones a people-search site
+lists for them, with the source link. A record whose name or address is not the one asked for is left out, but still
+billed. Traces may not be used for job, tenant, credit or insurance decisions.
 
 When the Gateway is still working, POST returns 202 with a `job_id`. Read it with `tico gateway job ID`,
 `tico_gateway_job`, or `GET /api/v2/gateway/data/jobs/{id}`. The company's Gateway key must match the one that started
@@ -383,7 +402,7 @@ Gateway use is charged to your company's balance once an hour: one charge for ea
 Each Gateway process caches the company’s balance for at most five minutes and subtracts its own metered call costs between refreshes.
 It does not read the database for every request. The hourly debit is the ledger record, not the stop-check interval.
 
-Companies approved through the waitlist have the balance enforced:
+Tico Cloud companies and self-hosted installs with a Gateway key from Tico use the Gateway, and their balance is enforced:
 
 - When the balance reaches the minimum, Tico models stop. The minimum is $0 unless Tico staff set another. The next
   call is refused with "out of credit", and each bot falls back to its other models. Use can run over the minimum by
@@ -392,8 +411,6 @@ Companies approved through the waitlist have the balance enforced:
   above the minimum.
 - Add credit, or ask Tico staff to lower the minimum, and Tico models work again within about 5 minutes.
 
-Companies that are only recorded are never stopped; their use is charged to the balance and nothing more.
+A company Tico staff set to record only is never stopped; its use is charged to the balance and nothing more.
 
 The stop sends no email by itself. The out-of-credit email is a separate feature, Credit notices.
-
-*Credit timing checked 2026-10-23: waitlist spec v3.4, Answer 14 and tests 9/11/12h; services#119 cached-balance behavior. Bot retry interval and Gateway balance refresh are separate.*

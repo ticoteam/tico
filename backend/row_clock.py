@@ -185,6 +185,12 @@ def _shared(c, name, statement, build, writer_reads=False):
         return build(c, statement)
     if _written(c):
         return _writer_read(c, cache, name, statement, build) if writer_reads else build(c, statement)
+    from . import read_cache
+
+    values = read_cache.cache(c)
+    snap_key = ("row_clock_val", name)
+    if values is not None and snap_key in values:
+        return values[snap_key]
     try:
         clock = _clock(c, name)
     except (sqlite3.OperationalError, TypeError, KeyError):
@@ -195,6 +201,8 @@ def _shared(c, name, statement, build, writer_reads=False):
         with cache.lock:
             hit = cache.values.get(name)
             if hit is not None and hit[0] == clock:
+                if values is not None:
+                    values[snap_key] = hit[1]
                 return hit[1]
             flight = cache.building.get(key)
             if flight is None:
@@ -203,6 +211,8 @@ def _shared(c, name, statement, build, writer_reads=False):
         flight.done.wait()
         if flight.ok:
             # The same clock is the same committed rows, so the leader's read is this reader's too.
+            if values is not None:
+                values[snap_key] = flight.found
             return flight.found
         # The leader's read failed or was not this clock's: one of its waiters reads next, the others wait for it.
     try:
@@ -218,6 +228,8 @@ def _shared(c, name, statement, build, writer_reads=False):
             if flight.ok and (current is None or current[0] < clock):
                 cache.values[name] = (clock, flight.found)
         flight.done.set()
+    if values is not None:
+        values[snap_key] = flight.found
     return flight.found
 
 

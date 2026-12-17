@@ -99,6 +99,7 @@ beforeEach(() => {
 });
 afterEach(() => vi.unstubAllGlobals());
 
+const FIND = 'Search events, people, bots or booking links';
 const block = (title: string) =>
   screen.getAllByTitle(new RegExp(`^${title},`)).find((el) => el.classList.contains('ev') || el.classList.contains('mi')) as HTMLElement;
 
@@ -166,7 +167,7 @@ describe('Calendar', () => {
     const router = show(`/calendar?view=3day&date=${DAY}`);
     await screen.findByText('Nov 18 to Nov 20');
     expect(screen.queryByRole('button', { name: '3 days' })).toBeNull();
-    expect([...document.querySelectorAll('.cv-dh')].map((h) => h.textContent)).toEqual(['Wed18', 'Thu19', 'Fri20']);
+    expect([...document.querySelectorAll('.cv-dh .cv-day')].map((h) => h.textContent)).toEqual(['Wed18', 'Thu19', 'Fri20']);
     const next = screen.getByLabelText('Next 3 days');
     expect(next.getAttribute('href')).toContain('date=2026-11-21');
     fireEvent.click(next);
@@ -192,10 +193,21 @@ describe('Calendar', () => {
     expect(router.state.location.search).toMatchObject({ view: '3day', date: DAY });
   });
 
-  it('says when a day has nothing on it', async () => {
-    seed('day', []);
-    show(`/calendar?view=day&date=${DAY}`);
-    expect(await screen.findByText('Nothing this day')).toBeTruthy();
+  it('an event of several days keeps them when its title changes', async () => {
+    seed('week', [occ({ all_day: true, start: '2026-11-16', end: '2026-11-19', title: 'Trade fair' })]);
+    const bodies: unknown[] = [];
+    const quiet = fetch;
+    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+      if (init?.method === 'PATCH') bodies.push(JSON.parse(String(init.body)));
+      return quiet(url, init);
+    });
+    show(`/calendar?view=week&date=${DAY}&panel=event%3Ao1`);
+    const panel = within(await screen.findByRole('complementary', { name: 'Trade fair' }));
+    fireEvent.click(panel.getByRole('button', { name: 'Change' }));
+    const dialog = within(await screen.findByRole('dialog', { name: 'Change event' }));
+    fireEvent.change(dialog.getByRole('textbox', { name: 'Title' }), { target: { value: 'Light fair' } });
+    fireEvent.click(dialog.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(bodies).toEqual([expect.objectContaining({ title: 'Light fair', all_day: true, start: '2026-11-16', end: '2026-11-19' })]));
   });
 
   it('asks the server for exactly the range on screen', async () => {
@@ -215,11 +227,11 @@ describe('Calendar', () => {
     });
     const router = show('/calendar?view=list');
     expect(await screen.findByText('Weekly sync')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'Filter' }));
-    fireEvent.click(await screen.findByRole('menuitem', { name: 'Pending' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Filter calendars' }));
+    fireEvent.click(await screen.findByRole('checkbox', { name: 'Pending' }));
     await waitFor(() => expect(router.state.location.search).toMatchObject({ review: 'pending' }));
     await waitFor(() => expect(fetches.some((u) => u.endsWith('/api/v2/meetings?review=pending'))).toBe(true));
-    fireEvent.change(screen.getByRole('textbox', { name: 'Find a meeting' }), { target: { value: 'sync' } });
+    fireEvent.change(screen.getByLabelText(FIND), { target: { value: 'sync' } });
     await waitFor(() => expect(router.state.location.search).toMatchObject({ q: 'sync', review: 'pending' }));
     await waitFor(() => expect(fetches.some((u) => u.endsWith('/api/v2/meetings?review=pending&q=sync'))).toBe(true));
     expect(fetches).not.toContain('/api/v2/calendar/search?q=sync');
@@ -253,8 +265,8 @@ describe('Calendar', () => {
   it('Shared with me reads review=shared, and says when nothing is shared', async () => {
     queryClient.setQueryData(meetingsQuery('shared').queryKey, { meetings: [], count: 0, pending_count: 0 });
     const router = show('/calendar?view=list');
-    fireEvent.click(await screen.findByRole('button', { name: 'Filter' }));
-    fireEvent.click(await screen.findByRole('menuitem', { name: 'Shared with me' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Filter calendars' }));
+    fireEvent.click(await screen.findByRole('checkbox', { name: 'Shared with me' }));
     await waitFor(() => expect(router.state.location.search).toMatchObject({ review: 'shared' }));
     expect(await screen.findByText('Nothing shared with you')).toBeTruthy();
     queryClient.setQueryData(meetingsQuery('shared').queryKey, {
@@ -263,7 +275,6 @@ describe('Calendar', () => {
       pending_count: 0,
     });
     expect(await screen.findByText('Garden plan')).toBeTruthy();
-    expect(screen.getByRole('button', { name: /Shared with me/ })).toBeTruthy();
   });
 
   it('an event being removed stays until the server answers, and stays with the reason when it refuses', async () => {
@@ -290,60 +301,20 @@ describe('Calendar on a phone', () => {
     delete document.documentElement.dataset.layout;
   });
 
-  it('keeps New event filled in the head, the views and the range under it; Start call is in the ⋯', async () => {
+  it('keeps one bar: the views and Share are in the ⋯, calling and adding stay out', async () => {
     queryClient.setQueryData(['config'], { features: { tico_meet: false } });
     seed('week', [occ({})]);
     seed('month', [occ({})]);
     const router = show(`/calendar?view=week&date=${DAY}`);
     const head = (await screen.findByRole('heading', { name: 'Calendar' })).closest('header') as HTMLElement;
-    expect(within(head).getByRole('button', { name: 'New event' }).hasAttribute('data-phone')).toBe(true);
-    expect(within(head).queryByRole('button', { name: 'Start call' })).toBeNull();
-    expect(screen.getByText('Nov 15 to Nov 21').closest('.cv-rangerow')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'Month' }));
-    await waitFor(() => expect(router.state.location.search).toMatchObject({ view: 'month' }));
+    expect(within(head).getByRole('button', { name: 'Nov 15 to 21' })).toBeTruthy();
+    expect(within(head).getByRole('button', { name: 'Add event' })).toBeTruthy();
     fireEvent.click(within(head).getByRole('button', { name: 'More' }));
-    fireEvent.click(await screen.findByRole('menuitem', { name: 'Start call' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Month' }));
+    await waitFor(() => expect(router.state.location.search).toMatchObject({ view: 'month' }));
+    fireEvent.click(within(head).getByRole('button', { name: 'Start call' }));
     const picker = within(await screen.findByRole('dialog', { name: 'Start call' }));
     expect(picker.getByText('Tico Meet is not set up on this server')).toBeTruthy();
     expect((picker.getByRole('button', { name: 'Call Tico' }) as HTMLButtonElement).disabled).toBe(true);
-  });
-
-  it('Week is a strip of days with the chosen day under it', async () => {
-    seed('week', [occ({}), occ({ occurrence_id: 'o2', title: 'Garden walk', start: at(34), end: at(35) })]);
-    const router = show(`/calendar?view=week&date=${DAY}`);
-    const strip = (await screen.findByLabelText('Thu, Nov 19')).closest('.cv-strip') as HTMLElement;
-    expect(strip.querySelector('.cv-sd.is-on')?.getAttribute('aria-label')).toBe('Wed, Nov 18');
-    const agenda = document.querySelector('.pk-cal-agenda') as HTMLElement;
-    expect(within(agenda).getByText('Pricing review')).toBeTruthy();
-    expect(within(agenda).queryByText('Garden walk')).toBeNull();
-    fireEvent.click(within(strip).getByLabelText('Thu, Nov 19'));
-    await waitFor(() => expect(router.state.location.search).toMatchObject({ date: '2026-11-19' }));
-    expect(await within(agenda).findByText('Garden walk')).toBeTruthy();
-  });
-
-  it('draws 3 days as the grid, where Week shows the agenda', async () => {
-    seed('3day', [occ({})]);
-    show(`/calendar?view=3day&date=${DAY}`);
-    await waitFor(() => expect(document.querySelectorAll('.cv-dh')).toHaveLength(3));
-    expect(document.querySelector('.pk-cal')?.classList.contains('has-agenda')).toBe(false);
-    expect(screen.getByText('Nov 18 to Nov 20')).toBeTruthy();
-  });
-
-  it('puts List’s filter under the ⋯', async () => {
-    show('/calendar?view=list');
-    const head = (await screen.findByRole('heading', { name: 'Calendar' })).closest('header') as HTMLElement;
-    fireEvent.click(within(head).getByRole('button', { name: 'More' }));
-    fireEvent.click(await screen.findByRole('menuitem', { name: 'Filter' }));
-    expect(await screen.findByRole('menuitem', { name: 'Shared with me' })).toBeTruthy();
-  });
-
-  it("List's search sits under the head, and stays while it searches", async () => {
-    const router = show('/calendar?view=list');
-    const head = (await screen.findByRole('heading', { name: 'Calendar' })).closest('header') as HTMLElement;
-    expect(within(head).queryByRole('textbox')).toBeNull();
-    const box = screen.getByRole('textbox', { name: 'Find a meeting' });
-    fireEvent.change(box, { target: { value: 'sync' } });
-    await waitFor(() => expect(router.state.location.search).toMatchObject({ q: 'sync' }));
-    expect(screen.getByRole('textbox', { name: 'Find a meeting' })).toBe(box);
   });
 });

@@ -1864,7 +1864,7 @@ def move(
     if pushed:
         how = "pushed_past"
     # The visit ends before what it filed closes: a closed sub-task it depends on releases it (task_depends.release),
-    # and a task with an open visit would be moved on from inside this move, opening a second visit (HotMic #95).
+    # and a task with an open visit would be moved on from inside this move, opening a second visit.
     _close_visit(conn, visit, how, by, why, ts)
     mark = int(conn.execute("SELECT coalesce(max(rowid), 0) FROM history_events").fetchone()[0])
     ends_done = target["kind"] == "done" and not cascade
@@ -2174,7 +2174,7 @@ def refile(
         )
     ts = H.now()
     # The visit ends before what it filed closes, as in `move`: a closed hand-off it depends on releases it
-    # (task_depends.release), and a task with an open visit would be moved on from inside this refile (HotMic #95).
+    # (task_depends.release), and a task with an open visit would be moved on from inside this refile.
     if row.get("visit"):
         _close_visit(conn, row["visit"], MOVED, by, why, ts)
     if row["status"] == "open":

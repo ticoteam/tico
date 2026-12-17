@@ -77,17 +77,17 @@ _FLAGS = (
 PRODUCTS = (
     Group("products", "products: our products, their agreements, code and vendors"),
     Command("products list", "our products", example="tico products list"),
-    Command("products show", "one product", example="tico products show tidy-web"),
+    Command("products show", "one product", example="tico products show acme-web"),
     Command(
         "products add",
         "add a product",
         args=_FLAGS,
-        example="tico products add 'TIDY Web' --kind software --status live --repo tidyapp/web --depends-on Stripe",
+        example="tico products add 'Acme Web' --kind software --status live --repo acme/web --depends-on Stripe",
     ),
     Command(
         "products update",
         "edit a product; --repo, --agreement and --depends-on replace the set ('' clears)",
         args=(*_FLAGS, Arg("name", flag="--name")),
-        example="tico products update tidy-web --agreement 'Customer Agreement'",
+        example="tico products update acme-web --agreement 'Customer Agreement'",
     ),
 )

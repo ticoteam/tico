@@ -1,120 +1,360 @@
 import { useQuery } from '@tanstack/react-query';
+import { Link } from '@tanstack/react-router';
 import { useId, useState } from 'react';
+import type { PoolDetail, PoolComputer, PoolChange } from '@/api/schema';
+import { useDirectory } from '@/data';
+import { computersQuery, machineLabel, type Computer } from '@/features/team/routing';
+import { Button } from '@/kit/Button';
+import { Dialog } from '@/kit/Dialog';
+import { Field } from '@/kit/Field';
 import { Ago } from '@/kit/Ago';
 import { Icon } from '@/kit/Icon';
 import { Facts } from '@/kit/LabelValue';
 import { Segmented } from '@/kit/Segmented';
 import { Select } from '@/kit/Select';
-import { Line, Word, act, useAdmin } from './parts';
-import { cloudMachinesQuery, type CloudPool, type CloudPoolBase } from './queries';
+import { Line, SwitchLine, Word, act, useAdmin } from './parts';
+import { cloudMachinesQuery, pooledIds, poolsQuery, type CloudCluster, type CloudPool, type CloudPoolBase } from './queries';
 
 const STATES: Record<string, string> = {
   running: 'Running',
   starting: 'Starting',
   stopping: 'Pausing',
   stopped: 'Asleep',
-  none: 'Made with its first work',
-  removing: 'Being emptied and removed',
+  none: 'Not made yet',
+  removing: 'Removing',
   failed: 'Failed',
   deleted: 'Being made again',
 };
 
+const PROVIDERS: Record<string, string> = { boat: 'Boat', agent37: 'Agent37', aws: 'AWS' };
+const RUNTIMES: Record<string, string> = { vm: 'VM', gvisor: 'gVisor' };
+
+function runtimeLabel(provider: string, runtime: string): string {
+  return provider === 'aws' && runtime === 'vm' ? 'EC2' : (RUNTIMES[runtime] ?? runtime);
+}
+
+/** A row's name with where it runs beside it: "Base 1", "Boat · VM". */
+function RowName({ title, provider, runtime }: { title: string; provider?: string; runtime?: string }) {
+  return (
+    <span className="cpool-name">
+      <span className="row-title">{title}</span>
+      {provider && (
+        <span className="row-sub">
+          {[PROVIDERS[provider] ?? provider, runtime && runtimeLabel(provider, runtime)].filter(Boolean).join(' · ')}
+        </span>
+      )}
+    </span>
+  );
+}
+
 const plural = (n: number, word: string) => `${n} ${n === 1 ? word : `${word}s`}`;
 
 const MODES = [
+  { value: 'off', label: 'Off' },
   { value: 'auto', label: 'Automatic' },
   { value: 'fixed', label: 'Fixed' },
 ] as const;
 
-function baseLine(b: CloudPoolBase): string {
-  const disk = b.disk_free_pct === null ? null : `${b.disk_free_pct}% disk free${b.disk_free_gb === null ? '' : ` (${b.disk_free_gb} GB)`}`;
-  return [STATES[b.state] ?? b.state, plural(b.bots, 'bot'), disk].filter(Boolean).join(' · ');
+function isSelected(open: string | undefined, runnerId: string | null | undefined): boolean {
+  return !!runnerId && (open === runnerId || open === `computer:${runnerId}`);
 }
 
-/** Owners and admins: who chooses how many Bases run. Automatic keeps at least a floor; Fixed keeps a number. */
-function Advanced({ pool }: { pool: CloudPool }) {
-  const shown = pool.mode === 'auto' ? pool.min : pool.count;
-  const top = Math.max(pool.max, shown, 1);
-  const counts = Array.from({ length: top }, (_, i) => ({ value: String(i + 1), label: String(i + 1) }));
-  const save = (mode: CloudPool['mode'], count: number) => void act('settings.setCloudBases', { mode, count });
+function MachineRow({ b, selected, draining }: { b: CloudPoolBase; selected: boolean; draining?: boolean }) {
+  const stateLabel = STATES[b.state] ?? b.state;
+  const quiet = b.state !== 'running' && b.state !== 'Online';
+  const hasDisk = b.disk_free_pct !== null;
+  const usedPct = hasDisk ? Math.max(0, Math.min(100, 100 - b.disk_free_pct!)) : 0;
+  const warn = !!b.problem || b.low_disk;
+  const diskText = b.problem
+    ? b.problem
+    : b.disk_free_gb !== null
+      ? `${b.disk_free_gb} GB free`
+      : 'No disk reading';
+  const cls = `row g-cpool-base${quiet ? ' is-quiet' : ''}${selected ? ' is-selected' : ''}`;
+  const content = (
+    <>
+      <RowName title={machineLabel(b.label || 'Tico machine')} provider={b.provider} runtime={b.runtime} />
+      <span className={quiet ? 'row-cell' : 'row-cell cpool-live'}>
+        {stateLabel}
+        {draining && <span className="cpool-badge">Draining</span>}
+      </span>
+      <span className={warn ? 'cpool-disk is-warn' : 'cpool-disk'}>
+        {hasDisk && !b.problem && (
+          <span className="cpool-meter" aria-hidden="true">
+            <span className={b.low_disk ? 'cpool-meter-fill is-warn' : 'cpool-meter-fill'} style={{ width: `${usedPct}%` }} />
+          </span>
+        )}
+        <span className="cpool-disk-text">{diskText}</span>
+        {b.low_disk && <span className="cpool-badge">Low disk</span>}
+      </span>
+      <span className="row-fig">{plural(b.bots, 'bot')}</span>
+      {b.runner_id ? <Icon name="panel" /> : <span />}
+    </>
+  );
+  if (!b.runner_id) {
+    return (
+      <div className={cls} data-target={`cloud-base:${b.key}`}>
+        {content}
+      </div>
+    );
+  }
   return (
-    <details className="set-more cpool-adv">
-      <summary>Advanced</summary>
-      <Facts label="Advanced">
-        <Line label="Bases">
-          <Segmented
-            label="Bases"
-            options={MODES}
-            value={pool.mode}
-            onValueChange={(mode) => save(mode, mode === 'auto' ? pool.min : pool.count)}
-          />
-        </Line>
-        <Line label={pool.mode === 'auto' ? 'Keep at least' : 'Number of Bases'}>
-          <Select
-            label={pool.mode === 'auto' ? 'Keep at least' : 'Number of Bases'}
-            labelHidden
-            look="quiet"
-            value={String(shown)}
-            options={counts}
-            onValueChange={(n) => save(pool.mode, Number(n))}
-          />
-        </Line>
-      </Facts>
-    </details>
+    <Link
+      to="/settings/$section"
+      params={{ section: 'computers' }}
+      search={selected ? {} : { open: `computer:${b.runner_id}` }}
+      className={cls}
+      data-target={selected ? undefined : `computer:${b.runner_id}`}
+      aria-expanded={selected}
+    >
+      {content}
+    </Link>
   );
 }
 
-/**
- * Settings > Computers' one row for the company's shared cloud compute: Automatic or Fixed N, healthy or what needs a
- * look, the bots working, the Bases and the overflow running. Opened, each Base, the overflow machines and the last
- * change of the count and why; owners and admins also get Advanced. Nothing at all off Tico Cloud (`shared` is null)
- * or before the first shared Base (`pool` is null), so a self-hosted company sees no trace of it.
- */
-export function CloudPoolSummary() {
-  const { data } = useQuery({ ...cloudMachinesQuery, retry: false });
-  const admin = useAdmin();
-  const [open, setOpen] = useState(false);
-  const body = useId();
-  const pool = data?.offered ? data.shared?.pool : null;
-  if (!pool) return null;
-  const mode = pool.mode === 'auto' ? 'Automatic' : `Fixed ${pool.count}`;
-  const running = [plural(pool.count, 'Base'), pool.overflow_running > 0 && `${pool.overflow_running} overflow running`].filter(Boolean).join(', ');
-  const change = pool.last_change;
+/** Sandboxes hold one agent each, so they are one counted row, not a row each. */
+function SandboxRow({ sandboxes: s }: { sandboxes: NonNullable<CloudCluster['sandboxes']> }) {
   return (
-    <div className="cpool" data-target="setting:cloud-pool">
-      <button type="button" className="row g-cpool" aria-expanded={open} aria-controls={body} onClick={() => setOpen((o) => !o)}>
-        <span className="row-title">Cloud compute · {mode}</span>
-        <span className="cpool-sum">
-          {pool.health === 'healthy' ? <Word fine>Healthy</Word> : <Word>{pool.problem || 'Needs a look'}</Word>}
-          <span className="row-sub">
-            {plural(pool.working_bots, 'bot')} working · {running}
-          </span>
-        </span>
-        <Icon name={open ? 'chevdown' : 'chevron'} />
+    <div className={s.awake ? 'row g-cpool-base' : 'row g-cpool-base is-quiet'} data-target="cloud-sandboxes">
+      <RowName title="Sandboxes" provider={s.provider} runtime={s.runtime} />
+      <span className="row-cell" />
+      <span className="cpool-disk">
+        <span className="cpool-disk-text">{`${s.awake} awake / ${s.asleep} asleep`}</span>
+      </span>
+      <span className="row-fig">{plural(s.total, 'bot')}</span>
+      <span />
+    </div>
+  );
+}
+
+/** The providers a company can choose among: what HQ offers, and one still enabled after HQ withdrew it, to turn off. */
+const choosable = (cluster: CloudCluster | null | undefined) => (cluster?.providers ?? []).filter((p) => p.available || p.enabled);
+
+/** The default provider and a switch for each one besides Boat, which is always on (overflow runs there). The server
+    refuses to disable a provider still in use as the default or for heavy work, so its switch says which and is off limits. */
+function ClusterLines({ cluster }: { cluster: CloudCluster }) {
+  const providers = choosable(cluster);
+  return (
+    <>
+      <Line label="Default provider">
+        <Select
+          label="Default provider"
+          labelHidden
+          look="quiet"
+          value={cluster.default_provider}
+          options={providers.filter((p) => p.enabled).map((p) => ({ value: p.id, label: p.label }))}
+          onValueChange={(id) => void act('settings.setCloudCluster', { default_provider: id })}
+        />
+      </Line>
+      {providers.map((p) => {
+        if (p.id === 'boat') return null;
+        const use =
+          p.id === cluster.default_provider ? 'Default' : p.id === cluster.routing.docker_or_heavy_provider ? 'Runs heavy work' : '';
+        return (
+          <SwitchLine
+            key={p.id}
+            label={p.label}
+            checked={p.enabled}
+            disabled={p.enabled && !!use}
+            detail={(p.enabled && use) || runtimeLabel(p.id, p.runtime)}
+            onChange={(enabled) => void act('settings.setCloudCluster', { providers: { [p.id]: { enabled } } })}
+          />
+        );
+      })}
+    </>
+  );
+}
+
+function reading(m: PoolComputer, computer?: Computer): CloudPoolBase {
+  const disk = computer?.readiness?.disk;
+  const free = disk?.free_bytes;
+  const pct = free != null && disk?.total_bytes ? 100 * free / disk.total_bytes : null;
+  return {
+    key: m.runner_id, runner_id: m.runner_id, label: m.label || m.runner_id,
+    state: m.online ? 'Online' : 'Offline', bots: computer?.bots?.length ?? 0,
+    disk_free_gb: free == null ? null : Math.round(free / 2 ** 30 * 10) / 10,
+    disk_free_pct: pct, low_disk: false, problem: '',
+  };
+}
+
+const counts = Array.from({ length: 9 }, (_, i) => ({ value: String(i), label: String(i) }));
+
+function PoolLines({ pool, cloud }: { pool: PoolDetail; cloud?: CloudPool | null }) {
+  const mode = pool.tico_machines_mode;
+  const auto = mode === 'auto';
+  const count = auto ? pool.tico_machines_min : pool.tico_machines_count;
+  const save = (change: PoolChange) => void act('settings.updatePool', { pool: pool.id, ...change });
+  return (
+    <>
+      <Line label="Tico machines">
+        <Segmented label="Scaling" options={MODES} value={mode}
+          onValueChange={(tico_machines_mode) => save({ tico_machines_mode })} />
+      </Line>
+      {mode !== 'off' && (
+        <Line label={auto ? 'Min' : 'Count'}>
+          <Select label={auto ? 'Min' : 'Count'} labelHidden look="quiet" value={String(count)} options={counts}
+            onValueChange={(n) => save(auto ? { tico_machines_min: Number(n) } : { tico_machines_count: Number(n) })} />
+        </Line>
+      )}
+      <SwitchLine label="Always on" checked={pool.always_on}
+        detail={pool.always_on ? '24/7 awake' : `Pauses after ${pool.pause_minutes ?? 30}m idle`}
+        onChange={(always_on) => save({ always_on })} />
+      <SwitchLine label="Burst overflow" checked={pool.burst_enabled} onChange={(burst_enabled) => save({ burst_enabled })} />
+      {cloud?.last_change && (
+        <Line label="Last change">
+          <span>{cloud.last_change.summary} · <Ago at={new Date(cloud.last_change.at * 1000)} /></span>
+        </Line>
+      )}
+    </>
+  );
+}
+
+function poolSummary(pool: PoolDetail) {
+  const mode = pool.tico_machines_mode;
+  const auto = mode === 'auto';
+  const count = auto ? pool.tico_machines_min : pool.tico_machines_count;
+  return auto ? `Automatic · min ${count}` : mode === 'fixed' ? `Fixed · ${count}` : 'Off';
+}
+
+function PoolSettings({ pool, cloud, cluster, admin }: {
+  pool?: PoolDetail;
+  cloud?: CloudPool | null;
+  cluster?: CloudCluster | null;
+  admin: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  const [confirm, setConfirm] = useState(false);
+  const body = useId();
+  const multi = cluster && choosable(cluster).length > 1 ? cluster : null;
+  if (!pool && !multi) return null;
+  const summary = [multi && `Default: ${PROVIDERS[multi.default_provider]}`, pool && poolSummary(pool)].filter(Boolean).join(' · ');
+  if (!admin) return <div className="cpool-foot is-readonly"><span>Tico machines</span><span>{summary}</span></div>;
+  return (
+    <div className="cpool-settings">
+      <button type="button" className="row g-cpool-foot" aria-expanded={open} aria-controls={body} onClick={() => setOpen(!open)}>
+        <span className="cpool-foot-label"><Icon name={open ? 'chevdown' : 'chevron'} />Settings</span>
+        <span className="row-sub">{summary}</span>
       </button>
       {open && (
-        <div id={body} className="cpool-body">
-          <Facts label="Cloud compute">
-            {pool.bases.map((b) => (
-              <Line key={b.key} label={b.label} target={`cloud-base:${b.key}`}>
-                {baseLine(b)}
-                {b.problem ? <Word>{b.problem}</Word> : b.low_disk && <Word>Nearly out of disk</Word>}
-              </Line>
-            ))}
-            {pool.overflow.map((o) => (
-              <Line key={o.key} label={o.label}>
-                Overflow · {o.guests > 0 ? `${plural(o.guests, 'bot')} visiting` : 'idle'}
-              </Line>
-            ))}
-            {change && (
-              <Line label="Last change">
-                {change.summary} · <Ago at={new Date(change.at * 1000)} />
-              </Line>
-            )}
+        <div id={body} className="cpool-settings-body">
+          <Facts label="Settings">
+            {multi && <ClusterLines cluster={multi} />}
+            {pool && <PoolLines pool={pool} cloud={cloud} />}
           </Facts>
-          {admin && <Advanced pool={pool} />}
+          {pool && !pool.is_default && !pool.bot_count && !pool.members.length && (
+            <>
+              <Button onClick={() => setConfirm(true)}>Delete pool</Button>
+              <Dialog open={confirm} onOpenChange={setConfirm} alert title={`Delete ${pool.name}?`}
+                actions={<>
+                  <Button onClick={() => setConfirm(false)}>Cancel</Button>
+                  <Button variant="primary" onClick={async () => { await act('settings.deletePool', { pool: pool.id }); }}>Delete pool</Button>
+                </>} />
+            </>
+          )}
         </div>
       )}
     </div>
+  );
+}
+
+function NewPool() {
+  const [open, setOpen] = useState(false);
+  const [name, setName] = useState('');
+  return (
+    <>
+      <Button icon="plus" onClick={() => { setName(''); setOpen(true); }}>New pool</Button>
+      <Dialog open={open} onOpenChange={setOpen} title="New pool" actions={<>
+        <Button onClick={() => setOpen(false)}>Cancel</Button>
+        <Button variant="primary" disabled={!name.trim() || name.trim().length > 100} onClick={async () => {
+          if (await act('settings.createPool', { name: name.trim() })) setOpen(false);
+        }}>Create pool</Button>
+      </>}>
+        <Field label="Name" value={name} onValueChange={setName} autoFocus />
+      </Dialog>
+    </>
+  );
+}
+
+export function CloudPoolSummary({ open }: { open?: string }) {
+  const admin = useAdmin();
+  const { data: pools, isError } = useQuery(poolsQuery);
+  const { data: computers = [] } = useQuery(computersQuery);
+  const { data } = useQuery({ ...cloudMachinesQuery, retry: false });
+  const working = useDirectory((d) => d.actors.filter((a) => a.kind === 'agent' && a.working).map((a) => a.slug));
+  if (!pools) return isError ? <p role="alert">Couldn’t load Pools.</p> : null;
+  const cluster = data?.offered ? data.cluster : null;
+  const sandboxes = cluster?.sandboxes?.total ? cluster.sandboxes : null;
+  const standaloneCluster = !pools.some((p) => p.is_default) && (sandboxes || choosable(cluster).length > 1);
+  if (!admin && !pools.length && !standaloneCluster) return null;
+  const shared = data?.shared?.pool;
+  const taken = pooledIds(pools, shared);
+  const available = computers.filter((c) => !taken.has(c.id) && !c.overflow && (!c.cloud_machine || c.cloud_machine.shared));
+  const byId = new Map(computers.map((c) => [c.id, c]));
+  const bases = new Map(shared?.bases.map((b) => [b.runner_id, b]));
+  return (
+    <>
+      <div className="cpool-head"><h3 className="cpool-subhead">Pools</h3>{admin && <NewPool />}</div>
+      {standaloneCluster && (
+        <section className="cpool-card" aria-label="Tico machines" data-target="setting:cloud-pool">
+          {sandboxes && <SandboxRow sandboxes={sandboxes} />}
+          <PoolSettings cluster={cluster} admin={admin} />
+        </section>
+      )}
+      {pools.map((pool) => {
+        const cloud = pool.is_default ? shared : null;
+        const own = pool.members.filter((m) => m.tier === 0);
+        const tico = pool.members.filter((m) => m.tier === 1);
+        const pending = cloud?.bases.filter((b) => !b.runner_id) ?? [];
+        const active = pool.bots.filter((slug) => working?.includes(slug)).length;
+        const healthy = pool.members.some((m) => m.online && !m.draining) || cloud?.health === 'healthy';
+        const row = (m: PoolComputer) => (
+          <MachineRow key={m.runner_id} b={bases.get(m.runner_id) ?? reading(m, byId.get(m.runner_id))}
+            draining={m.draining} selected={isSelected(open, m.runner_id)} />
+        );
+        return (
+          <section key={pool.id} className="cpool-card" aria-label={pool.name} data-target={pool.is_default ? 'setting:cloud-pool' : `pool:${pool.id}`}>
+            <div className="cpool-head">
+              <span className="cpool-title">
+                <span className="row-title">{pool.name}</span>
+                <span className="row-sub">{working ? active : cloud?.working_bots ?? 0} working · {pool.bot_count} assigned</span>
+              </span>
+              {cloud?.problem ? <Word>{cloud.problem.replaceAll('Shared cloud machine', 'Tico machine')}</Word>
+                : healthy ? <Word fine>Healthy</Word> : <Word>{pool.members.length ? 'No available machines' : 'Empty'}</Word>}
+            </div>
+            <div className="cpool-list">
+              <div className="cpool-head">
+                <span className="row-sub">Your machines</span>
+                {admin && <Select label="Add machine" labelHidden look="quiet" placeholder="+ Add machine" value={null}
+                  disabled={!available.length} options={available.map((c) => ({ value: c.id, label: machineLabel(c.label || c.id) }))}
+                  onValueChange={(computer) => void act('settings.addPoolMember', { pool: pool.id, computer })} />}
+              </div>
+              {own.map(row)}
+              {(tico.length > 0 || pending.length > 0) && <div className="cpool-head"><span className="row-sub">Tico machines</span></div>}
+              {tico.map(row)}
+              {pending.map((b) => <MachineRow key={b.key} b={b} selected={false} />)}
+              {cloud?.overflow.map((o) => {
+                const selected = isSelected(open, o.runner_id);
+                const cls = `row g-cpool-base${selected ? ' is-selected' : ''}`;
+                const content = <>
+                  <RowName title={o.label} provider={o.provider} runtime={o.runtime} />
+                  <span className="row-cell cpool-live">Overflow</span>
+                  <span className="cpool-disk">Temporary burst</span>
+                  <span className="row-fig">{o.guests} visiting</span>
+                  {o.runner_id && <Icon name="panel" />}
+                </>;
+                return o.runner_id ? (
+                  <Link key={o.key} to="/settings/$section" params={{ section: 'computers' }}
+                    search={selected ? {} : { open: `computer:${o.runner_id}` }} className={cls} aria-expanded={selected}>
+                    {content}
+                  </Link>
+                ) : <div key={o.key} className={cls}>{content}</div>;
+              })}
+              {pool.is_default && sandboxes && <SandboxRow sandboxes={sandboxes} />}
+            </div>
+            <PoolSettings pool={pool} admin={admin} cloud={cloud} cluster={pool.is_default ? cluster : null} />
+          </section>
+        );
+      })}
+    </>
   );
 }

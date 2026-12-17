@@ -65,6 +65,7 @@ for _spec in hubtools_org.TOOLS:
 # The email reads are everyone's: a person, the Assistant and a bot, at the mailbox level the server checks
 # (backend/modules/channels/mail/mail.py), so they take the default audience (KINDS).
 AUDIENCE = {
+    **{t["name"]: REQUESTER for t in TOOLS if t["name"].startswith("tico_pool_")},
     "tico_settings_plan_exit_routing": ("owner", "admin"),
     "tico_settings_burst_rehome": ("owner", "admin"),
     "tico_settings_burst_autoscale": ("owner", "admin"),

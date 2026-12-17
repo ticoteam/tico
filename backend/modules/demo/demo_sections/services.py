@@ -248,6 +248,10 @@ def seed(b):
     _gateway(b)
     _runners(b)
     _move_gateway_bots(b)
+    b.call("POST", "pools", {"name": "Production"})
+    b.call("POST", "pools/production/members", {"runner_id": b.linux["runner_id"]})
+    for slug in CONTENT["models"]:
+        b.call("POST", f"bots/{slug}/place", {"pool": "production"})
     _models(b)
     _subscription(b)
     _connectors(b)

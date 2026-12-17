@@ -31,11 +31,15 @@ def _CM() -> Any:
     return cloud_machines
 
 
-def balance(c: Any, execution: Any, at: Any, looks: Any = LOOKS):
+def balance(c: Any, execution: Any, at: Any, looks: Any = LOOKS, *, cloud: bool = True):
     """One look over the company's shared Bases: room first (`rebalance`), then the count (cloud_machines_autoscale:
     `up` adds a Base, `down` removes one), then the Bases it no longer runs (`drain`), then the gentle moves."""
-    from . import cloud_machines_autoscale as autoscale
+    from . import cloud_machines_autoscale as autoscale, pool_scheduler
 
+    if pool_scheduler.configured(c):
+        return pool_scheduler.balance(c, execution, at, looks, cloud)
+    if not cloud:
+        return
     rebalance(c, execution, at)
     # Before `drain`: a Base past the count that an add keeps again is not deleted on this very look.
     autoscale.scale(c, execution, at, up="up" in looks, down="down" in looks)
@@ -44,10 +48,14 @@ def balance(c: Any, execution: Any, at: Any, looks: Any = LOOKS):
         gentle_rebalance(c, execution, at)
 
 
-def wanted(c: Any, at: Any, looks: Any = LOOKS):
+def wanted(c: Any, at: Any, looks: Any = LOOKS, *, cloud: bool = True):
     """Whether `balance` with these looks has anything to write: read only, so a look with nothing due opens no write."""
-    from . import cloud_machines_autoscale as autoscale
+    from . import cloud_machines_autoscale as autoscale, pool_scheduler
 
+    if pool_scheduler.configured(c):
+        return pool_scheduler.balance(c, None, at, looks, cloud)
+    if not cloud:
+        return False
     if due(c, at) or extra(c):
         return True
     if ("up" in looks or "down" in looks) and autoscale.wanted(c, at, up="up" in looks, down="down" in looks):
@@ -158,7 +166,8 @@ def due(c: Any, at: Any):
 def extra(c: Any):
     """The shared Bases' rows past the company's count (`bases`): emptied and deleted by `drain`."""
     CM = _CM()
-    kept = CM.base_keys(CM.bases(c))
+    # Base 1 holds the shared settings even at zero. Only numbered rows can be removed.
+    kept = CM.base_keys(CM.bases(c)) or [CM.SHARED]
     return [
         r["bot"] for r in c.execute(f"SELECT m.bot FROM cloud_machines m WHERE {CM.BASE_ROW}") if r["bot"] not in kept
     ]
@@ -189,6 +198,10 @@ def drain(c: Any, execution: Any, at: Any):
     comes back first. An empty Base's machine is deleted (`intend_delete`, finished by the manager's deletion sweep),
     and its row once HQ confirms."""
     CM = _CM()
+    from . import pool_scheduler
+
+    if pool_scheduler.configured(c):
+        return pool_scheduler.balance(c, execution, at, (), CM.cloud_company(c), drain_only=True)
     kept = CM.base_keys(CM.bases(c))
     for key in sorted(extra(c), key=lambda k: -int(k.removeprefix(CM.SHARED_PREFIX))):
         current = CM.row(c, key)
@@ -317,8 +330,6 @@ def gentle_moves(c: Any, at: Any):
     in the last day (cloud_machines_pressure), gives it the bot whose own turn time leaves them closest without the
     busier Base becoming the less busy one. Each Base gives one bot per GENTLE_GAP, a bot moves gently once per
     SETTLED_FOR, and nothing moves while a Base is made or emptied, or for GENTLE_GAP after the count changed."""
-    from . import cloud_machines_pressure as pressure
-
     CM = _CM()
     keys = CM.base_keys(CM.bases(c))
     change = CM.bases_change(c)
@@ -327,11 +338,22 @@ def gentle_moves(c: Any, at: Any):
     rows = {key: CM.row(c, key) for key in keys}
     made = [k for k in keys if rows[k] and rows[k]["runner_id"] and CM.base_open(rows[k])]
     disks = CM.base_disks(c, made, at)
+    return spread(
+        c,
+        at,
+        made,
+        disks,
+        lambda key: [bot for bot in movable(c, key) if not settled(c, bot, at)],
+        lambda key: base_load(c, key, at),
+        "default",
+    )
+
+
+def spread(c, at, made, disks, candidates, load, pid):
+    from . import cloud_machines_pressure as pressure
+
+    CM = _CM()
     found = []
-
-    def candidates(key):
-        return [bot for bot in movable(c, key) if not settled(c, bot, at)]
-
     read = [k for k in made if disks[k]]
     for source in sorted(read, key=lambda k: _pct(disks[k])):
         # A nearly full Base is `rebalance`'s, at its own pace.
@@ -348,9 +370,9 @@ def gentle_moves(c: Any, at: Any):
         if targets and (bots := candidates(source)):
             found.append((bots[0], source, targets[0], "disk_spread"))
     hour = int(at // 3600)
-    if len(made) < 2 or not any(b["sat"] for b in pressure.ledger(c, at) if b["h"] > hour - 24):
+    if len(made) < 2 or not any(b["sat"] for b in pressure.ledger(c, at, pid) if b["h"] > hour - 24):
         return found
-    busy = {k: base_load(c, k, at) for k in made}
+    busy = {k: load(k) for k in made}
     source = max(made, key=lambda k: (busy[k], -made.index(k)))
     targets = [k for k in made if k != source and not CM.low_disk(disks[k])]
     if not targets or _gapped(c, source, at):

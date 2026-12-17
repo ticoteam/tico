@@ -5,6 +5,20 @@ your contribution is under that same license. There is no separate contributor l
 agreement (CLA): outside contributors sign off each commit instead (see below). Please
 follow the [Code of Conduct](CODE_OF_CONDUCT.md).
 
+## Outside contributors
+
+1. Fork [ticoteam/tico](https://github.com/ticoteam/tico) and branch from `main`. For anything bigger than a small fix,
+   open an issue first so we can agree on the outcome before you build it.
+2. Run `scripts/dev_setup.sh` once, then the tests your change touches ([Running the tests](#running-the-tests)).
+3. Sign off every commit with `git commit -s` ([Developer Certificate of Origin](#developer-certificate-of-origin)).
+4. Open a pull request against `main` and fill in the template. A fork's pull request runs the cheap checks
+   (lint, generated types, the API spec) only, so say in it which tests you ran.
+5. A maintainer reviews it and, once it is approved, puts it in the merge queue, which runs the tests on the merged
+   result before it lands. You never need write access, a merge command or a release step.
+
+The sections below give the details. [How the core team works](#how-the-core-team-works) is the team's own branch,
+review and merge process; you can skip it.
+
 ## Before you start
 
 - Open an issue on [ticoteam/tico](https://github.com/ticoteam/tico/issues) that states the
@@ -27,7 +41,7 @@ Run both locally before you open a pull request. GitHub Actions lints the pull r
 the merge queue runs them again on the merged result before a change lands. The default run leaves out
 tests marked `@pytest.mark.slow` (real git, Docker, servers, long timers); `python -m pytest -q -m slow` runs them,
 and the release check does. Run them too when you change what they cover. To run less while you work:
-`python -m pytest -q backend/tests/test_x.py` for one file. If you touch `app/`, also run `cargo check`
+`python -m pytest -q backend/tests/test_x.py` for one file. If you touch `runner-rs/`, also run `cargo check`
 there. `python3 scripts/remote.py -- <command>` runs a command on a fresh VM instead: it exits 75 when it never dispatched
 the run and 76 when the run ended without a result; any other code is the command's own (`--help` lists them).
 
@@ -160,7 +174,7 @@ company already owns, so their commits need no sign-off, and their pull requests
   the Spec link, the steps to see the change work in the Acme Lights demo company, and the risk level with what could go
   wrong.
 
-## How we work
+## How the core team works
 
 - Trunk-based: everything lands on `main` through short-lived branches named `<who>/<topic>`, one ticket per PR.
 - Open the PR as a draft (`gh pr create --draft`). Draft PRs run no CI, so push as often as you like.

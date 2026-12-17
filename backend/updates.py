@@ -152,7 +152,7 @@ def due_bots(c, now=None):
 def _chart(c):
     from . import views
 
-    archived = {r["id"] for r in c.execute("SELECT id FROM bots WHERE state='archived'")}
+    archived = {r["id"] for r in H.bot_roster(c) if r["state"] == "archived"}
     return views.roster(c), views.entries(c), archived
 
 
