@@ -46,3 +46,68 @@ def test_the_manual_is_rebuilt_when_the_release_or_a_file_changes(monkeypatch, t
     assert widgets.stat().st_size == before.st_size and widgets.stat().st_mtime_ns == before.st_mtime_ns
     assert manual.search("polish") == [] and manual.search("buff wax")[0]["title"] == "Widgets > Buffing"
     assert manual.read("widgets")["body"] == updated
+
+
+def test_anchors_are_the_ones_github_gives(monkeypatch, tmp_path):
+    (tmp_path / "states.md").write_text(
+        "# States\n\n## automation_runs.status\n\nQueued runs wait.\n\n## Setup\n\nOne.\n\n#### Setup\n\nDeeper.\n\n"
+        "## Setup\n\nThree setups in, the polish step.\n\n```\n## Setup\n```\n\n## _Emphasis_ and `__init__.py`\n\nText.\n"
+    )
+    monkeypatch.setattr(manual, "DOCS_DIR", tmp_path)
+    page = manual.pages()["states"]
+    assert [s["anchor"] for s in page["sections"]] == [
+        "states",
+        "automation_runsstatus",
+        "setup",
+        "setup-2",  # the h4 took setup-1; a code block's line is no heading
+        "emphasis-and-__init__py",
+    ]
+    assert manual.search("polish step")[0]["url"].endswith("/docs/states.md#setup-2")
+
+
+def test_front_matter_is_neither_title_nor_text(monkeypatch, tmp_path):
+    (tmp_path / "widgets.md").write_text(
+        "---\ntitle: wrong\ntags: [zanzibar]\n---\n# Widgets\n\n## Polishing\n\nUse the polish command.\n"
+    )
+    monkeypatch.setattr(manual, "DOCS_DIR", tmp_path)
+    page = manual.pages()["widgets"]
+    assert page["title"] == "Widgets" and [s["anchor"] for s in page["sections"]] == ["widgets", "polishing"]
+    assert manual.search("zanzibar") == [] and manual.search("polish")[0]["title"] == "Widgets > Polishing"
+
+
+def test_the_docs_index_page_is_never_an_answer(monkeypatch, tmp_path):
+    (tmp_path / "README.md").write_text("# Tico docs\n\n- [Widgets](widgets.md): polish widgets.\n")
+    (tmp_path / "widgets.md").write_text("# Widgets\n\nUse the polish command on a widget.\n")
+    monkeypatch.setattr(manual, "DOCS_DIR", tmp_path)
+    assert [r["path"] for r in manual.search("polish widgets")] == ["docs/widgets.md"]
+    assert [p["path"] for p in manual.listing()] == ["docs/widgets.md"] and manual.read("README") is None
+
+
+def test_a_section_reads_alone_and_the_page_reads_whole(monkeypatch, tmp_path):
+    text = (
+        "# Widgets\n\n## Polishing\n\nPolish.\n\n### Wax\n\nWax it.\n\n## Polishing\n\nAgain.\n\n## Storing\n\nDry.\n"
+    )
+    (tmp_path / "widgets.md").write_text(text)
+    monkeypatch.setattr(manual, "DOCS_DIR", tmp_path)
+    assert manual.read("widgets")["body"] == text and manual.read("widgets", section=None)["body"] == text
+    first = manual.read("docs/widgets.md", section="polishing")
+    assert first["body"] == "## Polishing\n\nPolish.\n\n### Wax\n\nWax it.\n\n" and first["url"].endswith("#polishing")
+    second = manual.read("widgets", section="#polishing-1")
+    assert second["body"] == "## Polishing\n\nAgain.\n\n" and second["url"].endswith("#polishing-1")
+    assert manual.read("widgets", section="Storing")["body"] == "## Storing\n\nDry.\n"
+    assert manual.read("widgets", section="no such heading") is None
+
+
+def test_an_agent_reads_one_section_of_a_manual_page(api, monkeypatch, tmp_path):
+    from backend.tests.helpers.mcp import call as tool
+
+    (tmp_path / "states.md").write_text(
+        "# States\n\n## automation_runs.status\n\nQueued.\n\n## webhook_sends.state\n\nSent.\n"
+    )
+    monkeypatch.setattr(manual, "DOCS_DIR", tmp_path)
+    err, read = tool(api, "tico_doc_read", {"ref": "manual:docs/states.md#automation_runsstatus"})
+    assert not err and read["doc"]["body"] == "## automation_runs.status\n\nQueued.\n\n"
+    assert read["doc"]["url"].endswith("/docs/states.md#automation_runsstatus")
+    assert call(api, "GET", "docs/manual/states?section=webhook_sends.state")["doc"]["body"].endswith("Sent.\n")
+    err, missing = tool(api, "tico_doc_read", {"ref": "manual:states#no-such-heading"})
+    assert missing["refused"] == "docs"

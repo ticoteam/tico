@@ -11,7 +11,9 @@ import functools
 import math
 import re
 import threading
+import time
 from pathlib import Path
+from typing import Any
 
 from . import releases
 
@@ -22,9 +24,13 @@ STOP = frozenset(
     "a an and are as at be but by do does for from how i in is it my of on or our the to us was we what "
     "when where which who why with you your can could should would please tell me about into new say says next long its want like help know".split()
 )
-HEADING = re.compile(r"^(#{1,3})\s+(.+?)\s*#*\s*$")
+HEADING = re.compile(r"^(#{1,6})\s+(.+?)\s*#*\s*$")
+SECTION_LEVEL = 3  # deeper headings stay in their section's text
+FRONTMATTER = re.compile(r"\A---[ \t]*\r?\n(?:.*?\r?\n)??(?:---|\.\.\.)[ \t]*(?:\r?\n|\Z)", re.S)
+INDEX_PAGE = "README"  # docs/README.md is the table of contents for GitHub readers, never an answer
+RACY_NS = 3_000_000_000  # a file changed this close to a snapshot may change again with the same stat (2 s FAT clocks)
 _lock = threading.Lock()
-_cache = {"key": None, "pages": {}}
+_cache: dict[str, Any] = {"key": None, "stat": None, "trusted": False, "pages": {}}
 
 
 def manual_url(version, name, anchor=""):
@@ -34,10 +40,37 @@ def manual_url(version, name, anchor=""):
     return f"{GITHUB}{ref}/docs/{name}.md" + ("#" + anchor if anchor else "")
 
 
+def _plain(markdown):
+    """A heading's text outside code spans as GitHub shows it: no links, tags or emphasis marks."""
+    text = re.sub(r"!?\[([^\]]*)\]\([^)]*\)", r"\1", markdown)
+    text = re.sub(r"<[^>]*>", "", text)
+    text = re.sub(r"(?<!\w)(_{1,2})(?=\S)(.+?)(?<=\S)\1(?!\w)", r"\2", text)  # emphasis; snake_case keeps its `_`
+    return text.replace("*", "")
+
+
 def slug(heading):
-    """The anchor GitHub gives a heading."""
-    text = re.sub(r"[`*_]|\[([^\]]*)\]\([^)]*\)", lambda m: m.group(1) or "", heading).strip().lower()
-    return re.sub(r"\s", "-", re.sub(r"[^\w\s-]", "", text))
+    """The anchor GitHub gives a heading: its shown text in lower case, without punctuation but `-` and `_`, each
+    space a `-`. A page's later heading with the same anchor gets `-1`, `-2` (`anchors`)."""
+    parts = re.split(r"(`+)(.+?)\1", heading)  # code spans keep their text as written
+    text = "".join(part if i % 3 == 2 else "" if i % 3 == 1 else _plain(part) for i, part in enumerate(parts))
+    return re.sub(r"\s", "-", re.sub(r"[^\w\s-]", "", text.strip().lower()))
+
+
+def unique_anchor(anchor, seen):
+    """`anchor`, or the first free `anchor-1`, `anchor-2`... as GitHub numbers a page's repeated headings. `seen`
+    holds the page's anchors so far and is updated."""
+    found = anchor
+    while found in seen:
+        seen[anchor] += 1
+        found = f"{anchor}-{seen[anchor]}"
+    seen[found] = 0
+    return found
+
+
+def body_start(text):
+    """Where a page's Markdown starts: after its YAML front matter (`---` ... `---` at the very top), if any."""
+    m = FRONTMATTER.match(text)
+    return m.end() if m else 0
 
 
 def _words(text):
@@ -50,27 +83,31 @@ def _vocabulary(text):
 
 
 def page_text(name, text, title=None):
-    """A page's sections, each its heading, anchor, span of `text` (`section_text`) and word vocabularies."""
+    """A page's sections, each its heading, anchor, span of `text` (`section_text`) and word vocabularies. Front
+    matter is in no section."""
     provided_title = title
-    title, sections, current, in_code, at = (
+    at = body_start(text)
+    title, sections, current, in_code, seen = (
         title or name.replace("-", " ").title(),
         [],
-        {"heading": "", "anchor": "", "start": 0, "filled": False},
+        {"heading": "", "anchor": "", "start": at, "filled": False},
         False,
-        0,
+        {},
     )
-    for raw in text.splitlines(keepends=True):
+    for raw in text[at:].splitlines(keepends=True):
         line, at = raw.splitlines()[0], at + len(raw)
         if line.lstrip().startswith("```"):
             in_code = not in_code
         m = None if in_code else HEADING.match(line)
         if m:
+            anchor = unique_anchor(slug(m.group(2)), seen)  # every level counts toward GitHub's numbering
+        if m and len(m.group(1)) <= SECTION_LEVEL:
             if m.group(1) == "#" and not sections and not current["filled"]:
                 title, current["heading"] = provided_title or m.group(2), m.group(2)
-                current.update(anchor=slug(m.group(2)), start=at)  # only empty lines came before
+                current.update(anchor=anchor, start=at)  # only empty lines came before
                 continue
             sections.append({**current, "end": at - len(raw)})
-            current = {"heading": m.group(2), "anchor": slug(m.group(2)), "start": at, "filled": False}
+            current = {"heading": m.group(2), "anchor": anchor, "start": at, "filled": False}
         else:
             current["filled"] = current["filled"] or bool(line)
     sections.append({**current, "end": at})
@@ -105,16 +142,33 @@ def section_text(page, section):
     return " ".join(page["body"][section["start"] : section["end"]].split())
 
 
+def _stat(files):
+    out = []
+    for f in files:
+        st = f.stat()
+        out.append((f.stem, st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_ino))
+    return tuple(out)
+
+
 def pages():
-    """{name: page} for the running release; rebuilt when the version or a file changes."""
+    """{name: page} for the running release; rebuilt when the version or a file changes.
+
+    Files are read again only when their stat changed, or when the last read was racy: a file changed within
+    `RACY_NS` of it may change again with the same stat on a coarse clock. A write always sets ctime (a tool that
+    keeps mtime cannot keep it), so an edit after a trusted read changes the stat."""
     version = releases.version()
-    files = sorted(DOCS_DIR.glob("*.md")) if DOCS_DIR.is_dir() else []
+    files = sorted(f for f in DOCS_DIR.glob("*.md") if f.stem != INDEX_PAGE) if DOCS_DIR.is_dir() else []
     with _lock:
-        # Coarse or preserved timestamps can hide edits; compare the same text snapshots we index.
+        now = time.time_ns()
+        stat = (version, str(DOCS_DIR), _stat(files))
+        if _cache["trusted"] and _cache["stat"] == stat:
+            return _cache["pages"]
         sources = tuple((f.stem, f.read_text(encoding="utf-8", errors="replace")) for f in files)
         key = (version, str(DOCS_DIR), sources)
         if _cache["key"] != key:
             _cache.update(key=key, pages={name: page_text(name, text) for name, text in sources})
+        newest = max((max(s[2], s[3]) for s in stat[2]), default=0)
+        _cache.update(stat=stat, trusted=newest < now - RACY_NS)
         return _cache["pages"]
 
 
@@ -260,20 +314,47 @@ def listing():
     ]
 
 
-def read(ref):
-    """One manual page in full, or None."""
+def _section(body, section):
+    """(start, end, anchor) of the heading named `section` (its anchor, or its text in any case) and what is under it,
+    deeper headings included, up to the next heading of its level or higher; None when there is no such heading."""
+    want = str(section).strip().removeprefix("#")
+    at, in_code, seen, found = body_start(body), False, {}, None
+    for raw in body[at:].splitlines(keepends=True):
+        line, start, at = raw.splitlines()[0], at, at + len(raw)
+        if line.lstrip().startswith("```"):
+            in_code = not in_code
+        m = None if in_code else HEADING.match(line)
+        if not m:
+            continue
+        if found and len(m.group(1)) <= found[1]:
+            return found[0], start, found[2]
+        anchor = unique_anchor(slug(m.group(2)), seen)
+        if not found and want.casefold() in (m.group(2).strip().casefold(), anchor):
+            found = (start, len(m.group(1)), anchor)
+    return (found[0], len(body), found[2]) if found else None
+
+
+def read(ref, section=None):
+    """One manual page in full, or None. With `section` (a heading or its anchor), only that heading and what is
+    under it, its `url` at the heading; None when the page has no such heading."""
     page = pages().get(_name(ref))
     if not page:
         return None
     version = releases.version()
+    body, anchor = page["body"], ""
+    if section:
+        found = _section(body, section)
+        if not found:
+            return None
+        body, anchor = body[found[0] : found[1]], found[2]
     return {
         "id": "manual:" + page["name"],
         "path": f"docs/{page['name']}.md",
         "title": page["title"],
-        "body": page["body"],
+        "body": body,
         "collection": "manual",
         "label": LABEL,
         "read_only": True,
         "version": version,
-        "url": manual_url(version, page["name"]),
+        "url": manual_url(version, page["name"], anchor),
     }
