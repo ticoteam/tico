@@ -242,6 +242,8 @@ def test_a_video_is_started_then_checked_until_it_is_done_and_saved_once(video, 
             "gateway",
             "video",
             "a kettle boils",
+            "--model",
+            "high",
             "--seconds",
             "5",
             "--resolution",
@@ -256,10 +258,16 @@ def test_a_video_is_started_then_checked_until_it_is_done_and_saved_once(video, 
     assert started == {"id": "gv_" + "a" * 24, "status": "queued", "seconds": 5, "resolution": "1080p"}
     method, path, body = video.calls[0][0], video.calls[0][1], video.calls[0][2]
     assert (method, path) == ("POST", "gateway/videos")
-    assert "model" not in body and body["audio"] is False and body["aspect"] == "16:9"  # the route sets the model
+    assert body["model"] == "tico-video-high" and body["audio"] is False and body["aspect"] == "16:9"
     assert body["first_frame"] == "data:image/png;base64," + base64.b64encode(PNG).decode() and "last_frame" not in body
     assert body["shot"] == "kettle close-up" and video.keys == ["op-intro-1"]
     assert "operation_id" in hubtools.BY_NAME["tico_gateway_video"]["inputSchema"]["properties"]
+    # Default (medium): sends no model override, supports --ref, longer durations, and wider aspects.
+    medium = run(["gateway", "video", "waves", "--seconds", "20", "--aspect", "1:1", "--ref", str(frame)])
+    assert medium["seconds"] == 20 and medium["resolution"] == "720p"
+    mbody = video.calls[1][2]
+    assert "model" not in mbody and mbody["aspect"] == "1:1"
+    assert mbody["images"] == ["data:image/png;base64," + base64.b64encode(PNG).decode()]
     out = tmp_path / "clips" / "kettle.mp4"
     job = "gv_" + "a" * 24
     assert run(["gateway", "video-status", job, "--out", str(out)])["status"] == "queued"
@@ -298,11 +306,21 @@ def test_a_video_needs_an_out_file_an_mp4_name_and_a_job_id(video, tmp_path):
     with pytest.raises(ValueError, match="job id"):
         run(["gateway", "video-status", "../../etc/passwd", "--out", str(tmp_path / "x.mp4")])
     with pytest.raises(ValueError, match="seconds"):
-        run(["gateway", "video", "x", "--seconds", "16"])
+        run(["gateway", "video", "x", "--seconds", "31"])
+    with pytest.raises(ValueError, match="seconds"):
+        run(["gateway", "video", "x", "--model", "high", "--seconds", "16"])
+    with pytest.raises(ValueError, match="720p"):
+        run(["gateway", "video", "x", "--resolution", "1080p"])
+    png = tmp_path / "frame.png"
+    png.write_bytes(PNG)
+    with pytest.raises(ValueError, match="medium takes --ref"):
+        run(["gateway", "video", "x", "--first-frame", str(png)])
+    with pytest.raises(ValueError, match="high takes --first-frame"):
+        run(["gateway", "video", "x", "--model", "high", "--ref", str(png)])
     frame = tmp_path / "frame.webp"
     frame.write_bytes(b"RIFF\x00\x00\x00\x00WEBPVP8 ")
     with pytest.raises(ValueError, match="PNG or JPEG"):
-        run(["gateway", "video", "x", "--first-frame", str(frame)])
+        run(["gateway", "video", "x", "--model", "high", "--first-frame", str(frame)])
     assert not any(call[0] == "POST" for call in video.calls)
 
 
