@@ -216,7 +216,7 @@ def test_a_side_effect_runs_only_after_the_person_confirms(api):
     assert api.put("/api/v2/access/rules", json={"delegated_bots_direct": True}, headers=headers()).status_code == 200
     action = post(api, "assistant/actions", operation, token=token)["action"]
     assert action["status"] == "pending" and action["owner"] == "human:ana"
-    post(api, "assistant/actions", {**operation, "path": "/api/v2/me/tokens"}, token=token, expected=422)
+    post(api, "assistant/actions", {**operation, "path": "/api/v2/service-keys"}, token=token, expected=422)
 
     def archived():
         with api.app.state.store.read() as c:

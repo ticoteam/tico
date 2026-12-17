@@ -47,8 +47,9 @@ def test_the_assistant_makes_the_org_change_the_owner_asked_for(api):
     org = get(api, "org")
     assert next(p for p in org["people"] if p["id"] == "ben")["reports_to"] == "ana"
     assert next(b for b in get(api, "bots") if b["slug"] == "ops")["reports_to"] == "cpo"
+    # Deleting a team is the owner's own tap on a card (backend/route_policy.py `person_tap`), never run on the turn.
     refused = cited(api, "DELETE", f"groups/{gid}", None, token, expected=403)
-    assert refused["error"]["code"] == "person_only"
+    assert refused["error"]["code"] == "confirm_required"
     assert group(api, gid)["name"] == "Lab"
     removed = api.delete(f"/api/v2/groups/{gid}", headers=headers())
     assert removed.status_code == 200, removed.text
