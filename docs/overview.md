@@ -1,12 +1,15 @@
 # Company
 
-Open Company from the desktop sidebar or the mobile More menu (it was called Overview; ⌘K still finds it by that name).
-It is where Tico opens. Strategy and Finance (for those who see it) sit under it in the sidebar; its chevron
-folds them, kept per browser. Company is one page (`#/home`), with no tabs: the company's figures across the top, then
-the [Floor](#floor). The addresses of the
-views it once had (`#/overview`, `#/overview/floor`, `#/overview/campus`, `#/overview/graph`, `#/overview/factories`)
-open it, as does an old `#/overview/floor/<id>`. The team chart and goals by teammate are on Alignment (`#/strategy/org` opens it) and rules by teammate on
-Rules › Company.
+**Company** is a section of the rail (on a phone, the ≡ menu). Its first page, **Overview** (`/company`), is the
+company's figures across the top, then the [Floor](#floor).
+The section's strip holds its other pages: Finance (for those who see it), Products, Risk, Contacts and Usage.
+
+Tico does not open here: on a computer the app opens on the Assistant (`/`), on a phone on Tasks. Strategy is gone:
+`/company/strategy` and its old tabs open **Alignment** (`/alignment`), where the vision, goals and plans are, and an
+old Listening or Market tab opens **Automations › Listening** (`/company/listening`). The team chart is **Team**
+(`/team`). Old addresses from the previous app (`#/home`, `#/overview`, `#/overview/floor`, `#/overview/campus`,
+`#/overview/graph`, `#/overview/factories`, `#/overview/floor/<id>`) open `/company`, and `#/strategy/org` opens
+Alignment.
 
 ## Sidebar pins
 
@@ -29,9 +32,10 @@ People change a sidebar from its ⋯ menu; bots and Agent Ops (with the rights o
 
 ## Floor
 
-The **Floor**, on Company, draws the work as it stands: every live pipeline you may see, in the order they were made,
-an empty one included. The page has no title of its own (the trail names it); its head holds the figures, Revenue this
-week and Agent spend over 30 days, on one quiet line, a zero drawn faint. On a computer the pipelines sit two to a row
+The **Floor**, on Company's Overview, draws the work as it stands: every live pipeline you may see, the ones with open
+tasks first, then the empty ones. The page has no title of its own (the trail names it); its head holds the figures on one quiet
+line, each linking to its page and a zero drawn faint: Revenue this week, Agent spend over 30 days, Open tasks (with how
+many came in and went out a day) and Waits on you (with the pipelines it is in). On a computer the pipelines sit two to a row
 (one in a narrower sheet). Each is its name, with the tasks it took in over the last day at the right as `3/day` (the
 tasks that reached Done when none came in; nothing when nothing moved), then its work stages on a track ending in an
 arrow: each stage a pile of its tasks, one bar a task up to seven, fading at the top when there are more, with its count
@@ -44,7 +48,8 @@ phone it opens as a page over the Floor, its back arrow closing it. **Open in Ta
 
 A private pipeline shows only to its manager, its owner, the company's person and whoever reads one of its tasks, and
 every count is of tasks you may read; a person you may not see is counted but not named. Retired pipelines are left
-out. With no pipeline to show, the Floor says nothing is running yet and offers Set up. Data:
+out. With no pipeline to show, the Floor says "Nothing is running yet" and offers **Set up**, which asks Tico to set
+the company up in its chat. Data:
 `GET /api/v2/company/floor` (`backend/company_floor.py`), read again when a task moves or your Needs you
 changes; each changed line is redrawn in place. Tests: `backend/tests/test_company_floor.py`,
 `web/src/features/company/company.test.tsx`.

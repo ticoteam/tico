@@ -8,28 +8,29 @@ How the pieces fit is in [How Tico works](how-it-works.md). Words are defined in
 The screenshots use demo mode or synthetic examples. You can run [demo mode](demo.md) yourself.
 
 **How do I give work to a bot or a human?**
-On **Tasks**, press **+** (New task, or the C key): a title, a description if it needs one (sent as the task's first
+On **Tasks**, press **+** (New task): a title, a description if it needs one (sent as the task's first
 message), and its pipeline, stage and owner — any human or bot — as chips you tap to change, then **Add**. When the
 list you are on won't show the new task, "Added to <pipeline> ›" stays for 4 seconds to open it. On a human's profile,
 **Give a task**. On a bot, ask it in Chat. Or ask your own external agent (Grok, Muse, Claude and others) to file
 it through Tico's MCP. Each task shows who added it: you, another human, or a bot.
 
 **Where are the built-in bots?**
-**Assistant** and **Agent Ops** have no rail entry. **Tico Assistant**, at the bottom of the sidebar (⌘J), opens your private
-Assistant DM from any page except the Assistant page and setup, even while the signed-out banner shows, and the Assistant hands Agent Ops what needs Agent Ops. At the top of that chat, **Tracking** counts the open tasks you asked for that someone else holds; open it for Needs you, Open and Back (what finished since you last opened it, up to 7 days). **Docs** has **Ask the Librarian** on the right (a button on a
-phone). The built-ins are managed in **Settings > Agents**; they stay out of the team chart and the goal owner list.
+There are seven: the Assistant, Agent Ops, the Librarian, the General Manager, the Rules Owner, the Tools Owner and the
+Loop Agent (the Finance Owner joins them once Finance is set up). Only the **Assistant** has a place in the rail, under
+the Inbox: it opens at `/`, and ⌘J goes there from any page (on a phone, Tico's mark in the bottom bar). You ask the
+Assistant, and it hands the other built-ins what needs them ([The Assistant](assistant.md)). The built-ins are managed
+in **Settings > Agents**, marked **Built-in**; they stay out of the team chart and the goal owner list.
 
 **What is on a bot's page?**
-Its name, the mark for the harness it runs on, up to three tool icons and its goal across the top, the Home below,
-and a rail down the right. By default the rail shows **Updates**, **Tasks**, **Files** and **Tools**, in that order.
-Its task views are fixed, the same on every bot: **Needs you** (what the bot needs from you, and its asks of you),
-**Open** (open tasks this bot owns, each with its stage), **Waiting** (its open tasks waiting on someone other than
-you) and **Assigned to others** (open tasks this bot asked someone else to do), each with its count. A view with
-nothing in it is left out, and a view lists only tasks the person looking may read. **Tasks** grows to 500 pixels at
-most and scrolls inside after that.
+Open it from **Team** (`/team/<bot>`): your chat with the bot beside its page. The page starts with what it owns and
+its model on one line, then its turns today and spend this month. Below are its **Latest update**, **Tasks** (open
+tasks it owns, with the ones done this week folded under **Done**), **Working**, **Waits on you**, **Waiting** (its
+open tasks waiting on someone other than you) and **Assigned to others** (open tasks it asked someone else to do),
+then **Info**, **History** and **Triggers**. A list with nothing in it is left out, and each lists only tasks the
+person looking may read. Pages pinned to the bot's sidebar show there too.
 
 **How do I change a bot's sidebar?**
-If you manage the bot, or you are the bot in its own run, you can arrange its rail; the task views themselves do not
+If you manage the bot, or you are the bot in its own run, you can arrange its sidebar; the task lists themselves do not
 change.
 
 - Hide, show or move a section (**Updates**, **Tasks**, **Files**, **Tools**) with
@@ -43,61 +44,16 @@ Everyone opening the bot sees its saved layout. Your **Assistant** is the except
 A hidden section is not shown.
 
 **How do I ask a bot a question?**
-Open the bot's page and use its **Chat** tab; the reply comes back into the same thread.
-Work on a task happens in that task's own thread: tap the task's row in the Home to follow it or write to it.
+Open the bot from **Team** and write in its chat, beside its page; the reply comes back into the same thread.
+Work on a task happens in that task's own thread: tap the task's row on the bot's page to follow it or write to it.
 The Home itself gets one short line about where the task got to ([Sessions](sessions.md)).
-For anything across the team, ask your own external agent: **Connect an external agent** (the plug button beside
-your email) gives it a token and Tico's MCP ([Connect an external agent](connect-an-agent.md)).
+For anything across the team, ask your own external agent: a token from **Settings > Account > API tokens** gives it
+Tico's MCP ([Connect an external agent](connect-an-agent.md)).
 
-**Why is Chat still sending?**
-**Unreleased.** While your message is sending, **Send** shows a spinner and stays disabled to prevent another press.
-After about five seconds, **Still sending…** appears by the message box.
-If Tico retries on a slow connection, the line says **Still sending… the connection is slow, trying again.**
-When the send finishes, the spinner and line disappear.
-
-![Send shows a spinner while the slow-send line says Still sending…](images/chat-still-sending.png)
-
-*Slow-send example with synthetic message text.*
-
-**What should I do if Chat says Not confirmed?**
-**Unreleased.** A text send without attachments has a 30-second deadline, including connection retries and sign-in checks.
-If it times out, Tico says **Not confirmed** and **It may still arrive.** Your draft stays in the message box.
-
-1. Leave the draft unchanged.
-2. Within 48 hours of the first send attempt, choose **Retry** in the notification to try that send again.
-
-In the same tab, the unchanged draft keeps its original request ID and first-attempt time when you switch bots and return.
-Reloading that tab also preserves them if your browser allows session storage.
-Temporary edits or clearing and restoring the draft while the send is still in progress keep the original send identity.
-Retry reuses that ID within the server's 48-hour replay window, so a message that reached the server is not saved twice.
-Retrying does not restart that window.
-
-After that window expires, Tico keeps the draft, disables **Send**, and offers no **Retry** action.
-Pressing Enter or reconnecting does not send it either.
-The warning says **This message may already have sent. Check the chat before resending; edit or clear the draft to send a new message.**
-Check the Home before deciding whether to send it again.
-
-After the send finishes or reports an error, deliberately editing or clearing the text, or changing attachments, forgets the pending request ID.
-Tico also forgets it when the server confirms the send, including in a message box restored after switching bots and returning.
-An identical message sent later can be a new send.
-For example, retry an unchanged “Please review the Acme draft” after ten minutes in the same tab to avoid saving it twice.
-
-For text sends, only a server-confirmed refusal proves no message was created.
-Tico says **Not sent** and forgets the pending request ID.
-Resolve the refusal, then press **Send** to try the unchanged text as a new send.
-
-Other server refusals, including sign-in and access errors, leave delivery uncertain even on the first attempt.
-Tico says **Not confirmed**, includes the server's reason, and warns **This message may already have sent.** and **Check the chat before resending.**
-This warning also appears alongside the sign-in banner.
-Your draft keeps its original request ID and first-attempt time.
-Check the Home before resending.
-After signing in again or regaining access, press **Send** with the draft unchanged to reuse the same ID within the original 48-hour window.
-The expiry guard and deliberate draft changes described above still apply.
-
-**Do file uploads have the same deadline?**
-**Unreleased.** Messages with attachments have no 30-second deadline: a large upload on a slow connection can take minutes.
-The slow-send line says **Still sending… uploading the file.** or gives the file count.
-If Tico retries the upload, the line adds **trying again**.
+**What happens while a message sends?**
+While it sends, **Send** is disabled and the box is read-only, so one press makes one message. Once the server takes it,
+the box clears. If the send fails, your words stay in the box to send again. A draft you have not sent is kept for that
+chat on this device, through a reload.
 
 **How do I know my bot ran?**
 The thread goes *Saved — queued* → *Starting* → *Working* → the reply. When the bot marks
@@ -147,7 +103,7 @@ a few minutes is not something you are asked about; after ten minutes it is.
 Bots carry out authorized work with their granted Tools. Spending, publishing, record changes,
 bot or repository deletion, adding outside humans and updating Tico have no blanket Confirm step.
 Messages to outsiders stay drafts until the bot's owner turns on its outbound send switch.
-A bot may ask for your OK when an action is uncertain: it is an ask on its task, in **Needs you**, showing exactly what
+A bot may ask for your OK when an action is uncertain: it is an ask on its task, in your **Inbox**, showing exactly what
 it will do, with **Approve** / **Send back**. Repository review rules still apply.
 Full rules: [Permissions](permissions.md) and [approval policy](../policies/approvals.md).
 
@@ -182,8 +138,8 @@ Under **Subscribe to updates** in its Settings tab you choose whether it hears a
 template changes and Tico releases. See [Creating bots](creating-bots.md#subscribe-to-updates).
 
 **How do I contact the Tico team?**
-Click **?** at the bottom of the sidebar (**Support** on a phone), write your message and press Enter. Replies come
-back into the same pop-up. See [Support](support.md).
+Click **Help** at the foot of the rail (on a phone, Help in the ≡ menu), write your message and press Enter. Replies
+come back into the same chat. See [Support](support.md).
 
 ## Updates
 
@@ -209,8 +165,8 @@ file at most one, then post. It writes its own update from its work and its repo
 updates it was written from; `tico update show` lists them as `inputs`, and you see only the ones you may read.
 **Redo** of a past day can include the managers above (`tico update redo --bot X --with-managers`).
 
-**Reading them.** **Alignment** shows each bot's latest update and how old it is; **Updates** lists them newest first,
-and a newer one from the same bot replaces the older one in your inbox. A bot's updates are open to anyone who may
+**Reading them.** **Alignment** shows each bot's latest update and how old it is (an old Updates link opens Alignment
+with that update beside its author), and a newer one from the same bot replaces the older one in your Inbox. A bot's updates are open to anyone who may
 read that bot, except legacy updates flagged as holding a meeting summary (which stay visible only to readers with
 meeting access). Bots read them with `tico update list` (`--scope direct` for just their direct reports). An update has
 no read marks and takes no replies: to talk about one, open its bot's chat.
@@ -321,9 +277,8 @@ while signed in. Other files a bot publishes are listed on its page under Files 
 record stays in its repo's `reports/`. Meeting transcripts come from the tools that made them ([Meetings](meetings.md)).
 
 **How do I review message bots?**
-Choose a mailbox or Slack channel under **Message bots** in the sidebar. The bot's instructions and
-routines are on the left, with example messages and actions to review on the right. Open an
-email or Slack item for its thread. Email is a synced copy, with no per-human Google sign-in.
+Open **Mail** (`/threads/mail`) and choose a mailbox; its agent's instructions open in place of a mail. Open an
+email for its thread. Email is a synced copy, with no per-human Google sign-in.
 Ana can review all mailboxes; other humans see only mailboxes granted by the roster. Slack
 channel history is owner-only in this view.
 
