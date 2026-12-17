@@ -850,7 +850,7 @@ def test_a_deleted_newest_message_does_not_hide_an_older_one_and_filing_from_it_
     assert filed["requester_id"] == "human:ben", filed
 
 
-# ---------------------------------------------------------------- a task's person assignee (#3041, the HotMic stall)
+# ---------------------------------------------------------------- a task's person assignee (#3041, a customer's stall)
 def _humaned(api, set_by="human:ana", chart_too=True):
     """ops, two levels down, owns a task Ana asked for; `set_by` makes Ben its assignee (None: he is the one it was
     filed for, with no change in its history). Ben is outside ops's reach and is not the task's requester, so only

@@ -16,7 +16,7 @@ USER_DATA = "#!/bin/bash\n"
 
 
 def plan(**kw):
-    base = dict(domain="hub.example.com", front_door="caddy", region="us-west-2", name="hotmic", prefix="hub")
+    base = dict(domain="hub.example.com", front_door="caddy", region="us-west-2", name="beta", prefix="hub")
     return aws.plan_aws(**{**base, "install_id": INSTALL, **kw})
 
 
@@ -122,9 +122,9 @@ def test_a_journalled_subnet_that_no_longer_exists_stops_the_rerun_rather_than_c
 
 def test_a_launch_intent_saved_without_its_request_is_refused_not_relaunched_elsewhere():
     p, ec2 = plan(), ZonedEC2()
-    ids = {"instance_token": "t" * 32, "intents": {"instance": {"name": "hub-hotmic", "token": "t" * 32}}}
+    ids = {"instance_token": "t" * 32, "intents": {"instance": {"name": "hub-beta", "token": "t" * 32}}}
     with pytest.raises(MissingInput, match="never heard back"):
-        dep(p, ec2, ids).launch(USER_DATA, "hub-hotmic", "sg-1", "subnet-a")
+        dep(p, ec2, ids).launch(USER_DATA, "hub-beta", "sg-1", "subnet-a")
     assert not ec2.called("run_instances")
 
 
@@ -142,7 +142,7 @@ def test_a_server_with_no_inbound_ports_is_launched_into_a_named_subnet_too():
 
 
 def test_the_default_prefix_still_takes_the_first_listed_default_subnet():
-    p = aws.plan_aws(domain="hub.example.com", front_door="caddy", region="us-west-2", name="hotmic")
+    p = aws.plan_aws(domain="hub.example.com", front_door="caddy", region="us-west-2", name="beta")
     d = aws.Deployer(p, ZonedEC2(order=("subnet-b", "subnet-a")), fakes.FakeIAM(), fakes.FakeSSM(), ACCOUNT)
     assert d.public_subnet() == "subnet-b"
 

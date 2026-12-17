@@ -925,18 +925,18 @@ describe('Shell start and memory: the company on screen first, at most MAX_LIVE 
 
     await pick('https://co-tico-team.tico.team', 'acct-tico');
     await pick('https://tidy.tico.team', 'acct-tidy');
-    await pick('https://hotmic.tico.team', 'acct-hotmic');
+    await pick('https://gamma.tico.team', 'acct-gamma');
 
     expect(shell.companies.map((c) => c.url)).toEqual([
       'https://co-tico-team.tico.team',
       'https://tidy.tico.team',
-      'https://hotmic.tico.team',
+      'https://gamma.tico.team',
     ]);
     // Each company partition got only its own account's issuer cookie.
     for (const [url, token] of [
       ['https://co-tico-team.tico.team', 'acct-tico'],
       ['https://tidy.tico.team', 'acct-tidy'],
-      ['https://hotmic.tico.team', 'acct-hotmic'],
+      ['https://gamma.tico.team', 'acct-gamma'],
     ] as const) {
       const company = shell.companies.find((c) => c.url === url)!;
       const cookieSet = mocks.sessions.get(company.partition)!.cookies.set;

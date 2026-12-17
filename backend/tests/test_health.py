@@ -1670,7 +1670,7 @@ def test_the_update_hold_names_each_turn_by_bot_task_and_start_but_never_a_priva
                 "started_at) VALUES(?,?,?,?,1,?,'running',?,?,?)",
                 (run[bot], job, bot, runner, "x" + bot, H.shift(H.now(), hours=1), since, since),
             )
-        watch = H.task_create(c, "bot:botops", "Watch HotMic's update to 0.3.48", "x", "bot:botops", lint=False)
+        watch = H.task_create(c, "bot:botops", "Watch Acme's update to 0.3.48", "x", "bot:botops", lint=False)
         secret = H.task_create(c, "bot:audit", "Private release gate", "x", "bot:audit", lint=False, private=True)
         c.execute("UPDATE attempts SET task_id=? WHERE id='b-agent-ops'", (watch["id"],))
         c.execute("UPDATE attempts SET task_id=? WHERE id='a-audit'", (secret["id"],))
@@ -1688,7 +1688,7 @@ def test_the_update_hold_names_each_turn_by_bot_task_and_start_but_never_a_priva
             "botops",
             "b-agent-ops",
             watch["id"],
-            "Watch HotMic's update to 0.3.48",
+            "Watch Acme's update to 0.3.48",
         )
         assert (qa["bot"], qa["task"], qa["task_title"]) == ("audit", "", "")  # its only task is private
         words = health.updating_words(row)
@@ -1699,7 +1699,7 @@ def test_the_update_hold_names_each_turn_by_bot_task_and_start_but_never_a_priva
         assert "Private release gate" not in words and words.endswith(health.OUTSIDE_WAIT)
         one = {**row, "turns": row["turns"][:1], "running": 1}
         assert (
-            f"it starts once Agent Ops's turn on \u201cWatch HotMic's update to 0.3.48\u201d (running since "
+            f"it starts once Agent Ops's turn on \u201cWatch Acme's update to 0.3.48\u201d (running since "
             f"{started['botops'][11:16]} UTC) ends. {health.OUTSIDE_WAIT}"
         ) in health.updating_words(one)
 
@@ -1720,11 +1720,11 @@ def test_the_update_hold_names_each_turn_by_bot_task_and_start_but_never_a_priva
             return out["why"]
 
         since = started["botops"][11:16]
-        assert f"Agent Ops's turn on \u201cWatch HotMic" in why(Access(set(), "1"))
+        assert f"Agent Ops's turn on \u201cWatch Acme" in why(Access(set(), "1"))
         assert f"once another bot's turn (running since {since} UTC) ends" in why(Access({"botops"}, "1"))
         assert f"once Agent Ops's turn (running since {since} UTC) ends" in why(Access(set(), "0"))
         assert f"once another bot's turn (running since {since} UTC) ends" in why(None)
-        assert "Watch HotMic" not in why(Access({"botops"}, "1")) + why(Access(set(), "0")) + why(None)
+        assert "Watch Acme" not in why(Access({"botops"}, "1")) + why(Access(set(), "0")) + why(None)
 
 
 def test_health_names_queued_bot_for_bot_reader(environment, monkeypatch):

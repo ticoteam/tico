@@ -24,8 +24,8 @@ final class NativeSignInTests: XCTestCase {
     func testReadsOnlyTheSignInCallback() {
         XCTAssertEqual(NativeSignIn.parseCallback("tico://signin#tico_code=Abc_123-xyz"), .code("Abc_123-xyz"))
         XCTAssertEqual(NativeSignIn.parseCallback("tico://signin#error=not_on_roster"), .error(.notOnRoster, email: nil))
-        XCTAssertEqual(NativeSignIn.parseCallback("tico://signin#error=not_on_roster&email=chris%40tico.team"),
-                       .error(.notOnRoster, email: "chris@tico.team"))
+        XCTAssertEqual(NativeSignIn.parseCallback("tico://signin#error=not_on_roster&email=alex%40acme.example"),
+                       .error(.notOnRoster, email: "alex@acme.example"))
         XCTAssertEqual(NativeSignIn.parseCallback("tico://signin#error=unavailable"), .error(.unavailable, email: nil))
         XCTAssertEqual(NativeSignIn.parseCallback("tico://signin#error=whatever"), .error(.failed, email: nil))
         XCTAssertEqual(Portal.switchAccountPage("https://app.tico.dev"),
@@ -94,7 +94,7 @@ final class NativeSignInTests: XCTestCase {
         XCTAssertEqual(flow.handle(.start(companyId: "ctidy", prompt: nil)) { "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk" },
                        [.openSheet(companyId: "ctidy", challenge: "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM", prompt: nil, authGen: 1)])
         // one sheet at a time
-        XCTAssertEqual(flow.handle(.start(companyId: "chotmic", prompt: nil)), [])
+        XCTAssertEqual(flow.handle(.start(companyId: "cgamma", prompt: nil)), [])
         XCTAssertEqual(flow.handle(.callback(.code("code1234"), authGen: 1)),
                        [.postSession(companyId: "ctidy", code: "code1234", verifier: "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk", next: nil, authGen: 1),
                         .startTimer(authGen: 1, seconds: NativeSignIn.finishTimeout)])
@@ -102,7 +102,7 @@ final class NativeSignInTests: XCTestCase {
         XCTAssertEqual(flow.handle(.callback(.code("code1234"), authGen: 1)), [])
         // a page reporting signed out, or another company's page, proves nothing
         XCTAssertEqual(flow.handle(.reportSelf(companyId: "ctidy", signedOut: true)), [])
-        XCTAssertEqual(flow.handle(.reportSelf(companyId: "chotmic", signedOut: false)), [])
+        XCTAssertEqual(flow.handle(.reportSelf(companyId: "cgamma", signedOut: false)), [])
         XCTAssertEqual(flow.handle(.sessionLoaded(authGen: 1)), [.startTimer(authGen: 1, seconds: NativeSignIn.verifyTimeout)])
         XCTAssertEqual(flow.phase, .checking)
         XCTAssertEqual(flow.handle(.reportSelf(companyId: "ctidy", signedOut: false)), [.signedIn(companyId: "ctidy")])
@@ -154,7 +154,7 @@ final class NativeSignInTests: XCTestCase {
 
         // Removing a company while its sign-in sheet is up closes the sheet and frees SignInFlow
         _ = flow.handle(.start(companyId: "ctidy", prompt: nil))
-        XCTAssertEqual(flow.handle(.cancelCompany("chotmic")), [])
+        XCTAssertEqual(flow.handle(.cancelCompany("cgamma")), [])
         XCTAssertTrue(flow.inFlight)
         XCTAssertEqual(flow.handle(.cancelCompany("ctidy")), [.closeSheet])
         XCTAssertFalse(flow.inFlight)
@@ -191,13 +191,13 @@ final class NativeSignInTests: XCTestCase {
 
     func testShowsTheServersErrorAndDropsAStaleAttempt() {
         var flow = SignInFlow()
-        _ = flow.handle(.start(companyId: "chotmic", prompt: nil))
-        XCTAssertEqual(flow.handle(.callback(.error(.notOnRoster, email: "chris@tico.team"), authGen: 7)), [])
-        XCTAssertEqual(flow.handle(.callback(.error(.notOnRoster, email: "chris@tico.team"), authGen: 1)),
-                       [.showError(companyId: "chotmic", .notOnRoster, email: "chris@tico.team")])
+        _ = flow.handle(.start(companyId: "cgamma", prompt: nil))
+        XCTAssertEqual(flow.handle(.callback(.error(.notOnRoster, email: "alex@acme.example"), authGen: 7)), [])
+        XCTAssertEqual(flow.handle(.callback(.error(.notOnRoster, email: "alex@acme.example"), authGen: 1)),
+                       [.showError(companyId: "cgamma", .notOnRoster, email: "alex@acme.example")])
         XCTAssertFalse(flow.inFlight)
-        XCTAssertEqual(flow.handle(.start(companyId: "chotmic", prompt: "select_account")).count, 1)
-        XCTAssertEqual(flow.handle(.callback(.invalid, authGen: 2)), [.showError(companyId: "chotmic", .failed, email: nil)])
+        XCTAssertEqual(flow.handle(.start(companyId: "cgamma", prompt: "select_account")).count, 1)
+        XCTAssertEqual(flow.handle(.callback(.invalid, authGen: 2)), [.showError(companyId: "cgamma", .failed, email: nil)])
     }
 
     func testSignsIntoThreeCompaniesAcrossThreeAccountsWithRecovery() {
@@ -209,19 +209,19 @@ final class NativeSignInTests: XCTestCase {
 
         // 2) TIDY rejects Tico's account -> recovers with prompt=select_account.
         _ = flow.handle(.start(companyId: "ctidy", prompt: nil))
-        XCTAssertEqual(flow.handle(.callback(.error(.notOnRoster, email: "chris@tico.team"), authGen: 2)),
-                       [.showError(companyId: "ctidy", .notOnRoster, email: "chris@tico.team")])
+        XCTAssertEqual(flow.handle(.callback(.error(.notOnRoster, email: "alex@acme.example"), authGen: 2)),
+                       [.showError(companyId: "ctidy", .notOnRoster, email: "alex@acme.example")])
         _ = flow.handle(.dismissError)
         XCTAssertEqual(flow.handle(.start(companyId: "ctidy", prompt: "select_account")) { "v-tidy" },
                        [.openSheet(companyId: "ctidy", challenge: PKCE.challenge(for: "v-tidy"), prompt: "select_account", authGen: 3)])
         _ = flow.handle(.callback(.code("code-tidy-1"), authGen: 3))
         XCTAssertEqual(flow.handle(.reportSelf(companyId: "ctidy", signedOut: false)), [.signedIn(companyId: "ctidy")])
 
-        // 3) HotMic signs in via prompt=login fallback.
-        XCTAssertEqual(flow.handle(.start(companyId: "chotmic", prompt: "login")) { "v-hotmic" },
-                       [.openSheet(companyId: "chotmic", challenge: PKCE.challenge(for: "v-hotmic"), prompt: "login", authGen: 4)])
-        _ = flow.handle(.callback(.code("code-hotmic-1"), authGen: 4))
-        XCTAssertEqual(flow.handle(.reportSelf(companyId: "chotmic", signedOut: false)), [.signedIn(companyId: "chotmic")])
+        // 3) Gamma signs in via prompt=login fallback.
+        XCTAssertEqual(flow.handle(.start(companyId: "cgamma", prompt: "login")) { "v-gamma" },
+                       [.openSheet(companyId: "cgamma", challenge: PKCE.challenge(for: "v-gamma"), prompt: "login", authGen: 4)])
+        _ = flow.handle(.callback(.code("code-gamma-1"), authGen: 4))
+        XCTAssertEqual(flow.handle(.reportSelf(companyId: "cgamma", signedOut: false)), [.signedIn(companyId: "cgamma")])
     }
 }
 
@@ -238,7 +238,7 @@ final class CallMachineTests: XCTestCase {
         let first = ticket()
         XCTAssertTrue(call.handle(.join(first, muted: true)))
         XCTAssertEqual(call.webPhase, "joining")
-        XCTAssertFalse(call.handle(.join(ticket("r2", company: "chotmic"), muted: false)))
+        XCTAssertFalse(call.handle(.join(ticket("r2", company: "cgamma"), muted: false)))
         call.handle(.audioActivated)
         call.handle(.connected(at: 100, identity: "h_maya"))
         XCTAssertEqual(call.webPhase, "live")

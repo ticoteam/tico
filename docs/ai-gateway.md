@@ -397,7 +397,7 @@ Gateway use is charged to your company's balance once an hour: one charge for ea
 Each Gateway process caches the company’s balance for at most five minutes and subtracts its own metered call costs between refreshes.
 It does not read the database for every request. The hourly debit is the ledger record, not the stop-check interval.
 
-Companies approved through the waitlist have the balance enforced:
+Tico Cloud companies and self-hosted installs with a Gateway key from Tico use the Gateway, and their balance is enforced:
 
 - When the balance reaches the minimum, Tico models stop. The minimum is $0 unless Tico staff set another. The next
   call is refused with "out of credit", and each bot falls back to its other models. Use can run over the minimum by
@@ -406,8 +406,6 @@ Companies approved through the waitlist have the balance enforced:
   above the minimum.
 - Add credit, or ask Tico staff to lower the minimum, and Tico models work again within about 5 minutes.
 
-Companies that are only recorded are never stopped; their use is charged to the balance and nothing more.
+A company Tico staff set to record only is never stopped; its use is charged to the balance and nothing more.
 
 The stop sends no email by itself. The out-of-credit email is a separate feature, Credit notices.
-
-*Credit timing checked 2026-10-23: waitlist spec v3.4, Answer 14 and tests 9/11/12h; services#119 cached-balance behavior. Bot retry interval and Gateway balance refresh are separate.*

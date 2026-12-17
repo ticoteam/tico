@@ -172,7 +172,7 @@ def test_the_hand_off_the_old_stage_filed_closes_as_after_back_and_a_sub_task_st
 
 
 def test_a_refiled_task_that_depends_on_its_hand_off_ends_with_one_open_visit(c, boards):
-    """FV-14 bug 3 (as HotMic #95 was for `move`): the old visit ends before what its stage filed closes. Closing the
+    """FV-14 bug 3 (as a customer's #95 was for `move`): the old visit ends before what its stage filed closes. Closing the
     hand-off releases a task that depends on it (task_depends.release); with its visit still open that moved it on
     from inside the refile, and the refile then opened a second visit beside it."""
     from backend import task_relations as TR
