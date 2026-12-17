@@ -1633,7 +1633,8 @@ def enrolled(c, execution, runner_id, key):
     if shared_key(key):
         from . import hubdb_pools
 
-        pid = current.get("pool_id") or "default"
+        mapping = c.execute("SELECT pool_id FROM cloud_machine_pools WHERE bot=?", (key,)).fetchone()
+        pid = mapping["pool_id"] if mapping else "default"
         if c.execute("SELECT 1 FROM compute_pools WHERE id=?", (pid,)).fetchone():
             if old and old != runner_id:
                 c.execute("DELETE FROM compute_pool_members WHERE runner_id=? AND tier=1", (old,))
@@ -2757,13 +2758,6 @@ def cloud_machine_sizes(request: Request, deps: Injected):
             "caps": listed_caps(c),
             "shared": shared_view(c),
         }
-
-
-@router.get(
-    "/api/v2/cloud-machines/shared", **api_v2("Computers", "getSharedMachines", "Show default Pool Tico machines")
-)
-def cloud_machine_shared_get(request: Request, deps: Injected):
-    return {"shared": cloud_machine_sizes(request, deps)["shared"]}
 
 
 @router.post(

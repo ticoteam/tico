@@ -35,7 +35,7 @@ def test_backfill_only_shared_machines_and_bots(api):
         )
         migration.up(c)
         migration.up(c)
-        assert {r[0] for r in c.execute("SELECT bot FROM cloud_machines WHERE pool_id='default'")} == {
+        assert {r[0] for r in c.execute("SELECT bot FROM cloud_machine_pools WHERE pool_id='default'")} == {
             "_shared",
             "_shared:2",
             "_shared:3",
@@ -109,6 +109,23 @@ def test_pool_placement_drain_and_standalone(cloud):
     change(api, "DELETE", "pools/dev", status=409)
 
 
+def test_enrollment_preserves_an_explicit_machine_pool(cloud):
+    api = cloud.api
+    post(api, "pools", {"name": "Default"})
+    dev = post(api, "pools", {"name": "Dev"})
+    adopt(cloud, "ops", "shared")
+    with cloud.store.transaction() as c:
+        c.execute("INSERT INTO cloud_machine_pools(bot,pool_id) VALUES(?,?)", (CM.SHARED, dev["id"]))
+    post(api, "cloud-machines/shared", {"bases": 1})
+    work(cloud, "ops")
+    rid = enroll_made(cloud, CM.SHARED)["runner_id"]
+    assert get(api, "pools/dev")["members"][0]["runner_id"] == rid
+    assert not get(api, "pools/default")["members"]
+    change(api, "DELETE", f"pools/dev/members/{rid}")
+    with cloud.store.read() as c:
+        assert not c.execute("SELECT 1 FROM cloud_machine_pools WHERE bot=?", (CM.SHARED,)).fetchone()
+
+
 def test_default_settings_both_directions(cloud):
     api = cloud.api
     post(api, "pools", {"name": "Default"})
@@ -130,7 +147,7 @@ def test_default_settings_both_directions(cloud):
             "tico_machines_size": "large",
         },
     )
-    shared = get(api, "cloud-machines/shared")["shared"]
+    shared = get(api, "cloud-machines")["shared"]
     assert shared["bases"] == 2 and shared["bases_mode"] == "auto" and shared["bases_min"] == 0
     assert not shared["grow_storage"] and not shared["always_on"] and shared["pause_minutes"] == 30
     change(api, "PATCH", "pools/default", {"tico_machines_mode": "off"})

@@ -31,10 +31,10 @@ def up(conn):
         pool_id TEXT NOT NULL REFERENCES compute_pools(id) ON DELETE RESTRICT,
         updated_at TEXT NOT NULL, updated_by TEXT NOT NULL DEFAULT '')""")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_bot_pools ON bot_pools(pool_id)")
-    if not any(r[1] == "pool_id" for r in conn.execute("PRAGMA table_info(cloud_machines)")):
-        conn.execute(
-            "ALTER TABLE cloud_machines ADD COLUMN pool_id TEXT REFERENCES compute_pools(id) ON DELETE SET NULL"
-        )
+    # A separate relation keeps the schema independent of pending cloud_machines column additions.
+    conn.execute("""CREATE TABLE IF NOT EXISTS cloud_machine_pools(
+        bot TEXT PRIMARY KEY REFERENCES cloud_machines(bot) ON DELETE CASCADE,
+        pool_id TEXT NOT NULL REFERENCES compute_pools(id) ON DELETE CASCADE)""")
     shared = conn.execute(
         "SELECT size,always_on,pause_minutes,coalesce(grow_storage,1) FROM cloud_machines WHERE bot='_shared'"
     ).fetchone()
@@ -70,12 +70,14 @@ def up(conn):
             now,
         ),
     )
-    conn.execute("""UPDATE cloud_machines SET pool_id='default' WHERE pool_id IS NULL AND
+    conn.execute("""INSERT OR IGNORE INTO cloud_machine_pools(bot,pool_id)
+        SELECT bot,'default' FROM cloud_machines WHERE
         (bot='_shared' OR bot GLOB '_shared:[0-9]*' OR bot GLOB '_burst:[0-9]*')""")
     conn.execute(
         """INSERT OR IGNORE INTO compute_pool_members(runner_id,pool_id,tier,added_at)
         SELECT r.id,'default',1,? FROM cloud_machines m JOIN runners r ON r.id=m.runner_id
-        WHERE r.revoked_at IS NULL AND m.pool_id='default' AND (m.bot='_shared' OR m.bot GLOB '_shared:[0-9]*')""",
+        JOIN cloud_machine_pools p ON p.bot=m.bot
+        WHERE r.revoked_at IS NULL AND p.pool_id='default' AND (m.bot='_shared' OR m.bot GLOB '_shared:[0-9]*')""",
         (now,),
     )
     conn.execute(

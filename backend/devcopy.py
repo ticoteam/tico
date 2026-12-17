@@ -128,6 +128,10 @@ EMPTY = (
     "assignments",
     "assignment_pins",
     "burst_guests",  # an agent borrowed by a Burst worker: placement, like assignments
+    "bot_pools",
+    "compute_pool_members",
+    "cloud_machine_pools",
+    "compute_pools",
     "cloud_machines",
     "burst_launches",
     "cloud_machine_codes",

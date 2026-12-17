@@ -68,7 +68,8 @@ def sync_default(c, mode=None):
         ),
     )
     c.execute(
-        "UPDATE cloud_machines SET pool_id='default' WHERE pool_id IS NULL AND (bot='_shared' OR bot GLOB '_shared:[0-9]*')"
+        """INSERT OR IGNORE INTO cloud_machine_pools(bot,pool_id)
+        SELECT bot,'default' FROM cloud_machines WHERE bot='_shared' OR bot GLOB '_shared:[0-9]*'"""
     )
 
 
@@ -111,7 +112,11 @@ def add(c, pid, rid, actor):
     if not changed.rowcount:
         raise Problem("conflict", "Computer is already in another Pool", 409)
     if machine:
-        c.execute("UPDATE cloud_machines SET pool_id=? WHERE bot=?", (pid, machine["bot"]))
+        c.execute(
+            """INSERT INTO cloud_machine_pools(bot,pool_id) VALUES(?,?)
+            ON CONFLICT(bot) DO UPDATE SET pool_id=excluded.pool_id""",
+            (machine["bot"], pid),
+        )
     return {"runner_id": rid, "tier": int(bool(machine)), "draining": False}
 
 
@@ -125,7 +130,11 @@ def remove(c, pid, rid):
     if not c.execute(action + " WHERE pool_id=? AND runner_id=?", (pid, rid)).rowcount:
         raise Problem("not_found", "Computer is not in this Pool", 404)
     if not busy:
-        c.execute("UPDATE cloud_machines SET pool_id=NULL WHERE runner_id=? AND pool_id=?", (rid, pid))
+        c.execute(
+            """DELETE FROM cloud_machine_pools WHERE pool_id=?
+            AND bot IN (SELECT bot FROM cloud_machines WHERE runner_id=?)""",
+            (pid, rid),
+        )
     return {"runner_id": rid, "draining": bool(busy)}
 
 

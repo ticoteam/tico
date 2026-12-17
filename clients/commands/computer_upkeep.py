@@ -176,7 +176,7 @@ def upgrade_start(api, args):
 def _not_cloud():
     return {
         "offered": False,
-        "detail": "This company uses its own computers. Tico machines are unavailable.",
+        "detail": "Cloud machines are for Tico Cloud companies; this one runs on its own computers",
     }
 
 
