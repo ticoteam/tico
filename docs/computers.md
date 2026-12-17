@@ -265,8 +265,8 @@ below) on a Linux computer that runs Tico's latest runner, else `claude setup-to
 own. That computer's own login stays as it was. The page shows the link and any code, never the result, which the
 computer sends straight to Tico and keeps no copy of. If it has to run on someone else's computer, the page says so before
 the sign-in, since the result passes through that computer. **Paste instead** ends the sign-in before showing the paste form.
-With no such computer online, a company with Tico Cloud computers has its shared one started (made first, if it never was) and kept on until
-the sign-in ends; if none is up within five minutes, or the company has no cloud computers, the sheet says **No
+With no such computer online, a company with Tico machines has its shared one started (made first, if it never was) and kept on until
+the sign-in ends; if none is up within five minutes, or the company has no Tico machines, the sheet says **No
 computer online** and offers **Add a computer** and **Paste instead**. A sign-in the command reports as failed saves nothing. If the sign-in cannot
 accept the code and asks to retry, Tico ends that attempt and offers **Try again**. Open the new link and use the code
 from that page; a code from the previous attempt does not carry over.
@@ -350,14 +350,42 @@ login in its Keychain, and runs only on computers whose runner says `claude_logi
 - **Reconnect**: the login itself lasts about a month and refreshes do not extend it. A few days before it ends the row
   shows **Reconnect by** and the date.
 
+## Pools
+
+A **Pool** groups computers that can run the same agents. You can have several named Pools, such as
+**Production** and **Dev**, even on a self-hosted server. **Your machines** are computers you enroll,
+such as a Mac, a Linux server or an AWS instance. **Tico machines** are virtual machines that Tico
+provisions where available. A Pool can contain both kinds.
+
+1. In **Settings → Computers**, an owner or admin selects **New pool**, names it and selects **Add machine**
+   to add an enrolled computer. Each computer belongs to at most one Pool.
+2. On an agent’s **Settings** page, choose **Pool · Production** under **Computer**. The name in parentheses
+   shows where the agent currently runs. Choose a standalone computer to pin the agent there instead.
+3. To move a machine between Pools, open its row and set **Pool** to **None (standalone)**. A machine with
+   assigned Pool agents shows **Draining** until they move. You can cancel the drain from the same panel.
+   Once the machine is standalone, add it to another Pool. An owner or admin can delete an empty Pool
+   under **Settings**, except for the default Pool.
+
+The CLI accepts a Pool slug and a computer label or ID. For example, to create Dev and allow its
+[Tico machines](cloud-machines.md) to scale down to zero, run
+
+```sh
+tico pool create Dev
+tico pool add dev studio
+tico pool set dev --tico-machines auto --min 0
+tico pool show dev
+```
+
+Use `tico pool list` to see the Pools and `tico pool remove dev studio` to drain or remove the computer.
+
 ## The computers list
 
-Each enrolled computer has one row, including computers with no agents. On a phone the row wraps onto two lines.
+Pool members appear in their Pool. **Your computers** lists standalone machines, including those with no agents. On a phone the row wraps onto two lines.
 
 | Column | What it shows |
 |---|---|
 | **Computer** | Its name. |
-| **Kind** | **Cloud shared**, **Cloud** or **Your own**. |
+| **Kind** | **Tico machine**, **Tico machine (dedicated)**, **Overflow** or **Your computer**. |
 | **State** | **Online**, **Offline** or **Restarting**, as reported by Tico. |
 | **Version** | The reported runner version. |
 | **Agents** | How many assigned agents the viewer can see. |
@@ -367,7 +395,7 @@ to manage the computer's own sign-ins. **Hosted servers** and **When idle** appe
 
 ## A computer's pop-up
 
-The panel shows the computer's **State**, **Kind**, **Platform** and runner **Version** where available. Cloud computers
+The panel shows the computer's **State**, **Kind**, **Platform** and runner **Version** where available. Tico machines
 also show **Size** and **Place** when reported. Select an agent under **Agents** to open its page.
 
 When the computer supports screen sharing, its operator and admins can set **Screen** to **Off**, **View** or **Control**.

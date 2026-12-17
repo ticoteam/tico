@@ -47,10 +47,13 @@ import {
   setBotMail,
   setCoOwners,
   setDefaults,
-  setCloudAlwaysOn,
-  setCloudBases,
   setCloudCluster,
   CLOUD_PROVIDERS,
+  createPool,
+  updatePool,
+  deletePool,
+  addPoolMember,
+  removePoolMember,
   setSleep,
   startServer,
   transferOwner,
@@ -658,35 +661,69 @@ export const sleepComputers = defineAction({
   target: () => setting('sleep'),
 });
 
-export const setCloudBasesAction = defineAction({
-  id: 'settings.setCloudBases',
-  title: 'Choose how many shared cloud Bases run',
-  kind: 'change',
-  input: z.strictObject({ mode: z.enum(['auto', 'fixed'] as const), count: z.int().check(z.minimum(1), z.maximum(8)) }),
-  // Each Base is a Large machine on the company's credit: money, the person's own press (agents use tico_cloud_set).
-  tico: false,
-  run: (_ctx, change) => setCloudBases(change),
-  did: ({ mode, count }) => (mode === 'auto' ? `Automatic, at least ${count}` : `Fixed at ${count}`),
-  target: () => setting('cloud-pool'),
+const pool = id('a Pool id');
+const member = z.strictObject({ pool, computer: id('a computer id') });
+const count = z.int().check(z.minimum(0), z.maximum(8));
+// Membership controls where code runs, and scaling can spend company credit.
+const poolAction = { kind: 'change', tico: false, target: () => setting('computers') } as const;
+
+export const createPoolAction = defineAction({
+  ...poolAction,
+  id: 'settings.createPool',
+  title: 'Create a Pool',
+  input: z.strictObject({ name: z.string().check(z.minLength(1), z.maxLength(100)) }),
+  run: (_ctx, { name }) => createPool(name),
+  did: ({ name }) => `Created ${name}`,
 });
 
-export const setCloudAlwaysOnAction = defineAction({
-  id: 'settings.setCloudAlwaysOn',
-  title: 'Keep shared cloud Bases always on',
-  kind: 'change',
-  input: z.strictObject({ on: z.boolean() }),
-  // Keeps every shared Base awake 24/7 on the company's credit: the person's own press.
-  tico: false,
-  run: (_ctx, change) => setCloudAlwaysOn(change),
-  did: ({ on }) => (on ? 'Always on' : 'Pause when idle'),
-  target: () => setting('cloud-pool'),
+export const updatePoolAction = defineAction({
+  ...poolAction,
+  id: 'settings.updatePool',
+  title: 'Change Pool settings',
+  input: z.strictObject({
+    pool,
+    tico_machines_mode: z.optional(z.enum(['off', 'auto', 'fixed'])),
+    tico_machines_min: z.optional(count),
+    tico_machines_count: z.optional(count),
+    always_on: z.optional(z.boolean()),
+    burst_enabled: z.optional(z.boolean()),
+  }),
+  run: (_ctx, { pool, ...change }) => updatePool(pool, change),
+  did: () => 'Updated Pool settings',
+});
+
+export const deletePoolAction = defineAction({
+  ...poolAction,
+  id: 'settings.deletePool',
+  title: 'Delete an empty Pool',
+  input: z.strictObject({ pool }),
+  run: (_ctx, { pool }) => deletePool(pool),
+  did: () => 'Deleted the Pool',
+});
+
+export const addPoolMemberAction = defineAction({
+  ...poolAction,
+  id: 'settings.addPoolMember',
+  title: 'Add a computer to a Pool',
+  input: member,
+  run: (_ctx, { pool, computer }) => addPoolMember(pool, computer),
+  did: () => 'Added the computer to the Pool',
+});
+
+export const removePoolMemberAction = defineAction({
+  ...poolAction,
+  id: 'settings.removePoolMember',
+  title: 'Remove a computer from a Pool',
+  input: member,
+  run: (_ctx, { pool, computer }) => removePoolMember(pool, computer),
+  did: (_, result) => result?.draining ? 'Draining the computer' : 'Removed the computer from the Pool',
 });
 
 const providerSwitch = z.optional(z.strictObject({ enabled: z.boolean() }));
 
 export const setCloudClusterAction = defineAction({
   id: 'settings.setCloudCluster',
-  title: 'Choose where new cloud machines are made',
+  title: 'Choose where new Tico machines are made',
   kind: 'change',
   input: z.strictObject({
     default_provider: z.optional(z.enum(CLOUD_PROVIDERS)),

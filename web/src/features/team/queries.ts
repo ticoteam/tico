@@ -484,6 +484,11 @@ export const accessQuery = queryOptions({
 
 /* ---------------------------------------------------------------- computers */
 
+/** Older shared runners keep their original label until someone renames them. */
+export function machineLabel(label: string) {
+  return label.replace(/^Shared cloud machine(?= ?[0-9]*$)/i, 'Tico machine');
+}
+
 export interface Computer {
   id: string;
   label: string;
@@ -1063,6 +1068,14 @@ export function restartComputer(id: string) {
     optimistic: (rows: Computer[] | undefined) => rows?.map((c) => (c.id === id ? { ...c, restarting: true } : c)),
     send: (idempotencyKey) => api.post<{ requested?: boolean; running?: number }>(`/api/v2/computers/${at(id)}/restart`, {}, { idempotencyKey }),
   });
+}
+
+export async function placeAgent(bot: string, body: { pool: string } | { computer: string }) {
+  const result = await operation('POST /api/v2/bots/{bot}/place', { path: { bot }, body });
+  await Promise.all([agentsQuery.queryKey, agentQuery(bot).queryKey, computersQuery.queryKey, ['settings', 'pools'], ['settings', 'cloud-machines']].map(
+    (queryKey) => queryClient.invalidateQueries({ queryKey }),
+  ));
+  return !!(result && typeof result === 'object' && 'waiting' in result && result.waiting);
 }
 
 /** Onto another computer: a transition, against the agent's computer generation and revision. */

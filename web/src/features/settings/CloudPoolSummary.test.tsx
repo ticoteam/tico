@@ -1,6 +1,6 @@
 import { QueryClientProvider } from '@tanstack/react-query';
 import { createMemoryHistory, createRootRoute, createRouter, RouterProvider } from '@tanstack/react-router';
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ActionsRoot } from '@/actions';
 import { queryClient } from '@/data';
@@ -51,17 +51,27 @@ const MULTI: CloudCluster = {
 
 let sent: { url: string; body: unknown }[] = [];
 
-function serve(answer: (body: Record<string, unknown>) => CloudMachines) {
+function serve() {
+  const pool = {
+    id: 'default', name: 'Default', is_default: true, bot_count: 4, bots: ['one'],
+    tico_machines_mode: 'auto', tico_machines_min: 1, tico_machines_count: 2,
+    always_on: false, burst_enabled: true,
+    members: POOL.bases.map((b) => ({ runner_id: b.runner_id, tier: 1, online: true })),
+  };
   vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
     const method = init?.method ?? 'GET';
-    const body = typeof init?.body === 'string' ? (JSON.parse(init.body) as Record<string, unknown>) : {};
+    const body = typeof init?.body === 'string' ? JSON.parse(init.body) : {};
     if (method !== 'GET') sent.push({ url: String(url), body });
-    const reply = method === 'GET' ? queryClient.getQueryData(cloudMachinesQuery.queryKey) : { shared: answer(body).shared };
-    return new Response(JSON.stringify(reply ?? {}), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    if (method === 'PATCH') Object.assign(pool, body);
+    if (url.includes('/pools/default')) return Response.json(pool);
+    if (url.includes('/pools')) return Response.json({ pools: [pool], next_offset: null });
+    if (url.includes('/cloud-machines')) return Response.json(queryClient.getQueryData(cloudMachinesQuery.queryKey));
+    return Response.json({});
   });
 }
 
 function show(view: CloudMachines | Record<string, never>, open?: string) {
+  queryClient.setQueryData(['directory'], { actors: [{ kind: 'agent', slug: 'one', working: true }] });
   queryClient.setQueryData(cloudMachinesQuery.queryKey, view as CloudMachines);
   const root = createRootRoute({
     component: () => (
@@ -86,23 +96,24 @@ describe('CloudPoolSummary', () => {
     queryClient.clear();
     sent = [];
     admin = true;
-    serve(() => cloud(POOL));
+    serve();
   });
   afterEach(() => {
     queryClient.clear();
     vi.unstubAllGlobals();
   });
 
-  it('shows the always-open Tico Cloud card with Bases, disk free, bots, and omits overflow when idle', async () => {
+  it('shows the always-open Default card with Bases, disk free, bots, and omits overflow when idle', async () => {
     show(cloud(POOL));
-    const card = await screen.findByRole('region', { name: 'Tico Cloud' });
-    expect(within(card).getByText('Tico Cloud')).toBeTruthy();
-    expect(within(card).getByText('3 working')).toBeTruthy();
+    const card = await screen.findByRole('region', { name: 'Default' });
+    expect(within(card).getByText('Default')).toBeTruthy();
+    expect(within(card).getByText('1 working · 4 assigned')).toBeTruthy();
     expect(within(card).getByText('Healthy')).toBeTruthy();
-    expect(within(card).getByText('Base 1')).toBeTruthy();
+    expect(within(card).getByText('Tico machine')).toBeTruthy();
     expect(within(card).getByText('61.5 GB free')).toBeTruthy();
-    expect(within(card).getByText('Base 2')).toBeTruthy();
-    expect(within(card).getByText('9.1 GB free · low')).toBeTruthy();
+    expect(within(card).getByText('Tico machine 2')).toBeTruthy();
+    expect(within(card).getByText('9.1 GB free')).toBeTruthy();
+    expect(within(card).getByText('Low disk')).toBeTruthy();
     expect(card.textContent).not.toContain('Overflow');
   });
 
@@ -117,60 +128,62 @@ describe('CloudPoolSummary', () => {
         problem: 'Shared cloud machine 2 is nearly out of disk',
       }),
     );
-    const card = await screen.findByRole('region', { name: 'Tico Cloud' });
-    expect(within(card).getByText('Shared cloud machine 2 is nearly out of disk')).toBeTruthy();
+    const card = await screen.findByRole('region', { name: 'Default' });
+    expect(within(card).getByText('Tico machine 2 is nearly out of disk')).toBeTruthy();
     expect(within(card).getByText('Overflow 1')).toBeTruthy();
     expect(within(card).getByText('2 visiting')).toBeTruthy();
-    expect(within(card).getByText('Fixed · 2')).toBeTruthy();
   });
 
-  it('renders nothing for a self-hosted company or before the first shared Base', async () => {
-    const offCloud = show({ offered: false, shared: null });
-    await act(async () => {});
-    expect(offCloud.container.textContent).toBe('');
-    offCloud.unmount();
-    const noPool = show(cloud(null));
-    await act(async () => {});
-    expect(noPool.container.textContent).toBe('');
-  });
-
-  it('lets an owner or admin open Settings to switch Automatic/Fixed, Always on, and see Last change', async () => {
-    serve((body) => {
-      if ('always_on' in body) return cloud({ ...POOL, always_on: Boolean(body.always_on) });
-      return cloud(body.bases_mode === 'fixed' ? { ...POOL, mode: 'fixed', count: Number(body.bases) } : { ...POOL, min: Number(body.bases_min) });
+  it('reads every page on a self-hosted company and keeps draining machines in their Pool', async () => {
+    vi.stubGlobal('fetch', async (url: string) => {
+      if (url.endsWith('/pools/dev')) return Response.json({
+        id: 'dev', name: 'Dev', bots: [], bot_count: 0, tico_machines_mode: 'off',
+        members: [{ runner_id: 'r', label: 'Studio', tier: 0, online: true, draining: true }],
+      });
+      if (url.includes('/pools')) return Response.json(url.includes('offset=1')
+        ? { pools: [{ id: 'dev' }], next_offset: null } : { pools: [], next_offset: 1 });
+      return Response.json({});
     });
+    show({ offered: false, shared: null });
+    const card = await screen.findByRole('region', { name: 'Dev' });
+    expect(within(card).getByRole('link', { name: /Studio.*Draining/ })).toBeTruthy();
+    fireEvent.click(within(card).getByRole('button', { name: /Settings/ }));
+    expect(within(card).queryByRole('button', { name: 'Delete pool' })).toBeNull();
+  });
+
+  it('switches scaling modes and Always on for just the chosen Pool', async () => {
     show(cloud(POOL));
     fireEvent.click(await screen.findByRole('button', { name: /Settings/ }));
     const settings = screen.getByRole('group', { name: 'Settings' });
-    expect(within(settings).getByText('Min Bases')).toBeTruthy();
+    expect(within(settings).getByText('Min')).toBeTruthy();
     expect(within(settings).getByText(/Added a Base: overflow busy every day/)).toBeTruthy();
 
     fireEvent.click(within(settings).getByRole('button', { name: 'Fixed' }));
-    await waitFor(() => expect(sent).toEqual([{ url: '/api/v2/cloud-machines/shared', body: { bases_mode: 'fixed', bases: 2 } }]));
+    await waitFor(() => expect(sent).toEqual([{ url: '/api/v2/pools/default', body: { tico_machines_mode: 'fixed' } }]));
     expect(await screen.findByText('Fixed · 2')).toBeTruthy();
 
     sent = [];
     fireEvent.click(within(screen.getByRole('group', { name: 'Settings' })).getByRole('switch', { name: 'Always on' }));
-    await waitFor(() => expect(sent).toEqual([{ url: '/api/v2/cloud-machines/shared', body: { always_on: true } }]));
+    await waitFor(() => expect(sent).toEqual([{ url: '/api/v2/pools/default', body: { always_on: true } }]));
   });
 
   it('keeps the Boat-only card and its Settings free of provider choices', async () => {
     show({ ...cloud(POOL), cluster: BOAT_ONLY });
-    const card = await screen.findByRole('region', { name: 'Tico Cloud' });
+    const card = await screen.findByRole('region', { name: 'Default' });
     expect(within(card).getAllByText('Boat · VM')).toHaveLength(2);
     expect(card.textContent).not.toContain('Sandboxes');
-    expect(card.textContent).not.toContain('Default');
+    expect(card.textContent).not.toContain('Default: Boat');
     fireEvent.click(within(card).getByRole('button', { name: /Settings/ }));
     const settings = screen.getByRole('group', { name: 'Settings' });
     expect(within(settings).queryByText('Default provider')).toBeNull();
-    expect(within(settings).getAllByRole('switch')).toHaveLength(1);
+    expect(within(settings).getAllByRole('switch')).toHaveLength(2);
   });
 
   it('labels each provider and collapses the sandboxes into one row', async () => {
     const bases = [POOL.bases[0]!, { ...POOL.bases[1]!, provider: 'aws' }];
     const overflow = [{ key: '_burst:1', label: 'Overflow 1', runner_id: 'ovf-1', provider: 'boat', runtime: 'vm', guests: 2 }];
     show({ ...cloud({ ...POOL, bases, overflow }), cluster: MULTI });
-    const card = await screen.findByRole('region', { name: 'Tico Cloud' });
+    const card = await screen.findByRole('region', { name: 'Default' });
     expect(within(card).getAllByText('Boat · VM')).toHaveLength(2);
     expect(within(card).getByText('AWS · EC2')).toBeTruthy();
     expect(within(card).getAllByText('Agent37 · gVisor')).toHaveLength(1);
@@ -180,7 +193,9 @@ describe('CloudPoolSummary', () => {
 
   it('lets an admin enable a provider, make it the default, and not disable the one in use', async () => {
     let now = MULTI;
+    const fetchPool = globalThis.fetch;
     vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+      if (!url.includes('/cloud-machines')) return fetchPool(url, init);
       if ((init?.method ?? 'GET') !== 'GET') {
         const body = JSON.parse(init!.body as string) as Pick<Partial<CloudCluster>, 'default_provider'> & { providers?: Record<string, { enabled: boolean }> };
         sent.push({ url: String(url), body });
@@ -212,8 +227,9 @@ describe('CloudPoolSummary', () => {
   });
 
   it('keeps the card, and the way back to Boat, for a company with only sandboxes', async () => {
+    vi.stubGlobal('fetch', async () => Response.json({ pools: [], next_offset: null }));
     show({ ...cloud(null), cluster: { ...MULTI, default_provider: 'agent37' } });
-    const card = await screen.findByRole('region', { name: 'Tico Cloud' });
+    const card = await screen.findByRole('region', { name: 'Tico machines' });
     expect(within(card).getByText('86 bots')).toBeTruthy();
     fireEvent.click(within(card).getByRole('button', { name: /Settings/ }));
     expect(screen.getByRole('combobox', { name: 'Default provider' })).toBeTruthy();
@@ -223,7 +239,7 @@ describe('CloudPoolSummary', () => {
   it('shows read-only scaling summary without Settings controls for non-admin members', async () => {
     admin = false;
     show(cloud(POOL));
-    const card = await screen.findByRole('region', { name: 'Tico Cloud' });
+    const card = await screen.findByRole('region', { name: 'Default' });
     expect(within(card).getByText('Automatic · min 1')).toBeTruthy();
     expect(within(card).queryByRole('button', { name: /Settings/ })).toBeNull();
   });

@@ -1,24 +1,24 @@
 import { useQuery } from '@tanstack/react-query';
 import { Link, useNavigate } from '@tanstack/react-router';
-import { agentsQuery, computerStarts, computersQuery } from '@/features/team/routing';
+import { agentsQuery, computerStarts, computersQuery, machineLabel } from '@/features/team/routing';
 import { Empty } from '@/kit/Empty';
 import { Icon } from '@/kit/Icon';
 import { ComputerPanel, agentsOnComputer, computerKind, computerState } from './ComputerPanel';
 import { agentsWord } from './parts';
-import { cloudMachinesQuery } from './queries';
+import { cloudMachinesQuery, pooledIds, poolsQuery } from './queries';
 
 export function ComputerList({ open }: { open?: string }) {
   const { data: computers } = useQuery(computersQuery);
   const { data: roster } = useQuery(agentsQuery);
   const { data: cloud } = useQuery({ ...cloudMachinesQuery, retry: false });
+  const { data: pools } = useQuery(poolsQuery);
   const navigate = useNavigate();
   if (!computers) return null;
   const live = computers.filter((c) => !c.revoked_at);
-  // Look up opened computer across the full list so clicking a Base or Overflow row in Tico Cloud opens its panel.
   const opened = live.find((c) => open === c.id || open === `computer:${c.id}`);
-  const pool = cloud?.offered ? cloud.shared?.pool : null;
-  const pooledIds = new Set((pool?.bases ?? []).map((b) => b.runner_id).filter(Boolean));
-  const shown = pool ? live.filter((c) => !pooledIds.has(c.id) && !c.overflow) : live;
+  const pool = !!pools?.length;
+  const taken = pooledIds(pools ?? [], cloud?.shared?.pool);
+  const shown = live.filter((c) => !taken.has(c.id) && !(pool && c.overflow));
   if (!live.length) return <Empty icon="computer" title="No computers yet" />;
   // runner/ (the old runner package) can be deleted only once the first and last counts are 0.
   const count = (s: string) => live.filter((c) => computerStarts(c) === s).length;
@@ -59,7 +59,7 @@ export function ComputerList({ open }: { open?: string }) {
                 data-target={selected ? undefined : `computer:${c.id}`}
                 aria-expanded={selected}
               >
-                <span className="row-title" title={c.label || c.id}>{c.label || c.id}</span>
+                <span className="row-title" title={machineLabel(c.label || c.id)}>{machineLabel(c.label || c.id)}</span>
                 <span className="row-cell">{computerKind(c)}</span>
                 <span className="row-cell computer-state">{computerState(c)}</span>
                 <span className="row-cell" title={c.version || undefined}>{c.version || '—'}</span>
