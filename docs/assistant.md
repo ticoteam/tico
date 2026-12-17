@@ -1,48 +1,52 @@
 # The Assistant
 
-Every human has one private DM with the team's assistant (the `assistant` bot; you may have renamed it): a personal
-bot that knows how Tico is laid out and does things in it on your behalf. **Tico Assistant** opens it from any page except its own page and setup, and still opens while the signed-out banner shows. Where no person has loaded, the row is not shown and ⌘J does nothing; Search's icon becomes a row of its own. On a computer **Assistant** starts the sidebar's foot, one row with Search's icon (⌘K), **Help** and your picture (its up arrow opens the account menu); it (or ⌘J / Ctrl+J) opens the Assistant in the sidebar, in place of the list, with the foot still below it. The sidebar is wider while it is open (340 px where the window has room); the page moves over and is never covered, and a page's own chat on the right stays open beside it. On a phone the Liquid Dot in the middle of the tab bar (**Assistant**) opens it as a sheet, even while the signed-out banner shows. On the Assistant page a tap on that tab does not open the sheet at once; it comes up when you leave that page by a link, not by the tab bar. Where no person has loaded, a tap on that tab opens the sheet only once one does. During setup the tab bar is not shown. The panel is called **Tico Assistant** (or the name your team
-gave the assistant). Its header has the dot, the name and the current page. Each message includes a pointer to that page
-and any open item. The Assistant uses the pointer when the page helps answer your question. The DM is also a
-page of its own (`#/assistant`): the assistant's name, then the same thread and composer as a bot's Home, with a
-few things to ask while it is empty. The **Assistant** tab, first on your own page (`#/person/<you>`), opens the same
-page. Attach files or
-pictures there, or in the Ask panel, with the clip, a drop or a paste, like any bot chat. There is no Agent Ops, General Manager, Librarian or Assistant row in
-the rail: you ask the Assistant, and it hands its helpers what needs them (below). Agent Ops' own Home is still at
-`#/bot/botops`. These built-ins stay out of the team chart and Goals tree; Settings > Agents still manages all four.
-It works on a phone too.
+Every human has one private chat with the team's assistant (the `assistant` bot; you may have renamed it): a personal
+bot that knows how Tico is laid out and does things in it on your behalf. It works on a computer and on a phone.
 
-On a computer the desk is a rail on the left and one stage beside it. The rail holds Search (⌘K), the Inbox with what
-waits in it, the Assistant with your threads listed under it (+ starts one, Archived brings one back), then Tasks,
-Company and Team, and Help at its foot. Each takes the whole stage: the Assistant at `/` (⌘J goes there from anywhere),
-the Inbox, Tasks, Team's org chart at `/team`, and Company's pages under a strip of them (Overview, Rules, Calendar,
-Library, Alignment, Improve, Automations, Permissions, Limits and the company modules); the ones that fit show and the
-rest are under More at the strip's end, and on a phone the strip scrolls sideways, fading at the edge. A support or team thread opens
+On a computer the desk is a rail on the left and one stage beside it, under a title bar with Search (⌘K / Ctrl+K) in
+its middle. The rail holds the Inbox with what waits in it, the **Assistant** with your threads listed under it (+ starts
+one, Archived brings one back), then Tasks and the sections (Alignment, Automations, Calendar, Library and Company),
+then Team, and Help at its foot. Each takes the whole stage: the Assistant at `/` (⌘J / Ctrl+J goes there from
+anywhere and puts the cursor in its box), the Inbox, Tasks, Team's org chart at `/team`, and each section's pages under
+a strip of them; the tabs that fit show and the rest are under More at the strip's end. A support or team thread opens
 across the stage with its ×. A teammate open at `/team/<who>` is a window over the stage you opened them from, their
 chat beside their page; ×, Esc or a click outside it goes back. An agent's page starts with what it owns and its model
 on one line, then its turns today and spend this month as one quiet line; its rows are a title and a date. What it asks
-you to OK shows in its chat as a card named for the thing itself, and as one line above the box with **Review** (on a
-phone the line may wrap, and the box just says "Message"). A page opened from a chat takes the stage, its × back to
-the chat.
+you to OK shows in its chat as a card named for the thing itself, and as one line above the box with **Review**. A page
+opened from a chat takes the stage, its × back to the chat.
+
+On a phone the bar at the bottom holds Tico's mark, the message box and ≡. The mark brings the Assistant's card up with
+your threads; a tap in the box over any other page brings it up typing; ≡ opens the menu (Search, every page, Team,
+Help and you). The phone's start page is Tasks. While setup is owed the Assistant's place holds the
+[first-run setup](onboarding.md) instead.
+
+Each message you send carries a pointer to the page you are on and any open item, and the Assistant uses it when the
+page helps answer. Attach files or pictures with the clip, a drop or a paste, like any bot chat. An old `#/assistant`
+link opens `/`, and `#/assistant/learned` opens `/learned`.
+
+There is no Agent Ops, General Manager, Librarian, Rules Owner, Tools Owner or Loop Agent row in the rail: you ask the
+Assistant, and it hands its helpers what needs them (below). These seven built-ins (the Assistant included; the
+Finance Owner joins them once Finance is set up) stay out of the team chart and Goals tree; **Settings > Agents** lists
+them as **Built-in** and manages them.
 
 That DM is your **Main** thread with the Assistant. You can open more beside it (`POST /api/v2/assistant/threads`;
 `GET /api/v2/assistant/threads` lists them, `?archived=1` the archived ones). Each is private to you as Main is, its
 turns act as you, and each keeps its own session. Rename or archive one as any thread (`PATCH /api/v2/threads/<id>`):
 Main is never archived, and writing in an archived one brings it back. `thread` on `GET /api/v2/assistant` and
-`POST /api/v2/assistant/messages` names one; without it they use Main. Only Main shows in the menu; the others are the
-Assistant's own.
+`POST /api/v2/assistant/messages` names one; without it they use Main. Every thread is listed under **Assistant** in the
+rail (on a phone, in the sheet the mark brings up).
 
 In the thread the Assistant's turns are plain text; yours are dark bubbles on the right. The live dot stays in the
 header: opening flies it up from the row (or tab) to its place beside the name, quickly, closing flies it back down; while the
 panel is open a close mark holds the dot's place. The thread holds only your conversation and the Confirm previews of
-a send, a spend or a publish, by when they were asked. What waits on you stays in Needs you, and the Assistant names it
+a send, a spend or a publish, by when they were asked. What waits on you stays in the Inbox, and the Assistant names it
 when you ask ("anything need me?"): one plain line per item, or per group of alike items.
 
-The Ask panel is only the Assistant. Talking to the people at Tico is a separate chat: the **?** beside Search (on a
-phone, beside Search in the More drawer), or any link to `#/support`, such as the Assistant's "Message Tico support"
-reply, opens it ([Support](support.md)). Nothing from the DM goes to Tico support.
+The Assistant's chat is only the Assistant. Talking to the people at Tico is a separate chat: **Help** at the foot of
+the rail (on a phone, Help in the ≡ menu), or any support link, such as the Assistant's "Message Tico support" reply,
+opens it ([Support](support.md)). Nothing from your Assistant chat goes to Tico support.
 
-Nothing speaks up beside the dot. Confirm cards wait in the panel, and the dot never carries a sound or a count.
+Nothing speaks up beside the dot. Confirm cards wait in the chat, and the dot never carries a sound or a count.
 
 The dot is cheap by rule: it moves by transform and opacity only, so nothing lays out or paints per frame; one dot on
 the screen moves at a time and the rest hold still; it pauses off screen and in a background tab, where no timer is
@@ -54,7 +58,7 @@ a real hub either restyles the whole page (30-50 ms before the flight could star
 but draws nothing (a class, not `hidden`), and the dot's flying copy is made once, in a layer of its own, and reused.
 
 A Confirm card Agent Ops (or another bot) left in its own Home comes into the DM with its Confirm and Cancel. Bots' asks
-to you are never added to the chat: they wait in Needs you. You can answer one by telling the Assistant: "tell Agent Ops yes" answers Agent Ops' open ask in your words, and the Assistant
+to you are never added to the chat: they wait in the Inbox. You can answer one by telling the Assistant: "tell Agent Ops yes" answers Agent Ops' open ask in your words, and the Assistant
 records it as your answer. It answers only when your words give what the ask needs, such as a price, a pick, a yes or
 no, or a date. Words that give none of that, such as "just add it like the others" when Agent Ops asked for a price, answer
 nothing: the ask stays open, and the Assistant may comment on the task, or ask you one short question if it cannot tell
@@ -97,7 +101,7 @@ include one, Tico refuses the whole read-back and saves nothing, and the Assista
 that change for your click. The company Vision stays a click too, and is
 refused the same way.
 
-A goal suggestion a bot made that you confirm from a read-back leaves **Needs you**, as it does when you confirm
+A goal suggestion a bot made that you confirm from a read-back leaves your Inbox, as it does when you confirm
 its card. When you tell your Assistant no to a waiting goal suggestion, it turns that suggestion down at once,
 with your words as the reason: only a card of the same kind, on the same goal. It needs no
 read-back. If two waiting cards of the same kind are on the same goal, nothing is turned down,
@@ -150,7 +154,7 @@ answers. Nothing is answered by keyword or from a fixed reply: "what is waiting 
 did today and how to do something all reach the model, which reads the question and answers it from Tico's own data,
 as you (what you may see, nothing more), with links. A turn takes 30 seconds or more; a greeting is a turn too.
 
-Org rules are checked before a message is written, as for any chat: a held message is not written and nothing is answered. In the Ask panel your text stays in the box and the panel says "An org rule held this message. Nothing was sent."
+Org rules are checked before a message is written, as for any chat: a held message is not written and nothing is answered. In the Assistant your text stays in the box and the chat says "An org rule held this message. Nothing was sent."
 
 ## It acts as you, never more
 
@@ -398,9 +402,9 @@ message leaves the watch open.
 ## What it has learned
 
 Tell it how you like things ranked and summarised ("launches matter more than hiring news", "numbers first") and it
-saves that as one short line in your own words and says so in its reply. **What it has learned** at the top of your DM
-(`#/assistant/learned`) lists everything it saved about you, under **About you**; edit a line or delete it there (delete
-asks once more). Only you and your own Assistant's turns read this layer: not the owner, not administrators, not SQL,
+saves that as one short line in your own words and says so in its reply. **What it has learned**
+(`/learned`) lists everything it saved about you, under **About you**; edit a line or delete it there (delete
+asks once more). Only you and your own Assistant's turns read this layer: not the owner, not administrators, not a query,
 not another person's Assistant, and not a bot doing other work for you, Agent Ops included. The audit log names an
 entry by id, never by its words. It goes with you: it stays yours if you become the owner, and back again.
 
@@ -409,12 +413,10 @@ next reply on. It holds up to 100 lines of up to 280 characters; saving the same
 only adds: editing and deleting are your own clicks. Nothing about the company is in it: the owner's Assistant also has the company layer (the vision,
 the company's live goals and what the owner taught it about the company).
 
-## On the Updates page
+## When the Assistant is off
 
-Updates has no Assistant chat beside the feed. To talk to your Assistant, press **Tico Assistant** at the bottom of the sidebar
-(⌘J; the middle tab on a phone). It opens from any page except the Assistant page and setup, and still opens while the signed-out banner shows. The full page (`#/assistant`) shows the same thread. While
-the Assistant is off, the owner sees one line with **Turn on** there; anyone else sees the same line without the button,
-telling them to ask the owner.
+While the Assistant is off, its place at `/` shows one line: the owner's has **Turn on**; anyone else's says to ask the
+owner. ⌘J (the mark on a phone) still goes there.
 
 Each question is one ordinary turn. It costs no more than any other message to your Assistant, and it acts only as you,
 as everywhere.

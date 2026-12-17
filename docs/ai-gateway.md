@@ -36,27 +36,32 @@ still runs as that level.
 
 ## Choose how bots get their models
 
-The setup choice determines whether bots can use the Gateway while their computers wait for a sign-in. To let a
-computer's bots use the Gateway when their plans run out, open the computer in **Settings → Computers** and use
-**Fall back to Tico Gateway** ([Computers](computers.md#subscriptions)).
+The company's models choice decides whether bots can use the Gateway while their computers wait for a sign-in
+(`backend/models_preset.py`). To let one computer's bots use the Gateway when their plans run out, whatever the choice,
+open the computer in **Settings → Computers** and use **Fall back to Tico Gateway** ([Computers](computers.md#subscriptions)).
 
 The four choices:
 
-- **Your Claude and ChatGPT subscriptions, plus Tico Gateway**. Bots do their main work on your Claude
+- **Your Claude and ChatGPT subscriptions, plus Tico Gateway** (`subscriptions-gateway`). Bots do their main work on your Claude
   and ChatGPT subscriptions. Personal plans are fine. Sign in with your own Claude and ChatGPT accounts in
   **Settings → Providers**, and don't share one login across your team. Until you sign in, bots run on Tico Medium 1.0
   through the Gateway, and they move to your subscriptions on their next turn once you do, with no restart. When a
   plan runs out, the bot finishes on the Gateway, after any other provider signed in on its computer. Decide and
   update drafts run on the Gateway.
-- **Your Claude and ChatGPT subscriptions only** (recommended). Bots wait until a Claude or ChatGPT account is signed in on their
-  computer, and never spend the gateway key unless you pick a Tico model for them.
-- **Tico Gateway only**. Bots run on the Tico models you pick for them. A bot whose plan runs out finishes on the
+- **Your Claude and ChatGPT subscriptions only** (`subscriptions`, recommended). Bots wait until a Claude or ChatGPT
+  account is signed in on their computer, and never spend the gateway key unless you pick a Tico model for them. Decide,
+  search and Tico's other Gateway services still run on the Gateway when it is connected.
+- **Tico Gateway only** (`gateway`). Bots run on the Tico models you pick for them. A bot whose plan runs out finishes on the
   Gateway too.
-- **Your company's plans or API keys**. Bring your own: tick the providers, then sign in or add API keys in
-  **Settings → Providers**. As with subscriptions only, the gateway key is spent only for a bot you put on a Tico model.
+- **Your company's plans or API keys** (`own-keys`). Bring your own: sign in or add API keys in **Settings →
+  Providers**. As with subscriptions only, the gateway key is spent only for a bot you put on a Tico model.
 
-Tico's installer sets the recommended choice, subscriptions only (`TICO_MODELS_PRESET=subscriptions` in the server's environment)
-until the owner saves another one here.
+The installer's recommended setup (`install.sh --recommended`, [Recommended setup](install.md#recommended-setup))
+writes the recommended choice, subscriptions only (`TICO_MODELS_PRESET=subscriptions`, read on the server's first start),
+and connects the Gateway too when the install was given an invite ([Connected automatically](#connected-automatically)).
+Any other install starts with no choice, which keeps the rules from before the choices existed. The web app has no
+picker for it: the owner changes it with `PUT /api/v2/providers` and `preset` set to one of the four ids, or
+`tico_settings_set` on `models.providers`.
 
 While a subscriptions choice waits for a sign-in, the owner sees one **Needs you** item, "Sign in to Claude and
 ChatGPT, or add API keys", with **Open Settings → Computers**. It goes away by itself once both are signed in on a

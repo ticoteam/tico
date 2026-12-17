@@ -2,10 +2,10 @@
 
 Demo mode runs Tico on your own computer with a made-up company, Acme Lights, already in it: a holiday projector
 maker with a consumer side (families buy kits online) and a business side (shops, hotels and towns buy installs).
-Four people run it, Ana, Ben, Cara and Eli, with 55 AI employees on the team chart. It comes with a week of
-Updates, tasks in every state, a decision that needs you, strategy and goals, rules, automations,
-learnings, chats, meetings with transcripts, docs, files with versions, sample email and Slack threads, and two
-connected computers. No domain, no DNS, no sign-in, no model account.
+Four people run it, Ana, Ben, Cara and Eli, with more than fifty AI employees on the team chart. It comes with a week
+of bot updates, tasks in every state, a decision waiting in your Inbox, goals and plans, rules, routines, what the
+Assistant learned, chats, meetings with transcripts, pages, files with versions, sample email and Slack threads, and
+two connected computers. No domain, no DNS, no sign-in, no model account.
 
 ```bash
 docker run --rm -p 127.0.0.1:8765:8765 ghcr.io/ticoteam/tico:latest demo
@@ -79,21 +79,10 @@ adds or updates its module in the same change. `backend/tests/test_demo_coverage
 the list endpoint behind it and fails when a page has nothing to show, so a new page without demo data is caught
 before it merges.
 
-## Screenshots that stay current
+## Screenshots
 
-The pictures in this repository's docs come from demo mode, not from a designer's laptop:
-
-```bash
-npm ci && npx playwright install chromium
-TICO_BROWSER_CHANNEL= npm run screenshots        # everything, into docs/images
-node scripts/screenshots --only updates,settings-health   # some pages
-```
-
-`scripts/screenshots` starts a demo, visits Updates, Tasks, Needs you, the team chart, a bot chat, Meetings, a
-meeting, Settings > Status > Health > Details, Settings > Computers, Finish setup, a tour step, Docs, Strategy, Finance,
-Rules, Automations, Learnings, Threads, a Recruiting seat and Tools at a desktop and a phone
-width, light and dark, and writes `<page>-<desktop|phone>-<light|dark>.png`. It waits for the icon font and
-fails, instead of saving a bad picture, on any console error, failed request, error banner, unloaded icon or
-page that never finished loading.
+The pictures in this repository's docs were taken from demo mode, so they show only the fictional Acme company.
+Take a new one from a running demo at a desktop or phone width, and name it `<page>-<desktop|phone>-<light|dark>.png`
+in `docs/images/`.
 
 ![Health](images/settings-health-desktop-light.png)
