@@ -49,6 +49,8 @@ import {
   setDefaults,
   setCloudAlwaysOn,
   setCloudBases,
+  setCloudCluster,
+  CLOUD_PROVIDERS,
   setSleep,
   startServer,
   transferOwner,
@@ -677,6 +679,23 @@ export const setCloudAlwaysOnAction = defineAction({
   tico: false,
   run: (_ctx, change) => setCloudAlwaysOn(change),
   did: ({ on }) => (on ? 'Always on' : 'Pause when idle'),
+  target: () => setting('cloud-pool'),
+});
+
+const providerSwitch = z.optional(z.strictObject({ enabled: z.boolean() }));
+
+export const setCloudClusterAction = defineAction({
+  id: 'settings.setCloudCluster',
+  title: 'Choose where new cloud machines are made',
+  kind: 'change',
+  input: z.strictObject({
+    default_provider: z.optional(z.enum(CLOUD_PROVIDERS)),
+    providers: z.optional(z.strictObject({ agent37: providerSwitch, aws: providerSwitch })),
+  }),
+  // Each provider bills the company's credit at its own price: the person's own press.
+  tico: false,
+  run: (_ctx, change) => setCloudCluster(change),
+  did: ({ default_provider }) => (default_provider ? 'Default provider changed' : 'Providers changed'),
   target: () => setting('cloud-pool'),
 });
 

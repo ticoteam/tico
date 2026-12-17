@@ -7,7 +7,7 @@ import { Facts } from '@/kit/LabelValue';
 import { Segmented } from '@/kit/Segmented';
 import { Select } from '@/kit/Select';
 import { Line, SwitchLine, Word, act, useAdmin } from './parts';
-import { cloudMachinesQuery, type CloudPool, type CloudPoolBase } from './queries';
+import { cloudMachinesQuery, type CloudCluster, type CloudPool, type CloudPoolBase } from './queries';
 
 const STATES: Record<string, string> = {
   running: 'Running',
@@ -19,6 +19,27 @@ const STATES: Record<string, string> = {
   failed: 'Failed',
   deleted: 'Being made again',
 };
+
+const PROVIDERS: Record<string, string> = { boat: 'Boat', agent37: 'Agent37', aws: 'AWS' };
+const RUNTIMES: Record<string, string> = { vm: 'VM', gvisor: 'gVisor' };
+
+function runtimeLabel(provider: string, runtime: string): string {
+  return provider === 'aws' && runtime === 'vm' ? 'EC2' : (RUNTIMES[runtime] ?? runtime);
+}
+
+/** A row's name with where it runs beside it: "Base 1", "Boat · VM". */
+function RowName({ title, provider, runtime }: { title: string; provider?: string; runtime?: string }) {
+  return (
+    <span className="cpool-name">
+      <span className="row-title">{title}</span>
+      {provider && (
+        <span className="row-sub">
+          {[PROVIDERS[provider] ?? provider, runtime && runtimeLabel(provider, runtime)].filter(Boolean).join(' · ')}
+        </span>
+      )}
+    </span>
+  );
+}
 
 const plural = (n: number, word: string) => `${n} ${n === 1 ? word : `${word}s`}`;
 
@@ -52,7 +73,7 @@ function BaseRow({ b, selected }: { b: CloudPoolBase; selected: boolean }) {
   const cls = `row g-cpool-base${quiet ? ' is-quiet' : ''}${selected ? ' is-selected' : ''}`;
   const content = (
     <>
-      <span className="row-title">{baseTitle(b)}</span>
+      <RowName title={baseTitle(b)} provider={b.provider} runtime={b.runtime} />
       <span className={b.state === 'running' ? 'row-cell cpool-live' : 'row-cell'}>{stateLabel}</span>
       <span className={warn ? 'cpool-disk is-warn' : 'cpool-disk'}>
         {hasDisk && !b.problem && (
@@ -87,22 +108,124 @@ function BaseRow({ b, selected }: { b: CloudPoolBase; selected: boolean }) {
   );
 }
 
-/** Compact Settings disclosure inside the Tico Cloud card. Owners and admins change scaling & idle behavior. */
-function PoolSettings({ pool }: { pool: CloudPool }) {
-  const admin = useAdmin();
-  const [open, setOpen] = useState(false);
-  const body = useId();
+/** Sandboxes hold one agent each, so they are one counted row, not a row each. */
+function SandboxRow({ sandboxes: s }: { sandboxes: NonNullable<CloudCluster['sandboxes']> }) {
+  return (
+    <div className={s.awake ? 'row g-cpool-base' : 'row g-cpool-base is-quiet'} data-target="cloud-sandboxes">
+      <RowName title="Sandboxes" provider={s.provider} runtime={s.runtime} />
+      <span className="row-cell" />
+      <span className="cpool-disk">
+        <span className="cpool-disk-text">{`${s.awake} awake / ${s.asleep} asleep`}</span>
+      </span>
+      <span className="row-fig">{plural(s.total, 'bot')}</span>
+      <span />
+    </div>
+  );
+}
+
+/** The providers a company can choose among: what HQ offers, and one still enabled after HQ withdrew it, to turn off. */
+const choosable = (cluster: CloudCluster | null | undefined) => (cluster?.providers ?? []).filter((p) => p.available || p.enabled);
+
+/** The default provider and a switch for each one besides Boat, which is always on (overflow runs there). The server
+    refuses to disable a provider still in use as the default or for heavy work, so its switch says which and is off limits. */
+function ClusterLines({ cluster }: { cluster: CloudCluster }) {
+  const providers = choosable(cluster);
+  return (
+    <>
+      <Line label="Default provider">
+        <Select
+          label="Default provider"
+          labelHidden
+          look="quiet"
+          value={cluster.default_provider}
+          options={providers.filter((p) => p.enabled).map((p) => ({ value: p.id, label: p.label }))}
+          onValueChange={(id) => void act('settings.setCloudCluster', { default_provider: id })}
+        />
+      </Line>
+      {providers.map((p) => {
+        if (p.id === 'boat') return null;
+        const use =
+          p.id === cluster.default_provider ? 'Default' : p.id === cluster.routing.docker_or_heavy_provider ? 'Runs heavy work' : '';
+        return (
+          <SwitchLine
+            key={p.id}
+            label={p.label}
+            checked={p.enabled}
+            disabled={p.enabled && !!use}
+            detail={(p.enabled && use) || runtimeLabel(p.id, p.runtime)}
+            onChange={(enabled) => void act('settings.setCloudCluster', { providers: { [p.id]: { enabled } } })}
+          />
+        );
+      })}
+    </>
+  );
+}
+
+function poolSummary(pool: CloudPool): string {
+  const mode = pool.mode === 'auto' ? `Automatic · min ${pool.min}` : `Fixed · ${pool.count}`;
+  return pool.always_on ? `${mode} · Always on` : mode;
+}
+
+function PoolLines({ pool }: { pool: CloudPool }) {
   const shown = pool.mode === 'auto' ? pool.min : pool.count;
   const top = Math.max(pool.max, shown, 1);
   const counts = Array.from({ length: top }, (_, i) => ({ value: String(i + 1), label: String(i + 1) }));
-  const modeSummary = pool.mode === 'auto' ? `Automatic · min ${pool.min}` : `Fixed · ${pool.count}`;
-  const summary = pool.always_on ? `${modeSummary} · Always on` : modeSummary;
   const save = (mode: CloudPool['mode'], count: number) => void act('settings.setCloudBases', { mode, count });
   const pauseMinutes = pool.pause_minutes ?? 30;
+  return (
+    <>
+      <Line label="Scaling">
+        <Segmented
+          label="Scaling"
+          options={MODES}
+          value={pool.mode}
+          onValueChange={(mode) => save(mode, mode === 'auto' ? pool.min : pool.count)}
+        />
+        <span className="row-sub">
+          {pool.mode === 'auto' ? 'Scales Bases & overflow automatically' : 'Fixed Base count'}
+        </span>
+      </Line>
+      <Line label={pool.mode === 'auto' ? 'Min Bases' : 'Bases'}>
+        <Select
+          label={pool.mode === 'auto' ? 'Min Bases' : 'Bases'}
+          labelHidden
+          look="quiet"
+          value={String(shown)}
+          options={counts}
+          onValueChange={(n) => save(pool.mode, Number(n))}
+        />
+        <span className="row-sub">Max {pool.max} on plan</span>
+      </Line>
+      <SwitchLine
+        label="Always on"
+        checked={!!pool.always_on}
+        detail={pool.always_on ? '24/7 awake' : `Pauses after ${pauseMinutes}m idle`}
+        onChange={(on) => void act('settings.setCloudAlwaysOn', { on })}
+      />
+      {pool.last_change && (
+        <Line label="Last change">
+          <span>
+            {pool.last_change.summary} · <Ago at={new Date(pool.last_change.at * 1000)} />
+          </span>
+        </Line>
+      )}
+    </>
+  );
+}
+
+/** Compact Settings disclosure inside the Tico Cloud card: where machines are made, once there is a choice, then scaling
+    and idle behavior. Owners and admins change them; others read the summary. */
+function CardSettings({ pool, cluster }: { pool?: CloudPool | null; cluster?: CloudCluster | null }) {
+  const admin = useAdmin();
+  const [open, setOpen] = useState(false);
+  const body = useId();
+  const multi = cluster && choosable(cluster).length > 1 ? cluster : null;
+  if (!pool && !multi) return null;
+  const summary = [multi && `Default: ${PROVIDERS[multi.default_provider]}`, pool && poolSummary(pool)].filter(Boolean).join(' · ');
   if (!admin) {
     return (
       <div className="cpool-foot is-readonly">
-        <span className="row-sub">Scaling</span>
+        <span className="row-sub">{multi ? 'Settings' : 'Scaling'}</span>
         <span className="row-sub">{summary}</span>
       </div>
     );
@@ -119,41 +242,8 @@ function PoolSettings({ pool }: { pool: CloudPool }) {
       {open && (
         <div id={body} className="cpool-settings-body">
           <Facts label="Settings">
-            <Line label="Scaling">
-              <Segmented
-                label="Scaling"
-                options={MODES}
-                value={pool.mode}
-                onValueChange={(mode) => save(mode, mode === 'auto' ? pool.min : pool.count)}
-              />
-              <span className="row-sub">
-                {pool.mode === 'auto' ? 'Scales Bases & overflow automatically' : 'Fixed Base count'}
-              </span>
-            </Line>
-            <Line label={pool.mode === 'auto' ? 'Min Bases' : 'Bases'}>
-              <Select
-                label={pool.mode === 'auto' ? 'Min Bases' : 'Bases'}
-                labelHidden
-                look="quiet"
-                value={String(shown)}
-                options={counts}
-                onValueChange={(n) => save(pool.mode, Number(n))}
-              />
-              <span className="row-sub">Max {pool.max} on plan</span>
-            </Line>
-            <SwitchLine
-              label="Always on"
-              checked={!!pool.always_on}
-              detail={pool.always_on ? '24/7 awake' : `Pauses after ${pauseMinutes}m idle`}
-              onChange={(on) => void act('settings.setCloudAlwaysOn', { on })}
-            />
-            {pool.last_change && (
-              <Line label="Last change">
-                <span>
-                  {pool.last_change.summary} · <Ago at={new Date(pool.last_change.at * 1000)} />
-                </span>
-              </Line>
-            )}
+            {multi && <ClusterLines cluster={multi} />}
+            {pool && <PoolLines pool={pool} />}
           </Facts>
         </div>
       )}
@@ -163,32 +253,35 @@ function PoolSettings({ pool }: { pool: CloudPool }) {
 
 /**
  * Settings > Computers' Tico Cloud cluster card: always open above "Your computers" with minimal chrome.
- * Shows health, working count, each Base (state, disk bar, bots), active overflow machines only while running,
- * and a compact Settings disclosure. Hidden completely off Tico Cloud (`offered: false`) or before the first Base.
+ * Shows health, working count, each Base (provider, state, disk bar, bots), active overflow machines only while running,
+ * the sandboxes as one row, and a compact Settings disclosure. Hidden completely off Tico Cloud (`offered: false`) or
+ * before the first Base or sandbox.
  */
 export function CloudPoolSummary({ open }: { open?: string }) {
   const { data } = useQuery({ ...cloudMachinesQuery, retry: false });
   const pool = data?.offered ? data.shared?.pool : null;
-  if (!pool) return null;
+  const cluster = data?.offered ? data.cluster : null;
+  const sandboxes = cluster?.sandboxes?.total ? cluster.sandboxes : null;
+  if (!pool && !sandboxes) return null;
   return (
     <section className="cpool-card" aria-label="Tico Cloud" data-target="setting:cloud-pool">
       <div className="cpool-head">
         <span className="cpool-title">
           <span className="row-title">Tico Cloud</span>
-          <span className="row-sub">{pool.working_bots} working</span>
+          {pool && <span className="row-sub">{pool.working_bots} working</span>}
         </span>
-        {pool.health === 'healthy' ? <Word fine>Healthy</Word> : <Word>{pool.problem || 'Needs a look'}</Word>}
+        {pool && (pool.health === 'healthy' ? <Word fine>Healthy</Word> : <Word>{pool.problem || 'Needs a look'}</Word>)}
       </div>
       <div className="cpool-list">
-        {pool.bases.map((b) => (
+        {pool?.bases.map((b) => (
           <BaseRow key={b.key} b={b} selected={isSelected(open, b.runner_id)} />
         ))}
-        {pool.overflow.map((o) => {
+        {pool?.overflow.map((o) => {
           const selected = isSelected(open, o.runner_id);
           const cls = `row g-cpool-base${selected ? ' is-selected' : ''}`;
           const content = (
             <>
-              <span className="row-title">{o.label}</span>
+              <RowName title={o.label} provider={o.provider} runtime={o.runtime} />
               <span className="row-cell cpool-live">Overflow</span>
               <span className="cpool-disk">Temporary burst</span>
               <span className="row-fig">{o.guests} visiting</span>
@@ -215,8 +308,9 @@ export function CloudPoolSummary({ open }: { open?: string }) {
             </Link>
           );
         })}
+        {sandboxes && <SandboxRow sandboxes={sandboxes} />}
       </div>
-      <PoolSettings pool={pool} />
+      <CardSettings pool={pool} cluster={cluster} />
     </section>
   );
 }
