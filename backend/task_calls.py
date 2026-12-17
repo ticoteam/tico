@@ -8,7 +8,8 @@ Who may act:
 - Every call: the actor is on the roster and may read the task (a private task reads as "not found" to anyone else).
 - A call that works the task (done, move, close, reassign, ask, snooze, try again): the actor can work it, the same
   rule a field edit uses, plus the pipeline's manager and owner. `mover` is the caller saying a person may move any
-  task (the company's owner; a route knows). A direct teammate can also move a company task they can read.
+  task (the company's owner; a route knows). A direct teammate can also move a company task they can read, and so can
+  a bot a person put on it in a role; neither finishes, closes or reopens it.
 - An answer: whoever the engine says the requirement is asked of, so a bot or a person named on an OK answers it
   without being on the task.
 - Giving an ask away or sending it back with a note: who it waits on, whoever asked it, or someone who can work the
@@ -300,7 +301,7 @@ def task_move(
     row = _open(conn, actor, task_id, mover, work=False)
     if not can_work(conn, actor, row, mover):
         # Stage collaboration does not grant authority to finish, close or reopen someone else's task.
-        if not H.company_task_collaborator(actor, row) or row["status"] != "open":
+        if not H.company_task_stage_mover(conn, actor, row) or row["status"] != "open":
             _may_work(conn, actor, row, mover)
         current = E.task(conn, task_id)
         if current is None or E.move_target(conn, actor, current, to)[1] in (DONE, CLOSED):

@@ -45,6 +45,8 @@ architecture) and C (the screens).
 ### Settled
 
 - Direct teammates can edit fields, change plain labels, and move readable company tasks between stages.
+- A bot a person put on a non-private company task in a role (its developer, its QA) moves it between stages too,
+  held to what each stage needs like any bot. It never marks it done, closes it or reopens it.
 - Roadmap publication and its public text require existing task edit authority.
 - A push past needs a reason and is recorded with its actor and unmet requirements. A direct Owner or Admin can push
   past any stage requirement.
