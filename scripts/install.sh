@@ -143,10 +143,21 @@ as_root() {
   if [ "$(id -u)" = 0 ] || [ -n "$MAC" ]; then "$@"; else sudo "$@"; fi
 }
 
-# The compose command a person types afterwards: where as_root uses sudo, .env is root's and private (0600), so compose
-# without sudo stops at "open .env: permission denied".
-DC_HINT="docker compose"
-if [ "$(id -u)" != 0 ] && [ -z "$MAC" ]; then DC_HINT="sudo docker compose"; fi
+# The docker command a person types afterwards: where as_root uses sudo, .env is root's and private (0600), so compose
+# without sudo stops at "open .env: permission denied", and the credentials Docker pulls with are root's.
+DOCKER_HINT=docker
+if [ "$(id -u)" != 0 ] && [ -z "$MAC" ]; then DOCKER_HINT="sudo docker"; fi
+DC_HINT="$DOCKER_HINT compose"
+
+# The run's temporary files, removed however it ends; fetch_bundle sets the trap again, for a subshell that downloads.
+work=
+pull_out=
+cleanup() {
+  [ -z "$work" ] || rm -rf "$work"
+  [ -z "$pull_out" ] || rm -f "$pull_out"
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM
 
 # Whether the install was started with any argument at all: the setup question is only for a bare `sh install.sh`.
 ARGC=$#
@@ -274,8 +285,8 @@ fi
 if [ -n "$LOCAL" ] && [ -n "$RUNNER_URL" ]; then
   printf '%s' "$RUNNER_URL" | grep -Eq '^http://(127\.0\.0\.1|localhost|\[::1\])(:[0-9]+)?$' || die 2 "--local --url needs a loopback address such as http://localhost:8765."
 fi
-# The directory reaches commands and the hints printed for a person to paste, always in double quotes, so a space is
-# fine and anything a shell reads inside double quotes (quotes, $, backticks, backslashes) or a line break is not.
+# The directory reaches commands and the hints printed for a person to paste, always in double quotes, so anything a
+# shell reads inside double quotes (quotes, $, backticks, backslashes) or a line break is refused.
 dir_ok=
 case $DIR in
   /*[ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789]*) dir_ok=1 ;;
@@ -284,6 +295,13 @@ case $DIR in
   *[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._/\ -]*) dir_ok= ;;
 esac
 [ -n "$dir_ok" ] || die 2 "--dir must be an absolute path made of letters, digits, spaces and . _ - /"
+# A space only with --local (--recommended too) or --runner, which never run the setup wizard: the wizard puts the
+# directory into shell commands unquoted (setup/contract.py REMOTE_DIR). No folder name starts or ends with one.
+case $DIR in
+  *" "*)
+    [ -n "$LOCAL$RUNNER" ] || die 2 "--dir may contain spaces only with --local, --recommended or --runner."
+    case $DIR in *" "|*" /"*|*"/ "*) die 2 "--dir may not have a folder name that starts or ends with a space." ;; esac ;;
+esac
 
 # ---------------------------------------------------------------------------------------------- preflight
 
@@ -466,7 +484,7 @@ fetch_bundle() {
   step "Downloading Tico $VERSION"
   need_tool curl curl
   work=$(mktemp -d)
-  trap 'rm -rf "$work"' EXIT
+  trap cleanup EXIT
   SUPPORT_ASKED=$work/support-asked
   TICO_SUPPORT_ASKED=$SUPPORT_ASKED
   export TICO_SUPPORT_ASKED
@@ -517,13 +535,14 @@ compose_up() {
   if ! ( cd "$DIR" && "$@" pull --quiet ) >"$pull_out" 2>&1; then
     cat "$pull_out" >&2
     hint=
-    if grep -Eqi 'denied|unauthorized' "$pull_out"; then
-      hint=" The images are public; a stale ghcr.io login may be in your Docker credentials. Run 'docker logout ghcr.io' and try again."
+    # The registry's refusal, not a local "permission denied" (the Docker socket, a file).
+    if grep -Ei 'denied|unauthorized' "$pull_out" | grep -vqi 'permission denied'; then
+      hint=" The images are public; a stale ghcr.io login may be in your Docker credentials. Run '$DOCKER_HINT logout ghcr.io' and try again."
     fi
-    rm -f "$pull_out"
+    rm -f "$pull_out"; pull_out=
     die 6 "Could not download the Tico images.$hint"
   fi
-  rm -f "$pull_out"
+  rm -f "$pull_out"; pull_out=
   ( cd "$DIR" && "$@" up -d ) || die 6 "docker compose up failed in $DIR. See why: cd \"$DIR\" && $logs_hint logs"
 }
 

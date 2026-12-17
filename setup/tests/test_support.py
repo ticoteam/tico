@@ -128,6 +128,22 @@ def test_the_install_folder_is_named_before_redaction_so_its_digits_are_not_a_se
     )
 
 
+def test_the_install_folder_matches_only_a_whole_path_and_keeps_a_secret_field_whole(monkeypatch, tmp_path):
+    monkeypatch.setenv("TICO_INSTALL_DIR", "/tmp")
+    assert support.scrub("in /tmp/x and /var/tmp/y") == "in [install dir]/x and /var/tmp/y"
+    monkeypatch.setenv("TICO_INSTALL_DIR", "/a")
+    assert support.scrub("see https://example.com/a/b") == "see https://[host]/a/b"
+    # The folder in a secret field's value must not end the value early and let the rest out.
+    monkeypatch.setenv("TICO_INSTALL_DIR", "/opt/tico")
+    assert support.scrub("api_key=foo /opt/tico bar=secret") == "api_key=[redacted]"
+    # A folder reached through a link is named by its real path too.
+    real = tmp_path / "real"
+    real.mkdir()
+    (tmp_path / "link").symlink_to(real)
+    monkeypatch.setenv("TICO_INSTALL_DIR", str(tmp_path / "link"))
+    assert support.scrub(f"{real.resolve()}/x and {tmp_path / 'link'}/y") == "[install dir]/x and [install dir]/y"
+
+
 @pytest.mark.parametrize("answer", ["", "n", "no"])
 def test_anything_but_yes_sends_nothing(tty, answer):
     io, post = AnswerIO([answer]), Post()

@@ -273,14 +273,17 @@ def on_a_terminal(script: str, env: dict) -> str:
     if pid == 0:
         os.execve("/bin/sh", ["sh", "-c", script], env)
     out = b""
-    while True:
-        try:
-            chunk = os.read(fd, 4096)
-        except OSError:
-            break
-        if not chunk:
-            break
-        out += chunk
+    try:
+        while True:
+            try:
+                chunk = os.read(fd, 4096)
+            except OSError:
+                break
+            if not chunk:
+                break
+            out += chunk
+    finally:
+        os.close(fd)
     os.waitpid(pid, 0)
     return out.decode(errors="replace")
 
@@ -331,21 +334,40 @@ def stack(box):  # noqa: F811
 LOCAL = ("--local", "--owner-email", "ana@acme.example", "--yes")
 
 
+def as_user(box, system: str, uid: str) -> None:
+    """The install runs on `system` as user `uid`, with a sudo that runs the command as it is, past its own options."""
+    stubs = box["stubs"]
+    (stubs / "id").write_text(f'#!/bin/sh\nif [ "$1" = -u ]; then echo {uid}; else exec /usr/bin/id "$@"; fi\n')
+    (stubs / "uname").write_text(
+        f'#!/bin/sh\ncase "$1" in -s) echo {system};; -m) echo x86_64;; *) exec /usr/bin/uname "$@";; esac\n'
+    )
+    (stubs / "sudo").write_text('#!/bin/sh\nwhile case "$1" in -*) true;; *) false;; esac; do shift; done\nexec "$@"\n')
+    (stubs / "sudo").chmod(0o755)
+
+
 def test_a_refused_pull_says_to_log_out_of_ghcr_and_only_a_failed_start_points_at_the_logs(stack):
     r = install(stack, *LOCAL, STUB_PULL="Error response from daemon: Head ghcr.io/ticoteam/tico: denied: denied")
     assert r.returncode == 6, r.stdout + r.stderr
     assert "Could not download the Tico images." in r.stderr and "denied: denied" in r.stderr
     assert "docker logout ghcr.io" in r.stderr and "logs" not in r.stderr
     assert " up -d" not in stack["log"].read_text()
-    r = install(stack, *LOCAL, STUB_PULL="dial tcp: lookup ghcr.io: no such host")
-    assert r.returncode == 6 and "Could not download the Tico images." in r.stderr
-    assert "docker logout" not in r.stderr and "logs" not in r.stderr
+    for other in (
+        "dial tcp: lookup ghcr.io: no such host",
+        "permission denied while trying to connect to the Docker daemon socket at unix:///var/run/docker.sock",
+    ):
+        r = install(stack, *LOCAL, STUB_PULL=other)
+        assert r.returncode == 6 and "Could not download the Tico images." in r.stderr
+        assert "docker logout" not in r.stderr and "logs" not in r.stderr
     r = install(stack, *LOCAL, STUB_UP_FAIL="1")
     assert r.returncode == 6 and f'cd "{stack["dir"]}" && docker compose logs' in r.stderr, r.stderr
     assert "Could not download" not in r.stderr
+    # Without root on Linux the pull ran with root's Docker credentials, so the logout is root's too.
+    as_user(stack, "Linux", "1000")
+    r = install(stack, *LOCAL, STUB_PULL="Error response from daemon: unauthorized: authentication required")
+    assert r.returncode == 6 and "Run 'sudo docker logout ghcr.io'" in r.stderr, r.stderr
 
 
-def test_a_dir_with_a_space_installs_upgrades_and_is_quoted_in_hints_and_shell_text_is_refused(stack):
+def test_a_dir_with_a_space_installs_locally_is_quoted_and_refused_for_the_wizard_and_shell_text(stack):
     folder = stack["tmp"] / "Application Support" / "tico"
     r = install(stack, *LOCAL, "--dir", str(folder))
     assert r.returncode == 0, r.stdout + r.stderr
@@ -354,7 +376,7 @@ def test_a_dir_with_a_space_installs_upgrades_and_is_quoted_in_hints_and_shell_t
     env = folder / ".env"
     env.write_text(env.read_text().replace("TICO_TAG=v0.6.452", "TICO_TAG=v0.6.451"))
     before = env.read_text()
-    r = install(stack, "--dir", str(folder), "--yes")
+    r = install(stack, "--local", "--dir", str(folder), "--yes")
     assert r.returncode == 0, r.stdout + r.stderr
     assert env.read_text() == before.replace("TICO_TAG=v0.6.451\n", "") + "TICO_TAG=v0.6.452\n"
     for bad in (
@@ -370,20 +392,19 @@ def test_a_dir_with_a_space_installs_upgrades_and_is_quoted_in_hints_and_shell_t
     ):
         r = install(stack, *LOCAL, "--dir", bad)
         assert r.returncode == 2 and "--dir must be an absolute path" in r.stderr, (bad, r.stderr)
+    # The wizard puts the directory in shell commands unquoted, so a team install takes no space at all.
+    r = install(stack, "--dir", "/opt/My Tico", "--yes")
+    assert r.returncode == 2 and "spaces only with --local" in r.stderr, r.stderr
+    for edge in ("/tmp/tico ", "/tmp/ tico", "/tmp/My /tico"):
+        r = install(stack, *LOCAL, "--dir", edge)
+        assert r.returncode == 2 and "starts or ends with a space" in r.stderr, (edge, r.stderr)
 
 
 @pytest.mark.parametrize(
     "system, uid, sudo", [("Linux", "1000", True), ("Linux", "0", False), ("Darwin", "1000", False)]
 )
 def test_the_printed_compose_commands_use_sudo_where_env_is_roots(stack, system, uid, sudo):
-    stubs = stack["stubs"]
-    (stubs / "id").write_text(f'#!/bin/sh\nif [ "$1" = -u ]; then echo {uid}; else exec /usr/bin/id "$@"; fi\n')
-    (stubs / "uname").write_text(
-        f'#!/bin/sh\ncase "$1" in -s) echo {system};; -m) echo x86_64;; *) exec /usr/bin/uname "$@";; esac\n'
-    )
-    # A sudo that runs the command as it is, past its own options.
-    (stubs / "sudo").write_text('#!/bin/sh\nwhile case "$1" in -*) true;; *) false;; esac; do shift; done\nexec "$@"\n')
-    (stubs / "sudo").chmod(0o755)
+    as_user(stack, system, uid)
     r = install(stack, *LOCAL)
     assert r.returncode == 0, r.stdout + r.stderr
     hint = f'Recover the sign-in token: cd "{stack["dir"]}" && {"sudo " if sudo else ""}docker compose exec server cat'
