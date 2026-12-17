@@ -2,7 +2,7 @@
 that person's Assistant room is claimed with the person's rights too: before, the claim was checked as the Assistant bot
 and refused (403) on every retry, so the chat stopped answering (TIDY, Nov 18). The claim's history is built as the run
 reads (rooms.run_scope), so its check and its idempotent replay read the same way: a message the person sent with their
-personal token or in a sub-thread of their room, and a turn woken by anyone else there (HotMic, v0.6.451)."""
+personal token or in a sub-thread of their room, and a turn woken by anyone else there (a customer, v0.6.451)."""
 
 import json
 
@@ -80,7 +80,7 @@ def test_next_assistant_turn_is_claimed_after_a_reply_links_a_task_only_the_pers
 
 
 def test_a_message_sent_with_the_persons_token_is_claimed_and_replayed(api):
-    """The HotMic stop: `tico assistant send` writes refs.via "token", and every claim retry was refused."""
+    """A customer's stop: `tico assistant send` writes refs.via "token", and every claim retry was refused."""
     machine, _, _ = linked(api)
     say(api, "Does anything need fixing?", token_identity(api))
     claimed = claimed_twice(api, machine)
