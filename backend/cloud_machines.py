@@ -584,8 +584,11 @@ def runner_release():
     return release if RELEASE_RE.fullmatch(release) else ""
 
 
-MACHINE_COLUMNS = "m.*,coalesce(l.managed,0) AS burst_managed,l.launch_at AS burst_launch_at"
-MACHINE_FROM = "FROM cloud_machines m LEFT JOIN burst_launches l ON l.bot=m.bot"
+MACHINE_COLUMNS = "m.*,coalesce(l.managed,0) AS burst_managed,l.launch_at AS burst_launch_at,cp.provider,cp.runtime"
+MACHINE_FROM = (
+    "FROM cloud_machines m LEFT JOIN burst_launches l ON l.bot=m.bot "
+    "LEFT JOIN cloud_machine_providers cp ON cp.bot=m.bot"
+)
 MACHINE_SQL = f"SELECT {MACHINE_COLUMNS} {MACHINE_FROM}"
 ROW_SQL = MACHINE_SQL + " WHERE m.bot=?"
 DELETING_SQL = "SELECT 1 FROM cloud_machine_deletions WHERE machine_id=?"
@@ -730,7 +733,8 @@ def max_bases(c, caps=None):
     own = sum(
         cpus(r)
         for r in c.execute(
-            "SELECT size,machine_size,provider FROM cloud_machines WHERE mode='cloud' AND placement='own' AND bot NOT GLOB '_*'"
+            "SELECT size,machine_size,provider FROM cloud_machines LEFT JOIN cloud_machine_providers USING(bot) "
+            "WHERE mode='cloud' AND placement='own' AND bot NOT GLOB '_*'"
         )
     )
     per_base = max(BASE_CPU, cpus(row(c, SHARED)))
@@ -1106,12 +1110,25 @@ def _save_burst_launch(c, key, **fields):
     )
 
 
+def _save_provider(c, key, **fields):
+    """Machine `key`'s provider and runtime; a row of neither goes, since no row is the company's default."""
+    columns = ",".join(fields)
+    c.execute(
+        f"INSERT INTO cloud_machine_providers(bot,{columns}) SELECT bot,{','.join('?' for _ in fields)} "
+        "FROM cloud_machines WHERE bot=? "
+        f"ON CONFLICT(bot) DO UPDATE SET {','.join(f'{column}=excluded.{column}' for column in fields)}",
+        (*fields.values(), key),
+    )
+    c.execute("DELETE FROM cloud_machine_providers WHERE bot=? AND provider IS NULL AND runtime IS NULL", (key,))
+
+
 def save(c, key, **fields):
     burst = {
         column: fields.pop(field)
         for field, column in (("burst_managed", "managed"), ("burst_launch_at", "launch_at"))
         if field in fields
     }
+    placed_on = {field: fields.pop(field) for field in ("provider", "runtime") if field in fields}
     fields["updated_at"] = H.now()
     if "start_asked_at" in fields and fields["start_asked_at"] is None:
         fields["start_asked_size"] = None
@@ -1124,6 +1141,8 @@ def save(c, key, **fields):
     )
     if burst:
         _save_burst_launch(c, key, **burst)
+    if placed_on:
+        _save_provider(c, key, **placed_on)
     if before is not None and any(fields[k] != before[i] for i, k in enumerate(shown)):
         _status_moved(c, key)
 
@@ -1571,7 +1590,7 @@ def others_cpu(c, key):
         else max(cpus_of(by, r, "machine_size"), cpus_of(by, r, "size"))
         for r in c.execute(
             "SELECT size,machine_size,provider,CASE WHEN start_asked_at>? THEN start_asked_size END AS reserved_size "
-            "FROM cloud_machines WHERE bot<>? "
+            "FROM cloud_machines LEFT JOIN cloud_machine_providers USING(bot) WHERE bot<>? "
             "AND (state IN ('starting','running') OR create_asked_at IS NOT NULL OR start_asked_at>?)",
             (cutoff, key, cutoff),
         )

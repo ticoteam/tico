@@ -134,6 +134,7 @@ EMPTY = (
     "compute_pools",
     "cloud_machines",
     "burst_launches",
+    "cloud_machine_providers",
     "cloud_machine_codes",
     "agent_pairings",
     "bot_sessions",

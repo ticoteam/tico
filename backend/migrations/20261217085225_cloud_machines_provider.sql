@@ -1,5 +1,8 @@
--- `cloud_machines.provider` and `runtime`: the compute provider (boat, agent37, aws) and runtime (vm, gvisor) of a
--- machine. NULL is the company's cluster default (cloud_machines_cluster), and Boat for a machine made before it, so
--- every existing row keeps its machine with no backfill.
-ALTER TABLE cloud_machines ADD COLUMN provider TEXT;
-ALTER TABLE cloud_machines ADD COLUMN runtime TEXT;
+-- The compute provider (boat, agent37, aws) and runtime (vm, gvisor) of a cloud machine (cloud_machines_cluster). No row
+-- is the company's cluster default, and Boat for a machine made before it, so nothing is backfilled. A table of its own:
+-- another pending migration also adds a column to cloud_machines, and the order of two would show in its schema.
+CREATE TABLE IF NOT EXISTS cloud_machine_providers (
+    bot TEXT PRIMARY KEY REFERENCES cloud_machines(bot) ON DELETE CASCADE,
+    provider TEXT,
+    runtime TEXT
+);
