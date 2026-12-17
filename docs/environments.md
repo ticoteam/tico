@@ -415,3 +415,29 @@ rejected"** is the runner's view: the `url` in `runner.json` is wrong or unreach
 was revoked in Settings. A **stale heartbeat** over 60 seconds shows the computer as offline in the
 interface. If `status` reports the runner started from a different revision than the checkout, the
 code changed under a running job: `scripts/tico-computer -e <slug> restart`.
+
+
+## Operating commands
+
+`scripts/tico-computer` is the command on a Mac that runs bots (on Linux it does the same with systemd user units, [install.md](install.md#a-linux-checkout-systemd)). `scripts/tico-computer help` prints the full usage; the groups are:
+
+```text
+scripts/tico-computer [-e ENV] install|uninstall|restart|status|doctor|logs|update|open
+scripts/tico-computer env create|list|show|remove ...         the teams on this Mac
+scripts/tico-computer -e ENV enroll --code-file F --label L   register this Mac for one team
+scripts/tico-computer -e ENV profile add|list|login|assign    the subscriptions its bots run on
+scripts/tico-computer -e ENV bot create SLUG --name "Display" [--template T]
+scripts/tico-computer -e ENV server install|uninstall|start|stop|restart|status|logs
+```
+
+`-e ENV` (or `TICO_ENV`) picks a team environment.
+
+`install` links `~/.local/bin/tico-computer` and `~/.local/bin/tico`. `tico` is the teamwork CLI (`tico task list`, `tico --help`); `tico install`, `tico restart` and the other computer commands above still reach `tico-computer` from a person's terminal, with a note, and are refused inside a bot turn.
+
+`scripts/setup-runner.sh [--env <slug>] <enrollment.json> [workspace]` does the venv, the enrollment, the bot service and `doctor` in one go from a file downloaded by **Add computer**, and `scripts/publish-employee.sh --owner <org> --workspace <dir> <slug>...` turns bot folders into private GitHub repositories.
+
+## Your own deployment and live checkouts
+
+A team that runs Tico keeps its humans, bots, policies and connected accounts in its own registry directory (`TICO_REGISTRY_DIR`) and in bot repositories outside this one; this repository is the product. `templates/environment-registry/` shows the shape of the registry.
+
+The live checkout on an owner's Mac is what the runner executes: the launchd jobs run `python -m runner_support` with that directory as the working directory, and the bot job execs the Rust runner built from that tree (rebuilt on restart when `runner-rs/` changed). A pull without a restart leaves the old code running (`scripts/tico-computer status` says so explicitly). Do development in a git worktree, never in the live checkout, and use `scripts/tico-computer update`, which pulls and restarts after waiting for runs in flight.
