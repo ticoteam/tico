@@ -108,7 +108,7 @@ draft with the reason attached; it never silently drops the work.
 **1. Policy (server-held).**
 
 `backend/modules/channels/mail/email_sending.py` resolves company, inbox and bot sending policy for every email send path: **On their own**,
-**Ask first** or **Never**, set in Tico (Settings > Bots > <bot> > Email sending, or the company or inbox sending
+**Ask first** or **Never**, set in Tico (Settings > Agents > <bot> > Email sending, or the company or inbox sending
 policy). Ask first and Replies only are the defaults. Each setting uses the most specific value saved for
 the bot, inbox or company, in that order. Never at any applicable level blocks sends, including ones already OK'd.
 Company and inbox daily caps apply to all sends in their respective scopes. The queue rechecks access and policy immediately before dispatch.
@@ -206,7 +206,7 @@ send after an unconfirmed delivery. See
 - Unit tests for policy and lint with fixture emails, in the server's test suite.
 - Week one: all three bots read and draft only (sending Never). Ana reviews drafts in Gmail and on the tasks. Week
   two, if the drafts are good: Influencer at Ask first, so Ana OKs each send in Tico. A message bot sends on its
-  own only once a person who manages it sets On their own (Settings > Bots > <bot> > Email sending, or
+  own only once a person who manages it sets On their own (Settings > Agents > <bot> > Email sending, or
   `tico email policy --bot <slug>`; docs/mail.md); Ana can also just send the draft herself.
 
 ## Build order (about three working days of bot time)

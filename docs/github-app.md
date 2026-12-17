@@ -426,7 +426,7 @@ either way. Tico makes and uses one only when it is this company's to use:
   (`github_repo_taken`); a repository GitHub made well before the bot existed is treated the same.
   The bot keeps working from its computer. If the repository is this company's after all, tap **Claim**
   on Health's Bot history line (`tico repo claim`, `POST /api/v2/repositories/claim`), or point the
-  bot at it in Settings → Bots (or `manage set-repo`): a person's choice is always used.
+  bot at it in Settings → Agents (or `manage set-repo`): a person's choice is always used.
 - **A bot moved from another server.** A bot recreated here is younger than the repository it had
   there. Create it with `moved_from` (`POST /api/v2/bots`, the old server's address) and its
   repository is this company's from the start, whatever its name (audited as `bot.moved_in`); pause

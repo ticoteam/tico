@@ -22,7 +22,7 @@ session. How to write and tune a bot is in [Creating bots](creating-bots.md).
    `bot.yaml` with `enabled: false`, so `tico bot create` seeds it off; starting the setup (**Set up**, go-live) switches on every
    routine the template declares, except one a person turned off or changed, so nobody approves them separately, and the bot logs it.
 4. **Draft until sending is on.** A bot drafts messages to outsiders until a person who manages it turns mail sending on in Tico
-   (Settings → Bots → <bot> → Email sending: On their own or Ask first). Every send goes through Tico's send queue;
+   (Settings → Agents → <bot> → Email sending: On their own or Ask first). Every send goes through Tico's send queue;
    under Ask first a person approves each one. The bot sends within the requested work and granted Tools.
 5. **Parked until then.** A starter is created `needs_setup`: it answers a human's message and nothing else
    (no routine, task notice, Slack route or bot request wakes it) until its setup playbook ends with `tico bot setup-done`,

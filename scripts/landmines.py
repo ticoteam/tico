@@ -38,7 +38,7 @@ database helper goes into a domain module (backend/hubdb_<domain>.py) that hubdb
 lowers the count. With --base, a function whose name the base's hubdb.py does not have fails too, so deleting one
 function cannot pay for a new one.
 
-Three ratchets hold state races a model checker found (docs/formal-verification.md): an UPDATE of jobs keyed by
+Three ratchets hold state races a model checker found (docs/dev/formal-verification.md): an UPDATE of jobs keyed by
 message_id without attempt_id (read in backend SQL strings and .sql files), HeaderMap .get() of X-Forwarded-For or
 Connection in relay-rs/src/ (they may come as several lines: get_all), and a web/src/live/ timer handle assigned again
 with no clearTimeout of it just before.
@@ -679,7 +679,7 @@ def new_hubdb_defs(root, base):
     ]
 
 
-# Three state races a model checker found (docs/formal-verification.md, formal/), each a one-line shape a reader misses.
+# Three state races a model checker found (docs/dev/formal-verification.md, formal/), each a one-line shape a reader misses.
 #
 # A job row moves from one attempt to the next while the message it answers stays the same, so an UPDATE of jobs keyed
 # by message_id alone also rewrites the job a newer attempt now runs: a late completion of attempt 1 marked attempt 2's

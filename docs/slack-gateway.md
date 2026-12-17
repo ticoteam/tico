@@ -251,7 +251,7 @@ the preview is sent again with the same link as text.
 | `slack_digests` | digest the old hourly pass wrote (read-only; nothing writes it) | |
 
 The owner can read safe columns of Slack outbound actions through internal guarded views backing `GET /api/v2/history`. See
-[Guarded SQL views](hub-sql.md).
+[Guarded SQL views](dev/hub-sql.md).
 
 ## Running it
 

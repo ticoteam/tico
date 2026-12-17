@@ -87,7 +87,7 @@ anyone. It removes only what nothing can still need, in this order, and stops on
    `tasks/` whose every worktree link is a finished task's and a bot's. A folder is left whole when Tico lists no
    worktree for it, when any of its tasks is open, when a person owns one of its worktrees, when a cleanup there was
    refused or given up on, when any turn on one of its tasks runs (a subtask's turn in its parent's session or a
-   reviewer's included), or when its bots' locks or a `hub worktree` step on it are busy. Inside a git checkout, a
+   reviewer's included), or when its bots' locks or a `tico task worktree` step on it are busy. Inside a git checkout, a
    folder goes only when Git tracks nothing in it and shows no change in it, and the checkout has no uncommitted or
    unpushed work and no ignored files outside build folders.
 3. On Linux: top-level entries of the temp folder untouched for 4 hours when below the low mark (24 hours in the daily

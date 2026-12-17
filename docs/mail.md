@@ -363,7 +363,7 @@ appointments.
 `tico calendar add` accepts any attendee address by default. Set `TICO_BLOCK_EXTERNAL_INVITES=1` to allow only roster
 attendees; this opt-in rule also applies to `tico calendar schedule`.
 In Docker, set it in the server install's `.env` and run `docker compose up -d`.
-**Settings > General > Health > Details** shows an **Outside calendar invites** check that says whether this calendar Tool setting is active.
+**Settings > Status > Health > Details** shows an **Outside calendar invites** check that says whether this calendar Tool setting is active.
 
 `tico calendar free` offers times within the working hours of everyone named, treating every calendar they can see as
 busy; paste its times into a draft as options. A hold is `tico calendar add` with no `--who` and `--no-meet`.
@@ -496,7 +496,7 @@ calendar off, whichever credential it holds (the Workspace key or a person's gra
 send, so Send mail on allows one, and Tico's own markers on the thread (`hub/drafted`, `hub/handled/<bot>`) go with the
 draft or send they record. With Send mail off no bot sends mail, whatever
 its own sending policy says (and no approval lifts it), and an automation's send becomes a draft. With it on, each
-bot's sending policy decides (Settings > Bots > <bot> > Email sending; see [Turning sending on](#turning-sending-on)).
+bot's sending policy decides (Settings > Agents > <bot> > Email sending; see [Turning sending on](#turning-sending-on)).
 These settings apply to everyone who acts through Tico: bots, automations, calendar bookings, people and the
 Assistant. An admin who wants Tico to send turns Send mail on. The server checks them, and the caller's level, on
 every call; an automation's mail action is checked against the automation owner's level. Change calendar needs
@@ -603,7 +603,7 @@ A canceled consent reads as "not approved", and a problem with Tico's own Google
 
 Reconnect and revoke:
 - If the person removes Tico at myaccount.google.com/permissions, changes their password, or the admin blocks the app
-  later, the next check fails and Settings > General > Health > Details says to reconnect (or names the admin policy). Tico never falls back
+  later, the next check fails and Settings > Status > Health > Details says to reconnect (or names the admin policy). Tico never falls back
   to a service account for that mailbox. **Connect Google** again replaces the grant.
 - **Disconnect** in Library > Tools > Email deletes the grant from the server at once and revokes it at Google. If
   Google cannot be reached, Settings says so and points to myaccount.google.com/permissions to remove Tico there.
@@ -642,7 +642,7 @@ or disconnected is not kept, and the grant connected before stays until a new co
 mailbox goes out from the server's own send queue, as Whole Workspace mail does.
 
 Grants still end for Google's other reasons: the person removes the app or changes their password, six months without
-use, a newer grant past Google's per-account limit, or an admin's policy. Settings > General > Health > Details then says to reconnect.
+use, a newer grant past Google's per-account limit, or an admin's policy. Settings > Status > Health > Details then says to reconnect.
 
 Neither way of supplying the app gets past a Workspace's own controls. An administrator who blocks third-party apps, or
 who marks Gmail or Calendar as restricted, blocks an unverified or untrusted app; Tico names that block as the admin's.

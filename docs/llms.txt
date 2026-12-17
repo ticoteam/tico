@@ -1,0 +1,133 @@
+# Tico
+
+> Tico is an open-source operating system for a team of humans and bots (Apache-2.0). A small server holds the team's
+> tasks, threads, docs and settings; computers run the bots with the team's own model subscriptions. These are the
+> canonical docs, one Markdown file each; links are relative to this directory.
+
+An agent setting Tico up for someone should start with the setup brief at https://tico.dev/agent.md. An agent working
+in a running Tico uses the `tico` CLI ([cli.md](cli.md)) or the MCP tools ([connect-an-agent.md](connect-an-agent.md)).
+[README.md](README.md) is the same index for people, by role.
+
+## Getting started
+
+- [Install Tico](install.md): install the server locally or for a team, add computers, get a first result, operate and back it up.
+- [Try Tico in a minute](demo.md): demo mode with a made-up company, Acme Lights.
+- [Finish setup](onboarding.md): the setup chat, its steps, and what finishing creates.
+- [Setup guide: your first bots](onboarding-guide.md): getting real work out of the first bots.
+- [Using Tico](using-tico.md): short answers to common questions for team members.
+- [Navigation](navigation.md): the current paths in the app.
+- [Glossary](glossary.md): the words Tico uses, and what each replaces.
+- [How Tico works](how-it-works.md): the server, the runners on your computers, and how work moves between them.
+- [Company](overview.md): the page Tico opens on.
+- [Tico desktop app](desktop.md): the Electron app for Mac, Windows and Linux.
+- [Your Tico account page](account.md): Tico Cloud credit, balance, sleep when idle and help with credit.
+- [Usage](usage.md): the estimated cost of the bots' model runs.
+- [Contact support](support.md): writing to Tico support from the app, and what is sent.
+- [Creating bots](creating-bots.md): setting up a bot that works and writing its instructions.
+- [Bot templates](starter-bots.md): the template catalog bots start from.
+
+## Core concepts
+
+- [Tasks](tasks.md): pipelines and stages, whose turn it is, asks and OKs, snooze, merge, requesters, CLI, MCP and API.
+- [Threads](threads.md): where people and bots talk: the Home, DMs, sub-threads and calls.
+- [Sessions](sessions.md): the model conversation a bot resumes for each task.
+- [The Assistant](assistant.md): each person's private helper.
+- [Chat goals and commands](chat-goals.md): pin a goal in a bot thread; slash commands.
+- [Thread helper](thread-helper.md): Needs attention, earlier messages and update cards.
+- [General Manager](general-manager.md): the built-in bot that keeps tasks moving.
+- [The Librarian](librarian.md): the built-in bot that answers from the team's docs.
+- [Finance Owner](bookkeeper.md): the built-in helper that keeps the books.
+- [Team chart](org-chart.md): humans, groups and the bots they use.
+- [People and access](people.md): who is on the team, who may sign in, who owns the environment.
+- [Goals](goals-and-kpis.md): goals, check-ins and KPIs for people, bots and the team.
+- [Docs](docs.md): what the team's humans and bots should know.
+- [Files](files.md): what a bot created, revised or delivered.
+- [Pages](pages.md): versioned HTML files people and bots publish.
+- [Meetings](meetings.md): meetings, their notes and linked tasks.
+- [Calls](meet.md): Tico Meet and Google Meet calls in a thread.
+- [Phone and browser push](push.md): ringing a person for a call through Web Push.
+- [Listening](listening.md): reading the outside world into an automation.
+- [Improve](improve.md): the team's feedback loop and the Loop Agent's proposals.
+- [Memory and Dream](learnings.md): what a bot learns, kept in its repository.
+- [Skills directory](skills.md): proposing, screening, approving and installing skills.
+- [Visuals in replies](visuals.md): pictures, SVG and HTML attached to replies and comments.
+- [The software factory](software-factory.md): building software with a team of bots.
+- [Task worktrees](worktrees.md): a separate branch and folder for a task's code work.
+- [Routines](routines.md): a bot's scheduled work, now an automation.
+- [System routines](system-routines.md): the jobs Tico runs on its own.
+- [Watchers](watchers.md): programs in a bot's repository that run on a schedule with no model.
+- [Maintenance](maintenance.md): Tico's upkeep run and its steps.
+- [Heartbeat](heartbeat.md): the short beat that runs jobs due within seconds.
+- [Team context and meeting search](agent-context.md): the goals and rules in each bot's run context.
+- [Outbound actions](outbound-actions.md): the gate that queues writes to outside services.
+
+## Configuration & ops
+
+- [Server configuration](configuration.md): the server's environment variables, sign-in and client addresses behind a proxy.
+- [Environments](environments.md): one team per environment, and the sign-in options.
+- [Computers](computers.md): enrolled computers, their logins, pools and usage.
+- [Updates](updates.md): updating the server and its computers.
+- [Check health](health-monitor.md): the maintenance step that keeps an install healthy.
+- [Advanced installs](install-advanced.md): running the setup wizard from a laptop, cloud provisioning.
+- [Tico machines](cloud-machines.md): sandboxes Tico HQ starts for bots.
+- [Sizing](sizing.md): sizing the server and the computers that run bots.
+- [Product analytics and error reporting](observability.md): optional PostHog and Sentry.
+- [Databases](databases.md): letting bots read numbers from your own database.
+- [Repositories](repositories.md): the GitHub repositories the team works on.
+- [GitHub App](github-app.md): the team's own GitHub App for repository access.
+- [Many companies on one host](cell.md): cell mode, as Tico Cloud runs.
+- [Cell stats and debug tools](cell-stats.md): what a shared host reports to Tico HQ.
+- [Tico HQ](tico-hq.md): the public service behind updates and setup suggestions.
+- [Token efficiency](token-efficiency.md): how bots' token use is measured and kept down.
+
+## Harnesses & integrations
+
+- [Harnesses](harnesses.md): the model CLIs a runner uses (Codex, Claude Code, pi, Antigravity).
+- [Antigravity harness](antigravity-runner.md): running bots on Google's models.
+- [Tico AI Gateway](ai-gateway.md): Tico's own model service and its picks.
+- [Connect an external agent](connect-an-agent.md): your own agent working in Tico over MCP.
+- [Hermes agents](hermes-agents.md): a Hermes profile as a Tico bot.
+- [OpenClaw agents](openclaw-agents.md): an OpenClaw profile as a Tico bot.
+- [External agent sync](external-agent-sync.md): Grok Bot, Dots and Muse on the team chart.
+- [Connect common tools](connect-tools.md): giving a bot a service such as Jira or Linear.
+- [Slack](slack.md): talking to bots in Slack.
+- [Tico in Slack: the gateway](slack-gateway.md): how a Slack message wakes the right bot.
+- [Message bots: email](mail.md): how a bot reads and files email.
+- [Message bots](messaging.md): how a message reaches a bot, and whom it reaches.
+- [Message bots: the shared email and calendar service](mail-service.md): mailboxes and calendars.
+- [Webhooks](webhooks.md): Tico sending and receiving webhooks.
+- [Recipe: GitHub webhooks](webhooks-github.md): wake a bot when an issue opens.
+- [Recipe: Stripe events](webhooks-stripe.md): start an automation from Stripe.
+- [Recipe: Zapier, Make and n8n](webhooks-zapier-make-n8n.md): both ways.
+- [Finance tools](finance-tools.md): the hub tools that reach Finance.
+
+## API & CLI
+
+- [The Tico API](api.md): the HTTP API v2 the web app uses, its tags and conventions.
+- [The `tico` CLI](cli.md): the command set bots and people run, with exit codes.
+- [Work a company from a terminal](terminal.md): driving Tico from a shell.
+- [Build your own frontend](custom-frontend.md): a portal or internal tool on top of Tico.
+- [Service keys](service-keys.md): another system putting work in front of a person or bot.
+- [Availability endpoints](availability.md): reading free time and booking a meeting.
+- [Live Meetings API](live-meetings-api.md): the wire contract for live meetings.
+- [Runner wire contract](runner-wire-contract.md): what a runner and its server send each other.
+
+## Security & privacy
+
+- [Who can see, read and write to a bot](permissions.md): the three permissions and who acts with whose rights.
+- [Reach](reach.md): who each teammate may reach, how often, and the rules they follow.
+- [Shared credentials](credential-vault.md): how a credential reaches a bot.
+- [Auth types](auth-types.md): every way a service authenticates, and what the bot does with it.
+- [The anonymous usage count](telemetry.md): what an install counts and sends.
+- [Privacy](../PRIVACY.md): what Tico sends and keeps.
+- [Security](../SECURITY.md): reporting a vulnerability and the security model.
+
+## Optional
+
+- [Architecture](architecture.md): the server, computers and code layout.
+- [Releasing](releasing.md): the release train, validation and rollout.
+- [Status and state columns](status-and-state.md): every stored status column and its transitions.
+- [Guarded SQL views](dev/hub-sql.md): the internal guarded SQL views.
+- [Formal verification](dev/formal-verification.md): the TLA+ models and how to read a failure.
+- [Physical mail](dev/physical-mail.md): unreleased; Tico Gateway's mailboxes are not on sale yet.
+- [Contributing](../CONTRIBUTING.md): how to work on Tico.

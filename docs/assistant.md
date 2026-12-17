@@ -9,7 +9,7 @@ few things to ask while it is empty. The **Assistant** tab, first on your own pa
 page. Attach files or
 pictures there, or in the Ask panel, with the clip, a drop or a paste, like any bot chat. There is no Agent Ops, General Manager, Librarian or Assistant row in
 the rail: you ask the Assistant, and it hands its helpers what needs them (below). Agent Ops' own Home is still at
-`#/bot/botops`. These built-ins stay out of the team chart and Goals tree; Settings > Bots still manages all four.
+`#/bot/botops`. These built-ins stay out of the team chart and Goals tree; Settings > Agents still manages all four.
 It works on a phone too.
 
 On a computer the desk is a rail on the left and one stage beside it. The rail holds Search (⌘K), the Inbox with what
@@ -135,7 +135,7 @@ private task, and no run for someone else, nor its manager, reads it.
 
 Every new team gets the assistant, Agent Ops, the [Librarian](librarian.md) and the [General Manager](general-manager.md) built in (all required in setup, active once a computer is enrolled),
 and none can be archived or deleted by anyone: the owner included, through Settings, the API, `tico` or Agent Ops
-(`409 system_bot`); pausing and renaming stay allowed, and Settings > Bots shows them as **Built-in**. A team
+(`409 system_bot`); pausing and renaming stay allowed, and Settings > Agents shows them as **Built-in**. A team
 that set the assistant aside before it was built in keeps it archived on update, and the Assistant page says the Assistant is off
 instead of failing. The owner gets **Turn on** there and in **Settings > General**: one click restores the
 archived assistant (same bot, same history, renamed to the team's assistant name) or, if there is none, adds it from

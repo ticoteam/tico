@@ -25,7 +25,7 @@ New bots, and every bot after an upgrade, start **Open**: Everyone for all three
 
 ## Setting it
 
-Settings > Bots has an **Access** column. **Edit** opens the editor, with three presets and a custom mode:
+Settings > Agents has an **Access** column. **Edit** opens the editor, with three presets and a custom mode:
 
 | Preset | See | Read | Write |
 | --- | --- | --- | --- |
@@ -217,7 +217,7 @@ of this with the rights of the person who asked (`tico pin`).
 
 ## History's Log
 
-Settings > History > Log reads through the reader's own guarded SQL views ([Guarded SQL views](hub-sql.md)): a row shows when that
+Settings > Status > History > Log reads through the reader's own guarded SQL views ([Guarded SQL views](dev/hub-sql.md)): a row shows when that
 person or bot could select it from those views, and never otherwise. A member sees their own rows and those of
 the tasks, chats and bots they may read. Not even the owner sees a decision made in someone else's personal chat. Filtering by a bot needs Read on that bot. A credential's name shows
 only to someone who may see the credential. A blocked send names its automation only while the reader may see that
@@ -396,7 +396,7 @@ is the same humans who always have full access to it. A bot owner can:
 - edit its configuration: instructions, model, routines, name and description, repository;
 - set its See, Read and Write access;
 - pause it, rename it, archive it (never the built-in Assistant, Agent Ops, Librarian, General Manager, Tools Owner or Loop Agent);
-- add or remove owners (`POST /api/v2/bots/{bot}/co-owners`, Settings > Bots, **Owned by**);
+- add or remove owners (`POST /api/v2/bots/{bot}/co-owners`, Settings > Agents, **Owned by**);
 - give it a stored credential they hold themselves or stored themselves, and no one else's.
 
 A member cannot change a bot that is not theirs, through Settings, the API or Agent Ops. A bot's manager bot may change
@@ -790,8 +790,9 @@ A Credential never travels in a `tico api` body (a key named `secret`, `password
 Everyday edits, requested bot deletion, outside-domain invites by an Owner or Admin, Tico updates, and the Owner's
 Team rule changes run directly with the requester's rights. Sending to outsiders stays off until enabled for that bot.
 Archiving removes Routines and placement and may revoke its External agent Credential; restoring the bot does not
-recover those. Other settings edits have history for undo. The four Built-in bots cannot be deleted, and the Librarian
-cannot be copied.
+recover those. Other settings edits have history for undo. Seven built-in bots are required (the Assistant, Agent Ops,
+the Librarian, the General Manager, the Rules Owner, the Tools Owner and the Loop Agent); all but the Rules Owner cannot be
+archived or deleted, and no built-in bot can be copied.
 
 A bot's Instructions and the text it reads cannot select a human whose rights Agent Ops should borrow. The server resolves
 the requester from the run's message or task, checks that human is still on the roster, and applies only that identity's
@@ -920,7 +921,7 @@ under a hidden bot hang from the nearest thing above it that is still shown.
 The Legal bot reviews contracts. Everyone should be able to send it a request, but its work is
 Legal's business.
 
-1. Settings > Bots, **Edit** in Legal's Access column.
+1. Settings > Agents, **Edit** in Legal's Access column.
 2. Choose **Requests only**.
 3. Under *Who can read its work* tick the **Legal** group. Save.
 
@@ -948,15 +949,15 @@ An unchanged save answers `409 unchanged`.
 
 `private_owners` and `routing_permissions` in `registry/hub-access.yaml` no longer decide anything, and
 neither does a bot's "Can use" list (`owner_ids`), which now only says who a bot works for. The first start after upgrading resets every bot to **Open**. If either list was in the
-file, the server logs one warning and the owner finds a note on Settings > General > Health > Details, "hub-access.yaml
-private/routing lists are no longer used; bots are now Open; set access in Settings > Bots". Set the
+file, the server logs one warning and the owner finds a note on Settings > Status > Health > Details, "hub-access.yaml
+private/routing lists are no longer used; bots are now Open; set access in Settings > Agents". Set the
 access you meant there; saving any bot's access, or dismissing the note, clears it.
 
 ## In internal guarded views
 
 Internal guarded SQL views (`backend/sql.py`, backing `GET /api/v2/history` and `GET /api/v2/stats/weekly`) are the one place a bot the caller may only see or write to does not appear: the
 `bots`, `bot_status`, `schedules`, `bot_config`, `bot_settings`, `attempts`, `jobs` and related tables hold the bots the caller can read,
-and tasks follow the rule above ([Guarded SQL views](hub-sql.md)).
+and tasks follow the rule above ([Guarded SQL views](dev/hub-sql.md)).
 
 ## Tags
 

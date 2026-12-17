@@ -19,12 +19,12 @@ For example, Repositories says **Ask Ana Rivera to connect GitHub** when Ana own
 | See or change what wakes a bot | Automations → What wakes bots, or What wakes <bot> |
 | Add, assign or set up a bot | Team → + → New agent; then the bot's page |
 | Change Instructions | Bot → More → Instructions → Edit Instructions → Ask Agent Ops to change |
-| Change model, effort, owners or status | Settings → Bots |
+| Change model, effort, owners or status | Settings → Agents |
 | Register or remove a Computer | Settings → Computers → Add computer; open a computer → Revoke computer |
 | Add a subscription (Connect or paste) and choose it for an agent | Settings → Providers → Add, then **Paid by** on the agent or `tico subscription set` ([Subscriptions](computers.md#subscriptions)) |
 | Sign a computer in to an AI tool | Agent → Computer → This computer’s sign-in ([Computers](computers.md)) |
 | Change company turn limits | Usage → Limits |
-| Check problems and recovery | Settings → General → Health → Details (`#/settings/health`) |
+| Check problems and recovery | Settings → Status → Health → Details (`#/settings/health`) |
 | Store a Credential and grant it | Tools → Add → Key; then open it under the Keys filter → Access → Grant access |
 | Connect or review a Tool | Tools; Slack channels are under Tools → Slack channels |
 | Add or manage people and member rules | Settings → People |
@@ -49,7 +49,7 @@ For example, Repositories says **Ask Ana Rivera to connect GitHub** when Ana own
 | Review goals | Alignment (`/alignment`) |
 | Message Tico support | **?** beside Search (phone: More drawer, beside Search), or any `#/support` link |
 
-The built-in bots appear as **Built-in** in Settings > Bots. Neither Assistant nor Agent Ops has a rail entry: **Tico Assistant**
+The built-in bots appear as **Built-in** in Settings > Agents. Neither Assistant nor Agent Ops has a rail entry: **Tico Assistant**
 (the sidebar's bottom row, ⌘J; **Assistant**, the phone's middle tab) opens your Assistant over any page except the Assistant page and setup, even while the signed-out banner shows, `#/assistant`
 opens it full page, and the Assistant hands Agent Ops what needs Agent Ops;
 the General Manager is on Goals, and Ask the Librarian is on Docs.

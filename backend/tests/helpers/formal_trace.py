@@ -1,5 +1,5 @@
 """A recorded run of real backend code in a TLA+ model's own action and variable names, for `everystate conform`
-(docs/formal-verification.md, Stopping spec rot). A harness test builds one Trace per run and calls `observe` after
+(docs/dev/formal-verification.md, Stopping spec rot). A harness test builds one Trace per run and calls `observe` after
 each step of the real code that the model names; `save` writes the run as JSON Lines into the folder
 TICO_FORMAL_TRACE_DIR names (scripts/check_formal.py sets it and checks each file against the model), and does
 nothing without it, so the test still runs alone as an ordinary test of the code."""

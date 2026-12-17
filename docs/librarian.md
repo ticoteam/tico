@@ -122,7 +122,7 @@ the person's own choice; **Set up with the Librarian…** in the Docs menu bring
 
 Like the assistant, Agent Ops and the Design Owner, the Librarian is required in setup (`required: true`, `bootstrap: true`): every new team gets
 it and it becomes active once a computer is enrolled. It cannot be archived or deleted by anyone (`409 system_bot`); pausing and
-renaming stay allowed, and Settings > Bots shows it as **Built-in**.
+renaming stay allowed, and Settings > Agents shows it as **Built-in**.
 
 **A team from before it existed gets it on update, without a click**, as soon as it can run it: the owner is on the roster,
 a model is chosen and a computer is enrolled. It is checked when the server starts and when a computer enrolls, so the order

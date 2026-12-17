@@ -32,7 +32,7 @@ a bot up outside that flow. The template folder format and the ways to add a bot
 
 The bot editor stages changes until you click **Save bot**. A successful save shows **Saved**; a failed save explains why in the editor.
 
-To archive a bot, open **Settings > Bots**, edit the bot, choose who gets its open tasks, and click **Archive bot**.
+To archive a bot, open **Settings > Agents**, edit the bot, choose who gets its open tasks, and click **Archive bot**.
 The confirmation names that person or bot and explains that the archived bot leaves the team chart and its routines stop.
 Click **Archive bot** to confirm, or **Cancel** to keep it unchanged. You can restore it later from **Archived bots**.
 Built-in bots cannot be archived.
@@ -72,7 +72,7 @@ New bots start with their own repository unless the team set **New bots get** to
 
 ## Subscribe to updates
 
-A bot can hear about changes that may matter to it, as information only. In the bot editor (**Settings → Bots →
+A bot can hear about changes that may matter to it, as information only. In the bot editor (**Settings → Agents →
 Edit**, which opens the bot’s **Settings** tab), under **Subscribe to updates**, people who manage the bot tick
 either, both or neither:
 
@@ -191,7 +191,7 @@ A bot is **one durable git repository plus one row in the server**. Three parts:
 - The server holds the record: tasks and their asks, threads, routines, runs and the bot's
   settings. It is also the clock: it turns a due routine into a task.
 
-| The server owns (change it in **Settings → Bots**) | The repository owns (change it in git) |
+| The server owns (change it in **Settings → Agents**) | The repository owns (change it in git) |
 |---|---|
 | Runtime, model, reasoning effort, `max_run_minutes` | `AGENTS.md`, the Instructions |
 | Which computer runs the bot | `playbooks/`, the repeatable methods |
@@ -420,7 +420,7 @@ that fires daily, is either perfect or unread.
 
 **Say what the bot may do.** A playbook carries out the authorized request with its granted Tools;
 spending, publishing, merging, record changes and deletion need no blanket OK.
-Sending is set in Tico, never in bot.yaml: a person who manages the bot picks **On their own**, **Ask first** or **Never** (Settings → Bots → <bot> → Email sending, or the company or inbox sending policy). Every email goes through Tico's send queue with an undo window; under Ask first a person approves it in Tico.
+Sending is set in Tico, never in bot.yaml: a person who manages the bot picks **On their own**, **Ask first** or **Never** (Settings → Agents → <bot> → Email sending, or the company or inbox sending policy). Every email goes through Tico's send queue with an undo window; under Ask first a person approves it in Tico.
 A bot can still ask a person to OK an uncertain action, with the exact action shown;
 it is optional, given by a person and used once. See [Permissions](permissions.md).
 
@@ -606,7 +606,7 @@ there the tool shows "Credential missing on <computer>".
 
 ## 7. Harness, model, effort and fallback
 
-Levers set in **Settings → Bots**, not in the repository:
+Levers set in **Settings → Agents**, not in the repository:
 
 - **Harness**: which CLI performs the run (`openai` / Codex, `claude`, `antigravity`, `pi`). A harness whose provider is off still
   shows in the picker, greyed out, with where to turn it on. **Model**: the latest model in that family (Sol, Astra, Gemini 4 Neon,
@@ -666,7 +666,7 @@ Levers set in **Settings → Bots**, not in the repository:
 - **`gateway:`** (optional, in a template's `bot.yaml`): `level: xlow | low | medium | high | xhigh` and `fast: true` (Fast costs more and runs on another vendor, so no template turns it on). A bot made from the
   template that runs on the [Tico AI Gateway](ai-gateway.md) with no model of its own starts on that
   level, for example `gateway: {level: low}` on a mail watcher, or `level: high` on an engineering builder. It
-  is read once when the bot is created and kept in the bot's settings; the pick in **Settings → Bots** replaces it. Left
+  is read once when the bot is created and kept in the bot's settings; the pick in **Settings → Agents** replaces it. Left
   out, it is Medium and not Fast. The Inbox, Dispatcher, Issue Triage and Spend Watcher templates use Low;
   DevOps, Security and Software Architect use High.
 - **`background_wait_s`** (Claude bots): how long an answered turn may wait only on its own background commands
