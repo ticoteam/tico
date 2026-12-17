@@ -31,7 +31,8 @@ as HQ last described it. The shared machine is one more row, keyed SHARED, with 
 after for it: Large with Always on off when Tico makes it (`ensure_shared`), so Base pauses after PAUSE_MINUTES idle
 instead of spending credit while idle; a person may turn Always on on with `tico cloud set --always-on` or `tico_cloud_set`. Every bot's placement defaults to `shared`
 (`default_placement`), Builders and the Video Owner included: heavy turns spill onto the company's Large overflow
-computers (`_burst:<n>`, compute_pool) when Base is busy. A person may still give a bot its own machine, and rows
+computers (`_burst:<n>`, compute_pool) when Base is busy. Only a company whose default provider makes a sandbox per
+bot differs (cloud_machines_cluster.sandboxed). A person may still give a bot its own machine, and rows
 already `own` keep it. Off a cloud company (cloud_access.state is None) there are no rows, the option
 is hidden and nothing here runs; on one, the same until HQ has listed its sizes (`offered`). On one, a bot with no
 computer defaults to a cloud machine (placement.auto_place; a setup that finished before HQ listed its sizes is placed
@@ -119,7 +120,16 @@ import httpx
 from clients import gateway as G
 from clients.gateway import user_agent
 
-from . import cloud_access, compute_pool, go_live, outbound_tls, releases, runner_online, start_places
+from . import (
+    cloud_access,
+    cloud_machines_cluster as cluster,
+    compute_pool,
+    go_live,
+    outbound_tls,
+    releases,
+    runner_online,
+    start_places,
+)
 from .compute_pool import burst_key
 from .computers import mark_revoked
 from .store import H, Problem, digest, encode
@@ -496,12 +506,18 @@ class HQ:
                     else {}
                 ),
             },
+            # An HQ from before providers sends none: the key is then absent, and Boat is the only one.
+            **({"providers": cluster.parse_providers(answer["providers"])} if "providers" in answer else {}),
         }
 
-    def create(self, key, size, enroll_token, hub_url, **options):
+    def create(self, key, size, enroll_token, hub_url, provider=None, runtime=None, **options):
+        """Make machine `key`. `provider` and `runtime` are sent only when given: HQ makes a Boat VM without them."""
+        chosen = {name: value for name, value in (("provider", provider), ("runtime", runtime)) if value}
         return self.machine(
             self.call(
-                "POST", "", {"key": key, "size": size, "enroll_token": enroll_token, "hub_url": hub_url, **options}
+                "POST",
+                "",
+                {"key": key, "size": size, "enroll_token": enroll_token, "hub_url": hub_url, **chosen, **options},
             )
         )
 
@@ -706,15 +722,15 @@ def max_bases(c, caps=None):
     most = caps.get("max_cpu")
     if type(most) is not int:
         return 1
-    by = {s["name"]: s.get("cpu") or 0 for s in sizes(c)}
+    by = cpus_by_size(c)
 
     def cpus(r):
-        return max(by.get(r["size"], 0), by.get(r["machine_size"], 0)) if r else 0
+        return max(cpus_of(by, r, "size"), cpus_of(by, r, "machine_size")) if r else 0
 
     own = sum(
         cpus(r)
         for r in c.execute(
-            "SELECT size,machine_size FROM cloud_machines WHERE mode='cloud' AND placement='own' AND bot NOT GLOB '_*'"
+            "SELECT size,machine_size,provider FROM cloud_machines WHERE mode='cloud' AND placement='own' AND bot NOT GLOB '_*'"
         )
     )
     per_base = max(BASE_CPU, cpus(row(c, SHARED)))
@@ -1135,9 +1151,9 @@ def _status_moved(c, key):
 def default_placement(c, bot):
     """Where a bot's cloud machine is when nobody has chosen: the shared one (Base) for every bot, Builders and the
     Video Owner included. Heavy turns spill onto the company's Large overflow computers (compute_pool) instead of each
-    bot keeping a machine of its own. A person may still give a bot its own; rows set to `own` keep it."""
-    del c, bot
-    return "shared"
+    bot keeping a machine of its own. A person may still give a bot its own; rows set to `own` keep it. Where the
+    company's default provider makes a sandbox per bot, a bot whose work fits one gets its own (`cluster.sandboxed`)."""
+    return "own" if cluster.sandboxed(c, bot) else "shared"
 
 
 def adopt(c, bot, actor=H.TICO_ACTOR):
@@ -1354,8 +1370,10 @@ def named(c, runner_id, label):
         put_meta(c, NAME_KEY + found["bot"], json.dumps(label))
 
 
-def sizes(c):
-    """HQ's sizes as last listed, or [] before it has said."""
+def sizes(c, provider=cluster.BOAT):
+    """HQ's sizes for `provider` as last listed, or [] before it has said."""
+    if provider != cluster.BOAT:
+        return cluster.sizes(c, provider)
     from .read_cache import metadata
 
     found = metadata(c, SIZES_KEY)
@@ -1366,8 +1384,23 @@ def sizes(c):
     return value.get("sizes") or [] if isinstance(value, dict) else []
 
 
-def size_names(c):
-    return [s["name"] for s in sizes(c)] or list(SIZES)
+def size_names(c, provider=cluster.BOAT):
+    return [s["name"] for s in sizes(c, provider)] or (list(SIZES) if provider == cluster.BOAT else [])
+
+
+def machine_sizes(c, current):
+    """The sizes machine row `current` can have: those of the provider it is on, or of its next machine's."""
+    return sizes(c, cluster.placed(c, current["bot"], current)[0])
+
+
+def cpus_by_size(c):
+    """{(provider, size): CPUs} of every size HQ lists: two providers may give one name to different sizes."""
+    return {(p, s["name"]): s.get("cpu") or 0 for p in cluster.LABELS for s in sizes(c, p)}
+
+
+def cpus_of(by, r, column):
+    """The CPUs (`cpus_by_size`) of the size in `column` of a machine row: Boat's where it names no provider."""
+    return by.get((r["provider"] or cluster.BOAT, r[column]), 0)
 
 
 def listed_caps(c):
@@ -1457,9 +1490,9 @@ def with_advice(offered):
     return out
 
 
-def note_field(c, size):
+def note_field(c, size, provider=cluster.BOAT):
     """{"note": ...} for a size answer when `size` is one Tico does not recommend, else {}."""
-    note = size_note(sizes(c), size) if size else ""
+    note = size_note(sizes(c, provider), size) if size else ""
     return {"note": note} if note else {}
 
 
@@ -1530,12 +1563,14 @@ def cloud_size_name(name):
 def others_cpu(c, key):
     """The CPUs of the company's other running and booting machines, including unanswered creates and starts.
     Count a reserved start at its requested size, otherwise the larger of the reported and configured sizes."""
-    by = {s["name"]: s["cpu"] for s in sizes(c)}
+    by = cpus_by_size(c)
     cutoff = now() - START_HOLD
     return sum(
-        by.get(r["reserved_size"], 0) if r["reserved_size"] else max(by.get(r["machine_size"], 0), by.get(r["size"], 0))
+        cpus_of(by, r, "reserved_size")
+        if r["reserved_size"]
+        else max(cpus_of(by, r, "machine_size"), cpus_of(by, r, "size"))
         for r in c.execute(
-            "SELECT size,machine_size,CASE WHEN start_asked_at>? THEN start_asked_size END AS reserved_size "
+            "SELECT size,machine_size,provider,CASE WHEN start_asked_at>? THEN start_asked_size END AS reserved_size "
             "FROM cloud_machines WHERE bot<>? "
             "AND (state IN ('starting','running') OR create_asked_at IS NOT NULL OR start_asked_at>?)",
             (cutoff, key, cutoff),
@@ -1841,6 +1876,17 @@ def check_host(c, bot, runner_id):
         )
 
 
+def going_live_to_sandbox(c, bot, current):
+    """Whether a bot not live yet has a sandbox of its own for a home: it goes live on the shared machine first
+    (`first_home`), which is no choice of it, and moves to its own once it has work."""
+    found = H.bot(c, bot)
+    return (
+        current["placement"] == "own"
+        and bool(found and found["state"] != "active")
+        and cluster.placed(c, bot, current)[0] == cluster.AGENT37
+    )
+
+
 def placed(c, bot, runner_id, actor):
     """Execution.assign put the bot on a computer: its own machine's keeps cloud mode on its own, a shared Base's on
     that Base (`base`, NULL for Base 1), and any other is the person's choice of computer; a machine left without its
@@ -1859,6 +1905,8 @@ def placed(c, bot, runner_id, actor):
         return
     if runner_id == current["runner_id"]:
         fields = {"mode": "cloud", "placement": "own"}
+    elif base_of(c, runner_id) and going_live_to_sandbox(c, bot, current):
+        fields = {"mode": "cloud"}
     elif base := base_of(c, runner_id):
         fields = {"mode": "cloud", "placement": "shared", "base": None if base == SHARED else base}
     else:
@@ -2527,6 +2575,8 @@ class Change(BaseModel):
     always_on: bool | None = None
     pause_minutes: int | None = None
     grow_storage: bool | None = None
+    provider: str | None = Field(None, max_length=20)
+    runtime: str | None = Field(None, max_length=20)
 
 
 class SharedChange(BaseModel):
@@ -2538,6 +2588,28 @@ class SharedChange(BaseModel):
     bases: int | None = Field(None, ge=0, le=BASES_MOST)
     bases_mode: Literal["auto", "fixed"] | None = None
     bases_min: int | None = Field(None, ge=0, le=BASES_MOST)
+
+
+ProviderId = Literal["boat", "agent37", "aws"]
+
+
+class ProviderChange(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    enabled: bool | None = Field(None, strict=True)
+    runtime: Literal["vm", "gvisor"] | None = None
+    size: str | None = Field(None, min_length=1, max_length=20)
+
+
+class RoutingChange(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    docker_or_heavy_provider: Literal["boat", "aws"] | None = None
+
+
+class ClusterChange(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    default_provider: ProviderId | None = None
+    providers: dict[ProviderId, ProviderChange] | None = None
+    routing: RoutingChange | None = None
 
 
 class Empty(BaseModel):
@@ -2745,19 +2817,39 @@ def cloud_machine_sizes(request: Request, deps: Injected):
     """Whether bots here may run on cloud machines, the sizes HQ offers (CPUs, memory, `disk_gb`, its customer price
     per hour and one start's price), and the shared machine (`shared`: its size, Always on, Pause after,
     `grow_storage` (on unless turned off; every own machine's too until its bot chooses), state and the bots set to
-    run there). `offered` false off Tico Cloud."""
+    run there). `cluster`: the compute providers (Boat, Agent37, AWS), which are enabled, and the default. `offered`
+    false off Tico Cloud."""
     store, auth, settings = deps.store, deps.auth, deps.settings
     who = request.state.identity
     auth.domain(who)
     with store.read() as c:
         if not offered(c, settings):
-            return {"offered": False, "sizes": [], "caps": {}, "shared": None}
+            return {"offered": False, "sizes": [], "caps": {}, "shared": None, "cluster": None}
         return {
             "offered": True,
             "sizes": with_advice(sizes(c) or [{"name": n} for n in SIZES]),
             "caps": listed_caps(c),
             "shared": shared_view(c),
+            "cluster": cluster.view(c),
         }
+
+
+@router.post("/api/v2/cloud-machines/cluster")
+def cloud_machine_cluster_set(request: Request, body: ClusterChange, deps: Injected):
+    """The compute providers new cloud machines are made on: `default_provider`, `providers` (each provider's `enabled`,
+    and the `runtime` and `size` its new machines get) and `routing` (`docker_or_heavy_provider`: where the shared
+    Bases and bots that need a VM run while the default is the sandbox provider). What is left out stays, and no
+    machine that exists moves. Owners and admins only."""
+    auth, mutate, settings = deps.auth, deps.mutate, deps.settings
+    who = request.state.identity
+    auth.domain(who)
+
+    def run(c):
+        if not offered(c, settings):
+            raise Problem("not_cloud", "Cloud machines are for Tico Cloud companies", 409)
+        return {"cluster": cluster.change(c, auth, who, body.model_dump(exclude_none=True))}
+
+    return mutate(request, body, run)
 
 
 @router.post(
@@ -2816,30 +2908,35 @@ def cloud_machine_set(bot: str, request: Request, body: Change, deps: Injected):
     machine transition), `placement` on the shared one or its own; its own machine's `size` (a running one
     restarts at it once its turns finish), `always_on` keeps it running, `pause_minutes` (5 to 1440)
     pauses it after that many idle minutes, and `grow_storage` (until set, the company's) moves it to the next size
-    with more disk when its disk is nearly full. Those who manage the bot only; Tico Cloud only."""
+    with more disk when its disk is nearly full. `provider` (auto, boat, agent37 or aws) and `runtime` (vm or gvisor)
+    choose where its own machine is made; auto is the company's default, and one with a live machine on another
+    provider is refused. Those who manage the bot only; Tico Cloud only."""
     auth, mutate = deps.auth, deps.mutate
     execution = _services(request).execution
     who = request.state.identity
     auth.domain(who)
-    return mutate(
-        request,
-        body,
-        lambda c: {
-            "cloud_machine": change(
-                c,
-                execution,
-                who,
-                _known(c, bot),
-                body.mode,
-                body.size,
-                body.always_on,
-                body.placement,
-                body.pause_minutes,
-                body.grow_storage,
-            ),
-            **note_field(c, body.size),
-        },
-    )
+
+    def run(c):
+        changed = change(
+            c,
+            execution,
+            who,
+            _known(c, bot),
+            body.mode,
+            body.size,
+            body.always_on,
+            body.placement,
+            body.pause_minutes,
+            body.grow_storage,
+            body.provider,
+            body.runtime,
+        )
+        return {
+            "cloud_machine": changed,
+            **note_field(c, body.size, (changed or {}).get("provider") or cluster.BOAT),
+        }
+
+    return mutate(request, body, run)
 
 
 @router.delete("/api/v2/bots/{bot}/cloud-machine")

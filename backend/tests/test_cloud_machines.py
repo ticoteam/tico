@@ -241,7 +241,7 @@ def test_off_cloud_nothing_changes(api):  # noqa: F811
         assert CM.row(c, "ops") is None
     manager.tick()
     assert fake.calls == []
-    assert get(api, "cloud-machines") == {"offered": False, "sizes": [], "caps": {}, "shared": None}
+    assert get(api, "cloud-machines") == {"offered": False, "sizes": [], "caps": {}, "shared": None, "cluster": None}
     assert employee(api)["cloud_machine"] is None
     post(api, "bots/ops/cloud-machine", {"size": "large"}, expected=409)
 
@@ -1183,6 +1183,9 @@ def test_the_client_speaks_the_contract(monkeypatch):
         {"key": "ops", "size": "small", "enroll_token": "code", "hub_url": "https://hub.acme.example"},
     )
     assert seen[-1][3] == "Bearer tgw-synthetic-fixture-key-0042"
+    assert "providers" not in listed  # an older HQ: nothing here offers another provider
+    hq.create("ops", "small", "code", "https://hub.acme.example", provider="agent37", runtime="gvisor")
+    assert (seen[-1][2]["provider"], seen[-1][2]["runtime"]) == ("agent37", "gvisor")
     with pytest.raises(CM.Refused) as refused:
         hq.start("m1")
     assert (refused.value.status, refused.value.code) == (402, "frozen") and seen[-1][2] == {}

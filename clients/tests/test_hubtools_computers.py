@@ -215,6 +215,49 @@ def test_cloud_show_names_bots_and_the_computer_and_set_sends_only_what_changed(
     assert tool("tico_cloud_show", Api({("GET", "cloud-machines"): {"offered": False}}))["offered"] is False
 
 
+def test_cloud_show_and_set_the_compute_providers(monkeypatch):
+    provider = lambda pid, label, enabled, available: {  # noqa: E731 - one row of the answer, named
+        "id": pid,
+        "label": label,
+        "enabled": enabled,
+        "available": available,
+    }
+    rows = [
+        provider("boat", "Boat", True, True),
+        provider("agent37", "Agent37", True, True),
+        provider("aws", "AWS", False, False),
+    ]
+    cluster = {
+        "default_provider": "agent37",
+        "providers": rows,
+        "sandboxes": {"provider": "agent37", "awake": 4, "asleep": 82, "total": 86},
+    }
+    api = Api(
+        {
+            ("GET", "cloud-machines"): {**CLOUD, "cluster": cluster},
+            ("GET", "bots"): [],
+            ("GET", "computers"): [],
+            ("POST", "cloud-machines/cluster"): lambda body: {"cluster": body},
+            ("POST", "cloud-machines/shared"): lambda body: {"shared": body},
+        }
+    )
+    got = cli(monkeypatch, api, "cloud", "show")[1]["cluster"]
+    assert got["summary"] == "Providers · Boat, Agent37 · default Agent37 · Agent37 sandboxes: 4 awake, 82 asleep"
+    assert [p["id"] for p in got["providers"]] == ["boat", "agent37"]  # HQ offers no AWS, so there is none to enable
+    code, got = cli(
+        *(monkeypatch, api, "cloud", "set", "--enable-provider", "agent37", "--default-provider", "agent37"),
+        *("--disable-provider", "aws", "--size", "large"),
+    )
+    providers = {"agent37": {"enabled": True}, "aws": {"enabled": False}}
+    assert [call for call in api.calls if call[0] == "POST"] == [
+        ("POST", "cloud-machines/cluster", {"default_provider": "agent37", "providers": providers}),
+        ("POST", "cloud-machines/shared", {"size": "large"}),
+    ]
+    assert code == 0 and set(got) == {"cluster", "shared"}
+    with pytest.raises(ValueError, match="both name aws"):
+        tool("tico_cloud_set", api, enable_provider="aws", disable_provider="aws")
+
+
 def test_cloud_replace_needs_the_machines_exact_name():
     api = Api(
         {
