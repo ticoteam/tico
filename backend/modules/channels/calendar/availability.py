@@ -8,6 +8,9 @@ Who may do what:
 - Slots and bookings are for the endpoint's `callers` (a service key with the `availability` scope, or a bot), for the
   people above, and, on a `public` endpoint, for a bot that may book the hosts (backend/reach.py). Everyone else gets
   404, so a slug never leaks.
+- An endpoint with a `booking_url`, the page where guests book, is one the team shares: every person on the
+  team reads its title, length, hours, hosts and that address, never its slug, rules, callers or bookings. Bots do not,
+  since a public endpoint never names its hosts to one.
 
 A booking holds its host's time from the moment it is claimed, and its status says who it waits on:
 - `evaluating`: the request that made it (the live Google check, and the model's check when the endpoint has rules).
@@ -65,6 +68,7 @@ from backend.api_answers.availability import (
     AvailabilityBookingResult,
     AvailabilityEndpointList,
     AvailabilityEndpointResult,
+    AvailabilityLinkList,
     AvailabilitySlots,
 )
 from backend.api_contract import api_v2
@@ -137,11 +141,23 @@ class Question(Contract):
     max: int = Field(default=500, ge=1, le=2000)
 
 
+class Hours(Contract):
+    """The week an endpoint is open. It narrows each host's own working hours and never widens them."""
+
+    days: list[Literal["mon", "tue", "wed", "thu", "fri", "sat", "sun"]] = Field(min_length=1, max_length=7)
+    starts: str = Field(pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
+    ends: str = Field(pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
+    time_zone: str = Field(min_length=1, max_length=64)
+
+
 class Policy(Contract):
     """What cutting an endpoint's slots needs, and the form its callers show. Working hours and time away come from each
-    host's own calendar settings; anything else goes in `rules`."""
+    host's own calendar settings, which `hours` may narrow; anything else goes in `rules`."""
 
     minutes: int = Field(default=15, ge=5, le=480)
+    step: int | None = Field(default=None, ge=5, le=240)
+    """minutes between starts; without it 15, or the meeting's own length when that is shorter"""
+    hours: Hours | None = None
     buffer: int = Field(default=0, ge=0, le=240)
     """free minutes kept on both sides of a booking"""
     min_notice_minutes: int = Field(default=60, ge=0, le=20_160)
@@ -157,13 +173,15 @@ class EndpointFields(Contract):
     public: bool | None = None
     callers: list[Annotated[str, Field(max_length=320)]] | None = Field(default=None, max_length=50)
     rules: str | None = Field(default=None, max_length=8000)
+    booking_url: str | None = Field(default=None, max_length=2000)
     policy: dict[str, Any] | None = None
 
 
 class EndpointCreate(EndpointFields):
     """`title` names the calendar event, with `{name}` for the booker. `hosts` are people with Google Calendar
     connected; `callers` are `service:<key id>` and `bot:<slug>`. `rules` are plain English for the decision model: who
-    may book, what to hold or decline, and which host takes what."""
+    may book, what to hold or decline, and which host takes what. `booking_url` is the page where guests
+    book, which every teammate can then copy; "" takes it away."""
 
     slug: str = Field(pattern=r"^[a-z0-9-]{2,60}$")
 
@@ -238,8 +256,12 @@ def _manages(c: Any, auth: Any, who: Any, ep: Row) -> bool:
     return bool(cal._is_admin(c, auth, who)) or who.actor == ep["owner"]
 
 
+def _edits(c: Any, auth: Any, who: Any) -> bool:
+    return who.role in ("owner", "human") and bool(cal._is_admin(c, auth, who))
+
+
 def _admin(c: Any, auth: Any, who: Any) -> None:
-    if who.role not in ("owner", "human") or not cal._is_admin(c, auth, who):
+    if not _edits(c, auth, who):
         raise Problem("forbidden", "Availability endpoints are made and changed by the owner and the admins", 403)
 
 
@@ -268,7 +290,29 @@ def _policy(given: Mapping[str, Any]) -> Row:
     names = [q["id"] for q in policy["questions"]]
     if len(set(names)) != len(names):
         raise Problem("validation", "Each question needs its own id", 422)
+    hours = policy["hours"]
+    if hours is not None:
+        if hours["starts"] >= hours["ends"]:
+            raise Problem("validation", "policy.hours: the day ends after it starts", 422)
+        if cal._zone(hours["time_zone"]) is None:
+            raise Problem("validation", f"policy.hours: {hours['time_zone']} is not a time zone", 422)
+        hours["days"] = [day for day in cal.DAY_NAMES if day in hours["days"]]
     return policy
+
+
+def _booking_url(given: str) -> str:
+    """The page where guests book, as the team will open and send it: https, with a host and no sign-in in it."""
+    url = given.strip()
+    if not url:
+        return ""
+    try:
+        parts = urllib.parse.urlsplit(url)
+        fine = parts.scheme == "https" and bool(parts.hostname) and "@" not in parts.netloc
+    except ValueError:
+        fine = False
+    if not fine or re.search(r"[\s\x00-\x1f<>\"\\]", url):
+        raise Problem("validation", "booking_url is the https address of the page where guests book", 422)
+    return url
 
 
 def _roster_person(c: Any, ref: str, field: str) -> Row:
@@ -325,17 +369,23 @@ def _columns(c: Any, body: EndpointFields) -> Row:
         out["callers"] = encode(list(dict.fromkeys(_listed_caller(c, ref) for ref in body.callers)))
     if body.rules is not None:
         out["rules"] = body.rules.strip()
+    if body.booking_url is not None:
+        out["booking_url"] = _booking_url(body.booking_url)
     return out
 
 
 def _plain_title(ep: Row) -> str:
     """The endpoint's title as a page shows it: the event's, without the booker's place in it."""
-    return re.sub(r"(?:\s+(?:with|for))?[\s:,|-]*\{name\}", "", ep["title"], flags=re.IGNORECASE).strip() or str(
+    return re.sub(r"(?:\s+(?:with|for|and))?[\s:,|&+/-]*\{name\}", "", ep["title"], flags=re.IGNORECASE).strip() or str(
         ep["title"]
     )
 
 
-def _endpoint_answer(c: Any, ep: Row, manage: bool) -> Row:
+def _hosts_shown(c: Any, ep: Row) -> list[Row]:
+    return [{"id": ref, "name": H.person_name(c, ref)} for ref in ep["hosts"]]
+
+
+def _endpoint_answer(c: Any, ep: Row, manage: bool, edit: bool = False) -> Row:
     out: Row = {
         "slug": ep["slug"],
         "title": ep["title"] if manage else _plain_title(ep),
@@ -343,9 +393,11 @@ def _endpoint_answer(c: Any, ep: Row, manage: bool) -> Row:
         "minutes": ep["policy"]["minutes"],
         "questions": ep["policy"]["questions"],
         "can_manage": manage,
+        "can_edit": edit,
+        "booking_url": (ep["booking_url"] or None) if manage else None,
     }
     if manage:
-        out["hosts"] = [{"id": ref, "name": H.person_name(c, ref)} for ref in ep["hosts"]]
+        out["hosts"] = _hosts_shown(c, ep)
         for key in ("id", "owner", "callers", "rules", "policy", "created_by", "created_at", "updated_at"):
             out[key] = ep[key]
         out["archived_at"] = ep["archived_at"]
@@ -372,7 +424,7 @@ def list_endpoints(
     who = request.state.identity
     out: list[Row] = []
     with store.read() as c:
-        size, last = 0, after
+        size, last, edit = 0, after, _edits(c, deps.auth, who)
         for row in c.execute("SELECT * FROM availability_endpoints WHERE slug>? ORDER BY slug", (after,)):
             ep = _endpoint(row)
             manage = _manages(c, deps.auth, who, ep)
@@ -383,13 +435,59 @@ def list_endpoints(
                     _door(c, deps.auth, who, ep["slug"])
                 except Problem:
                     continue
-            shown = _endpoint_answer(c, ep, manage)
+            shown = _endpoint_answer(c, ep, manage, edit)
             size += len(encode(shown))
             if out and (len(out) >= limit or size > LIST_BYTES):
                 return {"endpoints": out, "next": last}
             out.append(shown)
             last = str(ep["slug"])
     return {"endpoints": out, "next": None}
+
+
+@router.get(
+    PATH + "/links",
+    **api_v2(
+        "Availability",
+        "listBookingLinks",
+        "The booking pages the team shares with guests, for every person on it: title, length, hours, hosts and "
+        "address. Who manages an endpoint also sees it without a page yet, and its slug; `after` is the last page's `next`",
+        AvailabilityLinkList,
+    ),
+)
+def list_links(
+    request: Request,
+    deps: Injected,
+    after: Annotated[str, Query(max_length=64)] = "",
+    limit: Annotated[int, Query(ge=1, le=100)] = 100,
+) -> Row:
+    store: Any = deps.store
+    who = request.state.identity
+    if who.role not in ("owner", "human"):
+        raise Problem("forbidden", "Booking links are for the people on the team", 403)
+    out: list[Row] = []
+    with store.read() as c:
+        size, edit = 0, _edits(c, deps.auth, who)
+        for row in c.execute(
+            "SELECT * FROM availability_endpoints WHERE id>? AND archived_at IS NULL ORDER BY id", (after,)
+        ):
+            ep = _endpoint(row)
+            manage = _manages(c, deps.auth, who, ep)
+            if not manage and not ep["booking_url"]:
+                continue
+            shown: Row = {
+                "id": ep["id"],
+                "title": _plain_title(ep),
+                "url": ep["booking_url"] or None,
+                "hosts": _hosts_shown(c, ep),
+                **{key: ep["policy"][key] for key in ("minutes", "step", "hours")},
+                "slug": ep["slug"] if manage else None,
+                "can_edit": edit,
+            }
+            size += len(encode(shown))
+            if out and (len(out) >= limit or size > LIST_BYTES):
+                return {"links": out, "next": out[-1]["id"]}
+            out.append(shown)
+    return {"links": out, "next": None}
 
 
 @router.post(
@@ -418,6 +516,7 @@ def create_endpoint(request: Request, deps: Injected, body: EndpointCreate) -> A
             "public": 0,
             "callers": "[]",
             "rules": "",
+            "booking_url": "",
             **columns,
             "id": endpoint_id,
             "slug": body.slug,
@@ -431,7 +530,7 @@ def create_endpoint(request: Request, deps: Injected, body: EndpointCreate) -> A
             tuple(row.values()),
         )
         H.event(c, who.actor, "availability.endpoint.create", endpoint_id, {"slug": body.slug})
-        return {"endpoint": _endpoint_answer(c, _by_slug(c, body.slug), True)}
+        return {"endpoint": _endpoint_answer(c, _by_slug(c, body.slug), True, True)}
 
     return deps.mutate(request, body, work)
 
@@ -466,7 +565,7 @@ def update_endpoint(request: Request, deps: Injected, slug: str, body: EndpointC
                 c, who.actor, "availability.endpoint.update", ep["id"], {"slug": slug, "fields": sorted(set(columns))}
             )
             _forget_views(c)
-        return {"endpoint": _endpoint_answer(c, _by_slug(c, slug, archived=True), True)}
+        return {"endpoint": _endpoint_answer(c, _by_slug(c, slug, archived=True), True, True)}
 
     return deps.mutate(request, body, work)
 
@@ -540,10 +639,11 @@ def _view(c: Any, host: Row, lo: datetime, hi: datetime) -> View:
 
 def _views(store: Any, ep: Row, hosts: list[Row]) -> list[View]:
     """Every host over the endpoint's whole horizon, read side by side and kept VIEW_SECONDS. With no host readable
-    nothing can be offered: 503."""
+    nothing can be offered: 503. A host whose zone or hours changed since is read again."""
     with store.read() as c:
         path = str(H._main_path(c))
-    key = (ep["updated_at"], tuple(h["id"] for h in hosts))
+    week = ("id", "time_zone", "work_starts", "work_ends", "work_days")
+    key = (ep["updated_at"], tuple(tuple(h["row"][k] for k in week) for h in hosts))
     with _VIEWS_LOCK:
         held = _VIEWS.get(path, {}).get(ep["id"])
         generation = _GENERATION.get(path, 0)
@@ -576,11 +676,24 @@ def _zone_of(settings: Row) -> ZoneInfo:
 
 
 def _grid(settings: Row, policy: Row, lo: datetime, hi: datetime) -> Generator[datetime]:
-    """The starts in [lo, hi) the working hours allow, each working day counted from its own first minute."""
-    length, step = timedelta(minutes=policy["minutes"]), timedelta(minutes=min(STEP, policy["minutes"]))
+    """The starts in [lo, hi) the working hours allow, each working day counted from its own first minute. The
+    endpoint's `hours` cut the host's day, and what is left of it is the day."""
+    length = timedelta(minutes=policy["minutes"])
+    step = timedelta(minutes=policy["step"] or min(STEP, policy["minutes"]))
     # Read two days wider, so a working day `lo` or `hi` falls in keeps its real first and last minute.
     around = timedelta(days=2)
-    for opens, closes in cast("list[Span]", cal._working(settings, lo - around, hi + around)):
+    days = cast("list[Span]", cal._working(settings, lo - around, hi + around))
+    if policy["hours"]:
+        week = policy["hours"]
+        window = {
+            "time_zone": week["time_zone"],
+            "work_starts": week["starts"],
+            "work_ends": week["ends"],
+            "work_days": ",".join(week["days"]),
+        }
+        open_days = cast("list[Span]", cal._working(window, lo - around, hi + around))
+        days = [(max(a, x), min(b, y)) for a, b in days for x, y in open_days if max(a, x) < min(b, y)]
+    for opens, closes in days:
         at = opens
         if at < lo:
             at += step * -(-(lo - at) // step)
@@ -1860,7 +1973,8 @@ def cancel_booking(
     **api_v2(
         "Availability",
         "listAvailabilityBookings",
-        "An endpoint's bookings, newest first, for its owner and the admins; `before` is the last page's `next`",
+        "An endpoint's bookings, newest first, for its owner and the admins; `before` is the last page's `next`, and "
+        "`from` and `to` keep those on the calendar between two times",
         AvailabilityBookingList,
     ),
 )
@@ -1871,16 +1985,20 @@ def list_bookings(
     status: Annotated[str, Query(max_length=40)] = "",
     before: Annotated[str, Query(max_length=40)] = "",
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
+    starts_after: Annotated[str, Query(alias="from", max_length=40)] = "",
+    starts_before: Annotated[str, Query(alias="to", max_length=40)] = "",
 ) -> Row:
     store: Any = deps.store
+    lo = cal._z(cal._instant(starts_after, "from")) if starts_after else ""
+    hi = cal._z(cal._instant(starts_before, "to")) if starts_before else ""
     out: list[Row] = []
     with store.read() as c:
         ep = _managed(c, deps.auth, request.state.identity, slug)
         size = 0
         rows = c.execute(
             "SELECT * FROM availability_bookings WHERE endpoint_id=? AND (?='' OR status=?) AND (?='' OR created_at<?) "
-            "ORDER BY created_at DESC LIMIT ?",
-            (ep["id"], status, status, before, before, limit + 1),
+            "AND (?='' OR end_at>?) AND (?='' OR start_at<?) ORDER BY created_at DESC LIMIT ?",
+            (ep["id"], status, status, before, before, lo, lo, hi, hi, limit + 1),
         ).fetchall()
         for row in rows:
             shown = {
@@ -1899,6 +2017,7 @@ def list_bookings(
                 "context": json.loads(row["context"]),
                 "verdict": json.loads(row["verdict"]),
                 "meet_url": row["meet_url"] or None,
+                "event_id": row["google_event_id"] or None,
                 **{key: row[key] for key in ("replaces", "reason", "task_id", "hold_until", "decided_by")},
                 "created_at": row["created_at"],
                 "updated_at": row["updated_at"],

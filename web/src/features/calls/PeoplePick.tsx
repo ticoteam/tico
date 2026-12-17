@@ -1,10 +1,11 @@
 import { useState, type ReactNode } from 'react';
-import { useIdentities, type ActorIdentity } from '@/data';
+import { useIdentities } from '@/data';
 import { Avatar } from '@/kit/Avatar';
 import { Icon } from '@/kit/Icon';
 import { isComposing } from '@/lib/keyboard';
 import { Dot } from '@/tico/dot';
 import { useMe } from './parts';
+import { teamsOf } from './who';
 
 export interface PeoplePickProps {
   /** Actor ids picked so far. */
@@ -17,11 +18,6 @@ export interface PeoplePickProps {
   /** Someone from outside may be typed in: a name or an email no one here has, kept as typed. */
   free?: boolean;
   autoFocus?: boolean;
-}
-
-interface Team {
-  name: string;
-  ids: string[];
 }
 
 /** Who to call or ask: chips for who is picked, then people, agents and teams to pick (cal-merge.js call picker). */
@@ -145,10 +141,4 @@ export function PickRow({ on, label, sub, lead, onPress, off }: { on: boolean; l
       </em>
     </button>
   );
-}
-
-function teamsOf(actors: readonly ActorIdentity[]): Team[] {
-  const m = new Map<string, string[]>();
-  for (const a of actors) if (a.team) m.set(a.team, [...(m.get(a.team) ?? []), a.id]);
-  return [...m].map(([name, ids]) => ({ name, ids })).sort((a, b) => a.name.localeCompare(b.name));
 }

@@ -44,6 +44,8 @@ from .. import hubdb as H
 DIRECTORY = Path(__file__).parent
 BASELINE = "baseline.sql"
 CUTOVER_PREREQUISITES = {
+    # An endpoint's `booking_url` goes on the table the availability migration makes, whichever runs first.
+    "20261215220142_availability_booking_url": ("20261215130501_availability.py",),
     # `update_settings.every_hours` goes after `every_days`, whichever runs first.
     "20261204200054_update_every_hours": ("20261203213818_update_every_days.sql",),
     # `update_queue.batch_id` goes after `asked_at`, whichever runs first.

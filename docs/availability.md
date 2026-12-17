@@ -157,14 +157,18 @@ ask the rules again.
 
 | Field | Flag | Default | |
 |---|---|---|---|
-| `minutes` | `--minutes` | 15 | The meeting's length. Starts are 15 minutes apart, or the length when it is shorter |
+| `minutes` | `--minutes` | 15 | The meeting's length |
+| `step` | `--step` | 15 | Minutes between starts; without it 15, or the length when it is shorter |
+| `hours` | `--hours` | none | The week the endpoint is open: `days`, `starts`, `ends`, `time_zone`. It narrows the hosts' own hours and never widens them |
 | `buffer` | `--buffer` | 0 | Free minutes kept before and after |
 | `min_notice_minutes` | `--notice` | 60 | The shortest notice |
 | `days_ahead` | `--days-ahead` | 14 | How far ahead one may book, up to 60 |
 | `add_meet` | `--no-meet`, `--meet` | true | A Google Meet link on the event |
 | `questions` | `--questions-file` | none | What the form asks: `id`, `label`, `required`, `choices`, `max` (longest answer) |
 
-Working hours, time zone and time off come from each host's own calendar settings.
+Working hours, time zone and time off come from each host's own calendar settings. A person sets their own in Calendar >
+More > Working hours & shifts; the owner and the admins set anyone's there, or with
+`tico human hours-set ben --time-zone America/Los_Angeles --starts 08:00 --ends 17:00`.
 
 ## What a caller gets
 
@@ -220,6 +224,21 @@ tico availability approve acme-demo <booking id>
 tico availability decline acme-demo <booking id> --reason "Not a fit"
 tico availability update acme-demo --archive     # --restore brings it back
 ```
+
+In the web app, **Calendar > More > Booking link rules** shows the same settings: the length, the week, the hosts, the
+questions, the rules, and whether it takes bookings. The owner and the admins change them there.
+
+### The link your team sends
+
+Tico has no booking page of its own: guests book on the page you built in step 3. Give the endpoint that page's address
+and everyone on the team can find it under **Share booking links** in Calendar and copy it:
+
+```sh
+tico availability update acme-demo --booking-url https://acme.example/book   # '' takes it away
+```
+
+It must be `https`. With an address, every person on the team reads the endpoint's title, length, hours, hosts and that
+address (`GET /api/v2/availability/links`); its slug, rules, callers and bookings stay with its owner and the admins.
 
 `--owner` names who gets the tasks and may decide on bookings; by default it is whoever made the endpoint. Archiving stops
 new bookings and leaves those on the calendar alone. A guest can still cancel one; moving waits until it is restored.

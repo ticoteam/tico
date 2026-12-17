@@ -473,6 +473,7 @@ pub(super) const HUB_PATHS: &[&str] = &[
     "human add",
     "human availability",
     "human availability-set",
+    "human hours-set",
     "human invite",
     "human leaving",
     "human list",

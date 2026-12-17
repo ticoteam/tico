@@ -275,7 +275,90 @@ def test_slots_keep_the_buffer_the_notice_and_the_horizon(site, google):
         assert site.book(when, slug="tight", expected=422)["error"]["code"] == "validation"
 
 
+def test_a_hosts_new_hours_are_the_next_slots(site, api):
+    site.endpoint("solo", hosts=["human:ana"])
+    assert z(at(9)) in site.starts("solo")
+    r = api.put("/api/v2/calendar/settings/human:ana", json={"work_starts": "13:00"}, headers=headers())
+    assert r.status_code == 200, r.text
+    assert min(site.starts("solo")) == z(at(13))
+    assert site.book(at(9), slug="solo", expected=422)["error"]["code"] == "validation"
+
+
+def test_an_endpoints_hours_and_step_narrow_the_hosts_day_and_never_widen_it(site):
+    days = ["mon", "tue", "wed", "thu", "fri"]
+    week = {"days": days, "starts": "10:20", "ends": "23:00", "time_zone": "UTC"}
+    site.endpoint("short", policy={"hours": week, "step": 60})
+    # Counted from 10:20, an hour apart, and over when Ana's own day is.
+    assert site.starts("short") == {z(at(hour, 20)) for hour in range(10, 18)}
+    assert site.book(at(9), slug="short", expected=422)["error"]["code"] == "validation"
+    assert site.book(at(11), slug="short", expected=422)["error"]["code"] == "validation"
+    site.book(at(11, 20), slug="short")
+    site.change(
+        "short", policy={"hours": {**week, "days": [d for d in days if d != availability.cal.DAY_NAMES[DAY.weekday()]]}}
+    )
+    assert site.starts("short") == set()
+    site.change("short", policy={"hours": None, "step": None})
+    assert z(at(9, 15)) in site.starts("short")
+    for wrong in ({"starts": "23:30"}, {"time_zone": "Mars/Base"}, {"days": []}, {"ends": "24:00"}):
+        site.endpoint("wrong", policy={"hours": {**week, **wrong}}, expected=422)
+
+
 # ---------------------------------------------------------------------------------------------------------- the door
+def test_the_team_reads_shared_links_and_nothing_else_of_an_endpoint(site, api):
+    page = "https://acme.example/book/demo"
+    site.endpoint("quiet", rules="Only customers")
+    assert get(api, "availability/links", token="cara-test")["links"] == []
+    site.change(booking_url=page, rules="Only customers")
+    link = get(api, "availability/links", token="cara-test")["links"][0]
+    assert (link["url"], link["title"], link["slug"]) == (page, "Demo", None)
+    assert [host["name"] for host in link["hosts"]] == ["Ana", "Ben"]
+    assert not {"rules", "callers", "owner", "questions"} & set(link)
+    # An admin also sees the one that has no page yet, and where to change both.
+    assert {row["slug"]: row["url"] for row in get(api, "availability/links")["links"]} == {"demo": page, "quiet": None}
+    first = get(api, "availability/links?limit=1")
+    rest = get(api, "availability/links?after=" + first["next"])
+    assert len(first["links"]) == 1 and len(rest["links"]) == 1 and first["links"] != rest["links"]
+    planner = as_bot(api, "planner")
+    site.change(callers=[site.ref, "bot:planner"])
+    assert [ep["booking_url"] for ep in get(api, "availability", token=planner)["endpoints"]] == [None]
+    for token in (planner, site.secret):
+        r = api.get("/api/v2/availability/links", headers={"Authorization": "Bearer " + token})
+        assert r.status_code == 403
+    for wrong in ("http://acme.example", "javascript:alert(1)", "https://", "https://a@acme.example", "https://a b"):
+        r = api.patch("/api/v2/availability/demo", json={"booking_url": wrong}, headers=headers())
+        assert r.status_code == 422, wrong
+    site.change(title="Ana and {name}")
+    assert get(api, "availability/links", token="cara-test")["links"][0]["title"] == "Ana"
+    site.change(booking_url="")
+    assert get(api, "availability/links", token="cara-test")["links"] == []
+    site.change(booking_url=page, archived=True)
+    assert [row["slug"] for row in get(api, "availability/links")["links"]] == ["quiet"]
+
+
+def test_an_endpoints_bookings_are_read_by_the_time_they_hold(site, api, google):
+    early, late = site.book(at(9))["booking"]["id"], site.book(at(15), email="kim@shop.example")["booking"]["id"]
+
+    def between(lo, hi):
+        rows = get(api, f"availability/demo/bookings?from={z(lo)}&to={z(hi)}")["bookings"]
+        return [row["id"] for row in rows]
+
+    assert between(at(9, 15), at(12)) == [early] and between(at(9, 30), at(15)) == []
+    assert between(at(8), at(16)) == [late, early]
+    row = get(api, "availability/demo/bookings")["bookings"][0]
+    assert row["event_id"] in google.events[ANA] | google.events[BEN]
+
+
+def test_an_endpoints_owner_who_is_no_admin_reads_it_and_cannot_edit_it(site, api):
+    site.change(owner="human:eve")
+    own = get(api, "availability", token="eve-test")["endpoints"][0]
+    assert own["can_manage"] is True and own["can_edit"] is False
+    link = get(api, "availability/links", token="eve-test")["links"][0]
+    assert (link["slug"], link["can_edit"]) == ("demo", False)
+    r = api.patch("/api/v2/availability/demo", json={"rules": "x"}, headers=headers("eve-test"))
+    assert r.status_code == 403
+    assert get(api, "availability")["endpoints"][0]["can_edit"] is True
+
+
 def test_a_private_endpoint_is_not_found_by_anyone_it_does_not_list(site, api):
     stranger = as_bot(api, "planner")
     other = post(api, "service-keys", {"label": "Other site", "scope": "availability"})["key"]

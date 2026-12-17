@@ -177,7 +177,21 @@ def _endpoint_flags(parser, creating):
     rules = parser.add_mutually_exclusive_group()
     rules.add_argument("--rules", help="plain English: who may book, what to hold or decline, which host takes what")
     rules.add_argument("--rules-file", metavar="FILE", help="the rules, from a file")
+    parser.add_argument(
+        "--booking-url",
+        metavar="URL",
+        help="the https page where guests book; everyone on the team can then copy it. '' takes it away",
+    )
     parser.add_argument("--minutes", type=int, help="the meeting's length; default 15")
+    parser.add_argument(
+        "--step", type=_step, metavar="MINUTES", help="minutes between starts; '' is 15, or the length when shorter"
+    )
+    parser.add_argument(
+        "--hours",
+        metavar="DAYS HH:MM-HH:MM ZONE",
+        help="the week it is open, inside its hosts' own hours: 'mon,tue,wed 09:00-17:00 America/Chicago'; '' is "
+        "their hours alone",
+    )
     parser.add_argument("--buffer", type=int, help="free minutes kept on both sides; default 0")
     parser.add_argument("--notice", type=int, metavar="MINUTES", help="the shortest notice; default 60")
     parser.add_argument("--days-ahead", type=int, help="how far ahead one may book; default 14")
@@ -216,9 +230,25 @@ def add_commands(group):
         one.set_defaults(fn="availability " + word)
 
 
+def _step(given):
+    return int(given) if given else ""
+
+
+def _hours(given):
+    """'mon,tue 09:00-17:00 America/Chicago' as the policy has it."""
+    days, _, rest = given.strip().partition(" ")
+    span, _, zone = rest.strip().partition(" ")
+    starts, sep, ends = span.partition("-")
+    if not sep or not zone.strip():
+        raise ValueError("--hours is days, times and a zone: 'mon,tue,wed 09:00-17:00 America/Chicago'")
+    return {"days": days.split(","), "starts": starts, "ends": ends, "time_zone": zone.strip()}
+
+
 def _endpoint_body(args):
     policy = {
         "minutes": args.minutes,
+        "step": args.step,
+        "hours": _hours(args.hours) if args.hours else None,
         "buffer": args.buffer,
         "min_notice_minutes": args.notice,
         "days_ahead": args.days_ahead,
@@ -226,6 +256,9 @@ def _endpoint_body(args):
         "questions": json.loads(Path(args.questions_file).read_text()) if args.questions_file else None,
     }
     policy = {key: value for key, value in policy.items() if value is not None}
+    for key in ("step", "hours"):
+        if getattr(args, key) == "":
+            policy[key] = None
     body = {
         "title": args.title,
         "hosts": args.host,
@@ -233,6 +266,7 @@ def _endpoint_body(args):
         "public": args.public,
         "callers": None if args.caller is None else [caller for caller in args.caller if caller],
         "rules": Path(args.rules_file).read_text() if args.rules_file else args.rules,
+        "booking_url": args.booking_url,
         "policy": policy or None,
         "archived": getattr(args, "archived", None),
     }

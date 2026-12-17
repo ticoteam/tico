@@ -620,6 +620,32 @@ def test_a_create_retried_after_a_lost_receipt_adopts_only_the_event_its_own_req
     assert r.status_code == 503 and r.json()["error"]["code"] == "gcal_unavailable", r.text
 
 
+def test_a_person_sets_their_own_hours_and_an_admin_anyones(api):
+    def put(person, body, token):
+        return api.put(f"/api/v2/calendar/settings/{person}", json=body, headers=headers(token))
+
+    day = {"time_zone": "America/Los_Angeles", "work_starts": "08:00", "work_ends": "17:00", "work_days": "mon,tue,wed"}
+    assert put("human:cara", day, "cara-test").status_code == 200
+    assert put("human:ben", day, "cara-test").status_code == 403
+    assert api.get("/api/v2/calendar/settings/ben", headers=headers("cara-test")).status_code == 403
+    changed = put("cara", {"work_ends": "16:00"}, "ben-test")
+    assert changed.status_code == 200 and changed.json() == {**day, "work_ends": "16:00", "time_zone_set": True}
+    # It is the person's own setting, whoever wrote it, and the log says who did.
+    assert api.get("/api/v2/calendar/settings", headers=headers("cara-test")).json() == changed.json()
+    with api.app.state.store.read() as c:
+        rows = c.execute("SELECT actor FROM events WHERE action='calendar.settings.changed'").fetchall()
+    assert sorted(row["actor"] for row in rows) == ["human:ben", "human:cara"]
+    assert put("cara", {"work_ends": "07:00"}, "ben-test").status_code == 422
+
+    def settable(token):
+        listed = api.get("/api/v2/calendar/calendars", headers=headers(token)).json()["calendars"]
+        return {c["ref"] for c in listed if c["type"] == "human" and c["can_set_hours"]}
+
+    assert settable("cara-test") == {"human:cara"}
+    assert settable("ben-test") >= {"human:ana", "human:ben", "human:cara"}
+    assert put("nobody", day, "ben-test").status_code == 404
+
+
 def test_free_times_respect_absences_in_person_timezone(api):
     # Los Angeles (UTC-8 in early March): absence on 2027-03-10 must block 09:00-17:30 LA on Mar 10,
     # without eating into Mar 9 16:00-17:30 LA.

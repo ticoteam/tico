@@ -419,3 +419,14 @@ def test_new_tools_are_offered_to_people_and_the_assistant_not_bots():
         # The preview is a read a bot run for the owner or an admin may make (the server checks whose run it is).
         assert ("bot" in kinds) == (name == "tico_human_leaving"), name
     assert "botops" not in hubtools.offered_to(hubtools.BY_NAME["tico_human_remove"])
+
+
+def test_hours_are_set_for_one_person_and_only_what_was_given():
+    people = {"people": [{"id": "ben", "name": "Ben", "email": "ben@acme.example"}]}
+    api = FakeAPI({("GET", "org"): people})
+    tool("tico_human_hours_set", api, human="Ben", time_zone="America/Los_Angeles", starts="08:00")
+    (method, path, _, body, *_rest) = api.writes()[0]
+    assert (method, path) == ("PUT", "calendar/settings/ben")
+    assert body == {"time_zone": "America/Los_Angeles", "work_starts": "08:00"}
+    with pytest.raises(APIError):
+        tool("tico_human_hours_set", api, human="Ben")
