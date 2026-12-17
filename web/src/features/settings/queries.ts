@@ -647,6 +647,8 @@ export interface CloudPoolBase {
   /** HQ's word for its machine, `none` before it is made, `removing` while a lower count empties it. */
   state: string;
   runner_id: string | null;
+  provider?: string;
+  runtime?: string;
   bots: number;
   disk_free_pct: number | null;
   disk_free_gb: number | null;
@@ -664,17 +666,42 @@ export interface CloudPool {
   pause_minutes?: number | null;
   bases: CloudPoolBase[];
   overflow_running: number;
-  overflow: { key: string; label: string; runner_id?: string | null; guests: number }[];
+  overflow: { key: string; label: string; runner_id?: string | null; provider?: string; runtime?: string; guests: number }[];
   working_bots: number;
   health: 'healthy' | 'attention';
   problem: string;
   last_change: { at: number; from: number; to: number; reason: string; by: string; summary: string } | null;
 }
 
-/** GET /api/v2/cloud-machines: `shared` is null off Tico Cloud (a self-hosted company). */
+export const CLOUD_PROVIDERS = ['boat', 'agent37', 'aws'] as const;
+export type CloudProviderId = (typeof CLOUD_PROVIDERS)[number];
+
+/** One compute provider (backend/cloud_machines_cluster.py view): `available` is HQ's offer, `enabled` the company's choice. */
+export interface CloudProvider {
+  id: CloudProviderId;
+  label: string;
+  enabled: boolean;
+  available: boolean;
+  runtime: string;
+  runtimes: string[];
+  size: string;
+  sizes: string[];
+  machines: number;
+}
+
+/** Where new cloud machines are made, and the one-agent sandboxes counted awake and asleep. */
+export interface CloudCluster {
+  default_provider: CloudProviderId;
+  providers: CloudProvider[];
+  routing: { docker_or_heavy_provider: CloudProviderId; default_sandbox_provider: CloudProviderId };
+  sandboxes?: { provider: CloudProviderId; runtime: string; awake: number; asleep: number; total: number };
+}
+
+/** GET /api/v2/cloud-machines: `shared` and `cluster` are null off Tico Cloud (a self-hosted company). */
 export interface CloudMachines {
   offered: boolean;
   shared: { pool?: CloudPool | null } | null;
+  cluster?: CloudCluster | null;
 }
 
 export const cloudMachinesQuery = queryOptions({
@@ -718,6 +745,31 @@ export const setCloudAlwaysOn = ({ on }: { on: boolean }) =>
         { idempotencyKey },
       ),
     settle: (v: CloudMachines | undefined, answer) => v && { ...v, shared: answer.shared },
+  });
+
+/** What changes in the cluster; what is left out stays. Boat is always enabled: overflow runs there. */
+export type CloudClusterChange = {
+  default_provider?: CloudProviderId;
+  providers?: Partial<Record<Exclude<CloudProviderId, 'boat'>, { enabled: boolean }>>;
+};
+
+export const setCloudCluster = (change: CloudClusterChange) =>
+  write({
+    key: cloudMachinesQuery.queryKey,
+    optimistic: (v: CloudMachines | undefined) => {
+      if (!v?.cluster) return v;
+      const asked: Partial<Record<CloudProviderId, { enabled: boolean }>> = change.providers ?? {};
+      return {
+        ...v,
+        cluster: {
+          ...v.cluster,
+          default_provider: change.default_provider ?? v.cluster.default_provider,
+          providers: v.cluster.providers.map((p) => ({ ...p, ...asked[p.id] })),
+        },
+      };
+    },
+    send: (idempotencyKey) => api.post<{ cluster: CloudCluster }>('/api/v2/cloud-machines/cluster', change, { idempotencyKey }),
+    settle: (v: CloudMachines | undefined, answer) => v && { ...v, cluster: answer.cluster },
   });
 
 /** One computer as GET /api/v2/operations draws it (ui/app/settings.ts SettingsMachine). */
