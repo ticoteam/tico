@@ -12,7 +12,7 @@ in a running Tico uses the `tico` CLI ([cli.md](cli.md)) or the MCP tools ([conn
 
 - [Install Tico](install.md): install the server locally or for a team, add computers, get a first result, operate and back it up.
 - [Try Tico in a minute](demo.md): demo mode with a made-up company, Acme Lights.
-- [Finish setup](onboarding.md): the setup chat, its steps, and what finishing creates.
+- [First-run setup](onboarding.md): the setup chat, its steps, and what finishing creates.
 - [Setup guide: your first bots](onboarding-guide.md): getting real work out of the first bots.
 - [Using Tico](using-tico.md): short answers to common questions for team members.
 - [Navigation](navigation.md): the current paths in the app.

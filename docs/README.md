@@ -18,7 +18,7 @@ curl -fsSL https://github.com/ticoteam/tico/releases/latest/download/install.sh 
 [Your first result](install.md#your-first-result): Content Writer drafts a post from a fictional brief, you review it and close the task.
 Use `releases/download/vX.Y.Z/install.sh` to pin a release. For a shared server, follow [Hosted install](install.md#install-the-server-for-your-team).
 
-- [Try Tico in a minute](demo.md) with a made-up company, then [Finish setup](onboarding.md) on your own.
+- [Try Tico in a minute](demo.md) with a made-up company, then [First-run setup](onboarding.md) on your own.
 - [Build your team](onboarding-guide.md), [Team chart](org-chart.md) and [People](people.md).
 - [Choose and set up bots](creating-bots.md), with [Bot templates](starter-bots.md).
 - [Skills directory](skills.md): propose a skill, approve it once it is screened, and install it for bots and people.
