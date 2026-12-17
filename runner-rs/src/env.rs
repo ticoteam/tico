@@ -442,6 +442,16 @@ fn hub_mcp_switch(attempt: &Value, env: &mut Env) {
     }
 }
 
+/// Browsers a turn starts by itself, where Chrome's sandbox cannot start (crate::sandbox): Chromium by name reads
+/// CHROMIUM_FLAGS, and Playwright's MCP server its own switch.
+fn chrome_without_sandbox(env: &mut Env) {
+    let flags = crate::sandbox::without_chrome_sandbox(
+        env.get("CHROMIUM_FLAGS").map_or("", String::as_str),
+    );
+    env.insert("CHROMIUM_FLAGS".into(), flags);
+    env.insert("PLAYWRIGHT_MCP_SANDBOX".into(), "false".into());
+}
+
 /// The turn's environment, and the vault values it carries. Its credentials are read over `hub`'s connections, with
 /// the turn's own token, so a turn opens no new connection of its own to the hub; `hub`'s read timeout applies
 /// (Runner::credentials keeps the 15 s a turn's own client had).
@@ -940,6 +950,9 @@ async fn environment_from(
             ),
         );
         env.insert("TICO_BROWSER_PROXY".into(), proxy);
+    }
+    if crate::sandbox::gvisor() {
+        chrome_without_sandbox(&mut env);
     }
     // A bot's commits carry the bot's name, never the person whose computer runs it.
     let name = attempt["config"]["display_name"]
