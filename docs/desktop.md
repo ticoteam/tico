@@ -127,3 +127,15 @@ returns 404 until a logo is set. This stable path is suitable for CI; expose it 
 sign-in proxy, or use another public HTTPS PNG URL.
 When blob storage uses S3, its server credential also needs DeleteObject for retired icon blobs;
 a cleanup failure preserves the current icon and blocks another replacement until cleanup succeeds.
+
+
+## Developing the desktop app
+
+The desktop app is an Electron app (`desktop/`) for macOS (Apple Silicon), Windows and Linux. CI builds it (`.github/workflows/desktop.yml`) on a release whose `desktop/` changed and attaches installers and update feeds to the GitHub release; installed apps update themselves from there (`desktop/src/main/updater.ts`).
+
+```bash
+cd desktop && npm ci
+npm run dev        # build and open the app from this checkout
+npm test           # unit tests (vitest)
+npm run pack:mac   # an unpacked Mac build under desktop/release/
+```
