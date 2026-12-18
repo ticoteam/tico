@@ -1023,13 +1023,16 @@ def unused_rules(c: Any, now: str) -> list[dict[str, Any]]:
     return out
 
 
-def retire_unused(c: Any, now: str) -> int:
+def retire_unused(c: Any, now: str, rules: list[dict[str, Any]] | None = None) -> int:
     """The pre-pass: one `retire` proposal per unused rule, in its scope (a stage rule on a private pipeline is left
-    out). A rule already proposed, or dismissed once, is skipped by its fingerprint."""
+    out). A rule already proposed, or dismissed once, is skipped by its fingerprint. `rules`: `unused_rules` read before
+    this write, outside its lock (it reads a month of the audit); one no longer in force by now is left out."""
     shared = {p["id"] for p in shared_pipelines(c)}
     made = 0
-    for rule in unused_rules(c, now):
+    for rule in unused_rules(c, now) if rules is None else rules:
         if rule["pipeline_id"] and rule["pipeline_id"] not in shared:
+            continue
+        if rules is not None and not _in_force(c, rule):
             continue
         scope = (PIPELINE, rule["pipeline_id"]) if rule["pipeline_id"] else (COMPANY, "")
         title = f"Retire unused rule: {rule['title']}"[:200]
@@ -1059,6 +1062,14 @@ def retire_unused(c: Any, now: str) -> int:
         )
         made += 1
     return made
+
+
+def _in_force(c: Any, rule: dict[str, Any]) -> bool:
+    if rule["object"] == "stage_rule":
+        sql = "SELECT 1 FROM stage_rules WHERE id=? AND status='active' AND retired_at IS NULL"
+    else:
+        sql = "SELECT 1 FROM org_rules WHERE id=? AND status='active'"
+    return c.execute(sql, (rule["id"],)).fetchone() is not None
 
 
 def scope_since(c: Any, kind: str, ident: str, window_start: str) -> str:

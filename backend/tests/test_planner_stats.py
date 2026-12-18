@@ -4,6 +4,7 @@ holds the write lock past HOLD_MAX after its transaction began."""
 
 import sqlite3
 from contextlib import closing, contextmanager
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 from backend import planner_stats
@@ -76,7 +77,42 @@ def test_a_table_never_analysed_is_found_hourly_and_a_scan_past_its_deadline_let
         c.execute("INSERT INTO empty VALUES(2)")
     with s.read() as c:
         assert c.execute("SELECT stat FROM sqlite_stat1 WHERE idx='t_x'").fetchone()[0] == "50000 1"  # as it was
-        assert planner_stats.stale(c) == ["empty"]
+        assert planner_stats.stale(c) == []  # given up on: left for RECHECK, not tried again each hour
+        later = datetime.now(timezone.utc) + planner_stats.RECHECK
+        assert planner_stats.stale(c, now=later) == ["empty"]
+    s.close()
+
+
+def test_a_table_optimize_names_is_analysed_once_a_recheck_and_one_too_big_to_scan_goes_straight_to_the_sample(
+    tmp_path, monkeypatch
+):
+    s = store(tmp_path)
+    assert planner_stats.refresh(s, every=True, min_bytes=0) == 2
+    with s.transaction() as c:
+        c.execute("DELETE FROM t WHERE x>2000")  # changed tenfold: PRAGMA optimize names it
+    with s.read() as c:
+        assert planner_stats.stale(c, now=datetime.now(timezone.utc) + planner_stats.RECHECK) == ["t"]
+        assert planner_stats.stale(c) == []  # analysed within RECHECK by the full pass
+    limits, analyse = [], planner_stats._analyse
+
+    def full_scan_too_long(st, name, limit):
+        limits.append((name, limit))
+        return limit != 0 and analyse(st, name, limit)
+
+    monkeypatch.setattr(planner_stats, "_analyse", full_scan_too_long)
+    monkeypatch.setattr(planner_stats, "RECHECK", timedelta(0))
+    assert planner_stats.refresh(s, min_bytes=0) == 1
+    assert limits == [("t", 0), ("t", planner_stats.LIMITED)]
+    with s.read() as c:
+        assert planner_stats.passes(c)["t"] | {"at": None} == {"at": None, "done": True, "sampled": True}
+    with s.transaction() as c:
+        c.execute("DELETE FROM t WHERE x>20")
+    limits.clear()
+    assert planner_stats.refresh(s, min_bytes=0) == 1
+    assert limits == [("t", planner_stats.LIMITED)]  # the full scan passed HOLD_MAX last time: not tried again
+    limits.clear()
+    assert planner_stats.refresh(s, every=True, min_bytes=0) == 2
+    assert ("t", 0) in limits  # the weekly pass tries the full scan again
     s.close()
 
 

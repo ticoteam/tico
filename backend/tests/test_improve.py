@@ -273,6 +273,28 @@ def test_the_pre_pass_proposes_retiring_a_rule_nothing_used(api):
         assert c.execute("SELECT status FROM org_rules WHERE id='r-idle'").fetchone()[0] == "active"
 
 
+def test_a_rule_retired_after_the_pre_pass_read_it_is_not_proposed(api):
+    """The pre-pass reads the unused rules before its write: one retired in between is left out of the write."""
+    setup(api)
+    old, store = H.shift(H.now(), days=-(improve.UNUSED_DAYS + 5)), api.app.state.store
+    with store.transaction() as c:
+        for rid in ("r-idle", "r-gone"):
+            c.execute(
+                "INSERT INTO org_rules(id, kind, text, who, with_scope, where_terms, if_broken, status, suggested_by, "
+                "version, created_at, updated_at) VALUES(?, 'internal', 'Never used', '{\"everyone\":true}', '{}', "
+                "'[]', 'warn', 'active', 'human:ana', 1, ?, ?)",
+                (rid, old, old),
+            )
+    with store.read() as c:
+        unused = improve.unused_rules(c, H.now())
+    assert {r["id"] for r in unused} >= {"r-idle", "r-gone"}
+    with store.transaction() as c:
+        c.execute("UPDATE org_rules SET status='retired' WHERE id='r-gone'")
+        assert improve.retire_unused(c, H.now(), unused) == 1
+        rows = c.execute("SELECT native_id FROM improve_items WHERE object='org_rule'").fetchall()
+    assert [r[0] for r in rows] == ["r-idle"]
+
+
 def run_at(api, window_start):
     store = api.app.state.store
     ctx = {"store": store, "auth": api.app.state.auth, "now": H.now(), "window_start": window_start, "cap": 0}

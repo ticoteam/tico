@@ -801,12 +801,17 @@ def score(store, row, flow, now, primary=None, left=None):
     from .judge import server_engine
 
     aid, rules = row["id"], flow["trigger"].get("rules") or []
-    with store.transaction() as c:
-        engine = None
+    engine = None
+    # Whether Decide may be asked is read before the claim's write, not in it: the spend reads (the month's decision
+    # spend, summed from the audit on a process's first ask) held the write lock 5-11 s after each start of a large
+    # company, with every runner's write waiting behind them. `ask` checks the cap again before each paid call.
+    with store.read() as c:
         if rules:
             engine = None if _capped(c, aid, flow, now) else server_engine(store, c, primary)
             if engine is None:
                 return {"off": True}
+        sources = {r["id"]: dict(r) for r in c.execute("SELECT * FROM listening_sources WHERE automation_id=?", (aid,))}
+    with store.transaction() as c:
         claimed = [
             dict(r)
             for r in c.execute(
@@ -821,6 +826,7 @@ def score(store, row, flow, now, primary=None, left=None):
             f"UPDATE listening_items SET claimed_at=? WHERE id IN ({','.join('?' * len(claimed))})",
             (now, *(r["id"] for r in claimed)),
         )
+    with store.read() as c:  # the texts the copy check compares, read after the claim and outside its write
         others = [
             dict(r)
             for r in c.execute(
@@ -830,7 +836,6 @@ def score(store, row, flow, now, primary=None, left=None):
                 (COPY_TEXT, COPY_TEXT, aid, H.shift(now, days=-COPY_DAYS), COPY_COMPARISONS + MAX_SCORE),
             )
         ]
-        sources = {r["id"]: dict(r) for r in c.execute("SELECT * FROM listening_sources WHERE automation_id=?", (aid,))}
     questions = questions_of(rules)
     label = "listening." + aid
     words, gone = {}, set()

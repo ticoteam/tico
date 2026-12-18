@@ -450,6 +450,21 @@ def test_a_decide_answer_about_a_signal_that_moved_since_is_not_kept(install, fo
     assert found[0]["signature"] not in state(install, HM.VERDICTS_KEY, {})
 
 
+def test_the_read_again_after_decide_holds_no_write_lock(install, found, monkeypatch):
+    """The readers run again after Decide in a snapshot of their own, not inside the write: on a large company they held
+    the write lock up to 17 s, with every runner's write waiting behind them."""
+    found[:] = [item("queue_idle", "assistant") | {"key": "queue_idle:assistant"}]
+    decide = Decide("yes")
+    step(install, monkeypatch, decide)  # a plain warning is asked about on its second run
+    store, gather, writing = install.app.state.store, check_health.gather, []
+    monkeypatch.setattr(
+        check_health, "gather", lambda c, ctx: writing.append(len(store.writer.queue)) or gather(c, ctx)
+    )
+    result = step(install, monkeypatch, decide)
+    assert len(decide.calls) == 1 and writing == [0, 0]  # the first read and the read after Decide
+    assert result["details"]["asked"] == 1 and len(tasks(install)) == 1
+
+
 def test_a_reopen_while_a_scan_is_in_flight_keeps_the_reopened_task_and_its_finding(install, found, monkeypatch):
     found[:] = [item("runner_outdated", "A")]
     task = filed(install, monkeypatch)
