@@ -292,10 +292,14 @@ def _mention_previews(c, v, roots_to_ids, seen):
         prev = best.get(rid)
         if prev is None or key > prev[0]:
             line, _ = _preview_line(m["body"])
-            best[rid] = (key, line, str(m.get("sender_id") or ""), str(m.get("created_at") or ""), str(m["conversation_id"]))
-    return {
-        rid: (line, wrote, key[1], at, thread) for rid, (key, line, wrote, at, thread) in best.items() if line
-    }
+            best[rid] = (
+                key,
+                line,
+                str(m.get("sender_id") or ""),
+                str(m.get("created_at") or ""),
+                str(m["conversation_id"]),
+            )
+    return {rid: (line, wrote, key[1], at, thread) for rid, (key, line, wrote, at, thread) in best.items() if line}
 
 
 def _from(c, known, root, wrote):
@@ -587,9 +591,7 @@ def items(c, auth, who, marked=None, pinned=frozenset(), source_modes=None, done
         sourced = _source_roots(c, [it["row"]["id"] for it in batch])
         # A mentions-mode channel's card is its newest @ of the person: its version is that message's, so the channel's
         # later chatter neither ends a snooze nor makes the card look changed (`mention_versions`).
-        by_mention = {
-            rid for rid, (sid, default_mode) in sourced.items() if modes.get(sid, default_mode) == "mentions"
-        }
+        by_mention = {rid for rid, (sid, default_mode) in sourced.items() if modes.get(sid, default_mode) == "mentions"}
         mention_seq = mention_versions(c, str(who.actor), by_mention)
         for it in batch:
             if it["row"]["id"] in mention_seq:
