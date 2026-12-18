@@ -13,7 +13,7 @@ the whole contract, and it never changes:
 Four ways to reach it, one signature (`engine(state, questions, label=None) -> result`):
 
     gateway(key, url)      POST the Tico AI Gateway's decisions endpoint with a gateway key, as
-                           `tico-decide-low`; the hub server and the Slack gateway ask it first.
+                           Decide Low pinned (GATEWAY_MODEL); the hub server and the Slack gateway ask it first.
     direct(api_key)        POST https://api.typesafe.ai/v1/systemone with a customer's own TypeSafe
                            key; the server's second choice, never set by default.
     through_hub(client)    POST /api/v2/decisions on the hub with the turn's own credential; the

@@ -335,7 +335,7 @@
    "id": "tico-decide-low",
    "level": "low",
    "name": "Decide · Low",
-   "current": "1.2",
+   "current": "1.1",
    "types": [
     "noul",
     "choice",
@@ -353,9 +353,9 @@
      }
     },
     {
-     "version": "1.1",
-     "id": "tico-decide-low-1.1",
-     "model": "Jev 1.14",
+     "version": "1.2",
+     "id": "tico-decide-low-1.2",
+     "model": "Jev 1.16",
      "price": {
       "input": 0.06,
       "output": 0.0,
@@ -363,9 +363,9 @@
      }
     },
     {
-     "version": "1.2",
-     "id": "tico-decide-low-1.2",
-     "model": "Jev 1.16",
+     "version": "1.1",
+     "id": "tico-decide-low-1.1",
+     "model": "Jev 1.14",
      "price": {
       "input": 0.06,
       "output": 0.0,
@@ -436,7 +436,7 @@
    "details": [
     {
      "label": "Low",
-     "value": "Jev 1.16 · $0.06 per 1M input"
+     "value": "Jev 1.14 · $0.06 per 1M input"
     },
     {
      "label": "Medium",
@@ -1387,7 +1387,7 @@
   },
   {
    "date": "2026-12-18",
-   "text": "Decide Low 1.2 on Jev 1.16, TypeSafe's long-term-support model."
+   "text": "Decide Low 1.2 on Jev 1.16, TypeSafe's long-term-support model, as a pinned version."
   }
  ]
 }

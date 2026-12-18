@@ -8,7 +8,7 @@ own words: whoever reads a verdict may not be allowed to read the page. A call t
 error, a timeout, an answer that cannot be read, no model, the team's Decide cap) is not a verdict: it is `failed`, with
 what went wrong as its reason, and the caller retries it (page_verdicts). Nothing unsure or failed passes work.
 
-Pipeline judges use Decide Low (`tico-decide-low`) through judge.server_engine, so their spend counts against the team's
+Pipeline judges use Decide Low pinned (`clients/judge.py` GATEWAY_MODEL) through judge.server_engine, so their spend counts against the team's
 Decide cap. The model is never asked while a write transaction is open.
 
 `judge_many` asks about several (requirement, attachment) pairs at once: up to GROUP pages share one call

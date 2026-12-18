@@ -103,7 +103,7 @@ RULES_TARGET = "rule-check@%"  # the judge.call rows a rule check writes (`rule-
 DEADLINES = {"low": 15, "medium": 10, "high": 15}
 CONCURRENCY = 24  # calls at once, per process, when the setting names none
 # Rule checks ask Jev only, as every decision does (backend/judge.py `server_engine`): the Gateway at Low
-# (`tico-decide-low`), or a customer's own TypeSafe key, so a check is always a Jev call or unchecked (`RULE_LEVEL`).
+# (pinned, `clients/judge.py` GATEWAY_MODEL), or a customer's own TypeSafe key, so a check is always a Jev call or unchecked (`RULE_LEVEL`).
 RULE_LEVEL = "low"
 STRICT = {"warn": 1, "block": 2, "escalate": 3}
 REVIEW_LABEL = "rule-review"
