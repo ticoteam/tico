@@ -243,7 +243,7 @@ export function SendBatchCard({
             None
           </Button>
           <Button variant="quiet" onClick={onExpand} disabled={submitting}>
-            Review one by one
+            Open individually
           </Button>
         </div>
       </header>
