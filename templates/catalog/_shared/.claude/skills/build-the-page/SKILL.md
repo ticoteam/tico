@@ -15,14 +15,18 @@ plain and visual. `examples/change-spec.html` is a real one: read it before you 
 1. **Less is more.** Few words, plain English, no jargon. If two lines can be one, merge them.
 2. **The line under the title says what the page is.** `<p class="desc">This is a spec to ...</p>`, one plain
    sentence, at most 40 words. It is the summary: no Summary section, no boxed opening, no date line.
-3. **Clickable contents.** `<nav class="toc">` right after that line, linking every H2. Sections stay open.
+3. **Clickable contents.** `<nav class="toc">` right after that line, linking every H2. Keep the main story open; on
+   `qa` and `review` pages, keep the audit trail (checks, lens table, risk, manifest) in collapsed `<details>` folds
+   below the fold.
 4. **Semantic headings.** One H1 (the title), then H2 for each section and H3 inside it. Headings say what is inside.
 5. **Bullets, one line each.** One style per item. Never stack a heading, a bullet and a grey caption that say one
    thing; no eyebrow labels over headings. No paragraph over 50 words.
 6. **Pictures first.** Numbers as a chart, screens as real screenshots. A chart reads without explanation: every bar
    labelled, its value on it.
 7. **No picks or decision forms.** What to do is plain from what the page is: a spec is OK'd, a QA page approved. No
-   "Decide" line, no options to choose from, no form.
+   "Decide" line, no options to choose from, no form. CSS-only `<input type="radio" class="ui-tab">` toggles outside
+   any `<form>` are allowed strictly to switch view tabs or change-map steps (`qa` and `review` templates), never to
+   ask the reader to pick an option.
 8. **Facts, not filler.** Numbers, screens, files and real cases. One word for one thing, the same on every line. Cut
    any sentence that would fit another page.
 
