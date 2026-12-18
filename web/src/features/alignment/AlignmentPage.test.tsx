@@ -70,7 +70,7 @@ const TREE = {
   unaligned: {},
   proposals: [],
 };
-const U1 = { id: 'u1', bot: 'ops', kind: 'daily', created_at: '2026-12-02T09:00:00Z', headline: 'Invoices sent', body: 'Invoices sent\n\nAll twelve went out.', archived: false, slides: { done: 'Twelve invoices', focus: 'Reminders', blockers: '' } };
+const U1 = { id: 'u1', bot: 'ops', kind: 'daily', day: '2026-12-02', created_at: '2026-12-02T09:00:00Z', headline: 'Invoices sent', body: 'Invoices sent\n\nAll twelve went out.', archived: false, slides: { done: 'Twelve invoices', focus: 'Reminders', blockers: '' } };
 const U0 = { id: 'u0', bot: 'ops', kind: 'daily', created_at: '2026-12-01T09:00:00Z', headline: 'Ledger checked', body: 'Ledger checked', archived: true };
 let needs: unknown[] = [];
 let planPages: unknown[] = [];
@@ -367,6 +367,16 @@ describe('Alignment', () => {
     fireEvent.click(cell);
     const panel = await screen.findByRole('dialog', { name: 'Updates' });
     expect(within(panel).getByText(/it was still onboarding/)).toBeTruthy();
+  });
+
+  it('shows the latest update after an older miss', async () => {
+    missed = [{ bot: 'ops', day: '2026-12-01', reason: 'it was still onboarding' }];
+    await show();
+    const cell = await within(await waitFor(() => row('Ops'))).findByRole('button', { name: /Latest update from Ops/ });
+    expect(cell.querySelector('.al-peek')?.textContent).toContain('Invoices sent');
+    fireEvent.click(cell);
+    const panel = await screen.findByRole('dialog', { name: 'Invoices sent' });
+    expect(within(panel).queryByText(/it was still onboarding/)).toBeNull();
   });
 
   it('says Overdue in place of the date once the cadence has passed, with no dot; never while updates are off', async () => {
