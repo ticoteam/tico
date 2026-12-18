@@ -165,6 +165,7 @@ def test_each_codex_model_names_the_oldest_codex_that_runs_it(api):
     floors = {row["id"]: row.get("codex_min_version") for row in P.MODEL_CATALOG if row.get("runtime") == "codex"}
     assert floors == {
         "gpt-6.2-sol": "0.166.0",
+        "gpt-6.3-astra": "0.177.0",
         "gpt-6.2-astra": "0.166.0",
         "gpt-6.1-sol": "0.153.0",
         "gpt-6.1-terra": "0.153.0",
@@ -186,6 +187,10 @@ def test_the_newest_fable_and_sol_are_offered_and_their_predecessors_retired():
         assert P.price_of(new)
     assert not P.MODEL_BY_ID["gpt-6.2-astra"].get("deprecated") and P.MODEL_BY_ID["gpt-6-astra"]["deprecated"]
     assert P.price_of("gpt-6.2-astra") == (8.0, 0.40, 40.0)
+    assert not P.MODEL_BY_ID["gpt-6.3-astra"].get("deprecated")
+    assert "gpt-6.3-astra" in [r["id"] for r in P.provider_models("openai")]
+    assert P.price_of("gpt-6.3-astra") == (8.0, 0.40, 40.0)
+    assert P.complete_choice(["openai"], model="gpt-6.3-astra") == ("codex", "gpt-6.3-astra")
     assert P.complete_choice(["openai"], model="gpt-6.2-sol") == ("codex", "gpt-6.2-sol")
     assert P.complete_choice(["anthropic"], model="claude-fable-5-2") == ("claude", "claude-fable-5-2")
 
