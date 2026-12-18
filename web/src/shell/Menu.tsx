@@ -34,8 +34,6 @@ export interface MenuCounts {
   next?: string;
   /* Tico support's replies not read yet, on the "?" */
   support?: number;
-  /* the changes waiting on Improve, in a pill beside Alignment and beside Improve under it */
-  improve?: number;
 }
 export interface MenuMate {
   id: string;
@@ -218,11 +216,11 @@ export function Menu(p: MenuProps) {
   const everyone = useMemo(() => (phone ? recentMates(p.org, NO_TIMES, {}) : []), [phone, p.org]);
   const rows = ROWS.filter(r => can(r.id));
   const c = p.counts ?? {};
-  const kidsOf = (r: (typeof ROWS)[number]): { key: string; label: string; to: string; n?: number }[] => {
+  const kidsOf = (r: (typeof ROWS)[number]): { key: string; label: string; to: string }[] => {
     if (r.id === 'tasks') return (p.pipelines ?? []).map(x => ({ key: x.id, label: x.name, to: x.to }));
     // on a phone a section's pages are its strip, over each of them; a section of one page is that page
     const pages = phone ? [] : (r.section?.pages ?? []).filter(k => can(k.id));
-    return pages.length > 1 ? pages.map(k => ({ key: k.id, label: k.label, to: k.to, n: k.count ? c[k.count] : undefined })) : [];
+    return pages.length > 1 ? pages.map(k => ({ key: k.id, label: k.label, to: k.to })) : [];
   };
 
   const navigate = useNavigate();
@@ -340,17 +338,13 @@ export function Menu(p: MenuProps) {
   const right = (id: MenuRowId, hasKids: boolean, expanded: boolean) => {
     if (id === 'calendar' && c.next) return <span className="nav-next">{c.next}</span>;
     if (id === 'inbox' && c.inbox) return <span className="nav-n">{c.inbox}</span>;
-    const pill = id === 'alignment' && c.improve ? <span className="nav-pill">{c.improve}</span> : null;
     if (hasKids)
       return (
-        <>
-          {pill}
-          <span className={`nav-chev${expanded ? ' is-open' : ''}`}>
-            <Icon name="chevron" />
-          </span>
-        </>
+        <span className={`nav-chev${expanded ? ' is-open' : ''}`}>
+          <Icon name="chevron" />
+        </span>
       );
-    return pill;
+    return null;
   };
 
   // the head: the company over your name, then Tico support's "?" and the fold (the foot moved up here, concept D)
@@ -430,7 +424,6 @@ export function Menu(p: MenuProps) {
                 <Link key={k.key} className="nav-kid" to={to(k.to)} {...board} activeProps={ACTIVE} activeOptions={{ includeSearch: !board, exact: kids.some(o => o !== k && o.to.startsWith(`${k.to}/`)) }}>
                   {board ? <span className="nav-label">{k.label}</span> : k.label}
                   {board && path === k.to && <Icon name="check" />}
-                  {k.n ? <span className="nav-pill">{k.n}</span> : null}
                 </Link>
               ))}
             </div>

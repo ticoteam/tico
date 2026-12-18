@@ -1,5 +1,4 @@
-// Improve: the company's org chart with the changes proposed for each part of it. The only file other code imports from
-// this feature.
+// Changes (the address stays /improve): what was applied to how the company runs. The only file other code imports
+// from this feature.
 export { ImprovePage } from './ImprovePage';
-export { improvePendingQuery } from './queries';
-export { improveSearch, loadImprove, type ImproveSearch } from './routing';
+export { loadImprove } from './routing';

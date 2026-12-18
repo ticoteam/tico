@@ -35,7 +35,7 @@ describe('the desk', () => {
     expect(tab('/company/risk/disputes')).toBe('Risk');
     expect(tab('/library/contacts')).toBe('Contacts');
     expect(tab('/alignment')).toBe('Goals & Plans');
-    expect(tab('/improve')).toBe('Suggestions');
+    expect(tab('/improve')).toBe('Changes');
     expect(tab('/permissions')).toBe('Access & Budgets');
     // Limits lives inside Access & Budgets: its old address lights the same tab
     expect(tab('/limits')).toBe('Access & Budgets');
@@ -46,15 +46,14 @@ describe('the desk', () => {
     expect(tab('/calendar')).toBeUndefined();
   });
 
-  it('holds the sections in the rail’s order, Suggestions’ count on its Alignment tab, Calendar with no strip', () => {
+  it('holds the sections in the rail’s order, Calendar with no strip', () => {
     expect(SECTIONS.map((s) => [s.label, s.to, s.pages.map((p) => p.label).join(' | ')])).toEqual([
-      ['Alignment', '/alignment', 'Goals & Plans | Rules | Access & Budgets | Suggestions'],
+      ['Alignment', '/alignment', 'Goals & Plans | Rules | Access & Budgets | Changes'],
       ['Automations', '/company/routines', 'Routines | Listening'],
       ['Calendar', '/calendar', ''],
       ['Library', '/library', 'Apps | Files | Skills'],
       ['Company', '/company', 'Overview | Finance | Products | Risk | Contacts | Usage'],
     ]);
-    expect(SECTIONS.flatMap((s) => s.pages.filter((p) => p.count).map((p) => `${s.id}:${p.label}:${p.count}`))).toEqual(['alignment:Suggestions:improve']);
   });
 
   it('lights the dock’s Inbox at /inbox alone', () => {

@@ -114,7 +114,7 @@ function mapped(path: string): PageAt {
     case 'calendar':
       return tico('calendar', 'Calendar');
     case 'improve':
-      return tico('improve', 'Suggestions');
+      return tico('improve', 'Changes');
     case 'learned':
       return tico('learned', 'Learned');
     case 'threads':

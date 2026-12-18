@@ -94,7 +94,6 @@ html[data-layout="cards"] .desk-kids .docs.is-scrolled.is-end{
 /* stylelint-enable color-no-hex */
 .desk-kids .doc-tab{display:inline-flex;align-items:center;gap:var(--s-1)}
 .desk-kids .doc-tab>.ico{width:14px;height:14px}
-.desk-kid-n{min-width:16px;height:16px;border-radius:var(--r-pill);background:var(--well-2);color:var(--muted);font-size:var(--t-xs);line-height:16px;text-align:center;padding:0 var(--s-0)}
 
 /* 3. a teammate's view: a modal over the stage it was opened from, the rail dimmed behind it too */
 .desk-rail[inert] *,.desk-tico[inert] *,.desk-ws[inert] *{animation-play-state:paused!important}
