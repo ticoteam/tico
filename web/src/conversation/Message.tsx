@@ -17,6 +17,7 @@ import { toast } from '@/kit/Toast';
 import { DidLine } from '@/kit/DidLine';
 import { FlowMark } from '@/kit/FlowMark';
 import { Link } from '@/kit/Link';
+import { agentWords, isTico, TICO_NAME } from '@/lib/actors';
 import { fmtWhen } from '@/lib/format';
 import { newAddressFor } from '@/oldAddress/map';
 import { Dot } from '@/tico/dot';
@@ -25,7 +26,7 @@ import { Markdown } from '@/kit/Markdown';
 import { PictureViewer, type Picture } from '@/kit/PictureViewer';
 import { Viewer } from '@/kit/Viewer';
 import { faultHides, ReadFault } from '@/pagekinds';
-import { agentWords, Quote } from './Quote';
+import { Quote } from './Quote';
 import { isPicture, linkRender, ownFile, richText, Shelf } from './Rich';
 import { unwarned, useRuleBreaks } from './RuleBreaks';
 import { fromSlack, proposalQuery, retryWake, runActivityQuery, stopRun, THINKING, type ShownOnce, takeShownOnce, type Proposal as Card, undoApproval, slackPlaceOf, slackThreadQuery, type SlackPlace } from './queries';
@@ -69,8 +70,8 @@ export function whoOf(m: Pick<ChatMessage, 'sender_id' | 'sender_name'>, variant
   const actor = m.sender_id ?? '';
   const h = hue ?? hueOf(actor);
   if (actor && actor === me) return { name: 'You', kind: 'person', hue: h };
-  if (actor.startsWith('bot:') || actor === 'keeper') {
-    if (variant === 'tico' || actor === 'keeper') return { name: 'Tico', kind: 'tico', hue: 0 };
+  if (actor.startsWith('bot:') || isTico(actor)) {
+    if (variant === 'tico' || isTico(actor)) return { name: TICO_NAME, kind: 'tico', hue: 0 };
     return { name: m.sender_name || known || agentWords(actor), kind: 'agent', hue: h };
   }
   return { name: m.sender_name || known || 'Person', kind: 'person', hue: h };

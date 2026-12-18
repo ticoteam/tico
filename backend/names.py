@@ -46,6 +46,10 @@ LISTED_KEYS = ("who", "asked_by", "by", "manager_id")
 ID = re.compile(r"\b(human|bot):([A-Za-z0-9._-]*[A-Za-z0-9_])")
 # Tico support in a session a person opened (backend/modules/support/support_access.py): no roster row, always this name.
 SUPPORT_ACTOR, SUPPORT_NAME = "human:tico-support", "Tico support"
+# Tico itself, stored as `keeper` (hubdb_core.TICO_ACTOR; `bot:keeper` on older rows): no roster row, and a person never
+# reads the stored id, so every answer that names an actor names it "Tico" (web/src/lib/actors.ts reads the same).
+TICO_ACTORS = ("keeper", "bot:keeper")
+FIXED_NAMES = {SUPPORT_ACTOR: SUPPORT_NAME, **dict.fromkeys(TICO_ACTORS, "Tico")}
 TICO_FROM = re.compile(r"^New task from keeper: ")
 
 
@@ -54,7 +58,7 @@ def _title(slug):
 
 
 def _is_id(value):
-    return isinstance(value, str) and ID.fullmatch(value) is not None
+    return isinstance(value, str) and (value in TICO_ACTORS or ID.fullmatch(value) is not None)
 
 
 # Values json writes as themselves. Any other (a tuple, a set, a model, a datetime) is written by jsonable_encoder,
@@ -105,7 +109,8 @@ def lookup(conn, ids):
     actor is read once: a caller that names many threads one at a time (the rail's unread rows) reads the names it
     looked up before, or that it looked up together first, from the snapshot's cache."""
     ids = set(ids)
-    out = {SUPPORT_ACTOR: SUPPORT_NAME} if SUPPORT_ACTOR in ids else {}
+    out = {actor: name for actor, name in FIXED_NAMES.items() if actor in ids}
+    ids -= out.keys()
     known = read_cache.cache(conn)
     known = known.setdefault(("names.lookup",), {}) if known is not None else None
     if known is not None:
@@ -225,7 +230,12 @@ def annotate_json(conn, raw, render_notices=False, actors=True):
 
 def _may_name(raw, render_notices):
     """Whether a JSON body may name someone, from its bytes alone."""
-    return b"human:" in raw or b"bot:" in raw or (render_notices and b"New task from keeper: " in raw)
+    return (
+        b"human:" in raw
+        or b"bot:" in raw
+        or b'"keeper"' in raw
+        or (render_notices and b"New task from keeper: " in raw)
+    )
 
 
 def _named_json(store, raw, render_notices, actors):

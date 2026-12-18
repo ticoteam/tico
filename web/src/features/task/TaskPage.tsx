@@ -18,7 +18,7 @@ import { useFollow } from '@/live/follow';
 import { Document, faultHides, type PageState, ReadFault } from '@/pagekinds';
 import { FilePreview } from '@/features/library/exports';
 import { whoHref } from '@/features/team/routing';
-import { changeWords, closeTask, FROM_LIST, FROM_NEEDS_YOU, NEEDS_YOU, nextInList, openedFromList, openOf, type TaskWords } from '@/lib';
+import { changeWords, closeTask, FROM_LIST, FROM_NEEDS_YOU, NEEDS_YOU, nextInList, openedFromList, openOf, type TaskWords, unnamedWords } from '@/lib';
 import { answered as answeredNow, answering as answeringNow, onAnswered, onAnswering } from './answered';
 import { Decision } from './Answer';
 import { AddMenu, Details, type Adding } from './Details';
@@ -597,7 +597,7 @@ export function TaskChat({ task }: TaskChatProps) {
   // Its conversation is the task's own, or (a task filed in its owner's room) the owner's main chat: the head says only
   // the second, since the task's own title is already the line over it (TaskHead).
   if (!t) return <MessageBones />;
-  const name = owner?.name ?? (who?.startsWith('bot:') ? agentWords(who) : 'Person');
+  const name = owner?.name ?? (who ? unnamedWords(who, 'Person') : 'Person');
   const place: Session | null = own === false ? 'main' : null;
   const sub = place && <SessionLine session={place} />;
   return (

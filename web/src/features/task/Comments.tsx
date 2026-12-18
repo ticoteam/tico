@@ -2,7 +2,8 @@ import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { useEffect, useRef } from 'react';
 import { useNavigate, useRouterState } from '@tanstack/react-router';
 import type { TaskRequirement } from '@/api/schema';
-import { aimWords, mentionText, rowsOf, timelineQuery, agentWords, windowOf, type Aim, type ChatMessage, type StreamAsk, type StreamLine } from '@/conversation';
+import { aimWords, mentionText, rowsOf, timelineQuery, windowOf, type Aim, type ChatMessage, type StreamAsk, type StreamLine } from '@/conversation';
+import { isTico, TICO_NAME, unnamedWords } from '@/lib/actors';
 import { meQuery } from '@/data';
 import { useIdentities } from '@/data/directory';
 import { messageOfHash } from '@/lib';
@@ -107,8 +108,8 @@ function useLines(t: TaskData, rows: ChatMessage[], readAt: number, me: string |
   const names = useIdentities()?.byId;
   const name: NameOf = (actor) => {
     if (!actor) return 'Someone';
-    if (actor === 'keeper' || actor === 'bot:keeper') return 'Tico';
-    return names?.[actor]?.name ?? (actor.startsWith('bot:') ? agentWords(actor) : 'Someone');
+    if (isTico(actor)) return TICO_NAME;
+    return names?.[actor]?.name ?? unnamedWords(actor, 'Someone');
   };
   const events = inWindow(t.events ?? [], windowOf(rows, readAt));
   const times = rows.filter((m) => !m.hidden && !m.pending).map((m) => Date.parse(m.created_at ?? '')).filter((n) => !Number.isNaN(n));

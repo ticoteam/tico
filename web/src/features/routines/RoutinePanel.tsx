@@ -11,7 +11,7 @@ import { Facts, LabelValue } from '@/kit/LabelValue';
 import { Menu, MenuItem } from '@/kit/Menu';
 import { Row } from '@/kit/Row';
 import { Select } from '@/kit/Select';
-import { fmtDate, fmtMoney } from '@/lib';
+import { fmtDate, fmtMoney, isTico, TICO_NAME } from '@/lib';
 import { ReadFault, SidePanel } from '@/pagekinds';
 import { BoardItemEditor, BoardView, type ItemRef } from './BoardEditor';
 import { routineBoard, takesTemplate } from './board';
@@ -395,7 +395,7 @@ function Runner({ id }: { id: string | null | undefined }) {
    directory does not know is shown as it is. */
 function Made({ id, via }: { id: string; via?: string }) {
   const named = useName(id);
-  const name = id === 'keeper' ? 'Tico' : named || id;
+  const name = isTico(id) ? TICO_NAME : named || id;
   const who =
     via === 'botops' ? `Agent Ops for ${name}` : via === 'assistant' ? `${name}'s Assistant` : via === 'token' ? `${name} with a token` : name;
   return <p className="made">{`Made by ${who}`}</p>;
