@@ -940,6 +940,9 @@ QUIET_MANAGER_ASK = (
     "Quiet for {days} days on {stage}: {name} stopped without finishing it. "
     "Can you look at it, nudge the owner, or reassign it?"
 )
+QUIET_SELF_ASK = (
+    "Quiet for {days} days on {stage}: this task stopped without finishing it. Can you pick it back up or reassign it?"
+)
 QUIET_WHY = "Nothing has happened on this task for three days and no Monitor acted on it."
 # A task's last activity besides its visit's own marks: someone other than Tico wrote in its room (not a Monitor's own
 # note: `refs.monitor`), or a snooze of this visit ended.
@@ -1008,29 +1011,48 @@ def quiet_floor(conn: "sqlite3.Connection", row: Row, waits: list[W.Wait], at: s
         ).fetchone()
     )
     manager_bot = None if already_told_bot else _quiet_manager_bot(conn, row, bot)
-    from . import limits
+    from . import general_manager, limits
+
+    is_gm_task = bot == f"bot:{general_manager.SLUG}"
+    target_bot = manager_bot
+    if (
+        target_bot is None
+        and is_gm_task
+        and not already_told_bot
+        and bot
+        and _usable(conn, bot, {})
+        and _reads(conn, bot, row)
+    ):
+        target_bot = bot
 
     stamp = limits.ms(at)
     week = stamp // (limits.WINDOWS["wk"] * 1000)
     key = f"quiet:{row['id']}:{visit['id']}:{week}"
     days = QUIET_FLOOR_S // 86_400
 
-    if manager_bot:
-        if task_wakes.queued(conn, row["id"], manager_bot):
+    if target_bot:
+        if task_wakes.queued(conn, row["id"], target_bot):
             return False
         taken = limits.take(conn, key, {f"task:{row['id']}": QUIET_FLAG}, now_ms=stamp)
         if not isinstance(taken, limits.Admit) or taken.already:
             return False
-        line = QUIET_MANAGER_ASK.format(days=days, stage=row["stage"]["name"], name=_name(conn, bot))
-        body = task_wakes.body(conn, row, f"{line}\n\n{QUIET_WHY}", to=manager_bot)
-        wake_key = f"{row['id']}:{visit['id']}:quiet:{week}:{_slug(manager_bot)}"
-        added = task_wakes.add(conn, row, manager_bot, visit, body, wake_key=wake_key, refs={"monitor": "quiet"})
+        if target_bot == bot:
+            line = QUIET_SELF_ASK.format(days=days, stage=row["stage"]["name"])
+        else:
+            line = QUIET_MANAGER_ASK.format(days=days, stage=row["stage"]["name"], name=_name(conn, bot))
+        body = task_wakes.body(conn, row, f"{line}\n\n{QUIET_WHY}", to=target_bot)
+        wake_key = f"{row['id']}:{visit['id']}:quiet:{week}:{_slug(target_bot)}"
+        added = task_wakes.add(conn, row, target_bot, visit, body, wake_key=wake_key, refs={"monitor": "quiet"})
         if not added:
             limits.release_action(conn, key)
             return False
-        _event(conn, row["id"], "quiet_floor", None, manager_bot, {"days": days, "visit": visit["id"]})
+        _event(conn, row["id"], "quiet_floor", None, target_bot, {"days": days, "visit": visit["id"]})
         done["flagged"] += 1
         return True
+
+    if is_gm_task:
+        # Leave General Manager's own quiet tasks in GM's queue instead of paging a person.
+        return False
 
     person = W.person_for(conn, row)
     if not person:

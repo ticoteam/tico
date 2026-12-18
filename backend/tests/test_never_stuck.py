@@ -182,6 +182,32 @@ def test_quiet_floor_falls_back_to_general_manager_and_is_claimable(c, general, 
     assert task_wakes.may_start(c, wake_msg) is True
 
 
+def test_quiet_floor_wakes_general_manager_itself_and_never_pages_human(c, general, later):
+    """When General Manager itself owns a quiet task, quiet_floor nudges GM once instead of paging a person,
+    and leaves it in GM's queue if still untouched the next week."""
+    from backend import general_manager
+
+    X.bot(c, general_manager.SLUG)
+    c.execute("UPDATE bots SET state='paused' WHERE id='manager'")
+    gm = f"bot:{general_manager.SLUG}"
+    task_id = X.new_task(c, ANA, "Review automation failures", assignee=gm)["id"]
+    X.ran(c, task_id, gm)
+    assert later(days=3, minutes=1) == {"flagged": 1}
+    assert _asked(c, task_id) == []
+    assert _queued(c, task_id) == [gm]
+    [wake_msg, wake_body] = c.execute(
+        "SELECT m.id, m.body FROM messages m JOIN jobs j ON j.message_id=m.id "
+        "WHERE m.wake_key LIKE ? AND j.bot_id=? AND j.state='queued'",
+        (f"{task_id}:%:quiet:%", general_manager.SLUG),
+    ).fetchone()
+    assert task_wakes.may_start(c, wake_msg) is True
+    assert "this task stopped without finishing it" in wake_body
+    # Even if GM runs and leaves the task untouched, do not @mention a human next week.
+    X.ran(c, task_id, gm)
+    assert later(days=7) == {}
+    assert _asked(c, task_id) == []
+
+
 def test_the_quiet_floor_asks_through_agent_ops_for_a_bot_that_cannot_run(c, general, later):
     X.bot(c, "botops")
     task_id = X.new_task(c, ANA, "Write the launch note", assignee=BUILDER)["id"]
