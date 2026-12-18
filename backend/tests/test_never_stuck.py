@@ -207,6 +207,20 @@ def test_quiet_floor_wakes_general_manager_itself_and_never_pages_human(c, gener
     assert _asked(c, task_id) == []
 
 
+def test_quiet_floor_nudges_once_a_stall_and_again_only_after_the_task_changes(c, general, later):
+    """One nudge a stall: the manager's own turn on it is no change, so it is never nudged in a loop; a change to the
+    task (here a reassign back to the bot) starts a new stall, which gets its own nudge."""
+    task_id = X.new_task(c, ANA, "Write the launch note", assignee=BUILDER)["id"]
+    X.ran(c, task_id, BUILDER)
+    assert later(days=3, minutes=1) == {"flagged": 1}
+    X.ran(c, task_id, MANAGER)
+    assert later(days=7) == {} and later(days=7) == {}
+    E._mark_change(c, _visit(c, task_id), H.now(), ANA)
+    assert later(days=2) == {}
+    assert later(days=1, minutes=1) == {"flagged": 1}
+    assert _asked(c, task_id) == [] and _queued(c, task_id) == [MANAGER]
+
+
 def test_a_quiet_task_whose_bot_and_manager_bots_cannot_run_asks_no_person(c, general, later):
     """Agent Ops is there, but a stall is never a person's: with no bot that can run and read it, the task stays put."""
     X.bot(c, "botops")

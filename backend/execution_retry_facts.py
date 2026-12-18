@@ -1078,20 +1078,23 @@ def quiet_recheck(c: Any, aid: Any, body: Any, task: Any, msg: Any):
     )
 
 
-def waiting_recheck(c: Any, aid: Any, body: Any, task: Any, msg: Any):
-    """Whether turn `aid` looked again at an open `task` that waits on a person (an open ask or @mention of theirs,
-    or a person's turn) and changed nothing Tico counts, as `quiet_recheck` reads it: its reply would only say the
-    task is still waiting ("Nothing has changed", "they haven't answered yet"). The person's ask is in their Inbox
-    already, and asking again is never_stuck's job, so such a reply is no news. Tico's own task wake counts as
-    unprompted here unless a person's act is behind it or it hands the task over (refs.news "assignment"). Never when
-    a person is owed the answer (`_no_change_unprompted`)."""
-    if task["status"] != "open" or not _no_change_unprompted(c, aid, body, msg, task_turn=True):
+def waiting_recheck(c: Any, aid: Any, body: Any, task: Any, msg: Any, text: Any, conv: Any, actor: Any):
+    """Whether turn `aid`, woken by Tico on an open `task`, changed nothing Tico counts (as `quiet_recheck` reads it)
+    and its `text` @mentions only people the task already asks (person_asks.open_asked): "@ana hasn't answered yet"
+    is no news, and her ask is in her Inbox already. A mention of anyone else is a new question and goes. Tico's own
+    task wake counts as unprompted unless a person's act is behind it or it hands the task over (refs.news
+    "assignment"). Never when a person is owed the answer (`_no_change_unprompted`). A reply naming no one is
+    `told_only`'s."""
+    if task["status"] != "open" or "@" not in str(text or ""):
         return False
-    from . import person_asks
-    from . import waiting_on as W
+    from . import person_asks, threads
 
-    tid = str(task["id"])
-    return bool(person_asks.open_on_task(c, tid)) or any(w.state == W.PERSON for w in W.waiting_on(c, tid))
+    asked = person_asks.open_asked(c, str(task["id"]))
+    if not asked or not _no_change_unprompted(c, aid, body, msg, task_turn=True):
+        return False
+    thread = cast(Any, threads).thread_row(c, conv["id"])
+    named = {a for a, _ in cast(Any, threads).mentions(c, thread, text, author=actor)} if thread else set()
+    return bool(named) and named <= asked
 
 
 def _no_change_unprompted(c: Any, aid: Any, body: Any, msg: Any, finished_before: str = "", task_turn: bool = False):

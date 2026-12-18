@@ -518,9 +518,9 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
                         aid,
                         {"bot": row["bot_id"], "task": task["id"], "to": target, "reason": "no_change"},
                     )
-                # Woken by Tico on a task still waiting on a person, a turn that changed nothing has no news either:
-                # "Nothing has changed, they haven't answered" in the person's Inbox again. Its text stays on the run.
-                elif posting and replyable and E.waiting_recheck(c, aid, body, task, msg):
+                # Woken by Tico on a task still asking a person, a turn that changed nothing and names only them has no
+                # news either: "@ana hasn't answered yet" in her Inbox again. Its text stays on the run.
+                elif posting and replyable and E.waiting_recheck(c, aid, body, task, msg, text, conv, actor):
                     replyable = False
                     E.H.event(
                         c,

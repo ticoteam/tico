@@ -16,7 +16,7 @@ are on it:
   again once per change (`_recover`), and a run that was cut off (a crash, a limit) starts again once, 2 minutes after
   it stopped (`_cut_off`). Nothing more: any optional When stuck Monitor on the stage (`backend/stage_rule_timers.py`)
   handles custom stall checks, and underneath is the Quiet floor (`quiet_floor`): a bot's task with no activity and no
-  Monitor action for 72 hours nudges its manager bot once a visit (General Manager by default; General Manager's own
+  Monitor action for 72 hours nudges its manager bot once a stall (General Manager by default; General Manager's own
   task nudges itself). A stall never asks a person: left quiet after that, the task stays where it is on its board.
 - Paused, a person's turn, other tasks, room, by-hand stages and snoozed tasks: nothing. `waiting_on` shows them. A
   person's request is not held in a by-hand stage: it moves on when the next stage has room (`_requests`). Nobody
@@ -931,7 +931,9 @@ def _slug(actor: str) -> str:
 # A bot's open task with no activity and no Monitor action for this long nudges its manager bot once (`quiet_floor`).
 QUIET_FLOOR_S = 72 * 3600
 QUIET_FLAG = "quiet.flag"  # the limited action: one quiet-floor escalation a task a week (backend/limits.py)
-QUIET_UNREACHABLE = "quiet.unreachable"  # the event: a quiet private task no person who can act reads (rules_hold rule 3)
+QUIET_UNREACHABLE = (
+    "quiet.unreachable"  # the event: a quiet private task no person who can act reads (rules_hold rule 3)
+)
 MONITOR_UNREACHABLE = "monitor.unreachable"  # the same, found by a Monitor's ask (monitor_actions.UNREACHABLE)
 QUIET_MANAGER_ASK = (
     "Quiet for {days} days on {stage}: {name} stopped without finishing it. "
@@ -980,7 +982,7 @@ def _quiet_manager_bot(conn: "sqlite3.Connection", row: Row, bot: str | None) ->
 def quiet_floor(conn: "sqlite3.Connection", row: Row, waits: list[W.Wait], at: str, done: dict[str, int]) -> bool:
     """The floor under every Monitor: a task whose turn is a bot's (its first wait is BOT or PAUSED; never a snoozed
     or blocked one, which the pass does not read), with no activity for QUIET_FLOOR_S and no Monitor action other than
-    leaving it alone in that time, nudges one bot once a visit: its manager bot (`_quiet_manager_bot`; General Manager
+    leaving it alone in that time, nudges one bot once a stall (until the task next changes): its manager bot (`_quiet_manager_bot`; General Manager
     when the bot has no manager bot), else the bot itself (General Manager's own tasks). A stall never asks a person:
     left quiet after that nudge, or with no bot that can run and read it, the task stays where it is on its board. A
     task already asking a person (person_asks.open_on_task) is not nudged, nor is one held on a cause a person fixes
@@ -1001,15 +1003,17 @@ def quiet_floor(conn: "sqlite3.Connection", row: Row, waits: list[W.Wait], at: s
         return False
     if conn.execute(
         "SELECT 1 FROM history_events WHERE subject_type='task' AND subject_id=? "
-        "AND kind='quiet_floor' AND json_extract(data, '$.visit')=? LIMIT 1",
-        (row["id"], visit["id"]),
+        "AND kind='quiet_floor' AND json_extract(data, '$.visit')=? AND created_at >= ? LIMIT 1",
+        (row["id"], visit["id"], str(visit.get("last_change_at") or visit.get("entered_at") or "")),
     ).fetchone():
-        return False  # nudged once this visit: what happens next is that bot's, never a person's
+        return False  # nudged once this stall (a change since starts a new one); what follows is never a person's
     owner = row.get("owner_id")
     bot = waits[0].who if is_bot(waits[0].who) else owner if is_bot(owner) else None
     target_bot = _quiet_manager_bot(conn, row, bot)
     if target_bot is None and bot and _usable(conn, bot, {}) and _reads(conn, bot, row):
         target_bot = bot  # General Manager's own task (or a bot whose managers cannot take it): it nudges itself
+    if target_bot is None:
+        return False  # no bot can run it: a paused bot is in its person's Needs you already
     if H.task_private(conn, row) and not W.person_for(conn, row):
         # No person who can act reads it: held for that cause on Health (rules_hold rule 3), never shown to anyone.
         if not conn.execute(
@@ -1017,7 +1021,7 @@ def quiet_floor(conn: "sqlite3.Connection", row: Row, waits: list[W.Wait], at: s
             (QUIET_UNREACHABLE, row["id"], visit["id"]),
         ).fetchone():
             H.event(conn, H.TICO_ACTOR, QUIET_UNREACHABLE, row["id"], {"visit": visit["id"]})
-    if target_bot is None or task_wakes.queued(conn, row["id"], target_bot):
+    if task_wakes.queued(conn, row["id"], target_bot):
         return False
     from . import limits
 

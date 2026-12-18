@@ -1,5 +1,5 @@
-"""A bot woken by Tico on a task that still waits on a person, whose turn changed nothing, posts no reply: "Nothing has
-changed, Ana hasn't answered yet" is no news, and the person's ask is in their Inbox already
+"""A bot woken by Tico on a task that asks a person, whose turn changed nothing and names only her, posts no reply:
+"Nothing has changed, @ana hasn't answered yet" is no news, and her ask is in her Inbox already
 (execution.waiting_recheck). Its text stays on the run."""
 
 import pytest
@@ -33,37 +33,32 @@ def _posted(api, task_id, text):
 
 
 @pytest.mark.parametrize(
-    ("waiting", "cause", "withhold"),
-    [(True, None, True), (False, None, False), (True, "human:ana", False)],
-    ids=["asks-a-person", "waits-on-nobody", "a-persons-act-woke-it"],
+    ("waiting", "cause", "text", "withhold"),
+    [
+        (True, None, NO_NEWS, True),
+        (False, None, NO_NEWS, False),
+        (True, "human:ana", NO_NEWS, False),
+        (True, None, "@ben here are both drafts: A or B?", False),
+    ],
+    ids=["asks-her-again", "asks-nobody", "a-persons-act-woke-it", "asks-someone-new"],
 )
-def test_a_tico_wake_on_a_task_still_waiting_on_a_person_posts_no_no_news_reply(api, waiting, cause, withhold):
+def test_a_tico_wake_whose_reply_only_restates_an_open_ask_posts_nothing(api, waiting, cause, text, withhold):
     r = setup(api)
     with api.app.state.store.transaction() as c:
         task = H.task_create(c, "human:ana", "Pick the launch date", "Ask Ana which date.", "bot:cpo")
         if waiting:
             person_asks.mention(c, "bot:cpo", task["id"], "human:ana", "@ana which launch date?")
         c.execute("DELETE FROM jobs")
-        row = E.task(c, task["id"])  # the Quiet floor's wake: from Tico, not a person
-        task_wakes.add(c, row, "bot:cpo", row["visit"], "Quiet for 3 days: carry on.", wake_key=f"{task['id']}:q", refs={"monitor": "quiet", **({wake_rules.CAUSED_BY: cause} if cause else {})})
-    aid = _turn(api, r, NO_NEWS)
+        row = E.task(c, task["id"])  # a wake from Tico (a Monitor's, a restart's), not a person
+        refs = {wake_rules.CAUSED_BY: cause} if cause else {}
+        task_wakes.add(c, row, "bot:cpo", row["visit"], "Look again.", wake_key=f"{task['id']}:again", refs=refs)
+    aid = _turn(api, r, text)
     with api.app.state.store.read() as c:
-        assert c.execute("SELECT final_text FROM attempts WHERE id=?", (aid,)).fetchone()[0] == NO_NEWS  # kept on the run
+        assert c.execute("SELECT final_text FROM attempts WHERE id=?", (aid,)).fetchone()[0] == text  # kept on the run
         withheld = c.execute(
             "SELECT 1 FROM events WHERE action='reply.withheld' AND target=? AND detail LIKE '%still_waiting%'", (aid,)
         ).fetchone()
     if withhold:
-        assert _posted(api, task["id"], NO_NEWS) == 0 and withheld
-    else:  # the controls: a task that waits on nobody, or a wake a person's act caused, is posted as before
-        assert _posted(api, task["id"], NO_NEWS) == 1 and not withheld
-
-
-def test_a_persons_answer_is_always_replied_to_even_while_another_ask_waits(api):
-    r = setup(api)
-    with api.app.state.store.transaction() as c:
-        task = H.task_create(c, "human:ana", "Pick the launch date", "Ask Ana and Ben.", "bot:cpo")
-        person_asks.mention(c, "bot:cpo", task["id"], "human:ben", "@ben which launch date?")
-        c.execute("DELETE FROM jobs")
-        H.task_comment(c, "human:ana", task["id"], "@cpo any update?", session="bot:cpo")
-    _turn(api, r, "Still waiting on Ben.")
-    assert _posted(api, task["id"], "Still waiting on Ben.") == 1
+        assert _posted(api, task["id"], text) == 0 and withheld
+    else:  # no ask, a person's act behind the wake, or a new person asked: posted as before
+        assert _posted(api, task["id"], text) == 1 and not withheld

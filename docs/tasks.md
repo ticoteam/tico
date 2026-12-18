@@ -301,9 +301,9 @@ Anything else is "stopped early". The never-stuck check then wakes the bot again
 minutes (inside the hour its session stays cached); then its manager bot, three tries more. Then the ladder rests: the
 task stays with its bot and nobody more is woken for it. A quiet timer rule that covers its stage (Support's reply-time
 alerts, or a company's own) tells the pipeline's manager (one batched wake per manager). After three quiet days the
-Quiet floor wakes its manager bot once (General Manager when the bot reports to a person or nobody; General Manager's
-own task wakes General Manager); then the task stays visibly stuck on the board. A stall never asks a person. Any change
-to the task starts the count again. See
+Quiet floor wakes a manager bot once (its own manager bot, else the pipeline's, else General Manager; a bot no manager
+can take, General Manager included, is woken itself); then the task stays where it is. A stall never asks a person. Any
+change to the task starts the count again. See
 [The never-stuck check](dev/pipelines-v3.md#the-never-stuck-check).
 
 Stall detection lives on each stage: its **When stuck** rules, one line each ("After 2 h quiet → Wake owner"), with a
