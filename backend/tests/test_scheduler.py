@@ -638,18 +638,26 @@ def test_staggered_scheduler_spreads_non_urgent_guards_across_startup_window(api
     monkeypatch.setattr(planner_stats, "refresh", lambda s, start=False: fired.append(("planner_checked", start)))
     monkeypatch.setattr(reconnect_tasks, "sweep", lambda s: (fired.append("renewals_swept"), 0)[1])
     monkeypatch.setattr(access_requests, "sweep", lambda s: (fired.append("access_swept"), "Done")[1])
-    monkeypatch.setattr(billing_check, "env_key", lambda settings: (fired.append("billing_checked"), None)[1])
+    monkeypatch.delenv(billing_check.ENV_KEY, raising=False)
+
+    def billing_runs():
+        # Health and routine listings also read the key. Only the scheduled job records a run.
+        with store.read() as c:
+            return c.execute("SELECT count(*) FROM system_runs WHERE job='billing_check'").fetchone()[0]
 
     sched = Scheduler(store, api.app.state.execution)
     sched.stagger_from(at)
     # At T=0s, none of the 12 staggered guards fire.
     sched.tick(at)
     assert fired == []
+    assert billing_runs() == 0
     # Advancing past 160s fires never_stuck_read (155s) without firing later guards (205s..300s).
     sched.tick(at + timedelta(seconds=160))
     assert fired == ["never_stuck_read"]
+    assert billing_runs() == 0
     # Advancing past 305s fires the remaining guards, and planner_stats still receives start=True on its first run.
     sched.tick(at + timedelta(seconds=305))
-    assert "renewals_swept" in fired and "access_swept" in fired and "billing_checked" in fired
+    assert "renewals_swept" in fired and "access_swept" in fired
+    assert billing_runs() == 1
     assert ("planner_checked", True) in fired
     assert len(S.STARTUP_STAGGER) == 12
