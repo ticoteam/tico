@@ -362,8 +362,11 @@ describe('Alignment', () => {
     held = { u1: { ...U1, archived: true } };
     missed = [{ bot: 'ops', day: '2026-12-03', reason: 'it was still onboarding' }];
     await show();
-    const cell = await within(await waitFor(() => row('Ops'))).findByRole('button', { name: 'Missed update from Ops' });
+    const cell = await within(await waitFor(() => row('Ops'))).findByRole('button', { name: 'Missed update from Ops: it was still onboarding' });
     expect(cell.querySelector('.al-peek')?.textContent).toContain('it was still onboarding');
+    // On a phone there is no hover, so the reason sits in the cell itself, outside the hover peek.
+    const why = within(cell).getByText('it was still onboarding', { selector: '.al-miss-why' });
+    expect(why.closest('[aria-hidden]')).toBeNull();
     fireEvent.click(cell);
     const panel = await screen.findByRole('dialog', { name: 'Updates' });
     expect(within(panel).getByText(/it was still onboarding/)).toBeTruthy();

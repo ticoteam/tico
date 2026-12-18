@@ -282,9 +282,9 @@ function UpdatesCell({ actor, update, missed, loading, cadence, open }: { actor:
   return (
     <button
       type="button"
-      className={target === open ? 'al-latest is-selected' : 'al-latest'}
+      className={['al-latest', target === open && 'is-selected', missed && 'is-missed'].filter(Boolean).join(' ')}
       data-target={update ? `update:${update.id}` : `updates:${actor.id}`}
-      aria-label={missed ? `Missed update from ${actor.name}` : update ? `Latest update from ${actor.name}: ${updateTitle(update)}${late ? ', overdue' : ''}` : `Updates from ${actor.name}: none yet`}
+      aria-label={missed ? `Missed update from ${actor.name}: ${missed.reason}` : update ? `Latest update from ${actor.name}: ${updateTitle(update)}${late ? ', overdue' : ''}` : `Updates from ${actor.name}: none yet`}
       onClick={() => void press('updates.open', { update: target })}
     >
       {cadence && <span className="al-cad">{cadenceLabel(cadence.every_hours)}</span>}
@@ -294,6 +294,7 @@ function UpdatesCell({ actor, update, missed, loading, cadence, open }: { actor:
         </span>
       )}
       {missed ? <span className="al-late">Missed</span> : late ? <span className="al-late">Overdue</span> : update ? <Ago at={updateAt(update)} className="row-age" /> : <span className="al-none">—</span>}
+      {missed && <span className="al-miss-why">{missed.reason}</span>}
       <span className="al-peek" aria-hidden>
         {missed ? (
           <>
