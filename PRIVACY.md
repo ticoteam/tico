@@ -269,7 +269,7 @@ mode. Each provider keeps what it receives under its own terms.
 
 Of each decision, the server keeps an audit event, never the text that was sent: `judge.call` (the label,
 the number of questions, the value and confidence per answer, the model, token usage and latency; Slack routing adds the
-Slack event id). Each actor
+Slack event id), and its cost as a `judge.spend` event, deleted after 62 days by the hourly sweep. Each actor
 has a sliding 24-hour call ceiling in `backend/limits.py` (`decide.call`), plus the team's monthly USD cap (`TICO_DECISIONS_MONTHLY_USD`; README.md).
 
 ## Tico models through Tico HQ

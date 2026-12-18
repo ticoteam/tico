@@ -3152,11 +3152,13 @@ def stats(c, settings):
     hits = count("rules.blocked", "rules.escalated", "rules.warned")
     cap = float(B.budget_cap(c, settings))
     left = None if cap <= 0 else round(max(0.0, cap - B.spent_this_month(c)), 2)
-    # What the people's checks cost this month, out of Decide's budget: the judge.call rows carry each call's cost.
+    # What the people's checks cost this month, out of Decide's budget: the judge.call rows carry each call's cost, which
+    # events_judge_call_cost holds, so the sum reads that index alone (from the rows it read a month of them, 18 s cold).
+    # INDEXED BY, since its statistics count only judge.call rows, so the planner rates the actor index above it.
     month = H.now()[:7] + "-01T00:00:00"
     people = c.execute(
-        "SELECT coalesce(sum(json_extract(detail,'$.cost_usd')),0) FROM events WHERE actor=? AND "
-        "action='judge.call' AND target LIKE ? AND created_at>=? AND json_extract(detail,'$.people')=1",
+        "SELECT coalesce(sum(json_extract(detail,'$.cost_usd')),0) FROM events INDEXED BY events_judge_call_cost "
+        "WHERE actor=? AND action='judge.call' AND target LIKE ? AND created_at>=? AND json_extract(detail,'$.people')=1",
         (H.TICO_ACTOR, RULES_TARGET, month),
     ).fetchone()[0]
     return {

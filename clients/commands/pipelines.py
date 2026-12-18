@@ -377,7 +377,8 @@ def task_request(api, args):
 def _my_ask(api, args, value):
     """The task and the one unmet requirement on it the caller may answer with `value` (ok or no), or a refusal that
     lists what the task waits on."""
-    shown = api.get(f"tasks/{args['id']}")
+    # The task alone (view=detail): its requirements are on it, and its comments and runs would be read for nothing.
+    shown = api.get(f"tasks/{args['id']}", view="detail")
     task = shown.get("task") if isinstance(shown.get("task"), dict) else shown
     open_ = [e for e in task.get("to_leave") or [] if not e.get("met")]
     if args.get("requirement"):
@@ -1066,7 +1067,8 @@ class Watch:
         ]
 
     def read(self, task_id):
-        shown = self.api.get(f"tasks/{task_id}")
+        # The task alone (view=detail): a poll reads its stage, turn and requirements, never its comments or runs.
+        shown = self.api.get(f"tasks/{task_id}", view="detail")
         task = shown.get("task") if isinstance(shown.get("task"), dict) else shown
         self.names.update(shown.get("actors") or {})
         self.tasks[task["id"]] = task

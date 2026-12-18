@@ -806,6 +806,25 @@ def test_flight_row_estimator_handles_sparse_tiny_and_fts_shadow_tables(store):
     assert sqlite3.sqlite_version_info >= (3, 35, 0)
 
 
+def test_a_partial_index_is_sized_by_the_rows_its_where_keeps_not_every_row_of_its_table(store):
+    """A partial index over a rare action was reported at its whole table's size (1.7 GB for a 16 KB index)."""
+    from backend.flight import db_stats
+
+    with store.transaction() as c:
+        c.execute("CREATE TABLE audit(id INTEGER PRIMARY KEY, action TEXT, detail TEXT)")
+        c.execute("CREATE INDEX audit_rare ON audit(action, detail) WHERE action='rare'")
+        c.execute("CREATE INDEX audit_half ON audit(detail) WHERE id % 2 = 0")
+        c.execute("CREATE INDEX audit_all ON audit(action, detail)")
+        c.executemany(
+            "INSERT INTO audit(action, detail) VALUES(?, ?)",
+            [("rare" if i == 5000 else "common", "x" * 200) for i in range(20000)],
+        )
+    page = 4096
+    objects = db_stats(store, sizes=True)[3]["objects"]
+    assert objects.get("audit_rare", 0) <= page  # never sampled: one page, below the 40 largest
+    assert 0.4 < objects["audit_half"] / objects["audit_all"] < 0.6
+
+
 def test_record_start_captures_timestamp_before_start_event_and_defers_provenance(store, monkeypatch):
     clock = [MINUTE + 10.0]
     monkeypatch.setattr(flight, "_now", lambda: clock[0])

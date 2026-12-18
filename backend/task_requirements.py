@@ -250,8 +250,8 @@ def prime_stages(conn: "sqlite3.Connection", stage_ids: Iterable[str]) -> None:
 
 def _prime_pages(conn: "sqlite3.Connection", tasks: list[Row]) -> None:
     """What a page requirement's standing (`_page`, `_one_page`) reads of each of these tasks, together: the pages
-    attached on its open visit, Jev's verdict on each, its newest send back on the visit, and the task's PRs. A few
-    statements however many pages, where each page read them one by one."""
+    attached on its open visit, Jev's verdict on each, its newest send back on the visit, the task's PRs and its visits
+    (`_carried_ok`). A few statements however many pages, where each page read them one by one."""
     from . import page_verdicts as V
     from . import task_pages as P
     from .item_sources import github as F
@@ -261,6 +261,7 @@ def _prime_pages(conn: "sqlite3.Connection", tasks: list[Row]) -> None:
         return
 
     documents: dict[str, str | None] = {}
+    loaded: dict[str, Row] = {}
 
     def page_ids(what: str, key: str) -> list[str]:
         # The rows `prime` just kept, read in place: copying and loading each task's requirements costs more here
@@ -268,12 +269,14 @@ def _prime_pages(conn: "sqlite3.Connection", tasks: list[Row]) -> None:
         found = [r for r in values.get((what, key)) or () if r["kind"] == "page"]
         for r in found:
             if str(r["id"]) not in documents:
-                documents[str(r["id"])] = document_of(_loaded(dict(r)))
+                loaded[str(r["id"])] = _loaded(dict(r))
+                documents[str(r["id"])] = document_of(loaded[str(r["id"])])
         return [str(r["id"]) for r in found]
 
     on_stage: dict[str, list[str]] = {}
     pairs: list[tuple[str, str]] = []
     paged: list[str] = []
+    of_task: list[tuple[str, str, str]] = []  # (task, visit, requirement)
     approvals: list[tuple[str, str]] = []
     for task in tasks:
         visit = task.get("visit")
@@ -285,6 +288,7 @@ def _prime_pages(conn: "sqlite3.Connection", tasks: list[Row]) -> None:
         pages = on_stage[stage_id] + page_ids("requirements_on_visit", str(visit["id"]))
         if pages:
             pairs += [(str(visit["id"]), requirement_id) for requirement_id in pages]
+            of_task += [(str(task["id"]), str(visit["id"]), requirement_id) for requirement_id in pages]
             paged.append(str(task["id"]))
             approvals += [(str(task["id"]), d) for d in (documents[r] for r in pages) if d]
     if not pairs:
@@ -294,6 +298,20 @@ def _prime_pages(conn: "sqlite3.Connection", tasks: list[Row]) -> None:
     V.prime(conn, [(str(p["file_id"]), int(p["version"]), V.key_now(conn, p)) for p in found])
     prime_sent_back(conn, pairs)
     cast("Any", F).prime_prs(conn, paged)
+    # Only a page with none on this visit, that names who OKs it, looks back over the task's visits (`page_for`).
+    looks_back = {
+        task_id
+        for task_id, visit_id, requirement_id in of_task
+        if (named(loaded[requirement_id]) or people_only(loaded[requirement_id]))
+        and not P.current(conn, visit_id, requirement_id)
+    }
+    unread = sorted({task_id for task_id in looks_back if (VISIT_TRAIL_SQL % "?", (task_id,)) not in values})
+    trails: dict[tuple[str], list[Any]] = {(task_id,): [] for task_id in unread}
+    for at in range(0, len(unread), 500):
+        part = unread[at : at + 500]
+        for row in conn.execute(VISIT_TRAIL_SQL % ",".join("?" * len(part)), part):
+            trails[(str(row[4]),)].append(row)
+    read_cache.prime_rows(conn, VISIT_TRAIL_SQL % "?", trails)
 
 
 def on_stage(conn: "sqlite3.Connection", stage_id: str) -> list[Row]:
@@ -1349,16 +1367,20 @@ def _submitted_for(conn: "sqlite3.Connection", task: Row, requirement: Row, ok: 
     return None
 
 
+# A task's visits, newest first, with each stage's on_enter and position (`_carried_ok`); `%s` is the task ids. Read
+# through read_cache, so a page's every requirement asks once, and `_prime_pages` reads a list's tasks together.
+VISIT_TRAIL_SQL = (
+    "SELECT v.id, v.stage_id, s.on_enter, s.position, v.task_id FROM visits v JOIN stages s ON s.id = v.stage_id "
+    "WHERE v.task_id IN (%s) ORDER BY v.task_id, v.entered_at DESC, v.rowid DESC"
+)
+
+
 def _carried_ok(conn: "sqlite3.Connection", task: Row, requirement: Row) -> Row | None:
     """The person's OK of this page on the task's visit to this stage before the visits to Merge just before this one,
     passing over the stages after this one it went through on its way to Merge (Product's OK release)."""
     from .item_sources import github as F
 
-    visits = conn.execute(
-        "SELECT v.id, v.stage_id, s.on_enter, s.position FROM visits v JOIN stages s ON s.id = v.stage_id "
-        "WHERE v.task_id=? ORDER BY v.entered_at DESC, v.rowid DESC",
-        (task["id"],),
-    ).fetchall()
+    visits = read_cache.rows(conn, VISIT_TRAIL_SQL % "?", (task["id"],))
     if len(visits) < 3 or str(visits[0][0]) != str(task["visit"]["id"]):
         return None
     at = 1

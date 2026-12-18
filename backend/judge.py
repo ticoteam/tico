@@ -200,13 +200,16 @@ def cost_usd(settings, model, usage):
 
 
 # The month's total per (database file, month): (total, rowid of the newest judge.spend row counted, that row's id). A call
-# sums only the rows after that rowid. judge.spend rows are never deleted or changed, and a new row always gets a higher
-# rowid than every row kept, so the total stays exact. If the newest counted row is gone or renumbered (a VACUUM), the
-# month is summed again. The `+` keeps SQLite on the rowid range: without it the planner takes events_action_ts and
-# reads the whole month again.
+# sums only the rows after that rowid. judge.spend rows are never changed and deleted only after 62 days
+# (store.EVENT_LATER_TIERS), never in the month counted, and a new row always gets a higher rowid than every row kept, so
+# the total stays exact. If the newest counted row is gone or renumbered (a VACUUM), the month is summed again, from
+# events_spend_cost alone: the cost is in that index, where summing it from the rows read every row of the month (22 s
+# cold). INDEXED BY, since its statistics count only judge.spend rows, so the planner rates the action index above it.
+# The `+` keeps SQLite on the rowid range: without it the planner takes an action index and reads the whole month again.
 _SPEND, _SPEND_LOCK = {}, threading.Lock()
 MONTH_SPEND_SQL = (
-    "SELECT coalesce(sum(json_extract(detail,'$.cost_usd')),0), max(rowid) FROM events WHERE created_at>=? AND action=?"
+    "SELECT coalesce(sum(json_extract(detail,'$.cost_usd')),0), max(rowid) FROM events INDEXED BY events_spend_cost "
+    "WHERE action='judge.spend' AND created_at>=?"
 )
 NEW_SPEND_SQL = (
     "SELECT coalesce(sum(json_extract(detail,'$.cost_usd')),0), max(rowid) FROM events "
@@ -253,7 +256,7 @@ def spent_this_month(c, at=None):
             added, newest = c.execute(NEW_SPEND_SQL, (last, since, action)).fetchone()
             total += float(added or 0)
         else:
-            added, newest = c.execute(MONTH_SPEND_SQL, (since, action)).fetchone()
+            added, newest = c.execute(MONTH_SPEND_SQL, (since,)).fetchone()
             total = float(added or 0)
         if newest is not None:
             last = newest

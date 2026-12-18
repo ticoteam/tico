@@ -227,3 +227,66 @@ def test_a_pipeline_owner_reads_their_pipeline_and_the_private_tasks_they_read_a
     listed = {n["task_id"] for n in W.needs(c, "human:cy")}
     assert secrets["human:ben"] not in listed and other["id"] not in listed
     _same_for_everyone(c)
+
+
+SPEC = (
+    {
+        "name": "Spec",
+        "owner": "assignee",
+        "requirements": [{"kind": "page", "line": "Spec page", "person": ANA, "who_oks": "none"}],
+    },
+)
+
+
+def _traced(store, read):
+    """The statements `read(conn)` runs in a read snapshot, as a request reads."""
+    seen: list[str] = []
+    with store.read_transaction() as conn:
+        conn.set_trace_callback(seen.append)
+        try:
+            read(conn)
+        finally:
+            conn.set_trace_callback(None)
+    return seen
+
+
+def _tasks(store, pipeline, first, last, private=False):
+    with store.transaction() as conn:
+        for n in range(first, last):
+            row = X.new_task(conn, ANA, f"Task {n}", pipeline, assignee="bot:builder")
+            if private:
+                conn.execute("UPDATE tasks SET private=1 WHERE id=?", (row["id"],))
+
+
+def _ladder(conn):
+    company, pipelines = W._ladder_people(conn, ANA)
+    assert company
+    W._ladder_tasks(conn, ANA, company, pipelines, conn.execute(W._STAGE_ASKS).fetchall())
+
+
+def test_the_ladder_reads_private_tasks_in_the_same_statements_however_many(company):
+    """Whether a private task falls to its person reads the task whole (its visit, snooze, stage, next stage): every
+    private task's rows are read together, so 12 cost the statements 3 do."""
+    with company.transaction() as conn:
+        X.bot(conn, "builder")
+        X.pipeline(conn, "eng", "Engineering", BUILD)
+    _tasks(company, "eng", 0, 3, private=True)
+    few = len(_traced(company, _ladder))
+    _tasks(company, "eng", 3, 12, private=True)
+    many = len(_traced(company, _ladder))
+    assert many - few <= 3, (few, many)
+
+
+def test_a_persons_list_reads_every_tasks_visits_for_its_pages_at_once(company):
+    """A page's OK may come back from an earlier visit (task_requirements._carried_ok): every listed task's visits
+    are read in one statement, not one a task."""
+    with company.transaction() as conn:
+        X.bot(conn, "builder")
+        X.pipeline(conn, "product", "Product", SPEC)
+    _tasks(company, "product", 0, 3)
+    few = _traced(company, lambda conn: W.needs(conn, ANA))
+    _tasks(company, "product", 3, 12)
+    many = _traced(company, lambda conn: W.needs(conn, ANA))
+    trails = [s for s in many if "FROM visits v JOIN stages s ON s.id = v.stage_id" in s]
+    print(f"needs: 3 tasks {len(few)}, 12 tasks {len(many)} statements; visit trails {len(trails)}")
+    assert len(trails) <= 1 and len(many) - len(few) <= 3, (len(few), len(many), len(trails))

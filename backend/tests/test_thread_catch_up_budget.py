@@ -222,6 +222,24 @@ def test_statements_stay_flat_as_threads_grow(api, path):
     assert _statements(api, path) - ten <= 15
 
 
+def _mentioned_on_task_threads(api, first, last):
+    for n in range(first, last):
+        thread = task_thread(api, make_task(api, f"Task {n}"), f"Room {n}")
+        say(api, thread["id"], "@ben please look")
+
+
+@pytest.mark.parametrize("path", ["threads/catch-up/count", "inbox/count", "inbox"])
+def test_statements_stay_flat_as_task_threads_grow(api, path):
+    """A message on a task's thread is about that task: the walk reads every room's task row together, not one per
+    message the check reads it for. 3 then 15 task threads, each with a message mentioning the reader."""
+    _mentioned_on_task_threads(api, 0, 3)
+    few = _statements(api, path)
+    _mentioned_on_task_threads(api, 3, 15)
+    many = _statements(api, path)
+    print(f"{path}: 3 task threads {few}, 15 task threads {many} statements")
+    assert many - few <= 3, (few, many)
+
+
 def test_each_batch_of_roots_costs_a_fixed_number_of_statements(api):
     """AC-9, batches (as amended 2026-11-17): roots whose new messages are all hidden make the walk read on, 100 roots
     a batch. Each extra batch adds at most 10 statements, however many of its roots hold messages to check."""

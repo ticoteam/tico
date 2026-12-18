@@ -1,6 +1,6 @@
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useSyncExternalStore } from 'react';
-import { activityQuery, agentWords, dropRun, liveQuery, markRead, rowsOf, seedRun, timelineQuery, useReplying, type LiveRun } from '@/conversation';
+import { activityQuery, agentWords, watchThread, dropRun, liveQuery, markRead, rowsOf, seedRun, timelineQuery, useReplying, type LiveRun, type ThreadMessage } from '@/conversation';
 import { keys, useActorIdentity } from '@/data';
 import { useCards } from '@/kit/Popover';
 import { Row } from '@/kit/Row';
@@ -86,38 +86,77 @@ export function useTaskReadMark(t: Pick<TaskData, 'conversation_id' | 'sessions'
 
 /* ---------------------------------------------------------------- the Sessions list */
 
-/** How long a burst of the thread's messages and runs waits before the task's sessions are read again. */
-const SESSIONS_WAIT_MS = 1000;
+/** What a frame of the stream's messages does to a task's sessions as held: an agent's own message on the task's thread
+    moves its `last_seq` in place. `unknown` when only the server can say the rest: an agent it does not list yet, an
+    @mention, a comment's reply (it may wake an agent, threads.session_sql), a message taken back. A listed agent's own
+    reply (each finished run's answer is one) answers someone already on the thread: it adds no session. */
+export function sessionsAfter(sessions: TaskSession[], thread: string, batch: readonly ThreadMessage[]): { sessions: TaskSession[]; unknown: boolean } {
+  let rows = sessions;
+  let unknown = false;
+  for (const e of batch) {
+    const m = e.message;
+    if (![e.conversation_id, e.thread_id, m?.thread_id, m?.conversation_id].includes(thread)) continue;
+    if (e.deleted || m?.deleted) {
+      unknown = true;
+      continue;
+    }
+    if (!m) continue; // a chat goal's change
+    const agent = m.session_agent_id;
+    if ((m.body ?? '').includes('@') || (!agent && m.in_reply_to)) unknown = true;
+    if (!agent) continue;
+    const i = rows.findIndex((s) => s.agent === agent);
+    if (i < 0) {
+      unknown = true;
+      continue;
+    }
+    const seq = m.seq ?? e.message_seq;
+    if (typeof seq === 'number' && seq > (rows[i]?.last_seq ?? 0)) rows = rows.with(i, { ...(rows[i] as TaskSession), last_seq: seq });
+  }
+  return { sessions: rows, unknown };
+}
 
-/** The task page, while it is open on a task with its own thread: its sessions read again (its detail, which carries
-    them) as the thread's messages and runs come, once per burst (an agent an @mention woke, a session's newest
-    message); and an agent's run read again on each of its job changes, open in its session or not (a closed one is
-    dropped, so opening it again reads it, never an ended run kept from before). */
+/** The task page, while it is open on a task with its own thread: its sessions kept current from the stream (an agent's
+    newest message in place; the task read again, at most once a second, only for what only it says: an agent an
+    @mention woke, an agent at work it does not list yet, a waiting job taken back); and an agent's run read again on
+    each of its job changes, open in its session or not (a closed one is dropped, so opening it again reads it, never
+    an ended run kept from before). Each message on a busy thread used to read the whole task again. */
 export function useTaskLive(t: Pick<TaskData, 'id' | 'conversation_id'>, own: boolean | undefined) {
   const thread = own ? t.conversation_id : null;
   const task = t.id;
   const { data } = useQuery({ ...activityQuery(thread ?? ''), enabled: !!thread });
   const client = useQueryClient();
-  const moved = data ? data.messages + Object.values(data.runs).reduce((a, b) => a + b, 0) : 0;
-  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const seen = useRef<Record<string, number>>({});
-  // Reset debounce timer and per-agent run counts whenever the open task changes (TaskModal) or unmounts.
+  // Per-agent run counts start again whenever the open task changes (TaskModal).
   useEffect(() => {
     seen.current = {};
-    return () => {
-      if (timer.current) {
-        clearTimeout(timer.current);
-        timer.current = null;
-      }
-    };
   }, [task]);
   useEffect(() => {
-    if (!moved || timer.current) return;
-    timer.current = setTimeout(() => {
-      timer.current = null;
-      void client.invalidateQueries({ queryKey: keys.tasks.detail(task), exact: true });
-    }, SESSIONS_WAIT_MS);
-  }, [moved, client, task]);
+    if (!thread) return;
+    const detail = keys.tasks.detail(task);
+    const held = () => client.getQueryData<TaskData>(detail);
+    // a read again goes after a read already out (it may predate the change), with the task's own changes' reads
+    return watchThread(thread, {
+      messages: (batch, readAgain) => {
+        const t = held();
+        if (!t) return;
+        const next = sessionsAfter(t.sessions, thread, batch);
+        // a read out may answer from before this frame and put it back: it reads again after that one
+        const racing = next.sessions !== t.sessions && client.getQueryState(detail)?.fetchStatus === 'fetching';
+        if (next.sessions !== t.sessions) client.setQueryData<TaskData>(detail, { ...t, sessions: next.sessions });
+        if (next.unknown || racing) readAgain(detail);
+      },
+      runs: (changes, readAgain) => {
+        const listed = new Map((held()?.sessions ?? []).map((s) => [s.agent, s] as const));
+        // an agent at work it does not list; or a job taken back from one it lists with no message to show, whose session
+        // that waiting job may have been all of (SESSIONS_SQL)
+        const moved = changes.some(({ bot, state }) => {
+          const s = listed.get(bot);
+          return !s || (state === 'canceled' && s.last_seq == null);
+        });
+        if (moved) readAgain(detail);
+      },
+    });
+  }, [thread, task, client]);
   const runs = data?.runs;
   useEffect(() => {
     if (!runs) return;

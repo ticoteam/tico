@@ -154,6 +154,28 @@ def test_a_walk_built_under_the_write_lock_checks_no_private_tasks_readers(api, 
     assert checked == []
 
 
+def test_a_fresh_pool_on_the_same_file_does_not_search_history_again(api, monkeypatch):
+    """retire_pool (after every planner statistics refresh) opens new connections on the same file: rows already
+    searched stay searched. Only another file is searched from its first row."""
+    store = api.app.state.store
+    backlog(store, 5)
+    settling, given, sweep = read_deps.Settling(store, threading.Event()), [], read_deps.sweep
+
+    def recorded(conn, **kw):
+        given.append(dict(kw["searched"]))
+        return sweep(conn, **kw)
+
+    monkeypatch.setattr(read_deps, "sweep", recorded)
+    settling.one_pass()
+    with store.read() as c:
+        top = c.execute("SELECT max(rowid) FROM messages").fetchone()[0]
+    store.retire_pool()
+    settling.one_pass()
+    settling.file = ("another", "file")
+    settling.one_pass()
+    assert given == [{}, {"messages": top}, {}]
+
+
 def test_the_loop_waits_before_its_first_pass_and_the_first_wait_is_sixty_seconds(api, monkeypatch):
     """A server that has just started has every runner replaying its queued writes at once, so the first pass waits."""
     assert inspect.signature(read_deps.periodic).parameters["first_wait"].default == 60

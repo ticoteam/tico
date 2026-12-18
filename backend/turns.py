@@ -501,6 +501,34 @@ def mark_prompts(c, messages):
         )
 
 
+# Windows per statement: a compound SELECT has at most 500 parts (SQLITE_MAX_COMPOUND_SELECT).
+WINDOWS_AT_ONCE = 100
+
+
+def _run_windows(turns):
+    """What each run did is looked up within its own time, by its bot: one window per bot's runs (overlapping ones
+    joined), never the span from a thread's first run to its last, which on a busy agent's task is weeks of its
+    messages read to find a few (10 s on a task page). Returns `within(c, select, actor, at)`: the rows of `select`
+    (ending in its WHERE) in some window, each window its own seek on an index of (actor, ..., at)."""
+    windows = []
+    for t in sorted(turns.values(), key=lambda t: ("bot:" + t["bot_id"], t["from"])):
+        actor = "bot:" + t["bot_id"]
+        if windows and windows[-1][0] == actor and t["from"] <= windows[-1][2]:
+            windows[-1][2] = max(windows[-1][2], t["to"])
+        else:
+            windows.append([actor, t["from"], t["to"]])
+
+    def within(c, select, actor, at):
+        # one SELECT per window, joined: an OR of the windows lets the planner seek only the actor when the windows
+        # share it, and read every message it ever sent
+        one = f"{select} {actor}=? AND {at} BETWEEN ? AND ?"
+        for n in range(0, len(windows), WINDOWS_AT_ONCE):
+            part = windows[n : n + WINDOWS_AT_ONCE]
+            yield from c.execute(" UNION ALL ".join([one] * len(part)), [v for w in part for v in w])
+
+    return within
+
+
 def annotate(c, auth, who, messages):
     """Add `run` (which run handled it), `ref_tasks`, `prompted_by` on a bot's loose message to a person,
     and, on a bot's reply, what the run did to messages this reader may already see."""
@@ -545,9 +573,7 @@ def annotate(c, auth, who, messages):
         return messages
     for t in turns.values():
         t["from"], t["to"] = t["started_at"] or t["created_at"], t["finished_at"] or H.now()
-    actors = sorted({"bot:" + t["bot_id"] for t in turns.values()})
-    lo, hi = min(t["from"] for t in turns.values()), max(t["to"] for t in turns.values())
-    who_marks = ",".join("?" * len(actors))
+    within = _run_windows(turns)
 
     def owner_of(actor, at):
         return next(
@@ -555,10 +581,7 @@ def annotate(c, auth, who, messages):
         )
 
     did = {aid: [] for aid in turns}
-    for row in c.execute(
-        f"SELECT * FROM {H.TASKS} tasks WHERE requester_id IN ({who_marks}) AND created_at BETWEEN ? AND ?",
-        (*actors, lo, hi),
-    ):
+    for row in within(c, f"SELECT * FROM {H.TASKS} tasks WHERE", "requester_id", "created_at"):
         aid = owner_of(row["requester_id"], row["created_at"])
         if aid and readable(lambda row=row: auth.task_row(c, who, dict(row))):
             did[aid].append(
@@ -570,20 +593,22 @@ def annotate(c, auth, who, messages):
                     "at": row["created_at"],
                 }
             )
-    for row in c.execute(
-        f"SELECT l.*,t.owner_id,t.requester_id,t.id AS tid FROM task_links l JOIN tasks t ON t.id=l.task_id "
-        f"WHERE l.added_by IN ({who_marks}) AND l.created_at BETWEEN ? AND ?",
-        (*actors, lo, hi),
+    for row in within(
+        c,
+        "SELECT l.*,t.owner_id,t.requester_id,t.id AS tid FROM task_links l JOIN tasks t ON t.id=l.task_id WHERE",
+        "l.added_by",
+        "l.created_at",
     ):
         aid = owner_of(row["added_by"], row["created_at"])
         if aid and readable(lambda row=row: auth.task(c, who, row["tid"])):
             did[aid].append({"kind": "link", "url": row["url"], "title": row["title"] or "", "at": row["created_at"]})
     rooms_of = {aid: replies[aid]["conversation_id"] for aid in turns}
-    for row in c.execute(
-        f"SELECT id,conversation_id,sender_id,recipient_id,kind,body,created_at FROM messages "
-        f"WHERE sender_id IN ({who_marks}) AND kind IN ('ask','say') AND created_at BETWEEN ? AND ? "
-        "AND deleted_at IS NULL",
-        (*actors, lo, hi),
+    for row in within(
+        c,
+        "SELECT id,conversation_id,sender_id,recipient_id,kind,body,created_at FROM messages "
+        "WHERE kind IN ('ask','say') AND deleted_at IS NULL AND",
+        "sender_id",
+        "created_at",
     ):
         aid = owner_of(row["sender_id"], row["created_at"])
         if not aid or row["conversation_id"] == rooms_of[aid] or row["recipient_id"] == row["sender_id"]:
@@ -599,10 +624,7 @@ def annotate(c, auth, who, messages):
                     "at": row["created_at"],
                 }
             )
-    for row in c.execute(
-        f"SELECT created_at,actor,rule,detail FROM refusals WHERE actor IN ({who_marks}) AND created_at BETWEEN ? AND ?",
-        (*actors, lo, hi),
-    ):
+    for row in within(c, "SELECT created_at,actor,rule,detail FROM refusals WHERE", "actor", "created_at"):
         aid = owner_of(row["actor"], row["created_at"])
         if aid:
             detail = (json.loads(row["detail"] or "{}") or {}).get("detail") or ""

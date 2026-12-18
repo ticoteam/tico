@@ -1059,3 +1059,54 @@ class TestRetentionIndexes:
         assert (
             plan == "SEARCH events USING COVERING INDEX events_action_ts (action=? AND created_at>? AND created_at<?)"
         )
+
+
+# A large company's events statistics on Dec 18 2026, and what ANALYZE gives the partial cost indexes: each counts only its
+# own action's rows, so the planner rates the action and actor indexes above them unless a read names them.
+SPEND_STATS = [
+    ("events", "events_action_created_id", "779695 63 1 1"),
+    ("events", "events_action_ts", "779695 63 1"),
+    ("events", "events_action_target", "779695 63 1 1"),
+    ("events", "events_task_origin", "779695 251 44 6 1"),
+    ("events", "events_actor_action_created", "779695 251 44 1"),
+    ("events", "events_ts", "779695 1"),
+    ("events", "sqlite_autoindex_events_1", "779695 1"),
+    ("events", "events_spend_cost", "123358 123358 2 2"),
+    ("events", "events_judge_call_cost", "120506 110000 110000 2 2 2 2"),
+]
+
+
+class TestDecideSpend:
+    """The month's Decide spend (tasks/done, every metered call after a start) and the people's rule-check cost (the
+    Rules page, the hourly health scan) sum their cost from a partial index alone, never a month of wide event rows (22 s
+    and 18 s cold)."""
+
+    @pytest.fixture(params=[None, SPEND_STATS], ids=["no-stats", "large-stats"])
+    def c(self, booted, tmp_path, request, monkeypatch):
+        from types import SimpleNamespace
+
+        from backend import channel_hooks
+
+        monkeypatch.setattr(channel_hooks, "_mail", SimpleNamespace(readable_intake_inboxes=lambda c, who: []))
+        with closing(sqlite3.connect(copy_of(booted, tmp_path / "hub.sqlite"))) as conn:
+            conn.row_factory = sqlite3.Row
+            conn.execute("ANALYZE sqlite_schema")
+            conn.execute("DELETE FROM sqlite_stat1")
+            if request.param:
+                conn.executemany("INSERT INTO sqlite_stat1(tbl,idx,stat) VALUES(?,?,?)", request.param)
+            conn.commit()
+        with closing(sqlite3.connect(tmp_path / "hub.sqlite")) as conn:
+            conn.row_factory = sqlite3.Row
+            yield conn
+
+    def test_the_month_spend_and_the_people_cost_read_their_cost_index_alone(self, c, monkeypatch, tmp_path):
+        from backend import judge, org_rule_check
+
+        monkeypatch.setattr(judge, "_SPEND", {})  # summed from the month's start, as after a restart
+        settings = Settings(db_path=tmp_path / "hub.sqlite")
+        found = retention_plans(c, lambda: (judge.spent_this_month(c), org_rule_check.stats(c, settings)))
+        sums = {sql: plan for sql, plan in found.items() if "sum(json_extract(detail,'$.cost_usd'))" in sql}
+        assert sorted(sums.values()) == [
+            "SEARCH events USING COVERING INDEX events_judge_call_cost (actor=? AND action=? AND created_at>?)",
+            "SEARCH events USING COVERING INDEX events_spend_cost (action=? AND created_at>?)",
+        ], found

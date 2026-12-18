@@ -273,6 +273,36 @@ def test_the_pre_pass_proposes_retiring_a_rule_nothing_used(api):
         assert c.execute("SELECT status FROM org_rules WHERE id='r-idle'").fetchone()[0] == "active"
 
 
+def test_a_rule_retired_moved_or_used_after_the_pre_pass_read_it_is_not_proposed(api):
+    """The pre-pass reads the unused rules before its write: a rule retired, moved to a private pipeline or used in
+    between is left out of the write, so no shared proposal shows a private pipeline's rule."""
+    setup(api)
+    old, store = H.shift(H.now(), days=-(improve.UNUSED_DAYS + 5)), api.app.state.store
+    with store.transaction() as c:
+        for rid in ("r-idle", "r-gone", "r-used"):
+            c.execute(
+                "INSERT INTO org_rules(id, kind, text, who, with_scope, where_terms, if_broken, status, suggested_by, "
+                "version, created_at, updated_at) VALUES(?, 'internal', 'Never used', '{\"everyone\":true}', '{}', "
+                "'[]', 'warn', 'active', 'human:ana', 1, ?, ?)",
+                (rid, old, old),
+            )
+        stage_rule(c, "sr-moved", created_at=old)
+        stage_rule(c, "sr-fired", created_at=old)
+    read_at = H.now()
+    with store.read() as c:
+        unused = improve.unused_rules(c, H.now())
+    assert {r["id"] for r in unused} >= {"r-idle", "r-gone", "r-used", "sr-moved", "sr-fired"}
+    with store.transaction() as c:
+        c.execute("UPDATE org_rules SET status='retired' WHERE id='r-gone'")
+        c.execute("UPDATE stage_rules SET pipeline_id='hr', revision=revision+1 WHERE id='sr-moved'")
+        H.event(c, H.TICO_ACTOR, "judge.call", "rule-check@3", {"rules": ["r-used"]})
+        H.event(c, H.TICO_ACTOR, "stage_rule.fired", "t1", {"rule": "sr-fired"})
+    with store.transaction() as c:
+        assert improve.retire_unused(c, H.now(), unused, read_at) == 1
+        rows = c.execute("SELECT native_id FROM improve_items").fetchall()
+    assert [r[0] for r in rows] == ["r-idle"]
+
+
 def run_at(api, window_start):
     store = api.app.state.store
     ctx = {"store": store, "auth": api.app.state.auth, "now": H.now(), "window_start": window_start, "cap": 0}

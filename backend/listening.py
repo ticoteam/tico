@@ -801,26 +801,31 @@ def score(store, row, flow, now, primary=None, left=None):
     from .judge import server_engine
 
     aid, rules = row["id"], flow["trigger"].get("rules") or []
-    with store.transaction() as c:
-        engine = None
+    engine, stale = None, H.shift(now, minutes=-CLAIM_MINUTES)
+    claimable = (
+        "FROM listening_items WHERE automation_id=? AND status='new' AND (claimed_at IS NULL OR claimed_at<?) "
+        "ORDER BY created_at DESC, rowid DESC LIMIT ?"
+    )
+    # What may be claimed, and whether Decide may be asked, are read before the claim's write, not in it: the spend
+    # reads (the month's decision spend, summed from the audit on a process's first ask) held the write lock 5-11 s
+    # after each start of a large company, with every runner's write waiting behind them. A pass with nothing to claim
+    # stops here. `ask` checks the cap again before each paid call.
+    with store.read() as c:
+        if not c.execute(f"SELECT 1 {claimable}", (aid, stale, 1)).fetchone():
+            return {"scored": 0}
         if rules:
             engine = None if _capped(c, aid, flow, now) else server_engine(store, c, primary)
             if engine is None:
                 return {"off": True}
-        claimed = [
-            dict(r)
-            for r in c.execute(
-                "SELECT rowid AS n, * FROM listening_items WHERE automation_id=? AND status='new' "
-                "AND (claimed_at IS NULL OR claimed_at<?) ORDER BY created_at DESC, rowid DESC LIMIT ?",
-                (aid, H.shift(now, minutes=-CLAIM_MINUTES), MAX_SCORE),
-            )
-        ]
+    with store.transaction() as c:
+        claimed = [dict(r) for r in c.execute(f"SELECT rowid AS n, * {claimable}", (aid, stale, MAX_SCORE))]
         if not claimed:
             return {"scored": 0}
         c.execute(
             f"UPDATE listening_items SET claimed_at=? WHERE id IN ({','.join('?' * len(claimed))})",
             (now, *(r["id"] for r in claimed)),
         )
+    with store.read() as c:  # the texts the copy check compares, read after the claim and outside its write
         others = [
             dict(r)
             for r in c.execute(
@@ -830,7 +835,14 @@ def score(store, row, flow, now, primary=None, left=None):
                 (COPY_TEXT, COPY_TEXT, aid, H.shift(now, days=-COPY_DAYS), COPY_COMPARISONS + MAX_SCORE),
             )
         ]
-        sources = {r["id"]: dict(r) for r in c.execute("SELECT * FROM listening_sources WHERE automation_id=?", (aid,))}
+        ids = sorted({r["source_id"] for r in claimed})
+        # Only what `site_label` reads: a page source keeps the page's whole text (snapshot).
+        sources = {
+            r["id"]: dict(r)
+            for r in c.execute(
+                f"SELECT id, kind, site, target FROM listening_sources WHERE id IN ({','.join('?' * len(ids))})", ids
+            )
+        }
     questions = questions_of(rules)
     label = "listening." + aid
     words, gone = {}, set()
