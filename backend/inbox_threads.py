@@ -91,7 +91,7 @@ TASK_MENTIONS_FOUND = (
 )
 TASK_MENTIONS_SQL = R.newest_roots(TASK_MENTIONS_FOUND)
 # The same, of people's @s alone: read once the read above is full, so however many task threads bots @ the person on,
-# a person's @ is never crowded out of its TASK_MENTIONS roots (TIDY, Dec 18: a person's open @ sat 554th of 555).
+# a person's @ is never crowded out of its TASK_MENTIONS roots.
 PEOPLE_TASK_MENTIONS_SQL = R.newest_roots(TASK_MENTIONS_FOUND + " AND m.sender_id LIKE 'human:%'")
 
 
@@ -339,15 +339,21 @@ def _card(c, v, row, activity, mention, new_count, line="", sender=None, name=No
     }
 
 
-def _task_mentions(c, v, me):
-    """({root id: [(message id, sender, created_at)]} of the open mentions on task threads the reader may read, newest
-    first; whether the read reached TASK_MENTIONS roots). A full read is read again of people's @s alone, and the roots
-    it missed are added, so bots' newer @s never crowd a person's out."""
+def open_task_mentions(c, me):
+    """(task_mentions' rows, whether that read reached TASK_MENTIONS roots). A full read is read again of people's @s
+    alone, and the roots it missed are added, so bots' newer @s never crowd a person's out."""
     rows = task_mentions(c, me)
     capped = len({r["root"] for r in rows}) >= TASK_MENTIONS
     if capped:
         have = {r["root"] for r in rows}
         rows += [r for r in task_mentions(c, me, people_only=True) if r["root"] not in have]
+    return rows, capped
+
+
+def _task_mentions(c, v, me):
+    """({root id: [(message id, sender, created_at)]} of the open mentions on task threads the reader may read, newest
+    first; whether the read reached TASK_MENTIONS roots; open_task_mentions)."""
+    rows, capped = open_task_mentions(c, me)
     out = {}
     for r in R._readable_rows(c, v, rows, {}):
         out.setdefault(str(r["root"]), []).append((str(r["id"]), str(r["sender_id"] or ""), str(r["created_at"] or "")))
@@ -884,7 +890,7 @@ def _attention(c, v):
     flagged, held, _homes = R._flags(c, v, open_only=True)
     mentions = {root: found for root, found in flagged.items() if found}
     out = {}
-    for r in R._readable_rows(c, v, task_mentions(c, v.actor), {}):
+    for r in R._readable_rows(c, v, open_task_mentions(c, v.actor)[0], {}):
         mentions.setdefault(str(r["root"]), []).append(str(r["id"]))
     where = {}
     ids = sorted({m for found in mentions.values() for m in found})

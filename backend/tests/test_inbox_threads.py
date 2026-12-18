@@ -623,7 +623,7 @@ def test_routine_bot_progress_on_task_thread_stays_out_of_inbox_unless_mentioned
 
 def test_a_persons_at_on_a_task_is_never_crowded_out_by_bots_newer_ats(api, monkeypatch):
     """The open @s on task threads are read of the TASK_MENTIONS roots with the newest: bots' newer @s once filled them
-    and a person's older @ on an open task never reached the Inbox (TIDY, Dec 18: 554th of 555)."""
+    and a person's older @ on an open task reached neither the Inbox nor the threads sidebar."""
     import functools
 
     setup_attempt(api, "finance")
@@ -640,6 +640,7 @@ def test_a_persons_at_on_a_task_is_never_crowded_out_by_bots_newer_ats(api, monk
     listed, partial = lane(api, "ana-test")
     assert bot_root in listed and partial is True
     assert person_root in listed, "a person's @ is never crowded out by bots' newer ones"
+    assert person_root in sidebar_attention(api), "nor out of the sidebar's first group"
 
 
 def test_slack_mentions_channel_marked_done_does_not_reopen_on_unrelated_messages(api):
