@@ -247,8 +247,8 @@ describe('the Inbox page', () => {
     expect(screen.queryByText('every thread')).toBeNull();
   });
 
-  it('Snoozed, from the ⋯, reads the snoozed section and says so; Hidden’s count says 99+ as the read is capped', async () => {
-    answer = page([item(1, 0.5)], { counts: { main: 99, hidden: 40, snoozed: 3, passed: 2, capped: true, lanes: { tasks: 60, threads: 1, mail: 38 } } });
+  it('Snoozed, from the ⋯, reads the snoozed section and says so; Hidden’s count says 99+ at its cap', async () => {
+    answer = page([item(1, 0.5)], { counts: { main: 40, hidden: 99, snoozed: 3, passed: 2, capped: true, lanes: { tasks: 60, threads: 1, mail: 38 } } });
     draw();
     await screen.findByTestId('card');
     fireEvent.click(screen.getByRole('button', { name: 'More' }));

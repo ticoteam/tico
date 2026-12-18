@@ -11,6 +11,7 @@ from datetime import datetime, timedelta, timezone
 
 from backend import hubdb as H
 from backend import inbox as I
+from backend import thread_rail
 from backend import threads
 from backend.tests.helpers.api import get, post, put
 from backend.tests.helpers.assistant import assistant_turn
@@ -178,6 +179,13 @@ def test_counts_stop_at_the_badges_cap_and_mail_unset_never_blocks(api, monkeypa
     ask_ben(api, "OK the price?", "Price the launch")
     counted = get(api, "inbox/count", token="ben-test")
     assert (counted["main"], counted["capped"], counted["mail_status"]) == (2, False, "unconfigured")
+    monkeypatch.setattr(thread_rail, "CATCH_UP_SCAN", 0)
+    I._COUNT_CACHE.clear()
+    counted = get(api, "inbox/count", token="ben-test")
+    assert (counted["main"], counted["capped"]) == (2, False), "a lane read in part is no 99+: the badge says 2"
+    assert inbox(api)["partial_coverage"] is True
+    monkeypatch.undo()
+    I._COUNT_CACHE.clear()
     monkeypatch.setattr(I, "COUNT_SHOWN", 1)
     counted = get(api, "inbox/count", token="ben-test")
     assert (counted["main"], counted["capped"]) == (1, True)

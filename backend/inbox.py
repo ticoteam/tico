@@ -21,7 +21,8 @@ person's open Inbox reads again when they land); `ranked_by` says whether the ru
     GET /api/v2/inbox/rules                                                 their rules alone, and whether they hide now
     PUT /api/v2/inbox/rules {rules}                                         the person's plain-English Inbox Rules
 
-Counts stop at COUNT_SHOWN (`capped`: 99+), as the menu's badge always has. Only the person reads their Inbox, or their
+Counts stop at COUNT_SHOWN (`capped`: more than that in the main list, 99+), as the menu's badge always has; a lane
+read only in part is `partial_coverage` on the list, never a 99+ on the badge. Only the person reads their Inbox, or their
 own Assistant: personal mail's senders and subjects taint an Assistant turn that reads them, as Mail's routes do.
 """
 
@@ -812,7 +813,7 @@ def counts(built: Built, lane: str = "all") -> dict[str, Any]:
             found[r.section] += 1
     return {
         **{s: min(n, COUNT_SHOWN) for s, n in found.items()},
-        "capped": found["main"] > COUNT_SHOWN or built.partial,
+        "capped": found["main"] > COUNT_SHOWN,
         "lanes": {
             one: min(sum(1 for cd, r in rows if r.section == "main" and cd["lane"] == one), COUNT_SHOWN)
             for one in ("tasks", "threads", "mail")
@@ -1202,7 +1203,7 @@ def _count_cache_key(
     **api_v2(
         "Inbox",
         "getInboxCount",
-        "How many items each section of your Inbox holds, at most 99 each (`capped`: more, or a lane read only in part)",
+        "How many items each section of your Inbox holds, at most 99 each (`capped`: more than 99 in the main list)",
         answers.InboxCount,
     ),
 )

@@ -614,7 +614,7 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
               onSelect={() => showSection(section === 'passed' ? 'main' : 'passed')}
             />
             <MenuItem label="Snoozed" icon="clock" on={section === 'snoozed'} onSelect={() => showSection(section === 'snoozed' ? 'main' : 'snoozed')} />
-            <MenuItem label="Hidden" icon="filter" meta={counts?.hidden ? countText(counts.hidden, !!counts.capped) : undefined} onSelect={() => setHiddenOpen(true)} />
+            <MenuItem label="Hidden" icon="filter" meta={counts?.hidden ? countText(counts.hidden, counts.hidden >= 99) : undefined} onSelect={() => setHiddenOpen(true)} />
             <MenuItem
               label="All threads"
               icon="threads"
