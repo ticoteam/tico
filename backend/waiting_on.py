@@ -160,8 +160,8 @@ def person_for(conn: "sqlite3.Connection", row: Row) -> str | None:
     above its Manager on the org chart (C16), else the company owner, else the person who has been here longest.
     Anyone on the way who left, was removed or cannot sign in is skipped, and on a private task anyone who cannot read
     it. A private task then falls to whoever asked for it, else a person on its reader list, a group's by its members
-    now (`H.reader_actors`). None only when nobody can sign in, or nobody who can reads it. A Monitor's ask and the
-    Quiet floor (never_stuck.quiet_floor) ask this same person.
+    now (`H.reader_actors`). None only when nobody can sign in, or nobody who can reads it. A Monitor's ask asks this
+    same person (the Quiet floor, never_stuck.quiet_floor, never asks a person).
     One person's Needs you reads only `candidates`: a new way this names a person must be added there."""
     from . import hubdb
 
@@ -1494,7 +1494,7 @@ def needs(
     """Needs you, for one person, oldest first: only what someone asks of them. Each OK or answer that names them is its
     own entry (`kind` "ask"). A task whose own work is theirs, with nothing asked of them, is not listed: it lives in
     Tasks, and so does a task of theirs that others depend on (its row says "Blocks #307"). A stalled task stays with its
-    bot: its Monitors and the Quiet floor ask a person in a comment that @mentions them, in their Inbox's Threads. Two things a person must fix before anything can move are listed too: a private task
+    bot: its Monitors may ask a person in a comment that @mentions them, in their Inbox's Threads (the Quiet floor never does). Two things a person must fix before anything can move are listed too: a private task
     that waits on someone who may not open it, once, for the person who can let them in (`kind` "task", its wait's
     `share`); and a bot that cannot run, one entry per cause (`kind` "paused") for the person who can fix it, with the
     tasks it holds up, not one per task; a cause the company's Owner fixes first (Connect GitHub, `Wait.fix`) is

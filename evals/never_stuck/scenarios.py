@@ -476,19 +476,18 @@ def run(case: Scenario, seed: int = 1) -> None:
 # ----------------------------------------------------------------------------- a bot that stops early
 def _check_stall(r: Rig, task: str, runs: list[tuple[str, float, str]], owner: str) -> None:
     """Scenario 1's shape: after the owner stops, whether it stalled is its Monitors' to judge (none here, with no
-    Decide), and under them the Quiet floor escalates after three quiet days to a usable manager bot first (`MANAGER`)
-    without pinging a person, then to a person (`ANA`) on the following week if the manager bot also leaves it quiet
-    (never_stuck.quiet_floor): in their Inbox's Threads, in nobody's Needs you."""
+    Decide), and under them the Quiet floor wakes a usable manager bot (`MANAGER`) once after three quiet days. A stall
+    never asks a person (never_stuck.quiet_floor): left quiet again, the task stays where it is, in nobody's Needs you."""
     expect([b for b, _, _ in runs] == [owner, MANAGER], f"who ran: {runs}")
     expect(r.asked(task) == [], f"the Quiet floor asked {r.asked(task)} instead of waking manager bot first")
     listed = [p for p in Wd.PEOPLE if any(t == task for _, t in r.needs_tasks(p))]
     expect(listed == [], f"the task is in {listed}'s Needs you")
-    # If the manager bot also leaves it quiet, the next week escalates to a person so no task hides forever.
-    r.stall(task, hours=170)
-    expect(r.asked(task) == [(ANA, owner)], f"the Quiet floor fallback asked {r.asked(task)}, not Ana for {owner}")
+    # The manager bot leaves it quiet too: nobody is asked and nobody is woken again.
     before = r.runs(task)
+    r.stall(task, hours=170)
+    expect(r.asked(task) == [], f"the Quiet floor asked {r.asked(task)}: a stall never asks a person")
     r.later(hours=5)
-    expect(r.queued(task) == 0 and r.runs(task) == before, "a bot was woken after a person was asked")
+    expect(r.queued(task) == 0 and r.runs(task) == before, "a bot was woken again after its one nudge")
 
 
 @scenario(1, "A bot stops early with nothing changed")
@@ -1228,7 +1227,7 @@ def c_file_into(r: Rig) -> None:
 
 
 # ----------------------------------------------------------------------------- extra checks
-@extra("clock-back", "The clock goes back a little: nothing breaks and the Quiet floor still escalates")
+@extra("clock-back", "The clock goes back a little: nothing breaks and the Quiet floor still wakes the manager bot")
 def c_clock_back(r: Rig) -> None:
     task = r.task(ANA, "Water the plants", assignee=BUILDER)
     for back in (5, 30, 90):
@@ -1239,7 +1238,7 @@ def c_clock_back(r: Rig) -> None:
     runs = r.stall(task)
     expect([b for b, _, _ in runs] == [MANAGER], f"after the clock went back manager bot did not run: {runs}")
     r.stall(task, hours=170)
-    expect(r.asked(task) == [(ANA, BUILDER)], f"after the clock went back nobody was asked: {runs}")
+    expect(r.asked(task) == [], f"after the clock went back a person was asked: {r.asked(task)}")
     expect(r.runs(task) <= 8, f"{r.runs(task)} runs")
 
 
