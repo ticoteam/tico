@@ -22,7 +22,7 @@ from backend import pipeline_judges as P
 from clients import judge as J
 
 MODELS = tuple(P.MODELS)
-JEV_PIN = "tico-decide-low-1.1"
+JEV_PIN = J.GATEWAY_MODEL
 LOW_PIN = re.compile(r"tico-decide-low-[0-9]+\.[0-9]+")
 ROUTER_PIN = re.compile(r"[a-z0-9][a-z0-9.-]*/[a-z0-9][a-z0-9._-]*-20[0-9]{6}")
 ROUTER_DECISIONS = "https://openrouter.ai/api/alpha/decisions"

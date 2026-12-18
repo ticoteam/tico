@@ -440,7 +440,7 @@ lists all of them. The list is never empty for an open task. Each state's look i
    - Starts: A page is attached.
    - Asked: every rubric, a preset's line or a team's own, is asked the same way: one question about the
      requirement, the work (with any commits or release it is judged against) and the page, in one call
-     (backend/pipeline_judges.py `judge_once`), read on one bar: met at 0.75 or more, not met at 0.2 or less, unsure
+     (backend/pipeline_judges.py `judge_once`), read on one bar: met at 0.80 or more, not met at 0.2 or less, unsure
      between. The reason is one line naming the requirement and the verdict, never a probability or the page's own
      words: the person it goes to may not be able to read the page.
    - Ends: Pass: met, or on to the person's OK. Fail: the bot's turn, with the reason; on a page a person OKs

@@ -1,6 +1,6 @@
 {
  "schema": 2,
- "as_of": "2026-11-06",
+ "as_of": "2026-12-18",
  "levels": [
   {
    "id": "xlow",
@@ -335,7 +335,7 @@
    "id": "tico-decide-low",
    "level": "low",
    "name": "Decide · Low",
-   "current": "1.1",
+   "current": "1.2",
    "types": [
     "noul",
     "choice",
@@ -356,6 +356,16 @@
      "version": "1.1",
      "id": "tico-decide-low-1.1",
      "model": "Jev 1.14",
+     "price": {
+      "input": 0.06,
+      "output": 0.0,
+      "cached_input": 0.006
+     }
+    },
+    {
+     "version": "1.2",
+     "id": "tico-decide-low-1.2",
+     "model": "Jev 1.16",
      "price": {
       "input": 0.06,
       "output": 0.0,
@@ -426,7 +436,7 @@
    "details": [
     {
      "label": "Low",
-     "value": "Jev 1.14 · $0.06 per 1M input"
+     "value": "Jev 1.16 · $0.06 per 1M input"
     },
     {
      "label": "Medium",
@@ -1374,6 +1384,10 @@
   {
    "date": "2026-11-06",
    "text": "Five levels, X-Low to X-High, each with Fast. Departments removed. Decide Low on Jev 1.14."
+  },
+  {
+   "date": "2026-12-18",
+   "text": "Decide Low 1.2 on Jev 1.16, TypeSafe's long-term-support model."
   }
  ]
 }

@@ -186,7 +186,7 @@ def test_decision_models_stay_on_the_gateway(api):
         after = providers.load(c, api.app.state.store.settings)
         assert pipeline_judges.judge_model_of(c, None) == "jev"
     assert after.get("check_models") == record.get("check_models")
-    assert pipeline_judges.MODELS["jev"] == "tico-decide-low"
+    assert pipeline_judges.MODELS["jev"] == "tico-decide-low-1.2"
 
 
 def test_a_task_model_a_person_set_stays_and_the_bot_still_follows(api):

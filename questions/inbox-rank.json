@@ -37,6 +37,6 @@
     }
   },
   "thresholds": {
-    "hide": 0.7
+    "hide": 0.8
   }
 }

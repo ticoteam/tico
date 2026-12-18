@@ -48,12 +48,13 @@ if TYPE_CHECKING:
 LOG = logging.getLogger("tico.pipeline_judges")
 
 # The pipeline's historical judge identifier maps to the Gateway's Decide Low tier.
-MODELS: dict[str, str] = {"jev": "tico-decide-low"}
+MODELS: dict[str, str] = {"jev": clients_judge.GATEWAY_MODEL}
 DEFAULT_MODEL = "jev"
 QUESTION_SET = "pipeline-requirement"
-# The bar: met at 0.75 or more, not met at 0.2 or less. It lives here and nowhere else (the eval imports it), and no
-# company or pipeline stores its own.
-MET_AT, NOT_MET_AT = 0.75, 0.2
+# The bar: met at 0.80 or more, not met at 0.2 or less. It lives here and nowhere else (the eval imports it), and no
+# company or pipeline stores its own. Tuned on Jev 1.16 (clients/judge.py MODEL): 0.80 is the lowest bar with no false
+# met in evals/pipeline_judge (Dec 18; 0.75 let three through).
+MET_AT, NOT_MET_AT = 0.80, 0.2
 REASON_BYTES = 500
 # How much of the evidence's text and the task's spec the model is sent: together under half of its state limit
 # (clients/judge.py MAX_STATE_CHARS), so a page a bot writes is read whole. A longer text is cut and flagged truncated.

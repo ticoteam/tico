@@ -70,9 +70,9 @@ LINE_MAX = 240
 SECTIONS = ("main", "hidden", "snoozed", "passed")
 LANE_FILTERS = ("all", "tasks", "threads", "mail")
 MAIL_STATUSES = ("ok", "unconfigured", "refused", "unavailable")
-# High-confidence Hide auto-clear threshold (stricter than rank_.HIDE_AT = 0.70): reversibly archives Mail in Gmail
-# and marks non-mention Threads Done; never auto-closes Tasks or pinned/snoozed items.
-AUTO_CLEAR_AT = 0.85
+# High-confidence Hide auto-clear threshold (stricter than rank_.HIDE_AT = 0.80): reversibly archives Mail in Gmail
+# and marks non-mention Threads Done; never auto-closes Tasks or pinned/snoozed items. Tuned on Jev 1.16, Dec 18.
+AUTO_CLEAR_AT = 0.90
 
 
 def _clip(text: object, n: int = LINE_MAX) -> str:

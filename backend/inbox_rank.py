@@ -30,7 +30,9 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
 DUE_SOON_HOURS = 48
-HIDE_AT = 0.70
+# Tuned on Jev 1.16 (clients/judge.py MODEL), Dec 18: on 89 labeled live items 0.80 hides 93% of the noise with 3 of 48
+# keepers hidden (1.14 at 0.70: 83%, 4).
+HIDE_AT = 0.80
 UNSCORED = 0.50
 # When rules have settled, an unscored tail item (past TOP or failed) sits below scored normal items rather than
 # jumping ahead of them at 0.50, while due/blocking/direct boosts still lift genuinely urgent unscored items.
