@@ -70,6 +70,12 @@ DESC = re.compile(r"</h1>\s*<p\b[^>]*\bclass=\"[^\"]*\bdesc\b[^\"]*\"[^>]*>(.*?)
 TOC = re.compile(r"<nav\b[^>]*\bclass=\"[^\"]*\btoc\b[^\"]*\"[^>]*>(.*?)</nav>", re.S | re.I)
 H2_SECTION = re.compile(r"<section\b[^>]*\bid=\"([^\"]+)\"[^>]*>\s*<h2\b", re.I)
 FORM = re.compile(r"<(form|input|select|textarea|button)\b", re.I)
+# CSS-only radio toggles (outside any <form>) that switch change-map steps or proof tabs without JS.
+UI_TAB = re.compile(
+    r"<input\b(?=(?:[^>\"']|\"[^\"]*\"|'[^']*')*\btype\s*=\s*[\"']?radio\b)"
+    r"(?=(?:[^>\"']|\"[^\"]*\"|'[^']*')*\bclass\s*=\s*[\"'][^\"']*\bui-tab\b)[^>]*>",
+    re.I,
+)
 PICTURE = re.compile(r"data:image/(png|jpeg|webp);base64,", re.I)
 FIGURE = re.compile(r"<figure\b(?:[^>\"]|\"[^\"]*\")*>(.*?)</figure>", re.S | re.I)
 # Attribute values may hold ">" (an arrow is written "1: 600,120 -> 420,500"), so a tag runs to the first ">" outside quotes.
@@ -327,7 +333,7 @@ def shape_problems(text):
             out.append(
                 f'a paragraph of {len(said)} words ("{" ".join(said[:6])} ..."): split it into bullets, one line each'
             )
-    if FORM.search(text):
+    if FORM.search(UI_TAB.sub("", text)):
         out.append("a form or a button: the page asks for nothing; what to OK is plain from what the page is")
     return out
 
