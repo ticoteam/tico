@@ -25,6 +25,7 @@ SCHEMAS.update(
         "UpdateList": obj(
             {"updates": items(ref("UpdateView")), "next_before": "n"},
             required=["updates"],
+            missed=items(obj({"bot": "s", "kind": "s", "day": "s", "reason": "n", "done_at": "n"})),
             cadence={
                 "type": "object",
                 "description": "With cadence=true: {bot: {every_hours, may_edit}} for every bot whose updates the caller "

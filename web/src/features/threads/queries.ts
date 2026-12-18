@@ -365,17 +365,28 @@ export interface Cadence {
 export interface LatestUpdates {
   updates: Update[];
   cadence: Record<string, Cadence>;
+  missed: Record<string, MissedUpdate>;
+}
+export interface MissedUpdate {
+  day: string;
+  reason: string | null;
 }
 const LATEST_PAGE = 100;
 const LATEST_PAGES = 5;
 export const latestUpdatesQuery = queryOptions({
   queryKey: updateKeys.latest,
   queryFn: async ({ signal }): Promise<LatestUpdates> => {
-    const out: LatestUpdates = { updates: [], cadence: {} };
+    const out: LatestUpdates = { updates: [], cadence: {}, missed: {} };
     let before: string | undefined;
     for (let page = 0; page < LATEST_PAGES; page++) {
       const p = await operation('GET /api/v2/updates', { query: { limit: LATEST_PAGE, before, cadence: page === 0 || undefined } }, { signal });
-      if (page === 0) out.cadence = p.cadence ?? {};
+      if (page === 0) {
+        out.cadence = p.cadence ?? {};
+        for (const miss of p.missed ?? []) {
+          const previous = out.missed[miss.bot];
+          if (!previous || previous.day < miss.day) out.missed[miss.bot] = miss;
+        }
+      }
       out.updates.push(...(p.updates as Update[]));
       if (!p.next_before) break;
       before = p.next_before;

@@ -98,7 +98,7 @@ def test_a_released_request_refused_for_its_plan_does_not_hold_the_queue(api, re
         assert row(c, first)["state"] == "sent", "refused job must not time out at PICKUP_LIMIT_S"
 
 
-def test_stale_wait_reason_clears_even_when_bot_is_busy(api, monkeypatch):
+def test_a_busy_reason_replaces_a_usage_limit_that_cleared(api, monkeypatch):
     store = api.app.state.store
     with store.transaction() as c:
         updates.build_queue(c, "2026-09-29")
@@ -107,7 +107,7 @@ def test_stale_wait_reason_clears_even_when_bot_is_busy(api, monkeypatch):
         c.execute("UPDATE update_queue SET reason=? WHERE bot=?", (updates.WAIT_PREFIX + COOLING, first))
         monkeypatch.setattr(updates, "_busy", lambda _c, bot: bot == first)
         assert updates.dispatch(c, MORNING, build=False) is None
-        assert row(c, first)["state"] == "queued" and row(c, first)["reason"] is None
+        assert row(c, first)["state"] == "queued" and row(c, first)["reason"] == updates.BUSY_WAIT
 
 
 def test_a_manager_is_asked_without_a_report_waiting_out_its_plan(api, monkeypatch):
