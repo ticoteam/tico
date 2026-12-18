@@ -57,6 +57,22 @@ def _title(slug):
     return re.sub(r"\b\w", lambda m: m.group(0).upper(), slug.replace("-", " ").replace("_", " "))
 
 
+def slack_sender(sender, refs):
+    """The name of a Slack app or an unlinked Slack teammate whose post is stored under Tico's id (slack_threads._write
+    keeps the name Slack showed in `refs.slack`): that name, else "Slack". None for a post Tico itself wrote."""
+    if sender not in TICO_ACTORS:
+        return None
+    if isinstance(refs, str):
+        try:
+            refs = fast_json.loads(refs)
+        except ValueError:
+            return None
+    slack = refs.get("slack") if isinstance(refs, dict) else None
+    if not isinstance(slack, dict) or not (slack.get("app") or slack.get("name")):
+        return None
+    return str(slack.get("name") or "").strip() or "Slack"
+
+
 def _is_id(value):
     return isinstance(value, str) and (value in TICO_ACTORS or ID.fullmatch(value) is not None)
 
@@ -169,7 +185,9 @@ def _named(node, names, render_notices):
     for key, value in node.items():
         new, added = value, None
         if key in ACTOR_KEYS and _is_id(value):
-            if value in names:
+            if key == "sender_id" and (label := slack_sender(value, node.get("refs"))):
+                added = "sender_name", label
+            elif value in names:
                 added = key.removesuffix("_id") + "_name", names[value]
         elif key in LIST_NAMES and isinstance(value, list):
             if all(isinstance(v, str) for v in value) and any(v in names for v in value):
