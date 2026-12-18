@@ -20,14 +20,16 @@ class CheckModelError(ValueError):
         self.code = code
 
 
-def parse(spec):
-    """(runtime, model) from `<runtime>[:<model>]`; a bare model id names its own runtime."""
+def parse(spec, models=None):
+    """(runtime, model) from `<runtime>[:<model>]`; a bare model id (of `models`, the company's table) names its own
+    runtime."""
+    models = providers.MODEL_BY_ID if models is None else models
     text = str(spec or "").strip()
     if not text:
         raise CheckModelError("check_model", "Name the check model as <runtime> or <runtime>:<model>")
     runtime, _, model = text.partition(":")
     runtime, model = runtime.strip(), model.strip()
-    if not model and runtime in providers.MODEL_BY_ID and runtime not in providers.PROVIDER_BY_RUNTIME:
+    if not model and runtime in models and runtime not in providers.PROVIDER_BY_RUNTIME:
         return "", runtime
     return runtime, model
 
@@ -68,10 +70,11 @@ def _auto(c, settings, bot, authors):
     them is, that this bot's computer does not refuse. Another provider is a preference, not a condition: with none
     that can run, the first of the authors' own providers that can, and the third value says so."""
     record = providers.load(c, settings)
-    order = providers.check_order(record)
+    models = providers.accepted(c)
+    order = providers.check_order(record, models)
     refused = []
     for row in [r for r in order if r["maker"] not in authors] + [r for r in order if r["maker"] in authors]:
-        model = providers.MODEL_BY_ID[row["model"]]
+        model = models[row["model"]]
         harnesses = tuple(model.get("harnesses") or (row["runtime"],))
         harness = next((h for h in harnesses if runtime_of(h) == row["runtime"]), harnesses[0])
         can = can_run(c, bot, row["runtime"], harness=harness, model=row["model"])
@@ -105,26 +108,27 @@ def choose(c, settings, bot, spec, role, authors=()):
     if role not in ROLES:
         raise CheckModelError("role", "Choose --role review or --role check")
     record = providers.load(c, settings)
+    models = providers.accepted(c)
     note = ""
     if str(spec or "").strip() == AUTO:
         runtime, model, note = _auto(c, settings, bot, set(authors))
-        skipped = "; ".join(f"skipped {entry}: {why}" for entry, why in providers.skipped_check_models(record))
+        skipped = "; ".join(f"skipped {entry}: {why}" for entry, why in providers.skipped_check_models(record, models))
         note = "; ".join(part for part in (skipped, note) if part)
     else:
-        runtime, model = parse(spec)
+        runtime, model = parse(spec, models)
     try:
-        runtime, model = providers.complete_choice(record["enabled"], runtime, model)
+        runtime, model = providers.complete_choice(record["enabled"], runtime, model, models=models)
     except providers.ProviderError as exc:
         raise CheckModelError("check_model", str(exc).replace("default model", "check model")) from None
     if not runtime:
         raise CheckModelError("check_model", "Enable an AI provider in Settings before naming a check model")
-    if providers.gateway_check_refused(record, model):
+    if providers.gateway_check_refused(record, model, models):
         raise CheckModelError(
             "check_model",
             f"{model} runs on the Tico AI Gateway, and this company's models choice keeps reviews and checks on "
             "subscriptions: name a subscription model, or list it in Settings > Computers check models",
         )
-    row = providers.MODEL_BY_ID.get(model) or {}
+    row = models.get(model) or {}
     effort = str(row.get("default_effort") or "")
     harnesses = tuple(row.get("harnesses") or (runtime,))
     harness = next((h for h in harnesses if runtime_of(h) == runtime), harnesses[0])
@@ -276,7 +280,7 @@ def move_on(c, settings, bot, task_id, check, runner_id):
     if not first or check["runtime"] not in out or not _default_login(c, bot, check, runner_id):
         return None
     authors = authors_of(c, settings, parent_of(c, task_id), bot if first["role"] == "review" else None)
-    order = providers.check_order(providers.load(c, settings))
+    order = providers.check_order(providers.load(c, settings), providers.accepted(c))
     for row in [r for r in order if r["maker"] not in authors] + [r for r in order if r["maker"] in authors]:
         if row["model"] == check["model"] or row["runtime"] in out:
             continue

@@ -317,7 +317,7 @@ def listed_models(argv):
     """The model names a CLI's model list (`model_list = "command"`, e.g. `acme models`) reports, or None if the call
     did not work.
 
-    The listing is one model a line: `  * acme-2 (default)`, `  - acme-1`.
+    The listing is one model a line: `  * acme-2 (default)`, `  - acme-1`, or `acme-2-high<TAB>Acme 2 (High)`.
     """
     try:
         p = subprocess.run(argv, capture_output=True, text=True, timeout=60, check=False)
@@ -327,7 +327,7 @@ def listed_models(argv):
         return None
     names = set()
     for line in p.stdout.splitlines():
-        m = re.match(r"\s*[-*•]?\s*([A-Za-z0-9._-]+)\s*(?:\(.*\))?\s*$", line)
+        m = re.match(r"\s*[-*•]?\s*([A-Za-z0-9._-]+)\s*(?:\(.*\)|\t.*)?\s*$", line)
         if m and m.group(1).lower() not in ("models", "model"):
             names.add(m.group(1))
     return names or None
@@ -354,7 +354,8 @@ def check_runtime(r, entry, defaults):
             names = listed_models(argv)
             if names is None:
                 r.warn(f"runtime: `{' '.join(argv)}` did not answer; could not check the model")
-            elif model in names:
+            # A CLI that lists a model once per thinking level (`acme-2-high`) offers the model itself.
+            elif model in names or any(n.rpartition("-")[0] == model for n in names):
                 r.ok(f"runtime: `{' '.join(argv)}` offers {model}")
             else:
                 r.fail(f"runtime: `{' '.join(argv)}` does not offer {model}")

@@ -543,6 +543,8 @@ def config_view(c, settings, who=None):
         # And Chrome for website tools (`browser`, runner-rs/src/fallback.rs server_takes_browser).
         value["readiness_browser"] = True
         value["readiness_relationship_lanes"] = True
+        # And the models a CLI lists itself (`listed_models`, runner-rs/src/fallback.rs server_takes_listed_models).
+        value["readiness_listed_models"] = True
         # Where a bucket's objects open (TICO_S3_VIEW_URLS): the UI links s3:// URIs, `hub` rewrites them before sending.
         value["s3_view_urls"] = dict(settings.s3_view_urls)
         # Pages and SVG from Tico file hosting: the desktop app follows a frame to this origin, only on its signed
@@ -1724,7 +1726,8 @@ class Onboarding:
         provider's recommended model. With no provider chosen it is None, never a vendor: the
         bot follows the company default and runs once one is chosen."""
         company = providers.load(c, self.settings)
-        named = self.models.get(str(card.get("model") or ""))
+        models = providers.accepted(c)
+        named = models.get(str(card.get("model") or ""))
         own = {}
         if named and not named.get("deprecated") and named.get("provider") in company["enabled"]:
             own = {"model": named["id"], "runtime": named["runtime"]}
@@ -1732,7 +1735,8 @@ class Onboarding:
             runtime, model = providers.resolve(company, own, what="Onboarding")
         except providers.NoProvider:
             return None
-        choice = self.models[model]
+        # A company default on a model only a harness reported, since unreported, still saves as it is.
+        choice = models.get(model) or {"id": model}
         effort = str(card.get("reasoning_effort") or "").strip().lower()
         return choice["id"], (
             effort if effort in tuple(choice.get("efforts") or ()) else choice.get("default_effort") or ""
@@ -1751,7 +1755,7 @@ class Onboarding:
             # No provider yet: a stand-in model satisfies the definition, then the bot is left to follow the company default.
             model, effort = picked or next(
                 (row["id"], row.get("default_effort") or "")
-                for row in self.models.values()
+                for row in providers.accepted(c).values()
                 if row.get("provider") and not row.get("deprecated")
             )
             self.admin.create_bot(

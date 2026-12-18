@@ -325,6 +325,22 @@ def test_a_temporary_assignment_retired_with_its_task_takes_the_model_off_it(api
         assert task_run_models.of(c, mine["id"]) is None
 
 
+def test_a_tasks_own_effort_runs_as_saved(api):
+    """Checked when it was set, a task's effort runs as saved even when its model no longer lists it: only a model
+    whose id moved on since drops it (task_run_models.of)."""
+    machine = ops_on_sonnet(api)
+    mine = filed(api, "Index the docs")
+    with api.app.state.store.transaction() as c:
+        c.execute(
+            "INSERT INTO task_run_models(task_id,runtime,model,harness,effort,compact_at,set_by,set_at) "
+            "VALUES(?,'claude','claude-haiku-5-5','claude','gone',NULL,'human:ana',?)",
+            (mine["id"], H.now()),
+        )
+    turn = claim(api, machine)
+    assert turn["task"]["id"] == mine["id"]
+    assert (turn["config"]["model"], turn["config"]["reasoning_effort"]) == ("claude-haiku-5-5", "gone")
+
+
 def test_a_tasks_own_model_falling_back_to_the_bots_task_model_starts_a_side_session(api):
     machine = ops_on_sonnet(api)
     set_task_model(api, HAIKU)

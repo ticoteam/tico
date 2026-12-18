@@ -80,6 +80,10 @@ persistent_session = true
 steer = true
 mcp_unsupported = "agy takes no http or sse MCP servers over ACP (its initialize offers none), and Tico does not touch the config file in the operator's home (the operator's own servers would reach every bot)"
 resume_command = "agy --conversation"
+# `agy models` lists the account's models once per thinking level; the sign-in check below runs it, and its output is
+# the list (readiness.rs `listed_models`, backend/harness_models.py).
+model_list = "command"
+model_list_args = ["models"]
 
 [capabilities.sign_in_status]
 check = "command"

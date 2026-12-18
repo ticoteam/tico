@@ -82,7 +82,7 @@ def providers_view(request: Request, deps: Injected):
     settings = deps.settings
     auth.domain(request.state.identity)
     with store.read() as c:
-        return Providers.view(Providers.load(c, settings))
+        return Providers.view(Providers.load(c, settings), Providers.accepted(c))
 
 
 def _require_owner_live(auth, c, who, detail="Only the owner may choose the company's AI providers"):
@@ -139,7 +139,7 @@ def providers_save(request: Request, body: M.ProvidersUpdate, deps: Injected):
                 },
             },
         )
-        return Providers.view(after)
+        return Providers.view(after, Providers.accepted(c))
 
     return mutate(request, body, work, check=lambda c: _require_owner_live(auth, c, who))
 

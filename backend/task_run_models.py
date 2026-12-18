@@ -21,8 +21,15 @@ def of(c, task_id):
         "WHERE task_id=?",
         (task_id,),
     )
-    # A task saved on a retired id (`mercury-3`) runs on the id it is now (gateway_tiers.new_id).
-    return {**row, "model": providers.gateway_tiers.new_id(row["model"])} if row else row
+    if not row:
+        return row
+    # A task saved on a retired id (`mercury-3`) runs on the id it is now (gateway_tiers.new_id), at its saved effort
+    # only when that model takes it. On the id it was saved on, the effort checked at save runs as saved.
+    model = providers.gateway_tiers.new_id(row["model"])
+    effort = row["reasoning_effort"]
+    if model != row["model"] and effort not in tuple((providers.MODEL_BY_ID.get(model) or {}).get("efforts") or ()):
+        effort = ""
+    return {**row, "model": model, "reasoning_effort": effort}
 
 
 def window(compact_at):
@@ -30,14 +37,15 @@ def window(compact_at):
     return {"harness": "", "runtime": "", "model": "", "reasoning_effort": "", "compact_at": compact_at}
 
 
-def stamped(model, effort="", harness="", compact_at=None):
+def stamped(model, effort="", harness="", compact_at=None, models=None):
     """A routine step's choice as the save kept it, not checked again: a model retired since is not run on, and the turn
     falls back saying why (task_models.why_not). Its effort is the one named, else the model's default, as
     task_models.choice_of gives it; its harness is the one named, else the model's first. With no model it is only
     its window (`compact_at`)."""
     if not model:
         return window(compact_at)
-    row = providers.MODEL_BY_ID.get(model) or {}
+    # `models`: providers.accepted, so a model only a harness reports has its harness and runtime.
+    row = (providers.MODEL_BY_ID if models is None else models).get(model) or {}
     harness = str(harness or "").strip().lower() or str(next(iter(row.get("harnesses") or ()), "") or "")
     effort = str(effort or "").strip().lower() or str(row.get("default_effort") or "")
     return {

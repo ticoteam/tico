@@ -122,6 +122,7 @@ async fn runtime_readiness_from(
     let env = env.as_ref();
     let mut version = String::new();
     let mut stamp = None;
+    let heard = std::sync::Mutex::new(None);
     let (authenticated, detail) = match &exe {
         None => ("missing", "Runtime executable is not on PATH".to_string()),
         Some(path) => {
@@ -134,6 +135,7 @@ async fn runtime_readiness_from(
                 assignments,
                 profile,
                 env,
+                &heard,
             )
             .await;
             // The version probe runs with the manifest's [env] (an auto-updater's off switch) and no colour codes.
@@ -201,6 +203,16 @@ async fn runtime_readiness_from(
     row.insert("authenticated".into(), json!(authenticated));
     row.insert("version".into(), json!(version));
     row.insert("models".into(), json!(models));
+    // `model_list = "command"`: the sign-in check's own output lists the models, so no second process runs. A signed-in
+    // list that reads as none (a changed format) is not sent: it would take every model off the server's pickers.
+    let listed = heard.into_inner().unwrap_or_default();
+    if let Some(text) = listed.filter(|_| caps.model_list == "command" && authenticated == "ready")
+    {
+        let rows = crate::hosts::listed_models(runtime, &text);
+        if !rows.is_empty() {
+            row.insert("listed_models".into(), json!(rows));
+        }
+    }
     row.insert(
         "controls".into(),
         if exe.is_some() {
@@ -243,6 +255,7 @@ async fn sign_in_state(
     assignments: &[Value],
     profile: Option<&Profile>,
     env: Option<&Env>,
+    heard: &std::sync::Mutex<Option<String>>,
 ) -> (&'static str, String) {
     let status = &caps.sign_in_status;
     let name = crate::harness_tools::name_for(runtime);
@@ -307,6 +320,10 @@ async fn sign_in_state(
                     let signed = ok
                         && output.contains(&status.ready)
                         && (status.not_ready.is_empty() || !output.contains(&status.not_ready));
+                    if signed && caps.model_list == "command" && caps.model_list_args == status.args
+                    {
+                        *heard.lock().unwrap() = Some(out.clone());
+                    }
                     Ok(signed.then(|| {
                         if output.contains("api key") {
                             "Signed in with an API key".to_string()
@@ -1223,6 +1240,9 @@ pub fn document(
             let mut row = row.clone();
             if let Some(r) = row.as_object_mut() {
                 r.remove("profiles");
+                if !crate::fallback::server_takes_listed_models() {
+                    r.remove("listed_models");
+                }
                 // Where bots run as their own user, whether this tool's turns also each run as their own leased user
                 // ("own") or share the bot user ("bot"), which can enter every bot's checkout (`isolated_user`).
                 if crate::isolation::enabled() && crate::fallback::server_takes_turn_user() {
@@ -2118,6 +2138,54 @@ pub(crate) mod probe_tests {
         assert_eq!(reports[0]["sign_in"], "missing");
         assert_eq!(reports[1]["ready"], true);
         assert_eq!(reports[1]["sign_in"], "ready");
+    }
+
+    /// `agy models` is Antigravity's sign-in check and its model list (`model_list = "command"`): one run gives the row
+    /// its `listed_models`, which the heartbeat carries only to a server whose config takes them.
+    #[tokio::test]
+    async fn the_sign_in_checks_agy_models_list_is_the_antigravity_rows_models() {
+        let _guard = PATH_LOCK.lock().await;
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let (_, before) = fake_runtimes(&root, "1.0.0");
+        let ran = root.join("models-ran");
+        write_script(
+            &root.join("bin/agy"),
+            &format!(
+                "#!/bin/sh\n[ \"$1\" = --version ] && echo 1.5.30 && exit\n[ \"$1\" = models ] || exit 1\n\
+                 echo x >> '{}'\necho 'Fetching available models...'\n\
+                 printf 'gemini-helium-low\\tGemini Helium (Low)\\ngemini-helium-high\\tGemini Helium (High)\\n'\n",
+                ran.display()
+            ),
+        );
+        let config = Config {
+            path: root.join("runner.json"),
+            data: Map::new(),
+        };
+        let sign = SignIn::new(&root);
+        let client = Client::new("http://localhost:1", "", 1, 0).unwrap();
+        let (rows, _) = probe_all(&config, &sign, &client, &[], true, &Rows::new()).await;
+        let runtimes = runtime_report(&config, &sign, &[], true, &rows);
+        let runs = std::fs::read_to_string(&ran)
+            .unwrap_or_default()
+            .lines()
+            .count();
+        let doc = document(&runtimes, &[], &root);
+        std::env::set_var("PATH", before);
+        std::fs::remove_dir_all(root).unwrap();
+
+        assert_eq!(runtimes["antigravity"]["authenticated"], "ready");
+        assert_eq!(
+            runtimes["antigravity"]["listed_models"],
+            json!([{"slug": "gemini-helium", "efforts": ["low", "high"], "default_effort": "high",
+                    "display_name": "Gemini Helium"}])
+        );
+        assert_eq!(runs, 1, "the list is the sign-in check's own output");
+        assert!(
+            doc["runtimes"]["antigravity"]
+                .get("listed_models")
+                .is_none(),
+            "not to a server whose config has not said it takes them"
+        );
     }
 
     /// A ChatGPT login whose refresh token died still reads "Logged in using ChatGPT" in `codex login status`, which

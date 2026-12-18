@@ -23,7 +23,7 @@ from . import (
 )
 from .execution import claim_scope, clear_limits, lift_after_model_change, model_choice, own_login_hold
 from .harnesses import resolve_harness, runtime_of
-from .providers import MODEL_BY_ID
+from . import providers as Providers
 from .readiness import absolute as absolute_link, can_run
 from .store import H, Problem
 from .api_contract import api_v2, error
@@ -320,10 +320,9 @@ def model(request: Request, bot: str, body: M.BotModel, deps: Injected):
         from .shared_bots import refuse_copy
 
         refuse_copy(c, bot)
-        choice = MODEL_BY_ID.get(body.model)
+        choice = Providers.accepted(c).get(body.model)
         if not choice:
             raise Problem("model", "Choose one of the supported models", 422)
-        settings_admin.refuse_retired(choice)
         row = c.execute(BS.ROW_SQL + " WHERE bc.bot=?", (bot,)).fetchone()
         if not row:
             raise Problem("not_found", "Bot not found", 404)
@@ -334,7 +333,11 @@ def model(request: Request, bot: str, body: M.BotModel, deps: Injected):
         old_runtime = config.get("runtime") or ""
         old_effort = config.get("reasoning_effort") or H.bot(c, bot).get("effort")
         old_harness = resolve_harness(config, old_runtime)
-        effort = settings_admin._effort(choice, body.effort, old_effort)
+        # The bot's own model and effort, asked for again, always save: only a change is checked.
+        same = old_model == choice["id"]
+        if not same:
+            settings_admin.refuse_retired(choice)
+        effort = settings_admin._effort(choice, body.effort, old_effort, old_effort if same else None)
         harness = settings_admin._harness(choice, body.harness, old_harness)
         runtime = runtime_of(harness) or choice["runtime"]
         manages = model_subscriptions._may_manage(auth, who)

@@ -46,8 +46,12 @@ use crate::keeper::{Held, Inputs, Keeper, Session};
 use crate::util::{log, py_dumps, text_of};
 
 pub const DEFAULT_MODEL: &str = "gemini-4-neon";
-const EFFORTS: &[&str] = &["low", "medium", "high", "xhigh"];
+/// The thinking levels agy's model ids end in (`gemini-4-neon-low`), in order. An id ending in any other word is a model
+/// of its own to `listed_models` (`gemini-4-neon-ultra`) until that word is added here.
+const EFFORTS: &[&str] = &["minimal", "low", "medium", "high", "xhigh", "max"];
 const DEFAULT_EFFORT: &str = "high";
+/// The most models a readiness row lists (backend/models.py RuntimeReadiness.listed_models); more sends none.
+const MAX_LISTED: usize = 100;
 /// Where agy keeps its sign-in, settings and conversations under its `--gemini-dir` (model_subscriptions::AGY_TOKEN).
 pub const APP_DATA_DIR: &str = "antigravity-cli";
 /// The Google account's sign-in method, which `authenticate` names (T3 Code's `oauth-personal`).
@@ -439,7 +443,8 @@ fn option(options: &Value, which: impl Fn(&Value) -> bool) -> Option<&Value> {
 }
 
 /// The model and effort a turn asks for: effort high unless set; a model id that names an effort (`gemini-4-neon-low`)
-/// takes this turn's in its place.
+/// takes this turn's in its place. Any one-word effort goes through, so a level a newer runner reported (and the server
+/// then offers, backend/harness_models.py) runs here too; agy itself refuses one it does not take.
 fn model_effort(settings: &Settings, effort: Option<&str>) -> Result<(String, String), HostError> {
     let model = settings
         .model
@@ -450,14 +455,83 @@ fn model_effort(settings: &Settings, effort: Option<&str>) -> Result<(String, St
         .filter(|e| !e.is_empty())
         .or(settings.effort.as_deref().filter(|e| !e.is_empty()))
         .unwrap_or(DEFAULT_EFFORT);
-    if !EFFORTS.contains(&effort) {
+    if !is_word(effort) {
         return Err(failed("Unsupported Antigravity effort"));
     }
     let base = EFFORTS
         .iter()
+        .chain(std::iter::once(&effort))
         .find_map(|e| model.strip_suffix(&format!("-{e}")))
         .unwrap_or(&model);
     Ok((base.to_string(), effort.to_string()))
+}
+
+fn is_word(text: &str) -> bool {
+    !text.is_empty()
+        && text.len() <= 20
+        && text
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+}
+
+/// The models `agy models` prints (`gemini-4-neon-high<TAB>Gemini 4 Neon (High)`, one a line, after a
+/// "Fetching available models..." line) as `{slug, efforts, default_effort, display_name}` rows: one row per model, its
+/// levels gathered from the ids that end in one of EFFORTS, in that order; an id ending in another word is its own
+/// model. Other lines are skipped; a list past MAX_LISTED is none, since a cut list would hide models.
+pub fn listed_models(text: &str) -> Vec<Value> {
+    let mut rows: Vec<(String, Vec<&str>, Option<String>)> = vec![];
+    for line in text.lines() {
+        let line = line.trim();
+        let (id, name) = line
+            .split_once(char::is_whitespace)
+            .map_or((line, ""), |(id, name)| (id, name.trim()));
+        let valid = id.len() <= 80
+            && id.starts_with(|c: char| c.is_ascii_lowercase())
+            && id
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '.');
+        if !valid {
+            continue;
+        }
+        let (base, effort) = EFFORTS
+            .iter()
+            .find_map(|e| id.strip_suffix(&format!("-{e}")).map(|b| (b, Some(*e))))
+            .unwrap_or((id, None));
+        // "Gemini 4 Neon (High)" names the model at one level: the model's own name is what precedes it.
+        let name = match effort {
+            Some(e) => name
+                .strip_suffix(')')
+                .and_then(|n| n.rsplit_once(" ("))
+                .filter(|(_, level)| level.eq_ignore_ascii_case(e))
+                .map_or(name, |(n, _)| n.trim()),
+            None => name,
+        };
+        let name = Some(name).filter(|n| !n.is_empty() && n.chars().count() <= 80);
+        let at = match rows.iter().position(|(slug, _, _)| slug == base) {
+            Some(at) => at,
+            None => {
+                rows.push((base.to_string(), vec![], None));
+                rows.len() - 1
+            }
+        };
+        let row = &mut rows[at];
+        if let Some(e) = effort.filter(|e| !row.1.contains(e)) {
+            row.1.push(e);
+        }
+        if row.2.is_none() {
+            row.2 = name.map(String::from);
+        }
+    }
+    if rows.len() > MAX_LISTED {
+        return vec![];
+    }
+    rows.into_iter()
+        .map(|(slug, mut efforts, name)| {
+            efforts.sort_by_key(|e| EFFORTS.iter().position(|k| k == e));
+            let default = efforts.contains(&DEFAULT_EFFORT).then_some(DEFAULT_EFFORT);
+            json!({"slug": slug, "efforts": efforts, "default_effort": default, "display_name": name})
+        })
+        .collect()
 }
 
 /// The value to set the session's `model` option to for `model` at `effort` (T3 Code's
@@ -5815,15 +5889,58 @@ for line in sys.stdin:
     }
 
     #[test]
+    fn agy_models_lists_one_row_per_model_with_its_levels_in_order() {
+        let text = "Fetching available models...\n\
+            gemini-helium-high\tGemini Helium (High)\n\
+            gemini-helium-low\tGemini Helium (Low)\n\
+            gemini-helium-xhigh\tGemini Helium (XHigh)\n\
+            gemini-pro-orchestrator\tGemini Pro Orchestrator\n\
+            claude-opus-5-5-medium\tClaude Opus 5.5 (Medium)\n\
+            \n\
+            Error: something\n";
+        assert_eq!(
+            listed_models(text),
+            vec![
+                json!({"slug": "gemini-helium", "efforts": ["low", "high", "xhigh"], "default_effort": "high",
+                       "display_name": "Gemini Helium"}),
+                json!({"slug": "gemini-pro-orchestrator", "efforts": [], "default_effort": null,
+                       "display_name": "Gemini Pro Orchestrator"}),
+                json!({"slug": "claude-opus-5-5", "efforts": ["medium"], "default_effort": null,
+                       "display_name": "Claude Opus 5.5"}),
+            ]
+        );
+        assert_eq!(
+            listed_models("gemini-4-neon-low"),
+            vec![
+                json!({"slug": "gemini-4-neon", "efforts": ["low"], "default_effort": null, "display_name": null})
+            ]
+        );
+        assert!(listed_models("Please sign in\n").is_empty());
+        let many: String = (0..=MAX_LISTED)
+            .map(|i| format!("gemini-{i}-high\n"))
+            .collect();
+        assert!(listed_models(&many).is_empty(), "a cut list is none");
+    }
+
+    #[test]
     fn efforts_default_to_high_and_pick_the_sessions_model_and_thinking_level() {
         let s = Settings {
-            effort: Some("max".into()),
+            effort: Some("very high".into()),
             ..Default::default()
         };
         assert!(model_effort(&s, None).is_err());
         assert_eq!(
             model_effort(&s, Some("xhigh")).unwrap(),
             ("gemini-4-neon".to_string(), "xhigh".to_string())
+        );
+        // A level newer than EFFORTS, which the server offers once `agy models` lists it.
+        let newer = Settings {
+            model: Some("gemini-helium-ultra".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            model_effort(&newer, Some("ultra")).unwrap(),
+            ("gemini-helium".to_string(), "ultra".to_string())
         );
         let named = Settings {
             model: Some("gemini-4-hydrogen-low".into()),

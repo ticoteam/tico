@@ -508,6 +508,15 @@ pub fn server_takes_browser() -> bool {
     SERVER_BROWSER.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// Whether the server takes a readiness runtime row's `listed_models` (`readiness_listed_models`): an older one refuses
+/// it.
+static SERVER_LISTED_MODELS: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+pub fn server_takes_listed_models() -> bool {
+    SERVER_LISTED_MODELS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 static SERVER_RELATIONSHIP_LANES: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
@@ -561,6 +570,10 @@ pub fn remember(config: &Value) {
     );
     SERVER_RELATIONSHIP_LANES.store(
         config["readiness_relationship_lanes"] == true,
+        std::sync::atomic::Ordering::Relaxed,
+    );
+    SERVER_LISTED_MODELS.store(
+        config["readiness_listed_models"] == true,
         std::sync::atomic::Ordering::Relaxed,
     );
     let rows = config["fallback_models"]

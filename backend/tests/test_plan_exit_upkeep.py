@@ -863,6 +863,7 @@ def test_codex_exit_owns_refresh_and_usage_even_with_a_local_turn(api, computers
         "token": json.loads(result["value"])["tokens"]["access_token"],
         "account_id": "acct-1",
         "models": True,
+        "display_names": True,
     }
     report = {"id": usage["id"], "state": "succeeded", "seven_day": window(42)}
     endpoint = f"runner-claude-logins/{sid}/usage"
@@ -960,9 +961,9 @@ def codex_rows(api):
     return {m["id"]: m for m in get(api, "models")["models"] if m["runtime"] == "codex"}
 
 
-def test_the_model_list_shows_only_the_codex_models_a_chatgpt_plan_can_run_with_their_efforts(api, computers):
+def test_the_model_list_shows_the_codex_models_a_chatgpt_plan_lists_with_their_efforts(api, computers):
     """T3 Code lists a ChatGPT login's models through Codex's model/list (hidden ones left out) with their efforts.
-    The plan's usage read brings that list, and the model pickers offer only those Codex models."""
+    The plan's usage read brings that list, and the model pickers offer those Codex models with the plan's efforts."""
     e, _ = computers
     sid = add(api, "codex_login", codex_value(1, 360))["id"]
     select(api, e)
@@ -971,29 +972,35 @@ def test_the_model_list_shows_only_the_codex_models_a_chatgpt_plan_can_run_with_
     request_usage(api, sid)
     [usage] = poll(api, e, sid)["usage"]
     assert usage["models"] is True, "the job asks the computer for the plan's model list"
+    assert usage["display_names"] is True, "and each one's name"
     report = {
         "id": usage["id"],
         "state": "succeeded",
         "seven_day": window(42),
         "codex_models": [
             {"slug": "gpt-6.2-sol", "efforts": ["low", "medium", "high"], "default_effort": "low"},
-            # Codex lists an effort Tico's table does not take: the picker offers only what a bot may be set to.
+            # An effort Tico's table does not have: the plan's list is what Codex runs.
             {"slug": "gpt-6.1-terra", "efforts": ["low", "high", "ultra"], "default_effort": "ultra"},
-            {"slug": "gpt-9-unknown", "efforts": ["low"], "default_effort": "low"},
+            {"slug": "gpt-9-unknown", "efforts": ["low"], "default_effort": "low", "display_name": "GPT-9-Unknown"},
         ],
     }
     assert post(api, f"runner-claude-logins/{sid}/usage", report, e["token"])["state"] == "succeeded"
     rows = codex_rows(api)
-    assert {slug for slug, m in rows.items() if not m.get("deprecated")} == {"gpt-6.2-sol", "gpt-6.1-terra"}
-    # One the plan does not list is not offered, but stays for a bot already on it to show; one Tico has no row for
-    # is never added.
+    assert {slug for slug, m in rows.items() if not m.get("deprecated")} == {
+        "gpt-6.2-sol",
+        "gpt-6.1-terra",
+        "gpt-9-unknown",
+    }
+    # One the plan does not list is not offered, but stays for a bot already on it to show.
     assert rows["gpt-6.2-astra"]["deprecated"] is True
-    assert "gpt-9-unknown" not in rows
     assert list(rows["gpt-6.2-sol"]["efforts"]) == ["low", "medium", "high"]
     assert rows["gpt-6.2-sol"]["default_effort"] == "low"
-    assert list(rows["gpt-6.1-terra"]["efforts"]) == ["low", "high"]
-    # Neither the plan's default (ultra) nor the table's (medium) is offered: the first offered effort is.
-    assert rows["gpt-6.1-terra"]["default_effort"] == "low"
+    assert list(rows["gpt-6.1-terra"]["efforts"]) == ["low", "high", "ultra"]
+    assert rows["gpt-6.1-terra"]["default_effort"] == "ultra"
+    # One Tico has no row for gets one, named as Codex names it, with no price (so no cost estimate).
+    unknown = rows["gpt-9-unknown"]
+    assert (unknown["label"], unknown["provider"], list(unknown["efforts"])) == ("gpt 9 unknown", "openai", ["low"])
+    assert "codex" in unknown["harnesses"] and "context_tokens" not in unknown
     # Other providers' rows are untouched.
     assert any(m["runtime"] == "claude" for m in get(api, "models")["models"])
 
@@ -1032,9 +1039,9 @@ def test_an_older_runner_without_a_model_list_leaves_the_codex_table_whole(api, 
     assert codex_rows(api) == everything
 
 
-def test_a_disconnected_plan_or_a_model_with_no_shared_effort_offers_nothing(api, computers):
-    """Only connected plans decide what is offered, and a row the plan lists with none of the table's efforts is not
-    offered: its picker would otherwise offer efforts the plan never named."""
+def test_only_connected_plans_decide_and_a_model_takes_the_efforts_its_plan_lists(api, computers):
+    """Only connected plans decide what is offered, and a row takes the efforts the plan lists, even ones the table
+    does not have."""
     store = api.app.state.store
     live = add(api, "codex_login", codex_value(1, 360))["id"]
     gone = add(api, "codex_login", codex_value(2, 360))["id"]
@@ -1054,9 +1061,9 @@ def test_a_disconnected_plan_or_a_model_with_no_shared_effort_offers_nothing(api
         )
         c.execute("UPDATE model_subscriptions SET status='needs_reconnect' WHERE id=?", (gone,))
     rows = codex_rows(api)
-    assert {slug for slug, m in rows.items() if not m.get("deprecated")} == {"gpt-6-luna"}
+    assert {slug for slug, m in rows.items() if not m.get("deprecated")} == {"gpt-6-luna", "gpt-6.2-sol"}
     assert rows["gpt-6.2-astra"]["deprecated"] is True, "a plan that needs reconnecting offers nothing"
-    assert rows["gpt-6.2-sol"]["deprecated"] is True, "no effort both sides take"
+    assert list(rows["gpt-6.2-sol"]["efforts"]) == ["minimal"] and rows["gpt-6.2-sol"]["default_effort"] == "minimal"
     assert list(rows["gpt-6-luna"]["efforts"]) == ["low", "max"] and rows["gpt-6-luna"]["default_effort"] == "max"
 
 

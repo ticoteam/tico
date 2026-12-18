@@ -103,41 +103,42 @@ def connected(c: sqlite3.Connection) -> dict[str, str]:
     return {owner: BOTH if len(tools) > 1 else next(iter(tools)) for owner, tools in have.items()}
 
 
-def _offered(model: str) -> bool:
-    row: dict[str, Any] = P.MODEL_BY_ID.get(model) or {}
+def _offered(model: str, models: Any = None) -> bool:
+    row: dict[str, Any] = (models or P.MODEL_BY_ID).get(model) or {}
     return bool(row) and not row.get("deprecated") and not row.get("held")
 
 
-def _pick(model: str, effort: str, plans: str) -> tuple[str, str]:
+def _pick(model: str, effort: str, plans: str, models: Any = None) -> tuple[str, str]:
     """(model, effort) with `plans` connected. A model the catalog does not offer yet gives the first offered pick in
     the tables on the same tool, so a bot never moves onto a model it cannot be set to, nor onto the other plan."""
-    if not _offered(model):
-        found: dict[str, Any] = P.MODEL_BY_ID.get(model) or {}
+    models = models or P.MODEL_BY_ID
+    if not _offered(model, models):
+        found: dict[str, Any] = models.get(model) or {}
         runtime = found.get("runtime")
         rows = [*SETS.values(), *TASK_SETS.values()]
         model, effort = next(
             (
                 row[plans]
                 for row in rows
-                if _offered(row[plans][0]) and P.MODEL_BY_ID[row[plans][0]]["runtime"] == runtime
+                if _offered(row[plans][0], models) and models[row[plans][0]]["runtime"] == runtime
             ),
             SETS[ASSISTANT][plans],
         )
-    row: dict[str, Any] = P.MODEL_BY_ID[model]
+    row: dict[str, Any] = models[model]
     efforts = [str(e) for e in row.get("efforts") or ()]
     return model, effort if effort in efforts else str(row.get("default_effort") or "")
 
 
-def pick(role: str, plans: str) -> tuple[str, str]:
+def pick(role: str, plans: str, models: Any = None) -> tuple[str, str]:
     """(model, effort) for the own turns of a bot in `role` with `plans` connected."""
-    return _pick(*SETS[role][plans], plans)
+    return _pick(*SETS[role][plans], plans, models)
 
 
-def task_pick(role: str, plans: str) -> tuple[str, str] | None:
+def task_pick(role: str, plans: str, models: Any = None) -> tuple[str, str] | None:
     """(model, effort) for the tasks of a bot in `role` with `plans` connected, or None when they run on its own
     model."""
     found = TASK_SETS.get(role, {}).get(plans)
-    return _pick(*found, plans) if found else None
+    return _pick(*found, plans, models) if found else None
 
 
 def role_of(template: str, reviewer_2: bool) -> str:
@@ -178,6 +179,7 @@ def follow(
         "WHERE COALESCE(s.template,'')<>'' AND COALESCE(b.state,'active')<>'archived' ORDER BY b.id"
     ).fetchall()
     second = _reviewer_2(c)
+    models = P.accepted(c)
     moved: list[tuple[str, str, str]] = []
     tasks_moved = False
     for bot, template in ((str(r[0]), str(r[1])) for r in rows):
@@ -198,9 +200,11 @@ def follow(
         if set_by_person(c, bot):
             continue  # its tasks keep running on the model the person chose (module doc)
         if not set_by_person(c, bot, TM.KEY):
-            tasks_moved = _follow_tasks(c, actor, bot, config, task_pick(role, plans), plans) or tasks_moved
-        model, effort = pick(role, plans)
-        runtime = str(P.MODEL_BY_ID[model]["runtime"])
+            tasks_moved = (
+                _follow_tasks(c, actor, bot, config, task_pick(role, plans, models), plans, models) or tasks_moved
+            )
+        model, effort = pick(role, plans, models)
+        runtime = str(models[model]["runtime"])
         if config.get("model") == model and config.get("reasoning_effort") == effort:
             continue
         old_harness = str(HN.resolve_harness(config, config.get("runtime")))
@@ -242,6 +246,7 @@ def _follow_tasks(
     config: dict[str, Any],
     target: tuple[str, str] | None,
     plans: str,
+    models: Any = None,
 ) -> bool:
     """Put `bot`'s task model on `target` (None: its own model), keeping the task context length it has. Writes
     `config` in place and returns whether it changed. Like a person's change (settings_admin.set_task_model), it
@@ -257,7 +262,7 @@ def _follow_tasks(
             else None
         )
     else:
-        choice: dict[str, Any] = TM.choice_of(target[0], target[1], current=before)
+        choice: dict[str, Any] = TM.choice_of(target[0], target[1], current=before, models=models)
         after = {**choice, "compact_at": compact_at}
     if after == before:
         return False

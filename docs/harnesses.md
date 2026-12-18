@@ -587,12 +587,24 @@ another bot's home; all turns use the original login in its own home.
 | `compaction` | The bot's Compact at setting applies | Setting hidden |
 | `compaction_events` | The harness says in its stream when it compacts a session (Claude Code's `compact_boundary`, pi's `compaction_end` with a result), so a resumed turn whose standing instructions and task are unchanged and still in the session gets one line for each instead; after a compaction the next turn gets them in full | Every turn gets the whole prompt |
 | `resume_command` | The local command that resumes a session (the id follows) | `<executable> --resume` |
-| `model_list` | `host`: the host adapter lists the models in readiness; `command`: the CLI lists them (`model_list_args`) | No model list |
+| `model_list` | `host`: the host adapter lists the models in readiness; `command`: the CLI lists them (`model_list_args`) in readiness `listed_models`, read from the sign-in check's output when it runs the same command (Antigravity's `agy models`) | No model list |
 | `readiness` | The runner reports install and sign-in for it | `true`; `false` reports nothing, so checks say unknown |
 | `repo_permission_lint` | Readiness warns about permission rules in the bot's repository | No lint |
 | `repo_commands` | The bot's repository skills and commands, and the company skills staged for it, are offered as chat commands | Built-in commands only |
 
 Goals, chat commands and controls stay probed: the runner reports them per installed version in its heartbeat.
+
+The model pickers list what the harnesses report (backend/harness_models.py). A ChatGPT plan's Codex `model/list`
+comes with each usage read, and a computer's `listed_models` with each heartbeat. Once a runtime has a report, a table
+row it lists takes the listed efforts and default, a listed model with no row gets one (its listed name, no price, so
+no cost estimate), and a row nothing lists reads as retired. Antigravity offers only its own Gemini models: the Claude
+models and orchestrators `agy models` also lists are left out. Codex's `persistent` effort is never offered
+(`UNDRIVABLE_EFFORTS`). Only a runtime whose manifest says `model_list = "command"` is read from readiness, an empty
+list is not read, and a computer not seen for a week no longer counts.
+
+Saves and runs check a choice against a wider view (`accepted`): a report adds models and efforts there and never takes
+one away, so a model or effort a harness stops listing still saves and runs. A bot's or company's saved model and effort,
+sent again unchanged, always save.
 
 ### Company skills on a Claude Code or Codex turn
 
