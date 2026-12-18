@@ -286,17 +286,15 @@ def test_delete_treats_already_deleted_as_done_and_refuses_otherwise(google):
     assert caught.value.code == "gcal_refused"
 
 
-def test_calendar_list_and_time_zone(google):
+def test_calendar_list(google):
     google["answers"][("GET", "users/me/calendarList")] = [
         (200, {"items": [{"id": ANA, "summary": ANA, "primary": True, "accessRole": "owner"}], "nextPageToken": "n"}),
         (200, {"items": [{"id": "legal@acme.example", "summary": "Legal", "summaryOverride": "Legal team"}]}),
     ]
-    google["answers"][("GET", "users/me/settings/timezone")] = [(200, {"value": "Europe/Lisbon"})]
     assert G.calendar_list(None, ANA) == [
         {"id": ANA, "name": ANA, "primary": True, "access_role": "owner", "time_zone": None},
         {"id": "legal@acme.example", "name": "Legal team", "primary": False, "access_role": "", "time_zone": None},
     ]
-    assert G.time_zone(None, ANA) == "Europe/Lisbon"
 
 
 def test_connected_needs_the_company_key_for_this_address_and_a_calendar_scope(monkeypatch):

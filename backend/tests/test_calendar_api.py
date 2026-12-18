@@ -63,14 +63,12 @@ class FakeGoogle:
         monkeypatch.setattr(gcal_live, "events", self.events)
         monkeypatch.setattr(gcal_live, "event", self.event)
         monkeypatch.setattr(gcal_live, "freebusy", self.freebusy)
-        monkeypatch.setattr(gcal_live, "time_zone", lambda c, address: "UTC")
         monkeypatch.setattr(gcal_live, "calendar_list", lambda c, address: list(self.listed))
         monkeypatch.setattr(gcal_live, "insert", self.insert)
         monkeypatch.setattr(gcal_live, "patch", self.patch)
         monkeypatch.setattr(
             gcal_live, "delete", lambda c, a, cal, eid, **k: self.writes.append(("delete", a, cal, eid))
         )
-        calendar_api._ZONES.clear()
 
     def events(self, c, as_mailbox, cal, start, end, *, q=None, limit=250, calendar=None, people=None, bot=None):
         self.reads.append((as_mailbox, cal, q, bot))
@@ -644,39 +642,6 @@ def test_a_person_sets_their_own_hours_and_an_admin_anyones(api):
     assert settable("cara-test") == {"human:cara"}
     assert settable("ben-test") >= {"human:ana", "human:ben", "human:cara"}
     assert put("nobody", day, "ben-test").status_code == 404
-
-
-def test_the_calendar_list_reads_google_time_zones_together_and_does_not_wait_on_a_slow_one(api, google, monkeypatch):
-    # Working hours & shifts hung on a skeleton: the list read each person's Google time zone one after another.
-    people(api)
-    three = [f"{p}@acme.example" for p in ("ana", "ben", "cara")]
-    google.connected |= set(three)
-    together = threading.Barrier(3, timeout=5)  # passes only when all three zone reads run at once
-    stuck, release = threading.Event(), threading.Event()
-
-    def zone(c, address):
-        if address == "cara@acme.example" and stuck.is_set():
-            release.wait(5)
-            return "Asia/Tokyo"
-        together.wait()
-        return "America/Denver"
-
-    monkeypatch.setattr(gcal_live, "time_zone", zone)
-
-    def zones():
-        listed = api.get("/api/v2/calendar/calendars", headers=headers("ana-test")).json()["calendars"]
-        return {c["ref"]: c["time_zone"] for c in listed if c["type"] == "human" and c["home"] == "google"}
-
-    assert zones() == {f"human:{p}": "America/Denver" for p in ("ana", "ben", "cara")}
-    # A zone Google has not sent within the budget reads UTC; the list does not wait for it.
-    calendar_api._ZONES.clear()
-    stuck.set()
-    monkeypatch.setattr(calendar_api, "ZONE_BUDGET", 0.5)
-    together = threading.Barrier(2, timeout=5)
-    try:
-        assert zones() == {"human:ana": "America/Denver", "human:ben": "America/Denver", "human:cara": "UTC"}
-    finally:
-        release.set()
 
 
 def test_free_times_respect_absences_in_person_timezone(api):

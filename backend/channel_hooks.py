@@ -109,7 +109,7 @@ class Calendar(Protocol):
         ...
 
     def person_zone(self, c: Any, person_id: str) -> str | None:
-        """The person's calendar zone with no Google call (routing reads it inside a write); None when unknown."""
+        """The zone the person saved; None when they have not."""
         ...
 
     def working_at(self, person: Any, at: Any, zone: str | None) -> bool:

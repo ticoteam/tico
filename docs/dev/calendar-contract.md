@@ -114,7 +114,6 @@ Track **reach** owns: `reach_settings.book TEXT` (null = inherit; 'anyone' | 'ne
   `freebusy` for that calendar and returns busy blocks (`busy_only` True). Out-of-office events → kind `away`.
 - `event(c, as_mailbox, calendar_id, event_id) -> dict` (one occurrence).
 - `calendar_list(c, as_mailbox) -> list[{id, name, primary, access_role, time_zone}]`.
-- `time_zone(c, as_mailbox) -> str | None` (settings/timezone).
 - `freebusy(c, as_mailbox, calendar_ids, start_utc, end_utc) -> dict[calendar_id, list[(start,end)]]`.
 - `insert(c, as_mailbox, calendar_id, body, *, send_updates='all') -> dict`, `patch(c, as_mailbox, calendar_id,
   event_id, body, *, send_updates='all') -> dict`, `delete(c, as_mailbox, calendar_id, event_id, *,

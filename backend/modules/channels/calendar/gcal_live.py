@@ -616,12 +616,6 @@ def changes_page(
     return items, None, synced
 
 
-def time_zone(c: Conn, as_mailbox: str) -> str | None:
-    """The mailbox's Google Calendar time zone (IANA), or None."""
-    value = _call("users/me/settings/timezone", _read_token(c, as_mailbox)).get("value")
-    return str(value)[:64] if isinstance(value, str) and value else None
-
-
 def _freebusy(token: str, calendar_ids: list[str], start_utc: When, end_utc: When) -> dict[str, list[tuple[str, str]]]:
     found: dict[str, list[tuple[str, str]]] = {}
     ids = list(dict.fromkeys(calendar_ids))

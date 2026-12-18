@@ -85,13 +85,10 @@ MEETING_LINKS = 200
 LIST_MAX = 500
 BOT_HOSTS = 10  # host Google calendars read for one bot's tagged events
 FREE_SLOTS = 50
-ZONE_SECONDS = 3600
-ZONE_BUDGET = 3.0  # Google's share of one read for the time zones of the people in it, all together
 WORK_STARTS, WORK_ENDS, WORK_DAYS = "08:00", "18:00", "mon,tue,wed,thu,fri"
 DAY_NAMES = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 NO_LINKS: Row = {"thread": None, "meeting": None, "task": None, "automation": None, "attempt": None}
 COMPANY_OFF = "Changing calendars is off for this company (Tools > Google > What Tico may do)"
-_ZONES: dict[str, tuple[float, str | None]] = {}
 
 
 # ----------------------------------------------------------------------------- bodies
@@ -422,97 +419,24 @@ def _tico_id(c: Any, cal: Row) -> str | None:
     return None
 
 
-def _google_zone(c: Any, address: str) -> str | None:
-    """A connected person's Google time zone, kept an hour: one Google call per person, not per read."""
-    held = _ZONES.get(address)
-    if held and held[0] > clock.monotonic():
-        return held[1]
-    try:
-        zone = gcal.time_zone(c, address)
-    except Problem:
-        zone = None
-    _ZONES[address] = (clock.monotonic() + ZONE_SECONDS, zone)
-    return zone
-
-
-def _settings_of(c: Any, cal: Row, live: bool = True) -> Row:
-    """time_zone and working hours of a person (their own or the defaults); a bot works every hour of every day.
-    With `live` false no Google call is made (`effective_zone`)."""
+def _settings_of(c: Any, cal: Row) -> Row:
+    """time_zone and working hours of a person (their own or the defaults); a bot works every hour of every day."""
     if cal["type"] != "human":
         zone = _map(cal.get("row")).get("time_zone") or "UTC"
         return {"time_zone": zone, "work_starts": None, "work_ends": None, "work_days": None}
-    return work_settings(_map(cal.get("row")), effective_zone(c, cal, live))
-
-
-def _google_zones(store: Any, addresses: list[str]) -> dict[str, str | None]:
-    """`_google_zone` of each address, GOOGLE_WORKERS at a time on their own read connections. What is not back within
-    ZONE_BUDGET is left out of the answer and still lands in the hour's cache for the next read."""
-    wanted = list(dict.fromkeys(addresses))
-    if not wanted:
-        return {}
-
-    def one(address: str) -> str | None:
-        with store.read() as c:
-            return _google_zone(c, address)
-
-    pool = ThreadPoolExecutor(max_workers=min(GOOGLE_WORKERS, len(wanted)), thread_name_prefix="calendar-zone")
-    futures = {pool.submit(one, address): address for address in wanted}
-    done, _pending = wait(futures, timeout=ZONE_BUDGET)
-    pool.shutdown(wait=False)
-    zones: dict[str, str | None] = {}
-    for future in done:
-        error = future.exception()
-        if error is not None:
-            log.warning("calendar: a Google time zone read failed", exc_info=error)
-            continue
-        zones[futures[future]] = future.result()
-    return zones
-
-
-def _views(c: Any, auth: Any, who: Any, caller: Row, cals: list[Row]) -> tuple[list[Row], list[tuple[Row, str]]]:
-    """`_view` of each calendar with no Google call, and the (view, address) of each person whose zone is their
-    Google calendar's and not held: `_fill_zones` sets those once the read is over."""
-    views: list[Row] = []
-    late: list[tuple[Row, str]] = []
-    for cal in cals:
-        view = _view(c, auth, who, caller, cal, live=False)
-        if cal["type"] == "human" and effective_zone(c, cal, live=False) is None:
-            late.append((view, cal["email"]))
-        views.append(view)
-    return views, late
-
-
-def _fill_zones(store: Any, late: list[tuple[Row, str]]) -> None:
-    """Google's zone for each view `_views` left late, read together; one Google does not answer in time stays UTC."""
-    zones = _google_zones(store, [address for _view_row, address in late])
-    for view, address in late:
-        view["time_zone"] = zones.get(address) or "UTC"
-
-
-def effective_zone(c: Any, cal: Row, live: bool = True) -> str | None:
-    """A person's zone as Calendar reads it: their saved one, else their Google calendar's (one Google call an hour),
-    else UTC. With `live` false no Google call is made: a Google zone not held from the last hour is None (unknown)."""
-    zone = _map(cal.get("row")).get("time_zone")
-    if not zone and cal["home"] == "google":
-        if live:
-            zone = _google_zone(c, cal["email"])
-        else:
-            held = _ZONES.get(cal["email"])
-            if not held or held[0] <= clock.monotonic():
-                return None
-            zone = held[1]
-    return str(zone or "UTC")
+    return work_settings(_map(cal.get("row")))
 
 
 def person_zone(c: Any, pid: str) -> str | None:
-    """`effective_zone` of a person by id, with no Google call (routing reads it inside a write): None when unknown."""
-    cal = _person(c, pid)
-    return effective_zone(c, cal, live=False) if cal else "UTC"
+    """The zone a person saved (the app saves their device's the first time they open it), or None when they have not:
+    routing then takes them as on. Google is never asked: a read or a write here makes no network call."""
+    row = c.execute("SELECT time_zone FROM humans WHERE id=?", (pid,)).fetchone()
+    return str(row["time_zone"]) if row and row["time_zone"] else None
 
 
 def work_settings(human: Row, zone: str | None = None) -> Row:
     """A person's effective working hours from their `humans` row: what they saved, else Calendar's defaults (weekdays,
-    WORK_STARTS to WORK_ENDS), in their saved zone, else `zone` (`effective_zone`'s), else UTC."""
+    WORK_STARTS to WORK_ENDS), in their saved zone, else `zone`, else UTC."""
     return {
         "time_zone": human.get("time_zone") or zone or "UTC",
         "work_starts": human.get("work_starts") or WORK_STARTS,
@@ -526,12 +450,12 @@ def working_at(human: Row, at: datetime, zone: str | None = None) -> bool:
     return bool(_working(work_settings(human, zone), at, at + timedelta(seconds=1)))
 
 
-def _view(c: Any, auth: Any, who: Any, caller: Row, cal: Row, live: bool = True) -> Row:
+def _view(c: Any, auth: Any, who: Any, caller: Row, cal: Row) -> Row:
     out = {**_obj(cal), "home": cal["home"]}
     if cal["type"] == "google":
         out |= {"time_zone": None, "work_starts": None, "work_ends": None, "work_days": None}
     else:
-        out |= _settings_of(c, cal, live)
+        out |= _settings_of(c, cal)
     out["can_write"] = _write_refusal(c, auth, who, caller, cal) is None
     out["can_set_hours"] = cal["type"] == "human" and _may_set_hours(auth, who, cal["id"])
     return out
@@ -1018,17 +942,15 @@ def _gather(
         errors += google_errors
         found += [o for o in google if o.get("kind") in kinds]
         occurrences = _decorate(c, auth, who, caller, found)
-        views, late = _views(c, auth, who, caller, cals)
         answer: Row = {
             "from": _z(start),
             "to": _z(end),
-            "calendars": views,
+            "calendars": [_view(c, auth, who, caller, cal) for cal in cals],
             "occurrences": _sorted(occurrences),
             "errors": errors,
         }
         if month_counts is not None:
             answer["month_counts"] = month_counts
-    _fill_zones(store, late)
     _taint_personal_calendar(store, who, personal_refs)
     return answer
 
@@ -2049,13 +1971,13 @@ def record_call_cancel(c: Any, who: Any, call_id: str, gone: Row | None) -> None
 
 
 # ----------------------------------------------------------------------------- settings
-def _settings_view(c: Any, pid: str, zone: str | None = None) -> Row:
+def _settings_view(c: Any, pid: str) -> Row:
     cal = _person(c, pid)
     if cal is None:
         raise Problem("not_found", "You are not on the roster", 404)
     human = cal["row"]
     return {
-        "time_zone": human.get("time_zone") or zone or "UTC",
+        "time_zone": human.get("time_zone") or "UTC",
         "time_zone_set": bool(human.get("time_zone")),
         "work_starts": human.get("work_starts") or WORK_STARTS,
         "work_ends": human.get("work_ends") or WORK_ENDS,
@@ -2174,15 +2096,11 @@ def calendar_list(request: Request, deps: Injected, q: str = "") -> Row:
         caller = _caller(c, who)
         viewer = _viewer_google(c, caller)
         out: list[Row] = []
-        late: list[tuple[Row, str]] = []
 
         def add(cal: Row, kind: str, *more: object) -> None:
             words = " ".join(str(w or "") for w in (cal["name"], cal["id"], *more)).lower()
             if len(out) < LIST_MAX and (not needle or needle in words):
-                views, slow = _views(c, auth, who, caller, [cal])
-                late.extend(slow)
-                views[0]["kind"] = kind  # in place: `late` holds this same view
-                out.append(views[0])
+                out.append({**_view(c, auth, who, caller, cal), "kind": kind})
 
         roster = groups._roster(c)  # pyright: ignore[reportPrivateUsage]
         for person in cast("list[Row]", people_mod.visible_people(roster)):
@@ -2236,8 +2154,6 @@ def calendar_list(request: Request, deps: Injected, q: str = "") -> Row:
 
             if visibility.mailbox_is_personal(c, viewer):
                 personal_refs = ["google:" + viewer]
-    # A person's Google time zone is read after the read, all of them together, not one Google call after another.
-    _fill_zones(store, late)
     # Guard S1 + Blocker 3: returning personal Google calendar names/IDs during an Assistant turn taints the conversation.
     _taint_personal_calendar(store, who, personal_refs)
     return {"calendars": out, "errors": errors}
@@ -2568,10 +2484,6 @@ def _hours_person(c: Any, auth: Any, who: Any, person: str) -> Row:
     return cal
 
 
-def _google_zone_of(c: Any, cal: Row | None) -> str | None:
-    return _google_zone(c, cal["email"]) if cal and cal["home"] == "google" else None
-
-
 def _settings_changes(body: CalendarSettings) -> Row:
     given = body.model_dump(include=body.model_fields_set)
     changes: Row = {}
@@ -2587,7 +2499,7 @@ def _settings_changes(body: CalendarSettings) -> Row:
     return changes
 
 
-def _save_settings(c: Any, actor: str, pid: str, changes: Row, zone: str | None) -> Row:
+def _save_settings(c: Any, actor: str, pid: str, changes: Row) -> Row:
     before = dict(
         c.execute("SELECT time_zone, work_starts, work_ends, work_days FROM humans WHERE id=?", (pid,)).fetchone()
     )
@@ -2600,7 +2512,7 @@ def _save_settings(c: Any, actor: str, pid: str, changes: Row, zone: str | None)
         c.execute(f"UPDATE humans SET {sets} WHERE id=?", (*changes.values(), pid))
         audit_log.write(c, actor, "calendar_settings:human:" + pid, before, after)
         H.event(c, actor, "calendar.settings.changed", "human:" + pid, {"fields": sorted(changes)})
-    return _settings_view(c, pid, zone)
+    return _settings_view(c, pid)
 
 
 @router.get(
@@ -2611,7 +2523,7 @@ def calendar_settings(request: Request, deps: Injected) -> Row:
     store: Any = deps.store
     with store.read() as c:
         caller = _person_of(c, request.state.identity)
-        return _settings_view(c, caller["id"], _google_zone_of(c, _person(c, caller["id"])))
+        return _settings_view(c, caller["id"])
 
 
 @router.put(
@@ -2624,14 +2536,11 @@ def calendar_settings(request: Request, deps: Injected) -> Row:
     ),
 )
 def calendar_settings_put(request: Request, deps: Injected, body: CalendarSettings) -> Any:
-    store: Any = deps.store
     who = request.state.identity
     changes = _settings_changes(body)
-    with store.read() as c:
-        zone = _google_zone_of(c, _person(c, _person_of(c, who)["id"]))
 
     def work(c: Any) -> Row:
-        return _save_settings(c, who.actor, _person_of(c, who)["id"], changes, zone)
+        return _save_settings(c, who.actor, _person_of(c, who)["id"], changes)
 
     return deps.mutate(request, body, work)
 
@@ -2649,7 +2558,7 @@ def calendar_settings_of(request: Request, deps: Injected, person: str) -> Row:
     store: Any = deps.store
     with store.read() as c:
         cal = _hours_person(c, deps.auth, request.state.identity, person)
-        return _settings_view(c, cal["id"], _google_zone_of(c, cal))
+        return _settings_view(c, cal["id"])
 
 
 @router.put(
@@ -2662,14 +2571,11 @@ def calendar_settings_of(request: Request, deps: Injected, person: str) -> Row:
     ),
 )
 def calendar_settings_of_put(request: Request, deps: Injected, person: str, body: CalendarSettings) -> Any:
-    store: Any = deps.store
     who = request.state.identity
     changes = _settings_changes(body)
-    with store.read() as c:
-        zone = _google_zone_of(c, _hours_person(c, deps.auth, who, person))
 
     def work(c: Any) -> Row:
-        return _save_settings(c, who.actor, _hours_person(c, deps.auth, who, person)["id"], changes, zone)
+        return _save_settings(c, who.actor, _hours_person(c, deps.auth, who, person)["id"], changes)
 
     return deps.mutate(request, body, work)
 
