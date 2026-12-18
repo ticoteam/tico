@@ -6,6 +6,7 @@ new mail) is asked about again.
 What may fold into what (`plan`):
 - a Tasks item never folds: an ask is a decision, and an ask card and its own task thread are already one card
   (inbox._visible);
+- a thread a person @mentioned the reader in never folds: they see that @ (`_person_at`; an agent's @ may fold);
 - a thread or a mail folds only into a task or a thread in the main list, never into mail: mail is outside text, so two
   outside senders are never compared, and a mail that talks the model round can at most hide itself;
 - a thread folds into a task, or into an older thread.
@@ -124,6 +125,11 @@ def _order(cd: dict[str, Any]) -> tuple[int, str, str]:
     return (0 if cd["lane"] == "tasks" else 1, str(cd.get("created_at") or ""), str(cd["item_ref"]))
 
 
+def _person_at(cd: dict[str, Any]) -> bool:
+    """A thread a person (not an agent alone) raised with an @ of the reader: they see that @ itself, never a fold."""
+    return cd["lane"] == "threads" and bool(cd.get("mention")) and not cd.get("_bot")
+
+
 def plan(main: list[dict[str, Any]], pinned: set[str]) -> list[tuple[dict[str, Any], list[dict[str, Any]], bool]]:
     """[(candidate, the winners to ask about, whether its title is the first's)] for the visible main list `main`, in
     its order; a pinned item is never a candidate. Same title: the candidate's own title as written (less "Re:") is a
@@ -140,7 +146,7 @@ def plan(main: list[dict[str, Any]], pinned: set[str]) -> list[tuple[dict[str, A
     out: list[tuple[dict[str, Any], list[dict[str, Any]], bool]] = []
     for cd in main:
         ref, lane = cd["item_ref"], cd["lane"]
-        if ref in pinned or lane not in ("threads", "mail"):
+        if ref in pinned or lane not in ("threads", "mail") or _person_at(cd):
             continue
         mine = [
             w

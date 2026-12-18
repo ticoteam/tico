@@ -95,9 +95,10 @@ def ask_ben(api, title):
     return card
 
 
-def thread_for_ben(api, title, text="@ben can you look?"):
+def thread_for_ben(api, title, text="@ben can you look?", actor="bot:finance"):
+    """A thread an agent (by default) raised with an @ of Ben."""
     tid = members_thread(api, members=(ANA, BEN), title=title)
-    say(api, tid, text)
+    say(api, tid, text, actor=actor)
     return tid
 
 
@@ -258,12 +259,12 @@ def test_a_new_message_on_a_folded_thread_asks_again_and_a_card_that_leaves_main
     read_settled(api)
     assert f"thread:{tid}" in sections(api)[1]
     decide.same = {}
-    say(api, tid, "@ben the hearing moved, this is separate now")
+    say(api, tid, "@ben the hearing moved, this is separate now", actor="bot:finance")
     read_settled(api)
     assert len(decide.covered) == 2, "the new version was asked about again"
     assert f"thread:{tid}" in sections(api)[0], "Decide now says new: back in main"
     decide.same = {"Legal: Estes AAA case filing": ("Pay Estes arbitration fee", 0.92)}
-    say(api, tid, "@ben never mind, same fee")
+    say(api, tid, "@ben never mind, same fee", actor="bot:finance")
     read_settled(api)
     assert f"thread:{tid}" in sections(api)[1]
     until = (datetime.now(timezone.utc) + timedelta(days=30)).isoformat()
@@ -380,3 +381,16 @@ def test_a_queued_fold_ask_is_not_sent_once_the_rules_are_cleared(api, decide, m
     inbox(api)
     assert C.idle(10)
     assert decide.covered == []
+
+
+def test_a_thread_a_person_mentioned_the_reader_in_never_folds_but_an_agents_does(api, decide):
+    """Ben must see a person's @ of him: the same matter raised by Cara stays in main; raised by an agent, it folds."""
+    task = ask_ben(api, "Gmail routing for Steven")
+    person = thread_for_ben(api, "Gmail routing for Steven", "@ben can you route this?", actor="human:cara")
+    agent = thread_for_ben(api, "Gmail routing for Steven")
+    put(api, "inbox/rules", {"rules": "Hide newsletters."}, token="ben-test")
+    read_settled(api)
+    main, hidden = sections(api)
+    assert f"thread:{person}" in main, "a person's @ is never folded away"
+    assert hidden[f"thread:{agent}"]["folded_into"] == task["item_ref"]
+    assert all(name != "Gmail routing for Steven" for name, _ in decide.covered)
