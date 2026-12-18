@@ -30,7 +30,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
 DUE_SOON_HOURS = 48
-# Tuned on Jev 1.16 (clients/judge.py MODEL), Dec 18: on 89 labeled live items 0.80 hides 93% of the noise with 3 of 48
+# Tuned on Jev 1.16 (clients/judge.py MODEL), Dec 18: on 89 hand-labeled live items (not committed) 0.80 hides 93% of the noise with 3 of 48
 # keepers hidden (1.14 at 0.70: 83%, 4).
 HIDE_AT = 0.80
 UNSCORED = 0.50

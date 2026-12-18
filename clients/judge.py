@@ -53,7 +53,8 @@ from clients import gateway as G
 URL = "https://api.typesafe.ai/v1/systemone"
 # Pinned, never `jev-latest`: probabilities shift between Jev versions, and the thresholds that read them
 # (backend/inbox_rank.py HIDE_AT, backend/inbox.py AUTO_CLEAR_AT, backend/pipeline_judges.py MET_AT) are tuned on Jev
-# 1.16, the model the Gateway's Decide Low answers on (evals/pipeline_judge and the inbox-rank eval, Dec 18).
+# 1.16, the model the Gateway's Decide Low answers on (evals/pipeline_judge, and 89 hand-labeled live inbox items that
+# are not committed, Dec 18).
 MODEL = "jev-1.16.0"
 KEY_ENV = "TYPESAFE_API_KEY"
 # The Tico AI Gateway (Tico HQ): the same contract, answered as a Tico model. Low is `tico-decide-low`, the tier's current

@@ -32,7 +32,7 @@ _ANSWERED = re.compile(r"^(?P<point>.+):\s*(?P<state>not done|done)\s*,\s*(?P<wh
 _ANSWERED_FLEXIBLE = re.compile(r"^(?P<point>.+?)\s*[:,;—-]\s*(?P<state>not done|done)\s*[,;—-]\s*(?P<why>\S.*)$", re.I)
 _MARKER = re.compile(r"(?P<before>[:,;—-])\s*(?:not done|done)\s*(?P<after>[,;—-])", re.I)
 # Jev's stored reason (pipeline_judges.reason_for) carries its probability: "(p 0.81)" or "(p 0.73, between 0.2 and
-# 0.75)". The chip shows the reason without it.
+# 0.80)". The chip shows the reason without it.
 _P_VALUE = re.compile(r"\s*\(p [0-9.]+(?:, between [0-9.]+ and [0-9.]+)?\)")
 
 
