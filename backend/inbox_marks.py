@@ -436,9 +436,10 @@ def collect(c, person=None):
         root = str(r["item_ref"]).partition(":")[2]
         closed = inbox_threads.gone_since(c, r["item_ref"])
         moved = current.get(root) is not None and current[root] != r["at_version"]
-        # Keep Done marks on mentions-mode external sources (e.g. mirrored Slack channels) even when unrelated messages
-        # advance channel activity; inbox_threads uses at_version as the handled-mentions watermark.
-        if moved and r["state"] == "done" and root in sourced:
+        # Keep Done and snooze marks on mentions-mode external sources (e.g. mirrored Slack channels) even when unrelated
+        # messages advance channel activity: their card's version is its newest @ (inbox_threads.mention_versions), and
+        # a Done mark's at_version is the handled-mentions watermark.
+        if moved and root in sourced:
             pid = str(r["person_id"])
             if pid not in modes_by_person:
                 modes_by_person[pid] = inbox.sources_of(c, pid)

@@ -67,6 +67,9 @@ class InboxItem(TypedDict):
     """Threads: an open @ of the person, which only Done or a reply clears"""
     new_count: NotRequired[int]
     direct: NotRequired[bool]
+    focus_message_id: NotRequired[str]
+    """Threads: the root's newest open @ of the person, where opening the card lands; a mentions-mode channel's card
+    takes its line, sender, time and version from that message"""
     mailbox: NotRequired[str]
     mailbox_id: NotRequired[str]
     mail_thread_id: NotRequired[str]
