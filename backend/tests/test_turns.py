@@ -1,5 +1,7 @@
 """Turn annotations accept SQLite task rows and preserve task visibility."""
 
+import contextlib
+
 import pytest
 
 from backend import turns
@@ -198,3 +200,80 @@ def test_a_hub_phrase_is_the_longest_command_it_starts_with():
     assert turns.tool_label({"tool": "Bash", "summary": "tico settings set"}) == "Changing a setting"
     assert turns.tool_label({"tool": "shell", "summary": "tico history"}) == "Reading the chat"
     assert turns.tool_label({"tool": "Bash", "summary": "tico task ask 12 --to ana"}) == "Asking a teammate"
+
+
+def test_what_a_run_did_is_read_within_each_runs_own_time_by_index(api, monkeypatch):
+    """A bot's reply lists what its run did: its messages elsewhere, read within that run's own time, never the span
+    from the room's first run to its last (weeks of a busy agent's messages on a task page). Each read seeks the
+    bot's rows by index, under TIDY's stale planner statistics."""
+    from backend.tests.test_sched_plans import tidy_stats
+
+    r = runner(api)
+    assign(api, r, "ops")
+    ready(api, r, ["ops"])
+    store = api.app.state.store
+    with store.transaction() as c:
+        room = H.open_conversation(c, "human:ana", ["human:ana", "bot:ops"], subject="Launch")
+        side = H.open_conversation(c, "human:ana", ["human:ana", "bot:ops"], subject="Side")
+    times = [("2026-12-01T10:00:00.000Z", "2026-12-01T10:05:00.000Z"), ("2026-12-08T10:00:00.000Z", None)]
+    replies, said = [], {}
+    for n, (began, ended) in enumerate(times):
+        asked = post(api, "messages", {"to": "ops", "text": f"Step {n}", "conversation_id": room["id"]})
+        attempt = claim(api, r)
+        post(api, f"attempts/{attempt['id']}/started", {"thread_id": f"step-{n}"}, token=r["token"])
+        with store.transaction() as c:
+            for text, at in (
+                (f"Side note {n}", began[:11] + "10:01:00.000Z"),
+                (f"Later {n}", began[:11] + "11:00:00.000Z"),
+            ):
+                said[text] = H.say(c, "bot:ops", "human:ana", text, conversation_id=side["id"])["id"]
+                c.execute("UPDATE messages SET created_at=? WHERE id=?", (at, said[text]))
+            reply = H.say(
+                c,
+                "bot:ops",
+                "human:ana",
+                f"Done {n}",
+                conversation_id=room["id"],
+                in_reply_to=asked["id"],
+                refs={"turn_id": attempt["id"]},
+            )
+            replies.append(reply["id"])
+        if ended:
+            post(
+                api,
+                f"attempts/{attempt['id']}/complete",
+                {"outcome": "completed", "text": "", "last_seq": 0},
+                token=r["token"],
+            )
+        with store.transaction() as c:
+            c.execute("UPDATE attempts SET started_at=?,finished_at=? WHERE id=?", (began, ended, attempt["id"]))
+    tidy_stats(api)
+    seen = []
+    original = store.read
+
+    @contextlib.contextmanager
+    def traced():
+        with original() as c:
+            c.set_trace_callback(seen.append)
+            try:
+                yield c
+            finally:
+                c.set_trace_callback(None)
+
+    monkeypatch.setattr(store, "read", traced)
+    messages = {m["id"]: m for m in get(api, f"conversations/{room['id']}/snapshot")["messages"]}
+    monkeypatch.undo()
+    did = [[d["text"] for d in messages[reply]["run"]["did"]] for reply in replies]
+    # the first run ended before its "Later" note; the second is still running, so its own "Later" note is its work
+    assert did == [["Side note 0"], ["Side note 1", "Later 1"]]
+    # each of the run's reads (tasks filed, links added, messages sent, refusals) seeks each window by index
+    first = "BETWEEN '2026-12-01T10:00:00.000Z' AND '2026-12-01T10:05:00.000Z'"
+    windowed = [s for s in seen if first in s]
+    with store.read() as c:
+        plans = [" | ".join(str(row[-1]) for row in c.execute("EXPLAIN QUERY PLAN " + s)) for s in windowed]
+    assert len(plans) == 4, windowed
+    for plan, index in zip(
+        plans,
+        ("tasks_requester_created", "task_links_added_by_created", "messages_sender_kind_created", "refusals_actor_ts"),
+    ):
+        assert plan.count(f"USING INDEX {index} (") == 2 and "SCAN" not in plan.replace("SCAN CONSTANT", ""), plan
