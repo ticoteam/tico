@@ -14,13 +14,14 @@ pass 0.6 s warm (1.4 s and 3.4 s from a cold page cache), and an hourly pass wit
 analysis_limit unless a table's full scan would pass HOLD_MAX: a limit of 1000 rows put the rows per key of events' actor index at 69,
 where there are 1354.
 
-A table is analysed again at most once a RECHECK (a day) for PRAGMA optimize's "changed tenfold": on the hosted TIDY
-company (8.7 GB, Dec 18) it named audit_log (1.2M rows) on every pass, and each start (dozens a day while the server was
-being killed for memory) scanned it again, a full scan and then a sample, holding the write lock 8.5 s and 5.5-8 s. Each
-table's last pass is kept in registry_metadata (TABLES_KEY): when it ran, whether it finished, and whether its full scan
-passed HOLD_MAX, in which case the next one goes straight to the sample (the weekly full pass tries the full scan again).
-A table given up on, even from the sample, waits RECHECK too, whatever made it stale. The scan checks its deadline every
-STEPS VM steps: at 10,000 steps the check came seconds late on a cold page cache, where each step can wait on the disk.
+Each table's last pass is kept in registry_metadata (TABLES_KEY), written in the transaction that analysed it (or
+right after the one given up on), so a restart keeps it: when it ran, whether it finished, and whether its full scan
+passed HOLD_MAX, in which case the next one goes straight to the sample (the weekly full pass tries the full scan
+again). A table given up on, even from the sample, is not tried again for RECHECK (a day), whatever made it stale: on
+the hosted TIDY company (8.7 GB, Dec 18) audit_log (1.2M rows) was scanned on every pass and each start (dozens a day
+while the server was being killed for memory), a full scan and then a sample, holding the write lock 8.5 s and 5.5-8 s.
+The scan checks its deadline every STEPS VM steps: at 10,000 steps the check came seconds late on a cold page cache,
+where each step can wait on the disk.
 
 A connection reads the statistics when it opens and keeps them, so after a refresh that analysed anything the store's
 pooled connections are retired: each is closed when it is next given back, and new reads open new ones."""
@@ -49,7 +50,7 @@ STEPS = 1_000  # SQLite VM steps between deadline checks
 # When the last full pass finished (registry_metadata), so a release does not start one.
 FULL_KEY = "planner_stats.full_at"
 FULL_EVERY = timedelta(days=7)
-# {table: {"at": when last analysed or given up on, "done": it was analysed, "sampled": its full scan passed HOLD_MAX}}
+# {table: {"at": when last analysed or given up on, "done": it was analysed, "sampled": analysed from a sample}}
 TABLES_KEY = "planner_stats.tables"
 RECHECK = timedelta(days=1)
 LOG = logging.getLogger(__name__)
@@ -88,8 +89,8 @@ def stale(c: sqlite3.Connection, every: bool = False, now: datetime | None = Non
     """The tables to analyse, each holding at least one row (an empty table gets no statistics, so it would be named
     again every hour): all of them with `every`, else those with no statistics yet, those with an index that has none
     (ANALYZE gives every index of a table a row, an empty partial one "0 0"), and those PRAGMA optimize names (changed
-    tenfold; SQLite before 3.46 names none, and the next full pass catches them) not analysed within RECHECK. A table
-    given up on within RECHECK waits whatever made it stale."""
+    tenfold; SQLite before 3.46 names none, and the next full pass catches them). A table given up on within RECHECK
+    waits whatever made it stale."""
     tables = [
         str(row[0])
         for row in c.execute(
@@ -116,19 +117,28 @@ def stale(c: sqlite3.Connection, every: bool = False, now: datetime | None = Non
         listed = (str(row[0]) for row in c.execute(LIST))
         changed = {m.group(1).replace('""', '"') for s in listed if (m := _LISTED.fullmatch(s))}
         kept, now = passes(c), now or datetime.now(timezone.utc)
-        recent = {name for name, entry in kept.items() if _recent(entry, now)}
-        given_up = {name for name in recent if not kept[name].get("done")}
+        given_up = {name for name, entry in kept.items() if not entry.get("done") and _recent(entry, now)}
         tables = [
             name
             for name in tables
-            if name not in given_up
-            and (name not in analysed or name in unread or (name in changed and name not in recent))
+            if name not in given_up and (name not in analysed or name in unread or name in changed)
         ]
     return [name for name in tables if c.execute(f"SELECT 1 FROM {_quote(name)} LIMIT 1").fetchone()]
 
 
-def _analyse(store: Store, name: str, limit: int) -> bool:
-    """ANALYZE one table in its own write transaction, rolled back HOLD_MAX after it began; False when it was."""
+def _mark(c: sqlite3.Connection, name: str, entry: dict[str, Any]) -> None:
+    """Keep `name`'s last pass under TABLES_KEY, dropping tables no longer in the file."""
+    tables = {str(r[0]) for r in c.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
+    kept = {k: v for k, v in {**passes(c), name: entry}.items() if k in tables}
+    c.execute(
+        "INSERT INTO registry_metadata VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        (TABLES_KEY, json.dumps(kept)),
+    )
+
+
+def _analyse(store: Store, name: str, limit: int, at: str = "") -> bool:
+    """ANALYZE one table in its own write transaction, rolled back HOLD_MAX after it began; False when it was. With
+    `at`, the table's pass is kept (`_mark`) in the same transaction."""
     try:
         with store.transaction() as c:
             # From BEGIN: time spent waiting for the writer is not the scan's, or a wait would leave it no time at all.
@@ -140,6 +150,8 @@ def _analyse(store: Store, name: str, limit: int) -> bool:
             c.execute(f"PRAGMA analysis_limit={int(limit)}")
             c.execute(f"ANALYZE main.{_quote(name)}")
             c.set_progress_handler(None, 0)
+            if at:
+                _mark(c, name, {"at": at, "done": True, "sampled": limit > 0})
     except sqlite3.OperationalError as exc:
         if "interrupt" not in str(exc):
             raise
@@ -159,7 +171,7 @@ def refresh(store: Store, every: bool = False, min_bytes: int = MIN_BYTES, *, st
     """Analyse the stale tables, one write transaction each; returns how many. Every table with `every`, or when
     FULL_EVERY has passed since the last full pass, unless this is the first pass after a `start`. A table whose full
     scan would hold the write lock past HOLD_MAX is analysed from a sample (LIMITED rows per index) instead, and skipped
-    for RECHECK if even that takes too long."""
+    for RECHECK if even that takes too long (TABLES_KEY)."""
     now = datetime.now(timezone.utc)
     with store.read() as c:
         size = c.execute("PRAGMA page_count").fetchone()[0] * c.execute("PRAGMA page_size").fetchone()[0]
@@ -168,29 +180,26 @@ def refresh(store: Store, every: bool = False, min_bytes: int = MIN_BYTES, *, st
         every = every or (not start and _full_due(c, now))
         names = stale(c, every, now)
         kept = passes(c)
-    done, ran = 0, {}
+    done, at = 0, now.isoformat()
     try:
         for name in names:
             # The weekly pass tries a full scan again: a table can shrink, and a warm cache can finish one.
-            full = (every or not (kept.get(name) or {}).get("sampled")) and _analyse(store, name, 0)
-            finished = full or _analyse(store, name, LIMITED)
-            ran[name] = {"at": now.isoformat(), "done": finished, "sampled": not full}
-            if finished:
+            full = every or not (kept.get(name) or {}).get("sampled")
+            if (full and _analyse(store, name, 0, at)) or _analyse(store, name, LIMITED, at):
                 done += 1
-            else:
-                LOG.warning("planner statistics: %s not analysed within %.0f s", name, HOLD_MAX)
+                continue
+            LOG.warning("planner statistics: %s not analysed within %.0f s", name, HOLD_MAX)
+            with store.transaction() as c:
+                _mark(c, name, {"at": at, "done": False, "sampled": True})
     finally:
         if done:
             store.retire_pool()
-    # Kept and stamped even when a table was given up on: it waits RECHECK, and one analysed before keeps its
-    # statistics until the next full pass.
-    if ran or every:
+    # Stamped even when a table was given up on: it waits RECHECK, and one analysed before keeps its statistics until
+    # the next full pass.
+    if every:
         with store.transaction() as c:
-            tables = {str(r[0]) for r in c.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
-            rows = [(TABLES_KEY, json.dumps({k: v for k, v in {**passes(c), **ran}.items() if k in tables}))]
-            if every:
-                rows.append((FULL_KEY, now.isoformat()))
-            c.executemany(
-                "INSERT INTO registry_metadata VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", rows
+            c.execute(
+                "INSERT INTO registry_metadata VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (FULL_KEY, now.isoformat()),
             )
     return done

@@ -46,6 +46,8 @@ STATUSES = ("pending", "applied", "dismissed", "undone")
 MAX_ITEMS = 5  # one task's proposals
 MAX_REFS = 10
 UNUSED_DAYS = 30  # a rule with no activity this long is proposed for retirement
+# How far before the pre-pass's read its write looks again for uses: a use stamped just before the read can commit after it.
+READ_SLACK_MINUTES = 10
 DISMISSED_SHOWN = 30  # dismissed titles a task lists, so the agent does not propose them again
 DIGEST_TASKS = 60
 DIGEST_CHARS = 12000
@@ -983,7 +985,14 @@ def unused_rules(c: Any, now: str) -> list[dict[str, Any]]:
         if r["id"] in used or (cite.get("file_id") is not None and str(cite["file_id"]) in read_files):
             continue
         out.append(
-            {"object": "org_rule", "id": r["id"], "title": r["text"], "version": r["version"], "pipeline_id": ""}
+            {
+                "object": "org_rule",
+                "id": r["id"],
+                "title": r["text"],
+                "version": r["version"],
+                "pipeline_id": "",
+                "file_id": None if cite.get("file_id") is None else str(cite["file_id"]),
+            }
         )
     fired = {
         r[0]
@@ -1023,16 +1032,18 @@ def unused_rules(c: Any, now: str) -> list[dict[str, Any]]:
     return out
 
 
-def retire_unused(c: Any, now: str, rules: list[dict[str, Any]] | None = None) -> int:
+def retire_unused(c: Any, now: str, rules: list[dict[str, Any]] | None = None, read_at: str = "") -> int:
     """The pre-pass: one `retire` proposal per unused rule, in its scope (a stage rule on a private pipeline is left
     out). A rule already proposed, or dismissed once, is skipped by its fingerprint. `rules`: `unused_rules` read before
-    this write, outside its lock (it reads a month of the audit); one no longer in force by now is left out."""
+    this write, outside its lock (it reads a month of the audit), from `read_at`; a rule edited, moved or retired since,
+    or used since, is left out, so the scope is checked against the pipeline the rule is on now."""
     shared = {p["id"] for p in shared_pipelines(c)}
+    used = _used_since(c, rules, H.shift(read_at, minutes=-READ_SLACK_MINUTES)) if rules is not None else set()
     made = 0
     for rule in unused_rules(c, now) if rules is None else rules:
-        if rule["pipeline_id"] and rule["pipeline_id"] not in shared:
+        if rules is not None and (rule["id"] in used or not _unchanged(c, rule)):
             continue
-        if rules is not None and not _in_force(c, rule):
+        if rule["pipeline_id"] and rule["pipeline_id"] not in shared:
             continue
         scope = (PIPELINE, rule["pipeline_id"]) if rule["pipeline_id"] else (COMPANY, "")
         title = f"Retire unused rule: {rule['title']}"[:200]
@@ -1064,12 +1075,57 @@ def retire_unused(c: Any, now: str, rules: list[dict[str, Any]] | None = None) -
     return made
 
 
-def _in_force(c: Any, rule: dict[str, Any]) -> bool:
+def _unchanged(c: Any, rule: dict[str, Any]) -> bool:
+    """Still in force at the version `unused_rules` read, and a stage rule still on the same pipeline."""
     if rule["object"] == "stage_rule":
-        sql = "SELECT 1 FROM stage_rules WHERE id=? AND status='active' AND retired_at IS NULL"
-    else:
-        sql = "SELECT 1 FROM org_rules WHERE id=? AND status='active'"
-    return c.execute(sql, (rule["id"],)).fetchone() is not None
+        return (
+            c.execute(
+                "SELECT 1 FROM stage_rules WHERE id=? AND status='active' AND retired_at IS NULL AND revision=? "
+                "AND COALESCE(pipeline_id,'')=?",
+                (rule["id"], rule["version"], rule["pipeline_id"]),
+            ).fetchone()
+            is not None
+        )
+    found = c.execute(
+        "SELECT 1 FROM org_rules WHERE id=? AND status='active' AND version=?", (rule["id"], rule["version"])
+    )
+    return found.fetchone() is not None
+
+
+def _used_since(c: Any, rules: list[dict[str, Any]], since: str) -> set[str]:
+    """Of `rules`, those used since `since`, each way `unused_rules` counts a use. The events are read by time alone
+    (`+action` keeps the planner off the action indexes, which would walk every such event ever): a few minutes of them."""
+    used: set[str] = set()
+    for r in c.execute(
+        "SELECT action, target, detail FROM events WHERE created_at>=? AND (+action IN ('judge.call','monitor.acted') "
+        "OR (+action>='stage_rule.' AND +action<'stage_rule/')) AND json_valid(detail)",
+        (since,),
+    ):
+        detail = _loads(r["detail"], {})
+        if not isinstance(detail, dict):
+            continue
+        if r["action"] == "judge.call":
+            if str(r["target"] or "").startswith("rule-check@") and isinstance(detail.get("rules"), list):
+                used |= {str(x) for x in detail["rules"]}
+        else:
+            used.add(str(detail.get("monitor" if r["action"] == "monitor.acted" else "rule")))
+    used |= {
+        str(r[0])
+        for r in c.execute(
+            "SELECT DISTINCT j.value FROM org_rule_verdicts v, json_each(v.broken) j WHERE v.created_at>=? "
+            "AND json_valid(v.broken)",
+            (since,),
+        )
+    }
+    for rule in rules:
+        if (
+            rule.get("file_id")
+            and c.execute(
+                "SELECT 1 FROM rule_reads WHERE file_id=? AND created_at>=? LIMIT 1", (rule["file_id"], since)
+            ).fetchone()
+        ):
+            used.add(rule["id"])
+    return used
 
 
 def scope_since(c: Any, kind: str, ident: str, window_start: str) -> str:

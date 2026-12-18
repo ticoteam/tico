@@ -126,6 +126,9 @@ def run(c, ctx):
         finally:
             c.rollback()
     with store.transaction() as w:
+        # A computer's busy list (MH.record_idle) moves no fence: read again inside the write, so one posted or cleared
+        # since the snapshot is neither cleared nor brought back by it. One indexed read; the slow readers stay outside.
+        found = [item for item in found if item["check_id"] != "local_busy"] + _busy_findings(w, _now(ctx))
         result = apply(w, ctx, checked, found, notes, fresh=fresh, record=True, read=read)
     result["details"]["asked"], result["details"]["quiet"] = len(asked), quiet
     support = getattr(store, "report_support", None)  # support.py sets it on the app's store; none without an app

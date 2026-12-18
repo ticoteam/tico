@@ -29,9 +29,10 @@ def _agent_ready(c):
 def run(c, ctx):
     """c is read only; each write is its own transaction."""
     store, now = ctx["store"], ctx["now"]
+    read_at = H.now()
     unused = improve.unused_rules(c, now)  # read here: a month of the audit took 9 s inside the write lock
     with store.transaction() as tx:
-        retired = improve.retire_unused(tx, now, unused)
+        retired = improve.retire_unused(tx, now, unused, read_at)
     scopes = improve.active_scopes(c, ctx["window_start"])
     details = {"retire_proposed": retired, "scopes": [f"{k}:{i}" for k, i, _ in scopes]}
     if not scopes:

@@ -7,6 +7,8 @@ from contextlib import closing, contextmanager
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
+import pytest
+
 from backend import planner_stats
 from backend.config import Settings
 from backend.store import Store
@@ -83,24 +85,18 @@ def test_a_table_never_analysed_is_found_hourly_and_a_scan_past_its_deadline_let
     s.close()
 
 
-def test_a_table_optimize_names_is_analysed_once_a_recheck_and_one_too_big_to_scan_goes_straight_to_the_sample(
-    tmp_path, monkeypatch
-):
+def test_a_table_too_big_to_scan_goes_straight_to_the_sample_until_the_weekly_pass(tmp_path, monkeypatch):
     s = store(tmp_path)
     assert planner_stats.refresh(s, every=True, min_bytes=0) == 2
-    with s.transaction() as c:
-        c.execute("DELETE FROM t WHERE x>2000")  # changed tenfold: PRAGMA optimize names it
-    with s.read() as c:
-        assert planner_stats.stale(c, now=datetime.now(timezone.utc) + planner_stats.RECHECK) == ["t"]
-        assert planner_stats.stale(c) == []  # analysed within RECHECK by the full pass
     limits, analyse = [], planner_stats._analyse
 
-    def full_scan_too_long(st, name, limit):
+    def full_scan_too_long(st, name, limit, at=""):
         limits.append((name, limit))
-        return limit != 0 and analyse(st, name, limit)
+        return limit != 0 and analyse(st, name, limit, at)
 
     monkeypatch.setattr(planner_stats, "_analyse", full_scan_too_long)
-    monkeypatch.setattr(planner_stats, "RECHECK", timedelta(0))
+    with s.transaction() as c:
+        c.execute("DELETE FROM t WHERE x>2000")  # changed tenfold: PRAGMA optimize names it
     assert planner_stats.refresh(s, min_bytes=0) == 1
     assert limits == [("t", 0), ("t", planner_stats.LIMITED)]
     with s.read() as c:
@@ -113,6 +109,23 @@ def test_a_table_optimize_names_is_analysed_once_a_recheck_and_one_too_big_to_sc
     limits.clear()
     assert planner_stats.refresh(s, every=True, min_bytes=0) == 2
     assert ("t", 0) in limits  # the weekly pass tries the full scan again
+    s.close()
+
+
+def test_each_tables_pass_is_kept_as_it_is_analysed_so_a_failure_after_it_loses_none(tmp_path, monkeypatch):
+    s = store(tmp_path)
+    analyse = planner_stats._analyse
+
+    def broken_on_t(st, name, limit, at=""):
+        if name == "t":
+            raise sqlite3.OperationalError("disk I/O error")
+        return analyse(st, name, limit, at)
+
+    monkeypatch.setattr(planner_stats, "_analyse", broken_on_t)
+    with pytest.raises(sqlite3.OperationalError):
+        planner_stats.refresh(s, every=True, min_bytes=0)  # registry_metadata first, then t
+    with s.read() as c:
+        assert set(planner_stats.passes(c)) == {"registry_metadata"}
     s.close()
 
 
@@ -153,7 +166,7 @@ def test_the_hold_deadline_starts_when_the_write_transaction_does_not_while_it_w
     limits = []
     analyse = planner_stats._analyse
     monkeypatch.setattr(
-        planner_stats, "_analyse", lambda st, name, limit: limits.append(limit) or analyse(st, name, limit)
+        planner_stats, "_analyse", lambda st, name, limit, at="": limits.append(limit) or analyse(st, name, limit, at)
     )
     assert planner_stats.refresh(s, every=True, min_bytes=0) == 2
     assert limits == [0, 0]  # each full scan finished: none was given up for the wait before it
