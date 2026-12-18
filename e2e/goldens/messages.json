@@ -2,7 +2,8 @@
   "body": {
     "actors": {
       "bot:ops": "ops",
-      "human:ana": "Ana"
+      "human:ana": "Ana",
+      "keeper": "Tico"
     },
     "conversation": {
       "archived_at": null,
@@ -194,6 +195,7 @@
         },
         "revision": 0,
         "sender_id": "keeper",
+        "sender_name": "Tico",
         "seq": 8,
         "session_agent_id": null,
         "source": {

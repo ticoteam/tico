@@ -1,7 +1,8 @@
 {
   "body": {
     "actors": {
-      "human:ana": "Ana"
+      "human:ana": "Ana",
+      "keeper": "Tico"
     },
     "chain": [],
     "company": [],
@@ -20,6 +21,7 @@
         "status": "green",
         "status_at": "<time>",
         "status_by_id": "keeper",
+        "status_by_name": "Tico",
         "status_note": "Check-in today: on track",
         "status_source": "auto",
         "suggest_at": null,
