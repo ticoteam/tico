@@ -224,12 +224,13 @@ function Title({ item }: { item: InboxItem }) {
 }
 
 /** A Threads item: the thread itself, read in place; the box under the card writes in it. The Inbox marks it read only
-    when the person says so (Mark Read, sent late), so the chat never marks it read by being drawn (`pageReads`). */
+    when the person says so (Mark Read, sent late), so the chat never marks it read by being drawn (`pageReads`). An @'d
+    card opens on its @ (`focus_message_id`), lit, not at the chat's bottom. */
 function ThreadBody({ item }: { item: InboxItem }) {
   if (!item.thread_id) return null;
   return (
     <div className="ibx-body ibx-chat">
-      <Conversation id={item.thread_id} variant="side" title={item.title} pageReads canPost={false} />
+      <Conversation id={item.thread_id} variant="side" title={item.title} pageReads canPost={false} focus={item.focus_message_id ?? null} />
     </div>
   );
 }

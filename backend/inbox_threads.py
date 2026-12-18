@@ -18,10 +18,11 @@ Threads and Catch up, unread as they were. That is a rule, not a read cut short,
 count's 99+) as it was. A root the person pinned is always listed.
 
 An item's version is its root's activity (the newest message seq in its open subtree), so a Done or a snooze lapses at
-the next message. The walk goes on past the roots the person marked Done or snoozed at their current version (`marked`)
-and past the roots bots alone raised until CATCH_UP_SHOWN others are found, so a hundred Done threads or bot @s never
-hide the next one that needs them. `partial` says the read stopped at a cap (CATCH_UP_SCAN roots, ATTENTION_SCAN roots
-with open mentions, the CATCH_UP_SHOWN items a count shows, or TASK_MENTIONS roots on task threads) and the lane may
+the next message; a mentions-mode channel's is its newest @ of the person (`mention_versions`), so only a new @ ends
+one. The walk goes on past the roots the person marked Done or snoozed at their current version (`marked`) and past the
+roots bots alone raised until CATCH_UP_SHOWN others are found, so a hundred Done threads or bot @s never hide the next
+one that needs them. `partial` says the read stopped at a cap (CATCH_UP_SCAN roots, ATTENTION_SCAN roots with open
+mentions, the CATCH_UP_SHOWN items a count shows, or TASK_MENTIONS roots on task threads) and the lane may
 hold more. Each item's `line` is the newest
 message of its root the person may read, its first line clipped, or "", and its `sender` who wrote that message, when
 the person may be told.
@@ -162,6 +163,40 @@ def versions(c, roots):
     return {str(r[0]): str(int(r[1] or 0)) for r in rows}
 
 
+def mention_versions(c, actor, roots):
+    """{root id: its version as a mentions-mode channel card holds it}: the seq of the newest message under the root
+    that @'d, replied to, asked or assigned `actor` (a live delivery, as the attention read counts), so a channel's later chatter that never
+    names them moves neither the card's version nor its place. Roots with no such message are left out."""
+    ids = sorted({str(r) for r in roots if r})
+    out = {}
+    for part in H.chunks(ids):
+        for r in c.execute(
+            "SELECT COALESCE(d.root_id, d.thread_id) AS root, MAX(m.seq) AS seq "
+            "FROM message_deliveries d INDEXED BY message_deliveries_thread "
+            "CROSS JOIN messages m ON m.id=d.message_id "
+            "WHERE d.thread_id IN (SELECT id FROM conversations WHERE id IN (SELECT value FROM json_each(?)) "
+            "OR root_id IN (SELECT value FROM json_each(?))) "
+            "AND d.recipient=? AND d.reason IN ('mention', 'reply', 'ask', 'assign') "
+            "AND d.state IN ('pending', 'delivered', 'read') "
+            "AND m.deleted_at IS NULL AND m.superseded_at IS NULL GROUP BY root",
+            (json.dumps(part), json.dumps(part), actor),
+        ):
+            if r["seq"] is not None:
+                out[str(r["root"])] = str(int(r["seq"]))
+    return out
+
+
+def _mentions_mode_roots(c, actor, root_ids, modes=None):
+    """The roots of `root_ids` that are external channels (Slack) the person reads in `mentions` mode."""
+    from . import inbox
+
+    sourced = _source_roots(c, root_ids)
+    if not sourced:
+        return set()
+    modes = inbox.sources_of(c, actor) if modes is None else modes
+    return {rid for rid, (sid, default_mode) in sourced.items() if modes.get(sid, default_mode) == "mentions"}
+
+
 def _is_task_started(refs):
     if not refs:
         return False
@@ -230,7 +265,8 @@ def _lines(c, v, roots):
 
 
 def _mention_previews(c, v, roots_to_ids, seen):
-    """{root id: (line, sender_id)} for the newest readable attention message per root."""
+    """{root id: (line, sender_id, message id, created_at, its thread)} for the newest readable attention message per
+    root."""
     if not roots_to_ids:
         return {}
     id_to_root = {}
@@ -242,7 +278,7 @@ def _mention_previews(c, v, roots_to_ids, seen):
         rows += [
             dict(r)
             for r in c.execute(
-                f"SELECT m.id, m.conversation_id, m.sender_id, m.body, m.seq, {R.PLAIN} AS plain "
+                f"SELECT m.id, m.conversation_id, m.sender_id, m.body, m.seq, m.created_at, {R.PLAIN} AS plain "
                 "FROM messages m WHERE m.id IN (SELECT value FROM json_each(?)) "
                 "AND m.deleted_at IS NULL AND m.superseded_at IS NULL",
                 (json.dumps(part),),
@@ -258,8 +294,14 @@ def _mention_previews(c, v, roots_to_ids, seen):
         prev = best.get(rid)
         if prev is None or key > prev[0]:
             line, _ = _preview_line(m["body"])
-            best[rid] = (key, line, str(m.get("sender_id") or ""))
-    return {rid: (line, wrote) for rid, (_key, line, wrote) in best.items() if line}
+            best[rid] = (
+                key,
+                line,
+                str(m.get("sender_id") or ""),
+                str(m.get("created_at") or ""),
+                str(m["conversation_id"]),
+            )
+    return {rid: (line, wrote, key[1], at, thread) for rid, (key, line, wrote, at, thread) in best.items() if line}
 
 
 def _from(c, known, root, wrote):
@@ -541,6 +583,7 @@ def items(c, auth, who, marked=None, pinned=frozenset(), source_modes=None, done
     found, snoozed, scanned, people, full = [], [], 0, 0, False
     modes = source_modes or {}
     dones = done_versions or {}
+    channel_mentions = set()
     cutoff_dt = H.parse_ts(H.shift(H.now(), days=-INBOX_MAX_AGE_DAYS))
     while not full:
         batch = list(itertools.islice(walk, R.CATCH_UP_BATCH))
@@ -548,6 +591,14 @@ def items(c, auth, who, marked=None, pinned=frozenset(), source_modes=None, done
             break
         finished = _finished_tasks(c, [it["row"].get("task_id") for it in batch])
         sourced = _source_roots(c, [it["row"]["id"] for it in batch])
+        # A mentions-mode channel's card is its newest @ of the person: its version is that message's, so the channel's
+        # later chatter neither ends a snooze nor makes the card look changed (`mention_versions`).
+        by_mention = {rid for rid, (sid, default_mode) in sourced.items() if modes.get(sid, default_mode) == "mentions"}
+        mention_seq = mention_versions(c, str(who.actor), by_mention)
+        for it in batch:
+            if it["row"]["id"] in mention_seq:
+                it["activity"] = int(mention_seq[it["row"]["id"]])
+        channel_mentions.update(mention_seq)
         # For mentions-mode external sources with an existing Done mark, require a mention strictly newer than the Done
         # watermark so unrelated channel chatter cannot re-open a channel whose earlier mention was already marked Done.
         done_check_ids = set()
@@ -751,20 +802,21 @@ def items(c, auth, who, marked=None, pinned=frozenset(), source_modes=None, done
         names_cache[rid] = hit
         return hit
 
-    need_mention_line = {}
-    for it in walked:
-        rid = it["row"]["id"]
-        if it["mention"] and attention_ids.get(rid):
-            _, _, _, msg_id, clean = lines.get(rid, ("", "", "", "", ""))
-            if msg_id not in attention_ids[rid] and not _names_me(rid, clean):
-                need_mention_line[rid] = attention_ids[rid]
-    for rid in extra:
-        if attention_ids.get(rid):
-            _, _, _, msg_id, clean = lines.get(rid, ("", "", "", "", ""))
-            if msg_id not in attention_ids[rid] and not _names_me(rid, clean):
-                need_mention_line[rid] = attention_ids[rid]
-    for rid, (mline, mwrote) in _mention_previews(c, v, need_mention_line, seen).items():
+    # Each @'d card's newest open @ of the person: opening the card lands on it (`focus_message_id`), and its line is
+    # that @ when the newest message doesn't name them. A mentions-mode channel's card is the @ itself: its line,
+    # sender and time are the @'s, whatever the channel said after.
+    mentioned = {it["row"]["id"]: attention_ids[it["row"]["id"]] for it in walked if it["mention"]}
+    mentioned.update({rid: attention_ids[rid] for rid in extra})
+    previews = _mention_previews(c, v, {rid: ids for rid, ids in mentioned.items() if ids}, seen)
+    focus, mention_at = {}, {}
+    for rid, (mline, mwrote, mid, at, thread) in previews.items():
+        if thread == rid:
+            focus[rid] = mid
         _, _, newest_wrote, msg_id, clean = lines.get(rid, ("", "", "", "", ""))
+        if rid in channel_mentions:
+            mention_at[rid] = at
+        elif msg_id in attention_ids[rid] or _names_me(rid, clean):
+            continue
         lines[rid] = (mline, mwrote, newest_wrote, msg_id, clean)
 
     def card(row, activity_, mention, new_count, bot):
@@ -779,7 +831,12 @@ def items(c, auth, who, marked=None, pinned=frozenset(), source_modes=None, done
             newest_hits = msg_id in attention_ids.get(rid, ()) or _names_me(rid, clean)
             if not newest_hits:
                 direct = False
-        return _card(c, v, row, activity_, mention, new_count, line, sender, names.get(rid, ""), bot, direct=direct)
+        found = _card(c, v, row, activity_, mention, new_count, line, sender, names.get(rid, ""), bot, direct=direct)
+        if rid in mention_at:
+            found["created_at"] = mention_at[rid]
+        if mention and rid in focus:
+            found["focus_message_id"] = focus[rid]
+        return found
 
     out = [card(it["row"], it["activity"], it["mention"], it["new_count"], it.get("bot")) for it in walked]
     out += [card(row, activity.get(rid, "0"), True, 1, bots.get(rid)) for rid, row in extra.items()]
@@ -877,6 +934,11 @@ def readable_version(c, auth, who, root_id):
     row = T.thread_row(c, root_id)
     if row is None or row.get("parent_id") or not T.readable(c, viewer(auth, who), row):
         return None
+    me = str(who.actor)
+    if root_id in _mentions_mode_roots(c, me, [root_id]):
+        found = mention_versions(c, me, [root_id]).get(root_id)
+        if found is not None:
+            return found
     return versions(c, [root_id]).get(root_id)
 
 
