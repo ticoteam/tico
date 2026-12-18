@@ -2,7 +2,7 @@
 (the route, the `judge.call` audit events and this module keep their old name, `judge`).
 
 The server asks its decision providers in this order:
-1. the Tico AI Gateway as Decide Low pinned (`clients/judge.py` GATEWAY_MODEL), with the gateway key
+1. the Tico AI Gateway as `tico-decide-low`, using the tier's current model and the gateway key
    (`TICO_GATEWAY_KEY` or `TICO_GATEWAY_SECRET_ARN`, at
    `TICO_GATEWAY_URL`, Tico HQ's decisions endpoint by default), else the key and URL saved in Settings > Computers
    (backend/gateway_connection.py), read at each call;

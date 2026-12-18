@@ -8,7 +8,7 @@ own words: whoever reads a verdict may not be allowed to read the page. A call t
 error, a timeout, an answer that cannot be read, no model, the team's Decide cap) is not a verdict: it is `failed`, with
 what went wrong as its reason, and the caller retries it (page_verdicts). Nothing unsure or failed passes work.
 
-Pipeline judges use Decide Low pinned (`clients/judge.py` GATEWAY_MODEL) through judge.server_engine, so their spend counts against the team's
+Pipeline judges use Decide Low (`tico-decide-low`) through judge.server_engine, so their spend counts against the team's
 Decide cap. The model is never asked while a write transaction is open.
 
 `judge_many` asks about several (requirement, attachment) pairs at once: up to GROUP pages share one call
@@ -48,7 +48,7 @@ if TYPE_CHECKING:
 LOG = logging.getLogger("tico.pipeline_judges")
 
 # The pipeline's historical judge identifier maps to the Gateway's Decide Low tier.
-MODELS: dict[str, str] = {"jev": clients_judge.GATEWAY_MODEL}
+MODELS: dict[str, str] = {"jev": "tico-decide-low"}
 DEFAULT_MODEL = "jev"
 QUESTION_SET = "pipeline-requirement"
 # The bar: met at 0.80 or more, not met at 0.2 or less. It lives here and nowhere else (the eval imports it), and no

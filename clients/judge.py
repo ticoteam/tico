@@ -13,7 +13,7 @@ the whole contract, and it never changes:
 Four ways to reach it, one signature (`engine(state, questions, label=None) -> result`):
 
     gateway(key, url)      POST the Tico AI Gateway's decisions endpoint with a gateway key, as
-                           Decide Low pinned (GATEWAY_MODEL); the hub server and the Slack gateway ask it first.
+                           `tico-decide-low`; the hub server and the Slack gateway ask it first.
     direct(api_key)        POST https://api.typesafe.ai/v1/systemone with a customer's own TypeSafe
                            key; the server's second choice, never set by default.
     through_hub(client)    POST /api/v2/decisions on the hub with the turn's own credential; the
@@ -52,21 +52,21 @@ from clients import gateway as G
 
 URL = "https://api.typesafe.ai/v1/systemone"
 # Pinned, never `jev-latest`: probabilities shift between Jev versions, and the thresholds that read them
-# (backend/inbox_rank.py HIDE_AT, backend/inbox.py AUTO_CLEAR_AT, backend/pipeline_judges.py MET_AT) are tuned on this
-# one (evals/pipeline_judge and the inbox-rank eval, Dec 18). A new version is a new pin, evaluated first.
+# (backend/inbox_rank.py HIDE_AT, backend/inbox.py AUTO_CLEAR_AT, backend/pipeline_judges.py MET_AT) are tuned on Jev
+# 1.16, the model the Gateway's Decide Low answers on (evals/pipeline_judge and the inbox-rank eval, Dec 18).
 MODEL = "jev-1.16.0"
 KEY_ENV = "TYPESAFE_API_KEY"
-# The Tico AI Gateway (Tico HQ): the same contract, answered as a Tico model. Low is pinned to Decide Low 1.2 (Jev 1.16,
-# the same model as MODEL) so the thresholds above stay paired with the model they were tuned on; a choice question
-# (`tico_classify`'s spam check) is a Decide question like any other.
+# The Tico AI Gateway (Tico HQ): the same contract, answered as a Tico model. Low is `tico-decide-low`, the tier's current
+# version (Jev 1.16, the same model as MODEL); a choice question (`tico_classify`'s spam check) is a Decide question like
+# any other.
 GATEWAY_PROVIDER = "Tico AI Gateway"
-GATEWAY_MODEL = "tico-decide-low-1.2"
+GATEWAY_MODEL = "tico-decide-low"
 # How hard the Gateway thinks on a decision: Low uses a typed decision model. Medium and High use language models and
 # take longer (the lineup's `tico-decide-{level}-1.0`, backend/gateway_tiers.py).
 DECIDE_LEVELS = ("low", "medium", "high")
 # A Decide tier can add versions independently of the Tico server.
 _GATEWAY_DECISION_ID = re.compile(r"tico-decide-(?:low|medium|high)(?:-[0-9]+\.[0-9]+)?")
-GATEWAY_MODELS = ("tico-decide-low-1.2", "tico-decide-low-1.1") + tuple(
+GATEWAY_MODELS = ("tico-decide-low-1.1",) + tuple(
     name for level in DECIDE_LEVELS for name in (f"tico-decide-{level}", f"tico-decide-{level}-1.0")
 )
 
@@ -94,7 +94,7 @@ def normalize_level(value):
 
 
 def decide_model(level):
-    """The id the Gateway is asked for at `level`: Low pinned at 1.2, or Medium or High pinned at 1.0."""
+    """The id the Gateway is asked for at `level`: Low's current version, or Medium or High pinned at 1.0."""
     level = normalize_level(level)
     return GATEWAY_MODEL if level == "low" else f"tico-decide-{level}-1.0"
 
