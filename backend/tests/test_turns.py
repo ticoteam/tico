@@ -207,7 +207,7 @@ def test_what_a_run_did_is_read_within_each_runs_own_time_by_index(api, monkeypa
     """A bot's reply lists what its run did: its messages elsewhere, read within that run's own time, never the span
     from the room's first run to its last (weeks of a busy agent's messages on a task page). Each read seeks the
     bot's rows by index, under TIDY's stale planner statistics."""
-    from backend.tests.test_sched_plans import tidy_stats
+    from backend.tests.helpers.sched_plans import tidy_stats
 
     r = runner(api)
     assign(api, r, "ops")
