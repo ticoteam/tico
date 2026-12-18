@@ -11,7 +11,7 @@ import { Segmented } from '@/kit/Segmented';
 import { List } from '@/pagekinds';
 import { goalsTreeQuery, type TreeGoal } from '@/features/company/exports';
 import { whoHref } from '@/features/team/routing';
-import { latestUpdatesQuery, updateRest, updateTitle, type Cadence, type Update } from '@/features/threads/exports';
+import { latestUpdatesQuery, updateRest, updateTitle, type Cadence, type MissedUpdate, type Update } from '@/features/threads/exports';
 import { GoalList } from './Goals';
 import { bareId, cadenceLabel, COMPANY, companyGoals, goalsByOwner, isOverdue, latestByAuthor, moveTargets, myTeam, orgRows, placeGoal, shownRows, type MoveTarget, type OrgRow, type Shown, updateAt } from './model';
 import { takesGoal, usePress } from './parts';
@@ -46,6 +46,11 @@ export function AlignmentPage({ search }: { search: AlignmentSearch }) {
   const rows = useMemo(() => orgRows(dir?.actors ?? []), [dir]);
   const goals = useMemo(() => goalsByOwner(tree.goals, dir), [tree.goals, dir]);
   const latest = useMemo(() => latestByAuthor(feed?.updates ?? [], dir), [feed, dir]);
+  const missedFor = (actor: Actor | undefined, update: Update | undefined) => {
+    if (!actor || actor.kind !== 'agent') return undefined;
+    const miss = feed?.missed?.[bareId(actor.id)] ?? (actor.slug ? feed?.missed?.[actor.slug] : undefined);
+    return miss && (!update?.day || miss.day > update.day) ? miss : undefined;
+  };
   const team = useMemo(() => myTeam(rows, me), [rows, me]);
   const top = useMemo(() => companyGoals(tree.goals), [tree.goals]);
   // The lists the viewer may put in order: the company's for its owner; a teammate's for them and anyone above them.
@@ -146,6 +151,7 @@ export function AlignmentPage({ search }: { search: AlignmentSearch }) {
                 plansError={plansError}
                 onRetryPlans={retryPlans}
                 update={latest.get(s.row.actor.id)}
+                missed={missedFor(s.row.actor, latest.get(s.row.actor.id))}
                 updatesLoading={updatesLoading}
                 updatesError={updatesError}
                 cadence={cadenceOf(feed?.cadence, s.row.actor)}
@@ -179,6 +185,10 @@ export function AlignmentPage({ search }: { search: AlignmentSearch }) {
               key={search.open}
               id={search.open}
               goals={(author) => goals.get(dir?.byId[author]?.id ?? author) ?? []}
+              missed={(author) => {
+                const actor = dir?.byId[author];
+                return missedFor(actor, actor ? latest.get(actor.id) : undefined);
+              }}
               cadence={(author) => {
                 const a = dir?.byId[author];
                 const c = cadenceOf(feed?.cadence, a);
@@ -206,6 +216,7 @@ interface TeammateProps {
   plansError: boolean;
   onRetryPlans: () => void;
   update: Update | undefined;
+  missed: MissedUpdate | undefined;
   updatesLoading: boolean;
   updatesError: boolean;
   cadence: Cadence | undefined;
@@ -220,7 +231,7 @@ interface TeammateProps {
   open?: string;
 }
 
-function Teammate({ s, goals, plan, plansLoading, plansError, onRetryPlans, update, updatesLoading, updatesError, cadence, folded, onFold, drag, mayAdd, targets, selected, open }: TeammateProps) {
+function Teammate({ s, goals, plan, plansLoading, plansError, onRetryPlans, update, missed, updatesLoading, updatesError, cadence, folded, onFold, drag, mayAdd, targets, selected, open }: TeammateProps) {
   const { actor, depth, reports }: OrgRow = s.row;
   return (
     <div className={s.context ? 'al-row is-context' : 'al-row'} style={{ '--d': depth } as CSSProperties} data-target={`teammate:${actor.id}`}>
@@ -250,7 +261,7 @@ function Teammate({ s, goals, plan, plansLoading, plansError, onRetryPlans, upda
       )}
       {!s.context && actor.kind === 'agent' && (
         <div className="al-up">
-          {!updatesError && <UpdatesCell actor={actor} update={update} loading={updatesLoading} cadence={cadence} open={open} />}
+          {!updatesError && <UpdatesCell actor={actor} update={update} missed={missed} loading={updatesLoading} cadence={cadence} open={open} />}
         </div>
       )}
     </div>
@@ -260,7 +271,7 @@ function Teammate({ s, goals, plan, plansLoading, plansError, onRetryPlans, upda
 /** An agent's updates as one control: its cadence and when it last wrote ("7-day · Dec 4"), "Overdue" once the cadence
     has passed, "—" before its first. A peek over it shows the headline; a press opens the update's pop-up, or, with
     none yet, the pop-up where its schedule is set and one is asked for. */
-function UpdatesCell({ actor, update, loading, cadence, open }: { actor: Actor; update: Update | undefined; loading: boolean; cadence: Cadence | undefined; open?: string }) {
+function UpdatesCell({ actor, update, missed, loading, cadence, open }: { actor: Actor; update: Update | undefined; missed: MissedUpdate | undefined; loading: boolean; cadence: Cadence | undefined; open?: string }) {
   const press = usePress();
   if (loading && !update && !cadence) {
     return <span className="al-up-skel" role="status" aria-label={`Loading updates for ${actor.name}`} />;
@@ -273,7 +284,7 @@ function UpdatesCell({ actor, update, loading, cadence, open }: { actor: Actor; 
       type="button"
       className={target === open ? 'al-latest is-selected' : 'al-latest'}
       data-target={update ? `update:${update.id}` : `updates:${actor.id}`}
-      aria-label={update ? `Latest update from ${actor.name}: ${updateTitle(update)}${late ? ', overdue' : ''}` : `Updates from ${actor.name}: none yet`}
+      aria-label={missed ? `Missed update from ${actor.name}` : update ? `Latest update from ${actor.name}: ${updateTitle(update)}${late ? ', overdue' : ''}` : `Updates from ${actor.name}: none yet`}
       onClick={() => void press('updates.open', { update: target })}
     >
       {cadence && <span className="al-cad">{cadenceLabel(cadence.every_hours)}</span>}
@@ -282,9 +293,14 @@ function UpdatesCell({ actor, update, loading, cadence, open }: { actor: Actor; 
           ·
         </span>
       )}
-      {late ? <span className="al-late">Overdue</span> : update ? <Ago at={updateAt(update)} className="row-age" /> : <span className="al-none">—</span>}
+      {missed ? <span className="al-late">Missed</span> : late ? <span className="al-late">Overdue</span> : update ? <Ago at={updateAt(update)} className="row-age" /> : <span className="al-none">—</span>}
       <span className="al-peek" aria-hidden>
-        {update ? (
+        {missed ? (
+          <>
+            <b className="al-peek-t">Missed update</b>
+            <span className="al-peek-b">{missed.reason}</span>
+          </>
+        ) : update ? (
           <>
             <span className="al-peek-k">
               Latest update · <Ago at={updateAt(update)} />

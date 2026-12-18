@@ -80,6 +80,7 @@ let tree = structuredClone(TREE);
 let every = 168;
 /** The updates as the server holds them now: an archive sent is what the next read gives back. */
 let held: Record<string, typeof U1> = {};
+let missed: { bot: string; day: string; reason: string }[] = [];
 
 function serve() {
   vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
@@ -106,7 +107,7 @@ function serve() {
             : path === '/updates' && u.searchParams.get('bot')
             ? ok({ updates: [held.u1, U0] })
             : path === '/updates'
-              ? ok({ updates: [held.u1].filter((x) => !x!.archived), next_before: null, cadence: { ops: { every_hours: every, may_edit: true } } })
+              ? ok({ updates: [held.u1].filter((x) => !x!.archived), next_before: null, missed, cadence: { ops: { every_hours: every, may_edit: true } } })
               : path === '/updates/u1'
                 ? ok({ update: held.u1 })
                 : { status: 404, body: {} };
@@ -138,6 +139,7 @@ beforeAll(() => {
   Element.prototype.scrollIntoView ??= () => {};
 });
 beforeEach(() => {
+  missed = [];
   queryClient.clear();
   posts.length = 0;
   asked.length = 0;
@@ -354,6 +356,17 @@ describe('Alignment', () => {
     expect(within(panel).getByRole('button', { name: 'Get update' })).toBeTruthy();
     fireEvent.click(await within(panel).findByRole('button', { name: /Ledger checked/ }));
     await waitFor(() => expect(router.state.location.search).toEqual({ open: 'u0' }));
+  });
+
+  it('shows the reason a recent update was missed in the chart and its pop-up', async () => {
+    held = { u1: { ...U1, archived: true } };
+    missed = [{ bot: 'ops', day: '2026-12-03', reason: 'it was still onboarding' }];
+    await show();
+    const cell = await within(await waitFor(() => row('Ops'))).findByRole('button', { name: 'Missed update from Ops' });
+    expect(cell.querySelector('.al-peek')?.textContent).toContain('it was still onboarding');
+    fireEvent.click(cell);
+    const panel = await screen.findByRole('dialog', { name: 'Updates' });
+    expect(within(panel).getByText(/it was still onboarding/)).toBeTruthy();
   });
 
   it('says Overdue in place of the date once the cadence has passed, with no dot; never while updates are off', async () => {

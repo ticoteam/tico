@@ -11,7 +11,7 @@ import { Pill } from '@/kit/Pill';
 import { toast } from '@/kit/Toast';
 import { fmtDate } from '@/lib';
 import type { TreeGoal } from '@/features/company/exports';
-import { updateHistoryQuery, updateQuery, updateRest, updateTitle, type Cadence, type Update } from '@/features/threads/exports';
+import { updateHistoryQuery, updateQuery, updateRest, updateTitle, type Cadence, type MissedUpdate, type Update } from '@/features/threads/exports';
 import { authorOf, CADENCES, cadenceWords, COLOUR_NAME, isColour } from './model';
 import { usePress } from './parts';
 
@@ -42,12 +42,12 @@ export interface CadenceOf {
 /** `?open=` naming an agent rather than an update (`bot:<id>`): its pop-up with no update yet. */
 const isAuthor = (id: string) => id.startsWith('bot:');
 
-export function UpdateDrawer({ id, goals, cadence }: { id: string; goals: (author: string) => readonly TreeGoal[]; cadence: (author: string) => CadenceOf | undefined }) {
+export function UpdateDrawer({ id, goals, cadence, missed }: { id: string; goals: (author: string) => readonly TreeGoal[]; cadence: (author: string) => CadenceOf | undefined; missed: (author: string) => MissedUpdate | undefined }) {
   const press = usePress();
   const author = isAuthor(id);
   const q = useQuery({ ...updateQuery(id), enabled: !author });
   const close = () => void press('updates.close', {});
-  if (author) return <NoUpdate author={id} every={cadence(id)} onClose={close} />;
+  if (author) return <NoUpdate author={id} every={cadence(id)} missed={missed(id)} onClose={close} />;
   const u = q.data;
   if (!u)
     return (
@@ -65,7 +65,8 @@ export function UpdateDrawer({ id, goals, cadence }: { id: string; goals: (autho
         <div data-target={`update:${id}`}>{q.isError ? <p className="al-none">It may have been removed</p> : <p className="al-none">Loading</p>}</div>
       </Dialog>
     );
-  return <Opened u={u} goals={goals(authorOf(u))} every={cadence(authorOf(u))} onClose={close} />;
+  const bot = authorOf(u);
+  return <Opened u={u} goals={goals(bot)} every={cadence(bot)} missed={missed(bot)} onClose={close} />;
 }
 
 /** How often the agent writes: a menu of the cadences when the viewer may change it, else the cadence as a pill. */
@@ -112,7 +113,7 @@ function Foot({ every, onClose }: { every: CadenceOf | undefined; onClose: () =>
 
 /** An agent with no update yet: who, its schedule to change, and Get update. Its past updates, archived ones too, stay
     reachable underneath. */
-function NoUpdate({ author, every, onClose }: { author: string; every: CadenceOf | undefined; onClose: () => void }) {
+function NoUpdate({ author, every, missed, onClose }: { author: string; every: CadenceOf | undefined; missed: MissedUpdate | undefined; onClose: () => void }) {
   const who = useActorIdentity(author);
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()} className="al-drawer" title="Updates" actions={<Foot every={every} onClose={onClose} />}>
@@ -124,13 +125,22 @@ function NoUpdate({ author, every, onClose }: { author: string; every: CadenceOf
         </span>
         {every && <Frequency every={every} />}
       </div>
-      <p className="al-none al-empty">No updates written yet. Request one now or adjust the schedule above.</p>
+      {missed ? <MissedNotice missed={missed} /> : <p className="al-none al-empty">No updates written yet. Request one now or adjust the schedule above.</p>}
       <Past author={author.slice(4)} open="" />
     </Dialog>
   );
 }
 
-function Opened({ u, goals, every, onClose }: { u: Update; goals: readonly TreeGoal[]; every: CadenceOf | undefined; onClose: () => void }) {
+function MissedNotice({ missed }: { missed: MissedUpdate }) {
+  return (
+    <p className="al-none al-empty">
+      Missed update for <time dateTime={missed.day}>{fmtDate(new Date(missed.day + 'T12:00:00'))}</time>
+      {missed.reason && <> · {missed.reason}</>}
+    </p>
+  );
+}
+
+function Opened({ u, goals, every, missed, onClose }: { u: Update; goals: readonly TreeGoal[]; every: CadenceOf | undefined; missed: MissedUpdate | undefined; onClose: () => void }) {
   const author = authorOf(u);
   const who = useActorIdentity(author);
   const rest = updateRest(u);
@@ -145,6 +155,7 @@ function Opened({ u, goals, every, onClose }: { u: Update; goals: readonly TreeG
         </span>
         {every && <Frequency every={every} />}
       </div>
+      {missed && <MissedNotice missed={missed} />}
       <div className="al-body">
         {rest && <Markdown text={rest} />}
         {u.slides &&
