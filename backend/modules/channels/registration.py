@@ -145,13 +145,14 @@ class Calendar:
     def watch(self, store: Any, budget: Any) -> int:
         # A budget each, so a slow calendar holds up neither the other calendars' reading nor the bookings.
         checked = int(_gcal_watch.tick(store, budget=budget))
-        return checked + int(_availability.sweep(store, budget.again() if budget is not None else None))
+        checked += int(_availability.sweep(store, budget.again() if budget is not None else None))
+        # Then a few unsaved zones from Google; not counted, so it never keeps the watcher awake by itself.
+        zones = budget.again() if budget is not None else None
+        _calendar_api.fill_zones(store, zones.left if zones is not None else None)
+        return checked
 
     def purge_cancelled(self, c: Any, now: str) -> int:
         return int(_calendar_store.purge_cancelled(c, now))
-
-    def person_zone(self, c: Any, person_id: str) -> str | None:
-        return _calendar_api.person_zone(c, person_id)
 
     def working_at(self, person: Any, at: Any, zone: str | None) -> bool:
         return bool(_calendar_api.working_at(person, at, zone))

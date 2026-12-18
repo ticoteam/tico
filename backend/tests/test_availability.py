@@ -51,7 +51,6 @@ class Google:
         self.calls, self.reads, self.lose, self.refuse = [], [], False, False
         self.meet, self.sealed = True, False  # whether an event gets its Meet link, and whether one can be read back
         self.stuck, self.during = set(), None  # addresses whose deletes get no answer; run once, just before a write
-        calendar_api._ZONES.clear()
         availability._VIEWS.clear()
         monkeypatch.setattr(gcal_live, "connected", lambda c, address: address in self.events)
         monkeypatch.setattr(google_tokens, "token", lambda c, mailbox, *a, **k: mailbox)

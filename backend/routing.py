@@ -4,9 +4,8 @@
 A person's availability is `on`, `async` or `off` (`humans.availability`). They set their own, an admin sets anyone's;
 `availability_until` ends a set value, and past it the derived value applies again, computed at read with no timer.
 Nothing set (or ended) comes from their effective Calendar working hours (calendar_api.work_settings: what they saved,
-else Calendar's weekday defaults) in Calendar's zone for them (calendar_api.effective_zone): on inside them, async
-outside. No Google call is made in a write: a Google zone not already held from the last hour is unknown, and the
-person is on.
+else Calendar's weekday defaults) in the zone they saved (`humans.time_zone`): on inside them, async outside.
+A person with no saved zone is on (the app saves their device's zone the first time they open it).
 
 `choose` runs once, when work needs a person: `POST /api/v2/tasks` with `route: true` picks the person before the task
 is made, and the task is then filed with them as owner and assignee, so every send check, stage entry and create hook
@@ -63,16 +62,14 @@ def _stamp(at: datetime) -> str:
 
 # ----------------------------------------------------------------------------- availability
 def from_hours(conn: Any, person: Row, at: datetime) -> str:
-    """On inside the person's effective working hours, in Calendar's zone for them (calendar_api.effective_zone, the
-    function Calendar reads); async outside. A Google zone Calendar would have to ask Google for now is unknown: then
-    the person is on."""
+    """On inside the person's effective working hours, in the zone they saved; async outside. With no saved zone the
+    person is on."""
     from . import channel_hooks
 
-    calendar = channel_hooks.calendar()
-    zone = calendar.person_zone(conn, str(person["id"]))
+    zone = str(person["time_zone"] or "") or None
     if zone is None:
         return ON
-    return ON if calendar.working_at(person, at, zone) else ASYNC
+    return ON if channel_hooks.calendar().working_at(person, at, zone) else ASYNC
 
 
 def _set_now(person: Row, at: datetime) -> str:

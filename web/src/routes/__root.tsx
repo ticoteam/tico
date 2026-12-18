@@ -28,7 +28,7 @@ import {
   useWorking,
   type Actor,
 } from '@/data';
-import { callQuery, isCallActive, ringingQuery, useCall } from '@/features/calls/routing';
+import { callQuery, isCallActive, ringingQuery, useCall, useDeviceZone } from '@/features/calls/routing';
 import { useFileOpen } from '@/features/library/routing';
 import { PlanLock, UpdateNotice } from '@/features/notices/exports';
 import { StartScreen, useSetupOwed, useStartGate } from '@/features/start/routing';
@@ -274,6 +274,7 @@ function App() {
   const me = useQuery(meQuery);
   const signedIn = me.isSuccess;
   useInitialReleaseRefresh(signedIn);
+  useDeviceZone(me.data && (me.data.role === 'person' || me.data.role === 'owner') ? me.data.id : undefined);
   const status = useLiveStatus();
   const held = useHeldCount();
   // The app's one offline bar: right above the box being typed in, else above the phone's bar of icons, else in the

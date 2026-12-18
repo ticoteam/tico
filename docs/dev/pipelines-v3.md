@@ -1382,10 +1382,9 @@ person (`waiting_on.company_person`). Every one, the fallback included, must be 
 A person's availability (`humans.availability`: on, async or off; `availability_until` ends it) is theirs to set, or any
 admin's: `PUT /api/v2/humans/{id}/availability` (`tico human availability-set`, MCP `tico_human_availability_set`), read
 with `GET` by whoever may see them on the team chart (`tico human availability`). Unset or ended, it comes from their
-effective Calendar working hours (`calendar_api.work_settings`: saved, else weekdays 08:00-18:00) in Calendar's zone
-for them (`calendar_api.effective_zone`: saved, else their Google calendar's, else UTC): on inside them, async outside.
-Routing makes no Google call inside a write: a Google zone not held from the last hour is unknown, and the person is
-on. The end is computed at read: nothing rewrites the row.
+effective Calendar working hours (`calendar_api.work_settings`: saved, else weekdays 08:00-18:00) in the zone
+they saved (`humans.time_zone`): on inside them, async outside. A person with no saved zone is on; the app
+saves their device's zone the first time they open it. The end is computed at read: nothing rewrites the row.
 
 ### Modules
 
