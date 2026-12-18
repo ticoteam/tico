@@ -1,6 +1,7 @@
 """Turn annotations accept SQLite task rows and preserve task visibility."""
 
 import contextlib
+import re
 
 import pytest
 
@@ -276,4 +277,8 @@ def test_what_a_run_did_is_read_within_each_runs_own_time_by_index(api, monkeypa
         plans,
         ("tasks_requester_created", "task_links_added_by_created", "messages_sender_kind_created", "refusals_actor_ts"),
     ):
-        assert plan.count(f"USING INDEX {index} (") == 2 and "SCAN" not in plan.replace("SCAN CONSTANT", ""), plan
+        # each window seeks its actor and both ends of its time, never the actor's whole history (a SEARCH on the
+        # index's actor prefix alone would read it all)
+        seeks = [p for p in plan.split(" | ") if f"USING INDEX {index} (" in p]
+        assert len(seeks) == 2 and "SCAN" not in plan.replace("SCAN CONSTANT", ""), plan
+        assert all(re.search(r"(created_at|ts)>\?", p) and re.search(r"(created_at|ts)<\?", p) for p in seeks), plan
