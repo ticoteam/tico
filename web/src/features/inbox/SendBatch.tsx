@@ -242,7 +242,7 @@ export function SendBatchCard({
           <Button variant="quiet" onClick={() => setSelected(new Set())} disabled={submitting || selectedRows.length === 0}>
             None
           </Button>
-          <Button variant="quiet" onClick={onExpand} disabled={submitting}>
+          <Button variant="quiet" onClick={onExpand} disabled={submitting} data-testid="inbox-batch-open-individually">
             Open individually
           </Button>
         </div>

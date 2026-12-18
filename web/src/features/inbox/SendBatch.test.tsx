@@ -140,4 +140,16 @@ describe('SendBatch', () => {
     expect(posts).toHaveLength(1);
     expect(posts[0]![1]).toEqual({ path: { tid: 't1', requirement_id: 'r1' }, body: { shown_hash: 'hash-e1' } });
   });
+
+  it('opens the batch individually from its stable test id, whatever the button says', () => {
+    const onExpand = vi.fn();
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <SendBatchCard batch={[makeSend(1), makeSend(2)]} canSkip={false} onExpand={onExpand} onStep={vi.fn()} />
+      </QueryClientProvider>,
+    );
+    fireEvent.click(screen.getByTestId('inbox-batch-open-individually'));
+    expect(onExpand).toHaveBeenCalledOnce();
+  });
 });
