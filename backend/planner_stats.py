@@ -23,6 +23,13 @@ while the server was being killed for memory), a full scan and then a sample, ho
 The scan checks its deadline every STEPS VM steps: at 10,000 steps the check came seconds late on a cold page cache,
 where each step can wait on the disk.
 
+PRAGMA optimize judges a table's size from its first pages (the b-tree's leftmost path), so a table whose oldest rows
+are wide is named every hour though its statistics are fresh: audit_log, whose first rows keep whole objects (2-6 KB)
+and its newest a line, was analysed hourly on the hosted TIDY company, to 8.6 s of write lock and growing with the
+table. A table taken only because optimize named it, whose row count (the same whole-table index's statistic before
+and after) then moved less than MISJUDGED_RATIO, is marked `misjudged` in its pass, and optimize's naming it is ignored
+until the next full pass rewrites the mark.
+
 A connection reads the statistics when it opens and keeps them, so after a refresh that analysed anything the store's
 pooled connections are retired: each is closed when it is next given back, and new reads open new ones."""
 
@@ -50,8 +57,10 @@ STEPS = 1_000  # SQLite VM steps between deadline checks
 # When the last full pass finished (registry_metadata), so a release does not start one.
 FULL_KEY = "planner_stats.full_at"
 FULL_EVERY = timedelta(days=7)
-# {table: {"at": when last analysed or given up on, "done": it was analysed, "sampled": analysed from a sample}}
+# {table: {"at": when last analysed or given up on, "done": it was analysed, "sampled": analysed from a sample,
+# "misjudged": optimize named it though its row count had not moved}}
 TABLES_KEY = "planner_stats.tables"
+MISJUDGED_RATIO = 2
 RECHECK = timedelta(days=1)
 LOG = logging.getLogger(__name__)
 
@@ -85,12 +94,37 @@ def _recent(entry: dict[str, Any], now: datetime) -> bool:
         return False
 
 
+def misjudged(c: sqlite3.Connection) -> set[str]:
+    """The tables PRAGMA optimize named that had not changed size when analysed, since the last full pass."""
+    return {name for name, entry in passes(c).items() if entry.get("misjudged")}
+
+
+def _rows(c: sqlite3.Connection, name: str, index: str | None = "") -> tuple[str | None, int] | None:
+    """The table's row count in its statistics, and the statistic it came from: the table's own row (no index) or a
+    whole-table index's, never a partial index's (which counts only its rows). `index` reads that statistic only; "",
+    the first such. None when there is none."""
+    whole = {None, *(str(row[1]) for row in c.execute(f"PRAGMA index_list({_quote(name)})") if not row[4])}
+    for idx, stat in c.execute("SELECT idx, stat FROM sqlite_stat1 WHERE tbl=? ORDER BY idx", (name,)):
+        if idx not in whole or index != "" and idx != index:
+            continue
+        try:
+            return idx, int(str(stat).split()[0])
+        except (ValueError, IndexError):
+            return None
+    return None
+
+
 def stale(c: sqlite3.Connection, every: bool = False, now: datetime | None = None) -> list[str]:
     """The tables to analyse, each holding at least one row (an empty table gets no statistics, so it would be named
     again every hour): all of them with `every`, else those with no statistics yet, those with an index that has none
     (ANALYZE gives every index of a table a row, an empty partial one "0 0"), and those PRAGMA optimize names (changed
-    tenfold; SQLite before 3.46 names none, and the next full pass catches them). A table given up on within RECHECK
-    waits whatever made it stale."""
+    tenfold; SQLite before 3.46 names none, and the next full pass catches them) unless it misjudged them before. A
+    table given up on within RECHECK waits whatever made it stale."""
+    return _stale(c, every, now)[0]
+
+
+def _stale(c: sqlite3.Connection, every: bool, now: datetime | None) -> tuple[list[str], set[str]]:
+    """`stale`'s tables, and those of them taken only because PRAGMA optimize names them."""
     tables = [
         str(row[0])
         for row in c.execute(
@@ -98,6 +132,7 @@ def stale(c: sqlite3.Connection, every: bool = False, now: datetime | None = Non
             "AND sql NOT LIKE 'CREATE VIRTUAL %' ORDER BY name"
         )
     ]
+    listed: set[str] = set()
     if not every:
         has = c.execute("SELECT 1 FROM sqlite_schema WHERE name='sqlite_stat1'").fetchone()
         analysed: set[str] = (
@@ -114,16 +149,19 @@ def stale(c: sqlite3.Connection, every: bool = False, now: datetime | None = Non
             if has
             else set()
         )
-        listed = (str(row[0]) for row in c.execute(LIST))
-        changed = {m.group(1).replace('""', '"') for s in listed if (m := _LISTED.fullmatch(s))}
+        named = (str(row[0]) for row in c.execute(LIST))
         kept, now = passes(c), now or datetime.now(timezone.utc)
+        changed = {m.group(1).replace('""', '"') for s in named if (m := _LISTED.fullmatch(s))}
+        changed -= {name for name, entry in kept.items() if entry.get("misjudged")}
         given_up = {name for name, entry in kept.items() if not entry.get("done") and _recent(entry, now)}
+        listed = {name for name in changed if name in analysed and name not in unread}
         tables = [
             name
             for name in tables
             if name not in given_up and (name not in analysed or name in unread or name in changed)
         ]
-    return [name for name in tables if c.execute(f"SELECT 1 FROM {_quote(name)} LIMIT 1").fetchone()]
+    tables = [name for name in tables if c.execute(f"SELECT 1 FROM {_quote(name)} LIMIT 1").fetchone()]
+    return tables, listed & set(tables)
 
 
 def _mark(c: sqlite3.Connection, name: str, entry: dict[str, Any]) -> None:
@@ -136,9 +174,11 @@ def _mark(c: sqlite3.Connection, name: str, entry: dict[str, Any]) -> None:
     )
 
 
-def _analyse(store: Store, name: str, limit: int, at: str = "") -> bool:
+def _analyse(store: Store, name: str, limit: int, at: str = "", before: tuple[str | None, int] | None = None) -> bool:
     """ANALYZE one table in its own write transaction, rolled back HOLD_MAX after it began; False when it was. With
-    `at`, the table's pass is kept (`_mark`) in the same transaction."""
+    `at`, the table's pass is kept (`_mark`) in the same transaction. With `before` (the row count of a table taken
+    only because optimize named it, and its statistic), the pass is marked misjudged when that count moved less than
+    MISJUDGED_RATIO."""
     try:
         with store.transaction() as c:
             # From BEGIN: time spent waiting for the writer is not the scan's, or a wait would leave it no time at all.
@@ -151,7 +191,12 @@ def _analyse(store: Store, name: str, limit: int, at: str = "") -> bool:
             c.execute(f"ANALYZE main.{_quote(name)}")
             c.set_progress_handler(None, 0)
             if at:
-                _mark(c, name, {"at": at, "done": True, "sampled": limit > 0})
+                entry: dict[str, Any] = {"at": at, "done": True, "sampled": limit > 0}
+                after = _rows(c, name, before[0]) if before else None
+                if before and after and before[1] and after[1]:
+                    if max(before[1], after[1]) < MISJUDGED_RATIO * min(before[1], after[1]):
+                        entry["misjudged"] = True
+                _mark(c, name, entry)
     except sqlite3.OperationalError as exc:
         if "interrupt" not in str(exc):
             raise
@@ -171,21 +216,24 @@ def refresh(store: Store, every: bool = False, min_bytes: int = MIN_BYTES, *, st
     """Analyse the stale tables, one write transaction each; returns how many. Every table with `every`, or when
     FULL_EVERY has passed since the last full pass, unless this is the first pass after a `start`. A table whose full
     scan would hold the write lock past HOLD_MAX is analysed from a sample (LIMITED rows per index) instead, and skipped
-    for RECHECK if even that takes too long (TABLES_KEY)."""
+    for RECHECK if even that takes too long (TABLES_KEY). A table taken only because PRAGMA optimize named it, whose row
+    count then moved less than MISJUDGED_RATIO, is marked misjudged in its pass."""
     now = datetime.now(timezone.utc)
     with store.read() as c:
         size = c.execute("PRAGMA page_count").fetchone()[0] * c.execute("PRAGMA page_size").fetchone()[0]
         if size < min_bytes:
             return 0
         every = every or (not start and _full_due(c, now))
-        names = stale(c, every, now)
+        names, listed = _stale(c, every, now)
+        before = {name: _rows(c, name) for name in listed}
         kept = passes(c)
     done, at = 0, now.isoformat()
     try:
         for name in names:
             # The weekly pass tries a full scan again: a table can shrink, and a warm cache can finish one.
             full = every or not (kept.get(name) or {}).get("sampled")
-            if (full and _analyse(store, name, 0, at)) or _analyse(store, name, LIMITED, at):
+            was = before.get(name)
+            if (full and _analyse(store, name, 0, at, was)) or _analyse(store, name, LIMITED, at, was):
                 done += 1
                 continue
             LOG.warning("planner statistics: %s not analysed within %.0f s", name, HOLD_MAX)

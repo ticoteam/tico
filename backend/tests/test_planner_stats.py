@@ -90,9 +90,9 @@ def test_a_table_too_big_to_scan_goes_straight_to_the_sample_until_the_weekly_pa
     assert planner_stats.refresh(s, every=True, min_bytes=0) == 2
     limits, analyse = [], planner_stats._analyse
 
-    def full_scan_too_long(st, name, limit, at=""):
+    def full_scan_too_long(st, name, limit, at="", before=None):
         limits.append((name, limit))
-        return limit != 0 and analyse(st, name, limit, at)
+        return limit != 0 and analyse(st, name, limit, at, before)
 
     monkeypatch.setattr(planner_stats, "_analyse", full_scan_too_long)
     with s.transaction() as c:
@@ -116,10 +116,10 @@ def test_each_tables_pass_is_kept_as_it_is_analysed_so_a_failure_after_it_loses_
     s = store(tmp_path)
     analyse = planner_stats._analyse
 
-    def broken_on_t(st, name, limit, at=""):
+    def broken_on_t(st, name, limit, at="", before=None):
         if name == "t":
             raise sqlite3.OperationalError("disk I/O error")
-        return analyse(st, name, limit, at)
+        return analyse(st, name, limit, at, before)
 
     monkeypatch.setattr(planner_stats, "_analyse", broken_on_t)
     with pytest.raises(sqlite3.OperationalError):
@@ -166,8 +166,63 @@ def test_the_hold_deadline_starts_when_the_write_transaction_does_not_while_it_w
     limits = []
     analyse = planner_stats._analyse
     monkeypatch.setattr(
-        planner_stats, "_analyse", lambda st, name, limit, at="": limits.append(limit) or analyse(st, name, limit, at)
+        planner_stats,
+        "_analyse",
+        lambda st, name, limit, at="", before=None: limits.append(limit) or analyse(st, name, limit, at, before),
     )
     assert planner_stats.refresh(s, every=True, min_bytes=0) == 2
     assert limits == [0, 0]  # each full scan finished: none was given up for the wait before it
+    s.close()
+
+
+def test_a_table_optimize_misjudges_for_its_wide_first_rows_is_analysed_once_until_the_next_full_pass(tmp_path):
+    # Wide first rows (whole objects, as audit_log's oldest) and narrow ones after: PRAGMA optimize reads the table's size
+    # from its first pages and names it again right after an ANALYZE.
+    s = store(tmp_path)
+    with s.transaction() as c:
+        c.execute("CREATE TABLE log(id INTEGER PRIMARY KEY, at TEXT, body TEXT)")
+        c.execute("CREATE INDEX log_at ON log(at)")
+        c.execute(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<60000) "
+            "INSERT INTO log SELECT i, printf('%09d', i), CASE WHEN i<=1000 THEN zeroblob(3000) ELSE 'x' END FROM n"
+        )
+    assert planner_stats.refresh(s, every=True, min_bytes=0) == 3
+    with s.read() as c:
+        assert planner_stats.stale(c) == ["log"]  # named, though its statistics are fresh
+    assert planner_stats.refresh(s, min_bytes=0) == 1  # analysed once: its count did not move
+    with s.read() as c:
+        assert planner_stats.misjudged(c) == {"log"}
+        assert planner_stats.stale(c) == []
+    assert planner_stats.refresh(s, min_bytes=0) == 0
+    assert planner_stats.refresh(s, every=True, min_bytes=0) == 3  # the full pass reads it and starts the list again
+    with s.read() as c:
+        assert planner_stats.misjudged(c) == set()
+    s.close()
+
+
+def test_a_table_that_grew_is_not_called_misjudged_by_its_partial_index_count(tmp_path):
+    # A partial index's statistic counts only its own rows ("1 1" for one rare row): the growth is read from a
+    # whole-table index, so a table that grew tenfold stays a table optimize named rightly.
+    s = store(tmp_path)
+    with s.transaction() as c:
+        c.execute("CREATE TABLE log(id INTEGER PRIMARY KEY, at TEXT, kind TEXT)")
+        c.execute("CREATE INDEX a_rare ON log(kind) WHERE kind='rare'")  # sorts before log_at
+        c.execute("CREATE INDEX log_at ON log(at)")
+        c.execute(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<500) "
+            "INSERT INTO log SELECT i, printf('%09d', i), CASE WHEN i=1 THEN 'rare' ELSE 'x' END FROM n"
+        )
+    assert planner_stats.refresh(s, every=True, min_bytes=0) >= 1
+    with s.transaction() as c:
+        c.execute(
+            "WITH RECURSIVE n(i) AS (SELECT 501 UNION ALL SELECT i+1 FROM n WHERE i<20000) "
+            "INSERT INTO log SELECT i, printf('%09d', i), 'x' FROM n"
+        )
+    with s.read() as c:
+        assert planner_stats.stale(c) == ["log"]
+        assert planner_stats._rows(c, "log") == ("log_at", 500)
+    assert planner_stats.refresh(s, min_bytes=0) == 1
+    with s.read() as c:
+        assert planner_stats._rows(c, "log", "log_at") == ("log_at", 20000)
+        assert planner_stats.misjudged(c) == set()
     s.close()

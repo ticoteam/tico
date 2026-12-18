@@ -5,6 +5,9 @@ from __future__ import annotations
 import json
 import logging
 import sqlite3
+import threading
+import time
+import weakref
 from collections.abc import Callable, Iterable, Mapping
 from typing import Any
 
@@ -275,17 +278,63 @@ def thread_visibility_label(root: Mapping[str, Any] | None) -> str | None:
     return CHAIN_READ_VISIBLE_LABEL
 
 
+# A chain read is audited once per (reader, object, reason, owner) per CHAIN_READ_WINDOW seconds in each store: a
+# manager's lists and streams read the same private items every few seconds, which on a large company wrote 6,200 audit
+# rows an hour for 400 distinct reads. One row an hour still says who read what, why and when, as a credential's use
+# does (credentials.USE_WINDOW); a new reason or owner is audited at once. A mark is kept only once its row committed.
+CHAIN_READ_WINDOW = 3600.0
+# Marks remembered per store: past it the expired ones go, then all (audited again, never lost).
+_CHAIN_MARKS_MAX = 100_000
+ChainMark = tuple[str, str, str, str]  # actor, object, reason, target owner
+_chain_marks: weakref.WeakKeyDictionary[Any, dict[ChainMark, float]] = weakref.WeakKeyDictionary()
+_chain_lock = threading.Lock()
+
+
+def _audited_lately(store: Any, mark: ChainMark) -> bool:
+    if store is None:
+        return False
+    with _chain_lock:
+        try:
+            at = _chain_marks.get(store, {}).get(mark)
+        except TypeError:  # a store that takes no weak reference keeps no marks
+            return False
+    return at is not None and time.monotonic() - at < CHAIN_READ_WINDOW
+
+
+def _mark_audited(store: Any, marks_in: Iterable[ChainMark]) -> None:
+    if store is None:
+        return
+    now = time.monotonic()
+    with _chain_lock:
+        try:
+            marks = _chain_marks.setdefault(store, {})
+        except TypeError:
+            return
+        if len(marks) >= _CHAIN_MARKS_MAX:
+            for key in [key for key, at in marks.items() if now - at >= CHAIN_READ_WINDOW]:
+                del marks[key]
+            if len(marks) >= _CHAIN_MARKS_MAX:
+                marks.clear()
+        for mark in marks_in:
+            marks[mark] = now
+
+
+def _chain_marks_for(v: Viewer, entries: Iterable[tuple[str, str]]) -> list[ChainMark]:
+    reason = str(v.chain_reason())
+    return [(v.actor, obj, reason, owner) for obj, owner in entries]
+
+
 def _write_chain_entries(conn: Any, v: Viewer, entries: list[tuple[str, str]]) -> None:
-    """Atomically write durable audit_log rows and visibility.chain_read events on `conn` (fail closed, no swallowing)."""
+    """Atomically write the durable audit_log rows on `conn` (fail closed, no swallowing). The audit_log row is the whole
+    record: no event repeats it."""
     from .. import audit_log
 
+    if not H._has_table(conn, "audit_log"):
+        return
     reason = v.chain_reason()
-    has_audit = H._has_table(conn, "audit_log")
     for obj, target_owner in entries:
         after = {"kind": "chain_read", "reason": reason, "target_owner": target_owner}
-        if has_audit:
-            audit_log.write(conn, v.actor, obj, None, after, "org_chain")
-        H.event(conn, v.actor, "visibility.chain_read", obj, {"reason": reason, "target_owner": target_owner})
+        audit_log.write(conn, v.actor, obj, None, after, "org_chain")
 
 
 def record_chain_reads(
@@ -294,16 +343,20 @@ def record_chain_reads(
     v: Viewer,
     entries: Iterable[tuple[str, str | None]],
 ) -> int:
-    """Write durable audit_log rows + events atomically for one or more chain-only reads (Guard S3 + Blocker 7).
+    """Write durable audit_log rows atomically for one or more chain-only reads (Guard S3 + Blocker 7).
 
-    Deduplicates per `(actor, obj)` within the active read snapshot and commits all new entries in a single write
-    transaction. Inside SSE read snapshots (`c._deferred_chain_audits` set), entries are collected and flushed
-    asynchronously after rollback via `flush_deferred_chain_reads` so write-lock waits never stall or drop live
-    streams; outside SSE snapshots, write failures propagate (fail closed). Returns the number of newly audited objects.
+    Deduplicates per `(actor, obj)` within the active read snapshot and per `(actor, obj, reason, owner)` within
+    CHAIN_READ_WINDOW in the store (marked once the row commits), and commits all new entries in a single write transaction. Inside SSE read snapshots (`c._deferred_chain_audits` set),
+    entries are collected and flushed asynchronously after rollback via `flush_deferred_chain_reads` so write-lock waits
+    never stall or drop live streams; outside SSE snapshots, write failures propagate (fail closed). Returns the number
+    of newly audited objects.
     """
     if not v.direct_human:
         return 0
+    raw_ref = getattr(c, "_store_ref", None)
+    resolved_store = store or (raw_ref() if callable(raw_ref) else raw_ref)
     cache = read_cache.cache(c)
+    reason = str(v.chain_reason())
     pending: list[tuple[str, str]] = []
     seen_local: set[str] = set()
     for obj, target_owner in entries:
@@ -311,6 +364,8 @@ def record_chain_reads(
             continue
         seen_key = ("visibility_chain_read_audited", v.actor, obj)
         if cache is not None and seen_key in cache:
+            continue
+        if _audited_lately(resolved_store, (v.actor, obj, reason, str(target_owner or ""))):
             continue
         seen_local.add(obj)
         pending.append((obj, str(target_owner or "")))
@@ -325,13 +380,17 @@ def record_chain_reads(
                 cache[("visibility_chain_read_audited", v.actor, obj)] = True
         return len(pending)
 
-    raw_ref = getattr(c, "_store_ref", None)
-    resolved_store = store or (raw_ref() if callable(raw_ref) else raw_ref)
+    marks = _chain_marks_for(v, pending)
     if getattr(c, "write_transaction", False):
         _write_chain_entries(c, v, pending)
+        # The caller's transaction may still roll back: the mark waits for its commit, or a retry would skip the row.
+        hooks = getattr(c, "after_commit", None)
+        if hooks is not None:
+            hooks.append(lambda: _mark_audited(resolved_store, marks))
     elif resolved_store is not None and hasattr(resolved_store, "transaction"):
         with resolved_store.transaction() as wc:
             _write_chain_entries(wc, v, pending)
+        _mark_audited(resolved_store, marks)
     else:
         _write_chain_entries(c, v, pending)
 
@@ -374,6 +433,8 @@ def flush_deferred_chain_reads(store: Any, batches: Iterable[tuple[Viewer, list[
     except Exception:  # noqa: BLE001 - deferred SSE chain-read audit must never drop live streams
         _log.exception("deferred chain-read audit flush failed (%d entries)", total)
         return 0
+    for v, pending in by_actor.values():
+        _mark_audited(store, _chain_marks_for(v, pending))
     return total
 
 
@@ -385,7 +446,7 @@ def record_chain_read(
     *,
     target_owner: str | None = None,
 ) -> bool:
-    """Write a durable audit_log row + event when a human reads a private Tico item solely via chain/Owner/Admin (Guard S3)."""
+    """Write a durable audit_log row when a human reads a private Tico item solely via chain/Owner/Admin (Guard S3)."""
     return record_chain_reads(store, c, v, [(obj, target_owner)]) > 0
 
 
