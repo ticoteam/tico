@@ -5734,7 +5734,10 @@ for line in sys.stdin:
         ];
         let (host, _, events) = played(&rig, "split", &split, None).await;
         host.stop().await;
-        assert!(events.iter().all(|e| e["kind"] != "turn_failed"), "{events:?}");
+        assert!(
+            events.iter().all(|e| e["kind"] != "turn_failed"),
+            "{events:?}"
+        );
         assert!(
             events.contains(&json!({"kind": "message", "final": true,
                 "text": "agy said: \u{26a0} Individual quota reached. Resets in 2h. So wait two hours."})),

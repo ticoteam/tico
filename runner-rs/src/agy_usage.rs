@@ -45,7 +45,11 @@ pub fn after_turn(state_dir: &Path, delivered: &[Delivered], attempt_id: &str) {
         if token.trim().is_empty() || !due(&d.id, Instant::now()) {
             continue;
         }
-        let (state, sid, aid) = (state_dir.to_path_buf(), d.id.clone(), attempt_id.to_string());
+        let (state, sid, aid) = (
+            state_dir.to_path_buf(),
+            d.id.clone(),
+            attempt_id.to_string(),
+        );
         tokio::spawn(async move {
             for reading in read(&state, &token).await {
                 let mut event = reading;
@@ -330,7 +334,11 @@ mod tests {
             std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777,
             0o700
         );
-        assert!(!scratch.home.join(".gemini").join(AGY_UNIFIED_SESSION).exists());
+        assert!(!scratch
+            .home
+            .join(".gemini")
+            .join(AGY_UNIFIED_SESSION)
+            .exists());
         drop(scratch);
         assert!(!reads.exists());
 
@@ -351,13 +359,17 @@ mod tests {
     #[tokio::test]
     async fn a_read_that_takes_too_long_is_stopped_with_what_it_started() {
         // `agy` that starts a child and hangs: both are stopped, and the read says so.
-        let dir = std::env::temp_dir().join(format!("agy-usage-slow-{}", uuid::Uuid::new_v4().simple()));
+        let dir =
+            std::env::temp_dir().join(format!("agy-usage-slow-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(&dir).unwrap();
         let fake = dir.join("agy");
         let marker = dir.join("child.pid");
         std::fs::write(
             &fake,
-            format!("#!/bin/sh\nsleep 600 &\necho $! > {}\nsleep 600\n", marker.display()),
+            format!(
+                "#!/bin/sh\nsleep 600 &\necho $! > {}\nsleep 600\n",
+                marker.display()
+            ),
         )
         .unwrap();
         use std::os::unix::fs::PermissionsExt;
