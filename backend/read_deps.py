@@ -321,9 +321,13 @@ class Settling:
 
     def one_pass(self):
         with self.store.read() as conn:
-            if getattr(conn, "pool_file", None) != self.file:
-                # A restored or replaced database file is searched from its first row again.
-                self.searched, self.file = {}, getattr(conn, "pool_file", None)
+            # The pool's identity is (file, age): retire_pool (after every hourly planner statistics refresh) ages the
+            # pool on the same file, whose rows stay searched. A restored or replaced file is searched from its first
+            # row again.
+            pool = getattr(conn, "pool_file", None)
+            file = pool[0] if isinstance(pool, tuple) else pool
+            if file != self.file:
+                self.searched, self.file = {}, file
             sweep(conn, stop=self.stop, gate=self.store.writer, searched=self.searched)
 
 

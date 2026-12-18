@@ -40,3 +40,31 @@ def test_message_refs_types_the_routing_keys_and_ref_quiet_is_the_queue_s_own_ru
         assert _typed(api, refs) == want, refs
     for quiet in QUIET_SPELLINGS:
         assert _typed(api, '{"quiet":' + quiet + "}")[2] == (0 if _sql_zero(json.loads(quiet)) else 1), quiet
+
+
+def test_ref_task_id_sql_finds_the_rows_ref_task_id_names_through_the_task_index(api):
+    """H.ref_task_id_sql is `ref_task_id = :task` read through messages_refs_task: a string ref, a list whose first
+    element is the task (however it was spaced), and never a list naming it later or a task whose id starts the same."""
+    spellings = [refs for refs, _ in TYPED_KEYS] + [
+        '{"task":["t1"]}',
+        '{"task": [ "t1" , "t2" ]}',
+        '{"task":["t10","t1"]}',
+        '{"task":"t10"}',
+        '{"task":"t1\\"x"}',
+    ]
+    for refs in spellings:
+        _typed(api, refs)
+    with api.app.state.store.read() as c:
+        for task in ("t1", "t2", "t3", "t5", "t10", 't1"x', "t"):
+            want = {r[0] for r in c.execute("SELECT id FROM message_refs WHERE ref_task_id=?", (task,))}
+            got = {
+                r[0] for r in c.execute(f"SELECT id FROM message_refs m WHERE {H.ref_task_id_sql()}", {"task": task})
+            }
+            assert got == want, task
+        plan = " ".join(
+            r[3]
+            for r in c.execute(
+                f"EXPLAIN QUERY PLAN SELECT id FROM message_refs m WHERE {H.ref_task_id_sql()}", {"task": "t1"}
+            )
+        )
+        assert "messages_refs_task" in plan and "SCAN" not in plan, plan

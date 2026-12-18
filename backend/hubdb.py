@@ -140,6 +140,7 @@ from .hubdb_message_refs import (
     message_task_id as message_task_id,
     _task_ref_sql as _task_ref_sql,
     task_ref_sql as task_ref_sql,
+    ref_task_id_sql as ref_task_id_sql,
     unheld_sql as unheld_sql,
     MESSAGE_TASK_SQL as MESSAGE_TASK_SQL,
     in_person_name_sql as in_person_name_sql,

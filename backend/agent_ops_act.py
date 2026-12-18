@@ -194,12 +194,13 @@ def _trusted_legacy_routine(c, auth, schedule_id):
 def _trusted_task_words(c, auth, task_id):
     """A trusted wake retains fleet rights after direct Owner or Admin comments whose authorship is intact."""
     writers = c.execute(
-        "SELECT actor_id,via FROM history_events WHERE subject_type='task' AND subject_id=? AND kind IN ('title','body') "
+        "SELECT actor_id,via FROM history_events WHERE subject_type='task' AND subject_id=:task "
+        "AND kind IN ('title','body') "
         "UNION SELECT sender_id,coalesce(nullif(json_extract(refs,'$.via'),''), "
         "json_extract(refs,'$.assistant'),json_extract(refs,'$.slack'),json_extract(refs,'$.routing'),"
-        "json_extract(refs,'$.live_meeting'),edited_at) FROM message_refs "
-        "WHERE ref_task_id=? AND sender_id NOT IN (?,?)",
-        (task_id, task_id, H.TICO_ACTOR, "bot:" + H.FLEET_MAINTAINER),
+        "json_extract(refs,'$.live_meeting'),edited_at) FROM message_refs m "
+        f"WHERE {H.ref_task_id_sql('m')} AND sender_id NOT IN (:tico,:maintainer)",
+        {"task": task_id, "tico": H.TICO_ACTOR, "maintainer": "bot:" + H.FLEET_MAINTAINER},
     )
     return all(_trusted_writer(c, auth, actor, via) for actor, via in writers)
 
@@ -258,11 +259,12 @@ def lend_lapsed(c, task):
     origin = cited_message(c, task.get("request_id"))  # their message, or the call turn they spoke
     if origin and origin["sender_id"] == requester:
         spoke.append(origin["created_at"])
+    # `+m.sender_id`: the task's few messages, by the task's index, not every message the requester ever sent.
     comment = c.execute(
-        "SELECT max(m.created_at) FROM message_refs m WHERE m.ref_task_id=? "
-        "AND m.sender_id=? AND json_extract(m.refs,'$.comment') IS NOT NULL "
+        f"SELECT max(m.created_at) FROM message_refs m WHERE {H.ref_task_id_sql('m')} "
+        "AND +m.sender_id=:requester AND json_extract(m.refs,'$.comment') IS NOT NULL "
         "AND coalesce(json_extract(m.refs,'$.via'),'') IN ('','token') AND json_extract(m.refs,'$.assistant') IS NULL",
-        (task["id"], requester),
+        {"task": task["id"], "requester": requester},
     ).fetchone()[0]
     if comment:
         spoke.append(comment)
