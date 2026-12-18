@@ -3,12 +3,14 @@
 - `improve_briefs`: one row per brief the Loop Agent wrote from the pool, the pool items it carries, the task and the
   OK it was asked with, and how it ended (approved, declined or expired).
 - `improve_items.object` takes `task`, an item that files a task when it is accepted: the table is rebuilt with that
-  CHECK, its rows and indexes as they were. A second run changes nothing.
+  CHECK, its rows and indexes as they were, or made so when the Improve cutover has not run yet (its CREATE IF NOT
+  EXISTS then finds it). Either way it ends as the same CREATE text, whichever runs first. A second run changes
+  nothing.
 """
 
 FOREIGN_KEYS_OFF = True
 
-ITEMS = """CREATE TABLE improve_items_new(
+ITEMS = """CREATE TABLE improve_items(
  id TEXT PRIMARY KEY,
  scope_kind TEXT NOT NULL CHECK (scope_kind IN ('company','pipeline')),
  scope_id TEXT NOT NULL DEFAULT '',
@@ -58,11 +60,21 @@ def up(conn):
     )
     conn.execute("CREATE INDEX IF NOT EXISTS improve_briefs_status ON improve_briefs(status, expires_at)")
     sql = conn.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='improve_items'").fetchone()
-    if sql is None or "'task'" in sql[0]:
-        return
-    conn.execute(ITEMS)
-    conn.execute(f"INSERT INTO improve_items_new({COLUMNS}) SELECT {COLUMNS} FROM improve_items")
-    conn.execute("DROP TABLE improve_items")
-    conn.execute("ALTER TABLE improve_items_new RENAME TO improve_items")
+    if sql is None:
+        conn.execute(ITEMS)
+    elif "'task'" not in sql[0]:
+        # The old table moves aside and the new one is made under its own name, so its CREATE text is ITEMS as written
+        # (a rename would quote the name). SQLite rechecks every trigger and view during a rename: they are set aside.
+        aside = conn.execute(
+            "SELECT type, name, sql FROM sqlite_master WHERE type IN ('trigger', 'view') AND sql IS NOT NULL"
+        ).fetchall()
+        for kind, name, _ in aside:
+            conn.execute(f'DROP {kind.upper()} IF EXISTS "{name}"')
+        conn.execute("ALTER TABLE improve_items RENAME TO improve_items_old")
+        conn.execute(ITEMS)
+        conn.execute(f"INSERT INTO improve_items({COLUMNS}) SELECT {COLUMNS} FROM improve_items_old")
+        conn.execute("DROP TABLE improve_items_old")
+        for _, _, statement in aside:
+            conn.execute(statement)
     conn.execute("CREATE INDEX IF NOT EXISTS improve_items_scope ON improve_items(status, scope_kind, scope_id)")
     conn.execute("CREATE INDEX IF NOT EXISTS improve_items_node ON improve_items(node_kind, node_id)")

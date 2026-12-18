@@ -1627,9 +1627,10 @@ def unused_rules(c: Any, now: str) -> list[dict[str, Any]]:
 
 def retire_unused(c: Any, now: str, rules: list[dict[str, Any]] | None = None, read_at: str = "") -> int:
     """The pre-pass: one `retire` proposal per unused rule, in its scope (a stage rule on a private pipeline is left
-    out). A rule already proposed, or dismissed once, is skipped by its fingerprint. `rules`: `unused_rules` read before
-    this write, outside its lock (it reads a month of the audit), from `read_at`; a rule edited, moved or retired since,
-    or used since, is left out, so the scope is checked against the pipeline the rule is on now."""
+    out). A rule already proposed, or dismissed by a person or the editor, is skipped by its fingerprint; one whose
+    proposal aged out unbriefed, or whose target changed before approval, is proposed again. `rules`: `unused_rules`
+    read before this write, outside its lock (it reads a month of the audit), from `read_at`; a rule edited, moved or
+    retired since, or used since, is left out, so the scope is checked against the pipeline the rule is on now."""
     shared = {p["id"] for p in shared_pipelines(c)}
     used = _used_since(c, rules, H.shift(read_at, minutes=-READ_SLACK_MINUTES)) if rules is not None else set()
     made = 0
