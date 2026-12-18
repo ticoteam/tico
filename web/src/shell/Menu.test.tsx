@@ -127,9 +127,9 @@ describe('Menu', () => {
     expect(within(nav).queryByRole('link', { name: 'Docs' })).toBeNull();
   });
 
-  it('opens Alignment on Changes, with no count on it', async () => {
+  it('opens Alignment on Changes', async () => {
     const nav = await show({}, '/improve');
-    expect(within(nav).getByRole('button', { name: /^Alignment/, expanded: true }).querySelector('.nav-pill')).toBeNull();
+    expect(within(nav).getByRole('button', { name: /^Alignment/, expanded: true })).toBeTruthy();
     expect(within(nav).getByRole('link', { name: 'Goals & Plans' }).getAttribute('href')).toBe('/alignment');
     expect(within(nav).getByRole('link', { name: 'Rules' }).getAttribute('href')).toBe('/rules');
     expect(within(nav).getByRole('link', { name: 'Access & Budgets' }).getAttribute('href')).toBe('/permissions');

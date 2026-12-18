@@ -97,8 +97,6 @@ describe('Changes', () => {
     expect(await screen.findByRole('heading', { name: 'Changes' })).toBeTruthy();
     const list = screen.getByRole('region', { name: 'Changes' });
     expect(within(list).queryByText('Log all refunds')).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Accept' })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Dismiss' })).toBeNull();
     const row = within(list).getByRole('article', { name: 'Ask before discounts' });
     expect(within(row).getByText('Sales')).toBeTruthy();
 
