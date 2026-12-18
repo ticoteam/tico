@@ -160,6 +160,22 @@ def active_passed_thread_refs(
     return active_passed
 
 
+def active_passed_task_refs(
+    c: Any,
+    auth: Any,
+    who: Any,
+    links: dict[str, dict[str, Any]],
+) -> set[str]:
+    """Subset of Tasks-lane refs in `links` currently parked in `passed` (open readable side chat, not resurfaced)."""
+    task_links = {
+        ref: row for ref, row in links.items() if not ref.startswith(("thread:", "mail:")) and row.get("passed_at")
+    }
+    if not task_links:
+        return set()
+    _readable, active_passed = _active_passed_and_readable(c, auth, who, task_links)
+    return active_passed
+
+
 def _thread_has_mail_snapshot(c: Any, tid: str) -> bool:
     row = c.execute(
         "SELECT 1 FROM messages WHERE conversation_id=? AND deleted_at IS NULL AND superseded_at IS NULL "

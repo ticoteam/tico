@@ -427,13 +427,14 @@ def test_finished_pipeline_tasks_stay_quiet_while_opt_in_and_plain_done_surface_
     assert pipe_optin_root not in ana_listed, "pipeline Done stays out of non-opted-in requester's Inbox"
     assert self_closed_root not in ana_listed, "self-closed task stays out of Inbox"
     assert routine_done_root not in ana_listed, "housekeeping routine Done stays out of Inbox"
-    assert person_occ_root in ana_listed, "person's own scheduled task (routine=0) still notifies requester"
-    assert plain_done_root in ana_listed, "plain direct task Done surfaces in requester's Inbox"
+    assert person_occ_root not in ana_listed, "scheduled task Done stays quiet unless opted in via task_notify_done"
+    assert plain_done_root not in ana_listed, "plain direct task Done stays quiet unless opted in via task_notify_done"
     assert bot_closed_root not in ana_listed, "closed task always stays out of Inbox (even bot-closed or opted-in)"
     assert open_root in ana_listed, "open task stays visible"
 
     ben_listed, _ = lane(api, "ben-test")
     assert pipe_optin_root in ben_listed, "opted-in non-requester reader gets Done notice in Inbox"
+    assert ben_listed[pipe_optin_root]["direct"] is False, "opted-in Done notice is not boosted as direct"
     assert pipe_done_root not in ben_listed
 
     # Marking the delivered Done item read removes it cleanly from Ben's Inbox.
@@ -744,3 +745,53 @@ def test_threads_older_than_45_days_stay_out_of_inbox_unless_pinned_snoozed_or_a
     snoozed_ids = {i["thread_id"] for i in get(api, "inbox?lane=threads&section=snoozed", token="ana-test")["items"]}
     assert snoozed_root in snoozed_ids, "snoozed >45d walk thread stays in Snoozed"
     assert extra_task_root in snoozed_ids, "snoozed >45d task-mention thread stays in Snoozed"
+
+
+def test_thread_preview_skips_task_started_and_shows_older_mention(api):
+    """A thread raised by an older @mention displays the actual mention line/sender instead of a newer unrelated post
+    or a quiet `Started task:` notice."""
+    now = H.now()
+    with api.app.state.store.transaction() as c:
+        root = threads.create(c, "human:ana", audience="company", title="Release train")["id"]
+        c.execute(
+            "INSERT OR REPLACE INTO thread_followers(id,thread_id,actor,following,notify,reason,created_at,updated_at) "
+            "VALUES ('f-rt',?, 'human:ben', 1, 'live', 'manual', ?, ?)",
+            (root, now, now),
+        )
+        threads.post(c, "human:ana", root, "Hey @ben please approve hotfix")
+        threads.post(c, "human:ana", root, "Follow-up unrelated note to nobody")
+        H._write_message(
+            c,
+            H.TICO_ACTOR,
+            "human:ben",
+            "Started task: Release 2026-12-18.1",
+            H.conversation(c, root),
+            "notice",
+            {"task": "t-1", "task_started": True, "quiet": True},
+            None,
+            None,
+        )
+        # Also verify a non-mention thread skips Started task: when picking its preview line.
+        quiet_root = threads.create(c, "human:ana", audience="company", title="Quiet thread")["id"]
+        c.execute(
+            "INSERT OR REPLACE INTO thread_followers(id,thread_id,actor,following,notify,reason,created_at,updated_at) "
+            "VALUES ('f-qt',?, 'human:ben', 1, 'live', 'manual', ?, ?)",
+            (quiet_root, now, now),
+        )
+        threads.post(c, "human:ana", quiet_root, "Actual discussion message")
+        H._write_message(
+            c,
+            H.TICO_ACTOR,
+            "human:ben",
+            "Started task: Subtask",
+            H.conversation(c, quiet_root),
+            "notice",
+            {"task": "t-2", "task_started": True, "quiet": True},
+            None,
+            None,
+        )
+
+    listed, _ = lane(api, "ben-test")
+    assert "please approve hotfix" in listed[root]["line"]
+    assert listed[root]["sender"] == "human:ana"
+    assert listed[quiet_root]["line"] == "Actual discussion message"
