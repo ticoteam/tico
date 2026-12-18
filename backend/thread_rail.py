@@ -678,7 +678,10 @@ def _prime(c, rows):
 
     T.prime_checks(c, rows)
     rooms = {r["conversation_id"] for r in rows}
-    H.prime_conversations(c, rooms)
+    # A message on a task's thread is about that task (H.message_task_id): its parties row is read here for every
+    # room together, not once per message by the check.
+    convs = H.conversation_rows(c, rooms)
+    task_privacy._task_rows(c, {cv["task_id"] for cv in convs.values() if cv["task_id"]})
     if read_cache.cache(c) is not None:  # each room's meeting provenance, kept only while this snapshot's cache lives
         task_privacy.meeting_sources(c).prime_conversations(rooms)
 

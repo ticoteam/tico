@@ -258,9 +258,10 @@ def lend_lapsed(c, task):
     origin = cited_message(c, task.get("request_id"))  # their message, or the call turn they spoke
     if origin and origin["sender_id"] == requester:
         spoke.append(origin["created_at"])
+    # `+m.sender_id`: the task's few messages, by its index (messages_ref_task_id), not every message the requester sent.
     comment = c.execute(
         "SELECT max(m.created_at) FROM message_refs m WHERE m.ref_task_id=? "
-        "AND m.sender_id=? AND json_extract(m.refs,'$.comment') IS NOT NULL "
+        "AND +m.sender_id=? AND json_extract(m.refs,'$.comment') IS NOT NULL "
         "AND coalesce(json_extract(m.refs,'$.via'),'') IN ('','token') AND json_extract(m.refs,'$.assistant') IS NULL",
         (task["id"], requester),
     ).fetchone()[0]

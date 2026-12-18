@@ -897,6 +897,33 @@ def _engine_task(conn: "sqlite3.Connection", raw: Any) -> Row | None:
     return row
 
 
+def _prime_reads(conn: "sqlite3.Connection", values: dict[Any, Any], ids: list[str], reads: Any) -> None:
+    """Seed these `_TASK_READS` for the tasks `ids`: one statement a read however many (the ids go in as one JSON list)."""
+    for one_sql, many_sql, column in reads:
+        unread = [task_id for task_id in ids if ("one", one_sql, (task_id,)) not in values]
+        if unread:
+            found: dict[str, Any] = {}
+            listed = (json.dumps(unread),)
+            for row in conn.execute(many_sql % "SELECT value FROM json_each(?)", listed).fetchall():
+                found.setdefault(str(row[column]), row)
+            read_cache.prime(conn, one_sql, {(task_id,): found.get(task_id) for task_id in unread})
+
+
+def _prime_engine_rows(conn: "sqlite3.Connection", task_ids: Iterable[str]) -> None:
+    """Seed `task_engine.task()` (the row, its open visit and snooze, its stage and pipeline) and the untagged row
+    `task_engine.shut_out` reads, for these tasks: a few statements in all. Nothing outside a snapshot."""
+    values = read_cache.cache(conn)
+    ids = sorted({str(task_id) for task_id in task_ids if task_id})
+    if values is None or not ids:
+        return
+    from . import hubdb as H
+
+    H.prime_tasks(conn, ids, with_tags=False)  # TASK_SQL and TASK_ROW_SQL, which is _TASK_READS[0][0]
+    _prime_reads(conn, values, ids, _TASK_READS[1:])
+    stored = [values.get(("one", _TASK_READS[0][0], (task_id,))) for task_id in ids]
+    E.prime_parts(conn, (r["stage_id"] for r in stored if r), (r["pipeline_id"] for r in stored if r))
+
+
 _PRIMED = ("waiting_on.prime",)  # the tasks whose waits this snapshot has read already
 
 
@@ -929,14 +956,7 @@ def prime(conn: "sqlite3.Connection", task_ids: Iterable[str], *, slim: bool = F
         reads = _TASK_READS[1:]
     else:
         reads = _TASK_READS
-    for one_sql, many_sql, column in reads:
-        unread = [task_id for task_id in ids if ("one", one_sql, (task_id,)) not in values]
-        if unread:  # one statement however many (the ids go in as one JSON list)
-            found: dict[str, Any] = {}
-            listed = (json.dumps(unread),)
-            for row in conn.execute(many_sql % "SELECT value FROM json_each(?)", listed).fetchall():
-                found.setdefault(str(row[column]), row)
-            read_cache.prime(conn, one_sql, {(task_id,): found.get(task_id) for task_id in unread})
+    _prime_reads(conn, values, ids, reads)
     # Their stages and pipelines, which `task_engine.task()` reads by id: one statement a table.
     if slim:
         stored = [
@@ -1377,10 +1397,13 @@ def _asks_by(rows: Iterable[Any]) -> dict[str, list[Row]]:
     return out
 
 
-def _falls(conn: "sqlite3.Connection", row: Row, asks: dict[str, list[Row]], visit_asks: dict[str, list[Row]]) -> bool:
+def _falls(
+    conn: "sqlite3.Connection", row: Row, asks: dict[str, list[Row]], visit_asks: dict[str, list[Row]]
+) -> bool | None:
     """Whether an open task may fall to its person (`person_for`) in `of`: nobody owns it, or its owner left (`holder`);
     or a requirement on it waits on nobody it names, or on someone who may not read this private task (`_ladder_ask`);
-    or it is private and its next stage's owner, or someone that stage asks, may not read it (`E.shut_out`)."""
+    or it is private and its next stage's owner, or someone that stage asks, may not read it (`_shut_out_ahead`).
+    None when only that last check, which reads the task whole, can tell."""
     owner = row["owner_id"]
     if not owner:
         return True
@@ -1397,7 +1420,12 @@ def _falls(conn: "sqlite3.Connection", row: Row, asks: dict[str, list[Row]], vis
     plain = E.plain_next(conn, {**row, "stage": stage})
     if not plain or plain["kind"] != "work":
         return False
-    full = E.task(conn, str(row["id"]))
+    return None
+
+
+def _shut_out_ahead(conn: "sqlite3.Connection", task_id: str) -> bool:
+    """Whether the private task's next stage's owner, or someone that stage asks, may not read it (`E.shut_out`)."""
+    full = E.task(conn, task_id)
     ahead = E.next_stage(conn, full) if full else None
     return bool(full and ahead and E.shut_out(conn, full, ahead))
 
@@ -1437,7 +1465,12 @@ def _ladder_tasks(
                 _listed(str(row["visit_id"]) for row in rows if row["visit_id"]),
             ).fetchall()
         )
-    return {str(row["id"]) for row in rows if _falls(conn, row, asks, visit_asks)}
+    private = [row for row in rows if row["owner_id"] and (row["private"] is None or bool(row["private"]))]
+    E.prime_parts(conn, (row["stage_id"] for row in private), (row["pipeline_id"] for row in private))
+    falls = {str(row["id"]): _falls(conn, row, asks, visit_asks) for row in rows}
+    # The tasks only a whole read settles (`_shut_out_ahead`) are read together, not a few statements each.
+    _prime_engine_rows(conn, [task_id for task_id, fell in falls.items() if fell is None])
+    return {task_id for task_id, fell in falls.items() if fell or (fell is None and _shut_out_ahead(conn, task_id))}
 
 
 def _reads(conn: "sqlite3.Connection", person: str, row: Row) -> bool:
