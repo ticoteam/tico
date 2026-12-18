@@ -23,8 +23,10 @@ into Hidden (backend/inbox_folds.py).
     GET /api/v2/inbox/rules                                                 their rules alone, and whether they hide now
     PUT /api/v2/inbox/rules {rules}                                         the person's plain-English Inbox Rules
 
-Counts stop at COUNT_SHOWN (`capped`: 99+), as the menu's badge always has. Only the person reads their Inbox, or their
-own Assistant: personal mail's senders and subjects taint an Assistant turn that reads them, as Mail's routes do.
+Counts stop at COUNT_SHOWN (`capped`: more than that in the main list, or the threads walk stopped at it: 99+), as
+the menu's badge always has; a lane read only in part is `partial_coverage` on the list, never a 99+ on the badge.
+Only the person reads their Inbox, or their own Assistant: personal mail's senders and subjects taint an Assistant
+turn that reads them, as Mail's routes do.
 """
 
 import base64
@@ -433,6 +435,7 @@ class Built:
         self.mailbox: str | None = None
         self.personal_mailboxes: set[str] = set()
         self.partial = False
+        self.full = False
         self.pins: dict[str, bool] = {}  # each item's pin, from the marks its section was found with
         self.ranked_by = "default"
         self.scoring = False
@@ -501,7 +504,7 @@ def build(
             for ref, row in held.items()
             if ref.startswith("thread:") and row.get("state") == "done" and str(row.get("at_version") or "").isdigit()
         }
-        found, out.partial = inbox_threads.items(
+        found, out.partial, out.full = inbox_threads.items(
             c, auth, who, marked, pins, source_modes=source_modes, done_versions=done_versions, count_only=count_only
         )
         cards += found
@@ -866,7 +869,9 @@ def counts(built: Built, lane: str = "all") -> dict[str, Any]:
             found[r.section] += 1
     return {
         **{s: min(n, COUNT_SHOWN) for s, n in found.items()},
-        "capped": found["main"] > COUNT_SHOWN or built.partial,
+        # Past 99 in main, or 99 in main with the threads walk stopped at its cap (more may wait; not when rules hid
+        # some of the walk's roots). A read cut short by a scan limit is `partial_coverage` on the list, never 99+.
+        "capped": found["main"] > COUNT_SHOWN or (built.full and found["main"] >= COUNT_SHOWN),
         "lanes": {
             one: min(sum(1 for cd, r in rows if r.section == "main" and cd["lane"] == one), COUNT_SHOWN)
             for one in ("tasks", "threads", "mail")
@@ -1262,7 +1267,7 @@ def _count_cache_key(
     **api_v2(
         "Inbox",
         "getInboxCount",
-        "How many items each section of your Inbox holds, at most 99 each (`capped`: more, or a lane read only in part)",
+        "How many items each section of your Inbox holds, at most 99 each (`capped`: more than 99 in the main list, or more may wait)",
         answers.InboxCount,
     ),
 )

@@ -105,7 +105,7 @@ class InboxCount(TypedDict):
     snoozed: int
     passed: int
     capped: bool
-    """More than 99 in the main list, or a lane read only in part: show 99+"""
+    """More than 99 in the main list, or the threads walk stopped at 99 people raised: show 99+"""
     lanes: InboxLaneCounts
     mail_status: MailStatus
 
