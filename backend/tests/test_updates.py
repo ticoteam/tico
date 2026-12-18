@@ -269,22 +269,22 @@ def test_updates_roll_up_the_org_chart_with_reports_updates_in_the_managers_requ
         )
 
 
-def test_a_manager_never_waits_on_a_busy_report_or_wakes_a_fresh_one(api, monkeypatch):
+def test_a_manager_never_waits_on_a_busy_report_or_wakes_a_fresh_one(api):
     """Only due bots are queued, deepest first: a manager whose report is busy is asked with what is in, and a manager
     due hourly never wakes a report whose weekly update is still fresh; it reads that update with its date."""
     from backend.tests.helpers.bot_contact import bot
 
     bot(api, "boss", "Manager", reports_to="human:ana")
-    bot(api, "analyst", "Analyst", reports_to="boss")
+    analyst = "ops"
+    setup_attempt(api, analyst)
     store = api.app.state.store
     with store.transaction() as c:
-        boss, analyst = bot_id(c, "boss"), bot_id(c, "analyst")
+        boss = bot_id(c, "boss")
+        c.execute("UPDATE bot_config SET reports_to=? WHERE bot=?", (boss, analyst))
         c.execute("UPDATE bots SET state='paused' WHERE id NOT IN (?,?)", (boss, analyst))
-    monkeypatch.setattr(updates, "_busy", lambda c, bot: bot == analyst)
     with store.transaction() as c:
         assert updates.dispatch(c, MORNING) == boss, "its report is busy: the manager is not held for it"
         assert c.execute("SELECT state FROM update_queue WHERE bot=?", (analyst,)).fetchone()[0] == "queued"
-    monkeypatch.undo()
     with store.transaction() as c:
         c.execute("DELETE FROM update_queue")
         updates.set_settings(c, boss, 1)
