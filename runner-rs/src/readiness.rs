@@ -775,7 +775,7 @@ fn computer_row(
 
 /// One runtime's row from its logins' rows: the computer's own login alone, or the one that needs attention first with
 /// every login's row under `profiles`. The own login's usage windows (`own`) go beside its ready sign-in, whichever
-/// row is shown; a named profile's are in the profiles report instead.
+/// row is shown, and a company plan's go up without it; a named profile's are in the profiles report instead.
 fn combined(mut targets: Map<String, Value>, own: Map<String, Value>) -> Value {
     let own_ready = targets
         .get("")
@@ -813,6 +813,11 @@ fn combined(mut targets: Map<String, Value>, own: Map<String, Value>) -> Value {
             row.insert("key".into(), key);
         }
         row.extend(own);
+    } else {
+        // A company plan's reading (a plan turn's, or `agy usage` after one: crate::agy_usage) is the plan's, not the
+        // own login's: it goes up whether or not this computer is signed in itself, for the server to file under the
+        // plan it names (backend/model_subscriptions.py `remember_turn_usage`).
+        row.extend(own.into_iter().filter(|(_, w)| w["origin"] == "subscription"));
     }
     Value::Object(row)
 }
@@ -1719,6 +1724,23 @@ mod tests {
         )
         .get("weekly")
         .is_none());
+    }
+
+    #[test]
+    fn a_plans_windows_go_up_from_a_computer_not_signed_in_itself() {
+        // `agy usage` after an Antigravity plan's turn on a computer with no Antigravity sign-in of its own.
+        let plan = json!({"used_percent": 100.0, "resets_at": "2026-12-20T04:23:05+00:00",
+                          "origin": "subscription", "subscription_id": "sub-1", "attempt_id": "a-1"});
+        let own = map(json!({"weekly": plan.clone(), "five_hour": {"used_percent": 10.0, "origin": "login"}}));
+        let missing = map(json!({"": {"installed": true, "authenticated": "missing"}}));
+        let row = computer_row(missing.clone(), own.clone(), true);
+        assert_eq!(row["authenticated"], "missing");
+        assert_eq!(row["weekly"], plan);
+        assert!(row.get("five_hour").is_none(), "the own login's reading stays with its sign-in");
+        assert_eq!(combined(missing, own.clone())["weekly"], plan);
+        // Beside named profiles only, too.
+        let lab = map(json!({"lab": {"installed": true, "authenticated": "ready"}}));
+        assert_eq!(combined(lab, own)["weekly"]["subscription_id"], "sub-1");
     }
 
     #[test]

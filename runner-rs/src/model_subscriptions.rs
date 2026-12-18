@@ -44,7 +44,8 @@
 //! new turn: the next turn is named by the plan and sign-in it was handed (`turn_plan`), so it never goes on in a
 //! process kept for another; the startup `sweep` still removes every home's file. Only `agy acp` takes its home
 //! from that flag: headless `agy -p` and `agy models` read `$HOME/.gemini` whatever GEMINI_HOME says, so they never run
-//! on a plan. GEMINI_HOME is the home too, for the turn's tools. The bot's own `~/.gemini` rules, skills and
+//! on a plan. `agy usage` reads it there too, so a plan's usage is read on a copy of its sign-in in a HOME of its own
+//! (crate::agy_usage). GEMINI_HOME is the home too, for the turn's tools. The bot's own `~/.gemini` rules, skills and
 //! conversations are linked in (`TurnHome::links`), never its settings or the folder of the computer's own sign-in, so
 //! a move between plans resumes the same conversation. Its conversation summaries (`conversation_summaries.db`) are not: a SQLite
 //! file cannot be shared through a link, so they do not carry across plans.
