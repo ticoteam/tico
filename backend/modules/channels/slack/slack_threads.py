@@ -1206,11 +1206,7 @@ class Bridge:
         channel, ts = event["channel"], event["ts"]
         origin_id = f"{H.new_id()}@slack:{self.gw.team_id}"
         origin = {"origin_id": origin_id, "revision": 0, "install": f"slack:{self.gw.team_id}", "actor": actor}
-        refs = {"slack": {"channel": channel, "ts": ts, "team": self.gw.team_id}}
-        if event.get("author_name"):
-            refs["slack"]["name"] = event["author_name"]  # an app's or unmapped teammate's post: the name shown
-        if actor == H.TICO_ACTOR:
-            refs["slack"]["app"] = event.get("user_id") or True  # carried as a plain line, not a system one
+        refs = slack_refs(event, actor, self.gw.team_id)
         if carry_import:
             refs["import"] = True
         held, keyed, posted_now = False, False, False
@@ -2059,6 +2055,17 @@ def slack_audience(c, bot, replay):
     )
 
 
+def slack_refs(event, actor, team):
+    """`refs.slack` for a carried message, as it is written live or released from a hold: an app's or unmapped
+    teammate's post (under Tico's id) keeps the name Slack showed (names.slack_sender) and is a plain line."""
+    slack = {"channel": event["channel"], "ts": event["ts"], "team": team}
+    if event.get("author_name"):
+        slack["name"] = event["author_name"]
+    if actor == H.TICO_ACTOR:
+        slack["app"] = event.get("user_id") or True
+    return {"slack": slack}
+
+
 @OR.replayer("slack_message", audience=slack_audience)
 def replay_held(c, bot, hold, replay, ingest, gate=None):
     """Send anyway for a held Slack message or edit: the write the bridge makes, as the person it is held for. The
@@ -2085,7 +2092,7 @@ def replay_held(c, bot, hold, replay, ingest, gate=None):
         }
     if not row or row["state"] != "held":
         raise Problem("conflict", "That Slack message is not held", 409)
-    refs = {"slack": {"channel": event["channel"], "ts": event["ts"], "team": team}}
+    refs = slack_refs(event, row["actor"], team)
     if replay.get("import"):
         refs["import"] = True
     posted = core.post(
