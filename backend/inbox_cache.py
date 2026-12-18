@@ -35,7 +35,7 @@ import time
 from collections import OrderedDict, deque
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Generic, TypeVar
 
 from clients import judge as J
 from . import decide_groups as DG
@@ -56,6 +56,7 @@ TEXT_CHARS = 400
 THREAD_NAME = "inbox-rank"
 
 Key = tuple[str, str, str, str, str]
+V = TypeVar("V")
 
 
 @dataclass(frozen=True)
@@ -86,7 +87,7 @@ def digest(value: Any) -> str:
     return hashlib.sha256(json.dumps(value, sort_keys=True, default=str).encode()).hexdigest()
 
 
-class Cache:
+class Cache(Generic[V]):
     """The answers, the failures, the keys being asked and the newest key each item wants, under one lock."""
 
     def __init__(
@@ -94,7 +95,7 @@ class Cache:
     ):
         self.size, self.ttl, self.negative, self.clock = size, ttl, negative, clock
         self._lock = threading.Lock()
-        self._found: OrderedDict[Key, tuple[float, Verdict]] = OrderedDict()
+        self._found: OrderedDict[Key, tuple[float, V]] = OrderedDict()
         self._failed: OrderedDict[Key, float] = OrderedDict()
         self._flights: dict[Key, threading.Event] = {}
         self._wanted: OrderedDict[tuple[str, str], Key] = OrderedDict()
@@ -108,7 +109,7 @@ class Cache:
         while len(table) > size:
             table.popitem(last=False)
 
-    def _answer(self, key: Key) -> Verdict | None:
+    def _answer(self, key: Key) -> V | None:
         found = self._found.get(key)
         if found is None:
             return None
@@ -127,7 +128,7 @@ class Cache:
             return False
         return True
 
-    def get(self, key: Key) -> Verdict | None:
+    def get(self, key: Key) -> V | None:
         with self._lock:
             return self._answer(key)
 
@@ -137,7 +138,7 @@ class Cache:
 
     def lookup(
         self, key: Key, ask: bool = True, item_version: str = ""
-    ) -> tuple[Verdict | None, threading.Event | None, bool]:
+    ) -> tuple[V | None, threading.Event | None, bool]:
         """(the kept answer, the key's flight, whether this caller started it and so must ask), all under one hold of
         the lock, so a key is asked once at a time and never again after its answer landed. `ask` also marks the key as
         the newest its item wants, a kept one too: an answer still out for a key the item moved off is then dropped. A
@@ -155,11 +156,11 @@ class Cache:
             flight = self._flights[key] = threading.Event()
             return None, flight, True
 
-    def cached_verdicts(self, person: str, rules: str, versions: Mapping[str, str]) -> dict[str, Verdict]:
+    def cached_verdicts(self, person: str, rules: str, versions: Mapping[str, str], label: str = LABEL) -> dict[str, V]:
         """Kept verdicts for `person`'s current `rules`, looked up by item_ref and version without rebuilding full
         scoring inputs (used by `GET /api/v2/inbox/count`)."""
         rules_digest = digest(rules)
-        out: dict[str, Verdict] = {}
+        out: dict[str, V] = {}
         with self._lock:
             for ref, current_version in versions.items():
                 entry = self._wanted_versions.get((person, ref))
@@ -168,7 +169,7 @@ class Cache:
                     scored_version = ""
                 else:
                     key, scored_version = entry
-                if key is None or key[1] != rules_digest or key[2] != LABEL:
+                if key is None or key[1] != rules_digest or key[2] != label:
                     continue
                 if scored_version and current_version and scored_version != current_version:
                     continue
@@ -177,7 +178,7 @@ class Cache:
                     out[ref] = found
         return out
 
-    def land(self, key: Key, verdict: Verdict | None) -> bool:
+    def land(self, key: Key, verdict: V | None) -> bool:
         """Keep the key's answer, or its failure, and end its flight. Returns whether an answer was kept: one for a key
         its item no longer wants (the item or the rules moved on while it was asked) is dropped."""
         with self._lock:
@@ -212,7 +213,7 @@ class Cache:
             flight.set()
 
 
-CACHE = Cache()
+CACHE: "Cache[Verdict]" = Cache()
 
 
 def key_of(person: str, rules: str, item_ref: str, state: dict[str, Any]) -> Key:

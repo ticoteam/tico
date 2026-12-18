@@ -14,7 +14,9 @@ Each item gets a section and a score (backend/inbox_rank.py) from the item, the 
 (backend/inbox_cache.py): `main`, `hidden` (their rules hid it) or `snoozed`. A read asks about the first
 inbox_cache.TOP items of the main list and waits a moment for them (`scoring` while some are still asked; the
 person's open Inbox reads again when they land); `ranked_by` says whether the rules were applied: `rules`,
-`rules_off` (Decide is off, unavailable or at its cap: nothing hidden) or `default` (no rules, no model asked).
+`rules_off` (Decide is off, unavailable or at its cap: nothing hidden) or `default` (no rules, no model asked). While
+the rules are applied, a thread or mail about the same matter as a task or thread in the main list is folded under it
+into Hidden (backend/inbox_folds.py).
 
     GET /api/v2/inbox?lane=&section=main|hidden|snoozed&cursor=&refresh=   one page of a section, byte-capped
     GET /api/v2/inbox/count                                                {main, hidden, snoozed, capped}
@@ -43,6 +45,7 @@ from pydantic import Field
 from . import api_routing
 from . import inbox_marks
 from . import inbox_cache
+from . import inbox_folds
 from . import inbox_rank as rank_
 from .api_answers import inbox as answers
 from .api_contract import api_v2, error
@@ -436,6 +439,9 @@ class Built:
         self.order = (
             ""  # which of Decide's answers the order holds (`apply`): a cursor made before others landed is old
         )
+        self.unscored_base = rank_.UNSCORED
+        self.verdicts: dict[str, inbox_cache.Verdict] = {}
+        self.folds: dict[str, str] = {}  # duplicate's ref -> the main-list card it folds under (inbox_folds)
 
 
 def _now() -> datetime:
@@ -603,16 +609,60 @@ def apply(built: Built, ranking: inbox_cache.Ranking) -> None:
         return
     # With rules active, keep unscored items below scored normal items even while a new scoring pass is running,
     # so fresh Slack/email chatter never jumps to #1 ahead of scored urgent items during `scoring=True`.
-    unscored_base = rank_.UNSCORED_SETTLED if ranking.ranked_by == "rules" else rank_.UNSCORED
+    built.unscored_base = rank_.UNSCORED_SETTLED if ranking.ranked_by == "rules" else rank_.UNSCORED
     held = sorted((ref, v.priority, v.needs_me, v.hide) for ref, v in ranking.verdicts.items() if ref in built.by_ref)
-    built.order = inbox_cache.digest((unscored_base, held))[:ORDER_CHARS]
+    built.order = inbox_cache.digest((built.unscored_base, held))[:ORDER_CHARS]
+    built.verdicts = ranking.verdicts
+    _rerank(built)
+
+
+def _rerank(built: Built) -> None:
+    """Order the Inbox again with Decide's answers and the folds on the items they are about."""
     pairs = []
     for item, mark in built.pairs:
-        found = ranking.verdicts.get(item.item_ref)
+        found = built.verdicts.get(item.item_ref)
         if found is not None:
             item = dataclasses.replace(item, p_needs_me=found.needs_me, priority=found.priority, p_hide=found.hide)
+        into = built.folds.get(item.item_ref)
+        if into:
+            item = dataclasses.replace(item, folded_into=into)
         pairs.append((item, mark))
-    built.ranked = _ranked(built, pairs, unscored_base=unscored_base)
+    built.ranked = _ranked(built, pairs, unscored_base=built.unscored_base)
+
+
+def _fold(built: Built, answers: dict[str, inbox_folds.Fold]) -> None:
+    """Fold the main list's duplicates (inbox_folds.folds) into Hidden under their cards."""
+    main = {cd["item_ref"] for cd, r in _visible(built) if r.section == "main"}
+    built.folds = inbox_folds.folds(answers, main, inbox_folds.threshold())
+    if built.folds:
+        built.order = inbox_cache.digest((built.order, sorted(built.folds.items())))[:ORDER_CHARS]
+        _rerank(built)
+
+
+def fold(store: Any, auth: Any, who: Any, person: str, built: Built, engine: Any) -> None:
+    """Fold the main list's duplicates with the answers kept, asking Decide about the rest (inbox_folds.find)."""
+    main = [cd for cd, r in _visible(built) if r.section == "main"]
+    planned = inbox_folds.plan(main, {ref for ref, pinned in built.pins.items() if pinned})
+    if not planned:
+        return
+    with store.read() as c:
+        teammates = _teammates(c) if any(cd["lane"] == "mail" for cd in main) else set()
+    asks = [
+        inbox_folds.ask_of(person, cd, winners, same, lambda one: score_input(one, teammates))
+        for cd, winners, same in planned
+    ]
+    _fold(built, inbox_folds.find(store, person, asks, engine, check=fold_check(store, auth, who)))
+
+
+def fold_check(store: Any, auth: Any, who: Any) -> inbox_folds.Check:
+    """The last look a queued fold ask takes before it is sent: the person may still read the item and every option."""
+
+    def check(one: inbox_folds.Ask) -> bool:
+        refs = {one.item_ref, *one.options.values()}
+        with store.read() as c:
+            return readable(c, auth, who, refs) == refs
+
+    return check
 
 
 TEXT_CHARS = inbox_cache.TEXT_CHARS
@@ -893,10 +943,13 @@ def _hidden_by(cd: dict[str, Any]) -> str:
     return "Matched your Hide rules"
 
 
-def _public(c: Any, cd: dict[str, Any], r: rank_.Ranked, pinned: bool) -> dict[str, Any]:
+def _public(c: Any, cd: dict[str, Any], r: rank_.Ranked, pinned: bool, into_title: str = "") -> dict[str, Any]:
     out = {k: v for k, v in cd.items() if not k.startswith("_") and v is not None}
     out.update(section=r.section, score=r.score, pinned=pinned)
-    if r.section == "hidden":
+    if r.section == "hidden" and r.item.folded_into:
+        out["hidden_by"] = _clip("Same as " + (into_title or "a card in your Inbox"), 120)
+        out["folded_into"] = r.item.folded_into
+    elif r.section == "hidden":
         out["hidden_by"] = _hidden_by(cd)
     if cd["lane"] == "tasks":
         out["item_version"] = task_version(c, cd)
@@ -920,7 +973,8 @@ def page(c: Any, built: Built, section: str, cursor: str | None, limit: int, lan
     items: list[dict[str, Any]] = []
     budget = PAGE_BYTES
     for cd, r in shown:
-        item = _public(c, cd, r, built.pins.get(cd["item_ref"], False))
+        into = built.by_ref.get(r.item.folded_into) if r.item.folded_into else None
+        item = _public(c, cd, r, built.pins.get(cd["item_ref"], False), str((into or {}).get("title") or ""))
         budget -= len(json.dumps(item, default=str))
         if budget < 0 and items:
             break
@@ -1113,6 +1167,7 @@ def get_inbox(
         check = still_asked(store, auth, who, me)
         clear = auto_clear(store, auth, who, me, built)
         apply(built, inbox_cache.rank(store, me, rules["rules"], asked, engine, check=check, on_verdict=clear))
+        fold(store, auth, who, me, built, engine)
         with store.read_transaction() as c:
             shown = page(c, built, section, cursor, size, lane)
     # Guard S1 (fail-closed): taint once per distinct shown non-shared mailbox (own personal OR delegated personal).
@@ -1191,6 +1246,7 @@ def _count_cache_key(
         inbox_cache.digest(rules) if rules.strip() else "",
         has_engine,
         inbox_cache.CACHE.version if has_engine else 0,
+        inbox_folds.CACHE.version if has_engine else 0,
         tuple(sorted(modes.items())),
         mail_sig,
         COUNT_SHOWN,
@@ -1233,6 +1289,7 @@ def get_inbox_count(request: Request, deps: Injected) -> dict[str, Any]:
         if engine is not None:
             versions = {ref: str(cd.get("item_version") or "") for ref, cd in built.by_ref.items()}
             apply(built, inbox_cache.rank_cached(me, rules, versions, engine))
+            _fold(built, inbox_folds.cached(me, versions))
         answer: dict[str, Any] = {**counts(built), "mail_status": built.mail_status}
         if key is not None:
             with _COUNT_LOCK:

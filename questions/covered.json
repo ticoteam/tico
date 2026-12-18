@@ -14,6 +14,7 @@
   },
   "thresholds": {
     "same": 0.7,
-    "review": 0.5
+    "review": 0.5,
+    "fold": 0.85
   }
 }

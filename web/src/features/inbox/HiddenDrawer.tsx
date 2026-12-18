@@ -11,8 +11,9 @@ import { nativeHref, pin } from './triage';
 
 const LANE_LABEL = { tasks: 'Task', threads: 'Thread', mail: 'Email' } as const;
 
-/** What the person's Inbox Rules hid: each with why it is here, a 1-click "Show these" rule action, a Pin that keeps
-    this specific item in Main, and a way to open it where it lives. */
+/** What the person's Inbox Rules hid, and the duplicates folded under a card in Main: each with why it is here, a
+    1-click "Show these" rule action (not for a duplicate: no rule hid it), a Pin that keeps this specific item in Main,
+    and a way to open it where it lives. */
 export function HiddenDrawer({
   open,
   onOpenChange,
@@ -64,7 +65,7 @@ export function HiddenDrawer({
                 <Pill>{LANE_LABEL[item.lane]}</Pill>
                 <Pill>{item.hidden_by || 'Filtered by your Inbox Rules'}</Pill>
                 {item.created_at && <Ago at={item.created_at} />}
-                {onTeachShow && (
+                {onTeachShow && !item.folded_into && (
                   <Button
                     variant="quiet"
                     busy={teachingRef === item.item_ref}

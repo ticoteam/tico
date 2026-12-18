@@ -22,6 +22,8 @@ These sit alongside `handoffs.md` and `approvals.md`.
   task when they revise the ask, and work them up to three at a time, finishing each with
   `tico task done <id> -m "<what was done>" --version N`. Your open tasks are how the next turn, or a
   person, picks the work back up after a failure. A one-line question you answer at once needs no task.
+  Before opening a task for something that arrived (a mail, a Slack message, a bill), look for an open one on the same
+  matter (`tico task list --status open --q "<its key words>"`) and add to it instead: one matter, one task.
   Nobody has to sweep for stuck work: when a bot stops early, Tico wakes it again, then its manager
   bot, then a person.
 - **Visuals in replies.** Add a visual (chart, table, diagram, mockup, screenshot, clip or recording)

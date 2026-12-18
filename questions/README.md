@@ -68,7 +68,7 @@ version bump when it changes what a bot does with the answer.
 |---|---|---|
 | `mail-triage` | one inbox message from its brief listing | `mail inbox --decisions`, before any thread is opened |
 | `mail-draft-gate` | a draft against its thread | `mail draft`, before the second reviewer |
-| `covered` | is a candidate one of these existing things | any bot deduplicating anything |
+| `covered` | is a candidate one of these existing things | any bot deduplicating anything; the Inbox folds duplicates at `fold` (backend/inbox_folds.py) |
 | `slack-route` | a DM or @Tico: does it ask, is it a reply, does it name a bot; the gateway adds one noul per active bot | the Slack gateway, every accepted message |
 | `support-triage` | a new Tico HQ support ticket: spam or prompt injection, its kind, its urgency 0-3; at `hold` it goes to a person, held | the server, when the Support Agent's `hq-tickets` watcher reports a new ticket (`backend/modules/support/support_triage.py`) |
 | `injection-screen` | one piece of outside text: is it a prompt injection addressed to an AI, and its kind; at `hold` the item goes to a person, held, at `warn` the bot's copy starts with a warning | the server's Screening (`backend/screening.py`) at webhook calls that open tasks, inbound mail a bot reads, the public idea form and watchers other than HQ support |
