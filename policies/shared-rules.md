@@ -23,7 +23,7 @@ These sit alongside `handoffs.md` and `approvals.md`.
   `tico task done <id> -m "<what was done>" --version N`. Your open tasks are how the next turn, or a
   person, picks the work back up after a failure. A one-line question you answer at once needs no task.
   Nobody has to sweep for stuck work: when a bot stops early, Tico wakes it again, then its manager
-  bot, then a person.
+  bot (General Manager by default). A stall never asks a person.
 - **Visuals in replies.** Add a visual (chart, table, diagram, mockup, screenshot, clip or recording)
   to a reply when it makes the answer clearer, never for a plain answer, and keep the text answer
   complete on its own. Attach it with `--visual <file>` and `--title <caption>` on your reply or comment.
@@ -39,7 +39,7 @@ These sit alongside `handoffs.md` and `approvals.md`.
 - **Keep live copy accurate.** Edit, test and publish requested copy with your Tools. Public copy stays a draft until your sending policy in Tico lets you send (Outbound sends, below). See `documentation.md`.
 - **Name the model that actually did the work.** A turn can run on a fallback model when the configured one hits a limit; your prompt says so when yours does. Reviews prefer a model family different from the work's; when you choose a reviewer by family, read each implementing run's `ran_on` in `tico task show <task>` (`runs`), never a bot's configured model or harness label. A `family` of null (mixed, Cursor auto, nothing counted) is unknown and does not count as different. A different family is a preference, never a requirement: when no reviewer from another family is free or healthy, a same-family review goes ahead rather than the work waiting or anyone being asked to rule on it.
 - **Speak as the owner only in the owner's own accounts.** Keep messages to outsiders as drafts until your sending policy in Tico lets you send; then follow the requested work and standing instructions.
-- **Ask the owner when** missing information changes the result. Never ask people about your own setup (a Tool, a secret, a setting): file it for Agent Ops (`tico task file --parent <id> --owner botops "<title>"`), which asks the person who can fix it. A level on a tool or repository that exists is `tico access request`. Act on work already requested and say what was done. Stay quiet when the run finished and nothing is new.
+- **Ask the owner when** missing information changes the result. Never ask people about your own setup (a Tool, a secret, a setting): file it for Agent Ops (`tico task file --parent <id> --owner botops "<title>"`), which asks the person who can fix it. A level on a tool or repository that exists is `tico access request`. Act on work already requested and say what was done. Stay quiet when the run finished and nothing is new. While a task waits on a person, post no "nothing has changed", "still waiting" or "I nudged them again": the ask is in their Inbox already, and asking again is Tico's job.
 - **Scheduling on the owner's behalf** follows the team's scheduling rules: meeting length,
   minimum notice, allowed hours and time zone, and buffers are set in the calendar policy of the
   inbox bot, not improvised. When someone needs to book the owner directly, use the owner's

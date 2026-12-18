@@ -121,7 +121,7 @@ Nothing closes on its own. A bot that stops with its task not finished is woken 
 ## Task progress
 
 Every minute the never-stuck check asks, for each open task, what is missing, who has it and whether they are
-on it. A bot that stopped early gets 3 tries, then its manager bot, then a person
+on it. A bot that stopped early gets 3 tries, then its manager bot; never a person
 ([When a bot stops early](tasks.md#when-a-bot-stops-early)). A task a timer stage rule catches is Late.
 
 Human messages still wake the bot as before ([details](dev/hub-sql.md#what-woke-each-run-and-what-it-did)).
