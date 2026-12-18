@@ -168,16 +168,38 @@ def short(sha):
     return (sha or "none")[:9]
 
 
-def newer_finished(run, runs, held):
-    """Whether a validation run created after this one has finished: its own run decides the issue, not this one. A run
-    the ceiling stopped (`held`) validated nothing and tells nothing, so it never supersedes this one."""
+def newer_finished(run, runs, validated):
+    """Whether a validation run created after this one has finished and validated something: its own run decides the
+    issue, not this one. A run the ceiling stopped validated nothing and tells nothing, and one that cannot be read is
+    not known to have validated anything, so neither supersedes this one (`validated`, validated_something)."""
     return any(
         other["id"] != run["id"]
         and other.get("status") == "completed"
         and other["created_at"] > run["created_at"]
-        and not held(other)
+        and validated(other)
         for other in runs
     )
+
+
+def validated_something(api):
+    """Whether a finished validation run is known to have validated something, each run once: a green run, or one whose
+    ceiling job let it go ahead. A run whose ceiling job did not succeed ran no part (a hold or a ceiling error), and a
+    run whose jobs GitHub cannot list is unknown: neither may silence an older red run."""
+    seen = {}
+
+    def validated(run):
+        if run.get("conclusion") in GREEN:
+            return True
+        if run["id"] not in seen:
+            try:
+                jobs = api.pages("actions/runs/%d/jobs?per_page=100" % run["id"], key="jobs")
+            except rt.Fail as exc:
+                print("main_red: cannot list run %s's jobs (%s): not a newer result" % (run["id"], exc), file=sys.stderr)
+                jobs = []
+            seen[run["id"]] = any(job.get("name") == "ceiling" and job.get("conclusion") == "success" for job in jobs)
+        return seen[run["id"]]
+
+    return validated
 
 
 def held_by_ceiling(api):
@@ -566,11 +588,11 @@ def render(report):
     return "\n".join(lines) + "\n"
 
 
-def red(api, run, runs, git, root, dry_run, bisecting=False, held=None):
+def red(api, run, runs, git, root, dry_run, bisecting=False, validated=None):
     """A red run: the suspects, and the reviews. With more than BISECT_OVER suspects and only pytest node ids as likely
     breaks, the reviews wait for the bisect job (bisecting=False records that it is needed, and returns needs_bisect).
     The bisect job (bisecting=True) bisects, and reviews only the pull request of the first bad commit."""
-    held = held or held_by_ceiling(api)
+    validated = validated or validated_something(api)
     sha = candidate(run)
     base = baseline(run, runs, git, sha)
     commits, capped = git.range(base, sha)
@@ -637,7 +659,7 @@ def red(api, run, runs, git, root, dry_run, bisecting=False, held=None):
     else:
 
         def superseded():
-            return newer_finished(run, api.validation_runs(), held)
+            return newer_finished(run, api.validation_runs(), validated)
 
         def probe(commit, names):
             return probe_commit(root, git, commit, names)
@@ -705,18 +727,18 @@ def alarm(api, run, root, *, dry_run=False, bisecting=False):
         return {"skipped": "conclusion %s" % run.get("conclusion")}
     if not candidate(run):
         return {"skipped": "the run name names no candidate commit"}
-    held = held_by_ceiling(api)
-    if held(run):
+    if held_by_ceiling(api)(run):
         # ci.yml's ceiling stopped it before any part ran: the train holds until 00:00 UTC. No test failed, so the
         # issue and the pull requests are left as they are.
         return {"skipped": "held: " + rt.CEILING_HOLD}
     runs = api.validation_runs()
-    if newer_finished(run, runs, held):
+    validated = validated_something(api)
+    if newer_finished(run, runs, validated):
         return {"skipped": "a newer validation run has finished; its own run tells the issue"}
     git = Git(root)
     if run["conclusion"] in GREEN:
         return green(api, run, git, root, dry_run)
-    return red(api, run, runs, git, root, dry_run, bisecting, held)
+    return red(api, run, runs, git, root, dry_run, bisecting, validated)
 
 
 @contextlib.contextmanager
