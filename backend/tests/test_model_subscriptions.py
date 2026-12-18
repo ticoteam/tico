@@ -1004,6 +1004,32 @@ def test_try_now_on_a_held_plan_ends_its_hold_for_one_probe_and_keeps_the_window
     post(api, f"model-subscriptions/{sid}/try-now", {})  # nothing held: left as it is
 
 
+def test_a_claude_hold_retries_in_30_minutes_and_shows_the_reset_its_notice_named(api):
+    # A session limit two hours out: Tico still tries again after 30 minutes (login_holds.MAX_HOLD_SECONDS), and the
+    # row shows the plan's own reset, on its 5-hour window as the notice names it.
+    setup(api)
+    company(api)
+    sid = add(api)["id"]
+    login = login_holds.subscription_login(sid)
+    hit = H.now()
+    notice = limit_notice_soon().replace("your limit", "your session limit")
+    reset = login_holds.reset_from_text(notice, hit)
+    with api.app.state.store.transaction() as c:
+        hold = login_holds.record(c, "", login, "claude", hit, reset, error=notice)
+    assert hold["until"] == login_holds._iso(H.parse_ts(hit) + timedelta(seconds=login_holds.MAX_HOLD_SECONDS))
+    assert hold["reset_at"] == login_holds._iso(reset) and hold["reset"]
+    usage = usage_of(api, sid)
+    assert usage["window"] == "5h" and usage["used_pct"] == 100
+    assert H.parse_ts(usage["resets_at"]) == reset == H.parse_ts(usage["quota_hold_until"])
+    # A notice that names no reset is held, and shown, for the 30 minutes as before.
+    with api.app.state.store.transaction() as c:
+        login_holds.clear(c, "", login, "claude")
+        hold = login_holds.record(c, "", login, "claude", hit, None, error="You've hit your usage limit.")
+    assert "reset_at" not in hold
+    usage = usage_of(api, sid)
+    assert usage["resets_at"] == usage["quota_hold_until"] == hold["until"] and usage["window"] is None
+
+
 def listing_statements(api, monkeypatch):
     """GET /api/v2/model-subscriptions after one warm-up read, and the SQL statements that request ran."""
     import contextlib
