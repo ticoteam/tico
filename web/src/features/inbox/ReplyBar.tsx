@@ -9,6 +9,7 @@ import { discardMailDraft, letterQuery, replyMail, senderName, sendMailDraft } f
 import { Button } from '@/kit/Button';
 import { Pill } from '@/kit/Pill';
 import { toast } from '@/kit/Toast';
+import { isTico, TICO_NAME } from '@/lib/actors';
 import { findThreadDraft } from './mailFormat';
 import { commentOnTask, type InboxItem } from './queries';
 import { settleReply, startReply, useReply } from './replies';
@@ -113,7 +114,7 @@ export function useReplyTo(
       },
     };
   }
-  const to = who?.name ?? (item.sender === 'keeper' || item.sender === 'bot:keeper' ? 'Tico' : 'them');
+  const to = who?.name ?? (isTico(item.sender) ? TICO_NAME : 'them');
   if (item.lane === 'threads') {
     const thread = item.thread_id;
     if (!thread) return null;

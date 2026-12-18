@@ -15,6 +15,7 @@ import { Icon } from '@/kit/Icon';
 import { Link } from '@/kit/Link';
 import { Pill } from '@/kit/Pill';
 import { Segmented } from '@/kit/Segmented';
+import { isTico, TICO_NAME } from '@/lib/actors';
 import { Dot } from '@/tico/dot';
 import { receivedLetters, splitQuotedMail } from './mailFormat';
 import type { InboxItem } from './queries';
@@ -26,13 +27,11 @@ const mateHref = (id: string | null | undefined) => {
   return m ? `/team/${encodeURIComponent(m[2]!)}` : null;
 };
 
-const isSystemSender = (id: string | null | undefined) => id === 'keeper' || id === 'bot:keeper';
-
 /** Who it is from: a teammate by their directory name, a chip that opens their view; a mail sender by their From line. */
 function From({ item }: { item: InboxItem }) {
-  const system = item.lane !== 'mail' && isSystemSender(item.sender);
+  const system = item.lane !== 'mail' && isTico(item.sender);
   const actor = useActorIdentity(item.lane === 'mail' || system ? null : item.sender);
-  const name = item.lane === 'mail' ? senderName({ from_header: item.sender }) : system ? 'Tico' : actor?.name ?? item.sender ?? '';
+  const name = item.lane === 'mail' ? senderName({ from_header: item.sender }) : system ? TICO_NAME : actor?.name ?? item.sender ?? '';
   if (!name) return null;
   const face = (
     <>
