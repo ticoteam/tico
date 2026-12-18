@@ -1306,6 +1306,8 @@ pub fn sweep(state_dir: &Path) {
     // A plan exit turn's config homes (model_exit.rs), left by a runner that stopped mid-turn.
     if let Ok(bot) = Folder::open(&state, &state, false) {
         bot.remove(c"model-exit");
+        // A plan's sign-in copied for an `agy usage` read a stopped runner did not finish.
+        bot.remove(AGY_USAGE);
     }
     let Ok(root) = Folder::open(&state, &state.join("subscriptions"), false) else {
         return;
@@ -1321,6 +1323,38 @@ pub fn sweep(state_dir: &Path) {
                 clear_in(&home);
             }
         }
+    }
+}
+
+/// Where `agy usage` reads a plan's usage (crate::agy_usage), in the bot's state: one folder per read.
+const AGY_USAGE: &CStr = c"agy-usage";
+
+/// A HOME of its own for one `agy usage` read: `<bot state>/agy-usage/<id>`, made as a plan's home is (`Folder`: 0700
+/// and the bot user's, never through a link), holding a copy of the plan's sign-in `token` (0600) where agy looks for it
+/// under file token storage, its unified marker too for a unified session. Every folder an earlier read left goes
+/// first: only one read runs at a time.
+pub(crate) fn agy_usage_home(state_dir: &Path, token: &str) -> Result<PathBuf, String> {
+    let state = crate::isolation::bot_state(state_dir);
+    Folder::open(&state, &state, false)?.remove(AGY_USAGE);
+    let home = state
+        .join(OsStr::from_bytes(AGY_USAGE.to_bytes()))
+        .join(uuid::Uuid::new_v4().simple().to_string());
+    let agy = Folder::open(&state, &home.join(".gemini/antigravity-cli"), true)?;
+    let name = |file: &str| c_name(OsStr::new(file.rsplit('/').next().unwrap_or(file)));
+    if agy_is_unified(token) {
+        agy.write(&name(AGY_UNIFIED_TOKEN)?, token)?;
+        agy.write(&name(AGY_UNIFIED_SESSION)?, "")?;
+    } else {
+        agy.write(&name(AGY_TOKEN)?, token)?;
+    }
+    Ok(home)
+}
+
+/// Remove every `agy usage` read's folder (`agy_usage_home`): after each read, and at the runner's start (`sweep`).
+pub(crate) fn remove_agy_usage(state_dir: &Path) {
+    let state = crate::isolation::bot_state(state_dir);
+    if let Ok(bot) = Folder::open(&state, &state, false) {
+        bot.remove(AGY_USAGE);
     }
 }
 
@@ -2365,8 +2399,12 @@ mod tests {
                 std::fs::write(home.join(name), "x").unwrap();
             }
         }
+        let read = bot_state.join("agy-usage/0123/.gemini/antigravity-cli");
+        std::fs::create_dir_all(&read).unwrap();
+        std::fs::write(read.join("antigravity-oauth-token"), "x").unwrap();
         sweep(&state);
         assert!(!routed.exists());
+        assert!(!bot_state.join("agy-usage").exists());
         for home in [root.join("s4/codex"), root.join("s5/codex")] {
             for name in ["auth.json", "auth.tico-0123abcd", ".tico-revision"] {
                 assert!(!home.join(name).exists(), "{name}");

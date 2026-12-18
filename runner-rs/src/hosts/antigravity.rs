@@ -2975,14 +2975,14 @@ impl AntigravityHost {
             }
             // A continuation's 404 is never an unknown model: the model answered earlier in this turn.
             let now = crate::util::epoch_s();
+            let notice = c.stream.notice.take();
             let failure = error
                 .map(|(text, answered)| {
                     step_failure(&text, answered || continued, refused, now, c.scrub)
                 })
                 .or_else(|| {
                     // agy's quota notice in place of an answer: the usage limit, with the reset it names.
-                    let notice = c.stream.notice.take()?;
-                    let reset = reset_at(&notice, now);
+                    let reset = reset_at(&notice?, now);
                     Some(Failure::usage_limit(quota_failure(reset.clone()), reset))
                 });
             break (answer, failure);
@@ -3406,22 +3406,25 @@ impl AntigravityHost {
         let text = acp::chunk(u).filter(|t| t.is_string());
         let (tid, turn) = (Some(tid), Some(turn));
         match u["sessionUpdate"].as_str().unwrap_or_default() {
-            "agent_message_chunk" => {
-                stream.worked = true;
-                if let Some(text) = text.and_then(Value::as_str).filter(|t| quota_notice(t)) {
-                    // Not the model's answer: no reply, the turn's failure instead.
-                    stream.notice = Some(text.trim().to_string());
-                } else if let Some(text) = text.and_then(Value::as_str) {
-                    let moved = acp::new_message(&mut stream.message, u);
-                    let new_message = std::mem::take(&mut stream.new_message) || moved;
-                    if moved {
-                        stream.reply.clear();
+            "agent_message_chunk" => match text.and_then(Value::as_str) {
+                // agy's quota notice is no answer and no work: the turn fails on it (`run`), unless more of the reply
+                // follows, when it was the model's own words.
+                Some(text) if quota_notice(text) => stream.notice = Some(text.to_string()),
+                text => {
+                    stream.worked = true;
+                    let quoted = text.and_then(|_| stream.notice.take());
+                    for text in quoted.as_deref().into_iter().chain(text) {
+                        let moved = acp::new_message(&mut stream.message, u);
+                        let new_message = std::mem::take(&mut stream.new_message) || moved;
+                        if moved {
+                            stream.reply.clear();
+                        }
+                        super::add_piece(&mut stream.reply, new_message, text);
+                        let piece = super::add_piece(&mut stream.streamed, new_message, text);
+                        let _ = inner.tx.send(acp::text_delta(tid, turn, &piece));
                     }
-                    super::add_piece(&mut stream.reply, new_message, text);
-                    let piece = super::add_piece(&mut stream.streamed, new_message, text);
-                    let _ = inner.tx.send(acp::text_delta(tid, turn, &piece));
                 }
-            }
+            },
             "agent_thought_chunk" => {
                 stream.worked = true;
                 if let Some(text) = text {
@@ -5715,12 +5718,26 @@ for line in sys.stdin:
                 .any(|e| e.to_string().contains("Individual quota")),
             "the notice is no answer: {events:?}"
         );
-        // A reply that quotes it is the model's answer.
+        // A reply that quotes it is the model's answer, in one chunk or with the notice in a chunk of its own.
         let quoted = "agy said:\n\u{26a0} Individual quota reached. Resets in 2h.";
-        let (host, _, events) = played(&rig, "quoted", &[chunk(quoted), end], None).await;
+        let (host, _, events) = played(&rig, "quoted", &[chunk(quoted), end.clone()], None).await;
         host.stop().await;
         assert!(
             events.contains(&json!({"kind": "message", "text": quoted, "final": true})),
+            "{events:?}"
+        );
+        let split = [
+            chunk("agy said: "),
+            chunk("\u{26a0} Individual quota reached. Resets in 2h."),
+            chunk(" So wait two hours."),
+            end,
+        ];
+        let (host, _, events) = played(&rig, "split", &split, None).await;
+        host.stop().await;
+        assert!(events.iter().all(|e| e["kind"] != "turn_failed"), "{events:?}");
+        assert!(
+            events.contains(&json!({"kind": "message", "final": true,
+                "text": "agy said: \u{26a0} Individual quota reached. Resets in 2h. So wait two hours."})),
             "{events:?}"
         );
     }

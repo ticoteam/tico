@@ -3,10 +3,12 @@
 //! `agy usage --json` (agy 1.5.22+) says how much of each quota window a Google account has left. It ignores
 //! GEMINI_HOME and `--gemini-dir` and reads its sign-in under `$HOME/.gemini` only, so it never runs on a plan turn's
 //! home: after a plan turn, while the turn still holds its home, the runner copies the plan's active sign-in into a
-//! folder of its own private state (0700, the file 0600), runs `agy usage` there as itself with that folder as HOME and
-//! without any other Google sign-in, and removes the folder whatever happens (`Scratch`; a folder a crash left is
-//! removed before the next read). Only the Gemini models' group counts: it is what Tico's turns spend. A disabled
-//! bucket is unmetered and a reset of 1970 is no reset (Orca's). Each reading is kept as the turn's own rate limits are
+//! folder of its own (`model_subscriptions::agy_usage_home`: made as a plan's home is, 0700, the file 0600), runs
+//! `agy usage` there as the bot user, as every model CLI runs, with that folder as HOME and without any other Google
+//! sign-in, and removes the folder whatever happens (`Scratch`; one a stopped runner left goes at the next start,
+//! `model_subscriptions::sweep`). A read that takes too long is stopped with every process it started before the
+//! folder goes. Only the Gemini models' group counts: it is what Tico's turns spend. A disabled bucket is unmetered
+//! and a reset of 1970 is no reset (Orca's). Each reading is kept as the turn's own rate limits are
 //! (`profiles::remember_weekly`, origin `subscription`), so the next heartbeat gives the plan its real weekly and
 //! 5-hour percents. At most one read runs at a time, each plan's at most every `READ_EVERY`.
 //!
@@ -19,16 +21,12 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
-use crate::model_subscriptions::{
-    agy_is_unified, Delivered, AGY_TOKEN, AGY_UNIFIED_SESSION, AGY_UNIFIED_TOKEN,
-};
+use crate::model_subscriptions::Delivered;
 
 /// How often one plan's usage is read at most.
 pub const READ_EVERY: Duration = Duration::from_secs(10 * 60);
-/// T3 Code's probe timeout.
-const TIMEOUT: Duration = Duration::from_secs(30);
-/// The folder in the runner's state each read's HOME is made in.
-const FOLDER: &str = "agy-usage";
+/// T3 Code's probe timeout (a test's hung fake waits out two seconds).
+const TIMEOUT: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 30 });
 
 /// After a plan turn, while it still holds its homes (before `model_subscriptions::finish`): read the usage of each
 /// Antigravity plan it ran on that is due, in the background. The turn waits for none of it.
@@ -47,9 +45,9 @@ pub fn after_turn(state_dir: &Path, delivered: &[Delivered], attempt_id: &str) {
         if token.trim().is_empty() || !due(&d.id, Instant::now()) {
             continue;
         }
-        let (root, sid, aid) = (state_dir.join(FOLDER), d.id.clone(), attempt_id.to_string());
+        let (state, sid, aid) = (state_dir.to_path_buf(), d.id.clone(), attempt_id.to_string());
         tokio::spawn(async move {
-            for reading in read(&root, &token).await {
+            for reading in read(&state, &token).await {
                 let mut event = reading;
                 event["origin"] = json!("subscription");
                 event["subscription_id"] = json!(sid);
@@ -72,52 +70,30 @@ fn due(sid: &str, now: Instant) -> bool {
     true
 }
 
-/// A read's HOME: removed, with the sign-in copied into it, when it goes out of scope.
-struct Scratch(PathBuf);
+/// A read's HOME (`model_subscriptions::agy_usage_home`), the sign-in copy in it: removed when this goes.
+struct Scratch {
+    state: PathBuf,
+    home: PathBuf,
+}
+
+impl Scratch {
+    fn new(state: &Path, token: &str) -> Result<Scratch, String> {
+        let home = crate::model_subscriptions::agy_usage_home(state, token)?;
+        Ok(Scratch {
+            state: state.to_path_buf(),
+            home,
+        })
+    }
+}
 
 impl Drop for Scratch {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        crate::model_subscriptions::remove_agy_usage(&self.state);
     }
-}
-
-/// Make a read's HOME under `root` holding `token` where `agy` looks for it under file token storage. Every folder a
-/// read before left (a crash) goes first: only one read runs at a time.
-fn scratch(root: &Path, token: &str) -> std::io::Result<Scratch> {
-    use std::io::Write;
-    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
-    let _ = std::fs::remove_dir_all(root);
-    let home = root.join(uuid::Uuid::new_v4().simple().to_string());
-    let made = Scratch(home.clone());
-    let agy = home.join(".gemini");
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(agy.join("antigravity-cli"))?;
-    let unified = agy_is_unified(token);
-    let file = agy.join(if unified {
-        AGY_UNIFIED_TOKEN
-    } else {
-        AGY_TOKEN
-    });
-    let mut f = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(file)?;
-    f.write_all(token.as_bytes())?;
-    if unified {
-        std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(agy.join(AGY_UNIFIED_SESSION))?;
-    }
-    Ok(made)
 }
 
 /// Run `agy usage --json` on a copy of `token` and return its readings (`readings`); none when it cannot be read.
-async fn read(root: &Path, token: &str) -> Vec<Value> {
+async fn read(state: &Path, token: &str) -> Vec<Value> {
     static ONE: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
     let _one = ONE.get_or_init(Default::default).lock().await;
     // A test's plan turn never runs the computer's own agy.
@@ -129,44 +105,67 @@ async fn read(root: &Path, token: &str) -> Vec<Value> {
     else {
         return vec![];
     };
-    let home = match scratch(root, token) {
-        Ok(home) => home,
-        Err(_) => {
-            crate::util::log("Antigravity plan usage: could not make the folder to read it in");
-            return vec![];
-        }
+    let Ok(scratch) = Scratch::new(state, token) else {
+        crate::util::log("Antigravity plan usage: could not make the folder to read it in");
+        return vec![];
     };
     let process: crate::env::Env = std::env::vars().collect();
-    let env = usage_env(&process, &home.0);
-    let mut cmd = tokio::process::Command::new(exe);
-    cmd.arg("--log-file")
-        .arg(home.0.join("usage.log"))
-        .args(["usage", "--json"])
-        .env_clear()
-        .envs(&env)
-        .current_dir(&home.0)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .kill_on_drop(true);
-    let out = tokio::time::timeout(TIMEOUT, cmd.output()).await;
-    drop(home);
-    match out {
-        Ok(Ok(out)) => {
-            let found = readings(&String::from_utf8_lossy(&out.stdout));
+    let env = usage_env(&process, &scratch.home);
+    let stdout = run(exe, &scratch.home, &env).await;
+    drop(scratch);
+    match stdout {
+        Ok(out) => {
+            let found = readings(&out);
             if found.is_empty() {
                 // Signed out, too old for `usage`, or no Gemini quota: what it printed stays unsaid.
                 crate::util::log("Antigravity plan usage: agy gave no usage reading");
             }
             found
         }
-        Ok(Err(_)) => {
-            crate::util::log("Antigravity plan usage: could not run agy");
+        Err(why) => {
+            crate::util::log(&format!("Antigravity plan usage: {why}"));
             vec![]
         }
+    }
+}
+
+/// `agy --log-file <home>/usage.log usage --json` in `home`, as the bot user, in a process group of its own: what it
+/// printed, once it has exited. One that takes longer than `TIMEOUT` is stopped with everything it started.
+async fn run(exe: PathBuf, home: &Path, env: &crate::env::Env) -> Result<String, &'static str> {
+    use tokio::io::AsyncReadExt;
+    let mut cmd = crate::isolation::command(exe);
+    cmd.arg("--log-file")
+        .arg(home.join("usage.log"))
+        .args(["usage", "--json"])
+        .env_clear()
+        .envs(env)
+        .current_dir(home)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .process_group(0)
+        .kill_on_drop(true);
+    let mut child = cmd.spawn().map_err(|_| "could not run agy")?;
+    let pid = child.id();
+    let mut stdout = child.stdout.take();
+    let finished = tokio::time::timeout(TIMEOUT, async {
+        let mut out = vec![];
+        if let Some(pipe) = stdout.as_mut() {
+            let _ = pipe.take(1 << 20).read_to_end(&mut out).await;
+        }
+        let _ = child.wait().await;
+        out
+    })
+    .await;
+    match finished {
+        Ok(out) => Ok(String::from_utf8_lossy(&out).into_owned()),
         Err(_) => {
-            crate::util::log("Antigravity plan usage: agy took too long");
-            vec![]
+            if let Some(pid) = pid {
+                // SAFETY: kill on the process group this read started (`process_group(0)`).
+                unsafe { libc::kill(-(pid as i32), libc::SIGKILL) };
+            }
+            let _ = child.wait().await;
+            Err("agy took too long")
         }
     }
 }
@@ -308,43 +307,84 @@ mod tests {
 
     #[test]
     fn the_read_home_holds_a_private_copy_of_the_sign_in_and_goes_with_it() {
+        use crate::model_subscriptions::{AGY_TOKEN, AGY_UNIFIED_SESSION, AGY_UNIFIED_TOKEN};
         use std::os::unix::fs::PermissionsExt;
-        let root =
+        let state =
             std::env::temp_dir().join(format!("agy-usage-test-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&state).unwrap();
+        let reads = crate::isolation::bot_state(&state).join("agy-usage");
         // A folder an earlier read left behind is removed before the next.
-        std::fs::create_dir_all(root.join("left-behind/.gemini")).unwrap();
+        std::fs::create_dir_all(reads.join("left-behind/.gemini")).unwrap();
         let legacy = r#"{"token":"secret-legacy"}"#;
-        let home = scratch(&root, legacy).unwrap();
-        assert!(!root.join("left-behind").exists());
-        let file = home.0.join(".gemini").join(AGY_TOKEN);
+        let scratch = Scratch::new(&state, legacy).unwrap();
+        assert!(!reads.join("left-behind").exists());
+        assert!(scratch.home.starts_with(&reads));
+        let file = scratch.home.join(".gemini").join(AGY_TOKEN);
         assert_eq!(std::fs::read_to_string(&file).unwrap(), legacy);
         assert_eq!(
             std::fs::metadata(&file).unwrap().permissions().mode() & 0o777,
             0o600
         );
-        let dir = home.0.join(".gemini/antigravity-cli");
+        let dir = scratch.home.join(".gemini/antigravity-cli");
         assert_eq!(
             std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777,
             0o700
         );
-        assert!(!home.0.join(".gemini").join(AGY_UNIFIED_SESSION).exists());
-        let made = home.0.clone();
-        drop(home);
-        assert!(!made.exists());
+        assert!(!scratch.home.join(".gemini").join(AGY_UNIFIED_SESSION).exists());
+        drop(scratch);
+        assert!(!reads.exists());
 
         let unified = r#"{"unified":true,"token":"secret-unified"}"#;
-        let home = scratch(&root, unified).unwrap();
-        let agy = home.0.join(".gemini");
+        let scratch = Scratch::new(&state, unified).unwrap();
+        let agy = scratch.home.join(".gemini");
         assert_eq!(
             std::fs::read_to_string(agy.join(AGY_UNIFIED_TOKEN)).unwrap(),
             unified
         );
         assert!(agy.join(AGY_UNIFIED_SESSION).is_file());
         assert!(!agy.join(AGY_TOKEN).exists());
-        let made = home.0.clone();
-        drop(home);
-        assert!(!made.exists());
-        let _ = std::fs::remove_dir_all(&root);
+        drop(scratch);
+        assert!(!reads.exists());
+        let _ = std::fs::remove_dir_all(&state);
+    }
+
+    #[tokio::test]
+    async fn a_read_that_takes_too_long_is_stopped_with_what_it_started() {
+        // `agy` that starts a child and hangs: both are stopped, and the read says so.
+        let dir = std::env::temp_dir().join(format!("agy-usage-slow-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let fake = dir.join("agy");
+        let marker = dir.join("child.pid");
+        std::fs::write(
+            &fake,
+            format!("#!/bin/sh\nsleep 600 &\necho $! > {}\nsleep 600\n", marker.display()),
+        )
+        .unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let env: crate::env::Env = [("PATH".to_string(), "/usr/bin:/bin".to_string())].into();
+        assert_eq!(run(fake, &dir, &env).await, Err("agy took too long"));
+        let child: i32 = std::fs::read_to_string(&marker)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        let gone = || {
+            // SAFETY: signal 0 only asks whether the process is there; a zombie waiting for init is gone too.
+            unsafe { libc::kill(child, 0) } != 0
+                || std::fs::read_to_string(format!("/proc/{child}/stat"))
+                    .is_ok_and(|s| s.contains(") Z "))
+        };
+        let mut stopped = false;
+        for _ in 0..100 {
+            if gone() {
+                stopped = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(stopped, "the child agy started is stopped too");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
