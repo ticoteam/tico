@@ -441,3 +441,71 @@ def test_an_update_waiting_for_a_warm_session_does_not_hold_the_queue_or_count_a
         c.execute("UPDATE jobs SET state='completed' WHERE bot_id=? AND held=1", (second,))  # the second is not out
         assert updates.dispatch(c, MORNING) is None  # let go just now: it is out, and inside its pickup limit
         assert c.execute("SELECT state FROM update_queue WHERE bot=?", (first,)).fetchone()[0] == "sent"
+
+
+@pytest.mark.parametrize("redo", [False, True])
+def test_an_update_posted_after_midnight_settles_only_a_scheduled_request(api, redo):
+    store = api.app.state.store
+    with store.transaction() as c:
+        ops = bot_id(c, "ops")
+        day, following = "2026-09-29", "2026-09-30"
+        updates.requeue(c, ops, day, 1, None, redo=int(redo))
+        updates.send_request(c, updates.queue_row(c, ops, day))
+        outgoing = updates.queue_row(c, ops, day)
+        c.execute("UPDATE jobs SET state='completed' WHERE message_id=?", (outgoing["message_id"],))
+        updates.post(c, ops, "- Sent the invoices", day=following)
+
+        assert not updates.settle_sent(c, outgoing)
+        assert updates.queue_row(c, ops, day)["state"] == ("queued" if redo else "posted")
+
+
+def test_onboarding_keeps_an_update_waiting_and_names_the_miss(api):
+    from backend import statuses
+
+    with api.app.state.store.transaction() as c:
+        ops = bot_id(c, "ops")
+        day = updates.today(MORNING)
+        c.execute("UPDATE bot_config SET onboarding_state=? WHERE bot=?", (statuses.NEEDS_SETUP, ops))
+        updates.requeue(c, ops, day, 1, None)
+
+        assert updates.dispatch(c, MORNING, build=False) is None
+        queued = updates.queue_row(c, ops, day)
+        assert queued["state"] == "queued" and queued["message_id"] is None
+
+        next_morning = datetime(2026, 9, 30, 13, 0, tzinfo=timezone.utc)
+        assert updates.dispatch(c, next_morning) != ops
+        missed = updates.queue_row(c, ops, day)
+        assert missed["state"] == "missed"
+        assert "onboarding" in missed["reason"]
+
+        c.execute("UPDATE bot_config SET onboarding_state=NULL WHERE bot=?", (ops,))
+        c.execute("UPDATE update_queue SET state='skipped' WHERE bot<>?", (ops,))
+        assert updates.dispatch(c, next_morning) == ops
+        assert updates.queue_row(c, ops, updates.today(next_morning))["state"] == "sent"
+
+
+def test_an_expired_queue_row_does_not_block_the_next_cycle(api):
+    with api.app.state.store.transaction() as c:
+        ops = bot_id(c, "ops")
+        c.execute("UPDATE bots SET state='paused' WHERE id<>?", (ops,))
+        updates.requeue(c, ops, "2026-09-28", 1, None)
+
+        assert updates.dispatch(c, MORNING) == ops
+        assert updates.queue_row(c, ops, "2026-09-28")["state"] == "missed"
+        assert updates.queue_row(c, ops, updates.today(MORNING))["state"] == "sent"
+
+
+def test_a_late_post_also_settles_an_expired_retry(api):
+    with api.app.state.store.transaction() as c:
+        ops = bot_id(c, "ops")
+        day, following = "2026-09-28", updates.today(MORNING)
+        updates.requeue(c, ops, day, 1, None)
+        updates.send_request(c, updates.queue_row(c, ops, day))
+        outgoing = updates.queue_row(c, ops, day)
+        c.execute("UPDATE jobs SET state='completed' WHERE message_id=?", (outgoing["message_id"],))
+        assert not updates.settle_sent(c, outgoing)
+        assert updates.queue_row(c, ops, day)["state"] == "queued"
+        updates.post(c, ops, "- Sent the invoices", day=following)
+
+        assert updates.dispatch(c, MORNING, build=False) is None
+        assert updates.queue_row(c, ops, day)["state"] == "posted"
