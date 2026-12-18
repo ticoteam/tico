@@ -1168,8 +1168,9 @@ def _company_where_only_a_group_reads(c):
     X.no_sign_in(c, "human:bo")
 
 
+@pytest.mark.parametrize("paused", [False, True], ids=["its-bot-runs", "no-bot-can-run"])
 def test_a_private_task_no_person_can_read_goes_to_no_one_and_health_counts_it_without_naming_it(
-    c, general, time_machine
+    c, general, time_machine, paused
 ):
     """A bot asked for it, a bot has it, and no person who can act reads it (the bots' person, Bo, cannot sign in).
     When the Quiet floor finds it it nudges its bot and stays with it: nobody is made a reader, it is in nobody's Needs you, and the
@@ -1186,10 +1187,16 @@ def test_a_private_task_no_person_can_read_goes_to_no_one_and_health_counts_it_w
     task_id = made["id"]
     assert H.task_readers(H.task(c, task_id)) == [BUILDER] and not NS._reads(c, ANA, E.task(c, task_id))
     X.ran(c, task_id, BUILDER)
-    assert step(days=3) == {"flagged": 1}  # quiet for three days: its own bot is nudged, no person reads it
+    if paused:  # no bot can run it either: nobody is woken, and Health still holds it
+        c.execute("UPDATE bots SET state='paused' WHERE id IN ('builder', 'manager')")
+    assert step(days=3) == ({} if paused else {"flagged": 1})  # quiet three days: its own bot is nudged, no person
     assert _asked(c, task_id) == []
     held = c.execute("SELECT COUNT(*) FROM events WHERE action=? AND target=?", (NS.QUIET_UNREACHABLE, task_id))
     assert held.fetchone()[0] == 1
+    if paused:
+        assert _queued(c, task_id) == [] and step(days=30) == {}
+        assert getattr(NS.rules_hold(c)[0], "held", False)
+        return
     assert H.task_readers(H.task(c, task_id)) == [BUILDER] and X.wakes(c, task_id, MANAGER) == []
     assert all(n.get("task_id") != task_id for n in W.needs(c, ANA))  # its title is in nobody's list
     assert _states(c, task_id)[0] == ("bot", BUILDER)  # it stays with its bot

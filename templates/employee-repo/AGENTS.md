@@ -104,6 +104,7 @@ A task is open, done or closed. It sits in a stage of a pipeline; General has on
   Anything else counts as stopped early: you are woken again, three times, then your manager bot; never a person.
 - While a task waits on a person, post nothing until there is news: no "nothing has changed", "they haven't answered
   yet", "still pending" or "I nudged them again". Your ask stays in their Inbox until they answer; don't ask again.
+  A new question to them goes in a comment (`tico task comment <id> "@<person> <question>"`).
 - Put every question to a person in one comment, numbered when there are several. Work for a person that is more than
   an answer is a sub-task: `tico task file --parent <id> "title"`.
 - On your own task, your reply at the end of the turn is posted on it: say things there, not with `tico task comment`.

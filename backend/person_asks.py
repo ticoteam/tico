@@ -269,7 +269,8 @@ def open_on_task(conn: "sqlite3.Connection", task_id: str) -> bool:
 
 
 def open_asked(conn: "sqlite3.Connection", task_id: str) -> set[str]:
-    """The people a comment on the task's chat asks (`mention`) that still waits on them (`open_on_task`)."""
+    """The people a comment on the task's chat asks (`mention`) that still waits on them: none of theirs since, and
+    they can still act on it (`_waits_on`)."""
     people: Any = conn.execute(
         "SELECT DISTINCT json_extract(m.refs, '$.' || ?) FROM tasks t JOIN messages m "
         "ON m.conversation_id = t.conversation_id WHERE t.id=? AND t.status='open' "
