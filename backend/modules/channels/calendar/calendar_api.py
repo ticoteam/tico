@@ -86,6 +86,7 @@ LIST_MAX = 500
 BOT_HOSTS = 10  # host Google calendars read for one bot's tagged events
 FREE_SLOTS = 50
 ZONE_SECONDS = 3600
+ZONE_BUDGET = 3.0  # Google's share of one read for the time zones of the people in it, all together
 WORK_STARTS, WORK_ENDS, WORK_DAYS = "08:00", "18:00", "mon,tue,wed,thu,fri"
 DAY_NAMES = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 NO_LINKS: Row = {"thread": None, "meeting": None, "task": None, "automation": None, "attempt": None}
@@ -434,12 +435,51 @@ def _google_zone(c: Any, address: str) -> str | None:
     return zone
 
 
-def _settings_of(c: Any, cal: Row) -> Row:
-    """time_zone and working hours of a person (their own or the defaults); a bot works every hour of every day."""
+def _settings_of(c: Any, cal: Row, live: bool = True) -> Row:
+    """time_zone and working hours of a person (their own or the defaults); a bot works every hour of every day.
+    With `live` false no Google call is made (`effective_zone`)."""
     if cal["type"] != "human":
         zone = _map(cal.get("row")).get("time_zone") or "UTC"
         return {"time_zone": zone, "work_starts": None, "work_ends": None, "work_days": None}
-    return work_settings(_map(cal.get("row")), effective_zone(c, cal))
+    return work_settings(_map(cal.get("row")), effective_zone(c, cal, live))
+
+
+def _google_zones(store: Any, addresses: list[str]) -> dict[str, str | None]:
+    """`_google_zone` of each address, GOOGLE_WORKERS at a time on their own read connections. What is not back within
+    ZONE_BUDGET is left out of the answer and still lands in the hour's cache for the next read."""
+    wanted = list(dict.fromkeys(addresses))
+    if not wanted:
+        return {}
+
+    def one(address: str) -> str | None:
+        with store.read() as c:
+            return _google_zone(c, address)
+
+    pool = ThreadPoolExecutor(max_workers=min(GOOGLE_WORKERS, len(wanted)), thread_name_prefix="calendar-zone")
+    futures = {pool.submit(one, address): address for address in wanted}
+    done, _pending = wait(futures, timeout=ZONE_BUDGET)
+    pool.shutdown(wait=False)
+    return {futures[f]: f.result() for f in done if f.exception() is None}
+
+
+def _views(c: Any, auth: Any, who: Any, caller: Row, cals: list[Row]) -> tuple[list[Row], list[tuple[Row, str]]]:
+    """`_view` of each calendar with no Google call, and the (view, address) of each person whose zone is their
+    Google calendar's and not held: `_fill_zones` sets those once the read is over."""
+    views: list[Row] = []
+    late: list[tuple[Row, str]] = []
+    for cal in cals:
+        view = _view(c, auth, who, caller, cal, live=False)
+        if cal["type"] == "human" and effective_zone(c, cal, live=False) is None:
+            late.append((view, cal["email"]))
+        views.append(view)
+    return views, late
+
+
+def _fill_zones(store: Any, late: list[tuple[Row, str]]) -> None:
+    """Google's zone for each view `_views` left late, read together; one Google does not answer in time stays UTC."""
+    zones = _google_zones(store, [address for _view_row, address in late])
+    for view, address in late:
+        view["time_zone"] = zones.get(address) or "UTC"
 
 
 def effective_zone(c: Any, cal: Row, live: bool = True) -> str | None:
@@ -479,12 +519,12 @@ def working_at(human: Row, at: datetime, zone: str | None = None) -> bool:
     return bool(_working(work_settings(human, zone), at, at + timedelta(seconds=1)))
 
 
-def _view(c: Any, auth: Any, who: Any, caller: Row, cal: Row) -> Row:
+def _view(c: Any, auth: Any, who: Any, caller: Row, cal: Row, live: bool = True) -> Row:
     out = {**_obj(cal), "home": cal["home"]}
     if cal["type"] == "google":
         out |= {"time_zone": None, "work_starts": None, "work_ends": None, "work_days": None}
     else:
-        out |= _settings_of(c, cal)
+        out |= _settings_of(c, cal, live)
     out["can_write"] = _write_refusal(c, auth, who, caller, cal) is None
     out["can_set_hours"] = cal["type"] == "human" and _may_set_hours(auth, who, cal["id"])
     return out
@@ -971,15 +1011,17 @@ def _gather(
         errors += google_errors
         found += [o for o in google if o.get("kind") in kinds]
         occurrences = _decorate(c, auth, who, caller, found)
+        views, late = _views(c, auth, who, caller, cals)
         answer: Row = {
             "from": _z(start),
             "to": _z(end),
-            "calendars": [_view(c, auth, who, caller, cal) for cal in cals],
+            "calendars": views,
             "occurrences": _sorted(occurrences),
             "errors": errors,
         }
         if month_counts is not None:
             answer["month_counts"] = month_counts
+    _fill_zones(store, late)
     _taint_personal_calendar(store, who, personal_refs)
     return answer
 
@@ -2125,11 +2167,15 @@ def calendar_list(request: Request, deps: Injected, q: str = "") -> Row:
         caller = _caller(c, who)
         viewer = _viewer_google(c, caller)
         out: list[Row] = []
+        late: list[tuple[Row, str]] = []
 
         def add(cal: Row, kind: str, *more: object) -> None:
             words = " ".join(str(w or "") for w in (cal["name"], cal["id"], *more)).lower()
             if len(out) < LIST_MAX and (not needle or needle in words):
-                out.append({**_view(c, auth, who, caller, cal), "kind": kind})
+                views, slow = _views(c, auth, who, caller, [cal])
+                late.extend(slow)
+                views[0]["kind"] = kind  # in place: `late` holds this same view
+                out.append(views[0])
 
         roster = groups._roster(c)  # pyright: ignore[reportPrivateUsage]
         for person in cast("list[Row]", people_mod.visible_people(roster)):
@@ -2183,6 +2229,8 @@ def calendar_list(request: Request, deps: Injected, q: str = "") -> Row:
 
             if visibility.mailbox_is_personal(c, viewer):
                 personal_refs = ["google:" + viewer]
+    # A person's Google time zone is read after the read, all of them together, not one Google call after another.
+    _fill_zones(store, late)
     # Guard S1 + Blocker 3: returning personal Google calendar names/IDs during an Assistant turn taints the conversation.
     _taint_personal_calendar(store, who, personal_refs)
     return {"calendars": out, "errors": errors}
