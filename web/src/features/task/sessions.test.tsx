@@ -9,7 +9,7 @@ import { CardsContext } from '@/kit/Popover';
 // eslint-disable-next-line no-restricted-imports -- the test hands the page stream frames, as the shell's startLive does
 import { dispatch, installPatchers } from '@/live/patch';
 import { sessionRunQuery, type TaskData } from './queries';
-import { Sessions, SessionRun, snapshotRun, useTaskLive, useTaskReadMark, useThreadRead } from './sessions';
+import { Sessions, SessionRun, sessionsAfter, snapshotRun, useTaskLive, useTaskReadMark, useThreadRead } from './sessions';
 
 /* The Sessions list on a task's Details, the read mark it counts new from, and an agent's run over its session box. */
 
@@ -132,7 +132,7 @@ describe('Sessions', () => {
     expect(screen.queryByRole('region', { name: 'Sessions' })).toBeNull();
   });
 
-  it('reads the task’s sessions again once per burst of its thread’s messages and runs, from the task page on any of its tabs', async () => {
+  it('keeps the task’s sessions current from its thread’s messages, reading the task again only for what only the server says', async () => {
     const detail = keys.tasks.detail('t1');
     queryClient.setQueryData(detail, t);
     // the task page open on a document: no Details, no Sessions list
@@ -141,13 +141,30 @@ describe('Sessions', () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     try {
       const spy = vi.spyOn(queryClient, 'invalidateQueries');
+      const reads = () => spy.mock.calls.filter(([f]) => JSON.stringify(f?.queryKey) === JSON.stringify(detail) && f?.refetchType !== 'none');
       act(() => {
-        dispatch('messages', [{ id: 'm20', conversation_id: 'c7', message: { id: 'm20', seq: 20, thread_id: 'c7', session_agent_id: 'bot:q3', body: 'x' } }]);
-        dispatch('runs', [{ run_id: 'a1', conversation_id: 'c7', bot_id: 'q3', state: 'running' }]);
+        // a listed agent's own message, a plain comment, and a listed agent's run: all in place
+        dispatch('messages', [{ id: 'm20', conversation_id: 'c7', message: { id: 'm20', seq: 20, thread_id: 'c7', session_agent_id: 'bot:r2', body: 'x' } }]);
+        dispatch('messages', [{ id: 'm21', conversation_id: 'c7', message: { id: 'm21', seq: 21, thread_id: 'c7', body: 'y' } }]);
+        dispatch('runs', [{ run_id: 'a1', conversation_id: 'c7', bot_id: 'r2', state: 'running' }]);
+        // another thread's message moves nothing here
+        dispatch('messages', [{ id: 'm5', conversation_id: 'c9', message: { id: 'm5', seq: 5, thread_id: 'c9', session_agent_id: 'bot:a1', body: 'z' } }]);
       });
-      act(() => dispatch('messages', [{ id: 'm21', conversation_id: 'c7', message: { id: 'm21', seq: 21, thread_id: 'c7', body: 'y' } }]));
-      const reads = () => spy.mock.calls.filter(([f]) => JSON.stringify(f?.queryKey) === JSON.stringify(detail));
+      expect(queryClient.getQueryData<TaskData>(detail)?.sessions).toEqual([
+        { agent: 'bot:a1', last_seq: 4 },
+        { agent: 'bot:r2', last_seq: 20 },
+      ]);
+      act(() => {
+        vi.advanceTimersByTime(5000);
+      });
       expect(reads()).toHaveLength(0);
+      // an agent the read does not list, and an @mention in the same frame: one read
+      act(() =>
+        dispatch('messages', [
+          { id: 'm22', conversation_id: 'c7', message: { id: 'm22', seq: 22, thread_id: 'c7', session_agent_id: 'bot:q3', body: 'x' } },
+          { id: 'm23', conversation_id: 'c7', message: { id: 'm23', seq: 23, thread_id: 'c7', body: '@Quill look' } },
+        ]),
+      );
       act(() => {
         vi.advanceTimersByTime(1000);
       });
@@ -157,7 +174,7 @@ describe('Sessions', () => {
     }
   });
 
-  it('resets debounce timer and seen run counts when switching tasks without unmounting', async () => {
+  it('listens to the task open now when switching tasks without unmounting, its run counts started again', async () => {
     const t2 = { ...t, id: 't2', conversation_id: 'c20' } as unknown as TaskData;
     const detail1 = keys.tasks.detail('t1');
     const detail2 = keys.tasks.detail('t2');
@@ -180,34 +197,74 @@ describe('Sessions', () => {
     try {
       const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
       const removeSpy = vi.spyOn(queryClient, 'removeQueries');
+      const reads = (key: readonly unknown[]) =>
+        invalidateSpy.mock.calls.filter(([f]) => JSON.stringify(f?.queryKey) === JSON.stringify(key) && f?.refetchType !== 'none');
 
-      // Activity on Task 1 starts debounce timer and records seen['bot:r2'] = 1
+      // a run on Task 1 records seen['bot:r2'] = 1
       act(() => {
         dispatch('runs', [{ run_id: 'r-t1', conversation_id: 'c7', bot_id: 'r2', state: 'running' }]);
       });
-      // Switch to Task 2 BEFORE Task 1's 1000ms debounce timer fires
       fireEvent.click(screen.getByRole('button', { name: 'Switch task' }));
       invalidateSpy.mockClear();
       removeSpy.mockClear();
 
-      // Advance 1000ms: Task 1's cancelled timer must NOT fire
+      // Task 1's thread is no longer listened to
       act(() => {
+        dispatch('runs', [{ run_id: 'r-t1b', conversation_id: 'c7', bot_id: 'q3', state: 'running' }]);
         vi.advanceTimersByTime(1000);
       });
-      expect(invalidateSpy.mock.calls.filter(([f]) => JSON.stringify(f?.queryKey) === JSON.stringify(detail1))).toHaveLength(0);
+      expect(reads(detail1)).toHaveLength(0);
 
-      // Activity on Task 2 with the same agent count (1) must invalidate BOTH Task 2 detail and Task 2's sessionRunQuery
+      // the same agent count (1) on Task 2 reads its run again; an agent Task 2 does not list reads Task 2 again
       act(() => {
         dispatch('runs', [{ run_id: 'r-t2', conversation_id: 'c20', bot_id: 'r2', state: 'running' }]);
       });
       expect(removeSpy.mock.calls.some(([f]) => JSON.stringify(f?.queryKey) === JSON.stringify(sessionRunQuery('t2', 'bot:r2').queryKey))).toBe(true);
+      expect(reads(detail2)).toHaveLength(0);
       act(() => {
+        dispatch('runs', [{ run_id: 'r-t2b', conversation_id: 'c20', bot_id: 'q3', state: 'running' }]);
         vi.advanceTimersByTime(1000);
       });
-      expect(invalidateSpy.mock.calls.filter(([f]) => JSON.stringify(f?.queryKey) === JSON.stringify(detail2))).toHaveLength(1);
+      expect(reads(detail2)).toHaveLength(1);
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe('a task’s sessions from a frame of its thread’s messages', () => {
+  const rows = t.sessions;
+  const msg = (id: string, m: Record<string, unknown>, e: Record<string, unknown> = {}) => ({ id, conversation_id: 'c7', ...e, message: { id, thread_id: 'c7', body: 'x', ...m } });
+
+  it('moves a listed agent’s newest message in place, never back', () => {
+    expect(sessionsAfter(rows, 'c7', [msg('m1', { seq: 30, session_agent_id: 'bot:a1' }), msg('m2', { seq: 3, session_agent_id: 'bot:r2' })])).toEqual({
+      sessions: [
+        { agent: 'bot:a1', last_seq: 30 },
+        { agent: 'bot:r2', last_seq: 9 },
+      ],
+      unknown: false,
+    });
+  });
+
+  it('holds the same rows for a plain comment, an edit, another thread or a chat goal', () => {
+    const out = sessionsAfter(rows, 'c7', [
+      msg('m1', { seq: 31 }),
+      msg('m2', { seq: 4, session_agent_id: 'bot:a1', revision: 2 }),
+      { id: 'm3', conversation_id: 'c8', message: { id: 'm3', thread_id: 'c8', seq: 1, session_agent_id: 'bot:q3' } },
+      { conversation_id: 'c7', goal_id: 'g1' },
+    ]);
+    expect(out.sessions).toBe(rows);
+    expect(out.unknown).toBe(false);
+  });
+
+  it('leaves to the server an agent it does not list, an @mention, a reply and a message taken back', () => {
+    for (const e of [
+      msg('m1', { seq: 31, session_agent_id: 'bot:q3' }),
+      msg('m2', { seq: 32, body: 'ask @Rowan' }),
+      msg('m3', { seq: 33, in_reply_to: 'm1' }),
+      { id: 'm4', conversation_id: 'c7', deleted: true },
+    ])
+      expect(sessionsAfter(rows, 'c7', [e]).unknown).toBe(true);
   });
 });
 

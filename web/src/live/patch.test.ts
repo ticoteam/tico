@@ -248,6 +248,37 @@ describe('tasks', () => {
     expect(queryClient.getQueryState(parent)?.isInvalidated).toBe(true);
   });
 
+  it('read an open task again when another task is gone from the reader, after its read out, never aborting it', async () => {
+    const detail = ['tasks', 'detail', 't1'];
+    const signals: AbortSignal[] = [];
+    const reads: (() => void)[] = [];
+    queryClient.setQueryData(detail, task('t1', { version: 1 }));
+    const seen = new QueryObserver(queryClient, {
+      queryKey: detail,
+      queryFn: ({ signal }) => {
+        signals.push(signal);
+        return new Promise((done) => reads.push(() => done(task('t1', { version: 2 }))));
+      },
+      staleTime: Infinity,
+    });
+    const stop = seen.subscribe(() => {});
+    try {
+      FakeEventSource.last.feed(taskFrame(901, task('t1', { version: 2, title: 'First' })));
+      flushFrame();
+      expect(reads).toHaveLength(1);
+      FakeEventSource.last.feed(frame(null, 'tasks', { task_id: 't9', gone: true }));
+      FakeEventSource.last.feed(frame(null, 'tasks', { task_id: 't8', gone: true }));
+      flushFrame();
+      expect(signals[0]?.aborted).toBe(false);
+      await act(async () => reads[0]!());
+      await act(() => vi.advanceTimersByTimeAsync(1000));
+      await vi.waitFor(() => expect(reads).toHaveLength(2));
+      await act(async () => reads[1]!());
+    } finally {
+      stop();
+    }
+  });
+
   it('read a case again when its key date changes: the stream row leaves out its matter @live', () => {
     const detail = ['tasks', 'detail', 't1'];
     queryClient.setQueryData(detail, { ...task('t1'), matter: { dates: [{ id: 'd1', done_at: null }] } });
@@ -354,6 +385,24 @@ describe('tasks', () => {
     expect(list?.tasks[2]).toBe(c);
     expect((list?.tasks[1] as { status_line?: string }).status_line).toBe('working');
     expect(queryClient.getQueryState(open)?.isInvalidated).toBe(false);
+  });
+
+  it('put a task’s links in place on its list row and its open read, and read neither again: a PR’s checks read rewrites them all day', () => {
+    const detail = ['tasks', 'detail', 't2'];
+    const links = [{ id: 'l1', kind: 'pr', url: 'https://example.com/pr/1', checks: 'pending' }];
+    queryClient.setQueryData<TaskList>(open, { tasks: [task('t1'), task('t2')], cursor: '900.x' });
+    queryClient.setQueryData(detail, { ...task('t2'), children: [] });
+    FakeEventSource.last.feed(taskFrame(901, task('t2', { links, version: 2 }), 'link'));
+    flushFrame();
+    expect((queryClient.getQueryData<TaskList>(open)?.tasks[1] as { links?: unknown }).links).toEqual(links);
+    expect(queryClient.getQueryData<{ links?: unknown }>(detail)?.links).toEqual(links);
+    expect(queryClient.getQueryState(open)?.isInvalidated).toBe(false);
+    expect(queryClient.getQueryState(detail)?.isInvalidated).toBe(false);
+    // a link change the task's view shows also writes the task: that one reads both again
+    FakeEventSource.last.feed(frame(902, 'tasks', { seq: 902, actor: 'human:p1', at: AT, id: 't2', kind: 'update', kinds: ['link', 'update'], task: task('t2', { links, version: 3 }) }));
+    flushFrame();
+    expect(queryClient.getQueryState(open)?.isInvalidated).toBe(true);
+    expect(queryClient.getQueryState(detail)?.isInvalidated).toBe(true);
   });
 
   it('skip a status line the list was read after, and one older than the row held', () => {

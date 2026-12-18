@@ -1,12 +1,12 @@
 // The conversation's reads and writes: its timeline (paged backwards), sending, read marks, and the live reply.
 // Messages themselves reach the timeline through live/patch.ts (the built-in `messages` patcher); this file adds
 // what only a conversation knows: a pending send giving way to its echo, and a reply being written (`runs`).
-import { hashKey, infiniteQueryOptions, queryOptions, type InfiniteData } from '@tanstack/react-query';
+import { hashKey, infiniteQueryOptions, queryOptions, type InfiniteData, type QueryKey } from '@tanstack/react-query';
 import { useSyncExternalStore } from 'react';
 import { api, ApiError, operation } from '@/api/client';
 import type { AssistantInfo, SlackMessage, SlackThread } from '@/api/schema';
 import { keys, onConnectionStatus, queryClient, quietRoot, rangeText, sessionEpoch, transient, write } from '@/data';
-import { onPatchReset, onTopic, refetchSoon, type TimelineView } from '@/live';
+import { onPatchReset, onTopic, refetchSoon, type MessageEvent as ThreadMessage, type TimelineView } from '@/live';
 import { newId } from '@/lib/ids';
 import { chatAddress } from '@/lib/chat';
 import { safeFrame } from '@/lib/safeFrame';
@@ -673,6 +673,25 @@ export const activityQuery = (id: string) =>
     initialData: { messages: 0, runs: {} } as ThreadActivity,
     staleTime: Infinity,
   });
+
+/** A thread's messages and its agents' job and run changes (by `bot:<id>`) as the stream brings them, for a page that
+    keeps more than the timeline current from them (a task's sessions); `readAgain` reads a key again at most once a
+    second, after a read of it already out. Returns the unsubscribe. */
+export function watchThread(
+  thread: string,
+  on: { messages: (batch: ThreadMessage[], readAgain: (key: QueryKey) => void) => void; runs: (bots: string[], readAgain: (key: QueryKey) => void) => void },
+): () => void {
+  const readAgain = (key: QueryKey) => refetchSoon(key, true, true);
+  const offMessages = onTopic<ThreadMessage>('messages', (batch) => on.messages(batch, readAgain));
+  const offRuns = onTopic<RunEvent>('runs', (batch) => {
+    const bots = batch.flatMap((d) => (d.conversation_id === thread && d.bot_id && !d.output ? [`bot:${d.bot_id}`] : []));
+    if (bots.length) on.runs(bots, readAgain);
+  });
+  return () => {
+    offMessages();
+    offRuns();
+  };
+}
 
 function stir(cid: string, fn: (a: ThreadActivity) => ThreadActivity): void {
   if (!queryClient.getQueryCache().find({ queryKey: activityKey(cid), exact: true })) return;

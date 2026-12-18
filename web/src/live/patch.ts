@@ -299,8 +299,13 @@ export function listSeq(list: { cursor?: unknown } | undefined): number {
     changes no filter's answer, order or count, so a row held takes it in place and nothing is read again. */
 const STATUS_KINDS = new Set(['run', 'status']);
 export const statusOnly = (e: { kind?: string; kinds?: string[] }) => (e.kinds?.length ? e.kinds : [e.kind ?? '']).every((k) => STATUS_KINDS.has(k));
-/** A change to a held row's status line and nothing else. */
-const lineOnly = (e: TaskEvent) => !e.gone && !e.bulk && !!e.task && statusOnly(e);
+/** A task sent again for its links alone: a link's own record rewritten (a PR's checks read again, a computer's
+    heartbeat). A link change the task's view shows (a PR's state, checks, head or mergeability) also writes the task
+    (backend/github.py), so it comes with `update` and reads the task again. */
+const ROW_KINDS = new Set([...STATUS_KINDS, 'link']);
+/** A change its row carries whole (its status line, its links) and nothing else: a row held takes it in place. */
+const lineOnly = (e: TaskEvent) =>
+  !e.gone && !e.bulk && !!e.task && (e.kinds?.length ? e.kinds : [e.kind ?? '']).every((k) => ROW_KINDS.has(k));
 
 function same(a: unknown, b: unknown): boolean {
   if (a === b) return true;
@@ -491,7 +496,11 @@ function patchTasks(batch: TaskEvent[]): void {
     if (e.gone) {
       // what the reader may no longer read leaves the cache; the task above it reads its children again
       queryClient.removeQueries({ queryKey: detail });
-      invalidateOnScreen({ queryKey: ['tasks', 'detail'], predicate: (q) => q.queryKey.length === 3 }, { cancelRefetch: true });
+      // (each held task, as which one is above it is not said), the ones on screen after a read already out, never
+      // cancelling it: a read that takes seconds would never land while tasks come and go
+      const tasks = { queryKey: ['tasks', 'detail'], predicate: (q: { queryKey: QueryKey }) => q.queryKey.length === 3 };
+      void queryClient.invalidateQueries({ ...tasks, refetchType: 'none' });
+      for (const q of queryClient.getQueryCache().findAll({ ...tasks, type: 'active' })) refetchSoon(q.queryKey, true, true);
       continue;
     }
     const held = queryClient.getQueryData<TaskRow>(detail);
