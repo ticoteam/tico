@@ -763,8 +763,11 @@ class TestAddressed:
     sqlite_stat1 says. TIDY's stale stats (messages analysed when small) once put messages first: a scan of every message a call,
     which grew to minutes and queued every other request behind it (v0.5.56, Nov 3)."""
 
+    @pytest.mark.parametrize("people_only", [False, True], ids=["all", "people"])
     @pytest.mark.parametrize("stats", [ADDRESSED_STALE, RECIPIENT_STALE], ids=["stale", "recipient-index"])
-    def test_addressed_reads_the_persons_deliveries_first_even_with_stale_stats(self, initialized, tmp_path, stats):
+    def test_addressed_reads_the_persons_deliveries_first_even_with_stale_stats(
+        self, initialized, tmp_path, stats, people_only
+    ):
         path = tmp_path / "hub.sqlite"
         copy_of(initialized, path)
         c = sqlite3.connect(path)
@@ -778,7 +781,7 @@ class TestAddressed:
         seen = []
         c.set_trace_callback(seen.append)
         try:
-            assert inbox_threads.task_mentions(c, "human:ana") == []
+            assert inbox_threads.task_mentions(c, "human:ana", people_only=people_only) == []
         finally:
             c.set_trace_callback(None)
         [sql] = [s for s in seen if "FROM message_deliveries d" in s]
