@@ -88,7 +88,8 @@ export function useTaskReadMark(t: Pick<TaskData, 'conversation_id' | 'sessions'
 
 /** What a frame of the stream's messages does to a task's sessions as held: an agent's own message on the task's thread
     moves its `last_seq` in place. `unknown` when only the server can say the rest: an agent it does not list yet, an
-    @mention or a reply (it may wake an agent or show in another's view, threads.session_sql), a message taken back. */
+    @mention, a comment's reply (it may wake an agent, threads.session_sql), a message taken back. A listed agent's own
+    reply (each finished run's answer is one) answers someone already on the thread: it adds no session. */
 export function sessionsAfter(sessions: TaskSession[], thread: string, batch: readonly ThreadMessage[]): { sessions: TaskSession[]; unknown: boolean } {
   let rows = sessions;
   let unknown = false;
@@ -100,8 +101,8 @@ export function sessionsAfter(sessions: TaskSession[], thread: string, batch: re
       continue;
     }
     if (!m) continue; // a chat goal's change
-    if ((m.body ?? '').includes('@') || m.in_reply_to) unknown = true;
     const agent = m.session_agent_id;
+    if ((m.body ?? '').includes('@') || (!agent && m.in_reply_to)) unknown = true;
     if (!agent) continue;
     const i = rows.findIndex((s) => s.agent === agent);
     if (i < 0) {
@@ -116,9 +117,9 @@ export function sessionsAfter(sessions: TaskSession[], thread: string, batch: re
 
 /** The task page, while it is open on a task with its own thread: its sessions kept current from the stream (an agent's
     newest message in place; the task read again, at most once a second, only for what only it says: an agent an
-    @mention woke, an agent at work it does not list yet); and an agent's run read again on each of its job changes,
-    open in its session or not (a closed one is dropped, so opening it again reads it, never an ended run kept from
-    before). Each message on a busy thread used to read the whole task again. */
+    @mention woke, an agent at work it does not list yet, a waiting job taken back); and an agent's run read again on
+    each of its job changes, open in its session or not (a closed one is dropped, so opening it again reads it, never
+    an ended run kept from before). Each message on a busy thread used to read the whole task again. */
 export function useTaskLive(t: Pick<TaskData, 'id' | 'conversation_id'>, own: boolean | undefined) {
   const thread = own ? t.conversation_id : null;
   const task = t.id;
@@ -139,12 +140,20 @@ export function useTaskLive(t: Pick<TaskData, 'id' | 'conversation_id'>, own: bo
         const t = held();
         if (!t) return;
         const next = sessionsAfter(t.sessions, thread, batch);
+        // a read out may answer from before this frame and put it back: it reads again after that one
+        const racing = next.sessions !== t.sessions && client.getQueryState(detail)?.fetchStatus === 'fetching';
         if (next.sessions !== t.sessions) client.setQueryData<TaskData>(detail, { ...t, sessions: next.sessions });
-        if (next.unknown) readAgain(detail);
+        if (next.unknown || racing) readAgain(detail);
       },
-      runs: (bots, readAgain) => {
-        const listed = new Set(held()?.sessions.map((s) => s.agent));
-        if (bots.some((b) => !listed.has(b))) readAgain(detail);
+      runs: (changes, readAgain) => {
+        const listed = new Map((held()?.sessions ?? []).map((s) => [s.agent, s] as const));
+        // an agent at work it does not list; or a job taken back from one it lists with no message to show, whose session
+        // that waiting job may have been all of (SESSIONS_SQL)
+        const moved = changes.some(({ bot, state }) => {
+          const s = listed.get(bot);
+          return !s || (state === 'canceled' && s.last_seq == null);
+        });
+        if (moved) readAgain(detail);
       },
     });
   }, [thread, task, client]);

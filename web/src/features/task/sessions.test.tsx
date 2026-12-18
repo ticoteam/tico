@@ -1,4 +1,4 @@
-import { notifyManager, QueryClientProvider } from '@tanstack/react-query';
+import { notifyManager, QueryClientProvider, QueryObserver } from '@tanstack/react-query';
 import { createMemoryHistory, createRootRoute, createRouter, RouterProvider } from '@tanstack/react-router';
 import { act, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react';
 import { useState, type ReactNode } from 'react';
@@ -174,6 +174,60 @@ describe('Sessions', () => {
     }
   });
 
+  it('reads the task again after a read out that may undo a newest message put in place, so the pill stays current', async () => {
+    const detail = keys.tasks.detail('t1');
+    const answers: ((v: TaskData) => void)[] = [];
+    queryClient.setQueryData(detail, t);
+    const seen = new QueryObserver(queryClient, { queryKey: detail, queryFn: () => new Promise<TaskData>((done) => answers.push(done)), staleTime: Infinity });
+    const stop = seen.subscribe(() => {});
+    show(<Live t={t} />, '/tasks/p1/12/spec');
+    await act(async () => {});
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      void seen.refetch();
+      expect(answers).toHaveLength(1);
+      act(() => dispatch('messages', [{ id: 'm20', conversation_id: 'c7', message: { id: 'm20', seq: 20, thread_id: 'c7', session_agent_id: 'bot:r2', body: 'x' } }]));
+      expect(queryClient.getQueryData<TaskData>(detail)?.sessions[1]?.last_seq).toBe(20);
+      // the read out answers from before the message: one more read follows it, and its answer holds 20
+      await act(async () => answers[0]!(t));
+      expect(queryClient.getQueryData<TaskData>(detail)?.sessions[1]?.last_seq).toBe(9);
+      await act(() => vi.advanceTimersByTimeAsync(1000));
+      await vi.waitFor(() => expect(answers).toHaveLength(2));
+      const now = { ...t, sessions: [t.sessions[0]!, { agent: 'bot:r2', last_seq: 20 }] } as TaskData;
+      await act(async () => answers[1]!(now));
+      expect(queryClient.getQueryData<TaskData>(detail)?.sessions[1]?.last_seq).toBe(20);
+    } finally {
+      stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it('reads the task again when a waiting job is taken back from a listed agent with no message to show', async () => {
+    const detail = keys.tasks.detail('t1');
+    const waiting = { ...t, sessions: [...t.sessions, { agent: 'bot:q3', last_seq: null }] } as unknown as TaskData;
+    queryClient.setQueryData(detail, waiting);
+    show(<Live t={waiting} />, '/tasks/p1/12/spec');
+    await act(async () => {});
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const spy = vi.spyOn(queryClient, 'invalidateQueries');
+      const reads = () => spy.mock.calls.filter(([f]) => JSON.stringify(f?.queryKey) === JSON.stringify(detail) && f?.refetchType !== 'none');
+      // a job taken back from an agent whose messages keep its session: nothing to read
+      act(() => {
+        dispatch('runs', [{ run_id: 'j1', conversation_id: 'c7', bot_id: 'r2', state: 'canceled' }]);
+        vi.advanceTimersByTime(1000);
+      });
+      expect(reads()).toHaveLength(0);
+      act(() => {
+        dispatch('runs', [{ run_id: 'j2', conversation_id: 'c7', bot_id: 'q3', state: 'canceled' }]);
+        vi.advanceTimersByTime(1000);
+      });
+      expect(reads()).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('listens to the task open now when switching tasks without unmounting, its run counts started again', async () => {
     const t2 = { ...t, id: 't2', conversation_id: 'c20' } as unknown as TaskData;
     const detail1 = keys.tasks.detail('t1');
@@ -257,7 +311,17 @@ describe('a task’s sessions from a frame of its thread’s messages', () => {
     expect(out.unknown).toBe(false);
   });
 
-  it('leaves to the server an agent it does not list, an @mention, a reply and a message taken back', () => {
+  it('holds a listed agent’s own reply in place: a finished run’s answer adds no session', () => {
+    expect(sessionsAfter(rows, 'c7', [msg('m1', { seq: 30, session_agent_id: 'bot:a1', in_reply_to: 'm0' })])).toEqual({
+      sessions: [
+        { agent: 'bot:a1', last_seq: 30 },
+        { agent: 'bot:r2', last_seq: 9 },
+      ],
+      unknown: false,
+    });
+  });
+
+  it('leaves to the server an agent it does not list, an @mention, a comment’s reply and a message taken back', () => {
     for (const e of [
       msg('m1', { seq: 31, session_agent_id: 'bot:q3' }),
       msg('m2', { seq: 32, body: 'ask @Rowan' }),

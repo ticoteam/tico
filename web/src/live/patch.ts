@@ -307,6 +307,20 @@ const ROW_KINDS = new Set([...STATUS_KINDS, 'link']);
 const lineOnly = (e: TaskEvent) =>
   !e.gone && !e.bulk && !!e.task && (e.kinds?.length ? e.kinds : [e.kind ?? '']).every((k) => ROW_KINDS.has(k));
 
+/** The columns a list row's links carry (backend/task_list_routes.py: not a link's record, `pr_sha` or its own write
+    time, nor what the task's own read adds, its outside item and connection, which the sync switch needs). */
+const ROW_LINK_KEYS = ['id', 'task_id', 'kind', 'url', 'title', 'state', 'added_by', 'created_at', 'pr_merged_at', 'repo', 'number', 'branch', 'computer_id', 'path', 'checks', 'mergeable', 'review_state', 'pending_comments'];
+type LinkFields = Record<string, unknown>;
+/** Whether a row's links say what a task's own read of them already shows: then only a link's write time moved (a
+    computer's heartbeat) and the held links, which say more, stay. */
+function linksShowSame(held: readonly LinkFields[], row: readonly LinkFields[]): boolean {
+  if (held.length !== row.length) return false;
+  return row.every((r) => {
+    const h = held.find((l) => l.id === r.id);
+    return !!h && ROW_LINK_KEYS.every((k) => same(r[k] ?? null, h[k] ?? null));
+  });
+}
+
 function same(a: unknown, b: unknown): boolean {
   if (a === b) return true;
   if (!a || !b || typeof a !== 'object' || typeof b !== 'object' || Array.isArray(a) !== Array.isArray(b)) return false;
@@ -503,11 +517,27 @@ function patchTasks(batch: TaskEvent[]): void {
       for (const q of queryClient.getQueryCache().findAll({ ...tasks, type: 'active' })) refetchSoon(q.queryKey, true, true);
       continue;
     }
-    const held = queryClient.getQueryData<TaskRow>(detail);
+    const held = queryClient.getQueryData<TaskRow & { links?: LinkFields[] }>(detail);
+    let row: (TaskRow & { links?: LinkFields[] }) | undefined = e.task;
+    // A row's links lack what the task's own read of them says (a Jira issue's connection): the held ones stay, and a
+    // change they show reads the task again.
+    let relink = false;
+    if (row && held && Array.isArray(held.links) && Array.isArray(row.links)) {
+      relink = !linksShowSame(held.links, row.links);
+      row = { ...row, links: held.links };
+    }
     // Writing the same data still counts as a write (and a redraw): only a real change is set. Set before the read below
-    // is asked for: a write marks the detail fresh, so after one it would hide that the read is still owed.
-    if (e.task && held && !older(e.task, held) && !same({ ...held, ...e.task }, held)) queryClient.setQueryData(detail, { ...held, ...e.task });
-    if (!moved.has(id)) continue;
+    // is asked for: a write marks the detail fresh, so after one it would hide that the read is still owed. A read out
+    // may answer from before the change and put it back: it reads again after that one.
+    let racing = false;
+    if (row && held && !older(row, held) && !same({ ...held, ...row }, held)) {
+      racing = queryClient.getQueryState(detail)?.fetchStatus === 'fetching';
+      queryClient.setQueryData(detail, { ...held, ...row });
+    }
+    if (!moved.has(id)) {
+      if (relink || racing) refetchSoon(detail, true, true);
+      continue;
+    }
     // Coalesce rapid detail changes through refetchSoon after any read in flight instead of aborting in-flight GETs.
     // A file or a linked page changed: whatever the task view reads under its key reads again too.
     refetchSoon(detail, true, !files.has(id));

@@ -387,22 +387,63 @@ describe('tasks', () => {
     expect(queryClient.getQueryState(open)?.isInvalidated).toBe(false);
   });
 
-  it('put a task’s links in place on its list row and its open read, and read neither again: a PR’s checks read rewrites them all day', () => {
+  it('put a task’s links in place on its list row and keep its open read’s own: a PR’s checks read rewrites them all day', () => {
     const detail = ['tasks', 'detail', 't2'];
-    const links = [{ id: 'l1', kind: 'pr', url: 'https://example.com/pr/1', checks: 'pending' }];
+    const row = [{ id: 'l1', task_id: 't2', kind: 'link', url: 'https://acme.atlassian.net/browse/ENG-1', title: 'ENG-1', created_at: AT }];
+    // the task's own read says more of each link than a row: what the sync switch reads (features/sync isSyncable)
+    const full = [{ ...row[0], source: 'jira', item_type: 'issue', item_key: 'ENG-1', connection_id: 'c1', updated_at: AT, detail: null }];
     queryClient.setQueryData<TaskList>(open, { tasks: [task('t1'), task('t2')], cursor: '900.x' });
-    queryClient.setQueryData(detail, { ...task('t2'), children: [] });
-    FakeEventSource.last.feed(taskFrame(901, task('t2', { links, version: 2 }), 'link'));
+    queryClient.setQueryData(detail, { ...task('t2'), links: full, children: [] });
+    const syncable = () => {
+      const l = queryClient.getQueryData<{ links: { source?: string; item_type?: string; connection_id?: string }[] }>(detail)?.links[0];
+      return l?.source === 'jira' && l.item_type === 'issue' && !!l.connection_id;
+    };
+    // a heartbeat: the row's links say what the open read shows already
+    FakeEventSource.last.feed(taskFrame(901, task('t2', { links: row, version: 2 }), 'link'));
     flushFrame();
-    expect((queryClient.getQueryData<TaskList>(open)?.tasks[1] as { links?: unknown }).links).toEqual(links);
-    expect(queryClient.getQueryData<{ links?: unknown }>(detail)?.links).toEqual(links);
+    expect((queryClient.getQueryData<TaskList>(open)?.tasks[1] as { links?: unknown }).links).toEqual(row);
+    expect(queryClient.getQueryData<{ links?: unknown }>(detail)?.links).toEqual(full);
+    expect(syncable()).toBe(true);
     expect(queryClient.getQueryState(open)?.isInvalidated).toBe(false);
     expect(queryClient.getQueryState(detail)?.isInvalidated).toBe(false);
+    // a link change the open read shows: its links stay whole until the task is read again
+    const moved = [{ ...row[0], title: 'ENG-1 renamed' }];
+    FakeEventSource.last.feed(taskFrame(902, task('t2', { links: moved, version: 3 }), 'link'));
+    flushFrame();
+    expect(syncable()).toBe(true);
+    expect(queryClient.getQueryState(open)?.isInvalidated).toBe(false);
+    expect(queryClient.getQueryState(detail)?.isInvalidated).toBe(true);
     // a link change the task's view shows also writes the task: that one reads both again
-    FakeEventSource.last.feed(frame(902, 'tasks', { seq: 902, actor: 'human:p1', at: AT, id: 't2', kind: 'update', kinds: ['link', 'update'], task: task('t2', { links, version: 3 }) }));
+    FakeEventSource.last.feed(frame(903, 'tasks', { seq: 903, actor: 'human:p1', at: AT, id: 't2', kind: 'update', kinds: ['link', 'update'], task: task('t2', { links: moved, version: 4 }) }));
     flushFrame();
     expect(queryClient.getQueryState(open)?.isInvalidated).toBe(true);
-    expect(queryClient.getQueryState(detail)?.isInvalidated).toBe(true);
+    expect(syncable()).toBe(true);
+  });
+
+  it('read an open task again after a read out when a status line is put in it: that read may answer from before it', async () => {
+    const detail = ['tasks', 'detail', 't1'];
+    const reads: (() => void)[] = [];
+    queryClient.setQueryData(detail, task('t1', { version: 1 }));
+    const seen = new QueryObserver(queryClient, {
+      queryKey: detail,
+      queryFn: () => new Promise((done) => reads.push(() => done(task('t1', { version: 1 })))),
+      staleTime: Infinity,
+    });
+    const stop = seen.subscribe(() => {});
+    try {
+      void seen.refetch();
+      expect(reads).toHaveLength(1);
+      FakeEventSource.last.feed(taskFrame(901, task('t1', { version: 2, lane: 'working' }), 'run'));
+      flushFrame();
+      expect(queryClient.getQueryData<{ lane?: string }>(detail)?.lane).toBe('working');
+      // the old read lands over it; one more read follows it
+      await act(async () => reads[0]!());
+      await act(() => vi.advanceTimersByTimeAsync(1000));
+      await vi.waitFor(() => expect(reads).toHaveLength(2));
+      await act(async () => reads[1]!());
+    } finally {
+      stop();
+    }
   });
 
   it('skip a status line the list was read after, and one older than the row held', () => {

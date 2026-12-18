@@ -674,18 +674,21 @@ export const activityQuery = (id: string) =>
     staleTime: Infinity,
   });
 
-/** A thread's messages and its agents' job and run changes (by `bot:<id>`) as the stream brings them, for a page that
+/** A thread's messages and its agents' job and run changes (by `bot:<id>`, with the state each moved to) as the stream brings them, for a page that
     keeps more than the timeline current from them (a task's sessions); `readAgain` reads a key again at most once a
     second, after a read of it already out. Returns the unsubscribe. */
 export function watchThread(
   thread: string,
-  on: { messages: (batch: ThreadMessage[], readAgain: (key: QueryKey) => void) => void; runs: (bots: string[], readAgain: (key: QueryKey) => void) => void },
+  on: {
+    messages: (batch: ThreadMessage[], readAgain: (key: QueryKey) => void) => void;
+    runs: (changes: { bot: string; state?: string }[], readAgain: (key: QueryKey) => void) => void;
+  },
 ): () => void {
   const readAgain = (key: QueryKey) => refetchSoon(key, true, true);
   const offMessages = onTopic<ThreadMessage>('messages', (batch) => on.messages(batch, readAgain));
   const offRuns = onTopic<RunEvent>('runs', (batch) => {
-    const bots = batch.flatMap((d) => (d.conversation_id === thread && d.bot_id && !d.output ? [`bot:${d.bot_id}`] : []));
-    if (bots.length) on.runs(bots, readAgain);
+    const changes = batch.flatMap((d) => (d.conversation_id === thread && d.bot_id && !d.output ? [{ bot: `bot:${d.bot_id}`, state: d.state }] : []));
+    if (changes.length) on.runs(changes, readAgain);
   });
   return () => {
     offMessages();
