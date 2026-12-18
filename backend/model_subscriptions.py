@@ -1058,7 +1058,8 @@ def _usage(c, sub, ctx=None):
     capacity = hold.get("capacity")
     # The plan's limit lasts until the provider's own reset when it named one (`reset_at`), however soon the hold lets
     # one probe turn try again (login_holds.MAX_HOLD_SECONDS): a weekly window days away is shown as that, not as the
-    # next try. A hold with no reset of its own lasts until it ends.
+    # next try. A hold with no reset of its own lasts until it ends. Once the hold has let a probe try, a plan whose
+    # computers report its usage shows that reading as before; one with none (Antigravity) still shows the limit.
     resets = max(until, hold.get("reset_at") or "") if hold and not capacity else ""
     fresh = None
     usage: dict[str, Any]
@@ -1066,6 +1067,12 @@ def _usage(c, sub, ctx=None):
         usage = {"window": None, "used_pct": None, "cost_usd_month": round(float(ctx["costs"].get(sub["id"]) or 0), 2)}
     elif hold and not capacity and (fresh := _fresh_usage(c, sub, spec.get("runtime", ""), ctx, hold)):
         usage = fresh
+    elif (
+        not active
+        and resets > now
+        and (read := _plan_usage(c, sub, spec.get("runtime", ""), ctx))["used_pct"] is not None
+    ):
+        usage = read
     elif resets > now:
         usage = {
             "window": _held_window(hold),

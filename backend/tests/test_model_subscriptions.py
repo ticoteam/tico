@@ -25,6 +25,8 @@ from backend.tests.helpers.api import (
 from backend.tests.helpers.credentials import setup
 from backend.tests.helpers.openapi_v2 import conforms, served
 from backend import bot_settings as BS
+from backend import subscription_refresh as SR
+from backend.repositories import save_metadata
 from backend.tests.helpers.model_subscriptions import (
     OTHER,
     TOKEN,
@@ -1028,6 +1030,18 @@ def test_a_claude_hold_retries_in_30_minutes_and_shows_the_reset_its_notice_name
     assert "reset_at" not in hold
     usage = usage_of(api, sid)
     assert usage["resets_at"] == usage["quota_hold_until"] == hold["until"] and usage["window"] is None
+    # Past the 30 minutes the probe may go: a plan with no reading still shows its limit until the named reset, and
+    # one whose usage is reported shows that reading, as before.
+    hit = H.shift(H.now(), seconds=-31 * 60)
+    with api.app.state.store.transaction() as c:
+        login_holds.clear(c, "", login, "claude")
+        login_holds.record(c, "", login, "claude", hit, login_holds.reset_from_text(notice, hit), error=notice)
+        assert login_holds.holding(c, "", login, "claude") is None
+    usage = usage_of(api, sid)
+    assert usage["used_pct"] == 100 and H.parse_ts(usage["resets_at"]) == reset and "quota_hold_until" not in usage
+    with api.app.state.store.transaction() as c:
+        save_metadata(c, SR.plan_key(sid), {"turn_weekly": window_reading(64, timedelta(days=3))})
+    assert usage_of(api, sid)["used_pct"] == 64
 
 
 def listing_statements(api, monkeypatch):
