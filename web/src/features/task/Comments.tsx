@@ -3,7 +3,7 @@ import { useEffect, useRef } from 'react';
 import { useNavigate, useRouterState } from '@tanstack/react-router';
 import type { TaskRequirement } from '@/api/schema';
 import { aimWords, mentionText, rowsOf, timelineQuery, windowOf, type Aim, type ChatMessage, type StreamAsk, type StreamLine } from '@/conversation';
-import { unnamedWords } from '@/lib/actors';
+import { isTico, TICO_NAME, unnamedWords } from '@/lib/actors';
 import { meQuery } from '@/data';
 import { useIdentities } from '@/data/directory';
 import { messageOfHash } from '@/lib';
@@ -108,6 +108,7 @@ function useLines(t: TaskData, rows: ChatMessage[], readAt: number, me: string |
   const names = useIdentities()?.byId;
   const name: NameOf = (actor) => {
     if (!actor) return 'Someone';
+    if (isTico(actor)) return TICO_NAME;
     return names?.[actor]?.name ?? unnamedWords(actor, 'Someone');
   };
   const events = inWindow(t.events ?? [], windowOf(rows, readAt));
