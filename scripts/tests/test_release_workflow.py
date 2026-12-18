@@ -627,7 +627,8 @@ def test_each_main_validation_hands_its_run_to_main_red_which_waits_for_it_to_fi
     job = ci["jobs"]["main-red"]
     assert job["needs"] == "release-check" and job["if"] == "always() && github.ref == 'refs/heads/main'"
     assert job["permissions"] == {"actions": "write", "contents": "read", "issues": "read"}
-    red_step, train_step = job["steps"][:2]  # then a red run goes to the Release Owner (test_tell_release_owner.py)
+    by_name = {step.get("name"): step for step in job["steps"]}
+    red_step, train_step = by_name["Hand this run to main-red.yml"], by_name["Hand this run to the release train"]
     for step in job["steps"]:
         assert step["continue-on-error"] is True  # a failed hand-off never turns the validation red
     assert (
@@ -953,7 +954,9 @@ def test_only_a_confirmed_ceiling_stop_skips_the_release_owner_hand_off(
     ran = _hand_off(results, outputs)
     assert ("Hand a red validation to the Release Owner" in ran) is told, case
     # The train still hears of every run: a stop holds it until 00:00 UTC, and does not consume its cut.
-    assert "Hand this run to main-red.yml" in ran and "Hand this run to the release train" in ran
+    assert "Hand this run to the release train" in ran
+    # main-red.yml hears of every run but a confirmed hold, which would replace a red run's pending alarm (Review 1).
+    assert ("Hand this run to main-red.yml" in ran) is (case != "v0.6.471 ceiling stop"), case
     assert (hold["name"] in ran) is (results["release-check"] == "failure")
 
 
@@ -989,3 +992,19 @@ def test_the_hold_step_reads_the_trains_own_files():
     hold = next(step for step in steps if step.get("id") == "ceiling")
     assert hold["run"].startswith("python3 scripts/release_train.py ceiling-held")
     assert ci["jobs"]["main-red"]["permissions"]["actions"] in ("read", "write")  # the run's jobs and their logs
+
+
+def test_a_hold_is_told_apart_before_main_red_hears_of_it_so_it_never_replaces_a_pending_red_alarm():
+    """Review 1 (2026-12-18): main-red.yml's alarm runs one at a time and GitHub keeps only the newest pending run of a
+    concurrency group. With one alarm running and a red run's alarm pending, a hold handed on next replaced the red
+    alarm and then reported nothing. The hold check now comes first and a confirmed hold is not handed on."""
+    red, _ = _workflow("main-red.yml")
+    group = red["jobs"]["alarm"]["concurrency"]
+    assert group["cancel-in-progress"] is False  # one at a time, newest pending wins: what makes the order matter
+    ci, _ = _workflow("ci.yml")
+    names = [step.get("name") for step in ci["jobs"]["main-red"]["steps"]]
+    assert names.index("Tell a ceiling hold from a red validation") < names.index("Hand this run to main-red.yml")
+    held = {"ceiling": {"held": "true"}}
+    assert "Hand this run to main-red.yml" not in _hand_off({"release-check": "failure"}, held)
+    assert "Hand this run to main-red.yml" in _hand_off({"release-check": "failure"}, {})  # the check failed: told
+    assert "Hand this run to main-red.yml" in _hand_off({"release-check": "success"}, {})

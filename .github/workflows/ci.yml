@@ -1007,11 +1007,6 @@ jobs:
       contents: read
       issues: read
     steps:
-      - name: Hand this run to main-red.yml
-        continue-on-error: true
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh workflow run main-red.yml --repo "$GITHUB_REPOSITORY" --ref main -f run_id="$GITHUB_RUN_ID"
       # The train ships a green candidate, or reports a red one, as soon as this run ends rather than at the next push
       # or backstop. It waits for this run to complete first.
       - name: Hand this run to the release train
@@ -1048,6 +1043,15 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 scripts/release_train.py ceiling-held --run "$GITHUB_RUN_ID"
+      # After the hold check: main-red.yml's alarm runs one at a time (its concurrency group), and GitHub keeps only the
+      # newest pending run of a group, so a hold handed on behind a red run's pending alarm would replace it and then
+      # report nothing. A confirmed hold is not handed on; an error in the hold check sets no output, so it is.
+      - name: Hand this run to main-red.yml
+        if: steps.ceiling.outputs.held != 'true'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run main-red.yml --repo "$GITHUB_REPOSITORY" --ref main -f run_id="$GITHUB_RUN_ID"
       - name: Hand a red validation to the Release Owner
         if: needs.release-check.result == 'failure' && steps.ceiling.outputs.held != 'true'
         continue-on-error: true
