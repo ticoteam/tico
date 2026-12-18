@@ -230,7 +230,12 @@ def annotate_json(conn, raw, render_notices=False, actors=True):
 
 def _may_name(raw, render_notices):
     """Whether a JSON body may name someone, from its bytes alone."""
-    return b"human:" in raw or b"bot:" in raw or b'"keeper"' in raw or (render_notices and b"New task from keeper: " in raw)
+    return (
+        b"human:" in raw
+        or b"bot:" in raw
+        or b'"keeper"' in raw
+        or (render_notices and b"New task from keeper: " in raw)
+    )
 
 
 def _named_json(store, raw, render_notices, actors):
