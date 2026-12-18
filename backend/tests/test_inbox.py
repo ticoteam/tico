@@ -201,6 +201,7 @@ def test_a_threads_walk_stopped_at_the_badges_cap_still_says_99_plus(api, monkey
     with api.app.state.store.transaction() as c:
         threads.post(c, "human:cara", tid, "@ben can you check the lease?")
     monkeypatch.setattr(thread_rail, "CATCH_UP_SHOWN", 1)
+    monkeypatch.setattr(I, "COUNT_SHOWN", 1)
     I._COUNT_CACHE.clear()
     counted = get(api, "inbox/count", token="ben-test")
     assert (counted["main"], counted["capped"]) == (1, True), "the walk stopped at its cap: more may wait"

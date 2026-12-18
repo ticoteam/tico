@@ -815,9 +815,9 @@ def counts(built: Built, lane: str = "all") -> dict[str, Any]:
             found[r.section] += 1
     return {
         **{s: min(n, COUNT_SHOWN) for s, n in found.items()},
-        # Past 99 in main, or the threads walk stopped at 99 roots people raised (more may wait). A read cut short by a
-        # scan limit is `partial_coverage` on the list, never 99+: busy companies read so with 40 waiting.
-        "capped": found["main"] > COUNT_SHOWN or built.full,
+        # Past 99 in main, or 99 in main with the threads walk stopped at its cap (more may wait; not when rules hid
+        # some of the walk's roots). A read cut short by a scan limit is `partial_coverage` on the list, never 99+.
+        "capped": found["main"] > COUNT_SHOWN or (built.full and found["main"] >= COUNT_SHOWN),
         "lanes": {
             one: min(sum(1 for cd, r in rows if r.section == "main" and cd["lane"] == one), COUNT_SHOWN)
             for one in ("tasks", "threads", "mail")
