@@ -157,6 +157,12 @@ describe('an Inbox card', () => {
     expect(sent).toEqual([]);
   });
 
+  it('opens an @’d thread on its @, not at the chat’s bottom', async () => {
+    draw(<InboxCard item={{ ...THREAD, focus_message_id: 'm7' }} triage={triage()} />);
+    await screen.findByTestId('chat');
+    expect(chats.at(-1)).toMatchObject({ id: 'th1', focus: 'm7' });
+  });
+
   it('answers a task’s ask and offers no Done', async () => {
     draw(<InboxDeck items={[ASK]} current={ASK} triage={triage()} onStep={() => undefined} />);
     expect(await screen.findByRole('button', { name: 'Answer' })).toBeTruthy();
