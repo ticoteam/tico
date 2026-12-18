@@ -52,6 +52,7 @@ class FakeApi:
         self.issue_bodies = []  # the body of each issue opened
         self.edits = []  # (path, body) for each issue edited in place
         self.run_jobs = {}  # other runs' jobs, by run id
+        self.unreadable_jobs = set()  # run ids whose jobs GitHub fails to list (a 502)
 
     # ci.yml's ceiling stop is read the way the release train reads it: the run's jobs, then the ceiling job's log.
     ceiling_stopped = rt.GitHub.ceiling_stopped
@@ -67,6 +68,8 @@ class FakeApi:
 
     def pages(self, path, key=None, limit=10):
         if path.startswith("actions/runs/"):  # a run's jobs: run_jobs by run id, else the run under test's
+            if int(path.split("/")[2]) in self.unreadable_jobs:
+                raise rt.Fail("GitHub GET %s: HTTP 502" % path, status=502)
             return list(self.run_jobs.get(int(path.split("/")[2]), self.jobs))
         return list(self.told.get(int(path.split("/")[1]), []))
 
@@ -780,4 +783,34 @@ def test_a_ceiling_stop_that_finishes_first_never_silences_an_older_red_run(two_
     api.logs[8] = CEILING_LOG
 
     assert mr.alarm(api, red_of(red), root)["state"] == "red"
-    assert not mr.newer_finished(red_of(red), api.runs, mr.held_by_ceiling(api))
+    assert not mr.newer_finished(red_of(red), api.runs, mr.validated_something(api))
+
+
+def test_a_newer_run_whose_jobs_cannot_be_read_never_silences_an_older_red_run(two_runs, monkeypatch):
+    """Review 1 (2026-12-18): a 502 listing a newer hold's jobs read as "not a hold", so it superseded the real red run
+    before it and that red run's alarm exited, while the hold's own alarm left the issue alone. A run supersedes only
+    when it is known to have validated something."""
+    root, green, red = two_runs
+    monkeypatch.setattr(mr, "collect", owned({red: [902]}))
+    newer = run_of("failure", red, "2026-11-06T16:40:00Z", run_id=3)
+    api = api_for(green, red, "FAILED backend/tests/test_a.py::test_a - assert 2 == 1\n", extra_runs=[newer])
+    api.unreadable_jobs.add(3)
+
+    result = mr.alarm(api, red_of(red), root)
+
+    assert result["state"] == "red" and result["suspects"] == [902]
+
+
+def test_a_newer_red_run_the_ceiling_let_go_ahead_still_supersedes_an_older_one(two_runs):
+    root, green, red = two_runs
+    newer = run_of("failure", red, "2026-11-06T16:40:00Z", run_id=3)
+    api = api_for(green, red, "FAILED backend/tests/test_a.py::test_a - assert 2 == 1\n", extra_runs=[newer])
+    api.run_jobs[3] = [
+        {"id": 8, "name": "ceiling", "conclusion": "success"},
+        {"id": 9, "name": "gate", "conclusion": "failure"},
+    ]
+
+    result = mr.alarm(api, red_of(red), root)
+
+    assert result == {"skipped": "a newer validation run has finished; its own run tells the issue"}
+    assert (api.edited, api.created, api.posts) == ([], [], [])
