@@ -21,8 +21,8 @@ suggestions. A bot still keeps its own memory in its repository ([Memory and Dre
    run. For each, the step files one routine task to the Loop Agent carrying a digest of that activity, the titles of
    the last 30 items dismissed there, and the titles already waiting in the pool from every scope. A scope's reading
    starts where its last task's ended, so activity during a skipped day reaches the next task.
-3. **The editor task.** At most once a week, when some pool item is in no waiting brief and the last editor task is
-   closed, the step files one company-wide task, "Improve: this week's briefs", listing every such item (its change in
+3. **The editor task.** At most once a week, when some pool item is in no waiting brief, fewer than three briefs wait
+   and the last editor task is closed, the step files one private task, "Improve: this week's briefs", listing every such item (its change in
    words and whether the tasks it cites are still open), the briefs waiting on a person, and those declined or expired
    lately with why.
 
@@ -69,16 +69,20 @@ of the person set on Improve (`POST /api/v2/improve/settings`, an owner or an ad
 
 - **Approve** is that person's own OK, never the Assistant's, Agent Ops' or any bot's. Each item is accepted as them,
   through the object's own path and its checks (Rules, stage rules, Docs, the bot's settings, a new task, an Agent Ops
-  task). An item that cannot be made is named on the task as not made and stays in the pool; the rest are made. The
-  task is done.
+  task), and the OK binds what each item writes, not only its summary. An item that cannot be made is named on the
+  task as not made and dismissed with why; the rest are made. The task is done.
 - **Send back** returns the task to the Loop Agent, which revises the brief from it (`tico improve brief --task
   <brief's task>` with one brief: a new ask replaces the old) or declines it (`tico improve decline --task <id>
   --reason`): the brief ends and its items are dismissed for good.
 - **Snooze** is the OK's own.
-- **Expiry**: a brief unanswered for 14 days is withdrawn, its task closed, and its items dismissed.
+- **Expiry**: a brief unanswered for 14 days is withdrawn, its task closed, and its items dismissed. A pool item no
+  brief took in 30 days (counted from the first editor task at the earliest) is dismissed too.
 
-Undo stays per item on Improve's history (`POST /api/v2/improve/items/{id}` with `undo`), only while the target is
-still at the version Accept left it; otherwise 409. A `task` or `consider` is undone by closing its task while it is
+How a brief ended in words (a send back's note, kept when it is declined) shows only to the person it was asked of and
+to owners and admins.
+
+An item is accepted only by approving its brief. Dismiss and Undo stay per item on Improve (`POST
+/api/v2/improve/items/{id}`); Undo works only while the target is still at the version Accept left it, otherwise 409. A `task` or `consider` is undone by closing its task while it is
 open and unchanged. Deciding there is for a person signed in as themselves.
 
 A rule suggestion written on Rules by an older Loop Agent, before the pool, still settles its item when it is accepted
@@ -95,9 +99,9 @@ Every step is an event (`improve.proposed`, `improve.briefed`, `improve.brief_ap
 - `POST /api/v2/improve`: `{task_id, items}`, the Loop Agent only.
 - `POST /api/v2/improve/briefs`: `{task_id, briefs, drop}`; `POST /api/v2/improve/briefs/decline`: `{task_id, reason}`.
   The Loop Agent only.
-- `POST /api/v2/improve/items/{id}`: `{do: accept|dismiss|undo}`, a person only.
+- `POST /api/v2/improve/items/{id}`: `{do: dismiss|undo}`, a person only; `accept` answers 409.
 - `POST /api/v2/improve/settings`: `{ask_to}`, an owner or an admin; null for the top of the org.
-- CLI: `tico improve show|propose|brief|decline|decide|ask-to`. MCP: `tico_improve_show`, `_propose`, `_brief`,
+- CLI: `tico improve show|propose|brief|decline|decide|ask-to` (`decide <id> dismiss|undo`). MCP: `tico_improve_show`, `_propose`, `_brief`,
   `_decline`, `_decide`, `_ask_to`.
 
 ## Retired with it

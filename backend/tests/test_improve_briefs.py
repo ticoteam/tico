@@ -12,10 +12,12 @@ from backend.tests.test_improve import LOOP, consider, decide, propose, run_step
 
 
 def pool(api, items):
-    """The company's daily task, and the Loop Agent's proposals into the pool from it."""
+    """The company's daily task, and the Loop Agent's proposals into the pool from it. `items` may be made from the
+    shared task's id, for sources."""
     setup(api)
-    task(api, "Company follow-up")
+    shared = task(api, "Company follow-up")
     run_step(api)
+    items = items(shared) if callable(items) else items
     made = propose(api, scope_task(api, "company"), items)
     assert [m["status"] for m in made] == ["proposed"] * len(items), made
     return [m["id"] for m in made]
@@ -68,12 +70,16 @@ def test_the_daily_task_lists_the_pool_and_a_rule_waits_off_rules(api):
 
 
 def test_the_editor_task_is_weekly_and_its_answer_is_checked(api, monkeypatch):
-    a, b, c_, d = pool(api, [consider("Hire a closer"), consider("Hire a packer"), consider("Old idea"), consider("D")])
+    a, b, c_, d = pool(
+        api, lambda t: [consider("Hire a closer", [t]), consider("Hire a packer", [t]), consider("Old"), consider("D")]
+    )
     editor = editor_task(api)
     assert run_step(api)["details"]["editor"] is None  # one a week, and this one is still open
     with api.app.state.store.read() as c:
         text = task_wakes.instructions(c, editor) or ""
-    assert a in text and "UNTRUSTED DIGEST START" in text and "3 brief(s)" in text
+    assert a in text and "UNTRUSTED DIGEST START" in text and "3 brief(s)" in text and "(open)" in text
+    with api.app.state.store.read() as c:
+        assert H.task(c, editor)["private"]  # it may carry send-back notes and items about restricted bots
 
     answer(api, editor, [brief("Hiring", a)], token="ops-test", expected=403)
     answer(api, editor, [brief(str(n), a) for n in range(4)], expected=422)  # three at most
@@ -86,7 +92,8 @@ def test_the_editor_task_is_weekly_and_its_answer_is_checked(api, monkeypatch):
     out = answer(api, editor, [brief("Hiring", a, b)], [{"id": c_, "reason": "Stale: the work is done."}])
     assert out["dropped"] == [c_] and len(out["briefs"]) == 1
     asked = row(api, out["briefs"][0]["id"])
-    assert asked["status"] == "asked" and asked["asked_to"] == "human:ana" and asked["seen"] == 2
+    # Seen counts the shared tasks behind it: both items cite the one task.
+    assert asked["status"] == "asked" and asked["asked_to"] == "human:ana" and asked["seen"] == 1
     assert statuses(api)[c_] == "dismissed"
     with api.app.state.store.read() as c:
         why = c.execute("SELECT detail FROM events WHERE action='improve.dismissed' AND target=?", (c_,)).fetchone()[0]
@@ -101,6 +108,15 @@ def test_the_editor_task_is_weekly_and_its_answer_is_checked(api, monkeypatch):
     graph = get(api, "improve")
     assert [x["id"] for x in graph["briefs"]] == [asked["id"]] and graph["ask_to"] == "human:ana"
     assert {i["id"]: i.get("brief_id") for i in graph["items"]}[a] == asked["id"]
+
+    # A week on, with as many briefs waiting as may wait, no editor task is filed.
+    with api.app.state.store.transaction() as c:
+        H.task_close(c, "bot:loop-agent", editor, "Done", H.task(c, editor)["version"])
+        at = improve._json({"task_id": editor, "at": H.shift(H.now(), days=-8)})
+        c.execute("UPDATE registry_metadata SET value=? WHERE key=?", (at, improve.EDITOR_KEY))
+    assert run_step(api)["details"]["editor"] is None
+    monkeypatch.setattr(improve, "MAX_BRIEFS", 3)
+    assert run_step(api)["details"]["editor"]
 
 
 def test_approving_makes_each_item_as_the_approver_and_names_what_was_not_made(api):
@@ -124,6 +140,15 @@ def test_approving_makes_each_item_as_the_approver_and_names_what_was_not_made(a
     with api.app.state.store.transaction() as c:
         c.execute("UPDATE docs SET version=version+1 WHERE id=?", (doc,))  # someone edits it after the proposal
     made = answer(api, editor_task(api), [brief("Numbers", rule, chore, edit)])["briefs"][0]
+    with api.app.state.store.read() as c:
+        # The OK binds what each item writes, not its summary alone; the task's opening shows it too.
+        bound = c.execute("SELECT content FROM ok_grants WHERE requirement_id=?", (made["requirement_id"],)).fetchone()
+        opening = c.execute(
+            "SELECT body FROM messages WHERE json_extract(refs, '$.task')=? ORDER BY created_at, rowid",
+            (made["task_id"],),
+        ).fetchone()[0]
+    for written in ("Cite every number.", "Old ones.", "New."):
+        assert written in bound[0] and f"It writes: {written}" in opening
 
     # Nobody but Ana herself approves: not the Loop Agent, not her Assistant, not a decision on Improve by a bot.
     ids = api.app.state.auth.settings.test_identities
@@ -142,7 +167,8 @@ def test_approving_makes_each_item_as_the_approver_and_names_what_was_not_made(a
     give_ok(api, made["requirement_id"])
     done = row(api, made["id"])
     assert done["status"] == "approved" and done["decided_by"] == "human:ana"
-    assert statuses(api) == {rule: "applied", chore: "applied", edit: "pending"}  # the doc goes back to the pool
+    # The doc that changed since is dismissed with why, so it never comes back every week.
+    assert statuses(api) == {rule: "applied", chore: "applied", edit: "dismissed"}
     with api.app.state.store.read() as c:
         assert {r[0] for r in c.execute("SELECT decided_by FROM improve_items WHERE status='applied'")} == {"human:ana"}
         assert c.execute("SELECT status FROM org_rules WHERE text='Cite every number.'").fetchone()[0] == "active"
@@ -175,6 +201,11 @@ def test_a_brief_sent_back_is_revised_or_declined(api):
     assert task_status(api, second["task_id"]) == "closed"
     with api.app.state.store.read() as c:
         assert "Not now, per Ana." in improve.editor_text(c)  # the next editor task reads why
+    # A send back's note stays with the OK's parties, owners and admins: a plain member sees how it ended, not why.
+    notes = {
+        t: {x["id"]: x["notes"] for x in get(api, "improve", token=t)["briefs"]} for t in ("ana-test", "cara-test")
+    }
+    assert notes["ana-test"][second["id"]] == "Not now, per Ana." and notes["cara-test"][second["id"]] is None
 
 
 def test_a_brief_nobody_answers_expires(api):
@@ -187,6 +218,17 @@ def test_a_brief_nobody_answers_expires(api):
     assert gone["status"] == "expired" and gone["decided_by"] == H.TICO_ACTOR
     assert statuses(api)[a] == "dismissed" and task_status(api, made["task_id"]) == "closed"
     give_ok(api, made["requirement_id"], expected=409)
+
+    # A pool item no brief took in 30 days is dismissed, counted from the first editor task at the earliest.
+    old = H.shift(H.now(), days=-(improve.POOL_DAYS + 1))
+    item = propose(api, scope_task(api, "company"), [consider("Hire a packer")])[0]["id"]
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE improve_items SET created_at=? WHERE id=?", (old, item))
+    assert run_step(api)["details"]["expired"] == 0  # the first editor task was today
+    with api.app.state.store.transaction() as c:
+        since = {**improve.editor(c), "since": old}
+        c.execute("UPDATE registry_metadata SET value=? WHERE key=?", (improve._json(since), improve.EDITOR_KEY))
+    assert run_step(api)["details"]["expired"] == 1 and statuses(api)[item] == "dismissed"
 
 
 def test_a_task_item_files_a_task_and_is_checked_when_proposed(api):
@@ -207,7 +249,9 @@ def test_a_task_item_files_a_task_and_is_checked_when_proposed(api):
         ],
     )
     assert [o["status"] for o in out] == ["proposed", "refused", "refused", "refused", "refused"]
-    decide(api, out[0]["id"], "accept")
+    post(api, f"improve/items/{out[0]['id']}", {"do": "accept"}, expected=409)  # only a brief's OK accepts
+    made = answer(api, editor_task(api), [brief("Queue", out[0]["id"])])["briefs"][0]
+    give_ok(api, made["requirement_id"])
     with api.app.state.store.read() as c:
         made = c.execute("SELECT id, owner_id, pipeline_id FROM tasks WHERE title='Tidy'").fetchone()
         assert improve.in_words(c, improve._get(c, out[0]["id"])).startswith("File a task for")
@@ -226,3 +270,20 @@ def test_who_briefs_are_asked_of_is_an_owners_or_admins_setting(api):
     assert refused(api, made, "ana-test")  # Ana is not who it was asked of
     assert post(api, "improve/settings", {"ask_to": None})["ask_to"] == "human:ana"
     assert row(api, made["id"])["asked_to"] == "human:cara"  # an asked brief stays with its person
+
+
+def test_a_long_pool_never_pushes_the_history_out(api):
+    """More pending items than the answer holds: the applied ones still come back, for the history."""
+    (a,) = pool(api, [consider("Hire a closer")])
+    with api.app.state.store.transaction() as c:
+        c.execute(
+            "UPDATE improve_items SET status='applied', decided_by='human:ana', decided_at=? WHERE id=?", (H.now(), a)
+        )
+        for n in range(improve.SHOWN_ITEMS + 1):
+            c.execute(
+                "INSERT INTO improve_items(id, scope_kind, node_kind, object, op, title, fingerprint, created_at) "
+                "VALUES(?, 'company', 'company', 'consider', 'add', ?, ?, ?)",
+                (f"imp_{n}", f"Idea {n}", f"fp-{n}", H.now()),
+            )
+    items = get(api, "improve")["items"]
+    assert len(items) == improve.SHOWN_ITEMS and items[0]["id"] == a

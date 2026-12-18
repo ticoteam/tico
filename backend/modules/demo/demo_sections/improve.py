@@ -3,7 +3,7 @@ approved.
 
 The items are written by the same function the Loop Agent's proposals go through (`improve._insert`, after each
 target is read as `_native_propose` reads it), sourced to the demo's shared tasks only, and the accepted one is
-accepted through the API as Ana, which writes the doc through its own path. The brief that carried it is
+accepted as Ana by Improve's own Accept, as approving its brief does, which writes the doc through its own path. The brief that carried it is
 kept as Improve keeps an approved one.
 """
 
@@ -119,9 +119,17 @@ def seed(b):
         )
 
     accepted = b.write(work)
+    app = b.api.app
+
+    def accept(c):
+        # As approving its brief accepts it: Improve's own Accept, as Ana, through the doc's own path.
+        who = app.state.auth.identity_for_actor(c, OWNER)
+        sa, docs_ = app.state.improve_services.settings_admin, app.state.docs
+        improve.decide(c, app.state.auth, who, sa, docs_, accepted, improve.Decide(do="accept"))
+
     if accepted:
         b.at(hours=4)
-        b.call("POST", f"improve/items/{accepted}", {"do": "accept"})
+        b.write(accept)
 
     def approved(c):
         # The brief Ana approved, as Improve keeps it once its OK was used: its asked task and OK ended with it.

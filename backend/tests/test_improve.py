@@ -56,7 +56,21 @@ def propose(api, task_id, items, token=LOOP, expected=200):
 
 
 def decide(api, item_id, do, token="ana-test", expected=200):
-    return post(api, f"improve/items/{item_id}", {"do": do}, token=token, expected=expected)
+    """Dismiss and undo through the route; accept as approving a brief does it (improve.ok_given), as the token's
+    person: the route itself refuses an accept."""
+    if do != "accept":
+        return post(api, f"improve/items/{item_id}", {"do": do}, token=token, expected=expected)
+    state = api.app.state
+    who = state.auth.settings.test_identities[token]
+    try:
+        with state.store.transaction() as c:
+            sa = state.improve_services.settings_admin
+            out = improve.decide(c, state.auth, who, sa, state.docs, item_id, improve.Decide(do="accept"))
+    except improve.Problem as exc:
+        assert exc.status == expected, exc.detail
+        return None
+    assert expected == 200
+    return out
 
 
 def test_the_migration_drops_the_learning_tables_and_adds_improve_once(api):
@@ -517,6 +531,12 @@ def test_only_a_person_as_themselves_decides(api):
     run_step(api)
     item = propose(api, scope_task(api, "company"), [consider("Hire a closer")])[0]["id"]
     path = f"/api/v2/improve/items/{item}"
+    # An external agent's token is not the person themselves, and accept is never the route's: only a brief's OK.
+    api.app.state.auth.settings.test_identities["ana-agent"] = Identity(
+        "human:ana", "owner", "ana@acme.example", agent_token=True
+    )
+    decide(api, item, "dismiss", token="ana-agent", expected=403)
+    post(api, f"improve/items/{item}", {"do": "accept"}, expected=409)
     assert route_policy.assistant_verdict("POST", path, {}) == "person"
     assert route_policy.agent_ops_person_only("POST", path)
     assert route_policy.support_allowed("full", "POST", path)[0] is False

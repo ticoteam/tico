@@ -2,8 +2,8 @@
 together.
 
 The Loop Agent proposes up to five changes for the scope of its open Improve task into a hidden pool; once a week it
-turns the pool into at most three briefs, each asked of one person as an OK. A person reads the chart, and accepts,
-dismisses or undoes an item there."""
+turns the pool into at most three briefs, each asked of one person as an OK. A person approves a brief in Needs you, and
+dismisses or undoes an item on Improve."""
 
 from clients.cli_spec import Arg, Command, Group
 from clients.commands._registry import tool
@@ -95,11 +95,11 @@ def improve_propose(api, args):
 
 @tool(
     "tico_improve_decide",
-    "Accept, dismiss or undo one Improve item. Accept writes through the object's own path; dismiss keeps it from "
-    "coming back; undo writes the inverse, or says the target changed since (409). A person only.",
+    "Dismiss or undo one Improve item. Dismiss keeps it from coming back; undo writes the inverse, or says the target "
+    "changed since (409). An item is accepted only by approving the brief that carries it. A person only.",
     {
         "item_id": _s("The item's id (imp_...)"),
-        "do": {"type": "string", "enum": ["accept", "dismiss", "undo"], "description": "What to do with it"},
+        "do": {"type": "string", "enum": ["dismiss", "undo"], "description": "What to do with it"},
     },
     required=["item_id", "do"],
     writes=True,
@@ -171,9 +171,9 @@ CLI = (
     ),
     Command(
         "improve decide",
-        "accept, dismiss or undo one item (a person)",
+        "dismiss or undo one item (a person)",
         args=(Arg("item_id", positional=True), Arg("do", positional=True)),
-        example="tico improve decide imp_01J... accept",
+        example="tico improve decide imp_01J... undo",
     ),
     Command(
         "improve brief",

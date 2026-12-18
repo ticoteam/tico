@@ -79,6 +79,7 @@ MAX_BRIEFS = 3  # briefs waiting on a person at once
 BRIEF_ITEMS = 50
 EDITOR_DAYS = 7  # one editor pass a week at most
 BRIEF_DAYS = 14  # an unanswered brief expires after this
+POOL_DAYS = 30  # a pool item no brief took in this long is dismissed
 POOL_SHOWN = 150  # pool items one editor task carries, oldest first
 EDITOR_CHARS = 40000
 RECENT_BRIEFS = 10  # declined or expired briefs an editor task lists with their notes
@@ -413,7 +414,8 @@ def _visible_rows(c: Any, auth: Any, who: Any, *, pending_only: bool = False) ->
     )
     rows = c.execute(
         f"SELECT * FROM improve_items WHERE {where} "
-        "ORDER BY status<>'pending', COALESCE(decided_at, created_at) DESC, id LIMIT ?",
+        # Decided rows first, so a long pool never pushes the history out of the answer.
+        "ORDER BY status='pending', COALESCE(decided_at, created_at) DESC, id LIMIT ?",
         (SHOWN_ITEMS,) if pending_only else (since, SHOWN_ITEMS),
     ).fetchall()
     return [i for i in (_row(r) for r in rows) if _shown(i, levels)], levels
@@ -424,6 +426,7 @@ def graph(c: Any, auth: Any, who: Any, sa: Any) -> dict[str, Any]:
     the viewer may not See is no node, and an item about a bot they may not Read is left out."""
     auth.domain(who)
     rows, levels = _visible_rows(c, auth, who)
+    admin = bool(auth.bot_admin(who))
     nodes = _chart(c, {b for b, level in levels.items() if level.get("see")})
     memo: dict[str, Any] = {}
     briefs = _visible_briefs(c, levels)
@@ -443,7 +446,7 @@ def graph(c: Any, auth: Any, who: Any, sa: Any) -> dict[str, Any]:
         "pending": sum(1 for i in items if i["status"] == "pending"),
         "applied": sum(1 for i in items if i["status"] == "applied"),
         "can_decide": _is_person(who),
-        "briefs": [brief_view(c, b) for b in briefs],
+        "briefs": [brief_view(c, b, notes=admin or who.actor == b["asked_to"]) for b in briefs],
         **settings_view(c),
     }
 
@@ -759,15 +762,9 @@ def propose(c: Any, auth: Any, who: Any, body: Propose) -> dict[str, Any]:
 
 
 def _is_person(who: Any) -> bool:
-    """A person acting as themselves: never a bot, the Assistant or Agent Ops acting for them (`via`, `task_actor`, a
-    run's lease), nor support's app access."""
-    return not (
-        who.role not in ("owner", "human")
-        or getattr(who, "support", None) == "app"
-        or getattr(who, "via", "")
-        or getattr(who, "task_actor", "")
-        or getattr(who, "attempt_id", "")
-    )
+    """A person acting as themselves (auth.Identity.is_person_self): never a bot, an external agent's token, the
+    Assistant or Agent Ops acting for them, a run's lease, nor support."""
+    return who.is_person_self()
 
 
 def _person(who: Any) -> None:
@@ -1220,7 +1217,8 @@ def briefed_ids(c: Any) -> set[str]:
     }
 
 
-def brief_view(c: Any, b: dict[str, Any]) -> dict[str, Any]:
+def brief_view(c: Any, b: dict[str, Any], *, notes: bool = True) -> dict[str, Any]:
+    """`notes` False leaves out how it ended in words: a send back's note is the OK's parties' own."""
     return {
         "id": b["id"],
         "title": b["title"],
@@ -1232,7 +1230,7 @@ def brief_view(c: Any, b: dict[str, Any]) -> dict[str, Any]:
         "status": b["status"],
         "asked_to": b["asked_to"] or None,
         "asked_to_name": H.actor_name(c, b["asked_to"]) if b["asked_to"] else None,
-        "notes": b["notes"],
+        "notes": b["notes"] if notes else None,
         "created_at": b["created_at"],
         "decided_at": b["decided_at"],
         "decided_by": b["decided_by"],
@@ -1241,15 +1239,23 @@ def brief_view(c: Any, b: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _brief_text(brief: dict[str, Any], changes: list[str]) -> str:
-    times = f"{brief['seen']} time{'s' if brief['seen'] != 1 else ''}"
+def _brief_text(brief: dict[str, Any], changes: list[dict[str, Any]]) -> str:
+    seen = f"Seen in {brief['seen']} shared task{'s' if brief['seen'] != 1 else ''}." if brief["seen"] else ""
+    lines = []
+    for change in changes:
+        lines.append("- " + change["change"])
+        if change["after"] not in (None, ""):
+            lines.append("  It writes: " + str(change["after"]))
     return "\n\n".join(
-        (
-            brief["problem"],
-            brief["proposal"],
-            f"Seen {times} in shared work.",
-            "What changes when you approve:\n" + "\n".join("- " + w for w in changes),
-            "Approve to make these changes, or send it back with a note to change or drop it.",
+        filter(
+            None,
+            (
+                brief["problem"],
+                brief["proposal"],
+                seen,
+                f"What changes when you approve ({len(changes)}):\n" + "\n".join(lines),
+                "Approve to make these changes, or send it back with a note to change or drop it.",
+            ),
         )
     )
 
@@ -1270,10 +1276,11 @@ def _write_brief(
         "title": b.title.strip(),
         "problem": b.problem.strip(),
         "proposal": b.proposal.strip(),
-        "seen": len(items),
+        "seen": len({r for i in items for r in i["source_refs"]}),  # the shared tasks it showed up in
         "item_ids": [i["id"] for i in items],
     }
-    changes = [in_words(c, i) for i in items]
+    # The OK binds what each item writes, not only its summary: the person approves exactly that.
+    changes = [{"change": in_words(c, i), "after": _cap(_after_value(i))} for i in items]
     subject = SUBJECT + brief["id"]
     asked = task_asks.ask_ok(
         c,
@@ -1376,11 +1383,18 @@ def decline(c: Any, who: Any, body: Decline) -> dict[str, Any]:
 
 
 def expire_briefs(c: Any, now: str) -> int:
-    """Briefs nobody answered in BRIEF_DAYS: withdrawn, and their items dismissed."""
+    """Briefs nobody answered in BRIEF_DAYS: withdrawn, and their items dismissed. Pool items no brief took in
+    POOL_DAYS are dismissed too, counted from the first editor task at the earliest, so a backlog from before the
+    editor gets its turn. Returns how many briefs and items ended."""
     rows = c.execute("SELECT * FROM improve_briefs WHERE status='asked' AND expires_at<=?", (now,)).fetchall()
     for r in rows:
         _end(c, H.TICO_ACTOR, _brief_row(r), "expired", f"Not answered in {BRIEF_DAYS} days")
-    return len(rows)
+    old = H.shift(now, days=-POOL_DAYS)
+    since = editor(c).get("since")
+    aged = [i for i in _unbriefed(c) if i["created_at"] <= old] if since and since <= old else []
+    for item in aged:
+        _dismiss(c, H.TICO_ACTOR, item, f"Not briefed in {POOL_DAYS} days")
+    return len(rows) + len(aged)
 
 
 def ok_given(c: Any, grant: dict[str, Any], ctx: Any) -> None:
@@ -1408,6 +1422,8 @@ def ok_given(c: Any, grant: dict[str, Any], ctx: Any) -> None:
         except (Problem, H.Refused) as exc:
             c.execute("ROLLBACK TO improve_brief_item")
             c.execute("RELEASE improve_brief_item")
+            # Dismissed, not back to the pool: a change that cannot be made now would come back every week.
+            _dismiss(c, who.actor, _get(c, item_id), f"Not made: {exc.detail}")
             missed.append(f"- Not made: {words} ({exc.detail})")
             continue
         c.execute("RELEASE improve_brief_item")
@@ -1442,13 +1458,14 @@ def editor_text(c: Any) -> str:
     words."""
     rule, _ = _shared_task_sql(c, "")
     asked = open_briefs(c)
+    pool = _unbriefed(c)[:POOL_SHOWN]
+    status: dict[str, str] = {}
+    for part in H.chunks(sorted({r[5:] for i in pool for r in i["source_refs"]})):
+        marks = ",".join("?" * len(part))
+        status.update(c.execute(f"SELECT id, status FROM tasks WHERE id IN ({marks}) AND {rule}", part).fetchall())
     lines = ["Pool:"]
-    for item in _unbriefed(c)[:POOL_SHOWN]:
-        refs = []
-        for ref in item["source_refs"]:
-            found = c.execute(f"SELECT status FROM tasks WHERE id=? AND {rule}", (ref[5:],)).fetchone()
-            if found:
-                refs.append(f"{ref} ({found[0]})")
+    for item in pool:
+        refs = [f"{ref} ({status[ref[5:]]})" for ref in item["source_refs"] if ref[5:] in status]
         scope = item["scope_kind"] + (":" + item["scope_id"] if item["scope_id"] else "")
         kind = f"{item['object']} {item['change'].get('kind') or item['op']}"
         lines.append(
@@ -1487,7 +1504,7 @@ def file_editor(c: Any, now: str) -> str | None:
         open_task = H.task(c, last["task_id"])
         if open_task and open_task["status"] == "open":
             return None
-    if not _unbriefed(c):
+    if len(open_briefs(c)) >= MAX_BRIEFS or not _unbriefed(c):
         return None
     made = H.task_create(
         c,
@@ -1500,13 +1517,13 @@ def file_editor(c: Any, now: str) -> str | None:
         deduplicate=False,
         routine=True,
         housekeeping=True,
-        private=False,
+        private=True,  # it carries send-back notes and items about bots not every member may read
         trigger="other",
         trigger_source="maintenance:improve",
     )
     c.execute(
         "INSERT INTO registry_metadata(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-        (EDITOR_KEY, _json({"task_id": made["id"], "at": now})),
+        (EDITOR_KEY, _json({"task_id": made["id"], "at": now, "since": last.get("since") or now})),
     )
     return made["id"]
 
@@ -1924,12 +1941,14 @@ def improve_propose(request: Request, body: Propose, deps: Injected):
     **api_v2(
         "Improve",
         "decideImprove",
-        "Accept, dismiss or undo one Improve item: accept writes through the object's own path, dismiss keeps it from coming back, undo writes the inverse or answers 409 when the target changed",
+        "Dismiss or undo one Improve item: dismiss keeps it from coming back, undo writes the inverse or answers 409 when the target changed. An item is accepted only by approving the brief that carries it (409 here)",
         answers.ImproveItem,
-        responses={"409": {"description": "The item was decided already, or its target changed since"}},
+        responses={"409": {"description": "An accept, the item decided already, or its target changed since"}},
     ),
 )
 def improve_decide(request: Request, item_id: str, body: Decide, deps: Injected):
+    if body.do == "accept":
+        raise Problem("conflict", "An item is made when the brief that carries it is approved, in Needs you", 409)
     who = request.state.identity
     docs, sa = request.app.state.docs, _sa(request)
     return deps.mutate(request, body, lambda c: decide(c, deps.auth, who, sa, docs, item_id, body))
