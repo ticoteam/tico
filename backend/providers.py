@@ -139,7 +139,7 @@ for _row in PROVIDERS:
 # with no `provider` belong to external agents that bring their own model: they are never a
 # default, and any company may create a bot on one.
 # `codex_min_version`: the oldest Codex that runs a Codex model, Codex's own `minimal_client_version` for it
-# (codex-rs/models-manager/models.json at rust-v0.172.0; T3 Code's model manifest gives the same values). An older Codex
+# (codex-rs/models-manager/models.json at rust-v0.172.0, gpt-6.3-astra read at main 2026-12-18; T3 Code's model manifest gives the same values). An older Codex
 # leaves the model out of its own list, so the picker marks it on such a computer (web/src/features/team/model.ts).
 MODEL_CATALOG = tuple(
     attach_harnesses(row)
@@ -175,6 +175,16 @@ MODEL_CATALOG = tuple(
             "efforts": ("low", "medium", "high", "xhigh", "max"),
             "default_effort": "medium",
             "deprecated": True,
+        },
+        {
+            "id": "gpt-6.3-astra",
+            "context_tokens": 1_050_000,
+            "label": "gpt 6.3 astra",
+            "runtime": "codex",
+            "codex_min_version": "0.177.0",
+            "provider": "openai",
+            "efforts": ("low", "medium", "high", "xhigh", "max", "ultra"),
+            "default_effort": "medium",
         },
         {
             "id": "gpt-6.2-astra",
@@ -238,6 +248,15 @@ MODEL_CATALOG = tuple(
             "runtime": "antigravity",
             "provider": "google",
             "recommended": True,
+            "efforts": ("low", "medium", "high", "xhigh"),
+            "default_effort": "high",
+        },
+        {
+            "id": "gemini-helium",
+            "context_tokens": 1_048_576,
+            "label": "gemini helium",
+            "runtime": "antigravity",
+            "provider": "google",
             "efforts": ("low", "medium", "high", "xhigh"),
             "default_effort": "high",
         },
@@ -625,8 +644,9 @@ def with_compact_default(config):
 #              272000 of $2.00 in / $0.10 cached / $7.50 out per 1M. A citation only: it changes no rate here.
 #              gpt-6.2-sol ($2 / $0.10 / $10) and gpt-6.2-astra ($8 / $0.40 / $40) read 2026-11-17 from their
 #              model pages (short context; long-context rates, as for gpt-6.1-sol and gpt-6-astra, are not modelled)
+#              gpt-6.3-astra ($8 / $0.40 / $40) read 2026-12-18 (short context; the >272K rate is not modelled)
 #   Google     ai.google.dev/gemini-api/docs/pricing (paid standard): gemini-4-neon $3 / $0.15 / $15, gemini-4-hydrogen
-#              $1.50 / $0.075 / $7.50; gemini-3.8-flash $0.75/$3.75 until 2026-12-31, doubling from 2027-01-01
+#              $1.50 / $0.075 / $7.50; gemini-helium (2026-12-18) the same as Hydrogen; gemini-3.8-flash $0.75/$3.75 until 2026-12-31, doubling from 2027-01-01
 #   xAI        docs.x.ai/developers/models (prompts under 200k)
 #   pi models  OpenRouter's public model list, openrouter.ai/api/v1/models (what the pi runtime is billed)
 #              minimax-m3.1-flash (2026-11-19, ticoteam/tico-services#377): $0.15 in / $0.015 cached /
@@ -671,6 +691,7 @@ PRICES = _Priced(
         "claude-sonnet-5": (2.0, 0.20, 10.0),
         "claude-haiku-5-5": (0.10, 0.01, 0.50),
         "claude-haiku-4-5": (1.0, 0.10, 5.0),
+        "gpt-6.3-astra": (8.0, 0.40, 40.0),
         "gpt-6.2-astra": (8.0, 0.40, 40.0),
         "gpt-6-astra": (10.0, 1.0, 50.0),
         "gpt-6-sol": (2.0, 0.20, 10.0),
@@ -686,6 +707,7 @@ PRICES = _Priced(
         "gpt-5.6-terra": (2.0, 0.20, 12.0),
         "gpt-5.6-luna": (0.20, 0.02, 1.20),
         "gemini-4-neon": (3.0, 0.15, 15.0),
+        "gemini-helium": (1.5, 0.075, 7.5),
         "gemini-4-hydrogen": (1.5, 0.075, 7.5),
         "gemini-3.8-flash": (0.75, 0.075, 3.75),  # retired with the Gemini CLI: priced for runs already on it
         "grok-4.6": (2.0, 0.50, 6.0),  # retired with Grok Build: priced for runs already on it

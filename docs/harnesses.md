@@ -286,6 +286,7 @@ The current OpenAI and Claude choices, reviewed 2026-11-17, are:
 | Claude Code (Anthropic) | Fable 5.2 | `claude-fable-5-2` | 2026-11-09 |
 | Claude Code (Anthropic) | Haiku 5.5 | `claude-haiku-5-5` | 2026-10-07 |
 | Codex (OpenAI) | Sol 6.2 | `gpt-6.2-sol` | 2026-11-17 |
+| Codex (OpenAI) | Astra 6.3 | `gpt-6.3-astra` | 2026-12-18 |
 | Codex (OpenAI) | Astra 6.2 | `gpt-6.2-astra` | 2026-11-17 |
 | Codex (OpenAI) | Luna 6 | `gpt-6-luna` | 2026-09-22 |
 
@@ -294,7 +295,8 @@ and [OpenAI changelog](https://developers.openai.com/api/docs/changelog).
 The offered effort levels are low, medium, high, xhigh and max, supported by the existing runner
 adapters and documented for [Claude](https://platform.claude.com/docs/en/build-with-claude/effort),
 [Sol 6.2](https://developers.openai.com/api/docs/models/gpt-6.2-sol),
-[Astra 6.2](https://developers.openai.com/api/docs/models/gpt-6.2-astra) (Sol 6.2 and Astra 6.2 also take ultra) and
+[Astra 6.3](https://developers.openai.com/api/docs/models/gpt-6.3-astra),
+[Astra 6.2](https://developers.openai.com/api/docs/models/gpt-6.2-astra) (Sol 6.2 and both Astras also take ultra) and
 [Luna 6](https://developers.openai.com/api/docs/models/gpt-6-luna).
 Astra 6, Sol 6, Sol 6.1, Fable 5.1 and Opus 5 remain readable for existing configurations but cannot be newly selected.
 Terra 6.1 (`gpt-6.1-terra`) is offered on Codex with your own ChatGPT plan. The Tico AI Gateway does not offer it.

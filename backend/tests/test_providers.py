@@ -165,6 +165,7 @@ def test_each_codex_model_names_the_oldest_codex_that_runs_it(api):
     floors = {row["id"]: row.get("codex_min_version") for row in P.MODEL_CATALOG if row.get("runtime") == "codex"}
     assert floors == {
         "gpt-6.2-sol": "0.166.0",
+        "gpt-6.3-astra": "0.177.0",
         "gpt-6.2-astra": "0.166.0",
         "gpt-6.1-sol": "0.153.0",
         "gpt-6.1-terra": "0.153.0",
@@ -188,6 +189,20 @@ def test_the_newest_fable_and_sol_are_offered_and_their_predecessors_retired():
     assert P.price_of("gpt-6.2-astra") == (8.0, 0.40, 40.0)
     assert P.complete_choice(["openai"], model="gpt-6.2-sol") == ("codex", "gpt-6.2-sol")
     assert P.complete_choice(["anthropic"], model="claude-fable-5-2") == ("claude", "claude-fable-5-2")
+
+
+def test_astra_6_3_and_gemini_helium_are_offered_beside_their_predecessors():
+    """Astra 6.3 (Codex, 2026-12-18) and Gemini Helium (Antigravity, 2026-12-18) are offered and priced; the harnesses
+    still list Astra 6.2 and Hydrogen, so those stay offered too."""
+    for new, old, runtime, price in (
+        ("gpt-6.3-astra", "gpt-6.2-astra", "codex", (8.0, 0.40, 40.0)),
+        ("gemini-helium", "gemini-4-hydrogen", "antigravity", (1.5, 0.075, 7.5)),
+    ):
+        row = P.MODEL_BY_ID[new]
+        assert row["runtime"] == runtime and not row.get("deprecated") and not P.MODEL_BY_ID[old].get("deprecated")
+        assert new in [r["id"] for r in P.provider_models(row["provider"])]
+        assert P.price_of(new) == price
+        assert P.complete_choice([row["provider"]], model=new) == (runtime, new)
 
 
 def test_the_gateway_still_holds_terra_so_a_live_hq_tier_for_it_stays_hidden(monkeypatch):
@@ -382,8 +397,8 @@ def test_antigravity_runs_neon_and_hydrogen_on_its_own_runtime_and_claims_with_x
     listed = {
         m["id"]: m for m in api.get("/api/v2/models", headers={"Authorization": "Bearer ana-test"}).json()["models"]
     }
-    neon, hydrogen = listed["gemini-4-neon"], listed["gemini-4-hydrogen"]
-    for row in (neon, hydrogen):
+    neon, hydrogen, helium = listed["gemini-4-neon"], listed["gemini-4-hydrogen"], listed["gemini-helium"]
+    for row in (neon, hydrogen, helium):
         assert row["runtime"] == "antigravity" and row["harnesses"] == ["antigravity"]
         assert row["efforts"] == ["low", "medium", "high", "xhigh"] and row["default_effort"] == "high"
     assert neon.get("recommended") is True and "gemini-3.8-flash" not in listed
