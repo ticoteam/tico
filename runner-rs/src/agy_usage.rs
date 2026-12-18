@@ -95,7 +95,11 @@ fn scratch(root: &Path, token: &str) -> std::io::Result<Scratch> {
         .mode(0o700)
         .create(agy.join("antigravity-cli"))?;
     let unified = agy_is_unified(token);
-    let file = agy.join(if unified { AGY_UNIFIED_TOKEN } else { AGY_TOKEN });
+    let file = agy.join(if unified {
+        AGY_UNIFIED_TOKEN
+    } else {
+        AGY_TOKEN
+    });
     let mut f = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -201,7 +205,10 @@ pub fn readings(stdout: &str) -> Vec<Value> {
             .as_str()
             .is_some_and(|n| n.trim().to_ascii_lowercase().starts_with("gemini"));
         for bucket in group["buckets"].as_array().into_iter().flatten() {
-            let ours = gemini || bucket["id"].as_str().is_some_and(|id| id.starts_with("gemini-"));
+            let ours = gemini
+                || bucket["id"]
+                    .as_str()
+                    .is_some_and(|id| id.starts_with("gemini-"));
             if !ours || bucket["disabled"] == true {
                 continue;
             }
@@ -249,7 +256,9 @@ mod tests {
     fn a_spent_gemini_week_is_read_and_the_other_group_and_disabled_buckets_are_not() {
         assert_eq!(
             readings(SPENT),
-            vec![json!({"window_minutes": 10080, "used_percent": 100.0, "resets_at": "2026-12-20T04:23:05Z"})]
+            vec![
+                json!({"window_minutes": 10080, "used_percent": 100.0, "resets_at": "2026-12-20T04:23:05Z"})
+            ]
         );
     }
 
@@ -269,7 +278,9 @@ mod tests {
         );
         // Each is a reading `remember_weekly` takes as it is.
         for r in readings(&out) {
-            assert!(r["used_percent"].as_f64().is_some_and(|p| (0.0..=100.0).contains(&p)));
+            assert!(r["used_percent"]
+                .as_f64()
+                .is_some_and(|p| (0.0..=100.0).contains(&p)));
         }
     }
 
@@ -298,7 +309,8 @@ mod tests {
     #[test]
     fn the_read_home_holds_a_private_copy_of_the_sign_in_and_goes_with_it() {
         use std::os::unix::fs::PermissionsExt;
-        let root = std::env::temp_dir().join(format!("agy-usage-test-{}", uuid::Uuid::new_v4().simple()));
+        let root =
+            std::env::temp_dir().join(format!("agy-usage-test-{}", uuid::Uuid::new_v4().simple()));
         // A folder an earlier read left behind is removed before the next.
         std::fs::create_dir_all(root.join("left-behind/.gemini")).unwrap();
         let legacy = r#"{"token":"secret-legacy"}"#;
@@ -306,9 +318,15 @@ mod tests {
         assert!(!root.join("left-behind").exists());
         let file = home.0.join(".gemini").join(AGY_TOKEN);
         assert_eq!(std::fs::read_to_string(&file).unwrap(), legacy);
-        assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(
+            std::fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
         let dir = home.0.join(".gemini/antigravity-cli");
-        assert_eq!(std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);
+        assert_eq!(
+            std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
         assert!(!home.0.join(".gemini").join(AGY_UNIFIED_SESSION).exists());
         let made = home.0.clone();
         drop(home);
@@ -317,7 +335,10 @@ mod tests {
         let unified = r#"{"unified":true,"token":"secret-unified"}"#;
         let home = scratch(&root, unified).unwrap();
         let agy = home.0.join(".gemini");
-        assert_eq!(std::fs::read_to_string(agy.join(AGY_UNIFIED_TOKEN)).unwrap(), unified);
+        assert_eq!(
+            std::fs::read_to_string(agy.join(AGY_UNIFIED_TOKEN)).unwrap(),
+            unified
+        );
         assert!(agy.join(AGY_UNIFIED_SESSION).is_file());
         assert!(!agy.join(AGY_TOKEN).exists());
         let made = home.0.clone();
@@ -344,7 +365,11 @@ mod tests {
         assert_eq!(env["PATH"], "/usr/bin");
         assert_eq!(env["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"], "1");
         assert_eq!(env["AGY_CLI_DISABLE_AUTO_UPDATE"], "true");
-        for gone in ["GEMINI_HOME", "GOOGLE_APPLICATION_CREDENTIALS", "GEMINI_API_KEY"] {
+        for gone in [
+            "GEMINI_HOME",
+            "GOOGLE_APPLICATION_CREDENTIALS",
+            "GEMINI_API_KEY",
+        ] {
             assert!(!env.contains_key(gone), "{gone}");
         }
     }

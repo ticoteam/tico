@@ -5710,7 +5710,9 @@ for line in sys.stdin:
         let reset = crate::util::parse_iso(failed["resets_at"].as_str().unwrap());
         assert!((reset - before - 30.0 * 3600.0).abs() < 120.0, "{failed}");
         assert!(
-            !events.iter().any(|e| e.to_string().contains("Individual quota")),
+            !events
+                .iter()
+                .any(|e| e.to_string().contains("Individual quota")),
             "the notice is no answer: {events:?}"
         );
         // A reply that quotes it is the model's answer.
