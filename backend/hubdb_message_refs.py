@@ -18,7 +18,6 @@ __all__ = [
     "message_task_id",
     "_task_ref_sql",
     "task_ref_sql",
-    "ref_task_id_sql",
     "unheld_sql",
     "MESSAGE_TASK_SQL",
     "in_person_name_sql",
@@ -73,19 +72,6 @@ def task_ref_sql(column: Any, key: Any = "$.task"):
     return (
         f"(json_extract({column},'{key}')=? OR (json_type({column},'{key}')='array' AND EXISTS "
         f"(SELECT 1 FROM json_each({column},'{key}') WHERE value=?)))"
-    )
-
-
-def ref_task_id_sql(alias: Any = "m", param: Any = ":task"):
-    """SQL predicate over a `message_refs` row: `{alias}.ref_task_id` is the task bound to `param` (a named parameter),
-    read through the index on json_extract(refs,'$.task'). `ref_task_id` alone is a CASE the planner can't search,
-    so it reads every message. A string ref is that index's value; a list whose first element is the task is a JSON
-    text starting `["<id>"` (task ids need no JSON escaping), a range of it. `ref_task_id` stays in the
-    predicate: the ranges only narrow the search."""
-    ref = f"json_extract({alias}.refs,'$.task')"
-    return (
-        f"({ref}={param} OR ({ref}>='[\"'||{param}||'\"' AND {ref}<'[\"'||{param}||'#')) "
-        f"AND {alias}.ref_task_id={param}"
     )
 
 

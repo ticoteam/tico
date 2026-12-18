@@ -1397,10 +1397,13 @@ def _asks_by(rows: Iterable[Any]) -> dict[str, list[Row]]:
     return out
 
 
-def _falls(conn: "sqlite3.Connection", row: Row, asks: dict[str, list[Row]], visit_asks: dict[str, list[Row]]) -> bool:
+def _falls(
+    conn: "sqlite3.Connection", row: Row, asks: dict[str, list[Row]], visit_asks: dict[str, list[Row]]
+) -> bool | None:
     """Whether an open task may fall to its person (`person_for`) in `of`: nobody owns it, or its owner left (`holder`);
     or a requirement on it waits on nobody it names, or on someone who may not read this private task (`_ladder_ask`);
-    or it is private and its next stage's owner, or someone that stage asks, may not read it (`E.shut_out`)."""
+    or it is private and its next stage's owner, or someone that stage asks, may not read it (`_shut_out_ahead`).
+    None when only that last check, which reads the task whole, can tell."""
     owner = row["owner_id"]
     if not owner:
         return True
@@ -1417,7 +1420,12 @@ def _falls(conn: "sqlite3.Connection", row: Row, asks: dict[str, list[Row]], vis
     plain = E.plain_next(conn, {**row, "stage": stage})
     if not plain or plain["kind"] != "work":
         return False
-    full = E.task(conn, str(row["id"]))
+    return None
+
+
+def _shut_out_ahead(conn: "sqlite3.Connection", task_id: str) -> bool:
+    """Whether the private task's next stage's owner, or someone that stage asks, may not read it (`E.shut_out`)."""
+    full = E.task(conn, task_id)
     ahead = E.next_stage(conn, full) if full else None
     return bool(full and ahead and E.shut_out(conn, full, ahead))
 
@@ -1457,11 +1465,12 @@ def _ladder_tasks(
                 _listed(str(row["visit_id"]) for row in rows if row["visit_id"]),
             ).fetchall()
         )
-    # A private task's check reads it whole (`_falls`): every such task's reads together, not a few statements each.
-    _prime_engine_rows(
-        conn, (row["id"] for row in rows if row["owner_id"] and (row["private"] is None or bool(row["private"])))
-    )
-    return {str(row["id"]) for row in rows if _falls(conn, row, asks, visit_asks)}
+    private = [row for row in rows if row["owner_id"] and (row["private"] is None or bool(row["private"]))]
+    E.prime_parts(conn, (row["stage_id"] for row in private), (row["pipeline_id"] for row in private))
+    falls = {str(row["id"]): _falls(conn, row, asks, visit_asks) for row in rows}
+    # The tasks only a whole read settles (`_shut_out_ahead`) are read together, not a few statements each.
+    _prime_engine_rows(conn, [task_id for task_id, fell in falls.items() if fell is None])
+    return {task_id for task_id, fell in falls.items() if fell or (fell is None and _shut_out_ahead(conn, task_id))}
 
 
 def _reads(conn: "sqlite3.Connection", person: str, row: Row) -> bool:
