@@ -3,12 +3,13 @@ and is asked once the bot can run, the queue moves on meanwhile, its manager is 
 the chat's "Saved" label name the wait."""
 
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
 from backend import holds, queue_refusals, updates, views, wait_reasons
 from backend.store import H
+from backend.tests.helpers.api import assign, post, ready, runner, setup_attempt
 
 MORNING = datetime(2026, 9, 29, 13, 0, tzinfo=timezone.utc)  # Tuesday 06:00 Pacific
 NEXT_MORNING = datetime(2026, 9, 30, 13, 0, tzinfo=timezone.utc)
@@ -98,16 +99,56 @@ def test_a_released_request_refused_for_its_plan_does_not_hold_the_queue(api, re
         assert row(c, first)["state"] == "sent", "refused job must not time out at PICKUP_LIMIT_S"
 
 
-def test_a_busy_reason_replaces_a_usage_limit_that_cleared(api, monkeypatch):
-    store = api.app.state.store
-    with store.transaction() as c:
-        updates.build_queue(c, "2026-09-29")
-        first = c.execute("SELECT bot FROM update_queue ORDER BY rank LIMIT 1").fetchone()["bot"]
-        c.execute("UPDATE update_queue SET state='skipped' WHERE bot<>?", (first,))
-        c.execute("UPDATE update_queue SET reason=? WHERE bot=?", (updates.WAIT_PREFIX + COOLING, first))
-        monkeypatch.setattr(updates, "_busy", lambda _c, bot: bot == first)
+def test_a_busy_reason_replaces_a_usage_limit_that_cleared(api):
+    setup_attempt(api, "ops")
+    with api.app.state.store.transaction() as c:
+        updates.requeue(c, "ops", updates.today(MORNING), 0, updates.WAIT_PREFIX + COOLING)
         assert updates.dispatch(c, MORNING, build=False) is None
-        assert row(c, first)["state"] == "queued" and row(c, first)["reason"] == updates.BUSY_WAIT
+        assert row(c, "ops")["state"] == "queued" and row(c, "ops")["reason"] == updates.BUSY_WAIT
+
+
+def test_a_cleared_blocker_is_not_reported_when_a_request_expires_behind_another(api):
+    _, _, attempt = setup_attempt(api, "ops")
+    midnight = datetime(2026, 9, 30, 7, 0, tzinfo=timezone.utc)
+    before_midnight = midnight - timedelta(minutes=5)
+    with api.app.state.store.transaction() as c:
+        day = updates.today(before_midnight)
+        updates.requeue(c, "ops", day, 0, None)
+        updates.requeue(c, "inbox", day, 1, None)
+        assert updates.dispatch(c, before_midnight, build=False) == "inbox"
+        assert row(c, "ops")["reason"] == updates.BUSY_WAIT
+
+        c.execute("UPDATE jobs SET held=0 WHERE message_id=?", (row(c, "inbox")["message_id"],))
+        c.execute("UPDATE jobs SET state='completed' WHERE attempt_id=?", (attempt["id"],))
+        assert updates.dispatch(c, before_midnight, build=False) is None
+        assert row(c, "ops")["state"] == "queued"
+        assert updates.dispatch(c, midnight, build=False) is None
+        assert row(c, "inbox")["state"] == "sent"
+        missed = row(c, "ops")
+        assert missed["state"] == "missed" and missed["message_id"] is None
+        assert missed["reason"] == updates.QUEUE_EXPIRED
+
+
+def test_a_miss_names_the_assigned_computer_going_offline_with_work_still_queued(api):
+    machine = runner(api)
+    assign(api, machine, "ops")
+    ready(api, machine, ["ops"])
+    message = post(api, "chat/ops", {"text": "Please sort the invoices."})
+    with api.app.state.store.transaction() as c:
+        updates.requeue(c, "ops", updates.today(MORNING), 0, None)
+        assert updates.dispatch(c, MORNING, build=False) is None
+        assert row(c, "ops")["state"] == "queued"
+        assert row(c, "ops")["reason"] == updates.QUEUED_WORK_WAIT
+        c.execute(
+            "UPDATE runner_states SET last_seen_at=? WHERE runner_id=?",
+            (H.shift(H.now(), minutes=-10), machine["runner_id"]),
+        )
+        updates.dispatch(c, NEXT_MORNING, build=False)
+
+        missed = row(c, "ops")
+        assert missed["state"] == "missed" and missed["message_id"] is None
+        assert missed["reason"] == "its assigned computer was offline"
+        assert c.execute("SELECT state FROM jobs WHERE message_id=?", (message["id"],)).fetchone()[0] == "queued"
 
 
 def test_a_manager_is_asked_without_a_report_waiting_out_its_plan(api, monkeypatch):
@@ -148,8 +189,6 @@ def test_a_manager_does_not_wait_on_a_report_whose_sent_request_waits_out_its_pl
 
 
 def test_saved_label_names_a_usage_limit_or_a_paid_by_wait(api, monkeypatch):
-    from backend.tests.helpers.api import assign, ready, runner
-
     machine = runner(api)
     assign(api, machine, "ops")
     ready(api, machine, ["ops"])

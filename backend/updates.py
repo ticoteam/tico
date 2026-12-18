@@ -31,7 +31,7 @@ import re
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
-from . import ci_runs, maintenance_limits, run_triggers
+from . import ci_runs, maintenance_limits, run_triggers, runner_online
 from .store import H, Problem
 
 ZONE = ZoneInfo("America/Los_Angeles")
@@ -46,6 +46,8 @@ WAIT_PREFIX = "waiting: "
 PAYER_WAITS = ("payer_wait", "cooling_off")
 ONBOARDING_WAIT = "it was still onboarding"
 BUSY_WAIT = "it was busy with other work"
+QUEUED_WORK_WAIT = "it had other work waiting to start"
+OFFLINE_WAIT = "its assigned computer was offline"
 WAKE_LIMIT_WAIT = "Maintenance reached its wake limit"
 QUEUE_EXPIRED = "the update queue did not reach it before the day ended"
 CLEANUP_MAX = 8  # stale tasks the update turn's cleanup lists
@@ -342,15 +344,26 @@ def cycle_done(c, day):
     )
 
 
-def _busy(c, bot):
-    return (
-        c.execute(
-            "SELECT 1 FROM jobs WHERE bot_id=? AND state IN ('queued','leased','running','input') "
-            f"AND {H.unheld_sql('jobs')} LIMIT 1",
-            (bot,),
-        ).fetchone()
-        is not None
-    )
+def _work_wait(c, bot):
+    unheld = H.unheld_sql("jobs")
+    if c.execute(
+        f"SELECT 1 FROM jobs WHERE bot_id=? AND state IN ('leased','running','input') AND {unheld} LIMIT 1",
+        (bot,),
+    ).fetchone():
+        return BUSY_WAIT
+    if not c.execute(
+        f"SELECT 1 FROM jobs WHERE bot_id=? AND state='queued' AND {unheld} LIMIT 1",
+        (bot,),
+    ).fetchone():
+        return None
+    computer = c.execute(
+        "SELECT r.last_seen_at FROM assignments a JOIN runners_with_state r ON r.id=a.runner_id "
+        "WHERE a.bot=? AND r.revoked_at IS NULL",
+        (bot,),
+    ).fetchone()
+    if computer and not runner_online.is_online(computer["last_seen_at"]):
+        return OFFLINE_WAIT
+    return QUEUED_WORK_WAIT
 
 
 def _would_wait(c, bot):
@@ -360,6 +373,18 @@ def _would_wait(c, bot):
 
     if kind := holds.why(c, bot, kinds=(holds.USAGE_LIMIT,)):
         return holds.words(c, bot, kind, None)
+    return None
+
+
+def _queue_wait(c, bot, parked):
+    if bot in parked:
+        return ONBOARDING_WAIT
+    if wait := _would_wait(c, bot):
+        return WAIT_PREFIX + wait
+    if wait := _work_wait(c, bot):
+        return wait
+    if not maintenance_limits.allow(c, bot):
+        return WAKE_LIMIT_WAIT
     return None
 
 
@@ -944,7 +969,8 @@ def dispatch(c, at=None, build=True):
             delivery_feedback(c, row, posted)
             _finish(c, row, "posted")
         else:
-            reason = row["reason"] or (ONBOARDING_WAIT if row["bot"] in parked else QUEUE_EXPIRED)
+            # Dispatch may have passed over this bot hours ago. Check what is holding it now.
+            reason = _queue_wait(c, row["bot"], parked) or QUEUE_EXPIRED
             _finish(c, row, "missed", reason)
     if build and local.hour >= START_HOUR:
         build_queue(c, day)
@@ -971,15 +997,8 @@ def dispatch(c, at=None, build=True):
                 # It posted since it was queued (its own post, an automation's, a late answer to an earlier request).
                 _finish(c, row, "posted", ALREADY_POSTED)
                 continue
-        if row["bot"] in parked:
-            reason = ONBOARDING_WAIT
-        elif wait := _would_wait(c, row["bot"]):
-            reason = WAIT_PREFIX + wait
-        elif _busy(c, row["bot"]):
-            reason = BUSY_WAIT
-        elif not maintenance_limits.allow(c, row["bot"]):
-            reason = WAKE_LIMIT_WAIT
-        else:
+        reason = _queue_wait(c, row["bot"], parked)
+        if reason is None:
             send_request(c, row)
             maintenance_limits.record(c, row["bot"])  # one update request is one Maintenance wake
             return row["bot"]
