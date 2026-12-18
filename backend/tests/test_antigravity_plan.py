@@ -530,6 +530,71 @@ def test_plan_exit_owners_name_every_plan_kind():
     assert re.findall(r"'([a-z_]+)'", plan_exits.PLAN_OWNERS) == list(POOL_KINDS)
 
 
+def agy_plan(api, m, email, token_suffix):
+    """An Antigravity plan connected on computer `m`, signed in as `email`: its id."""
+    login = connect(api)
+    post(api, f"runner-logins/{login['id']}/report", {"state": "waiting", "url": LINK}, m["token"])
+    post(api, f"computers/{m['runner_id']}/logins/{login['id']}/code", {"code": ENDED})
+    val = json.dumps(
+        {
+            "token": {"access_token": f"ya29.synthetic-{token_suffix}", "expiry": "2099-01-01T00:00:00Z"},
+            "unified": True,
+            "id_token_email": email,
+        }
+    )
+    done = post(api, f"runner-logins/{login['id']}/subscription", {"value": val}, m["token"])
+    assert done["state"] == "done"
+    subs = get(api, "model-subscriptions")["subscriptions"]
+    return next(s["id"] for s in subs if s["preview"] == email)
+
+
+def test_a_held_plan_shows_the_weekly_reset_its_refusal_named_and_is_still_probed_after_30_minutes(api):
+    # TIDY, Dec 18: agy refused a turn with "Individual quota reached ... Resets in 30h18m49s", which the runner hands
+    # on as its reset stamp (hosts/antigravity.rs quota_failure). The row showed Tico's 30-minute retry as the reset.
+    from datetime import timedelta
+
+    from backend import login_holds
+
+    setup(api)
+    company(api, enabled=("anthropic", "openai", "google"))
+    m = computer(api, "Shared cloud", installed=True, version="1.6.0")
+    sid = agy_plan(api, m, "first@acme.example", "plan-one-0123456789")
+    login = login_holds.subscription_login(sid)
+
+    def usage():
+        return next(s for s in get(api, "model-subscriptions")["subscriptions"] if s["id"] == sid)["usage"]
+
+    def refused(ago):
+        hit = H.parse_ts(H.now()) - ago
+        stamp = (hit + timedelta(hours=30, minutes=18, seconds=49)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        notice = (
+            "Antigravity usage limit: you have reached your Antigravity quota for this period (QUOTA_EXHAUSTED); "
+            f"it resets at {stamp}"
+        )
+        with api.app.state.store.transaction() as c:
+            login_holds.clear(c, "", login, "antigravity")
+            reset = login_holds.reset_from_text(notice, hit)
+            hold = login_holds.record(c, "", login, "antigravity", hit, reset, error=notice)
+        assert hold["until"] == login_holds._iso(hit + timedelta(seconds=login_holds.MAX_HOLD_SECONDS))
+        return H.parse_ts(stamp)
+
+    # Just refused: held for Tico's 30 minutes, shown at its limit until the week resets.
+    reset = refused(timedelta(0))
+    shown = usage()
+    assert shown["window"] == "week" and shown["used_pct"] == 100
+    assert H.parse_ts(shown["resets_at"]) == reset == H.parse_ts(shown["quota_hold_until"])
+    with api.app.state.store.read() as c:
+        assert login_holds.holding(c, "", login, "antigravity") == "held"
+
+    # 31 minutes on: the hold lets one probe turn try, and the row still says when the week resets.
+    reset = refused(timedelta(minutes=31))
+    with api.app.state.store.read() as c:
+        assert login_holds.holding(c, "", login, "antigravity") is None
+    shown = usage()
+    assert shown["window"] == "week" and shown["used_pct"] == 100
+    assert H.parse_ts(shown["resets_at"]) == reset and "quota_hold_until" not in shown
+
+
 def test_antigravity_pool_rotates_on_runner_structured_429_and_401_but_not_on_503(api):
     from pathlib import Path
 
@@ -565,25 +630,9 @@ def test_antigravity_pool_rotates_on_runner_structured_429_and_401_but_not_on_50
     assign(api, m, "ops")
     beat(api, m, installed=True, version="1.5.31", bots={"ops": {"runtime": "antigravity", "ready": True}})
 
-    def add_agy_plan(email: str, token_suffix: str) -> str:
-        login = connect(api)
-        post(api, f"runner-logins/{login['id']}/report", {"state": "waiting", "url": LINK}, m["token"])
-        post(api, f"computers/{m['runner_id']}/logins/{login['id']}/code", {"code": ENDED})
-        val = json.dumps(
-            {
-                "token": {"access_token": f"ya29.synthetic-{token_suffix}", "expiry": "2099-01-01T00:00:00Z"},
-                "unified": True,
-                "id_token_email": email,
-            }
-        )
-        done = post(api, f"runner-logins/{login['id']}/subscription", {"value": val}, m["token"])
-        assert done["state"] == "done"
-        subs = get(api, "model-subscriptions")["subscriptions"]
-        return next(s["id"] for s in subs if s["preview"] == email)
-
-    plan1 = add_agy_plan("first@acme.example", "plan-one-0123456789")
-    plan2 = add_agy_plan("second@acme.example", "plan-two-0123456789")
-    plan3 = add_agy_plan("third@acme.example", "plan-three-0123456789")
+    plan1 = agy_plan(api, m, "first@acme.example", "plan-one-0123456789")
+    plan2 = agy_plan(api, m, "second@acme.example", "plan-two-0123456789")
+    plan3 = agy_plan(api, m, "third@acme.example", "plan-three-0123456789")
     pick(api, "ops", "antigravity", person="ana")
 
     # 1. A non-shared 503 error (no structured code) does NOT park plan1.

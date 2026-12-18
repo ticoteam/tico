@@ -25,6 +25,8 @@ from backend.tests.helpers.api import (
 from backend.tests.helpers.credentials import setup
 from backend.tests.helpers.openapi_v2 import conforms, served
 from backend import bot_settings as BS
+from backend import subscription_refresh as SR
+from backend.repositories import save_metadata
 from backend.tests.helpers.model_subscriptions import (
     OTHER,
     TOKEN,
@@ -1002,6 +1004,44 @@ def test_try_now_on_a_held_plan_ends_its_hold_for_one_probe_and_keeps_the_window
     assert hold["until"] <= H.now() and hold["cut"] == before
     assert "quota_hold_until" not in usage_of(api, sid)
     post(api, f"model-subscriptions/{sid}/try-now", {})  # nothing held: left as it is
+
+
+def test_a_claude_hold_retries_in_30_minutes_and_shows_the_reset_its_notice_named(api):
+    # A session limit two hours out: Tico still tries again after 30 minutes (login_holds.MAX_HOLD_SECONDS), and the
+    # row shows the plan's own reset, on its 5-hour window as the notice names it.
+    setup(api)
+    company(api)
+    sid = add(api)["id"]
+    login = login_holds.subscription_login(sid)
+    hit = H.now()
+    notice = limit_notice_soon().replace("your limit", "your session limit")
+    reset = login_holds.reset_from_text(notice, hit)
+    with api.app.state.store.transaction() as c:
+        hold = login_holds.record(c, "", login, "claude", hit, reset, error=notice)
+    assert hold["until"] == login_holds._iso(H.parse_ts(hit) + timedelta(seconds=login_holds.MAX_HOLD_SECONDS))
+    assert hold["reset_at"] == login_holds._iso(reset) and hold["reset"]
+    usage = usage_of(api, sid)
+    assert usage["window"] == "5h" and usage["used_pct"] == 100
+    assert H.parse_ts(usage["resets_at"]) == reset == H.parse_ts(usage["quota_hold_until"])
+    # A notice that names no reset is held, and shown, for the 30 minutes as before.
+    with api.app.state.store.transaction() as c:
+        login_holds.clear(c, "", login, "claude")
+        hold = login_holds.record(c, "", login, "claude", hit, None, error="You've hit your usage limit.")
+    assert "reset_at" not in hold
+    usage = usage_of(api, sid)
+    assert usage["resets_at"] == usage["quota_hold_until"] == hold["until"] and usage["window"] is None
+    # Past the 30 minutes the probe may go: a plan with no reading still shows its limit until the named reset, and
+    # one whose usage is reported shows that reading, as before.
+    hit = H.shift(H.now(), seconds=-31 * 60)
+    with api.app.state.store.transaction() as c:
+        login_holds.clear(c, "", login, "claude")
+        login_holds.record(c, "", login, "claude", hit, login_holds.reset_from_text(notice, hit), error=notice)
+        assert login_holds.holding(c, "", login, "claude") is None
+    usage = usage_of(api, sid)
+    assert usage["used_pct"] == 100 and H.parse_ts(usage["resets_at"]) == reset and "quota_hold_until" not in usage
+    with api.app.state.store.transaction() as c:
+        save_metadata(c, SR.plan_key(sid), {"turn_weekly": window_reading(64, timedelta(days=3))})
+    assert usage_of(api, sid)["used_pct"] == 64
 
 
 def listing_statements(api, monkeypatch):

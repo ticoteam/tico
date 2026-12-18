@@ -13,7 +13,7 @@ Provider usage holds follow the provider across computers.
 import base64
 import json
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, cast
 import sqlite3
 from contextlib import AbstractContextManager
@@ -1053,26 +1053,55 @@ def _usage(c, sub, ctx=None):
         loads=SimpleNamespace(holds=ctx["holds"]),
     )
     until = hold.get("until") or ""
-    active = until > H.now()
+    now = H.now()
+    active = until > now
     capacity = hold.get("capacity")
+    # The plan's limit lasts until the provider's own reset when it named one (`reset_at`), however soon the hold lets
+    # one probe turn try again (login_holds.MAX_HOLD_SECONDS): a weekly window days away is shown as that, not as the
+    # next try. A hold with no reset of its own lasts until it ends. Once the hold has let a probe try, a plan whose
+    # computers report its usage shows that reading as before; one with none (Antigravity) still shows the limit.
+    resets = max(until, hold.get("reset_at") or "") if hold and not capacity else ""
+    fresh = None
+    usage: dict[str, Any]
     if spec.get("billing") == "api":
         usage = {"window": None, "used_pct": None, "cost_usd_month": round(float(ctx["costs"].get(sub["id"]) or 0), 2)}
     elif hold and not capacity and (fresh := _fresh_usage(c, sub, spec.get("runtime", ""), ctx, hold)):
         usage = fresh
-    elif active and not capacity:
-        kind = login_holds.window(hold.get("error"))
-        window = "week" if "weekly" in kind else "5h" if "5-hour" in kind else None
+    elif (
+        not active
+        and resets > now
+        and (read := _plan_usage(c, sub, spec.get("runtime", ""), ctx))["used_pct"] is not None
+    ):
+        usage = read
+    elif resets > now:
         usage = {
-            "window": window,
+            "window": _held_window(hold),
             "used_pct": 100,
             "cost_usd_month": None,
-            "resets_at": until,
+            "resets_at": resets,
         }
     else:
         usage = _plan_usage(c, sub, spec.get("runtime", ""), ctx)
     if active:
-        usage["capacity_until" if capacity else "quota_hold_until"] = until
+        # A reading since the limit says the plan has room: only Tico's next try is left of the hold.
+        usage["capacity_until" if capacity else "quota_hold_until"] = until if capacity or fresh else resets
     return usage
+
+
+def _held_window(hold):
+    """Which window a plan is held on: as its limit notice names it (login_holds.window), else by how far off the
+    provider's reset is (`reset_at`): further than five hours from the limit is the week (Antigravity's quota refusal
+    names no window). None when neither says."""
+    from . import login_holds
+
+    kind = login_holds.window(hold.get("error"))
+    if "weekly" in kind:
+        return "week"
+    if "5-hour" in kind:
+        return "5h"
+    since = H.parse_ts(hold.get("since"))
+    at = H.parse_ts(hold.get("reset_at"))
+    return "week" if since and at and at - since > timedelta(hours=5) else None
 
 
 def _fresh_usage(c, sub, runtime, ctx, hold):
@@ -1089,8 +1118,7 @@ def _fresh_usage(c, sub, runtime, ctx, hold):
     _plan_usage(c, sub, runtime, ctx, windows)
     fresh = [w for w in windows if w[4] >= start]
     shown = [w for w in fresh if w[0] != "model"]
-    kind = login_holds.window(hold.get("error"))
-    held = "week" if "weekly" in kind else "5h" if "5-hour" in kind else None
+    held = _held_window(hold)
     if not shown or max(w[2] for w in fresh) >= login_holds.FULL_PCT:
         return None
     if held and not any(w[0] == held for w in shown):
