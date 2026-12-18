@@ -542,7 +542,9 @@ class Sim:
         taken = self.reassigned.get(task)
         if taken and taken[0] == bot and seen is not None and seen <= taken[1]:
             # The task was reassigned while this bot ran. Its next command is refused as a change since it looked.
-            rid = self.owner_done_id(row) or ""
+            rid = self.owner_done_id(row)
+            if not rid:
+                return  # its stage has no owner's done to say: nothing to try
             out = self.act(
                 bot,
                 "says done after a reassign",
