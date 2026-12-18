@@ -194,6 +194,26 @@ def test_with_decisions_off_posts_stay_new_show_hollow_and_expire_in_a_week(api,
     assert statuses(api, aid) == {"expired": 1}
 
 
+def test_whether_decide_may_be_asked_is_read_with_no_write_lock_held_and_only_with_a_post_to_score(api, monkeypatch):
+    """The spend reads behind it scan a month of the audit on a process's first ask: seconds the runners' writes
+    would wait behind if it ran inside the claim's write."""
+    from backend import judge
+
+    store, engine, seen = api.app.state.store, judge.server_engine, []
+
+    def checked(st, c, *a, **k):
+        seen.append(len(store.writer.queue))  # the writer gate's holder stays in its queue until it lets go
+        return engine(st, c, *a, **k)
+
+    monkeypatch.setattr(judge, "server_engine", checked)
+    aid, source = started(api, rules=[KEEP])
+    run(api, at(0.05), FakeJudge())
+    assert seen == []  # nothing to claim: no spend read at all
+    saved(api, source, [item(1, "A lead [r0]")])
+    run(api, at(0.1), FakeJudge())
+    assert seen == [0] and statuses(api, aid) == {"kept": 1}
+
+
 def test_a_pass_out_of_time_releases_its_claims_still_sends_and_the_next_pass_scores_them(api, monkeypatch):
     clock = {"now": 0.0, "step": 6.0}
     monkeypatch.setattr(L, "CLOCK", lambda: clock["now"])

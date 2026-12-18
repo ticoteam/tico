@@ -113,11 +113,22 @@ def run(c, ctx):
     # Decide is asked with no transaction held, and only about plain warnings whose signal moved since it last answered:
     # a quiet run (the watermark unchanged, nothing deferred due) asks nothing.
     fresh = HM.ask(store, asked)
+    if asked:
+        # Re-read live findings after Decide so a source that cleared or moved while Decide ran cannot write stale
+        # findings or keep a pre-clear leave_alone verdict (`HM.judged` drops verdicts whose signal moved). In a new
+        # snapshot, not in the write: the readers held the write lock up to 17 s on a large company. `apply` still
+        # checks the first read's fence, so a scan written since either read refuses this one, and a task a person
+        # closed or reopened while Decide ran is left for the next scan.
+        c.execute("BEGIN")
+        try:
+            if HM.fence(c)["scan"] == read["scan"]:
+                checked, found, notes = gather(c, ctx)
+        finally:
+            c.rollback()
     with store.transaction() as w:
-        if asked and HM.fence(w)["scan"] == read["scan"]:
-            # Re-read live findings after Decide so a source that cleared or moved while Decide ran cannot write stale
-            # findings or keep a pre-clear leave_alone verdict (`HM.judged` drops verdicts whose signal moved).
-            checked, found, notes = gather(w, ctx)
+        # A computer's busy list (MH.record_idle) moves no fence: read again inside the write, so one posted or cleared
+        # since the snapshot is neither cleared nor brought back by it. One indexed read; the slow readers stay outside.
+        found = [item for item in found if item["check_id"] != "local_busy"] + _busy_findings(w, _now(ctx))
         result = apply(w, ctx, checked, found, notes, fresh=fresh, record=True, read=read)
     result["details"]["asked"], result["details"]["quiet"] = len(asked), quiet
     support = getattr(store, "report_support", None)  # support.py sets it on the app's store; none without an app
