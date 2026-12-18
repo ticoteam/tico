@@ -138,6 +138,7 @@ from .execution_retry_facts import (
     computer_missed as computer_missed,
     wait_unstarted as wait_unstarted,
     quiet_recheck as quiet_recheck,
+    waiting_recheck as waiting_recheck,
     turn_wrote as turn_wrote,
     check_unanswered as check_unanswered,
     told_only as told_only,

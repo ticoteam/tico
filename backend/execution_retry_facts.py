@@ -63,6 +63,7 @@ __all__ = [
     "computer_missed",
     "wait_unstarted",
     "quiet_recheck",
+    "waiting_recheck",
     "turn_wrote",
     "check_unanswered",
     "told_only",
@@ -1069,34 +1070,58 @@ def quiet_recheck(c: Any, aid: Any, body: Any, task: Any, msg: Any):
     answer: a task finished during the turn (its answer is the last word in its room), a wake on the always-wake
     list (an approval decided, an answer, a steer, Tico's notice of a person's own act: wake_rules.ALWAYS_WAKE), or a
     person's message, or a notice of their act, folded into the turn (Execution.inputs)."""
-    E = _E()
     finished = min([t for t in (task.get("done_at"), task.get("closed_at")) if t] or [""])
+    return (
+        task["status"] in ("done", "closed")
+        and bool(finished)
+        and _no_change_unprompted(c, aid, body, msg, finished_before=finished)
+    )
+
+
+def waiting_recheck(c: Any, aid: Any, body: Any, task: Any, msg: Any):
+    """Whether turn `aid` looked again at an open `task` that waits on a person (an open ask or @mention of theirs,
+    or a person's turn) and changed nothing Tico counts, as `quiet_recheck` reads it: its reply would only say the
+    task is still waiting ("Nothing has changed", "they haven't answered yet"). The person's ask is in their Inbox
+    already, and asking again is never_stuck's job, so such a reply is no news. Tico's own task wake counts as
+    unprompted here unless a person's act is behind it or it hands the task over (refs.news "assignment"). Never when
+    a person is owed the answer (`_no_change_unprompted`)."""
+    if task["status"] != "open" or not _no_change_unprompted(c, aid, body, msg, task_turn=True):
+        return False
+    from . import person_asks
+    from . import waiting_on as W
+
+    tid = str(task["id"])
+    return bool(person_asks.open_on_task(c, tid)) or any(w.state == W.PERSON for w in W.waiting_on(c, tid))
+
+
+def _no_change_unprompted(c: Any, aid: Any, body: Any, msg: Any, finished_before: str = "", task_turn: bool = False):
+    """Whether turn `aid` wrote nothing (no hub write with its token, no push reported with it), started after
+    `finished_before` when given, and nobody is owed its answer: not woken by an always-wake (wake_rules.ALWAYS_WAKE;
+    with `task_turn`, Tico's own task wake is let by when no person caused it and it is not the hand-over) and no
+    person's message, or notice of their act, folded into it (Execution.inputs)."""
+    E = _E()
     row = c.execute(
         "SELECT coalesce(writes,0),started_at FROM attempts WHERE id=? AND (job_id IS NULL OR trigger IS NOT NULL)",
         (aid,),
     ).fetchone()
-    if not (
-        task["status"] in ("done", "closed")
-        and bool(finished)
-        and bool(row)
-        and bool(row[1])
-        and finished < row[1]
-        and not row[0]
-        and not body.pushes
-    ):
+    if not (row and row[1] and not row[0] and not body.pushes and finished_before < row[1]):
         return False
     from . import wake_rules
 
     refs = msg.get("refs") or cast("dict[Any, Any]", {})
-    if cast(Any, wake_rules).always_wakes(
+    cause = str(refs.get(cast(Any, wake_rules).CAUSED_BY) or "")
+    key = cast(Any, wake_rules).always_wakes(
         c,
         msg["sender_id"],
         msg["recipient_id"],
         msg["kind"],
         refs,
         msg["body"],
-        cause=str(refs.get(cast(Any, wake_rules).CAUSED_BY) or ""),
+        cause=cause,
         in_reply_to=msg.get("in_reply_to"),
+    )
+    if key and not (
+        task_turn and key == "task_turn" and not cause.startswith("human:") and refs.get("news") != "assignment"
     ):
         return False
     return (
