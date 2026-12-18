@@ -113,8 +113,8 @@ async fn read(state: &Path, token: &str) -> Vec<Value> {
         crate::util::log("Antigravity plan usage: could not make the folder to read it in");
         return vec![];
     };
-    let process: crate::env::Env = std::env::vars().collect();
-    let env = usage_env(&process, &scratch.home);
+    // What a turn's environment starts from: the runner's settings only, never its own secrets.
+    let env = usage_env(&crate::env::process_environment(), &scratch.home);
     let stdout = run(exe, &scratch.home, &env).await;
     drop(scratch);
     match stdout {
@@ -157,6 +157,12 @@ async fn run(exe: PathBuf, home: &Path, env: &crate::env::Env) -> Result<String,
         if let Some(pipe) = stdout.as_mut() {
             let _ = pipe.take(1 << 20).read_to_end(&mut out).await;
         }
+        // Nothing it started outlives it, the sign-in in memory: its group goes before it is reaped, so its id is
+        // still its own.
+        if let Some(pid) = pid {
+            // SAFETY: kill on the process group this read started (`process_group(0)`).
+            unsafe { libc::kill(-(pid as i32), libc::SIGKILL) };
+        }
         let _ = child.wait().await;
         out
     })
@@ -174,8 +180,9 @@ async fn run(exe: PathBuf, home: &Path, env: &crate::env::Env) -> Result<String,
     }
 }
 
-/// The environment `agy usage` runs in: a plan turn's (`hosts::antigravity::acp_env`: no other Google sign-in, file
-/// token storage, no self-update, no browser), its HOME the read's own folder and no GEMINI_HOME.
+/// The environment `agy usage` runs in, from the runner's settings (`env::process_environment`): a plan turn's
+/// (`hosts::antigravity::acp_env`: no other Google sign-in, file token storage, no self-update, no browser), its HOME
+/// the read's own folder and no GEMINI_HOME.
 fn usage_env(process: &crate::env::Env, home: &Path) -> crate::env::Env {
     let home = home.display().to_string();
     let mut env = crate::hosts::antigravity::acp_env(process, &home, true);

@@ -3410,6 +3410,10 @@ impl AntigravityHost {
                 // agy's quota notice is no answer and no work: the turn fails on it (`run`), unless more of the reply
                 // follows, when it was the model's own words.
                 Some(text) if quota_notice(text) => stream.notice = Some(text.to_string()),
+                // agy's line break after it is still the notice's.
+                Some(text) if text.trim().is_empty() && stream.notice.is_some() => {
+                    stream.notice.get_or_insert_default().push_str(text)
+                }
                 text => {
                     stream.worked = true;
                     let quoted = text.and_then(|_| stream.notice.take());
@@ -5704,6 +5708,17 @@ for line in sys.stdin:
         let before = crate::util::epoch_s();
         let (host, _, events) = played(&rig, "notice", &[chunk(notice), end.clone()], None).await;
         host.stop().await;
+        // Its line break in a chunk of its own leaves it the notice.
+        let bare = notice.trim();
+        let parts = [chunk(bare), chunk("\n"), end.clone()];
+        let (host, _, apart) = played(&rig, "notice-apart", &parts, None).await;
+        host.stop().await;
+        assert!(
+            apart
+                .iter()
+                .any(|e| e["kind"] == "turn_failed" && e["class"] == "usage_limit"),
+            "{apart:?}"
+        );
         let failed = events
             .iter()
             .find(|e| e["kind"] == "turn_failed")
