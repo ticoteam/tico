@@ -113,6 +113,13 @@ PROFILE = (
 )
 
 
+def _manager_id(c, reports):
+    """The id of the bot a stored reports_to names: its id, or on old rows its slug (`general-manager`). Access is
+    keyed by id, and a slug it does not know reads as Open, so look a manager up by this before deciding who sees it."""
+    boss = H.resolve_bot(c, reports)
+    return boss["id"] if boss else reports
+
+
 def _bot_view(
     auth,
     settings,
@@ -224,7 +231,7 @@ def _bot_view(
     if (
         row.get("reports_to")
         and not str(row["reports_to"]).startswith("human:")
-        and not access.get(row["reports_to"], auth.FULL)["see"]
+        and not access.get(_manager_id(c, row["reports_to"]), auth.FULL)["see"]
     ):
         row["reports_to"] = ""  # defense-in-depth: a bot this caller may not see is never named to them
     if not level["read"]:
@@ -450,7 +457,7 @@ def bot_detail(request: Request, deps: Injected, bot: str):
             raise Problem("not_found", "Bot not found", 404)
         auth.require_see(c, who, bot)
         config = c.execute("SELECT reports_to,owner_id,goals FROM bot_config WHERE bot=?", (bot,)).fetchone()
-        watched = [bot] + ([config["reports_to"]] if config and config["reports_to"] else [])
+        watched = [bot] + ([_manager_id(c, config["reports_to"])] if config and config["reports_to"] else [])
         access = auth.bot_accesses(c, who, watched)
         level = access[bot]
         value = _bot_view(

@@ -29,6 +29,7 @@ def _company(api):
         bot(api, slug)
     with api.app.state.store.transaction() as c:
         c.execute("UPDATE humans SET name='Ben Ortiz' WHERE id='ben'")
+        c.execute("UPDATE bots SET display_name='Hidden Chief' WHERE slug='boss'")  # unlike its slug, so a leak shows
     # A private bot may not take reports through the API (private_has_reports), but older rows and a bot's own view
     # still put a report under a manager the caller cannot see: set access first, then write the rows as stored.
     set_access(api, "bots/lead", read=CARA_ONLY, write=CARA_ONLY)
@@ -48,8 +49,8 @@ def test_the_chart_names_a_bot_manager_like_the_bots_own_page(world):  # noqa: F
         for slug, stored, name in (
             ("analyst", lead, "Lead"),
             ("stranger", "lead", "Lead"),
-            ("scout", boss, "Boss"),
-            ("runner", "boss", "Boss"),
+            ("scout", boss, "Hidden Chief"),
+            ("runner", "boss", "Hidden Chief"),
             ("counsel", "human:ben", "Ben Ortiz"),
         ):
             page = get(api, f"bots/{slug}", tokens[who])
@@ -73,7 +74,13 @@ def test_a_manager_the_caller_may_not_see_is_never_named(world):  # noqa: F811
         assert "boss" not in chart
         for slug in ("scout", "runner"):
             assert chart[slug]["reports_to_name"] is None, (who, slug)
-            assert chart[slug]["reports_to"] != "boss" and chart[slug]["reports_to"] != bot_id(api, "boss"), (who, slug)
+            assert chart[slug]["reports_to"] not in ("boss", bot_id(api, "boss")), (who, slug)
+            # One bot's page, and the bots list, hide it the same way for both stored forms (review of PR 6618).
+            page = get(api, f"bots/{slug}", tokens[who])
+            listed = next(b for b in get(api, "bots", tokens[who]) if b.get("slug") == slug)
+            for row in (page, listed):
+                assert row["reports_to"] not in ("boss", bot_id(api, "boss")), (who, slug, row)
+                assert row.get("reports_to_name") is None and "Hidden Chief" not in str(row), (who, slug)
     # Their visible managers are still named for them.
     assert _chart(api, tokens["dee"])["analyst"]["reports_to_name"] == "Lead"
 
