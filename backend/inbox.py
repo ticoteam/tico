@@ -21,9 +21,10 @@ person's open Inbox reads again when they land); `ranked_by` says whether the ru
     GET /api/v2/inbox/rules                                                 their rules alone, and whether they hide now
     PUT /api/v2/inbox/rules {rules}                                         the person's plain-English Inbox Rules
 
-Counts stop at COUNT_SHOWN (`capped`: more than that in the main list, or the threads walk stopped at it: 99+), as the menu's badge always has; a lane
-read only in part is `partial_coverage` on the list, never a 99+ on the badge. Only the person reads their Inbox, or their
-own Assistant: personal mail's senders and subjects taint an Assistant turn that reads them, as Mail's routes do.
+Counts stop at COUNT_SHOWN (`capped`: more than that in the main list, or the threads walk stopped at it: 99+), as
+the menu's badge always has; a lane read only in part is `partial_coverage` on the list, never a 99+ on the badge.
+Only the person reads their Inbox, or their own Assistant: personal mail's senders and subjects taint an Assistant
+turn that reads them, as Mail's routes do.
 """
 
 import base64
