@@ -247,12 +247,14 @@ describe('the Inbox page', () => {
     expect(screen.queryByText('every thread')).toBeNull();
   });
 
-  it('Snoozed, from the ⋯, reads the snoozed section and says so; Hidden’s count says 99+ at its cap', async () => {
-    answer = page([item(1, 0.5)], { counts: { main: 40, hidden: 99, snoozed: 3, passed: 2, capped: true, lanes: { tasks: 60, threads: 1, mail: 38 } } });
+  it('Snoozed, from the ⋯, reads the snoozed section and says so; Hidden’s count is its own, not main’s 99+', async () => {
+    answer = page([item(1, 0.5)], { counts: { main: 99, hidden: 40, snoozed: 3, passed: 2, capped: true, lanes: { tasks: 60, threads: 1, mail: 38 } } });
     draw();
     await screen.findByTestId('card');
     fireEvent.click(screen.getByRole('button', { name: 'More' }));
-    expect((await screen.findByRole('menuitem', { name: /Hidden/ })).textContent).toContain('99+');
+    const hidden = await screen.findByRole('menuitem', { name: /Hidden/ });
+    expect(hidden.textContent).toContain('40');
+    expect(hidden.textContent).not.toContain('99+');
     fireEvent.click(screen.getByRole('menuitem', { name: /Snoozed/ }));
     await waitFor(() => expect(screen.getByRole('status').textContent).toContain('Snoozed'));
     const urls = vi.mocked(fetch).mock.calls.map(([u]) => String(u instanceof Request ? u.url : u));

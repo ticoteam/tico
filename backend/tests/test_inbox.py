@@ -179,12 +179,12 @@ def test_counts_stop_at_the_badges_cap_and_mail_unset_never_blocks(api, monkeypa
     ask_ben(api, "OK the price?", "Price the launch")
     counted = get(api, "inbox/count", token="ben-test")
     assert (counted["main"], counted["capped"], counted["mail_status"]) == (2, False, "unconfigured")
-    monkeypatch.setattr(thread_rail, "CATCH_UP_SCAN", 0)
-    I._COUNT_CACHE.clear()
-    counted = get(api, "inbox/count", token="ben-test")
-    assert (counted["main"], counted["capped"]) == (2, False), "a lane read in part is no 99+: the badge says 2"
-    assert inbox(api)["partial_coverage"] is True
-    monkeypatch.undo()
+    with monkeypatch.context() as m:
+        m.setattr(thread_rail, "CATCH_UP_SCAN", 0)
+        I._COUNT_CACHE.clear()
+        counted = get(api, "inbox/count", token="ben-test")
+        assert (counted["main"], counted["capped"]) == (2, False), "a lane read in part is no 99+: the badge says 2"
+        assert inbox(api)["partial_coverage"] is True
     I._COUNT_CACHE.clear()
     monkeypatch.setattr(I, "COUNT_SHOWN", 1)
     counted = get(api, "inbox/count", token="ben-test")
@@ -194,6 +194,16 @@ def test_counts_stop_at_the_badges_cap_and_mail_unset_never_blocks(api, monkeypa
     rest = inbox(api, limit=1, cursor=page["next_cursor"])
     assert len(rest["items"]) == 1 and rest["next_cursor"] is None
     assert rest["items"][0]["item_ref"] != page["items"][0]["item_ref"]
+
+
+def test_a_threads_walk_stopped_at_the_badges_cap_still_says_99_plus(api, monkeypatch):
+    tid = members_thread(api, members=(ANA, BEN))
+    with api.app.state.store.transaction() as c:
+        threads.post(c, "human:cara", tid, "@ben can you check the lease?")
+    monkeypatch.setattr(thread_rail, "CATCH_UP_SHOWN", 1)
+    I._COUNT_CACHE.clear()
+    counted = get(api, "inbox/count", token="ben-test")
+    assert (counted["main"], counted["capped"]) == (1, True), "the walk stopped at its cap: more may wait"
 
 
 def test_inbox_rules_keep_the_text_they_replaced_for_revert(api):
