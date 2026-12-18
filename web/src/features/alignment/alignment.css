@@ -119,6 +119,8 @@
 .al .al-cad{flex:none;color:var(--ink)}
 .al .al-sep{flex:none}
 .al .al-late{color:var(--ink);font-weight:var(--w-strong)}
+/* why an update was missed: the hover peek says it on a desktop; a phone has no hover, so the cell says it under "Missed" */
+.al .al-miss-why{display:none}
 .al .al-none{font-size:var(--t-sm);color:var(--muted);white-space:nowrap}
 
 /* a narrow page: who on top, then goals, then plan, then the update, as on a phone */
@@ -177,3 +179,5 @@
 :root[data-layout="cards"] .al .al-more{opacity:1}
 :root[data-layout="cards"] .al .al-add.is-tucked{position:static;opacity:1}
 :root[data-layout="cards"] .al-peek{display:none}
+:root[data-layout="cards"] .al .al-latest.is-missed{flex-wrap:wrap;height:auto;min-height:28px;padding-block:var(--s-1)}
+:root[data-layout="cards"] .al .al-miss-why{display:block;flex-basis:100%;min-width:0;color:var(--muted);white-space:normal;overflow-wrap:anywhere}
