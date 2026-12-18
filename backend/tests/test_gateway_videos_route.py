@@ -8,16 +8,12 @@ import urllib.error
 
 from backend import paid_renders, task_engine
 from backend.store import H
-from backend.tests.helpers.api import assign, claim, headers, post, ready, runner
+from backend.tests.helpers.api import assign, claim, headers, post, ready, runner, ready_runner
 from clients import gateway as G
+from backend.tests.helpers.fixtures import connect_gateway as connect
 
 JOB = "gv_" + "c" * 24
 REFUSAL = "This model always generates audio with the video. generate_audio cannot be set to false."
-
-
-def connect(api):
-    settings = api.app.state.store.settings
-    settings.gateway_key, settings.gateway_url = "gw-synthetic", "https://hq.example/v1/gateway/decisions"
 
 
 def test_a_video_is_started_polled_and_read_through_the_server(api, monkeypatch):
@@ -152,9 +148,7 @@ def test_a_video_needs_a_connected_gateway_and_stops_at_the_video_budget(api, mo
 
 def turn(api):
     """ops at work on its card: a runner claims ops's task, and the attempt's token is ops for that turn."""
-    r = runner(api)
-    assign(api, r, "ops")
-    ready(api, r, ["ops"])
+    r = ready_runner(api, "ops")
     task = post(api, "tasks", {"owner": "ops", "title": "Make the shots", "body": "From the storyboard."})
     return task, claim(api, r)["token"]
 

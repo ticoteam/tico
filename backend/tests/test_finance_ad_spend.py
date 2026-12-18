@@ -27,7 +27,7 @@ from backend.modules.finance.finance.context import load
 from backend.modules.finance.finance.core.errors import FinanceError
 from backend.modules.finance.finance.store import ap as SAP
 from backend.modules.finance.finance.store import budgets as SB
-from backend.tests.helpers.finance_fixtures import account, act, spend
+from backend.tests.helpers.finance_fixtures import account, act, spend, line_id as _line
 from backend.tests.helpers.finance_ad_budgets import ADS, platform_spend, rows_by_name, warn, world
 from backend.modules.finance.finance import campaigns as CP
 from backend.modules.finance.finance import reads as RD
@@ -844,11 +844,7 @@ def campaign_id(store: Store, account_id: str) -> str:
 
 
 def line_of(c, entry_id: str) -> str:  # type: ignore[no-untyped-def]
-    return str(
-        c.execute(
-            "SELECT id FROM fin_lines WHERE entry_id=? AND account_id=?", (entry_id, account(c, "6300"))
-        ).fetchone()[0]
-    )
+    return _line(c, entry_id, "6300")
 
 
 def test_an_owner_change_resplits_the_platform_charge_and_undo_puts_it_back(books: Store):
@@ -991,14 +987,6 @@ def by_team(c: sqlite3.Connection, code: str) -> dict[str, int]:
         "SELECT team, sum(amount) FROM fin_rollups WHERE account_id=? GROUP BY team", (account(c, code),)
     ).fetchall()
     return {str(t): int(a) for t, a in rows if a}
-
-
-def _line(c: sqlite3.Connection, entry_id: str, code: str) -> str:
-    return str(
-        c.execute(
-            "SELECT id FROM fin_lines WHERE entry_id=? AND account_id=?", (entry_id, account(c, code))
-        ).fetchone()[0]
-    )
 
 
 def test_a_charge_splits_by_each_bots_platform_spend_and_the_team_follows(books: Store):

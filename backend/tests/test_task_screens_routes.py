@@ -2,7 +2,7 @@
 pushed-past filters, a row's `pushed_past` and `turn.running`, the manager rail's Log, a person's
 preferences and a support report's answer."""
 
-from backend.tests.helpers.api import assign, claim, expire, get, headers, post, ready, runner
+from backend.tests.helpers.api import assign, claim, expire, get, headers, post, ready, runner, ready_runner
 
 
 def product(api):
@@ -75,9 +75,7 @@ def test_a_list_row_says_when_it_entered_its_stage_not_when_it_last_changed(api)
 
 
 def test_a_bots_turn_says_whether_its_run_is_going_now(api):
-    r = runner(api)
-    assign(api, r, "ops")
-    ready(api, r, ["ops"])
+    r = ready_runner(api, "ops")
     made = post(api, "tasks", {"title": "Draft the release notes", "body": "For 0.6.", "owner": "ops"})
 
     def line():
@@ -307,9 +305,7 @@ def test_health_finds_idle_bot_work_after_the_stage_wake_already_ran(api):
     from backend import health
     from backend.tests.helpers.engine import ran
 
-    machine = runner(api)
-    assign(api, machine, "ops")
-    ready(api, machine, ["ops"])
+    machine = ready_runner(api, "ops")
     task = post(api, "tasks", {"title": "Book the barn", "body": "x", "owner": "ops"})
     assert get(api, f"tasks/{task['id']}")["task"]["turn"]["state"] == "bot"
     store = api.app.state.store

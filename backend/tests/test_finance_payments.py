@@ -33,13 +33,13 @@ from backend.tests.helpers.finance_fixtures import (
     sync_once,
 )
 from backend.tests.helpers.api import get, post
-from backend.tests.helpers.finance_payments import HOURS, _checking, _debit, _lost_send, _payee
+from backend.tests.helpers.finance_payments import HOURS, _checking, _debit, _lost_send, _payee, _connected_payee
 from backend.tests.helpers.finance_oks import click, give, send_back, the_ok
 import random
 from collections.abc import Generator
 from contextlib import contextmanager
 from backend.modules.finance.finance.store import banking as SK
-from backend.tests.helpers.finance_fixtures import budget
+from backend.tests.helpers.finance_fixtures import budget, tasks_titled as _asks
 from backend.modules.finance.finance import context as FC
 from backend.modules.finance.finance.store import ledger as SL
 
@@ -149,16 +149,10 @@ def _hold_of(c, payment_id):
     )
 
 
-def _asks(c, title):
-    return c.execute("SELECT count(*) FROM tasks WHERE title LIKE ?", (f"{title}%",)).fetchone()[0]
-
-
 def test_an_unknown_payment_is_never_sent_again_and_is_found_by_memo_recipient_and_amount(books):
     """B: a timed-out request is never re-POSTed. It is found in Mercury's paged list only by its key in the memo with
     the same recipient and amount; missing for 30 minutes it asks a finance admin once, who may then cancel it."""
-    fake = FakeMercury()
-    connect(books, fake)
-    rid = _payee(books, fake)
+    fake, rid = _connected_payee(books)
     body = {"recipient_id": rid, "amount": 50_000, "account_id": None, "obligation": "bill-7", "tags": {"team": "eng"}}
     with books.transaction() as c:
         body["account_id"], body["money_account_id"] = account(c, "6100"), _checking(c)
@@ -222,9 +216,7 @@ def test_a_queued_payment_is_canceled_here_and_one_in_mercury_ends_canceled_when
     """Item 2 (spec §9): payment_cancel works while a payment is queued, and ends it at once with its hold released. Once
     it is in Mercury's approval queue there is no cancel API: the cancel is refused, and a rejection in Mercury ends it
     canceled on the poll, releasing its hold."""
-    fake = FakeMercury()
-    connect(books, fake)
-    rid = _payee(books, fake)
+    fake, rid = _connected_payee(books)
 
     def body(c, obligation):
         return {
@@ -280,9 +272,7 @@ def _replace_payee(c, rid):
 def test_a_pending_approval_is_void_once_its_recipient_details_change(books):
     """Item 4 (spec §5): an approval's payload hash includes the recipient-details version. Changed details between the
     ask and the decision void it: the payment is asked again for the new details, and is not paid on the old approval."""
-    fake = FakeMercury()
-    connect(books, fake)
-    rid = _payee(books, fake)
+    fake, rid = _connected_payee(books)
     with books.transaction() as c:
         act(c, OWNER, "right_grant", {"teammate": "human:ben", "right": "finance.pay"})
         _rule(
@@ -319,9 +309,7 @@ def test_a_bank_debit_carrying_a_canceled_payments_key_asks_once_and_pays_nothin
     """Item 2: a payment a finance admin canceled (nothing found) may still have been sent, and its debit can post
     later carrying its key. That debit asks a person once; it does not pay the bill the payment was for (reopened when
     the payment ended), and the payment stays canceled."""
-    fake = FakeMercury()
-    connect(books, fake)
-    rid = _payee(books, fake)
+    fake, rid = _connected_payee(books)
     with books.transaction() as c:
         vendor = str(
             act(c, OWNER, "contact_create", {"name": "Acme Supplies", "kind": "vendor", "recipient_id": rid}).result[
@@ -400,9 +388,7 @@ def test_a_bank_debit_carrying_a_canceled_payments_key_asks_once_and_pays_nothin
 def test_a_409_with_the_request_is_accepted_and_a_cut_off_send_is_unknown(books):
     """B: a 409 that carries the request stores its id and status. A: a payment claimed and never recorded (the
     worker stopped mid-call) becomes unknown, never sent again; a cancel can't take a claimed payment back."""
-    fake = FakeMercury()
-    connect(books, fake)
-    rid = _payee(books, fake)
+    fake, rid = _connected_payee(books)
     with books.transaction() as c:
         act(
             c,
@@ -434,9 +420,7 @@ def test_a_409_with_the_request_is_accepted_and_a_cut_off_send_is_unknown(books)
 
 
 def test_a_payment_settles_once_when_its_bank_transaction_posts_and_direct_send_is_refused_while_off(books):
-    fake = FakeMercury()
-    connect(books, fake)
-    rid = _payee(books, fake)
+    fake, rid = _connected_payee(books)
     with books.transaction() as c:
         made = act(
             c,
@@ -639,9 +623,7 @@ def test_a_daily_limit_holds_under_concurrency(books):
 
 
 def test_stale_bank_data_asks_instead_of_allowing(books):
-    fake = FakeMercury()
-    connect(books, fake)
-    rid = _payee(books, fake)
+    fake, rid = _connected_payee(books)
     with books.transaction() as c:
         act(c, OWNER, "rule_disable", {"rule_id": "rule:new-recipient"})
         act(c, OWNER, "right_grant", {"teammate": "human:ben", "right": "finance.pay"})
@@ -668,9 +650,7 @@ def test_stale_bank_data_asks_instead_of_allowing(books):
 
 
 def test_money_reads_cut_to_the_viewer_and_a_revoked_grant_is_gone(books):
-    fake = FakeMercury()
-    connect(books, fake)
-    rid = _payee(books, fake)
+    fake, rid = _connected_payee(books)
     with books.transaction() as c:
         act(
             c,
@@ -721,9 +701,7 @@ def test_money_reads_cut_to_the_viewer_and_a_revoked_grant_is_gone(books):
 def test_every_send_is_judged_again_with_its_counters_once_and_a_new_deny_cancels_it(books):
     """C: right before the send, the action's rights, view, rules (counters less its own) and budget run again: a
     payment that used its own limit still goes; one a rule now denies, or whose payer lost the right, is canceled."""
-    fake = FakeMercury()
-    connect(books, fake)
-    rid = _payee(books, fake)
+    fake, rid = _connected_payee(books)
     with books.transaction() as c:
         act(c, OWNER, "rule_disable", {"rule_id": "rule:new-recipient"})
         act(c, OWNER, "right_grant", {"teammate": "human:ben", "right": "finance.pay"})
@@ -883,9 +861,7 @@ def test_a_denied_or_declined_payee_leaves_no_bank_numbers_and_no_vault_row(api)
 def test_a_limit_reserved_at_send_is_given_back_once_when_the_payment_fails_or_is_canceled(books):
     """Round 3 #4: what a payment reserved at its send claim comes off the counter when Mercury refuses it or a person
     cancels it after a retry, once (its record empties)."""
-    fake = FakeMercury()
-    connect(books, fake)
-    rid = _payee(books, fake)
+    fake, rid = _connected_payee(books)
     with books.transaction() as c:
         act(c, OWNER, "rule_disable", {"rule_id": "rule:new-recipient"})
         body = {"recipient_id": rid, "account_id": account(c, "6100"), "money_account_id": _checking(c)}
@@ -1090,9 +1066,7 @@ def _finance_owner_pays(c):
 def test_a_payment_on_a_private_payroll_line_the_payer_cannot_see_in_full_is_refused(books):
     """An Everything view gives no full detail on a private line: paying against one is refused, as reading it is.
     The owner, who sees private detail, still pays it."""
-    fake = FakeMercury()
-    connect(books, fake)
-    rid = _payee(books, fake)
+    fake, rid = _connected_payee(books)
     with books.transaction() as c:
         bot = _finance_owner_pays(c)
         payroll = account(c, "6100")
@@ -1109,9 +1083,7 @@ def test_a_payment_on_a_private_payroll_line_the_payer_cannot_see_in_full_is_ref
 def test_a_bot_payment_whose_line_turns_private_is_canceled_at_send_not_sent(books):
     """The send is judged again: a payment made on an open line that is made private before it goes out, so the
     payer no longer has full detail on it, is canceled at the send and never reaches the bank."""
-    fake = FakeMercury()
-    connect(books, fake)
-    rid = _payee(books, fake)
+    fake, rid = _connected_payee(books)
     with books.transaction() as c:
         bot = _finance_owner_pays(c)
         line = account(c, "6100")
@@ -1385,9 +1357,7 @@ def test_a_queued_payment_whose_recipient_changes_is_asked_again_not_canceled_qu
     not canceled quietly. It ends canceled (its hold released), and the same action is asked again for the new details
     of a finance admin who did not make the payment (the owner paid, so ben decides). Nothing reaches Mercury meanwhile.
     The approved new version is what the payment is then for."""
-    fake = FakeMercury()
-    connect(books, fake)
-    rid = _payee(books, fake)
+    fake, rid = _connected_payee(books)
     with books.transaction() as c:
         queued = act(
             c,
@@ -1430,9 +1400,7 @@ def test_a_finance_admin_whose_payment_changes_is_not_asked_to_approve_their_own
     vendor's details changed. The new details go to a finance admin, and the only one is the owner who asked, so nobody
     else decides: the ask fails, as a re-ask nobody else can decide does. Nothing reaches Mercury, the payment is
     canceled with its hold released, and no approval waits for the owner."""
-    fake = FakeMercury()
-    connect(books, fake)
-    rid = _payee(books, fake)
+    fake, rid = _connected_payee(books)
     with books.transaction() as c:
         queued = act(
             c,

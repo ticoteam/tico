@@ -9,7 +9,7 @@ from backend import hubdb as H
 from backend import learned as L
 from backend import run_header
 from backend.auth import Identity
-from backend.tests.helpers.api import assign, get, post, ready, runner
+from backend.tests.helpers.api import assign, get, post, ready, runner, ready_runner
 from backend.tests.helpers.engine import new_task
 
 
@@ -81,9 +81,7 @@ def test_a_bot_with_no_goals_plans_or_rules_is_handed_nothing(api, monkeypatch):
 def test_the_run_header_lists_org_rules_only_for_a_turn_handed_no_standing_context(api, monkeypatch):
     monkeypatch.setattr(run_header, "BUDGET_SECONDS", 30.0)
     monkeypatch.setattr(run_header, "org_rules_ranked", lambda c, slug: ["Never email a customer on a weekend."])
-    r = runner(api)
-    assign(api, r, "ops")
-    ready(api, r, ["ops"])
+    r = ready_runner(api, "ops")
     with api.app.state.store.transaction() as c:
         tid = new_task(c, "human:ana", "Ship the launch note", assignee="bot:ops")["id"]
     attempt = post(api, "jobs/claim", {}, token=r["token"])["attempt"]
@@ -148,9 +146,7 @@ def test_a_sub_task_serves_its_parents_goal_unless_it_names_one_is_a_handoff_or_
 
 
 def test_upkeep_an_automation_files_is_a_routine_run(api):
-    r = runner(api)
-    assign(api, r, "ops")
-    ready(api, r, ["ops"])
+    r = ready_runner(api, "ops")
     with api.app.state.store.transaction() as c:
         made = H.task_create(c, "human:ana", "Tidy the shared inbox", "Work it.", "bot:ops", housekeeping=True)
         assert H.task(c, made["id"])["routine"] == 1

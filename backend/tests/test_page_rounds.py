@@ -16,6 +16,7 @@ from backend.store import H
 from backend.tests.helpers import engine as X
 from backend.tests.helpers.api import headers
 from backend.tests.helpers.page_requirement import _page, _pipeline, _say, _task, _v
+from backend.tests.helpers.fixtures import store_with_blobs as store
 
 ANA, WRITER = X.ANA, "bot:writer"
 NOTE = (
@@ -25,12 +26,6 @@ NOTE = (
 
 # Longer than the 2,000 characters a page note was once held to: a note has no cap of its own now.
 LONG = " ".join(["The importer reads each row, keeps its source and skips the duplicates."] * 40)
-
-
-@pytest.fixture
-def store(company):
-    company.blobs = Blobs(company.settings)
-    return company
 
 
 @pytest.fixture

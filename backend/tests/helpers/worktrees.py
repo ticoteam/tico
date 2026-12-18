@@ -87,3 +87,29 @@ def mark_ready(api, tid, link_id):
         },
         headers={**auth('runner-test'), 'Idempotency-Key': uuid.uuid4().hex},
     )
+
+
+HEARTBEAT = {'version': '0.3.2', 'platform': 'linux', 'readiness': {'schema_version': 1, 'bots': {}, 'worktrees': True}}
+
+
+def ready_link(api, tid, token='owner-test'):
+    """A new worktree link on task `tid` that its computer has checked out and set up."""
+    link = post(api, f'tasks/{tid}/worktrees', {'repo': 'Acme/product'}, token).json()
+    assert mark_ready(api, tid, link['link_id']).status_code == 200
+    return link
+
+
+def ready_report(link, **fields):
+    """A heartbeat's report of a ready checkout of `link`, with `fields` added."""
+    return {
+        'link_id': link['link_id'],
+        'state': 'present',
+        'checkout_state': 'ready',
+        'branch': link['branch'],
+        **fields,
+    }
+
+
+def link_detail(api, link):
+    with api.app_state.store.read() as c:
+        return json.loads(c.execute('SELECT detail FROM task_links WHERE id=?', (link['link_id'],)).fetchone()[0])

@@ -27,20 +27,13 @@ from backend.tests.helpers.finance_fixtures import (
 from typing import Any
 from backend.modules.finance.finance.core import mirror as M
 from backend.tests.helpers.finance_mirror import FakeBooks, _bank_row, _connection, _drain, _local, _mirror, acct
+from backend.tests.helpers.finance_fixtures import line_id as _line
 
 DAN = "human:dan"
 BEN = "human:ben"
 CARA = "human:cara"
 EVE = "human:eve"
 COLLEAGUE_BOT = "bot:coder"
-
-
-def _line(c: sqlite3.Connection, entry_id: str, code: str) -> str:
-    return str(
-        c.execute(
-            "SELECT id FROM fin_lines WHERE entry_id=? AND account_id=?", (entry_id, account(c, code))
-        ).fetchone()[0]
-    )
 
 
 def _by_teammate(c: sqlite3.Connection, code: str, table: str = "fin_rollups") -> dict[str, int]:

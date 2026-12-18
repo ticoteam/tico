@@ -4,11 +4,7 @@ reaches the Gateway for a refused request. The Gateway is faked: no call leaves 
 
 from backend.tests.helpers.api import headers  # noqa: F401
 from clients import gateway as G
-
-
-def connect(api):
-    settings = api.app.state.store.settings
-    settings.gateway_key, settings.gateway_url = "gw-synthetic", "https://hq.example/v1/gateway/decisions"
+from backend.tests.helpers.fixtures import connect_gateway as connect
 
 
 def test_the_images_route_forwards_the_request_and_answers_the_gateways_shape(api, monkeypatch):

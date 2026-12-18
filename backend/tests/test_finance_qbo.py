@@ -23,6 +23,7 @@ from backend.modules.finance.finance.store import mirror as SX
 from backend.modules.finance.finance.store import tico as T
 from backend.tests.helpers.finance_fixtures import AT, OWNER, books, finance_template, store
 from pathlib import Path
+from backend.tests.helpers.fixtures import recorded
 
 LATER = "2026-10-15T12:40:00Z"
 BASE = "https://updates.tico.team/v1/gateway"
@@ -732,16 +733,6 @@ def test_a_record_in_another_currency_carries_its_currency_even_at_a_rate_of_one
     }
     [made] = Q.records("Invoice", [row], {})
     assert isinstance(made, M.Document) and made.ext.currency == "EUR"
-
-
-FIXTURES = Path(__file__).parent / "fixtures" / "vendors"
-
-
-def recorded(name):
-    """A fixture's recorded answers, with its source note required."""
-    data = json.loads((FIXTURES / name).read_text())
-    assert isinstance(data.get("_source"), str) and data["_source"], f"{name} has no source note"
-    return {key: value for key, value in data.items() if key != "_source"}
 
 
 def test_a_quickbooks_account_is_read_by_its_entity_fields():

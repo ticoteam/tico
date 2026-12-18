@@ -10,7 +10,7 @@ import pytest
 from backend import bot_stops, execution, holds, login_holds, task_wakes, views
 from backend.store import H
 from backend.tests.helpers import engine as X
-from backend.tests.helpers.api import assign, claim, get, post, ready, runner
+from backend.tests.helpers.api import assign, claim, get, post, ready, runner, ready_runner
 from backend.tests.helpers.run_failures import failing
 
 NOW = "2026-10-24T12:00:00.000000Z"
@@ -147,9 +147,7 @@ CASES = [
 
 def _start(api, monkeypatch):
     monkeypatch.setattr(H, "now", lambda: NOW)
-    machine = runner(api)
-    assign(api, machine, "ops")
-    ready(api, machine, ["ops"])
+    machine = ready_runner(api, "ops")
     made = post(api, "tasks", {"owner": "ops", "title": "Review the change", "body": "Please review it."})
     task_id = made.get("task", made).get("id") or made["refs"]["task"]
     with api.app.state.store.transaction() as c:
@@ -330,9 +328,7 @@ def test_a_held_run_does_not_hold_a_bot_on_a_task_where_another_run_of_it_can_st
 def test_only_a_direct_human_message_passes_failed_run_backoff(api, monkeypatch, delegated):
     # A direct human request can still run when it was queued before a different turn failed.
     monkeypatch.setattr(H, "now", lambda: NOW)
-    machine = runner(api)
-    assign(api, machine, "ops")
-    ready(api, machine, ["ops"])
+    machine = ready_runner(api, "ops")
     post(api, "chat/ops", {"text": "Are you there?"})
     failed = "2026-10-24T11:59:00.000000Z" if delegated else "2026-10-24T12:00:01.000000Z"
     with api.app.state.store.transaction() as c:

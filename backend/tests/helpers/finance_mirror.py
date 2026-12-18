@@ -148,3 +148,11 @@ def _bank_row(c: sqlite3.Connection, amount: int, day: str) -> tuple[str, str]:
 
 def _sent(fake: FakeBooks, op: str) -> dict[str, Any]:
     return next(body for name, body, _ in fake.sent if name == op)
+
+
+def _mirrored(store: Any, fake: FakeBooks) -> str:
+    """A books connection in mirror mode that has read everything `fake` holds with no problems: its id."""
+    cid = _connection(store)
+    _mirror(store, cid)
+    assert _drain(store, fake, cid) == []
+    return cid

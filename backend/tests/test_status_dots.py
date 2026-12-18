@@ -7,16 +7,9 @@ import pytest
 
 from backend.store import H
 from backend.tests.helpers.api import assign, claim, get, headers, post, put, ready, runner  # noqa: F401
+from backend.tests.helpers.fixtures import private_tasks_have_an_unrelated_manager
 
 OLD = "2000-01-01T00:00:00+00:00"
-
-
-@pytest.fixture(autouse=True)
-def private_tasks_have_an_unrelated_manager(api):
-    from backend.tests.helpers.api import unrelated_task_managers
-
-    with api.app.state.store.transaction() as c:
-        unrelated_task_managers(c)
 
 
 def ticket(api, owner="ops"):

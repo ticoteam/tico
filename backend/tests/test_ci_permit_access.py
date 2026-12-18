@@ -10,6 +10,7 @@ import pytest
 from backend.tests.slug_ids import bot_ids_are_their_slugs  # noqa: F401  (each bot's id is its slug)
 from backend.store import H
 from backend.tests.helpers.api import assign, claim, headers, ready, runner  # noqa: F401
+from backend.tests.helpers.fixtures import private_tasks_have_an_unrelated_manager
 
 _ids = itertools.count(0xC1000000)
 
@@ -47,14 +48,6 @@ def ask(api, token, task_id):
 def builder_runs(api, task_id):
     with api.app.state.store.read() as c:
         return [r[0] for r in c.execute("SELECT bot FROM ci_runs WHERE task_id=?", (task_id,))]
-
-
-@pytest.fixture(autouse=True)
-def private_tasks_have_an_unrelated_manager(api):
-    from backend.tests.helpers.api import unrelated_task_managers
-
-    with api.app.state.store.transaction() as c:
-        unrelated_task_managers(c)
 
 
 def test_a_run_on_its_own_private_ticket_gets_a_permit(api):

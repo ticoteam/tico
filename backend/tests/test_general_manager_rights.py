@@ -9,6 +9,7 @@ from backend import bot_settings as BS
 from backend import hubdb as H
 from backend.tests.helpers import engine as X
 from backend.tests.helpers.tasks_board import api, bot_token, get, headers, post  # noqa: F401
+from backend.tests.helpers.fixtures import task_version as _version
 
 
 def _manager(api, kind):
@@ -334,10 +335,6 @@ def chart(company, request):
 
 def _task(c, requester, owner, title):
     return H.task_create(c, requester, title, "Review the packet.", owner, private=False, lint=False)["id"]
-
-
-def _version(c, task_id):
-    return H.task(c, task_id)["version"]
 
 
 def test_a_manager_closes_and_reopens_its_reports_request_and_only_a_person_closes_a_persons(chart):

@@ -5,14 +5,13 @@ import pytest
 from backend import turns
 from backend.store import H
 from backend.tests.helpers.api import as_member, assign, claim, get, post, ready, runner  # noqa: F401
+from backend.tests.helpers.api import ready_runner
 
 
 @pytest.mark.parametrize("reader", ["ana-test", "ben-test"])
 def test_messages_include_readable_tasks_created_during_the_turn(api, reader):
     as_member(api, "ben@acme.example")
-    r = runner(api)
-    assign(api, r, "ops")
-    ready(api, r, ["ops"])
+    r = ready_runner(api, "ops")
     with api.app.state.store.transaction() as c:
         room = H.open_conversation(c, "human:ana", ["human:ana", "human:ben", "bot:ops"], subject="Launch")
     msg = post(api, "messages", {"to": "ops", "text": "Please plan the launch", "conversation_id": room["id"]})
@@ -49,9 +48,7 @@ def test_messages_include_readable_tasks_created_during_the_turn(api, reader):
 def test_a_loose_message_says_what_kind_of_sender_started_its_run(api):
     """A bot that relays another bot's work to a person mid-run is marked as prompted by a bot, so the chat can fold it;
     one sent during a run a person started stays the person's. Only the kind of sender is said, never who."""
-    r = runner(api)
-    assign(api, r, "ops")
-    ready(api, r, ["ops"])
+    r = ready_runner(api, "ops")
     with api.app.state.store.transaction() as c:
         H.say(c, "bot:finance", "bot:ops", "The census is delivered; please tell Ana.", refs={"needs_action": True})
     attempt = claim(api, r)
@@ -75,9 +72,7 @@ def test_a_loose_message_says_what_kind_of_sender_started_its_run(api):
 def test_a_run_that_failed_before_starting_does_not_claim_later_messages(api):
     """An attempt that failed on its computer before it started has no `finished_at`; it must not stay open and fold
     every later message from that bot."""
-    r = runner(api)
-    assign(api, r, "ops")
-    ready(api, r, ["ops"])
+    r = ready_runner(api, "ops")
     with api.app.state.store.transaction() as c:
         H.say(c, "bot:finance", "bot:ops", "Please tell Ana the census is delivered.", refs={"needs_action": True})
     failed = claim(api, r)

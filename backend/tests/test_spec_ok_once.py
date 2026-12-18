@@ -19,16 +19,11 @@ from backend.store import H
 from backend.tests.helpers import engine as X
 from backend.tests.helpers.page_requirement import _page, _say
 from backend.tests.helpers.product_engineering_presets import _answers, _team, features
+from backend.tests.helpers.fixtures import store_with_blobs as store
 
 ANA = X.ANA
 OWNER = "bot:pm"  # the Product Owner of _team, as the feature owner the tasks are given to
 PITCH = "Shoppers lose their cart when the tab closes. Keep it for 30 days."
-
-
-@pytest.fixture
-def store(company):
-    company.blobs = Blobs(company.settings)
-    return company
 
 
 @pytest.fixture

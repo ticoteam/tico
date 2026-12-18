@@ -14,6 +14,7 @@ from backend import task_engine as E
 from backend import task_reads
 from backend.store import H
 from backend.tests.helpers import engine as X
+from backend.tests.helpers.fixtures import refusal as _refused, task_version as _version
 
 ANA, BEN = "human:ana", "human:ben"
 BUILDER, HELPER, MANAGER = "bot:builder", "bot:helper", "bot:manager"
@@ -29,16 +30,8 @@ def c(company):
         yield conn
 
 
-def _refused(rule):
-    return pytest.raises(H.Refused, match=rule)
-
-
 def _new(c, by=ANA, owner=BUILDER, title="Write the launch note", **more):
     return H.task_create(c, by, title, BODY, owner, lint=False, **more)
-
-
-def _version(c, task_id):
-    return H.task(c, task_id)["version"]
 
 
 def _events(c, task_id=None):

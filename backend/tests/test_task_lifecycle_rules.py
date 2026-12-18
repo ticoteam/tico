@@ -5,6 +5,7 @@ import pytest
 from backend.store import H
 from backend.tests.helpers import engine as X
 from backend.tests.helpers.api import unrelated_task_managers
+from backend.tests.helpers.fixtures import refusal as _refused, task_version as _version
 
 ANA, BEN, CARA = H.human_actor("ana"), H.human_actor("ben"), H.human_actor("cara")
 CMO, SEO, LEGAL = H.bot_actor("cmo"), H.bot_actor("seo"), H.bot_actor("legal")
@@ -25,14 +26,6 @@ def c(company):
 
 def _make(c, actor, title, owner, **kw):
     return H.task_create(c, actor, title, BODY, owner, lint=False, **kw)
-
-
-def _version(c, task_id):
-    return H.task(c, task_id)["version"]
-
-
-def _refused(rule):
-    return pytest.raises(H.Refused, match=rule)
 
 
 # ----------------------------------------------------------------------------- leaving closed

@@ -24,8 +24,19 @@ from backend.modules.finance.finance.mercury import Answer
 from backend.modules.finance.finance.store import banking as store_banking
 from backend.tests.helpers.api import headers
 from backend.tests.helpers.finance_banking import _txn
-from backend.tests.helpers.finance_fixtures import AT, OWNER, FakeMercury, account, act, books, finance_template, store
-from backend.tests.helpers.finance_fixtures import connect as connect_mercury
+from backend.tests.helpers.finance_fixtures import (
+    AT,
+    OWNER,
+    FakeMercury,
+    account,
+    act,
+    books,
+    finance_template,
+    store,
+    connect as connect_mercury,
+    code_total as _sum,
+    feed_row as _feed,
+)
 
 from backend.tests.helpers.finance_brex import (
     CARD,
@@ -48,21 +59,8 @@ def _add(fake: FakeBrex, side: tuple[str, dict[str, Any]]) -> None:
     (fake.card_txns if kind == "card" else fake.cash_txns[CASH]).append(row)
 
 
-def _feed(c: Any, provider_id: str) -> Any:
-    return c.execute("SELECT * FROM fin_feed_txns WHERE provider_id=?", (provider_id,)).fetchone()
-
-
 def _count(c: Any, sql: str) -> int:
     return int(c.execute(sql).fetchone()[0])
-
-
-def _sum(c: Any, code: str) -> int:
-    return int(
-        c.execute(
-            "SELECT COALESCE(SUM(l.amount),0) FROM fin_lines l JOIN fin_accounts a ON a.id=l.account_id WHERE a.code=?",
-            (code,),
-        ).fetchone()[0]
-    )
 
 
 def _every_entry_balances(c: Any) -> bool:

@@ -12,6 +12,7 @@ from backend.tests.helpers.api import (
     assign,
     claim,
 )
+from backend.tests.helpers.api import ready_runner
 
 
 def test_revocation_invalidates_running_bot_credential(api):
@@ -28,9 +29,7 @@ def test_revocation_invalidates_running_bot_credential(api):
 
 def test_bot_execution_cannot_read_another_humans_personal_chat(api):
     secret = post(api, "chat/ops", {"text": "Ana private context"})
-    r = runner(api)
-    assign(api, r, "ops")
-    ready(api, r, ["ops"])
+    r = ready_runner(api, "ops")
     # Complete the older job so the next claim belongs to Ben's conversation.
     first = claim(api, r)
     post(api, f"attempts/{first['id']}/started", {"thread_id": "ana-context"}, r["token"])
@@ -55,9 +54,7 @@ def test_tico_fleet_snapshot_is_bound_to_the_initiating_human(api):
         api, "tasks", {"title": "Review product direction", "body": "Choose the next slice", "owner": "cpo"}, "ben-test"
     )
     post(api, "tasks", {"title": "What is blocked?", "body": "List it", "owner": "assistant"}, "ben-test")
-    machine = runner(api)
-    assign(api, machine, "assistant")
-    ready(api, machine, ["assistant"])
+    machine = ready_runner(api, "assistant")
     claim(api, machine)
     fleet = get(api, "health/issues", assistant_for(api, "human:ben", "ben@acme.example"))
     assert fleet["actor"] == "human:ben"
@@ -70,9 +67,7 @@ def test_tico_fleet_snapshot_is_bound_to_the_initiating_human(api):
 def test_tico_task_execution_cannot_assume_a_private_fleet_identity(api):
     with api.app.state.store.transaction() as c:
         H.task_create(c, "human:ana", "Legacy isolated task", "Review the queue", "bot:assistant")
-    machine = runner(api)
-    assign(api, machine, "assistant")
-    ready(api, machine, ["assistant"])
+    machine = ready_runner(api, "assistant")
     attempt = claim(api, machine)
     assert attempt["conversation"]["scope"] == "task"
     fleet = get(api, "health/issues", attempt["token"])

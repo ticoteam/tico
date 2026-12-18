@@ -1,7 +1,17 @@
 """Helpers that other tests share, moved out of test_finance_payments.py so they import no test file."""
 
 from backend.modules.finance.finance.mercury import Answer
-from backend.tests.helpers.finance_fixtures import ACME_ADDRESS, AT, MERCURY, OWNER, account, act, sync_once
+from backend.tests.helpers.finance_fixtures import (
+    ACME_ADDRESS,
+    AT,
+    MERCURY,
+    OWNER,
+    FakeMercury,
+    account,
+    act,
+    connect,
+    sync_once,
+)
 
 
 HOURS = [f"2026-10-15T{h:02d}:30:00.000000Z" for h in range(13, 24)]
@@ -81,3 +91,10 @@ def _debit(fake, txn_id, request_id, event_id, **extra):
     # Mercury's balance moves with the debit it posts: the books carry the row, so the balance they reconcile to does too.
     recorded = next(a["currentBalance"] for a in MERCURY["accounts"]["accounts"] if a["id"] == "acct-chk")
     fake.balances["acct-chk"] = fake.balances.get("acct-chk", recorded) - 500.0
+
+
+def _connected_payee(store):
+    """A Mercury connection with Acme Supplies synced to it: the fake Mercury and the recipient id."""
+    fake = FakeMercury()
+    connect(store, fake)
+    return fake, _payee(store, fake)

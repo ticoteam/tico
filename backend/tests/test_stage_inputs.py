@@ -24,12 +24,7 @@ from backend.tests.helpers.stage_inputs import (
     _push,
 )
 from clients import hubtools
-
-
-@pytest.fixture
-def c(company):
-    with company.transaction() as conn:
-        yield conn
+from backend.tests.helpers.fixtures import c
 
 
 def _done(c, task_id, notes):

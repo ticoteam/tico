@@ -37,6 +37,7 @@ from backend.tests.helpers.product_engineering_presets import (
     _team,
     legacy_pair,
 )
+from backend.tests.helpers.fixtures import c
 
 
 def _made(c):
@@ -51,12 +52,6 @@ def _pair(c):
 
 
 ANA, BEN = X.ANA, "human:ben"
-
-
-@pytest.fixture
-def c(company):
-    with company.transaction() as conn:
-        yield conn
 
 
 def _owners(record):

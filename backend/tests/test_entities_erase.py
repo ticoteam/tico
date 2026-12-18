@@ -15,14 +15,11 @@ from backend import hubdb as H
 from backend.entities import erase as ER
 from backend.entities import store as ES
 from backend.tests.helpers.api import get, headers  # noqa: F401
+from backend.tests.helpers.fixtures import tx
 
 ANA, BEN, CARA, BOT = "human:ana", "human:ben", "human:cara", "bot:ops"
 # What names the person in the database: her id, names, addresses and CRM id. A scan for any of them must find nothing.
 NEEDLES = ("person/jane-ortiz", "Jane Ortiz", "Jane O.", "jane@example.test", "j.ortiz@example.test", "cl_4411")
-
-
-def tx(api):
-    return api.app.state.store.transaction()
 
 
 def refused(fn, *args, **kwargs):

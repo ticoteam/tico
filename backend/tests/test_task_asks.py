@@ -9,6 +9,7 @@ from backend import team_rules
 from backend.auth import Identity
 from backend.store import H
 from backend.tests.helpers import engine as X
+from backend.tests.helpers.fixtures import refusal as _refused
 
 ANA, BEN = "human:ana", "human:ben"
 SENDER, OTHER = "bot:sender", "bot:other"
@@ -22,10 +23,6 @@ def c(company):
         X.bot(conn, "sender")
         X.bot(conn, "other")
         yield conn
-
-
-def _refused(rule):
-    return pytest.raises(H.Refused, match=rule)
 
 
 def _ask(c, by=SENDER, person=ANA, content=None, **more):

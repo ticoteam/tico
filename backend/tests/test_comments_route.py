@@ -7,19 +7,7 @@ import pytest
 from backend import threads
 from backend.store import H
 from backend.tests.helpers.api import get, headers, post  # noqa: F401  (the fixture and its helpers)
-
-
-@pytest.fixture(autouse=True)
-def private_tasks_have_an_unrelated_manager(api):
-    from backend.tests.helpers.api import unrelated_task_managers
-
-    with api.app.state.store.transaction() as c:
-        unrelated_task_managers(c)
-
-
-def rows(api, sql, *args):
-    with api.app.state.store.read() as c:
-        return [dict(r) for r in c.execute(sql, args).fetchall()]
+from backend.tests.helpers.fixtures import private_tasks_have_an_unrelated_manager, rows
 
 
 def delivery(api, message_id, recipient):

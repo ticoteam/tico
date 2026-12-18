@@ -14,19 +14,8 @@ from backend.auth import Identity
 from backend.store import H
 from backend.tests.helpers.api import assign, claim, get, headers, post, ready, runner  # noqa: F401
 from clients import sessions as session_keys
-
-
-@pytest.fixture(autouse=True)
-def private_tasks_have_an_unrelated_manager(api):
-    from backend.tests.helpers.api import unrelated_task_managers
-
-    with api.app.state.store.transaction() as c:
-        unrelated_task_managers(c)
-
-
-def rows(api, sql, *args):
-    with api.app.state.store.read() as c:
-        return [dict(r) for r in c.execute(sql, args).fetchall()]
+from backend.tests.helpers.fixtures import private_tasks_have_an_unrelated_manager, rows
+from backend.tests.helpers.api import ready_runner
 
 
 def jobs(api, bot):
@@ -109,9 +98,7 @@ def test_an_at_mention_runs_the_agent_and_its_answer_nests_under_the_comment(api
     asked = comment(api, row["id"], "@finance can you check the May totals?")["comment"]
     assert jobs(api, "finance") == [asked["id"]]
     assert set(sessions(api, row["id"])) == {"bot:ops", "bot:finance"}, "the woken agent shows before it replies"
-    machine = runner(api)
-    assign(api, machine, "finance")
-    ready(api, machine, ["finance"])
+    machine = ready_runner(api, "finance")
     turn = claim(api, machine, "finance")
     post(api, f"attempts/{turn['id']}/started", {"thread_id": "t-" + turn["id"][:8]}, machine["token"])
     post(
@@ -170,9 +157,7 @@ def test_a_runs_snapshot_leaves_out_a_step_the_stream_would_withhold(api):
     """The run a task's page (or an agent's session view) shows while it works passes each step through the stream's
     own check (task_privacy.content_readable, as events._step_shown): a step naming a private task the reader cannot
     read is in neither."""
-    machine = runner(api)
-    assign(api, machine, "ops")
-    ready(api, machine, ["ops"])
+    machine = ready_runner(api, "ops")
     row = post(api, "tasks", {"owner": "ops", "title": "Close the month", "body": "Reconcile May."})
     secret = post(api, "tasks", {"owner": "human:ana", "title": "Payroll", "body": "Ana only.", "private": True})
     turn = claim(api, machine, "ops")
@@ -830,9 +815,7 @@ def test_a_sub_threads_first_message_to_a_hidden_agent_is_the_same_404_as_an_unk
 
 
 def test_a_completed_task_turn_leaves_its_checkpoint_on_the_task(api):
-    r = runner(api)
-    assign(api, r, "ops")
-    ready(api, r, ["ops"])
+    r = ready_runner(api, "ops")
     task = post(api, "tasks", {"owner": "ops", "title": "Draft the price page", "body": "First pass."})
     attempt = claim(api, r)
     assert attempt["task"]["id"] == task["id"]
@@ -849,9 +832,7 @@ def test_a_completed_task_turn_leaves_its_checkpoint_on_the_task(api):
 
 
 def test_once_a_task_session_takes_in_another_private_task_it_never_checkpoints_again(api, monkeypatch):
-    r = runner(api)
-    assign(api, r, "ops")
-    ready(api, r, ["ops"])
+    r = ready_runner(api, "ops")
     task = post(api, "tasks", {"owner": "ops", "title": "Draft the price page", "body": "First pass."})
 
     def turn(text):

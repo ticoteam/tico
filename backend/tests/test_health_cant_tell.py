@@ -13,7 +13,7 @@ from backend import health, releases
 from backend.modules.channels.slack import slack_app, slack_gateway
 from backend.modules.support import support
 from backend.store import H
-from backend.tests.helpers.health import health_of
+from backend.tests.helpers.health import health_of, seat
 from backend.tests.helpers.onboarding import environment  # noqa: F401
 
 REMOTE = SimpleNamespace(loopback=False)
@@ -261,10 +261,7 @@ def test_bots_whose_tools_could_not_be_read_are_named_in_a_cant_tell_row(environ
         add_bot(api, slug)
         readiness[slug] = {"ready": True, "runtime": "claude", "warnings": [deny], "tools": []}
         with api.app.state.store.transaction() as c:
-            c.execute(
-                "INSERT INTO assignments(bot,runner_id,generation,updated_at,updated_by) VALUES(?,?,1,?,'t')",
-                (slug, runner, H.now()),
-            )
+            seat(c, slug, runner)
     with api.app.state.store.transaction() as c:
         c.execute(
             "UPDATE runner_states SET last_seen_at=?, readiness=? WHERE runner_id=?",

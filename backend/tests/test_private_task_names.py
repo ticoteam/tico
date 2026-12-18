@@ -21,14 +21,9 @@ from backend.store import H
 from backend.tests.helpers import engine as X
 from backend.tests.helpers.fake_github import FakeGitHub
 from backend.tests.helpers.github_facts_merge_queue import REPO, RM, engineering, new, seen
+from backend.tests.helpers.fixtures import c
 
 SECRET = "Salary numbers"
-
-
-@pytest.fixture
-def c(company):
-    with company.transaction() as conn:
-        yield conn
 
 
 def private(c, task_id):

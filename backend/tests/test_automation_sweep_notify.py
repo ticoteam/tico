@@ -14,11 +14,7 @@ from backend import web_push
 from backend.store import H
 from backend.tests.helpers.api import get, headers, post
 from backend.tests.helpers.fake_gmail import fake_gmail  # noqa: F401 - pytest fixture
-
-
-def sql(api, query, args=()):
-    with api.app.state.store.read() as c:
-        return [dict(r) for r in c.execute(query, args)]
+from backend.tests.helpers.fixtures import sql
 
 
 def _person_auto(owner="person:ana", aid="auto_np", name="Inbox"):

@@ -13,6 +13,7 @@ import pytest
 from backend import update_feeds as F
 from backend.tests.helpers.api import assign, get, headers, post, ready, runner  # noqa: F401
 from backend import bot_settings as BS
+from backend.tests.helpers.api import ready_runner
 
 SNAPSHOT = "a" * 40
 
@@ -153,9 +154,7 @@ def snapshot(api, slug="ops"):
 
 
 def test_each_choice_gets_only_its_categories_batched_into_the_next_run_and_nothing_else_changes(api, feeds):
-    r = runner(api)
-    assign(api, r, "ops")
-    ready(api, r, ["ops"])
+    r = ready_runner(api, "ops")
     poll(api)
     assert feeds.requests == [], "nobody subscribes: nothing is fetched"
     choices = {"assistant": [], "cpo": ["templates"], "finance": ["tico"], "ops": ["templates", "tico"]}
@@ -294,9 +293,7 @@ def test_off_stops_delivery_on_again_resumes_from_the_newest_and_only_managers_c
 
 
 def test_instruction_like_feed_text_arrives_quoted_and_a_category_without_a_feed_sends_nothing(api, feeds, monkeypatch):
-    r = runner(api)
-    assign(api, r, "ops")
-    ready(api, r, ["ops"])
+    r = ready_runner(api, "ops")
     subscribe(api, ["templates"])
     feeds.entries = [entry(1)]
     poll(api)
@@ -387,9 +384,7 @@ def own_words(text):
 
 
 def test_hostile_ids_and_file_names_through_fetch_delivery_and_claim_stay_quoted_data(api, feeds, monkeypatch):
-    r = runner(api)
-    assign(api, r, "ops")
-    ready(api, r, ["ops"])
+    r = ready_runner(api, "ops")
     subscribe(api, ["templates"])
     feeds.entries = [entry(1)]
     poll(api)

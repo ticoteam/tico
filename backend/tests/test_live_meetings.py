@@ -17,6 +17,23 @@ from backend import bot_settings as BS
 from backend.tests.helpers.live_meetings import attach, chunk, live, ready, settle
 
 
+def _decides(api, noul=0.99, confidence=0.95):
+    """The live meeting decider answers every question with these scores."""
+    api.app.state.live_meeting_decider = lambda state, questions, label: {
+        "model": "synthetic-decider",
+        "ms": 1,
+        "answers": {key: {"noul": noul, "confidence": confidence} for key in questions},
+    }
+
+
+def _ready_runner(api, bot):
+    """A computer assigned `bot` that has said it is ready for it (helpers/live_meetings.py ready)."""
+    machine = runner(api)
+    assign(api, machine, bot)
+    ready(api, machine, [bot])
+    return machine
+
+
 def connect(api, *, title="Replay", client_id=None, fallback=30, reply_cap=3, cooldown_seconds=60):
     body = {
         "title": title,
@@ -139,11 +156,7 @@ def test_meeting_only_bot_read_and_parallel_turns_with_transcript_link(live):
 
 
 def test_live_turns_use_concurrent_runner_jobs_and_hidden_pass(live):
-    live.app.state.live_meeting_decider = lambda state, questions, label: {
-        "model": "synthetic-decider",
-        "ms": 1,
-        "answers": {key: {"noul": 0.99, "confidence": 0.95} for key in questions},
-    }
+    _decides(live)
     meeting = connect(live)
     mid = meeting["id"]
     attach(live, mid, "ops", "finance")
@@ -213,11 +226,7 @@ def test_live_turns_use_concurrent_runner_jobs_and_hidden_pass(live):
 
 
 def test_per_meeting_reply_cap_cooldown_and_validation(live):
-    live.app.state.live_meeting_decider = lambda state, questions, label: {
-        "model": "synthetic-decider",
-        "ms": 1,
-        "answers": {key: {"noul": 0.99, "confidence": 0.95} for key in questions},
-    }
+    _decides(live)
     meeting = connect(live, reply_cap=1, cooldown_seconds=5)
     mid = meeting["id"]
     assert meeting["reply_cap"] == 1 and meeting["cooldown_ms"] == 5000
@@ -339,11 +348,7 @@ def test_named_chat_bypasses_decision_and_repeat_finalize_keeps_external_id(live
 
 
 def test_attaching_human_can_remove_bot_and_revoke_queued_turn_access(live):
-    live.app.state.live_meeting_decider = lambda state, questions, label: {
-        "model": "synthetic-decider",
-        "ms": 1,
-        "answers": {key: {"noul": 0.99, "confidence": 0.9} for key in questions},
-    }
+    _decides(live, noul=0.99, confidence=0.9)
     meeting = connect(live, cooldown_seconds=0)
     mid = meeting["id"]
     post(live, f"live-meetings/{mid}/join", {}, token="ben-test")
@@ -705,11 +710,7 @@ def test_private_meeting_is_hidden_until_owner_adds_people_or_opens_it_to_the_te
 
 def test_a_held_notice_does_not_make_an_idle_bot_miss_its_meeting_turn(live):
     """A wake preset's held notice is queued but starts no run (backend/wake_presets.py): the bot is not busy."""
-    live.app.state.live_meeting_decider = lambda state, questions, label: {
-        "model": "synthetic-decider",
-        "ms": 1,
-        "answers": {key: {"noul": 0.99, "confidence": 0.95} for key in questions},
-    }
+    _decides(live)
     with live.app.state.store.transaction() as c:
         task = H.task_create(c, H.human_actor("ana"), "Tidy the notes", "Please tidy them.", "bot:ops")
         c.execute("UPDATE jobs SET state='completed' WHERE bot_id='ops'")
@@ -867,11 +868,7 @@ def test_live_meetings_are_not_limited_by_the_daily_decision_budget_but_the_mont
     monkeypatch.setitem(limits.CEILINGS, "decide.call", {"day": 1})
     with live.app.state.store.transaction() as c:
         limits.record(c, "spent-meeting", [("human:ana", "decide.call"), (H.TICO_ACTOR, "decide.call")])
-    live.app.state.live_meeting_decider = lambda state, questions, label: {
-        "model": "synthetic-decider",
-        "ms": 1,
-        "answers": {key: {"noul": 0.99, "confidence": 0.95} for key in questions},
-    }
+    _decides(live)
     meeting = connect(live)
     attach(live, meeting["id"], "ops")
     chunk(live, meeting["id"], 1, 0, 30_000, "The rollout needs a reliability review")
@@ -889,17 +886,11 @@ def test_live_meetings_are_not_limited_by_the_daily_decision_budget_but_the_mont
 def test_a_routed_meeting_turn_is_claimed_on_the_meeting_model(live, monkeypatch):
     gateway_on(live, monkeypatch)
     set_meeting_model(live, MEETING)
-    live.app.state.live_meeting_decider = lambda state, questions, label: {
-        "model": "synthetic-decider",
-        "ms": 1,
-        "answers": {key: {"noul": 0.99, "confidence": 0.95} for key in questions},
-    }
+    _decides(live)
     meeting = connect(live)
     attach(live, meeting["id"], "ops")
     chunk(live, meeting["id"], 1, 0, 30_000, "The rollout needs a reliability review")
-    machine = runner(live)
-    assign(live, machine, "ops")
-    ready(live, machine, ["ops"])
+    machine = _ready_runner(live, "ops")
     attempt = post(live, "jobs/claim", {"bot": "ops"}, token=machine["token"])["attempt"]
     with live.app.state.store.read() as c:
         handed = c.execute("SELECT handed_runtime,handed_model FROM attempts WHERE id=?", (attempt["id"],)).fetchone()
@@ -934,9 +925,7 @@ def test_each_meeting_is_its_own_thread_and_a_meetings_turns_continue_it(live):
     team = post(live, "live-meetings", {"title": "Team B", "cooldown_seconds": 0})
     for meeting in (private, team):
         attach(live, meeting["id"], "ops")
-    machine = runner(live)
-    assign(live, machine, "ops")
-    ready(live, machine, ["ops"])
+    machine = _ready_runner(live, "ops")
     chunk(live, private["id"], 1, 0, 1000, "Ops, the synthetic codename is confidential")
     first = claimed_turn(live, machine)
     post(
@@ -972,9 +961,7 @@ def test_a_named_follow_up_while_the_bot_replies_is_steered_into_that_reply(live
     meeting = connect(live)
     mid = meeting["id"]
     attach(live, mid, "ops")
-    machine = runner(live)
-    assign(live, machine, "ops")
-    ready(live, machine, ["ops"])
+    machine = _ready_runner(live, "ops")
     chunk(live, mid, 1, 0, 1000, "Ops, how is the rollout?")
     running = claimed_turn(live, machine)
     chunk(live, mid, 2, 1000, 2000, "Ops, and the rollback plan too")
@@ -1018,9 +1005,7 @@ def test_a_named_follow_up_a_runtime_cannot_steer_runs_right_after_and_busy_bots
     meeting = connect(live)
     mid = meeting["id"]
     attach(live, mid, "ops")
-    machine = runner(live)
-    assign(live, machine, "ops")
-    ready(live, machine, ["ops"])
+    machine = _ready_runner(live, "ops")
     chunk(live, mid, 1, 0, 1000, "Ops, how is the rollout?")
     running = claimed_turn(live, machine)
     chunk(live, mid, 2, 1000, 2000, "Ops, and the rollback plan too")
@@ -1059,11 +1044,7 @@ def test_a_named_follow_up_a_runtime_cannot_steer_runs_right_after_and_busy_bots
 
 
 def test_a_routed_window_still_skips_a_busy_bot_and_one_in_cooldown(live):
-    live.app.state.live_meeting_decider = lambda state, questions, label: {
-        "model": "synthetic-decider",
-        "ms": 1,
-        "answers": {key: {"noul": 0.99, "confidence": 0.95} for key in questions},
-    }
+    _decides(live)
     meeting = connect(live, cooldown_seconds=600)
     mid = meeting["id"]
     attach(live, mid, "ops")
@@ -1290,9 +1271,7 @@ def test_an_empty_reply_on_the_meeting_model_is_asked_again_then_on_the_bots_own
     meeting = connect(live)
     mid = meeting["id"]
     attach(live, mid, "ops")
-    machine = runner(live)
-    assign(live, machine, "ops")
-    ready(live, machine, ["ops"])
+    machine = _ready_runner(live, "ops")
     chunk(live, mid, 1, 0, 1000, "Ops, how is the rollout?")
     runs = []
     for _ in range(3):
@@ -1327,9 +1306,7 @@ def test_an_empty_reply_on_the_bots_own_model_is_asked_once_more_and_an_answer_t
     meeting = connect(live)
     mid = meeting["id"]
     attach(live, mid, "ops")
-    machine = runner(live)
-    assign(live, machine, "ops")
-    ready(live, machine, ["ops"])
+    machine = _ready_runner(live, "ops")
     chunk(live, mid, 1, 0, 1000, "Ops, how is the rollout?")
     first = claimed_turn(live, machine)
     post(
@@ -1366,9 +1343,7 @@ def test_an_empty_reply_on_the_bots_own_model_is_asked_once_more_and_an_answer_t
 def test_an_empty_meeting_reply_does_not_replay_a_run_that_created_a_task(live):
     mid = connect(live)["id"]
     attach(live, mid, "ops")
-    machine = runner(live)
-    assign(live, machine, "ops")
-    ready(live, machine, ["ops"])
+    machine = _ready_runner(live, "ops")
     chunk(live, mid, 1, 0, 1000, "Ops, file a task to check the rollout.")
     attempt = claimed_turn(live, machine)
     task = post(
@@ -1391,11 +1366,7 @@ def test_an_empty_meeting_reply_does_not_replay_a_run_that_created_a_task(live):
 
 
 def test_a_chunk_that_arrives_after_its_window_closed_is_routed_once_by_the_next_open_window(live, monkeypatch):
-    live.app.state.live_meeting_decider = lambda state, questions, label: {
-        "model": "synthetic-decider",
-        "ms": 1,
-        "answers": {key: {"noul": 0.99, "confidence": 0.95} for key in questions},
-    }
+    _decides(live)
     meeting = connect(live)
     mid = meeting["id"]
     attach(live, mid, "ops")
@@ -1494,11 +1465,7 @@ def test_a_wake_reads_only_the_transcript_no_window_has_routed(live, monkeypatch
     import contextlib
 
     live.app.state.judge = lambda *args: None  # 15-second windows
-    live.app.state.live_meeting_decider = lambda state, questions, label: {
-        "model": "synthetic-decider",
-        "ms": 1,
-        "answers": {key: {"noul": 0.1, "confidence": 0.9} for key in questions},
-    }
+    _decides(live, noul=0.1, confidence=0.9)
     meeting = connect(live, title="Long meeting", fallback=45)
     mid = meeting["id"]
     attach(live, mid, "ops")

@@ -4,12 +4,11 @@ filed on its run rather than posted into the closed task's room."""
 
 from backend.store import H
 from backend.tests.helpers.api import assign, claim, post, ready, runner  # noqa: F401
+from backend.tests.helpers.api import ready_runner
 
 
 def task_turn(api, title="Count the words"):
-    machine = runner(api)
-    assign(api, machine, "ops")
-    ready(api, machine, ["ops"])
+    machine = ready_runner(api, "ops")
     task = post(api, "tasks", {"owner": "ops", "title": title, "body": "Count them."})
     attempt = claim(api, machine)
     with api.app.state.store.read() as c:
@@ -81,9 +80,7 @@ def test_the_turn_making_the_close_is_not_stopped(api):
 
 
 def test_closing_a_parent_stops_the_turn_running_on_its_subtask(api):
-    machine = runner(api)
-    assign(api, machine, "ops")
-    ready(api, machine, ["ops"])
+    machine = ready_runner(api, "ops")
     # The parent is a person's, so the one bot turn that runs is the subtask's.
     parent = post(api, "tasks", {"owner": "ana", "title": "Launch", "body": "Ship it."})
     who = requester(api, parent["id"])

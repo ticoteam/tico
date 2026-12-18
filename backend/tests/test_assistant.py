@@ -17,6 +17,7 @@ from backend.tests.helpers.api import as_member, assign, claim, get, headers, po
 from backend.tests.helpers.assistant import asked, assistant_turn, room, say, turn_message
 from backend.tests.helpers.engine import ok_ask
 from backend.tests.helpers.support import FakeHQ
+from backend.tests.helpers.api import ready_runner
 
 
 def jobs(api):
@@ -123,9 +124,7 @@ def test_assistant_downloads_its_own_chat_screenshot(api, monkeypatch):
     )
     assert sent.status_code == 200, sent.text
     [attachment] = sent.json()["message"]["refs"]["attachments"]
-    r = runner(api)
-    assign(api, r, "assistant")
-    ready(api, r, ["assistant"])
+    r = ready_runner(api, "assistant")
     attempt = post(api, "jobs/claim", {}, token=r["token"])["attempt"]
     assert turn_message(api, attempt) == sent.json()["message"]["id"]
     post(api, f"attempts/{attempt['id']}/started", {"thread_id": "screenshot-turn"}, token=r["token"])
@@ -308,9 +307,7 @@ def test_an_assistant_message_never_lends_the_persons_authority_to_agent_ops(api
         H.VIA.set("")
         plain = H.say(c, "human:ana", "bot:botops", "Rename the Ops bot to Operations, please", kind="say")
     assert via["refs"].get("via") == "assistant" and "via" not in plain["refs"]
-    r = runner(api)
-    assign(api, r, "botops")
-    ready(api, r, ["botops"])
+    r = ready_runner(api, "botops")
     token = claim(api, r, "botops")["token"]
     body = {"display_name": "Operations", "expected_revision": 1}
     refused = post(api, "bots/ops/definition", {**body, "on_behalf_of": via["id"]}, token=token, expected=403)
@@ -859,9 +856,7 @@ def test_a_close_or_owner_card_runs_through_the_tasks_own_route_and_an_ok_stays_
 @pytest.mark.parametrize("text", ["help", "what is waiting on me?", "open tasks"])
 def test_a_question_the_old_lookups_answered_starts_a_bot_turn(api, text):
     """No canned answer: "help", "what is waiting on me" and "open tasks" are read by the model in a bot turn."""
-    r = runner(api)
-    assign(api, r, "assistant")
-    ready(api, r, ["assistant"])
+    r = ready_runner(api, "assistant")
     said = say(api, text)
     assert "reply" not in said and "fast" not in said
     assert post(api, "jobs/claim", {}, token=r["token"])["attempt"] is not None
@@ -960,9 +955,7 @@ def test_a_turn_in_another_assistant_thread_acts_as_the_person_in_that_threads_o
     turn proposes lands in that thread."""
     main = room(api, "ben-test")["room_id"]
     side = post(api, "assistant/threads", {}, token="ben-test")["id"]
-    r = runner(api)
-    assign(api, r, "assistant")
-    ready(api, r, ["assistant"])
+    r = ready_runner(api, "assistant")
     post(api, "assistant/messages", {"text": "Plan my week", "thread": side}, token="ben-test")
     # Opened untitled, it is called by what it was opened with.
     named = {t["id"]: (t["title"], t["name"]) for t in get(api, "assistant/threads", "ben-test")["threads"]}

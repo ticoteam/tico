@@ -14,16 +14,9 @@ from backend.tests.helpers.org_rule_check import (  # noqa: F401 - fixtures
     task_for_ops,
 )
 from backend.tests.helpers.task_readers import task as private_task
+from backend.tests.helpers.fixtures import private_tasks_have_an_unrelated_manager
 
 SHOW = "browser:t-acme/a-acme"
-
-
-@pytest.fixture(autouse=True)
-def private_tasks_have_an_unrelated_manager(api):
-    from backend.tests.helpers.api import unrelated_task_managers
-
-    with api.app.state.store.transaction() as c:
-        unrelated_task_managers(c)
 
 
 def ask(api, task_id, person="human:ben", text="Which DSN should production use?", **more):

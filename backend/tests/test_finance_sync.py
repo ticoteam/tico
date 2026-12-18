@@ -21,6 +21,7 @@ from backend.tests.helpers.finance_fixtures import (
     store,
     sync_once,
 )
+from backend.tests.helpers.finance_fixtures import tasks_titled as _asks
 
 
 HOURS = [f"2026-10-15T{h:02d}:30:00.000000Z" for h in range(13, 24)]
@@ -57,10 +58,6 @@ def _state(c, card_id):
         "SELECT amount FROM fin_allocations WHERE target_kind='card' AND target_id=?", (card_id,)
     ).fetchone()
     return (row[0], row[1], row[2], row[3], int(alloc[0]) if alloc else None)
-
-
-def _asks(c, title):
-    return c.execute("SELECT count(*) FROM tasks WHERE title LIKE ?", (f"{title}%",)).fetchone()[0]
 
 
 def test_a_webhook_reads_the_balances_now_and_the_poll_stays_every_fifteen_minutes(books):

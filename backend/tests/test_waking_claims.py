@@ -11,6 +11,7 @@ import pytest
 from backend import start_places
 from backend.store import H
 from backend.tests.helpers.api import assign, claim, get, post, ready, runner, settled  # noqa: F401
+from backend.tests.helpers.api import ready_runner
 
 
 def back_from_an_update(api, platform):
@@ -46,9 +47,7 @@ def test_a_mac_back_from_a_silence_still_settles_before_it_takes_work(api, platf
 
 
 def test_work_its_release_policy_holds_is_a_wait_on_the_computer_not_queued_work(api):
-    computer = runner(api)
-    assign(api, computer, "finance")
-    ready(api, computer, ["finance"])
+    computer = ready_runner(api, "finance")
     post(api, "chat/finance", {"text": "First"})
     post(api, "chat/finance", {"text": "Second"})
     with api.app.state.store.transaction() as c:
@@ -63,9 +62,7 @@ def test_work_its_release_policy_holds_is_a_wait_on_the_computer_not_queued_work
 
 
 def test_health_drops_a_scheduled_release_when_the_held_job_ends(api):
-    computer = runner(api)
-    assign(api, computer, "finance")
-    ready(api, computer, ["finance"])
+    computer = ready_runner(api, "finance")
     sent = post(api, "chat/finance", {"text": "Summarize the week."})
     with api.app.state.store.transaction() as c:
         c.execute(
@@ -88,9 +85,7 @@ def test_health_drops_a_scheduled_release_when_the_held_job_ends(api):
 
 
 def test_health_ignores_a_stale_wait_after_its_job_ended(api):
-    computer = runner(api)
-    assign(api, computer, "finance")
-    ready(api, computer, ["finance"])
+    computer = ready_runner(api, "finance")
     post(api, "chat/finance", {"text": "Are you there?"})
     turn = claim(api, computer, "finance")
     with api.app.state.store.transaction() as c:

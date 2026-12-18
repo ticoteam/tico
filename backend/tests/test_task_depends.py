@@ -14,6 +14,7 @@ from backend import waiting_on as W
 from backend.store import H
 from backend.tests.helpers import engine as X
 from backend.tests.helpers.task_depends import APP, merged_pr, published
+from backend.tests.helpers.fixtures import c
 
 B = "bot:builder"
 # The column the until-released migration (20261113070100) adds: a table from before it has no such line.
@@ -31,12 +32,6 @@ CREATE INDEX IF NOT EXISTS task_relations_to ON task_relations(to_task, kind);
 CREATE INDEX IF NOT EXISTS task_relations_from ON task_relations(from_task, kind);
 CREATE UNIQUE INDEX IF NOT EXISTS task_relations_one_parent ON task_relations(from_task) WHERE kind='parent';
 """
-
-
-@pytest.fixture
-def c(company):
-    with company.transaction() as conn:
-        yield conn
 
 
 def build(c, minutes=None, release=None):

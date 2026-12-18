@@ -8,7 +8,7 @@ from pathlib import Path
 from backend import maintenance_health, login_holds
 from backend.login_holds import GATEWAY
 from backend.store import H
-from backend.tests.helpers.api import assign, claim, expire, get, headers, post, ready, runner
+from backend.tests.helpers.api import assign, claim, expire, get, headers, post, ready, runner, ready_runner
 from backend import bot_settings as BS
 from backend.tests.helpers.login_holds import CLAUDE, QUOTA, at, done, events, health_detail, limit, signed_in, two_bots
 
@@ -935,9 +935,7 @@ def test_a_primary_held_for_hours_with_its_tico_fallback_out_of_credit_waits_onl
     from clients import gateway
 
     at(monkeypatch, HIT)
-    machine = runner(api)
-    assign(api, machine, "ops")
-    ready(api, machine, ["ops"])
+    machine = ready_runner(api, "ops")
     post(api, "tasks", {"owner": "ops", "title": "Work", "body": "Please do it."})
     hop = "fake hit its usage limit; running this turn on pi"
     attempt = claim(api, machine)
@@ -972,9 +970,7 @@ def test_a_primary_held_for_hours_with_its_tico_fallback_out_of_credit_waits_onl
 
 def test_a_primary_usage_limit_names_the_primary_and_its_window(api, monkeypatch):
     at(monkeypatch, "2026-10-19T01:46:47.000000Z")
-    machine = runner(api)
-    assign(api, machine, "ops")
-    ready(api, machine, ["ops"])
+    machine = ready_runner(api, "ops")
     post(api, "tasks", {"owner": "ops", "title": "Work", "body": "Please do it."})
     limit(api, machine, claim(api, machine))
     with api.app.state.store.read() as c:
@@ -988,9 +984,7 @@ def test_a_primary_usage_limit_names_the_primary_and_its_window(api, monkeypatch
 def test_a_refused_request_flagged_with_the_logins_limit_says_it_was_refused(api, monkeypatch):
     # The runner flags a turn when the login's rate-limit event said rejected, whatever line then stopped it.
     at(monkeypatch, "2026-10-19T01:46:47.000000Z")
-    machine = runner(api)
-    assign(api, machine, "ops")
-    ready(api, machine, ["ops"])
+    machine = ready_runner(api, "ops")
     post(api, "tasks", {"owner": "ops", "title": "Work", "body": "Please do it."})
     refusal = "API Error: 400 Claude Code 2.1.220 does not support this model; version 2.1.280 or newer is required."
     limit(api, machine, claim(api, machine), errors=(refusal,))
@@ -1006,9 +1000,7 @@ def test_a_limited_turn_the_runner_says_needs_a_claude_code_update_is_a_refused_
     # The runner's failure text for this refusal (runner-rs/src/hosts/claude.rs needs_update), on a turn it also
     # flagged limited: the person reads the update, and the login is not held for a usage limit.
     at(monkeypatch, "2026-10-19T01:46:47.000000Z")
-    machine = runner(api)
-    assign(api, machine, "ops")
-    ready(api, machine, ["ops"])
+    machine = ready_runner(api, "ops")
     post(api, "tasks", {"owner": "ops", "title": "Work", "body": "Please do it."})
     error = (
         "Update Claude Code on this computer: version 2.1.220 cannot run this model, which needs 2.1.280 or newer. "
@@ -1044,9 +1036,7 @@ def test_both_limits_in_one_window_keep_two_holds_each_with_its_own_retry(api, m
 
 def test_a_limit_keeps_the_provider_and_login_it_came_from_after_settings_and_holds_change(api, monkeypatch):
     at(monkeypatch, "2026-10-19T01:46:47.000000Z")
-    machine = runner(api)
-    assign(api, machine, "ops")
-    ready(api, machine, ["ops"])
+    machine = ready_runner(api, "ops")
     post(api, "tasks", {"owner": "ops", "title": "Work", "body": "Please do it."})
     first = claim(api, machine)
     limit(api, machine, first, errors=(QUOTA,), profile_used="work")
@@ -1133,9 +1123,7 @@ def test_a_model_at_capacity_holds_the_login_minutes_and_a_later_real_quota_is_s
     # Oct 23 03:04Z: "Selected model is at capacity" held the shared Codex login for an hour as spent quota; the probe
     # after it met "Quota exceeded", which is the plan's and must stay a full hold.
     at(monkeypatch, "2026-10-23T03:04:45.000000Z")
-    machine = runner(api)
-    assign(api, machine, "ops")
-    ready(api, machine, ["ops"])
+    machine = ready_runner(api, "ops")
     post(api, "tasks", {"owner": "ops", "title": "Work", "body": "Please do it."})
     post(api, "tasks", {"owner": "ops", "title": "More work", "body": "Please do it."})
     # The runner's plan-window reset hours away says nothing about a busy model.
@@ -1173,9 +1161,7 @@ def test_a_typed_failure_decides_quota_or_busy_model_and_keeps_the_runners_reset
     # The runner read Claude's own status (runner-rs/src/hosts/failure.rs): a 429 whose error says "at capacity" is the
     # login's quota until the reset it carries; a 529 in plain words is a busy model.
     at(monkeypatch, "2026-10-23T03:04:45.000000Z")
-    machine = runner(api)
-    assign(api, machine, "ops")
-    ready(api, machine, ["ops"])
+    machine = ready_runner(api, "ops")
     post(api, "tasks", {"owner": "ops", "title": "Work", "body": "Please do it."})
     post(api, "tasks", {"owner": "ops", "title": "More work", "body": "Please do it."})
     limit(

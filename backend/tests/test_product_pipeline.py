@@ -38,6 +38,7 @@ from backend.tests.helpers.product_engineering_presets import (
 )
 from backend.tests.helpers.fresh_install import booted, environment, rows, signed_in  # noqa: F401
 from backend.tests.helpers.stage_inputs import _link_pr, _push
+from backend.tests.helpers.fixtures import c
 
 ANA, BEN = X.ANA, "human:ben"
 OWNER = "bot:pm"  # the Product Owner of _team, as the feature owner the tasks are given to
@@ -57,12 +58,6 @@ HELD_BY_THE_OWNER = {"Spec", "Related input", "OK spec", "Build", "Fixes", "OK r
 PRODUCT_STAGES = ["Ideas", "Spec", "Approval", "In development", "Validate"]
 ENGINEERING_STAGES = ["On deck", "Build", "Review", "Fixes", "QA", "Release"]
 PITCH = "Shoppers lose their cart when the tab closes. Keep it for 30 days."
-
-
-@pytest.fixture
-def c(company):
-    with company.transaction() as conn:
-        yield conn
 
 
 def _made(c):

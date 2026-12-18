@@ -14,12 +14,9 @@ from backend.modules.channels.mail import mailbox_access as MA
 from backend.entities import store as ES
 from backend.entities import visible as V
 from backend.tests.helpers.api import get, headers  # noqa: F401
+from backend.tests.helpers.fixtures import tx
 
 ANA, BEN, CARA = "human:ana", "human:ben", "human:cara"
-
-
-def tx(api):
-    return api.app.state.store.transaction()
 
 
 def refused(fn, *args, **kwargs):

@@ -9,15 +9,12 @@ from backend.modules.channels.mail import mailbox_access as MA
 from backend.auth import Identity
 from backend.store import H, Problem
 from backend.tests.helpers.api import get, headers  # noqa: F401
+from backend.tests.helpers.fixtures import tx
 
 ANA, BEN, CARA = "ana@acme.example", "ben@acme.example", "cara@acme.example"
 SUPPORT = "support@acme.example"
 OUTSIDE = "team@partner.example"
 ASSISTANT = Identity("human:ana", "owner", ANA, via_token=True, via="assistant", task_actor="bot:assistant")
-
-
-def tx(api):
-    return api.app.state.store.transaction()
 
 
 def bot(c, slug):

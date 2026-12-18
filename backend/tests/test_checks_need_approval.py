@@ -15,17 +15,12 @@ from backend.store import H
 from backend.tests.helpers import engine as X
 from backend.tests.helpers.fake_github import FakeGitHub
 from backend.tests.helpers.github_facts_merge_queue import REPO, RM, B, engineering, in_merge, later, new, seen
+from backend.tests.helpers.fixtures import c
 
 NEEDS = (
     "Checks need approval on acme/app#1: build. Someone with access must approve the run on GitHub, or the CI must "
     "trust Tico's GitHub app"
 )
-
-
-@pytest.fixture
-def c(company):
-    with company.transaction() as conn:
-        yield conn
 
 
 def line(c, task_id):

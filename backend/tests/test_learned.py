@@ -11,6 +11,7 @@ from backend.tests.helpers.agent_ops_parity import act
 from backend.tests.helpers.chat_turns import personal
 from backend.tests.helpers.member_bots import agent_ops, turn  # noqa: F401  (fixture)
 from backend.tests.helpers.learned import learn
+from backend.tests.helpers.api import ready_runner
 
 
 def call(api, method, path, body=None, token="ana-test", expected=200):
@@ -88,9 +89,7 @@ def test_a_personal_layer_is_its_persons_alone(api):
     # One short line, and a bot of its own has no layer at all.
     learn(api, "x" * 281, token="ben-test", expected=422)
     learn(api, "   ", token="ben-test", expected=422)
-    r = runner(api)
-    assign(api, r, "ops")
-    ready(api, r, ["ops"])
+    r = ready_runner(api, "ops")
     post(api, "chat/ops", {"text": "Hello"})
     ops = post(api, "jobs/claim", {"bot": "ops"}, token=r["token"])["attempt"]
     get(api, "assistant/learned", ops["token"], expected=403)
@@ -111,9 +110,7 @@ def test_agent_ops_working_for_a_person_never_reaches_their_layer(api, agent_ops
 
 
 def test_an_assistant_learns_in_its_persons_chat_and_reads_it_fresh_each_turn(api):
-    r = runner(api)
-    assign(api, r, "assistant")
-    ready(api, r, ["assistant"])
+    r = ready_runner(api, "assistant")
     first = claim_turn(api, r, "assistant", "cara-test", "Launches matter more than hiring news, remember that")
     assert layers(first) == {"personal": []}  # an Assistant's turn: no company layer, ever
     # Its turn saves what she taught it, in her layer, and may not reach the company's.

@@ -4,13 +4,12 @@
 from backend import bot_rows, health
 from backend import hubdb as H
 from backend.tests.helpers.api import assign, claim, post, ready, runner  # noqa: F401  (api is a fixture)
+from backend.tests.helpers.api import ready_runner
 
 
 def _interrupted(api):
     """ops has one queued job behind a run the computer lost mid-way, and one chat it can start."""
-    r = runner(api)
-    assign(api, r, "ops")
-    ready(api, r, ["ops"])
+    r = ready_runner(api, "ops")
     task = post(api, "tasks", {"owner": "ops", "title": "Ship the fix", "body": "Please ship it."})
     attempt = claim(api, r)
     with api.app.state.store.transaction() as c:
@@ -39,9 +38,7 @@ def test_a_job_behind_an_unreviewed_interrupted_run_is_dead_and_health_counts_it
 def test_job_queues_checks_privacy_for_every_message_in_one_batch(api, monkeypatch):
     from backend import task_privacy as privacy
 
-    r = runner(api)
-    assign(api, r, "ops")
-    ready(api, r, ["ops"])
+    ready_runner(api, "ops")
     for i in range(8):
         post(api, "chat/ops", {"text": f"Queue item {i}"})
     calls = []
@@ -62,9 +59,7 @@ def test_job_queues_checks_privacy_for_every_message_in_one_batch(api, monkeypat
 def test_queue_rows_carry_no_message_text(api):
     """The queue counts poll every bot's queued jobs: each row was the whole message (`m.*`, its body and refs) when
     only its id is checked, by the stored row, for privacy. The counts stay the same."""
-    r = runner(api)
-    assign(api, r, "ops")
-    ready(api, r, ["ops"])
+    ready_runner(api, "ops")
     for i in range(3):
         post(api, "chat/ops", {"text": f"A long request {i} " + "words " * 400})
     who = api.app.state.store.settings.test_identities["ana-test"]

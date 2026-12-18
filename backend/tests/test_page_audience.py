@@ -45,6 +45,7 @@ from backend.tests.helpers.page_audience import edit, promoted
 from backend.tests.helpers.pages import HTML, page, read
 from backend.tests.old_asks import with_refs
 from backend.tests.slug_ids import bot_ids_are_their_slugs  # noqa: F401
+from backend.tests.helpers.api import ready_runner
 
 
 def finance_token(api):
@@ -590,9 +591,7 @@ def test_assistant_page_links_use_the_shared_recognizer_on_all_transports(api):
             assert not reset
             assert_placeholder(delivered, "A page you can't open", fid)
     assert_placeholder(get(api, "messages/" + message["id"], token="cara-test"), "A page you can't open", fid)
-    machine = runner(api)
-    assign(api, machine, "assistant")
-    ready(api, machine, ["assistant"])
+    machine = ready_runner(api, "assistant")
     attempt = claim(api, machine, "assistant")
     assert_placeholder(attempt["message"], "A page you can't open", fid)
     assert_placeholder(attempt["history"], "A page you can't open", fid)
@@ -865,9 +864,7 @@ def test_restricted_page_leak_matrix_across_stored_shapes_transports_and_deletio
         assert fid in json.dumps(get(api, "pages/" + fid, token=token))
     archived = api.patch("/api/v2/files/" + second_blob, json={"archived": True}, headers=headers())
     assert archived.status_code == 200, archived.text
-    machine = runner(api)
-    assign(api, machine, "finance")
-    ready(api, machine, ["finance"])
+    machine = ready_runner(api, "finance")
     # Finish the assignment notice so the measured runs start from comments and can receive steering inputs.
     warmup = post(
         api, "jobs/claim", {"bot": "finance", "start_places": True}, token=machine["token"], key="matrix-assignment"

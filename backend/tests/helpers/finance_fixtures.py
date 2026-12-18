@@ -519,3 +519,57 @@ def sync_once(store: Store, fake: FakeMercury, at: str = AT, **kw: object) -> st
     for cid in ids:
         out = sync.connection(store, None, cid, make=lambda _token: fake, at=at, **kw)  # type: ignore[arg-type]
     return out
+
+
+def code_total(c: sqlite3.Connection, code: str) -> int:
+    """What the entries put on one account, by code. A reversed entry and its reversal both count, so each pair nets
+    to nothing; a status filter would keep only the reversal."""
+    return int(
+        c.execute(
+            "SELECT COALESCE(SUM(l.amount),0) FROM fin_lines l JOIN fin_accounts a ON a.id=l.account_id WHERE a.code=?",
+            (code,),
+        ).fetchone()[0]
+    )
+
+
+def money_code(c: sqlite3.Connection, money_id: str) -> str:
+    """The GL account code a money account posts to."""
+    return str(
+        c.execute(
+            "SELECT a.code FROM fin_money_accounts m JOIN fin_accounts a ON a.id=m.account_id WHERE m.id=?", (money_id,)
+        ).fetchone()[0]
+    )
+
+
+def line_id(c: sqlite3.Connection, entry_id: str, code: str) -> str:
+    """The id of an entry's line on the account with this code."""
+    return str(
+        c.execute(
+            "SELECT id FROM fin_lines WHERE entry_id=? AND account_id=?", (entry_id, account(c, code))
+        ).fetchone()[0]
+    )
+
+
+def feed_row(c: sqlite3.Connection, provider_id: str) -> Any:
+    """The feed row a provider sent with this id."""
+    return c.execute("SELECT * FROM fin_feed_txns WHERE provider_id=?", (provider_id,)).fetchone()
+
+
+def tasks_titled(c: sqlite3.Connection, title: str) -> int:
+    """How many tasks have a title starting with `title`."""
+    return c.execute("SELECT count(*) FROM tasks WHERE title LIKE ?", (f"{title}%",)).fetchone()[0]
+
+
+def mercury_transfer(raw_id: str, amount: float, day: str = "2026-10-15", account_id: str = "acct-chk", **extra: Any):
+    """A Mercury outgoing transfer on the checking account (what the bank brings in as a feed row)."""
+    return {
+        **MERCURY["txn_bank_fee"],
+        "id": raw_id,
+        "accountId": account_id,
+        "amount": amount,
+        "kind": "externalTransfer",
+        "createdAt": f"{day}T10:00:00Z",
+        "postedAt": f"{day}T10:00:00Z",
+        "counterpartyName": "Gateway",
+        **extra,
+    }

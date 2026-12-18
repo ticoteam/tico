@@ -14,7 +14,7 @@ from backend.tests.helpers.onboarding import as_person, environment, signed_in  
 from backend.enqueue import enqueue_stored
 from backend.tests.usage_rows import segment
 from backend import bot_settings as BS
-from backend.tests.helpers.health import health_of
+from backend.tests.helpers.health import health_of, seat
 from backend.tests.helpers.gateway_connection import KEY, delete, fake_gateway, save, setup
 from backend.tests.helpers.onboarding import TOKEN
 
@@ -62,10 +62,7 @@ def test_an_offline_computer_holds_its_bots(environment):
     add_bot(api, "helper")
     heartbeat(api, runner, seconds_ago=600, runtimes=SIGNED_IN)
     with api.app.state.store.transaction() as c:
-        c.execute(
-            "INSERT INTO assignments(bot,runner_id,generation,updated_at,updated_by) VALUES('helper',?,1,?,'t')",
-            (runner, H.now()),
-        )
+        seat(c, "helper", runner)
     body, checks = health_of(api)
     assert checks["computers"]["status"] == "bad" and checks["waiting"]["status"] == "bad"
     assert body["waiting"][0]["bot"] == "helper" and body["waiting"][0]["reason"] == "computer_offline"
@@ -89,10 +86,7 @@ def silent_computer(api, seconds_ago):
     add_bot(api, "helper")
     with api.app.state.store.transaction() as c:
         c.execute("UPDATE runners SET owner_id='riley' WHERE id=?", (runner,))
-        c.execute(
-            "INSERT INTO assignments(bot,runner_id,generation,updated_at,updated_by) VALUES('helper',?,1,?,'t')",
-            (runner, H.now()),
-        )
+        seat(c, "helper", runner)
         # A chat message in a conversation, as the product writes them: it queues its job, and Pipeline counts it.
         c.execute("INSERT INTO conversations(id,kind,participants,created_at) VALUES('cv1','chat','[]',?)", (H.now(),))
         c.execute(
@@ -499,10 +493,7 @@ def test_a_bot_its_computer_cannot_start_is_stuck_with_the_reason_and_one_fix(en
                 runner,
             ),
         )
-        c.execute(
-            "INSERT INTO assignments(bot,runner_id,generation,updated_at,updated_by) VALUES('release',?,1,?,'t')",
-            (runner, H.now()),
-        )
+        seat(c, "release", runner)
         c.execute("INSERT INTO bot_config(bot,owner_id) VALUES('release','ana')")
         BS.write(c, "release", {"runtime": "claude"})
         owner = "human:" + c.execute("SELECT id FROM humans ORDER BY id LIMIT 1").fetchone()[0]
@@ -597,10 +588,7 @@ def test_a_chat_waiting_on_its_own_model_sign_in_says_so_and_other_waits_keep_th
         BS.write(c, 'coder', {'runtime': 'codex'})
         owner = "human:" + c.execute("SELECT id FROM humans ORDER BY id LIMIT 1").fetchone()[0]
         for bot in ("writer", "coder"):
-            c.execute(
-                "INSERT INTO assignments(bot,runner_id,generation,updated_at,updated_by) VALUES(?,?,1,?,'t')",
-                (bot, runner, H.now()),
-            )
+            seat(c, bot, runner)
             chats[bot] = H.open_conversation(c, owner, [owner, "bot:" + bot], kind="chat")
             H._write_message(c, owner, "bot:" + bot, "start setup", chats[bot], "say", {}, None, None)
     snapshot = lambda bot: api.get(
@@ -664,10 +652,7 @@ def test_an_antigravity_bot_is_not_told_to_sign_in_to_gemini_cli(environment):
         )
         c.execute("INSERT INTO bot_config(bot,owner_id) VALUES('scout','ana')")
         BS.write(c, 'scout', {"runtime": "antigravity", "harness": "antigravity"})
-        c.execute(
-            "INSERT INTO assignments(bot,runner_id,generation,updated_at,updated_by) VALUES('scout',?,1,?,'t')",
-            (runner, H.now()),
-        )
+        seat(c, "scout", runner)
         owner = "human:" + c.execute("SELECT id FROM humans ORDER BY id LIMIT 1").fetchone()[0]
         chat = H.open_conversation(c, owner, [owner, "bot:scout"], kind="chat")
         H._write_message(c, owner, "bot:scout", "start setup", chat, "say", {}, None, None)
@@ -702,10 +687,7 @@ def test_computer_sign_in_names_only_a_model_its_bots_run_on(environment):
     with api.app.state.store.transaction() as c:
         c.execute("INSERT INTO bot_config(bot,owner_id) VALUES('writer','ana')")
         BS.write(c, 'writer', {'runtime': 'claude'})
-        c.execute(
-            "INSERT INTO assignments(bot,runner_id,generation,updated_at,updated_by) VALUES('writer',?,1,?,'t')",
-            (runner, H.now()),
-        )
+        seat(c, "writer", runner)
     heartbeat(
         api,
         runner,
@@ -721,10 +703,7 @@ def test_computer_sign_in_names_only_a_model_its_bots_run_on(environment):
     with api.app.state.store.transaction() as c:
         c.execute("INSERT INTO bot_config(bot,owner_id) VALUES('coder','ana')")
         BS.write(c, 'coder', {'runtime': 'codex'})
-        c.execute(
-            "INSERT INTO assignments(bot,runner_id,generation,updated_at,updated_by) VALUES('coder',?,1,?,'t')",
-            (runner, H.now()),
-        )
+        seat(c, "coder", runner)
     _, checks = health_of(api)
     signin = checks["computer_signin"]
     assert "sign in to Codex" in signin["summary"]
@@ -823,10 +802,7 @@ def test_a_bot_the_gateway_runs_while_claude_code_is_signed_out_is_not_an_alarm(
     with api.app.state.store.transaction() as c:
         c.execute("INSERT INTO bot_config(bot,owner_id) VALUES('writer','ana')")
         BS.write(c, "writer", {"runtime": "claude", "model": "claude-opus-5-5"})
-        c.execute(
-            "INSERT INTO assignments(bot,runner_id,generation,updated_at,updated_by) VALUES('writer',?,1,?,'t')",
-            (runner, H.now()),
-        )
+        seat(c, "writer", runner)
     _claude_signed_out_on_an_isolated_computer(api, runner, isolated=True)
     models, logins, signin = alarms()
     assert (
@@ -881,10 +857,7 @@ def test_queued_work_the_gateway_runs_is_not_held_behind_a_sign_in(environment, 
         c.execute("UPDATE runners SET label='Team box' WHERE id=?", (runner,))
         c.execute("INSERT INTO bot_config(bot,owner_id) VALUES('writer','ana')")
         BS.write(c, "writer", {"runtime": "claude", "model": "claude-opus-5-5"})
-        c.execute(
-            "INSERT INTO assignments(bot,runner_id,generation,updated_at,updated_by) VALUES('writer',?,1,?,'t')",
-            (runner, H.now()),
-        )
+        seat(c, "writer", runner)
         owner = "human:" + c.execute("SELECT id FROM humans ORDER BY id LIMIT 1").fetchone()[0]
         conversation = H.open_conversation(c, owner, [owner, "bot:writer"], kind="chat")
         H._write_message(c, owner, "bot:writer", "ship it", conversation, "say", {}, None, None)
@@ -932,10 +905,7 @@ def test_models_check_recognises_agent_subscriptions_per_runtime_and_only_for_ac
         with api.app.state.store.transaction() as c:
             c.execute("INSERT INTO bot_config(bot,owner_id) VALUES(?,'ana')", (bot,))
             BS.write(c, bot, {"runtime": "claude", "model": "claude-opus-5-5"})
-            c.execute(
-                "INSERT INTO assignments(bot,runner_id,generation,updated_at,updated_by) VALUES(?,?,1,?,'t')",
-                (bot, runner, H.now()),
-            )
+            seat(c, bot, runner)
 
     placed("old")
     with api.app.state.store.transaction() as c:
@@ -1259,10 +1229,7 @@ def test_harness_denies_answers_each_bot_as_a_bot_by_bot_pass_does(environment, 
             if config:
                 c.execute("INSERT INTO bot_config(bot,repo,owner_id) VALUES(?,?,'ana')", (slug, 'bot-' + slug))
                 BS.write(c, slug, json.loads(config))
-            c.execute(
-                "INSERT INTO assignments(bot,runner_id,generation,updated_at,updated_by) VALUES(?,?,1,?,'t')",
-                (slug, runner, H.now()),
-            )
+            seat(c, slug, runner)
             if slug == "chosen":
                 c.execute("INSERT INTO bot_repo_access VALUES('chosen','acme/app','write')")
     with api.app.state.store.transaction() as c:
@@ -1422,10 +1389,7 @@ def test_an_interrupted_run_fence_explains_a_busy_bot_queue(environment, monkeyp
     add_bot(api, "helper")
     old = H.shift(H.now(), minutes=-30)
     with api.app.state.store.transaction() as c:
-        c.execute(
-            "INSERT INTO assignments(bot,runner_id,generation,updated_at,updated_by) VALUES('helper',?,1,?,'t')",
-            (runner, H.now()),
-        )
+        seat(c, "helper", runner)
         claimable(c, runner, "helper")
         owner = "human:" + c.execute("SELECT id FROM humans ORDER BY id LIMIT 1").fetchone()[0]
         task = H.task_create(c, owner, "Interrupted task", "", "bot:helper", private=False)
@@ -1495,10 +1459,7 @@ def test_work_held_on_purpose_behind_an_interrupted_run_is_not_stuck(environment
     heartbeat(api, runner)
     add_bot(api, "helper")
     with api.app.state.store.transaction() as c:
-        c.execute(
-            "INSERT INTO assignments(bot,runner_id,generation,updated_at,updated_by) VALUES('helper',?,1,?,'t')",
-            (runner, H.now()),
-        )
+        seat(c, "helper", runner)
         claimable(c, runner, "helper")
         jobs = fenced_task_jobs(c, "helper", H.shift(H.now(), minutes=-30))
         online = {r["id"] for r in runner_online.online_rows(c)}
@@ -1530,10 +1491,7 @@ def test_a_persons_message_waiting_two_minutes_on_a_computer_with_room_is_stuck(
     heartbeat(api, runner)
     add_bot(api, "ops")
     with api.app.state.store.transaction() as c:
-        c.execute(
-            "INSERT INTO assignments(bot,runner_id,generation,updated_at,updated_by) VALUES('ops',?,1,?,'t')",
-            (runner, H.now()),
-        )
+        seat(c, "ops", runner)
         claimable(c, runner, "ops")
         owner = "human:" + c.execute("SELECT id FROM humans ORDER BY id LIMIT 1").fetchone()[0]
         chat = H.open_conversation(c, owner, [owner, "bot:ops"], kind="chat")
@@ -1559,10 +1517,7 @@ def test_work_a_computer_holds_while_it_waits_to_update_is_the_update_not_a_tico
     with api.app.state.store.transaction() as c:
         c.execute("UPDATE runners SET label='Team box' WHERE id=?", (runner,))
         for bot in ("ops", "dev"):
-            c.execute(
-                "INSERT INTO assignments(bot,runner_id,generation,updated_at,updated_by) VALUES(?,?,1,?,'t')",
-                (bot, runner, H.now()),
-            )
+            seat(c, bot, runner)
         claimable(c, runner, "ops", "dev")
         owner = "human:" + c.execute("SELECT id FROM humans ORDER BY id LIMIT 1").fetchone()[0]
         for bot in ("ops", "dev"):
@@ -1652,10 +1607,7 @@ def test_the_update_hold_names_each_turn_by_bot_task_and_start_but_never_a_priva
         c.execute("UPDATE runners SET label='Mac' WHERE id=?", (runner,))
         c.execute("UPDATE bots SET display_name='Agent Ops' WHERE id='botops'")
         for bot in ("ops", "botops", "audit"):
-            c.execute(
-                "INSERT INTO assignments(bot,runner_id,generation,updated_at,updated_by) VALUES(?,?,1,?,'t')",
-                (bot, runner, H.now()),
-            )
+            seat(c, bot, runner)
         owner = "human:" + c.execute("SELECT id FROM humans ORDER BY id LIMIT 1").fetchone()[0]
         for bot in ("ops", "botops", "audit"):
             chat = H.open_conversation(c, owner, [owner, "bot:" + bot], kind="chat")
@@ -1739,10 +1691,7 @@ def test_health_names_queued_bot_for_bot_reader(environment, monkeypatch):
             "INSERT INTO agents(bot,harness,token_hash,created_at,created_by) VALUES('observer','hermes','x',?,'human:ana')",
             (H.now(),),
         )
-        c.execute(
-            "INSERT INTO assignments(bot,runner_id,generation,updated_at,updated_by) VALUES('helper',?,1,?,'t')",
-            (runner, H.now()),
-        )
+        seat(c, "helper", runner)
         c.execute("UPDATE runner_states SET last_seen_at=? WHERE runner_id=?", (H.now(), runner))
         cv = H.open_conversation(c, 'human:morgan', ['human:morgan', 'bot:helper'], kind='chat')
         H._write_message(c, 'human:morgan', 'bot:helper', 'check the queue', cv, 'say', {}, None, None)
@@ -1960,10 +1909,7 @@ def test_work_its_tasks_snooze_holds_is_never_refused_for_12_hours(environment):
     heartbeat(api, runner)
     add_bot(api, "ops")
     with api.app.state.store.transaction() as c:
-        c.execute(
-            "INSERT INTO assignments(bot,runner_id,generation,updated_at,updated_by) VALUES('ops',?,1,?,'t')",
-            (runner, H.now()),
-        )
+        seat(c, "ops", runner)
         claimable(c, runner, "ops")
         owner = "human:" + c.execute("SELECT id FROM humans ORDER BY id LIMIT 1").fetchone()[0]
         task = H.task_create(c, owner, "Wait for a decision", "", "bot:ops", private=False, lint=False)
@@ -2005,10 +1951,7 @@ def test_rejected_logins_link_to_their_credential_sources(environment):
         runtimes={"codex": {"installed": True, "authenticated": "rejected", "credential_source": "computer"}},
     )
     with api.app.state.store.transaction() as c:
-        c.execute(
-            "INSERT INTO assignments(bot,runner_id,generation,updated_at,updated_by) VALUES('helper',?,1,?,'t')",
-            (failed, H.now()),
-        )
+        seat(c, "helper", failed)
 
     def models():
         check = health_of(api)[1]["models"]
@@ -2042,10 +1985,7 @@ def test_a_computers_readiness_is_read_and_parsed_once_however_many_of_its_bots_
         add_bot(api, bot)
     with api.app.state.store.transaction() as c:
         for bot in bots:
-            c.execute(
-                "INSERT INTO assignments(bot,runner_id,generation,updated_at,updated_by) VALUES(?,?,1,?,'t')",
-                (bot, runner, H.now()),
-            )
+            seat(c, bot, runner)
         claimable(c, runner, *bots)
         owner = "human:" + c.execute("SELECT id FROM humans ORDER BY id LIMIT 1").fetchone()[0]
         for bot in bots:
