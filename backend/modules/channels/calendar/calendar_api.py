@@ -77,6 +77,7 @@ TEAM_MAX = 50  # calendars a team expands to
 KINDS = ("event", "run", "due", "away")
 GOOGLE_WORKERS = 8
 SEARCH_SECONDS = 3.0  # Google's share of one search, all calendars together
+LIST_SECONDS = 3.0  # how long the calendars list waits for the caller's Google calendar list
 SEARCH_CALENDARS = 24
 SEARCH_BACK, SEARCH_AHEAD = timedelta(days=90), timedelta(days=180)
 SEARCH_RUNS_BACK = timedelta(days=31)
@@ -131,6 +132,8 @@ class CalendarSettings(Contract):
     work_starts: str | None = Field(default=None, max_length=5)
     work_ends: str | None = Field(default=None, max_length=5)
     work_days: str | None = Field(default=None, max_length=40)
+    # Your own device's zone, saved only when you have none (the app sends it once, signed in yourself).
+    only_if_unset: bool = False
 
 
 class SharedCreate(Contract):
@@ -249,6 +252,12 @@ def _caller(c: Any, who: Any) -> Row:
             raise Problem("identity", "This bot is not on the team", 403)
         return {"kind": "bot", "ref": "bot:" + bot["id"], "id": bot["id"], "email": "", "actor": who.actor}
     raise Problem("identity", "The calendar is for people and bots", 403)
+
+
+def _google_calendars(store: Any, address: str) -> list[Row]:
+    """The address's Google calendar list, on a read of its own (for a thread)."""
+    with store.read() as c:
+        return cast("list[Row]", gcal.calendar_list(c, address))
 
 
 def _viewer_google(c: Any, caller: Row) -> str | None:
@@ -427,11 +436,41 @@ def _settings_of(c: Any, cal: Row) -> Row:
     return work_settings(_map(cal.get("row")))
 
 
-def person_zone(c: Any, pid: str) -> str | None:
-    """The zone a person saved (the app saves their device's the first time they open it), or None when they have not:
-    routing then takes them as on. Google is never asked: a read or a write here makes no network call."""
-    row = c.execute("SELECT time_zone FROM humans WHERE id=?", (pid,)).fetchone()
-    return str(row["time_zone"]) if row and row["time_zone"] else None
+ZONES_PER_PASS = 5
+_zone_asked: set[str] = set()
+
+
+def fill_zones(store: Any, left: Any = None) -> int:
+    """Saves Google's zone for a Google-connected person who has none saved, a few each pass of the calendar watcher:
+    reads never ask Google, and the app saves a device's zone only once its person opens it. Each address is asked
+    once a process; a saved zone is never changed. Returns how many were saved."""
+    with store.read() as c:
+        unset = c.execute(
+            "SELECT id, email FROM humans WHERE (time_zone IS NULL OR time_zone='') AND email IS NOT NULL AND email<>''"
+        ).fetchall()
+        due = [
+            (str(row["id"]), address)
+            for row in unset
+            if (address := str(row["email"]).strip().lower()) not in _zone_asked and gcal.connected(c, address)
+        ][:ZONES_PER_PASS]
+    saved = 0
+    for pid, address in due:
+        if left is not None and not left():
+            break
+        _zone_asked.add(address)
+        try:
+            with store.read() as c:
+                zone = gcal.time_zone(c, address)
+        except Exception as exc:  # noqa: BLE001 - one person's Google failing must not stop the others
+            log.info("calendar: Google zone read failed for a person: %s", exc)
+            continue
+        if not zone or _zone(zone) is None:
+            continue
+        with store.transaction() as c:
+            before = _settings_view(c, pid)["time_zone_set"]
+            _save_settings(c, "system", pid, {"time_zone": zone}, only_if_unset=True)
+            saved += 0 if before else 1
+    return saved
 
 
 def work_settings(human: Row, zone: str | None = None) -> Row:
@@ -2095,9 +2134,14 @@ def calendar_list(request: Request, deps: Injected, q: str = "") -> Row:
     with store.read() as c:
         caller = _caller(c, who)
         viewer = _viewer_google(c, caller)
+    # The caller's Google calendar list is read on its own connection, alongside the local rows, and waited on for
+    # LIST_SECONDS after them: Google being slow never holds the read or the list up for long.
+    pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="calendar-list") if viewer else None
+    listing = pool.submit(_google_calendars, store, viewer) if pool is not None and viewer else None
+    with store.read() as c:
         out: list[Row] = []
 
-        def add(cal: Row, kind: str, *more: object) -> None:
+        def add(c: Any, cal: Row, kind: str, *more: object) -> None:
             words = " ".join(str(w or "") for w in (cal["name"], cal["id"], *more)).lower()
             if len(out) < LIST_MAX and (not needle or needle in words):
                 out.append({**_view(c, auth, who, caller, cal), "kind": kind})
@@ -2106,15 +2150,15 @@ def calendar_list(request: Request, deps: Injected, q: str = "") -> Row:
         for person in cast("list[Row]", people_mod.visible_people(roster)):
             cal = _person(c, str(person.get("id")))
             if cal:
-                add(cal, "person", cal["email"])
+                add(c, cal, "person", cal["email"])
         for bot in c.execute("SELECT id FROM bots WHERE state<>'archived' ORDER BY display_name, slug"):
             cal = _bot(c, bot["id"])
             if cal:
-                add(cal, "bot", cal.get("slug"))
+                add(c, cal, "bot", cal.get("slug"))
         for row in cast("list[Row]", cal_store.shared(c)):
             cal = _shared(c, row["id"])
             if cal:
-                add(cal, "shared")
+                add(c, cal, "shared")
         for g in cast(
             "list[Row]",
             groups.rows(roster, groups._configs(c), groups._archived(c)),  # pyright: ignore[reportPrivateUsage]
@@ -2136,18 +2180,23 @@ def calendar_list(request: Request, deps: Injected, q: str = "") -> Row:
                         "kind": "team",
                     }
                 )
-        errors: list[Row] = []
-        listed_google: list[Row] = []
-        if viewer:
-            try:
-                for item in cast("list[Row]", gcal.calendar_list(c, viewer)):
-                    if item.get("primary"):
-                        continue
-                    gcal_row = _google(str(item["id"]), item.get("name"))
-                    listed_google.append(gcal_row)
-                    add(gcal_row, "google")
-            except Problem as refused:
-                errors.append({"ref": "google:" + viewer, "reason": refused.detail})
+    errors: list[Row] = []
+    listed_google: list[Row] = []
+    if listing is not None and pool is not None and viewer:
+        done, _ = wait([listing], timeout=LIST_SECONDS)
+        pool.shutdown(wait=False, cancel_futures=True)
+        error = listing.exception() if done else None
+        if not done:
+            errors.append({"ref": "google:" + viewer, "reason": "Google Calendar took too long; try again"})
+        elif error is not None:
+            errors.append({"ref": "google:" + viewer, "reason": _reason(error)})
+        else:
+            listed_google = [
+                _google(str(item["id"]), item.get("name")) for item in listing.result() if not item.get("primary")
+            ]
+    with store.read() as c:
+        for gcal_row in listed_google:
+            add(c, gcal_row, "google")
         personal_refs = _personal_calendar_refs(c, listed_google, viewer) if listed_google else []
         if not personal_refs and listed_google and viewer:
             from backend import visibility
@@ -2485,7 +2534,7 @@ def _hours_person(c: Any, auth: Any, who: Any, person: str) -> Row:
 
 
 def _settings_changes(body: CalendarSettings) -> Row:
-    given = body.model_dump(include=body.model_fields_set)
+    given = body.model_dump(include=body.model_fields_set - {"only_if_unset"})
     changes: Row = {}
     if "time_zone" in given:
         if given["time_zone"] is not None and _zone(given["time_zone"]) is None:
@@ -2499,10 +2548,12 @@ def _settings_changes(body: CalendarSettings) -> Row:
     return changes
 
 
-def _save_settings(c: Any, actor: str, pid: str, changes: Row) -> Row:
+def _save_settings(c: Any, actor: str, pid: str, changes: Row, only_if_unset: bool = False) -> Row:
     before = dict(
         c.execute("SELECT time_zone, work_starts, work_ends, work_days FROM humans WHERE id=?", (pid,)).fetchone()
     )
+    if only_if_unset and before["time_zone"]:
+        return _settings_view(c, pid)
     after = {**before, **changes}
     starts, ends = after["work_starts"] or WORK_STARTS, after["work_ends"] or WORK_ENDS
     if starts >= ends:
@@ -2510,6 +2561,12 @@ def _save_settings(c: Any, actor: str, pid: str, changes: Row) -> Row:
     if changes:
         sets = ",".join(f"{k}=?" for k in changes)
         c.execute(f"UPDATE humans SET {sets} WHERE id=?", (*changes.values(), pid))
+        if "time_zone" in changes:
+            # Their Tico calendar's own zone is where a new event without one is placed: it follows theirs.
+            c.execute(
+                "UPDATE calendars SET time_zone=?, updated_at=? WHERE owner_type='human' AND owner_id=?",
+                (changes["time_zone"] or "UTC", H.now(), pid),
+            )
         audit_log.write(c, actor, "calendar_settings:human:" + pid, before, after)
         H.event(c, actor, "calendar.settings.changed", "human:" + pid, {"fields": sorted(changes)})
     return _settings_view(c, pid)
@@ -2538,9 +2595,13 @@ def calendar_settings(request: Request, deps: Injected) -> Row:
 def calendar_settings_put(request: Request, deps: Injected, body: CalendarSettings) -> Any:
     who = request.state.identity
     changes = _settings_changes(body)
+    if body.only_if_unset and (set(changes) != {"time_zone"} or not changes["time_zone"]):
+        raise Problem("validation", "only_if_unset saves a time_zone and nothing else", 422)
+    if body.only_if_unset and not who.is_person_self():
+        raise Problem("person_only", "Only the person, signed in themselves, saves their device's zone", 403)
 
     def work(c: Any) -> Row:
-        return _save_settings(c, who.actor, _person_of(c, who)["id"], changes)
+        return _save_settings(c, who.actor, _person_of(c, who)["id"], changes, body.only_if_unset)
 
     return deps.mutate(request, body, work)
 
@@ -2573,6 +2634,8 @@ def calendar_settings_of(request: Request, deps: Injected, person: str) -> Row:
 def calendar_settings_of_put(request: Request, deps: Injected, person: str, body: CalendarSettings) -> Any:
     who = request.state.identity
     changes = _settings_changes(body)
+    if body.only_if_unset:
+        raise Problem("validation", "only_if_unset is for your own settings (PUT /api/v2/calendar/settings)", 422)
 
     def work(c: Any) -> Row:
         return _save_settings(c, who.actor, _hours_person(c, deps.auth, who, person)["id"], changes)

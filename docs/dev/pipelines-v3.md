@@ -1383,7 +1383,7 @@ A person's availability (`humans.availability`: on, async or off; `availability_
 admin's: `PUT /api/v2/humans/{id}/availability` (`tico human availability-set`, MCP `tico_human_availability_set`), read
 with `GET` by whoever may see them on the team chart (`tico human availability`). Unset or ended, it comes from their
 effective Calendar working hours (`calendar_api.work_settings`: saved, else weekdays 08:00-18:00) in the zone
-they saved (`calendar_api.person_zone`): on inside them, async outside. A person with no saved zone is on; the app
+they saved (`humans.time_zone`): on inside them, async outside. A person with no saved zone is on; the app
 saves their device's zone the first time they open it. The end is computed at read: nothing rewrites the row.
 
 ### Modules
