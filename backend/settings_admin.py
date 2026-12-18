@@ -2029,9 +2029,12 @@ class SettingsAdmin:
             choice = providers.accepted(c).get(model_id)
             if not choice:
                 raise Problem("model", "Choose one of the supported models", 422)
+            # The saved fallback's effort, sent again on the same model, always saves: only a change is checked.
+            saved = self.snapshot(c, bot, "fallback") or {}
+            same = saved.get("model") == choice["id"]
             self.refuse_retired(choice)
             harness = self._harness(choice, harness_id)
-            effort = self._effort(choice, effort_id)
+            effort = self._effort(choice, effort_id, None, saved.get("reasoning_effort") if same else None)
             target = {
                 "harness": harness,
                 "model": choice["id"],
@@ -2106,11 +2109,13 @@ class SettingsAdmin:
                 raise Problem("model", "Choose one of the supported models", 422)
             self.refuse_retired(choice, kept)
             same = before if held and choice["id"] == kept else {}
+            # The saved task model's effort, sent again, always saves: only a change is checked.
+            prior = (before or {}).get("reasoning_effort") if choice["id"] == kept else None
             harness = self._harness(choice, chosen.harness, same.get("harness"))
             target = {
                 "harness": harness,
                 "model": choice["id"],
-                "reasoning_effort": self._effort(choice, chosen.effort, same.get("reasoning_effort")),
+                "reasoning_effort": self._effort(choice, chosen.effort, same.get("reasoning_effort"), prior),
                 "runtime": runtime_of(harness) or choice["runtime"],
                 "compact_at": task_models.kept_context(chosen, same),
             }
@@ -2121,7 +2126,9 @@ class SettingsAdmin:
             target = {
                 "harness": harness,
                 "model": kept,
-                "reasoning_effort": self._effort(saved, chosen.effort, before.get("reasoning_effort")),
+                "reasoning_effort": self._effort(
+                    saved, chosen.effort, before.get("reasoning_effort"), before.get("reasoning_effort")
+                ),
                 "runtime": runtime_of(harness) or saved["runtime"],
                 "compact_at": task_models.kept_context(chosen, before),
             }

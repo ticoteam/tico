@@ -396,14 +396,9 @@ def pick(
     compact_at = own_window or (tasks["compact_at"] if tasks else None)
     task_effort = tasks["reasoning_effort"] if tasks else ""
     if mine:
-        # Saved with its effort checked against its model; a model that has moved on since does not take it.
-        mine = {
-            **mine,
-            "compact_at": compact_at,
-            "reasoning_effort": mine["reasoning_effort"]
-            if _fits(mine["model"], mine["reasoning_effort"], providers.accepted(c))
-            else "",
-        }
+        # Saved with its effort checked against its model, it runs as saved (task_run_models.of drops it only when the
+        # model's id has moved on since).
+        mine = {**mine, "compact_at": compact_at}
     if check:
         out = _turn(followed, compact_at=compact_at)
         over = (
