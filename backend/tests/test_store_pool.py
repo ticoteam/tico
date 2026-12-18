@@ -478,8 +478,8 @@ def test_a_run_the_sweeps_passed_before_it_could_go_is_swept_once_it_can(tmp_pat
     assert (sweep_deltas(s, later), sweep_tokens(s, later)) == (0, 0)
 
 
-def test_sweep_events_drops_noise_after_a_week_and_the_rest_after_thirty_in_bounded_passes(tmp_path):
-    from backend.store import EVENT_NOISE_ACTIONS, EVENT_SWEEP_ACTIONS, H, sweep_events
+def test_sweep_events_drops_each_tier_past_its_days_in_bounded_passes(tmp_path):
+    from backend.store import EVENT_LATER_TIERS, EVENT_NOISE_ACTIONS, EVENT_SWEEP_ACTIONS, H, sweep_events
 
     s = store(tmp_path)
     now = H.now()
@@ -492,13 +492,13 @@ def test_sweep_events_drops_noise_after_a_week_and_the_rest_after_thirty_in_boun
         "credential.sent_to_computer",
         "mail.read",
         "calendar.read",
-        "judge.spend",
-        "judge.call",
-        "mcp.call",
         "github.token",
         "inbound.read",
         "message.say",
         "turn.outcome",
+        "judge.call",  # a decision's ref and finance's Gateway cost attribution read it
+        "mcp.call",  # tool-call stats and weekly totals
+        "credential.proxied",  # each proxied use's detail
     )
     assert not {*EVENT_NOISE_ACTIONS, *EVENT_SWEEP_ACTIONS} & set(kept)
     rows = []  # (action, age in days)
@@ -506,6 +506,10 @@ def test_sweep_events_drops_noise_after_a_week_and_the_rest_after_thirty_in_boun
         rows += [(action, 8), (action, 2)]
     for action in EVENT_SWEEP_ACTIONS:  # eight days old stays; thirty-one goes
         rows += [(action, 31), (action, 8), (action, 2)]
+    later = [(action, days) for _key, actions, days in EVENT_LATER_TIERS for action in actions]
+    assert not {action for action, _days in later} & {*EVENT_NOISE_ACTIONS, *EVENT_SWEEP_ACTIONS, *kept}
+    for action, days in later:  # a day past its tier's days goes, a day short stays; a retired action goes at any age
+        rows += [(action, days + 1), (action, max(days - 1, 0) or 2)]
     for action in kept:  # never swept, however old
         rows += [(action, 40), (action, 2)]
     rows += [("sql.query", 40)] * 12  # a backlog of noise that drains over passes
@@ -522,7 +526,7 @@ def test_sweep_events_drops_noise_after_a_week_and_the_rest_after_thirty_in_boun
             n = seen[(action, age)] = seen.get((action, age), 0) + 1
             ident = f"{action}-{age}" if n == 1 else f"{action}-{age}-{n}"
             c.execute("INSERT INTO events VALUES(?,?,?,?,?,?)", (ident, day(age), "keeper", action, "t", None))
-    expected = len(EVENT_NOISE_ACTIONS) + 12 + len(EVENT_SWEEP_ACTIONS)
+    expected = len(EVENT_NOISE_ACTIONS) + 12 + len(EVENT_SWEEP_ACTIONS) + sum(2 if not d else 1 for _a, d in later)
     passes = []
     while True:
         passes.append(sweep_events(s, now, batch=5, most=10))
@@ -536,6 +540,7 @@ def test_sweep_events_drops_noise_after_a_week_and_the_rest_after_thirty_in_boun
         {f"{action}-2" for action in (*EVENT_NOISE_ACTIONS, *EVENT_SWEEP_ACTIONS, *kept)}
         | {f"{action}-8" for action in EVENT_SWEEP_ACTIONS}
         | {f"{action}-40" for action in kept}
+        | {f"{action}-{days - 1}" for action, days in later if days}
     )
 
 

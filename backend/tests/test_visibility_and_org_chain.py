@@ -27,6 +27,7 @@ from backend.auth import Identity
 from backend.store import H, encode
 from backend.tests.helpers.api import get, headers, post
 from backend.tests.helpers.bot_access import bot as make_bot
+from backend.visibility import readable as vis_readable
 
 
 def _setup_org(api):
@@ -1158,6 +1159,7 @@ def test_blocker7_and_sf5_bulk_chain_read_audits_sql_sse_needs_you_and_resolve_t
     _setup_org(api)
     store = api.app.state.store
     auth = api.app.state.auth
+    monkeypatch.setattr(vis_readable, "CHAIN_READ_WINDOW", 0)  # each path audits its own read of the same task
 
     with store.transaction() as c:
         ct = H.task_create(c, "human:cara", "Cara private work", "secret", "human:cara", private=True)
@@ -2337,6 +2339,7 @@ def test_coderabbit_pr6043_fixes(api, monkeypatch):
     assert "mtg-priv-edit" not in _sql_ids(api, "meetings", "eve-browser")
 
     # --- CR #1: `resolve_task` ambiguous-prefix (409) & near-match (404) audit disclosed chain-only tasks ---
+    monkeypatch.setattr(vis_readable, "CHAIN_READ_WINDOW", 0)  # each path audits its own read of the same task
     with store.transaction() as c:
         t1 = H.task_create(c, "human:cara", "Cara Secret Alpha", "body", "human:cara", private=True)
         t2 = H.task_create(c, "human:cara", "Cara Secret Beta", "body", "human:cara", private=True)
@@ -2536,3 +2539,76 @@ def test_a_pinned_voice_session_outside_an_assistant_room_taints_its_persons_mai
             )
         H.event(c, H.TICO_ACTOR, rooms.CALL_LEASE, "no-such-attempt", {"person": "human:ana"})
         assert visibility.readable.assistant_root_for_attempt(c, "no-such-attempt") == "z-main"
+
+
+def test_a_chain_read_is_audited_once_a_window_per_reader_and_item_and_leaves_no_event(api, monkeypatch):
+    """A manager's lists read the same private items every few seconds: one audit row per reader and item per
+    CHAIN_READ_WINDOW (a later read in it writes nothing), and no event repeats the row."""
+    from dataclasses import replace
+
+    _setup_org(api)
+    store = api.app.state.store
+    auth = api.app.state.auth
+    with store.transaction() as c:
+        ct = H.task_create(c, "human:cara", "Cara private work", "secret", "human:cara", private=True)
+    obj = f"task:{ct['id']}"
+    mgr = replace(store.settings.test_identities["mgr-browser"], direct_human=True)
+
+    def read():
+        with store.read() as c:
+            return visibility.record_chain_read(store, c, visibility.viewer_for(c, auth, mgr), obj)
+
+    def written():
+        with store.read() as c:
+            audits = c.execute(
+                "SELECT count(*) FROM audit_log WHERE object=? AND actor=? AND via='org_chain'", (obj, mgr.actor)
+            ).fetchone()[0]
+            events = c.execute("SELECT count(*) FROM events WHERE action='visibility.chain_read'").fetchone()[0]
+        return audits, events
+
+    assert (read(), read()) == (True, False)
+    assert written() == (1, 0)
+    monkeypatch.setattr(vis_readable, "CHAIN_READ_WINDOW", 0)  # the window has passed
+    assert read() is True
+    assert written() == (2, 0)
+
+
+def test_a_chain_read_in_a_rolled_back_transaction_is_audited_again_on_retry(api):
+    """The once-a-window mark waits for the audit row's commit: a read whose transaction rolls back leaves no row and
+    no mark, so the retry writes the private-access audit."""
+    from dataclasses import replace
+
+    _setup_org(api)
+    store = api.app.state.store
+    auth = api.app.state.auth
+    with store.transaction() as c:
+        ct = H.task_create(c, "human:cara", "Cara private work", "secret", "human:cara", private=True)
+    obj = f"task:{ct['id']}"
+    mgr = replace(store.settings.test_identities["mgr-browser"], direct_human=True)
+
+    with pytest.raises(RuntimeError), store.transaction() as c:
+        assert visibility.record_chain_read(store, c, visibility.viewer_for(c, auth, mgr), obj) is True
+        raise RuntimeError("the request failed after the read")
+
+    def audits():
+        with store.read() as c:
+            return c.execute(
+                "SELECT count(*) FROM audit_log WHERE object=? AND actor=? AND via='org_chain'", (obj, mgr.actor)
+            ).fetchone()[0]
+
+    assert audits() == 0
+    with store.transaction() as c:
+        assert visibility.record_chain_read(store, c, visibility.viewer_for(c, auth, mgr), obj) is True
+    assert audits() == 1
+    with store.read() as c:  # committed this time: the window holds
+        assert visibility.record_chain_read(store, c, visibility.viewer_for(c, auth, mgr), obj) is False
+    assert audits() == 1
+
+
+def test_a_chain_read_for_a_new_reason_or_owner_is_audited_within_the_window():
+    """The window's mark names the reason and target owner: a change in either is audited at once."""
+    store = type("S", (), {})()
+    vis_readable._mark_audited(store, [("human:mgr", "task:t1", "org_chain", "human:cara")])
+    assert vis_readable._audited_lately(store, ("human:mgr", "task:t1", "org_chain", "human:cara"))
+    assert not vis_readable._audited_lately(store, ("human:mgr", "task:t1", "admin", "human:cara"))
+    assert not vis_readable._audited_lately(store, ("human:mgr", "task:t1", "org_chain", "human:dan"))

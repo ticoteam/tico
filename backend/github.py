@@ -1022,7 +1022,9 @@ def pull_request(c, payload, review_role="", release_repo="", *, read_refresh=Fa
             queue_wake(c, task, item)
         if not read_refresh:
             _review_role(c, task, payload, review_role)
-        H.event(c, H.TICO_ACTOR, "github.pull_request", task["id"], {"action": action, "url": url})
+        # A webhook is news; a refresh that read the same pull request again is not (1,250 an hour on a large company).
+        if changed or not read_refresh:
+            H.event(c, H.TICO_ACTOR, "github.pull_request", task["id"], {"action": action, "url": url})
     _merge_wakes(c, merged, url)
     pr_match = PR_LINK.match(url)
     if action == "closed" and pr_match:

@@ -1829,47 +1829,68 @@ def _quote(name):
     return '"' + name.replace('"', '""') + '"'
 
 
-def _sample(c, table, *, exact=False):
-    """`(rows, {column: average bytes})` for `table`: `rows` from per-segment density over SAMPLE_WINDOWS runs of
-    SAMPLE_ROWS rows spread over its rowid range (or exact `count(*)` for WITHOUT ROWID and virtual-table `_data`
-    shadow tables whose rowids are sparse 64-bit block IDs). Only the values' lengths are read, never sent anywhere."""
+def _sample(c, table, *, exact=False, where=()):
+    """`(rows, {column: average bytes}, shares)` for `table`: `rows` from per-segment density over SAMPLE_WINDOWS runs
+    of SAMPLE_ROWS rows spread over its rowid range (or exact `count(*)` for WITHOUT ROWID and virtual-table `_data`
+    shadow tables whose rowids are sparse 64-bit block IDs). `shares`: for each SQL condition in `where` (a partial
+    index's WHERE), the share of the sampled rows that meet it, 1.0 for one SQLite cannot evaluate. Only the values'
+    lengths are read, never sent anywhere."""
+    try:
+        return _sample_once(c, table, exact, where)
+    except sqlite3.OperationalError:
+        if not where:
+            raise
+        rows, averages, _ = _sample_once(c, table, exact, ())
+        return rows, averages, [1.0] * len(where)
+
+
+def _sample_once(c, table, exact, where):
     q = _quote(table)
     cols = [r[1] for r in c.execute(f"PRAGMA table_info({q})")]
-    exprs = ", ".join(f"coalesce(length(CAST({_quote(col)} AS BLOB)), 0)" for col in cols)
+    exprs = ", ".join(
+        [f"coalesce(length(CAST({_quote(col)} AS BLOB)), 0)" for col in cols]
+        + [f"CASE WHEN ({cond}) THEN 1 ELSE 0 END" for cond in where]
+    )
     sample = []
     if exact:
         rows = c.execute(f"SELECT count(*) FROM {q}").fetchone()[0]
-        if rows and cols:
+        if rows and exprs:
             sample = c.execute(f"SELECT {exprs} FROM {q} LIMIT ?", (SAMPLE_ROWS * SAMPLE_WINDOWS,)).fetchall()
     else:
         try:
             low, high = c.execute(f"SELECT (SELECT min(rowid) FROM {q}), (SELECT max(rowid) FROM {q})").fetchone()
         except sqlite3.OperationalError:  # a table without rowids: count it and sample its first rows
             rows = c.execute(f"SELECT count(*) FROM {q}").fetchone()[0]
-            if rows and cols:
+            if rows and exprs:
                 sample = c.execute(f"SELECT {exprs} FROM {q} LIMIT ?", (SAMPLE_ROWS * SAMPLE_WINDOWS,)).fetchall()
         else:
             if high is None:
                 rows = 0
             else:
                 rows = 0
-                select = f"rowid, {exprs}" if cols else "rowid"
+                select = f"rowid, {exprs}" if exprs else "rowid"
                 for s_i, hi in _segments(low, high):
                     seg_rows = c.execute(
                         f"SELECT {select} FROM {q} WHERE rowid >= ? AND rowid <= ? ORDER BY rowid LIMIT ?",
                         (s_i, hi, SAMPLE_ROWS),
                     ).fetchall()
                     rows += _segment_count(c, q, seg_rows, hi)
-                    if cols and seg_rows:
+                    if exprs and seg_rows:
                         sample.extend(r[1:] for r in seg_rows)
     averages = {col: sum(r[i] for r in sample) / len(sample) if sample else 0.0 for i, col in enumerate(cols)}
-    return rows, averages
+    shares = [sum(r[len(cols) + i] for r in sample) / len(sample) if sample else 0.0 for i in range(len(where))]
+    return rows, averages, shares
+
+
+# The WHERE of a partial index's CREATE INDEX: what follows the column list.
+_PARTIAL = re.compile(r"\)\s*WHERE\b(.+)\Z", re.IGNORECASE | re.DOTALL)
 
 
 def _object_sizes(store, page_size, objects):
     """Estimated bytes of the 40 largest tables and indexes, `{name: bytes}`. A table is its rows times its record size
     (the column averages from `_sample`, plus a few header bytes per row). An index is its table's rows times its
-    columns' averages and a rowid, 8 bytes for an expression. Partial indexes count every row, so they read high.
+    columns' averages and a rowid, 8 bytes for an expression; a partial index counts only the share of the sampled rows
+    its WHERE keeps (none sampled: one page), where counting every row put a 16 KB index at 1.7 GB.
     Virtual tables are skipped (their shadow tables hold the bytes), and `<vt>_data` shadow tables use exact `count(*)`
     so 64-bit FTS block IDs never inflate row counts. Every object is at least one page, as a b-tree always is. Each
     table and its indexes are one short read."""
@@ -1881,14 +1902,16 @@ def _object_sizes(store, page_size, objects):
     ]
     for obj in tables:
         name = obj[0]
+        indexes = [idx for idx in objects if idx[1] == "index" and idx[2] == name]
+        partial = {idx[0]: m.group(1).strip() for idx in indexes if (m := _PARTIAL.search(str(idx[3] or "")))}
         with store.read() as c:
-            rows, averages = _sample(c, name, exact=name in exact_tables)
+            rows, averages, shares = _sample(c, name, exact=name in exact_tables, where=tuple(partial.values()))
+            share = dict(zip(partial, shares, strict=True))
             sizes[name] = rows * (len(averages) + 3 + sum(averages.values()))
-            for idx in objects:
-                index, kind, table = idx[0], idx[1], idx[2]
-                if kind == "index" and table == name:
-                    columns = [r[2] for r in c.execute(f"PRAGMA index_info({_quote(index)})")]
-                    sizes[index] = rows * (5 + sum(averages.get(col, 8) for col in columns))
+            for idx in indexes:
+                index = idx[0]
+                columns = [r[2] for r in c.execute(f"PRAGMA index_info({_quote(index)})")]
+                sizes[index] = rows * share.get(index, 1.0) * (5 + sum(averages.get(col, 8) for col in columns))
     sizes = {name: max(page_size, round(size)) for name, size in sizes.items()}
     return dict(sorted(sizes.items(), key=lambda kv: -kv[1])[:40])
 

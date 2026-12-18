@@ -343,11 +343,13 @@ def sweep_tokens(store, now=None, batch=5000, most=DELTA_SWEEP_MAX):
 # The `events` log keeps every action except these bookkeeping ones, which the hourly sweep drops once they are older
 # than their tier's days. Not swept, because a reader needs old rows of them: `attempt.input.moved` (the privacy
 # and provenance of an old run: live_privacy, read_deps, provenance_clock), `attempt.limited` (login_holds names the
-# runtime of an old limited run that kept no limit_source), `judge.call` (a budget counts its day, decide_readout reads
-# 31 days, and the row repeats the cost), `mcp.call` (tool-call stats up to 90 days, and the weekly SQL view),
-# `github.token` and `inbound.read` (security and read audits, like `mail.read`). `credential.revealed` and
-# `credential.sent_to_computer` are not swept: they are the credential's audit trail, and their repeats are written less
-# often (credentials.record_use). Old rows of them stay; credential_uses keeps each last use, so nothing reads them for it.
+# runtime of an old limited run that kept no limit_source), `judge.call` (a decision's `ref` names it for its outcome,
+# judge.record_outcome, and finance attributes Gateway decision costs from it for months awaiting reconciliation),
+# `mcp.call` (tool-call stats up to 90 days, and the weekly SQL view's totals), `credential.proxied` (each proxied use's
+# attempt and tool; credential_uses keeps only the last), `github.token` and `inbound.read` (security and read audits,
+# like `mail.read`). `credential.revealed` and `credential.sent_to_computer` are not swept: they are the credential's
+# audit trail, and their repeats are written less often (credentials.record_use). Old rows of them stay; credential_uses
+# keeps each last use, so nothing reads them for it.
 # Seven days: writers only, or readers that look back no further than a week (bot.drain: deploy_draining reads the
 # last hour, release_deploy_drains a week at most).
 EVENT_NOISE_ACTIONS = (
@@ -372,6 +374,13 @@ EVENT_NOISE_RETENTION_DAYS = 7
 # every github.pull_request row already on disk.
 EVENT_SWEEP_ACTIONS = ("message.notice", "github.pull_request")
 EVENT_RETENTION_DAYS = 30
+# Tiers added later, each with its own mark for the same reason. `visibility.chain_read` is no longer written (the
+# audit_log row is the record) and nothing reads it: all of it goes. `judge.spend`: sixty-two days, the month the spend
+# cap counts and the one before it (the Decide readout reads 31 days).
+EVENT_LATER_TIERS = (
+    ("events-retired-mark", ("visibility.chain_read",), 0),
+    ("events-judge-spend-mark", ("judge.spend",), 62),
+)
 # Rows per write transaction. A delete costs about 2 ms a row on TIDY (six indexes on events, cold pages), so 5000
 # held the one writer for 6-10 s and every request queued behind it; 500 holds it for about one second.
 EVENT_SWEEP_BATCH = 500
@@ -386,14 +395,15 @@ EVENT_TIER_SQL = (
 
 def sweep_events(store, now=None, batch=EVENT_SWEEP_BATCH, most=EVENT_SWEEP_MAX):
     """Delete the bookkeeping rows past their tier's days (EVENT_NOISE_ACTIONS after EVENT_NOISE_RETENTION_DAYS,
-    EVENT_SWEEP_ACTIONS after EVENT_RETENTION_DAYS); returns the count. The tiers share no action and keep separate
-    marks, so each one's walk is its own. The noise tier goes first within the one `most` budget, so a large first
-    backlog drains there and the 30-day tier follows."""
+    EVENT_SWEEP_ACTIONS after EVENT_RETENTION_DAYS, then EVENT_LATER_TIERS); returns the count. The tiers share no
+    action and keep separate marks, so each one's walk is its own. The tiers go in that order within the one `most`
+    budget, so a large first backlog drains there and the next ones follow on later passes."""
     at = now or H.now()
     deleted = 0
     for key, actions, days in (
         ("events-noise-mark", EVENT_NOISE_ACTIONS, EVENT_NOISE_RETENTION_DAYS),
         ("events-sweep-30-mark", EVENT_SWEEP_ACTIONS, EVENT_RETENTION_DAYS),
+        *EVENT_LATER_TIERS,
     ):
         deleted += _sweep_event_tier(store, key, actions, H.shift(at, days=-days), batch, most - deleted)
     return deleted
@@ -416,11 +426,12 @@ def _sweep_event_tier(store, key, actions, cutoff, batch, most):
     mark = json.loads(saved[0]) if saved else ""
     deleted = 0
     while deleted < most:
+        size = min(batch, most - deleted)  # the pass's budget is a bound, never passed by a last full batch
         with store.read() as c:
             found = []
             for action in actions:
-                found += c.execute(EVENT_TIER_SQL, (action, mark, cutoff, batch)).fetchall()
-        rows = sorted(found, key=lambda row: (row["created_at"], row["rowid"]))[:batch]
+                found += c.execute(EVENT_TIER_SQL, (action, mark, cutoff, size)).fetchall()
+        rows = sorted(found, key=lambda row: (row["created_at"], row["rowid"]))[:size]
         if not rows:
             mark = cutoff
             break
@@ -430,7 +441,7 @@ def _sweep_event_tier(store, key, actions, cutoff, batch, most):
             ).rowcount
         deleted += removed
         mark = rows[-1]["created_at"]
-        if len(rows) < batch:
+        if len(rows) < size:
             mark = cutoff
             break
         if not removed:
