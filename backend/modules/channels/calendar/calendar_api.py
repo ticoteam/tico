@@ -459,7 +459,14 @@ def _google_zones(store: Any, addresses: list[str]) -> dict[str, str | None]:
     futures = {pool.submit(one, address): address for address in wanted}
     done, _pending = wait(futures, timeout=ZONE_BUDGET)
     pool.shutdown(wait=False)
-    return {futures[f]: f.result() for f in done if f.exception() is None}
+    zones: dict[str, str | None] = {}
+    for future in done:
+        error = future.exception()
+        if error is not None:
+            log.warning("calendar: a Google time zone read failed", exc_info=error)
+            continue
+        zones[futures[future]] = future.result()
+    return zones
 
 
 def _views(c: Any, auth: Any, who: Any, caller: Row, cals: list[Row]) -> tuple[list[Row], list[tuple[Row, str]]]:
