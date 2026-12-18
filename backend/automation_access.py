@@ -6,6 +6,8 @@ automations.py re-exports every name here, and the code reaches automations' own
 
 from typing import Any, cast
 
+from . import providers
+
 
 # What automations re-exports: the private ones too, which automations itself and its callers use.
 __all__ = [
@@ -361,7 +363,7 @@ def _checked(
         from .redesign_migration import check_wakes  # pyright: ignore[reportUnknownVariableType] - untyped module
 
         cast(Any, check_wakes)(flow, c if wake_steps else None, saved, aid)
-    AU._checked_run_models(flow, AU._stamps(saved) if saved else frozenset())
+    AU._checked_run_models(flow, AU._stamps(saved) if saved else frozenset(), providers.catalog(c))
     for ref in (flow["owner"], flow.get("group")):
         if ref and not AU._owner_known(c, ref):
             raise AU.Problem("invalid", f"{ref} is not on the team", 422)
@@ -548,7 +550,7 @@ def _stamps(flow: Any):
     return {AU._stamp(step) for step in (*AU._run_model_steps(flow.get("steps")), *AU._run_model_steps(sweep_steps))}
 
 
-def _checked_run_models(flow: Any, kept: Any = frozenset()):
+def _checked_run_models(flow: Any, kept: Any = frozenset(), models: Any = None):
     """Each step's model, effort and harness are checked the way a bot's task model is (task_models.choice_of): a model
     the catalog has and that is not retired, a harness that runs it, an effort it takes. An effort or harness needs a
     model to be picked for. A stamp the saved flow already has (`kept`) is not checked again: its model may have been
@@ -564,7 +566,7 @@ def _checked_run_models(flow: Any, kept: Any = frozenset()):
                 raise AU.Problem("invalid", f"{where} needs a model to pick an effort or harness for it", 422)
             continue  # a window alone: its task keeps the bot's model
         try:
-            AU.task_models.choice_of(step["model"], step.get("effort"), step.get("harness"))
+            AU.task_models.choice_of(step["model"], step.get("effort"), step.get("harness"), models=models)
         except AU.Problem as exc:
             raise AU.Problem("invalid", f"{where}: {exc.detail}", 422) from exc
 

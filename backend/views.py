@@ -2050,7 +2050,7 @@ def runnable_choices(c, who, auth, settings):
     harnesses = sorted(
         {
             h
-            for model in providers.MODEL_CATALOG
+            for model in providers.catalog(c).values()
             if not model.get("deprecated")
             and (not enabled or not model.get("provider") or model["provider"] in enabled)
             for h in model.get("harnesses") or ()

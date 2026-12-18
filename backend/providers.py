@@ -137,7 +137,9 @@ for _row in PROVIDERS:
 # One row per model. `recommended` marks what a provider's bots get when nobody chose;
 # `deprecated` rows stay so bots already on them render, but nothing new may pick them. Rows
 # with no `provider` belong to external agents that bring their own model: they are never a
-# default, and any company may create a bot on one.
+# default, and any company may create a bot on one. For Codex and Antigravity the harness's own list decides what is
+# offered and at which efforts (`catalog`, backend/harness_models.py); their rows here add labels, prices and context
+# windows, and stand as they are until a harness has reported.
 # `codex_min_version`: the oldest Codex that runs a Codex model, Codex's own `minimal_client_version` for it
 # (codex-rs/models-manager/models.json at rust-v0.172.0, gpt-6.3-astra read at main 2026-12-18; T3 Code's model manifest gives the same values). An older Codex
 # leaves the model out of its own list, so the picker marks it on such a computer (web/src/features/team/model.ts).
@@ -568,6 +570,15 @@ class _ById(dict):
 
 MODEL_BY_ID = _ById((row["id"], row) for row in MODEL_CATALOG)
 
+
+def catalog(c):
+    """The model table as this company's harnesses report it (backend/harness_models.py): what every picker offers
+    and every model or effort choice is checked against. MODEL_BY_ID stays the fixed table, for labels and prices."""
+    from . import harness_models
+
+    return harness_models.catalog(c)
+
+
 # Where a bot's conversation compacts, in tokens: the sizes a person or agent may choose (backend/models_tasks.py CompactAt),
 # and the default for a bot, task or run with none saved. The default follows the model's family (Opus and Sonnet 300k,
 # Haiku 150k, any other 250k) and never passes the model's own window. Every call re-reads the whole context, so a 1M
@@ -916,13 +927,15 @@ def normalize_enabled(value):
     return enabled
 
 
-def complete_choice(enabled, runtime="", model="", kept=""):
+def complete_choice(enabled, runtime="", model="", kept="", models=None):
     """Validate an owner's choice and fill what they left out.
 
     A model implies its runtime; a runtime alone means that provider's recommended model; nothing
     at all means the first enabled provider's recommended model. Returns (runtime, model). `kept` is the
-    model already saved: it may stay after it retires, so a save about something else never forces a move.
+    model already saved: it may stay after it retires, so a save about something else never forces a move. `models` is
+    the company's model table (`catalog`), the fixed one when not given.
     """
+    models = MODEL_BY_ID if models is None else models
     enabled = normalize_enabled(enabled)
     runtime, model = str(runtime or "").strip(), str(model or "").strip()
     # A Tico id from before Gateway lineup 3 (an older peer or a saved form) is saved as the id it is now.
@@ -932,7 +945,7 @@ def complete_choice(enabled, runtime="", model="", kept=""):
             raise ProviderError("provider", "Enable at least one AI provider before choosing a default model", 422)
         return "", ""
     if model:
-        row = MODEL_BY_ID.get(model)
+        row = models.get(model)
         # A held row stays refused for a fresh pick only: the saved default may stay, so a save about something else
         # never fails on it (the same exemption a retired row gets below).
         if not row or not row["provider"] or (row.get("held") and model != kept):
@@ -958,7 +971,7 @@ def complete_choice(enabled, runtime="", model="", kept=""):
     else:
         row = recommended(enabled[0])
         return row["runtime"], row["id"]
-    if not runtime_enabled(runtime, enabled, MODEL_BY_ID.get(model)):
+    if not runtime_enabled(runtime, enabled, models.get(model)):
         raise ProviderError(
             "provider",
             f"The default {runtime} runtime needs its provider ({runtime_provider(runtime)}) to be enabled",
@@ -1138,7 +1151,10 @@ def save(c, actor, body, now, settings=None):
         raise ProviderError("conflict", "The provider choice changed since you opened it; reload and try again", 409)
     gateway = [name for name in before["enabled"] if PROVIDER_BY_ID[name].get("gateway")]
     enabled = with_gateway({"enabled": normalize_enabled(body.get("enabled"))}, bool(gateway))["enabled"]
-    runtime, model = complete_choice(enabled, body.get("runtime"), body.get("model"), kept=before["model"])
+    models = catalog(c)
+    runtime, model = complete_choice(
+        enabled, body.get("runtime"), body.get("model"), kept=before["model"], models=models
+    )
     auto, checks = body.get("auto_fallback"), body.get("check_models")
     preset = before["preset"] if body.get("preset") is None else models_preset.normalize(body.get("preset"))
     if body.get("preset") not in (None, "") and not preset:
@@ -1164,7 +1180,7 @@ def save(c, actor, body, now, settings=None):
             before["check_models"]
             if checks is None
             else normalize_check_models(
-                checks, {"enabled": enabled, "runtime": runtime, "model": model}, before["check_models"]
+                checks, {"enabled": enabled, "runtime": runtime, "model": model}, before["check_models"], models
             )
         ),
         "preset": preset,
@@ -1253,12 +1269,13 @@ def default_fallbacks(record):
 
 
 # ----------------------------------------------------------------------------- check model
-def _check_row(choice, record):
+def _check_row(choice, record, models=None):
     """One check-model entry, `runtime`, `runtime:model` or a model id, as {runtime, model, provider}. A runtime
     alone runs the company default when that is on the same runtime, else its provider's recommended model, so it
-    follows the catalog rather than pinning the model current when it was saved."""
+    follows the catalog rather than pinning the model current when it was saved. `models`: as complete_choice."""
+    models = MODEL_BY_ID if models is None else models
     text = str(choice or "").strip()
-    runtime, model = text.split(":", 1) if ":" in text else ("", text) if text in MODEL_BY_ID else (text, "")
+    runtime, model = text.split(":", 1) if ":" in text else ("", text) if text in models else (text, "")
     runtime, model = runtime.strip(), model.strip()
     if not runtime and not model or ":" in text and not (runtime and model):
         raise ProviderError("check_model", f"Check model {text!r}: name a runtime such as codex, or runtime:model", 422)
@@ -1267,10 +1284,10 @@ def _check_row(choice, record):
         and not model
         and record["runtime"] == runtime
         and record["model"]
-        and not (MODEL_BY_ID.get(record["model"]) or {}).get("deprecated")
+        and not (models.get(record["model"]) or {}).get("deprecated")
     ):
         model = record["model"]
-    named = MODEL_BY_ID.get(model) or {}
+    named = models.get(model) or {}
     if (runtime in PROVIDER_BY_RUNTIME or named.get("provider")) and not runtime_enabled(
         runtime or named["runtime"], record["enabled"], named or None
     ):
@@ -1280,15 +1297,15 @@ def _check_row(choice, record):
             422,
         )
     try:
-        runtime, model = complete_choice(record["enabled"], runtime, model)
+        runtime, model = complete_choice(record["enabled"], runtime, model, models=models)
     except ProviderError as error:
         raise ProviderError("check_model", f"Check model {text!r}: {error.detail}", 422) from None
     if not runtime:
         raise ProviderError("check_model", "Enable at least one AI provider before choosing a check model", 422)
-    return {"runtime": runtime, "model": model, "provider": MODEL_BY_ID[model]["provider"]}
+    return {"runtime": runtime, "model": model, "provider": models[model]["provider"]}
 
 
-def normalize_check_models(value, record, saved=()):
+def normalize_check_models(value, record, saved=(), models=None):
     """The owner's check-model order as typed, from a list or a comma-separated string. A new entry must be one the
     enabled providers can run; one already saved is kept as it is, so turning a provider off or a model retiring
     never makes an unrelated save fail (check_order skips it until it works again)."""
@@ -1299,28 +1316,29 @@ def normalize_check_models(value, record, saved=()):
         if not text or text in entries:
             continue
         if text not in saved:
-            _check_row(text, record)
+            _check_row(text, record, models)
         entries.append(text)
     return entries
 
 
-def check_order(record):
+def check_order(record, models=None):
     """The models a review or check subtask may run on, best first: the owner's check-model order, then one model
     per other enabled provider in the owner's order (the company default for its own provider). An entry whose
     provider is off or whose model is retired is skipped. Under a models choice that never spends the Gateway
     (`subscriptions`, `own-keys`), the Tico AI Gateway is not added for being on: it stays on for the Gateway services
     (decide, search, meetings), not for reviews. Only a Tico model the owner lists in the order runs a check there."""
+    models = MODEL_BY_ID if models is None else models
     rows = []
     for entry in record["check_models"]:
         try:
-            rows.append(_check_row(entry, record))
+            rows.append(_check_row(entry, record, models))
         except ProviderError:
             continue
     no_gateway = never_gateway(record)
     for name in record["enabled"]:
         if no_gateway and (PROVIDER_BY_ID.get(name) or {}).get("gateway"):
             continue
-        default = MODEL_BY_ID.get(record["model"])
+        default = models.get(record["model"])
         row = (
             default if default and default["provider"] == name and not default.get("deprecated") else recommended(name)
         )
@@ -1328,20 +1346,20 @@ def check_order(record):
             rows.append({"runtime": row["runtime"], "model": row["id"], "provider": row["provider"]})
     order, seen = [], set()
     for row in rows:
-        if row["model"] not in seen and not MODEL_BY_ID[row["model"]].get("deprecated"):
+        if row["model"] not in seen and not models[row["model"]].get("deprecated"):
             seen.add(row["model"])
             order.append({**row, "maker": maker(row["model"]) or row["provider"]})
     return order
 
 
-def skipped_check_models(record):
+def skipped_check_models(record, models=None):
     """The owner's check-model entries check_order leaves out, each with why ("gpt 6.1 sol is retired; ..."): a
     provider turned off or a model retired. They stay saved and come back when they work again; until then a check
     says in its history which it skipped, so a retired choice is never passed over silently."""
     skipped = []
     for entry in record["check_models"]:
         try:
-            _check_row(entry, record)
+            _check_row(entry, record, models)
         except ProviderError as error:
             skipped.append((entry, error.detail))
     return skipped
@@ -1353,14 +1371,14 @@ def never_gateway(record):
     return bool(models_preset.of(record)) and not models_preset.spends_gateway(record)
 
 
-def gateway_check_refused(record, model):
+def gateway_check_refused(record, model, models=None):
     """Whether a review or check may not run on `model`: a Gateway model under a choice that never spends the
     Gateway, unless the owner lists it in the check-model order."""
     if not gateway_model(model) or not never_gateway(record):
         return False
     for entry in record["check_models"]:
         try:
-            if _check_row(entry, record)["model"] == model:
+            if _check_row(entry, record, models)["model"] == model:
                 return False
         except ProviderError:
             continue
@@ -1377,12 +1395,12 @@ def author_provider(author):
     return runtime_provider(author)
 
 
-def check_choice(record, author, available=None):
+def check_choice(record, author, available=None, models=None):
     """The check model for work written on `author` (a provider, model or runtime): the first in check_order on a
     runtime in `available` (the signed-in runtimes) when that is given, from another provider when one qualifies. A
     second opinion from another provider is preferred; with none, the author's own provider still checks the work."""
     own = author_provider(author)
-    rows = [row for row in check_order(record) if available is None or row["runtime"] in available]
+    rows = [row for row in check_order(record, models) if available is None or row["runtime"] in available]
     for row in [r for r in rows if r["maker"] != own] + [r for r in rows if r["maker"] == own]:
         return row
     raise ProviderError(

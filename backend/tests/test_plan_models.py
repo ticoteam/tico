@@ -255,7 +255,7 @@ def test_the_assistant_keeps_the_strong_model_and_no_task_model():
 
 def test_a_model_not_offered_yet_gives_the_sets_pick_on_the_same_tool(monkeypatch):
     monkeypatch.setitem(PM.SETS[PM.LIGHT], PM.CHATGPT, ("gpt-6.1-terra", "medium"))
-    monkeypatch.setattr(PM, "_offered", lambda model: model != "gpt-6.1-terra")
+    monkeypatch.setattr(PM, "_offered", lambda model, models=None: model != "gpt-6.1-terra")
     assert PM.pick(PM.LIGHT, PM.CHATGPT) == ("gpt-6.2-sol", "high")
 
 

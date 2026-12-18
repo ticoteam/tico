@@ -10,12 +10,10 @@ from .store import encode
 from .store import H
 from .harnesses import HARNESS_CATALOG
 from . import models as M
-from .providers import MODEL_CATALOG
 from .store import P
 from .store import Problem
 from . import providers as Providers
 from fastapi import Request
-from . import claude_login
 from . import gateway_page
 from . import gateway_tiers
 from . import people_remove
@@ -388,8 +386,8 @@ def models(request: Request, deps: Injected):
     with deps.store.read() as c:
         choice = Providers.load(c, deps.settings)
         cat = gateway_page.catalog(c, deps.settings)
-        # Codex rows as the company's ChatGPT plans list them (T3 Code's model/list), when one has.
-        catalog = claude_login.codex_catalog(c, MODEL_CATALOG)
+        # Codex and Antigravity rows as the company's harnesses list them (backend/harness_models.py), once one has.
+        catalog = Providers.catalog(c).values()
     return {
         # Each with where a bot on it compacts when none is saved (the Compact list marks it "(default)").
         "models": [

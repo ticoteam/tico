@@ -24,7 +24,8 @@ pub const MAX_MODELS: usize = 100;
 const REFRESH_WAIT: Duration = Duration::from_secs(3);
 const REFRESH_POLL: Duration = Duration::from_millis(100);
 
-/// One `model/list` page as `{slug, efforts, default_effort}` rows, hidden models left out.
+/// One `model/list` page as `{slug, efforts, default_effort, display_name}` rows, hidden models left out. A server sent
+/// the list without asking `display_names` has no `display_name` field (`without_names`).
 pub fn parse(page: &Value) -> Vec<Value> {
     page["data"]
         .as_array()
@@ -47,9 +48,23 @@ pub fn parse(page: &Value) -> Vec<Value> {
             let default = m["defaultReasoningEffort"]
                 .as_str()
                 .filter(|e| !e.is_empty() && e.len() <= 20);
-            Some(json!({"slug": slug, "efforts": efforts, "default_effort": default}))
+            let name = m["displayName"]
+                .as_str()
+                .map(str::trim)
+                .filter(|n| !n.is_empty() && n.chars().count() <= 80);
+            Some(json!({"slug": slug, "efforts": efforts, "default_effort": default, "display_name": name}))
         })
         .collect()
+}
+
+/// `models` without their `display_name`, for a server whose usage job does not ask for names: it refuses fields it
+/// does not know.
+pub fn without_names(models: &mut [Value]) {
+    for m in models {
+        if let Some(row) = m.as_object_mut() {
+            row.remove("display_name");
+        }
+    }
 }
 
 /// When `home`'s models_cache.json was last fetched, in epoch milliseconds.
@@ -125,18 +140,27 @@ mod tests {
     #[test]
     fn a_page_keeps_listed_models_with_their_efforts_and_drops_hidden_ones() {
         let page = json!({"data": [
-            {"id": "gpt-6.2-sol", "model": "gpt-6.2-sol", "hidden": false, "defaultReasoningEffort": "low",
+            {"id": "gpt-6.2-sol", "model": "gpt-6.2-sol", "displayName": "GPT-6.2-Sol", "hidden": false, "defaultReasoningEffort": "low",
              "supportedReasoningEfforts": [{"reasoningEffort": "low", "description": ""},
                                            {"reasoningEffort": "ultra", "description": ""}]},
             {"id": "codex-auto-review", "model": "codex-auto-review", "hidden": true, "defaultReasoningEffort": "medium",
              "supportedReasoningEfforts": [{"reasoningEffort": "medium"}]},
+            {"id": "gpt-7-preview", "model": "gpt-7-preview", "hidden": false,
+             "supportedReasoningEfforts": [{"reasoningEffort": "persistent"}]},
             {"id": "", "model": "", "hidden": false}
         ], "nextCursor": null});
+        let mut rows = parse(&page);
         assert_eq!(
-            parse(&page),
+            rows,
             vec![
-                json!({"slug": "gpt-6.2-sol", "efforts": ["low", "ultra"], "default_effort": "low"})
+                json!({"slug": "gpt-6.2-sol", "efforts": ["low", "ultra"], "default_effort": "low", "display_name": "GPT-6.2-Sol"}),
+                json!({"slug": "gpt-7-preview", "efforts": ["persistent"], "default_effort": null, "display_name": null}),
             ]
+        );
+        without_names(&mut rows);
+        assert_eq!(
+            rows[0],
+            json!({"slug": "gpt-6.2-sol", "efforts": ["low", "ultra"], "default_effort": "low"})
         );
     }
 

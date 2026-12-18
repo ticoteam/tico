@@ -23,7 +23,7 @@ from . import (
 )
 from .execution import claim_scope, clear_limits, lift_after_model_change, model_choice, own_login_hold
 from .harnesses import resolve_harness, runtime_of
-from .providers import MODEL_BY_ID
+from . import providers as Providers
 from .readiness import absolute as absolute_link, can_run
 from .store import H, Problem
 from .api_contract import api_v2, error
@@ -320,7 +320,7 @@ def model(request: Request, bot: str, body: M.BotModel, deps: Injected):
         from .shared_bots import refuse_copy
 
         refuse_copy(c, bot)
-        choice = MODEL_BY_ID.get(body.model)
+        choice = Providers.catalog(c).get(body.model)
         if not choice:
             raise Problem("model", "Choose one of the supported models", 422)
         settings_admin.refuse_retired(choice)

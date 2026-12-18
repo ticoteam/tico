@@ -385,7 +385,7 @@ class GoalReadiness(Contract):
         for key in ("goals", "commands"):
             if key not in self.model_fields_set:
                 data.pop(key, None)
-        for key in ("account", "weekly", "five_hour", "model_weekly"):
+        for key in ("account", "weekly", "five_hour", "model_weekly", "listed_models"):
             if key in data and data[key] is None:
                 data.pop(key)
         return data
@@ -434,6 +434,16 @@ class RuntimeKey(Contract):
     source: Literal["computer", "terminal", "shared"]
 
 
+class ListedModel(Contract):
+    """One model a harness lists (Codex's model/list with hidden ones left out, or `agy models`), with the efforts it
+    takes and the name it shows (backend/harness_models.py)."""
+
+    slug: ID
+    efforts: list[Annotated[str, Field(min_length=1, max_length=20)]] = Field(default_factory=list, max_length=12)
+    default_effort: str | None = Field(default=None, max_length=20)
+    display_name: str | None = Field(default=None, max_length=80)
+
+
 class RuntimeReadiness(GoalReadiness):
     installed: bool
     # "rejected": the provider refused the key or sign-in on a real turn (rejected_at, rejected_reason).
@@ -446,6 +456,9 @@ class RuntimeReadiness(GoalReadiness):
     key: RuntimeKey | None = None
     version: str = Field(default="", max_length=100)
     models: list[ID] = Field(default_factory=list, max_length=50)
+    # The models the CLI itself lists (`model_list = "command"`), from a runner the config tells the server takes them
+    # (`readiness_listed_models`).
+    listed_models: list[ListedModel] | None = Field(default=None, max_length=100)
     controls: list[Literal["interrupt", "new-session"]] = Field(default_factory=list)
     detail: str = Field(default="", max_length=500)
     data_problem: Annotated[str, _cut(500)] = ""  # as ProfileReadiness

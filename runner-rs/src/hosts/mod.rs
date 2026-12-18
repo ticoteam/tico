@@ -2557,6 +2557,15 @@ pub fn models(
     }
 }
 
+/// `model_list = "command"`: the models `text` (what the CLI's `model_list_args` printed) lists, as
+/// `{slug, efforts, default_effort, display_name}` rows (backend/harness_models.py).
+pub fn listed_models(runtime: &str, text: &str) -> Vec<Value> {
+    match runtime {
+        "antigravity" => antigravity::listed_models(text),
+        _ => vec![],
+    }
+}
+
 /// Whether a host's stored token has expired (`serial_cold_start`), so the first turn refreshes it.
 pub fn token_cold(runtime: &str, profile: Option<&crate::profiles::Profile>) -> bool {
     match runtime {

@@ -537,9 +537,14 @@ async fn codex_usage(dir: &Path, job: &Value) -> Value {
         Err(())
     };
     let _ = std::fs::remove_dir_all(home);
-    let Ok((reply, models)) = result else {
+    let Ok((reply, mut models)) = result else {
         return json!({"state": "failed"});
     };
+    if job["display_names"] != true {
+        if let Some(models) = models.as_mut() {
+            crate::hosts::codex_models::without_names(models);
+        }
+    }
     let mut out = crate::subscription_refresh::codex_plan_windows(&reply);
     // The plan's own models, as its Codex lists them (hosts::codex_models): the server's model pickers offer these.
     // An empty list is sent too (the plan runs none); one past the report's cap is not, since a cut list hides models.
@@ -1170,7 +1175,7 @@ mod tests {
     }
 
     fn model(slug: &str, hidden: bool) -> Value {
-        json!({"id": slug, "model": slug, "hidden": hidden, "defaultReasoningEffort": "low",
+        json!({"id": slug, "model": slug, "displayName": slug.to_uppercase(), "hidden": hidden, "defaultReasoningEffort": "low",
                "supportedReasoningEfforts": [{"reasoningEffort": "low", "description": ""},
                                              {"reasoningEffort": "high", "description": ""}]})
     }
@@ -1238,6 +1243,11 @@ done
             &json!({"provider": "codex", "token": "t", "account_id": "a"}),
         )
         .await;
+        let named = codex_usage(
+            &dir,
+            &json!({"provider": "codex", "token": "t", "account_id": "a", "models": true, "display_names": true}),
+        )
+        .await;
         std::env::set_var("PATH", before);
         let originator = std::fs::read_to_string(dir.join("originator")).unwrap_or_default();
         let _ = std::fs::remove_dir_all(&dir);
@@ -1252,6 +1262,7 @@ done
         assert_eq!(originator.trim(), crate::hosts::codex_models::CLIENT_NAME);
         assert_eq!(plain["state"], "succeeded");
         assert!(plain.get("codex_models").is_none(), "{plain}");
+        assert_eq!(named["codex_models"][0]["display_name"], "GPT-6.2-SOL");
     }
 
     /// A plan usage read whose `model/list` is answered by `answer` (shell, with `$id` and `$round`, 1 before the
