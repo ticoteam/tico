@@ -1,23 +1,30 @@
-"""The models each harness reports it runs, merged onto the model table (providers.MODEL_CATALOG).
+"""The models each harness reports it runs, merged onto the model table (providers.MODEL_CATALOG) in two views.
 
 A ChatGPT plan's Codex lists its models with their efforts on each usage read (claude_login.usage_result,
 `codex_models`), and a computer's Antigravity lists its own in readiness (`listed_models`, read from `agy models`).
-Once any of them has reported for a runtime, that runtime offers what was reported:
 
+`offered(c)`, what the pickers list. Once any report has come for a runtime, that runtime offers what was reported:
 - a table row a report lists takes the reported efforts, in the harness's order, and the harness's default;
 - a reported model the table has no row for gets a row of its own (no price, so no cost estimate);
-- a table row nothing reports is `deprecated`: a bot already on it still shows it, nothing new picks it.
+- a table row nothing reports is `deprecated`: a bot already on it still shows it, nothing new is offered it.
+
+`accepted(c)`, what every save and run checks a choice against. A report may add to it, never take away: each table row
+as it is (its own `deprecated` still applies), its efforts widened by the ones reported for it, and the reported
+models the table has no row for. A report that leaves a model out, or a computer that lists less, never makes a save or
+a run fail.
 
 The table keeps what only it knows: labels, prices, `recommended`, `deprecated`, context windows. A runtime nothing has
-reported for (no plan, only older computers) keeps the table as it is. Every picker and every check of a model or effort
-choice reads `catalog(c)`, so what a picker offers always saves.
+reported for (no plan, only older computers) keeps the table as it is in both views.
 """
 
 import json
 from typing import Any
 
+from clients import harness_manifests as manifests
+
 from . import providers, read_cache
 from .harnesses import attach_harnesses
+from .store import H
 
 Row = dict[str, Any]
 
@@ -49,18 +56,28 @@ def _add(listed: dict[str, Row], reported: list[Any]) -> None:
         seen["display_name"] = seen["display_name"] or m.get("display_name")
 
 
-# Each connected computer's runtime rows that carry a reported list. Stored readiness that is not JSON reads as none.
+# Each computer's runtime rows that carry a non-empty list, from computers not revoked and seen in the last week (the
+# bound is the parameter). A list that reads as none is a changed format, not a computer that runs nothing (the runner
+# sends none then too). Stored readiness that is not JSON reads as none.
 _LISTED_SQL = (
     "SELECT r.key, json_extract(r.value,'$.listed_models') FROM runners_with_state s, "
     "json_each(CASE WHEN json_valid(s.readiness) THEN s.readiness ELSE '{}' END,'$.runtimes') r "
-    "WHERE s.revoked_at IS NULL AND json_type(r.value,'$.listed_models')='array'"
+    "WHERE s.revoked_at IS NULL AND s.last_seen_at>=? AND json_type(r.value,'$.listed_models')='array' "
+    "AND json_array_length(r.value,'$.listed_models')>0"
 )
+STALE_DAYS = 7
+
+
+def _lists_itself(runtime: str) -> bool:
+    """Whether `runtime`'s CLI lists its models in readiness (`model_list = "command"`). Codex's list comes from its
+    plan's usage read instead, so a computer's row naming one for any other runtime is not read."""
+    return manifests.caps(runtime).get("model_list") == "command"
 
 
 def reports(c: Any) -> dict[str, dict[str, Row]]:
     """{runtime: {slug: {efforts, default_effort, display_name}}} for each runtime a harness has reported a list for:
-    the Codex models of every connected ChatGPT plan, and each computer's readiness lists. A runtime with no report is
-    absent; one whose reports list nothing maps to {}."""
+    the Codex models of every connected ChatGPT plan, and each recent computer's readiness lists. A runtime with no
+    report is absent; a plan that lists nothing maps Codex to {}."""
     from . import claude_login
 
     out: dict[str, dict[str, Row]] = {}
@@ -69,7 +86,10 @@ def reports(c: Any) -> dict[str, dict[str, Row]]:
         kept = claude_login._usage_meta(c, sub["id"]).get("codex_models")
         if isinstance(kept, list):
             _add(out.setdefault("codex", {}), kept)
-    for runtime, text in c.execute(_LISTED_SQL).fetchall():
+    since = H.shift(H.now(), days=-STALE_DAYS)
+    for runtime, text in c.execute(_LISTED_SQL, (since,)).fetchall():
+        if not _lists_itself(str(runtime)):
+            continue
         try:
             listed = json.loads(text)
         except (TypeError, ValueError):
@@ -88,25 +108,12 @@ def _default(*choices: Any, takes: tuple[str, ...]) -> str:
     return next((e for e in choices if e in takes), takes[0] if takes else "")
 
 
-def merge(rows: Any, reported: dict[str, dict[str, Row]]) -> list[Row]:
-    """`rows` (the model table) as the harnesses that reported list them (module doc)."""
-    out: list[Row] = []
-    known: set[str] = set()
-    for row in rows:
-        known.add(row["id"])
-        listed = reported.get(row.get("runtime") or "")
-        if listed is None:
-            out.append(row)
-            continue
-        plan = listed.get(row["id"])
-        named = tuple(e for e in plan["efforts"] if e not in UNDRIVABLE_EFFORTS) if plan else ()
-        # A harness that lists the model with no effort says nothing about them: the table's stand.
-        takes = named if plan and plan["efforts"] else tuple(row.get("efforts") or ())
-        if plan is None or (plan["efforts"] and not takes):
-            out.append({**row, "deprecated": True})
-            continue
-        default = _default(plan["default_effort"], row.get("default_effort"), takes=takes)
-        out.append({**row, "efforts": list(takes), "default_effort": default})
+def _drivable(efforts: Any) -> tuple[str, ...]:
+    return tuple(e for e in efforts or () if e not in UNDRIVABLE_EFFORTS)
+
+
+def _with_added(out: list[Row], known: set[str], reported: dict[str, dict[str, Row]]) -> list[Row]:
+    """`out` with a row for each reported model the table has none for, after its runtime's own rows."""
     for runtime, listed in reported.items():
         provider = providers.runtime_provider(runtime)
         if not provider:
@@ -116,7 +123,7 @@ def merge(rows: Any, reported: dict[str, dict[str, Row]]) -> list[Row]:
             # An id the table or the Gateway's lineup already gives another runtime is never a second row.
             if slug in known or providers.MODEL_BY_ID.exact(slug) is not None or not _offered_on(runtime, slug):
                 continue
-            takes = tuple(e for e in plan["efforts"] if e not in UNDRIVABLE_EFFORTS)
+            takes = _drivable(plan["efforts"])
             if plan["efforts"] and not takes:
                 continue
             added.append(
@@ -137,9 +144,45 @@ def merge(rows: Any, reported: dict[str, dict[str, Row]]) -> list[Row]:
     return out
 
 
+def merge(rows: Any, reported: dict[str, dict[str, Row]]) -> list[Row]:
+    """`rows` (the model table) as the pickers offer them once harnesses have reported (module doc, `offered`)."""
+    out: list[Row] = []
+    known: set[str] = set()
+    for row in rows:
+        known.add(row["id"])
+        listed = reported.get(row.get("runtime") or "")
+        if listed is None:
+            out.append(row)
+            continue
+        plan = listed.get(row["id"])
+        named = _drivable(plan["efforts"]) if plan else ()
+        # A harness that lists the model with no effort says nothing about them: the table's stand.
+        takes = named if plan and plan["efforts"] else tuple(row.get("efforts") or ())
+        if plan is None or (plan["efforts"] and not takes):
+            out.append({**row, "deprecated": True})
+            continue
+        default = _default(plan["default_effort"], row.get("default_effort"), takes=takes)
+        out.append({**row, "efforts": list(takes), "default_effort": default})
+    return _with_added(out, known, reported)
+
+
+def widen(rows: Any, reported: dict[str, dict[str, Row]]) -> list[Row]:
+    """`rows` (the model table) as every save and run checks a choice (module doc, `accepted`): each row as it is with
+    the efforts reported for it added after its own, and the reported models it has no row for."""
+    out: list[Row] = []
+    known: set[str] = set()
+    for row in rows:
+        known.add(row["id"])
+        plan = (reported.get(row.get("runtime") or "") or {}).get(row["id"])
+        own = tuple(row.get("efforts") or ())
+        more = [e for e in _drivable(plan["efforts"]) if e not in own] if plan else []
+        out.append({**row, "efforts": [*own, *more]} if more else row)
+    return _with_added(out, known, reported)
+
+
 class Catalog:
-    """The company's model table (`catalog`): its rows in order, and a row by id. An id it does not list (a Gateway id
-    the lineup finds, a retired alias) is looked up in providers.MODEL_BY_ID, as before."""
+    """One view of the company's model table (`offered`, `accepted`): its rows in order, and a row by id. An id it does
+    not list (a Gateway id the lineup finds, a retired alias) is looked up in providers.MODEL_BY_ID, as before."""
 
     def __init__(self, rows: list[Row]):
         self.rows = rows
@@ -162,9 +205,19 @@ class Catalog:
         return self.rows
 
 
-def catalog(c: Any) -> Catalog:
-    """The model table as this company's harnesses report it (module doc), read once per snapshot. Shared: callers
-    never change its rows."""
+def _reports(c: Any) -> dict[str, dict[str, Row]]:
+    return read_cache.value(c, ("harness_models", "reports"), lambda: reports(c), shared=True)
+
+
+def offered(c: Any) -> Catalog:
+    """What the model pickers list (module doc), read once per snapshot. Shared: callers never change its rows."""
     return read_cache.value(
-        c, ("harness_models",), lambda: Catalog(merge(providers.MODEL_CATALOG, reports(c))), shared=True
+        c, ("harness_models", "offered"), lambda: Catalog(merge(providers.MODEL_CATALOG, _reports(c))), shared=True
+    )
+
+
+def accepted(c: Any) -> Catalog:
+    """What every save and run checks a model and effort against (module doc), read once per snapshot."""
+    return read_cache.value(
+        c, ("harness_models", "accepted"), lambda: Catalog(widen(providers.MODEL_CATALOG, _reports(c))), shared=True
     )

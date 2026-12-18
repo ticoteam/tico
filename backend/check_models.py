@@ -70,7 +70,7 @@ def _auto(c, settings, bot, authors):
     them is, that this bot's computer does not refuse. Another provider is a preference, not a condition: with none
     that can run, the first of the authors' own providers that can, and the third value says so."""
     record = providers.load(c, settings)
-    models = providers.catalog(c)
+    models = providers.accepted(c)
     order = providers.check_order(record, models)
     refused = []
     for row in [r for r in order if r["maker"] not in authors] + [r for r in order if r["maker"] in authors]:
@@ -108,7 +108,7 @@ def choose(c, settings, bot, spec, role, authors=()):
     if role not in ROLES:
         raise CheckModelError("role", "Choose --role review or --role check")
     record = providers.load(c, settings)
-    models = providers.catalog(c)
+    models = providers.accepted(c)
     note = ""
     if str(spec or "").strip() == AUTO:
         runtime, model, note = _auto(c, settings, bot, set(authors))
@@ -280,7 +280,7 @@ def move_on(c, settings, bot, task_id, check, runner_id):
     if not first or check["runtime"] not in out or not _default_login(c, bot, check, runner_id):
         return None
     authors = authors_of(c, settings, parent_of(c, task_id), bot if first["role"] == "review" else None)
-    order = providers.check_order(providers.load(c, settings), providers.catalog(c))
+    order = providers.check_order(providers.load(c, settings), providers.accepted(c))
     for row in [r for r in order if r["maker"] not in authors] + [r for r in order if r["maker"] in authors]:
         if row["model"] == check["model"] or row["runtime"] in out:
             continue

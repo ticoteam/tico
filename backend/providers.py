@@ -138,7 +138,7 @@ for _row in PROVIDERS:
 # `deprecated` rows stay so bots already on them render, but nothing new may pick them. Rows
 # with no `provider` belong to external agents that bring their own model: they are never a
 # default, and any company may create a bot on one. For Codex and Antigravity the harness's own list decides what is
-# offered and at which efforts (`catalog`, backend/harness_models.py); their rows here add labels, prices and context
+# offered and at which efforts (`offered`, `accepted`, backend/harness_models.py); their rows here add labels, prices and context
 # windows, and stand as they are until a harness has reported.
 # `codex_min_version`: the oldest Codex that runs a Codex model, Codex's own `minimal_client_version` for it
 # (codex-rs/models-manager/models.json at rust-v0.172.0, gpt-6.3-astra read at main 2026-12-18; T3 Code's model manifest gives the same values). An older Codex
@@ -571,12 +571,20 @@ class _ById(dict):
 MODEL_BY_ID = _ById((row["id"], row) for row in MODEL_CATALOG)
 
 
-def catalog(c):
-    """The model table as this company's harnesses report it (backend/harness_models.py): what every picker offers
-    and every model or effort choice is checked against. MODEL_BY_ID stays the fixed table, for labels and prices."""
+def offered(c):
+    """The model table as the pickers list it for this company (backend/harness_models.py): what its harnesses report,
+    rows nothing reports marked retired. MODEL_BY_ID stays the fixed table, for labels and prices."""
     from . import harness_models
 
-    return harness_models.catalog(c)
+    return harness_models.offered(c)
+
+
+def accepted(c):
+    """The model table every save and run checks a model and effort against (backend/harness_models.py): the fixed
+    table, the efforts its harnesses report added, and the models they report that it has no row for."""
+    from . import harness_models
+
+    return harness_models.accepted(c)
 
 
 # Where a bot's conversation compacts, in tokens: the sizes a person or agent may choose (backend/models_tasks.py CompactAt),
@@ -933,7 +941,7 @@ def complete_choice(enabled, runtime="", model="", kept="", models=None):
     A model implies its runtime; a runtime alone means that provider's recommended model; nothing
     at all means the first enabled provider's recommended model. Returns (runtime, model). `kept` is the
     model already saved: it may stay after it retires, so a save about something else never forces a move. `models` is
-    the company's model table (`catalog`), the fixed one when not given.
+    the company's model table (`accepted`), the fixed one when not given.
     """
     models = MODEL_BY_ID if models is None else models
     enabled = normalize_enabled(enabled)
@@ -946,6 +954,9 @@ def complete_choice(enabled, runtime="", model="", kept="", models=None):
         return "", ""
     if model:
         row = models.get(model)
+        if row is None and model == kept and runtime in PROVIDER_BY_RUNTIME:
+            # The saved default on a model only a harness listed, which nothing lists now: it stays, as a retired one does.
+            row = {"id": model, "label": model, "runtime": runtime, "provider": runtime_provider(runtime)}
         # A held row stays refused for a fresh pick only: the saved default may stay, so a save about something else
         # never fails on it (the same exemption a retired row gets below).
         if not row or not row["provider"] or (row.get("held") and model != kept):
@@ -1083,13 +1094,13 @@ def with_gateway(record, connected):
     return {**record, "enabled": enabled, "meeting_model": meeting}
 
 
-def meeting_choice(record, model):
+def meeting_choice(record, model, models=None):
     """A live-meeting model as a request names it: '' for the bot's own model, else a current model one of the enabled
-    providers can run. Raises ProviderError."""
+    providers can run. `models`: as complete_choice. Raises ProviderError."""
     model = str(model or "").strip()
     if not model:
         return ""
-    row = MODEL_BY_ID.get(model)
+    row = (MODEL_BY_ID if models is None else models).get(model)
     if (
         not row
         or not row["provider"]
@@ -1151,7 +1162,7 @@ def save(c, actor, body, now, settings=None):
         raise ProviderError("conflict", "The provider choice changed since you opened it; reload and try again", 409)
     gateway = [name for name in before["enabled"] if PROVIDER_BY_ID[name].get("gateway")]
     enabled = with_gateway({"enabled": normalize_enabled(body.get("enabled"))}, bool(gateway))["enabled"]
-    models = catalog(c)
+    models = accepted(c)
     runtime, model = complete_choice(
         enabled, body.get("runtime"), body.get("model"), kept=before["model"], models=models
     )
@@ -1165,7 +1176,9 @@ def save(c, actor, body, now, settings=None):
     saved = read_cache.metadata(c, KEY)
     kept = _record(saved[0])["meeting_model"] if saved else None
     meeting = (
-        kept if body.get("meeting_model") is None else meeting_choice({"enabled": enabled}, body.get("meeting_model"))
+        kept
+        if body.get("meeting_model") in (None, kept)
+        else meeting_choice({"enabled": enabled}, body.get("meeting_model"), models)
     )
     after = {
         "enabled": enabled,
@@ -1201,8 +1214,9 @@ def save(c, actor, body, now, settings=None):
     return before, after
 
 
-def view(record):
-    """What a client renders: every provider with whether it is on, and the current default."""
+def view(record, models=None):
+    """What a client renders: every provider with whether it is on, and the current default. `models`: as
+    complete_choice."""
     return {
         "configured": configured(record),
         "enabled": record["enabled"],
@@ -1213,7 +1227,7 @@ def view(record):
         "updated_by": record["updated_by"],
         "auto_fallback": record["auto_fallback"],
         "check_models": record["check_models"],
-        "check_order": check_order(record),
+        "check_order": check_order(record, models),
         "preset": record.get("preset", ""),
         "presets": list(models_preset.PRESETS),
         "meeting_model": record["meeting_model"],

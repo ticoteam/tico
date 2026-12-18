@@ -23,7 +23,7 @@ from datetime import datetime, timezone
 import json
 
 from . import rules as R
-from . import task_run_models
+from . import providers, task_run_models
 from .store import H, Problem
 
 MAIL_ACTIONS = {
@@ -1015,6 +1015,7 @@ def start_turn(
                 run_model.get("effort"),
                 run_model.get("harness"),
                 run_model.get("compact_at"),
+                providers.accepted(c),
             ),
             note=f"Set by routine step {step_id}",
         )

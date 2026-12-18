@@ -4,6 +4,7 @@ role's pick for the plans connected now, its tasks on its role's task pick, and 
 import json
 
 from backend import bot_settings as BS, model_subscriptions as MS, pipeline_judges, plan_models as PM, providers
+from backend import claude_login
 from backend import task_models as TM
 from backend.store import H
 from backend.tests.helpers.credentials import setup
@@ -114,6 +115,25 @@ def test_a_second_plan_moves_to_both_and_removing_one_goes_back(api):
     assert on(api, second) == ("claude-haiku-5-5", "xhigh", "claude")
     assert on(api, "inbox") == ("claude-haiku-5-5", "xhigh", "claude")
     assert plan_moves(api)[-1]["plans"] == "claude"
+
+
+def test_a_codex_model_list_never_makes_a_plan_change_fail(api):
+    """A plan's model list decides only what the pickers offer: with it listing nothing, or only a model no set names,
+    a plan is still added and removed, and the bots still follow onto the sets' models."""
+    second = bots(api)
+    store = api.app.state.store
+    chatgpt = add(api, "codex_login", codex_file(), name="ChatGPT")["id"]
+    with store.transaction() as c:
+        claude_login._save_usage_meta(c, chatgpt, {"codex_models": []})
+    claude = add(api)["id"]
+    assert on(api, second) == ("gpt-6.2-sol", "high", "codex")
+    astra = [{"slug": "gpt-6.3-astra", "efforts": ["low", "high"], "default_effort": "high"}]
+    with store.transaction() as c:
+        claude_login._save_usage_meta(c, chatgpt, {"codex_models": astra})
+        MS.remove(c, store.settings, _owner(), claude, confirm=True)
+        PM.follow(c, store.settings, "human:ana")
+    assert on(api, "inbox")[2] == on(api, second)[2] == "codex"
+    assert tasks_on(api, "ops") == CHATGPT_TASKS
 
 
 def task_moves(api):

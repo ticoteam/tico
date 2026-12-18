@@ -415,7 +415,7 @@ class SettingsAdmin:
         if not is_tico(config.get("model")):
             return
         model = models_preset.model_for_bot(c, self.settings, slug, config)
-        choice = providers.catalog(c).get(model)
+        choice = providers.accepted(c).get(model)
         if not choice or model == config["model"]:
             return
         effort = self._effort(choice, None, config.get("reasoning_effort"))
@@ -576,7 +576,7 @@ class SettingsAdmin:
         )
         default = providers.load(c, self.settings) if not body.model else {}
         # No model named and no Team default: the Gateway's default (General, Medium), so a bot is never refused for it.
-        choice = providers.catalog(c).get(body.model or default.get("model") or gateway_tiers.default_model())
+        choice = providers.accepted(c).get(body.model or default.get("model") or gateway_tiers.default_model())
         if not choice:
             raise Problem(
                 "model",
@@ -840,8 +840,8 @@ class SettingsAdmin:
             if named in ("openclaw", "openclaw-own")
             else body.model
         )
-        choice = providers.catalog(c).get(wanted or company.get("model")) or next(
-            (m for m in providers.catalog(c).values() if not m.get("deprecated")), None
+        choice = providers.accepted(c).get(wanted or company.get("model")) or next(
+            (m for m in providers.accepted(c).values() if not m.get("deprecated")), None
         )
         if not choice:
             raise Problem("model", "Choose the company's AI provider first (Settings > Providers)", 422)
@@ -1353,7 +1353,7 @@ class SettingsAdmin:
 
     def _target(self, c, who, bot, body, verified_repository=None):
         if body.kind == "model":
-            choice = providers.catalog(c).get(body.model)
+            choice = providers.accepted(c).get(body.model)
             if not choice:
                 raise Problem("model", "Choose one of the supported models", 422)
             self.refuse_retired(choice)
@@ -1777,7 +1777,7 @@ class SettingsAdmin:
             H.event(c, who.actor, "settings.undo", bot, {"change": change_id, "field": change["field"]})
             return {"undone": True, "bot": bot, "field": change["field"], "revision": config["revision"] + 1}
         if change["field"] == "model":
-            if before.get("model") not in providers.catalog(c):
+            if before.get("model") not in providers.accepted(c):
                 raise Problem("not_reversible", "The previous model is no longer in the supported model list", 409)
             return self.begin(
                 c,
@@ -2026,7 +2026,7 @@ class SettingsAdmin:
                 compact = getattr(choice_body, "compact_at", None)
             if not HARNESS_BY_ID.get(harness_id):
                 raise Problem("harness", "Choose one of the supported harnesses", 422)
-            choice = providers.catalog(c).get(model_id)
+            choice = providers.accepted(c).get(model_id)
             if not choice:
                 raise Problem("model", "Choose one of the supported models", 422)
             self.refuse_retired(choice)
@@ -2084,7 +2084,7 @@ class SettingsAdmin:
         # The saved task model: a held row that is it stays editable (Dev 693). A save that sends no model, or the same
         # one, keeps it; a save that picks another held model is still refused.
         kept = (before or {}).get("model") or ""
-        saved = providers.catalog(c).get(kept) if kept else None
+        saved = providers.accepted(c).get(kept) if kept else None
         held = bool(saved and saved.get("held"))
         # An undo restores the record a save replaced. A record that named no model was the bot's own model, not the held
         # one the save added, so the held rule does not keep the held model for it.
@@ -2101,7 +2101,7 @@ class SettingsAdmin:
         if chosen is None or not (chosen.model or chosen.effort or chosen.compact_at or held):
             target = None
         elif chosen.model:
-            choice = providers.catalog(c).get(chosen.model)
+            choice = providers.accepted(c).get(chosen.model)
             if not choice:
                 raise Problem("model", "Choose one of the supported models", 422)
             self.refuse_retired(choice, kept)
@@ -2128,7 +2128,7 @@ class SettingsAdmin:
         else:
             if chosen.harness:
                 raise Problem("harness", "Choose a task model to pick a harness for it", 422)
-            own = providers.catalog(c).get(self.snapshot(c, bot, "model")["model"]) or {}
+            own = providers.accepted(c).get(self.snapshot(c, bot, "model")["model"]) or {}
             target = {
                 "harness": "",
                 "model": "",
@@ -2229,7 +2229,7 @@ class SettingsAdmin:
         """A task's own model, checked the way a bot's task model is (task_models.choice_of), for `who` to set on a
         task `bot` runs. `current` is the task's choice a change keeps what it does not name."""
         self._task_run_rights(c, who, bot, what)
-        return task_models.choice_of(model, effort, harness, current=current, models=providers.catalog(c))
+        return task_models.choice_of(model, effort, harness, current=current, models=providers.accepted(c))
 
     def set_compact_at(self, c, who, bot, body):
         """Where the bot's conversation compacts. The runner passes it every turn, so unlike a model change the

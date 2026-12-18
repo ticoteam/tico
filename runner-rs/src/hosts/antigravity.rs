@@ -46,7 +46,8 @@ use crate::keeper::{Held, Inputs, Keeper, Session};
 use crate::util::{log, py_dumps, text_of};
 
 pub const DEFAULT_MODEL: &str = "gemini-4-neon";
-/// The thinking levels agy's model ids end in (`gemini-4-neon-low`), in order.
+/// The thinking levels agy's model ids end in (`gemini-4-neon-low`), in order. An id ending in any other word is a model
+/// of its own to `listed_models` (`gemini-4-neon-ultra`) until that word is added here.
 const EFFORTS: &[&str] = &["minimal", "low", "medium", "high", "xhigh", "max"];
 const DEFAULT_EFFORT: &str = "high";
 /// The most models a readiness row lists (backend/models.py RuntimeReadiness.listed_models); more sends none.
@@ -442,8 +443,8 @@ fn option(options: &Value, which: impl Fn(&Value) -> bool) -> Option<&Value> {
 }
 
 /// The model and effort a turn asks for: effort high unless set; a model id that names an effort (`gemini-4-neon-low`)
-/// takes this turn's in its place. Any one-word effort goes through: the server offers the levels `agy models` lists
-/// (backend/harness_models.py), which may be newer than EFFORTS.
+/// takes this turn's in its place. Any one-word effort goes through, so a level a newer runner reported (and the server
+/// then offers, backend/harness_models.py) runs here too; agy itself refuses one it does not take.
 fn model_effort(settings: &Settings, effort: Option<&str>) -> Result<(String, String), HostError> {
     let model = settings
         .model
@@ -475,8 +476,8 @@ fn is_word(text: &str) -> bool {
 
 /// The models `agy models` prints (`gemini-4-neon-high<TAB>Gemini 4 Neon (High)`, one a line, after a
 /// "Fetching available models..." line) as `{slug, efforts, default_effort, display_name}` rows: one row per model, its
-/// levels gathered from the ids that end in one, in EFFORTS order. Other lines are skipped; a list past MAX_LISTED is
-/// none, since a cut list would hide models.
+/// levels gathered from the ids that end in one of EFFORTS, in that order; an id ending in another word is its own
+/// model. Other lines are skipped; a list past MAX_LISTED is none, since a cut list would hide models.
 pub fn listed_models(text: &str) -> Vec<Value> {
     let mut rows: Vec<(String, Vec<&str>, Option<String>)> = vec![];
     for line in text.lines() {

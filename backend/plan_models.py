@@ -179,7 +179,7 @@ def follow(
         "WHERE COALESCE(s.template,'')<>'' AND COALESCE(b.state,'active')<>'archived' ORDER BY b.id"
     ).fetchall()
     second = _reviewer_2(c)
-    models = P.catalog(c)
+    models = P.accepted(c)
     moved: list[tuple[str, str, str]] = []
     tasks_moved = False
     for bot, template in ((str(r[0]), str(r[1])) for r in rows):

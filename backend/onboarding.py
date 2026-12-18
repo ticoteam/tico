@@ -1726,7 +1726,7 @@ class Onboarding:
         provider's recommended model. With no provider chosen it is None, never a vendor: the
         bot follows the company default and runs once one is chosen."""
         company = providers.load(c, self.settings)
-        models = providers.catalog(c)
+        models = providers.accepted(c)
         named = models.get(str(card.get("model") or ""))
         own = {}
         if named and not named.get("deprecated") and named.get("provider") in company["enabled"]:
@@ -1735,7 +1735,8 @@ class Onboarding:
             runtime, model = providers.resolve(company, own, what="Onboarding")
         except providers.NoProvider:
             return None
-        choice = models[model]
+        # A company default on a model only a harness reported, since unreported, still saves as it is.
+        choice = models.get(model) or {"id": model}
         effort = str(card.get("reasoning_effort") or "").strip().lower()
         return choice["id"], (
             effort if effort in tuple(choice.get("efforts") or ()) else choice.get("default_effort") or ""
@@ -1754,7 +1755,7 @@ class Onboarding:
             # No provider yet: a stand-in model satisfies the definition, then the bot is left to follow the company default.
             model, effort = picked or next(
                 (row["id"], row.get("default_effort") or "")
-                for row in providers.catalog(c).values()
+                for row in providers.accepted(c).values()
                 if row.get("provider") and not row.get("deprecated")
             )
             self.admin.create_bot(

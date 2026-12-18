@@ -599,7 +599,12 @@ comes with each usage read, and a computer's `listed_models` with each heartbeat
 row it lists takes the listed efforts and default, a listed model with no row gets one (its listed name, no price, so
 no cost estimate), and a row nothing lists reads as retired. Antigravity offers only its own Gemini models: the Claude
 models and orchestrators `agy models` also lists are left out. Codex's `persistent` effort is never offered
-(`UNDRIVABLE_EFFORTS`). Every check of a model or effort choice reads the same list.
+(`UNDRIVABLE_EFFORTS`). Only a runtime whose manifest says `model_list = "command"` is read from readiness, an empty
+list is not read, and a computer not seen for a week no longer counts.
+
+Saves and runs check a choice against a wider view (`accepted`): a report adds models and efforts there and never takes
+one away, so a model or effort a harness stops listing still saves and runs. A bot's or company's saved model and effort,
+sent again unchanged, always save.
 
 ### Company skills on a Claude Code or Codex turn
 

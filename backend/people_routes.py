@@ -387,7 +387,7 @@ def models(request: Request, deps: Injected):
         choice = Providers.load(c, deps.settings)
         cat = gateway_page.catalog(c, deps.settings)
         # Codex and Antigravity rows as the company's harnesses list them (backend/harness_models.py), once one has.
-        catalog = Providers.catalog(c).values()
+        catalog = Providers.offered(c).values()
     return {
         # Each with where a bot on it compacts when none is saved (the Compact list marks it "(default)").
         "models": [

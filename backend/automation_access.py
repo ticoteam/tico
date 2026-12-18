@@ -363,7 +363,7 @@ def _checked(
         from .redesign_migration import check_wakes  # pyright: ignore[reportUnknownVariableType] - untyped module
 
         cast(Any, check_wakes)(flow, c if wake_steps else None, saved, aid)
-    AU._checked_run_models(flow, AU._stamps(saved) if saved else frozenset(), providers.catalog(c))
+    AU._checked_run_models(flow, AU._stamps(saved) if saved else frozenset(), providers.accepted(c))
     for ref in (flow["owner"], flow.get("group")):
         if ref and not AU._owner_known(c, ref):
             raise AU.Problem("invalid", f"{ref} is not on the team", 422)

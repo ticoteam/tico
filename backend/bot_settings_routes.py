@@ -320,10 +320,9 @@ def model(request: Request, bot: str, body: M.BotModel, deps: Injected):
         from .shared_bots import refuse_copy
 
         refuse_copy(c, bot)
-        choice = Providers.catalog(c).get(body.model)
+        choice = Providers.accepted(c).get(body.model)
         if not choice:
             raise Problem("model", "Choose one of the supported models", 422)
-        settings_admin.refuse_retired(choice)
         row = c.execute(BS.ROW_SQL + " WHERE bc.bot=?", (bot,)).fetchone()
         if not row:
             raise Problem("not_found", "Bot not found", 404)
@@ -334,7 +333,11 @@ def model(request: Request, bot: str, body: M.BotModel, deps: Injected):
         old_runtime = config.get("runtime") or ""
         old_effort = config.get("reasoning_effort") or H.bot(c, bot).get("effort")
         old_harness = resolve_harness(config, old_runtime)
-        effort = settings_admin._effort(choice, body.effort, old_effort)
+        # The bot's own model and effort, asked for again, always save: only a change is checked.
+        same = old_model == choice["id"]
+        if not same:
+            settings_admin.refuse_retired(choice)
+        effort = settings_admin._effort(choice, body.effort, old_effort, old_effort if same else None)
         harness = settings_admin._harness(choice, body.harness, old_harness)
         runtime = runtime_of(harness) or choice["runtime"]
         manages = model_subscriptions._may_manage(auth, who)

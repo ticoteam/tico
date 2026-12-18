@@ -619,12 +619,13 @@ def _turn_prompt(c, rid, turn_id, slug, question=None):
 
 def _meeting_run(c, settings, bot, model, runner_id, job_id):
     """(choice, "") when `model` can run this reply at low effort on `bot`'s computer, else (None, why)."""
-    spec = providers.MODEL_BY_ID.get(model)
+    models = providers.accepted(c)
+    spec = models.get(model)
     if not spec:
         return None, f"{model} is not in the model catalog"
     effort = "low" if "low" in (spec.get("efforts") or ()) else None
     try:
-        choice = {**task_models.choice_of(spec["id"], effort), "compact_at": None}
+        choice = {**task_models.choice_of(spec["id"], effort, models=models), "compact_at": None}
     except providers.ProviderError as exc:
         return None, exc.detail
     why = task_models.why_not(c, settings, bot, choice, runner_id, job_id)
@@ -2068,7 +2069,9 @@ def connect(request: Request, body: Connect, deps: Injected):
             None
             if body.meeting_model is None
             else providers.meeting_choice(
-                {"enabled": providers.load(c, app.state.store.settings)["enabled"]}, body.meeting_model
+                {"enabled": providers.load(c, app.state.store.settings)["enabled"]},
+                body.meeting_model,
+                providers.accepted(c),
             )
         )
         stored_vis = "team" if body.visibility == "company" else body.visibility
