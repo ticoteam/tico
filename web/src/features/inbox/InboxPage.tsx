@@ -24,6 +24,7 @@ import { prefetchCard } from './prefetch';
 import { countText, inboxKeys, inboxQuery, readRules, refreshInbox, saveRules, type InboxItem, type Lane, type Section } from './queries';
 import { ReplyBar } from './ReplyBar';
 import { RulesSheet } from './RulesSheet';
+import { collapseSendAsks, SendBatchCard } from './SendBatch';
 import { Sources } from './Sources';
 import { answeredHere, bulkArchiveMail, inlineOf, leftCount, markRead, pendingKey, readAfterReply, snooze, snoozeTimes, visible, type Pending, type ReadMark, type Triage } from './triage';
 import './inbox.css';
@@ -66,6 +67,7 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
   const [everyThread, setEveryThread] = useState(openLane === 'threads');
   const [segmentState, setSegmentState] = useState<{ ref: string; value: 'source' | 'team' }>({ ref: '', value: 'source' });
   const [passOpenFor, setPassOpenFor] = useState<string | null>(null);
+  const [expandSends, setExpandSends] = useState(false);
   // a new address (a link followed while the Inbox is open) opens its view again
   const [opened, setOpened] = useState(`${openLane}:${openSection}`);
   if (opened !== `${openLane}:${openSection}`) {
@@ -74,6 +76,7 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
     setSection(openSection);
     setEveryThread(openLane === 'threads');
     setPassOpenFor(null);
+    setExpandSends(false);
   }
   const [rulesOpen, setRulesOpen] = useState(false);
   const [hiddenOpen, setHiddenOpen] = useState(false);
@@ -167,10 +170,22 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
     read.hasNextPage &&
     visible([held], pending, section).length > 0 &&
     !(held.lane === 'threads' && held.thread_id && threadLost(held.thread_id));
-  const items = keep && held ? [...listed.slice(0, last), held, ...listed.slice(last)] : listed;
-  const found = items.findIndex((i) => i.item_ref === at);
+  const { rawItems, items, batch: sendBatch } = useMemo(() => {
+    const raw = keep && held ? [...listed.slice(0, last), held, ...listed.slice(last)] : listed;
+    const grouped = section === 'main' && !expandSends ? collapseSendAsks(raw) : { items: raw, batch: [] };
+    return { rawItems: raw, items: grouped.items, batch: grouped.batch };
+  }, [keep, held, listed, last, section, expandSends]);
+  const sendAnchorRef = sendBatch.length >= 2 ? sendBatch[0]!.item_ref : null;
+  const directFound = items.findIndex((i) => i.item_ref === at);
+  const found =
+    directFound >= 0
+      ? directFound
+      : sendAnchorRef && at && sendBatch.some((i) => i.item_ref === at)
+        ? items.findIndex((i) => i.item_ref === sendAnchorRef)
+        : -1;
   const index = found >= 0 ? found : Math.min(last, Math.max(0, items.length - 1));
   const current = items[index];
+  const isSendBatchAnchor = !!current && current.item_ref === sendAnchorRef;
 
   // Keep frozen order and cursor synced only when refs, scoring state, or active item ref/version actually change
   // (never firing on object-identity churn from identical refetches).
@@ -190,7 +205,7 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
   if (!orderSame) setOrder({ view: viewKey, refs: nextOrderRefs, wasScoring: isScoring });
 
   const nextAt = current ? current.item_ref : cursor.at;
-  const nextHeld = current ?? cursor.held;
+  const nextHeld = current ? (rawItems.find((i) => i.item_ref === current.item_ref) ?? current) : cursor.held;
   const sameHeld =
     cursor.held === nextHeld ||
     (!!cursor.held && !!nextHeld && cursor.held.item_ref === nextHeld.item_ref && cursor.held.item_version === nextHeld.item_version);
@@ -203,6 +218,7 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
     setCursor({ at: null, held: null, last: 0 });
     setOrder({ view: viewKey, refs: [], wasScoring: false });
     setExternalFill(null);
+    setExpandSends(false);
   };
   const acceptNewOrder = () => {
     setOrder((prev) => ({ ...prev, refs: [], wasScoring: false }));
@@ -361,9 +377,9 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
   const setPassOpen = (open: boolean) => setPassOpenFor(open && current ? current.item_ref : null);
 
   // the key handler reads the newest card and handlers, kept after each draw
-  const keys = useRef({ current, step, triage, everyThread, section, activeSegment, setSegment, setPassOpen });
+  const keys = useRef({ current, isSendBatchAnchor, step, triage, everyThread, section, activeSegment, setSegment, setPassOpen });
   useEffect(() => {
-    keys.current = { current, step, triage, everyThread, section, activeSegment, setSegment, setPassOpen };
+    keys.current = { current, isSendBatchAnchor, step, triage, everyThread, section, activeSegment, setSegment, setPassOpen };
   });
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -372,7 +388,7 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
       if (hasOpenModal(null, OPEN_DIALOG_SELECTOR)) return;
       // the Inbox under a card or a sheet (a phone's, its page inert) is out of reach of the keys too
       if (!deck.current || deck.current.closest('[inert]')) return;
-      const { current: item, step: go, triage: t, section: sec, activeSegment: seg, setSegment: switchSeg, setPassOpen: openPass } = keys.current;
+      const { current: item, isSendBatchAnchor: onBatch, step: go, triage: t, section: sec, activeSegment: seg, setSegment: switchSeg, setPassOpen: openPass } = keys.current;
       const k = e.key;
       by.current = 'keys';
       if (k === 'j') go(1);
@@ -380,7 +396,7 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
       else if (k === 'h') setHiddenOpen(true);
       else if (k === 'z') {
         if (e.repeat || !t.commits.undoLast()) return;
-      } else if (!item) return;
+      } else if (!item || onBatch) return;
       else if (k === 'p' && sec !== 'snoozed') {
         if (e.repeat) return;
         openPass(true);
@@ -504,10 +520,11 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
   };
   const counts = first?.counts;
   const left = leftCount(counts?.main ?? 0, loaded, pending, section);
-  const of = Math.max(section === 'main' ? left : 0, items.length);
+  const collapsedDelta = sendBatch.length >= 2 ? sendBatch.length - 1 : 0;
+  const of = Math.max(section === 'main' ? left - collapsedDelta : 0, items.length);
   // on a computer the box replies under the sheet's row; on a phone it is the bar's box at the foot
   const cards = useCards();
-  const reply = !everyThread && (
+  const reply = !everyThread && !isSendBatchAnchor && (
     <ReplyBar
       item={pages ? current : undefined}
       segment={activeSegment}
@@ -671,21 +688,44 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
             </p>
           ) : (
             <>
-              <InboxDeck
-                items={items}
-                current={current}
-                triage={triage}
-                onStep={step}
-                section={section}
-                segment={activeSegment}
-                onSegmentChange={setSegment}
-                passOpen={passOpen}
-                onPassOpenChange={setPassOpen}
-                onUseInEmail={useInEmail}
-                onTeachHide={section === 'main' ? (it) => void teachRule(it, 'hide') : undefined}
-                reply={cards ? undefined : reply}
-                onSwipeCommit={() => (by.current = 'swipe')}
-              />
+              {isSendBatchAnchor ? (
+                <SendBatchCard
+                  batch={sendBatch}
+                  canSkip={index < items.length - 1}
+                  onApproved={(approvedRefs) => {
+                    const done = new Set(approvedRefs);
+                    if (sendAnchorRef && done.has(sendAnchorRef)) {
+                      const nextRef =
+                        sendBatch.find((i) => !done.has(i.item_ref))?.item_ref ??
+                        items[index + 1]?.item_ref ??
+                        items[index - 1]?.item_ref ??
+                        null;
+                      setCursor({ at: nextRef, held: null, last: index });
+                    }
+                  }}
+                  onExpand={() => {
+                    setPassOpenFor(null);
+                    setExpandSends(true);
+                  }}
+                  onStep={step}
+                />
+              ) : (
+                <InboxDeck
+                  items={items}
+                  current={current}
+                  triage={triage}
+                  onStep={step}
+                  section={section}
+                  segment={activeSegment}
+                  onSegmentChange={setSegment}
+                  passOpen={passOpen}
+                  onPassOpenChange={setPassOpen}
+                  onUseInEmail={useInEmail}
+                  onTeachHide={section === 'main' ? (it) => void teachRule(it, 'hide') : undefined}
+                  reply={cards ? undefined : reply}
+                  onSwipeCommit={() => (by.current = 'swipe')}
+                />
+              )}
               {isFetchNextPageError && (
                 <p className="ibx-status ibx-more" role="status">
                   Couldn't load more ·{' '}
