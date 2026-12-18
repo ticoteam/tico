@@ -18,10 +18,11 @@ Threads and Catch up, unread as they were. That is a rule, not a read cut short,
 count's 99+) as it was. A root the person pinned is always listed.
 
 An item's version is its root's activity (the newest message seq in its open subtree), so a Done or a snooze lapses at
-the next message. The walk goes on past the roots the person marked Done or snoozed at their current version (`marked`)
-and past the roots bots alone raised until CATCH_UP_SHOWN others are found, so a hundred Done threads or bot @s never
-hide the next one that needs them. `partial` says the read stopped at a cap (CATCH_UP_SCAN roots, ATTENTION_SCAN roots
-with open mentions, the CATCH_UP_SHOWN items a count shows, or TASK_MENTIONS roots on task threads) and the lane may
+the next message; a mentions-mode channel's is its newest @ of the person (`mention_versions`), so only a new @ ends
+one. The walk goes on past the roots the person marked Done or snoozed at their current version (`marked`) and past the
+roots bots alone raised until CATCH_UP_SHOWN others are found, so a hundred Done threads or bot @s never hide the next
+one that needs them. `partial` says the read stopped at a cap (CATCH_UP_SCAN roots, ATTENTION_SCAN roots with open
+mentions, the CATCH_UP_SHOWN items a count shows, or TASK_MENTIONS roots on task threads) and the lane may
 hold more. Each item's `line` is the newest
 message of its root the person may read, its first line clipped, or "", and its `sender` who wrote that message, when
 the person may be told.
@@ -164,7 +165,7 @@ def versions(c, roots):
 
 def mention_versions(c, actor, roots):
     """{root id: its version as a mentions-mode channel card holds it}: the seq of the newest message under the root
-    that @'d, replied to, asked or assigned `actor` (any delivery state), so a channel's later chatter that never
+    that @'d, replied to, asked or assigned `actor` (a live delivery, as the attention read counts), so a channel's later chatter that never
     names them moves neither the card's version nor its place. Roots with no such message are left out."""
     ids = sorted({str(r) for r in roots if r})
     out = {}
@@ -176,6 +177,7 @@ def mention_versions(c, actor, roots):
             "WHERE d.thread_id IN (SELECT id FROM conversations WHERE id IN (SELECT value FROM json_each(?)) "
             "OR root_id IN (SELECT value FROM json_each(?))) "
             "AND d.recipient=? AND d.reason IN ('mention', 'reply', 'ask', 'assign') "
+            "AND d.state IN ('pending', 'delivered', 'read') "
             "AND m.deleted_at IS NULL AND m.superseded_at IS NULL GROUP BY root",
             (json.dumps(part), json.dumps(part), actor),
         ):
