@@ -371,7 +371,8 @@ mod tests {
             .unwrap();
         let gone = || {
             // SAFETY: signal 0 only asks whether the process is there; a zombie waiting for init is gone too.
-            unsafe { libc::kill(child, 0) } != 0
+            let alive = unsafe { libc::kill(child, 0) } == 0;
+            !alive
                 || std::fs::read_to_string(format!("/proc/{child}/stat"))
                     .is_ok_and(|s| s.contains(") Z "))
         };
