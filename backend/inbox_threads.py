@@ -73,7 +73,7 @@ def _in(values):
 # delivered or read: not moot after an edit or a delete, not held or capped), its message is neither deleted nor
 # superseded, its conversation is open, and the person has posted nothing in that conversation since. A bot's @ or reply
 # counts as a person's does. Parameters: the person, three times, then the roots and the mentions of each.
-TASK_MENTIONS_SQL = R.newest_roots(
+TASK_MENTIONS_FOUND = (
     "SELECT m.id, m.conversation_id, coalesce(cv.root_id, cv.id) AS root, m.sender_id, m.created_at, "
     "(m.restricted=0 AND m.legacy_audience IS NULL) AS plain "
     # Pin the partial index: the general recipient index would expand this to all of the person's deliveries. CROSS JOIN
@@ -89,16 +89,21 @@ TASK_MENTIONS_SQL = R.newest_roots(
     "AND r.created_at>m.created_at AND r.deleted_at IS NULL) "
     "AND cv.task_id IS NOT NULL"
 )
+TASK_MENTIONS_SQL = R.newest_roots(TASK_MENTIONS_FOUND)
+# The same, of people's @s alone: read once the read above is full, so however many task threads bots @ the person on,
+# a person's @ is never crowded out of its TASK_MENTIONS roots.
+PEOPLE_TASK_MENTIONS_SQL = R.newest_roots(TASK_MENTIONS_FOUND + " AND m.sender_id LIKE 'human:%'")
 
 
 def viewer(auth, who):
     return T.viewer(auth, who)
 
 
-def task_mentions(c, me, limit=TASK_MENTIONS):
+def task_mentions(c, me, limit=TASK_MENTIONS, people_only=False):
     """The open @mentions of `me` on tasks' own threads (TASK_MENTIONS_SQL: of `limit` roots), newest first, as dicts,
-    unchecked: each reader checks what `me` may read of each."""
-    return [dict(r) for r in c.execute(TASK_MENTIONS_SQL, (me, me, me, limit, R.ATTENTION_EACH))]
+    unchecked: each reader checks what `me` may read of each. `people_only`: people's @s alone."""
+    sql = PEOPLE_TASK_MENTIONS_SQL if people_only else TASK_MENTIONS_SQL
+    return [dict(r) for r in c.execute(sql, (me, me, me, limit, R.ATTENTION_EACH))]
 
 
 def _told_tasks(c, v, me, limit=TOLD_TASKS):
@@ -334,14 +339,25 @@ def _card(c, v, row, activity, mention, new_count, line="", sender=None, name=No
     }
 
 
+def open_task_mentions(c, me):
+    """(task_mentions' rows, whether that read reached TASK_MENTIONS roots). A full read is read again of people's @s
+    alone, and the roots it missed are added, so bots' newer @s never crowd a person's out."""
+    rows = task_mentions(c, me)
+    capped = len({r["root"] for r in rows}) >= TASK_MENTIONS
+    if capped:
+        have = {r["root"] for r in rows}
+        rows += [r for r in task_mentions(c, me, people_only=True) if r["root"] not in have]
+    return rows, capped
+
+
 def _task_mentions(c, v, me):
     """({root id: [(message id, sender, created_at)]} of the open mentions on task threads the reader may read, newest
-    first; whether the read reached TASK_MENTIONS roots)."""
-    rows = task_mentions(c, me)
+    first; whether the read reached TASK_MENTIONS roots; open_task_mentions)."""
+    rows, capped = open_task_mentions(c, me)
     out = {}
     for r in R._readable_rows(c, v, rows, {}):
         out.setdefault(str(r["root"]), []).append((str(r["id"]), str(r["sender_id"] or ""), str(r["created_at"] or "")))
-    return out, len({r["root"] for r in rows}) >= TASK_MENTIONS
+    return out, capped
 
 
 def _opened(c, ids):
@@ -874,7 +890,7 @@ def _attention(c, v):
     flagged, held, _homes = R._flags(c, v, open_only=True)
     mentions = {root: found for root, found in flagged.items() if found}
     out = {}
-    for r in R._readable_rows(c, v, task_mentions(c, v.actor), {}):
+    for r in R._readable_rows(c, v, open_task_mentions(c, v.actor)[0], {}):
         mentions.setdefault(str(r["root"]), []).append(str(r["id"]))
     where = {}
     ids = sorted({m for found in mentions.values() for m in found})
