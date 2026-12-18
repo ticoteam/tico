@@ -2700,7 +2700,7 @@ def actor_name(conn: Any, actor: Any) -> Any:
     """What a person reads for an actor: a bot's display name (else its slug), or a person's name. A bot made since ids
     has a UUID id, which means nothing to a person, so it is never written into text a person reads."""
     H = _H()
-    if actor == H.TICO_ACTOR:
+    if actor in (H.TICO_ACTOR, "bot:" + H.TICO_ACTOR):
         return "Tico"  # Tico itself (hubdb_core.TICO_ACTOR): never shown as the id it is stored under
     if H.actor_kind(actor) == "integration":
         from . import issue_sync

@@ -6,8 +6,6 @@ import { Icon } from '@/kit/Icon';
 import { IconButton } from '@/kit/IconButton';
 import type { ChatMessage, ReplyQuote } from './types';
 
-export { agentWords };
-
 const namesOf = (d: Directory) => Object.fromEntries(Object.entries(d.byId).map(([id, a]) => [id, { name: a.name }]));
 
 /** Names from the directory the app already holds; nothing is fetched for a quote. Redraws when a name changes,

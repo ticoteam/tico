@@ -53,7 +53,7 @@ def test_a_reply_stays_in_the_thread_quotes_its_target_and_wakes_the_bot_it_answ
 
 
 def test_a_reply_to_ticos_own_post_quotes_it_as_tico_never_its_stored_id(api):
-    """TIDY #developer, Dec 18: replies to Tico's posts quoted it as "Keeper", the id Tico is stored under
+    """Replies to Tico's posts once quoted it as "Keeper", the id Tico is stored under
     (hubdb_core.TICO_ACTOR) read as an agent's slug. Tico's post and the quote of it both carry the name "Tico"."""
     thread = new_thread(api)
     ticos = bot_post(api, H.TICO_ACTOR, thread["id"], "Tico Mentions: please take a look")
