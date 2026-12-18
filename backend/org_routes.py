@@ -505,7 +505,7 @@ def bot_detail(request: Request, deps: Injected, bot: str):
             person = H.human(c, reports[6:])
             value["reports_to_name"] = (person or {}).get("name") or reports[6:]
         elif reports:
-            reports_bot = H.bot(c, reports) or {}
+            reports_bot = H.resolve_bot(c, reports) or {}  # its id, or its slug on old rows (`general-manager`)
             value["reports_to_name"] = reports_bot.get("display_name") or reports_bot.get("slug") or reports
         if value.get("owner_id"):
             value["owner_name"] = (H.human(c, value["owner_id"]) or {}).get("name") or value["owner_id"]
@@ -542,6 +542,8 @@ def org(request: Request, deps: Injected, person: str | None = None, team: str |
         for row in view["bots"]:
             row["reports_to"] = P._clean((configs.get(row["id"]) or {}).get("reports_to"))
         live = {row["id"]: row for row in H.bots(c)}
+        # A stored reports_to names a bot by its id or its slug; no slug names another bot's id (resolve_bot).
+        by_ref = {**{row["slug"]: row for row in live.values() if row.get("slug")}, **live}
         bots = []
         by_id = {row["id"]: row for row in view["bots"]}
         departments = P.bot_departments(configs, roster, archived)
@@ -555,7 +557,7 @@ def org(request: Request, deps: Injected, person: str | None = None, team: str |
             if not drawn(row["id"]) or (can and not level[can]):
                 continue
             bot = live.get(row["id"]) or {}
-            shown = {
+            shown: dict[str, Any] = {
                 **row,
                 "slug": bot.get("slug") or row["id"],
                 "name": bot.get("slug") or row["id"],
@@ -573,16 +575,26 @@ def org(request: Request, deps: Injected, person: str | None = None, team: str |
                 seen.add(parent)
                 parent = by_id[parent[2:]]["org_parent"]
             shown["org_parent"] = parent
+            reports = row["reports_to"]
+            boss = None if not reports or reports.startswith("human:") else by_ref.get(reports)
             if (
-                row["reports_to"]
-                and not row["reports_to"].startswith("human:")
-                and not access.get(row["reports_to"], auth.FULL)["see"]
+                reports
+                and not reports.startswith("human:")
+                and not access.get(boss["id"] if boss else reports, auth.FULL)["see"]
             ):
                 shown["reports_to"] = (
                     parent[2:]
                     if parent.startswith("b:")
                     else ("human:" + parent[2:] if parent.startswith("p:") else "")
                 )
+                # Its manager is not theirs to see, so not theirs to name either (not even the teammate it now hangs
+                # from: backend/names.py would name a `human:` one).
+                shown["reports_to_name"] = None
+            elif boss:
+                # A bot manager is stored as its id or, on old rows, its slug (`general-manager`); names.py only names
+                # `human:`/`bot:` actors, so name it here as GET /api/v2/bots/{bot} does. Seen is what counts, not
+                # being on this list: `?can=`, `?person=` and `?team=` leave out managers the caller may still see.
+                shown["reports_to_name"] = boss.get("display_name") or boss.get("slug") or reports
             bots.append(shown)
         # Recruiting seats hang where a bot in that place would; one under a bot the caller may not see hangs from
         # the nearest thing above it that they may, like that bot's own reports.
