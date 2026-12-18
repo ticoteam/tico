@@ -10,6 +10,7 @@ import pytest
 import yaml
 
 from scripts import release_increment as increment
+from scripts import release_train as rt
 
 ROOT = Path(__file__).resolve().parents[2]
 JOBS = yaml.safe_load((ROOT / ".github/workflows/release.yml").read_text())["jobs"]
@@ -825,3 +826,166 @@ def test_the_api_spec_is_generated_outside_the_verdict():
     assert len(slow) == 2 and all(step["timeout-minutes"] * 2 < spec["timeout-minutes"] for step in slow)
     # Optional: a failed spec is never one of a failed run's parts to rerun or blame.
     assert "api-spec" in increment.IGNORED_JOBS
+
+
+# ---- ci.yml's ceiling: a hold until 00:00 UTC, never a red validation handed to the Release Owner ----
+
+V0_6_471 = "Validate 97f2ffc4dde4231f0152cec6ae10b48da321fe4b as v0.6.471 from v0.6.470"
+CEILING_SOURCE = '\x1b[36;1mif [ "$count" -ge "$CAP" ]; then echo "::error::$CAP full runs today; ceiling reached"; exit 1; fi\x1b[0m\n'
+
+
+def _count_step():
+    ci, _ = _workflow("ci.yml")
+    return next(step for step in ci["jobs"]["ceiling"]["steps"] if "ceiling reached" in step.get("run", ""))
+
+
+def _run_step(step, tmp_path, gh_script):
+    """The step's script under the shell GitHub gives it: `bash -e {0}` when none is named, and with `shell: bash`
+    `bash --noprofile --norc -eo pipefail {0}`. A fake gh on PATH answers the count."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(exist_ok=True)
+    (bin_dir / "gh").write_text("#!/usr/bin/env bash\n" + gh_script)
+    (bin_dir / "gh").chmod(0o755)
+    shell = {None: ["bash", "-e"], "bash": ["bash", "--noprofile", "--norc", "-eo", "pipefail"]}[step.get("shell")]
+    script = tmp_path / "step.sh"
+    script.write_text(step["run"])
+    env = {"PATH": "%s:%s" % (bin_dir, os.environ["PATH"]), "GITHUB_RUN_ID": "9", "REPO": "acme/tico"}
+    env.update({key: str(value) for key, value in step["env"].items() if "${{" not in str(value)})
+    return subprocess.run([*shell, str(script)], env=env, capture_output=True, text=True, timeout=30)
+
+
+@pytest.mark.parametrize("below", [1, 0])
+def test_the_ceiling_stops_the_last_full_run_of_the_day_on_its_own_message(tmp_path, below):
+    step = _count_step()
+    cap = int(step["env"]["CAP"])
+    result = _run_step(step, tmp_path, "seq 1 %d\n" % (cap - below))
+    if below:
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "ceiling reached" not in result.stdout
+    else:
+        # The run stays failed: a ceiling stop is never a green candidate the train or release.yml could ship.
+        assert result.returncode != 0
+        assert "::error::%d full runs today; ceiling reached" % cap in result.stdout
+
+
+def test_a_failed_count_stops_the_run_as_an_error_and_never_as_an_allowed_run_or_a_ceiling_hold(tmp_path):
+    """Under `bash -e` without pipefail, `count=$(gh api ... | wc -l)` was 0 when gh failed: a run the ceiling could
+    not count went ahead. A lookup error now fails the job without the ceiling's message, so it is a genuine ceiling
+    error: the Release Owner and the main-red alarm hear of it."""
+    for gh in ("echo 'gh: Server Error (HTTP 502)' >&2; exit 1\n", "exit 0\n"):
+        result = _run_step(_count_step(), tmp_path, gh)
+        if gh == "exit 0\n":  # an empty answer is a count of 0: no runs today
+            assert result.returncode == 0, result.stdout + result.stderr
+            continue
+        assert result.returncode != 0, result.stdout
+        assert not rt.CEILING_ERROR.search(result.stdout)
+
+
+def _hand_off(results, held_output):
+    """The steps of ci.yml's main-red job that run, from release-check's result and the hold step's output."""
+    ci, _ = _workflow("ci.yml")
+    ran = []
+    for step in ci["jobs"]["main-red"]["steps"]:
+        condition = step.get("if", "success()")
+        condition = condition.replace("needs.release-check.result", repr(results["release-check"]))
+        condition = re.sub(
+            r"steps\.([\w-]+)\.outputs\.([\w-]+)",
+            lambda match: repr(held_output.get(match.group(1), {}).get(match.group(2), "")),
+            condition,
+        )
+        condition = condition.replace("&&", " and ").replace("||", " or ")
+        if eval(condition, {"__builtins__": {}}, {"success": lambda: True, "always": lambda: True}):
+            ran.append(step.get("name") or step.get("uses"))
+    return ran
+
+
+def _github(monkeypatch, jobs, logs, title=V0_6_471):
+    gh = rt.GitHub("ticoteam/tico", "token")
+    run = {"id": 47935159264, "display_title": title, "status": "in_progress", "conclusion": None}
+    monkeypatch.setattr(gh, "get", lambda path: run)
+    monkeypatch.setattr(gh, "pages", lambda path, key=None, limit=10: jobs)
+    monkeypatch.setattr(gh, "job_log", lambda job_id: logs.get(job_id, ""))
+    return gh
+
+
+@pytest.mark.parametrize(
+    "case, results, ceiling_log, title, told",
+    [
+        # The v0.6.471 attempt (run 47935159264): the ceiling stopped it before any part ran.
+        (
+            "v0.6.471 ceiling stop",
+            {"ceiling": "failure", "release-check": "failure"},
+            "2026-12-07T22:32:42.2096662Z ##[error]12 full runs today; ceiling reached\n",
+            V0_6_471,
+            False,
+        ),
+        (
+            "ceiling job error",
+            {"ceiling": "failure", "release-check": "failure"},
+            "2026-12-07T22:32:42.2075327Z gh: Server Error (HTTP 502)\n##[error]Process completed with exit code 1.\n",
+            V0_6_471,
+            True,
+        ),
+        ("validation failed", {"ceiling": "success", "release-check": "failure"}, "", V0_6_471, True),
+        (
+            "incremental failed",
+            {"ceiling": "success", "release-check": "failure"},
+            "##[error]12 full runs today; ceiling reached\n",
+            V0_6_471 + " (incremental on %s)" % ("a" * 40),
+            True,
+        ),
+        ("validation green", {"ceiling": "success", "release-check": "success"}, "", V0_6_471, False),
+    ],
+)
+def test_only_a_confirmed_ceiling_stop_skips_the_release_owner_hand_off(
+    monkeypatch, tmp_path, case, results, ceiling_log, title, told
+):
+    jobs = [{"id": 5, "name": "ceiling", "conclusion": results["ceiling"]}]
+    gh = _github(monkeypatch, jobs, {5: CEILING_SOURCE + ceiling_log}, title)
+    outputs = {}
+    ci, _ = _workflow("ci.yml")
+    hold = next(step for step in ci["jobs"]["main-red"]["steps"] if step.get("id") == "ceiling")
+    if results["release-check"] == "failure":
+        out = tmp_path / "out"
+        monkeypatch.setenv("GITHUB_OUTPUT", str(out))
+        assert rt.cmd_ceiling_held(gh, 47935159264) == 0
+        outputs = {"ceiling": dict(line.split("=", 1) for line in out.read_text().splitlines())}
+    ran = _hand_off(results, outputs)
+    assert ("Hand a red validation to the Release Owner" in ran) is told, case
+    # The train still hears of every run: a stop holds it until 00:00 UTC, and does not consume its cut.
+    assert "Hand this run to main-red.yml" in ran and "Hand this run to the release train" in ran
+    assert (hold["name"] in ran) is (results["release-check"] == "failure")
+
+
+def test_a_hold_check_that_cannot_read_the_run_tells_the_release_owner(monkeypatch, tmp_path):
+    """Only positive evidence holds: the hold step fails (continue-on-error) and sets no output, so the hand-off runs."""
+    gh = rt.GitHub("ticoteam/tico", "token")
+
+    def fail(path):
+        raise rt.Fail("GitHub GET actions/runs/9: 502 Server Error")
+
+    monkeypatch.setattr(gh, "get", fail)
+    with pytest.raises(rt.Fail):
+        rt.cmd_ceiling_held(gh, 9)
+    ci, _ = _workflow("ci.yml")
+    hold = next(step for step in ci["jobs"]["main-red"]["steps"] if step.get("id") == "ceiling")
+    assert hold["continue-on-error"] is True
+    assert "Hand a red validation to the Release Owner" in _hand_off({"release-check": "failure"}, {})
+
+
+def test_the_hold_step_reads_the_trains_own_files():
+    """The hold step runs scripts/release_train.py, which loads its sibling modules at import: the hand-off job checks
+    out every file train.yml's guard job does."""
+    ci, _ = _workflow("ci.yml")
+    train, _ = _workflow("train.yml")
+    steps = ci["jobs"]["main-red"]["steps"]
+    checkout = next(step for step in steps if "actions/checkout" in step.get("uses", ""))
+    guard_checkout = next(
+        step for step in train["jobs"]["guard"]["steps"] if "actions/checkout" in step.get("uses", "")
+    )
+    wanted = set(guard_checkout["with"]["sparse-checkout"].split())
+    assert wanted | {"scripts/ci/tell_release_owner.sh"} <= set(checkout["with"]["sparse-checkout"].split())
+    assert checkout["if"] == "needs.release-check.result == 'failure'"
+    hold = next(step for step in steps if step.get("id") == "ceiling")
+    assert hold["run"].startswith("python3 scripts/release_train.py ceiling-held")
+    assert ci["jobs"]["main-red"]["permissions"]["actions"] in ("read", "write")  # the run's jobs and their logs
