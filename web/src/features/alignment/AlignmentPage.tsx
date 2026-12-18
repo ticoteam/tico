@@ -289,7 +289,12 @@ function UpdatesCell({ actor, update, missed, loading, cadence, open }: { actor:
           ·
         </span>
       )}
-      {missed ? <span className="al-late">Missed</span> : late ? <span className="al-late">Overdue</span> : update ? <Ago at={updateAt(update)} className="row-age" /> : <span className="al-none">—</span>}
+      {missed ? (
+        <>
+          <span className="al-late">Missed</span>
+          <span className="al-miss-why">{missed.reason}</span>
+        </>
+      ) : late ? <span className="al-late">Overdue</span> : update ? <Ago at={updateAt(update)} className="row-age" /> : <span className="al-none">—</span>}
       <span className="al-peek" aria-hidden>
         {missed ? (
           <>

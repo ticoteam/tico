@@ -368,6 +368,20 @@ describe('Alignment', () => {
     expect(within(panel).getByText(/it was still onboarding/)).toBeTruthy();
   });
 
+  it('shows the reason an update was missed on the phone chart, where no pop-up opens over it', async () => {
+    held = { u1: { ...U1, archived: true } };
+    missed = [{ bot: 'ops', day: '2026-12-03', reason: 'it was still onboarding' }];
+    document.documentElement.dataset.layout = 'cards';
+    try {
+      await show();
+      const cell = await within(await waitFor(() => row('Ops'))).findByRole('button', { name: 'Missed update from Ops' });
+      const shown = [...cell.querySelectorAll('*')].filter((el) => el.textContent?.includes('it was still onboarding') && !hidden(el, cell));
+      expect(shown.length).toBeGreaterThan(0);
+    } finally {
+      delete document.documentElement.dataset.layout;
+    }
+  });
+
   it('shows the latest update after an older miss', async () => {
     missed = [{ bot: 'ops', day: '2026-12-01', reason: 'it was still onboarding' }];
     await show();
@@ -629,3 +643,52 @@ describe('Alignment', () => {
     expect(requested.some((u) => u.includes('/api/v2/goals/tree'))).toBe(true);
   });
 });
+
+/* jsdom lays nothing out, so the phone test reads `display` from alignment.css the way a browser's cascade picks it:
+   of the rules whose selector matches, the most specific wins, and the later one on a tie (as Records.test.tsx does).
+   The @container block is left out: on a phone the same rules apply under :root[data-layout="cards"]. */
+// Read with node's fs: web's types leave node out, and `?raw` CSS is empty under vitest.
+const fs = (await import(/* @vite-ignore */ 'node:' + 'fs')) as { readFileSync(file: URL, encoding: 'utf8'): string };
+const here = import.meta.url; // not inline: Vite would turn `new URL('…', import.meta.url)` into an asset import
+const DISPLAY_RULES = fs
+  .readFileSync(new URL('./alignment.css', here), 'utf8')
+  .replace(/\/\*[\s\S]*?\*\//g, '')
+  .replace(/@container[^{]*\{(?:[^{}]*\{[^{}]*\})*[^{}]*\}/g, '')
+  .split('}')
+  .map((r) => r.split('{'))
+  .filter((r): r is [string, string] => r.length === 2)
+  .flatMap(([sel, body], order) => {
+    const m = /(?:^|;)\s*display\s*:\s*([^;]+)/.exec(body);
+    return m ? sel.split(/,(?![^(]*\))/).map((s) => ({ sel: s.trim(), value: m[1]!.trim(), order })) : [];
+  });
+
+/** A selector's specificity as one number: ids, then classes, attributes and pseudo-classes, then elements. */
+function specificity(sel: string): number {
+  const s = sel.replace(/"[^"]*"/g, '""').replace(/:(?:has|not|is)\(/g, ' (');
+  const ids = (s.match(/#[\w-]+/g) ?? []).length;
+  const classes = (s.match(/\.[\w-]+|\[[^\]]*\]|:(?!:)[\w-]+/g) ?? []).length;
+  const elements = (s.replace(/\[[^\]]*\]/g, '').match(/(?:^|[\s>+~(])[a-z][\w-]*/gi) ?? []).length;
+  return ids * 10000 + classes * 100 + elements;
+}
+
+function matches(el: Element, sel: string): boolean {
+  try {
+    return el.matches(sel);
+  } catch {
+    return false; // a pseudo-class jsdom does not know (:focus-visible) is not in force on a page nobody touched
+  }
+}
+
+/** Whether alignment.css hides `el`, or a parent of it up to `upTo`, with display:none. */
+function hidden(el: Element, upTo: Element): boolean {
+  for (let e: Element | null = el; e && e !== upTo.parentElement; e = e.parentElement) {
+    let best: { spec: number; order: number; value: string } | undefined;
+    for (const r of DISPLAY_RULES) {
+      if (r.sel.includes('::') || !matches(e, r.sel)) continue;
+      const spec = specificity(r.sel);
+      if (!best || spec > best.spec || (spec === best.spec && r.order >= best.order)) best = { spec, order: r.order, value: r.value };
+    }
+    if (best?.value === 'none') return true;
+  }
+  return false;
+}
