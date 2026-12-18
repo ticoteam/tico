@@ -652,15 +652,17 @@ def fold(store: Any, auth: Any, who: Any, person: str, built: Built, engine: Any
         inbox_folds.ask_of(person, cd, winners, same, lambda one: score_input(one, teammates))
         for cd, winners, same in planned
     ]
-    _fold(built, inbox_folds.find(store, person, asks, engine, check=fold_check(store, auth, who)))
+    _fold(built, inbox_folds.find(store, person, asks, engine, check=fold_check(store, auth, who, person)))
 
 
-def fold_check(store: Any, auth: Any, who: Any) -> inbox_folds.Check:
-    """The last look a queued run of fold asks takes before it is sent: which of them the person may still read, the
-    item and every option."""
+def fold_check(store: Any, auth: Any, who: Any, person: str) -> inbox_folds.Check:
+    """The last look a queued run of fold asks takes before it is sent: none once the person cleared their rules (folds
+    ride on them), else which of them the person may still read, the item and every option."""
 
     def check(asks: list[inbox_folds.Ask]) -> set[str]:
         with store.read() as c:
+            if not rules_of(c, person)["rules"].strip():
+                return set()
             found = readable(c, auth, who, {ref for one in asks for ref in (one.item_ref, *one.options.values())})
         return {one.item_ref for one in asks if {one.item_ref, *one.options.values()} <= found}
 

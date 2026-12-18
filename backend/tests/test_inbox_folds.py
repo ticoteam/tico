@@ -7,6 +7,7 @@ never fold; a Tasks item never folds; a thread folds only into an older thread; 
 agrees with the list; a new message on a folded item asks again; a folded item whose card leaves the main list comes
 back; a queued ask is not sent once the person may no longer read an option. Fictional people only: ana, ben, cara."""
 
+import threading
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -27,18 +28,21 @@ ANA, BEN = "human:ana", "human:ben"
 class FakeDecide:
     """Answers the Inbox Rules' calls with everything in main, and each `covered` call from `same`: the candidate's
     title or subject -> (the title of the option it picks, how sure); anything else is `new`. `covered` has each
-    candidate asked about (its title, its option titles); `batches` how many candidates each call held."""
+    candidate asked about (its title, its option titles); `batches` how many candidates each call held. `gate`, when
+    set, holds each `covered` call until it opens."""
 
     model, provider = J.GATEWAY_MODEL, J.GATEWAY_PROVIDER
 
     def __init__(self):
-        self.covered, self.batches, self.same = [], [], {}
+        self.covered, self.batches, self.same, self.gate = [], [], {}, None
 
     def __call__(self, state, questions, label=None):
         parts = DG.split(state, questions)
         items = [(one, mine) for _, one, mine in parts] if parts else [(state, {q: q for q in questions})]
         if any("covered" in mine for _one, mine in items):
             self.batches.append(len(items))
+            if self.gate is not None:
+                assert self.gate.wait(10)
             answers = {}
             for one, mine in items:
                 name = one["candidate"].get("title") or one["candidate"].get("subject")
@@ -65,13 +69,15 @@ class FakeDecide:
 @pytest.fixture
 def decide(monkeypatch):
     C.CACHE.clear()
-    F.CACHE.clear()
+    F.clear()
     fake = FakeDecide()
     monkeypatch.setattr(judge, "primary_engine", lambda settings, store=None, vault=None: fake)
     yield fake
+    if fake.gate is not None:
+        fake.gate.set()
     assert C.idle(10)
     C.CACHE.clear()
-    F.CACHE.clear()
+    F.clear()
 
 
 def inbox(api, **query):
@@ -338,3 +344,39 @@ def test_the_count_drops_a_fold_the_list_no_longer_asks_about(api, decide):
     main, _hidden = sections(api)
     assert f"thread:{tid}" in main
     assert get(api, "inbox/count", token="ben-test")["hidden"] == 0
+
+
+def test_a_fold_holds_while_its_new_options_are_asked(api, decide):
+    ask_ben(api, "Pay Estes arbitration fee")
+    tid = thread_for_ben(api, "Legal: Estes AAA case filing")
+    decide.same = {"Legal: Estes AAA case filing": ("Pay Estes arbitration fee", 0.92)}
+    put(api, "inbox/rules", {"rules": "Hide newsletters."}, token="ben-test")
+    read_settled(api)
+    decide.gate = threading.Event()
+    ask_ben(api, "Estes filing deadline")  # a new task sharing a word: the thread's options change
+    assert f"thread:{tid}" in sections(api)[1], "its last answer holds while the new options are asked"
+    assert get(api, "inbox/count", token="ben-test")["hidden"] == 1
+    decide.gate.set()
+
+
+def test_a_queued_fold_ask_is_not_sent_once_the_rules_are_cleared(api, decide, monkeypatch):
+    from backend import inbox as I
+
+    ask_ben(api, "Pay Estes arbitration fee")
+    thread_for_ben(api, "Legal: Estes AAA case filing")
+    put(api, "inbox/rules", {"rules": "Hide newsletters."}, token="ben-test")
+    real = I.fold_check
+
+    def clear_first(store, auth, who, person):
+        check = real(store, auth, who, person)
+
+        def run(asks):
+            put(api, "inbox/rules", {"rules": ""}, token="ben-test")
+            return check(asks)
+
+        return run
+
+    monkeypatch.setattr(I, "fold_check", clear_first)
+    inbox(api)
+    assert C.idle(10)
+    assert decide.covered == []

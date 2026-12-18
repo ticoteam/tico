@@ -29,6 +29,8 @@ them: each answer that lands tells the person's open Inbox to read again. A coun
 import logging
 import math
 import re
+import threading
+from collections import OrderedDict
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
@@ -77,6 +79,30 @@ class Ask:
 
 
 CACHE: "inbox_cache.Cache[Fold]" = inbox_cache.Cache()
+# Each item's newest kept answer at its version: applied while a new set of options for it is still being asked, so a
+# new task sharing a word does not bring a fold back to main until Decide answers again.
+_LAST: "OrderedDict[tuple[str, str], tuple[str, Fold]]" = OrderedDict()
+_LAST_LOCK = threading.Lock()
+
+
+def _keep(person: str, one: "Ask", found: Fold) -> None:
+    with _LAST_LOCK:
+        _LAST[(person, one.item_ref)] = (one.item_version, found)
+        _LAST.move_to_end((person, one.item_ref))
+        while len(_LAST) > inbox_cache.SIZE:
+            _LAST.popitem(last=False)
+
+
+def _last(person: str, ref: str, version: str) -> Fold | None:
+    with _LAST_LOCK:
+        kept = _LAST.get((person, ref))
+    return kept[1] if kept is not None and kept[0] == version else None
+
+
+def clear() -> None:
+    CACHE.clear()
+    with _LAST_LOCK:
+        _LAST.clear()
 
 
 def _plain(title: Any) -> str:
@@ -228,8 +254,9 @@ def _job(store: Any, engine: Any, person: str, asks: list[Ask], size: int, check
                 for n, reply in zip(allowed, replies, strict=True):
                     done.add(n)
                     found = fold_of(reply, asks[n].options)
-                    if CACHE.land(asks[n].key, found) and found is not None and found.into and found.p >= at:
-                        moved = True
+                    if CACHE.land(asks[n].key, found) and found is not None:
+                        _keep(person, asks[n], found)
+                        moved = moved or bool(found.into and found.p >= at)
         finally:
             for n, one in enumerate(asks):
                 if n not in done:
@@ -254,29 +281,38 @@ def find(store: Any, person: str, asks: list[Ask], engine: Any, *, check: Check 
         if found is None and mine:
             if one.known is not None:
                 CACHE.land(one.key, one.known)
+                _keep(person, one, one.known)
                 found = one.known
             elif len(mail) + len(internal) < ASKS_PER_READ:
                 (mail if one.item_ref.startswith("mail:") else internal).append(one)
             else:
                 CACHE.cancel(one.key)
+        found = found if found is not None else _last(person, one.item_ref, one.item_version)
         if found is not None:
             out[one.item_ref] = found
-    # Behind the Inbox Rules' own asks: a fold never holds up ranking a new item.
+    # Behind the Inbox Rules' own asks, one job a call's worth: a fold never holds up ranking a new item for long.
     for one in mail:
         inbox_cache._submit(_job(store, engine, person, [one], 1, check), low=True)
-    if internal:
-        inbox_cache._submit(_job(store, engine, person, internal, DG.MOST, check), low=True)
+    for start in range(0, len(internal), DG.MOST):
+        inbox_cache._submit(_job(store, engine, person, internal[start : start + DG.MOST], DG.MOST, check), low=True)
     return out
 
 
 def forget(person: str, refs: set[str]) -> None:
     """The items no longer asked about (not candidates now): the count stops applying their old answers too."""
     CACHE.forget(person, refs)
+    with _LAST_LOCK:
+        for ref in refs:
+            _LAST.pop((person, ref), None)
 
 
 def cached(person: str, versions: dict[str, str]) -> dict[str, Fold]:
-    """The answers kept for the person's items at these versions, nothing asked (the count)."""
-    return CACHE.cached_verdicts(person, "", versions, label=FOLD_LABEL)
+    """The answers kept for the person's items at these versions, nothing asked (the count): as `find` reads them."""
+    out = CACHE.cached_verdicts(person, "", versions, label=FOLD_LABEL)
+    for ref, version in versions.items():
+        if ref not in out and (last := _last(person, ref, version)) is not None:
+            out[ref] = last
+    return out
 
 
 def folds(answers: dict[str, Fold], present: set[str], at: float) -> dict[str, str]:
