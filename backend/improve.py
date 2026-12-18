@@ -22,7 +22,8 @@ or rewire a bot), which opens an Agent Ops task when accepted, or a `task`, whic
 native: a rule's own path runs for its checks and is rolled back, so no Rules page shows the pool. Accept writes
 through the object's own path and keeps the versions around the write; Undo writes the inverse only when the object
 still is at the version Accept left (409 otherwise: no merge). Dismiss keeps the item's fingerprint, which is unique,
-so the same change never comes back. Items proposed before this wrote their rule suggestions natively; those still
+so the same change never comes back; only an item whose target changed before its brief was approved, or one no brief
+took in time, frees it to be proposed again. Items proposed before this wrote their rule suggestions natively; those still
 settle from the Rules pages (`settle_native`).
 
 The digest reads only what every member may read: tasks that are not private, have no restricted bot on them, are no
@@ -65,7 +66,7 @@ DIGEST_TASKS = 60
 DIGEST_CHARS = 12000
 EXCERPT_CHARS = 280
 DIFF_CHARS = 4000
-SHOWN_ITEMS = 200  # items the graph returns: pending first, then the newest decided
+SHOWN_ITEMS = 200  # items the graph returns, decided first: past 200 decided the pending ones (hidden there) fall off
 DECIDED_DAYS = 30  # decided items the graph keeps showing
 # The item Improve's own decide is writing: settle_native leaves it to decide, which writes it and its one event.
 _DECIDING: ContextVar[str | None] = ContextVar("improve_deciding", default=None)
@@ -1093,13 +1094,16 @@ def _decide(c: Any, auth: Any, who: Any, sa: Any, docs: Any, item_id: str, body:
     return {"item": item_view(c, auth, who, sa, _get(c, item_id), {})}
 
 
-def _dismiss(c: Any, by: str, item: dict[str, Any], reason: str) -> None:
-    """Dismiss a pool item for good, with why: dropped by the editor, or its brief declined or expired."""
+def _dismiss(c: Any, by: str, item: dict[str, Any], reason: str, *, again: bool = False) -> None:
+    """Dismiss a pool item for good, with why: dropped by the editor, or its brief declined or expired. `again`: the
+    same change may be proposed again (its target changed, or no brief took it in time), so its fingerprint is freed."""
     if item["status"] != "pending":
         return
     _dismiss_native(c, by, item)
     c.execute(
-        "UPDATE improve_items SET status='dismissed', decided_by=?, decided_at=? WHERE id=?", (by, H.now(), item["id"])
+        "UPDATE improve_items SET status='dismissed', decided_by=?, decided_at=?, "
+        "fingerprint=CASE WHEN ? THEN fingerprint || ':again:' || id ELSE fingerprint END WHERE id=?",
+        (by, H.now(), again, item["id"]),
     )
     H.event(c, by, "improve.dismissed", item["id"], {"object": item["object"], "op": item["op"], "reason": reason})
 
@@ -1279,7 +1283,8 @@ def _write_brief(
         "seen": len({r for i in items for r in i["source_refs"]}),  # the shared tasks it showed up in
         "item_ids": [i["id"] for i in items],
     }
-    # The OK binds what each item writes, not only its summary: the person approves exactly that.
+    # The OK binds what each item writes, as the brief shows it (a long doc body clipped): a pending item never
+    # changes, so its id stands for the rest.
     changes = [{"change": in_words(c, i), "after": _cap(_after_value(i))} for i in items]
     subject = SUBJECT + brief["id"]
     asked = task_asks.ask_ok(
@@ -1391,17 +1396,18 @@ def expire_briefs(c: Any, now: str) -> int:
         _end(c, H.TICO_ACTOR, _brief_row(r), "expired", f"Not answered in {BRIEF_DAYS} days")
     old = H.shift(now, days=-POOL_DAYS)
     since = editor(c).get("since")
-    aged = [i for i in _unbriefed(c) if i["created_at"] <= old] if since and since <= old else []
+    aged = _unbriefed(c, old) if since and since <= old else []
     for item in aged:
-        _dismiss(c, H.TICO_ACTOR, item, f"Not briefed in {POOL_DAYS} days")
+        # It missed the cut, not a person's no: it may come back with new evidence.
+        _dismiss(c, H.TICO_ACTOR, item, f"Not briefed in {POOL_DAYS} days", again=True)
     return len(rows) + len(aged)
 
 
 def ok_given(c: Any, grant: dict[str, Any], ctx: Any) -> None:
     """The person a brief was asked of approved it by their own click (task_asks.ON_OK, in that transaction): each of
     its items is accepted as them, with their rights, through Improve's own Accept. An item that cannot be made now
-    (its target changed, or it is not theirs to make) is named on the task and goes back to the pool; the rest are
-    made. The OK is used and the task is done with what was made."""
+    (its target changed, or it is not theirs to make) is named on the task and dismissed; one whose target changed may
+    be proposed again. The rest are made. The OK is used and the task is done with what was made."""
     from . import task_asks
 
     who, app = getattr(ctx, "who", None), getattr(ctx, "app", None)
@@ -1422,8 +1428,10 @@ def ok_given(c: Any, grant: dict[str, Any], ctx: Any) -> None:
         except (Problem, H.Refused) as exc:
             c.execute("ROLLBACK TO improve_brief_item")
             c.execute("RELEASE improve_brief_item")
-            # Dismissed, not back to the pool: a change that cannot be made now would come back every week.
-            _dismiss(c, who.actor, _get(c, item_id), f"Not made: {exc.detail}")
+            # Dismissed, not back to the pool: a change that cannot be made now would come back every week. A 409 is
+            # its target changed meanwhile: the change may be proposed again against the target as it is now.
+            stale = isinstance(exc, Problem) and exc.status == 409
+            _dismiss(c, who.actor, _get(c, item_id), f"Not made: {exc.detail}", again=stale)
             missed.append(f"- Not made: {words} ({exc.detail})")
             continue
         c.execute("RELEASE improve_brief_item")
@@ -1445,9 +1453,13 @@ def editor(c: Any) -> dict[str, Any]:
     return _loads(row[0] if row else None, {})
 
 
-def _unbriefed(c: Any) -> list[dict[str, Any]]:
+def _unbriefed(c: Any, before: str | None = None) -> list[dict[str, Any]]:
+    """Pending items no brief carries, oldest first; `before`: only those made by then."""
     taken = briefed_ids(c)
-    rows = c.execute("SELECT * FROM improve_items WHERE status='pending' ORDER BY created_at, id").fetchall()
+    rows = c.execute(
+        "SELECT * FROM improve_items WHERE status='pending' AND created_at<=? ORDER BY created_at, id",
+        (before or "9999",),
+    ).fetchall()
     return [_row(r) for r in rows if r["id"] not in taken]
 
 

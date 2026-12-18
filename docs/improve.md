@@ -51,7 +51,8 @@ Each item has:
 - `change`: the new text, fields or value. A setting is one of `turns_at_once`, `output_style` and `verbosity`.
 
 The same change in the same scope (its normalized title, object, op and target) is never proposed twice: an applied
-or dismissed item blocks it for good. A doc that is locked, the constitution, or a doc another module manages is
+or dismissed item blocks it for good, except one whose target changed before its brief was approved or that no brief
+took in 30 days. A doc that is locked, the constitution, or a doc another module manages is
 refused, as is a stage rule that is a task's own Monitor or a system rule, an update that carries the retirement
 marker (only a retire item retires), and a stage the pipeline does not have. A rule is checked as the Loop Agent's
 suggestion would be, but nothing is written to Rules until a brief carrying it is approved.
@@ -64,19 +65,20 @@ and be in no waiting brief, once; at most three briefs wait at once; one refusal
 dismissed with its reason.
 
 Each brief is a bound OK (`improve:<brief id>`, `backend/task_asks.py`) on a task of its own in General, owned by the
-Loop Agent: the problem, the proposal, how many items it carries ("seen N times"), and each change in words. It is asked
+Loop Agent: the problem, the proposal, how many shared tasks its items were seen in, and each change in words. It is asked
 of the person set on Improve (`POST /api/v2/improve/settings`, an owner or an admin), else the top of the org.
 
 - **Approve** is that person's own OK, never the Assistant's, Agent Ops' or any bot's. Each item is accepted as them,
   through the object's own path and its checks (Rules, stage rules, Docs, the bot's settings, a new task, an Agent Ops
   task), and the OK binds what each item writes, not only its summary. An item that cannot be made is named on the
-  task as not made and dismissed with why; the rest are made. The task is done.
+  task as not made and dismissed with why (one whose target changed meanwhile may be proposed again); the rest are
+  made. The task is done.
 - **Send back** returns the task to the Loop Agent, which revises the brief from it (`tico improve brief --task
   <brief's task>` with one brief: a new ask replaces the old) or declines it (`tico improve decline --task <id>
   --reason`): the brief ends and its items are dismissed for good.
 - **Snooze** is the OK's own.
 - **Expiry**: a brief unanswered for 14 days is withdrawn, its task closed, and its items dismissed. A pool item no
-  brief took in 30 days (counted from the first editor task at the earliest) is dismissed too.
+  brief took in 30 days (counted from the first editor task at the earliest) is dismissed too, and may be proposed again.
 
 How a brief ended in words (a send back's note, kept when it is declined) shows only to the person it was asked of and
 to owners and admins.

@@ -8,7 +8,7 @@ from backend import improve, task_wakes
 from backend.auth import Identity
 from backend.store import H
 from backend.tests.helpers.api import get, give_ok, headers, post, send_back
-from backend.tests.test_improve import LOOP, consider, decide, propose, run_step, scope_task, setup, task
+from backend.tests.helpers.improve import LOOP, consider, decide, propose, run_step, scope_task, setup, task
 
 
 def pool(api, items):
@@ -177,6 +177,9 @@ def test_approving_makes_each_item_as_the_approver_and_names_what_was_not_made(a
         assert H.task(c, made["task_id"])["status"] == "done"
     assert filed["owner_id"] == "bot:botops"
     assert note and "Not made" in note[0] and "Refresh" not in note[0] and "Handbook" in note[0]
+    # Its target changed, so the same change may be proposed again against the doc as it is now; a made one may not.
+    again = propose(api, scope_task(api, "company"), [setup_items[2], setup_items[0]])
+    assert [o["status"] for o in again] == ["proposed", "skipped"], again
 
 
 def test_a_brief_sent_back_is_revised_or_declined(api):
@@ -229,6 +232,8 @@ def test_a_brief_nobody_answers_expires(api):
         since = {**improve.editor(c), "since": old}
         c.execute("UPDATE registry_metadata SET value=? WHERE key=?", (improve._json(since), improve.EDITOR_KEY))
     assert run_step(api)["details"]["expired"] == 1 and statuses(api)[item] == "dismissed"
+    # It missed the cut, not a person's no: it may come back with new evidence.
+    assert propose(api, scope_task(api, "company"), [consider("Hire a packer")])[0]["status"] == "proposed"
 
 
 def test_a_task_item_files_a_task_and_is_checked_when_proposed(api):
