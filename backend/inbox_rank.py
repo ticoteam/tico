@@ -19,6 +19,7 @@ Sections, first match wins:
 - `done`: they marked a thread Done, and it is still that version (left out of every list): its next message is a new
   version, so it comes back;
 - `main`: they pinned it;
+- `hidden`: it is about the same matter as a card in the main list (`folded_into`, backend/inbox_folds.py);
 - `hidden`: a model scored it and its `p_hide` is HIDE_AT or more;
 - `main`: anything else.
 Within a section: score, highest first, then oldest first, then by `item_ref`.
@@ -53,6 +54,7 @@ class Item:
     p_needs_me: float | None = None
     priority: float | None = None
     p_hide: float | None = None
+    folded_into: str = ""  # the main-list card it is a duplicate of
 
 
 @dataclass(frozen=True)
@@ -127,6 +129,8 @@ def section(item: Item, mark: Mark | None, now: datetime) -> str:
             return "passed"
         if mark.pinned:
             return "main"
+    if item.folded_into:
+        return "hidden"
     if item.p_hide is not None and item.p_hide >= HIDE_AT:
         return "hidden"
     return "main"
