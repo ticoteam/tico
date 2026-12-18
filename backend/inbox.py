@@ -643,6 +643,7 @@ def fold(store: Any, auth: Any, who: Any, person: str, built: Built, engine: Any
     """Fold the main list's duplicates with the answers kept, asking Decide about the rest (inbox_folds.find)."""
     main = [cd for cd, r in _visible(built) if r.section == "main"]
     planned = inbox_folds.plan(main, {ref for ref, pinned in built.pins.items() if pinned})
+    inbox_folds.forget(person, {cd["item_ref"] for cd in main} - {cd["item_ref"] for cd, _w, _s in planned})
     if not planned:
         return
     with store.read() as c:
@@ -655,12 +656,13 @@ def fold(store: Any, auth: Any, who: Any, person: str, built: Built, engine: Any
 
 
 def fold_check(store: Any, auth: Any, who: Any) -> inbox_folds.Check:
-    """The last look a queued fold ask takes before it is sent: the person may still read the item and every option."""
+    """The last look a queued run of fold asks takes before it is sent: which of them the person may still read, the
+    item and every option."""
 
-    def check(one: inbox_folds.Ask) -> bool:
-        refs = {one.item_ref, *one.options.values()}
+    def check(asks: list[inbox_folds.Ask]) -> set[str]:
         with store.read() as c:
-            return readable(c, auth, who, refs) == refs
+            found = readable(c, auth, who, {ref for one in asks for ref in (one.item_ref, *one.options.values())})
+        return {one.item_ref for one in asks if {one.item_ref, *one.options.values()} <= found}
 
     return check
 

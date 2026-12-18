@@ -3,7 +3,7 @@ it for Hidden, under that card ("Same as <its title>"). Nothing is closed, archi
 a survivor that leaves the main list brings back what folded into it, and a new version of an item (a new message, a
 new mail) is asked about again.
 
-What may fold into what (`_winners`):
+What may fold into what (`plan`):
 - a Tasks item never folds: an ask is a decision, and an ask card and its own task thread are already one card
   (inbox._visible);
 - a thread or a mail folds only into a task or a thread in the main list, never into mail: mail is outside text, so two
@@ -11,8 +11,9 @@ What may fold into what (`_winners`):
 - a thread folds into a task, or into an older thread.
 
 Two steps, cheapest first (`plan`):
-1. Same title: the candidate's title (a mail's subject), less a leading "Re:"/"Fwd:" and less an agent's "Money: "-style
-   label, read by hubdb.title_key, is a winner's. Folded at once, no model asked.
+1. Same title: the candidate's title (a mail's subject) less a leading "Re:"/"Fwd:", read by hubdb.title_key, is a
+   winner's with or without the agent's "Money: "-style label, and holds SAME_WORDS distinctive words or more. Folded
+   at once, no model asked. The candidate's own label is kept: "Maria: pay missing" and "Jose: pay missing" are asked.
 2. Decide's `covered` set (questions/covered.json), asked of Tico's decision model through clients/judge.py: a candidate
    that shares a distinctive word with a winner (`_words`, less a word in more than COMMON_LEAST titles and
    COMMON_SHARE of the list's) is asked whether it is the same matter as one of the OPTIONS winners sharing most words
@@ -46,6 +47,7 @@ ASKS_PER_READ = 40  # new calls one read starts at most; the rest are asked on t
 COMMON_SHARE = 0.25  # a word in more than this share of the list's titles says nothing about which item is which,
 COMMON_LEAST = 5  # once it is in more titles than this: a matter's own name is often in three or four
 MIN_WORD = 4
+SAME_WORDS = 2  # distinctive words a title needs to fold on itself alone ("Invoice" is asked)
 DESCRIPTION_CHARS = 300
 _PREFIX = re.compile(r"^\s*(?:(?:re|fwd?|fw)\s*:\s*)+", re.I)
 _LABEL = re.compile(r"^\s*[A-Za-z][A-Za-z &]{0,30}:\s+")  # an agent's "Money: " or "Pass to Chris: " label
@@ -77,15 +79,18 @@ class Ask:
 CACHE: "inbox_cache.Cache[Fold]" = inbox_cache.Cache()
 
 
+def _plain(title: Any) -> str:
+    return H.title_key(_PREFIX.sub("", str(title or "")))
+
+
 def _keys(title: Any) -> set[str]:
-    """The ways a title reads as the same: as written, and less an agent's label in front."""
+    """The ways a winner's title reads as the same: as written, and less an agent's label in front ("Money: ")."""
     plain = _PREFIX.sub("", str(title or ""))
     return {k for k in (H.title_key(plain), H.title_key(_LABEL.sub("", plain, count=1))) if k}
 
 
 def _words(title: Any) -> set[str]:
-    bare = H.title_key(_PREFIX.sub("", str(title or "")))
-    return {w for w in _WORD.findall(bare) if len(w) >= MIN_WORD or (w.isdigit() and len(w) >= 3)}
+    return {w for w in _WORD.findall(_plain(title)) if len(w) >= MIN_WORD or (w.isdigit() and len(w) >= 3)}
 
 
 def _order(cd: dict[str, Any]) -> tuple[int, str, str]:
@@ -93,43 +98,39 @@ def _order(cd: dict[str, Any]) -> tuple[int, str, str]:
     return (0 if cd["lane"] == "tasks" else 1, str(cd.get("created_at") or ""), str(cd["item_ref"]))
 
 
-def _winners(candidate: dict[str, Any], main: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """The main-list items `candidate` may fold into, by the rules in the module's docstring."""
-    lane = candidate["lane"]
-    if lane not in ("threads", "mail"):
-        return []
-    return [
-        w
-        for w in main
-        if w["item_ref"] != candidate["item_ref"]
-        and w["lane"] in ("tasks", "threads")
-        and not (lane == "threads" and w["lane"] == "threads" and _order(w) >= _order(candidate))
-    ]
-
-
 def plan(main: list[dict[str, Any]], pinned: set[str]) -> list[tuple[dict[str, Any], list[dict[str, Any]], bool]]:
     """[(candidate, the winners to ask about, whether its title is the first's)] for the visible main list `main`, in
-    its order; a pinned item is never a candidate."""
+    its order; a pinned item is never a candidate. Same title: the candidate's own title as written (less "Re:") is a
+    winner's, with or without its label, and holds at least SAME_WORDS distinctive words; a shorter one is asked."""
+    words = {cd["item_ref"]: _words(cd.get("title")) for cd in main}
     seen: dict[str, int] = {}
-    for cd in main:
-        for w in _words(cd.get("title")):
+    for found in words.values():
+        for w in found:
             seen[w] = seen.get(w, 0) + 1
     common = {w for w, n in seen.items() if n > max(COMMON_LEAST, COMMON_SHARE * len(main))}
+    order = {cd["item_ref"]: _order(cd) for cd in main}
+    winners = sorted((cd for cd in main if cd["lane"] in ("tasks", "threads")), key=lambda cd: order[cd["item_ref"]])
+    keys = {cd["item_ref"]: _keys(cd.get("title")) for cd in winners}
     out: list[tuple[dict[str, Any], list[dict[str, Any]], bool]] = []
     for cd in main:
-        if cd["item_ref"] in pinned:
+        ref, lane = cd["item_ref"], cd["lane"]
+        if ref in pinned or lane not in ("threads", "mail"):
             continue
-        winners = sorted(_winners(cd, main), key=_order)
-        if not winners:
-            continue
-        mine = _keys(cd.get("title"))
-        twin = next((w for w in winners if mine & _keys(w.get("title"))), None)
-        if twin is not None:
-            out.append((cd, [twin], True))
-            continue
-        words = _words(cd.get("title")) - common
-        shared = [(len(words & _words(w.get("title"))), w) for w in winners]
-        shared = sorted(((n, w) for n, w in shared if n), key=lambda nw: (-nw[0], _order(nw[1])))
+        mine = [
+            w
+            for w in winners
+            if w["item_ref"] != ref
+            and not (lane == "threads" and w["lane"] == "threads" and order[w["item_ref"]] >= order[ref])
+        ]
+        distinct = words[ref] - common
+        if len(distinct) >= SAME_WORDS:
+            title = _plain(cd.get("title"))
+            twin = next((w for w in mine if title in keys[w["item_ref"]]), None)
+            if twin is not None:
+                out.append((cd, [twin], True))
+                continue
+        shared = [(len(distinct & words[w["item_ref"]]), w) for w in mine]
+        shared = sorted(((n, w) for n, w in shared if n), key=lambda nw: (-nw[0], order[nw[1]["item_ref"]]))
         if shared:
             out.append((cd, [w for _n, w in shared[:OPTIONS]], False))
     return out
@@ -152,13 +153,18 @@ def ask_of(
         found = read(w)
         options[name], existing[name], descriptions[name] = w["item_ref"], found, _describe(found)
     state = {"candidate": read(cd), "existing": existing}
+    winners_named = [(w["item_ref"], str(w.get("title") or "")) for w in winners]
     version = str(cd.get("item_version") or "")
     key = (
         person,
         inbox_cache.digest(""),
         FOLD_LABEL,
         cd["item_ref"],
-        inbox_cache.digest({"state": state, "version": version, "same": same}),
+        # What the answer is about: the candidate at its version, and which winners by name. A winner's newest line is
+        # sent but not keyed, so a busy thread does not have every candidate naming it asked again on each reply.
+        inbox_cache.digest(
+            {"candidate": state["candidate"], "version": version, "options": sorted(winners_named), "same": same}
+        ),
     )
     known = Fold(winners[0]["item_ref"], 1.0) if same else None
     return Ask(cd["item_ref"], key, state, options, descriptions, version, known)
@@ -185,7 +191,7 @@ def fold_of(reply: Any, options: dict[str, str]) -> Fold | None:
     return Fold(options.get(str(picked), ""), max(0.0, min(1.0, p)))
 
 
-Check = Callable[[Ask], bool]
+Check = Callable[[list[Ask]], set[str]]  # the asks (by item_ref) that may still be sent
 
 
 def _job(store: Any, engine: Any, person: str, asks: list[Ask], size: int, check: Check | None) -> Callable[[], None]:
@@ -197,23 +203,21 @@ def _job(store: Any, engine: Any, person: str, asks: list[Ask], size: int, check
         moved = False
         try:
             qset = J.load_set(QUESTION_SET)
-            label = qset["label"]
+            label, at = qset["label"], float(qset["thresholds"].get("fold", FOLD_AT))
             pairs = [
                 (one.state, {"covered": J.with_options(qset["questions"]["covered"], one.descriptions)}) for one in asks
             ]
             for places in DG.packs(pairs, size):
-                allowed = []
+                try:
+                    ok = {asks[n].item_ref for n in places} if check is None else check([asks[n] for n in places])
+                except Exception as exc:  # noqa: BLE001 - a failed look sends nothing, and the flights still end
+                    LOG.warning("Inbox fold check failed: %s", type(exc).__name__)
+                    ok = set()
+                allowed = [n for n in places if asks[n].item_ref in ok]
                 for n in places:
-                    try:
-                        ok = check is None or check(asks[n])
-                    except Exception as exc:  # noqa: BLE001 - a failed look sends nothing, and the flight still ends
-                        LOG.warning("Inbox fold check failed: %s", type(exc).__name__)
-                        ok = False
-                    if not ok:
+                    if asks[n].item_ref not in ok:
                         done.add(n)
                         CACHE.cancel(asks[n].key)
-                    else:
-                        allowed.append(n)
                 if not allowed:
                     continue
                 calls: list[DG.Call] = []
@@ -224,7 +228,7 @@ def _job(store: Any, engine: Any, person: str, asks: list[Ask], size: int, check
                 for n, reply in zip(allowed, replies, strict=True):
                     done.add(n)
                     found = fold_of(reply, asks[n].options)
-                    if CACHE.land(asks[n].key, found) and found is not None and found.into:
+                    if CACHE.land(asks[n].key, found) and found is not None and found.into and found.p >= at:
                         moved = True
         finally:
             for n, one in enumerate(asks):
@@ -257,11 +261,17 @@ def find(store: Any, person: str, asks: list[Ask], engine: Any, *, check: Check 
                 CACHE.cancel(one.key)
         if found is not None:
             out[one.item_ref] = found
+    # Behind the Inbox Rules' own asks: a fold never holds up ranking a new item.
     for one in mail:
-        inbox_cache._submit(_job(store, engine, person, [one], 1, check))
+        inbox_cache._submit(_job(store, engine, person, [one], 1, check), low=True)
     if internal:
-        inbox_cache._submit(_job(store, engine, person, internal, DG.MOST, check))
+        inbox_cache._submit(_job(store, engine, person, internal, DG.MOST, check), low=True)
     return out
+
+
+def forget(person: str, refs: set[str]) -> None:
+    """The items no longer asked about (not candidates now): the count stops applying their old answers too."""
+    CACHE.forget(person, refs)
 
 
 def cached(person: str, versions: dict[str, str]) -> dict[str, Fold]:

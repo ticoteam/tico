@@ -135,13 +135,26 @@ def test_a_task_never_folds_and_a_thread_folds_only_into_an_older_thread():
     assert planned["thread:new"] == (["thread:old"], True)
 
 
-def test_same_title_reads_through_reply_prefixes_and_agent_labels_and_pins_are_never_candidates():
+def test_same_title_reads_through_reply_prefixes_and_a_winners_label_and_pins_are_never_candidates():
     task = card("ask:v1:r1", "tasks", "Pay AWS past-due invoice")
+    thread = card("thread:t", "threads", "Money: AWS invoice past due", "2026-12-01T00:00:00Z")
     mail = card("mail:b:t1", "mail", "Re: Pay AWS past-due invoice")
-    thread = card("thread:t", "threads", "Money: Pay AWS past-due invoice")
-    planned = {cd["item_ref"]: same for cd, _ws, same in F.plan([task, mail, thread], set())}
-    assert planned == {"mail:b:t1": True, "thread:t": True}
-    assert [cd["item_ref"] for cd, _ws, _s in F.plan([task, mail, thread], {"mail:b:t1"})] == ["thread:t"]
+    bill = card("mail:b:t2", "mail", "AWS invoice past due")
+    planned = {cd["item_ref"]: (ws[0]["item_ref"], same) for cd, ws, same in F.plan([task, thread, mail, bill], set())}
+    assert planned["mail:b:t1"] == ("ask:v1:r1", True)
+    assert planned["mail:b:t2"] == ("thread:t", True), "the agent's label is read off the winner"
+    assert planned["thread:t"][1] is False, "a candidate's own label is kept: asked, not folded on its title"
+    assert "mail:b:t1" not in {cd["item_ref"] for cd, _ws, _s in F.plan([task, thread, mail, bill], {"mail:b:t1"})}
+
+
+def test_a_title_alone_never_folds_two_peoples_matters_or_a_one_word_title():
+    """'Maria Lopez: pay missing' and 'Jose Ruiz: pay missing' are two matters: asked, never folded on the title."""
+    maria = card("thread:m", "threads", "Maria Lopez: pay missing Dec 3", "2026-12-01T00:00:00Z")
+    jose = card("thread:j", "threads", "Jose Ruiz: pay missing Dec 3", "2026-12-02T00:00:00Z")
+    task = card("ask:v1:r1", "tasks", "Invoice")
+    mail = card("mail:b:t1", "mail", "Invoice")
+    planned = {cd["item_ref"]: same for cd, _ws, same in F.plan([maria, jose, task, mail], set())}
+    assert planned == {"thread:j": False, "mail:b:t1": False}, "both asked, neither folded on its title alone"
 
 
 def test_only_a_shared_distinctive_word_is_asked_about_and_common_words_do_not_count():
@@ -310,3 +323,18 @@ def test_a_mail_folds_under_the_agents_thread_alone_in_its_call_and_reads_only_m
     assert [name for name, _ in decide.covered] == ["Your AWS invoice is past due"]
     assert decide.batches == [1], "a mail is asked alone"
     M.clear()
+
+
+def test_the_count_drops_a_fold_the_list_no_longer_asks_about(api, decide):
+    """The winner is renamed so the candidate shares no word with it: the list shows it in main, and so does the count."""
+    task = ask_ben(api, "Pay Estes arbitration fee")
+    tid = thread_for_ben(api, "Legal: Estes AAA case filing")
+    decide.same = {"Legal: Estes AAA case filing": ("Pay Estes arbitration fee", 0.92)}
+    put(api, "inbox/rules", {"rules": "Hide newsletters."}, token="ben-test")
+    read_settled(api)
+    assert get(api, "inbox/count", token="ben-test")["hidden"] == 1
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE tasks SET title='Quarterly budget review' WHERE id=?", (task["task_id"],))
+    main, _hidden = sections(api)
+    assert f"thread:{tid}" in main
+    assert get(api, "inbox/count", token="ben-test")["hidden"] == 0
