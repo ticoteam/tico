@@ -63,8 +63,11 @@ jobs:
     permissions:
       actions: read
     steps:
+      # `shell: bash` adds pipefail: under the default `bash -e`, a failed lookup counted 0 runs and the run went ahead.
+      # A count that cannot be read fails this job without the ceiling's message: an error, not a hold.
       - name: Count today's full validations
         if: inputs.anchor == ''
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
@@ -73,6 +76,7 @@ jobs:
           today=$(date -u +%Y-%m-%d)
           count=$(gh api --paginate "repos/$REPO/actions/workflows/ci.yml/runs?event=workflow_dispatch&created=$today&per_page=100" \
             --jq ".workflow_runs[] | select(.id != ${GITHUB_RUN_ID}) | select(.created_at | startswith(\"$today\")) | select(.display_title | contains(\" (incremental on \") | not) | .id" | wc -l | tr -d ' ')
+          [[ "$count" =~ ^[0-9]+$ ]] || { echo "::error::could not count today's full validations: '$count'"; exit 1; }
           echo "$count full validations started today (UTC $today) besides this one"
           if [ "$count" -ge "$CAP" ]; then echo "::error::$CAP full runs today; ceiling reached"; exit 1; fi
 
@@ -1003,11 +1007,6 @@ jobs:
       contents: read
       issues: read
     steps:
-      - name: Hand this run to main-red.yml
-        continue-on-error: true
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh workflow run main-red.yml --repo "$GITHUB_REPOSITORY" --ref main -f run_id="$GITHUB_RUN_ID"
       # The train ships a green candidate, or reports a red one, as soon as this run ends rather than at the next push
       # or backstop. It waits for this run to complete first.
       - name: Hand this run to the release train
@@ -1017,16 +1016,44 @@ jobs:
         run: gh workflow run train.yml --repo "$GITHUB_REPOSITORY" --ref main -f validation_run="$GITHUB_RUN_ID"
       # A red validation of main goes to its owner, the Release Owner bot on Tico Team, which fixes the cause or deletes
       # the test the same day (scripts/ci/tell_release_owner.sh). main-red.yml still reviews the suspect pull requests.
+      # The train's files: the hold step runs scripts/release_train.py, which loads these at import (train.yml's guard).
       - if: needs.release-check.result == 'failure'
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         continue-on-error: true
         with:
           persist-credentials: false
-          sparse-checkout: scripts/ci/tell_release_owner.sh
+          sparse-checkout: |
+            scripts/ci/tell_release_owner.sh
+            scripts/release_train.py
+            scripts/release_notes.py
+            scripts/release_increment.py
+            scripts/pr_checks.py
+            scripts/flake_detect.py
+            templates/catalog/release-notes-writer/software/rollout.py
+            backend/release_floor.py
           sparse-checkout-cone-mode: false
         timeout-minutes: 1
-      - name: Hand a red validation to the Release Owner
+      # A run the ceiling stopped ran no part: the train holds until 00:00 UTC, and no test failed. Only the ceiling job's
+      # own message is a hold (the train's ceiling_held); an error here sets no output and the Release Owner is told.
+      - name: Tell a ceiling hold from a red validation
+        id: ceiling
         if: needs.release-check.result == 'failure'
+        continue-on-error: true
+        timeout-minutes: 1
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/release_train.py ceiling-held --run "$GITHUB_RUN_ID"
+      # After the hold check: main-red.yml's alarm runs one at a time (its concurrency group), and GitHub keeps only the
+      # newest pending run of a group, so a hold handed on behind a red run's pending alarm would replace it and then
+      # report nothing. A confirmed hold is not handed on; an error in the hold check sets no output, so it is.
+      - name: Hand this run to main-red.yml
+        if: steps.ceiling.outputs.held != 'true'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run main-red.yml --repo "$GITHUB_REPOSITORY" --ref main -f run_id="$GITHUB_RUN_ID"
+      - name: Hand a red validation to the Release Owner
+        if: needs.release-check.result == 'failure' && steps.ceiling.outputs.held != 'true'
         continue-on-error: true
         env:
           TICO_RELEASE_OWNER_HOOK: ${{ secrets.TICO_RELEASE_OWNER_HOOK }}
