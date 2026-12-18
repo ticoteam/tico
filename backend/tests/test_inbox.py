@@ -814,3 +814,180 @@ def test_hidden_by_factual_reason_attached_only_on_hidden_items():
     pub_main = inbox_mod._public(None, cd, rank_.Ranked(item, "main", 0.6), False)
     assert pub_hidden["hidden_by"] == "Mailing list · matched Hide rules"
     assert "hidden_by" not in pub_main
+
+
+def test_non_general_pipelines_default_to_pull_only_and_follow_sources_mode(api):
+    """Non-General pipelines appear under Inbox Sources defaulting to `mentions` (stage-gate asks stay on the board),
+    `all` pushes them into Inbox, and `off` suppresses even direct @mentions on their task threads."""
+    from backend.tests.helpers import engine as X
+
+    with api.app.state.store.transaction() as c:
+        stage = {"name": "Review", "owner": "assignee", "requirements": [{"kind": "ok", "line": "Ship it?", "person": BEN, "who_oks": "people_only"}]}  # fmt: skip
+        X.pipeline(c, "video", "Video Production", (stage,), manager=ANA)
+        task = X.new_task(c, ANA, "Launch cut", "video", assignee=ANA)
+        threads.post(c, ANA, task["conversation_id"], "Hey @ben quick check on this cut")
+
+    sources = {s["id"]: s for s in get(api, "inbox/sources", token="ben-test")["sources"]}
+    assert "pipeline:general" not in sources
+    assert sources["pipeline:video"]["mode"] == "mentions"
+    assert sources["pipeline:video"]["modes"] == ["mentions", "all", "off"]
+
+    # Default `mentions`: stage-gate ask is excluded from Tasks lane, while explicit @mention surfaces in Threads.
+    task_refs = {i["item_ref"] for i in get(api, "inbox?lane=tasks", token="ben-test")["items"]}
+    thread_refs = {i["thread_id"] for i in get(api, "inbox?lane=threads", token="ben-test")["items"]}
+    assert not any(r.startswith("ask:") for r in task_refs)
+    assert task["conversation_id"] in thread_refs
+
+    # `all`: stage-gate ask enters Inbox Tasks lane.
+    put(api, "inbox/sources", {"modes": {"pipeline:video": "all"}}, token="ben-test")
+    task_refs_all = {i["item_ref"] for i in get(api, "inbox?lane=tasks", token="ben-test")["items"]}
+    ask_ref = next(r for r in task_refs_all if r.startswith("ask:"))
+
+    # Pinned ask stays visible even after switching the pipeline back to `mentions` or `off`.
+    put(api, "inbox/marks", {"item_ref": ask_ref, "pinned": True}, token="ben-test")
+    put(api, "inbox/sources", {"modes": {"pipeline:video": "off"}}, token="ben-test")
+    assert ask_ref in {i["item_ref"] for i in get(api, "inbox?lane=tasks", token="ben-test")["items"]}
+    assert task["conversation_id"] not in {
+        i["thread_id"] for i in get(api, "inbox?lane=threads", token="ben-test")["items"]
+    }
+
+    # Unpinned while `off`: ask disappears again.
+    put(api, "inbox/marks", {"item_ref": ask_ref, "pinned": False}, token="ben-test")
+    assert ask_ref not in {i["item_ref"] for i in get(api, "inbox?lane=tasks", token="ben-test")["items"]}
+
+    # Snoozed unfollowed task thread stays reachable under `off` (S1 — unfollow first so it exercises `extra`).
+    with api.app.state.store.transaction() as c:
+        c.execute(
+            "DELETE FROM thread_followers WHERE thread_id=? AND actor=?",
+            (task["conversation_id"], BEN),
+        )
+    put(api, "inbox/sources", {"modes": {"pipeline:video": "mentions"}}, token="ben-test")
+    th_item = next(
+        i
+        for i in get(api, "inbox?lane=threads", token="ben-test")["items"]
+        if i["thread_id"] == task["conversation_id"]
+    )
+    put(
+        api,
+        "inbox/marks",
+        {
+            "item_ref": th_item["item_ref"],
+            "state": "snoozed",
+            "until": H.shift(H.now(), days=3),
+            "expected_version": th_item["item_version"],
+        },
+        token="ben-test",
+    )
+    put(api, "inbox/sources", {"modes": {"pipeline:video": "off"}}, token="ben-test")
+    assert task["conversation_id"] in {
+        i["thread_id"] for i in get(api, "inbox?lane=threads&section=snoozed", token="ben-test")["items"]
+    }
+
+    # S6: active passed task wait stays in `passed` when pipeline is off, but drops once side chat is archived.
+    with api.app.state.store.transaction() as c:
+        side_tid = threads.create(c, BEN, audience="personal", members=[ANA, BEN], title="Side chat")["id"]
+        now = H.now()
+        c.execute(
+            "INSERT INTO inbox_item_threads(id, owner_actor, item_ref, thread_id, passed_at, created_at, updated_at) "
+            "VALUES ('link-s6', ?, ?, ?, ?, ?, ?)",
+            (BEN, ask_ref, side_tid, now, now, now),
+        )
+    assert ask_ref in {i["item_ref"] for i in get(api, "inbox?lane=tasks&section=passed", token="ben-test")["items"]}
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE conversations SET archived_at=? WHERE id=?", (H.now(), side_tid))
+    assert ask_ref not in {i["item_ref"] for i in get(api, "inbox?lane=tasks&section=main", token="ben-test")["items"]}
+
+    # Unfollowed task thread in `mentions` mode marked Done does not reopen on an unrelated reply (S5).
+    put(api, "inbox/sources", {"modes": {"pipeline:video": "mentions"}}, token="ben-test")
+    put(api, "inbox/marks", {"item_ref": th_item["item_ref"], "clear_state": True}, token="ben-test")
+    put(
+        api,
+        "inbox/marks",
+        {"item_ref": th_item["item_ref"], "state": "done", "expected_version": th_item["item_version"]},
+        token="ben-test",
+    )
+    with api.app.state.store.transaction() as c:
+        threads.post(c, ANA, task["conversation_id"], "Unrelated follow-up without mention")
+    assert task["conversation_id"] not in {
+        i["thread_id"] for i in get(api, "inbox?lane=threads", token="ben-test")["items"]
+    }
+
+
+def test_tasks_lane_count_only_fallback_and_hold_title_respects_task_sql(api, monkeypatch):
+    """`tasks_lane` filters non-General stage waits even when `task` is None (count_only fallback, S4), keeps non-stage
+    `paused` waits (S3), and `_holds` omits titles of tasks hidden by `auth.task_sql` (S2)."""
+    from backend import inbox as inbox_mod
+    from backend.tests.helpers import engine as X
+
+    with api.app.state.store.transaction() as c:
+        stage = {"name": "Review", "owner": "assignee", "requirements": [{"kind": "ok", "line": "Go?", "person": BEN, "who_oks": "people_only"}]}  # fmt: skip
+        X.pipeline(c, "ops", "Ops", (stage,), manager=ANA)
+        ops_task = X.new_task(c, ANA, "Ops task", "ops", assignee=ANA)
+        priv_task = H.task_create(c, ANA, "Top secret budget", "Private", ANA, private=True, lint=False)
+        pub_task = H.task_create(c, ANA, "Public roadmap", "Public", ANA, lint=False)
+
+    fake_waits = [
+        {"kind": "ask", "id": "a1", "task_id": ops_task["id"], "task": None, "line": "Go?"},
+        {"kind": "paused", "id": "p1", "task_id": ops_task["id"], "task": {"pipeline_id": "ops"}, "line": "Paused"},
+    ]
+    monkeypatch.setattr(inbox_mod, "_waits", lambda c, auth, who, co: list(fake_waits))
+    monkeypatch.setattr(inbox_mod, "_holds", lambda c, auth, who, count_only=False: [])
+    with api.app.state.store.read_transaction() as c:
+        who = type("Who", (), {"actor": BEN, "role": "human", "id": "ben"})()
+        got = inbox_mod.tasks_lane(c, api.app.state.auth, who, count_only=True, source_modes={})
+    assert [g["kind"] for g in got] == ["paused"]
+
+    # S2: _holds uses auth.task_sql for task title visibility.
+    monkeypatch.undo()
+    from backend import org_rule_check
+
+    now = H.now()
+    with api.app.state.store.transaction() as c:
+        for hid, tid in (("h-priv", priv_task["id"]), ("h-pub", pub_task["id"])):
+            c.execute(
+                "INSERT INTO org_rule_holds(id, state, operation, author, reviewer, task_id, payload, verdict, "
+                "rule_ids, destinations, nonce, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                (hid, "held", "message", ANA, BEN, tid, "{}", '{"outcome":"blocked"}', "[]", "[]", f"n-{hid}", now),
+            )
+    monkeypatch.setattr(
+        org_rule_check,
+        "held_messages",
+        lambda c, v, limit=None: [
+            {"id": "h-priv", "operation": "message", "author": ANA, "role": "reviewer", "created_at": now},
+            {"id": "h-pub", "operation": "message", "author": ANA, "role": "reviewer", "created_at": now},
+        ],
+    )
+    with api.app.state.store.read_transaction() as c:
+        who = threads.actor_viewer(c, BEN).who
+        holds = {h["id"]: h for h in inbox_mod._holds(c, api.app.state.auth, who, count_only=False)}
+    assert holds["h-pub"]["target"] == "Public roadmap"
+    assert holds["h-priv"]["target"] == ""
+
+
+def test_wanted_interleaves_lanes_and_hold_title_is_descriptive(monkeypatch):
+    """`wanted()` keeps the highest-ranked overall item first while round-robin interleaving across lanes so threads
+    cannot starve mail or tasks; `_hold_title` describes the operation and target without generic boilerplate."""
+    from backend import inbox as inbox_mod
+    from backend import inbox_cache as cache_mod
+    from backend import inbox_rank as rank_
+
+    built = inbox_mod.Built()
+    rows = [
+        ({"item_ref": "thread:1", "lane": "threads", "kind": "thread", "title": "T1"}, 0.9),
+        ({"item_ref": "thread:2", "lane": "threads", "kind": "thread", "title": "T2"}, 0.8),
+        ({"item_ref": "thread:3", "lane": "threads", "kind": "thread", "title": "T3"}, 0.7),
+        ({"item_ref": "mail:1", "lane": "mail", "kind": "mail", "title": "M1"}, 0.2),
+        ({"item_ref": "ask:1", "lane": "tasks", "kind": "ask", "title": "A1"}, 0.1),
+    ]
+    built.ranked = [
+        (cd, rank_.Ranked(rank_.Item(cd["item_ref"], cd["lane"], "2026-12-17T00:00:00Z", "v1"), "main", sc))
+        for cd, sc in rows
+    ]
+    monkeypatch.setattr(inbox_mod, "_teammates", lambda c: set())
+    monkeypatch.setattr(cache_mod, "TOP", 3)
+    got = [w.item_ref for w in inbox_mod.wanted(None, built)]
+    assert got == ["thread:1", "mail:1", "ask:1"]
+
+    assert inbox_mod._hold_title("threads", "Release 1.0", "reviewer") == "Held thread message · Release 1.0"
+    assert inbox_mod._hold_title("mail", "", "reviewer") == "Held email"
+    assert inbox_mod._hold_title("unknown_op", "", "reviewer") == "A write is held for your review"

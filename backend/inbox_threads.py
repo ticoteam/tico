@@ -101,9 +101,9 @@ def task_mentions(c, me, limit=TASK_MENTIONS):
 
 
 def _told_tasks(c, v, me, limit=TOLD_TASKS):
-    """Done-task roots with an unread Done notice delivered to `me` (task_effects._tell_people):
-    a plain (non-pipeline, non-routine) task, or a task `me` opted into via `task_notify_done`.
-    Closed tasks never surface in Inbox. Read-checked against both the thread and the notice message."""
+    """Done-task roots with an unread Done notice delivered to `me` (task_effects._tell_people) that `me` explicitly
+    opted into via `task_notify_done`. Closed tasks never surface in Inbox. Read-checked against both the thread and
+    the notice message."""
     sql = (
         "SELECT m.id, m.conversation_id, coalesce(cv.root_id, cv.id) AS root, m.sender_id, m.created_at, m.seq, "
         "(m.restricted=0 AND m.legacy_audience IS NULL) AS plain "
@@ -121,8 +121,7 @@ def _told_tasks(c, v, me, limit=TOLD_TASKS):
         "AND cv.closed_at IS NULL AND cv.archived_at IS NULL AND cv.parent_id IS NULL "
         "AND t.status='done' "
         "AND m.seq > COALESCE(tf.last_read_seq, 0) "
-        f"AND ((COALESCE(t.pipeline_id,'') IN ('','{H.GENERAL_PIPELINE}') AND COALESCE(t.routine,0)=0) "
-        "OR EXISTS (SELECT 1 FROM task_notify_done nd WHERE nd.task_id=t.id AND nd.actor=d.recipient)) "
+        "AND EXISTS (SELECT 1 FROM task_notify_done nd WHERE nd.task_id=t.id AND nd.actor=d.recipient) "
         "ORDER BY m.seq DESC, m.id DESC LIMIT ?"
     )
     raw = [dict(r) for r in c.execute(sql, (me, limit + 1))]
@@ -163,19 +162,37 @@ def versions(c, roots):
     return {str(r[0]): str(int(r[1] or 0)) for r in rows}
 
 
+def _is_task_started(refs):
+    if not refs:
+        return False
+    try:
+        data = json.loads(refs) if isinstance(refs, str) else refs
+    except ValueError:
+        return False
+    return isinstance(data, dict) and bool(data.get("task_started"))
+
+
+def _preview_line(body):
+    from . import org_rule_check
+
+    clean = org_rule_check.unwarned(str(body or ""))
+    first = next((part.strip() for part in clean.splitlines() if part.strip()), "")
+    line = first if len(first) <= LINE_MAX else first[: LINE_MAX - 1].rstrip() + "…"
+    return line, clean
+
+
 def _lines(c, v, roots):
     """{root id: (the first line of its newest message the reader may read, clipped and stripped of any legacy
     org-rule warning line; who wrote it; message id; unwarned body)}, of each root's newest LINE_TRIES messages."""
-    from . import org_rule_check
-
     rows = []
     for part in H.chunks(sorted(roots)):
         rows += [
             dict(r)
             for r in c.execute(
-                "SELECT id, conversation_id, sender_id, body, plain FROM (SELECT m.id, m.conversation_id, "
-                f"m.sender_id, m.body, {R.PLAIN} AS plain, ROW_NUMBER() OVER (PARTITION BY m.conversation_id "
-                "ORDER BY m.seq DESC) AS k FROM messages m WHERE m.conversation_id IN (SELECT value FROM json_each(?)) "
+                "SELECT id, conversation_id, sender_id, body, kind, refs, plain FROM (SELECT m.id, m.conversation_id, "
+                f"m.sender_id, m.body, m.kind, m.refs, {R.PLAIN} AS plain, ROW_NUMBER() OVER ("
+                "PARTITION BY m.conversation_id ORDER BY m.seq DESC) AS k FROM messages m "
+                "WHERE m.conversation_id IN (SELECT value FROM json_each(?)) "
                 "AND m.deleted_at IS NULL AND m.superseded_at IS NULL) WHERE k<=? ORDER BY conversation_id, k",
                 (json.dumps(part), LINE_TRIES),
             )
@@ -184,18 +201,20 @@ def _lines(c, v, roots):
     newest = {}
     for m in R._readable_rows(c, v, rows, {}):
         cid = m["conversation_id"]
-        clean = org_rule_check.unwarned(str(m["body"] or ""))
-        first = next((part.strip() for part in clean.splitlines() if part.strip()), "")
-        line = first if len(first) <= LINE_MAX else first[: LINE_MAX - 1].rstrip() + "…"
+        line, clean = _preview_line(m["body"])
         wrote = str(m.get("sender_id") or "")
         msg_id = str(m.get("id") or "")
         if cid not in newest:
             newest[cid] = (line, wrote, msg_id, clean)
         if cid in out:
             continue
-        # Skip automated "Watcher note." messages when picking the preview line, while keeping the true newest
-        # message in `newest` for the stale-`direct` check.
-        if clean.lstrip().startswith("Watcher note."):
+        # Skip automated "Watcher note." and quiet "Started task:" notices when picking the preview line, while
+        # keeping the true newest message in `newest` for the stale-`direct` check.
+        if clean.lstrip().startswith("Watcher note.") or (
+            wrote == H.TICO_ACTOR
+            and m.get("kind") == "notice"
+            and (_is_task_started(m.get("refs")) or clean.lstrip().startswith("Started task:"))
+        ):
             continue
         out[cid] = (line, wrote)
     return {
@@ -208,6 +227,39 @@ def _lines(c, v, roots):
         )
         for cid, (line, wrote, msg_id, clean) in newest.items()
     }
+
+
+def _mention_previews(c, v, roots_to_ids, seen):
+    """{root id: (line, sender_id)} for the newest readable attention message per root."""
+    if not roots_to_ids:
+        return {}
+    id_to_root = {}
+    for rid, mids in roots_to_ids.items():
+        for mid in mids:
+            id_to_root[str(mid)] = str(rid)
+    rows = []
+    for part in H.chunks(sorted(id_to_root)):
+        rows += [
+            dict(r)
+            for r in c.execute(
+                f"SELECT m.id, m.conversation_id, m.sender_id, m.body, m.seq, {R.PLAIN} AS plain "
+                "FROM messages m WHERE m.id IN (SELECT value FROM json_each(?)) "
+                "AND m.deleted_at IS NULL AND m.superseded_at IS NULL",
+                (json.dumps(part),),
+            )
+        ]
+    best = {}
+    for m in R._readable_rows(c, v, rows, seen):
+        mid = str(m["id"])
+        rid = id_to_root.get(mid)
+        if not rid:
+            continue
+        key = (int(m.get("seq") or 0), mid)
+        prev = best.get(rid)
+        if prev is None or key > prev[0]:
+            line, _ = _preview_line(m["body"])
+            best[rid] = (key, line, str(m.get("sender_id") or ""))
+    return {rid: (line, wrote) for rid, (_key, line, wrote) in best.items() if line}
 
 
 def _from(c, known, root, wrote):
@@ -458,8 +510,9 @@ def _has_mention_after(c, v, thresholds, seen):
 
 def _source_roots(c, root_ids):
     """{root_id: (source_id, default_mode)} for roots owned by any registered thread-backed InboxSourceProvider."""
-    from . import channel_hooks
+    from . import channel_hooks, inbox
 
+    inbox._ensure_pipeline_source()
     ids = sorted({str(r) for r in root_ids if r})
     if not ids:
         return {}
@@ -602,12 +655,33 @@ def items(c, auth, who, marked=None, pinned=frozenset(), source_modes=None, done
         c,
         [rid for rid, sec in extra_sections.items() if sec not in ("done", "snoozed") and rid not in pinned],
     )
-    extra = {
-        rid: open_rows[rid]
+    extra_sourced = _source_roots(c, list(open_rows))
+    extra_done_mids = {
+        mid
         for rid, sec in extra_sections.items()
         if sec != "done"
-        and (sec in ("snoozed", "passed") or rid in pinned or not _is_stale(open_rows[rid], extra_times, cutoff_dt))
+        and sec not in ("snoozed", "passed")
+        and rid not in pinned
+        and rid in extra_sourced
+        and rid in dones
+        and modes.get(*extra_sourced[rid]) == "mentions"
+        for mid, _, _ in on_tasks.get(rid, ())
     }
+    extra_att_seqs = _mention_seqs(c, extra_done_mids)
+    extra = {}
+    for rid, sec in extra_sections.items():
+        if sec == "done":
+            continue
+        protected = rid in pinned or sec in ("snoozed", "passed")
+        if not protected and rid in extra_sourced:
+            mode = modes.get(*extra_sourced[rid])
+            if mode == "off":
+                continue
+            if mode == "mentions" and rid in dones:
+                if not any(extra_att_seqs.get(mid, 0) > dones[rid] for mid, _, _ in on_tasks.get(rid, ())):
+                    continue
+        if protected or not _is_stale(open_rows[rid], extra_times, cutoff_dt):
+            extra[rid] = open_rows[rid]
     told_map, told_capped = _told_tasks(c, v, str(who.actor))
     told_candidates = {rid: row for rid, row in told_map.items() if rid not in roots and rid not in extra}
     told_activity = versions(c, list(told_candidates))
@@ -631,7 +705,7 @@ def items(c, auth, who, marked=None, pinned=frozenset(), source_modes=None, done
     bots = _raisers(c, v, [rid for rid in extra if rid not in pinned], on_tasks, seen)
     if count_only:
 
-        def count_card(row, activity_, mention, new_count, bot, force_direct=False):
+        def count_card(row, activity_, mention, new_count, bot):
             audience = T.audience_of(row)
             return _card(
                 c,
@@ -644,15 +718,12 @@ def items(c, auth, who, marked=None, pinned=frozenset(), source_modes=None, done
                 None,
                 "",
                 bot,
-                direct=force_direct or bool(mention) or audience == "personal",
+                direct=bool(mention) or audience == "personal",
             )
 
         out = [count_card(it["row"], it["activity"], it["mention"], it["new_count"], it.get("bot")) for it in walked]
         out += [count_card(row, activity.get(rid, "0"), True, 1, bots.get(rid)) for rid, row in extra.items()]
-        out += [
-            count_card(row, told_activity.get(rid, "0"), False, 1, None, force_direct=True)
-            for rid, row in told_extra.items()
-        ]
+        out += [count_card(row, told_activity.get(rid, "0"), False, 1, None) for rid, row in told_extra.items()]
         return out, partial or capped or told_capped
 
     lines = _lines(c, v, [*roots, *extra, *told_extra])
@@ -664,26 +735,55 @@ def items(c, auth, who, marked=None, pinned=frozenset(), source_modes=None, done
         attention_ids.setdefault(rid, set()).update(mid for mid, _, _ in msgs)
     me = str(who.actor)
 
-    def card(row, activity_, mention, new_count, bot, force_direct=False):
-        line, preview_wrote, newest_wrote, msg_id, clean = lines.get(row["id"], ("", "", "", "", ""))
-        sender = _from(c, known, row["id"], preview_wrote)
+    my_tokens = None
+    names_cache = {}
+
+    def _names_me(rid, clean):
+        if rid in names_cache:
+            return names_cache[rid]
+        if "@" not in clean:
+            names_cache[rid] = False
+            return False
+        nonlocal my_tokens
+        if my_tokens is None:
+            my_tokens = [tok for actor, toks in T.mention_names(c) if actor == me for tok in toks]
+        hit = any(T._spot(clean, tok) is not None for tok in my_tokens)
+        names_cache[rid] = hit
+        return hit
+
+    need_mention_line = {}
+    for it in walked:
+        rid = it["row"]["id"]
+        if it["mention"] and attention_ids.get(rid):
+            _, _, _, msg_id, clean = lines.get(rid, ("", "", "", "", ""))
+            if msg_id not in attention_ids[rid] and not _names_me(rid, clean):
+                need_mention_line[rid] = attention_ids[rid]
+    for rid in extra:
+        if attention_ids.get(rid):
+            _, _, _, msg_id, clean = lines.get(rid, ("", "", "", "", ""))
+            if msg_id not in attention_ids[rid] and not _names_me(rid, clean):
+                need_mention_line[rid] = attention_ids[rid]
+    for rid, (mline, mwrote) in _mention_previews(c, v, need_mention_line, seen).items():
+        _, _, newest_wrote, msg_id, clean = lines.get(rid, ("", "", "", "", ""))
+        lines[rid] = (mline, mwrote, newest_wrote, msg_id, clean)
+
+    def card(row, activity_, mention, new_count, bot):
+        rid = row["id"]
+        line, preview_wrote, newest_wrote, msg_id, clean = lines.get(rid, ("", "", "", "", ""))
+        sender = _from(c, known, rid, preview_wrote)
         audience = T.audience_of(row)
-        direct = force_direct or bool(mention) or audience == "personal"
+        direct = bool(mention) or audience == "personal"
         # On a task thread whose newest message is a bot status update that no longer addresses the reader,
         # drop the stale `direct` (+0.10) boost so bot-to-bot chatter doesn't stay pinned at the top of Inbox.
-        if direct and not force_direct and audience == "task" and newest_wrote.startswith("bot:"):
-            newest_hits = msg_id in attention_ids.get(row["id"], ()) or T.names(c, me, clean)
+        if direct and audience == "task" and newest_wrote.startswith("bot:"):
+            newest_hits = msg_id in attention_ids.get(rid, ()) or _names_me(rid, clean)
             if not newest_hits:
                 direct = False
-        return _card(
-            c, v, row, activity_, mention, new_count, line, sender, names.get(row["id"], ""), bot, direct=direct
-        )
+        return _card(c, v, row, activity_, mention, new_count, line, sender, names.get(rid, ""), bot, direct=direct)
 
     out = [card(it["row"], it["activity"], it["mention"], it["new_count"], it.get("bot")) for it in walked]
     out += [card(row, activity.get(rid, "0"), True, 1, bots.get(rid)) for rid, row in extra.items()]
-    out += [
-        card(row, told_activity.get(rid, "0"), False, 1, None, force_direct=True) for rid, row in told_extra.items()
-    ]
+    out += [card(row, told_activity.get(rid, "0"), False, 1, None) for rid, row in told_extra.items()]
     from . import inbox_pass
 
     pf = inbox_pass.passed_from_map(c, [str(cd.get("thread_id") or "") for cd in out], me)

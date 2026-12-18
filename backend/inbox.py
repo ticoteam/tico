@@ -28,6 +28,7 @@ own Assistant: personal mail's senders and subjects taint an Assistant turn that
 import base64
 from collections import OrderedDict
 import dataclasses
+import itertools
 import json
 import math
 import threading
@@ -57,6 +58,8 @@ HOLDS_SHOWN = 500  # thread_rail.ATTENTION_SCAN: held writes read for one Inbox
 RULES_PREF = "inbox.rules"
 SOURCES_PREF = "inbox.sources"
 SOURCE_MODES = ("all", "mentions", "off")
+PIPELINE_DEFAULT_MODE = "mentions"
+PIPELINE_SOURCE_MODES = ("mentions", "all", "off")
 RULES_MAX = 4000
 LINE_MAX = 240
 SECTIONS = ("main", "hidden", "snoozed", "passed")
@@ -100,7 +103,7 @@ def _holds(c: Any, auth: Any, who: Any, *, count_only: bool = False) -> list[dic
     meta = {
         str(row["id"]): dict(row)
         for row in c.execute(
-            "SELECT h.id, h.task_id, "
+            "SELECT h.id, h.task_id, h.operation, "
             "CASE WHEN h.operation IN ('threads','threads_edit') THEN json_extract(h.payload,'$.replay.thread_id') END AS thread_id, "
             "CASE WHEN h.operation IN ('threads','threads_edit') THEN json_extract(h.payload,'$.replay.message_id') END AS message_id, "
             "t.status AS task_status "
@@ -139,6 +142,33 @@ def _holds(c: Any, auth: Any, who: Any, *, count_only: bool = False) -> list[dic
                 )
             }
     known = None if count_only else teammate_access.Known(c, who, auth)
+    place_titles: dict[str, str] = {}
+    task_titles: dict[str, str] = {}
+    if not count_only:
+        if readable_places:
+            from . import thread_rail
+
+            p_rows = [
+                threads.thread_row(c, row) for row in thread_rail._rows_by_id(c, sorted(readable_places)).values()
+            ]
+            place_titles = threads.shown_names(c, v, [r for r in p_rows if r])
+        hold_tids = sorted(
+            {
+                str(row["task_id"])
+                for hid, row in meta.items()
+                if row.get("task_id") and row["task_status"] != "closed" and raw_places.get(hid) not in readable_places
+            }
+        )
+        if hold_tids:
+            visible = auth.task_sql(c, who)
+            for part in H.chunks(hold_tids):
+                for trow in c.execute(
+                    f"SELECT id, title FROM tasks WHERE id IN (SELECT value FROM json_each(?)) AND ({visible})",
+                    (json.dumps(part),),
+                ):
+                    title = str(trow["title"] or "").strip()
+                    if title:
+                        task_titles[str(trow["id"])] = title
     out = []
     for h in holds:
         hid = str(h["id"])
@@ -150,7 +180,16 @@ def _holds(c: Any, auth: Any, who: Any, *, count_only: bool = False) -> list[dic
             continue
         task = row["task_id"] if row else None
         href = f"/threads/{place}" if place else f"/task/{task}" if task else "/rules"
-        out.append({**dict(h), "href": href, "author": None if count_only else _hold_author(known, h["author"])})
+        target = place_titles.get(place, "") if place else (task_titles.get(str(task), "") if task else "")
+        out.append(
+            {
+                **dict(h),
+                "operation": (row or {}).get("operation") or h.get("operation") or "",
+                "target": target,
+                "href": href,
+                "author": None if count_only else _hold_author(known, h["author"]),
+            }
+        )
     return out
 
 
@@ -198,9 +237,76 @@ HOLD_LINES = {
 }
 
 
-def tasks_lane(c: Any, auth: Any, who: Any, count_only: bool = False) -> list[dict[str, Any]]:
-    """The Tasks lane's items, oldest first (each with its Needs-you `snoozed_until` when snoozed)."""
+def _hold_title(operation: Any, target: str, role: Any) -> str:
+    from . import org_rule_check
+
+    raw = str(org_rule_check.OPERATIONS.get(str(operation or ""), "") or "").strip()
+    for art in ("an ", "a "):
+        if raw.lower().startswith(art):
+            raw = raw[len(art) :]
+            break
+    prefix = f"Held {raw}" if raw else HOLD_LINES.get(str(role), "A write is held for review")
+    return _clip(f"{prefix} · {target}" if target else prefix, 200)
+
+
+def _pipeline_mode(pipeline_id: Any, source_modes: dict[str, str]) -> str:
+    pid = str(pipeline_id or "").strip()
+    if not pid or pid == H.GENERAL_PIPELINE:
+        return "all"
+    return source_modes.get(f"pipeline:{pid}", PIPELINE_DEFAULT_MODE)
+
+
+def tasks_lane(
+    c: Any,
+    auth: Any,
+    who: Any,
+    count_only: bool = False,
+    *,
+    source_modes: dict[str, str] | None = None,
+    kept_refs: frozenset[str] | set[str] = frozenset(),
+) -> list[dict[str, Any]]:
+    """The Tasks lane's items, oldest first (each with its Needs-you `snoozed_until` when snoozed). When
+    `source_modes` is given, stage waits (`NEEDS_STAGE_KINDS`) belonging to non-General pipelines default to pull-only
+    (excluded unless the pipeline's Inbox source mode is `all`, or the item is pinned, passed, or snoozed)."""
     waits = _waits(c, auth, who, count_only)
+    if source_modes is not None:
+        from . import views_needs
+
+        stage_kinds = views_needs.NEEDS_STAGE_KINDS
+        missing_tids = sorted(
+            {
+                str(it["task_id"])
+                for it in waits
+                if it.get("kind") in stage_kinds
+                and it.get("task") is None
+                and it.get("task_id")
+                and not it.get("snoozed_until")
+                and _ref(it) not in kept_refs
+            }
+        )
+        fallback_pipes: dict[str, Any] = {}
+        if missing_tids:
+            for part in H.chunks(missing_tids):
+                for row in c.execute(
+                    "SELECT id, pipeline_id FROM tasks WHERE id IN (SELECT value FROM json_each(?))",
+                    (json.dumps(part),),
+                ):
+                    fallback_pipes[str(row["id"])] = row["pipeline_id"]
+
+        def _wait_pipeline(it: dict[str, Any]) -> Any:
+            tb = it.get("task")
+            if isinstance(tb, dict):
+                return tb.get("pipeline_id")
+            return fallback_pipes.get(str(it.get("task_id") or ""))
+
+        waits = [
+            it
+            for it in waits
+            if it.get("kind") not in stage_kinds
+            or it.get("snoozed_until")
+            or _ref(it) in kept_refs
+            or _pipeline_mode(_wait_pipeline(it), source_modes) == "all"
+        ]
     holds = _holds(c, auth, who, count_only=count_only)
     resolved_names: dict[str, str] = {}
     stage_names: dict[str, str] = {}
@@ -271,14 +377,16 @@ def tasks_lane(c: Any, auth: Any, who: Any, count_only: bool = False) -> list[di
     for h in holds:
         author = h.get("author")
         from_name = resolved_names.get(str(author), "") if (author and not count_only) else ""
+        role_line = HOLD_LINES.get(str(h.get("role")), "A write is held for review")
+        title = role_line if count_only else _hold_title(h.get("operation"), str(h.get("target") or ""), h.get("role"))
         out.append(
             {
                 "item_ref": "hold:" + str(h["id"]),
                 "lane": "tasks",
                 "kind": "hold",
                 "hold_id": str(h["id"]),
-                "title": HOLD_LINES.get(str(h.get("role")), "A write is held for review"),
-                "line": "",
+                "title": title,
+                "line": "" if count_only or title.startswith(role_line) else role_line,
                 "sender": author,
                 **({"_from": from_name} if from_name else {}),
                 "created_at": str(h.get("created_at") or ""),
@@ -376,7 +484,10 @@ def build(
     cards: list[dict[str, Any]] = []
     source_modes = sources_of(c, me)
     if lane in ("all", "tasks"):
-        cards += tasks_lane(c, auth, who, count_only=count_only)
+        task_kept = {
+            ref for ref, row in held.items() if row.get("pinned") and not ref.startswith(("thread:", "mail:"))
+        } | inbox_pass.active_passed_task_refs(c, auth, who, owner_links)
+        cards += tasks_lane(c, auth, who, count_only=count_only, source_modes=source_modes, kept_refs=task_kept)
     if lane in ("all", "threads"):
         pins = {ref.partition(":")[2] for ref, row in held.items() if ref.startswith("thread:") and row.get("pinned")}
         done_versions = {
@@ -664,8 +775,22 @@ def _visible(built: Built, lane: str = "all") -> list[tuple[dict[str, Any], rank
 
 
 def wanted(c: Any, built: Built) -> list[inbox_cache.Wanted]:
-    """The main list's first inbox_cache.TOP visible items in Stage-3 order, each with what Decide reads of it."""
-    top = [cd for cd, r in _visible(built, "all") if r.section == "main"][: inbox_cache.TOP]
+    """Up to inbox_cache.TOP main-list visible items, round-robin interleaved across lanes in Stage-3 order (ordered by
+    each lane's highest-ranked item) so the #1 overall item stays first and a large Threads backlog cannot starve Mail
+    or Tasks from being ranked/hidden by Decide."""
+    by_lane: dict[str, list[dict[str, Any]]] = {}
+    for cd, r in _visible(built, "all"):
+        if r.section == "main" and cd["lane"] in ("tasks", "threads", "mail"):
+            by_lane.setdefault(cd["lane"], []).append(cd)
+    top: list[dict[str, Any]] = []
+    for group in itertools.zip_longest(*by_lane.values()):
+        for cd in group:
+            if cd is not None:
+                top.append(cd)
+                if len(top) >= inbox_cache.TOP:
+                    break
+        if len(top) >= inbox_cache.TOP:
+            break
     teammates = _teammates(c) if any(cd["lane"] == "mail" for cd in top) else set()
     return [
         inbox_cache.Wanted(
@@ -828,6 +953,70 @@ def sources_of(c: Any, actor: str) -> dict[str, str]:
     if not isinstance(raw, dict):
         return {}
     return {str(k).strip(): str(v) for k, v in raw.items() if str(k).strip() and str(v) in SOURCE_MODES}
+
+
+class _PipelineInboxSource:
+    """Non-General pipelines as pluggable Inbox sources: pull-only (`mentions`) by default so routine stage-gate
+    asks stay on the pipeline board unless opted into `all` (or muted completely with `off`)."""
+
+    provider = "pipeline"
+    label = "Pipelines"
+    default_mode = PIPELINE_DEFAULT_MODE
+    modes = PIPELINE_SOURCE_MODES
+    max_enabled: int | None = None
+
+    def list_sources(self, c: Any, auth: Any, who: Any, saved_modes: dict[str, str]) -> list[dict[str, Any]]:
+        rows = c.execute(
+            "SELECT id, name, private FROM pipelines WHERE retired_at IS NULL AND id <> ? ORDER BY lower(name), id",
+            (H.GENERAL_PIPELINE,),
+        ).fetchall()
+        out: list[dict[str, Any]] = []
+        for r in rows:
+            pid = str(r["id"])
+            sid = f"pipeline:{pid}"
+            mode = (saved_modes or {}).get(sid, PIPELINE_DEFAULT_MODE)
+            if mode not in PIPELINE_SOURCE_MODES:
+                mode = PIPELINE_DEFAULT_MODE
+            out.append(
+                {
+                    "id": sid,
+                    "provider": self.provider,
+                    "provider_label": self.label,
+                    "name": str(r["name"] or pid),
+                    "detail": "Private" if r["private"] else "",
+                    "mode": mode,
+                    "modes": list(PIPELINE_SOURCE_MODES),
+                    "status": "ok",
+                }
+            )
+        return out
+
+    def thread_roots(self, c: Any, root_ids: list[str]) -> dict[str, str]:
+        if not root_ids:
+            return {}
+        out: dict[str, str] = {}
+        for part in H.chunks(sorted({str(r) for r in root_ids if r})):
+            for row in c.execute(
+                "SELECT cv.id, t.pipeline_id FROM conversations cv "
+                "JOIN tasks t ON t.id = cv.task_id "
+                "WHERE cv.id IN (SELECT value FROM json_each(?)) "
+                "AND COALESCE(t.pipeline_id, '') NOT IN ('', ?)",
+                (json.dumps(part), H.GENERAL_PIPELINE),
+            ):
+                out[str(row["id"])] = f"pipeline:{row['pipeline_id']}"
+        return out
+
+
+PIPELINE_INBOX_SOURCE = _PipelineInboxSource()
+
+
+def _ensure_pipeline_source() -> None:
+    from . import channel_hooks
+
+    channel_hooks.register_inbox_source(PIPELINE_INBOX_SOURCE)
+
+
+_ensure_pipeline_source()
 
 
 def _sources_list(c: Any, auth: Any, who: Any, saved: dict[str, str]) -> list[dict[str, Any]]:
@@ -1198,9 +1387,11 @@ def put_inbox_sources(request: Request, body: InboxSourcesBody, deps: Injected) 
         keep_ids = set(by_id)
         stale_candidates = [k for k in cur if k not in by_id and ":" in k]
         if stale_candidates:
-            rids = [k.partition(":")[2] for k in stale_candidates]
-            for provider in providers:
-                keep_ids.update(provider.thread_roots(c, rids).values())
+            rids = [k.partition(":")[2] for k in stale_candidates if not k.startswith("pipeline:")]
+            if rids:
+                for provider in providers:
+                    if provider.provider != "pipeline":
+                        keep_ids.update(provider.thread_roots(c, rids).values())
         merged = {k: v for k, v in cur.items() if k in keep_ids}
         for sid, mode in body.modes.items():
             key = str(sid or "").strip()
@@ -1226,9 +1417,9 @@ def put_inbox_sources(request: Request, body: InboxSourcesBody, deps: Injected) 
         follow_tids = []
         for sid, mode in body.modes.items():
             key = str(sid or "").strip()
-            if mode == "all" and ":" in key:
+            if mode == "all" and ":" in key and not key.startswith("pipeline:"):
                 tid = key.partition(":")[2]
-                if any(tid in p.thread_roots(c, [tid]) for p in providers):
+                if any(p.provider != "pipeline" and tid in p.thread_roots(c, [tid]) for p in providers):
                     follow_tids.append(tid)
         if follow_tids:
             from . import threads as T
