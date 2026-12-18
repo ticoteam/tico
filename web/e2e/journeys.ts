@@ -110,6 +110,7 @@ const okAt = async (hub: Seeded, approval: string) => (await sql(hub, `SELECT ok
 test('Inbox: approve the email case on its card; the next card shows, and after the last nothing waits', async ({ browser, hub }) => {
   const { mail } = hub.facts;
   const page = await open(browser, hub, '/inbox?lane=tasks');
+  await page.getByRole('button', { name: 'Open individually', exact: true }).click();
   const card = inboxCard(page);
   const subject = subjectOf(card);
   await expect(subject).toHaveText(/\S/);
@@ -143,6 +144,7 @@ test('Inbox: approve the email case on its card; the next card shows, and after 
 test('Inbox: Undo on the sent case, with the next card showing, takes the OK back', async ({ browser, hub }) => {
   const { mail } = hub.facts;
   const page = await open(browser, hub, '/inbox?lane=tasks');
+  await page.getByRole('button', { name: 'Open individually', exact: true }).click();
   const card = inboxCard(page);
   const subject = subjectOf(card);
   await expect(subject).toHaveText(/\S/);
