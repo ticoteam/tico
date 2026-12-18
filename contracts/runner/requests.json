@@ -1245,7 +1245,7 @@
   },
   "ListedModel": {
    "additionalProperties": false,
-   "description": "One model a harness lists (Codex's model/list with hidden ones left out, or `agy models`), with the efforts it\ntakes and the name it shows (backend/harness_models.py).",
+   "description": "One model a harness lists (Codex's model/list with hidden ones left out, `agy models`, or Claude Code's\n`initialize` answer), with the efforts it takes and the name it shows (backend/harness_models.py).",
    "properties": {
     "default_effort": {
      "anyOf": [
@@ -1282,6 +1282,11 @@
      "maxItems": 12,
      "title": "Efforts",
      "type": "array"
+    },
+    "legacy": {
+     "default": false,
+     "title": "Legacy",
+     "type": "boolean"
     },
     "slug": {
      "maxLength": 200,

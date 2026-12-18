@@ -588,6 +588,7 @@ another bot's home; all turns use the original login in its own home.
 | `compaction_events` | The harness says in its stream when it compacts a session (Claude Code's `compact_boundary`, pi's `compaction_end` with a result), so a resumed turn whose standing instructions and task are unchanged and still in the session gets one line for each instead; after a compaction the next turn gets them in full | Every turn gets the whole prompt |
 | `resume_command` | The local command that resumes a session (the id follows) | `<executable> --resume` |
 | `model_list` | `host`: the host adapter lists the models in readiness; `command`: the CLI lists them (`model_list_args`) in readiness `listed_models`, read from the sign-in check's output when it runs the same command (Antigravity's `agy models`) | No model list |
+| `model_report` | `initialize`: the runner asks the signed-in CLI's stream-json `initialize` for the account's models (Claude Code; no message, so no model turn) at most hourly per login, and reports them in readiness `listed_models` | No `listed_models` from it |
 | `readiness` | The runner reports install and sign-in for it | `true`; `false` reports nothing, so checks say unknown |
 | `repo_permission_lint` | Readiness warns about permission rules in the bot's repository | No lint |
 | `repo_commands` | The bot's repository skills and commands, and the company skills staged for it, are offered as chat commands | Built-in commands only |
@@ -598,13 +599,19 @@ The model pickers list what the harnesses report (backend/harness_models.py). A 
 comes with each usage read, and a computer's `listed_models` with each heartbeat. Once a runtime has a report, a table
 row it lists takes the listed efforts and default, a listed model with no row gets one (its listed name, no price, so
 no cost estimate), and a row nothing lists reads as retired. Antigravity offers only its own Gemini models: the Claude
-models and orchestrators `agy models` also lists are left out. Codex's `persistent` effort is never offered
-(`UNDRIVABLE_EFFORTS`). Only a runtime whose manifest says `model_list = "command"` is read from readiness, an empty
-list is not read, and a computer not seen for a week no longer counts.
+models and orchestrators `agy models` also lists are left out. Claude Code lists each model once by its real id
+(an alias such as `opus` is the model it resolves to, and a dated id is the table's undated row), with the efforts a
+turn can pass and no default, so the table's default stands (`high` for a model the table lacks); a model on its
+overflow list is reported `legacy`, which reads as retired in the pickers and is never added there. Codex's
+`persistent` effort is never offered (`UNDRIVABLE_EFFORTS`). Only a runtime whose manifest says `model_list =
+"command"` or `model_report = "initialize"` is read from readiness, an empty list is not read, and a computer not seen
+for a week no longer counts. A runner sends `listed_models` only to a server whose `/api/v2/config` says
+`readiness_listed_models`, and a list with a `legacy` model only when it also says `readiness_listed_legacy`.
 
 Saves and runs check a choice against a wider view (`accepted`): a report adds models and efforts there and never takes
-one away, so a model or effort a harness stops listing still saves and runs. A bot's or company's saved model and effort,
-sent again unchanged, always save.
+one away, so a model or effort a harness stops listing still saves and runs, and a `legacy` model the table lacks is
+there as retired (bots already on it keep it). A bot's or company's saved model and effort, sent again unchanged, always
+save.
 
 ### Company skills on a Claude Code or Codex turn
 

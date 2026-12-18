@@ -198,6 +198,7 @@ async fn runtime_readiness_from(
     } else if authenticated == "missing" {
         crate::accounts::forget(&account_key, runtime);
         crate::profiles::forget_windows(&account_key, runtime);
+        crate::hosts::forget_reported_models(runtime, &account_key);
     }
     row.insert("installed".into(), json!(exe.is_some()));
     row.insert("authenticated".into(), json!(authenticated));
@@ -209,6 +210,16 @@ async fn runtime_readiness_from(
     if let Some(text) = listed.filter(|_| caps.model_list == "command" && authenticated == "ready")
     {
         let rows = crate::hosts::listed_models(runtime, &text);
+        if !rows.is_empty() {
+            row.insert("listed_models".into(), json!(rows));
+        }
+    }
+    // `model_report = "initialize"`: a signed-in CLI asked for its models without a turn; none is not sent either.
+    if let Some(path) = exe
+        .as_ref()
+        .filter(|_| caps.model_report == "initialize" && authenticated == "ready")
+    {
+        let rows = crate::hosts::reported_models(runtime, path, &account_key, &version, env).await;
         if !rows.is_empty() {
             row.insert("listed_models".into(), json!(rows));
         }
@@ -1240,7 +1251,14 @@ pub fn document(
             let mut row = row.clone();
             if let Some(r) = row.as_object_mut() {
                 r.remove("profiles");
-                if !crate::fallback::server_takes_listed_models() {
+                // A list with a `legacy` model (Claude Code's) goes only to a server that takes that field.
+                let legacy = r
+                    .get("listed_models")
+                    .and_then(Value::as_array)
+                    .is_some_and(|rows| rows.iter().any(|m| m.get("legacy").is_some()));
+                if !crate::fallback::server_takes_listed_models()
+                    || (legacy && !crate::fallback::server_takes_listed_legacy())
+                {
                     r.remove("listed_models");
                 }
                 // Where bots run as their own user, whether this tool's turns also each run as their own leased user
@@ -2186,6 +2204,77 @@ pub(crate) mod probe_tests {
                 .is_none(),
             "not to a server whose config has not said it takes them"
         );
+    }
+
+    /// A signed-in Claude Code is asked for its models with a stream-json `initialize` alone (`model_report`), once per
+    /// login and version within the hour; the row carries them as `listed_models`, a server that has not said it takes
+    /// them gets none, and a signed-out Claude Code is not asked.
+    #[tokio::test]
+    async fn a_signed_in_claude_codes_initialize_answer_is_the_claude_rows_models() {
+        let _guard = PATH_LOCK.lock().await;
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let (_, before) = fake_runtimes(&root, "1.0.0");
+        let asked = root.join("asked");
+        let status = root.join("status.json");
+        let answer = root.join("answer.json");
+        std::fs::write(&status, r#"{"loggedIn": true}"#).unwrap();
+        let reply = json!({"type": "control_response", "response": {"subtype": "success", "request_id": "tico-models",
+        "response": {"models": [
+            {"value": "opus", "resolvedModel": "claude-opus-5-5", "displayName": "Opus 5.5",
+             "supportedEffortLevels": ["low", "high"]},
+            {"value": "claude-opus-4-6", "resolvedModel": "claude-opus-4-6", "displayName": "Opus 4.6",
+             "overflow": true}
+        ]}}});
+        std::fs::write(&answer, reply.to_string() + "\n").unwrap();
+        write_script(
+            &root.join("bin/claude"),
+            &format!(
+                "#!/bin/sh\ncase \"$1\" in\n--version) echo '2.1.353 (Claude Code)' ;;\nauth) cat '{status}' ;;\n\
+                 -p) read -r line; echo x >> '{asked}'; cat '{answer}' ;;\nesac\n",
+                status = status.display(),
+                asked = asked.display(),
+                answer = answer.display()
+            ),
+        );
+        let config = Config {
+            path: root.join("runner.json"),
+            data: Map::new(),
+        };
+        let sign = SignIn::new(&root);
+        let client = Client::new("http://localhost:1", "", 1, 0).unwrap();
+        let asks = || {
+            std::fs::read_to_string(&asked)
+                .unwrap_or_default()
+                .lines()
+                .count()
+        };
+        let own = ("claude".to_string(), String::new());
+        let (rows, _) = probe_all(&config, &sign, &client, &[], true, &Rows::new()).await;
+        let runtimes = runtime_report(&config, &sign, &[], true, &rows);
+        let doc = document(&runtimes, &[], &root);
+        let (again, _) = probe_all(&config, &sign, &client, &[], true, &rows).await;
+        let asked_once = asks();
+        std::fs::write(&status, r#"{"loggedIn": false}"#).unwrap();
+        let (out, _) = probe_all(&config, &sign, &client, &[], true, &again).await;
+        let asked_signed_out = asks();
+        std::env::set_var("PATH", before);
+        std::fs::remove_dir_all(root).unwrap();
+
+        assert_eq!(runtimes["claude"]["authenticated"], "ready");
+        let listed = json!([
+            {"slug": "claude-opus-5-5", "efforts": ["low", "high"], "default_effort": null, "display_name": "Opus 5.5"},
+            {"slug": "claude-opus-4-6", "efforts": [], "default_effort": null, "display_name": "Opus 4.6",
+             "legacy": true}
+        ]);
+        assert_eq!(runtimes["claude"]["listed_models"], listed);
+        assert_eq!(again[&own]["listed_models"], listed);
+        assert_eq!(asked_once, 1, "asked once within the hour");
+        assert!(
+            doc["runtimes"]["claude"].get("listed_models").is_none(),
+            "not to a server whose config has not said it takes them"
+        );
+        assert!(out[&own].get("listed_models").is_none());
+        assert_eq!(asked_signed_out, 1, "a signed-out Claude Code is not asked");
     }
 
     /// A ChatGPT login whose refresh token died still reads "Logged in using ChatGPT" in `codex login status`, which

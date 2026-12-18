@@ -1,17 +1,20 @@
 """The models each harness reports it runs, merged onto the model table (providers.MODEL_CATALOG) in two views.
 
 A ChatGPT plan's Codex lists its models with their efforts on each usage read (claude_login.usage_result,
-`codex_models`), and a computer's Antigravity lists its own in readiness (`listed_models`, read from `agy models`).
+`codex_models`), and a computer's Antigravity and Claude Code list their own in readiness (`listed_models`, read from
+`agy models` and from Claude Code's stream-json `initialize` answer).
 
 `offered(c)`, what the pickers list. Once any report has come for a runtime, that runtime offers what was reported:
 - a table row a report lists takes the reported efforts, in the harness's order, and the harness's default;
 - a reported model the table has no row for gets a row of its own (no price, so no cost estimate);
-- a table row nothing reports is `deprecated`: a bot already on it still shows it, nothing new is offered it.
+- a table row nothing reports is `deprecated`: a bot already on it still shows it, nothing new is offered it;
+- so is a model reported only as `legacy` (Claude Code's overflow list of older models), and one with no row is not added.
 
 `accepted(c)`, what every save and run checks a choice against. A report may add to it, never take away: each table row
 as it is (its own `deprecated` still applies), its efforts widened by the ones reported for it, and the reported
 models the table has no row for. A report that leaves a model out, or a computer that lists less, never makes a save or
-a run fail.
+a run fail. A `legacy` model counts here like any other; one the table has no row for is added as `deprecated`, so
+bots already on it run and keep it while nothing new picks it.
 
 The table keeps what only it knows: labels, prices, `recommended`, `deprecated`, context windows. A runtime nothing has
 reported for (no plan, only older computers) keeps the table as it is in both views.
@@ -46,14 +49,19 @@ def _offered_on(runtime: str, slug: str) -> bool:
 
 
 def _add(listed: dict[str, Row], reported: list[Any]) -> None:
-    """Fold one report's rows into `listed` (slug -> row): efforts in first-seen order, the first default and name."""
+    """Fold one report's rows into `listed` (slug -> row): efforts in first-seen order, the first default and name, and
+    `legacy` only while every report of the model says so (one computer offering it offers it)."""
     for m in reported:
         if not isinstance(m, dict) or not isinstance(m.get("slug"), str) or not m["slug"]:
             continue
-        seen = listed.setdefault(m["slug"], {"efforts": [], "default_effort": None, "display_name": None})
+        legacy = m.get("legacy") is True
+        seen = listed.setdefault(
+            m["slug"], {"efforts": [], "default_effort": None, "display_name": None, "legacy": legacy}
+        )
         seen["efforts"] += [e for e in m.get("efforts") or () if isinstance(e, str) and e not in seen["efforts"]]
         seen["default_effort"] = seen["default_effort"] or m.get("default_effort")
         seen["display_name"] = seen["display_name"] or m.get("display_name")
+        seen["legacy"] = seen["legacy"] and legacy
 
 
 # Each computer's runtime rows that carry a non-empty list, from computers not revoked and seen in the last week (the
@@ -69,9 +77,11 @@ STALE_DAYS = 7
 
 
 def _lists_itself(runtime: str) -> bool:
-    """Whether `runtime`'s CLI lists its models in readiness (`model_list = "command"`). Codex's list comes from its
-    plan's usage read instead, so a computer's row naming one for any other runtime is not read."""
-    return manifests.caps(runtime).get("model_list") == "command"
+    """Whether `runtime`'s CLI lists its models in readiness (`model_list = "command"`, or `model_report =
+    "initialize"`). Codex's list comes from its plan's usage read instead, so a computer's row naming one for any other
+    runtime is not read."""
+    caps = manifests.caps(runtime)
+    return caps.get("model_list") == "command" or caps.get("model_report") == "initialize"
 
 
 def reports(c: Any) -> dict[str, dict[str, Row]]:
@@ -112,8 +122,9 @@ def _drivable(efforts: Any) -> tuple[str, ...]:
     return tuple(e for e in efforts or () if e not in UNDRIVABLE_EFFORTS)
 
 
-def _with_added(out: list[Row], known: set[str], reported: dict[str, dict[str, Row]]) -> list[Row]:
-    """`out` with a row for each reported model the table has none for, after its runtime's own rows."""
+def _with_added(out: list[Row], known: set[str], reported: dict[str, dict[str, Row]], offer: bool) -> list[Row]:
+    """`out` with a row for each reported model the table has none for, after its runtime's own rows. A `legacy` one is
+    left out of what is offered (`offer`) and is `deprecated` in what is accepted."""
     for runtime, listed in reported.items():
         provider = providers.runtime_provider(runtime)
         if not provider:
@@ -123,21 +134,21 @@ def _with_added(out: list[Row], known: set[str], reported: dict[str, dict[str, R
             # An id the table or the Gateway's lineup already gives another runtime is never a second row.
             if slug in known or providers.MODEL_BY_ID.exact(slug) is not None or not _offered_on(runtime, slug):
                 continue
+            if offer and plan.get("legacy"):
+                continue
             takes = _drivable(plan["efforts"])
             if plan["efforts"] and not takes:
                 continue
-            added.append(
-                attach_harnesses(
-                    {
-                        "id": slug,
-                        "label": _label(slug, plan["display_name"]),
-                        "runtime": runtime,
-                        "provider": provider,
-                        "efforts": list(takes),
-                        "default_effort": _default(plan["default_effort"], takes=takes),
-                    }
-                )
-            )
+            # A harness that names no default (Claude Code) runs the model at high where it can.
+            row = {
+                "id": slug,
+                "label": _label(slug, plan["display_name"]),
+                "runtime": runtime,
+                "provider": provider,
+                "efforts": list(takes),
+                "default_effort": _default(plan["default_effort"], "high", takes=takes),
+            }
+            added.append(attach_harnesses({**row, "deprecated": True} if plan.get("legacy") else row))
         # After the runtime's own rows, so a picker lists a provider's models together.
         at = max((i + 1 for i, row in enumerate(out) if row.get("runtime") == runtime), default=len(out))
         out[at:at] = added
@@ -155,6 +166,8 @@ def merge(rows: Any, reported: dict[str, dict[str, Row]]) -> list[Row]:
             out.append(row)
             continue
         plan = listed.get(row["id"])
+        if plan and plan.get("legacy"):
+            plan = None
         named = _drivable(plan["efforts"]) if plan else ()
         # A harness that lists the model with no effort says nothing about them: the table's stand.
         takes = named if plan and plan["efforts"] else tuple(row.get("efforts") or ())
@@ -163,7 +176,7 @@ def merge(rows: Any, reported: dict[str, dict[str, Row]]) -> list[Row]:
             continue
         default = _default(plan["default_effort"], row.get("default_effort"), takes=takes)
         out.append({**row, "efforts": list(takes), "default_effort": default})
-    return _with_added(out, known, reported)
+    return _with_added(out, known, reported, offer=True)
 
 
 def widen(rows: Any, reported: dict[str, dict[str, Row]]) -> list[Row]:
@@ -177,7 +190,7 @@ def widen(rows: Any, reported: dict[str, dict[str, Row]]) -> list[Row]:
         own = tuple(row.get("efforts") or ())
         more = [e for e in _drivable(plan["efforts"]) if e not in own] if plan else []
         out.append({**row, "efforts": [*own, *more]} if more else row)
-    return _with_added(out, known, reported)
+    return _with_added(out, known, reported, offer=False)
 
 
 class Catalog:

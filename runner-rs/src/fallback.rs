@@ -517,6 +517,15 @@ pub fn server_takes_listed_models() -> bool {
     SERVER_LISTED_MODELS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// Whether the server takes a listed model's `legacy` (`readiness_listed_legacy`): one that takes `listed_models` but not
+/// this refuses it.
+static SERVER_LISTED_LEGACY: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+pub fn server_takes_listed_legacy() -> bool {
+    SERVER_LISTED_LEGACY.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 static SERVER_RELATIONSHIP_LANES: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
@@ -574,6 +583,10 @@ pub fn remember(config: &Value) {
     );
     SERVER_LISTED_MODELS.store(
         config["readiness_listed_models"] == true,
+        std::sync::atomic::Ordering::Relaxed,
+    );
+    SERVER_LISTED_LEGACY.store(
+        config["readiness_listed_legacy"] == true,
         std::sync::atomic::Ordering::Relaxed,
     );
     let rows = config["fallback_models"]

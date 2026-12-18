@@ -54,6 +54,7 @@ use super::{
 use crate::keeper::{Held, Inputs, Keeper, Session};
 use crate::util::{iso, log, py_dumps, text_of};
 
+pub mod listed;
 mod process;
 pub(crate) use process::{ends_turn, ClaudeProcess, TurnUsage};
 

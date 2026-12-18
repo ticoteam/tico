@@ -2566,6 +2566,28 @@ pub fn listed_models(runtime: &str, text: &str) -> Vec<Value> {
     }
 }
 
+/// `model_report = "initialize"`: the models the CLI at `exe` offers `login` ("" is the computer's own) at `version`,
+/// as `listed_models` rows (backend/harness_models.py), asked at most hourly. Empty when it lists none.
+pub async fn reported_models(
+    runtime: &str,
+    exe: &std::path::Path,
+    login: &str,
+    version: &str,
+    env: Option<&crate::env::Env>,
+) -> Vec<Value> {
+    match runtime {
+        "claude" => claude::listed::listed(exe, login, version, env).await,
+        _ => vec![],
+    }
+}
+
+/// A login that signed out: the models it reported go with it.
+pub fn forget_reported_models(runtime: &str, login: &str) {
+    if runtime == "claude" {
+        claude::listed::forget(login);
+    }
+}
+
 /// Whether a host's stored token has expired (`serial_cold_start`), so the first turn refreshes it.
 pub fn token_cold(runtime: &str, profile: Option<&crate::profiles::Profile>) -> bool {
     match runtime {

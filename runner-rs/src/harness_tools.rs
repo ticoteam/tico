@@ -155,6 +155,9 @@ pub struct Capabilities {
     /// "" | host | command
     pub model_list: String,
     pub model_list_args: Vec<String>,
+    /// "" | initialize: the runner reads the account's models from the CLI's stream-json `initialize` answer and
+    /// reports them as readiness `listed_models` (hosts::claude::listed).
+    pub model_report: String,
     pub readiness: bool,
     pub repo_permission_lint: bool,
     pub repo_commands: bool,
@@ -193,6 +196,7 @@ impl Default for Capabilities {
             resume_command: String::new(),
             model_list: String::new(),
             model_list_args: vec![],
+            model_report: String::new(),
             readiness: true,
             repo_permission_lint: false,
             repo_commands: false,
@@ -762,6 +766,7 @@ fn parse_capabilities(raw: Option<&toml::Value>, at: &str) -> Result<Capabilitie
             "resume_command" => c.resume_command = text(k, v)?,
             "model_list" => c.model_list = choice(k, v, &["host", "command"])?,
             "model_list_args" => c.model_list_args = list(k, v)?,
+            "model_report" => c.model_report = choice(k, v, &["initialize"])?,
             "readiness" => c.readiness = flag(k, v)?,
             "repo_permission_lint" => c.repo_permission_lint = flag(k, v)?,
             "repo_commands" => c.repo_commands = flag(k, v)?,

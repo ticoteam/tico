@@ -76,6 +76,9 @@ persistent_session = true
 voice_session = true
 resume_command = "claude --resume"
 model_list = "host"
+# The account's models, efforts and names, from the stream-json `initialize` answer (no message, so no model turn):
+# readiness `listed_models` (hosts/claude/listed.rs, backend/harness_models.py).
+model_report = "initialize"
 repo_permission_lint = true
 repo_commands = true
 # Every skill the model uses is a Skill tool call the runner reports with its name; Codex reports only the skills its
