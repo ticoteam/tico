@@ -92,6 +92,7 @@ from .store import H, Problem
 from . import sources as SRC
 from .entities import rules as DR
 from .api_contract import api_v2
+from .api_answers.rules import RuleHolds
 from . import api_routing
 from .deps import Injected
 from .models import Contract, Text
@@ -3411,7 +3412,7 @@ def rules_stats(request: Request, deps: Injected):
         "Rules",
         "listRuleHolds",
         "The held writes the caller may read, as summaries, a page at a time: a review task's holds (task), a conversation's held writes (thread), or every held write the caller may read",
-        "RuleHolds",
+        RuleHolds,
     ),
 )
 def rule_holds(

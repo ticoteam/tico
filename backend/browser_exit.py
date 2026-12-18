@@ -30,6 +30,7 @@ from . import api_routing, model_subscriptions, plan_exits
 from . import models as M
 from .store import H, Problem
 from .api_contract import api_v2
+from .api_answers.bots import BotBrowserExitView
 from .deps import Injected
 
 if TYPE_CHECKING:
@@ -489,7 +490,7 @@ def _choices(c, bot):
         "Bots",
         "getBotBrowserExit",
         "The computer the bot's browser reaches the web through (null: its own) and the ones it may pick",
-        "BotBrowserExitView",
+        BotBrowserExitView,
     ),
 )
 def bot_browser_exit(request: Request, bot: str, deps: Injected):
@@ -513,7 +514,7 @@ def bot_browser_exit(request: Request, bot: str, deps: Injected):
         "Bots",
         "setBotBrowserExit",
         "Browse through a computer that shares its internet with this bot, or null for its own",
-        "BotBrowserExitView",
+        BotBrowserExitView,
     ),
 )
 def set_bot_browser_exit(request: Request, bot: str, body: M.BotBrowserExit, deps: Injected):

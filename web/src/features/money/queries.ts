@@ -56,6 +56,8 @@ export type Pnl = FinancePnl;
 export type PnlRow = FinancePnl['rows'][number];
 export type PnlCol = FinancePnl['columns'][number];
 export type DocRow = FinanceBills['bills'][number];
+/** What a bill's or invoice's dialogs read: a list row or the whole document, which lists its attachments where a row counts them. */
+export type DocFacts = Omit<DocRow, 'attachments'>;
 export type Card = FinanceCards['cards'][number];
 export type Tx = FinanceTransactions['rows'][number];
 

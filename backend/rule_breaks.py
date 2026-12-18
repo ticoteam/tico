@@ -41,6 +41,7 @@ from pydantic import Field
 
 from . import api_routing
 from .api_contract import api_v2
+from .api_answers.rules import RuleBreaks
 from .deps import Injected
 from .models import Contract
 from .store import H as hubdb, Problem
@@ -405,7 +406,7 @@ router = api_routing.router()
         "Rules",
         "listRuleBreaks",
         "A Warn rule's breaks of the last 30 days, newest first, each with its answer, and their tally",
-        "RuleBreaks",
+        RuleBreaks,
     ),
 )
 def rule_breaks(request: Request, rule_id: str, deps: Injected) -> Row:

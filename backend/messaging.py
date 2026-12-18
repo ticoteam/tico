@@ -15,6 +15,7 @@ from fastapi import Request
 from . import api_routing
 from . import outbound_slack as OS
 from .api_contract import api_v2, error
+from .api_answers.bots import SlackPass, SlackThread
 from . import channel_hooks
 from .outbound_slack import permalink
 from .deps import Injected
@@ -403,7 +404,7 @@ def messaging_bot(request: Request, deps: Injected, bot: str, source: str = ""):
         "Bots",
         "getBotSlackThread",
         "The owner only: one Slack thread in a channel the agent reads, oldest first, up to 100 messages",
-        "SlackThread",
+        SlackThread,
         parameters={"channel": "The Slack channel id", "thread_ts": "The thread's first message ts"},
         responses={
             "403": error("forbidden: not the owner, or the agent does not read this channel"),
@@ -448,7 +449,7 @@ def messaging_slack_thread(request: Request, deps: Injected, bot: str, channel: 
         "Bots",
         "getBotSlackPass",
         "The owner only: a Slack pass the agent was given before it read channels through its threads, kept read-only",
-        "SlackPass",
+        SlackPass,
         responses={
             "403": error("forbidden: not the owner"),
             "404": error("not_found: no such agent, or no such pass"),

@@ -16,6 +16,7 @@ from backend.views import human_only
 from backend.api_contract import api_v2
 from backend.api_answers.tasks import TaskMeetings
 from backend.deps import Injected
+from ....api_answers.meetings import MeetingTaskLinkBatch, MeetingTaskLinks, MeetingTaskRemoved
 
 PAGE_BYTES = 64 * 1024
 
@@ -186,7 +187,7 @@ router = api_routing.router()
         "Meetings",
         "listMeetingTasks",
         "Readable tasks linked to a shared meeting; limit 20 by default, at most 50, cursor and 64 KB cap",
-        "MeetingTaskLinks",
+        MeetingTaskLinks,
     ),
 )
 def listing(request: Request, rid: str, deps: Injected, limit: int = Query(20, ge=1, le=50), cursor: str | None = None):
@@ -204,7 +205,7 @@ def listing(request: Request, rid: str, deps: Injected, limit: int = Query(20, g
         "Meetings",
         "linkMeetingTasks",
         "Link up to 20 readable tasks; sent is only for their requester. Results match input order; 404 skips an unavailable task without its data",
-        "MeetingTaskLinkBatch",
+        MeetingTaskLinkBatch,
     ),
 )
 def link(request: Request, rid: str, body: Link, deps: Injected):
@@ -261,7 +262,7 @@ def link(request: Request, rid: str, body: Link, deps: Injected):
         "Meetings",
         "removeMeetingTask",
         "Remove a link as its creator, meeting owner, task owner or requester, or org owner",
-        "MeetingTaskRemoved",
+        MeetingTaskRemoved,
     ),
 )
 def unlink(request: Request, rid: str, tid: str, deps: Injected):

@@ -25,6 +25,7 @@ from . import api_routing
 from . import page_links as _page_links
 from . import task_privacy as _privacy
 from .api_contract import api_v2
+from .api_answers.files import FileMetadata, FileTags
 from .deps import Injected
 from .models import Contract
 from .store import H as _H
@@ -261,7 +262,7 @@ router = api_routing.router()
         "Files",
         "tagFile",
         "Attach or remove the company's existing tags on a file (anyone who may write the file)",
-        "FileTags",
+        FileTags,
     ),
 )
 def tag(request: Request, fid: str, body: FileTagChange, deps: Injected) -> Any:
@@ -280,7 +281,7 @@ def tag(request: Request, fid: str, body: FileTagChange, deps: Injected) -> Any:
 
 @router.get(
     "/api/v2/files/{fid}/metadata",
-    **api_v2("Files", "getFileMetadata", "A file's metadata: one JSON object of a team's own fields", "FileMetadata"),
+    **api_v2("Files", "getFileMetadata", "A file's metadata: one JSON object of a team's own fields", FileMetadata),
 )
 def metadata(request: Request, fid: str, deps: Injected) -> Any:
     return _read(deps.store, deps.auth, request.state.identity, fid)
@@ -292,7 +293,7 @@ def metadata(request: Request, fid: str, deps: Injected) -> Any:
         "Files",
         "editFileMetadata",
         "Set or remove keys of a file's metadata (anyone who may write the file); null removes a key; at most 16 KB",
-        "FileMetadata",
+        FileMetadata,
     ),
 )
 def edit_metadata(request: Request, fid: str, body: FileMetaChange, deps: Injected) -> Any:

@@ -23,6 +23,7 @@ from .docs import Docs, LinkCreate, LinkEdit, add_link
 from .models import Empty
 from .store import H, Problem, encode
 from .api_contract import api_v2
+from .api_answers.docs import DocSourceList, DocSourceResult, ExternalDocResult, SourceDocumentList
 
 log = logging.getLogger('tico.doc_sources')
 INTERVAL = 6 * 3600
@@ -795,7 +796,7 @@ router = api_routing.router()
 
 @router.get(
     '/api/v2/doc-sources',
-    **api_v2("Docs", "listDocSources", "External sources and indexing state; limit/cursor page", "DocSourceList"),
+    **api_v2("Docs", "listDocSources", "External sources and indexing state; limit/cursor page", DocSourceList),
 )
 def list_sources(
     request: Request, limit: int = Query(default=100, ge=1, le=500), cursor: str = Query(default='', max_length=100)
@@ -810,7 +811,7 @@ def list_sources(
         "Docs",
         "addDocSource",
         "Save a URL and queue public GitHub indexing; duplicate URLs open the existing source",
-        "DocSourceResult",
+        DocSourceResult,
     ),
 )
 def add_source(request: Request, body: SourceCreate, deps: Injected):
@@ -854,7 +855,7 @@ def edit_source(request: Request, source_id: str, body: SourceEdit, deps: Inject
 
 @router.post(
     '/api/v2/doc-sources/{source_id}/refresh',
-    **api_v2("Docs", "refreshDocSource", "Queue one coalesced refresh without waiting for GitHub", "DocSourceResult"),
+    **api_v2("Docs", "refreshDocSource", "Queue one coalesced refresh without waiting for GitHub", DocSourceResult),
 )
 def refresh_source(request: Request, source_id: str, body: Empty, deps: Injected):
     mutate = deps.mutate
@@ -876,7 +877,7 @@ def refresh_source(request: Request, source_id: str, body: Empty, deps: Injected
 
 @router.get(
     '/api/v2/doc-sources/{source_id}/documents',
-    **api_v2("Docs", "listSourceDocuments", "Included file metadata, limit/cursor page", "SourceDocumentList"),
+    **api_v2("Docs", "listSourceDocuments", "Included file metadata, limit/cursor page", SourceDocumentList),
 )
 def source_documents(
     request: Request,
@@ -894,7 +895,7 @@ def source_documents(
         "Docs",
         "getExternalDoc",
         "Untrusted external text and provenance; optional observed revision",
-        "ExternalDocResult",
+        ExternalDocResult,
     ),
 )
 def external_doc(request: Request, document_id: str, revision: str = Query(default='', max_length=64)):

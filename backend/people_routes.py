@@ -28,6 +28,7 @@ from . import views
 from . import api_routing
 from .api_contract import api_v2, error
 from .api_answers.conversations import ConversationList, MessagePage
+from .api_answers.bots import ModelChoices
 from .auth import not_in_person
 from .deps import Injected
 
@@ -382,7 +383,7 @@ def bot_goals(request: Request, bot: str, body: M.BotGoals, deps: Injected):
     return deps.mutate(request, body, work)
 
 
-@router.get("/api/v2/models", **api_v2("Bots", "listModels", "Models a bot can be set to", "ModelChoices"))
+@router.get("/api/v2/models", **api_v2("Bots", "listModels", "Models a bot can be set to", ModelChoices))
 def models(request: Request, deps: Injected):
     deps.auth.domain(request.state.identity)
     with deps.store.read() as c:

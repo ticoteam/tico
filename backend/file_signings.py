@@ -27,6 +27,7 @@ from pydantic import Field
 from . import api_routing
 from . import models as M
 from .api_contract import api_v2, error
+from .api_answers.files import FileSigningResult, FileSignings, MySignature
 from .deps import Injected
 from .store import H as _H
 from .store import Problem
@@ -166,7 +167,7 @@ router = api_routing.router()
 
 @router.get(
     "/api/v2/me/signature",
-    **api_v2("Files", "getMySignature", "The caller's saved signature, or null", "MySignature"),
+    **api_v2("Files", "getMySignature", "The caller's saved signature, or null", MySignature),
 )
 def get_signature(request: Request, deps: Injected):
     who = request.state.identity
@@ -180,7 +181,7 @@ def get_signature(request: Request, deps: Injected):
 
 @router.put(
     "/api/v2/me/signature",
-    **api_v2("Files", "saveMySignature", "Save or replace the caller's signature (a PNG data URL)", "MySignature"),
+    **api_v2("Files", "saveMySignature", "Save or replace the caller's signature (a PNG data URL)", MySignature),
 )
 def save_signature(request: Request, body: SignatureBody, deps: Injected):
     who = request.state.identity
@@ -201,7 +202,7 @@ def save_signature(request: Request, body: SignatureBody, deps: Injected):
 
 @router.delete(
     "/api/v2/me/signature",
-    **api_v2("Files", "deleteMySignature", "Remove the caller's saved signature", "MySignature"),
+    **api_v2("Files", "deleteMySignature", "Remove the caller's saved signature", MySignature),
 )
 def delete_signature(request: Request, deps: Injected):
     who = request.state.identity
@@ -221,7 +222,7 @@ def delete_signature(request: Request, deps: Injected):
         "listFileSignings",
         "Who signed which version of a file in Tico, newest first: the version signed and the one it made, each "
         "one's SHA-256, what was added on which page, and when (a person also reads the address and browser)",
-        "FileSignings",
+        FileSignings,
         responses={"404": error("not_found: no such file, or one the caller may not see")},
     ),
 )
@@ -264,7 +265,7 @@ sign_body = {
         "Files",
         "signFile",
         "Sign a task's PDF: the signed bytes become the file's next version, with a record of the signing",
-        "FileSigningResult",
+        FileSigningResult,
         request_body=sign_body,
         responses={
             "403": error("person_only: a bot, a service, support or the Assistant; or no write on the task"),

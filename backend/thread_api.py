@@ -20,6 +20,31 @@ from .store import encode
 from . import live_routes, updates_routes
 from .api_contract import ASK_REFUSED
 from .api_answers.conversations import ChatResult, Message, ThreadMessagePreview
+from .api_answers.rules import HeldWrite
+from .api_answers.threads import (
+    ThreadBotStatus,
+    ThreadBrowse,
+    ThreadCatchUp,
+    ThreadCatchUpCount,
+    ThreadDeleted,
+    ThreadEarlier,
+    ThreadFollow,
+    ThreadMatch,
+    ThreadMemberChange,
+    ThreadMembers,
+    ThreadMessage,
+    ThreadMessageDeleted,
+    ThreadRail,
+    ThreadReach,
+    ThreadReactions,
+    ThreadRead,
+    ThreadReadAll,
+    ThreadSearch,
+    ThreadSidebar,
+    ThreadTimeline,
+    ThreadUploaded,
+    ThreadView,
+)
 import asyncio
 import json
 from collections.abc import Callable
@@ -45,7 +70,7 @@ from . import (
     threads,
 )
 from .store import H, Problem, reject_probe
-from .api_contract import api_v2, error, ref
+from .api_contract import api_v2, error
 from . import api_routing
 from .deps import Injected, of as deps_of
 from .media import THREAD_MESSAGE_UPLOAD, upload_contract
@@ -763,7 +788,7 @@ router = api_routing.router()
         "Threads",
         "listThreads",
         "The viewer's sidebar, threads and DMs they may read: needs attention, then unread, then recent, one page (`cursor`); a task's thread is listed only while it has unread for the viewer; a root's row sums its sub-threads for the viewer; with `with=<actor>`, only the threads that teammate is a member of",
-        "ThreadSidebar",
+        ThreadSidebar,
     ),
 )
 def sidebar(
@@ -792,7 +817,7 @@ def sidebar(
         "Threads",
         "searchThreads",
         "Messages whose text matches every word of `q`, newest first, only in threads and messages the viewer may read",
-        "ThreadSearch",
+        ThreadSearch,
     ),
 )
 def search(request: Request, deps: Injected, q: str = "", before: str | None = None, limit: int | None = None):
@@ -810,7 +835,7 @@ def search(request: Request, deps: Injected, q: str = "", before: str | None = N
         "Threads",
         "listThreadRail",
         "The threads the viewer is in, by title: `pinned` (at most 200 a page) and `threads`, each going on through `next_cursor` until both are done; `catch_up`, `catch_up_ids`, `unread` (each chat Catch up counts that the rail does not list) and `dms` on the first page. Company, team and members threads and group DMs; never a 1:1 DM, a Home, a task's thread or a meeting",
-        "ThreadRail",
+        ThreadRail,
     ),
 )
 def rail(request: Request, deps: Injected, cursor: str | None = None, limit: int | None = None):
@@ -831,7 +856,7 @@ def rail(request: Request, deps: Injected, cursor: str | None = None, limit: int
         "Threads",
         "browseThreads",
         "Company and team threads the viewer may read and is not in, newest activity first; `q` matches the title. Following one puts it in the rail",
-        "ThreadBrowse",
+        ThreadBrowse,
     ),
 )
 def browse(request: Request, deps: Injected, q: str | None = None, cursor: str | None = None, limit: int | None = None):
@@ -848,7 +873,7 @@ def browse(request: Request, deps: Injected, q: str | None = None, cursor: str |
         "Threads",
         "matchThreads",
         "New message: the open threads the viewer may read whose members, the viewer left out, are exactly the `actor` teammates (human:<id>, bot:<slug>, group:<id>), newest activity first, at most 5; `dm` is the viewer's open DM with the one person or bot named, or null",
-        "ThreadMatch",
+        ThreadMatch,
     ),
 )
 def match(request: Request, deps: Injected, actor: Annotated[list[str], Query()] = []):  # noqa: B006 (FastAPI reads the default)
@@ -866,7 +891,7 @@ def match(request: Request, deps: Injected, actor: Annotated[list[str], Query()]
         "Threads",
         "listArchivedThreads",
         "The threads the viewer archived and may still manage, newest first: Browse threads' Archived view. Unarchive is PATCH with `archived` false. A deleted thread is not listed",
-        "ThreadBrowse",
+        ThreadBrowse,
     ),
 )
 def archived(request: Request, deps: Injected, cursor: str | None = None, limit: int | None = None):
@@ -883,7 +908,7 @@ def archived(request: Request, deps: Injected, cursor: str | None = None, limit:
         "Threads",
         "listThreadCatchUp",
         "Each thread with something new for the viewer and each open Needs attention item, mentions and asks first, then newest activity, with its new messages in tree order (20 at most, within the page's byte budget, each text cut at 4,000 characters with `clipped`; `more` counts the rest); `count` is the badge",
-        "ThreadCatchUp",
+        ThreadCatchUp,
     ),
 )
 def catch_up(request: Request, deps: Injected, cursor: str | None = None, limit: int | None = None):
@@ -903,7 +928,7 @@ def catch_up(request: Request, deps: Injected, cursor: str | None = None, limit:
         "Threads",
         "countThreadCatchUp",
         "Catch up's badge alone: `count`, how many items GET /api/v2/threads/catch-up lists (at most 99), `ids`, their roots, in its order, `mentions`, the ones that mention the viewer, in the same order, each with its `audience`, `kind`, `task_id` and, for a 1:1 DM, `with` (the other member's actor), and `dms`, the viewer's followed DMs whose first other member is a person and that have something unread for them (muted too), each with that member as `with`; no thread views, cards or shown messages",
-        "ThreadCatchUpCount",
+        ThreadCatchUpCount,
     ),
 )
 def catch_up_count(request: Request, deps: Injected):
@@ -926,7 +951,7 @@ def catch_up_count(request: Request, deps: Injected):
         "Threads",
         "getThreadHome",
         "A teammate's Home (`actor` in the path: bot:<slug>, human:<id> or group:<id>), made on first use; needs Read on that teammate, else the same 404 whether or not they exist",
-        "ThreadView",
+        ThreadView,
     ),
 )
 def home_thread(request: Request, deps: Injected, actor: str):
@@ -957,7 +982,7 @@ def home_thread(request: Request, deps: Injected, actor: str):
         "Threads",
         "openThreadDm",
         "My DM with `with`: the open one with exactly those two, or a new one; needs Write on them (the reply-back rule applies). `create=false` makes nothing and answers 404 `no_dm` when there is none yet",
-        "ThreadView",
+        ThreadView,
     ),
 )
 def dm_thread(
@@ -983,7 +1008,7 @@ def dm_thread(
         "Threads",
         "getThread",
         "A thread as the viewer sees it: its unread count, read mark, what they may do and its first page of members",
-        "ThreadView",
+        ThreadView,
     ),
 )
 def get_thread(request: Request, deps: Injected, thread_id: str):
@@ -1001,7 +1026,7 @@ def get_thread(request: Request, deps: Injected, thread_id: str):
         "Threads",
         "getThreadTimeline",
         "The thread in tree order, a page of its own messages at a time (`cursor` is the seq from next_cursor), each followed by its sub-thread's messages; a long branch has a `collapsed` row with the cursor that reads the rest. With `flat=1`: the thread and every open sub-thread under it the viewer reads, in time order, all at depth 0, paged the same way, with `read_marks`. Each message has `reply_to` and `routed`; the first page has `bot_status`. On a task's thread, `session=<agent>` pages only that agent's session (its stamped messages and those that @mention it) and `comments=true` only the comments (unstamped messages and the stamped answers to them)",
-        "ThreadTimeline",
+        ThreadTimeline,
     ),
 )
 def timeline(
@@ -1049,7 +1074,7 @@ def timeline(
         "Threads",
         "getThreadBotStatus",
         "The bots the thread's root waits on, at most 5, oldest wait first: one row per person's message that woke a bot, `up_next` (finishing other work first), `cant_reply` (what stops it, and `fix`), `working` (its current step), or how it ended (`replied`, `no_reply`, `stopped`), with the read's `version`",
-        "ThreadBotStatus",
+        ThreadBotStatus,
     ),
 )
 def bot_status(request: Request, deps: Injected, thread_id: str):
@@ -1074,7 +1099,7 @@ def bot_status(request: Request, deps: Injected, thread_id: str):
         "Threads",
         "getThreadReach",
         "Who a message would reach, each with its mode, given `text` (its @mentions), `delivery` (steer when none), `defer_for` and `in_reply_to`; `outside` lists @mentions it would not reach, `adds_reader` a private task's new reader. Writes nothing",
-        "ThreadReach",
+        ThreadReach,
     ),
 )
 def reach_preview(
@@ -1098,7 +1123,7 @@ def reach_preview(
 
 @router.get(
     "/api/v2/threads/{thread_id}/members",
-    **api_v2("Threads", "listThreadMembers", "Who a thread is for, a page at a time", "ThreadMembers"),
+    **api_v2("Threads", "listThreadMembers", "Who a thread is for, a page at a time", ThreadMembers),
 )
 def members(request: Request, deps: Injected, thread_id: str, cursor: str | None = None, limit: int | None = None):
     with deps.store.read() as c:
@@ -1113,7 +1138,7 @@ def members(request: Request, deps: Injected, thread_id: str, cursor: str | None
         "Threads",
         "createThread",
         "Start a thread (audience members unless asked otherwise); with `parent_message_id` it is a sub-thread; with `body` its first message is posted too; `pin_for_members` pins it for its starter and every person added. Only a DM with one teammate may have no title (422 `name_required` otherwise)",
-        "ThreadView",
+        ThreadView,
     ),
 )
 def create_thread(request: Request, deps: Injected, body: ThreadCreate):
@@ -1203,7 +1228,7 @@ def create_thread(request: Request, deps: Injected, body: ThreadCreate):
         "Threads",
         "deleteThread",
         "Delete a thread the viewer manages, when every message in it is deleted and no one else is in it; it leaves every list and reads as not found. Otherwise 409 `not_deletable` with the reason, and nothing is removed",
-        "ThreadDeleted",
+        ThreadDeleted,
     ),
 )
 def delete_thread(request: Request, deps: Injected, thread_id: str):
@@ -1219,7 +1244,7 @@ def delete_thread(request: Request, deps: Injected, thread_id: str):
         "Threads",
         "updateThread",
         "Rename, archive or unarchive a thread, change who it is for, set how many days a root keeps its messages (`retention_days`, null for good), or pin a root for everyone (`pinned_for_everyone`; never a 1:1 DM, a Home, a task's or a meeting's thread); its managers only",
-        "ThreadView",
+        ThreadView,
     ),
 )
 def patch_thread(request: Request, deps: Injected, thread_id: str, body: ThreadPatch):
@@ -1246,10 +1271,7 @@ def patch_thread(request: Request, deps: Injected, thread_id: str, body: ThreadP
         "Threads",
         "postThreadMessage",
         "Post a message in a thread, or in a sub-thread with `parent_message_id`; it passes the org rules first. `in_reply_to` answers a message of the same root's open subtree the poster reads (422 `reply_target_invalid` otherwise): the post stays in this thread, quoting it, and a bot replied to is woken. A message a company rule holds is not posted, and answers `held`",
-        {
-            "description": "OK",
-            "content": {"application/json": {"schema": {"anyOf": [ref("ThreadMessage"), ref("HeldWrite")]}}},
-        },
+        ThreadMessage | HeldWrite,
     ),
 )
 def post_message(request: Request, deps: Injected, thread_id: str, body: ThreadPost):
@@ -1343,7 +1365,7 @@ def preview_thread_message(request: Request, deps: Injected, thread_id: str, bod
         "Threads",
         "editMessage",
         "Edit one's own message in a thread; the search index and the timeline follow",
-        "ThreadMessage",
+        ThreadMessage,
     ),
 )
 def edit_message(request: Request, deps: Injected, message_id: str, body: MessagePatch):
@@ -1405,7 +1427,7 @@ def edit_message(request: Request, deps: Injected, message_id: str, body: Messag
 
 @router.delete(
     "/api/v2/messages/{message_id}",
-    **api_v2("Threads", "deleteMessage", "Delete one's own message in a thread", "ThreadMessageDeleted"),
+    **api_v2("Threads", "deleteMessage", "Delete one's own message in a thread", ThreadMessageDeleted),
 )
 def delete_message(request: Request, deps: Injected, message_id: str):
     who = request.state.identity
@@ -1433,7 +1455,7 @@ def _audit_assistant_thread_read(c, who, thread_id, action, result):
         "Threads",
         "markThreadRead",
         "Read up to `seq` in the thread; the highest mark wins, so a device that is ahead keeps its place",
-        "ThreadRead",
+        ThreadRead,
     ),
 )
 def read(request: Request, deps: Injected, thread_id: str, body: ReadMark):
@@ -1453,7 +1475,7 @@ def read(request: Request, deps: Injected, thread_id: str, body: ReadMark):
         "Threads",
         "markThreadAndSubthreadsRead",
         "Read up to now in the thread and every sub-thread under it",
-        "ThreadReadAll",
+        ThreadReadAll,
     ),
 )
 def read_all(request: Request, deps: Injected, thread_id: str, body: ReadAll | None = None):
@@ -1474,7 +1496,7 @@ def read_all(request: Request, deps: Injected, thread_id: str, body: ReadAll | N
         "Threads",
         "addThreadMember",
         "Add a member to a thread (its managers); the new member reads up to now, so the backfill is not unread",
-        "ThreadMemberChange",
+        ThreadMemberChange,
     ),
 )
 def add_member(request: Request, deps: Injected, thread_id: str, body: MemberAdd):
@@ -1489,7 +1511,7 @@ def add_member(request: Request, deps: Injected, thread_id: str, body: MemberAdd
 
 @router.delete(
     "/api/v2/threads/{thread_id}/members/{actor:path}",
-    **api_v2("Threads", "removeThreadMember", "Remove a member from a thread (its managers)", "ThreadMemberChange"),
+    **api_v2("Threads", "removeThreadMember", "Remove a member from a thread (its managers)", ThreadMemberChange),
 )
 def remove_member(request: Request, deps: Injected, thread_id: str, actor: str):
     who = request.state.identity
@@ -1507,7 +1529,7 @@ def remove_member(request: Request, deps: Injected, thread_id: str, actor: str):
         "Threads",
         "followThread",
         "Follow a thread so its messages reach the viewer (`notify`: live or digest)",
-        "ThreadFollow",
+        ThreadFollow,
     ),
 )
 def follow(request: Request, deps: Injected, thread_id: str, body: Follow):
@@ -1523,7 +1545,7 @@ def follow(request: Request, deps: Injected, thread_id: str, body: Follow):
         "Threads",
         "pinThread",
         "Pin a root thread for me; reading it is enough (404 otherwise, 422 for a sub-thread)",
-        "ThreadView",
+        ThreadView,
     ),
 )
 def pin(request: Request, deps: Injected, thread_id: str):
@@ -1538,7 +1560,7 @@ def pin(request: Request, deps: Injected, thread_id: str):
         "Threads",
         "unpinThread",
         "Unpin a root thread for me, a pin for everyone included (for me alone)",
-        "ThreadView",
+        ThreadView,
     ),
 )
 def unpin(request: Request, deps: Injected, thread_id: str):
@@ -1549,7 +1571,7 @@ def unpin(request: Request, deps: Injected, thread_id: str):
 
 @router.delete(
     "/api/v2/threads/{thread_id}/follow",
-    **api_v2("Threads", "unfollowThread", "Stop following a thread", "ThreadFollow"),
+    **api_v2("Threads", "unfollowThread", "Stop following a thread", ThreadFollow),
 )
 def unfollow(request: Request, deps: Injected, thread_id: str):
     who = request.state.identity
@@ -1562,7 +1584,7 @@ def unfollow(request: Request, deps: Injected, thread_id: str):
         "Threads",
         "createThreadDm",
         "A DM with these teammates (`members`), the open one or a new one, with an optional first message (`body`); needs Write on each of them, and a bot's or person's first message passes the org rules. A new one with two or more others needs a `title` (422 `name_required`)",
-        "ThreadView",
+        ThreadView,
     ),
 )
 def dm_group(request: Request, deps: Injected, body: DmCreate):
@@ -1621,7 +1643,7 @@ def dm_group(request: Request, deps: Injected, body: DmCreate):
         "Threads",
         "reactToMessage",
         "Add my reaction to a message I read (the same emoji twice is one); answers the message's reactions",
-        "ThreadReactions",
+        ThreadReactions,
     ),
 )
 def react(request: Request, deps: Injected, message_id: str, emoji: str):
@@ -1638,7 +1660,7 @@ def react(request: Request, deps: Injected, message_id: str, emoji: str):
         "Threads",
         "unreactToMessage",
         "Remove my reaction from a message (a no-op without one); answers the message's reactions",
-        "ThreadReactions",
+        ThreadReactions,
     ),
 )
 def unreact(request: Request, deps: Injected, message_id: str, emoji: str):
@@ -1655,7 +1677,7 @@ def unreact(request: Request, deps: Injected, message_id: str, emoji: str):
         "Threads",
         "openEarlierMessages",
         "A manager of a bot opens its Home's earlier shared-room messages to the Home's readers; a bot's Home only (422 otherwise), managers only (403)",
-        "ThreadEarlier",
+        ThreadEarlier,
     ),
 )
 def open_earlier(request: Request, deps: Injected, thread_id: str):
@@ -1680,7 +1702,7 @@ def open_earlier(request: Request, deps: Injected, thread_id: str):
         "Threads",
         "uploadThreadMessage",
         "A person's or a bot's message with files in a thread (multipart: text, titles and the files, `attachments` and `in_reply_to` as a post takes them); each file is linked to the message, under the chat upload limit",
-        "ThreadUploaded",
+        ThreadUploaded,
         openapi_extra=upload_contract(ThreadUpload),
     ),
 )

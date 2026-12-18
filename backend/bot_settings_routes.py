@@ -27,6 +27,8 @@ from .providers import MODEL_BY_ID
 from .readiness import absolute as absolute_link, can_run
 from .store import H, Problem
 from .api_contract import api_v2, error
+from .api_answers.bots import BotPauseState, BotTaskModelSaved
+from .api_answers.model_subscriptions import AgentSubscriptionList
 from .deps import Injected
 
 if TYPE_CHECKING:
@@ -173,7 +175,7 @@ def _payer_bot(auth: "Auth", c, who, bot):
         "Model subscriptions",
         "getBotSubscriptions",
         "An agent's Paid by per AI tool",
-        "AgentSubscriptionList",
+        AgentSubscriptionList,
         responses={"403": error("This person cannot read Paid by"), "404": error("Agent not found")},
     ),
 )
@@ -197,7 +199,7 @@ def get_bot_subscriptions(request: Request, deps: Injected, bot: str, last_turn:
         "Model subscriptions",
         "setBotSubscriptions",
         "Change Paid by for the supplied AI tools. Use null to clear a tool. Changes apply at the next turn.",
-        "AgentSubscriptionList",
+        AgentSubscriptionList,
         responses={
             "403": error("Only a pool owner or admin managing the agent can assign its payer"),
             "404": error("Agent or provider not found"),
@@ -445,7 +447,7 @@ def bot_turns_at_once(request: Request, bot: str, body: M.BotTurnsAtOnce, deps: 
         "Bots",
         "setBotTaskModel",
         "Set the harness, model, effort and context length the bot's tasks run on; null: the same as the bot",
-        "BotTaskModelSaved",
+        BotTaskModelSaved,
         description="Whoever may manage the bot (the owner, an admin, one of its owners or a person it reports up "
         "to), or its manager bot where allowed. Send `expected_revision` from the bot's configuration. A missing "
         "model is the bot's own, so an effort or context length can be set alone. The bot's own model never "
@@ -646,7 +648,7 @@ def stop_turn(request: Request, bot: str, body: M.StopTurn, deps: Injected):
         "Bots",
         "getBotPauseState",
         "Pause state and recorded person/time, readable open-task count and company billing pause; no billing amounts",
-        "BotPauseState",
+        BotPauseState,
     ),
 )
 def bot_pause_state(request: Request, bot: str, deps: Injected):

@@ -37,6 +37,7 @@ from .store import H, Problem, StoreClosed
 from .updates import START_HOUR, ZONE
 from . import sources as SRC
 from .api_contract import api_v2
+from .api_answers.health import Maintenance, MaintenanceRunStarted, MaintenanceRuns
 from .deps import Injected
 
 LOG = logging.getLogger("tico.maintenance")
@@ -984,7 +985,7 @@ router = api_routing.router()
         "Health",
         "getMaintenance",
         "The Maintenance run: its schedule, pause and monthly judge cap, each step with its switch, how often it runs and its cursor, the last run, the live run, the next run, and whether the viewer may change it",
-        "Maintenance",
+        Maintenance,
     ),
 )
 def maintenance(request: Request, deps: Injected):
@@ -1004,7 +1005,7 @@ def maintenance(request: Request, deps: Injected):
         "Health",
         "saveMaintenance",
         "The owner or an admin: change the schedule, the pause or the monthly cap, and each step's switch, how often it runs or its number of bots. Only what is sent changes",
-        "Maintenance",
+        Maintenance,
     ),
 )
 def maintenance_save(request: Request, body: M.MaintenanceUpdate, deps: Injected):
@@ -1032,7 +1033,7 @@ def maintenance_save(request: Request, body: M.MaintenanceUpdate, deps: Injected
         "Health",
         "listMaintenanceRuns",
         "Maintenance runs, newest first, a page at a time, each with its step rows. Pass `next` back as `before`",
-        "MaintenanceRuns",
+        MaintenanceRuns,
     ),
 )
 def maintenance_runs(request: Request, deps: Injected, limit: int = 25, before: str | None = None):
@@ -1051,7 +1052,7 @@ def maintenance_runs(request: Request, deps: Injected, limit: int = 25, before: 
         "Health",
         "runMaintenance",
         "The owner or an admin: run now, every step or only `step`, due by the same rules as a scheduled run; a run already live is returned instead of a second one",
-        "MaintenanceRunStarted",
+        MaintenanceRunStarted,
     ),
 )
 def maintenance_run(request: Request, body: M.MaintenanceRunRequest, deps: Injected):

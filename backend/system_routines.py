@@ -36,6 +36,7 @@ from . import area_hooks
 from . import models as M
 from .store import H, Problem
 from .api_contract import api_v2
+from .api_answers.health import SystemRoutineRun, SystemRoutineSaved, SystemRoutines
 from .deps import Injected
 
 LOG = logging.getLogger("tico.system_routines")
@@ -1414,7 +1415,7 @@ router = api_routing.router()
         "Health",
         "listSystemRoutines",
         "Every job Tico runs on its own: schedule, last and next run, on or off, and what the viewer may change",
-        "SystemRoutines",
+        SystemRoutines,
     ),
 )
 def system_routines(request: Request, deps: Injected):
@@ -1435,7 +1436,7 @@ def system_routines(request: Request, deps: Injected):
         "Health",
         "saveSystemRoutine",
         "The owner or an admin: switch a system routine on or off, pick its schedule preset (15m, hourly, 4h, daily, business) or its daily time; answers {job}: the routine's listing row, or for ask_deadlines (a Heartbeat step with its own switch) its HeartbeatStep row",
-        "SystemRoutineSaved",
+        SystemRoutineSaved,
     ),
 )
 def system_routine_save(key: str, request: Request, body: M.SystemRoutineUpdate, deps: Injected):
@@ -1461,7 +1462,7 @@ def system_routine_save(key: str, request: Request, body: M.SystemRoutineUpdate,
         "Health",
         "runSystemRoutine",
         "The owner or an admin: run one controlled system routine once, now; 409 while it is off or already running.",
-        "SystemRoutineRun",
+        SystemRoutineRun,
     ),
 )
 def system_routine_run(key: str, request: Request, body: M.Empty, deps: Injected):

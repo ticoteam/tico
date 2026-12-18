@@ -24,6 +24,7 @@ from .assistant import Internal
 from .docs import SEARCH_QUERY_MAX_LENGTH
 from .store import H, Problem
 from .api_contract import api_v2
+from .api_answers.docs import DocsAsked, DocsConversations, DocsReopened, Librarian, LibrarianResearchFiled
 from .deps import Injected
 
 if TYPE_CHECKING:
@@ -165,7 +166,7 @@ router = api_routing.router()
 
 @router.get(
     "/api/v2/librarian",
-    **api_v2("Docs", "getLibrarian", "Whether the Librarian is on, and whether the caller can turn it on", "Librarian"),
+    **api_v2("Docs", "getLibrarian", "Whether the Librarian is on, and whether the caller can turn it on", Librarian),
 )
 def librarian(request: Request, deps: Injected):
     store = deps.store
@@ -197,7 +198,7 @@ def turn_on(request: Request, body: M.Empty, deps: Injected):
         "Docs",
         "requestLibrarianResearch",
         "Ask the Librarian to research the web and add what it finds, cited, to one doc (`target`), optionally one `section` of it; it files one task to the Librarian",
-        "LibrarianResearchFiled",
+        LibrarianResearchFiled,
     ),
 )
 def research_request(request: Request, body: M.LibrarianResearch, deps: Injected):
@@ -214,7 +215,7 @@ def research_request(request: Request, body: M.LibrarianResearch, deps: Injected
         "Docs",
         "listDocsConversations",
         "The caller's private Docs conversations, including archived ones; limit and offset page back",
-        "DocsConversations",
+        DocsConversations,
     ),
 )
 def conversations(request: Request, deps: Injected, limit: int = 20, offset: int = 0):
@@ -244,7 +245,7 @@ def conversations(request: Request, deps: Injected, limit: int = 20, offset: int
         "Docs",
         "reopenDocsConversation",
         "Make the caller's own Docs conversation current, archiving their current one; 409 busy while it is answering",
-        "DocsReopened",
+        DocsReopened,
     ),
 )
 def reopen(request: Request, cid: str, body: M.Empty, deps: Injected):
@@ -306,7 +307,7 @@ def _send(auth, mutate, request, body, who, results):
         "Docs",
         "askDocs",
         "Ask the Librarian a question about the team's docs. It goes to the caller's own private docs conversation; `results` is the instant search (same shape as docs/search) and the answer streams on GET /api/v2/events?topics=messages,runs&conversation={cid}",
-        "DocsAsked",
+        DocsAsked,
     ),
 )
 async def ask(request: Request, body: M.DocsAsk, deps: Injected):

@@ -29,6 +29,13 @@ from .deps import Injected
 from .models import Contract, Empty, ID
 from .store import Problem, encode, readiness_document
 from .api_contract import KEYLESS, api_v2, error, ref
+from .api_answers.model_subscriptions import (
+    ComputerSubscriptionList,
+    ConfirmRestartProblem,
+    ModelSubscription,
+    ModelSubscriptionDeleted,
+    ModelSubscriptionList,
+)
 
 STATUSES = ("new", "working", "needs_reconnect")
 MAX_SUBSCRIPTIONS = 200
@@ -3497,7 +3504,7 @@ router = api_routing.router()
         "Model subscriptions",
         "listModelSubscriptions",
         "Saved subscriptions and the kinds that can be added",
-        "ModelSubscriptionList",
+        ModelSubscriptionList,
         responses={
             "403": error("forbidden: only a person reads the company's subscriptions"),
         },
@@ -3558,7 +3565,7 @@ def list_subscriptions(request: Request, deps: Injected):
         "Model subscriptions",
         "addModelSubscription",
         "Save a plan or API key in your pool. Owners and admins can specify another person. The value is required and never returned.",
-        "ModelSubscription",
+        ModelSubscription,
         responses={
             "403": error(
                 'forbidden: a person saves their own subscription; a bot, Agent Ops, support or a run saves none'
@@ -3605,7 +3612,7 @@ def start_connect(request: Request, body: SubscriptionConnect, deps: Injected):
         "changeModelSubscription",
         "Rename, set a plan's live-turn limit or reconnect a subscription as its owner or an admin. A reconnect answers 409 "
         "`confirm_restart` while runs would stop unless `confirm` is true",
-        "ModelSubscription",
+        ModelSubscription,
         responses={
             "403": error("forbidden: only the provider's owner or an admin manages it"),
             "404": error("not_found: no such subscription"),
@@ -3613,6 +3620,7 @@ def start_connect(request: Request, body: SubscriptionConnect, deps: Injected):
                 "description": "confirm_restart: runs would stop; error says how many, send again with confirm. "
                 "account: another plan holds this Claude account. exit_platform: the plan's exit computer cannot "
                 "refresh a full Claude login",
+                "model": ConfirmRestartProblem,
                 "content": {"application/json": {"schema": {"anyOf": [ref("ConfirmRestartProblem"), ref("Problem")]}}},
             },
         },
@@ -3644,13 +3652,13 @@ def change(request: Request, sid: str, body: SubscriptionWrite, deps: Injected):
         "removeModelSubscription",
         "Remove a subscription as its owner or an admin. "
         "Returns 409 `confirm_restart` if runs would stop without `confirm=1`",
-        "ModelSubscriptionDeleted",
+        ModelSubscriptionDeleted,
         responses={
             "403": error("forbidden: only the provider's owner or an admin manages it"),
             "404": error("not_found: no such subscription"),
             "409": {
                 "description": "confirm_restart: runs would stop or agents lose their Paid by; error says how many, send again with confirm",
-                "content": {"application/json": {"schema": ref("ConfirmRestartProblem")}},
+                "model": ConfirmRestartProblem,
             },
         },
     ),
@@ -3704,7 +3712,7 @@ def try_plan_now(request: Request, sid: str, deps: Injected):
         "Model subscriptions",
         "listComputerSubscriptions",
         "Read-only compatibility view of the Paid by choices of agents on each computer, per AI tool",
-        "ComputerSubscriptionList",
+        ComputerSubscriptionList,
     ),
 )
 def computer_subscriptions(request: Request, deps: Injected):

@@ -38,6 +38,7 @@ from pydantic import Field
 
 from . import api_routing
 from .api_contract import api_v2, error
+from .api_answers.threads import WakeRetried
 from .deps import Injected
 from .models import Contract
 from .store import H as _hubdb, Problem
@@ -338,7 +339,7 @@ router = api_routing.router()
         "Threads",
         "retryWake",
         "Retry a wake whose run stopped before replying (`retry_id`: the stopped status row's), once: its job is queued again. Only while the row is `retryable`; a second click answers the first's outcome and queues nothing",
-        "WakeRetried",
+        WakeRetried,
         parameters={"wake_id": "The stopped status row's `wake_id`"},
         responses={
             "404": error("Wake not found, or its message is not yours to read"),

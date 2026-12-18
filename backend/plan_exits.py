@@ -10,6 +10,7 @@ from fastapi import Query, Request
 
 from . import access, api_routing, hubdb
 from .api_contract import api_v2, error
+from .api_answers.model_subscriptions import PlanExit, PlanExitSettings
 from .auth import Identity
 from .deps import Injected
 from .models import ID, Contract
@@ -542,7 +543,7 @@ def put_routing(request: Request, body: ChangeRouting, deps: Injected) -> Row:
         "Model subscriptions",
         "getPlanExit",
         "Read the exit for a person's plan pool",
-        "PlanExitSettings",
+        PlanExitSettings,
         responses={**_ERRORS, "403": error("forbidden: only a person reads the company's subscriptions")},
     ),
 )
@@ -579,7 +580,7 @@ def get_exit(request: Request, person: ID, deps: Injected, after: str = Query(""
         "Model subscriptions",
         "setPlanExit",
         "Change the exit computer for a person's plan pool",
-        "PlanExit",
+        PlanExit,
         responses={
             **_ERRORS,
             "403": error("The pool owner may choose a computer they can use. An admin may choose one the owner owns."),

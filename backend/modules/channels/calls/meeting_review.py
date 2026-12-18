@@ -11,6 +11,7 @@ from backend.store import H, Problem, encode
 from backend.views import human_only
 from backend.api_contract import api_v2
 from backend.deps import Injected
+from ....api_answers.meetings import MeetingReviewList, MeetingReviewPreferences, ReviewedMeeting
 
 
 class Review(M.Contract):
@@ -190,7 +191,7 @@ router = api_routing.router()
         "Meetings",
         "getMeetingReviewSettings",
         "Your meeting review preference and Team default",
-        "MeetingReviewPreferences",
+        MeetingReviewPreferences,
     ),
 )
 def settings(request: Request, deps: Injected):
@@ -207,7 +208,7 @@ def settings(request: Request, deps: Injected):
         "Meetings",
         "setMeetingReviewSettings",
         "Set auto-share; only the owner sets the Team default",
-        "MeetingReviewPreferences",
+        MeetingReviewPreferences,
     ),
 )
 def set_settings(request: Request, body: ReviewSettings, deps: Injected):
@@ -244,7 +245,7 @@ def set_settings(request: Request, body: ReviewSettings, deps: Injected):
         "Meetings",
         "listMeetings",
         "Meetings; review=pending reads your own queue, review=shared the meetings others shared with you",
-        "MeetingReviewList",
+        MeetingReviewList,
         parameters={
             "review": "live (default): every shared meeting you may read; pending or dismissed: your own queue; "
             "shared: the shared meetings someone else filed that are shared with you (the Team, its participants "
@@ -290,7 +291,7 @@ def listing(
 
 @router.post(
     '/api/v2/meetings/review',
-    **api_v2("Meetings", "reviewMeetings", "Share or dismiss your Pending meetings", "MeetingReviewList"),
+    **api_v2("Meetings", "reviewMeetings", "Share or dismiss your Pending meetings", MeetingReviewList),
 )
 def review_many(request: Request, body: ReviewMany, deps: Injected):
     auth = deps.auth
@@ -323,7 +324,7 @@ def review_many(request: Request, body: ReviewMany, deps: Injected):
 
 @router.post(
     '/api/v2/meetings/{id}/review',
-    **api_v2("Meetings", "reviewMeeting", "Approve, dismiss or restore your own meeting", "ReviewedMeeting"),
+    **api_v2("Meetings", "reviewMeeting", "Approve, dismiss or restore your own meeting", ReviewedMeeting),
 )
 def review_one(request: Request, id: str, body: Review, deps: Injected):
     auth = deps.auth
@@ -337,7 +338,7 @@ def review_one(request: Request, id: str, body: Review, deps: Injected):
 
 @router.get(
     '/api/v2/meetings/{id}',
-    **api_v2("Meetings", "getMeeting", "Read a meeting with its notes and transcripts", "ReviewedMeeting"),
+    **api_v2("Meetings", "getMeeting", "Read a meeting with its notes and transcripts", ReviewedMeeting),
 )
 def detail(request: Request, id: str, deps: Injected):
     store = deps.store

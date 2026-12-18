@@ -18,6 +18,7 @@ from backend import runner_online
 from backend.api_contract import api_v2, error
 from backend.deps import Injected
 from backend.store import H, Problem, encode
+from ....api_answers.meetings import MeetingImporterList, MeetingImporterSaved
 
 IMPORTERS = {
     "zoom": {
@@ -118,7 +119,7 @@ router = api_routing.router()
         "Meetings",
         "listMeetingImporters",
         "The meeting importers, each with the computer that runs it and how it is doing; owner only",
-        "MeetingImporterList",
+        MeetingImporterList,
         description="Every importer this server knows (Zoom, Google Meet, Granola), on or off, and the enrolled "
         "computers that may run them. Credentials never come back: `setup` says which file on the computer holds "
         "them (docs/meetings.md).",
@@ -171,7 +172,7 @@ def listing(request: Request, deps: Injected):
         "Meetings",
         "configureMeetingImporter",
         "Turn a meeting importer on or off and choose the computer that runs it; owner only",
-        "MeetingImporterSaved",
+        MeetingImporterSaved,
         parameters={"source": "The importer: zoom, google-meet or granola"},
         responses={
             "403": error("forbidden: only the owner manages meeting importers"),

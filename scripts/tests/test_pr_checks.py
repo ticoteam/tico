@@ -580,7 +580,7 @@ def test_a_route_change_selects_the_contract_tests(repo_map):
         "backend/computers_routes.py",
         "backend/openapi_v2.py",
         "backend/api_contract.py",
-        "backend/api_schemas/bots.py",
+        "backend/api_schemas/goals.py",
         "backend/api_answers/tasks.py",
         "backend/modules/channels/calendar/calendar_api.py",  # declares its routes with **api_v2(...) but is not a *_routes.py
     ):

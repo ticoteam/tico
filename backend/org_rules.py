@@ -52,6 +52,23 @@ from .models import Contract
 from .entities import store as ES
 from .store import Problem
 from .api_contract import api_v2
+from .api_answers.rules import (
+    BotRules,
+    RuleAdded,
+    RuleCounts,
+    RuleDecided,
+    RuleDue,
+    RuleDueList,
+    RuleDueRemoved,
+    RuleDueSatisfied,
+    RuleDueSaved,
+    RuleHistory,
+    RuleList,
+    RuleSourceSaved,
+    RuleSources,
+    RuleView,
+    RulesByTeammate,
+)
 from . import api_routing
 from .deps import Injected
 
@@ -2470,7 +2487,7 @@ router = api_routing.router()
         "Rules",
         "getRulesCounts",
         "Internal and external rules in force, due dates open, suggestions waiting",
-        "RuleCounts",
+        RuleCounts,
     ),
 )
 def rules_counts(request: Request, deps: Injected):
@@ -2488,7 +2505,7 @@ def rules_counts(request: Request, deps: Injected):
         "Rules",
         "listRuleDue",
         "Due dates of rules in force: overdue, then those falling due within next days",
-        "RuleDueList",
+        RuleDueList,
     ),
 )
 def rules_due(
@@ -2515,7 +2532,7 @@ def rules_due(
         "Rules",
         "listRulesByTeammate",
         "The rules in force the caller may read, each with can_edit; and per bot and per person the caller may see, the ids of the rules whose Who (who) or With (with) names it, only those with one",
-        "RulesByTeammate",
+        RulesByTeammate,
     ),
 )
 def rules_by_teammate(request: Request, deps: Injected):
@@ -2533,7 +2550,7 @@ def rules_by_teammate(request: Request, deps: Injected):
         "Rules",
         "listRules",
         "The org rules, newest first, paged; mine=true adds the bot's settings as sentences",
-        "RuleList",
+        RuleList,
     ),
 )
 def rules_list(
@@ -2576,7 +2593,7 @@ def rules_list(
         "Rules",
         "addRule",
         "Add an org rule: a bot's is a suggestion; only owners and admins add Everyone",
-        "RuleAdded",
+        RuleAdded,
     ),
 )
 def rules_add(request: Request, body: RuleCreate, deps: Injected):
@@ -2616,7 +2633,7 @@ def rules_add(request: Request, body: RuleCreate, deps: Injected):
         "Rules",
         "getRuleDue",
         "One due date in full: its status, open occurrences, and its chain of edits (ended and removed rows included)",
-        "RuleDue",
+        RuleDue,
     ),
 )
 def rule_due_show(request: Request, due_id: str, deps: Injected):
@@ -2645,7 +2662,7 @@ def rules_show(request: Request, rule_id: str, deps: Injected):
 
 @router.post(
     "/api/v2/rules/{rule_id}",
-    **api_v2("Rules", "updateRule", "Edit a rule against its version; a bot cannot edit", "RuleView"),
+    **api_v2("Rules", "updateRule", "Edit a rule against its version; a bot cannot edit", RuleView),
 )
 def rules_edit(request: Request, rule_id: str, body: RuleEdit, deps: Injected):
     """Edit a rule: only the fields sent. `version` is the rule's as read; another answers 409. A bot cannot edit;
@@ -2675,7 +2692,7 @@ def rules_edit(request: Request, rule_id: str, body: RuleEdit, deps: Injected):
         "Rules",
         "getRuleHistory",
         "One rule's versions, newest first, and the holds of it from its last 30 days you may read, each paged",
-        "RuleHistory",
+        RuleHistory,
     ),
 )
 def rules_history(
@@ -2708,7 +2725,7 @@ def rules_ask_ok(request: Request, rule_id: str, body: RuleOk, deps: Injected):
 
 @router.post(
     "/api/v2/rules/{rule_id}/accept",
-    **api_v2("Rules", "acceptRule", "Accept a suggestion, optionally changing its Who; a person only", "RuleDecided"),
+    **api_v2("Rules", "acceptRule", "Accept a suggestion, optionally changing its Who; a person only", RuleDecided),
 )
 def rules_accept(request: Request, rule_id: str, body: RuleDecide, deps: Injected):
     """Accept a suggestion, optionally changing its Who first. Bots never accept."""
@@ -2725,7 +2742,7 @@ def rules_accept(request: Request, rule_id: str, body: RuleDecide, deps: Injecte
     return {"rule": _fresh(store, auth, who, rule_id), "due": result["due"]}
 
 
-@router.post("/api/v2/rules/{rule_id}/skip", **api_v2("Rules", "skipRule", "Set a suggestion aside", "RuleDecided"))
+@router.post("/api/v2/rules/{rule_id}/skip", **api_v2("Rules", "skipRule", "Set a suggestion aside", RuleDecided))
 def rules_skip(request: Request, rule_id: str, body: RuleDecide, deps: Injected):
     """Skip a suggestion: it is set aside, not in force."""
     store = deps.store
@@ -2742,7 +2759,7 @@ def rules_skip(request: Request, rule_id: str, body: RuleDecide, deps: Injected)
 
 @router.post(
     "/api/v2/rules/{rule_id}/retire",
-    **api_v2("Rules", "retireRule", "Retire a rule in force; its due dates come back", "RuleDecided"),
+    **api_v2("Rules", "retireRule", "Retire a rule in force; its due dates come back", RuleDecided),
 )
 def rules_retire(request: Request, rule_id: str, body: RuleDecide, deps: Injected):
     """Retire a rule. Its due dates come back, so the caller can ask whether to remove them too."""
@@ -2764,7 +2781,7 @@ def rules_retire(request: Request, rule_id: str, body: RuleDecide, deps: Injecte
         "Rules",
         "addRuleDue",
         "Add a due date to a rule: first day, repeat, owner, routine lead time",
-        "RuleDueSaved",
+        RuleDueSaved,
     ),
 )
 def rules_due_add(request: Request, rule_id: str, body: DueAdd, deps: Injected):
@@ -2785,7 +2802,7 @@ def rules_due_add(request: Request, rule_id: str, body: DueAdd, deps: Injected):
         "Rules",
         "updateRuleDue",
         "Edit a due date; a change to first day or repeat starts a new row",
-        "RuleDueSaved",
+        RuleDueSaved,
     ),
 )
 def rules_due_edit(request: Request, due_id: str, body: DueEdit, deps: Injected):
@@ -2802,7 +2819,7 @@ def rules_due_edit(request: Request, due_id: str, body: DueEdit, deps: Injected)
 
 @router.post(
     "/api/v2/rule-due/{due_id}/remove",
-    **api_v2("Rules", "removeRuleDue", "Remove a due date; its history is kept", "RuleDueRemoved"),
+    **api_v2("Rules", "removeRuleDue", "Remove a due date; its history is kept", RuleDueRemoved),
 )
 def rules_due_remove(request: Request, due_id: str, body: DueRemove, deps: Injected):
     """Remove a due date. Its history is kept."""
@@ -2822,7 +2839,7 @@ def rules_due_remove(request: Request, due_id: str, body: DueRemove, deps: Injec
         "Rules",
         "markRuleDueSatisfied",
         "Mark an occurrence met (with proof), waived or missed; due_on when two are open",
-        "RuleDueSatisfied",
+        RuleDueSatisfied,
     ),
 )
 def rules_due_satisfied(request: Request, due_id: str, body: DueSatisfied, deps: Injected):
@@ -2843,7 +2860,7 @@ def rules_due_satisfied(request: Request, due_id: str, body: DueSatisfied, deps:
 
 @router.get(
     "/api/v2/rule-sources",
-    **api_v2("Rules", "listRuleSources", "Where external rules come from (From), by name", "RuleSources"),
+    **api_v2("Rules", "listRuleSources", "Where external rules come from (From), by name", RuleSources),
 )
 def rule_sources_list(request: Request, deps: Injected, cursor: str | None = None, limit: int = LIST_DEFAULT):
     """Where external rules come from (From), by name."""
@@ -2858,7 +2875,7 @@ def rule_sources_list(request: Request, deps: Injected, cursor: str | None = Non
 
 @router.post(
     "/api/v2/rule-sources",
-    **api_v2("Rules", "addRuleSource", "Add a From; one that exists by name is returned", "RuleSourceSaved"),
+    **api_v2("Rules", "addRuleSource", "Add a From; one that exists by name is returned", RuleSourceSaved),
 )
 def rule_sources_add(request: Request, body: RuleSourceCreate, deps: Injected):
     """Add a From (a vendor, customer, government or other). Adding one that exists by name returns it."""
@@ -2877,7 +2894,7 @@ def rule_sources_add(request: Request, body: RuleSourceCreate, deps: Injected):
         "Rules",
         "getBotRules",
         "A bot's Rules tab: its settings as sentences, then internal and external rules, each paged by its own cursor",
-        "BotRules",
+        BotRules,
     ),
 )
 def bot_rules_show(

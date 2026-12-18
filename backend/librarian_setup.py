@@ -18,6 +18,7 @@ from . import librarian as L
 from . import models as M
 from .store import H, Problem, encode
 from .api_contract import api_v2
+from .api_answers.docs import LibrarianSetup
 from .deps import Injected
 
 DOCS_KEY = "librarian.docs_setup"
@@ -169,7 +170,7 @@ router = api_routing.router()
         "Docs",
         "getLibrarianSetup",
         "The Librarian's first-run setup for the caller: whether Docs asks where the docs are",
-        "LibrarianSetup",
+        LibrarianSetup,
     ),
 )
 def read(request: Request, deps: Injected):

@@ -748,7 +748,9 @@ def test_a_typed_secret_reaches_activity_as_the_verb_and_page_path_only(setup, t
 
 def test_every_logged_browser_verb_is_one_activity_knows():
     # Each verb the browser commands log is one the Activity logger, its API schema and its page take.
-    from backend.api_schemas.tools import WEBSITE_ACTIVITY_ROW
+    from typing import get_args
 
-    enum = WEBSITE_ACTIVITY_ROW["properties"]["verb"]["enum"]
+    from backend.api_answers.tools import WebsiteVerb
+
+    enum = get_args(WebsiteVerb)
     assert set(bc.LOGGED) <= set(real_tools.VERBS) and set(real_tools.VERBS) == set(enum)

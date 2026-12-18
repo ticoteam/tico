@@ -5,6 +5,7 @@ the document, and backend/openapi_v2.py keeps only the stable routes. Handlers s
 backend/fast_json.py encodes them (backend/fast_json.py): the TypedDict describes the wire, it never builds or checks it at runtime.
 
 Tags move here from the hand-written JSON Schema in backend/api_schemas/ one at a time; a tag's module there is deleted
-when its routes name answers from here. Moved so far: Tasks, Products, Webhooks, Conversations, Pages, Tags, Risk, Task publication. An
-answer that refers to one still written by hand does it through a stand-in (_base.hand_written).
+when its routes name answers from here. Moved so far: Tasks, Products, Webhooks, Conversations, Pages, Tags, Risk, Task
+publication, Finance, Bots, Threads, Rules, Tools, Health, Meetings, Model subscriptions, Skills, Usage, Docs and Files.
+An answer that refers to one still written by hand does it through a stand-in (_base.hand_written).
 """

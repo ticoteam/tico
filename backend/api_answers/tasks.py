@@ -10,7 +10,7 @@ from typing_extensions import TypeAliasType
 
 from ..hubdb import LinkKind
 from ..task_documents import NAMES as DOCUMENT_NAMES
-from ._base import ONE_OF, DateTime, answer, hand_written
+from ._base import ONE_OF, DateTime, answer
 from .conversations import Message, MessageSource, PostWarning, ReviewAnswer, SentAs, TaskReviewAskView
 from .pages import PageLinkView, PageWriter
 from .risk import Matter
@@ -829,11 +829,6 @@ class TaskFileResult(TypedDict):
 @answer
 class TaskComments(TypedDict):
     comments: list[Message]
-
-
-@hand_written
-class HeldWrite(TypedDict):
-    """A stand-in: backend/api_schemas/rules.py declares HeldWrite by hand (a write a company rule held)."""
 
 
 @answer
