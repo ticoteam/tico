@@ -102,6 +102,13 @@ def _rule_ok(conn: "sqlite3.Connection", grant: Row, ctx: "Context | None") -> o
     return module.ok_given(conn, grant, ctx)
 
 
+def _improve_ok(conn: "sqlite3.Connection", grant: Row, ctx: "Context | None") -> object:
+    from . import improve
+
+    module: Any = improve  # its functions are typed loosely
+    return module.ok_given(conn, grant, ctx)
+
+
 def _proposal_may_ok(conn: "sqlite3.Connection", person: str, grant: Row) -> str | None:
     from . import proposals
 
@@ -178,6 +185,7 @@ ON_OK: dict[str, Callable[..., object]] = {
     "outbound": _outbound_ok,
     "proposal": _proposal_ok,
     "rule": _rule_ok,
+    "improve": _improve_ok,
 }
 
 
@@ -222,6 +230,7 @@ OWNED = (
     "finance",
     "rule",
     "outbound",
+    "improve",
 )
 
 # Who may OK a subject of this kind under the subject's own rule, called as fn(conn, person, grant) -> the refusal's

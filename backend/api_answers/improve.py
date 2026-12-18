@@ -41,7 +41,7 @@ class ImproveItemView(TypedDict):
     scope_id: str
     node_kind: Literal["company", "pipeline", "stage", "bot"]
     node_id: str
-    object: Literal["org_rule", "stage_rule", "doc", "setting", "consider"]
+    object: Literal["org_rule", "stage_rule", "doc", "setting", "consider", "task"]
     op: Literal["add", "update", "retire"]
     kind: str | None
     target: str | None
@@ -58,6 +58,31 @@ class ImproveItemView(TypedDict):
     decided_by: str | None
     decided_by_name: str | None
     decided_at: str | None
+    brief_id: NotRequired[str | None]
+    """The newest brief the item was in, among the briefs listed"""
+
+
+@answer
+class ImproveBrief(TypedDict):
+    id: str
+    title: str
+    problem: str
+    proposal: str
+    seen: int
+    """How many pool items back it"""
+    item_ids: list[str]
+    task_id: str | None
+    """The task its OK is asked on"""
+    status: Literal["asked", "approved", "declined", "expired"]
+    asked_to: str | None
+    asked_to_name: str | None
+    notes: str
+    """Why it was declined or expired"""
+    created_at: str
+    decided_at: str | None
+    decided_by: str | None
+    decided_by_name: str | None
+    expires_at: str
 
 
 @answer
@@ -67,6 +92,11 @@ class Improve(TypedDict):
     pending: int
     applied: int
     can_decide: bool
+    briefs: list[ImproveBrief]
+    """Briefs asked now and those decided in the last 30 days, newest first"""
+    ask_to: str | None
+    """The person briefs are asked of"""
+    ask_to_name: str | None
 
 
 @answer
@@ -91,3 +121,27 @@ class ImproveItem(TypedDict):
 class ImproveCount(TypedDict):
     pending: int
     """The pending items the caller sees on Improve: the side rail's count"""
+
+
+@answer
+class ImproveBriefAsked(TypedDict):
+    id: str
+    task_id: str
+    requirement_id: str
+
+
+@answer
+class ImproveBriefed(TypedDict):
+    briefs: list[ImproveBriefAsked]
+    dropped: list[str]
+
+
+@answer
+class ImproveBriefOne(TypedDict):
+    brief: ImproveBrief
+
+
+@answer
+class ImproveSettings(TypedDict):
+    ask_to: str | None
+    ask_to_name: str | None

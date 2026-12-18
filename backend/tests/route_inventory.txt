@@ -376,7 +376,10 @@ POST /api/v2/imports/sources/close/status
 POST /api/v2/imports/sources/{source}/status
 POST /api/v2/imports/transcripts
 POST /api/v2/improve
+POST /api/v2/improve/briefs
+POST /api/v2/improve/briefs/decline
 POST /api/v2/improve/items/{item_id}
+POST /api/v2/improve/settings
 POST /api/v2/inbound/company-connection
 POST /api/v2/inbound/inboxes
 POST /api/v2/inbound/inboxes/{ident}/release

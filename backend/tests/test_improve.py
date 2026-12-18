@@ -203,9 +203,10 @@ def test_every_object_accepts_through_its_own_path_undoes_and_dismisses_for_good
     stage_item = propose(api, sales, [rule])[0]["id"]
 
     with api.app.state.store.read() as c:
-        native = c.execute("SELECT native_id FROM improve_items WHERE id=?", (rule_item,)).fetchone()[0]
-        # The rule suggestion is written natively when proposed, so Rules shows it as well.
-        assert c.execute("SELECT status FROM org_rules WHERE id=?", (native,)).fetchone()[0] == "suggested"
+        # A rule waits in the pool only: nothing is on Rules until it is accepted.
+        assert c.execute("SELECT native_id FROM improve_items WHERE id=?", (rule_item,)).fetchone()[0] is None
+        assert c.execute("SELECT COUNT(*) FROM org_rules WHERE text LIKE 'Cite the source%'").fetchone()[0] == 0
+        assert c.execute("SELECT COUNT(*) FROM stage_rules WHERE name='No long snoozes'").fetchone()[0] == 0
     graph = get(api, "improve")
     assert graph["pending"] == 6
     nodes = {f"{n['kind']}:{n['id']}": n for n in graph["nodes"]}
@@ -216,7 +217,9 @@ def test_every_object_accepts_through_its_own_path_undoes_and_dismisses_for_good
     for item in (*(m["id"] for m in made), stage_item):
         assert decide(api, item, "accept")["item"]["status"] == "applied"
     with api.app.state.store.read() as c:
+        native = c.execute("SELECT native_id FROM improve_items WHERE id=?", (rule_item,)).fetchone()[0]
         assert c.execute("SELECT status FROM org_rules WHERE id=?", (native,)).fetchone()[0] == "active"
+        assert c.execute("SELECT status FROM stage_rules WHERE name='No long snoozes'").fetchone()[0] == "active"
         assert c.execute("SELECT body FROM docs WHERE id=?", (doc,)).fetchone()[0] == "New words."
         ops_task = c.execute("SELECT owner_id FROM tasks WHERE title='Hire a closer'").fetchone()[0]
         assert ops_task == "bot:botops"
@@ -547,7 +550,8 @@ def test_undo_of_a_consider_refuses_once_its_task_changed(api):
 
 
 def test_a_rule_suggestion_decided_on_rules_settles_its_item(api):
-    """S10: accepting or skipping the suggestion on the Rules pages settles the Improve item; Undo then says so."""
+    """S10: a rule suggestion written on Rules when it was proposed, before the pool, still settles its Improve item
+    when it is accepted or skipped on the Rules pages; Undo then says so."""
     setup(api)
     task(api, "Company follow-up")
     task(api, "Deal stuck", pipeline="sales")
@@ -576,12 +580,21 @@ def test_a_rule_suggestion_decided_on_rules_settles_its_item(api):
             }
         ],
     )[0]["id"]
-    with api.app.state.store.read() as c:
-        rule_id, stage_id = (
-            c.execute("SELECT native_id FROM improve_items WHERE id=?", (i,)).fetchone()[0]
-            for i in (org_item, stage_item)
+    from backend import stage_rules
+
+    with api.app.state.store.transaction() as c:
+        rule_id, now = "r-legacy", H.now()
+        c.execute(
+            "INSERT INTO org_rules(id, kind, text, who, with_scope, where_terms, if_broken, status, suggested_by, "
+            "version, created_at, updated_at) VALUES(?, 'internal', 'Cite every number.', '{\"everyone\":true}', "
+            "'{}', '[]', 'warn', 'suggested', 'bot:loop-agent', 1, ?, ?)",
+            (rule_id, now, now),
         )
-        version = c.execute("SELECT version FROM org_rules WHERE id=?", (rule_id,)).fetchone()[0]
+        change = improve._get(c, stage_item)["change"]
+        stage_id = stage_rules.add(c, "bot:loop-agent", improve._stage_fields(change) | {"pipeline_id": "sales"})["id"]
+        for item, native in ((org_item, rule_id), (stage_item, stage_id)):
+            c.execute("UPDATE improve_items SET native_id=? WHERE id=?", (native, item))
+        version = 1
     post(api, f"rules/{rule_id}/accept", {"version": version, "who": {"everyone": True}})
     post(api, f"stage-rules/{stage_id}/skip", {})
     with api.app.state.store.read() as c:

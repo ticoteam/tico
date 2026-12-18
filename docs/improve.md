@@ -1,10 +1,10 @@
 # Improve
 
-Improve is where the team's feedback loop lands. Once a day the Loop Agent reads what happened in shared work and
-proposes at most five small changes per scope to how the company runs: an org rule, a stage rule, a doc, a bot
-setting, or something for Agent Ops to consider. A person accepts, dismisses or undoes each one. Nothing the agent
-proposes changes anything until a person accepts it, except a rule suggestion, which waits on Rules as `suggested`
-like any other.
+Improve is where the team's feedback loop lands. Each day the Loop Agent reads what happened in shared work and
+proposes small changes into a hidden **pool**: a one-off task, an org rule, a stage rule, a doc, a bot setting, or
+something for Agent Ops to consider. Once a week it turns the pool into at most three short **briefs**, each asked of
+one person as an OK in Needs you. Nothing in the pool changes anything until a person approves the brief that carries
+it.
 
 It replaces the nightly Learn step, the "Learnings for you" updates, auto dreams, the memory history and the skill
 suggestions. A bot still keeps its own memory in its repository ([Memory and Dream](learnings.md)).
@@ -13,15 +13,20 @@ suggestions. A bot still keeps its own memory in its repository ([Memory and Dre
 
 **Improve** is a step of [Maintenance](maintenance.md), on by default and due once a day (`backend/maintenance_steps/improve.py`).
 
-1. **Unused rules.** A SQL pass proposes retiring each active org rule and stage rule that nothing used in 30 days:
-   no rule check, verdict or read for an org rule, no `stage_rule.*` or `monitor.acted` event for a stage rule. Tico's
-   own rules, exact checks, built-in or system stage rules and a task's own Monitor are never proposed. This pass makes
-   no model call and always runs.
+1. **Unused rules.** A SQL pass adds to the pool a retire item for each active org rule and stage rule that nothing
+   used in 30 days: no rule check, verdict or read for an org rule, no `stage_rule.*` or `monitor.acted` event for a
+   stage rule. Tico's own rules, exact checks, built-in or system stage rules and a task's own Monitor are never
+   proposed. It makes no model call and always runs, as does brief expiry (below).
 2. **One task per scope.** A scope is the company, or one shared pipeline, with shared task activity since the last
-   run. For each, the step files one routine task to the Loop Agent carrying a digest of that activity and the titles
-   of the last 30 items dismissed there. It files nothing while the month's decision spend is at its cap, while the
-   Loop Agent is not set up, or for a scope whose last task is still open. A scope's reading starts where its last
-   task's ended, so activity during a skipped day reaches the next task.
+   run. For each, the step files one routine task to the Loop Agent carrying a digest of that activity, the titles of
+   the last 30 items dismissed there, and the titles already waiting in the pool from every scope. A scope's reading
+   starts where its last task's ended, so activity during a skipped day reaches the next task.
+3. **The editor task.** At most once a week, when some pool item is in no waiting brief and the last editor task is
+   closed, the step files one company-wide task, "Improve: this week's briefs", listing every such item (its change in
+   words and whether the tasks it cites are still open), the briefs waiting on a person, and those declined or expired
+   lately with why.
+
+Steps 2 and 3 file nothing while the month's decision spend is at its cap or while the Loop Agent is not set up.
 
 The digest is built from company-readable sources only: shared tasks (not private, not in a private pipeline, not a
 restricted bot's, not a live or saved meeting's, not filed from a letter), their notes, and the stage rules in force
@@ -30,13 +35,15 @@ other than a task's own Monitor. Chat, Slack, mail, meetings and private work ne
 ## The Loop Agent
 
 `loop-agent` is a built-in helper (`templates/catalog/loop-agent/`), made when the company is completed. It is
-stateless: no memory, no session carried between tasks. It reads its task, then calls `tico improve propose --task
-<id> --file <items.json>` (MCP `tico_improve_propose`) with 0 to 5 items, and finishes. Only the Loop Agent proposes,
-only on an open Improve task it owns, at most five items per task.
+stateless: no memory, no session carried between tasks. On a scope's task it calls `tico improve propose --task <id>
+--file <items.json>` (MCP `tico_improve_propose`) with 0 to 5 items, and finishes. Only the Loop Agent proposes, only on
+an open Improve task it owns, at most five items per task.
 
 Each item has:
 
-- `object`: `org_rule`, `stage_rule`, `doc`, `setting` or `consider`.
+- `object`: `task`, `org_rule`, `stage_rule`, `doc`, `setting` or `consider`. A `task` is `add` only: `change` has
+  `title` and `body`, and may name a shared `pipeline` and an `owner` (Agent Ops when none). One-off cleanups are
+  tasks; rules are for behaviour that should repeat.
 - `op`: `add`, `update` or `retire` (for `consider`: `add_bot`, `retire_bot` or `edit_wiring`, stored as add, retire and
   update).
 - `target`: the rule, doc or bot it changes (none for an add).
@@ -46,45 +53,52 @@ Each item has:
 The same change in the same scope (its normalized title, object, op and target) is never proposed twice: an applied
 or dismissed item blocks it for good. A doc that is locked, the constitution, or a doc another module manages is
 refused, as is a stage rule that is a task's own Monitor or a system rule, an update that carries the retirement
-marker (only a retire item retires), and a stage the pipeline does not have.
+marker (only a retire item retires), and a stage the pipeline does not have. A rule is checked as the Loop Agent's
+suggestion would be, but nothing is written to Rules until a brief carrying it is approved.
 
-## Deciding
+## Briefs
 
-**Improve** in the side rail opens the page; its pill counts what waits. The page is the org chart, laid out as
-Alignment lays it out: the company, each pipeline, its stages and the bots that own them. A node with pending items is
-amber. A node's count is strict: a bot that owns several stages counts once, under the first. Bots that own no stage sit
-in a quiet **Bots** group. Selecting a node opens its items inline; **N changes** opens every pending item as one queue.
-A bot the viewer may not See is not on the chart, and an item about a bot they may not Read (its settings, a consider
-naming it) is not in their list or their count.
+On the editor task the Loop Agent calls `tico improve brief --task <id> --file <briefs.json>` (MCP `tico_improve_brief`)
+with `{briefs: [{title, problem, proposal, item_ids}], drop: [{id, reason}]}`. Each item it names must wait in the pool
+and be in no waiting brief, once; at most three briefs wait at once; one refusal writes nothing. A dropped item is
+dismissed with its reason.
 
-Each item shows its title, why, the change as a **Diff** (what is there now and what it would be, each cut at 4,000
-characters), and its sources. A source's excerpt shows only to someone the task's own route would show it to; anyone
-else sees that a source exists, not what it says.
+Each brief is a bound OK (`improve:<brief id>`, `backend/task_asks.py`) on a task of its own in General, owned by the
+Loop Agent: the problem, the proposal, how many items it carries ("seen N times"), and each change in words. It is asked
+of the person set on Improve (`POST /api/v2/improve/settings`, an owner or an admin), else the top of the org.
 
-- **Accept** writes the change through the object's own path, with that path's checks: Rules for an org rule (a new
-  rule applies to everyone unless the accept says who), the pipeline's stage rules, Docs, the bot's settings, or a new
-  Agent Ops task for a `consider`. Only someone who may make that change by hand may accept it.
-- **Dismiss** closes the item, skips its rule suggestion if it has one, and blocks it from coming back. The same people
-  who may accept it may dismiss it.
-- **Undo** reverses an applied item, only while its target is still at the version Accept left it. If someone changed
-  it since, Undo answers 409 and changes nothing. A `consider` is undone by closing its Agent Ops task while it is open
-  and unchanged since Accept.
+- **Approve** is that person's own OK, never the Assistant's, Agent Ops' or any bot's. Each item is accepted as them,
+  through the object's own path and its checks (Rules, stage rules, Docs, the bot's settings, a new task, an Agent Ops
+  task). An item that cannot be made is named on the task as not made and stays in the pool; the rest are made. The
+  task is done.
+- **Send back** returns the task to the Loop Agent, which revises the brief from it (`tico improve brief --task
+  <brief's task>` with one brief: a new ask replaces the old) or declines it (`tico improve decline --task <id>
+  --reason`): the brief ends and its items are dismissed for good.
+- **Snooze** is the OK's own.
+- **Expiry**: a brief unanswered for 14 days is withdrawn, its task closed, and its items dismissed.
 
-Deciding is for a person signed in as themselves: never a bot, the Assistant or Agent Ops acting for someone. A rule
-suggestion accepted or skipped on the Rules pages settles its Improve item there too (applied or dismissed); such an
-item is undone on the Rules page.
+Undo stays per item on Improve's history (`POST /api/v2/improve/items/{id}` with `undo`), only while the target is
+still at the version Accept left it; otherwise 409. A `task` or `consider` is undone by closing its task while it is
+open and unchanged. Deciding there is for a person signed in as themselves.
 
-Every proposal and decision is an event (`improve.proposed`, `improve.accepted`, `improve.dismissed`, `improve.undone`).
+A rule suggestion written on Rules by an older Loop Agent, before the pool, still settles its item when it is accepted
+or skipped on the Rules pages.
+
+Every step is an event (`improve.proposed`, `improve.briefed`, `improve.brief_approved`, `improve.brief_declined`,
+`improve.brief_expired`, `improve.accepted`, `improve.dismissed`, `improve.undone`).
 
 ## API, CLI and MCP
 
-- `GET /api/v2/improve`: the chart's nodes, the pending items and the last 30 days' decided ones, the pending count and
-  whether the caller may decide. Only the Improve page reads it.
-- `GET /api/v2/improve/count`: `{pending}`, the side rail's count of what the caller sees.
+- `GET /api/v2/improve`: the chart, the pending items and the last 30 days' decided ones, the briefs waiting or decided
+  lately, and who briefs are asked of.
+- `GET /api/v2/improve/count`: `{pending}`, the pool items the caller sees.
 - `POST /api/v2/improve`: `{task_id, items}`, the Loop Agent only.
-- `POST /api/v2/improve/items/{id}`: `{do: accept|dismiss|undo}`, a person only. 409 when the item or its target changed.
-- CLI: `tico improve show`, `tico improve propose`, `tico improve decide <id> accept|dismiss|undo`.
-- MCP: `tico_improve_show`, `tico_improve_propose`, `tico_improve_decide`.
+- `POST /api/v2/improve/briefs`: `{task_id, briefs, drop}`; `POST /api/v2/improve/briefs/decline`: `{task_id, reason}`.
+  The Loop Agent only.
+- `POST /api/v2/improve/items/{id}`: `{do: accept|dismiss|undo}`, a person only.
+- `POST /api/v2/improve/settings`: `{ask_to}`, an owner or an admin; null for the top of the org.
+- CLI: `tico improve show|propose|brief|decline|decide|ask-to`. MCP: `tico_improve_show`, `_propose`, `_brief`,
+  `_decline`, `_decide`, `_ask_to`.
 
 ## Retired with it
 

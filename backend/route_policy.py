@@ -196,6 +196,14 @@ ROUTE_POLICIES: tuple[RoutePolicy, ...] = (
     ),
     _p(
         "POST",
+        r"improve/settings",
+        support_cap="none",
+        agent_ops="person_only",
+        assistant="person",
+        person_only_reason="An owner or an admin says who Improve's briefs are asked of, on Improve",
+    ),
+    _p(
+        "POST",
         r"me/tokens",
         support_cap="none",
         agent_ops="person_only",
