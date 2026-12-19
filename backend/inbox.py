@@ -320,6 +320,89 @@ def _hold_line(h: dict[str, Any], author_name: str, role_line: str) -> str:
     return _clip(f"{author_name}: {said}" if author_name else said)
 
 
+CARD_TASK = re.compile(r"/api/v2/tasks/([^/]+)(?:/.*)?")
+
+
+def _confirm_cards(c: Any, auth: Any, who: Any, waits: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """{Needs-you id: {title, line, sender}} of the Confirm cards (`tico_ok`) among `waits`, as their Inbox cards say
+    them, so a card is never a bare "Close": its title is the proposer's summary and what it acts on (a task the person
+    may read, by its title; several, by how many), its line why (the `why` or `note` its steps carry, when they carry
+    one) or else the server's own words for what confirming does (the card's description, assistant.describe), its
+    sender the agent that put it in their chat (its message's)."""
+    from . import assistant
+
+    cards = {str(it["id"]): cast(dict[str, Any], it.get("tico_ok") or {}) for it in waits if it["kind"] == "tico_ok"}
+    if not cards:
+        return {}
+    by_id = {str(card.get("id") or ""): wid for wid, card in cards.items() if card.get("id")}
+    steps: dict[str, list[str]] = {}
+    whys: dict[str, str] = {}
+    for part in H.chunks(sorted(by_id)):
+        for row in c.execute(
+            "SELECT id, path, body FROM assistant_actions WHERE id IN (SELECT value FROM json_each(?))",
+            (json.dumps(part),),
+        ):
+            wid = by_id[str(row["id"])]
+            try:
+                body = json.loads(row["body"] or "{}")
+                acts = [(str(row["path"] or ""), body)]
+                if row["path"] == assistant.BATCH_PATH:
+                    acts = [(str(s.get("path") or ""), s.get("body")) for s in body.get("actions") or ()]
+            except (TypeError, ValueError, AttributeError):
+                acts = []
+            refs = [m.group(1) for p, _ in acts if (m := CARD_TASK.fullmatch(p))]
+            steps[wid] = [r for r in dict.fromkeys(refs) if r not in ("dry-run", "move")]
+            notes = [b.get("why") or b.get("note") for _, b in acts if isinstance(b, dict)]
+            said = {" ".join(str(n).split()) for n in notes if n}
+            if len(said) == 1:
+                whys[wid] = said.pop()
+    refs = sorted({r for named in steps.values() for r in named})
+    titles: dict[str, str] = {}
+    if refs:
+        visible = auth.task_sql(c, who)
+        numbers = [int(r.lstrip("#")) for r in refs if r.lstrip("#").isdigit()]
+        for row in c.execute(
+            "SELECT id, number, title FROM tasks WHERE (id IN (SELECT value FROM json_each(?)) "
+            f"OR number IN (SELECT value FROM json_each(?))) AND ({visible})",
+            (json.dumps(refs), json.dumps(numbers)),
+        ):
+            titles[str(row["id"])] = str(row["title"] or "")
+            if row["number"] is not None:
+                titles[str(row["number"])] = titles[f"#{row['number']}"] = str(row["title"] or "")
+    message_ids = sorted({str(card["message_id"]) for card in cards.values() if card.get("message_id")})
+    said_by: dict[str, str] = {}
+    for part in H.chunks(message_ids):
+        for row in c.execute(
+            "SELECT id, sender_id FROM messages WHERE id IN (SELECT value FROM json_each(?))", (json.dumps(part),)
+        ):
+            said_by[str(row["id"])] = str(row["sender_id"] or "")
+    assistant_bot = str(getattr(auth.settings, "assistant_bot", "") or "")
+    out: dict[str, dict[str, Any]] = {}
+    for wid, card in cards.items():
+        summary = _clip(card.get("summary"), 200)
+        targets = steps.get(wid) or []
+        named = [titles[r] for r in targets if titles.get(r)]
+        subject = named[0] if len(targets) == 1 and named else f"{len(targets)} tasks" if len(targets) > 1 else ""
+        if not summary:
+            title = _clip(card.get("description") or subject or "Needs your OK", 200)
+        elif subject and subject.casefold() not in summary.casefold():
+            title = _clip(f"{summary} · {subject}", 200)
+        else:
+            title = summary
+        line = _clip(whys.get(wid) or card.get("description"))
+        # Its message's sender (assistant.speaker); a card with none is its proposer's, the Assistant's for "assistant".
+        proposer = str(card.get("proposer") or "assistant")
+        if proposer == "assistant":
+            proposer = assistant_bot
+        elif proposer.startswith("page:"):
+            proposer = ""
+        if proposer and not proposer.startswith("bot:"):
+            proposer = "bot:" + proposer
+        sender = said_by.get(str(card.get("message_id") or "")) or proposer
+        out[wid] = {"title": title, "line": "" if line == title else line, "sender": sender or None}
+    return out
+
+
 def _pipeline_mode(pipeline_id: Any, source_modes: dict[str, str]) -> str:
     pid = str(pipeline_id or "").strip()
     if not pid or pid == H.GENERAL_PIPELINE:
@@ -379,6 +462,7 @@ def tasks_lane(
             or _pipeline_mode(_wait_pipeline(it), source_modes) == "all"
         ]
     holds = _holds(c, auth, who, count_only=count_only)
+    oks = {} if count_only else _confirm_cards(c, auth, who, waits)
     resolved_names: dict[str, str] = {}
     stage_names: dict[str, str] = {}
     pipeline_names: dict[str, str] = {}
@@ -388,7 +472,12 @@ def tasks_lane(
         pipeline_ids: set[str] = set()
         for it in waits:
             ask: dict[str, Any] = it.get("ask") or {}
-            sender = ask.get("asked_by") or it.get("from_id") or (it.get("bots") or [None])[0]
+            sender = (
+                ask.get("asked_by")
+                or it.get("from_id")
+                or (it.get("bots") or [None])[0]
+                or (oks.get(str(it["id"])) or {}).get("sender")
+            )
             if sender:
                 actors_needed.add(str(sender))
             task_brief: dict[str, Any] = it.get("task") or {}
@@ -416,7 +505,8 @@ def tasks_lane(
     for it in waits:
         task: dict[str, Any] = it.get("task") or {}
         ask = it.get("ask") or {}
-        sender = ask.get("asked_by") or it.get("from_id") or (it.get("bots") or [None])[0]
+        ok = oks.get(str(it["id"]))
+        sender = ask.get("asked_by") or it.get("from_id") or (it.get("bots") or [None])[0] or (ok or {}).get("sender")
         from_name = resolved_names.get(str(sender), "") if (sender and not count_only) else ""
         stage_name = stage_names.get(str(task.get("stage_id") or "")) if not count_only else None
         pipeline_name = pipeline_names.get(str(task.get("pipeline_id") or "")) if not count_only else None
@@ -428,8 +518,8 @@ def tasks_lane(
                 "needs_id": str(it["id"]),
                 "task_id": it.get("task_id") or ((it.get("task_ids") or [None])[0]),
                 "requirement_id": it.get("requirement_id"),
-                "title": _clip(task.get("title") or it.get("about") or it.get("line"), 200),
-                "line": _clip(it.get("line")),
+                "title": ok["title"] if ok else _clip(task.get("title") or it.get("about") or it.get("line"), 200),
+                "line": ok["line"] if ok else _clip(it.get("line")),
                 "sender": sender,
                 **({"_from": from_name} if from_name else {}),
                 "created_at": str(it.get("since") or ""),
@@ -662,6 +752,7 @@ def build(
             direct=bool(cd.get("direct")),
             needs_owner=bool(cd.get("needs_owner")),
             open_mention=bool(cd.get("mention")),
+            mine_last=bool(cd.get("_mine_last")),
         )
         pairs.append((item, mark))
     out.pairs, out.by_ref = pairs, by_ref
@@ -1037,6 +1128,7 @@ def _hidden_by(cd: dict[str, Any]) -> str:
 
 
 QUIET_MAIL_CUE = f"No new mail in {rank_.MAIL_QUIET_DAYS} days"
+MINE_LAST_CUE = "You wrote last"
 
 
 def _public(
@@ -1046,6 +1138,8 @@ def _public(
     out.update(section=r.section, score=r.score, pinned=pinned)
     if r.section == "hidden" and now is not None and rank_.quiet_mail(r.item, now):
         out["hidden_by"] = QUIET_MAIL_CUE
+    elif r.section == "hidden" and r.item.mine_last:
+        out["hidden_by"] = MINE_LAST_CUE
     elif r.section == "hidden" and r.item.folded_into:
         out["hidden_by"] = _clip("Same as " + (into_title or "a card in your Inbox"), 120)
         out["folded_into"] = r.item.folded_into

@@ -4,6 +4,9 @@
   open subtree for AGENT_QUIET_DAYS is marked Done at its current version, the same reversible mark the person's Done
   and inbox.auto_clear write: its next message is a new version, so it comes back.
 - Mail with no new message for inbox_rank.MAIL_QUIET_DAYS goes to Hidden (inbox_rank.quiet_mail).
+- A thread whose newest message (in its open subtree) the person wrote goes to Hidden, as sent mail leaves an inbox, and
+  Decide is not asked about it (inbox_rank `mine_last`, backend/inbox_threads.py `_mine_last`); the next message from
+  anyone else is a new version, and it is back. Never a pinned thread, nor one with an open @ of the person.
 - A thread whose task is Done or closed leaves the Inbox, and so does a root agents alone raised whose newest message
   is about such a task, unless a person has an open @ of the reader made after the task finished
   (backend/inbox_threads.py `items`). The Tasks lane reads open tasks alone (waiting_on.needs).

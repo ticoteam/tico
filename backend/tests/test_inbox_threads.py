@@ -948,3 +948,55 @@ def test_thread_preview_skips_task_started_and_shows_older_mention(api):
     assert "please approve hotfix" in listed[root]["line"]
     assert listed[root]["sender"] == "human:ana"
     assert listed[quiet_root]["line"] == "Actual discussion message"
+
+
+
+def test_a_root_the_person_wrote_last_is_hidden_and_never_asked_about_until_someone_else_writes(api, monkeypatch):
+    """Sent mail: a root whose newest message (anywhere in its open subtree) is the person's own, typed by them or
+    posted as them, leaves the main list for Hidden ("You wrote last"), and Decide is not asked about it. The next
+    message from anyone else brings it back; a pin keeps it, and so does an open @ of them in another sub-thread."""
+    from backend import judge
+    from backend.tests.test_inbox_cache import FakeDecide
+
+    setup_attempt(api, "finance")
+    with api.app.state.store.transaction() as c:
+        chat = threads.dm(c, "human:ana", ["bot:finance"], title="Finance")["id"]
+    say(api, chat, "Numbers are in.", actor="bot:finance")
+    say(api, chat, "Please cut the release now.", actor="human:ana")
+    room = members_thread(api, title="Launch")
+    asked = say(api, room, "@ana which date?")
+    say(api, room, "Plan is up.", actor="bot:finance")
+    with api.app.state.store.transaction() as c:
+        sub = threads.sub_thread(c, "human:cara", asked["id"])["id"]
+    say(api, sub, "Side note from me.", actor="human:ana")  # newest in the subtree, but the root's @ is still open
+    real = IT._mine_last
+    monkeypatch.setattr(IT, "_mine_last", lambda c, me, newest: set())
+    assert chat in lane(api)[0], "without the rule, the person's own last word is in the main list"
+    monkeypatch.setattr(IT, "_mine_last", real)
+
+    fake = FakeDecide()
+    monkeypatch.setattr(judge, "primary_engine", lambda settings, store=None, vault=None: fake)
+    inbox_cache.CACHE.clear()
+    try:
+        put(api, "inbox/rules", {"rules": "Hide what I name."}, token="ana-test")
+        lane(api)
+        assert inbox_cache.idle(10)
+        listed = lane(api)[0]
+        assert chat not in listed and room in listed
+        asked = {item["title"] for call in fake.calls for item in call}
+        assert "Launch" in asked and "Finance" not in asked, asked
+        hidden = {i["thread_id"]: i for i in get(api, "inbox?lane=threads&section=hidden", token="ana-test")["items"]}
+        assert hidden[chat]["hidden_by"] == "You wrote last"
+        count = get(api, "inbox/count", token="ana-test")
+        assert count["lanes"]["threads"] == len(listed) and count["hidden"] == 1
+    finally:
+        assert inbox_cache.idle(10)
+        inbox_cache.CACHE.clear()
+
+    say(api, chat, "Cutting it.", actor="bot:finance")
+    assert chat in lane(api)[0], "someone else wrote: back in the main list"
+    with api.app.state.store.transaction() as c:  # an agent or the Assistant posting as her is her word too
+        threads.post(c, "human:ana", chat, "Thanks.")
+    assert chat not in lane(api)[0]
+    put(api, "inbox/marks", {"item_ref": "thread:" + chat, "pinned": True}, token="ana-test")
+    assert chat in lane(api)[0], "a pin keeps it where it is"
