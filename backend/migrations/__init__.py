@@ -66,6 +66,8 @@ CUTOVER_PREREQUISITES = {
     ),
     # inbox_marks runs first, whichever order they are run in, so the `qmark:` marks it carries over from ask_snoozes go.
     "20261206143114_retire_qmarks_batch_opinions": ("20261205234103_inbox_marks.py",),
+    # `inbox_marks.kept_version` goes on the table the inbox_marks migration makes, whichever runs first.
+    "20261219113707_inbox_marks_kept": ("20261205234103_inbox_marks.py",),
 }
 RETIRED_LIST = "retired.txt"
 # The tables a shipped FOREIGN_KEYS_OFF migration rewrites, when its file does not say (see the module docstring).
