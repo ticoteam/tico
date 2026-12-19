@@ -13,14 +13,17 @@ person's own mark writes (inbox_marks.put, each at the version read, so an item 
 Nothing else: it never replies, approves, sends, archives or edits. Every mark is undone by clearing it (PUT
 /api/v2/inbox/marks `clear_state`), and a new message, a new ask or new mail brings the item back by itself.
 
-What it never looks at: anything pinned, snoozed or passed to others (out of the main list already, or `_held`), a
-thread with a person's @ of them or a person's DM (only threads agents alone raised, `_bot`, or with no @ of them and no
-DM), an ask a person made, an access or key card, and mail that needs its owner. At most MAX_ITEMS a day, oldest first;
-an item it kept, or that the person brought back, is not asked again at the same version for RECHECK_DAYS.
+What it never looks at: anything pinned, snoozed, marked or passed to others, any DM (a personal thread, even
+one an agent wrote last), a thread with a person's @ of them (only threads agents alone raised, `_bot`, or with no @ of them), an ask a
+person made, an access or key card, and mail that needs its owner. At most MAX_ITEMS a day, oldest first, within the
+pass's time. An item it kept is not asked again at the same version for RECHECK_DAYS; one the person brought back
+(undid) is not asked again until it moves. `duplicate` is only of an item that stays: each item is shown the titles
+of what it is not asked about and of newer items, never of older ones it could clear in the same run.
 
 The person sees one line in their Inbox ("Tidied 9 items") that opens the list (GET /api/v2/inbox/tidied): each item
-with a one-line reason and an Undo. The run is kept in the person's own `preferences` row (`RUN_PREF`), never in events
-(the company owner reads those): the `inbox.tidied` event carries counts alone.
+still held by the Assistant's mark, from this run or an earlier one, with a one-line reason and an Undo. The runs are
+kept in the person's own `preferences` row (`RUN_PREF`), never in events (the company owner reads those): the
+`inbox.tidied` event carries counts alone.
 """
 
 import json
@@ -44,7 +47,7 @@ from .store import H, Problem
 LOG = logging.getLogger("tico.inbox_daily_tidy")
 
 PREF = "assistant.inbox_tidy"  # per-person preference: False turns their daily tidy off (on when unset)
-RUN_PREF = "assistant.inbox_tidied"  # the person's last run: its day, what it cleared and what it kept
+RUN_PREF = "assistant.inbox_tidied"  # the person's runs: last day, what is still cleared, what was kept or brought back
 QUESTION_SET = "inbox-tidy"
 CLEAR_AT = 0.85  # inbox-tidy.json's `clear`, for a company's own copy of the set that has none
 MAX_ITEMS = 40  # items asked about per person a day at most (oldest first)
@@ -52,9 +55,11 @@ MAIL_MOST = 15  # of them mail at most: each mail is a call of its own
 SNOOZE_DAYS = 7  # a tidied ask or mail is snoozed this long (it comes back sooner on anything new)
 RECHECK_DAYS = 3  # an item kept, or brought back by the person, is not asked again at the same version for this long
 PEOPLE_PER_PASS = 3  # people tidied in one Heartbeat pass; the rest wait for the next (the step runs every 10 minutes)
-PASS_SECONDS = 120  # no new person is started in a pass after this long
+PASS_SECONDS = 120  # no new person, nor Decide call, is started in a pass after this long (the models lane is shared)
 OTHERS = 15  # titles of the other tasks and threads sent with each item, for `duplicate`
 TITLE_CHARS = 100
+LISTED_MOST = 200  # cleared items kept in the list (newest first)
+BACK_MOST = 500  # items the person brought back, remembered until they move (newest kept)
 REASONS = {
     "past": "Already past",
     "resolved": "Resolved elsewhere",
@@ -120,23 +125,48 @@ def sweep(store: Any, auth: Any, *, most: int = PEOPLE_PER_PASS) -> int:
     day = assistant.morning_day()[0]
     with store.read() as c:
         people = due(c, day)[:most]
-    began, cleared = time.monotonic(), 0
+    deadline = time.monotonic() + PASS_SECONDS
+    cleared = 0
     for actor in people:
-        if time.monotonic() - began > PASS_SECONDS:
+        if time.monotonic() > deadline:
             break
         try:
-            cleared += tidy(store, auth, actor, day)
+            cleared += tidy(store, auth, actor, day, deadline=deadline)
         except Exception as exc:  # noqa: BLE001 - one person's tidy that fails must not stop the rest
             LOG.warning("Inbox tidy failed for one person: %s", type(exc).__name__)
-            with store.transaction() as c:
-                _record(c, actor, day, [], last_run(c, actor).get("kept") or {}, status="failed")
+            try:
+                with store.transaction() as c:
+                    run = last_run(c, actor)
+                    if run.get("day") != day:  # tidy records what it cleared before it fails; never erase that
+                        _put(c, actor, RUN_PREF, {**run, "day": day, "at": H.now(), "status": "failed"})
+            except Exception as again:  # noqa: BLE001 - the step goes on to the next pass all the same
+                LOG.warning("Inbox tidy could not record a failed run: %s", type(again).__name__)
     return cleared
 
 
 def _record(
-    c: Any, actor: str, day: str, items: list[dict[str, Any]], kept: dict[str, Any], *, status: str = "ok"
+    c: Any,
+    actor: str,
+    day: str,
+    items: list[dict[str, Any]],
+    kept: dict[str, Any],
+    back: dict[str, str],
+    *,
+    status: str = "ok",
 ) -> None:
-    _put(c, actor, RUN_PREF, {"day": day, "at": H.now(), "status": status, "items": items, "kept": kept})
+    _put(
+        c,
+        actor,
+        RUN_PREF,
+        {
+            "day": day,
+            "at": H.now(),
+            "status": status,
+            "items": items[:LISTED_MOST],
+            "kept": kept,
+            "back": dict(list(back.items())[-BACK_MOST:]),
+        },
+    )
 
 
 def _moment(value: object) -> datetime | None:
@@ -153,9 +183,9 @@ def eligible(cd: dict[str, Any]) -> bool:
     """Whether the tidy may look at this main-list card at all (see the module's docstring)."""
     lane = cd.get("lane")
     if lane == "threads":
-        if cd.get("_bot"):
-            return True
-        return not cd.get("mention") and not cd.get("direct") and cd.get("audience") != "personal"
+        if cd.get("audience") == "personal":
+            return False  # a DM (a person's own room), even one an agent wrote last
+        return bool(cd.get("_bot")) or not (cd.get("mention") or cd.get("direct"))
     if lane == "tasks":
         return cd.get("kind") == "ask" and bool(cd.get("snoozable")) and str(cd.get("sender") or "").startswith("bot:")
     if lane == "mail":
@@ -163,8 +193,9 @@ def eligible(cd: dict[str, Any]) -> bool:
     return False
 
 
-def tidy(store: Any, auth: Any, actor: str, day: str) -> int:
-    """One person's tidy for `day`: how many items it cleared. Always records the run (so it runs once a day)."""
+def tidy(store: Any, auth: Any, actor: str, day: str, *, deadline: float | None = None) -> int:
+    """One person's tidy for `day`: how many items it cleared. Always records the run (so it runs once a day), with
+    what it cleared so far when it fails. No Decide call is started after `deadline` (time.monotonic)."""
     from . import channel_hooks, inbox, inbox_cache, inbox_folds
 
     with store.read() as c:
@@ -173,7 +204,15 @@ def tidy(store: Any, auth: Any, actor: str, day: str) -> int:
         previous = last_run(c, actor)
     if who is None or engine is None:
         with store.transaction() as c:
-            _record(c, actor, day, [], previous.get("kept") or {}, status="off" if who is not None else "gone")
+            _record(
+                c,
+                actor,
+                day,
+                [it for it in previous.get("items") or [] if isinstance(it, dict)],
+                previous.get("kept") or {},
+                previous.get("back") or {},
+                status="off" if who is not None else "gone",
+            )
         return 0
     prefetched = inbox._prefetch_mail(store, who, actor)  # pyright: ignore[reportPrivateUsage]
     with store.read_transaction() as c:
@@ -196,24 +235,30 @@ def tidy(store: Any, auth: Any, actor: str, day: str) -> int:
         teammates = inbox._teammates(c) if any(cd["lane"] == "mail" for cd in main) else set()  # pyright: ignore[reportPrivateUsage]
         statuses = _task_statuses(c, [cd.get("task_id") for cd in main if cd["lane"] == "threads"])
         now = built.now
-        candidates, kept = _candidates(main, previous, day)
-        states = [_state(cd, main, teammates, statuses, now, inbox) for cd in candidates]
-    verdicts = _ask(store, engine, candidates, states)
+        carried, back = _carry(c, actor, previous, main)
+        candidates, kept = _candidates(main, previous, back, day)
+        states = [_state(n, candidates, main, teammates, statuses, now, inbox) for n in range(len(candidates))]
+    verdicts = _ask(store, engine, candidates, states, deadline)
     cleared: list[dict[str, Any]] = []
-    for cd in candidates:
-        ref, version = cd["item_ref"], str(cd.get("item_version") or "")
-        choice = verdicts.get(ref)
-        if choice is None:
-            continue
-        if choice == "keep":
-            kept[ref] = [version, day]
-            continue
-        done = _clear(store, auth, who, actor, cd)
-        if done is not None:
-            cleared.append({**done, "reason": REASONS[choice], "title": _clip(cd.get("title"), 200)})
-    with store.transaction() as c:
-        _record(c, actor, day, cleared, kept)
-        H.event(c, actor, "inbox.tidied", day, {"cleared": len(cleared), "asked": len(verdicts)})
+    status = "failed"
+    try:
+        for cd in candidates:
+            ref, version = cd["item_ref"], str(cd.get("item_version") or "")
+            choice = verdicts.get(ref)
+            if choice is None:
+                continue
+            if choice == "keep":
+                kept[ref] = [version, day]
+                continue
+            done = _clear(store, auth, who, actor, cd)
+            if done is not None:
+                cleared.append({**done, "reason": REASONS[choice], "title": _clip(cd.get("title"), 200), "day": day})
+        status = "ok"
+    finally:
+        with store.transaction() as c:
+            _record(c, actor, day, cleared[::-1] + carried, kept, back, status=status)
+            if status == "ok":
+                H.event(c, actor, "inbox.tidied", day, {"cleared": len(cleared), "asked": len(verdicts)})
     if cleared:
         inbox_cache._tell(store, actor)  # pyright: ignore[reportPrivateUsage]  (an open Inbox reads again)
     return len(cleared)
@@ -230,17 +275,32 @@ def _task_statuses(c: Any, task_ids: list[Any]) -> dict[str, str]:
     return out
 
 
+def _carry(
+    c: Any, actor: str, previous: dict[str, Any], main: list[dict[str, Any]]
+) -> tuple[list[dict[str, Any]], dict[str, str]]:
+    """(the earlier runs' items their marks still hold, listed on; the items the person brought back, {ref: version}).
+    A cleared item back in the main list at the version it was cleared at was undone by the person: it is not asked
+    again until it moves (a new message, ask or mail)."""
+    at = {cd["item_ref"]: str(cd.get("item_version") or "") for cd in main}
+    was = previous.get("back") if isinstance(previous.get("back"), dict) else {}
+    back = {str(ref): str(v) for ref, v in was.items() if at.get(str(ref), str(v)) == str(v)}
+    items = [it for it in previous.get("items") or [] if isinstance(it, dict) and it.get("item_ref")]
+    for it in items:
+        ref = str(it["item_ref"])
+        if ref in at and at[ref] == str(it.get("version")):
+            back.pop(ref, None)
+            back[ref] = at[ref]
+    holding = {str(it["item_ref"]) for it, _mark in _holding(c, actor, items)}
+    return [it for it in items if str(it["item_ref"]) in holding], back
+
+
 def _candidates(
-    main: list[dict[str, Any]], previous: dict[str, Any], day: str
+    main: list[dict[str, Any]], previous: dict[str, Any], back: dict[str, str], day: str
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """(the cards to ask about today, oldest first; the kept answers still standing, {ref: [version, day]}). A card the
-    last run cleared and that is back in the main list at the same version was brought back by the person: it is kept
-    as if answered `keep` today."""
+    """(the cards to ask about today, oldest first; the kept answers still standing, {ref: [version, day]}). A card
+    the person brought back (`back`, at the same version) is not asked."""
     today = datetime.fromisoformat(day).date()
     before = previous.get("kept") if isinstance(previous.get("kept"), dict) else {}
-    cleared = {
-        str(it.get("item_ref")): str(it.get("version")) for it in previous.get("items") or [] if isinstance(it, dict)
-    }
     kept: dict[str, Any] = {}
     asked: list[dict[str, Any]] = []
     mail = 0
@@ -251,8 +311,7 @@ def _candidates(
         if not eligible(cd):
             continue
         ref, version = cd["item_ref"], str(cd.get("item_version") or "")
-        if cleared.get(ref) == version:
-            kept[ref] = [version, day]
+        if back.get(ref) == version:
             continue
         mine = before.get(ref)
         if isinstance(mine, list) and len(mine) == 2 and mine[0] == version:
@@ -271,13 +330,15 @@ def _candidates(
 
 
 def _state(
-    cd: dict[str, Any],
+    n: int,
+    candidates: list[dict[str, Any]],
     main: list[dict[str, Any]],
     teammates: set[str],
     statuses: dict[str, str],
     now: datetime,
     inbox: Any,
 ) -> dict[str, Any]:
+    cd = candidates[n]
     item = dict(inbox.score_input(cd, teammates))
     newest = _moment(cd.get("created_at"))
     if newest is not None:
@@ -286,16 +347,20 @@ def _state(
         item["due_at"] = str(cd["due_at"])[:10]
     if cd["lane"] == "threads" and cd.get("task_id") and statuses.get(str(cd["task_id"])):
         item["task_status"] = statuses[str(cd["task_id"])]
-    others = [
-        _clip(o.get("title")) for o in main if o is not cd and o["lane"] in ("tasks", "threads") and o.get("title")
-    ][:OTHERS]
+    # `duplicate` is of something that stays: what is not asked about today, and newer items (asked later in the
+    # oldest-first order), never an older one this run could clear too, so two copies never both go.
+    asked = {id(o) for o in candidates}
+    stays = [o for o in main if id(o) not in asked] + candidates[n + 1 :]
+    others = [_clip(o.get("title")) for o in stays if o["lane"] in ("tasks", "threads") and o.get("title")][:OTHERS]
     return {"item": item, "others": others}
 
 
-def _ask(store: Any, engine: Any, cards: list[dict[str, Any]], states: list[dict[str, Any]]) -> dict[str, str]:
+def _ask(
+    store: Any, engine: Any, cards: list[dict[str, Any]], states: list[dict[str, Any]], deadline: float | None = None
+) -> dict[str, str]:
     """{item_ref: the choice} for the cards Decide answered at the `clear` confidence or above, else `keep` for the
-    ones it answered below it; a card whose call failed is left out (asked again tomorrow). Mail is asked one a call
-    (outside text never shares one); tasks and threads up to decide_groups.MOST a call."""
+    ones it answered below it; a card whose call failed, or was not made by `deadline`, is left out (asked another
+    day). Mail is asked one a call (outside text never shares one); tasks and threads up to decide_groups.MOST a call."""
     if not cards:
         return {}
     qset = J.load_set(QUESTION_SET)
@@ -306,7 +371,16 @@ def _ask(store: Any, engine: Any, cards: list[dict[str, Any]], states: list[dict
         places = [n for n, cd in enumerate(cards) if (cd["lane"] == "mail") == (which == "mail")]
         if not places:
             continue
-        replies, calls = DG.ask(engine, [(states[n], question) for n in places], label, size)
+        items = [(states[n], question) for n in places]
+        replies: list[Any] = [None] * len(items)
+        calls: list[Any] = []
+        for run in DG.packs(items, size):
+            if deadline is not None and time.monotonic() > deadline:
+                break
+            for place, reply in zip(run, DG.ask_run(engine, [items[p] for p in run], label, calls, run), strict=True):
+                replies[place] = reply
+        if not calls:
+            continue
         with store.transaction() as c:
             for call in calls:
                 H.event(c, H.TICO_ACTOR, "judge.call", label, DG.audit_row(call, label, about="inbox"))
@@ -353,15 +427,14 @@ def _clear(store: Any, auth: Any, who: Any, actor: str, cd: dict[str, Any]) -> d
 
 
 # ------------------------------------------------------------------------------------------- what it cleared
-def tidied(c: Any, person: str) -> dict[str, Any]:
-    """The person's last run: when, and each item it cleared that its mark still holds (an item the person brought back
-    or that came back by itself is left out)."""
+def _holding(c: Any, person: str, items: list[dict[str, Any]]) -> list[tuple[dict[str, Any], dict[str, Any]]]:
+    """(item, its mark) for each cleared item the Assistant's mark still holds: same state and version, a thread not
+    moved since, a snooze not yet woken. An item the person brought back or that came back by itself is left out."""
     from . import inbox_threads
 
-    run = last_run(c, person)
-    items = [it for it in run.get("items") or [] if isinstance(it, dict) and it.get("item_ref")]
+    items = [it for it in items if isinstance(it, dict) and it.get("item_ref")]
     if not items:
-        return {"at": run.get("at"), "items": []}
+        return []
     marks = inbox_marks.marks(c, person, [str(it["item_ref"]) for it in items])
     roots = [str(it["item_ref"]).partition(":")[2] for it in items if str(it["item_ref"]).startswith("thread:")]
     current = inbox_threads.versions(c, roots) if roots else {}
@@ -378,16 +451,24 @@ def tidied(c: Any, person: str) -> dict[str, Any]:
             continue
         if mark.get("state") == "snoozed" and not ((_moment(mark.get("until")) or now) > now):
             continue
-        out.append(
-            {
-                "item_ref": ref,
-                "lane": it.get("lane"),
-                "title": str(it.get("title") or ""),
-                "reason": str(it.get("reason") or ""),
-                "state": mark["state"],
-                "until": mark.get("until"),
-            }
-        )
+        out.append((it, mark))
+    return out
+
+
+def tidied(c: Any, person: str) -> dict[str, Any]:
+    """The person's last run (when) and each item a run cleared that its mark still holds, newest first."""
+    run = last_run(c, person)
+    out = [
+        {
+            "item_ref": str(it["item_ref"]),
+            "lane": it.get("lane"),
+            "title": str(it.get("title") or ""),
+            "reason": str(it.get("reason") or ""),
+            "state": mark["state"],
+            "until": mark.get("until"),
+        }
+        for it, mark in _holding(c, person, run.get("items") or [])
+    ]
     return {"at": run.get("at"), "items": out}
 
 
@@ -399,7 +480,7 @@ router = api_routing.router()
     **api_v2(
         "Inbox",
         "getInboxTidied",
-        "What your Assistant's daily Inbox tidy last cleared and still holds: each item with its title, a one-line "
+        "What your Assistant's daily Inbox tidy cleared and still holds: each item with its title, a one-line "
         "reason and its mark (Done, or snoozed until). Undo one with PUT /api/v2/inbox/marks `clear_state`. Only you, signed "
         "in yourself",
         answers.InboxTidied,

@@ -30,7 +30,7 @@ class FakeDecide:
     model, provider = J.GATEWAY_MODEL, J.GATEWAY_PROVIDER
 
     def __init__(self):
-        self.says, self.asked, self.calls = {}, [], []
+        self.says, self.asked, self.calls, self.others = {}, [], [], {}
 
     def __call__(self, state, questions, label=None):
         parts = DG.split(state, questions)
@@ -40,6 +40,7 @@ class FakeDecide:
         for one, mine in items:
             title = one["item"].get("title") or one["item"].get("subject")
             self.asked.append(title)
+            self.others[title] = list(one.get("others") or [])
             pick, sure = self.says.get(title, ("keep", 0.9))
             answers[mine["verdict"]] = {"choice": pick, "confidence": sure}
         return {
@@ -78,7 +79,19 @@ def run(api):
     T.sweep(store, api.app.state.auth, most=50)
     with store.read() as c:
         after = T.last_run(c, ANA)
-    return len(after.get("items") or []) if after != before else 0
+    if after == before:
+        return 0
+    had = {(it["item_ref"], it["version"]) for it in before.get("items") or []}
+    return sum(1 for it in after.get("items") or [] if (it["item_ref"], it["version"]) not in had)
+
+
+def next_day(api, *, kept_on=None):
+    """Make Ana's last run yesterday's (and her kept answers `kept_on` that day), so the next pass runs her again."""
+    with api.app.state.store.transaction() as c:
+        found = T.last_run(c, ANA)
+        if kept_on is not None:
+            found["kept"] = {ref: [v, kept_on] for ref, (v, _day) in (found.get("kept") or {}).items()}
+        T._put(c, ANA, T.RUN_PREF, {**found, "day": "2000-01-01"})
 
 
 def mark(api, ref):
@@ -154,17 +167,52 @@ def test_the_daily_tidy_clears_only_what_decide_is_sure_of_as_the_assistant_and_
     assert get(api, "inbox/tidied", token="ana-test")["items"] == []
     assert past in main_threads(api), "Undo brings it back"
 
-    with api.app.state.store.transaction() as c:  # the next day
-        row = c.execute("SELECT value FROM preferences WHERE actor=? AND key=?", (ANA, T.RUN_PREF)).fetchone()
-        c.execute(
-            "UPDATE preferences SET value=? WHERE actor=? AND key=?",
-            (json.dumps({**json.loads(row[0]), "day": "2000-01-01"}), ANA, T.RUN_PREF),
-        )
+    next_day(api)
     decide.asked.clear()
     run(api)
     assert "The deploy finished" not in decide.asked, "an item the person brought back is not cleared again"
     assert "Budget numbers" not in decide.asked, "a kept item is not asked again at the same version for days"
     assert mark(api, "thread:" + past) is None
+
+    next_day(api, kept_on="2000-01-01")  # long after: the kept answers are stale, the undo is not
+    decide.asked.clear()
+    run(api)
+    assert "Budget numbers" in decide.asked, "a kept item is asked again after RECHECK_DAYS"
+    assert "The deploy finished" not in decide.asked, "an undo holds until the item moves"
+    say(api, past, "@ana the deploy failed after all.", actor="bot:finance")
+    next_day(api)
+    decide.asked.clear()
+    run(api)
+    assert "The deploy finished" in decide.asked, "once it moves it is asked again"
+
+
+def test_the_list_keeps_what_earlier_runs_cleared_while_their_marks_hold(api, decide):
+    setup_attempt(api, "finance")
+    first = bot_at(api, "First notice")
+    decide.says = {"First notice": ("past", 0.95)}
+    assert run(api) == 1
+    second = bot_at(api, "Second notice")
+    decide.says = {"Second notice": ("resolved", 0.95)}
+    next_day(api)
+    assert run(api) == 1
+    items = get(api, "inbox/tidied", token="ana-test")["items"]
+    assert [i["item_ref"] for i in items] == ["thread:" + second, "thread:" + first], "newest first, both undoable"
+
+
+def test_duplicate_is_only_of_an_item_that_stays(api, decide):
+    setup_attempt(api, "finance")
+    bot_at(api, "Rent is due")
+    bot_at(api, "Rent is due today")
+    run(api)
+    assert "Rent is due today" in decide.others["Rent is due"], "the older is shown the newer"
+    assert "Rent is due" not in decide.others["Rent is due today"], "never the older one it could clear too"
+
+
+def test_a_dm_is_never_looked_at_even_when_an_agent_wrote_last():
+    assert not T.eligible({"lane": "threads", "_bot": True, "audience": "personal", "direct": True})
+    assert T.eligible({"lane": "threads", "_bot": True, "audience": "members", "mention": True, "direct": True})
+    assert not T.eligible({"lane": "threads", "audience": "members", "mention": True, "direct": True})
+    assert not T.eligible({"lane": "threads", "audience": "members", "direct": True})
 
 
 def test_a_new_message_brings_a_tidied_thread_back_and_off_means_never_asked(api, decide):
