@@ -39,7 +39,7 @@ function AddPerson({ v }: { v: AccessFull }) {
     const out = r.out as Added | undefined;
     // On the roster either way; a failed invite says so, and their row offers Send invite.
     if (out?.invite === 'failed') toast({ text: 'Added, but the invite was not sent', ...(out.why && { name: out.why }), kind: 'failed' });
-    else toast({ text: invites ? 'Invite sent' : 'Added', kind: 'done' });
+    else toast({ text: out?.invite === 'sent' ? 'Invite sent' : 'Added', kind: 'done' });
     setOpen(false);
     setEmail('');
     setName('');

@@ -149,20 +149,19 @@ export const removePerson = (pid: string) =>
     send: (idempotencyKey) => operation('POST /api/v2/humans/{pid}', { path: { pid }, body: { left: true } }, { idempotencyKey }),
   });
 
-/** What Add person did: the person is always on the roster; `invite` says whether their invite went out, and `why`
-    is the server's reason when it did not. */
+/** The person is on the roster. A failed invite may include the server's reason. */
 export interface Added {
   person: string;
-  invite: 'sent' | 'failed';
+  invite: 'sent' | 'failed' | 'skipped';
   why?: string;
 }
 
-/** Add a person, then send the invite (the old app's two calls). A failed invite does not undo the add: it comes back
-    as `invite: 'failed'`, and the invite can be sent again from their row. */
-export async function addPerson(email: string, name: string): Promise<Added> {
+/** Add a person and send an invite when email delivery is enabled. */
+export async function addPerson(email: string, name: string, inviteEmail: boolean): Promise<Added> {
   const added = await api.post<{ person: string }>('/api/v2/access/humans', { email, name });
+  if (!inviteEmail) return { person: added.person, invite: 'skipped' };
   try {
-    await api.post(`/api/v2/access/humans/${enc(added.person)}/invite`, {});
+    await sendInvite(added.person);
     return { person: added.person, invite: 'sent' };
   } catch (e) {
     const why = reasonIn(refused(e));
