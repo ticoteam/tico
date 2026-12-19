@@ -1068,9 +1068,7 @@ def test_an_at_on_a_pipeline_tasks_thread_the_person_answered_is_hidden_and_keep
     setup_attempt(api, "finance")
     post(api, "pipelines/backlog", {"name": "Backlog", "prefix": "B", "stages": [{"id": "bugs", "name": "Bugs"}]})
     with api.app.state.store.transaction() as c:
-        made = H.task_create(
-            c, "human:ana", "Billing token", "Details.", "bot:finance", pipeline="backlog", lint=False
-        )
+        made = H.task_create(c, "human:ana", "Billing token", "Details.", "bot:finance", pipeline="backlog", lint=False)
     task = made["conversation_id"]
     asked = say(api, task, "@ana low-severity hardening, filed for you", actor="bot:finance")
     first = lane(api)[0][task]
