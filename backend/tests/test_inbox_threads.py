@@ -953,7 +953,7 @@ def test_thread_preview_skips_task_started_and_shows_older_mention(api):
 def test_a_root_the_person_wrote_last_is_hidden_and_never_asked_about_until_someone_else_writes(api, monkeypatch):
     """Sent mail: a root whose newest message (anywhere in its open subtree) is the person's own, typed by them or
     posted as them, leaves the main list for Hidden ("You wrote last"), and Decide is not asked about it. The next
-    message from anyone else brings it back; a pin keeps it, and so does an open @ of them in another sub-thread."""
+    message from anyone else brings it back, and a pin keeps it."""
     from backend import judge
     from backend.tests.helpers.inbox_cache import FakeDecide
 
@@ -963,11 +963,8 @@ def test_a_root_the_person_wrote_last_is_hidden_and_never_asked_about_until_some
     say(api, chat, "Numbers are in.", actor="bot:finance")
     say(api, chat, "Please cut the release now.", actor="human:ana")
     room = members_thread(api, title="Launch")
-    asked = say(api, room, "@ana which date?")
+    say(api, room, "@ana which date?")
     say(api, room, "Plan is up.", actor="bot:finance")
-    with api.app.state.store.transaction() as c:
-        sub = threads.sub_thread(c, "human:cara", asked["id"])["id"]
-    say(api, sub, "Side note from me.", actor="human:ana")  # newest in the subtree, but the root's @ is still open
     real = IT._mine_last
     monkeypatch.setattr(IT, "_mine_last", lambda c, me, newest: set())
     assert chat in lane(api)[0], "without the rule, the person's own last word is in the main list"
@@ -999,3 +996,61 @@ def test_a_root_the_person_wrote_last_is_hidden_and_never_asked_about_until_some
     assert chat not in lane(api)[0]
     put(api, "inbox/marks", {"item_ref": "thread:" + chat, "pinned": True}, token="ana-test")
     assert chat in lane(api)[0], "a pin keeps it where it is"
+
+
+def test_an_at_of_the_person_keeps_no_root_they_wrote_last_in_main(api):
+    """The shapes TIDY showed: a chat with an agent that @'d them, answered "Ana here: ... @ana" (her own @ is no one
+    asking), a room an agent @'d them in, answered with an update, and a task's thread a person @'d them on, answered.
+    Each is still `mention` and `direct`, and each is in Hidden ("You wrote last"), in the list and in the count; only
+    a newer @ by someone else brings one back."""
+    setup_attempt(api, "finance")
+    with api.app.state.store.transaction() as c:
+        chat = threads.dm(c, "human:ana", ["bot:finance"], title="Chat with Release Owner")["id"]
+    say(api, chat, "@ana shall I cut one?", actor="bot:finance")
+    say(api, chat, "Ana here: please cut a release now @ana", actor="human:ana")
+    disk = members_thread(api, title="Health: Disk space")
+    say(api, disk, "@ana disk is at 91%", actor="bot:finance")
+    say(api, disk, "Update from Ana: cleaned it up.", actor="human:ana")
+    task = task_thread(api)
+    say(api, task, "@ana can you check?", actor="human:cara")
+    say(api, task, "Checked.", actor="human:ana")
+    shapes = {chat, disk, task}
+
+    assert not shapes & set(lane(api)[0])
+    hidden = {i["thread_id"]: i for i in get(api, "inbox?lane=threads&section=hidden", token="ana-test")["items"]}
+    for rid in shapes:
+        assert hidden[rid]["mention"] and hidden[rid]["direct"], hidden[rid]
+        assert hidden[rid]["hidden_by"] == "You wrote last"
+    assert get(api, "inbox/count", token="ana-test")["lanes"]["threads"] == 0
+
+    say(api, disk, "@ana it is back at 95%", actor="bot:finance")
+    say(api, task, "@ana one more?", actor="human:cara")
+    listed = lane(api)[0]
+    assert disk in listed and task in listed and chat not in listed
+
+
+def test_an_at_on_a_task_sub_thread_the_person_wrote_after_is_hidden(api, monkeypatch):
+    """A person's @ of Ana in a sub-thread of a task's thread, unanswered there, and Ana's newer word in the task's
+    own thread, all read: the walk does not raise the root, the open @ does (`extra`), and it is in Hidden ("You wrote
+    last"): her newest word in the root answers it."""
+    task = task_thread(api)
+    first = say(api, task, "Draft is up.", actor="human:ben")
+    with api.app.state.store.transaction() as c:
+        sub = threads.sub_thread(c, "human:ben", first["id"])["id"]
+    say(api, sub, "@ana can you approve?", actor="human:ben")
+    say(api, task, "Looking at the numbers first.", actor="human:ana")
+    with api.app.state.store.transaction() as c:
+        threads.mark_all_read(c, ana_viewer(api), task)  # nothing unread: only the open @ brings the root in
+    walked = []
+    real_walk = IT.R._walk
+    monkeypatch.setattr(
+        IT.R, "_walk", lambda *a, **k: (walked.append(it["row"]["id"]) or it for it in real_walk(*a, **k))
+    )
+
+    assert task not in lane(api)[0]
+    assert task not in walked, "the root came in through `extra`"
+    hidden = {i["thread_id"]: i for i in get(api, "inbox?lane=threads&section=hidden", token="ana-test")["items"]}
+    assert hidden[task]["mention"] and hidden[task]["hidden_by"] == "You wrote last"
+
+    monkeypatch.setattr(IT, "_mine_last", lambda c, me, newest: set())
+    assert task in lane(api)[0], "without the rule, the open @ is in the main list"

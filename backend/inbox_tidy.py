@@ -6,7 +6,8 @@
 - Mail with no new message for inbox_rank.MAIL_QUIET_DAYS goes to Hidden (inbox_rank.quiet_mail).
 - A thread whose newest message (in its open subtree) the person wrote goes to Hidden, as sent mail leaves an inbox, and
   Decide is not asked about it (inbox_rank `mine_last`, backend/inbox_threads.py `_mine_last`); the next message from
-  anyone else is a new version, and it is back. Never a pinned thread, nor one with an open @ of the person.
+  anyone else is a new version, and it is back. Never a pinned thread; an @ of the person is no exception, their
+  newer message having answered it (or being their own @).
 - A thread whose task is Done or closed leaves the Inbox, and so does a root agents alone raised whose newest message
   is about such a task, unless a person has an open @ of the reader made after the task finished
   (backend/inbox_threads.py `items`). The Tasks lane reads open tasks alone (waiting_on.needs).
