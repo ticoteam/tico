@@ -21,6 +21,8 @@ Sections, first match wins:
 - `main`: they pinned it;
 - `hidden`: it is a thread whose newest message the person wrote (`mine_last`): the ball is in someone else's court,
   as sent mail is; the next message from anyone else is a new version, and it is back;
+- `hidden`: it is mail from the person's own address or from a mailbox the company runs and connected, a shared or
+  agent inbox (`own_sender`, backend/modules/channels/mail/inbox_mail.py `own_senders`); never a teammate's own address;
 - `hidden`: it is mail with no new message for MAIL_QUIET_DAYS (`quiet_mail`);
 - `hidden`: it is about the same matter as a card in the main list (`folded_into`, backend/inbox_folds.py);
 - `hidden`: a model scored it and its `p_hide` is HIDE_AT or more;
@@ -58,6 +60,7 @@ class Item:
     needs_owner: bool = False  # mail an automation left for its owner
     open_mention: bool = False  # a thread with an open @ of the person: only such a thread can be Done
     mine_last: bool = False  # a thread whose newest message the person wrote (backend/inbox_threads.py `_mine_last`)
+    own_sender: bool = False  # mail whose newest message is from the person or a company inbox (inbox_mail.own_senders)
     p_needs_me: float | None = None
     priority: float | None = None
     p_hide: float | None = None
@@ -148,6 +151,8 @@ def section(item: Item, mark: Mark | None, now: datetime) -> str:
         if mark.pinned:
             return "main"
     if item.mine_last:
+        return "hidden"
+    if item.own_sender and item.lane == "mail":
         return "hidden"
     if quiet_mail(item, now, mark):
         return "hidden"

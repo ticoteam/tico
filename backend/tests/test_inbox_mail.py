@@ -511,3 +511,94 @@ def test_mail_skips_self_sent_and_already_replied_threads_but_keeps_drafts_and_n
         gmail_live.gmail_call = gmail_live_orig
     assert res["mail_status"] == "ok"
     assert {i["item_ref"] for i in res["items"]} == {"mail:box-ben:t-followup", "mail:box-ben:t-draft"}
+
+
+def test_mail_from_the_person_or_a_company_inbox_is_hidden_and_never_asked_about(api, gmail, monkeypatch):
+    """Mail whose newest message is from one of the person's own addresses (their account email, the Gmail account
+    they connected) or from a mailbox the company runs and connected (a shared or agent inbox) goes to Hidden, and
+    Decide is not asked about it. A teammate writing from their own work address stays, even at the company's domain
+    and even were a shared mailbox row at that address; a pin keeps it in the main list."""
+    from backend import inbox_cache, judge
+    from backend.tests.helpers.inbox_cache import FakeDecide
+
+    def message(mid, sender, subject, n):
+        return {
+            "id": mid,
+            "thread": "t-" + mid,
+            "from": sender,
+            "subject": subject,
+            "labels": ["INBOX", "UNREAD"],
+            "at": _at(1764900000000 + n * 60000),
+        }
+
+    gmail.messages = [
+        message("ana", "Ana <ana@acme.example>", "Lease", 1),
+        message("legal", "Legal <legal@acme.example>", "Re: Settlement offer", 2),
+        message("me", "Ben <BEN@acme.example>", "Note from my phone", 3),
+        message("home", "Ben <ben.home@gmail.example>", "Receipt", 4),
+        message("cara", "Cara <cara@acme.example>", "Question", 5),
+        message("news", "News <news@list.example>", "Weekly", 6),
+    ]
+    mailbox(api, "legal@acme.example", kind="shared", mid="box-legal")
+    mailbox(api, "cara@acme.example", kind="shared", mid="box-cara")
+    with api.app.state.store.transaction() as c:
+        c.execute("INSERT OR IGNORE INTO humans(id,name,email) VALUES('cara','Cara','cara@acme.example')")
+        c.execute(
+            "INSERT INTO google_connects(person_id,mailbox,status,created_at,updated_at) "
+            "VALUES('ben','ben.home@gmail.example','connected','t','t')"
+        )
+    with api.app.state.store.read() as c:
+        who = api.app.state.store.settings.test_identities["ben-test"]
+        assert channel_hooks.mail().inbox_mail_own_senders(c, who) == {
+            "ben@acme.example": "you",
+            "ben.home@gmail.example": "you",
+            "legal@acme.example": "company",
+        }, "the records alone: never a teammate's address, never the domain"
+
+    fake = FakeDecide()
+    monkeypatch.setattr(judge, "primary_engine", lambda settings, store=None, vault=None: fake)
+    inbox_cache.CACHE.clear()
+    try:
+        put(api, "inbox/rules", {"rules": "Hide newsletters."}, token="ben-test")
+        mail_items(api)
+        assert inbox_cache.idle(10)
+        main = {i["thread_id"]: i for i in mail_items(api)["items"]}
+        assert set(main) == {"t-ana", "t-cara", "t-news"}
+        asked = {item.get("subject") for call in fake.calls for item in call}
+        assert asked == {"Lease", "Question", "Weekly"}, asked
+        hidden = {i["thread_id"]: i["hidden_by"] for i in mail_items(api, section="hidden")["items"]}
+        assert hidden == {"t-legal": "From a company inbox", "t-me": "From you", "t-home": "From you"}
+        assert get(api, "inbox/count", token="ben-test")["hidden"] == 3
+    finally:
+        assert inbox_cache.idle(10)
+        inbox_cache.CACHE.clear()
+
+    put(api, "inbox/marks", {"item_ref": "mail:box-ben:t-legal", "pinned": True}, token="ben-test")
+    assert "t-legal" in {i["thread_id"] for i in mail_items(api)["items"]}, "a pin keeps it in the main list"
+
+
+def test_a_message_bots_mailbox_is_its_persons_own_never_a_company_inbox(api):
+    """A message bot's mailbox at an address that is not its person's account email is a shared row
+    (mailbox_access.kind_for), yet it stands for that person: their own ("you") in their Inbox, and never hidden in a
+    teammate's as a company inbox. A stopped shared mailbox is no longer connected: its mail stays."""
+    from backend.modules.channels.mail import mailbox_access
+    from backend.tests.helpers.mail_api import seed_org
+    from backend.tests.helpers.mail_targets import declare
+
+    seed_org(api)
+    declare(api, "ana@acme.team")
+    with api.app.state.store.transaction() as c:
+        mailbox_access.message_bot_changed(c, {"id": "ana", "email": "ana@acme.example"}, None, "", "inbox")
+        assert c.execute("SELECT kind FROM mailboxes WHERE address='ana@acme.team'").fetchone()[0] == "shared"
+    mailbox(api, "legal@acme.example", kind="shared", mid="box-legal")
+    mailbox(api, "old@acme.example", kind="shared", mid="box-old")
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE mailboxes SET status='stopped' WHERE id='box-old'")
+    who = api.app.state.store.settings.test_identities
+    with api.app.state.store.read() as c:
+        assert M.own_senders(c, who["ben-test"]) == {"ben@acme.example": "you", "legal@acme.example": "company"}
+        assert M.own_senders(c, who["ana-test"]) == {
+            "ana@acme.example": "you",
+            "ana@acme.team": "you",
+            "legal@acme.example": "company",
+        }

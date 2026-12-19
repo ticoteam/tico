@@ -89,3 +89,15 @@ def test_a_thread_the_person_wrote_last_is_hidden_unless_pinned_snoozed_or_done(
     assert R.section(mine, R.Mark("snoozed", ts(hours=1), "41"), NOW) == "snoozed"
     assert R.section(mine, R.Mark("done", None, "41"), NOW) == "done"
     assert R.section(mine, R.Mark(passed=True), NOW) == "passed"
+
+
+def test_mail_from_the_person_or_a_company_inbox_is_hidden_unless_pinned_or_snoozed():
+    """Mail from the person's own address or the company's own inboxes (inbox_mail.own_senders) is in Hidden, even
+    when a model would keep it; the person's own marks still win, and only mail reads the flag."""
+    own = item("mail:b:t", "mail", item_version="m1", own_sender=True, p_needs_me=1.0, priority=3.0, p_hide=0.0)
+    assert R.section(own, None, NOW) == "hidden"
+    assert R.section(item("mail:b:t", "mail", item_version="m1"), None, NOW) == "main"
+    assert R.section(own, R.Mark(pinned=True), NOW) == "main", "a pin keeps it where it is"
+    assert R.section(own, R.Mark("snoozed", ts(hours=1), "m1"), NOW) == "snoozed"
+    assert R.section(own, R.Mark(passed=True), NOW) == "passed"
+    assert R.section(item("ask:v:r", "tasks", own_sender=True), None, NOW) == "main", "a Tasks ask is not mail"

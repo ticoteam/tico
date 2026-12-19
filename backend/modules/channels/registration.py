@@ -264,6 +264,9 @@ class Mail:
     def inbox_mail_allowed_ids(self, c: Any, who: Any, modes: dict[str, str] | None = None) -> set[str]:
         return set(_inbox_mail.allowed_ids(c, who, modes=modes))
 
+    def inbox_mail_own_senders(self, c: Any, who: Any) -> dict[str, str]:
+        return dict(_inbox_mail.own_senders(c, who))
+
     def inbox_mail_heard(self, mailbox: str) -> None:
         _inbox_mail.invalidate(mailbox)
 

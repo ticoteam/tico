@@ -694,6 +694,8 @@ def build(
         )
         out.mail_status = str(mail.get("status") or "unavailable")
         out.mailbox = mail.get("mailbox")
+        # Mail from the person's own addresses or the company's own inboxes goes to Hidden, unasked (inbox_rank).
+        own_senders = channel_hooks.mail().inbox_mail_own_senders(c, who) if mail.get("threads") else {}
         for t in mail.get("threads") or []:
             t = dict(t)
             labels = t.pop("labels", None) or []
@@ -712,6 +714,7 @@ def build(
                     "line": "",
                     "sender": _clip(t.get("sender"), 200),
                     "direct": False,
+                    "_own_sender": own_senders.get(parseaddr(str(t.get("sender") or ""))[1].strip().lower(), ""),
                 }
             )
     present_refs = {str(cd["item_ref"]) for cd in cards}
@@ -760,6 +763,7 @@ def build(
             needs_owner=bool(cd.get("needs_owner")),
             open_mention=bool(cd.get("mention")),
             mine_last=bool(cd.get("_mine_last")),
+            own_sender=bool(cd.get("_own_sender")),
         )
         pairs.append((item, mark))
     out.pairs, out.by_ref = pairs, by_ref
@@ -1136,6 +1140,7 @@ def _hidden_by(cd: dict[str, Any]) -> str:
 
 QUIET_MAIL_CUE = f"No new mail in {rank_.MAIL_QUIET_DAYS} days"
 MINE_LAST_CUE = "You wrote last"
+OWN_SENDER_CUES = {"you": "From you", "company": "From a company inbox"}
 
 
 def _public(
@@ -1143,7 +1148,9 @@ def _public(
 ) -> dict[str, Any]:
     out = {k: v for k, v in cd.items() if not k.startswith("_") and v is not None}
     out.update(section=r.section, score=r.score, pinned=pinned)
-    if r.section == "hidden" and now is not None and rank_.quiet_mail(r.item, now):
+    if r.section == "hidden" and r.item.own_sender and r.item.lane == "mail":
+        out["hidden_by"] = OWN_SENDER_CUES.get(str(cd.get("_own_sender")), OWN_SENDER_CUES["you"])
+    elif r.section == "hidden" and now is not None and rank_.quiet_mail(r.item, now):
         out["hidden_by"] = QUIET_MAIL_CUE
     elif r.section == "hidden" and r.item.mine_last:
         out["hidden_by"] = MINE_LAST_CUE
