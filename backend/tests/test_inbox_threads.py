@@ -253,24 +253,36 @@ def test_a_root_whose_newest_message_is_a_notice_of_tico_or_an_agent_is_never_ra
 def test_roots_past_the_bot_cap_are_asked_too_so_the_ones_a_hide_lets_in_have_their_own_answers(api, monkeypatch):
     """Decide hides the two newest of a bot's roots, which lets the two past the cap into main: they were asked about
     with the rest, so the one Decide hides stays hidden (it was never asked, and so sat in main unscored, before)."""
+    from clients import judge as J
+    from backend import decide_groups as DG
     from backend import judge
-    from backend.tests.test_inbox_cache import FakeDecide
 
+    asked, hidden = [], {"Newest", "Newer", "Oldest"}
+
+    def fake(state, questions, label=None):
+        parts = DG.split(state, questions) or [("item1", state, {q: q for q in questions})]
+        answers = {}
+        for _name, one, mine in parts:
+            asked.append(one["item"]["title"])
+            hide = one["item"]["title"] in hidden
+            answers[mine["priority"]] = {"score": 0.0 if hide else 3.0, "confidence": 0.9}
+            answers[mine["needs_me"]] = {"noul": 0.1 if hide else 0.9}
+            answers[mine["hide"]] = {"noul": 0.95 if hide else 0.05}
+        return {"model": J.GATEWAY_MODEL, "provider": J.GATEWAY_PROVIDER, "usage": {}, "ms": 5, "answers": answers}
+
+    fake.model, fake.provider = J.GATEWAY_MODEL, J.GATEWAY_PROVIDER
     monkeypatch.setattr(IT, "BOT_ROOTS_EACH", 2)
     setup_attempt(api, "finance")
     oldest, older = bot_at(api, title="Oldest"), bot_at(api, title="Older")
     newer, newest = bot_at(api, title="Newer"), bot_at(api, title="Newest")
     assert set(lane(api)[0]) == {newer, newest}
-    fake = FakeDecide()
-    fake.hidden = {"Newest", "Newer", "Oldest"}
     monkeypatch.setattr(judge, "primary_engine", lambda settings, store=None, vault=None: fake)
     inbox_cache.CACHE.clear()
     try:
         put(api, "inbox/rules", {"rules": "Hide what I name."}, token="ana-test")
         lane(api)
         assert inbox_cache.idle(10)
-        asked = {item["title"] for call in fake.calls for item in call}
-        assert {"Oldest", "Older"} <= asked, asked
+        assert {"Oldest", "Older"} <= set(asked), asked
         shown, _ = lane(api)
         assert set(shown) == {older}, "the root past the cap has its own answer: hidden"
         hidden = get(api, "inbox?lane=threads&section=hidden", token="ana-test")["items"]
