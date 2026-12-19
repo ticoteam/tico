@@ -204,7 +204,7 @@ def _holds(c: Any, auth: Any, who: Any, *, count_only: bool = False) -> list[dic
     return out
 
 
-HOLD_DETAILS = 30  # holds read whole for their card's line: the first ones, as the list is oldest first
+HOLD_DETAILS = 20  # holds read whole for their card's line: the first ones, as the list is oldest first
 HOLD_PREVIEW = 160
 _MD_LINK = re.compile(r"\[([^\]]*)\]\([^)]*\)")
 
@@ -228,6 +228,8 @@ def _hold_details(c: Any, auth: Any, who: Any, holds: list[dict[str, Any]]) -> d
             view = org_rule_check.view_hold(c, who, dict(row), role=roles[hid], auth=auth)
         except Problem:
             out[hid] = {"preview": None}
+            continue
+        except (ValueError, TypeError):  # a hold stored unreadably: its card says its role line, the Inbox still reads
             continue
         text = _MD_LINK.sub(r"\1", str(view.get("text") or ""))
         out[hid] = {
