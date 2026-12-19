@@ -7,7 +7,7 @@ bot)."""
 from backend import hubdb as H
 from backend import threads
 from backend.auth import Identity
-from backend.tests.helpers.api import get, post, setup_attempt
+from backend.tests.helpers.api import get, headers, post, setup_attempt
 from backend.tests.helpers.thread_seed import members_thread, say
 from backend.tests.slug_ids import bot_ids_are_their_slugs  # noqa: F401  (each bot's id is its slug)
 
@@ -114,17 +114,60 @@ def test_a_message_naming_no_one_or_not_a_plain_message_has_nothing_to_withdraw(
 
 
 def test_withdrawing_an_at_of_an_agent_stops_the_run_it_would_start(api):
+    """An @ of an agent whose run has not started: its delivery goes moot, its queued job is cancelled, and its carrier
+    no longer passes the check a deferred wake or a claim makes (threads.carrier_current), so no run carries the words."""
     setup_attempt(api, "finance")
     root = members_thread(api, members=("human:ana", "bot:finance"), title="Numbers")
     said = say(api, root, "@finance can you pull the Q3 numbers?", actor="human:ana")
-    with api.app.state.store.transaction() as c:
-        c.execute(
-            "UPDATE message_deliveries SET state='pending' WHERE message_id=? AND recipient='bot:finance'",
+    with api.app.state.store.read() as c:
+        wake = c.execute(
+            "SELECT state, carrier_id FROM message_deliveries WHERE message_id=? AND recipient='bot:finance'",
             (said["id"],),
-        )
+        ).fetchone()
+        assert wake["state"] == "pending" and wake["carrier_id"]
+        carrier = H.message(c, wake["carrier_id"])
+        assert threads.carrier_current(c, carrier, "bot:finance")
+
     withdraw(api, said["id"], token="ana-test")
     with api.app.state.store.read() as c:
-        row = c.execute(
+        state = c.execute(
             "SELECT state FROM message_deliveries WHERE message_id=? AND recipient='bot:finance'", (said["id"],)
+        ).fetchone()["state"]
+        jobs = {r["state"] for r in c.execute("SELECT state FROM jobs WHERE message_id=?", (wake["carrier_id"],))}
+        assert state == "moot" and jobs == {"canceled"}
+        assert not threads.carrier_current(c, carrier, "bot:finance")
+
+
+def test_an_edit_raises_a_withdrawn_message_again_and_its_new_at_can_be_withdrawn(api):
+    root = members_thread(api, members=("human:ana", "human:ben"), title="Lease")
+    said = say(api, root, "@ana can you sign the lease?", actor="human:cara")
+    withdraw(api, said["id"], token="cara-test")
+    assert root not in lane(api)
+
+    edited = api.patch(
+        f"/api/v2/messages/{said['id']}",
+        json={"text": "@ana @ben can you both sign the lease?"},
+        headers=headers("cara-test"),
+    )
+    assert edited.status_code == 200, edited.text
+    assert stored(api, said["id"])["withdrawn_at"] is None
+    withdraw(api, said["id"], token="cara-test")
+    assert stored(api, said["id"])["withdrawn_at"]
+    with api.app.state.store.read() as c:
+        waiting = c.execute(
+            "SELECT 1 FROM message_deliveries WHERE message_id=? AND recipient LIKE 'human:%' "
+            "AND state IN ('pending','delivered','read')",
+            (said["id"],),
         ).fetchone()
-    assert row is None or row["state"] == "moot"
+    assert waiting is None
+    assert root not in lane(api)
+
+
+def test_the_assistant_cannot_withdraw_for_its_person(api, monkeypatch):
+    root = members_thread(api, members=("human:ana",), title="Lease")
+    said = say(api, root, "@ana can you sign the lease?", actor="human:cara")
+    via = Identity("human:cara", "human", "cara@acme.example", via="assistant")
+    monkeypatch.setitem(api.app.state.auth.settings.test_identities, "cara-assist", via)
+    r = api.post(f"/api/v2/messages/{said['id']}/withdraw", json={}, headers=headers("cara-assist"))
+    assert r.status_code == 403, r.text
+    assert stored(api, said["id"])["withdrawn_at"] is None

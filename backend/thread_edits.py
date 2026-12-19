@@ -108,7 +108,11 @@ def _revise(
         if reopened:
             H.recount(c, [message.get("sender_id"), message.get("recipient_id")])
     else:
-        c.execute("UPDATE messages SET body=?, edited_at=?, revision=? WHERE id=?", (body, now, new, message["id"]))
+        # An edit is the author speaking again: a withdrawn message counts once more, and its new @s can be withdrawn.
+        c.execute(
+            "UPDATE messages SET body=?, edited_at=?, revision=?, withdrawn_at=NULL WHERE id=?",
+            (body, now, new, message["id"]),
+        )
         H._withdraw_queued_comment_copies(c, message["id"], redact=False)
         warnings = T._remention(c, {**message, "body": body, "revision": new}, now)
         T._rewrite_copies(c, message, body)

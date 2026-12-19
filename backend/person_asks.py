@@ -310,8 +310,8 @@ def replied(conn: "sqlite3.Connection", message: Row, room: Row, person: str) ->
     if not task_id:
         return
     asked: Any = conn.execute(
-        "SELECT 1 FROM messages m WHERE m.conversation_id=? AND m.id<>? AND m.deleted_at IS NULL AND json_valid(m.refs) "
-        "AND json_extract(m.refs, '$.' || ?)=? AND NOT EXISTS (SELECT 1 FROM messages r WHERE "
+        "SELECT 1 FROM messages m WHERE m.conversation_id=? AND m.id<>? AND m.deleted_at IS NULL "
+        "AND m.withdrawn_at IS NULL AND json_valid(m.refs) AND json_extract(m.refs, '$.' || ?)=? AND NOT EXISTS (SELECT 1 FROM messages r WHERE "
         "r.conversation_id = m.conversation_id AND r.sender_id=? AND r.id<>? AND r.created_at > m.created_at "
         "AND r.deleted_at IS NULL) LIMIT 1",
         (room["id"], message["id"], ASKS, person, person, message["id"]),

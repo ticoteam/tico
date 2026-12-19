@@ -1425,12 +1425,17 @@ def delete_message(request: Request, deps: Injected, message_id: str):
     ),
 )
 def withdraw_message(request: Request, deps: Injected, message_id: str):
+    """The author takes back what their message asked of people; as on a task (task_comment_withdraw), only signed in
+    as themselves, never through the Assistant or Agent Ops."""
     who = request.state.identity
-    return deps.mutate(
-        request,
-        Nothing(),
-        lambda c: _thread_message(threads.withdraw_mentions(c, threads.viewer(deps.auth, who), message_id)),
-    )
+    if who.via:
+        raise Problem("forbidden", "Only a message's author withdraws it, signed in as themselves", 403)
+
+    def work(c):
+        withdrawn = threads.withdraw_mentions(c, threads.viewer(deps.auth, who), message_id)
+        return _pages_as_read(c, deps.auth, who, _thread_message(withdrawn))
+
+    return deps.mutate(request, Nothing(), work)
 
 
 def _audit_assistant_thread_read(c, who, thread_id, action, result):
