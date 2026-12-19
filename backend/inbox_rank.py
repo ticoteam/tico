@@ -120,12 +120,15 @@ def score(item: Item, now: datetime, *, unscored_base: float = UNSCORED) -> floa
     return round(base + boost, 4)
 
 
-def quiet_mail(item: Item, now: datetime) -> bool:
-    """Mail whose newest message is MAIL_QUIET_DAYS old or more (a mail card's `created_at` is its newest message's)."""
+def quiet_mail(item: Item, now: datetime, mark: Mark | None = None) -> bool:
+    """Mail whose newest message is MAIL_QUIET_DAYS old or more (a mail card's `created_at` is its newest message's),
+    and whose snooze, if it had one, woke as long ago: a snooze's wake counts as activity."""
     if item.lane != "mail":
         return False
+    cutoff = now - timedelta(days=MAIL_QUIET_DAYS)
     newest = _moment(item.created_at)
-    return newest is not None and newest <= now - timedelta(days=MAIL_QUIET_DAYS)
+    woke = _moment(mark.until or "") if mark is not None and mark.state == "snoozed" else None
+    return newest is not None and newest <= cutoff and (woke is None or woke <= cutoff)
 
 
 def section(item: Item, mark: Mark | None, now: datetime) -> str:
@@ -141,7 +144,7 @@ def section(item: Item, mark: Mark | None, now: datetime) -> str:
             return "passed"
         if mark.pinned:
             return "main"
-    if quiet_mail(item, now):
+    if quiet_mail(item, now, mark):
         return "hidden"
     if item.folded_into:
         return "hidden"

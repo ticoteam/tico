@@ -9,7 +9,8 @@
   (backend/inbox_threads.py `items`). The Tasks lane reads open tasks alone (waiting_on.needs).
 
 None of them touches a person's @, a person's DM, or anything pinned, snoozed or passed to others: a root a person
-raised is never `_bot`, and every mark row the person has on an item keeps it as it is.
+raised is never `_bot`, a pin keeps any item where it is, and a snooze's wake counts as activity (inbox_marks keeps a
+woken thread or mail snooze WOKEN_DAYS for this), so a snoozed item comes back to the main list when it wakes.
 """
 
 import logging
@@ -21,6 +22,9 @@ from .store import H
 
 AGENT_QUIET_DAYS = 10  # an agent-raised thread with no new message this long is marked Done (back on its next message)
 RULE_AGENT_QUIET = "agent_quiet"
+MARK_MOST = (
+    50  # quiet roots marked Done in one read at most; the rest stay out of the list and are marked on later reads
+)
 LOG = logging.getLogger("tico.inbox_tidy")
 
 
@@ -33,6 +37,16 @@ def _moment(value: object) -> datetime | None:
     except ValueError:
         return None
     return found if found.tzinfo else found.replace(tzinfo=timezone.utc)
+
+
+def _held(mark: dict[str, Any] | None, cutoff: datetime) -> bool:
+    """Whether the person's mark keeps an item as it is: a pin, or a snooze not yet woken or woken after `cutoff`."""
+    if not mark:
+        return False
+    if mark.get("pinned"):
+        return True
+    woke = _moment(mark.get("until")) if mark.get("state") == "snoozed" else None
+    return woke is not None and woke > cutoff
 
 
 def quiet_agent_threads(
@@ -48,8 +62,7 @@ def quiet_agent_threads(
         ref = str(cd.get("item_ref") or "")
         if cd.get("lane") != "threads" or not cd.get("_bot") or ref in passed:
             continue
-        mark = held.get(ref)
-        if mark and (mark.get("pinned") or mark.get("state") == "snoozed"):
+        if _held(held.get(ref), cutoff):
             continue
         newest = _moment(cd.get("created_at"))
         if newest is not None and newest < cutoff:
@@ -68,7 +81,7 @@ def quiet_agent_threads(
 def mark_quiet(store: Any, auth: Any, who: Any, person: str, quiet: dict[str, str]) -> list[str]:
     """Mark Done each of `quiet` ({item_ref: version}, quiet_agent_threads) still at the version read, as the person's
     own Done is written, with an `inbox.auto_cleared` event naming the rule. Skips a root that moved on, that the person
-    may no longer read, or that they pinned, snoozed or passed since. The refs marked."""
+    may no longer read, or that they pinned, snoozed or passed since; MARK_MOST at most a read. The refs marked."""
     if not quiet or store.settings.demo or store.settings.rehearsal:
         return []
     try:
@@ -82,11 +95,11 @@ def _mark_quiet(store: Any, auth: Any, who: Any, person: str, quiet: dict[str, s
     from . import inbox_threads
 
     done: list[str] = []
+    cutoff = datetime.now(timezone.utc) - timedelta(days=AGENT_QUIET_DAYS)
     with store.transaction() as c:
         marks = inbox_marks.marks(c, person)
-        for ref, seen in sorted(quiet.items()):
-            mark = marks.get(ref)
-            if mark and (mark.get("pinned") or mark.get("state") == "snoozed"):
+        for ref, seen in sorted(quiet.items())[:MARK_MOST]:
+            if _held(marks.get(ref), cutoff):
                 continue
             if c.execute(
                 "SELECT 1 FROM inbox_item_threads WHERE owner_actor=? AND item_ref=? AND passed_at IS NOT NULL",

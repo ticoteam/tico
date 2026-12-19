@@ -501,13 +501,19 @@ def _person_at_since_finished(c, me, finished_roots, on_tasks):
     at = _finished_at(c, set(asked.values()))
     out = set()
     for rid, tid in asked.items():
-        since = H.parse_ts(at.get(tid) or "")
+        since = _utc(at.get(tid))
         for _, sender, made in on_tasks[rid]:
-            when = H.parse_ts(made) if made else None
+            when = _utc(made)
             if H.is_human(sender) and sender != me and when is not None and (since is None or when > since):
                 out.add(rid)
                 break
     return out
+
+
+def _utc(ts):
+    """A stored moment as an aware UTC datetime (one written without a zone is UTC), or None."""
+    at = H.parse_ts(ts) if ts else None
+    return at.replace(tzinfo=timezone.utc) if at is not None and at.tzinfo is None else at
 
 
 def _about_finished(c, newest):
@@ -519,7 +525,7 @@ def _about_finished(c, newest):
     for part in H.chunks(sorted(by_seq)):
         for r in c.execute(
             "SELECT m.seq, COALESCE(cv.root_id, cv.id) AS root FROM messages m CROSS JOIN conversations cv "
-            "ON cv.id=m.conversation_id JOIN tasks t ON t.id="
+            "ON cv.id=m.conversation_id CROSS JOIN tasks t ON t.id="
             f"(CASE WHEN json_valid(m.refs) THEN {H.MESSAGE_TASK_SQL} ELSE cv.task_id END) "
             "WHERE m.seq IN (SELECT value FROM json_each(?)) AND m.deleted_at IS NULL "
             f"AND t.status IN ({_in(FINISHED_TASK_STATUSES)})",
@@ -684,9 +690,10 @@ def items(c, auth, who, marked=None, pinned=frozenset(), source_modes=None, done
             break
         finished = _finished_tasks(c, [it["row"].get("task_id") for it in batch])
         if finished:
-            # A finished task's thread leaves the Inbox, unless a person @'d the reader there after it finished.
+            # A finished task's thread leaves the Inbox, unless a person @'d the reader there after it finished or the
+            # reader pinned it.
             roots = {it["row"]["id"]: it["row"]["task_id"] for it in batch if it["row"].get("task_id") in finished}
-            kept = _person_at_since_finished(c, str(who.actor), roots, on_tasks)
+            kept = _person_at_since_finished(c, str(who.actor), roots, on_tasks) | (roots.keys() & pinned)
             finished = finished - {roots[rid] for rid in kept}
         sourced = _source_roots(c, [it["row"]["id"] for it in batch])
         # A mentions-mode channel's card is its newest @ of the person: its version is that message's, so the channel's
@@ -814,7 +821,7 @@ def items(c, auth, who, marked=None, pinned=frozenset(), source_modes=None, done
     finished_extra = _finished_tasks(c, [row.get("task_id") for row in rows.values()])
     if finished_extra:
         finished_roots = {rid: row["task_id"] for rid, row in rows.items() if row.get("task_id") in finished_extra}
-        kept = _person_at_since_finished(c, str(who.actor), finished_roots, on_tasks)
+        kept = _person_at_since_finished(c, str(who.actor), finished_roots, on_tasks) | (finished_roots.keys() & pinned)
         finished_extra = finished_extra - {finished_roots[rid] for rid in kept}
     open_rows = {
         rid: T.thread_row(c, row)

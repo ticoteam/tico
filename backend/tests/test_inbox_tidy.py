@@ -1,7 +1,7 @@
 """The Inbox's fixed cleanup rules (backend/inbox_tidy.py), with no model asked: an agent-raised thread quiet for
 AGENT_QUIET_DAYS is marked Done at its version and comes back on its next message; mail quiet for MAIL_QUIET_DAYS goes
 to Hidden; a thread about a finished task leaves, unless a person @'d the reader after it finished. A person's @, a
-pinned item and a snoozed one are never touched. Fictional people only: ana (the reader), ben, cara; finance (a bot)."""
+pinned item and a snoozed one are never touched, and a snooze's wake counts as activity. Fictional people only: ana (the reader), ben, cara; finance (a bot)."""
 
 from datetime import datetime, timedelta, timezone
 
@@ -67,6 +67,10 @@ def test_mail_quiet_for_thirty_days_goes_to_hidden_unless_pinned_or_snoozed():
     assert R.section(mail(R.MAIL_QUIET_DAYS + 12), R.Mark(pinned=True), NOW) == "main", "a pin keeps it"
     until = (NOW + timedelta(days=1)).isoformat()
     assert R.section(mail(R.MAIL_QUIET_DAYS + 12), R.Mark("snoozed", until, "m1"), NOW) == "snoozed"
+    woke = (NOW - timedelta(days=2)).isoformat()
+    assert R.section(mail(R.MAIL_QUIET_DAYS + 12), R.Mark("snoozed", woke, "m1"), NOW) == "main", "a wake is activity"
+    long_ago = (NOW - timedelta(days=R.MAIL_QUIET_DAYS)).isoformat()
+    assert R.section(mail(R.MAIL_QUIET_DAYS + 12), R.Mark("snoozed", long_ago, "m1"), NOW) == "hidden"
     old_task = R.Item("ask:v:r", "tasks", (NOW - timedelta(days=90)).isoformat(), "v1")
     assert R.section(old_task, None, NOW) == "main", "only mail goes quiet by age here"
 
@@ -104,7 +108,12 @@ def test_the_quiet_rule_leaves_pinned_and_snoozed_agent_threads_alone_and_counts
     put(
         api,
         "inbox/marks",
-        {"item_ref": "thread:" + snoozed, "state": "snoozed", "until": until, "expected_version": version(api, snoozed)},
+        {
+            "item_ref": "thread:" + snoozed,
+            "state": "snoozed",
+            "until": until,
+            "expected_version": version(api, snoozed),
+        },
         token="ana-test",
     )
     for root in (pinned, snoozed, quiet):
@@ -147,3 +156,39 @@ def test_an_agent_root_whose_newest_message_is_about_a_finished_task_leaves_and_
     with api.app.state.store.transaction() as c:
         E.move(c, task["id"], E.REOPEN, "human:ben", "One more pass")
     assert chat in lane(api), "nothing was written: the rule reads the task each time"
+
+
+def test_a_woken_snooze_brings_an_agent_thread_back_and_the_quiet_window_runs_from_the_wake(api):
+    setup_attempt(api, "finance")
+    root, other = bot_at(api, "Snoozed a while"), bot_at(api, "Other")
+    until = (datetime.now(timezone.utc) + timedelta(days=3)).isoformat()
+    put(
+        api,
+        "inbox/marks",
+        {"item_ref": "thread:" + root, "state": "snoozed", "until": until, "expected_version": version(api, root)},
+        token="ana-test",
+    )
+    age(api, root, T.AGENT_QUIET_DAYS + 5)
+    with api.app.state.store.transaction() as c:  # the snooze woke an hour ago
+        c.execute("UPDATE inbox_marks SET until=? WHERE item_ref=?", (stamp(1 / 24), "thread:" + root))
+    put(api, "inbox/marks", {"item_ref": "thread:" + other, "pinned": True}, token="ana-test")  # a write collects
+    assert mark_of(api, root)["state"] == "snoozed", "a woken thread snooze is kept for the cleanup rules"
+    assert root in lane(api), "back in the main list when it wakes, not marked Done"
+    assert mark_of(api, root)["state"] == "snoozed"
+
+    with api.app.state.store.transaction() as c:  # woke longer ago than the quiet window
+        c.execute("UPDATE inbox_marks SET until=? WHERE item_ref=?", (stamp(T.AGENT_QUIET_DAYS + 1), "thread:" + root))
+    assert root not in lane(api)
+    assert mark_of(api, root)["state"] == "done"
+
+
+def test_a_pinned_thread_stays_when_its_task_finishes(api):
+    setup_attempt(api, "finance")
+    with api.app.state.store.transaction() as c:
+        task = H.task_create(c, "human:ben", "Budget review", "Details.", "human:ben", lint=False)
+    root = task["conversation_id"]
+    say(api, root, "@ana the budget total needs your check.", actor="bot:finance")
+    put(api, "inbox/marks", {"item_ref": "thread:" + root, "pinned": True}, token="ana-test")
+    with api.app.state.store.transaction() as c:
+        E.move(c, task["id"], E.DONE, "human:ben", "Shipped")
+    assert root in lane(api), "a pin keeps it"
