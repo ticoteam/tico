@@ -128,6 +128,7 @@ Seeded 2026-11-18 from merged pull requests and commits on `origin/main` at `7e7
 | L64 | Keep rolling-window inputs steady on both sides of a cooldown assertion when the fake clock crosses a bucket boundary. | 2026-12-15 23265e97b0 (validation 49450819367 crossed an hour and dropped a required saturation sample) | judgment | 1 | open | `backend/tests/test_cloud_machines_autoscale.py` |
 | L65 | Give each fake-clock fleet its own Base wait history so a later test starts with its own pressure. | 2026-12-15 481d4de230 (queue 49625342316: a wait from the preceding fleet moved a bot before the autoscale test seeded pressure) | judgment | 1 | open | `backend/tests/test_compute_pool.py` |
 | L66 | Check the scheduler's run history when a job shares a configuration lookup with other callers. | 2026-12-18 d8c5c64d5d (queue 50217822710 counted an extra billing key lookup as a billing run) | judgment | 1 | open | `backend/tests/test_scheduler.py` |
+| L67 | Before restarting a test runner or moving a sibling checkout, wait for the runner's turn-end record after local Git work. | 2026-12-19 386d74c2c0 (validation 50424016715 restarted after the hub received results) | judgment | 1 | open | `runner_support/tests/test_isolation_docker.py` |
 
 ## Ids not used
 
