@@ -1,0 +1,122 @@
+import { useEffect, useSyncExternalStore } from 'react';
+import { onConnectionStatus } from '@/data';
+import { Button } from '@/kit/Button';
+import { IconButton } from '@/kit/IconButton';
+import { toast } from '@/kit/Toast';
+import type { Destination } from './work';
+
+interface State {
+  to: Destination;
+  status: string;
+  caption: string;
+  muted: boolean;
+  stop: (error?: string) => void;
+  toggle: () => void;
+}
+
+let state: State | null = null;
+const subscribers = new Set<() => void>();
+const subscribe = (fn: () => void) => {
+  subscribers.add(fn);
+  return () => {
+    subscribers.delete(fn);
+  };
+};
+const current = () => state;
+const useVoice = () => useSyncExternalStore(subscribe, current);
+function publish(next: State | null) {
+  state = next;
+  for (const fn of subscribers) fn();
+}
+
+async function start(to: Destination) {
+  if (state) return;
+  const controller = new AbortController();
+  const { signal } = controller;
+  let mic: MediaStream | undefined;
+  const patch = (next: Partial<State>) => {
+    if (!signal.aborted && state) publish({ ...state, ...next });
+  };
+  const end = (error?: string) => {
+    if (signal.aborted) return;
+    controller.abort();
+    mic?.getTracks().forEach((track) => track.stop());
+    publish(null);
+    if (error) toast({ text: error, kind: 'failed' });
+  };
+  const toggle = () => {
+    const muted = !state?.muted;
+    mic?.getAudioTracks().forEach((track) => {
+      track.enabled = !muted;
+    });
+    patch({ muted });
+  };
+  void import('./liveVoice.css').catch(() => end('Couldn’t load live mode. Try again.'));
+  publish({ to, status: 'Connecting…', caption: '', muted: false, stop: end, toggle });
+  window.addEventListener('pagehide', () => end(), { signal });
+  const off = onConnectionStatus((status) => {
+    if (status === 'signed-out') end();
+  });
+  signal.addEventListener('abort', off, { once: true });
+  try {
+    mic = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+    if (signal.aborted) {
+      mic.getTracks().forEach((track) => track.stop());
+      return;
+    }
+    for (const track of mic.getAudioTracks()) {
+      track.enabled = !current()?.muted;
+      track.onended = () => end('Microphone disconnected.');
+    }
+    const { connect } = await import('./connect');
+    if (!signal.aborted)
+      await connect(to, mic, signal, { status: (status) => patch({ status }), caption: (caption) => patch({ caption }), end });
+  } catch {
+    end(mic ? 'Couldn’t connect to Gemini Live. Check the connection and server settings.' : 'Allow microphone access to start live mode.');
+  }
+}
+
+export function LiveButton(to: Destination) {
+  const live = useVoice();
+  if (live || typeof RTCPeerConnection === 'undefined' || !navigator.mediaDevices?.getUserMedia) return null;
+  return (
+    <Button
+      icon="mic"
+      className="btn-sm"
+      style={to.assistant ? undefined : { alignSelf: 'flex-end', margin: 'var(--s-2)' }}
+      title={
+        to.assistant
+          ? 'Share microphone audio, recent chat and Needs you with Gemini Live'
+          : 'Share microphone audio and recent chat with Gemini Live'
+      }
+      onClick={() => {
+        void start(to);
+      }}
+    >
+      Live
+    </Button>
+  );
+}
+
+export function LiveBar({ busy }: { busy: boolean }) {
+  const live = useVoice();
+  useEffect(() => () => current()?.stop(), []);
+  useEffect(() => {
+    if (busy) current()?.stop();
+  }, [busy, live?.stop]);
+  if (!live || busy) return null;
+  return (
+    <section className="voice-line" aria-label="Live mode">
+      <div className="voice-copy">
+        <b>
+          {live.to.title} · {live.muted ? 'Muted' : live.status}
+        </b>
+        <span title={live.caption}>{live.caption || 'Gemini Live'}</span>
+      </div>
+      <IconButton icon={live.muted ? 'micoff' : 'mic'} label={live.muted ? 'Unmute' : 'Mute'} on={live.muted} onClick={live.toggle} />
+      <Button className="btn-sm" icon="leave" onClick={() => live.stop()}>
+        End
+      </Button>
+    </section>
+  );
+}

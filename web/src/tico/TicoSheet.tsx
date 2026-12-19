@@ -19,6 +19,7 @@ import { clearShownThread, publishShownThread } from '@/prefs';
 // the open/close state alone, not the dialog: Tico's sheet only opens it
 import { Sheet, SheetHead, TICO_MARK, fromPage, pageAt, useSheet } from '@/shell';
 import { usePhoneCards } from '@/shell/phone';
+import { LiveButton } from '@/conversation/voice/LiveVoice';
 import { Dot } from '@/tico/dot';
 import { useFeedLines } from './feed';
 import { useIntroLines } from './Intro';
@@ -184,6 +185,7 @@ export function TicoSheet() {
           lead={thread ? <ThreadTile icon={iconOf(thread, picks)} size={phone ? 26 : TICO_MARK} /> : phone ? undefined : <Dot size={TICO_MARK} />}
           status={chatting && me && shown && chatMod ? <chatMod.AskStrip me={me} room={room.data} /> : undefined}
         >
+          {chatting && power?.live_voice && chatId && <LiveButton room={chatId} agent={`bot:${power.bot}`} title={title} assistant />}
           {/* a call is Main's: the server ties it to Main */}
           {onMain && !owed && power?.available !== false && power?.bot && room.data && <AssistantCall thread={room.data} bot={power.bot} />}
         </SheetHead>

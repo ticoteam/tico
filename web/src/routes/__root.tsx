@@ -94,6 +94,7 @@ import { noteTeammate } from '@/shell/desk/Team';
 import { closedPanel } from '@/shell/panelSearch';
 import { usePhoneCards } from '@/shell/phone';
 import { PageIntro, TicoDock, TicoSheet, useThreadPings, useTicoPower } from '@/tico';
+import { LiveBar } from '@/conversation/voice/LiveVoice';
 import { Dot, dot } from '@/tico/dot';
 import { pageName, usePageName } from '@/tico/pageName';
 import { chatAddress, closeTask, hasOpenModal, isComposing, notePlace, OPEN_MODAL_SELECTOR, openOf, pageSearch, watchKeyboard } from '@/lib';
@@ -421,6 +422,7 @@ function App() {
     <>
       {/* a call on another page shows its bar over the frame; the frame takes the rest of the window */}
       <div className="shell-col">
+        <LiveBar busy={isCallActive(callNow) || callOut} />
         <Later on={isCallActive(callNow) || callOut}>
           <CallBar />
         </Later>

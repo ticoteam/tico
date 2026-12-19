@@ -5,6 +5,8 @@ import { approvalCard, useApprovalCards } from '@/features/task/exports';
 import { Avatar } from '@/kit/Avatar';
 import { chatAddress } from '@/lib';
 import { ReadFault } from '@/pagekinds';
+import { ticoInfoQuery } from '@/conversation/queries';
+import { LiveButton } from '@/conversation/voice/LiveVoice';
 import { dmQuery } from './queries';
 import './hello.css';
 
@@ -30,6 +32,7 @@ export function TeammateChat({ who }: { who: string }) {
   const dm = useQuery({ ...dmQuery(actor?.id ?? ''), enabled: other });
   // With an agent: what it asked you to approve, as cards among its messages; a card's page opens beside this chat.
   const agent = other && actor.kind === 'agent' ? actor.id : undefined;
+  const voice = useQuery({ ...ticoInfoQuery, enabled: !!agent, staleTime: 60_000 }).data?.live_voice;
   const chat = agent && chatAddress(agent, 'agent');
   const approvals = useApprovalCards({ agent }, chat);
   // its finished tasks as ✓ lines among its messages (its open ones are the head's dots), a run of them as one line
@@ -44,6 +47,7 @@ export function TeammateChat({ who }: { who: string }) {
       id={dm.data}
       variant="page"
       title={actor.name}
+      head={voice && agent ? <LiveButton room={dm.data} agent={agent} title={actor.name} assistant={false} /> : undefined}
       welcome={agent ? (
         <div className="team-hello">
           <Avatar name={actor.name} decorative kind="agent" hue={actor.hue} size={36} />

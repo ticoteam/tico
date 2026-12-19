@@ -25,6 +25,7 @@ export const proposalKey = (aid: string) => ['assistant', 'action', aid] as cons
 
 export type TicoInfo = Pick<AssistantInfo, 'available' | 'bot' | 'can_turn_on' | 'state'> & {
   room_id: string | null;
+  live_voice?: boolean;
   personal_tainted?: boolean;
   visibility_label?: string | null;
 };
@@ -35,13 +36,14 @@ export type TicoInfo = Pick<AssistantInfo, 'available' | 'bot' | 'can_turn_on' |
  * stays this small. Tico's power and its room share one read: asked for together (the first load, a `bots`
  * change), they cost one.
  */
-const ticoInfoQuery = queryOptions({
+export const ticoInfoQuery = queryOptions({
   queryKey: ['assistant', 'info'] as const,
   staleTime: 0,
   queryFn: async ({ signal }): Promise<TicoInfo> => {
     const a = await operation('GET /api/v2/assistant/info', {}, { signal });
     return {
       available: a.available,
+      ...(a.live_voice && { live_voice: true }),
       bot: a.bot,
       can_turn_on: a.can_turn_on,
       state: a.state,

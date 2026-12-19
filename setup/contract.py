@@ -61,6 +61,7 @@ SECRET_KEYS = frozenset(
         "TICO_VISUAL_SECRET",
         "TICO_COMPANY_FILE_B64",  # an older release's starter plan, still in that install's .env
         "TICO_MEET_API_SECRET",
+        "TICO_LIVE_GEMINI_KEY",
         "TICO_OBSERVABILITY_ID_SECRET",
         *DECISIONS_KEYS.values(),
     }
