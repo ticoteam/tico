@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import sqlite3
 import threading
+import time
 from concurrent.futures import Future
 from contextlib import contextmanager
 from types import SimpleNamespace
@@ -20,6 +21,9 @@ from backend.auth import Identity
 from backend.modules.channels.mail import inbox_mail as M
 from backend.store import H, Problem
 from backend.tests.helpers.api import get, post
+
+# Mail a moment old: older than inbox_rank.MAIL_QUIET_DAYS would go to Hidden by itself.
+RECENT_MS = str(int(time.time() * 1000) - 3_600_000)
 
 ANA = "human:ana"
 BEN = "human:ben"
@@ -54,7 +58,7 @@ def _sample_messages(mid="m1", tid="t1", subject="Launch brief"):
             "date": "Mon, 1 Dec 2026 10:00:00 +0000",
             "list_id": "",
             "label_ids": ["INBOX", "UNREAD", "Label_9"],
-            "internal_date": "1764900000000",
+            "internal_date": RECENT_MS,
         }
     ]
 

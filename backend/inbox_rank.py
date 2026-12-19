@@ -19,6 +19,7 @@ Sections, first match wins:
 - `done`: they marked a thread Done, and it is still that version (left out of every list): its next message is a new
   version, so it comes back;
 - `main`: they pinned it;
+- `hidden`: it is mail with no new message for MAIL_QUIET_DAYS (`quiet_mail`);
 - `hidden`: it is about the same matter as a card in the main list (`folded_into`, backend/inbox_folds.py);
 - `hidden`: a model scored it and its `p_hide` is HIDE_AT or more;
 - `main`: anything else.
@@ -34,6 +35,7 @@ DUE_SOON_HOURS = 48
 # keepers hidden (1.14 at 0.70: 83%, 4).
 HIDE_AT = 0.80
 UNSCORED = 0.50
+MAIL_QUIET_DAYS = 30  # unpinned, unsnoozed mail whose newest message is this old goes to Hidden (back on new mail)
 # When rules have settled, an unscored tail item (past TOP or failed) sits below scored normal items rather than
 # jumping ahead of them at 0.50, while due/blocking/direct boosts still lift genuinely urgent unscored items.
 UNSCORED_SETTLED = 0.20
@@ -118,6 +120,17 @@ def score(item: Item, now: datetime, *, unscored_base: float = UNSCORED) -> floa
     return round(base + boost, 4)
 
 
+def quiet_mail(item: Item, now: datetime, mark: Mark | None = None) -> bool:
+    """Mail whose newest message is MAIL_QUIET_DAYS old or more (a mail card's `created_at` is its newest message's),
+    and whose snooze, if it had one, woke as long ago: a snooze's wake counts as activity."""
+    if item.lane != "mail":
+        return False
+    cutoff = now - timedelta(days=MAIL_QUIET_DAYS)
+    newest = _moment(item.created_at)
+    woke = _moment(mark.until or "") if mark is not None and mark.state == "snoozed" else None
+    return newest is not None and newest <= cutoff and (woke is None or woke <= cutoff)
+
+
 def section(item: Item, mark: Mark | None, now: datetime) -> str:
     """The item's section, by the precedence in the module's docstring."""
     if mark is not None:
@@ -131,6 +144,8 @@ def section(item: Item, mark: Mark | None, now: datetime) -> str:
             return "passed"
         if mark.pinned:
             return "main"
+    if quiet_mail(item, now, mark):
+        return "hidden"
     if item.folded_into:
         return "hidden"
     if item.p_hide is not None and item.p_hide >= HIDE_AT:

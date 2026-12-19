@@ -474,6 +474,68 @@ def _finished_tasks(c, task_ids):
     return out
 
 
+def _finished_at(c, task_ids):
+    """{task_id: when it was finished (done_at or closed_at, the later)} of `task_ids`."""
+    ids = sorted({str(t) for t in task_ids if t})
+    out = {}
+    for part in H.chunks(ids):
+        for r in c.execute(
+            "SELECT id, MAX(COALESCE(done_at, ''), COALESCE(closed_at, '')) AS at FROM tasks "
+            "WHERE id IN (SELECT value FROM json_each(?))",
+            (json.dumps(part),),
+        ):
+            out[str(r["id"])] = str(r["at"] or "")
+    return out
+
+
+def _person_at_since_finished(c, me, finished_roots, on_tasks):
+    """The roots of `finished_roots` ({root id: its finished task}) where a person other than `me` has an open @ of
+    `me` (`on_tasks`, already read-checked) made after the task was finished: such a root stays in the Inbox."""
+    asked = {
+        rid: tid
+        for rid, tid in finished_roots.items()
+        if any(H.is_human(sender) and sender != me for _, sender, _ in on_tasks.get(rid, ()))
+    }
+    if not asked:
+        return set()
+    at = _finished_at(c, set(asked.values()))
+    out = set()
+    for rid, tid in asked.items():
+        since = _utc(at.get(tid))
+        for _, sender, made in on_tasks[rid]:
+            when = _utc(made)
+            if H.is_human(sender) and sender != me and when is not None and (since is None or when > since):
+                out.add(rid)
+                break
+    return out
+
+
+def _utc(ts):
+    """A stored moment as an aware UTC datetime (one written without a zone is UTC), or None."""
+    at = H.parse_ts(ts) if ts else None
+    return at.replace(tzinfo=timezone.utc) if at is not None and at.tzinfo is None else at
+
+
+def _about_finished(c, newest):
+    """The roots of `newest` ({root id: its activity, the seq of its newest message}) whose newest message is about a
+    task that is Done or closed (hubdb.MESSAGE_TASK_SQL: its refs' task, else its thread's). The caller asks only about
+    roots agents alone raised (`_raisers`), never one a person raised or the reader pinned."""
+    by_seq = {seq: rid for rid, seq in newest.items() if seq}
+    out = set()
+    for part in H.chunks(sorted(by_seq)):
+        for r in c.execute(
+            "SELECT m.seq, COALESCE(cv.root_id, cv.id) AS root FROM messages m CROSS JOIN conversations cv "
+            "ON cv.id=m.conversation_id CROSS JOIN tasks t ON t.id="
+            f"(CASE WHEN json_valid(m.refs) THEN {H.MESSAGE_TASK_SQL} ELSE cv.task_id END) "
+            "WHERE m.seq IN (SELECT value FROM json_each(?)) AND m.deleted_at IS NULL "
+            f"AND t.status IN ({_in(FINISHED_TASK_STATUSES)})",
+            (json.dumps(part),),
+        ):
+            if by_seq.get(int(r["seq"])) == r["root"]:
+                out.add(r["root"])
+    return out
+
+
 def _task_owners(c, task_ids):
     """{task_id: owner_id} for `task_ids`: used to tell when a reader is not the task's active owner."""
     from . import read_cache
@@ -627,6 +689,12 @@ def items(c, auth, who, marked=None, pinned=frozenset(), source_modes=None, done
         if not batch:
             break
         finished = _finished_tasks(c, [it["row"].get("task_id") for it in batch])
+        if finished:
+            # A finished task's thread leaves the Inbox, unless a person @'d the reader there after it finished or the
+            # reader pinned it.
+            roots = {it["row"]["id"]: it["row"]["task_id"] for it in batch if it["row"].get("task_id") in finished}
+            kept = _person_at_since_finished(c, str(who.actor), roots, on_tasks) | (roots.keys() & pinned)
+            finished = finished - {roots[rid] for rid in kept}
         sourced = _source_roots(c, [it["row"]["id"] for it in batch])
         # A mentions-mode channel's card is its newest @ of the person: its version is that message's, so the channel's
         # later chatter neither ends a snooze nor makes the card look changed (`mention_versions`).
@@ -719,11 +787,22 @@ def items(c, auth, who, marked=None, pinned=frozenset(), source_modes=None, done
                 and it["row"]["id"] not in sourced
             },
         )
+        about_done = _about_finished(
+            c,
+            {
+                it["row"]["id"]: int(it["activity"] or 0)
+                for it in listed
+                if bots.get(it["row"]["id"]) is not None
+                and it["row"]["id"] not in pinned
+                and it["row"]["id"] not in sourced
+                and not it["row"].get("task_id")
+            },
+        )
         for it in listed:
             rid = it["row"]["id"]
             it["bot"] = bots.get(rid)
             tid = it["row"].get("task_id")
-            if rid in notices:
+            if rid in notices or rid in about_done:
                 continue
             # Routine bot progress updates on a task thread where the reader is not the task's active owner
             # (and not explicitly @mentioned / replied to / pinned) stay readable on the task, not in Inbox.
@@ -740,6 +819,10 @@ def items(c, auth, who, marked=None, pinned=frozenset(), source_modes=None, done
     roots = {it["row"]["id"] for it in walked}
     rows = R._rows_by_id(c, sorted(set(on_tasks) - roots))
     finished_extra = _finished_tasks(c, [row.get("task_id") for row in rows.values()])
+    if finished_extra:
+        finished_roots = {rid: row["task_id"] for rid, row in rows.items() if row.get("task_id") in finished_extra}
+        kept = _person_at_since_finished(c, str(who.actor), finished_roots, on_tasks) | (finished_roots.keys() & pinned)
+        finished_extra = finished_extra - {finished_roots[rid] for rid in kept}
     open_rows = {
         rid: T.thread_row(c, row)
         for rid, row in rows.items()

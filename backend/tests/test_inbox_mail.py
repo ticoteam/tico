@@ -8,6 +8,7 @@ the person's own personal mailbox is read, never a shared one; personal mail sho
 Fictional people only: ben, ana."""
 
 import urllib.parse
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -17,6 +18,14 @@ from backend.store import H, Problem
 from backend.tests.helpers.api import get, put
 from backend.tests.helpers.assistant import assistant_turn, room
 from backend.tests.helpers.mcp import call
+
+# The fixtures' mail moved to two days ago, in its order: mail older than inbox_rank.MAIL_QUIET_DAYS goes to Hidden.
+_SHIFT = int((datetime.now(timezone.utc) - timedelta(days=2)).timestamp() * 1000) - 1764900000000
+
+
+def _at(ms: int) -> str:
+    return str(ms + _SHIFT)
+
 
 BEN = "human:ben"
 
@@ -100,7 +109,7 @@ MESSAGES = [
         "from": "Ana <ana@acme.example>",
         "subject": "Lease",
         "labels": ["INBOX", "UNREAD"],
-        "at": "1764900000000",
+        "at": _at(1764900000000),
     },
     {
         "id": "m2",
@@ -108,7 +117,7 @@ MESSAGES = [
         "from": "Ana <ana@acme.example>",
         "subject": "Re: Lease",
         "labels": ["INBOX", "UNREAD", "Label_9"],
-        "at": "1764900600000",
+        "at": _at(1764900600000),
     },
     {
         "id": "m3",
@@ -116,7 +125,7 @@ MESSAGES = [
         "from": "News <news@list.example>",
         "subject": "Weekly",
         "labels": ["INBOX", "UNREAD"],
-        "at": "1764800000000",
+        "at": _at(1764800000000),
     },
 ]
 
@@ -399,7 +408,7 @@ def test_mail_skips_self_sent_and_already_replied_threads_but_keeps_drafts_and_n
             "from": "Ana <ana@acme.example>",
             "subject": "Re: Sojo",
             "labels": ["INBOX", "UNREAD"],
-            "at": "1764900000000",
+            "at": _at(1764900000000),
         },
         {
             "id": "r2",
@@ -407,7 +416,7 @@ def test_mail_skips_self_sent_and_already_replied_threads_but_keeps_drafts_and_n
             "from": "Ben <ben@acme.example>",
             "subject": "Re: Sojo",
             "labels": ["SENT"],
-            "at": "1764900600000",
+            "at": _at(1764900600000),
         },
         # t-self: Ben emailed himself -> hidden
         {
@@ -416,7 +425,7 @@ def test_mail_skips_self_sent_and_already_replied_threads_but_keeps_drafts_and_n
             "from": "Ben <ben@acme.example>",
             "subject": "Note to self",
             "labels": ["INBOX", "UNREAD", "SENT"],
-            "at": "1764901000000",
+            "at": _at(1764901000000),
         },
         # t-draft: Ana sent unread msg, Ben only has an unsent DRAFT -> still shown
         {
@@ -425,7 +434,7 @@ def test_mail_skips_self_sent_and_already_replied_threads_but_keeps_drafts_and_n
             "from": "Ana <ana@acme.example>",
             "subject": "Partnership",
             "labels": ["INBOX", "UNREAD"],
-            "at": "1764902000000",
+            "at": _at(1764902000000),
         },
         {
             "id": "d2",
@@ -433,7 +442,7 @@ def test_mail_skips_self_sent_and_already_replied_threads_but_keeps_drafts_and_n
             "from": "Ben <ben@acme.example>",
             "subject": "Re: Partnership",
             "labels": ["DRAFT"],
-            "at": "1764902600000",
+            "at": _at(1764902600000),
         },
         # t-followup: Ben replied, then Ana replied again after Ben -> resurfaces
         {
@@ -442,7 +451,7 @@ def test_mail_skips_self_sent_and_already_replied_threads_but_keeps_drafts_and_n
             "from": "Ana <ana@acme.example>",
             "subject": "Contract",
             "labels": ["INBOX", "UNREAD"],
-            "at": "1764903000000",
+            "at": _at(1764903000000),
         },
         {
             "id": "f2",
@@ -450,7 +459,7 @@ def test_mail_skips_self_sent_and_already_replied_threads_but_keeps_drafts_and_n
             "from": "Ben <ben@acme.example>",
             "subject": "Re: Contract",
             "labels": ["SENT"],
-            "at": "1764903300000",
+            "at": _at(1764903300000),
         },
         {
             "id": "f3",
@@ -458,7 +467,7 @@ def test_mail_skips_self_sent_and_already_replied_threads_but_keeps_drafts_and_n
             "from": "Ana <ana@acme.example>",
             "subject": "Re: Contract",
             "labels": ["INBOX", "UNREAD"],
-            "at": "1764903600000",
+            "at": _at(1764903600000),
         },
         # t-trashed: Ben's SENT reply was trashed -> does not suppress Ana's unread message
         {
@@ -467,7 +476,7 @@ def test_mail_skips_self_sent_and_already_replied_threads_but_keeps_drafts_and_n
             "from": "Ana <ana@acme.example>",
             "subject": "Question",
             "labels": ["INBOX", "UNREAD"],
-            "at": "1764904000000",
+            "at": _at(1764904000000),
         },
         {
             "id": "x2",
@@ -475,7 +484,7 @@ def test_mail_skips_self_sent_and_already_replied_threads_but_keeps_drafts_and_n
             "from": "Ben <ben@acme.example>",
             "subject": "Re: Question",
             "labels": ["SENT", "TRASH"],
-            "at": "1764904600000",
+            "at": _at(1764904600000),
         },
     ]
     M.clear()

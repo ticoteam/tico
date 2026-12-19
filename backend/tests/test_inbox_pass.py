@@ -7,6 +7,7 @@ hand-back (`POST /api/v2/inbox/pass/return`) or a direct `@owner` mention, snaps
 and leaks nothing when `share_mail=False`, and refuses non-members. Fictional people only: ana, ben, cara."""
 
 import base64
+import time
 
 import pytest
 
@@ -79,7 +80,7 @@ def _seed_mail(api, monkeypatch, *, subject="Larkspur discount", body="Can we ge
                         "id": "m1",
                         "threadId": "g1",
                         "labelIds": ["INBOX", "UNREAD"],
-                        "internalDate": "1764928800000",
+                        "internalDate": str(int(time.time() * 1000) - 3_600_000),  # within inbox_rank.MAIL_QUIET_DAYS
                         "snippet": body,
                         "payload": payload,
                     }

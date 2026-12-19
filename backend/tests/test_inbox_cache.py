@@ -12,6 +12,7 @@ section was found with; a thread's input names who wrote it; mail's input is its
 people only: ana, ben, cara."""
 
 import json
+import time
 import threading
 
 import pytest
@@ -25,6 +26,9 @@ from backend import inbox_cache as C
 from backend import judge
 from backend.tests.helpers.api import get, put
 from backend.tests.helpers.thread_seed import members_thread, say
+
+# Mail a moment old: older than inbox_rank.MAIL_QUIET_DAYS would go to Hidden by itself.
+RECENT_MS = str(int(time.time() * 1000) - 3_600_000)
 
 ANA, BEN = "human:ana", "human:ben"
 
@@ -485,7 +489,7 @@ def test_high_confidence_hide_auto_clears_unmentioned_threads_and_mail_but_never
             "from": "Promo <p@ad.example>",
             "subject": "Big Sale",
             "list_id": "",
-            "internal_date": "1764900000000",
+            "internal_date": RECENT_MS,
             "label_ids": ["INBOX", "UNREAD"],
         },
         {
@@ -494,7 +498,7 @@ def test_high_confidence_hide_auto_clears_unmentioned_threads_and_mail_but_never
             "from": "Founder <f@vip.example>",
             "subject": "Owner Mail",
             "list_id": "",
-            "internal_date": "1764900100000",
+            "internal_date": str(int(RECENT_MS) + 100_000),
             "label_ids": ["INBOX", "UNREAD", "Label_9"],
         },
     ]

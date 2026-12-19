@@ -31,7 +31,8 @@ Nobody else's list changes, and the task does not: its bot is not told, not woke
 snooze (`POST /api/v2/tasks/{tid}/snooze`) stays what it is. No one reads or changes another person's marks, and a bot
 never does.
 
-`collect` removes the rows that hold nothing any more: an unpinned row whose snooze has ended, whose version moved on, or
+`collect` removes the rows that hold nothing any more: an unpinned row whose snooze has ended (a thread's or mail's
+WOKEN_DAYS after, so the cleanup rules in backend/inbox_tidy.py count the wake as activity), whose version moved on, or
 whose thread closed over GONE_DAYS ago. A current Done on a thread that still mentions the person always stays.
 """
 
@@ -228,6 +229,7 @@ def next_end(c: Any, who: Any) -> str | None:
 
 
 GONE_DAYS = 30
+WOKEN_DAYS = 30  # a woken thread or mail snooze is kept this long: a wake is activity to the cleanup rules (inbox_tidy)
 LANES = ("tasks", "threads", "mail")
 NO_DONE = "Done is for a thread: answer a task's ask, and read or archive mail"
 CONFLICT = "state sets a state and clear_state clears it: give one of them"
@@ -417,9 +419,11 @@ def collect(c, person=None):
     now = H.now()
     who = "AND person_id=?" if person else ""
     args = (person,) if person else ()
+    # A thread's or mail's snooze stays WOKEN_DAYS after it ends: the Inbox's cleanup rules count its wake as activity.
     gone = c.execute(
-        f"DELETE FROM inbox_marks WHERE pinned=0 {who} AND (state IS NULL OR (state='snoozed' AND until<=?))",
-        (*args, now),
+        f"DELETE FROM inbox_marks WHERE pinned=0 {who} AND (state IS NULL OR (state='snoozed' AND until<=? AND "
+        "(until<=? OR (item_ref NOT LIKE 'thread:%' AND item_ref NOT LIKE 'mail:%'))))",
+        (*args, now, H.shift(now, days=-WOKEN_DAYS)),
     ).rowcount
     rows = c.execute(
         f"SELECT person_id, item_ref, state, at_version FROM inbox_marks WHERE pinned=0 {who} AND item_ref LIKE 'thread:%'",
