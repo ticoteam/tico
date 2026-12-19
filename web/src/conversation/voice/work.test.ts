@@ -43,7 +43,10 @@ it('binds a spoken decision to the read-back and skips a changed permission in a
   expect(s.posts).toEqual([]);
   await s.call('focus', { ids });
   s.items[1]!.access.level = 'read_write';
-  s.heard('Yes, please!');
+  s.audioStart();
+  s.audioStop();
+  s.heard('Yes,');
+  s.heard('please!');
   await s.call('decide', {});
   await s.call('decide', {});
   expect(s.posts).toEqual([{ url: '/api/v2/access-requests/a/grant', body: { level: 'read' } }]);
@@ -55,6 +58,8 @@ it('never accepts injected items, a qualified yes or a decision after hangup', a
   await s.opening();
   await expect(s.call('focus', { ids: ['other'] })).rejects.toThrow();
   await s.call('focus', { ids: ['access:a'] });
+  s.audioStart();
+  s.audioStop();
   s.heard('Yes but only after the launch.');
   expect(await s.call('decide', {})).toHaveProperty('error');
   await s.call('focus', { ids: ['access:a'] });
@@ -126,5 +131,45 @@ it('keeps a protected proposal out of spoken decisions even before read-back', a
   s.heard('Yes');
   expect(await s.call('decide', {})).toHaveProperty('error');
   expect(fetcher).toHaveBeenCalledTimes(2);
+  s.controller.abort();
+});
+
+it('never allows an older proposal lookup to replace the latest spoken selection', async () => {
+  const s = session();
+  let release!: (value: Response) => void;
+  const pending = new Promise<Response>((resolve) => { release = resolve; });
+  const item = { id: 'one', kind: 'tico_ok', line: 'Post update', tico_ok: { id: 'a', summary: 'Post update' } };
+  const original = fetch;
+  vi.stubGlobal('fetch', (url: string, init: RequestInit) => {
+    if (url.includes('/needs-you')) return Response.json({ items: [...s.items, item] });
+    if (url.endsWith('/actions/a')) return pending;
+    return original(url, init);
+  });
+  await s.opening();
+  const older = s.call('focus', { ids: ['one'] });
+  await s.call('focus', { ids: ['access:a'] });
+  s.audioStart();
+  s.audioStop();
+  release(Response.json({ action: { id: 'a', method: 'POST', path: '/api/v2/messages', status: 'pending', summary: item.line } }));
+  expect(await older).toHaveProperty('error');
+  s.heard('Yes');
+  await s.call('decide', {});
+  expect(s.posts.map((p) => p.url)).toEqual(['/api/v2/access-requests/a/grant']);
+  s.controller.abort();
+});
+
+it('requires an uninterrupted read-back for the current decision', async () => {
+  const s = session();
+  await s.opening();
+  for (const interruption of ['no audio', 'cut short', 'changed']) {
+    await s.call('focus', { ids: ['access:a'] });
+    if (interruption !== 'no audio') s.audioStart();
+    if (interruption === 'cut short') s.interrupt();
+    if (interruption === 'changed') await s.call('focus', { ids: ['access:b'] });
+    s.audioStop();
+    s.heard('Yes');
+    expect(await s.call('decide', {})).toHaveProperty('error');
+  }
+  expect(s.posts).toEqual([]);
   s.controller.abort();
 });

@@ -2452,8 +2452,8 @@ async def assistant_live(request: Request, deps: Injected):
     settings = _settings(request)
     who = _own(request, settings)
 
-    if not who.is_person_self():
-        raise Problem("forbidden", "Start live mode in your own session", 403)
+    if not who.is_person_self() or not signed_in_person(who):
+        raise Problem("forbidden", TAP_SIGNED_IN, 403)
 
     def available():
         with deps.store.read() as c:

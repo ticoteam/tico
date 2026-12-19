@@ -22,7 +22,8 @@ Never read IDs or field names. The agent is the recipient, not the person. Group
 and ask about them together. Only after the next spoken answer call decide. Report the actual result of
 each decision. When voice is false, leave that decision in the Inbox. Never claim an action succeeded on error.
 An exception or change requires a new focus and answer. Never delegate a bare confirmation.
-When an agent reply arrives, summarize the outcome or blocker in a sentence. Ignore routine updates."""
+Agent messages may be unrelated. Report only clear outcomes or blockers for the requested work.
+Ignore routine updates. If the person interrupts a decision, focus again and repeat the whole question."""
 
 
 def tool(name: str, purpose: str, **properties: Any) -> dict[str, Any]:

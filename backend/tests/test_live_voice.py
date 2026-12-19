@@ -29,6 +29,11 @@ def test_live_session_is_scoped_and_person_only(api, monkeypatch):
     start = live_voice.start
     monkeypatch.setattr(live_voice, "start", lambda key: start(key, httpx.MockTransport(google)))
     assert post(api, "assistant/live", {}) == {"interaction": "session", "token": "auth_tokens/short"}
+    personal = post(api, "me/tokens", {"label": "Automation"})["token"]
+    post(api, "assistant/live", {}, token=personal, expected=403)
+    monkeypatch.setattr(settings, "local_owner_email", "ana@acme.example")
+    monkeypatch.setattr(settings, "local_owner_token", "local-owner-bearer-token-32chars!!")
+    post(api, "assistant/live", {}, token=settings.local_owner_token, expected=403)
     _, attempt = assistant_turn(api, "ben-test")
     post(api, "assistant/live", {}, token=attempt["token"], expected=403)
     monkeypatch.setattr(settings, "rehearsal", True)

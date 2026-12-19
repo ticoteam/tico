@@ -75,14 +75,19 @@ export async function connect(to: Destination, mic: MediaStream, signal: AbortSi
       if (!started) input(opening);
       started = true;
     } else if (e.event_type === 'interaction.requires_reconnection') {
+      tasks.interrupt();
       ui.status('Reconnecting…');
       release();
       await attach();
     } else if (e.event_type === 'error' || e.status === 'failed') fail();
     else if (e.event_type === 'interaction.completed' || e.event_type === 'interaction.cancelled') ui.end();
     else if (e.event_type === 'interaction.status_update' && e.status === 'idle') ui.status('Listening');
-    else if (e.event_type === 'output.interrupted') ui.status('Listening');
-    else if (id && e.event_type === 'output.transcript.start') {
+    else if (e.event_type === 'output.audio.start') tasks.audioStart();
+    else if (e.event_type === 'output.audio.stop') tasks.audioStop();
+    else if (e.event_type === 'output.interrupted') {
+      tasks.interrupt();
+      ui.status('Listening');
+    } else if (id && e.event_type === 'output.transcript.start') {
       transcripts.set(id, { user: e.source === 'user', text: '' });
       ui.status(e.source === 'user' ? 'Listening' : 'Speaking');
     } else if (id && e.event_type === 'output.transcript.delta') {

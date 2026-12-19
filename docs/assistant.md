@@ -49,7 +49,8 @@ opens it ([Support](support.md)). Nothing from your Assistant chat goes to Tico 
 ## Live mode
 
 Set `TICO_LIVE_GEMINI_KEY` on the server to a Google API key with Gemini Live 1 access and restart the server.
-Use HTTPS or localhost. Leave the key unset to disable Live mode. A demo or rehearsal keeps it off.
+Use HTTPS or localhost and sign in through Tico. Personal API tokens cannot start calls. A demo or rehearsal
+keeps Live off. Removing the key and restarting disables new calls. End existing calls in the browser.
 The team pays for voice on this Gemini project. The agent still uses its configured runner and model.
 
 Press **Live** in an Assistant thread or an agent chat and allow microphone access. The bar follows you across
@@ -61,7 +62,7 @@ and replies to delegated work. In Assistant chats it also receives summaries fro
 `store: false` and gives the browser a short-lived token scoped to the interaction. Captions are temporary.
 The spoken requests sent to an agent and its answers stay in the thread.
 
-The Assistant reads one group at a time. Say “yes” or “no” to act on the requests it just read, including a
+Let the Assistant finish reading one group at a time. Say “yes” or “no” to act on the requests it just read, including a
 group of up to six access requests. A changed request is skipped. Simple task OKs and supported task and
 message proposals use the same actions as the Inbox. Protected previews and one-time credentials still
 use their own controls. An agent chat can send work to that agent and has no access to your decision queue.

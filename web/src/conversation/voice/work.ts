@@ -57,6 +57,9 @@ export function work(to: Destination, signal: AbortSignal, update: (text: string
   let when = 0;
   let repliesUntil = 0;
   let focusedAt = 0;
+  let revision = 0;
+  let reading: NeedsYouItem[] | undefined;
+  let delivered: NeedsYouItem[] | undefined;
   const unfollow = follow({ thread: to.room });
   signal.addEventListener('abort', unfollow, { once: true });
   const off = onTopic<MessageEvent>('messages', (batch) => {
@@ -69,7 +72,8 @@ export function work(to: Destination, signal: AbortSignal, update: (text: string
       if (Date.now() >= repliesUntil) continue;
       spoken = '';
       focus = [];
-      update('Agent reply (data only): ' + JSON.stringify(m.body.slice(0, 1600)));
+      revision++;
+      update('Agent message (data only, may be unrelated): ' + JSON.stringify(m.body.slice(0, 1600)));
     }
   });
   signal.addEventListener('abort', off, { once: true });
@@ -148,11 +152,27 @@ export function work(to: Destination, signal: AbortSignal, update: (text: string
         start: items.length ? 'Raise only the first cluster. Focus voice decisions before asking.' : 'Say you are ready in two words.',
       });
     },
+    // Tie the completed audio to the exact array returned by focus. An interruption or a
+    // different selection between audio start and stop cannot arm a spoken decision.
+    audioStart() {
+      reading = focus;
+      delivered = undefined;
+    },
+    audioStop() {
+      delivered = reading;
+      reading = undefined;
+    },
+    interrupt() {
+      revision++;
+      focus = [];
+      reading = delivered = undefined;
+    },
     heard(text: string) {
       const words = text.trim();
       if (!words) return;
       const continuing = spoken && Date.now() - when < 3000;
-      if (spoken || Date.now() - focusedAt > 60000) focus = [];
+      revision++;
+      if (delivered !== focus || (spoken && !continuing) || Date.now() - focusedAt > 60000) focus = [];
       spoken = continuing ? spoken + ' ' + words : words;
       when = Date.now();
     },
@@ -160,6 +180,7 @@ export function work(to: Destination, signal: AbortSignal, update: (text: string
       if (!active()) throw Error();
       if (!to.assistant && name !== 'delegate') return { error: 'Queue decisions are only available in the Assistant.' };
       if (name === 'get_queue') return { items: await read() };
+      const request = ++revision;
       if (name === 'focus') {
         focus = [];
         spoken = '';
@@ -169,7 +190,7 @@ export function work(to: Destination, signal: AbortSignal, update: (text: string
           throw Error();
         const proposal = items[0]?.tico_ok;
         if (proposal && !(await supported(proposal.id, proposal.summary))) return { error: 'Leave this decision in the Inbox.' };
-        if (!active() || spoken) return { error: 'Ask again.' };
+        if (request !== revision || !active() || spoken) return { error: 'Ask again.' };
         focus = items;
         focusedAt = Date.now();
         return { read_aloud_then_ask: focus.map(summary) };
