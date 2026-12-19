@@ -287,7 +287,7 @@ HOLD_NOUNS = {"reply": "reply"}  # OPERATIONS says "a reply in a conversation": 
 
 
 def _hold_title(operation: Any, target: str, role: Any, to: Any = None) -> str:
-    """"Held reply · Launch plan": what was held and where it would land, else who it was for ("Held reply to Dana")."""
+    """ "Held reply · Launch plan": what was held and where it would land, else who it was for ("Held reply to Dana")."""
     from . import org_rule_check
 
     raw = HOLD_NOUNS.get(str(operation or "")) or str(org_rule_check.OPERATIONS.get(str(operation or ""), "") or "")

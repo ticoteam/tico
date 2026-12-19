@@ -123,7 +123,20 @@ def held_reply(api, answered, text, author="human:cara", to=(ANA,)):
         c.execute(
             "INSERT INTO org_rule_holds(id, operation, payload, author, destinations, rule_ids, verdict, nonce, state, "
             "reviewer, task_id, created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
-            (hid, "reply", json.dumps(payload), author, json.dumps(list(to)), "[]", "{}", "n", "held", ANA, None, H.now()),
+            (
+                hid,
+                "reply",
+                json.dumps(payload),
+                author,
+                json.dumps(list(to)),
+                "[]",
+                "{}",
+                "n",
+                "held",
+                ANA,
+                None,
+                H.now(),
+            ),
         )
     return hid
 
