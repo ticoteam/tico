@@ -1184,7 +1184,7 @@
   }
   /* on the composer's edges where the row fits (five 44px targets), less inset on a narrower phone */
   .ibx-bar:not([data-lane="tasks"]) {
-    margin-inline: min(calc(var(--s-12) + var(--s-3h) - var(--s-3)), max(0px, (100% - 248px) / 2));
+    margin-inline: calc(min(var(--s-12) + var(--s-3h) - var(--s-3), max(0px, (100% - 248px) / 2)));
   }
   .ibx-bar,
   .ibx-slot,
