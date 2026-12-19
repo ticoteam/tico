@@ -857,7 +857,7 @@ describe('Settings › People: joining, left and adds @s1073', () => {
   beforeEach(() => queryClient.setQueryData(accessQuery.queryKey, FULL));
 
   it('adds a person, and restores someone who left', async () => {
-    serveFull();
+    serveFull((url, method) => url === '/api/v2/access/humans' && method === 'POST' ? ok({ person: 'p9' }) : undefined);
     show(
       <>
         <AddPersonButton />
@@ -869,10 +869,59 @@ describe('Settings › People: joining, left and adds @s1073', () => {
     const dlg = await screen.findByRole('dialog', { name: 'Add a person' });
     fireEvent.change(within(dlg).getByRole('textbox', { name: 'Email' }), { target: { value: 'dee@example.test' } });
     fireEvent.click(within(dlg).getByRole('button', { name: 'Invite' }));
-    await waitFor(() => expect(sent).toContainEqual({ url: '/api/v2/access/humans', method: 'POST', body: { email: 'dee@example.test', name: '' } }));
+    expect(await screen.findByText('Invite sent')).toBeTruthy();
+    expect(sent).toContainEqual({ url: '/api/v2/access/humans', method: 'POST', body: { email: 'dee@example.test', name: '' } });
+    expect(sent).toContainEqual({ url: '/api/v2/access/humans/p9/invite', method: 'POST', body: {} });
     const left = await unfold('Left');
     fireEvent.click(within(left).getByRole('button', { name: 'Restore' }));
     await waitFor(() => expect(sent).toContainEqual({ url: '/api/v2/access/humans/p3', method: 'POST', body: { left: false } }));
+  });
+
+  it('says the invite was not sent when the person is added but the invite fails', async () => {
+    serveFull((url, method) =>
+      url === '/api/v2/access/humans' && method === 'POST'
+        ? ok({ person: 'p9' })
+        : url === '/api/v2/access/humans/p9/invite'
+          ? { status: 422, body: { error: { code: 'invite_failed', detail: "Tico's sign-in service couldn't be reached, so the invite wasn't sent." } } }
+          : undefined,
+    );
+    show(<AddPersonButton />, '/settings/people');
+    fireEvent.click(await screen.findByRole('button', { name: 'Add person' }));
+    const dlg = await screen.findByRole('dialog', { name: 'Add a person' });
+    fireEvent.change(within(dlg).getByRole('textbox', { name: 'Email' }), { target: { value: 'dee@example.test' } });
+    fireEvent.click(within(dlg).getByRole('button', { name: 'Invite' }));
+    const told = screen.getByRole('region', { name: 'Notifications' });
+    await waitFor(() => expect(told.textContent).toContain("Added, but the invite was not sent: Tico's sign-in service couldn't be reached"));
+    expect(told.textContent).not.toContain('Invite sent');
+  });
+
+  it('adds a person without attempting an invite when invite email is disabled', async () => {
+    const view = { ...FULL, invite_email: false };
+    queryClient.setQueryData(accessQuery.queryKey, view);
+    serve((url, method) => {
+      if (url === '/api/v2/access') return ok(view);
+      if (url === '/api/v2/access/humans' && method === 'POST') return ok({ person: 'p9' });
+      if (url === '/api/v2/access/humans/p9/invite')
+        return { status: 422, body: { error: { code: 'invite_unavailable', detail: 'Invite email is disabled.' } } };
+    });
+    show(<AddPersonButton />, '/settings/people');
+    fireEvent.click(await screen.findByRole('button', { name: 'Add person' }));
+    const dlg = await screen.findByRole('dialog', { name: 'Add a person' });
+    fireEvent.change(within(dlg).getByRole('textbox', { name: 'Email' }), { target: { value: 'dee@example.test' } });
+    fireEvent.click(within(dlg).getByRole('button', { name: 'Add' }));
+    const told = screen.getByRole('region', { name: 'Notifications' });
+    expect(await within(told).findByText('Added')).toBeTruthy();
+    expect(sent).toEqual([{ url: '/api/v2/access/humans', method: 'POST', body: { email: 'dee@example.test', name: '' } }]);
+  });
+
+  it('offers Send invite on the row of an added person who may sign in', async () => {
+    const added = { id: 'p4', name: 'Dee New', email: 'dee@example.test', left: false, owner: false, role: 'member', sign_in: true, can_sign_in: true };
+    const view = { ...FULL, people: [...FULL.people, added] };
+    queryClient.setQueryData(accessQuery.queryKey, view);
+    serve((url) => (url === '/api/v2/access' ? ok(view) : undefined));
+    show(<People open="p4" />, '/settings/people');
+    fireEvent.click(await screen.findByRole('button', { name: 'Send invite' }));
+    await waitFor(() => expect(sent).toContainEqual({ url: '/api/v2/access/humans/p4/invite', method: 'POST', body: {} }));
   });
 
   const NOTHING = { person: { id: 'p2', name: 'Ben Sample' }, plans: [], bots: [], reports: [], to: null, tasks: 0, asks: 0, message_bot: null, groups: [] };

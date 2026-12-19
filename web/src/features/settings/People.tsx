@@ -11,7 +11,7 @@ import { Segmented } from '@/kit/Segmented';
 import { toast } from '@/kit/Toast';
 import { Section } from '@/pagekinds';
 import { Line, Verb, act } from './parts';
-import { accessQuery, type AccessFull, type AccessPerson, type RetiredRuleOverride } from './queries';
+import { accessQuery, type AccessFull, type Added, type AccessPerson, type RetiredRuleOverride } from './queries';
 
 /* What People could do in the old app (ui/app/settings-people.ts) and the first pass left out: who can join, the
    agents a person may have, and the people who left. */
@@ -36,7 +36,10 @@ function AddPerson({ v }: { v: AccessFull }) {
     const r = await run('settings.invite', { email: email.trim(), ...(name.trim() ? { name: name.trim() } : {}) }, { via: 'click' });
     setBusy(false);
     if (!r.ok) return toast(refusal(r, "Couldn't add"));
-    toast({ text: invites ? 'Invite sent' : 'Added', kind: 'done' });
+    const out = r.out as Added | undefined;
+    // On the roster either way; a failed invite says so, and their row offers Send invite.
+    if (out?.invite === 'failed') toast({ text: 'Added, but the invite was not sent', ...(out.why && { name: out.why }), kind: 'failed' });
+    else toast({ text: out?.invite === 'sent' ? 'Invite sent' : 'Added', kind: 'done' });
     setOpen(false);
     setEmail('');
     setName('');

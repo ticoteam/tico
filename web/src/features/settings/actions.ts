@@ -239,8 +239,15 @@ export const invite = defineAction({
   kind: 'change',
   input: z.strictObject({ email: z.string().check(z.minLength(3), z.maxLength(320), z.regex(/^[^\s@]+@[^\s@]+$/), z.describe('an email address')), name: z.optional(z.string().check(z.maxLength(120))) }),
   // Inviting a member is Tico's too, as on Team (people.invite): setup is an agent's work.
-  run: (_ctx, { email, name }) => addPerson(email, name ?? ''),
-  did: ({ email }) => `Invited ${email}`,
+  run: async ({ queryClient }, { email, name }) => {
+    const { invite_email } = await queryClient.ensureQueryData(accessQuery);
+    return addPerson(email, name ?? '', invite_email);
+  },
+  did: ({ email }, out) => {
+    if (out?.invite === 'sent') return `Invited ${email}`;
+    if (out?.invite === 'failed') return `Added ${email}. The invite was not sent`;
+    return `Added ${email}`;
+  },
   target: (_input, out) => (out ? { kind: 'person', id: out.person } : setting('people')),
 });
 
