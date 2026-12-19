@@ -507,7 +507,6 @@ describe('the Inbox page', () => {
     vi.mocked(fetch).mockClear();
     answer = page([item(2, 0.9), item(1, 0.2)]);
     act(() => sheetGot.props?.onSaved?.());
-    expect(screen.queryByText(/Re-prioritize/)).toBeNull();
     await waitFor(() => expect(screen.getByTestId('card').textContent).toBe('Thread 2'));
     const urls = vi.mocked(fetch).mock.calls.map(([u]) => String(u instanceof Request ? u.url : u));
     expect(urls.some((u) => u.includes('refresh=true'))).toBe(true);

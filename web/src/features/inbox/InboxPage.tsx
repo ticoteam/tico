@@ -506,6 +506,7 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
         }
         const saved = await saveRules(next, { reread: false });
         latestRules.current = { text: saved.rules, seq: saved.after_read };
+        if (!everyThread) reprioritize(false);
         toast({ text: kind === 'show' ? 'Added to Prioritize filters' : 'Added to Hide filters' });
       } catch (e) {
         toast(refusalFor(e, "Couldn't save filter"));

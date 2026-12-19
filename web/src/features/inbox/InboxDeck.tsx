@@ -47,8 +47,9 @@ export interface DeckProps {
 function SnoozeButton({ t, item, icon = false }: { t: Triage; item: InboxItem; icon?: boolean }) {
   return (
     <Drop trigger={icon ? <IconButton icon="clock" label="Snooze" className="ibx-icon" /> : <Button icon="clock">Snooze</Button>} side="top" align="start">
-      {snoozeChoices().map((s) => (
-        <MenuItem key={s.label} label={s.label} onSelect={() => void snooze(t, item, s.until)} />
+      {snoozeChoices().map((s, i) => (
+        // the time is worked out on the tap: a menu drawn minutes ago would send 5 min as a time already past
+        <MenuItem key={s.label} label={s.label} onSelect={() => void snooze(t, item, snoozeChoices()[i]!.until)} />
       ))}
     </Drop>
   );

@@ -106,6 +106,12 @@ describe('RulesSheet', () => {
     expect(saveRules).not.toHaveBeenCalled();
   });
 
+  it('holds Re-sort while the boxes have unsaved edits', () => {
+    sheet('Prioritize:\nCustomers.', vi.fn());
+    fireEvent.change(box('Hide'), { target: { value: 'Newsletters.' } });
+    expect(screen.getByRole('button', { name: 'Re-sort' }).hasAttribute('disabled')).toBe(true);
+  });
+
   it('offers no Re-sort where the page has no order to sort', () => {
     sheet('Prioritize:\nCustomers.');
     expect(screen.queryByRole('button', { name: 'Re-sort' })).toBeNull();

@@ -151,7 +151,7 @@ export function RulesSheet({
         <>
           {onResort && (
             <Button
-              disabled={busy}
+              disabled={busy || composed !== composeRules(stored)}
               onClick={() => {
                 onOpenChange(false);
                 onResort();
