@@ -46,7 +46,7 @@ it('binds a spoken decision to the read-back and skips a changed permission in a
   s.heard('Yes, please!');
   await s.call('decide', {});
   await s.call('decide', {});
-  expect(s.posts.map((p) => p.url)).toEqual(['/api/v2/access-requests/a/grant']);
+  expect(s.posts).toEqual([{ url: '/api/v2/access-requests/a/grant', body: { level: 'read' } }]);
   s.controller.abort();
 });
 
@@ -86,5 +86,45 @@ it('keeps an agent DM separate from the Assistant queue', async () => {
   s.heard('Check the release.');
   await s.call('delegate', {});
   expect(s.posts).toEqual([{ url: '/api/v2/threads/mine/messages', body: { text: 'Check the release.' } }]);
+  s.controller.abort();
+});
+
+it('keeps a paused instruction intact across noise and unavailable queue tools in a DM', async () => {
+  const s = session(false);
+  s.heard('Check the schedule');
+  s.heard('   ');
+  s.heard('for next Tuesday.');
+  expect(await s.call('get_queue', {})).toHaveProperty('error');
+  await s.call('delegate', {});
+  expect(s.posts).toEqual([{ url: '/api/v2/threads/mine/messages', body: { text: 'Check the schedule for next Tuesday.' } }]);
+  s.controller.abort();
+});
+
+it('forwards progress and the final reply once each without treating either as a spoken confirmation', async () => {
+  const s = session();
+  await s.opening();
+  s.heard('Check my calendar.');
+  await s.call('delegate', {});
+  for (const id of ['progress', 'progress', 'final']) {
+    dispatch('messages', [{ thread_id: 'mine', message: { id, sender_id: to.agent, body: id } }]);
+  }
+  expect(s.update).toHaveBeenCalledTimes(2);
+  expect(s.update).toHaveBeenLastCalledWith(expect.stringContaining('final'));
+  s.controller.abort();
+});
+
+it('keeps a protected proposal out of spoken decisions even before read-back', async () => {
+  const s = session();
+  const fetcher = vi.fn(async (url: string) => {
+    if (url.includes('/needs-you'))
+      return Response.json({ items: [{ id: 'one', kind: 'tico_ok', line: 'Change account', tico_ok: { id: 'a', summary: 'Change account' } }] });
+    return Response.json({ action: { id: 'a', summary: 'Change account', method: 'POST', path: '/api/v2/tokens', status: 'pending' } });
+  });
+  vi.stubGlobal('fetch', fetcher);
+  await s.opening();
+  expect(await s.call('focus', { ids: ['one'] })).toHaveProperty('error');
+  s.heard('Yes');
+  expect(await s.call('decide', {})).toHaveProperty('error');
+  expect(fetcher).toHaveBeenCalledTimes(2);
   s.controller.abort();
 });

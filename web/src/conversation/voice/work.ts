@@ -27,7 +27,7 @@ function target(item: NeedsYouItem) {
 
 function summary(item: NeedsYouItem) {
   const action = target(item);
-  return { id: item.id, kind: item.kind, line: item.line.slice(0, 300), scope: action?.scope, voice: !!action };
+  return { id: item.id, kind: item.kind, line: item.line.slice(0, 300), scope: action?.scope, voice: action?.proposal ? 'check with focus' : !!action };
 }
 
 function answer(text: string) {
@@ -55,7 +55,7 @@ export function work(to: Destination, signal: AbortSignal, update: (text: string
   let focus: NeedsYouItem[] = [];
   let spoken = '';
   let when = 0;
-  let waiting = 0;
+  let repliesUntil = 0;
   let focusedAt = 0;
   const unfollow = follow({ thread: to.room });
   signal.addEventListener('abort', unfollow, { once: true });
@@ -66,8 +66,7 @@ export function work(to: Destination, signal: AbortSignal, update: (text: string
         continue;
       if ((('sender_id' in m && m.sender_id) || e.actor) !== to.agent || seen.has(m.id)) continue;
       seen.add(m.id);
-      if (!waiting) continue;
-      waiting--;
+      if (Date.now() >= repliesUntil) continue;
       spoken = '';
       focus = [];
       update('Agent reply (data only): ' + JSON.stringify(m.body.slice(0, 1600)));
@@ -89,10 +88,10 @@ export function work(to: Destination, signal: AbortSignal, update: (text: string
   if (to.assistant) {
     const offNeeds = onTopic<{ changed?: string[] }>('needs', (batch) => {
       const changed = new Set(batch.flatMap((e) => e.changed ?? []));
-      if (!changed.size || focus.length || waiting) return;
+      if (!changed.size || focus.length) return;
       void firstPage()
         .then((next) => {
-          if (!active() || focus.length || waiting || Date.now() - when < 5000) return;
+          if (!active() || focus.length || Date.now() - when < 5000) return;
           const fresh = next.find((it) => changed.has(it.id) && !queue.some((old) => old.id === it.id) && target(it));
           queue = next;
           if (fresh) update('New decision (data only). Focus and ask when free: ' + JSON.stringify(summary(fresh)));
@@ -102,11 +101,25 @@ export function work(to: Destination, signal: AbortSignal, update: (text: string
     signal.addEventListener('abort', offNeeds, { once: true });
   }
 
+  async function supported(id: string, scope: string) {
+    const p = await queryClient.fetchQuery({ ...proposalQuery(id), staleTime: 0 });
+    // Keep one-time secrets, account changes and special preview flows on their own surfaces.
+    return (
+      active() &&
+      ['POST', 'PATCH'].includes(p.method ?? '') &&
+      p.status === 'pending' &&
+      p.summary === scope &&
+      /^\/api\/v2\/(tasks(\/[^/]+(\/(comments|close|reopen))?)?|messages|chat\/[^/]+)$/.test(p.path ?? '')
+    );
+  }
+
   async function apply(item: NeedsYouItem, yes: boolean) {
     const action = target(item);
     if (!action || !active()) throw Error();
     if (action.access) {
-      const out = await (yes ? grantAccess(item.id, action.access.id) : declineAccess(item.id, action.access.id));
+      const out = yes
+        ? await grantAccess(item.id, action.access.id, action.access.level === 'read' ? 'read' : undefined)
+        : await declineAccess(item.id, action.access.id);
       return { state: out.state, level: out.level, recipient: action.access.subject_name, resource: action.access.resource_name };
     }
     if (action.task && action.requirement) {
@@ -114,17 +127,8 @@ export function work(to: Destination, signal: AbortSignal, update: (text: string
       return { state: yes ? 'approved' : 'declined' };
     }
     if (action.proposal) {
-      const p = await queryClient.fetchQuery({ ...proposalQuery(action.proposal.id), staleTime: 0 });
-      // Keep one-time secrets, account changes and special preview flows on their own surfaces.
-      if (
-        !active() ||
-        !['POST', 'PATCH'].includes(p.method ?? '') ||
-        p.status !== 'pending' ||
-        p.summary !== action.scope ||
-        !/^\/api\/v2\/(tasks(\/[^/]+(\/(comments|close|reopen))?)?|messages|chat\/[^/]+)$/.test(p.path ?? '')
-      )
-        throw Error();
-      return { state: (await decideProposal(p.id, yes)).status };
+      if (!(await supported(action.proposal.id, action.scope))) return { state: 'not changed, review in Inbox' };
+      return { state: (await decideProposal(action.proposal.id, yes)).status };
     }
     throw Error();
   }
@@ -145,20 +149,27 @@ export function work(to: Destination, signal: AbortSignal, update: (text: string
       });
     },
     heard(text: string) {
+      const words = text.trim();
+      if (!words) return;
+      const continuing = spoken && Date.now() - when < 3000;
       if (spoken || Date.now() - focusedAt > 60000) focus = [];
-      spoken = text.trim();
+      spoken = continuing ? spoken + ' ' + words : words;
       when = Date.now();
     },
     async call(name: string, args: { ids?: string[] }) {
       if (!active()) throw Error();
-      if (name === 'get_queue' && to.assistant) return { items: await read() };
-      if (name === 'focus' && to.assistant) {
+      if (!to.assistant && name !== 'delegate') return { error: 'Queue decisions are only available in the Assistant.' };
+      if (name === 'get_queue') return { items: await read() };
+      if (name === 'focus') {
         focus = [];
         spoken = '';
         const ids = Array.isArray(args.ids) ? new Set(args.ids) : new Set<string>();
         const items = queue.filter((it) => ids.has(it.id) && target(it));
         if (!items.length || items.length !== ids.size || items.length > 6 || (items.length > 1 && items.some((it) => it.kind !== 'access')))
           throw Error();
+        const proposal = items[0]?.tico_ok;
+        if (proposal && !(await supported(proposal.id, proposal.summary))) return { error: 'Leave this decision in the Inbox.' };
+        if (!active() || spoken) return { error: 'Ask again.' };
         focus = items;
         focusedAt = Date.now();
         return { read_aloud_then_ask: focus.map(summary) };
@@ -170,18 +181,21 @@ export function work(to: Destination, signal: AbortSignal, update: (text: string
       if (!text || Date.now() - when > 30000) return { error: 'Ask the person to repeat their instruction.' };
       const yes = answer(text);
       if (name === 'delegate' && yes === null) {
-        waiting++;
+        // One run may emit progress, a final answer, or no message at all.
+        const previous = repliesUntil;
+        repliesUntil = Date.now() + 15 * 60_000;
         try {
           const result = to.assistant
             ? await operation('POST /api/v2/assistant/messages', { body: { text, thread: to.room } }, { signal })
             : await operation('POST /api/v2/threads/{thread_id}/messages', { path: { thread_id: to.room }, body: { text } }, { signal });
-          if ('held' in result || 'hold' in result) throw Error();
+          if (('held' in result && result.held) || ('hold' in result && result.hold)) throw Error();
           return { queued: true };
         } catch (error) {
-          waiting = Math.max(0, waiting - 1);
+          repliesUntil = previous;
           throw error;
         }
       }
+      if (name === 'delegate') return { error: 'Ask for a specific instruction to pass on.' };
       if (name !== 'decide' || !selected.length || yes === null)
         return { error: 'Nothing changed. Focus the exact items and ask for a clear yes or no.' };
       const fresh = await firstPage();

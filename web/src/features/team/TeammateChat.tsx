@@ -27,12 +27,12 @@ export function TeammateChat({ who }: { who: string }) {
   const byPerson = useActorIdentity(`human:${who}`);
   const actor = byKey ?? byPerson;
   const me = useQuery(meQuery);
-  const voice = useQuery({ ...ticoInfoQuery, enabled: false }).data?.live_voice;
   // Until I know who I am, any teammate could be me: the server refuses a DM with yourself (422).
   const other = !!actor && !!me.data && actor.id !== me.data.id;
   const dm = useQuery({ ...dmQuery(actor?.id ?? ''), enabled: other });
   // With an agent: what it asked you to approve, as cards among its messages; a card's page opens beside this chat.
   const agent = other && actor.kind === 'agent' ? actor.id : undefined;
+  const voice = useQuery({ ...ticoInfoQuery, enabled: !!agent, staleTime: 60_000 }).data?.live_voice;
   const chat = agent && chatAddress(agent, 'agent');
   const approvals = useApprovalCards({ agent }, chat);
   // its finished tasks as ✓ lines among its messages (its open ones are the head's dots), a run of them as one line

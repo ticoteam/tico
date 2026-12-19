@@ -139,6 +139,7 @@ POST /api/v2/assistant/actions/{aid}/confirm
 POST /api/v2/assistant/actions/{aid}/reconcile
 POST /api/v2/assistant/actions/{aid}/withdraw
 POST /api/v2/assistant/learned
+POST /api/v2/assistant/live
 POST /api/v2/assistant/messages
 POST /api/v2/assistant/morning
 POST /api/v2/assistant/threads
