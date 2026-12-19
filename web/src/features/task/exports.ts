@@ -10,7 +10,7 @@ export { AnswerDone, AnswerFrom, AskCard, AskSlot } from './AskCard';
 export { Decision } from './Answer';
 export { HeldBox } from './Held';
 export { holdQuery } from './holds';
-export { answerAsk, askKey, moveTask, type AnswerKey } from './queries';
+export { grantAccess, declineAccess, answerAsk, askKey, moveTask, type AnswerKey } from './queries';
 export { askOf, reviewHref, targetOf, thingsOf } from './model';
 export { stepsOf } from './shell';
 export { ChatApprovals, usePinnedBy } from './ChatApprovals';

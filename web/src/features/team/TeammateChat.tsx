@@ -5,6 +5,8 @@ import { approvalCard, useApprovalCards } from '@/features/task/exports';
 import { Avatar } from '@/kit/Avatar';
 import { chatAddress } from '@/lib';
 import { ReadFault } from '@/pagekinds';
+import { ticoInfoQuery } from '@/conversation/queries';
+import { LiveButton } from '@/conversation/voice/LiveVoice';
 import { dmQuery } from './queries';
 import './hello.css';
 
@@ -25,6 +27,7 @@ export function TeammateChat({ who }: { who: string }) {
   const byPerson = useActorIdentity(`human:${who}`);
   const actor = byKey ?? byPerson;
   const me = useQuery(meQuery);
+  const voice = useQuery({ ...ticoInfoQuery, enabled: false }).data?.live_voice;
   // Until I know who I am, any teammate could be me: the server refuses a DM with yourself (422).
   const other = !!actor && !!me.data && actor.id !== me.data.id;
   const dm = useQuery({ ...dmQuery(actor?.id ?? ''), enabled: other });
@@ -44,6 +47,7 @@ export function TeammateChat({ who }: { who: string }) {
       id={dm.data}
       variant="page"
       title={actor.name}
+      head={voice && agent ? <LiveButton room={dm.data} agent={agent} title={actor.name} assistant={false} /> : undefined}
       welcome={agent ? (
         <div className="team-hello">
           <Avatar name={actor.name} decorative kind="agent" hue={actor.hue} size={36} />

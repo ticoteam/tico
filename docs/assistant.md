@@ -46,7 +46,25 @@ The Assistant's chat is only the Assistant. Talking to the people at Tico is a s
 the rail (on a phone, Help in the ≡ menu), or any support link, such as the Assistant's "Message Tico support" reply,
 opens it ([Support](support.md)). Nothing from your Assistant chat goes to Tico support.
 
-Nothing speaks up beside the dot. Confirm cards wait in the chat, and the dot never carries a sound or a count.
+## Live mode
+
+Set `TICO_LIVE_GEMINI_KEY` on the server to a Google API key with Gemini Live 1 access and restart the server.
+Use HTTPS or localhost. Leave the key unset to disable Live mode. A demo or rehearsal keeps it off.
+The team pays for voice on this Gemini project. The agent still uses its configured runner and model.
+
+Press **Live** in an Assistant thread or an agent chat and allow microphone access. The bar follows you across
+pages and stays connected to the original thread. Use **Mute** to stop sending speech and **End** to disconnect.
+Signing out or joining a meeting also ends the session. Other people within earshot can give spoken instructions.
+
+The browser connects directly to Google over WebRTC. Google receives your audio, up to six recent messages,
+and replies to delegated work. In Assistant chats it also receives summaries from Needs you. Tico requests
+`store: false` and gives the browser a short-lived token scoped to the interaction. Captions are temporary.
+The spoken requests sent to an agent and its answers stay in the thread.
+
+The Assistant reads one group at a time. Say “yes” or “no” to act on the requests it just read, including a
+group of up to six access requests. A changed request is skipped. Simple task OKs and supported task and
+message proposals use the same actions as the Inbox. Protected previews and one-time credentials still
+use their own controls. An agent chat can send work to that agent and has no access to your decision queue.
 
 The dot is cheap by rule: it moves by transform and opacity only, so nothing lays out or paints per frame; one dot on
 the screen moves at a time and the rest hold still; it pauses off screen and in a background tab, where no timer is

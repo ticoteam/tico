@@ -32,7 +32,7 @@ from urllib.parse import unquote, urlsplit
 import httpx
 from fastapi import Request
 
-from . import api_routing
+from . import api_routing, live_voice
 from . import destinations
 from . import page_owners
 from . import route_policy
@@ -2029,6 +2029,7 @@ def availability(c, settings, who):
         "state": state,
         "bot": slug,
         "name": chat_name(c, settings, slug),
+        **({"live_voice": True} if state == "active" and live_voice.enabled(settings) else {}),
         "can_turn_on": who.role == "owner" and state != "active" and state not in ("quarantined",),
     }
 
@@ -2435,6 +2436,32 @@ def assistant(request: Request, deps: Injected, thread: str | None = None):
         room = thread_room(c, settings, who, thread, create=availability(c, settings, who)["available"])
     with store.read() as c:
         return _view(request.app, settings, c, who, room)
+
+
+@router.post(
+    "/api/v2/assistant/live",
+    **api_v2(
+        "Assistant",
+        "startAssistantLive",
+        "Start a private voice session and return its short-lived Gemini connection token",
+        "AssistantLive",
+        idempotency="Each request starts a new interaction. Its token is never saved for replay.",
+    ),
+)
+async def assistant_live(request: Request, deps: Injected):
+    settings = _settings(request)
+    who = _own(request, settings)
+
+    if not who.is_person_self():
+        raise Problem("forbidden", "Start live mode in your own session", 403)
+
+    def available():
+        with deps.store.read() as c:
+            return availability(c, settings, who).get("live_voice")
+
+    if not await asyncio.to_thread(available):
+        raise Problem("live_voice_off", "Live mode is unavailable", 409)
+    return await live_voice.start(settings.live_voice_key)
 
 
 @router.get(

@@ -185,6 +185,7 @@ class Settings:
     app_name: str = PRODUCT_NAME
     assistant_name: str = ASSISTANT_NAME
     assistant_bot: str = "assistant"
+    live_voice_key: str = field(default="", repr=False)
     owner_email: str = ""
     github_owner: str = ""
     credential_admins: tuple[str, ...] = ()
@@ -524,6 +525,7 @@ class Settings:
             company_name=company or DEFAULT_COMPANY_NAME,
             app_name=os.environ.get("TICO_APP_NAME", "").strip() or PRODUCT_NAME,
             assistant_name=os.environ.get("TICO_ASSISTANT_NAME", "").strip() or ASSISTANT_NAME,
+            live_voice_key=quiet(os.environ.get("TICO_LIVE_GEMINI_KEY", "").strip()),
             assistant_bot=os.environ.get("TICO_ASSISTANT_BOT", "").strip() or "assistant",
             owner_email=os.environ.get("TICO_OWNER_EMAIL", ""),
             # TICO_ROUTINES_GITHUB_OWNER is the older name for the same organization.

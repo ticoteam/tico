@@ -13,6 +13,7 @@ SCHEMAS.update(
                 "bot": "s",
                 "name": "s",
                 "can_turn_on": "b",
+                "live_voice": "b",
                 "room_id": "n",
                 "personal_tainted": "b",
                 "visibility_label": {"type": ["string", "null"]},
@@ -47,6 +48,7 @@ SCHEMAS.update(
             ],
             actors=ACTORS,
         ),
+        "AssistantLive": obj({"interaction": "s", "token": "s"}),
         "AssistantInfo": obj(
             {
                 "available": "b",
@@ -54,6 +56,7 @@ SCHEMAS.update(
                 "bot": "s",
                 "name": "s",
                 "can_turn_on": "b",
+                "live_voice": "b",
                 "room_id": "n",
                 "personal_tainted": "b",
                 "visibility_label": {"type": ["string", "null"]},

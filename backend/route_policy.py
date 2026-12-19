@@ -598,6 +598,7 @@ ROUTE_POLICIES: tuple[RoutePolicy, ...] = (
     _p("POST", r"health/bot-access/dismiss", agent_ops="do"),
     _p("POST", r"assistant/batch", proposable=("assistant", "botops")),
     _p("POST", r"assistant/turn-on", assistant="person", proposable=("botops",)),
+    _p("POST", "assistant/live", assistant="person"),
     _p("POST", rf"assistant/actions/{_S}/reconcile", assistant="person"),
     _p("POST", r"support/tickets", agent_ops="confirm", proposable=("botops",)),
     _p("POST", r"system/update", agent_ops="do", always_card=True, proposable=("botops",), admin_only=True),
