@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { queryClient } from '@/data';
 import { AskCard, AskSlot } from '@/features/task/exports';
 import { InboxPage } from './InboxPage';
-import type { Inbox, InboxItem } from './queries';
+import type { Inbox, InboxItem, InboxTidied } from './queries';
 import type { Triage } from './triage';
 
 /* The Inbox page as Decide's answers land: a read again (the live `inbox` signal) reorders the list, and the card on
@@ -40,6 +40,7 @@ vi.mock('./InboxCard', () => ({
   ),
 }));
 vi.mock('./HiddenDrawer', () => ({ HiddenDrawer: () => null }));
+vi.mock('./TidiedDrawer', () => ({ TidiedDrawer: ({ open }: { open: boolean }) => (open ? <p>tidied list</p> : null) }));
 // what the page hands the rules sheet (RulesSheet.test.tsx tests the sheet itself)
 const sheetGot = vi.hoisted(() => ({
   props: null as null | { rules: string; previous: string | null; canRevert: boolean; readSeq: number; onSaved?: (kind: 'saved' | 'reverted') => void },
@@ -81,14 +82,19 @@ function page(items: InboxItem[], more: Partial<Inbox> = {}): Inbox {
 }
 
 let answer: Inbox = page([]);
+/** What the daily tidy last cleared (GET /api/v2/inbox/tidied). */
+let tidied: InboxTidied = { at: null, items: [] };
 /** The answer to a read with `cursor`, when one is set (null: a read that never answers); `answer` otherwise. */
 let paged: ((cursor: string | null) => Inbox | null | 'fail') | null = null;
 beforeEach(() => {
   queryClient.clear();
   drawnWith.clear();
   paged = null;
+  tidied = { at: null, items: [] };
   vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
-    const cursor = new URL(String(input instanceof Request ? input.url : input), 'http://x').searchParams.get('cursor');
+    const url = new URL(String(input instanceof Request ? input.url : input), 'http://x');
+    if (url.pathname === '/api/v2/inbox/tidied') return new Response(JSON.stringify(tidied), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    const cursor = url.searchParams.get('cursor');
     const body = paged ? paged(cursor) : answer;
     if (body === 'fail') return new Response(JSON.stringify({ error: { code: 'server_error', detail: 'Down' } }), { status: 500, headers: { 'Content-Type': 'application/json' } });
     if (!body) return new Promise<Response>(() => undefined);
@@ -114,6 +120,25 @@ function draw(open: Parameters<typeof InboxPage>[0] = {}) {
 }
 
 describe('the Inbox page', () => {
+  it('says how many items the daily tidy cleared, in one line that opens the list, and nothing when none', async () => {
+    answer = page([item(1, 0.5)]);
+    tidied = {
+      at: '2026-12-19T06:00:00.000000Z',
+      items: [
+        { item_ref: 'thread:t8', lane: 'threads', title: 'The deploy finished', reason: 'Already past', state: 'done', until: null },
+        { item_ref: 'thread:t9', lane: 'threads', title: 'Old notice', reason: 'Resolved elsewhere', state: 'done', until: null },
+      ],
+    };
+    draw();
+    fireEvent.click(await screen.findByRole('button', { name: 'Tidied 2 items' }));
+    expect(await screen.findByText('tidied list')).toBeTruthy();
+    cleanup();
+    tidied = { at: null, items: [] };
+    draw();
+    await screen.findByTestId('card');
+    expect(screen.queryByRole('button', { name: /^Tidied/ })).toBeNull();
+  });
+
   it('keeps the card on screen when answers land and reorder the list, and says when it is still sorting', async () => {
     answer = page([item(1, 0.5), item(2, 0.5)], { scoring: true });
     const client = draw();

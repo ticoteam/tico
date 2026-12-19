@@ -771,6 +771,16 @@ export function Account() {
   const [motion] = usePref<MotionChoice>('motion.v1', 'system');
   const mine = humans.data?.find((p) => me.data && p.id === bare(me.data.id));
   const askFirst = typeof myAssistant.data?.ask_first === 'boolean' ? myAssistant.data.ask_first : undefined;
+  const inboxTidy = typeof myAssistant.data?.inbox_tidy === 'boolean' ? myAssistant.data.inbox_tidy : undefined;
+  const [savingTidy, setSavingTidy] = useState(false);
+  const toggleTidy = async (on: boolean) => {
+    setSavingTidy(true);
+    try {
+      await act('settings.assistantInboxTidy', { on });
+    } finally {
+      setSavingTidy(false);
+    }
+  };
   const name = actor?.name ?? me.data?.email ?? '';
   const toggleAskFirst = async (on: boolean) => {
     setSavingAskFirst(true);
@@ -806,6 +816,16 @@ export function Account() {
               checked={askFirst}
               disabled={savingAskFirst}
               onChange={(on) => void toggleAskFirst(on)}
+            />
+          )}
+          {inboxTidy !== undefined && (
+            <SwitchLine
+              label="Tidy my Inbox daily"
+              detail="Your Assistant clears what is past or done. Undo it from your Inbox."
+              target="setting:assistant_inbox_tidy"
+              checked={inboxTidy}
+              disabled={savingTidy}
+              onChange={(on) => void toggleTidy(on)}
             />
           )}
         </Facts>

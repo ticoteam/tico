@@ -157,6 +157,24 @@ class InboxMarkResult(TypedDict):
 
 
 @answer
+class InboxTidiedItem(TypedDict):
+    item_ref: str
+    lane: Lane
+    title: str
+    reason: str  # one line: why the tidy cleared it
+    state: Literal["snoozed", "done"]
+    until: str | None
+
+
+@answer
+class InboxTidied(TypedDict):
+    """The daily Inbox tidy's last run (backend/inbox_daily_tidy.py): when, and the items whose mark it still holds"""
+
+    at: str | None
+    items: list[InboxTidiedItem]
+
+
+@answer
 class InboxRules(TypedDict):
     rules: str
     previous_rules: str | None

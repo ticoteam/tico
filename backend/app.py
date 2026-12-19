@@ -1665,6 +1665,9 @@ def _configure_features(
     # a person's snoozes, Done and pins on their own Inbox items, and the snooze of one ask in their own Needs you
     api_routing.include(app, inbox_marks.router)
     api_routing.include(app, inbox_pass.router)
+    from . import inbox_daily_tidy
+
+    api_routing.include(app, inbox_daily_tidy.router)  # what the person's daily Inbox tidy cleared, to undo
     from . import wake_retry
 
     api_routing.include(app, wake_retry.router)  # a person's Retry of a wake whose run stopped before replying

@@ -18,7 +18,7 @@ quiet repeats folded. Its screen is ui/app/automations-heartbeat.ts (GET/PUT /ap
 
 The steps that wait on an outside system run on workers of their own beside the beat while the server runs them
 (`Outside`), one per lane (`Step.lane`): GitHub; calls (LiveKit and the calendar); models (the decision model's verdicts,
-idea checks and Related input). A slow GitHub, LiveKit or model call never holds up a due time, a recovery or another
+idea checks, Related input and the daily Inbox tidy). A slow GitHub, LiveKit or model call never holds up a due time, a recovery or another
 lane; each beat wakes them at the beat's time."""
 
 import json
@@ -414,6 +414,14 @@ def stuck_checks(ctx: Context) -> tuple[str | None, bool]:
     return f"When stuck checks asked {checked}", False
 
 
+def inbox_tidy(ctx: Context) -> tuple[str | None, bool]:
+    # The daily Inbox tidy (backend/inbox_daily_tidy.py): a few people a pass, each once a company day, their main
+    # list's leftovers asked about with no transaction held and each mark its own short write.
+    from . import inbox_daily_tidy
+
+    return inbox_daily_tidy.pass_step(ctx.store, ctx.auth)
+
+
 # ----------------------------------------------------------------------------- the steps, in the order they run
 MINUTE, FIVE_MINUTES, TEN_MINUTES, HOUR = (
     timedelta(minutes=1),
@@ -594,6 +602,16 @@ STEPS = [
         TEN_MINUTES,
         stuck_checks,
         failure="stuck_checks",
+        capture="scheduler",
+        lane=MODELS,
+    ),
+    Step(
+        "inbox_tidy",
+        "Daily Inbox tidy",
+        "due",
+        TEN_MINUTES,
+        inbox_tidy,
+        failure="inbox_tidy",
         capture="scheduler",
         lane=MODELS,
     ),

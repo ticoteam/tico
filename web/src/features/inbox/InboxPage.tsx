@@ -21,11 +21,12 @@ import { InboxDeck } from './InboxDeck';
 import { InboxList } from './InboxList';
 import { appendRuleLine, ruleCueForItem, RULES_MAX } from './mailFormat';
 import { prefetchCard } from './prefetch';
-import { countText, inboxCountQuery, inboxKeys, inboxQuery, inboxQuickQuery, readRules, refreshInbox, saveRules, type InboxItem, type Lane, type Section } from './queries';
+import { countText, inboxCountQuery, inboxKeys, inboxQuery, inboxQuickQuery, inboxTidiedQuery, readRules, refreshInbox, saveRules, type InboxItem, type Lane, type Section } from './queries';
 import { ReplyBar } from './ReplyBar';
 import { RulesSheet } from './RulesSheet';
 import { collapseSendAsks, SendBatchCard } from './SendBatch';
 import { Sources } from './Sources';
+import { TidiedDrawer } from './TidiedDrawer';
 import { answeredHere, bulkArchiveMail, inlineOf, leftCount, markRead, pendingKey, readAfterReply, snooze, snoozeTimes, visible, type Pending, type ReadMark, type Triage } from './triage';
 import './inbox.css';
 
@@ -80,6 +81,7 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
   }
   const [rulesOpen, setRulesOpen] = useState(false);
   const [hiddenOpen, setHiddenOpen] = useState(false);
+  const [tidiedOpen, setTidiedOpen] = useState(false);
   const [queueOpen, setQueueOpen] = useState(false);
   const [railOpen, setRailOpen] = useState(() => readPref<boolean>('inbox.queue.rail', true));
   const [externalFill, setExternalFill] = useState<{ key: string; id: number; text: string } | null>(null);
@@ -96,6 +98,7 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
   // The quick read's page (queries.ts drawQuick) stands in while the list's first read is still out, never after.
   const { data: quickPage } = useQuery(inboxQuickQuery(lane, section));
   const { data: badge } = useQuery({ ...inboxCountQuery, enabled: false });
+  const { data: tidied } = useQuery({ ...inboxTidiedQuery, enabled: !everyThread });
   const drawQuick = read.isPending && read.isFetching && !!quickPage;
   const pages = useMemo(() => read.data?.pages ?? (drawQuick && quickPage ? [quickPage] : undefined), [read.data, drawQuick, quickPage]);
   // A page read after Decide's answers moved the order is the list's first page again (`reset`): slice from the latest
@@ -585,7 +588,9 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
         : lane !== 'all'
           ? LANE_VIEW[lane]
           : null;
-  const hasBanner = !!(view || (reorgPrompt && !everyThread) || first?.scoring || reprioritizing || status || first?.ranked_by === 'rules_off' || (orderChanged && !everyThread));
+  const tidiedCount = tidied?.items.length ?? 0;
+  const showTidied = tidiedCount > 0 && !everyThread && section === 'main';
+  const hasBanner = showTidied || !!(view || (reorgPrompt && !everyThread) || first?.scoring || reprioritizing || status || first?.ranked_by === 'rules_off' || (orderChanged && !everyThread));
   return (
     <main ref={mainRef} className="pane page pk ibx" aria-label="Inbox" onPointerDownCapture={() => (by.current = 'pointer')}>
       <PageHead
@@ -674,6 +679,13 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
         {status && (
           <p className="ibx-status" role="status">
             {status}
+          </p>
+        )}
+        {showTidied && (
+          <p className="ibx-status">
+            <Button variant="quiet" onClick={() => setTidiedOpen(true)}>
+              Tidied {tidiedCount} {tidiedCount === 1 ? 'item' : 'items'}
+            </Button>
           </p>
         )}
         {first?.ranked_by === 'rules_off' && (
@@ -773,6 +785,7 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
         readSeq={rulesRead?.read_seq ?? 0}
         onSaved={everyThread ? undefined : onRulesSaved}
       />
+      <TidiedDrawer open={tidiedOpen} onOpenChange={setTidiedOpen} />
       <HiddenDrawer
         open={hiddenOpen}
         onOpenChange={setHiddenOpen}

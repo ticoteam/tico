@@ -2022,9 +2022,10 @@ class PersonalTokenCreate(Contract):
 
 
 class MyAssistantSettingsUpdate(Contract):
-    """A person's own Assistant preference (PUT /api/v2/me/assistant)."""
+    """A person's own Assistant preferences (PUT /api/v2/me/assistant): each one given is set, the others stay."""
 
-    ask_first: StrictBool
+    ask_first: StrictBool | None = None
+    inbox_tidy: StrictBool | None = None
 
 
 class SetupHandoff(Contract):
