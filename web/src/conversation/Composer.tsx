@@ -1,4 +1,4 @@
-import { createContext, use, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type DragEvent, type KeyboardEvent } from 'react';
+import { createContext, use, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type DragEvent, type KeyboardEvent, type MouseEvent } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { directoryQuery, type Actor } from '@/data';
 import { Avatar } from '@/kit/Avatar';
@@ -424,8 +424,11 @@ export function Composer({ id, me, to, onSend, fill, label: own, attach = true, 
         <div className="composer-tray">
           {files.map((f, i) => {
             const thumb = PICTURE.test(f.type) || VIDEO.test(f.type);
+            // The box keeps the focus (and a phone its keyboard) while a tray button is pressed: its blur would move
+            // the bar under the finger, and the tap would land beside the button.
+            const keep = (e: MouseEvent) => e.preventDefault();
             const x = (
-              <button type="button" className="composer-x" aria-label={`Remove ${f.name}`} title={`Remove ${f.name}`} disabled={sending}
+              <button type="button" className="composer-x" aria-label={`Remove ${f.name}`} title={`Remove ${f.name}`} disabled={sending} onMouseDown={keep}
                 onClick={() => {
                   setView(null);
                   setFiles(files.filter((_, j) => j !== i));
@@ -436,7 +439,7 @@ export function Composer({ id, me, to, onSend, fill, label: own, attach = true, 
             // a file picked and not sent: a reload would lose it (features/notices/recovery.ts), unlike the words
             return thumb ? (
               <span key={`${f.name}:${i}`} className="composer-thumb" data-unsent="">
-                <button type="button" className="composer-open" aria-label={`Open ${f.name}`} title={f.name} disabled={sending} onClick={() => openLarge(f)}>
+                <button type="button" className="composer-open" aria-label={`Open ${f.name}`} title={f.name} disabled={sending} onMouseDown={keep} onClick={() => openLarge(f)}>
                   <Thumb file={f} />
                 </button>
                 {x}

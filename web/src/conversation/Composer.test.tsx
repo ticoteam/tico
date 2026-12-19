@@ -554,6 +554,14 @@ describe('a picked picture opens large; only its X removes it', () => {
     expect(order).toEqual(['Open front.png', 'Remove front.png', 'Remove brief.pdf']);
   });
 
+  it('keeps the box’s focus while a tray button is pressed, so its blur cannot move the tray under the finger', () => {
+    mount();
+    paste([front, brief]);
+    box().focus();
+    for (const name of ['Open front.png', 'Remove front.png', 'Remove brief.pdf'])
+      expect(fireEvent.mouseDown(screen.getByRole('button', { name })), name).toBe(false);
+  });
+
   it('frees the viewer’s addresses once its files leave the tray', async () => {
     const onSend = mount();
     paste([front]);

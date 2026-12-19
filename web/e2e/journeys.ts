@@ -1167,8 +1167,9 @@ test('settings: create a Pool and add a standalone computer on desktop, then che
 
 test('phone: a picked picture opens large from the composer tray and stays picked; only its 44px X removes it', async ({ browser, hub }) => {
   const page = await open(browser, hub, '/', PHONE);
-  const box = page.getByRole('textbox', { name: /^Message/ }).first();
-  await expect(box).toBeVisible();
+  // a phone's bar opens Tico's chat; its composer takes the files
+  await page.getByRole('button', { name: 'Message Tico', exact: true }).tap();
+  await expect(page.getByRole('textbox', { name: /^Message/ }).first()).toBeVisible();
   // a 1×1 PNG, drawn for real by the viewer
   const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==', 'base64');
   await page.locator('input[type="file"]').first().setInputFiles([
@@ -1187,7 +1188,8 @@ test('phone: a picked picture opens large from the composer tray and stays picke
   const pic = (await tray.getByRole('button', { name: 'Open front.png' }).boundingBox())!;
   const opens = await page.evaluate(
     ({ left, bottom }) => {
-      const corners = [[left + 1, bottom - 1], [left + 37, bottom - 1], [left + 1, bottom - 37], [left + 37, bottom - 37]];
+      // the square's middle and the three corners nearest the X (its own corner is cut by the picture's rounding)
+      const corners = [[left + 19, bottom - 19], [left + 37, bottom - 1], [left + 1, bottom - 37], [left + 37, bottom - 37]];
       return corners.map(([cx, cy]) => document.elementFromPoint(cx!, cy!)?.closest('button')?.getAttribute('aria-label'));
     },
     { left: pic.x, bottom: pic.y + pic.height },
@@ -1201,11 +1203,11 @@ test('phone: a picked picture opens large from the composer tray and stays picke
   await expect(viewer.getByText('1 of 2')).toBeVisible();
   await page.screenshot({ path: test.info().outputPath('tray-viewer-390.png') });
   await viewer.getByRole('button', { name: 'Close', exact: true }).tap();
-  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(page.locator('.pv-img')).toHaveCount(0);
   await expect(removes).toHaveCount(3);
 
   await tray.getByRole('button', { name: 'Remove front.png' }).tap();
   await expect(removes).toHaveCount(2);
-  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(page.locator('.pv-img')).toHaveCount(0);
   clean(page);
 });
