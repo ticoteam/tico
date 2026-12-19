@@ -289,3 +289,114 @@ def test_a_saved_task_model_or_fallback_effort_saves_again(api):
     )
     body = {"fallback": {**again, "effort": "other"}, "expected_revision": revision(api)}
     assert post(api, "bots/ops/fallback", body, expected=422)["error"]["code"] == "effort", "a change is still checked"
+
+
+def claude_listed(*rows):
+    return {
+        slug: {"efforts": list(efforts), "default_effort": None, "display_name": name, "legacy": legacy}
+        for slug, efforts, name, legacy in rows
+    }
+
+
+def test_claude_codes_legacy_models_run_and_are_offered_to_nothing_new():
+    """Claude Code's `initialize` lists its older models apart (`overflow`, reported as `legacy`): the pickers retire them
+    and add none of them, while saves and runs accept each one, its efforts and a model only the report knows."""
+    reported = {
+        "claude": claude_listed(
+            ("claude-opus-5-5", ["low", "medium", "high", "xhigh", "max"], "Opus 5.5", False),
+            ("claude-haiku-5-5", [], "Haiku 5.5", False),
+            ("claude-sonnet-5", ["low", "high"], "Sonnet 5", True),
+            ("claude-fable-5-2", ["low", "high"], "Fable 5.2", True),
+            ("claude-haiku-4-5", [], "Haiku 4.5", True),
+            ("claude-opus-4-6", ["low", "medium", "high", "max", "turbo"], "Opus 4.6", True),
+            ("claude-opus-3", ["low", "high"], "Opus 3", True),
+            ("claude-next-20260101", ["low", "medium", "high"], "Next", False),
+        )
+    }
+    offered = by_id(HM.merge(P.MODEL_CATALOG, reported))
+    assert not offered["claude-opus-5-5"].get("deprecated")
+    assert offered["claude-haiku-5-5"]["efforts"] == list(P.MODEL_BY_ID["claude-haiku-5-5"]["efforts"]), "no efforts"
+    assert not offered["claude-haiku-5-5"].get("deprecated")
+    assert not P.MODEL_BY_ID["claude-fable-5-2"].get("deprecated")
+    for legacy in ("claude-fable-5-2", "claude-sonnet-5", "claude-haiku-4-5", "claude-opus-4-6"):
+        assert offered[legacy]["deprecated"] is True
+    assert offered["claude-sonnet-5-5"]["deprecated"] is True, "a row nothing lists"
+    assert "claude-opus-3" not in offered
+    nxt = offered["claude-next-20260101"]
+    assert (nxt["label"], nxt["default_effort"], nxt.get("deprecated")) == ("next", "high", None)
+
+    accepted = HM.Catalog(HM.widen(P.MODEL_CATALOG, reported))
+    assert accepted["claude-opus-4-6"]["efforts"][-1] == "turbo", "a legacy model's efforts still widen"
+    assert accepted["claude-haiku-4-5"]["efforts"] == list(P.MODEL_BY_ID["claude-haiku-4-5"]["efforts"]), (
+        "a model listing no efforts keeps the table's"
+    )
+    assert TM.choice_of("claude-sonnet-5-5", models=accepted)["model"] == "claude-sonnet-5-5"
+    assert not accepted["claude-opus-3"].get("deprecated"), "a report never refuses a save or a run"
+    assert TRM.stamped("claude-opus-3", models=accepted)["runtime"] == "claude", "a bot on it still runs"
+
+
+def test_a_model_one_computer_offers_is_offered_though_another_lists_it_as_legacy():
+    listed_ = {}
+    HM._add(listed_, [{"slug": "claude-opus-5", "efforts": ["high"], "legacy": True}])
+    HM._add(listed_, [{"slug": "claude-opus-5", "efforts": ["low"]}])
+    HM._add(listed_, [{"slug": "claude-opus-5", "efforts": [], "legacy": True}])
+    assert listed_["claude-opus-5"]["legacy"] is False
+    assert listed_["claude-opus-5"]["efforts"] == ["high", "low"]
+
+
+def claude_computer(api, listed_models=None):
+    put(
+        api,
+        "providers",
+        {"enabled": ["anthropic"], "runtime": "claude", "model": "claude-opus-5-5", "expected_revision": 0},
+    )
+    machine = runner(api)
+    assign(api, machine, "ops")
+    row = {"installed": True, "authenticated": "ready", "version": "2.1.353 (Claude Code)"}
+    if listed_models is not None:
+        row["listed_models"] = listed_models
+    readiness = {
+        "schema_version": 1,
+        "runtimes": {"claude": row},
+        "bots": {"ops": {"ready": True, "runtime": "claude"}},
+    }
+    post(
+        api,
+        "runners/heartbeat",
+        {"version": "test", "platform": "test", "readiness": readiness},
+        token=machine["token"],
+    )
+    return machine
+
+
+def test_an_older_runner_leaves_the_claude_rows_as_the_table_has_them(api):
+    before = models(api)
+    claude_computer(api)
+    assert models(api) == before
+
+
+def test_the_pickers_offer_what_claude_code_lists_and_a_legacy_model_still_saves(api):
+    assert get(api, "config")["readiness_listed_legacy"] is True, "a runner sends `legacy` once the config says so"
+    machine = claude_computer(
+        api,
+        [
+            {"slug": "claude-opus-5-5", "efforts": ["low", "high"], "display_name": "Opus 5.5"},
+            {"slug": "claude-fable-5-2", "efforts": ["low", "medium", "high", "xhigh", "max"]},
+            {"slug": "claude-haiku-5-5", "efforts": ["low", "high"], "display_name": "Haiku 5.5", "legacy": True},
+            {"slug": "claude-opus-3", "efforts": ["high"], "display_name": "Opus 3", "legacy": True},
+        ],
+    )
+    offered = models(api)
+    assert offered["claude-opus-5-5"]["efforts"] == ["low", "high"] and not offered["claude-opus-5-5"].get("deprecated")
+    assert offered["claude-haiku-5-5"]["deprecated"] is True and "claude-opus-3" not in offered
+    assert offered["claude-sonnet-5-5"]["deprecated"] is True
+    body = {"model": "claude-opus-5-5", "effort": "max", "expected_revision": revision(api)}
+    assert post(api, "bots/ops/model", body)["effort"] == "max", "an effort the table has and the report leaves out"
+    body = {"model": "claude-haiku-5-5", "effort": "high", "expected_revision": revision(api)}
+    assert post(api, "bots/ops/model", body)["model"] == "claude-haiku-5-5", "a legacy table row still saves"
+    store = api.app.state.store
+    with store.read() as c:
+        opus_3 = {"harness": "claude-code", "model": "claude-opus-3", "runtime": "claude"}
+        assert TM.why_not(c, store.settings, "ops", opus_3, machine["runner_id"]) == "", "a saved task model still runs"
+    body = {"model": "claude-opus-3", "expected_revision": revision(api)}
+    assert post(api, "bots/ops/model", body)["model"] == "claude-opus-3", "a report never refuses a save"

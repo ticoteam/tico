@@ -173,7 +173,7 @@ pub(crate) fn keep_if_current(
 }
 
 /// Keep `account` as what `profile` is signed in to for `runtime`, stamped now. A login that is now another account
-/// (email or kind) without signing out between drops the usage windows kept for the last one.
+/// (email or kind) without signing out between drops the usage windows and the model list kept for the last one.
 pub fn remember(profile: &str, runtime: &str, account: Value) {
     let mut account = account;
     if let Some(m) = account.as_object_mut() {
@@ -202,6 +202,7 @@ pub fn remember(profile: &str, runtime: &str, account: Value) {
         });
     if switched {
         crate::profiles::forget_windows(profile, runtime);
+        crate::hosts::forget_reported_models(runtime, profile);
     }
 }
 

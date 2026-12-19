@@ -435,13 +435,16 @@ class RuntimeKey(Contract):
 
 
 class ListedModel(Contract):
-    """One model a harness lists (Codex's model/list with hidden ones left out, or `agy models`), with the efforts it
-    takes and the name it shows (backend/harness_models.py)."""
+    """One model a harness lists (Codex's model/list with hidden ones left out, `agy models`, or Claude Code's
+    `initialize` answer), with the efforts it takes and the name it shows (backend/harness_models.py)."""
 
     slug: ID
     efforts: list[Annotated[str, Field(min_length=1, max_length=20)]] = Field(default_factory=list, max_length=12)
     default_effort: str | None = Field(default=None, max_length=20)
     display_name: str | None = Field(default=None, max_length=80)
+    # An older model the harness still runs but no longer offers (Claude Code's overflow list): left out of the
+    # pickers, still saved and run. Sent only once the config says `readiness_listed_legacy`.
+    legacy: bool = False
 
 
 class RuntimeReadiness(GoalReadiness):
@@ -456,8 +459,8 @@ class RuntimeReadiness(GoalReadiness):
     key: RuntimeKey | None = None
     version: str = Field(default="", max_length=100)
     models: list[ID] = Field(default_factory=list, max_length=50)
-    # The models the CLI itself lists (`model_list = "command"`), from a runner the config tells the server takes them
-    # (`readiness_listed_models`).
+    # The models the CLI itself lists (`model_list = "command"`, `model_report = "initialize"`), from a runner the config
+    # tells the server takes them (`readiness_listed_models`).
     listed_models: list[ListedModel] | None = Field(default=None, max_length=100)
     controls: list[Literal["interrupt", "new-session"]] = Field(default_factory=list)
     detail: str = Field(default="", max_length=500)

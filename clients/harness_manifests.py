@@ -45,6 +45,7 @@ FIELDS = {
     "resume_command": (str, ""),
     "model_list": (str, ""),
     "model_list_args": (list, []),
+    "model_report": (str, ""),
     "readiness": (bool, True),
     "repo_permission_lint": (bool, False),
     "repo_commands": (bool, False),
@@ -55,6 +56,7 @@ CHOICES = {
     "weekly_usage": ("", "refresh", "turns", "manual"),
     "account": ("", "status-json", "app-server"),
     "model_list": ("", "host", "command"),
+    "model_report": ("", "initialize"),
 }
 CHECKS = ("none", "command", "json", "bot-key")
 TRANSPORTS = ("http", "sse")

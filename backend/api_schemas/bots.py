@@ -37,6 +37,7 @@ _HARNESS_WORDS = (
     "container_login",
     "mcp_unsupported",
     "model_list",
+    "model_report",
     "profile_home",
     "resume_command",
     "sign_in_status",
