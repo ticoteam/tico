@@ -119,6 +119,8 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
   // Triaged here with its write pending, by the version the person saw: out of view until it settles (or Undo).
   const [pending, setPending] = useState<ReadonlyMap<string, Pending>>(new Map());
   // `quick`: the card on screen came from the quick read, so it is held over only if the full read lists it.
+  const [touched, setTouched] = useState(false);
+  const touch = () => setTouched((was) => was || true);
   const [cursor, setCursor] = useState<{ at: string | null; held: InboxItem | null; last: number; quick?: boolean }>({
     at: null,
     held: null,
@@ -143,11 +145,12 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
 
   const scoringFinished = order.view === viewKey && order.wasScoring && !first?.scoring;
   // The quick read's cards (tasks and mail, drawn while the full read runs) gave way to the full read. A person who has
-  // not moved off the first card gets the full read's order from its top (its first card may be a thread the quick read
-  // could not draw); one who moved on keeps the card on screen first, and the full read's order follows it.
+  // not touched the deck yet (tapped, hovered, focused or stepped through it) gets the full read's order from its top,
+  // silently: its first card may be a thread the quick read could not draw. One who has keeps the card on screen first,
+  // the full read's order after it, and the "Order updated" line offers the re-sort.
   const isQuick = !!first?.quick;
   const quickEnded = order.view === viewKey && order.wasQuick && !isQuick;
-  const fromTop = quickEnded && cursor.last === 0;
+  const fromTop = quickEnded && !touched;
   const { ordered, orderChanged } = useMemo(() => {
     if (order.view !== viewKey || order.refs.length === 0 || scoringFinished || fromTop) {
       return { ordered: loaded, orderChanged: false };
@@ -207,7 +210,7 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
   const nextOrderRefs = (() => {
     if (quickEnded) {
       const shown = !fromTop && cursor.at && loaded.some((i) => i.item_ref === cursor.at) ? [cursor.at] : [];
-      return [...shown, ...loaded.map((i) => i.item_ref).filter((r) => r !== cursor.at)];
+      return [...shown, ...loaded.map((i) => i.item_ref).filter((r) => !shown.includes(r))];
     }
     if (order.view !== viewKey || order.refs.length === 0 || scoringFinished) return loaded.map((i) => i.item_ref);
     const inLoaded = new Set(loaded.map((i) => i.item_ref));
@@ -235,6 +238,7 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
 
   const setAt = (next: string | null) => setCursor((prev) => (prev.at === next ? prev : { ...prev, at: next }));
   const restart = () => {
+    setTouched(false);
     setCursor({ at: null, held: null, last: 0 });
     setOrder({ view: viewKey, refs: [], wasScoring: false, wasQuick: false });
     setExternalFill(null);
@@ -336,6 +340,7 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
   };
   const step = (by: 1 | -1) => {
     if (!current) return;
+    touch();
     const next = items[items.indexOf(current) + by];
     if (next) setAt(next.item_ref);
   };
@@ -529,6 +534,7 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
   };
   const selectFromQueue = (itemRef: string) => {
     by.current = 'pointer';
+    touch();
     setAt(itemRef);
     setQueueOpen(false);
   };
@@ -709,7 +715,12 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
               Your Inbox didn't load. <Button variant="quiet" onClick={() => void read.refetch()}>Try again</Button>
             </p>
           ) : (
-            <>
+            <div
+              className="ibx-touch"
+              onPointerDown={touch}
+              onPointerEnter={(e) => e.pointerType === 'mouse' && touch()}
+              onFocus={touch}
+            >
               {isSendBatchAnchor ? (
                 <SendBatchCard
                   batch={sendBatch}
@@ -756,7 +767,7 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
                   </Button>
                 </p>
               )}
-            </>
+            </div>
           )}
         </div>
       </div>
