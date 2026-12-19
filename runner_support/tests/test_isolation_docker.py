@@ -567,12 +567,17 @@ class Stack:
             # next probe starts or the test restarts the container. The hub gets the result before that work.
             (aid,) = self.queue([harness])
             completions.update(self.completions([aid]))
-            wait_for(
-                lambda: self.turn_ended(aid),
-                f"runner to finish local work for {aid}",
-                seconds=WAIT_SECONDS,
-                every=0.1,
-            )
+            if aid not in completions:
+                raise AssertionError(f"{aid}: no completion\nrunner log:\n{self.logs()}")
+            try:
+                wait_for(
+                    lambda: self.turn_ended(aid),
+                    f"runner to finish local work for {aid}",
+                    seconds=WAIT_SECONDS,
+                    every=0.1,
+                )
+            except AssertionError as error:
+                raise AssertionError(f"{aid}: {error}\nrunner log:\n{self.logs()}") from None
         return completions
 
     def turn_ended(self, aid):
