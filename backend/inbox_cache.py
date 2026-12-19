@@ -18,10 +18,10 @@ its item or the rules moved on (`_wanted`) is dropped.
 Each item's newest answer is also written to `inbox_answers` with its whole key, in the same write as the calls' audit
 rows, so a restart or a deploy does not ask about the whole Inbox again. A read loads a row only when every part of its
 key matches the item as it is now (a changed item or rules is asked again, never answered from an older row) and it is
-younger than TTL_SECONDS. A count, which builds no inputs, applies a row only for an item this process has not looked up
-since it started, under the same rules and label and at the same non-empty item version. Rows past TTL_SECONDS and a
-person's rows under other rules or another label are deleted as answers land; an item that is gone is never read again,
-so its row goes within TTL_SECONDS.
+younger than TTL_SECONDS. A count builds no inputs, so it never reads a row: it applies what a read put in memory. A
+person's rows under rules they replaced go when they save new rules; rows past TTL_SECONDS or under another label go as
+answers land (at most once per PRUNE_SECONDS). An item that is gone is never read again, and its row goes with its
+week.
 
 What each item's input holds: a task's or a thread's lane, kind, sender, title, labels and at most TEXT_CHARS of its
 line, never a body; a mail's stored metadata (sender name and address, subject, Gmail's system labels, list id, whether
@@ -64,6 +64,7 @@ WORKERS = 4
 TEXT_CHARS = 400
 THREAD_NAME = "inbox-rank"
 KEPT_CHUNK = 500  # item refs one read of `inbox_answers` asks about at once
+PRUNE_SECONDS = 3600  # how often answers landing also delete the expired rows
 
 Key = tuple[str, str, str, str, str]
 V = TypeVar("V")
@@ -172,6 +173,7 @@ class Cache(Generic[V]):
         with self._lock:
             if self._answer(key) is None and ttl > 0:
                 self._keep(self._found, key, (self.clock() + ttl, verdict), self.size)
+                self.version += 1  # a count kept before (inbox._COUNT_CACHE) may now apply it
 
     def missing(self, keys: Mapping[str, Key]) -> dict[str, Key]:
         """The keys with no answer kept, not failed lately and not being asked: the ones worth a look in the database."""
@@ -181,11 +183,6 @@ class Cache(Generic[V]):
                 for ref, key in keys.items()
                 if key not in self._flights and not self._refused(key) and self._answer(key) is None
             }
-
-    def unseen(self, person: str, refs: Mapping[str, Any]) -> list[str]:
-        """The refs this process has never been asked to rank for `person` (since it started, or since `forget`)."""
-        with self._lock:
-            return [ref for ref in refs if (person, ref) not in self._wanted]
 
     def wanted_version(self, key: Key) -> str | None:
         """The item version `key` was wanted at, or None when its item no longer wants it."""
@@ -417,29 +414,18 @@ def load(store: Any, person: str, keys: Mapping[str, Key], c: Any = None) -> Non
         LOG.warning("Inbox kept answers unread: %s", type(exc).__name__)
 
 
-def kept_for_count(c: Any, person: str, rules: str, versions: Mapping[str, str]) -> dict[str, Verdict]:
-    """A count's answers for items this process has not ranked since it started: the row's rules and label are these
-    and its item version is the item's (never an empty one)."""
-    refs = [ref for ref in CACHE.unseen(person, versions) if versions[ref]]
-    if not refs:
-        return {}
-    rules_digest, oldest, out = digest(rules), _wall() - TTL_SECONDS, {}
-    try:
-        rows = _rows(c, person, refs)
-    except sqlite3.Error as exc:
-        LOG.warning("Inbox kept answers unread: %s", type(exc).__name__)
-        return {}
-    for ref, row_rules, label, _input, version, priority, needs_me, hide, answered_at in rows:
-        if (row_rules, label) == (rules_digest, LABEL) and version == versions.get(ref) and float(answered_at) > oldest:
-            out[ref] = Verdict(float(priority), float(needs_me), float(hide))
-    return out
+_PRUNED_AT = [0.0]
 
 
-def _keep(c: Any, person: str, answers: list[tuple[Key, str, Verdict]]) -> None:
-    """Write each item's newest answer with its whole key, then prune: rows past TTL_SECONDS, and the person's rows
-    under rules or a label other than these answers'."""
+def _keep(c: Any, person: str, answers: list[tuple[Key, Verdict]]) -> None:
+    """Write each answer whose item still wants its key (looked at here, under the write lock, so a newer key's row is
+    not overwritten by a slower reply), with its whole key. At most once per PRUNE_SECONDS, rows past TTL_SECONDS or
+    under another label go (a person's rows under rules they replaced go when they save: forget_rules)."""
     now = _wall()
-    for key, version, v in answers:
+    for key, v in answers:
+        version = CACHE.wanted_version(key)
+        if version is None:
+            continue
         c.execute(
             "INSERT INTO inbox_answers(person_id, item_ref, rules_digest, label, input_digest, item_version, priority, "
             "needs_me, hide, answered_at) VALUES (?,?,?,?,?,?,?,?,?,?) ON CONFLICT(person_id, item_ref) DO UPDATE SET "
@@ -448,12 +434,14 @@ def _keep(c: Any, person: str, answers: list[tuple[Key, str, Verdict]]) -> None:
             "hide=excluded.hide, answered_at=excluded.answered_at",
             (person, key[3], key[1], key[2], key[4], version, v.priority, v.needs_me, v.hide, now),
         )
-    if answers:
-        key = answers[-1][0]
-        c.execute(
-            "DELETE FROM inbox_answers WHERE person_id=? AND (rules_digest<>? OR label<>?)", (person, key[1], key[2])
-        )
-    c.execute("DELETE FROM inbox_answers WHERE answered_at<?", (now - TTL_SECONDS,))
+    if now - _PRUNED_AT[0] >= PRUNE_SECONDS:
+        _PRUNED_AT[0] = now
+        c.execute("DELETE FROM inbox_answers WHERE answered_at<? OR label<>?", (now - TTL_SECONDS, LABEL))
+
+
+def forget_rules(c: Any, person: str, rules: str) -> None:
+    """The person saved new rules: their rows under any other rules are never read again, so they go in that write."""
+    c.execute("DELETE FROM inbox_answers WHERE person_id=? AND rules_digest<>?", (person, digest(rules)))
 
 
 Check = Callable[[list[Key]], set[Key]]
@@ -490,15 +478,11 @@ def _job(
                 calls: list[DG.Call] = []
                 replies = DG.ask_run(engine, [pairs[n] for n in places], label, calls, places)
                 verdicts = [verdict_of(reply) for reply in replies]
-                # Kept across restarts in the calls' own write: only answers whose item still wants this key.
-                keeping = []
-                for n, verdict in zip(places, verdicts, strict=True):
-                    version = CACHE.wanted_version(entries[n][0]) if verdict is not None else None
-                    if verdict is not None and version is not None:
-                        keeping.append((entries[n][0], version, verdict))
+                keeping = [(entries[n][0], v) for n, v in zip(places, verdicts, strict=True) if v is not None]
                 with store.transaction() as c:
                     for call in calls:
                         H.event(c, H.TICO_ACTOR, "judge.call", label, DG.audit_row(call, label, about="inbox"))
+                    # Kept across restarts in the calls' own write.
                     _keep(c, person, keeping)
                 for n, verdict in zip(places, verdicts, strict=True):
                     done.add(n)
@@ -578,12 +562,10 @@ def rank(
     return Ranking(found, "rules", any(not flight.is_set() for flight in flights.values()))
 
 
-def rank_cached(person: str, rules: str, versions: Mapping[str, str], engine: Any, c: Any = None) -> Ranking:
-    """Kept rule verdicts for `person`'s current items without asking Decide or building full scoring inputs; with `c`,
-    also the kept rows of items this process has not ranked since it started (kept_for_count)."""
+def rank_cached(person: str, rules: str, versions: Mapping[str, str], engine: Any) -> Ranking:
+    """Kept rule verdicts for `person`'s current items without asking Decide or building full scoring inputs."""
     if not rules.strip():
         return Ranking({}, "default", False)
     if engine is None:
         return Ranking({}, "rules_off", False)
-    found = kept_for_count(c, person, rules, versions) if c is not None else {}
-    return Ranking({**found, **CACHE.cached_verdicts(person, rules, versions)}, "rules", False)
+    return Ranking(CACHE.cached_verdicts(person, rules, versions), "rules", False)

@@ -594,23 +594,21 @@ def test_answers_outlive_a_restart_and_the_count_and_list_hide_at_once_without_a
     assert len(decide.calls) == 1, "a restart asks Decide nothing again"
 
 
-def test_a_count_before_any_read_applies_a_kept_row_only_at_the_items_version(api, decide):
-    """A count builds no inputs: after a restart it applies a row only for an item it has a version for, at that
-    version (an ask has none, so it waits for the first read)."""
+def test_a_count_never_reads_a_kept_row_it_cannot_check_against_the_item(api, decide):
+    """A count builds no inputs, so after a restart it applies no kept row (an item's version need not change with what
+    Decide read): the first read loads them, and the count follows."""
     ask_ben(api, "Weekly newsletter")
-    rules = "Hide newsletters."
-    put(api, "inbox/rules", {"rules": rules}, token="ben-test")
+    put(api, "inbox/rules", {"rules": "Hide newsletters."}, token="ben-test")
     decide.hidden = {"Weekly newsletter"}
     inbox(api)
     restart()
-    ref = kept_rows(api)[0][0]
     with api.app.state.store.transaction() as c:
         c.execute("UPDATE inbox_answers SET item_version='v1'")
-    with api.app.state.store.read() as c:
-        assert C.rank_cached(BEN, rules, {ref: "v1"}, object(), c=c).verdicts[ref].hide > 0.5
-        assert C.rank_cached(BEN, rules, {ref: "v2"}, object(), c=c).verdicts == {}, "another version: not applied"
-        assert C.rank_cached(BEN, rules, {ref: ""}, object(), c=c).verdicts == {}, "no version: not applied"
-        assert C.rank_cached(BEN, "Other rules.", {ref: "v1"}, object(), c=c).verdicts == {}, "other rules: not applied"
+    assert C.rank_cached(BEN, "Hide newsletters.", {kept_rows(api)[0][0]: "v1"}, object()).verdicts == {}
+    assert get(api, "inbox/count", token="ben-test")["hidden"] == 0
+    inbox(api)
+    assert get(api, "inbox/count", token="ben-test")["hidden"] == 1
+    assert len(decide.calls) == 1
 
 
 def test_a_kept_answer_is_never_read_for_a_changed_item_or_changed_rules_and_old_rows_go(api, decide, monkeypatch):
@@ -629,11 +627,12 @@ def test_a_kept_answer_is_never_read_for_a_changed_item_or_changed_rules_and_old
     assert len(decide.calls) == 2
     decide.gate.set()
     assert C.idle(10)
-    # New rules: the rows under the old ones are never read, and go once an answer under the new ones lands.
-    put(api, "inbox/rules", {"rules": "Hide launches."}, token="ben-test")
+    # New rules: the rows under the old ones go in the save's own write.
     before = {r[1] for r in kept_rows(api)}
+    assert before
+    put(api, "inbox/rules", {"rules": "Hide launches."}, token="ben-test")
+    assert kept_rows(api) == []
     restart()
-    assert get(api, "inbox/count", token="ben-test")["hidden"] == 0, "a row under the old rules is not applied"
     decide.hidden = {"Launch plan"}
     inbox(api)
     assert C.idle(10)
@@ -642,6 +641,7 @@ def test_a_kept_answer_is_never_read_for_a_changed_item_or_changed_rules_and_old
     assert after and not (after & before), "only rows under the person's rules now are left"
     # A row past its week is not read, and goes with the next answer that lands.
     restart()
+    monkeypatch.setattr(C, "_PRUNED_AT", [0.0])
     monkeypatch.setattr(C, "_wall", lambda: __import__("time").time() + C.TTL_SECONDS + 60)
     assert get(api, "inbox/count", token="ben-test")["hidden"] == 0
     inbox(api)

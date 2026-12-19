@@ -1297,7 +1297,7 @@ def get_inbox_count(request: Request, deps: Injected) -> dict[str, Any]:
         built = build(c, auth, who, store, count_only=True, prefetched_mail=mail)
         if engine is not None:
             versions = {ref: str(cd.get("item_version") or "") for ref, cd in built.by_ref.items()}
-            apply(built, inbox_cache.rank_cached(me, rules, versions, engine, c))
+            apply(built, inbox_cache.rank_cached(me, rules, versions, engine))
             _fold(built, inbox_folds.cached(me, versions))
         answer: dict[str, Any] = {**counts(built), "mail_status": built.mail_status}
         if key is not None:
@@ -1399,6 +1399,7 @@ def put_inbox_rules(request: Request, body: InboxRulesBody, deps: Injected) -> d
         # The rules are the person's own words: the company's audit (events, read by its owner) says only that they
         # changed, never what they say.
         H.event(c, inbox_marks.by_of(who), "inbox.rules", me, {"changed": True, "length": len(text)})
+        inbox_cache.forget_rules(c, me, text)
         return {"rules": text, "previous_rules": before, "can_revert": True, "changed": True, **hiding}
 
     return deps.mutate(request, body, run)
