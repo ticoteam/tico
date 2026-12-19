@@ -1114,26 +1114,39 @@ def test_a_confirm_card_names_what_it_acts_on_who_asks_and_why(api):
     named = propose(
         "Close Weekly review", f"/api/v2/tasks/{task['id']}/move", {"to": "closed", "version": 1, "why": "Done."}
     )
-    hidden_card = H.new_id()
-    row = {
-        "id": hidden_card,
-        "owner": BEN,
-        "room": room,
-        "path": f"/api/v2/tasks/{secret['id']}/move",
-        "body": json.dumps({"to": "closed", "version": 1}),
-        "at": H.now(),
-    }
-    with store.transaction() as c:  # an agent's card with no message in the chat, on a task Ben may not read
-        c.execute(
-            "INSERT INTO assistant_actions(id,owner,conversation_id,summary,method,path,body,status,created_at,"
-            "proposer,description) VALUES(:id,:owner,:room,'Close','POST',:path,:body,'pending',:at,'bot:release',"
-            "'Close a task')",
-            row,
-        )
+    other = post(api, "tasks", {"owner": "ben", "title": "Monthly review", "body": "Please."}, "ben-test")
+
+    def stored(path, body, description, proposer="bot:release"):
+        """A card as an agent leaves it, with no message in the chat."""
+        row = {"id": H.new_id(), "owner": BEN, "room": room, "path": path, "body": json.dumps(body), "at": H.now()}
+        with store.transaction() as c:
+            c.execute(
+                "INSERT INTO assistant_actions(id,owner,conversation_id,summary,method,path,body,status,created_at,"
+                "proposer,description) VALUES(:id,:owner,:room,'Close','POST',:path,:body,'pending',:at,:by,:said)",
+                {**row, "by": proposer, "said": description},
+            )
+        return "tico_ok:" + row["id"]
+
+    def step(task_ref, **extra):
+        return {"method": "POST", "path": f"/api/v2/tasks/{task_ref}/move", "body": {"to": "closed", **extra}}
+
+    secret_card = stored(f"/api/v2/tasks/{secret['id']}/move", {"to": "closed"}, "Close task “Top secret budget”")
+    same_task = stored(
+        "/api/v2/assistant/batch",
+        {"actions": [step(task["id"], why="Shipped."), step(str(task["number"]))]},  # one task, by id and number
+        "Close 1 task",
+    )
+    two = stored("/api/v2/assistant/batch", {"actions": [step(task["id"]), step(other["id"])]}, "Close 2 tasks")
+    answer = stored(
+        f"/api/v2/tasks/{task['id']}/asks/r1/answer", {"value": "no", "note": "Not this week"}, "Send back the ask"
+    )
     cards = {i["item_ref"]: i for i in inbox(api, lane="tasks")["items"] if i["kind"] == "tico_ok"}
     assert cards[close]["title"] == "Close · Weekly review"
     assert cards[close]["line"] == "Shipped." and cards[close]["sender"] == "bot:" + store.settings.assistant_bot
     assert cards[named]["title"] == "Close Weekly review", "a summary that names it already is left as it is"
-    shown = cards["tico_ok:" + hidden_card]
-    assert shown["title"] == "Close" and shown["line"] == "Close a task" and shown["sender"] == "bot:release"
-    assert "Top secret" not in json.dumps(shown)
+    shown = cards[secret_card]
+    assert shown["title"] == "Close" and shown["line"] == "" and shown["sender"] == "bot:release"
+    assert "Top secret" not in json.dumps(shown), "a task Ben may not read is never named, nor its description said"
+    assert cards[same_task]["title"] == "Close · Weekly review" and cards[same_task]["line"] == "Shipped."
+    assert cards[two]["title"] == "Close · 2 tasks" and cards[two]["line"] == "Close 2 tasks"
+    assert cards[answer]["line"] == "Send back the ask", "an answer's note is the person's words, not a why"

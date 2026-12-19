@@ -320,16 +320,17 @@ def _hold_line(h: dict[str, Any], author_name: str, role_line: str) -> str:
     return _clip(f"{author_name}: {said}" if author_name else said)
 
 
-CARD_TASK = re.compile(r"/api/v2/tasks/([^/]+)(?:/.*)?")
+CARD_TASK = re.compile(r"/api/v2/tasks/([^/]+)(/.*)?")
 
 
 def _confirm_cards(c: Any, auth: Any, who: Any, waits: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
     """{Needs-you id: {title, line, sender}} of the Confirm cards (`tico_ok`) among `waits`, as their Inbox cards say
     them, so a card is never a bare "Close": its title is the proposer's summary and what it acts on (a task the person
-    may read, by its title; several, by how many), its line why (the `why` or `note` its steps carry, when they carry
-    one) or else the server's own words for what confirming does (the card's description, assistant.describe), its
-    sender the agent that put it in their chat (its message's)."""
-    from . import assistant
+    may read, by its title; several, by how many), its line why (the `why` its steps carry, or a move's `note`) or else
+    the server's own words for what confirming does (the card's description, assistant.describe, which names its
+    tasks: never said of a card on a task the person may not read), its sender the agent that put it in their chat (its
+    message's)."""
+    from . import assistant, route_policy
 
     cards = {str(it["id"]): cast(dict[str, Any], it.get("tico_ok") or {}) for it in waits if it["kind"] == "tico_ok"}
     if not cards:
@@ -350,25 +351,30 @@ def _confirm_cards(c: Any, auth: Any, who: Any, waits: list[dict[str, Any]]) -> 
                     acts = [(str(s.get("path") or ""), s.get("body")) for s in body.get("actions") or ()]
             except (TypeError, ValueError, AttributeError):
                 acts = []
-            refs = [m.group(1) for p, _ in acts if (m := CARD_TASK.fullmatch(p))]
-            steps[wid] = [r for r in dict.fromkeys(refs) if r not in ("dry-run", "move")]
-            notes = [b.get("why") or b.get("note") for _, b in acts if isinstance(b, dict)]
+            found = [(m, b) for p, b in acts if (m := CARD_TASK.fullmatch(route_policy.strict_path(p) or ""))]
+            steps[wid] = list(dict.fromkeys(m.group(1) for m, _ in found))
+            # A move's `note` is its reason; an answer's `note` is the person's own words, never the proposer's why.
+            bodies = [(m.group(2), b) for m, b in found if isinstance(b, dict)]
+            notes = [b.get("why") or (b.get("note") if route == "/move" else None) for route, b in bodies]
             said = {" ".join(str(n).split()) for n in notes if n}
             if len(said) == 1:
                 whys[wid] = said.pop()
+    # Each ref as the task it names (an id or a number), whether the person may read it, and its title if so. A ref
+    # that names no task (a route under /tasks/ that is no task's) is not one.
     refs = sorted({r for named in steps.values() for r in named})
-    titles: dict[str, str] = {}
+    tasks: dict[str, tuple[str, str | None]] = {}
     if refs:
         visible = auth.task_sql(c, who)
         numbers = [int(r.lstrip("#")) for r in refs if r.lstrip("#").isdigit()]
         for row in c.execute(
-            "SELECT id, number, title FROM tasks WHERE (id IN (SELECT value FROM json_each(?)) "
-            f"OR number IN (SELECT value FROM json_each(?))) AND ({visible})",
+            f"SELECT id, number, title, ({visible}) AS readable FROM tasks "
+            "WHERE id IN (SELECT value FROM json_each(?)) OR number IN (SELECT value FROM json_each(?))",
             (json.dumps(refs), json.dumps(numbers)),
         ):
-            titles[str(row["id"])] = str(row["title"] or "")
+            found_task = (str(row["id"]), str(row["title"] or "") if row["readable"] else None)
+            tasks[str(row["id"])] = found_task
             if row["number"] is not None:
-                titles[str(row["number"])] = titles[f"#{row['number']}"] = str(row["title"] or "")
+                tasks[str(row["number"])] = tasks[f"#{row['number']}"] = found_task
     message_ids = sorted({str(card["message_id"]) for card in cards.values() if card.get("message_id")})
     said_by: dict[str, str] = {}
     for part in H.chunks(message_ids):
@@ -380,16 +386,17 @@ def _confirm_cards(c: Any, auth: Any, who: Any, waits: list[dict[str, Any]]) -> 
     out: dict[str, dict[str, Any]] = {}
     for wid, card in cards.items():
         summary = _clip(card.get("summary"), 200)
-        targets = steps.get(wid) or []
-        named = [titles[r] for r in targets if titles.get(r)]
-        subject = named[0] if len(targets) == 1 and named else f"{len(targets)} tasks" if len(targets) > 1 else ""
+        targets = dict(tasks[r] for r in steps.get(wid) or () if r in tasks)
+        hidden = any(found_title is None for found_title in targets.values())
+        subject = f"{len(targets)} tasks" if len(targets) > 1 else next(iter(targets.values()), None) or ""
+        described = "" if hidden else str(card.get("description") or "")
         if not summary:
-            title = _clip(card.get("description") or subject or "Needs your OK", 200)
+            title = _clip(described or subject or "Needs your OK", 200)
         elif subject and subject.casefold() not in summary.casefold():
             title = _clip(f"{summary} · {subject}", 200)
         else:
             title = summary
-        line = _clip(whys.get(wid) or card.get("description"))
+        line = _clip(whys.get(wid) or described)
         # Its message's sender (assistant.speaker); a card with none is its proposer's, the Assistant's for "assistant".
         proposer = str(card.get("proposer") or "assistant")
         if proposer == "assistant":
