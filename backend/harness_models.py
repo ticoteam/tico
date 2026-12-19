@@ -13,8 +13,8 @@ A ChatGPT plan's Codex lists its models with their efforts on each usage read (c
 `accepted(c)`, what every save and run checks a choice against. A report may add to it, never take away: each table row
 as it is (its own `deprecated` still applies), its efforts widened by the ones reported for it, and the reported
 models the table has no row for. A report that leaves a model out, or a computer that lists less, never makes a save or
-a run fail. A `legacy` model counts here like any other; one the table has no row for is added as `deprecated`, so
-bots already on it run and keep it while nothing new picks it.
+a run fail. A `legacy` model counts here like any other, the ones the table has no row for included: it only hides
+from what is offered, so a report never refuses a save or a run.
 
 The table keeps what only it knows: labels, prices, `recommended`, `deprecated`, context windows. A runtime nothing has
 reported for (no plan, only older computers) keeps the table as it is in both views.
@@ -124,7 +124,7 @@ def _drivable(efforts: Any) -> tuple[str, ...]:
 
 def _with_added(out: list[Row], known: set[str], reported: dict[str, dict[str, Row]], offer: bool) -> list[Row]:
     """`out` with a row for each reported model the table has none for, after its runtime's own rows. A `legacy` one is
-    left out of what is offered (`offer`) and is `deprecated` in what is accepted."""
+    left out of what is offered (`offer`) and accepted like any other."""
     for runtime, listed in reported.items():
         provider = providers.runtime_provider(runtime)
         if not provider:
@@ -148,7 +148,7 @@ def _with_added(out: list[Row], known: set[str], reported: dict[str, dict[str, R
                 "efforts": list(takes),
                 "default_effort": _default(plan["default_effort"], "high", takes=takes),
             }
-            added.append(attach_harnesses({**row, "deprecated": True} if plan.get("legacy") else row))
+            added.append(attach_harnesses(row))
         # After the runtime's own rows, so a picker lists a provider's models together.
         at = max((i + 1 for i, row in enumerate(out) if row.get("runtime") == runtime), default=len(out))
         out[at:at] = added

@@ -214,10 +214,16 @@ async fn runtime_readiness_from(
             row.insert("listed_models".into(), json!(rows));
         }
     }
-    // `model_report = "initialize"`: a signed-in CLI asked for its models without a turn; none is not sent either.
+    // `model_report = "initialize"`: a signed-in CLI asked for its models without a turn; none is not sent either. Not
+    // where a key the app gave signs its turns in (execute/launch.rs turn_key): asked without that key, the CLI would
+    // list another login's models or none, so the server's table stands.
+    let turn_keyed = profile.is_none_or(|p| p.share_operator)
+        && sign.key_source(runtime).is_some_and(|(name, source)| {
+            source == "computer" || detail == format!("Signed in with {name}")
+        });
     if let Some(path) = exe
         .as_ref()
-        .filter(|_| caps.model_report == "initialize" && authenticated == "ready")
+        .filter(|_| caps.model_report == "initialize" && authenticated == "ready" && !turn_keyed)
     {
         let rows = crate::hosts::reported_models(runtime, path, &account_key, &version, env).await;
         if !rows.is_empty() {
@@ -1238,6 +1244,15 @@ pub async fn burst_checkout_matches(path: &Path, repository: &str) -> bool {
             })
 }
 
+/// Whether a server that takes `listed_models` (`models`, `readiness_listed_models`) and a listed model's `legacy`
+/// (`legacy`, `readiness_listed_legacy`) takes this list: one with a `legacy` model (Claude Code's) needs both.
+fn takes_listed(listed: Option<&Value>, models: bool, legacy: bool) -> bool {
+    let has_legacy = listed
+        .and_then(Value::as_array)
+        .is_some_and(|rows| rows.iter().any(|m| m.get("legacy").is_some()));
+    models && (legacy || !has_legacy)
+}
+
 /// The heartbeat's `readiness` document (backend/models.py RunnerReadiness).
 pub fn document(
     runtimes: &Map<String, Value>,
@@ -1251,14 +1266,11 @@ pub fn document(
             let mut row = row.clone();
             if let Some(r) = row.as_object_mut() {
                 r.remove("profiles");
-                // A list with a `legacy` model (Claude Code's) goes only to a server that takes that field.
-                let legacy = r
-                    .get("listed_models")
-                    .and_then(Value::as_array)
-                    .is_some_and(|rows| rows.iter().any(|m| m.get("legacy").is_some()));
-                if !crate::fallback::server_takes_listed_models()
-                    || (legacy && !crate::fallback::server_takes_listed_legacy())
-                {
+                if !takes_listed(
+                    r.get("listed_models"),
+                    crate::fallback::server_takes_listed_models(),
+                    crate::fallback::server_takes_listed_legacy(),
+                ) {
                     r.remove("listed_models");
                 }
                 // Where bots run as their own user, whether this tool's turns also each run as their own leased user
@@ -2206,9 +2218,25 @@ pub(crate) mod probe_tests {
         );
     }
 
+    /// A server that takes `listed_models` but not a model's `legacy` is sent a list without one, and a list with one
+    /// is withheld whole: dropping only the field would offer Claude Code's older models as current.
+    #[test]
+    fn a_list_with_a_legacy_model_goes_only_to_a_server_that_takes_legacy() {
+        let plain =
+            json!([{"slug": "claude-opus-5-5", "efforts": ["high"], "default_effort": null}]);
+        let legacy = json!([{"slug": "claude-opus-5-5", "efforts": ["high"], "default_effort": null},
+                            {"slug": "claude-opus-4-6", "efforts": [], "default_effort": null, "legacy": true}]);
+        let gate = |list: &Value| {
+            [(false, false), (true, false), (true, true)]
+                .map(|(models, legacy)| takes_listed(Some(list), models, legacy))
+        };
+        assert_eq!(gate(&plain), [false, true, true]);
+        assert_eq!(gate(&legacy), [false, false, true]);
+    }
+
     /// A signed-in Claude Code is asked for its models with a stream-json `initialize` alone (`model_report`), once per
     /// login and version within the hour; the row carries them as `listed_models`, a server that has not said it takes
-    /// them gets none, and a signed-out Claude Code is not asked.
+    /// them gets none, and a signed-out Claude Code, or one the app's key signs in, is not asked.
     #[tokio::test]
     async fn a_signed_in_claude_codes_initialize_answer_is_the_claude_rows_models() {
         let _guard = PATH_LOCK.lock().await;
@@ -2257,6 +2285,16 @@ pub(crate) mod probe_tests {
         std::fs::write(&status, r#"{"loggedIn": false}"#).unwrap();
         let (out, _) = probe_all(&config, &sign, &client, &[], true, &again).await;
         let asked_signed_out = asks();
+        // A key the app gave this computer signs its turns in, which the ask would go without.
+        std::fs::write(&status, r#"{"loggedIn": true}"#).unwrap();
+        std::fs::create_dir_all(root.join("secrets")).unwrap();
+        std::fs::write(
+            root.join("secrets").join(crate::signin::COMPUTER_KEYS_FILE),
+            "ANTHROPIC_API_KEY=sk-test\n",
+        )
+        .unwrap();
+        let (keyed, _) = probe_all(&config, &sign, &client, &[], true, &out).await;
+        let asked_keyed = asks();
         std::env::set_var("PATH", before);
         std::fs::remove_dir_all(root).unwrap();
 
@@ -2275,6 +2313,9 @@ pub(crate) mod probe_tests {
         );
         assert!(out[&own].get("listed_models").is_none());
         assert_eq!(asked_signed_out, 1, "a signed-out Claude Code is not asked");
+        assert_eq!(keyed[&own]["authenticated"], "ready");
+        assert!(keyed[&own].get("listed_models").is_none());
+        assert_eq!(asked_keyed, 1, "nor one the app's key signs in");
     }
 
     /// A ChatGPT login whose refresh token died still reads "Logged in using ChatGPT" in `codex login status`, which

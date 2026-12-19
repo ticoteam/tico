@@ -264,7 +264,7 @@ def claude_listed(*rows):
 
 def test_claude_codes_legacy_models_run_and_are_offered_to_nothing_new():
     """Claude Code's `initialize` lists its older models apart (`overflow`, reported as `legacy`): the pickers retire them
-    and add none of them, while saves and runs keep each one, its efforts and a model only the report knows."""
+    and add none of them, while saves and runs accept each one, its efforts and a model only the report knows."""
     reported = {
         "claude": claude_listed(
             ("claude-opus-5-5", ["low", "medium", "high", "xhigh", "max"], "Opus 5.5", False),
@@ -295,7 +295,7 @@ def test_claude_codes_legacy_models_run_and_are_offered_to_nothing_new():
         "a model listing no efforts keeps the table's"
     )
     assert TM.choice_of("claude-sonnet-5-5", models=accepted)["model"] == "claude-sonnet-5-5"
-    assert accepted["claude-opus-3"]["deprecated"] is True
+    assert not accepted["claude-opus-3"].get("deprecated"), "a report never refuses a save or a run"
     assert TRM.stamped("claude-opus-3", models=accepted)["runtime"] == "claude", "a bot on it still runs"
 
 
@@ -341,7 +341,7 @@ def test_an_older_runner_leaves_the_claude_rows_as_the_table_has_them(api):
 
 def test_the_pickers_offer_what_claude_code_lists_and_a_legacy_model_still_saves(api):
     assert get(api, "config")["readiness_listed_legacy"] is True, "a runner sends `legacy` once the config says so"
-    claude_computer(
+    machine = claude_computer(
         api,
         [
             {"slug": "claude-opus-5-5", "efforts": ["low", "high"], "display_name": "Opus 5.5"},
@@ -358,5 +358,9 @@ def test_the_pickers_offer_what_claude_code_lists_and_a_legacy_model_still_saves
     assert post(api, "bots/ops/model", body)["effort"] == "max", "an effort the table has and the report leaves out"
     body = {"model": "claude-haiku-5-5", "effort": "high", "expected_revision": revision(api)}
     assert post(api, "bots/ops/model", body)["model"] == "claude-haiku-5-5", "a legacy table row still saves"
+    store = api.app.state.store
+    with store.read() as c:
+        opus_3 = {"harness": "claude-code", "model": "claude-opus-3", "runtime": "claude"}
+        assert TM.why_not(c, store.settings, "ops", opus_3, machine["runner_id"]) == "", "a saved task model still runs"
     body = {"model": "claude-opus-3", "expected_revision": revision(api)}
-    assert "retired" in post(api, "bots/ops/model", body, expected=422)["error"]["detail"], "nothing new picks it"
+    assert post(api, "bots/ops/model", body)["model"] == "claude-opus-3", "a report never refuses a save"

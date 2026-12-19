@@ -29,8 +29,8 @@ const REQUEST_ID: &str = "tico-models";
 /// - the efforts are `supportedEffortLevels` that a turn can pass (super::EFFORTS), in Claude Code's order; none for a
 ///   model that lists none, which leaves the server's table to say;
 /// - the name is the first `displayName` not on the `default` alias ("Default (recommended)");
-/// - `legacy: true` when every entry for it is in Claude Code's overflow list (older models): the server keeps it for
-///   bots already on it and offers it to nothing new.
+/// - `legacy: true` when every entry for it is in Claude Code's overflow list (older models): the server leaves it out
+///   of its pickers and still saves and runs it.
 ///
 /// No default effort: Claude Code names none, so the server's table keeps its own.
 pub fn parse(answer: &Value) -> Vec<Value> {
@@ -144,16 +144,40 @@ pub fn forget(login: &str) {
 }
 
 /// One `initialize` on a fresh `claude -p` in `env`, in an empty directory of its own with only the project's settings
-/// (there are none) and no MCP servers, as the bot user, saving no session. None when it gave no answer in time.
+/// (there are none), no hooks and no MCP servers, as the bot user, saving no session. None when it gave no answer in
+/// time, exited with an error, or the computer manages Claude Code (`managed`).
 pub async fn read(exe: &Path, env: Option<&Env>) -> Option<Vec<Value>> {
+    if managed(env) {
+        return None;
+    }
     let dir = std::env::temp_dir().join(format!("tico-claude-models-{}", uuid::Uuid::new_v4()));
     crate::isolation::mkdir(&dir, 0o700).ok()?;
-    let answer = tokio::time::timeout(WAIT, ask(exe, env, &dir))
-        .await
-        .ok()
-        .flatten();
+    let answer = ask(exe, env, &dir).await;
     let _ = std::fs::remove_dir_all(&dir);
     answer
+}
+
+/// Whether the computer manages Claude Code: managed settings may hold hooks that no flag turns off, and a
+/// managed-mcp.json makes Claude refuse `--strict-mcp-config` (ClaudeHost::argv). There nothing asks, and the server's
+/// table stands.
+fn managed(env: Option<&Env>) -> bool {
+    let var = |k: &str| match env {
+        Some(env) => env.get(k).cloned(),
+        None => std::env::var(k).ok(),
+    };
+    let config_home = var("CLAUDE_CONFIG_DIR")
+        .filter(|d| !d.is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(|| var("HOME").map(|h| Path::new(&h).join(".claude")));
+    let dir = super::managed_dir();
+    [
+        "managed-settings.json",
+        "managed-settings.d",
+        "managed-mcp.json",
+    ]
+    .iter()
+    .any(|f| dir.join(f).exists())
+        || config_home.is_some_and(|h| h.join("remote-settings.json").exists())
 }
 
 async fn ask(exe: &Path, env: Option<&Env>, dir: &Path) -> Option<Vec<Value>> {
@@ -168,48 +192,60 @@ async fn ask(exe: &Path, env: Option<&Env>, dir: &Path) -> Option<Vec<Value>> {
         "--setting-sources",
         "project,local",
         "--no-session-persistence",
+        "--strict-mcp-config",
+        // A SessionStart hook runs on this start too (2.1.353), as a turn's would; a turn passes the same.
+        "--settings",
+        "{\"disableAllHooks\":true}",
     ]);
-    // Claude refuses `--strict-mcp-config` where the computer's managed-mcp.json exists (ClaudeHost::argv).
-    if !super::managed_dir().join("managed-mcp.json").exists() {
-        cmd.arg("--strict-mcp-config");
-    }
     cmd.current_dir(dir)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
+        // Its own process group, so a timeout stops whatever it started as well.
+        .process_group(0)
         .kill_on_drop(true);
     if let Some(env) = env {
         cmd.env_clear().envs(env);
     }
     let mut child = cmd.spawn().ok()?;
-    let mut stdin = child.stdin.take()?;
-    let stdout = child.stdout.take()?;
-    let request = json!({"type": "control_request", "request_id": REQUEST_ID, "request": {"subtype": "initialize"}});
-    stdin
-        .write_all((request.to_string() + "\n").as_bytes())
-        .await
-        .ok()?;
-    // The input ends here: Claude Code answers the request, then exits.
-    drop(stdin);
-    let mut lines = BufReader::new(stdout).lines();
-    let mut answer = None;
-    while let Ok(Some(line)) = lines.next_line().await {
-        let Ok(msg) = serde_json::from_str::<Value>(&line) else {
-            continue;
-        };
-        if msg["type"] == "control_response" && msg["response"]["request_id"] == REQUEST_ID {
-            answer = Some(parse(&msg["response"]["response"]));
-            break;
+    let group = child.id()? as i32;
+    let talk = async {
+        let mut stdin = child.stdin.take()?;
+        let stdout = child.stdout.take()?;
+        let request = json!({"type": "control_request", "request_id": REQUEST_ID, "request": {"subtype": "initialize"}});
+        stdin
+            .write_all((request.to_string() + "\n").as_bytes())
+            .await
+            .ok()?;
+        // The input ends here: Claude Code answers the request, then exits.
+        drop(stdin);
+        // Read to the end, so nothing it writes after the answer meets a closed pipe.
+        let mut lines = BufReader::new(stdout).lines();
+        let mut answer = None;
+        while let Ok(Some(line)) = lines.next_line().await {
+            let Ok(msg) = serde_json::from_str::<Value>(&line) else {
+                continue;
+            };
+            if answer.is_none()
+                && msg["type"] == "control_response"
+                && msg["response"]["request_id"] == REQUEST_ID
+            {
+                answer = Some(parse(&msg["response"]["response"]));
+            }
+        }
+        // An answer counts only from a Claude Code that then exits cleanly.
+        let status = child.wait().await.ok()?;
+        answer.filter(|_| status.success())
+    };
+    match tokio::time::timeout(WAIT, talk).await {
+        Ok(answer) => answer,
+        Err(_) => {
+            // SAFETY: a plain signal to the process group started above, whose leader is not yet reaped.
+            unsafe { libc::killpg(group, libc::SIGKILL) };
+            let _ = child.wait().await;
+            None
         }
     }
-    drop(lines);
-    if tokio::time::timeout(Duration::from_secs(5), child.wait())
-        .await
-        .is_err()
-    {
-        let _ = child.kill().await;
-    }
-    answer
 }
 
 #[cfg(test)]
@@ -282,25 +318,42 @@ mod tests {
         );
     }
 
-    /// A stand-in for Claude Code that answers the request it reads and ignores the rest, as 2.1.353 does.
-    #[tokio::test]
-    async fn the_request_alone_reads_the_list_and_claude_code_exits() {
-        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
-        std::fs::create_dir_all(&root).unwrap();
-        let exe = root.join("claude");
-        let args = root.join("args");
+    /// A stand-in for Claude Code that answers the request it reads, then exits with `rest` (shell), as 2.1.353 does
+    /// with `exit 0`. It writes its argv to `args`.
+    fn fake(root: &Path, name: &str, rest: &str) -> std::path::PathBuf {
+        let exe = root.join(name);
         let script = format!(
             "#!/bin/sh\necho \"$*\" > '{}'\nread -r line\ncase \"$line\" in *'\"initialize\"'*) ;; *) exit 3;; esac\n\
              echo '{{\"type\":\"system\",\"subtype\":\"hook\"}}'\n\
              echo '{{\"type\":\"control_response\",\"response\":{{\"subtype\":\"success\",\"request_id\":\"tico-models\",\
              \"response\":{{\"models\":[{{\"value\":\"opus\",\"resolvedModel\":\"claude-opus-5-5\",\"displayName\":\"Opus 5.5\",\
-             \"supportedEffortLevels\":[\"high\"]}}]}}}}}}'\n\
-             read -r more && exit 4\nexit 0\n",
-            args.display()
+             \"supportedEffortLevels\":[\"high\"]}}]}}}}}}'\n{rest}\n",
+            root.join("args").display()
         );
         crate::util::write_script(&exe, &script);
-        let rows = read(&exe, None).await;
-        let argv = std::fs::read_to_string(&args).unwrap_or_default();
+        exe
+    }
+
+    /// A computer with no managed settings, and an env whose home is `root`.
+    fn unmanaged(root: &Path) -> Env {
+        let managed = root.join("managed");
+        std::fs::create_dir_all(&managed).unwrap();
+        super::super::tests::MANAGED.with(|m| *m.borrow_mut() = Some(managed));
+        Env::from([("HOME".to_string(), root.display().to_string())])
+    }
+
+    #[tokio::test]
+    async fn the_request_alone_reads_the_list_and_claude_code_exits() {
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        std::fs::create_dir_all(&root).unwrap();
+        let env = unmanaged(&root);
+        // More input than the request, or an exit other than 0, gives no list.
+        let exe = fake(&root, "claude", "read -r more && exit 4\nexit 0");
+        let rows = read(&exe, Some(&env)).await;
+        let argv = std::fs::read_to_string(root.join("args")).unwrap_or_default();
+        let failing = fake(&root, "failing", "exit 1");
+        let failed = read(&failing, Some(&env)).await;
+        super::super::tests::MANAGED.with(|m| *m.borrow_mut() = None);
         let _ = std::fs::remove_dir_all(&root);
         assert_eq!(
             rows,
@@ -314,8 +367,38 @@ mod tests {
             "--input-format stream-json",
             "--no-session-persistence",
             "--setting-sources project,local",
+            "--strict-mcp-config",
+            "--settings {\"disableAllHooks\":true}",
         ] {
             assert!(argv.contains(flag), "{flag} in {argv}");
         }
+        assert_eq!(failed, None, "an answer from a Claude Code that then fails");
+    }
+
+    /// Managed settings may hold hooks no flag turns off, and a managed-mcp.json refuses `--strict-mcp-config`.
+    #[tokio::test]
+    async fn a_computer_that_manages_claude_code_is_not_asked() {
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        std::fs::create_dir_all(&root).unwrap();
+        let env = unmanaged(&root);
+        let exe = fake(&root, "claude", "exit 0");
+        let mut asked = vec![];
+        for file in [
+            "managed/managed-settings.json",
+            "managed/managed-mcp.json",
+            "managed/managed-settings.d",
+            ".claude/remote-settings.json",
+        ] {
+            let path = root.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, "{}").unwrap();
+            asked.push(read(&exe, Some(&env)).await.is_some() || root.join("args").exists());
+            std::fs::remove_file(&path).unwrap();
+        }
+        let after = read(&exe, Some(&env)).await;
+        super::super::tests::MANAGED.with(|m| *m.borrow_mut() = None);
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(asked, [false; 4]);
+        assert!(after.is_some(), "asked once nothing manages it");
     }
 }

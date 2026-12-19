@@ -442,8 +442,8 @@ class ListedModel(Contract):
     efforts: list[Annotated[str, Field(min_length=1, max_length=20)]] = Field(default_factory=list, max_length=12)
     default_effort: str | None = Field(default=None, max_length=20)
     display_name: str | None = Field(default=None, max_length=80)
-    # An older model the harness still runs but no longer offers (Claude Code's overflow list): kept for bots already
-    # on it, offered to nothing new. Sent only once the config says `readiness_listed_legacy`.
+    # An older model the harness still runs but no longer offers (Claude Code's overflow list): left out of the
+    # pickers, still saved and run. Sent only once the config says `readiness_listed_legacy`.
     legacy: bool = False
 
 

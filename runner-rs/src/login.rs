@@ -2102,10 +2102,11 @@ fn run_session(s: Arc<Session>, runner: Arc<Runner>, config: Config, lifetime: D
         // The new account's email, plan, usage windows and fallback hold are read afresh, not the old one's, after a
         // switch or a plain sign-in alike; a read of the old account still running is then not kept
         // (accounts::keep_if_current). With the account forgotten, remember() can no longer see the change of account,
-        // so the windows it would have dropped are dropped here.
+        // so the windows it would have dropped are dropped here. So is the list of models the old account was offered.
         let name = profile.as_ref().map(|p| p.name.clone()).unwrap_or_default();
         crate::accounts::forget(&name, &s.runtime);
         crate::profiles::forget_windows(&name, &s.runtime);
+        crate::hosts::forget_reported_models(&s.runtime, &name);
     }
     // A captured Connect ends once the server has taken it (`Logins::flush`).
     if !captured {
