@@ -70,7 +70,8 @@
         "session_agent_id": null,
         "source_message_id": null,
         "superseded_at": null,
-        "wait_s": null
+        "wait_s": null,
+        "withdrawn_at": null
       }
     ],
     "events": [
@@ -271,7 +272,8 @@
         "session_agent_id": null,
         "source_message_id": null,
         "superseded_at": null,
-        "wait_s": null
+        "wait_s": null,
+        "withdrawn_at": null
       }
     ],
     "mover": true,
