@@ -20,8 +20,9 @@ count's 99+) as it was. A root the person pinned is always listed.
 A root whose newest message (in its open subtree: its version) the person wrote, themselves or an agent or their
 Assistant posting as them, is the person's sent mail: the ball is in someone else's court. It carries `_mine_last`, and
 the Inbox lists it in Hidden, asking Decide nothing of it (inbox_rank `mine_last`), until anyone else writes in it.
-Never a pinned root, nor one with an open @ of the person, which still waits on them. Such a root does not stop the
-walk.
+Never a pinned root. An @ of the person keeps nothing in main here, even one still open in another sub-thread: their
+word is the root's newest, so it is after every @ in it, and their newest word counts as their answer; their @ of
+themselves is no one asking. Only a newer message brings it back. Such a root does not stop the walk.
 
 An item's version is its root's activity (the newest message seq in its open subtree), so a Done or a snooze lapses at
 the next message; a mentions-mode channel's is its newest @ of the person (`mention_versions`), so only a new @ ends
@@ -241,7 +242,8 @@ def _notice_last(c, newest):
 def _mine_last(c, me, newest):
     """The roots of `newest` ({root id: its activity, the seq of its newest message in its open subtree}) whose newest
     message `me` wrote: their own words, or an agent's or their Assistant's posted as them (its sender is theirs). The
-    caller leaves out the roots the person pinned or that hold an open @ of them."""
+    caller leaves out the roots the person pinned; an @ of them anywhere in the root is no exception: it is older than
+    their word, which counts as their answer (or it is their own)."""
     by_seq = {seq: rid for rid, seq in newest.items() if seq}
     out = set()
     for part in H.chunks(sorted(by_seq)):
@@ -825,8 +827,9 @@ def items(c, auth, who, marked=None, pinned=frozenset(), source_modes=None, done
             },
         )
         # The person wrote the newest message: the root is theirs to wait on, not to answer (`_mine_last`).
-        open_to_others = [it for it in listed if it["row"]["id"] not in pinned and not it["mention"]]
-        mine = _mine_last(c, me, {it["row"]["id"]: int(it["activity"] or 0) for it in open_to_others})
+        mine = _mine_last(
+            c, me, {it["row"]["id"]: int(it["activity"] or 0) for it in listed if it["row"]["id"] not in pinned}
+        )
         for it in listed:
             rid = it["row"]["id"]
             it["bot"] = bots.get(rid)
@@ -917,7 +920,9 @@ def items(c, auth, who, marked=None, pinned=frozenset(), source_modes=None, done
         )
     }
     bots = _raisers(c, v, [rid for rid in extra if rid not in pinned], on_tasks, seen)
-    # `extra` is the roots with an open @ of the person: never `_mine_last`.
+    extra_mine = _mine_last(
+        c, str(who.actor), {rid: int(activity.get(rid, "0") or 0) for rid in extra if rid not in pinned}
+    )
     told_open = {rid: int(told_activity.get(rid, "0") or 0) for rid in told_extra if rid not in pinned}
     told_mine = _mine_last(c, str(who.actor), told_open)
     if count_only:
@@ -943,7 +948,10 @@ def items(c, auth, who, marked=None, pinned=frozenset(), source_modes=None, done
             count_card(it["row"], it["activity"], it["mention"], it["new_count"], it.get("bot"), it.get("mine_last"))
             for it in walked
         ]
-        out += [count_card(row, activity.get(rid, "0"), True, 1, bots.get(rid)) for rid, row in extra.items()]
+        out += [
+            count_card(row, activity.get(rid, "0"), True, 1, bots.get(rid), rid in extra_mine)
+            for rid, row in extra.items()
+        ]
         out += [
             count_card(row, told_activity.get(rid, "0"), False, 1, None, rid in told_mine)
             for rid, row in told_extra.items()
@@ -1017,7 +1025,7 @@ def items(c, auth, who, marked=None, pinned=frozenset(), source_modes=None, done
         card(it["row"], it["activity"], it["mention"], it["new_count"], it.get("bot"), it.get("mine_last"))
         for it in walked
     ]
-    out += [card(row, activity.get(rid, "0"), True, 1, bots.get(rid)) for rid, row in extra.items()]
+    out += [card(row, activity.get(rid, "0"), True, 1, bots.get(rid), rid in extra_mine) for rid, row in extra.items()]
     out += [card(row, told_activity.get(rid, "0"), False, 1, None, rid in told_mine) for rid, row in told_extra.items()]
     from . import inbox_pass
 
