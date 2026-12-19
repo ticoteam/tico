@@ -282,7 +282,8 @@ def _carry(
     A cleared item back in the main list at the version it was cleared at was undone by the person: it is not asked
     again until it moves (a new message, ask or mail)."""
     at = {cd["item_ref"]: str(cd.get("item_version") or "") for cd in main}
-    was = previous.get("back") if isinstance(previous.get("back"), dict) else {}
+    was = previous.get("back")
+    was = was if isinstance(was, dict) else {}
     back = {str(ref): str(v) for ref, v in was.items() if at.get(str(ref), str(v)) == str(v)}
     items = [it for it in previous.get("items") or [] if isinstance(it, dict) and it.get("item_ref")]
     for it in items:
@@ -300,7 +301,8 @@ def _candidates(
     """(the cards to ask about today, oldest first; the kept answers still standing, {ref: [version, day]}). A card
     the person brought back (`back`, at the same version) is not asked."""
     today = datetime.fromisoformat(day).date()
-    before = previous.get("kept") if isinstance(previous.get("kept"), dict) else {}
+    before = previous.get("kept")
+    before = before if isinstance(before, dict) else {}
     kept: dict[str, Any] = {}
     asked: list[dict[str, Any]] = []
     mail = 0
