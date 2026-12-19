@@ -16,14 +16,14 @@ import { cardActionGuide, swipeSpec, type CardSwipeSide } from './actions';
 import { InboxCard, isDocumentApproval } from './InboxCard';
 import { PassMenu } from './PassMenu';
 import { rereadInbox, type InboxItem } from './queries';
-import { answeredHere, answerLabel, inlineOf, markRead, nativeHref, returnToOwner, snooze, snoozeTimes, unsnooze, type Triage } from './triage';
+import { answeredHere, answerLabel, inlineOf, markRead, nativeHref, returnToOwner, snooze, snoozeChoices, snoozeTimes, unsnooze, type Triage } from './triage';
 
 export interface DeckProps {
   /** The cards in view, in order (the page's pager in the head steps through them). */
   items: readonly InboxItem[];
   current: InboxItem | undefined;
   triage: Triage;
-  /** Move on without a write (Keep unread), or back. */
+  /** Move on without a write (a swipe's Next), or back. */
   onStep: (by: 1 | -1) => void;
   /** The view it is in: a snoozed card is brought back from Snoozed; a passed card from With others. */
   section?: 'main' | 'snoozed' | 'passed';
@@ -43,11 +43,11 @@ export interface DeckProps {
   onSwipeCommit?: () => void;
 }
 
-/** Snooze's choices; rendered as a clean icon in the action bar. */
+/** Snooze's choices, 5 min first; rendered as a clean icon in the action bar. */
 function SnoozeButton({ t, item, icon = false }: { t: Triage; item: InboxItem; icon?: boolean }) {
   return (
     <Drop trigger={icon ? <IconButton icon="clock" label="Snooze" className="ibx-icon" /> : <Button icon="clock">Snooze</Button>} side="top" align="start">
-      {snoozeTimes().map((s) => (
+      {snoozeChoices().map((s) => (
         <MenuItem key={s.label} label={s.label} onSelect={() => void snooze(t, item, s.until)} />
       ))}
     </Drop>
@@ -57,12 +57,11 @@ function SnoozeButton({ t, item, icon = false }: { t: Triage; item: InboxItem; i
 /** Push back's words: the ask goes back to whoever asked, as changes asked. */
 export const PUSH_BACK = "I don't have enough context to act on this. Please clarify what you're asking and try again if you still need me.";
 
-/** The sheet's single clean row of actions: compact icons for Keep unread, Snooze, and Archive/Mark read on Mail &
+/** The sheet's single clean row of actions: compact icons for Snooze, and Archive/Mark read on Mail &
     Threads, Snooze/Push back on Tasks, plus one single (i) indicator explaining every button and swipe on this card. */
 export function TriageBar({
   item,
   triage,
-  onStep,
   section,
   slot,
   passOpen = false,
@@ -72,7 +71,6 @@ export function TriageBar({
 }: {
   item: InboxItem;
   triage: Triage;
-  onStep: DeckProps['onStep'];
   section?: DeckProps['section'];
   slot?: Ref<HTMLDivElement>;
   passOpen?: boolean;
@@ -320,7 +318,6 @@ export function TriageBar({
   const passedBackThread = item.lane === 'threads' && item.passed_from?.waiting && item.thread_id ? item.thread_id : null;
   return row(
     <>
-      <IconButton icon="issue" label="Keep unread" className="ibx-icon" onClick={() => onStep(1)} />
       <SnoozeButton key={`snz:${item.item_ref}`} t={triage} item={item} icon />
       <PassMenu
         key={`pass:${item.item_ref}`}
@@ -600,7 +597,6 @@ export function InboxDeck({
         <TriageBar
           item={current}
           triage={triage}
-          onStep={onStep}
           section={section}
           slot={slotRef}
           passOpen={passOpen}

@@ -28,6 +28,7 @@ export function CardActionInfo({ guide }: { guide: CardActionGuide }) {
           </li>
         ))}
       </ul>
+      {guide.note && <p className="ibx-guide-note">{guide.note}</p>}
     </Popover>
   );
 }

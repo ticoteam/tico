@@ -61,10 +61,13 @@ const taskHold: InboxItem = {
 describe('inbox action guide & swipe specs', () => {
   it('explains every action accurately across mail, threads, mentions, tasks and snoozed', () => {
     const mailGuide = cardActionGuide(mail);
-    expect(mailGuide.rows.map((r) => r.label)).toEqual(['Mark read & archive', 'Snooze', 'Keep unread']);
+    expect(mailGuide.rows.map((r) => r.label)).toEqual(['Mark read & archive', 'Snooze']);
     expect(mailGuide.rows[0]?.body).toMatch(/Gmail Inbox.*All Mail/);
 
     expect(cardActionGuide(thread).rows[0]?.body).toMatch(/Marks seen messages read/);
+    expect(cardActionGuide(thread).rows.map((r) => r.label)).toEqual(['Mark read', 'Snooze']);
+    expect(cardActionGuide(thread).note).toBe('Replies post to: QA check complete');
+    expect(mailGuide.note).toBeUndefined();
     expect(cardActionGuide(mentionThread).rows[0]?.body).toMatch(/@mention/);
     expect(cardActionGuide(taskAsk).rows.find((r) => r.label === 'Snooze')?.body).toMatch(/Does not change the task/);
     expect(cardActionGuide(taskHold).rows.some((r) => r.label === 'Snooze')).toBe(false);

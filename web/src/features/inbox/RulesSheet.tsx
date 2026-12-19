@@ -7,7 +7,7 @@ import { toast } from '@/kit/Toast';
 import type { InboxRules } from '@/api/schema';
 import { saveRules } from './queries';
 
-type SheetRules = Pick<InboxRules, 'rules' | 'previous_rules' | 'can_revert'>;
+type SheetRules = Pick<InboxRules, 'rules'>;
 
 /** What hiding does not reach: pull hiding changes this list alone. */
 export const PUSH_NOTE = 'Pull hiding does not silence mobile or Slack push notifications — use Mute or a Push rule for that.';
@@ -80,33 +80,29 @@ export interface RulesSheetProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   rules: string;
-  previous: string | null;
-  canRevert: boolean;
   /** The number of the read that brought these rules, in the order reads started (`read_seq`); 0 while loading. */
   readSeq: number;
-  /** Called after rules are saved or reverted so the page can ask whether to re-prioritize. */
-  onSaved?: (kind: 'saved' | 'reverted') => void;
+  /** Called after rules are saved, so the page re-sorts by them. */
+  onSaved?: () => void;
+  /** Re-sort the Inbox by the rules as they are (shown when given). */
+  onResort?: () => void;
 }
 
 /** The person's Inbox Rules: a plain-text box each for what to rank higher, lower and hide, and the words of older rules
-    written under no heading, kept until they move or clear them. Saving sends the one text the boxes make; each save
-    keeps the text it replaced, so one press puts the previous rules back. */
+    written under no heading, kept until they move or clear them. Saving sends the one text the boxes make. */
 export function RulesSheet({
   open,
   onOpenChange,
   rules: read,
-  previous: readPrevious,
-  canRevert: readCanRevert,
   readSeq,
   onSaved,
+  onResort,
 }: RulesSheetProps) {
   const [newest, setNewest] = useState<{ answer: SheetRules; order: number } | null>(null);
-  const fromRead = readSeq > (newest?.order ?? 0) ? { answer: { rules: read, previous_rules: readPrevious, can_revert: readCanRevert }, order: readSeq } : null;
+  const fromRead = readSeq > (newest?.order ?? 0) ? { answer: { rules: read }, order: readSeq } : null;
   if (fromRead) setNewest(fromRead);
   const known = fromRead ?? newest;
   const rules = known ? known.answer.rules : read;
-  const previous = known ? known.answer.previous_rules : readPrevious;
-  const canRevert = known ? known.answer.can_revert : readCanRevert;
 
   const [filled, setFilled] = useState(rules);
   const [draft, setDraft] = useState(() => parseRules(rules));
@@ -120,7 +116,7 @@ export function RulesSheet({
   }
 
   const [busy, setBusy] = useState(false);
-  const save = async (words: string, kind: 'saved' | 'reverted') => {
+  const save = async (words: string) => {
     setBusy(true);
     try {
       const saved = onSaved ? await saveRules(words, { reread: false }) : await saveRules(words);
@@ -129,8 +125,8 @@ export function RulesSheet({
       setFilled(saved.rules);
       setDraft(parseRules(saved.rules));
       onOpenChange(false);
-      if (onSaved) onSaved(kind);
-      else toast({ text: kind === 'reverted' ? 'Previous filters back' : 'Filters saved' });
+      if (onSaved) onSaved();
+      else toast({ text: 'Filters saved' });
     } catch (e) {
       toast(refusalFor(e, "Couldn't save your rules"));
     } finally {
@@ -150,15 +146,21 @@ export function RulesSheet({
       open={open}
       onOpenChange={onOpenChange}
       title="Inbox filters"
-      description="Say what to prioritize, deprioritize, or hide. High-confidence hidden emails may be archived in Gmail and hidden threads marked done; tasks stay open. Revert restores rule text only."
+      description="Say what to prioritize, deprioritize, or hide. High-confidence hidden emails may be archived in Gmail and hidden threads marked done; tasks stay open."
       actions={
         <>
-          {canRevert && (
-            <Button disabled={busy} onClick={() => void save(previous ?? '', 'reverted')}>
-              Revert rules
+          {onResort && (
+            <Button
+              disabled={busy}
+              onClick={() => {
+                onOpenChange(false);
+                onResort();
+              }}
+            >
+              Re-sort
             </Button>
           )}
-          <Button variant="primary" busy={busy} disabled={composed === composeRules(stored)} onClick={() => void save(composed, 'saved')}>
+          <Button variant="primary" busy={busy} disabled={composed === composeRules(stored)} onClick={() => void save(composed)}>
             Save
           </Button>
         </>

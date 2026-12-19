@@ -92,7 +92,6 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
   // every thread's row carries its Dot when it asks the person, as the menu's did
   const { data: catchUp } = useQuery({ ...catchUpQuery, enabled: everyThread });
   const [reprioritizing, setReprioritizing] = useState(false);
-  const [reorgPrompt, setReorgPrompt] = useState<'saved' | 'reverted' | null>(null);
   const client = useQueryClient();
   const read = useInfiniteQuery({ ...inboxQuery(lane, section), enabled: !everyThread });
   // The quick read's page (queries.ts drawQuick) stands in while the list's first read is still out, never after.
@@ -132,7 +131,7 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
   const viewKey = `${lane}:${section}`;
   // Freeze the deck order during active triage so background rereads never jump "3 of 41" to "17 of 41" under the
   // person. Unfreeze automatically when initial Decide scoring finishes (`scoring: true -> false`), on view change,
-  // or on explicit Re-prioritize / Re-sort.
+  // or on Re-sort (saving rules, or the Rules sheet's Re-sort).
   const [order, setOrder] = useState<{ view: string; refs: string[]; wasScoring: boolean; wasQuick: boolean }>({
     view: viewKey,
     refs: [],
@@ -150,14 +149,12 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
   // The quick read's cards (tasks and mail, drawn while the full read runs) gave way to the full read. A person who has
   // not touched the deck yet (tapped, hovered, focused or stepped through it) gets the full read's order from its top,
   // silently: its first card may be a thread the quick read could not draw. One who has keeps the card on screen first,
-  // the full read's order after it, and the "Order updated" line offers the re-sort.
+  // the full read's order after it; the Rules sheet's Re-sort adopts the new order.
   const isQuick = !!first?.quick;
   const quickEnded = order.view === viewKey && order.wasQuick && !isQuick;
   const fromTop = quickEnded && !touched;
-  const { ordered, orderChanged } = useMemo(() => {
-    if (order.view !== viewKey || order.refs.length === 0 || scoringFinished || fromTop) {
-      return { ordered: loaded, orderChanged: false };
-    }
+  const ordered = useMemo(() => {
+    if (order.view !== viewKey || order.refs.length === 0 || scoringFinished || fromTop) return loaded;
     const byRef = new Map(loaded.map((i) => [i.item_ref, i]));
     const out: InboxItem[] = [];
     const placed = new Set<string>();
@@ -171,8 +168,7 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
     for (const it of loaded) {
       if (!placed.has(it.item_ref)) out.push(it);
     }
-    const changed = out.length === loaded.length && out.some((it, i) => loaded[i]?.item_ref !== it.item_ref);
-    return { ordered: out, orderChanged: changed };
+    return out;
   }, [loaded, order, viewKey, scoringFinished, fromTop]);
 
   const listed = useMemo(() => visible(ordered, pending, section), [ordered, pending, section]);
@@ -460,29 +456,29 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
     return () => window.removeEventListener('keydown', onKey);
   }, []);
 
+  // Re-sort: read the Inbox again by the person's rules and take its order. After a save it starts from the top; the
+  // Rules sheet's Re-sort keeps the card on screen.
   const reorgSeq = useRef(0);
-  const reprioritize = () => {
-    const prev = reorgPrompt;
+  const reprioritize = (fromTop: boolean) => {
     const seq = ++reorgSeq.current;
-    setReorgPrompt(null);
     setReprioritizing(true);
     void refreshInbox(lane, section, client)
       .then(() => {
         if (reorgSeq.current !== seq) return;
-        restart();
+        if (fromTop) restart();
+        else acceptNewOrder();
       })
       .catch(() => {
         if (reorgSeq.current !== seq) return;
-        if (prev) setReorgPrompt(prev);
-        toast({ text: "Couldn't re-prioritize your Inbox", kind: 'failed' });
+        toast({ text: "Couldn't re-sort your Inbox", kind: 'failed' });
       })
       .finally(() => {
         if (reorgSeq.current === seq) setReprioritizing(false);
       });
   };
-  const onRulesSaved = (kind: 'saved' | 'reverted') => {
+  const onRulesSaved = () => {
     latestRules.current = null;
-    setReorgPrompt(kind);
+    reprioritize(true);
   };
   const teachRule = (item: InboxItem, kind: 'show' | 'hide'): Promise<void> => {
     const line = ruleCueForItem(item, kind);
@@ -510,7 +506,6 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
         }
         const saved = await saveRules(next, { reread: false });
         latestRules.current = { text: saved.rules, seq: saved.after_read };
-        setReorgPrompt('saved');
         toast({ text: kind === 'show' ? 'Added to Prioritize filters' : 'Added to Hide filters' });
       } catch (e) {
         toast(refusalFor(e, "Couldn't save filter"));
@@ -600,7 +595,7 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
           : null;
   const tidiedCount = tidied?.items.length ?? 0;
   const showTidied = tidiedCount > 0 && !everyThread && section === 'main';
-  const hasBanner = showTidied || !!(view || (reorgPrompt && !everyThread) || first?.scoring || reprioritizing || status || first?.ranked_by === 'rules_off' || (orderChanged && !everyThread));
+  const hasBanner = showTidied || !!(view || first?.scoring || reprioritizing || status || first?.ranked_by === 'rules_off');
   return (
     <main ref={mainRef} className="pane page pk ibx" aria-label="Inbox" onPointerDownCapture={() => (by.current = 'pointer')}>
       <PageHead
@@ -670,17 +665,6 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
             </Button>
           </p>
         )}
-        {reorgPrompt && !everyThread && (
-          <div className="ibx-reorg" role="status">
-            <span>{reorgPrompt === 'reverted' ? 'Filters reverted.' : 'Filters saved.'} Re-prioritize?</span>
-            <span className="ibx-reorg-acts">
-              <Button busy={reprioritizing} onClick={reprioritize}>
-                Re-prioritize
-              </Button>
-              <IconButton icon="close" label="Not now" size="sm" quiet onClick={() => setReorgPrompt(null)} />
-            </span>
-          </div>
-        )}
         {(first?.scoring || reprioritizing) && (
           <p className="ibx-status" role="status">
             Sorting by your rules
@@ -701,14 +685,6 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
         {first?.ranked_by === 'rules_off' && (
           <p className="ibx-status" role="status">
             Your filters are paused: Decide is off or at its monthly limit, so nothing is hidden.
-          </p>
-        )}
-        {!view && !reorgPrompt && !first?.scoring && !reprioritizing && !status && first?.ranked_by !== 'rules_off' && orderChanged && !everyThread && (
-          <p className="ibx-status ibx-order-note">
-            Order updated{' '}
-            <Button variant="quiet" onClick={acceptNewOrder}>
-              Re-sort
-            </Button>
           </p>
         )}
       </div>
@@ -799,10 +775,9 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
           setRulesOpen(open);
         }}
         rules={rulesRead?.rules ?? ''}
-        previous={rulesRead?.previous_rules ?? null}
-        canRevert={!!rulesRead?.can_revert}
         readSeq={rulesRead?.read_seq ?? 0}
         onSaved={everyThread ? undefined : onRulesSaved}
+        onResort={everyThread ? undefined : () => reprioritize(false)}
       />
       <TidiedDrawer open={tidiedOpen} onOpenChange={setTidiedOpen} />
       <HiddenDrawer

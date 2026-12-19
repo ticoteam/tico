@@ -34,6 +34,11 @@ export function snoozeTimes(now = new Date()): { label: string; until: string }[
   ];
 }
 
+/** The Snooze menu's choices: 5 min first (a short step away from a card), then `snoozeTimes`. */
+export function snoozeChoices(now = new Date()): { label: string; until: string }[] {
+  return [{ label: '5 min', until: new Date(now.getTime() + 5 * 60_000).toISOString() }, ...snoozeTimes(now)];
+}
+
 /** What the primary button of a Tasks item answered on its task says: a held write reviewed, a task opened (a share
     waits there, on its own control: never marked done from the Inbox), anything else answered where it waits. */
 export const answerLabel = (item: InboxItem) => (item.kind === 'hold' ? 'Review' : item.kind === 'task' ? 'Open task ↗' : 'Answer');

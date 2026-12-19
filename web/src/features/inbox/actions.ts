@@ -12,6 +12,8 @@ export interface ActionGuideRow {
 export interface CardActionGuide {
   title: string;
   rows: ActionGuideRow[];
+  /** One quiet line under the rows (a thread's: where replies post). */
+  note?: string;
 }
 
 /** Exact plain-English guide for the single (i) indicator on an Inbox card, covering every button and swipe gesture
@@ -81,11 +83,6 @@ export function cardActionGuide(
           gesture: 'Swipe right',
           body: 'Hides this email from your Inbox until the time you pick (tomorrow morning on swipe). Returns early if a new reply arrives.',
         },
-        {
-          icon: 'issue',
-          label: 'Keep unread',
-          body: 'Leaves this email unread in Gmail and moves on to the next card.',
-        },
       ],
     };
   }
@@ -108,12 +105,8 @@ export function cardActionGuide(
           gesture: 'Swipe right',
           body: 'Hides this thread until the time you pick (tomorrow morning on swipe). Returns early if someone posts a new message.',
         },
-        {
-          icon: 'issue',
-          label: 'Keep unread',
-          body: 'Leaves this thread unread in your Inbox and moves on to the next card.',
-        },
       ],
+      note: item.title ? `Replies post to: ${item.title}` : undefined,
     };
   }
 

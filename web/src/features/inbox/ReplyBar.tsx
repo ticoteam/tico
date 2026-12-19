@@ -121,7 +121,6 @@ export function useReplyTo(
     return {
       to,
       label: `Reply to ${to}`,
-      hint: item.title ? `Post to ${item.title}` : undefined,
       // sendMessage resolves null both when it failed (its row kept for Retry, under `retry`) and when a rule held it
       send: async (text, id) => {
         const tmp = `tmp:${id}`;

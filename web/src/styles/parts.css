@@ -211,7 +211,7 @@ a.head-sub:hover{color:var(--ink-2)}
 .msg-meta b{font-weight:var(--w-strong);min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 time{font-size:var(--t-xs);color:var(--muted);white-space:nowrap;font-variant-numeric:tabular-nums}
 .msg p{line-height:var(--lh-read);overflow-wrap:anywhere}
-.msg ul{margin-top:4px;padding-left:18px;display:grid;gap:3px;line-height:var(--lh-read)}
+.msg ul,.msg ol{margin-top:4px;padding-left:18px;display:grid;gap:3px;line-height:var(--lh-read)}
 .msg li::marker{color:var(--faint)}
 .msg.is-live p{color:var(--muted)}
 .msg.is-mine{justify-content:flex-end;align-items:flex-start}

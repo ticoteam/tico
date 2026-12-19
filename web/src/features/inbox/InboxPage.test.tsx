@@ -43,10 +43,10 @@ vi.mock('./HiddenDrawer', () => ({ HiddenDrawer: () => null }));
 vi.mock('./TidiedDrawer', () => ({ TidiedDrawer: ({ open }: { open: boolean }) => (open ? <p>tidied list</p> : null) }));
 // what the page hands the rules sheet (RulesSheet.test.tsx tests the sheet itself)
 const sheetGot = vi.hoisted(() => ({
-  props: null as null | { rules: string; previous: string | null; canRevert: boolean; readSeq: number; onSaved?: (kind: 'saved' | 'reverted') => void },
+  props: null as null | { rules: string; readSeq: number; onSaved?: () => void; onResort?: () => void },
 }));
 vi.mock('./RulesSheet', () => ({
-  RulesSheet: (props: { rules: string; previous: string | null; canRevert: boolean; readSeq: number; onSaved?: (kind: 'saved' | 'reverted') => void }) => (
+  RulesSheet: (props: { rules: string; readSeq: number; onSaved?: () => void; onResort?: () => void }) => (
     (sheetGot.props = props),
     null
   ),
@@ -169,12 +169,11 @@ describe('the Inbox page', () => {
     // Still on the first card: the full read's top card (a thread the quick read could not draw) takes its place.
     await waitFor(() => expect(screen.getByTestId('card').textContent).toBe('Thread 1'));
     expect(screen.getByText(/1 of 4/)).toBeTruthy();
-    expect(screen.queryByText(/Order updated/)).toBeNull();
     fireEvent.keyDown(window, { key: 'j' });
     expect(screen.getByTestId('card').textContent).toBe('Thread 2');
   });
 
-  it('keeps the card a person moved on to first when the full read lands, and offers the re-sort', async () => {
+  it('keeps the card a person moved on to first when the full read lands', async () => {
     let full: (r: Response) => void = () => undefined;
     const json = (body: Inbox) => new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
     vi.mocked(fetch).mockImplementation(async (input) => {
@@ -190,7 +189,6 @@ describe('the Inbox page', () => {
     full(json(page([item(1, 0.9), item(2, 0.5), item(3, 0.3), item(4, 0.2)], { quick: false })));
     await waitFor(() => expect(screen.getByText(/1 of 4/)).toBeTruthy());
     expect(screen.getByTestId('card').textContent).toBe('Thread 4');
-    expect(screen.getByText(/Order updated/)).toBeTruthy();
     fireEvent.keyDown(window, { key: 'j' });
     expect(screen.getByTestId('card').textContent).toBe('Thread 1');
   });
@@ -211,7 +209,6 @@ describe('the Inbox page', () => {
     full(json(page([item(1, 0.9), item(2, 0.5), item(3, 0.3), item(4, 0.2)], { quick: false })));
     await waitFor(() => expect(screen.getByText(/1 of 4/)).toBeTruthy());
     expect(screen.getByTestId('card').textContent).toBe('Thread 3');
-    expect(screen.getByText(/Order updated/)).toBeTruthy();
   });
 
   it('lets the quick read’s card go when the full read leaves it out, though more pages wait', async () => {
@@ -283,7 +280,6 @@ describe('the Inbox page', () => {
     await screen.findByTestId('card');
     await waitFor(() => expect(client.getQueryData<{ pages: Inbox[] }>(['inbox', 'list', 'all', 'main'])?.pages).toHaveLength(2));
     await waitFor(() => expect(sheetGot.props?.rules).toBe('Hide receipts.'));
-    expect(sheetGot.props).toMatchObject({ previous: 'Hide newsletters.', canRevert: true });
     const seqs = client.getQueryData<{ pages: (Inbox & { read_seq?: number })[] }>(['inbox', 'list', 'all', 'main'])!.pages.map((p) => p.read_seq);
     expect(seqs[1]).toBeGreaterThan(seqs[0]!);
     expect(sheetGot.props!.readSeq).toBe(seqs[1]);
@@ -498,7 +494,7 @@ describe('the Inbox page', () => {
     toast.remove();
   });
 
-  it('places the Rules icon next to Inbox, omits Refresh, and re-prioritizes to the newly top-ranked card after rules change', async () => {
+  it('places the Rules icon next to Inbox, omits Refresh, and re-sorts to the newly top-ranked card when rules are saved', async () => {
     answer = page([item(1, 0.5), item(2, 0.4)]);
     draw();
     expect((await screen.findByTestId('card')).textContent).toBe('Thread 1');
@@ -509,13 +505,9 @@ describe('the Inbox page', () => {
     expect(kids[1]?.getAttribute('aria-label')).toBe('Inbox filters');
 
     vi.mocked(fetch).mockClear();
-    act(() => sheetGot.props?.onSaved?.('saved'));
-    expect(await screen.findByText(/Re-prioritize\?/)).toBeTruthy();
-    expect(vi.mocked(fetch)).not.toHaveBeenCalled();
-
     answer = page([item(2, 0.9), item(1, 0.2)]);
-    fireEvent.click(screen.getByRole('button', { name: 'Re-prioritize' }));
-    await waitFor(() => expect(screen.queryByText(/Re-prioritize\?/)).toBeNull());
+    act(() => sheetGot.props?.onSaved?.());
+    expect(screen.queryByText(/Re-prioritize/)).toBeNull();
     await waitFor(() => expect(screen.getByTestId('card').textContent).toBe('Thread 2'));
     const urls = vi.mocked(fetch).mock.calls.map(([u]) => String(u instanceof Request ? u.url : u));
     expect(urls.some((u) => u.includes('refresh=true'))).toBe(true);
@@ -542,17 +534,19 @@ describe('the Inbox page', () => {
     expect(screen.getByTestId('card').textContent).toBe('Thread 2');
     expect(scroller.scrollTop).toBe(0);
 
-    // Background reread returns a reshuffled order while scoring is false: deck order stays frozen until Re-sort.
+    // Background reread returns a reshuffled order while scoring is false: deck order stays frozen until Re-sort, with
+    // no line on the page about it.
     answer = page([item(3, 0.95), item(1, 0.5), item(2, 0.1)]);
     await act(() => client.invalidateQueries({ queryKey: ['inbox'] }));
-    expect(await screen.findByRole('button', { name: 'Re-sort' })).toBeTruthy();
+    expect(screen.queryByText(/Order updated/)).toBeNull();
     expect(screen.getByTestId('card').textContent).toBe('Thread 2');
     // J still advances to Thread 3 (the original neighbor), not reshuffled out from under the person.
     fireEvent.keyDown(window, { key: 'j' });
     expect(screen.getByTestId('card').textContent).toBe('Thread 3');
-    // Clicking Re-sort adopts the server order while keeping the current card.
-    fireEvent.click(screen.getByRole('button', { name: 'Re-sort' }));
-    await waitFor(() => expect(screen.queryByRole('button', { name: 'Re-sort' })).toBeNull());
+    expect(screen.getByText(/3 of 3/)).toBeTruthy();
+    // The Rules sheet's Re-sort adopts the server order while keeping the current card.
+    act(() => sheetGot.props?.onResort?.());
+    await waitFor(() => expect(screen.getByText(/1 of 3/)).toBeTruthy());
     expect(screen.getByTestId('card').textContent).toBe('Thread 3');
 
     // Held E (repeat: true) only triages one card; Z undoes it and brings it right back.

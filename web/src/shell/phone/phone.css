@@ -103,7 +103,7 @@ html:has(.phone),html:has(.phone) body{height:100%;overflow:hidden;overscroll-be
 /* the page's frame, shared by every page on a phone */
 .phone .composer{min-height:48px;font-size:var(--t-md)}
 .phone .did{min-height:28px}
-.phone .msg p,.phone .msg ul{font-size:15px}
+.phone .msg p,.phone .msg ul,.phone .msg ol{font-size:15px}
 /* fields are 16px on touch so iOS does not zoom on focus (platforms.md 2.4) */
 @media (pointer:coarse){.phone input,.phone textarea,.phone select,.phone [contenteditable]{font-size:max(16px,1em)}}
 /* a call's head is the page's top: it keeps the status bar's room */
