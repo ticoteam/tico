@@ -31,9 +31,14 @@ Nobody else's list changes, and the task does not: its bot is not told, not woke
 snooze (`POST /api/v2/tasks/{tid}/snooze`) stays what it is. No one reads or changes another person's marks, and a bot
 never does.
 
+Clearing a state (`clear_state`: Undo, or bringing a snooze or a Done back) keeps the item at the version it is now
+(`kept_version`): while it is that version, no rule hides it and no cleaner clears it again (inbox_rank.held), so an
+undo sticks until something new happens.
+
 `collect` removes the rows that hold nothing any more: an unpinned row whose snooze has ended (a thread's or mail's
-WOKEN_DAYS after, so the cleanup rules in backend/inbox_tidy.py count the wake as activity), whose version moved on, or
-whose thread closed over GONE_DAYS ago. A current Done on a thread that still mentions the person always stays.
+WOKEN_DAYS after, so the woken item stays listed and held), whose version moved on, or whose thread closed over
+GONE_DAYS ago; an undo on anything but a thread GONE_DAYS after it was made. A current Done on a thread that still
+mentions the person always stays.
 """
 
 from collections.abc import Callable, Iterable
@@ -47,6 +52,7 @@ from . import api_routing
 from .api_answers import inbox as answers
 from .api_contract import api_v2
 from .deps import Injected
+from .inbox_rank import WOKEN_DAYS
 from .models import Contract
 from .store import H, Problem
 
@@ -229,7 +235,6 @@ def next_end(c: Any, who: Any) -> str | None:
 
 
 GONE_DAYS = 30
-WOKEN_DAYS = 30  # a woken thread or mail snooze is kept this long: a wake is activity to the cleanup rules (inbox_tidy)
 LANES = ("tasks", "threads", "mail")
 NO_DONE = "Done is for a thread: answer a task's ask, and read or archive mail"
 CONFLICT = "state sets a state and clear_state clears it: give one of them"
@@ -278,10 +283,15 @@ def marks(c, person, refs=None):
 
 
 def _write(c, person, item_ref, by, *, state=..., until=None, version=None, pinned=...):
-    """Set the row's state (`state` given: None clears it) and pin (`pinned` given); a row left holding nothing goes."""
+    """Set the row's state (`state` given: None clears it, keeping the item at `version`, `kept_version`) and pin
+    (`pinned` given); a row left holding nothing goes."""
     now = H.now()
     row = c.execute("SELECT * FROM inbox_marks WHERE person_id=? AND item_ref=?", (person, item_ref)).fetchone()
-    current = dict(row) if row else {"state": None, "until": None, "at_version": None, "state_at": None, "pinned": 0}
+    current = (
+        dict(row)
+        if row
+        else {"state": None, "until": None, "at_version": None, "state_at": None, "pinned": 0, "kept_version": None}
+    )
     if state is not ...:
         # When the state was set; a pin alone keeps it (Needs you's early wake reads it, backend/waiting_on.py).
         current.update(
@@ -289,21 +299,23 @@ def _write(c, person, item_ref, by, *, state=..., until=None, version=None, pinn
             until=until if state == "snoozed" else None,
             at_version=version if state else None,
             state_at=now if state else None,
+            kept_version=None if state else version,
         )
     if pinned is not ...:
         current["pinned"] = 1 if pinned else 0
-    if not current["state"] and not current["pinned"]:
+    if not current["state"] and not current["pinned"] and current["kept_version"] is None:
         c.execute("DELETE FROM inbox_marks WHERE person_id=? AND item_ref=?", (person, item_ref))
         return None
     c.execute(
-        "INSERT INTO inbox_marks (id, person_id, item_ref, state, until, at_version, state_at, pinned, by, created_at, "
-        "updated_at) VALUES (lower(hex(randomblob(16))),?,?,?,?,?,?,?,?,?,?) ON CONFLICT(person_id, item_ref) DO UPDATE "
-        "SET state=excluded.state, until=excluded.until, at_version=excluded.at_version, state_at=excluded.state_at, "
-        "pinned=excluded.pinned, by=excluded.by, updated_at=excluded.updated_at",
+        "INSERT INTO inbox_marks (id, person_id, item_ref, state, until, at_version, state_at, pinned, kept_version, by, "
+        "created_at, updated_at) VALUES (lower(hex(randomblob(16))),?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(person_id, "
+        "item_ref) DO UPDATE SET state=excluded.state, until=excluded.until, at_version=excluded.at_version, "
+        "state_at=excluded.state_at, pinned=excluded.pinned, kept_version=excluded.kept_version, by=excluded.by, "
+        "updated_at=excluded.updated_at",
         (
             person,
             item_ref,
-            *(current[k] for k in ("state", "until", "at_version", "state_at", "pinned")),
+            *(current[k] for k in ("state", "until", "at_version", "state_at", "pinned", "kept_version")),
             by,
             now,
             now,
@@ -419,14 +431,18 @@ def collect(c, person=None):
     now = H.now()
     who = "AND person_id=?" if person else ""
     args = (person,) if person else ()
-    # A thread's or mail's snooze stays WOKEN_DAYS after it ends: the Inbox's cleanup rules count its wake as activity.
+    old = H.shift(now, days=-GONE_DAYS)
+    # A thread's or mail's snooze stays WOKEN_DAYS after it ends: the woken item stays listed and held (inbox_rank.held).
+    # A thread's undo goes when the thread moves (below); any other item's GONE_DAYS after it was made.
     gone = c.execute(
-        f"DELETE FROM inbox_marks WHERE pinned=0 {who} AND (state IS NULL OR (state='snoozed' AND until<=? AND "
+        f"DELETE FROM inbox_marks WHERE pinned=0 {who} AND ((state IS NULL AND (kept_version IS NULL OR "
+        "(item_ref NOT LIKE 'thread:%' AND updated_at<=?))) OR (state='snoozed' AND until<=? AND "
         "(until<=? OR (item_ref NOT LIKE 'thread:%' AND item_ref NOT LIKE 'mail:%'))))",
-        (*args, now, H.shift(now, days=-WOKEN_DAYS)),
+        (*args, old, now, H.shift(now, days=-WOKEN_DAYS)),
     ).rowcount
     rows = c.execute(
-        f"SELECT person_id, item_ref, state, at_version FROM inbox_marks WHERE pinned=0 {who} AND item_ref LIKE 'thread:%'",
+        "SELECT person_id, item_ref, state, coalesce(at_version, kept_version) AS at_version FROM inbox_marks "
+        f"WHERE pinned=0 {who} AND item_ref LIKE 'thread:%'",
         args,
     ).fetchall()
     if not rows:
@@ -435,7 +451,6 @@ def collect(c, person=None):
     current = inbox_threads.versions(c, root_ids)
     sourced = inbox_threads._source_roots(c, root_ids)
     modes_by_person: dict[str, dict[str, str]] = {}
-    old = H.shift(now, days=-GONE_DAYS)
     for r in rows:
         root = str(r["item_ref"]).partition(":")[2]
         closed = inbox_threads.gone_since(c, r["item_ref"])

@@ -624,12 +624,7 @@ def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
-def _mark(row: dict[str, Any] | None, *, passed: bool = False) -> rank_.Mark | None:
-    if not row and not passed:
-        return None
-    if not row:
-        return rank_.Mark(passed=passed)
-    return rank_.Mark(row.get("state"), row.get("until"), row.get("at_version"), bool(row.get("pinned")), passed=passed)
+_mark = rank_.mark_of
 
 
 def build(
@@ -679,8 +674,22 @@ def build(
             for ref, row in held.items()
             if ref.startswith("thread:") and row.get("state") == "done" and str(row.get("at_version") or "").isdigit()
         }
+        snoozes = {
+            ref.partition(":")[2]
+            for ref, row in held.items()
+            if ref.startswith("thread:") and row.get("state") == "snoozed"
+        }
         found, out.partial, out.full = inbox_threads.items(
-            c, auth, who, marked, pins, source_modes=source_modes, done_versions=done_versions, count_only=count_only
+            c,
+            auth,
+            who,
+            marked,
+            pins,
+            source_modes=source_modes,
+            done_versions=done_versions,
+            count_only=count_only,
+            snoozes=snoozes,
+            held=lambda root, version: rank_.held(_mark(held.get("thread:" + root)), version, now),
         )
         out.quiet = inbox_tidy.quiet_agent_threads(c, found, held, passed_thread_refs, now)
         cards += [cd for cd in found if cd["item_ref"] not in out.quiet] if out.quiet else found
@@ -743,14 +752,17 @@ def build(
         if cd["lane"] == "tasks":
             # Needs you holds a snooze only while its ask is the version snoozed (waiting_on.inbox_snoozes), so its
             # `snoozed_until` is the snooze; the pin is the Inbox's own.
+            # An undo holds it while the task is the version it was brought back at.
             version = "needs"
             until = cd.get("snoozed_until")
+            kept = mark.kept if mark is not None else None
             mark = rank_.Mark(
                 "snoozed" if until else None,
                 until,
                 "needs" if until else None,
                 bool(mark and mark.pinned),
                 passed=is_passed,
+                kept="needs" if kept is not None and kept == task_version(c, cd) else None,
             )
         item = rank_.Item(
             item_ref=ref,
@@ -762,6 +774,7 @@ def build(
             direct=bool(cd.get("direct")),
             needs_owner=bool(cd.get("needs_owner")),
             open_mention=bool(cd.get("mention")),
+            person_waits=bool(cd.get("_person")),
             mine_last=bool(cd.get("_mine_last")),
             own_sender=bool(cd.get("_own_sender")),
         )
@@ -782,9 +795,17 @@ def _ranked(
 
     ranked = [(built.by_ref[r.item.item_ref], r) for r in rank_.rank(pairs, built.now, unscored_base=unscored_base)]
     built.every = ranked
-    main = [cd for cd, r in ranked if r.section == "main" and not built.pins.get(cd["item_ref"])]
+    kept = _protected(built, pairs)
+    main = [cd for cd, r in ranked if r.section == "main" and cd["item_ref"] not in kept]
     out = inbox_threads.left_out(main)
     return [(cd, r) for cd, r in ranked if cd["item_ref"] not in out] if out else ranked
+
+
+def _protected(built: Built, pairs: list[tuple[rank_.Item, rank_.Mark | None]]) -> set[str]:
+    """The refs a pin or `rank_.protected` keeps where they are: no cap on bots' roots and no fold takes them out."""
+    return {
+        item.item_ref for item, mark in pairs if built.pins.get(item.item_ref) or rank_.protected(item, mark, built.now)
+    }
 
 
 def apply(built: Built, ranking: inbox_cache.Ranking) -> None:
@@ -932,59 +953,69 @@ def still_asked(store: Any, auth: Any, who: Any, person: str) -> inbox_cache.Che
 
 
 def auto_clear(store: Any, auth: Any, who: Any, person: str, built: Built) -> inbox_cache.OnVerdict:
-    """Reversibly clear high-confidence Hide items (`p_hide >= AUTO_CLEAR_AT`) when their verdict lands:
-    - Mail (non-`needs_owner`, unpinned, organize enabled): archive in Gmail (remove INBOX) + audit with undo ids.
-    - Threads (no open @mention, unpinned, unsnoozed): mark Done at current version (reappears on any new reply).
+    """Reversibly clear high-confidence Hide items (`p_hide >= AUTO_CLEAR_AT`) when their answer lands, only while the
+    rules are the ones Decide read, never an item with an open @ or one `protected` (inbox_rank: a person waits on the
+    reader, or the reader's mark holds it), checked again in the write:
+    - Mail (non-`needs_owner`, organize enabled): archive in Gmail (remove INBOX) + audit with undo ids.
+    - Threads: mark Done at the version Decide was asked about, and only while the thread is still that version (back
+      on any new message), so nothing that came while it was asked is cleared unseen.
     - Tasks: never auto-closed (stay safely in Hidden)."""
     from . import channel_hooks, inbox_threads
 
-    mentioned = {cd["item_ref"] for cd, _ in built.every if cd["lane"] == "threads" and cd.get("mention")}
+    items = {item.item_ref: item for item, _mark in built.pairs}
 
-    def clear(item_ref: str, verdict: inbox_cache.Verdict) -> None:
+    def allowed(c: Any, key: inbox_cache.Key, item: rank_.Item) -> bool:
+        ref = key[3]
+        row = inbox_marks.marks(c, person, [ref]).get(ref)
+        return (
+            key[1] == inbox_cache.digest(rules_of(c, person)["rules"])
+            and not (row and row.get("state"))
+            and not rank_.protected(item, rank_.mark_of(row), _now())
+            and not c.execute(
+                "SELECT 1 FROM inbox_item_threads WHERE owner_actor=? AND item_ref=? AND passed_at IS NOT NULL",
+                (person, ref),
+            ).fetchone()
+        )
+
+    def clear(key: inbox_cache.Key, verdict: inbox_cache.Verdict, asked: str) -> None:
+        item_ref = key[3]
+        item = items.get(item_ref)
         if verdict.hide < AUTO_CLEAR_AT or store.settings.demo or store.settings.rehearsal:
             return
-        if item_ref.startswith("thread:"):
-            if item_ref in mentioned:
-                return
-            root = item_ref.partition(":")[2]
+        if item is None or item.lane == "tasks" or item.open_mention:
+            return
+        if item.lane == "threads":
             with store.transaction() as c:
-                mark = inbox_marks.marks(c, person).get(item_ref)
-                if mark and (mark.get("pinned") or mark.get("state") in ("snoozed", "done")):
-                    return
-                if c.execute(
-                    "SELECT 1 FROM inbox_item_threads WHERE owner_actor=? AND item_ref=? AND passed_at IS NOT NULL",
-                    (person, item_ref),
-                ).fetchone():
-                    return
-                version = inbox_threads.readable_version(c, auth, who, root)
-                if version is None:
+                version = inbox_threads.readable_version(c, auth, who, item_ref.partition(":")[2])
+                if version is None or version != asked or not allowed(c, key, item):
                     return
                 inbox_marks._write(c, person, item_ref, person, state="done", version=version)
                 H.event(c, person, "inbox.auto_cleared", item_ref, {"lane": "threads", "version": version})
             return
-        if item_ref.startswith("mail:"):
-            mailbox_id, _, thread_id = item_ref[5:].partition(":")
-            if not mailbox_id or not thread_id:
+        mailbox_id, _, thread_id = item_ref[5:].partition(":")
+        if not mailbox_id or not thread_id:
+            return
+        with store.read() as c:
+            if not allowed(c, key, item):
                 return
-            with store.read() as c:
-                mark = inbox_marks.marks(c, person).get(item_ref)
-                if mark and (mark.get("pinned") or mark.get("state") == "snoozed"):
-                    return
-                if c.execute(
-                    "SELECT 1 FROM inbox_item_threads WHERE owner_actor=? AND item_ref=? AND passed_at IS NOT NULL",
-                    (person, item_ref),
-                ).fetchone():
-                    return
-                archived = channel_hooks.mail().inbox_mail_archive(c, who, mailbox_id, thread_id)
-            if archived:
-                with store.transaction() as c:
-                    H.event(
-                        c,
-                        person,
-                        "inbox.auto_cleared",
-                        item_ref,
-                        {"lane": "mail", "count": len(archived), "undo": {"action": "unarchive", "ids": archived}},
-                    )
+        try:  # the kept Gmail read (a new message refreshes it): nothing that came while Decide was asked is archived
+            if inbox_marks._live_mail_version(store, who, item_ref, fresh=False) != asked:
+                return
+        except Problem:  # Gmail did not answer: archive nothing
+            return
+        with store.read() as c:
+            if not allowed(c, key, item):
+                return
+            archived = channel_hooks.mail().inbox_mail_archive(c, who, mailbox_id, thread_id)
+        if archived:
+            with store.transaction() as c:
+                H.event(
+                    c,
+                    person,
+                    "inbox.auto_cleared",
+                    item_ref,
+                    {"lane": "mail", "count": len(archived), "undo": {"action": "unarchive", "ids": archived}},
+                )
 
     return clear
 
@@ -1411,10 +1442,9 @@ def _quick(store: Any, auth: Any, who: Any, me: str, lane: str, section: str, si
         if engine is not None:
             versions = {ref: str(cd.get("item_version") or "") for ref, cd in built.by_ref.items()}
             at = inbox_folds.threshold()
+            kept = _protected(built, built.pairs)
             folding = {
-                ref
-                for ref, f in inbox_folds.cached(me, versions).items()
-                if f.into and f.p >= at and not built.pins.get(ref)
+                ref for ref, f in inbox_folds.cached(me, versions).items() if f.into and f.p >= at and ref not in kept
             }
             if folding:
                 built.ranked = [(cd, r) for cd, r in built.ranked if cd["item_ref"] not in folding]
@@ -1474,7 +1504,14 @@ def _count_cache_key(
         return None
     held = inbox_marks.marks(c, me)
     marks_sig = tuple(
-        (ref, row.get("state"), row.get("until"), row.get("at_version"), bool(row.get("pinned")))
+        (
+            ref,
+            row.get("state"),
+            row.get("until"),
+            row.get("at_version"),
+            bool(row.get("pinned")),
+            row.get("kept_version"),
+        )
         for ref, row in sorted(held.items())
     )
     holds_row = c.execute(
@@ -1548,6 +1585,17 @@ def get_inbox_count(request: Request, deps: Injected) -> dict[str, Any]:
         built = build(c, auth, who, store, count_only=True, prefetched_mail=mail)
         if engine is not None:
             versions = {ref: str(cd.get("item_version") or "") for ref, cd in built.by_ref.items()}
+            moved = inbox_cache.CACHE.moved(me, rules, versions)
+            if moved:
+                # A message came since a read wanted an answered item: match the answers by Decide's input, as the list
+                # does (its version alone cannot tell whether that input changed). One the list no longer wants (out of
+                # its top, or now hidden as the person's own) is forgotten, as the list applies it no answer, so the next
+                # count does not build again.
+                built = build(c, auth, who, store, prefetched_mail=mail)
+                asked = wanted(c, built)
+                inbox_cache.want(me, rules, asked)
+                inbox_cache.CACHE.forget(me, moved - {w.item_ref for w in asked[: inbox_cache.TOP]})
+                versions = {ref: str(cd.get("item_version") or "") for ref, cd in built.by_ref.items()}
             apply(built, inbox_cache.rank_cached(me, rules, versions, engine))
             _fold(built, inbox_folds.cached(me, versions))
         answer: dict[str, Any] = {**counts(built), "mail_status": built.mail_status}

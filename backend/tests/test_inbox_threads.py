@@ -836,15 +836,20 @@ def test_an_at_in_a_sub_thread_opens_on_it_and_replies_go_into_that_sub_thread(a
     assert card["reply_thread_id"] == sub
 
 
-def test_threads_older_than_45_days_stay_out_of_inbox_unless_pinned_snoozed_or_active_in_subthread(api):
+def test_threads_older_than_45_days_stay_out_of_inbox_unless_pinned_snoozed_a_persons_or_active_in_subthread(api):
     """Unpinned, unsnoozed threads whose latest open-subtree activity is older than 45 days do not surface in Inbox;
-    pinned threads, snoozed threads, and old roots with a recent subthread reply stay visible."""
+    pinned threads, snoozed threads, a person's open @ of the reader and old roots with a recent subthread reply stay
+    visible."""
     stale_ts = H.shift(H.now(), days=-(IT.INBOX_MAX_AGE_DAYS + 5))
     fresh_root = members_thread(api, title="Fresh")
     say(api, fresh_root, "@ana fresh question")
 
+    setup_attempt(api, "finance")
     stale_root = members_thread(api, title="Stale")
-    say(api, stale_root, "@ana old question")
+    say(api, stale_root, "@ana old question", actor="bot:finance")
+
+    persons_root = members_thread(api, title="A person's stale @")
+    say(api, persons_root, "@ana old question")
 
     pinned_root = members_thread(api, title="Pinned stale")
     say(api, pinned_root, "@ana pinned old question")
@@ -872,7 +877,7 @@ def test_threads_older_than_45_days_stay_out_of_inbox_unless_pinned_snoozed_or_a
     )
 
     closed_sub_root = members_thread(api, title="Old root with closed recent subthread")
-    closed_parent_msg = say(api, closed_sub_root, "@ana original question")
+    closed_parent_msg = say(api, closed_sub_root, "@ana original question", actor="bot:finance")
     with api.app.state.store.transaction() as c:
         closed_sub = threads.sub_thread(c, "human:cara", closed_parent_msg["id"])["id"]
     say(api, closed_sub, "@ana follow-up in closed sub")
@@ -897,7 +902,7 @@ def test_threads_older_than_45_days_stay_out_of_inbox_unless_pinned_snoozed_or_a
     )
 
     with api.app.state.store.transaction() as c:
-        for rid in (stale_root, pinned_root, snoozed_root, sub_root, closed_sub_root, extra_task_root):
+        for rid in (stale_root, persons_root, pinned_root, snoozed_root, sub_root, closed_sub_root, extra_task_root):
             c.execute("UPDATE conversations SET created_at=?, last_message_at=? WHERE id=?", (stale_ts, stale_ts, rid))
             c.execute("UPDATE messages SET created_at=? WHERE conversation_id=?", (stale_ts, rid))
 
@@ -906,6 +911,7 @@ def test_threads_older_than_45_days_stay_out_of_inbox_unless_pinned_snoozed_or_a
     listed, _ = lane(api, "ana-test")
     assert fresh_root in listed
     assert stale_root not in listed, "unpinned >45d thread stays out of Inbox"
+    assert persons_root in listed, "a person's unanswered @ is never dropped for age"
     assert closed_sub_root not in listed, "closed recent subthread must not revive a >45d root"
     assert pinned_root in listed, "pinned >45d thread stays visible"
     assert sub_root in listed, "old root with recent open subthread activity stays visible"

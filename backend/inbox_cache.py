@@ -18,7 +18,10 @@ its item or the rules moved on (`_wanted`) is dropped.
 Each item's newest answer is also written to `inbox_answers` with its whole key, in the same write as the calls' audit
 rows, so a restart or a deploy does not ask about the whole Inbox again. A read loads a row only when every part of its
 key matches the item as it is now (a changed item or rules is asked again, never answered from an older row) and it is
-younger than TTL_SECONDS. A count builds no inputs, so it never reads a row: it applies what a read put in memory. A
+younger than TTL_SECONDS. A count builds no inputs, so it never reads a row: it applies what a read put in memory, the answer of the key each
+item was last wanted at, while the item is the version it was wanted at. When an item that has an answer moved since,
+the count builds the inputs as a read does and keys each item by its own (`want`), so the badge and the list hold the
+same answers. A
 person's rows under rules they replaced go when they save new rules; rows past TTL_SECONDS or under another label go as
 answers land (at most once per PRUNE_SECONDS). An item that is gone is never read again, and its row goes with its
 week.
@@ -156,8 +159,7 @@ class Cache(Generic[V]):
         failed key, or one looked up without `ask`, has no flight."""
         with self._lock:
             if ask:
-                self._keep(self._wanted, (key[0], key[3]), key, self.size)
-                self._keep(self._wanted_versions, (key[0], key[3]), (key, item_version), self.size)
+                self._want(key, item_version)
             found = self._answer(key)
             if found is not None or not ask or self._refused(key):
                 return found, None, False
@@ -166,6 +168,32 @@ class Cache(Generic[V]):
                 return None, flight, False
             flight = self._flights[key] = threading.Event()
             return None, flight, True
+
+    def _want(self, key: Key, item_version: str) -> None:
+        self._keep(self._wanted, (key[0], key[3]), key, self.size)
+        self._keep(self._wanted_versions, (key[0], key[3]), (key, item_version), self.size)
+
+    def want(self, key: Key, item_version: str) -> None:
+        """Mark `key` the newest its item wants, at `item_version`, asking nothing (a count matching answers by input),
+        unless a read already wants it at that version, so a count does not undo a read's ask of the same version."""
+        with self._lock:
+            entry = self._wanted_versions.get((key[0], key[3]))
+            if entry is None or entry[1] != item_version:
+                self._want(key, item_version)
+
+    def moved(self, person: str, rules: str, versions: Mapping[str, str], label: str = LABEL) -> set[str]:
+        """The items with an answer kept for the key they were last wanted at, at another version than they are now:
+        their input may be the same, so only a read of the input can tell whether that answer still applies."""
+        rules_digest = digest(rules)
+        out: set[str] = set()
+        with self._lock:
+            for ref, current in versions.items():
+                entry = self._wanted_versions.get((person, ref))
+                if entry is None or not entry[1] or not current or entry[1] == current:
+                    continue
+                if entry[0][1] == rules_digest and entry[0][2] == label and entry[0] in self._found:
+                    out.add(ref)
+        return out
 
     def seed(self, key: Key, verdict: V, ttl: float) -> None:
         """Keep an answer read back from `inbox_answers` (its key matched the item as it is now) for its `ttl` left,
@@ -445,7 +473,8 @@ def forget_rules(c: Any, person: str, rules: str) -> None:
 
 
 Check = Callable[[list[Key]], set[Key]]
-OnVerdict = Callable[[str, Verdict], None]
+# A kept answer's key, the answer, and the item's version when it was asked (inbox.auto_clear acts on that version only).
+OnVerdict = Callable[[Key, Verdict, str], None]
 
 
 def _job(
@@ -456,9 +485,11 @@ def _job(
     size: int,
     check: Check | None = None,
     on_verdict: OnVerdict | None = None,
+    versions: Mapping[Key, str] | None = None,
 ) -> Callable[[], None]:
     """One queued ask. Right before each call, `check` says which of its keys may still be asked (the person's rules
-    are still these, and they may still read the item): the others are never sent, and nothing is reserved for them."""
+    are still these, and they may still read the item): the others are never sent, and nothing is reserved for them.
+    `on_verdict` gets each answer kept, with its item's version as asked (`versions`)."""
 
     def run() -> None:
         done: set[int] = set()
@@ -489,7 +520,7 @@ def _job(
                     kept = CACHE.land(entries[n][0], verdict)
                     if kept and verdict is not None and on_verdict is not None:
                         try:
-                            on_verdict(entries[n][0][3], verdict)
+                            on_verdict(entries[n][0], verdict, (versions or {}).get(entries[n][0], ""))
                         except Exception as exc:  # noqa: BLE001 - auto-clear failure never breaks scoring
                             LOG.warning("Inbox auto-clear failed: %s", type(exc).__name__)
         finally:
@@ -532,6 +563,7 @@ def rank(
     # Each call to queue: (its first item's place in the list, its entries, how many items a call holds).
     jobs: list[tuple[int, list[tuple[Key, dict[str, Any]]], int]] = []
     internal: list[tuple[int, tuple[Key, dict[str, Any]]]] = []
+    asked_at = {keys[w.item_ref]: w.item_version for w in wanted[:TOP]}
     for place, w in enumerate(wanted[:TOP]):
         key = keys[w.item_ref]
         verdict, flight, mine = CACHE.lookup(key, ask, item_version=w.item_version)
@@ -550,7 +582,7 @@ def rank(
         pack = internal[start : start + DG.MOST]
         jobs.append((pack[0][0], [entry for _place, entry in pack], DG.MOST))
     for _place, entries, size in sorted(jobs, key=lambda job: job[0]):
-        _submit(_job(store, engine, person, entries, size, check, on_verdict))
+        _submit(_job(store, engine, person, entries, size, check, on_verdict, asked_at))
     deadline = time.monotonic() + max(0.0, WAIT_SECONDS if wait is None else wait)
     for flight in flights.values():
         if not flight.wait(max(0.0, deadline - time.monotonic())):
@@ -560,6 +592,13 @@ def rank(
         if verdict is not None:
             found[ref] = verdict
     return Ranking(found, "rules", any(not flight.is_set() for flight in flights.values()))
+
+
+def want(person: str, rules: str, wanted: list[Wanted]) -> None:
+    """Key each of `wanted` (at most TOP) by its input as it is now, asking nothing: `rank_cached` then applies the answer
+    the list would (an item whose input changed has none until a read asks)."""
+    for w in wanted[:TOP]:
+        CACHE.want(key_of(person, rules, w.item_ref, w.state), w.item_version)
 
 
 def rank_cached(person: str, rules: str, versions: Mapping[str, str], engine: Any) -> Ranking:

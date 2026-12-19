@@ -17,8 +17,10 @@ What it never looks at: anything pinned, snoozed, marked or passed to others, an
 one an agent wrote last), a thread with a person's @ of them (only threads agents alone raised, `_bot`, or with no @ of them), an ask a
 person made, an access or key card, and mail that needs its owner. At most MAX_ITEMS a day, oldest first, within the
 pass's time. An item it kept is not asked again at the same version for RECHECK_DAYS; one the person brought back
-(undid) is not asked again until it moves. `duplicate` is only of an item that stays: each item is shown the titles
-of what it is not asked about and of newer items, never of older ones it could clear in the same run.
+(undid) is not asked again until it moves (their undo keeps it at that version, inbox_rank.held). `duplicate` is only of
+an item that stays: each item is shown the titles of what it is not asked about and of newer items, never of older ones
+it could clear in the same run, and a `duplicate` is kept when any item it was shown is cleared in the same run, so two
+copies never both go.
 
 The person sees one line in their Inbox ("Tidied 9 items") that opens the list (GET /api/v2/inbox/tidied): each item
 still held by the Assistant's mark, from this run or an earlier one, with a one-line reason and an Undo. The runs are
@@ -47,19 +49,18 @@ from .store import H, Problem
 LOG = logging.getLogger("tico.inbox_daily_tidy")
 
 PREF = "assistant.inbox_tidy"  # per-person preference: False turns their daily tidy off (on when unset)
-RUN_PREF = "assistant.inbox_tidied"  # the person's runs: last day, what is still cleared, what was kept or brought back
+RUN_PREF = "assistant.inbox_tidied"  # the person's runs: last day, what is still cleared, what was kept
 QUESTION_SET = "inbox-tidy"
 CLEAR_AT = 0.85  # inbox-tidy.json's `clear`, for a company's own copy of the set that has none
 MAX_ITEMS = 40  # items asked about per person a day at most (oldest first)
 MAIL_MOST = 15  # of them mail at most: each mail is a call of its own
 SNOOZE_DAYS = 7  # a tidied ask or mail is snoozed this long (it comes back sooner on anything new)
-RECHECK_DAYS = 3  # an item kept, or brought back by the person, is not asked again at the same version for this long
+RECHECK_DAYS = 3  # an item kept is not asked again at the same version for this long
 PEOPLE_PER_PASS = 3  # people tidied in one Heartbeat pass; the rest wait for the next (the step runs every 10 minutes)
 PASS_SECONDS = 120  # no new person, nor Decide call, is started in a pass after this long (the models lane is shared)
 OTHERS = 15  # titles of the other tasks and threads sent with each item, for `duplicate`
 TITLE_CHARS = 100
 LISTED_MOST = 200  # cleared items kept in the list (newest first)
-BACK_MOST = 500  # items the person brought back, remembered until they move (newest kept)
 REASONS = {
     "past": "Already past",
     "resolved": "Resolved elsewhere",
@@ -150,7 +151,6 @@ def _record(
     day: str,
     items: list[dict[str, Any]],
     kept: dict[str, Any],
-    back: dict[str, str],
     *,
     status: str = "ok",
 ) -> None:
@@ -164,7 +164,6 @@ def _record(
             "status": status,
             "items": items[:LISTED_MOST],
             "kept": kept,
-            "back": dict(list(back.items())[-BACK_MOST:]),
         },
     )
 
@@ -182,6 +181,8 @@ def _clip(value: object, n: int = TITLE_CHARS) -> str:
 def eligible(cd: dict[str, Any]) -> bool:
     """Whether the tidy may look at this main-list card at all (see the module's docstring)."""
     lane = cd.get("lane")
+    if cd.get("_person"):
+        return False  # a person waits on the reader in it (inbox_rank.protected)
     if lane == "threads":
         if cd.get("audience") == "personal":
             return False  # a DM (a person's own room), even one an agent wrote last
@@ -210,7 +211,6 @@ def tidy(store: Any, auth: Any, actor: str, day: str, *, deadline: float | None 
                 day,
                 [it for it in previous.get("items") or [] if isinstance(it, dict)],
                 previous.get("kept") or {},
-                previous.get("back") or {},
                 status="off" if who is not None else "gone",
             )
         return 0
@@ -227,36 +227,45 @@ def tidy(store: Any, auth: Any, actor: str, day: str, *, deadline: float | None 
         main = [
             cd
             for cd, r in inbox._visible(built)  # pyright: ignore[reportPrivateUsage]
-            if r.section == "main" and not built.pins.get(cd["item_ref"]) and not held.get(cd["item_ref"])
+            if r.section == "main" and not built.pins.get(cd["item_ref"])
         ]
         for cd in main:
             if cd["lane"] == "tasks":
                 cd["item_version"] = inbox.task_version(c, cd)
+        main = [cd for cd in main if not _marked(held.get(cd["item_ref"]), str(cd.get("item_version") or ""))]
         teammates = inbox._teammates(c) if any(cd["lane"] == "mail" for cd in main) else set()  # pyright: ignore[reportPrivateUsage]
         statuses = _task_statuses(c, [cd.get("task_id") for cd in main if cd["lane"] == "threads"])
         now = built.now
-        carried, back = _carry(c, actor, previous, main)
-        candidates, kept = _candidates(main, previous, back, day)
-        states = [_state(n, candidates, main, teammates, statuses, now, inbox) for n in range(len(candidates))]
+        carried = _carry(c, actor, previous)
+        candidates, kept = _candidates(main, previous, day)
+        shown = [_others(n, candidates, main) for n in range(len(candidates))]
+        states = [
+            _state(cd, others, teammates, statuses, now, inbox) for cd, others in zip(candidates, shown, strict=True)
+        ]
     verdicts = _ask(store, engine, candidates, states, deadline)
     cleared: list[dict[str, Any]] = []
+    gone: set[str] = set()
     status = "failed"
     try:
-        for cd in candidates:
+        # Duplicates last, newest first, each only while every item it was shown stays: it is a copy of one of them.
+        dup = [verdicts.get(cd["item_ref"]) == "duplicate" for cd in candidates]
+        for n in sorted(range(len(candidates)), key=lambda n: (dup[n], -n if dup[n] else n)):
+            cd = candidates[n]
             ref, version = cd["item_ref"], str(cd.get("item_version") or "")
             choice = verdicts.get(ref)
-            if choice is None:
+            if choice is None or (choice == "duplicate" and any(o["item_ref"] in gone for o in shown[n])):
                 continue
             if choice == "keep":
                 kept[ref] = [version, day]
                 continue
             done = _clear(store, auth, who, actor, cd)
             if done is not None:
+                gone.add(ref)
                 cleared.append({**done, "reason": REASONS[choice], "title": _clip(cd.get("title"), 200), "day": day})
         status = "ok"
     finally:
         with store.transaction() as c:
-            _record(c, actor, day, cleared[::-1] + carried, kept, back, status=status)
+            _record(c, actor, day, cleared[::-1] + carried, kept, status=status)
             if status == "ok":
                 H.event(c, actor, "inbox.tidied", day, {"cleared": len(cleared), "asked": len(verdicts)})
     if cleared:
@@ -275,31 +284,23 @@ def _task_statuses(c: Any, task_ids: list[Any]) -> dict[str, str]:
     return out
 
 
-def _carry(
-    c: Any, actor: str, previous: dict[str, Any], main: list[dict[str, Any]]
-) -> tuple[list[dict[str, Any]], dict[str, str]]:
-    """(the earlier runs' items their marks still hold, listed on; the items the person brought back, {ref: version}).
-    A cleared item back in the main list at the version it was cleared at was undone by the person: it is not asked
-    again until it moves (a new message, ask or mail)."""
-    at = {cd["item_ref"]: str(cd.get("item_version") or "") for cd in main}
-    was = previous.get("back")
-    was = was if isinstance(was, dict) else {}
-    back = {str(ref): str(v) for ref, v in was.items() if at.get(str(ref), str(v)) == str(v)}
+def _carry(c: Any, actor: str, previous: dict[str, Any]) -> list[dict[str, Any]]:
+    """The earlier runs' items their marks still hold, listed on."""
     items = [it for it in previous.get("items") or [] if isinstance(it, dict) and it.get("item_ref")]
-    for it in items:
-        ref = str(it["item_ref"])
-        if ref in at and at[ref] == str(it.get("version")):
-            back.pop(ref, None)
-            back[ref] = at[ref]
     holding = {str(it["item_ref"]) for it, _mark in _holding(c, actor, items)}
-    return [it for it in items if str(it["item_ref"]) in holding], back
+    return [it for it in items if str(it["item_ref"]) in holding]
+
+
+def _marked(row: dict[str, Any] | None, version: str) -> bool:
+    """Whether the person's mark takes the item out of the tidy's hands: any state or pin, or their undo at this
+    version (inbox_rank.held)."""
+    return bool(row) and bool(row.get("state") or row.get("pinned") or row.get("kept_version") == version)
 
 
 def _candidates(
-    main: list[dict[str, Any]], previous: dict[str, Any], back: dict[str, str], day: str
+    main: list[dict[str, Any]], previous: dict[str, Any], day: str
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """(the cards to ask about today, oldest first; the kept answers still standing, {ref: [version, day]}). A card
-    the person brought back (`back`, at the same version) is not asked."""
+    """(the cards to ask about today, oldest first; the kept answers still standing, {ref: [version, day]})."""
     today = datetime.fromisoformat(day).date()
     before = previous.get("kept")
     before = before if isinstance(before, dict) else {}
@@ -313,8 +314,6 @@ def _candidates(
         if not eligible(cd):
             continue
         ref, version = cd["item_ref"], str(cd.get("item_version") or "")
-        if back.get(ref) == version:
-            continue
         mine = before.get(ref)
         if isinstance(mine, list) and len(mine) == 2 and mine[0] == version:
             try:
@@ -331,16 +330,22 @@ def _candidates(
     return asked, kept
 
 
+def _others(n: int, candidates: list[dict[str, Any]], main: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The tasks and threads candidate `n` is shown for `duplicate`: what is not asked about today, and newer items
+    (asked later in the oldest-first order), never an older one this run could clear too."""
+    asked = {id(o) for o in candidates}
+    stays = [o for o in main if id(o) not in asked] + candidates[n + 1 :]
+    return [o for o in stays if o["lane"] in ("tasks", "threads") and o.get("title")][:OTHERS]
+
+
 def _state(
-    n: int,
-    candidates: list[dict[str, Any]],
-    main: list[dict[str, Any]],
+    cd: dict[str, Any],
+    others: list[dict[str, Any]],
     teammates: set[str],
     statuses: dict[str, str],
     now: datetime,
     inbox: Any,
 ) -> dict[str, Any]:
-    cd = candidates[n]
     item = dict(inbox.score_input(cd, teammates))
     newest = _moment(cd.get("created_at"))
     if newest is not None:
@@ -349,12 +354,7 @@ def _state(
         item["due_at"] = str(cd["due_at"])[:10]
     if cd["lane"] == "threads" and cd.get("task_id") and statuses.get(str(cd["task_id"])):
         item["task_status"] = statuses[str(cd["task_id"])]
-    # `duplicate` is of something that stays: what is not asked about today, and newer items (asked later in the
-    # oldest-first order), never an older one this run could clear too, so two copies never both go.
-    asked = {id(o) for o in candidates}
-    stays = [o for o in main if id(o) not in asked] + candidates[n + 1 :]
-    others = [_clip(o.get("title")) for o in stays if o["lane"] in ("tasks", "threads") and o.get("title")][:OTHERS]
-    return {"item": item, "others": others}
+    return {"item": item, "others": [_clip(o.get("title")) for o in others]}
 
 
 def _ask(
@@ -412,7 +412,7 @@ def _clear(store: Any, auth: Any, who: Any, actor: str, cd: dict[str, Any]) -> d
         until = H.shift(H.now(), days=SNOOZE_DAYS) if state == "snoozed" else None
         body = inbox_marks.InboxMark(item_ref=ref, state=state, until=until, expected_version=seen)
         with store.transaction() as c:
-            if inbox_marks.marks(c, actor, [ref]).get(ref):
+            if _marked(inbox_marks.marks(c, actor, [ref]).get(ref), seen):
                 return None  # the person marked it since it was read
             if c.execute(
                 "SELECT 1 FROM inbox_item_threads WHERE owner_actor=? AND item_ref=? AND passed_at IS NOT NULL",

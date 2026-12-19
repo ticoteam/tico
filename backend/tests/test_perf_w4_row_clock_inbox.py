@@ -215,7 +215,7 @@ def test_inbox_threads_raisers_skips_human_opened_roots_and_reuses_primed_tasks(
         seen_sql: list[str] = []
         c.set_trace_callback(seen_sql.append)
         try:
-            res = inbox_threads._raisers(
+            res, _people = inbox_threads._raisers(
                 c,
                 ben,
                 [human_root["id"]],
@@ -228,7 +228,7 @@ def test_inbox_threads_raisers_skips_human_opened_roots_and_reuses_primed_tasks(
         assert not [q for q in seen_sql if "WITH unread AS" in q], f"unexpected unread SQL: {seen_sql}"
 
         # Bot-raised root is still detected accurately.
-        res_bot = inbox_threads._raisers(c, ben, [bot_root["id"]], {}, {})
+        res_bot, _people = inbox_threads._raisers(c, ben, [bot_root["id"]], {}, {})
         assert bot_root["id"] in res_bot and res_bot[bot_root["id"]][0] == bot
 
         # Primed tasks -> _finished_tasks and _task_owners execute 0 SQL.
