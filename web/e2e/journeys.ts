@@ -1211,3 +1211,42 @@ test('phone: a picked picture opens large from the composer tray and stays picke
   await expect(page.locator('.pv-img')).toHaveCount(0);
   clean(page);
 });
+
+test('short phone: a full tray of 25 pictures scrolls inside, Send stays on screen, and each X takes taps to its edges', async ({ browser, hub }) => {
+  const page = await open(browser, hub, '/', { ...PHONE, viewport: { width: 390, height: 667 } });
+  await page.getByRole('button', { name: 'Message Tico', exact: true }).tap();
+  const box = page.getByRole('textbox', { name: /^Message/ }).first();
+  await expect(box).toBeVisible();
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==', 'base64');
+  await page.locator('input[type="file"]').first().setInputFiles(
+    Array.from({ length: 25 }, (_, i) => ({ name: `p${i + 1}.png`, mimeType: 'image/png', buffer: png })),
+  );
+  const tray = page.locator('.composer-tray');
+  await expect(tray.getByRole('button', { name: /^Remove / })).toHaveCount(25);
+
+  // the box and Send are on the screen, and the tray scrolls inside rather than pushing them off
+  await box.fill('see these');
+  await expect(box).toBeInViewport({ ratio: 1 });
+  await expect(page.getByRole('button', { name: 'Send', exact: true })).toBeInViewport({ ratio: 1 });
+  const scrolls = await tray.evaluate((t) => t.scrollHeight > t.clientHeight && getComputedStyle(t).overflowY === 'auto');
+  expect(scrolls).toBe(true);
+
+  // p1 and p2 sit side by side: every edge of p1's 44px X takes the tap, and p2 still opens over its own 38px square
+  const x = (await tray.getByRole('button', { name: 'Remove p1.png' }).boundingBox())!;
+  const p2 = (await tray.getByRole('button', { name: 'Open p2.png' }).boundingBox())!;
+  expect(Math.abs(p2.y - (x.y + 26))).toBeLessThan(2); // the same row
+  const hits = await page.evaluate(
+    ({ x, p2 }) => {
+      const at = (cx: number, cy: number) => document.elementFromPoint(cx, cy)?.closest('button')?.getAttribute('aria-label');
+      const { x: l, y: t, width: w, height: h } = x;
+      const edges = [[l + 1, t + 1], [l + w - 1, t + 1], [l + 1, t + h - 1], [l + w - 1, t + h - 1], [l + w - 1, t + h / 2], [l + w / 2, t + 1]];
+      const square = [[p2.x + 19, p2.y + p2.height - 19], [p2.x + 1, p2.y + p2.height - 37], [p2.x + 37, p2.y + p2.height - 37]];
+      return { edges: edges.map(([cx, cy]) => at(cx!, cy!)), square: square.map(([cx, cy]) => at(cx!, cy!)) };
+    },
+    { x, p2 },
+  );
+  expect(hits.edges).toEqual(Array(6).fill('Remove p1.png'));
+  expect(hits.square).toEqual(Array(3).fill('Open p2.png'));
+  await page.screenshot({ path: test.info().outputPath('tray-full-390x667.png') });
+  clean(page);
+});
