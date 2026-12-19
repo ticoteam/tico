@@ -4,7 +4,8 @@
     "actor_name": "Ana",
     "actors": {
       "bot:ops": "ops",
-      "human:ana": "Ana"
+      "human:ana": "Ana",
+      "keeper": "Tico"
     },
     "conversations": [
       {
@@ -132,7 +133,7 @@
         "parent_id": null,
         "parent_message_id": null,
         "participant_names": [
-          "keeper",
+          "Tico",
           "Ana"
         ],
         "participants": [

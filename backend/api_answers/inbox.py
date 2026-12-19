@@ -67,6 +67,9 @@ class InboxItem(TypedDict):
     """Threads: an open @ of the person, which only Done or a reply clears"""
     new_count: NotRequired[int]
     direct: NotRequired[bool]
+    focus_message_id: NotRequired[str]
+    """Threads: the root's newest open @ of the person, where opening the card lands; a mentions-mode channel's card
+    takes its line, sender, time and version from that message"""
     mailbox: NotRequired[str]
     mailbox_id: NotRequired[str]
     mail_thread_id: NotRequired[str]
@@ -83,7 +86,9 @@ class InboxItem(TypedDict):
     passed_from: NotRequired[InboxPassedFrom]
     """On a delegate's Threads card: who passed this item and whether they are waiting in With others"""
     hidden_by: NotRequired[str]
-    """On a Hidden item: factual cue for why the person's Hide rules matched this item"""
+    """On a Hidden item: factual cue for why the person's Hide rules matched this item, or "Same as <card>" for a fold"""
+    folded_into: NotRequired[str]
+    """On a Hidden item that is a duplicate: the `item_ref` of the main-list card it is folded under (Pin brings it back)"""
 
 
 @answer
@@ -100,7 +105,7 @@ class InboxCount(TypedDict):
     snoozed: int
     passed: int
     capped: bool
-    """More than 99 in the main list, or a lane read only in part: show 99+"""
+    """More than 99 in the main list, or the threads walk stopped at 99 people raised: show 99+"""
     lanes: InboxLaneCounts
     mail_status: MailStatus
 

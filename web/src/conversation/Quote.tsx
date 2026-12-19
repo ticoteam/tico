@@ -1,18 +1,10 @@
 // Replies on a message: the quote a reply carries.
 import { useQuery } from '@tanstack/react-query';
 import { directoryQuery, type Directory } from '@/data';
+import { agentWords } from '@/lib/actors';
 import { Icon } from '@/kit/Icon';
 import { IconButton } from '@/kit/IconButton';
 import type { ChatMessage, ReplyQuote } from './types';
-
-const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-/** An agent's words for itself when nothing names it: its slug in words ("release-owner" reads "Release owner"); an
-    id is no name ("Agent"). */
-export const agentWords = (actor: string): string => {
-  const rest = actor.replace(/^bot:/, '');
-  return ID.test(rest) ? 'Agent' : rest.replace(/[-_]+/g, ' ').replace(/^\w/, (c) => c.toUpperCase());
-};
 
 const namesOf = (d: Directory) => Object.fromEntries(Object.entries(d.byId).map(([id, a]) => [id, { name: a.name }]));
 

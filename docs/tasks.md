@@ -300,10 +300,10 @@ blocked on another task (depends_on; never a snooze). While its own pull request
 Anything else is "stopped early". The never-stuck check then wakes the bot again after 2 minutes, 15 minutes and 50
 minutes (inside the hour its session stays cached); then its manager bot, three tries more. Then the ladder rests: the
 task stays with its bot and nobody more is woken for it. A quiet timer rule that covers its stage (Support's reply-time
-alerts, or a company's own) tells the pipeline's manager (one batched wake per manager). Otherwise (no such rule, no
-manager, the manager owns it or may not read it, it was Late already, a person owns it, or it waits only on a release a
-person cuts), the bot that stalled asks a person who reads it, in its own words, once ("I'm stuck on Build: ... Can you help
-or tell me what to do?"), and Agent Ops asks for it when it cannot run; the question goes when the task moves on. Any change to the task starts the count again. See
+alerts, or a company's own) tells the pipeline's manager (one batched wake per manager). After three quiet days the
+Quiet floor wakes a manager bot once (its own manager bot, else the pipeline's, else General Manager; a bot no manager
+can take, General Manager included, is woken itself); then the task stays where it is. A stall never asks a person. Any
+change to the task starts the count again. See
 [The never-stuck check](dev/pipelines-v3.md#the-never-stuck-check).
 
 Stall detection lives on each stage: its **When stuck** rules, one line each ("After 2 h quiet → Wake owner"), with a

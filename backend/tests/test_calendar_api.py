@@ -63,14 +63,12 @@ class FakeGoogle:
         monkeypatch.setattr(gcal_live, "events", self.events)
         monkeypatch.setattr(gcal_live, "event", self.event)
         monkeypatch.setattr(gcal_live, "freebusy", self.freebusy)
-        monkeypatch.setattr(gcal_live, "time_zone", lambda c, address: "UTC")
         monkeypatch.setattr(gcal_live, "calendar_list", lambda c, address: list(self.listed))
         monkeypatch.setattr(gcal_live, "insert", self.insert)
         monkeypatch.setattr(gcal_live, "patch", self.patch)
         monkeypatch.setattr(
             gcal_live, "delete", lambda c, a, cal, eid, **k: self.writes.append(("delete", a, cal, eid))
         )
-        calendar_api._ZONES.clear()
 
     def events(self, c, as_mailbox, cal, start, end, *, q=None, limit=250, calendar=None, people=None, bot=None):
         self.reads.append((as_mailbox, cal, q, bot))
@@ -689,3 +687,81 @@ def test_free_times_respect_absences_in_person_timezone(api):
     assert all(
         not (s["start"] < "2027-03-10T13:00:00Z" and s["end"] > "2027-03-09T13:00:00Z") for s in r_syd.json()["slots"]
     )
+
+
+def test_the_app_saves_a_device_zone_once_and_never_over_a_saved_one(api):
+    people(api)
+
+    def save(zone, token="cara-test"):
+        body = {"time_zone": zone, "only_if_unset": True}
+        return api.put("/api/v2/calendar/settings", json=body, headers=headers(token))
+
+    with api.app.state.store.transaction() as c:
+        calendar_store.calendar_for(c, "human", "cara")
+    unset = api.get("/api/v2/calendar/settings", headers=headers("cara-test")).json()
+    assert unset["time_zone"] == "UTC" and unset["time_zone_set"] is False
+    first = save("Europe/Lisbon")
+    assert first.status_code == 200 and first.json()["time_zone"] == "Europe/Lisbon", first.text
+    # A second device (or a race with the person's own pick) never replaces it.
+    assert save("Asia/Tokyo").json()["time_zone"] == "Europe/Lisbon"
+    with api.app.state.store.read() as c:
+        row = c.execute("SELECT time_zone FROM calendars WHERE owner_type='human' AND owner_id='cara'").fetchone()
+    assert row["time_zone"] == "Europe/Lisbon"  # their Tico calendar follows the zone they saved
+    assert save("Not/AZone").status_code == 422
+    both = {"time_zone": "Asia/Tokyo", "work_ends": "16:00", "only_if_unset": True}
+    assert api.put("/api/v2/calendar/settings", json=both, headers=headers("cara-test")).status_code == 422
+    other = {"time_zone": "Asia/Tokyo", "only_if_unset": True}
+    assert api.put("/api/v2/calendar/settings/ben", json=other, headers=headers("ana-test")).status_code == 422
+    # Only the person's own session: an assistant acting for them does not save its machine's zone as theirs.
+    from backend.auth import Identity
+
+    api.app.state.auth.settings.test_identities["ben-assistant"] = Identity(
+        "human:ben", "human", "ben@acme.example", via="assistant"
+    )
+    assert save("Asia/Tokyo", "ben-assistant").status_code == 403
+    assert api.get("/api/v2/calendar/settings", headers=headers("ben-test")).json()["time_zone_set"] is False
+
+
+def test_the_watcher_fills_a_connected_persons_zone_from_google_once(api, google, monkeypatch):
+    people(api)
+    google.connected |= {"ana@acme.example", "ben@acme.example"}
+    asked = []
+
+    def zone(c, address):
+        asked.append(address)
+        return {"ana@acme.example": "America/Chicago", "ben@acme.example": "Nowhere/Real"}[address]
+
+    monkeypatch.setattr(gcal_live, "time_zone", zone)
+    monkeypatch.setattr(calendar_api, "_zone_asked", set())
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE humans SET time_zone='Europe/Paris' WHERE id='cara'")
+    assert calendar_api.fill_zones(api.app.state.store) == 1
+    assert sorted(asked) == ["ana@acme.example", "ben@acme.example"]  # cara has one; eve is not connected
+    view = api.get("/api/v2/calendar/settings", headers=headers("ana-test")).json()
+    assert view["time_zone"] == "America/Chicago" and view["time_zone_set"] is True
+    assert api.get("/api/v2/calendar/settings", headers=headers("ben-test")).json()["time_zone_set"] is False
+    assert calendar_api.fill_zones(api.app.state.store) == 0 and len(asked) == 2  # each address is asked once
+
+
+def test_the_calendar_list_waits_for_google_a_bounded_time(api, google, monkeypatch):
+    people(api)
+    google.connected.add("ana@acme.example")
+    hold = threading.Event()
+
+    def slow(c, address):
+        hold.wait(10)
+        return [{"id": "team@group.calendar.google.com", "name": "Team", "primary": False}]
+
+    monkeypatch.setattr(gcal_live, "calendar_list", slow)
+    monkeypatch.setattr(calendar_api, "LIST_SECONDS", 0.2)
+    try:
+        r = api.get("/api/v2/calendar/calendars", headers=headers("ana-test"))
+    finally:
+        hold.set()
+    assert r.status_code == 200, r.text
+    assert {c["ref"] for c in r.json()["calendars"]} >= {"human:ana", "human:ben"}
+    assert [e["ref"] for e in r.json()["errors"]] == ["google:ana@acme.example"]
+    monkeypatch.setattr(calendar_api, "LIST_SECONDS", 5.0)
+    listed = api.get("/api/v2/calendar/calendars", headers=headers("ana-test")).json()
+    assert "google:team@group.calendar.google.com" in {c["ref"] for c in listed["calendars"]}
+    assert listed["errors"] == []

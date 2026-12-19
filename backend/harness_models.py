@@ -181,15 +181,27 @@ def merge(rows: Any, reported: dict[str, dict[str, Row]]) -> list[Row]:
 
 def widen(rows: Any, reported: dict[str, dict[str, Row]]) -> list[Row]:
     """`rows` (the model table) as every save and run checks a choice (module doc, `accepted`): each row as it is with
-    the efforts reported for it added after its own, and the reported models it has no row for."""
+    the efforts reported for it added after its own, and the reported models it has no row for. A row a report lists
+    defaults to the effort `merge` offers it at, so a choice that names no effort never runs one the pickers left out."""
     out: list[Row] = []
     known: set[str] = set()
     for row in rows:
         known.add(row["id"])
         plan = (reported.get(row.get("runtime") or "") or {}).get(row["id"])
+        if not plan:
+            out.append(row)
+            continue
         own = tuple(row.get("efforts") or ())
-        more = [e for e in _drivable(plan["efforts"]) if e not in own] if plan else []
-        out.append({**row, "efforts": [*own, *more]} if more else row)
+        named = _drivable(plan["efforts"])
+        offered = named if plan["efforts"] else own
+        default = _default(plan["default_effort"], row.get("default_effort"), takes=offered) if offered else None
+        out.append(
+            {
+                **row,
+                "efforts": [*own, *(e for e in named if e not in own)],
+                "default_effort": default or row.get("default_effort"),
+            }
+        )
     return _with_added(out, known, reported, offer=False)
 
 

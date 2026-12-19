@@ -22,6 +22,7 @@
 
 mod accounts;
 mod afterwatch;
+mod agy_usage;
 mod backlog;
 mod bot_files;
 mod browser;

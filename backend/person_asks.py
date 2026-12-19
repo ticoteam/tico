@@ -265,6 +265,12 @@ def open_mention(conn: "sqlite3.Connection", message_id: str) -> bool:
 
 def open_on_task(conn: "sqlite3.Connection", task_id: str) -> bool:
     """Whether a comment on the task's chat that asks a person (`mention`) still waits on them (`open_mention`)."""
+    return bool(open_asked(conn, task_id))
+
+
+def open_asked(conn: "sqlite3.Connection", task_id: str) -> set[str]:
+    """The people a comment on the task's chat asks (`mention`) that still waits on them: none of theirs since, and
+    they can still act on it (`_waits_on`)."""
     people: Any = conn.execute(
         "SELECT DISTINCT json_extract(m.refs, '$.' || ?) FROM tasks t JOIN messages m "
         "ON m.conversation_id = t.conversation_id WHERE t.id=? AND t.status='open' "
@@ -273,7 +279,7 @@ def open_on_task(conn: "sqlite3.Connection", task_id: str) -> bool:
         "AND r.sender_id = json_extract(m.refs, '$.' || ?) AND r.created_at > m.created_at AND r.deleted_at IS NULL)",
         (ASKS, task_id, ASKS, ASKS),
     ).fetchall()
-    return any(_waits_on(conn, str(p[0]), task_id) for p in people)
+    return {str(p[0]) for p in people if _waits_on(conn, str(p[0]), task_id)}
 
 
 def asking_bots(conn: "sqlite3.Connection", conversation_id: str, person: str, exclude: str | None = None) -> list[str]:

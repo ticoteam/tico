@@ -2,7 +2,8 @@
 
 A login is (computer, subscription profile or "" for the computer's own login, runtime). When the harness reports a structured rate-limit or authentication failure, a hold is saved in the database (`holds`, kind `usage_limit` on the login: backend/holds.py), so it
 outlives a restart of the runner or the server:
-- until the provider's reset, with a maximum wait of 30 minutes;
+- until the provider's reset, with a maximum wait of 30 minutes (the reset itself is kept as `reset_at`, which the
+  plan's row shows);
 - for 30 minutes when a structured rate-limit or authentication failure gives no earlier reset.
 While it holds, no bot starts a turn on that login: a bot with a fallback that is ready and not held itself runs
 there instead (Dev 137), and only one with none waits. When it ends, one queued job (the probe) may start on the login and
@@ -376,6 +377,9 @@ def record(
     if hit_at is None:
         raise ValueError(f"unreadable limit time: {hit!r}")
     max_until = hit_at + timedelta(seconds=MAX_HOLD_SECONDS)
+    # The provider's own reset, kept beside the hold for the plan's view (model_subscriptions._usage): the hold ends
+    # MAX_HOLD_SECONDS after the limit at most, for a probe, but a weekly window days away still resets when it said.
+    said = _iso(at) if at and not busy else ""
     # A window Try now cut short (`try_now`) still counts as in force for a limit its probe meets.
     end = max(old.get("until") or "", old.get("cut") or "") if old else ""
     if old and end > _iso(hit_at) and (busy or not old.get("capacity")):
@@ -388,6 +392,7 @@ def record(
         if ended is None:
             raise ValueError(f"unreadable hold end: {end!r}")
         until = max(given or at or hit_at, ended)
+        said = max(said, old.get("reset_at") or "")
         if busy and not old.get("capacity"):
             busy, at, error, until = False, old.get("reset"), old.get("error") or "", H.parse_ts(end)
     else:
@@ -420,6 +425,8 @@ def record(
         "probe_job": probe if keep else None,
         "probe_at": old.get("probe_at") if keep else None,
     }
+    if said:
+        hold["reset_at"] = said
     if old.get("cut") and keep:
         hold["cut"] = old["cut"]
     if old.get("item"):

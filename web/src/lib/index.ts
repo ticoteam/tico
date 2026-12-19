@@ -1,4 +1,5 @@
 // Plain helpers: no React, no fetch, nothing from outside lib/.
+export { agentWords, isTico, TICO_NAME, unnamedWords } from './actors';
 export { besideThread, chatActor, chatAddress } from './chat';
 export { fileKind, type FileKind } from './fileKind';
 export { fmtAge, fmtDate, fmtMoney, fmtWhen, type When } from './format';

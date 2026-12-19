@@ -255,6 +255,42 @@ def test_the_saved_model_and_effort_always_save_again(api):
     assert "retired" in put(api, "providers", body, expected=422)["error"]["detail"], "a change is still checked"
 
 
+def test_a_row_a_report_lists_defaults_to_the_effort_the_pickers_offer():
+    """A choice that names no effort (a check model, a plain save) runs the reported default, or one the pickers offer,
+    never a table default the harness left out."""
+    for plan, expected in (((["low", "max"], "max"), "max"), ((["low", "max"], None), "low")):
+        reported = {"antigravity": listed(("gemini-4-neon", *plan, None))}
+        offered = by_id(HM.merge(P.MODEL_CATALOG, reported))["gemini-4-neon"]["default_effort"]
+        accepted = HM.Catalog(HM.widen(P.MODEL_CATALOG, reported))
+        assert accepted["gemini-4-neon"]["default_effort"] == offered == expected
+        assert TM.choice_of("gemini-4-neon", models=accepted)["reasoning_effort"] == expected
+
+
+def test_a_saved_task_model_or_fallback_effort_saves_again(api):
+    """As on the bot's own model: an effort saved on the task model or the fallback, sent again with the same model,
+    saves."""
+    put(
+        api,
+        "providers",
+        {"enabled": ["anthropic"], "runtime": "claude", "model": "claude-opus-5-5", "expected_revision": 0},
+    )
+    with api.app.state.store.transaction() as c:
+        on_opus = {"harness": "claude", "model": "claude-opus-5-5", "reasoning_effort": "gone", "runtime": "claude"}
+        BS.update(c, "ops", {TM.KEY: on_opus, "fallback": {**on_opus, "model": "claude-sonnet-5-5"}})
+    again = {"harness": "claude", "model": "claude-opus-5-5", "effort": "gone", "compact_at": 700_000}
+    saved = post(api, "bots/ops/task-model", {"task_model": again, "expected_revision": revision(api)})
+    assert saved["task_model"]["reasoning_effort"] == "gone"
+    again = {**again, "model": "claude-sonnet-5-5", "compact_at": 300_000}
+    assert (
+        post(api, "bots/ops/fallback", {"fallback": again, "expected_revision": revision(api)})["fallback"][
+            "reasoning_effort"
+        ]
+        == "gone"
+    )
+    body = {"fallback": {**again, "effort": "other"}, "expected_revision": revision(api)}
+    assert post(api, "bots/ops/fallback", body, expected=422)["error"]["code"] == "effort", "a change is still checked"
+
+
 def claude_listed(*rows):
     return {
         slug: {"efforts": list(efforts), "default_effort": None, "display_name": name, "legacy": legacy}
@@ -291,7 +327,7 @@ def test_claude_codes_legacy_models_run_and_are_offered_to_nothing_new():
 
     accepted = HM.Catalog(HM.widen(P.MODEL_CATALOG, reported))
     assert accepted["claude-opus-4-6"]["efforts"][-1] == "turbo", "a legacy model's efforts still widen"
-    assert accepted["claude-haiku-4-5"] is P.MODEL_BY_ID["claude-haiku-4-5"], (
+    assert accepted["claude-haiku-4-5"]["efforts"] == list(P.MODEL_BY_ID["claude-haiku-4-5"]["efforts"]), (
         "a model listing no efforts keeps the table's"
     )
     assert TM.choice_of("claude-sonnet-5-5", models=accepted)["model"] == "claude-sonnet-5-5"

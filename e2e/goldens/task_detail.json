@@ -2,7 +2,8 @@
   "body": {
     "actors": {
       "bot:ops": "ops",
-      "human:ana": "Ana"
+      "human:ana": "Ana",
+      "keeper": "Tico"
     },
     "can_close": false,
     "can_comment": true,
@@ -101,6 +102,7 @@
       {
         "action_id": null,
         "actor": "keeper",
+        "actor_name": "Tico",
         "created_at": "<time>",
         "field": "number",
         "id": "<id4>",
@@ -172,6 +174,7 @@
       {
         "action_id": null,
         "actor": "keeper",
+        "actor_name": "Tico",
         "created_at": "<time>",
         "field": "move",
         "from_kind": "work",

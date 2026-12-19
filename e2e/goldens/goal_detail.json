@@ -1,7 +1,8 @@
 {
   "body": {
     "actors": {
-      "human:ana": "Ana"
+      "human:ana": "Ana",
+      "keeper": "Tico"
     },
     "goal": {
       "body": "",
@@ -51,6 +52,7 @@
         },
         {
           "actor": "keeper",
+          "actor_name": "Tico",
           "created_at": "<time>",
           "field": "status",
           "goal_id": "<goal>",
@@ -59,6 +61,7 @@
           "note": "Check-in today: on track",
           "old": null,
           "status_by": "keeper",
+          "status_by_name": "Tico",
           "status_source": "auto"
         }
       ],
@@ -73,6 +76,7 @@
       "status": "green",
       "status_at": "<time>",
       "status_by_id": "keeper",
+      "status_by_name": "Tico",
       "status_note": "Check-in today: on track",
       "status_source": "auto",
       "suggest_at": null,

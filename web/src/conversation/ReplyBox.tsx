@@ -4,7 +4,7 @@ import { api } from '@/api/client';
 import { useActorIdentity, useIdentities } from '@/data';
 import { IconButton } from '@/kit/IconButton';
 import { Composer } from './Composer';
-import { agentWords } from './Quote';
+import { unnamedWords } from '@/lib/actors';
 import type { ChatMessage } from './types';
 
 /** Who a message in `thread` would reach (GET /api/v2/threads/{id}/reach): a Reply to `reply` reaches its author, when
@@ -17,7 +17,7 @@ export const reachQuery = (thread: string, reply: string) =>
     staleTime: 30_000,
   });
 
-const nameOf = (actor: string, name: string | undefined) => name ?? (actor.startsWith('bot:') ? agentWords(actor) : 'Person');
+const nameOf = (actor: string, name: string | undefined) => name ?? unnamedWords(actor, 'Person');
 
 /** Who a Reply reaches, said before it is sent: "Reaches Build agent", or "Reaches nobody" (an agent that cannot take a
     turn, or your own message). */

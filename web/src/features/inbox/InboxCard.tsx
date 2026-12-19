@@ -15,6 +15,7 @@ import { Icon } from '@/kit/Icon';
 import { Link } from '@/kit/Link';
 import { Pill } from '@/kit/Pill';
 import { Segmented } from '@/kit/Segmented';
+import { isTico, TICO_NAME } from '@/lib/actors';
 import { Dot } from '@/tico/dot';
 import { receivedLetters, splitQuotedMail } from './mailFormat';
 import type { InboxItem } from './queries';
@@ -26,13 +27,11 @@ const mateHref = (id: string | null | undefined) => {
   return m ? `/team/${encodeURIComponent(m[2]!)}` : null;
 };
 
-const isSystemSender = (id: string | null | undefined) => id === 'keeper' || id === 'bot:keeper';
-
 /** Who it is from: a teammate by their directory name, a chip that opens their view; a mail sender by their From line. */
 function From({ item }: { item: InboxItem }) {
-  const system = item.lane !== 'mail' && isSystemSender(item.sender);
+  const system = item.lane !== 'mail' && isTico(item.sender);
   const actor = useActorIdentity(item.lane === 'mail' || system ? null : item.sender);
-  const name = item.lane === 'mail' ? senderName({ from_header: item.sender }) : system ? 'Tico' : actor?.name ?? item.sender ?? '';
+  const name = item.lane === 'mail' ? senderName({ from_header: item.sender }) : system ? TICO_NAME : actor?.name ?? item.sender ?? '';
   if (!name) return null;
   const face = (
     <>
@@ -225,12 +224,13 @@ function Title({ item }: { item: InboxItem }) {
 }
 
 /** A Threads item: the thread itself, read in place; the box under the card writes in it. The Inbox marks it read only
-    when the person says so (Mark Read, sent late), so the chat never marks it read by being drawn (`pageReads`). */
+    when the person says so (Mark Read, sent late), so the chat never marks it read by being drawn (`pageReads`). An @'d
+    card opens on its @ (`focus_message_id`), lit, not at the chat's bottom. */
 function ThreadBody({ item }: { item: InboxItem }) {
   if (!item.thread_id) return null;
   return (
     <div className="ibx-body ibx-chat">
-      <Conversation id={item.thread_id} variant="side" title={item.title} pageReads canPost={false} />
+      <Conversation id={item.thread_id} variant="side" title={item.title} pageReads canPost={false} focus={item.focus_message_id ?? null} />
     </div>
   );
 }

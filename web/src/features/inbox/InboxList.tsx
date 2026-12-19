@@ -6,6 +6,7 @@ import { Button } from '@/kit/Button';
 import { Empty } from '@/kit/Empty';
 import { Icon, type IconName } from '@/kit/Icon';
 import { Pill } from '@/kit/Pill';
+import { isTico, TICO_NAME } from '@/lib/actors';
 import { BULK_MAIL_MSG_CAP, type InboxItem, type Lane } from './queries';
 
 const LANE_ICON: Record<InboxItem['lane'], IconName> = { tasks: 'check', threads: 'threads', mail: 'mail' };
@@ -57,7 +58,7 @@ function RowSender({ item }: { item: InboxItem }) {
   const name =
     item.lane === 'mail'
       ? senderName({ from_header: item.sender }) || item.mailbox || 'Email'
-      : actor?.name || (item.sender === 'keeper' || item.sender === 'bot:keeper' ? 'Tico' : '');
+      : actor?.name || (isTico(item.sender) ? TICO_NAME : '');
   if (!name) return null;
   return <span className="ibx-q-who">{name}</span>;
 }

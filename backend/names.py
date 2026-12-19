@@ -46,6 +46,10 @@ LISTED_KEYS = ("who", "asked_by", "by", "manager_id")
 ID = re.compile(r"\b(human|bot):([A-Za-z0-9._-]*[A-Za-z0-9_])")
 # Tico support in a session a person opened (backend/modules/support/support_access.py): no roster row, always this name.
 SUPPORT_ACTOR, SUPPORT_NAME = "human:tico-support", "Tico support"
+# Tico itself, stored as `keeper` (hubdb_core.TICO_ACTOR; `bot:keeper` on older rows): no roster row, and a person never
+# reads the stored id, so every answer that names an actor names it "Tico" (web/src/lib/actors.ts reads the same).
+TICO_ACTORS = ("keeper", "bot:keeper")
+FIXED_NAMES = {SUPPORT_ACTOR: SUPPORT_NAME, **dict.fromkeys(TICO_ACTORS, "Tico")}
 TICO_FROM = re.compile(r"^New task from keeper: ")
 
 
@@ -53,8 +57,24 @@ def _title(slug):
     return re.sub(r"\b\w", lambda m: m.group(0).upper(), slug.replace("-", " ").replace("_", " "))
 
 
+def slack_sender(sender, refs):
+    """The name of a Slack app or an unlinked Slack teammate whose post is stored under Tico's id (slack_threads._write
+    keeps the name Slack showed in `refs.slack`): that name, else "Slack". None for a post Tico itself wrote."""
+    if sender not in TICO_ACTORS:
+        return None
+    if isinstance(refs, str):
+        try:
+            refs = fast_json.loads(refs)
+        except ValueError:
+            return None
+    slack = refs.get("slack") if isinstance(refs, dict) else None
+    if not isinstance(slack, dict) or not (slack.get("app") or slack.get("name")):
+        return None
+    return str(slack.get("name") or "").strip() or "Slack"
+
+
 def _is_id(value):
-    return isinstance(value, str) and ID.fullmatch(value) is not None
+    return isinstance(value, str) and (value in TICO_ACTORS or ID.fullmatch(value) is not None)
 
 
 # Values json writes as themselves. Any other (a tuple, a set, a model, a datetime) is written by jsonable_encoder,
@@ -105,7 +125,8 @@ def lookup(conn, ids):
     actor is read once: a caller that names many threads one at a time (the rail's unread rows) reads the names it
     looked up before, or that it looked up together first, from the snapshot's cache."""
     ids = set(ids)
-    out = {SUPPORT_ACTOR: SUPPORT_NAME} if SUPPORT_ACTOR in ids else {}
+    out = {actor: name for actor, name in FIXED_NAMES.items() if actor in ids}
+    ids -= out.keys()
     known = read_cache.cache(conn)
     known = known.setdefault(("names.lookup",), {}) if known is not None else None
     if known is not None:
@@ -164,7 +185,9 @@ def _named(node, names, render_notices):
     for key, value in node.items():
         new, added = value, None
         if key in ACTOR_KEYS and _is_id(value):
-            if value in names:
+            if key == "sender_id" and (label := slack_sender(value, node.get("refs"))):
+                added = "sender_name", label
+            elif value in names:
                 added = key.removesuffix("_id") + "_name", names[value]
         elif key in LIST_NAMES and isinstance(value, list):
             if all(isinstance(v, str) for v in value) and any(v in names for v in value):
@@ -225,7 +248,12 @@ def annotate_json(conn, raw, render_notices=False, actors=True):
 
 def _may_name(raw, render_notices):
     """Whether a JSON body may name someone, from its bytes alone."""
-    return b"human:" in raw or b"bot:" in raw or (render_notices and b"New task from keeper: " in raw)
+    return (
+        b"human:" in raw
+        or b"bot:" in raw
+        or b'"keeper"' in raw
+        or (render_notices and b"New task from keeper: " in raw)
+    )
 
 
 def _named_json(store, raw, render_notices, actors):

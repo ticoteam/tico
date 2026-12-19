@@ -14,15 +14,19 @@ Each item gets a section and a score (backend/inbox_rank.py) from the item, the 
 (backend/inbox_cache.py): `main`, `hidden` (their rules hid it) or `snoozed`. A read asks about the first
 inbox_cache.TOP items of the main list and waits a moment for them (`scoring` while some are still asked; the
 person's open Inbox reads again when they land); `ranked_by` says whether the rules were applied: `rules`,
-`rules_off` (Decide is off, unavailable or at its cap: nothing hidden) or `default` (no rules, no model asked).
+`rules_off` (Decide is off, unavailable or at its cap: nothing hidden) or `default` (no rules, no model asked). While
+the rules are applied, a thread or mail about the same matter as a task or thread in the main list is folded under it
+into Hidden (backend/inbox_folds.py).
 
     GET /api/v2/inbox?lane=&section=main|hidden|snoozed&cursor=&refresh=   one page of a section, byte-capped
     GET /api/v2/inbox/count                                                {main, hidden, snoozed, capped}
     GET /api/v2/inbox/rules                                                 their rules alone, and whether they hide now
     PUT /api/v2/inbox/rules {rules}                                         the person's plain-English Inbox Rules
 
-Counts stop at COUNT_SHOWN (`capped`: 99+), as the menu's badge always has. Only the person reads their Inbox, or their
-own Assistant: personal mail's senders and subjects taint an Assistant turn that reads them, as Mail's routes do.
+Counts stop at COUNT_SHOWN (`capped`: more than that in the main list, or the threads walk stopped at it: 99+), as
+the menu's badge always has; a lane read only in part is `partial_coverage` on the list, never a 99+ on the badge.
+Only the person reads their Inbox, or their own Assistant: personal mail's senders and subjects taint an Assistant
+turn that reads them, as Mail's routes do.
 """
 
 import base64
@@ -43,6 +47,7 @@ from pydantic import Field
 from . import api_routing
 from . import inbox_marks
 from . import inbox_cache
+from . import inbox_folds
 from . import inbox_rank as rank_
 from .api_answers import inbox as answers
 from .api_contract import api_v2, error
@@ -430,12 +435,16 @@ class Built:
         self.mailbox: str | None = None
         self.personal_mailboxes: set[str] = set()
         self.partial = False
+        self.full = False
         self.pins: dict[str, bool] = {}  # each item's pin, from the marks its section was found with
         self.ranked_by = "default"
         self.scoring = False
         self.order = (
             ""  # which of Decide's answers the order holds (`apply`): a cursor made before others landed is old
         )
+        self.unscored_base = rank_.UNSCORED
+        self.verdicts: dict[str, inbox_cache.Verdict] = {}
+        self.folds: dict[str, str] = {}  # duplicate's ref -> the main-list card it folds under (inbox_folds)
 
 
 def _now() -> datetime:
@@ -495,7 +504,7 @@ def build(
             for ref, row in held.items()
             if ref.startswith("thread:") and row.get("state") == "done" and str(row.get("at_version") or "").isdigit()
         }
-        found, out.partial = inbox_threads.items(
+        found, out.partial, out.full = inbox_threads.items(
             c, auth, who, marked, pins, source_modes=source_modes, done_versions=done_versions, count_only=count_only
         )
         cards += found
@@ -603,16 +612,64 @@ def apply(built: Built, ranking: inbox_cache.Ranking) -> None:
         return
     # With rules active, keep unscored items below scored normal items even while a new scoring pass is running,
     # so fresh Slack/email chatter never jumps to #1 ahead of scored urgent items during `scoring=True`.
-    unscored_base = rank_.UNSCORED_SETTLED if ranking.ranked_by == "rules" else rank_.UNSCORED
+    built.unscored_base = rank_.UNSCORED_SETTLED if ranking.ranked_by == "rules" else rank_.UNSCORED
     held = sorted((ref, v.priority, v.needs_me, v.hide) for ref, v in ranking.verdicts.items() if ref in built.by_ref)
-    built.order = inbox_cache.digest((unscored_base, held))[:ORDER_CHARS]
+    built.order = inbox_cache.digest((built.unscored_base, held))[:ORDER_CHARS]
+    built.verdicts = ranking.verdicts
+    _rerank(built)
+
+
+def _rerank(built: Built) -> None:
+    """Order the Inbox again with Decide's answers and the folds on the items they are about."""
     pairs = []
     for item, mark in built.pairs:
-        found = ranking.verdicts.get(item.item_ref)
+        found = built.verdicts.get(item.item_ref)
         if found is not None:
             item = dataclasses.replace(item, p_needs_me=found.needs_me, priority=found.priority, p_hide=found.hide)
+        into = built.folds.get(item.item_ref)
+        if into:
+            item = dataclasses.replace(item, folded_into=into)
         pairs.append((item, mark))
-    built.ranked = _ranked(built, pairs, unscored_base=unscored_base)
+    built.ranked = _ranked(built, pairs, unscored_base=built.unscored_base)
+
+
+def _fold(built: Built, answers: dict[str, inbox_folds.Fold]) -> None:
+    """Fold the main list's duplicates (inbox_folds.folds) into Hidden under their cards."""
+    main = {cd["item_ref"] for cd, r in _visible(built) if r.section == "main"}
+    built.folds = inbox_folds.folds(answers, main, inbox_folds.threshold())
+    if built.folds:
+        built.order = inbox_cache.digest((built.order, sorted(built.folds.items())))[:ORDER_CHARS]
+        _rerank(built)
+
+
+def fold(store: Any, auth: Any, who: Any, person: str, built: Built, engine: Any) -> None:
+    """Fold the main list's duplicates with the answers kept, asking Decide about the rest (inbox_folds.find)."""
+    main = [cd for cd, r in _visible(built) if r.section == "main"]
+    planned = inbox_folds.plan(main, {ref for ref, pinned in built.pins.items() if pinned})
+    inbox_folds.forget(person, {cd["item_ref"] for cd in main} - {cd["item_ref"] for cd, _w, _s in planned})
+    if not planned:
+        return
+    with store.read() as c:
+        teammates = _teammates(c) if any(cd["lane"] == "mail" for cd in main) else set()
+    asks = [
+        inbox_folds.ask_of(person, cd, winners, same, lambda one: score_input(one, teammates))
+        for cd, winners, same in planned
+    ]
+    _fold(built, inbox_folds.find(store, person, asks, engine, check=fold_check(store, auth, who, person)))
+
+
+def fold_check(store: Any, auth: Any, who: Any, person: str) -> inbox_folds.Check:
+    """The last look a queued run of fold asks takes before it is sent: none once the person cleared their rules (folds
+    ride on them), else which of them the person may still read, the item and every option."""
+
+    def check(asks: list[inbox_folds.Ask]) -> set[str]:
+        with store.read() as c:
+            if not rules_of(c, person)["rules"].strip():
+                return set()
+            found = readable(c, auth, who, {ref for one in asks for ref in (one.item_ref, *one.options.values())})
+        return {one.item_ref for one in asks if {one.item_ref, *one.options.values()} <= found}
+
+    return check
 
 
 TEXT_CHARS = inbox_cache.TEXT_CHARS
@@ -812,7 +869,9 @@ def counts(built: Built, lane: str = "all") -> dict[str, Any]:
             found[r.section] += 1
     return {
         **{s: min(n, COUNT_SHOWN) for s, n in found.items()},
-        "capped": found["main"] > COUNT_SHOWN or built.partial,
+        # Past 99 in main, or 99 in main with the threads walk stopped at its cap (more may wait; not when rules hid
+        # some of the walk's roots). A read cut short by a scan limit is `partial_coverage` on the list, never 99+.
+        "capped": found["main"] > COUNT_SHOWN or (built.full and found["main"] >= COUNT_SHOWN),
         "lanes": {
             one: min(sum(1 for cd, r in rows if r.section == "main" and cd["lane"] == one), COUNT_SHOWN)
             for one in ("tasks", "threads", "mail")
@@ -893,10 +952,13 @@ def _hidden_by(cd: dict[str, Any]) -> str:
     return "Matched your Hide rules"
 
 
-def _public(c: Any, cd: dict[str, Any], r: rank_.Ranked, pinned: bool) -> dict[str, Any]:
+def _public(c: Any, cd: dict[str, Any], r: rank_.Ranked, pinned: bool, into_title: str = "") -> dict[str, Any]:
     out = {k: v for k, v in cd.items() if not k.startswith("_") and v is not None}
     out.update(section=r.section, score=r.score, pinned=pinned)
-    if r.section == "hidden":
+    if r.section == "hidden" and r.item.folded_into:
+        out["hidden_by"] = _clip("Same as " + (into_title or "a card in your Inbox"), 120)
+        out["folded_into"] = r.item.folded_into
+    elif r.section == "hidden":
         out["hidden_by"] = _hidden_by(cd)
     if cd["lane"] == "tasks":
         out["item_version"] = task_version(c, cd)
@@ -920,7 +982,8 @@ def page(c: Any, built: Built, section: str, cursor: str | None, limit: int, lan
     items: list[dict[str, Any]] = []
     budget = PAGE_BYTES
     for cd, r in shown:
-        item = _public(c, cd, r, built.pins.get(cd["item_ref"], False))
+        into = built.by_ref.get(r.item.folded_into) if r.item.folded_into else None
+        item = _public(c, cd, r, built.pins.get(cd["item_ref"], False), str((into or {}).get("title") or ""))
         budget -= len(json.dumps(item, default=str))
         if budget < 0 and items:
             break
@@ -1113,6 +1176,7 @@ def get_inbox(
         check = still_asked(store, auth, who, me)
         clear = auto_clear(store, auth, who, me, built)
         apply(built, inbox_cache.rank(store, me, rules["rules"], asked, engine, check=check, on_verdict=clear))
+        fold(store, auth, who, me, built, engine)
         with store.read_transaction() as c:
             shown = page(c, built, section, cursor, size, lane)
     # Guard S1 (fail-closed): taint once per distinct shown non-shared mailbox (own personal OR delegated personal).
@@ -1191,6 +1255,7 @@ def _count_cache_key(
         inbox_cache.digest(rules) if rules.strip() else "",
         has_engine,
         inbox_cache.CACHE.version if has_engine else 0,
+        inbox_folds.CACHE.version if has_engine else 0,
         tuple(sorted(modes.items())),
         mail_sig,
         COUNT_SHOWN,
@@ -1202,7 +1267,7 @@ def _count_cache_key(
     **api_v2(
         "Inbox",
         "getInboxCount",
-        "How many items each section of your Inbox holds, at most 99 each (`capped`: more, or a lane read only in part)",
+        "How many items each section of your Inbox holds, at most 99 each (`capped`: more than 99 in the main list, or more may wait)",
         answers.InboxCount,
     ),
 )
@@ -1233,6 +1298,7 @@ def get_inbox_count(request: Request, deps: Injected) -> dict[str, Any]:
         if engine is not None:
             versions = {ref: str(cd.get("item_version") or "") for ref, cd in built.by_ref.items()}
             apply(built, inbox_cache.rank_cached(me, rules, versions, engine))
+            _fold(built, inbox_folds.cached(me, versions))
         answer: dict[str, Any] = {**counts(built), "mail_status": built.mail_status}
         if key is not None:
             with _COUNT_LOCK:

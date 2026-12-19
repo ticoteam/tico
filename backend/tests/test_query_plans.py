@@ -763,8 +763,11 @@ class TestAddressed:
     sqlite_stat1 says. TIDY's stale stats (messages analysed when small) once put messages first: a scan of every message a call,
     which grew to minutes and queued every other request behind it (v0.5.56, Nov 3)."""
 
+    @pytest.mark.parametrize("people_only", [False, True], ids=["all", "people"])
     @pytest.mark.parametrize("stats", [ADDRESSED_STALE, RECIPIENT_STALE], ids=["stale", "recipient-index"])
-    def test_addressed_reads_the_persons_deliveries_first_even_with_stale_stats(self, initialized, tmp_path, stats):
+    def test_addressed_reads_the_persons_deliveries_first_even_with_stale_stats(
+        self, initialized, tmp_path, stats, people_only
+    ):
         path = tmp_path / "hub.sqlite"
         copy_of(initialized, path)
         c = sqlite3.connect(path)
@@ -778,7 +781,7 @@ class TestAddressed:
         seen = []
         c.set_trace_callback(seen.append)
         try:
-            assert inbox_threads.task_mentions(c, "human:ana") == []
+            assert inbox_threads.task_mentions(c, "human:ana", people_only=people_only) == []
         finally:
             c.set_trace_callback(None)
         [sql] = [s for s in seen if "FROM message_deliveries d" in s]
@@ -1110,3 +1113,35 @@ class TestDecideSpend:
             "SEARCH events USING COVERING INDEX events_judge_call_cost (actor=? AND action=? AND created_at>?)",
             "SEARCH events USING COVERING INDEX events_spend_cost (action=? AND created_at>?)",
         ], found
+
+
+# A large company's audit_log statistics on Dec 18 2026, with what ANALYZE gives the actor index.
+AUDIT_STATS = [
+    ("audit_log", "audit_log_at", "1211120 1"),
+    ("audit_log", "audit_log_object", "1211120 2 1"),
+    ("audit_log", "audit_log_actor", "1211120 170000 1"),
+    ("audit_log", "sqlite_autoindex_audit_log_1", "1211120 1"),
+]
+
+
+class TestAuditPage:
+    """A person's audit page seeks their own rows: a scan and sort of the whole log took 37 s."""
+
+    @pytest.fixture(params=[None, AUDIT_STATS], ids=["no-stats", "large-stats"])
+    def c(self, booted, tmp_path, request):
+        with closing(sqlite3.connect(copy_of(booted, tmp_path / "hub.sqlite"))) as conn:
+            conn.execute("ANALYZE sqlite_schema")
+            conn.execute("DELETE FROM sqlite_stat1")
+            if request.param:
+                conn.executemany("INSERT INTO sqlite_stat1(tbl,idx,stat) VALUES(?,?,?)", request.param)
+            conn.commit()
+        with closing(sqlite3.connect(tmp_path / "hub.sqlite")) as conn:
+            conn.row_factory = sqlite3.Row
+            yield conn
+
+    def test_a_persons_audit_page_seeks_their_own_rows(self, c):
+        from backend import audit_log
+
+        found = retention_plans(c, lambda: audit_log.rows(c, actor="human:ana", who=Identity("human:ana", "human")))
+        page = [plan for sql, plan in found.items() if sql.startswith("SELECT * FROM audit_log")]
+        assert len(page) == 1 and page[0].startswith("SEARCH audit_log USING INDEX audit_log_actor (actor=?)"), found

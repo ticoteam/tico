@@ -52,6 +52,36 @@ def test_a_reply_stays_in_the_thread_quotes_its_target_and_wakes_the_bot_it_answ
     assert shown["reply_to"]["id"] == draft["id"] and shown["reply_to"]["author_name"]
 
 
+def test_a_reply_to_ticos_own_post_quotes_it_as_tico_never_its_stored_id(api):
+    """Replies to Tico's posts once quoted it as "Keeper", the id Tico is stored under
+    (hubdb_core.TICO_ACTOR) read as an agent's slug. Tico's post and the quote of it both carry the name "Tico"."""
+    thread = new_thread(api)
+    ticos = bot_post(api, H.TICO_ACTOR, thread["id"], "Tico Mentions: please take a look")
+    reply = say(api, thread["id"], "On it", in_reply_to=ticos["id"])
+    shown = {m["id"]: m for m in timeline(api, thread["id"], "ben-test")["messages"]}
+    assert shown[ticos["id"]]["sender_name"] == "Tico"
+    assert shown[reply["id"]]["reply_to"]["author"] == "keeper"
+    assert shown[reply["id"]]["reply_to"]["author_name"] == "Tico"
+
+
+def test_a_slack_apps_or_unlinked_teammates_post_is_named_by_its_slack_name_never_tico(api):
+    """A Slack app's or unlinked Slack teammate's post is stored under Tico's id with the name Slack showed in
+    `refs.slack` (slack_threads._write): it and a reply's quote of it carry that name, else "Slack"; never "Tico"."""
+    thread = new_thread(api)
+    posts = {
+        "GitHub": {"app": "B01", "name": "GitHub"},
+        "Dana Slack": {"name": "Dana Slack"},
+        "Slack": {"app": True},
+    }
+    for want, slack in posts.items():
+        refs = {"slack": {"channel": "C01", "ts": f"1.{len(want)}", "team": "T01", **slack}}
+        carried = bot_post(api, H.TICO_ACTOR, thread["id"], f"*{want}*: build passed", refs=refs)
+        reply = say(api, thread["id"], "Thanks", in_reply_to=carried["id"])
+        shown = {m["id"]: m for m in timeline(api, thread["id"], "ben-test")["messages"]}
+        assert shown[carried["id"]]["sender_name"] == want
+        assert shown[reply["id"]]["reply_to"]["author_name"] == want
+
+
 def test_a_bot_is_not_woken_by_a_reply_to_its_own_message(api):
     thread = new_thread(api)
     first = bot_post(api, "bot:ops", thread["id"], "Step one done")

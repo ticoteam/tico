@@ -221,10 +221,14 @@ def test_the_dry_run_names_the_person_routing_would_pick(app):
 
 
 def test_availability_ends_at_read_and_working_hours_decide(app):
+    sunday = datetime(2030, 1, 6, 12, 0, tzinfo=timezone.utc)
     with _db(app) as c:
         ben = routing.person_row(c, "ben")
+        assert routing.effective(c, ben, sunday) == "on"  # no saved zone: on, never sent away on a guess
+        c.execute("UPDATE humans SET time_zone='UTC' WHERE id='ben'")
+        ben = routing.person_row(c, "ben")
         assert routing.effective(c, ben, START) == "on"
-        assert routing.effective(c, ben, datetime(2030, 1, 6, 12, 0, tzinfo=timezone.utc)) == "async"  # a Sunday
+        assert routing.effective(c, ben, sunday) == "async"
         shown = routing.set_availability(c, "human:ben", "ben", "off", "2030-01-07T11:00:00Z", START)
         assert shown["availability"] == "off" and shown["from"] == "set"
         ben = routing.person_row(c, "ben")

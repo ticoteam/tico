@@ -579,7 +579,7 @@ def reply_quotes(c: Any, v: Any, items: Any) -> dict[Any, Any]:
         and m.get("conversation_id") in open_to
         and T.message_readable(c, v, m, thread_checked=True)
     }
-    from .names import lookup  # pyright: ignore[reportUnknownVariableType]
+    from .names import lookup, slack_sender  # pyright: ignore[reportUnknownVariableType]
 
     names = lookup(c, {known.name(m.get("sender_id") or "", m["conversation_id"]) for m in shown.values()} - {""})
     out: dict[Any, Any] = {}
@@ -597,7 +597,7 @@ def reply_quotes(c: Any, v: Any, items: Any) -> dict[Any, Any]:
         out[item_id] = {
             "id": m["id"],
             "author": author,
-            "author_name": names.get(author, ""),
+            "author_name": slack_sender(m.get("sender_id"), m.get("refs")) or names.get(author, ""),
             "excerpt": T.reply_excerpt(m.get("body")),
         }
     return out

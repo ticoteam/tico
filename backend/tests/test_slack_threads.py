@@ -540,6 +540,26 @@ def test_send_anyway_carries_a_held_slack_message_in_as_its_person(world):
     assert carried["sender_id"] == "human:ana" and carried["body"] == "The favorite color is teal"
 
 
+def test_send_anyway_keeps_an_app_posts_slack_name(world):
+    """A held app post released with Send anyway is named as it would have been live (names.slack_sender)."""
+    from backend import org_rule_check as OR
+
+    activate_marketing(world)
+    rule_world(world)
+    alert = {
+        **chan_event(ts(1), "The favorite color is teal", user="B0ALERTS"),
+        "author": "bot",
+        "author_name": "alerts",
+    }
+    assert world.bridge.receive(alert) == "held"
+    hold = one(world, "SELECT id, nonce FROM org_rule_holds")
+    with world.hub.transaction() as c:
+        OR.send(c, OWNER, hold["id"], hold["nonce"], auth=Auth(world.hub))
+    carried = one(world, "SELECT m.sender_id, m.refs FROM messages m JOIN slack_message_links l ON l.message_id = m.id")
+    slack = json.loads(carried["refs"])["slack"]
+    assert carried["sender_id"] == H.TICO_ACTOR and slack["name"] == "alerts" and slack["app"] == "B0ALERTS"
+
+
 # ----------------------------------------------------------------------------- P1-1: revoked access stops sends
 def test_a_narrowed_thread_stops_the_next_send_before_the_slack_check_runs_again(world):
     link_id = activate_marketing(world)

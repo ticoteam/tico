@@ -114,7 +114,7 @@ Track **reach** owns: `reach_settings.book TEXT` (null = inherit; 'anyone' | 'ne
   `freebusy` for that calendar and returns busy blocks (`busy_only` True). Out-of-office events → kind `away`.
 - `event(c, as_mailbox, calendar_id, event_id) -> dict` (one occurrence).
 - `calendar_list(c, as_mailbox) -> list[{id, name, primary, access_role, time_zone}]`.
-- `time_zone(c, as_mailbox) -> str | None` (settings/timezone).
+- `time_zone(c, as_mailbox) -> str | None` (settings/timezone; only the calendar watcher's zone fill asks it).
 - `freebusy(c, as_mailbox, calendar_ids, start_utc, end_utc) -> dict[calendar_id, list[(start,end)]]`.
 - `insert(c, as_mailbox, calendar_id, body, *, send_updates='all') -> dict`, `patch(c, as_mailbox, calendar_id,
   event_id, body, *, send_updates='all') -> dict`, `delete(c, as_mailbox, calendar_id, event_id, *,
@@ -184,8 +184,10 @@ All under `/api/v2/calendar`. Callers: people, owner, bots. Reads use `store.rea
   Read and write on the mailbox and the company allows calendar changes.
 - `PATCH /events/{occurrence_id}` body fields + `scope` + `expected_sequence`; `DELETE /events/{occurrence_id}?scope=`.
 - `POST /events/{occurrence_id}/response` body `{response}`.
-- `GET /settings` / `PUT /settings` (the caller's own time_zone, work_starts, work_ends, work_days; time_zone from
-  Google when connected and unset).
+- `GET /settings` / `PUT /settings` (the caller's own time_zone, work_starts, work_ends, work_days). Reads never ask
+  Google: an unsaved zone reads `UTC` with `time_zone_set: false`. The app saves its device's zone with
+  `{time_zone, only_if_unset: true}` (the person's own session only; never replaces a saved zone), and the calendar
+  watcher fills it from Google's settings for a connected person who has none.
 - `POST /shared` body `{name, time_zone}` (owner/admin), `PUT /shared/{id}/access` body `{grantee, level|null}`.
 - `POST /absences` body `{human?: id, starts_on, ends_on, note}` (self, or owner/admin for anyone).
 - Live: a new `calendar` topic in backend/events.py TOPICS; every Tico calendar write publishes `{calendar_id,

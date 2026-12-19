@@ -121,6 +121,18 @@ def test_a_task_the_server_filed_reads_new_task_without_from(api):
     assert raw == {'kind': 'notice', 'sender_id': 'keeper', 'body': 'New task from keeper: Health: Watchers'}
 
 
+def test_tico_is_named_tico_under_either_stored_id(api):
+    """Tico is stored as `keeper` (`bot:keeper` on older rows) and has no roster row: every answer names it "Tico"."""
+    from backend import names
+
+    with api.app.state.store.read() as c:
+        assert names.lookup(c, {'keeper', 'bot:keeper'}) == {'keeper': 'Tico', 'bot:keeper': 'Tico'}
+        out = names.annotate(c, {'messages': [{'sender_id': 'keeper'}, {'sender_id': 'bot:keeper', 'actor': 'keeper'}]})
+    assert [m['sender_name'] for m in out['messages']] == ['Tico', 'Tico']
+    assert out['messages'][1]['actor_name'] == 'Tico'
+    assert out['actors'] == {'bot:keeper': 'Tico', 'keeper': 'Tico'}
+
+
 def test_a_handlers_kept_answer_is_named_on_the_wire_and_never_changed(api):
     """names.encoder names a sync handler's dict as it is encoded, on copies: an answer the handler keeps and answers
     again (a cache) is never written to, so a later reader never sees an earlier reader's names. An answer holding a

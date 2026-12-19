@@ -621,6 +621,28 @@ def test_routine_bot_progress_on_task_thread_stays_out_of_inbox_unless_mentioned
     assert bot_root in lane(api, "ana-test")[0]
 
 
+def test_a_persons_at_on_a_task_is_never_crowded_out_by_bots_newer_ats(api, monkeypatch):
+    """The open @s on task threads are read of the TASK_MENTIONS roots with the newest: bots' newer @s once filled them
+    and a person's older @ on an open task reached neither the Inbox nor the threads sidebar."""
+    import functools
+
+    setup_attempt(api, "finance")
+    with api.app.state.store.transaction() as c:
+        person_task = H.task_create(c, "human:ben", "Merge the fix", "Details.", "human:ben", lint=False)
+        person_root = person_task["conversation_id"]
+        threads.post(c, "human:ben", person_root, "@ana this must be merged too")
+        bot_task = H.task_create(c, "human:ben", "Build pricing", "Details.", "bot:finance", lint=False)
+        bot_root = bot_task["conversation_id"]
+        threads.post(c, "bot:finance", bot_root, "@ana ready for your approval.")
+        threads.mark_all_read(c, ana_viewer(api), person_root)  # read, still open: only the open @ keeps it
+    monkeypatch.setattr(IT, "TASK_MENTIONS", 1)
+    monkeypatch.setattr(IT, "task_mentions", functools.partial(IT.task_mentions, limit=1))
+    listed, partial = lane(api, "ana-test")
+    assert bot_root in listed and partial is True
+    assert person_root in listed, "a person's @ is never crowded out by bots' newer ones"
+    assert person_root in sidebar_attention(api), "nor out of the sidebar's first group"
+
+
 def test_slack_mentions_channel_marked_done_does_not_reopen_on_unrelated_messages(api):
     """Opening a mentions-mode Slack channel without replying keeps an unanswered @mention in Inbox; marking it Done
     clears handled mentions (surviving inbox_marks.collect across later unrelated chatter), and a new @mention brings
@@ -667,6 +689,69 @@ def test_slack_mentions_channel_marked_done_does_not_reopen_on_unrelated_message
     with api.app.state.store.transaction() as c:
         threads.post(c, "human:ben", ch, "@ana hotfix needs your eyes")
     assert ch in lane(api, "ana-test")[0]
+
+
+def test_slack_mentions_channel_card_is_the_mention_and_later_chatter_never_moves_it(api):
+    """A mentions-mode Slack channel's card is the @ of the person: its line, sender, time and version are that
+    message's, and it opens on it (`focus_message_id`). The channel's later chatter, a reply quoting the @ included,
+    changes none of them, so a Done taken on the card as first seen still lands (no 409) and holds; a new @ brings the
+    card back, now on the new message."""
+    from backend import inbox_marks
+
+    now = H.now()
+    with api.app.state.store.transaction() as c:
+        ch = threads.create(c, "human:ana", audience="company", title="#developer")["id"]
+        c.execute(
+            "INSERT INTO slack_thread_links(id,thread_id,channel_ref,channel_id,channel_name,state,linked_by,"
+            "created_at,updated_at) VALUES ('lnk-dev',?,'#developer','C000888888','developer','active','human:ana',?,?)",
+            (ch, now, now),
+        )
+        c.execute(
+            "INSERT OR REPLACE INTO thread_followers(id,thread_id,actor,following,notify,reason,created_at,updated_at) "
+            "VALUES ('fl-dev',?,?,1,'live','manual',?,?)",
+            (ch, "human:ana", now, now),
+        )
+        asked = threads.post(c, "human:ben", ch, "@ana quick check on declined-card alerts")
+        asked_at = c.execute("SELECT created_at FROM messages WHERE id=?", (asked["id"],)).fetchone()[0]
+
+    first = lane(api, "ana-test")[0][ch]
+    assert first["focus_message_id"] == asked["id"]
+    assert first["line"].startswith("@ana quick check")
+    assert first["created_at"] == asked_at
+
+    with api.app.state.store.transaction() as c:
+        threads.post(c, "human:cara", ch, "Upsells tickets are folded into one now")
+        threads.post(c, "human:ben", ch, "Probably a good idea", in_reply_to=asked["id"])
+        inbox_marks.collect(c, "human:ana")
+    later = lane(api, "ana-test")[0][ch]
+    assert {k: later[k] for k in ("item_version", "created_at", "line", "sender", "focus_message_id")} == {
+        k: first[k] for k in ("item_version", "created_at", "line", "sender", "focus_message_id")
+    }
+
+    put(
+        api,
+        "inbox/marks",
+        {"item_ref": f"thread:{ch}", "state": "done", "expected_version": first["item_version"]},
+        token="ana-test",
+    )
+    with api.app.state.store.transaction() as c:
+        threads.post(c, "human:cara", ch, "Deploy finished")
+        inbox_marks.collect(c, "human:ana")
+    assert ch not in lane(api, "ana-test")[0]
+
+    with api.app.state.store.transaction() as c:
+        again = threads.post(c, "human:ben", ch, "@ana one more: the hotfix")
+    back = lane(api, "ana-test")[0][ch]
+    assert back["focus_message_id"] == again["id"]
+    assert int(back["item_version"]) > int(first["item_version"])
+
+
+def test_an_at_on_a_native_thread_opens_on_that_message(api):
+    """Any @'d thread card names the @ it was raised for, so opening it lands there, not at the bottom."""
+    root = members_thread(api, title="Pricing")
+    asked = say(api, root, "@ana can you approve the price?")
+    say(api, root, "I also updated the sheet.")
+    assert lane(api, "ana-test")[0][root]["focus_message_id"] == asked["id"]
 
 
 def test_threads_older_than_45_days_stay_out_of_inbox_unless_pinned_snoozed_or_active_in_subthread(api):

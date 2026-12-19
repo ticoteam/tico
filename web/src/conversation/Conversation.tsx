@@ -26,7 +26,8 @@ import { isDoneLine } from './taskDots';
 import { Face, LiveRow, Message, ReplyLine, whoOf } from './Message';
 import { jumpTo, onJump } from './Outline';
 import { ChatPlace } from './Rich';
-import { agentWords, quoteFrom, quoteOf, Replying } from './Quote';
+import { unnamedWords } from '@/lib/actors';
+import { quoteFrom, quoteOf, Replying } from './Quote';
 import { SessionLine, type Session } from './Session';
 import { installConversationLive, isDmChanged, markRead, postableQuery, rootOf, rowsOf, sendMessage, timelineQuery, useUnsent, waitsKey, withUnsent, type TaskSend } from './queries';
 import { useReplying, type Answering, type ShownIn } from './replying';
@@ -575,7 +576,7 @@ export function Conversation({ id, variant, title, actor, session, visibility, t
       onDrop,
     };
   const nameOf = (a: Aim | null, known: string | undefined) =>
-    !a?.who ? '' : a.who === myId ? 'You' : (a.replyTo?.sender_name ?? known ?? (a.who.startsWith('bot:') ? agentWords(a.who) : 'Someone'));
+    !a?.who ? '' : a.who === myId ? 'You' : (a.replyTo?.sender_name ?? known ?? unnamedWords(a.who, 'Someone'));
   const commentAt = useActorIdentity(commentAim?.who || undefined);
   const changesAt = useActorIdentity(changes?.who || undefined);
   // ×: the draft is a plain comment until it is sent, whatever it was aimed at (never back to the default)
