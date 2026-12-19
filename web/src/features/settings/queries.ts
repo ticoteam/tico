@@ -1,5 +1,7 @@
 import { infiniteQueryOptions, queryOptions } from '@tanstack/react-query';
 import { ApiError, api, operation, type OperationAnswer } from '@/api/client';
+import { reasonIn } from '@/actions';
+import { refused } from '@/actions/run';
 import type {
   BotTaskChoice,
   CloudSupportView,
@@ -147,15 +149,25 @@ export const removePerson = (pid: string) =>
     send: (idempotencyKey) => operation('POST /api/v2/humans/{pid}', { path: { pid }, body: { left: true } }, { idempotencyKey }),
   });
 
-/** Add a person, then send the invite when this server can mail one (the old app's two calls). */
-export async function addPerson(email: string, name: string): Promise<{ person: string }> {
+/** What Add person did: the person is always on the roster; `invite` says whether their invite went out, and `why`
+    is the server's reason when it did not. */
+export interface Added {
+  person: string;
+  invite: 'sent' | 'failed';
+  why?: string;
+}
+
+/** Add a person, then send the invite (the old app's two calls). A failed invite does not undo the add: it comes back
+    as `invite: 'failed'`, and the invite can be sent again from their row. */
+export async function addPerson(email: string, name: string): Promise<Added> {
   const added = await api.post<{ person: string }>('/api/v2/access/humans', { email, name });
   try {
     await api.post(`/api/v2/access/humans/${enc(added.person)}/invite`, {});
-  } catch {
-    // The person is on the roster; the invite can be sent again from their row.
+    return { person: added.person, invite: 'sent' };
+  } catch (e) {
+    const why = reasonIn(refused(e));
+    return { person: added.person, invite: 'failed', ...(why && { why }) };
   }
-  return added;
 }
 
 export const sendInvite = (pid: string) => api.post(`/api/v2/access/humans/${enc(pid)}/invite`, {});

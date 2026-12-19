@@ -240,7 +240,7 @@ export const invite = defineAction({
   input: z.strictObject({ email: z.string().check(z.minLength(3), z.maxLength(320), z.regex(/^[^\s@]+@[^\s@]+$/), z.describe('an email address')), name: z.optional(z.string().check(z.maxLength(120))) }),
   // Inviting a member is Tico's too, as on Team (people.invite): setup is an agent's work.
   run: (_ctx, { email, name }) => addPerson(email, name ?? ''),
-  did: ({ email }) => `Invited ${email}`,
+  did: ({ email }, out) => (out?.invite === 'failed' ? `Added ${email}; the invite was not sent` : `Invited ${email}`),
   target: (_input, out) => (out ? { kind: 'person', id: out.person } : setting('people')),
 });
 

@@ -875,6 +875,34 @@ describe('Settings › People: joining, left and adds @s1073', () => {
     await waitFor(() => expect(sent).toContainEqual({ url: '/api/v2/access/humans/p3', method: 'POST', body: { left: false } }));
   });
 
+  it('says the invite was not sent when the person is added but the invite fails', async () => {
+    serveFull((url, method) =>
+      url === '/api/v2/access/humans' && method === 'POST'
+        ? ok({ person: 'p9' })
+        : url === '/api/v2/access/humans/p9/invite'
+          ? { status: 422, body: { error: { code: 'invite_failed', detail: "Tico's sign-in service couldn't be reached, so the invite wasn't sent." } } }
+          : undefined,
+    );
+    show(<AddPersonButton />, '/settings/people');
+    fireEvent.click(await screen.findByRole('button', { name: 'Add person' }));
+    const dlg = await screen.findByRole('dialog', { name: 'Add a person' });
+    fireEvent.change(within(dlg).getByRole('textbox', { name: 'Email' }), { target: { value: 'dee@example.test' } });
+    fireEvent.click(within(dlg).getByRole('button', { name: 'Invite' }));
+    const told = screen.getByRole('region', { name: 'Notifications' });
+    await waitFor(() => expect(told.textContent).toContain("Added, but the invite was not sent: Tico's sign-in service couldn't be reached"));
+    expect(told.textContent).not.toContain('Invite sent');
+  });
+
+  it('offers Send invite on the row of an added person who may sign in', async () => {
+    const added = { id: 'p4', name: 'Dee New', email: 'dee@example.test', left: false, owner: false, role: 'member', sign_in: true, can_sign_in: true };
+    const view = { ...FULL, people: [...FULL.people, added] };
+    queryClient.setQueryData(accessQuery.queryKey, view);
+    serve((url) => (url === '/api/v2/access' ? ok(view) : undefined));
+    show(<People open="p4" />, '/settings/people');
+    fireEvent.click(await screen.findByRole('button', { name: 'Send invite' }));
+    await waitFor(() => expect(sent).toContainEqual({ url: '/api/v2/access/humans/p4/invite', method: 'POST', body: {} }));
+  });
+
   const NOTHING = { person: { id: 'p2', name: 'Ben Sample' }, plans: [], bots: [], reports: [], to: null, tasks: 0, asks: 0, message_bot: null, groups: [] };
   const bot = (slug: string, name: string) => ({ id: `id-${slug}`, slug, name });
 

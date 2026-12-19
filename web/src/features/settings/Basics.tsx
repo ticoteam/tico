@@ -238,12 +238,17 @@ function EmailDialog({ p, onClose }: { p: AccessPerson; onClose: () => void }) {
   );
 }
 
-function PersonOpen({ p, mayEdit, youOwn, ownerName }: { p: AccessPerson; mayEdit: boolean; youOwn: boolean; ownerName: string }) {
+/** `canMail`: this server mails invites (`invite_email`); `invited`: one was sent before (`invites`). */
+function PersonOpen(props: { p: AccessPerson; mayEdit: boolean; youOwn: boolean; ownerName: string; canMail: boolean; invited: boolean }) {
+  const { p, mayEdit, youOwn, ownerName, canMail, invited } = props;
   const [confirm, setConfirm] = useState(false);
   const [handing, setHanding] = useState<'owner' | 'email' | null>(null);
   // Only the owner sees these: hand the company over, or change their own sign-in address.
   const mayHand = youOwn && !p.owner && !!p.email && (p.can_sign_in ?? p.sign_in);
   const myEmail = youOwn && p.owner;
+  // `sign_in` is whether sign-in is allowed (on by default), not whether they have signed in: anyone who may sign in can
+  // be sent an invite, when this server mails them.
+  const mayInvite = mayEdit && !p.owner && canMail && (p.can_sign_in ?? p.sign_in);
   return (
     <>
       <Facts label={p.name}>
@@ -271,9 +276,9 @@ function PersonOpen({ p, mayEdit, youOwn, ownerName }: { p: AccessPerson; mayEdi
       </Facts>
       {((mayEdit && !p.owner) || mayHand || myEmail) && (
         <Foot open>
-          {mayEdit && !p.owner && !p.sign_in && (
+          {mayInvite && (
             <Verb onClick={() => void act('settings.resendInvite', { person: p.id }).then((ok) => ok && toast({ text: 'Invite sent', kind: 'done' }))}>
-              Send invite again
+              {invited ? 'Send invite again' : 'Send invite'}
             </Verb>
           )}
           {mayHand && <Verb onClick={() => setHanding('owner')}>Make owner</Verb>}
@@ -413,7 +418,14 @@ export function People({ open }: { open?: string }) {
             return open === p.id ? (
               <div key={p.id} className="open">
                 {row}
-                <PersonOpen p={p} mayEdit={mayEdit} youOwn={v.you === 'owner'} ownerName={owner?.name ?? 'yourself'} />
+                <PersonOpen
+                  p={p}
+                  mayEdit={mayEdit}
+                  youOwn={v.you === 'owner'}
+                  ownerName={owner?.name ?? 'yourself'}
+                  canMail={!!v.invite_email}
+                  invited={!!v.invites[p.id]}
+                />
               </div>
             ) : (
               row
