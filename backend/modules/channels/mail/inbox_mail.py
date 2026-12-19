@@ -285,33 +285,50 @@ def own_senders(c, who):
     """{address: "you" | "company"}: the sender addresses whose mail the Inbox puts in Hidden for `who`.
 
     - "you": the person's own addresses: their account email (their sign-in's and their `humans` row's), every
-      personal mailbox linked to them, and the Gmail account they connected (Connect Google).
-    - "company": a mailbox the company itself runs and connected to Tico (kind 'shared': a shared or agent inbox such as
-      legal@), never the address of a person on the team, so a teammate writing from their own work address stays.
+      personal mailbox linked to them, the Gmail account they connected (Connect Google), and the mailbox their
+      message bot reads for them.
+    - "company": an active mailbox the company itself runs and connected to Tico (kind 'shared': a shared or agent
+      inbox such as legal@), unless it stands for a person (another's message bot mailbox or Connect Google, or
+      another person's account email), so a teammate writing from their own address stays.
     Only the records: no domain match."""
+    from backend.modules.channels.mail import mailbox_access
+
     if who.role not in ("owner", "human"):
         return {}
     me = H.actor_id(who.actor)
-    out = {}
     try:
         people = {
             str(row["id"]): _key(row["email"])
             for row in c.execute("SELECT id, email FROM humans WHERE email IS NOT NULL AND email<>''")
         }
-        teammates = {email for pid, email in people.items() if pid != me}
-        for row in c.execute("SELECT address FROM mailboxes WHERE kind='shared'"):
-            if _key(row["address"]) not in teammates:
-                out[_key(row["address"])] = OWN_SENDER_COMPANY
         mine = {people.get(me, ""), _key(getattr(who, "email", ""))}
         mine |= {
             _key(row["address"])
             for row in c.execute("SELECT address FROM mailboxes WHERE kind='personal' AND person_id=?", (me,))
         }
-        mine |= {
-            _key(row["mailbox"]) for row in c.execute("SELECT mailbox FROM google_connects WHERE person_id=?", (me,))
+        connected = {
+            _key(row["mailbox"]): str(row["person_id"])
+            for row in c.execute("SELECT person_id, mailbox FROM google_connects")
         }
+        shared = [
+            _key(row["address"])
+            for row in c.execute("SELECT address FROM mailboxes WHERE kind='shared' AND status='active'")
+        ]
+        # Who each address that stands for a person belongs to: a message bot's mailbox is often a shared row.
+        standing = mailbox_access.person_mailboxes(c) if shared else []
     except sqlite3.OperationalError:
         return {}  # a database without the tables yet
+    mine |= {address for address, pid in connected.items() if pid == me}
+    out = {}
+    if shared:
+        owners = {email: pid for pid, email in people.items() if email} | connected
+        owners |= {_key(box["address"]): str(box["person_id"]) for box in standing}
+        for address in shared:
+            owner = owners.get(address)
+            if owner == me:
+                mine.add(address)
+            elif owner is None:
+                out[address] = OWN_SENDER_COMPANY
     for address in mine:
         if address and "@" in address:
             out[address] = OWN_SENDER_YOU

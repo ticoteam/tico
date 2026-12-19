@@ -575,3 +575,30 @@ def test_mail_from_the_person_or_a_company_inbox_is_hidden_and_never_asked_about
 
     put(api, "inbox/marks", {"item_ref": "mail:box-ben:t-legal", "pinned": True}, token="ben-test")
     assert "t-legal" in {i["thread_id"] for i in mail_items(api)["items"]}, "a pin keeps it in the main list"
+
+
+def test_a_message_bots_mailbox_is_its_persons_own_never_a_company_inbox(api):
+    """A message bot's mailbox at an address that is not its person's account email is a shared row
+    (mailbox_access.kind_for), yet it stands for that person: their own ("you") in their Inbox, and never hidden in a
+    teammate's as a company inbox. A stopped shared mailbox is no longer connected: its mail stays."""
+    from backend.modules.channels.mail import mailbox_access
+    from backend.tests.helpers.mail_api import seed_org
+    from backend.tests.helpers.mail_targets import declare
+
+    seed_org(api)
+    declare(api, "ana@acme.team")
+    with api.app.state.store.transaction() as c:
+        mailbox_access.message_bot_changed(c, {"id": "ana", "email": "ana@acme.example"}, None, "", "inbox")
+        assert c.execute("SELECT kind FROM mailboxes WHERE address='ana@acme.team'").fetchone()[0] == "shared"
+    mailbox(api, "legal@acme.example", kind="shared", mid="box-legal")
+    mailbox(api, "old@acme.example", kind="shared", mid="box-old")
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE mailboxes SET status='stopped' WHERE id='box-old'")
+    who = api.app.state.store.settings.test_identities
+    with api.app.state.store.read() as c:
+        assert M.own_senders(c, who["ben-test"]) == {"ben@acme.example": "you", "legal@acme.example": "company"}
+        assert M.own_senders(c, who["ana-test"]) == {
+            "ana@acme.example": "you",
+            "ana@acme.team": "you",
+            "legal@acme.example": "company",
+        }
