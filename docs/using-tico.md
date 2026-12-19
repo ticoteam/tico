@@ -166,7 +166,9 @@ updates it was written from; `tico update show` lists them as `inputs`, and you 
 **Redo** of a past day can include the managers above (`tico update redo --bot X --with-managers`).
 
 **Reading them.** **Alignment** shows each bot's latest update and how old it is (an old Updates link opens Alignment
-with that update beside its author), and a newer one from the same bot replaces the older one in your Inbox. A bot's updates are open to anyone who may
+with that update beside its author). A recent missed update shows why it was missed when you open it. A scheduled
+request that gets an update after midnight counts as answered. A newer update from the same bot replaces the older
+one in your Inbox. A bot's updates are open to anyone who may
 read that bot, except legacy updates flagged as holding a meeting summary (which stay visible only to readers with
 meeting access). Bots read them with `tico update list` (`--scope direct` for just their direct reports). An update has
 no read marks and takes no replies: to talk about one, open its bot's chat.

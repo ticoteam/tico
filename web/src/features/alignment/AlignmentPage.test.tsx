@@ -69,7 +69,7 @@ const TREE = {
   unaligned: {},
   proposals: [],
 };
-const U1 = { id: 'u1', bot: 'ops', kind: 'daily', created_at: '2026-12-02T09:00:00Z', headline: 'Invoices sent', body: 'Invoices sent\n\nAll twelve went out.', archived: false, slides: { done: 'Twelve invoices', focus: 'Reminders', blockers: '' } };
+const U1 = { id: 'u1', bot: 'ops', kind: 'daily', day: '2026-12-02', created_at: '2026-12-02T09:00:00Z', headline: 'Invoices sent', body: 'Invoices sent\n\nAll twelve went out.', archived: false, slides: { done: 'Twelve invoices', focus: 'Reminders', blockers: '' } };
 const U0 = { id: 'u0', bot: 'ops', kind: 'daily', created_at: '2026-12-01T09:00:00Z', headline: 'Ledger checked', body: 'Ledger checked', archived: true };
 let needs: unknown[] = [];
 let planPages: unknown[] = [];
@@ -79,6 +79,7 @@ let tree = structuredClone(TREE);
 let every = 168;
 /** The updates as the server holds them now: an archive sent is what the next read gives back. */
 let held: Record<string, typeof U1> = {};
+let missed: { bot: string; day: string; reason: string }[] = [];
 
 function serve() {
   vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
@@ -105,7 +106,7 @@ function serve() {
             : path === '/updates' && u.searchParams.get('bot')
             ? ok({ updates: [held.u1, U0] })
             : path === '/updates'
-              ? ok({ updates: [held.u1].filter((x) => !x!.archived), next_before: null, cadence: { ops: { every_hours: every, may_edit: true } } })
+              ? ok({ updates: [held.u1].filter((x) => !x!.archived), next_before: null, missed, cadence: { ops: { every_hours: every, may_edit: true } } })
               : path === '/updates/u1'
                 ? ok({ update: held.u1 })
                 : { status: 404, body: {} };
@@ -137,6 +138,7 @@ beforeAll(() => {
   Element.prototype.scrollIntoView ??= () => {};
 });
 beforeEach(() => {
+  missed = [];
   queryClient.clear();
   posts.length = 0;
   asked.length = 0;
@@ -353,6 +355,30 @@ describe('Alignment', () => {
     expect(within(panel).getByRole('button', { name: 'Get update' })).toBeTruthy();
     fireEvent.click(await within(panel).findByRole('button', { name: /Ledger checked/ }));
     await waitFor(() => expect(router.state.location.search).toEqual({ open: 'u0' }));
+  });
+
+  it('shows the reason a recent update was missed in the chart and its pop-up', async () => {
+    held = { u1: { ...U1, archived: true } };
+    missed = [{ bot: 'ops', day: '2026-12-03', reason: 'it was still onboarding' }];
+    await show();
+    const cell = await within(await waitFor(() => row('Ops'))).findByRole('button', { name: 'Missed update from Ops: it was still onboarding' });
+    expect(cell.querySelector('.al-peek')?.textContent).toContain('it was still onboarding');
+    // On a phone there is no hover, so the reason sits in the cell itself, outside the hover peek.
+    const why = within(cell).getByText('it was still onboarding', { selector: '.al-miss-why' });
+    expect(why.closest('[aria-hidden]')).toBeNull();
+    fireEvent.click(cell);
+    const panel = await screen.findByRole('dialog', { name: 'Updates' });
+    expect(within(panel).getByText(/it was still onboarding/)).toBeTruthy();
+  });
+
+  it('shows the latest update after an older miss', async () => {
+    missed = [{ bot: 'ops', day: '2026-12-01', reason: 'it was still onboarding' }];
+    await show();
+    const cell = await within(await waitFor(() => row('Ops'))).findByRole('button', { name: /Latest update from Ops/ });
+    expect(cell.querySelector('.al-peek')?.textContent).toContain('Invoices sent');
+    fireEvent.click(cell);
+    const panel = await screen.findByRole('dialog', { name: 'Invoices sent' });
+    expect(within(panel).queryByText(/it was still onboarding/)).toBeNull();
   });
 
   it('says Overdue in place of the date once the cadence has passed, with no dot; never while updates are off', async () => {
