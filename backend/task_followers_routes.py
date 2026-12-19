@@ -267,3 +267,46 @@ def task_comment_delete(request: Request, tid: str, mid: str, body: M.Empty, dep
         }
 
     return mutate(request, body, work, check=lambda c: _own_comment(auth, c, who, tid, mid, allow_deleted=True))
+
+
+@router.post(
+    "/api/v2/tasks/{tid}/comments/{mid}/withdraw",
+    **api_v2(
+        "Tasks",
+        "withdrawTaskComment",
+        "Take back the @s of a message you wrote on a task, once answered elsewhere: it stays, waits on no one, and "
+        "leaves every Inbox it was in",
+        CommentResult,
+    ),
+)
+def task_comment_withdraw(request: Request, tid: str, mid: str, body: M.Empty, deps: Injected):
+    """The author takes back what a message of theirs on the task asked of people (threads.withdraw_mentions). Any
+    message they wrote there that names someone, a comment or a run's reply alike: its words stay as they are."""
+    from . import threads
+
+    auth = deps.auth
+    visual_view = _services(request).visual_view
+    who = request.state.identity
+
+    def own(c):
+        row = auth.task(c, who, auth.resolve_task(c, who, tid))
+        msg = H.comment_on(c, row, mid)
+        if not msg or msg.get("deleted_at"):
+            raise Problem("not_found", "No such comment on this task", 404)
+        privacy.require_message(c, who, msg)
+        if who.via:
+            raise Problem("forbidden", "Only a message's author withdraws it, signed in as themselves", 403)
+        if msg["sender_id"] != who.actor:
+            raise Problem("forbidden", "Only the person or bot who wrote a message can withdraw it", 403)
+        return row
+
+    def work(c):
+        row = own(c)
+        msg = threads.withdraw_mentions(c, threads.viewer(auth, who), mid)
+        return {
+            "comment": visual_view(c, who, [msg])[0],
+            "comments": visual_view(c, who, H.task_comments(c, row["id"], actor=privacy.actor(who))),
+            "woke": False,
+        }
+
+    return deps.mutate(request, body, work, check=own)

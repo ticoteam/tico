@@ -79,6 +79,7 @@ def test_the_request_operation_id_is_sent(monkeypatch):
         (["task", "restore", "T1"], "tico_task_restore"),
         (["task", "run", "T1"], "tico_task_run"),
         (["task", "comment-delete", "T1", "C1"], "tico_task_comment_delete"),
+        (["task", "comment-withdraw", "T1", "C1"], "tico_task_comment_withdraw"),
         (["task", "comment-edit", "T1", "C1", "fixed", "--ok", "OK1"], "tico_task_comment_edit"),
         (["task", "done", "T1", "-m", "shipped"], "tico_task_done"),
         (["task", "snooze", "T1", "-m", "later"], "tico_task_snooze"),

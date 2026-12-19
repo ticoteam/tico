@@ -258,6 +258,10 @@ SCHEMAS.update(
                 "body": "n",
                 "created_at": "s",
                 "edited_at": "n",
+                "withdrawn_at": {
+                    "type": ["string", "null"],
+                    "description": "When its author took back its @s; it stays in the thread and waits on no one",
+                },
                 "revision": "i",
                 "refs": "o",
                 "deleted": "b",

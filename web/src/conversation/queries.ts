@@ -434,6 +434,20 @@ export async function undoApproval(messageId: string): Promise<void> {
   if (r.task?.id) void queryClient.invalidateQueries({ queryKey: keys.tasks.detail(r.task.id) });
 }
 
+/** Take back the @s of a message of yours, once answered elsewhere (backend/thread_edits.py withdraw_mentions): it
+    stays, marked withdrawn, and leaves every Inbox it was in. Every view of its thread shows it at once; the stream
+    tells everyone else. */
+export async function withdrawMentions(m: Pick<ChatMessage, 'id'>): Promise<void> {
+  const r = await operation('POST /api/v2/messages/{message_id}/withdraw', { path: { message_id: m.id } }, { idempotencyKey: newId() });
+  const at = r.withdrawn_at ?? new Date().toISOString();
+  // A sub-thread's message shows in its root's timeline too: every timeline holding the row gets the mark.
+  for (const [key, d] of queryClient.getQueriesData<Timeline>({ queryKey: ['thread'] })) {
+    if (key[2] !== 'timeline' || !d?.pages.some((page) => page.messages.some((x) => x.id === m.id))) continue;
+    const pages = d.pages.map((page) => (page.messages.some((x) => x.id === m.id) ? { ...page, messages: page.messages.map((x) => (x.id === m.id ? { ...x, withdrawn_at: at } : x)) } : page));
+    queryClient.setQueryData<Timeline>(key, { ...d, pages });
+  }
+}
+
 const withRows = (d: Timeline | undefined, fn: (rows: ChatMessage[]) => ChatMessage[]): Timeline | undefined => {
   if (!d?.pages.length) return d;
   const first = d.pages[0] as TimelinePage;

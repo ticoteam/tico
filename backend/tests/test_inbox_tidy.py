@@ -192,3 +192,94 @@ def test_a_pinned_thread_stays_when_its_task_finishes(api):
     with api.app.state.store.transaction() as c:
         E.move(c, task["id"], E.DONE, "human:ben", "Shipped")
     assert root in lane(api), "a pin keeps it"
+
+
+def _walked(monkeypatch):
+    """The roots the Inbox's walk reads (thread_rail._walk) from here on; a listed root not among them came in through
+    the open @s on task threads (`extra`)."""
+    walked = []
+    real_walk = IT.R._walk
+    monkeypatch.setattr(
+        IT.R, "_walk", lambda *a, **k: (walked.append(it["row"]["id"]) or it for it in real_walk(*a, **k))
+    )
+    return walked
+
+
+def _all_read(api, root):
+    from backend.auth import Identity
+
+    with api.app.state.store.transaction() as c:
+        v = threads.viewer(api.app.state.auth, Identity("human:ana", "owner", "ana@acme.example"))
+        threads.mark_all_read(c, v, root)
+
+
+def test_an_open_at_made_before_the_task_finished_leaves_by_the_walk_and_by_the_task_at_route(api, monkeypatch):
+    """Two @s of Ana by a person while the tasks were open, neither answered: one in a task's own thread, which a later
+    word there (not an @ of Ana) brings back into the walk, and one in a task's sub-thread with everything read, which
+    only the open-@ route raises. Once the tasks finish, both leave, and the count agrees."""
+    with api.app.state.store.transaction() as c:
+        walk_task = H.task_create(c, "human:ben", "Budget review", "Details.", "human:ben", lint=False)
+        extra_task = H.task_create(c, "human:ben", "Lease review", "Details.", "human:ben", lint=False)
+    walk_root, extra_root = walk_task["conversation_id"], extra_task["conversation_id"]
+    say(api, walk_root, "@ana can you check the total?", actor="human:cara")
+    first = say(api, extra_root, "Draft is up.", actor="human:ben")
+    with api.app.state.store.transaction() as c:
+        sub = threads.sub_thread(c, "human:ben", first["id"])["id"]
+    say(api, sub, "@ana can you approve?", actor="human:ben")
+    _all_read(api, extra_root)
+    walked = _walked(monkeypatch)
+    listed = lane(api)
+    assert {walk_root, extra_root} <= listed
+    assert extra_root not in walked, "the sub-thread's @ came in through the open-@ route"
+
+    with api.app.state.store.transaction() as c:
+        for tid in (walk_task["id"], extra_task["id"]):
+            E.move(c, tid, E.DONE, "human:ben", "Shipped")
+    say(api, walk_root, "Thanks all.", actor="human:ben")  # a word after it finished: the walk reads the root again
+    walked.clear()
+    listed = lane(api)
+    assert walk_root in walked, "the walk read it"
+    assert walk_root not in listed and extra_root not in listed
+    assert get(api, "inbox/count", token="ana-test")["lanes"]["threads"] == len(listed)
+
+
+def test_on_the_task_at_route_a_persons_at_after_it_finished_stays_and_an_agents_leaves(api, monkeypatch):
+    setup_attempt(api, "finance")
+    with api.app.state.store.transaction() as c:
+        by_person = H.task_create(c, "human:ben", "Lease review", "Details.", "human:ben", lint=False)
+        by_bot = H.task_create(c, "human:ben", "Budget review", "Details.", "human:ben", lint=False)
+    roots = {}
+    for task, who in ((by_person, "human:ben"), (by_bot, "bot:finance")):
+        root = task["conversation_id"]
+        first = say(api, root, "Draft is up.", actor="human:ben")
+        with api.app.state.store.transaction() as c:
+            roots[who] = (root, threads.sub_thread(c, "human:ben", first["id"])["id"])
+            E.move(c, task["id"], E.DONE, "human:ben", "Shipped")
+    for who, (root, sub) in roots.items():
+        say(api, sub, "@ana one more thing here.", actor=who)
+        _all_read(api, root)
+    walked = _walked(monkeypatch)
+
+    listed = lane(api)
+    assert roots["human:ben"][0] in listed and roots["human:ben"][0] not in walked
+    assert roots["bot:finance"][0] not in listed
+    assert get(api, "inbox/count", token="ana-test")["lanes"]["threads"] == len(listed)
+
+
+def test_a_persons_at_after_the_task_finished_keeps_only_its_own_root(api):
+    """Two roots about one task (its room, and an older chat filed against it): a person's @ of Ana in one after the
+    task finished keeps that one; an agent's @ in the other does not ride along."""
+    setup_attempt(api, "finance")
+    with api.app.state.store.transaction() as c:
+        task = H.task_create(c, "human:ben", "Budget review", "Details.", "human:ben", lint=False)
+    room = task["conversation_id"]
+    older = members_thread(api, members=("human:ana", "human:ben"), title="Budget chat")
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE conversations SET task_id=? WHERE id=?", (task["id"], older))
+        E.move(c, task["id"], E.DONE, "human:ben", "Shipped")
+    say(api, room, "@ana one more thing on the budget.", actor="human:ben")
+    say(api, older, "@ana the total needs your check.", actor="bot:finance")
+
+    listed = lane(api)
+    assert room in listed and older not in listed
+    assert get(api, "inbox/count", token="ana-test")["lanes"]["threads"] == len(listed)

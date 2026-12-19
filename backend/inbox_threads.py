@@ -579,6 +579,17 @@ def _person_at_since_finished(c, me, finished_roots, on_tasks):
     return out
 
 
+def _finished_roots(c, me, rows, on_tasks, pinned):
+    """The ids of `rows` ({root id: its row}) on a Done or closed task that leave the Inbox: every one but those where a
+    person @'d `me` after the task finished (`_person_at_since_finished`) or that `me` pinned. Each root on its own: two
+    roots of one task (its room and an older chat about it) are kept or dropped apart."""
+    finished = _finished_tasks(c, [row.get("task_id") for row in rows.values() if row])
+    if not finished:
+        return set()
+    roots = {rid: row["task_id"] for rid, row in rows.items() if row and row.get("task_id") in finished}
+    return roots.keys() - _person_at_since_finished(c, me, roots, on_tasks) - pinned
+
+
 def _utc(ts):
     """A stored moment as an aware UTC datetime (one written without a zone is UTC), or None."""
     at = H.parse_ts(ts) if ts else None
@@ -757,13 +768,9 @@ def items(c, auth, who, marked=None, pinned=frozenset(), source_modes=None, done
         batch = list(itertools.islice(walk, R.CATCH_UP_BATCH))
         if not batch:
             break
-        finished = _finished_tasks(c, [it["row"].get("task_id") for it in batch])
-        if finished:
-            # A finished task's thread leaves the Inbox, unless a person @'d the reader there after it finished or the
-            # reader pinned it.
-            roots = {it["row"]["id"]: it["row"]["task_id"] for it in batch if it["row"].get("task_id") in finished}
-            kept = _person_at_since_finished(c, str(who.actor), roots, on_tasks) | (roots.keys() & pinned)
-            finished = finished - {roots[rid] for rid in kept}
+        # A finished task's thread leaves the Inbox, unless a person @'d the reader there after it finished or the
+        # reader pinned it: decided a root at a time, so one root of a task kept never keeps its others.
+        finished = _finished_roots(c, str(who.actor), {it["row"]["id"]: it["row"] for it in batch}, on_tasks, pinned)
         sourced = _source_roots(c, [it["row"]["id"] for it in batch])
         # A mentions-mode channel's card is its newest @ of the person: its version is that message's, so the channel's
         # later chatter neither ends a snooze nor makes the card look changed (`mention_versions`).
@@ -781,7 +788,7 @@ def items(c, auth, who, marked=None, pinned=frozenset(), source_modes=None, done
         for it in batch:
             rid = it["row"]["id"]
             if (
-                it["row"].get("task_id") in finished
+                rid in finished
                 or rid not in sourced
                 or rid in pinned
                 or rid not in dones
@@ -801,7 +808,7 @@ def items(c, auth, who, marked=None, pinned=frozenset(), source_modes=None, done
         for it in batch:
             scanned = int(it["scanned"])
             rid = it["row"]["id"]
-            if it["row"].get("task_id") in finished:
+            if rid in finished:
                 continue
             it["mention"] = bool(it["mention"]) or rid in on_tasks
             section = marked(rid, str(int(it["activity"] or 0)), it["mention"]) if marked else None
@@ -903,18 +910,14 @@ def items(c, auth, who, marked=None, pinned=frozenset(), source_modes=None, done
     walked = found + snoozed
     roots = {it["row"]["id"] for it in walked}
     rows = R._rows_by_id(c, sorted(set(on_tasks) - roots))
-    finished_extra = _finished_tasks(c, [row.get("task_id") for row in rows.values()])
-    if finished_extra:
-        finished_roots = {rid: row["task_id"] for rid, row in rows.items() if row.get("task_id") in finished_extra}
-        kept = _person_at_since_finished(c, str(who.actor), finished_roots, on_tasks) | (finished_roots.keys() & pinned)
-        finished_extra = finished_extra - {finished_roots[rid] for rid in kept}
+    finished_extra = _finished_roots(c, str(who.actor), rows, on_tasks, pinned)
     open_rows = {
         rid: T.thread_row(c, row)
         for rid, row in rows.items()
         if row.get("parent_id") is None
         and not row.get("archived_at")
         and not row.get("closed_at")
-        and row.get("task_id") not in finished_extra
+        and rid not in finished_extra
     }
     activity = versions(c, list(open_rows))
     extra_sections = {

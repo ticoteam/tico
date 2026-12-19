@@ -481,6 +481,11 @@ def test_the_declared_answers_match_the_live_ones(api):
     comment = "/api/v2/tasks/" + task["id"] + "/comments/" + said["comment"]["id"]
     call("editTaskComment", "post", comment, json={"text": "looks good to me"})
     call("deleteTaskComment", "post", comment + "/delete", json={})
+    for op, path in (("withdrawTaskComment", "/api/v2/tasks/{tid}/comments/{mid}/withdraw"), ("withdrawMessage", "")):
+        asked = call("commentOnTask", "post", "/api/v2/tasks/" + task["id"] + "/comments", json={"text": "@ben look?"})
+        mid = asked["comment"]["id"]
+        url = path.format(tid=task["id"], mid=mid) if path else "/api/v2/messages/" + mid + "/withdraw"
+        call(op, "post", url, json={})
     call("listUpdates", "get", "/api/v2/updates")
     call("getAssistant", "get", "/api/v2/assistant")
     call("sendAssistantMessage", "post", "/api/v2/assistant/messages", json={"text": "what's waiting on me"})

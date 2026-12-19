@@ -775,3 +775,30 @@ describe('A new API token from a card (backend/route_policy.py person_tap)', () 
     expect(JSON.stringify(queryClient.getQueryCache().getAll().map((q) => q.state.data))).not.toContain(TOKEN);
   });
 });
+
+describe('Withdraw @ on a message of yours', () => {
+  const rowOf = async (text: RegExp) => (await screen.findByText(text)).closest<HTMLElement>('.msg')!;
+
+  it('takes back its @s: the message stays, marked Withdrawn, and offers it no more', async () => {
+    const asked = msg(1, ME, 'Can you check the copy @ana?');
+    serve((url, method) => (method === 'POST' && url.includes('/withdraw') ? { status: 200, body: { ...asked, withdrawn_at: at(2) } } : undefined));
+    show([asked]);
+    fireEvent.click(within(await rowOf(/Can you check the copy/)).getByRole('button', { name: 'Withdraw @' }));
+    expect(await within(await rowOf(/Can you check the copy/)).findByText('Withdrawn')).toBeTruthy();
+    expect(calls.some((c) => c.method === 'POST' && c.url.endsWith('/api/v2/messages/m1/withdraw'))).toBe(true);
+    expect(within(await rowOf(/Can you check the copy/)).queryByRole('button', { name: 'Withdraw @' })).toBeNull();
+  });
+
+  it('is offered only on your own message that @s someone', async () => {
+    serve();
+    show([msg(1, ME, 'Ship it Friday'), msg(2, ANA, 'Ready @me?')]);
+    expect(within(await rowOf(/Ship it Friday/)).queryByRole('button', { name: 'Withdraw @' })).toBeNull();
+    expect(within(await rowOf(/Ready/)).queryByRole('button', { name: 'Withdraw @' })).toBeNull();
+  });
+
+  it("shows someone else's withdrawn message quietly, words and all", async () => {
+    serve();
+    show([msg(1, ANA, 'Is the deploy done @me?', { withdrawn_at: at(3) })]);
+    expect(await within(await rowOf(/Is the deploy done/)).findByText('Withdrawn')).toBeTruthy();
+  });
+});

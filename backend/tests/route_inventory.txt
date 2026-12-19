@@ -450,6 +450,7 @@ POST /api/v2/meetings/{rid}/items/{iid}/link
 POST /api/v2/meetings/{rid}/items/{iid}/push
 POST /api/v2/meetings/{rid}/tasks
 POST /api/v2/messages
+POST /api/v2/messages/{message_id}/withdraw
 POST /api/v2/messages/{mid}/ack
 POST /api/v2/messages/{mid}/redact
 POST /api/v2/model-subscriptions
@@ -645,6 +646,7 @@ POST /api/v2/tasks/{tid}/comments
 POST /api/v2/tasks/{tid}/comments/{mid}
 POST /api/v2/tasks/{tid}/comments/{mid}/delete
 POST /api/v2/tasks/{tid}/comments/{mid}/moderate
+POST /api/v2/tasks/{tid}/comments/{mid}/withdraw
 POST /api/v2/tasks/{tid}/delete
 POST /api/v2/tasks/{tid}/done
 POST /api/v2/tasks/{tid}/files

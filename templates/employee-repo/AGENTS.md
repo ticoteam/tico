@@ -65,6 +65,8 @@ a side topic under one message. `tico thread list` shows them, `tico thread show
 - A question about a task goes on the task, in a comment that @mentions the person, never in a thread. A DM is for
   what only the two of you need.
 - To reach someone, @mention them. A mention reaches them on any kind of note, even a quiet one, and makes them a follower.
+- When an @ you wrote has been answered elsewhere (a reply on the pull request, say), withdraw it:
+  `tico task comment-withdraw <id> <comment-id>`.
 - Follow a task you care about with `tico task follow <id>`, and run `tico task unfollow <id>` when you are done with it.
 - Use `tico task comment <id> "..." --defer never` for a quiet note that should wake nobody. Only the people and bots you
   @mention reach it.

@@ -186,7 +186,8 @@
           "source_message_id": null,
           "superseded_at": null,
           "thread_id": "<id1>",
-          "wait_s": null
+          "wait_s": null,
+          "withdrawn_at": null
         },
         "message_seq": 1,
         "revision": 0,
@@ -341,7 +342,8 @@
           "source_message_id": null,
           "superseded_at": null,
           "thread_id": "<conversation>",
-          "wait_s": null
+          "wait_s": null,
+          "withdrawn_at": null
         },
         "message_seq": 3,
         "revision": 0,
@@ -411,7 +413,8 @@
           "source_message_id": null,
           "superseded_at": null,
           "thread_id": "<conversation>",
-          "wait_s": null
+          "wait_s": null,
+          "withdrawn_at": null
         },
         "message_seq": 4,
         "revision": 0,
@@ -481,7 +484,8 @@
           "source_message_id": null,
           "superseded_at": null,
           "thread_id": "<conversation>",
-          "wait_s": null
+          "wait_s": null,
+          "withdrawn_at": null
         },
         "message_seq": 5,
         "revision": 0,
@@ -607,7 +611,8 @@
           "source_message_id": null,
           "superseded_at": null,
           "thread_id": "<id9>",
-          "wait_s": null
+          "wait_s": null,
+          "withdrawn_at": null
         },
         "message_seq": 6,
         "revision": 0,
@@ -861,7 +866,8 @@
           "source_message_id": null,
           "superseded_at": null,
           "thread_id": "<id13>",
-          "wait_s": null
+          "wait_s": null,
+          "withdrawn_at": null
         },
         "message_seq": 7,
         "revision": 0,
@@ -918,7 +924,8 @@
           "source_message_id": null,
           "superseded_at": null,
           "thread_id": "<conversation>",
-          "wait_s": null
+          "wait_s": null,
+          "withdrawn_at": null
         },
         "message_seq": 8,
         "revision": 0,
@@ -1003,7 +1010,8 @@
           "source_message_id": null,
           "superseded_at": null,
           "thread_id": "<conversation>",
-          "wait_s": null
+          "wait_s": null,
+          "withdrawn_at": null
         },
         "message_seq": 9,
         "revision": 0,
@@ -1394,7 +1402,8 @@
           "source_message_id": null,
           "superseded_at": null,
           "thread_id": "<conversation>",
-          "wait_s": null
+          "wait_s": null,
+          "withdrawn_at": null
         },
         "message_seq": 10,
         "revision": 0,

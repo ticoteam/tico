@@ -1295,6 +1295,7 @@ from .thread_edits import (
     _audited as _audited,
     edit_message as edit_message,
     delete_message as delete_message,
+    withdraw_mentions as withdraw_mentions,
     apply_revision as apply_revision,
 )
 from .thread_views import (
