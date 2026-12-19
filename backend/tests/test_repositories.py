@@ -7,7 +7,7 @@ import uuid
 import pytest
 
 from backend import github_app, hubdb as H, repositories as R
-from backend.tests.helpers.github_app import api, gh, auth, connect, runner_token, turn_token, put_extras  # noqa: F401
+from backend.tests.helpers.github_app import api, gh, auth, connect, runner_token, turn_token  # noqa: F401
 from backend import bot_settings as BS
 from backend.tests.helpers.repositories import catalog, put
 
@@ -141,7 +141,7 @@ def test_read_grant_still_reads_when_the_bot_repo_is_unreachable(api, gh):
     assert 'tico bot repo-create cpo' in refused.json()['error']['detail']
 
 
-def test_modes_mixed_scopes_alias_and_default(api, gh):
+def test_modes_mixed_scopes_and_default(api, gh):
     catalog(api, gh)
     runner_token(api, 'cpo')
     for name in ('product', 'docs'):
@@ -177,13 +177,6 @@ def test_modes_mixed_scopes_alias_and_default(api, gh):
             'chosen': [{'full_name': 'Acme/docs', 'access': 'read'}, {'full_name': 'Acme/product', 'access': 'write'}],
         },
     )
-    assert api.get('/api/v2/bots/cpo/github-repos', headers=auth()).json()['repositories'] == ['Acme/product']
-    assert put_extras(api, 'cpo', ['legacy']).status_code == 200
-    assert api.get('/api/v2/bots/cpo/repositories', headers=auth()).json()['chosen'] == [
-        {'full_name': 'Acme/docs', 'access': 'read'},
-        {'full_name': 'Acme/legacy', 'access': 'write'},
-        {'full_name': 'Acme/product', 'access': 'write'},
-    ]
     put(api, 'bots/cpo/repositories', {'mode': 'own'})
     assert turn_token(api).json()['repositories'] == ['Acme/emp-cpo']
     put(api, 'repositories/settings', {'new_bot_default': 'all'})
@@ -286,24 +279,6 @@ def test_all_excludes_bot_repositories_but_explicit_chosen_keeps_them(api, gh):
     assert api.get('/api/v2/runners/me/repositories', headers=auth('runner-test')).json()['repositories'] == []
     put(api, 'bots/cpo/repositories', {'mode': 'chosen', 'chosen': [{'full_name': 'Acme/bot-sales'}]})
     assert 'Acme/bot-sales' in turn_token(api).json()['repositories']
-
-
-def test_member_manager_cannot_retick_team_repos_or_choose_bot_instructions(api, gh):
-    catalog(api, gh)
-    put(api, 'bots/cpo/repositories', {'mode': 'chosen', 'chosen': []})
-    with api.app_state.store.transaction() as c:
-        person = api.app_state.store.settings.test_identities['person-test'].actor.split(':', 1)[1]
-        c.execute("UPDATE bot_config SET owner_id=? WHERE bot='cpo'", (person,))
-    assert api.get('/api/v2/bots/cpo/github-repos', headers=auth('person-test')).status_code == 200
-    refused = put_extras(api, 'cpo', ['docs'], 'person-test')
-    assert refused.status_code == 422 and 'tick it' in refused.text
-    put(api, 'repositories/Acme/docs', {'enabled': True})
-    assert put_extras(api, 'cpo', ['docs'], 'person-test').status_code == 200
-    put(api, 'repositories/Acme/bot-sales', {'enabled': True})
-    assert put_extras(api, 'cpo', ['bot-sales'], 'person-test').status_code == 403
-    with api.app_state.store.read() as c:
-        assert c.execute("SELECT enabled FROM repositories WHERE full_name='Acme/docs'").fetchone()[0] == 1
-        assert c.execute("SELECT enabled FROM repositories WHERE full_name='Acme/product'").fetchone()[0] == 0
 
 
 def test_built_in_repository_grants_are_owner_only_and_hidden_bots_stay_hidden(api, gh):

@@ -1161,7 +1161,6 @@ async def task_attach(request: Request, tid: str, deps: Injected):
     return result
 
 
-@router.get("/api/meetings/sources")
 @router.get(
     "/api/v2/meetings/sources",
     **api_v2(
@@ -1279,7 +1278,6 @@ def versions(request: Request, rid: str, deps: Injected):
 
 
 @router.post("/api/notes")
-@router.post("/api/send")
 @api_routing.guarded(body_limit=PERSON_ATTACHMENT_UPLOAD)
 async def note(request: Request, deps: Injected):
     store, auth, blobs = deps.store, deps.auth, _services(request).blobs
@@ -1288,8 +1286,6 @@ async def note(request: Request, deps: Injected):
 
     def work(c):
         meta = new_note(c, request.state.identity, body, uploads)
-        if request.url.path == "/api/send":
-            return deliver(c, auth, request.state.identity, meta["id"], Send(bot_id=body.bot_id), [])
         return view(c, request.state.identity, meta["id"], auth=auth)
 
     return await asyncio.to_thread(_write, request, body, uploads, work)

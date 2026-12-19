@@ -200,7 +200,6 @@ def test_every_setup_route_records_its_refusals(api):
     plain_reads = {
         "GET /api/v2/github/app",
         "GET /api/v2/github/product-repos/preview",
-        "GET /api/v2/bots/{bot}/github-repos",
         "GET /api/v2/model-subscriptions",
         "GET /api/v2/computer-subscriptions",
         "PUT /api/v2/computer-subscriptions",  # retired; tells the caller where to write

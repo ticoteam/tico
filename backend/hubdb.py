@@ -1078,10 +1078,11 @@ _TASK_ROW_READS = ("SELECT * FROM tasks WHERE id=?", TASK_SQL)
 
 
 # ----------------------------------------------------------------------------- the task calls
-# Done, move, close, reassign, asks, answers and snooze (backend/task_calls.py, through backend/hubdb_task_calls.py),
-# under the names every caller uses: H.task_move(...). Imported last, where they always were.
-from .hubdb_task_calls import (
-    _task_calls as _task_calls,
+# Done, move, close, reassign, asks, answers and snooze (backend/task_calls.py), under the names every caller uses:
+# H.task_move(...), each task_calls' own object. task_calls imports nothing from hubdb at load. Imported last, where they
+# always were.
+from . import task_calls as _task_calls
+from .task_calls import (
     attempt as attempt,
     task_answer as task_answer,
     task_answer_undo as task_answer_undo,
@@ -1102,9 +1103,12 @@ from .hubdb_task_calls import (
     task_view as task_view,
     task_waits as task_waits,
     task_withdraw_ask as task_withdraw_ask,
-    TASK_NEXT as TASK_NEXT,
-    TASK_DONE as TASK_DONE,
-    TASK_CLOSED as TASK_CLOSED,
-    TASK_REOPEN as TASK_REOPEN,
-    task_can_work as task_can_work,
 )
+
+TASK_NEXT, TASK_DONE, TASK_CLOSED, TASK_REOPEN = (
+    _task_calls.NEXT,
+    _task_calls.DONE,
+    _task_calls.CLOSED,
+    _task_calls.REOPEN,
+)
+task_can_work = _task_calls.can_work
