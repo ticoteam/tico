@@ -463,6 +463,7 @@ KEEP = frozenset(
         "bot_tool_guides",
         "learned_entries",
         "improve_items",  # Improve's proposals and what a person decided: words and ids, they reach nothing
+        "improve_briefs",  # the weekly briefs the Loop Agent asked and how they ended: words and ids
         "assistant_shares",  # who a person lets view their Assistant chat: a choice, it sends nothing
         "assistant_share_settings",
         "assistant_ok_settings",  # whether a person lets their Assistant give OKs for them: a choice

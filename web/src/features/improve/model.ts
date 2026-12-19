@@ -73,6 +73,7 @@ const WORDS: Record<ImproveItem['object'], string> = {
   doc: 'Doc',
   setting: 'Setting',
   consider: 'Consider',
+  task: 'Task',
 };
 const OPS: Record<ImproveItem['op'], string> = { add: 'Add', update: 'Change', retire: 'Retire' };
 

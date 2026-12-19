@@ -12,51 +12,10 @@ from backend.stage_rules_api import ON_A_STAGE
 from backend.store import H
 from backend.tests.helpers import engine as X
 from backend.tests.helpers.api import get, post, restrict, runner
+from backend.tests.helpers.improve import LOOP, consider, decide, propose, run_step, scope_task, setup, task
 from backend.tests.helpers.org_rules import as_bot, org
 
-LOOP = "loop-test"
 MIGRATION = "backend.migrations.20261206003339_improve_cutover"
-
-
-def setup(api):
-    org(api)
-    with api.app.state.store.transaction() as c:
-        X.bot(c, H.LOOP_AGENT)
-        X.bot(c, "botops")
-        X.pipeline(c, "sales", "Sales", stages=({"name": "Qualify"},))
-        X.pipeline(c, "hr", "People", stages=({"name": "Review"},))
-        c.execute("UPDATE pipelines SET private=1 WHERE id='hr'")
-        c.execute("UPDATE stages SET owner='bot:ops' WHERE id='sales-qualify'")
-    as_bot(api, H.LOOP_AGENT, LOOP)
-
-
-def task(api, title, pipeline=None, private=False, meeting=None):
-    with api.app.state.store.transaction() as c:
-        made = H.task_create(c, "human:ana", title, "", "bot:ops", pipeline=pipeline, private=private, lint=False)
-        if meeting:
-            c.execute("UPDATE tasks SET live_meeting_id=? WHERE id=?", (meeting, made["id"]))
-        return made["id"]
-
-
-def run_step(api):
-    store = api.app.state.store
-    now = H.now()
-    ctx = {"store": store, "auth": api.app.state.auth, "now": now, "window_start": H.shift(now, days=-1), "cap": 0}
-    with store.read() as c:
-        return step.run(c, ctx)
-
-
-def scope_task(api, kind, ident=""):
-    with api.app.state.store.read() as c:
-        return improve.filed(c)[f"{kind}:{ident}"]["task_id"]
-
-
-def propose(api, task_id, items, token=LOOP, expected=200):
-    return post(api, "improve", {"task_id": task_id, "items": items}, token=token, expected=expected)["items"]
-
-
-def decide(api, item_id, do, token="ana-test", expected=200):
-    return post(api, f"improve/items/{item_id}", {"do": do}, token=token, expected=expected)
 
 
 def test_the_migration_drops_the_learning_tables_and_adds_improve_once(api):
@@ -203,9 +162,10 @@ def test_every_object_accepts_through_its_own_path_undoes_and_dismisses_for_good
     stage_item = propose(api, sales, [rule])[0]["id"]
 
     with api.app.state.store.read() as c:
-        native = c.execute("SELECT native_id FROM improve_items WHERE id=?", (rule_item,)).fetchone()[0]
-        # The rule suggestion is written natively when proposed, so Rules shows it as well.
-        assert c.execute("SELECT status FROM org_rules WHERE id=?", (native,)).fetchone()[0] == "suggested"
+        # A rule waits in the pool only: nothing is on Rules until it is accepted.
+        assert c.execute("SELECT native_id FROM improve_items WHERE id=?", (rule_item,)).fetchone()[0] is None
+        assert c.execute("SELECT COUNT(*) FROM org_rules WHERE text LIKE 'Cite the source%'").fetchone()[0] == 0
+        assert c.execute("SELECT COUNT(*) FROM stage_rules WHERE name='No long snoozes'").fetchone()[0] == 0
     graph = get(api, "improve")
     assert graph["pending"] == 6
     nodes = {f"{n['kind']}:{n['id']}": n for n in graph["nodes"]}
@@ -216,7 +176,9 @@ def test_every_object_accepts_through_its_own_path_undoes_and_dismisses_for_good
     for item in (*(m["id"] for m in made), stage_item):
         assert decide(api, item, "accept")["item"]["status"] == "applied"
     with api.app.state.store.read() as c:
+        native = c.execute("SELECT native_id FROM improve_items WHERE id=?", (rule_item,)).fetchone()[0]
         assert c.execute("SELECT status FROM org_rules WHERE id=?", (native,)).fetchone()[0] == "active"
+        assert c.execute("SELECT status FROM stage_rules WHERE name='No long snoozes'").fetchone()[0] == "active"
         assert c.execute("SELECT body FROM docs WHERE id=?", (doc,)).fetchone()[0] == "New words."
         ops_task = c.execute("SELECT owner_id FROM tasks WHERE title='Hire a closer'").fetchone()[0]
         assert ops_task == "bot:botops"
@@ -308,16 +270,6 @@ def run_at(api, window_start):
     ctx = {"store": store, "auth": api.app.state.auth, "now": H.now(), "window_start": window_start, "cap": 0}
     with store.read() as c:
         return step.run(c, ctx)
-
-
-def consider(title, refs=()):
-    return {
-        "object": "consider",
-        "op": "add",
-        "title": title,
-        "source_refs": [f"task:{r}" for r in refs],
-        "change": {"kind": "add_bot", "detail": "More hands."},
-    }
 
 
 def stage_rule(c, rule_id, pipeline="sales", target="", created_at=None):
@@ -514,6 +466,12 @@ def test_only_a_person_as_themselves_decides(api):
     run_step(api)
     item = propose(api, scope_task(api, "company"), [consider("Hire a closer")])[0]["id"]
     path = f"/api/v2/improve/items/{item}"
+    # An external agent's token is not the person themselves, and accept is never the route's: only a brief's OK.
+    api.app.state.auth.settings.test_identities["ana-agent"] = Identity(
+        "human:ana", "owner", "ana@acme.example", agent_token=True
+    )
+    decide(api, item, "dismiss", token="ana-agent", expected=403)
+    post(api, f"improve/items/{item}", {"do": "accept"}, expected=409)
     assert route_policy.assistant_verdict("POST", path, {}) == "person"
     assert route_policy.agent_ops_person_only("POST", path)
     assert route_policy.support_allowed("full", "POST", path)[0] is False
@@ -547,7 +505,8 @@ def test_undo_of_a_consider_refuses_once_its_task_changed(api):
 
 
 def test_a_rule_suggestion_decided_on_rules_settles_its_item(api):
-    """S10: accepting or skipping the suggestion on the Rules pages settles the Improve item; Undo then says so."""
+    """S10: a rule suggestion written on Rules when it was proposed, before the pool, still settles its Improve item
+    when it is accepted or skipped on the Rules pages; Undo then says so."""
     setup(api)
     task(api, "Company follow-up")
     task(api, "Deal stuck", pipeline="sales")
@@ -576,12 +535,21 @@ def test_a_rule_suggestion_decided_on_rules_settles_its_item(api):
             }
         ],
     )[0]["id"]
-    with api.app.state.store.read() as c:
-        rule_id, stage_id = (
-            c.execute("SELECT native_id FROM improve_items WHERE id=?", (i,)).fetchone()[0]
-            for i in (org_item, stage_item)
+    from backend import stage_rules
+
+    with api.app.state.store.transaction() as c:
+        rule_id, now = "r-legacy", H.now()
+        c.execute(
+            "INSERT INTO org_rules(id, kind, text, who, with_scope, where_terms, if_broken, status, suggested_by, "
+            "version, created_at, updated_at) VALUES(?, 'internal', 'Cite every number.', '{\"everyone\":true}', "
+            "'{}', '[]', 'warn', 'suggested', 'bot:loop-agent', 1, ?, ?)",
+            (rule_id, now, now),
         )
-        version = c.execute("SELECT version FROM org_rules WHERE id=?", (rule_id,)).fetchone()[0]
+        change = improve._get(c, stage_item)["change"]
+        stage_id = stage_rules.add(c, "bot:loop-agent", improve._stage_fields(change) | {"pipeline_id": "sales"})["id"]
+        for item, native in ((org_item, rule_id), (stage_item, stage_id)):
+            c.execute("UPDATE improve_items SET native_id=? WHERE id=?", (native, item))
+        version = 1
     post(api, f"rules/{rule_id}/accept", {"version": version, "who": {"everyone": True}})
     post(api, f"stage-rules/{stage_id}/skip", {})
     with api.app.state.store.read() as c:

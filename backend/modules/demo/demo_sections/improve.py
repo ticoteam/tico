@@ -1,15 +1,17 @@
-"""Improve (backend/improve.py): what the Loop Agent proposed this week on the company's chart, a few waiting and one a
-person already accepted.
+"""Improve (backend/improve.py): what the Loop Agent proposed this week into the pool, and the brief a person
+approved.
 
 The items are written by the same function the Loop Agent's proposals go through (`improve._insert`, after each
 target is read as `_native_propose` reads it), sourced to the demo's shared tasks only, and the accepted one is
-accepted through the API as Ana, which writes the doc through its own path.
+accepted as Ana by Improve's own Accept, as approving its brief does, which writes the doc through its own path. The brief that carried it is
+kept as Improve keeps an approved one.
 """
 
 from backend import docs, improve
 from backend.store import H
 
 BY = H.bot_actor(H.LOOP_AGENT)
+OWNER = "human:ana"
 # (scope kind, object, op, title, why, what to change). A doc item's target is the newest doc; a setting's, the bot.
 ITEMS = (
     (
@@ -19,6 +21,14 @@ ITEMS = (
         "Add a returns triage bot",
         "Refund requests waited a day or more on four tasks this week before anyone picked them up.",
         {"kind": "add_bot", "detail": "One bot that sorts each return and hands it to Refunds or Quality."},
+    ),
+    (
+        "company",
+        "task",
+        "add",
+        "Clear the stale refund requests",
+        "Six refund requests from last month are still open with no owner.",
+        {"title": "Clear the stale refund requests", "body": "Close or answer each refund request older than 30 days."},
     ),
     (
         "company",
@@ -109,6 +119,37 @@ def seed(b):
         )
 
     accepted = b.write(work)
+    app = b.api.app
+
+    def accept(c):
+        # As approving its brief accepts it: Improve's own Accept, as Ana, through the doc's own path.
+        who = app.state.auth.identity_for_actor(c, OWNER)
+        sa, docs_ = app.state.improve_services.settings_admin, app.state.docs
+        improve.decide(c, app.state.auth, who, sa, docs_, accepted, improve.Decide(do="accept"))
+
     if accepted:
         b.at(hours=4)
-        b.call("POST", f"improve/items/{accepted}", {"do": "accept"})
+        b.write(accept)
+
+    def approved(c):
+        # The brief Ana approved, as Improve keeps it once its OK was used: its asked task and OK ended with it.
+        now = H.now()
+        c.execute(
+            "INSERT INTO improve_briefs(id, title, problem, proposal, seen, item_ids, asked_to, status, created_at, "
+            "decided_at, decided_by, expires_at) VALUES (?,?,?,?,1,?,?,'approved',?,?,?,?)",
+            (
+                "ibr_" + H.new_id(),
+                "Shipments miss the carrier",
+                "Three late shipments missed the 3 PM carrier cutoff, which the packing doc does not mention.",
+                "Add the cutoff to the doc the team packs from.",
+                improve._json([accepted]),
+                OWNER,
+                H.shift(now, hours=-1),
+                now,
+                OWNER,
+                H.shift(now, days=improve.BRIEF_DAYS),
+            ),
+        )
+
+    if accepted:
+        b.write(approved)
