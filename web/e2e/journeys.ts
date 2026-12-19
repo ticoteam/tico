@@ -570,13 +570,13 @@ test("the desk counts the Inbox without reading its cards, at most once a second
   await badge.click();
   const inbox = page.getByRole('main', { name: 'Inbox', exact: true });
   const heading = inbox.getByRole('article').getByRole('heading', { level: 2 });
-  // The Inbox draws a quick read (the Tasks lane, no Threads) while its full read runs, and a card it drew stays first
-  // when the full read lands (InboxPage `quickEnded`). So the two Send asks' card is card 1 when the quick read wins
-  // the race, and the full read's order follows it. Wait for the full read (the thread's row in the queue), then
-  // start from the first card that asks Dana.
-  await expect(page.getByRole('list', { name: 'Queue items' }).getByRole('listitem').filter({ hasText: 'Launch copy' })).toBeVisible();
-  await expect(heading).toHaveText(/^(Omar|Launch copy|Send 2 emails\?)$/);
-  if ((await heading.textContent()) === 'Send 2 emails?') await inbox.getByRole('button', { name: 'Next' }).click();
+  // The Inbox draws a quick read (the Tasks lane and mail read lately, no Threads) while its full read runs, and a card
+  // it drew stays first when the full read lands (InboxPage `quickEnded`), the full read's order after it. So when the
+  // quick read wins the race, card 1 is its top card (here the two Send asks') and the two that ask Dana follow. Wait
+  // for the full read (a thread's row in the queue), then step past a held card to the first that asks Dana.
+  await expect(inbox.getByRole('list', { name: 'Queue items' }).getByText('Launch copy', { exact: true })).toBeVisible();
+  await expect(heading).toBeVisible();
+  if (!/^(Omar|Launch copy)$/.test((await heading.textContent()) ?? '')) await inbox.getByRole('button', { name: 'Next' }).click();
   await expect(heading).toHaveText(/^(Omar|Launch copy)$/);
   const firstIsDm = (await heading.textContent()) === 'Omar';
   await expect(inbox.getByText(firstIsDm ? 'Lunch at one?' : '@dana can you sign off the launch copy?')).toBeVisible();
