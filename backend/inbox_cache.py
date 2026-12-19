@@ -15,6 +15,14 @@ clock (`age`, `due` and `blocking` are Stage 3's), so a key changes only when th
 kept apart as failed for NEGATIVE_SECONDS. Each key is asked once at a time (`_flights`), and an answer that lands after
 its item or the rules moved on (`_wanted`) is dropped.
 
+Each item's newest answer is also written to `inbox_answers` with its whole key, in the same write as the calls' audit
+rows, so a restart or a deploy does not ask about the whole Inbox again. A read loads a row only when every part of its
+key matches the item as it is now (a changed item or rules is asked again, never answered from an older row) and it is
+younger than TTL_SECONDS. A count builds no inputs, so it never reads a row: it applies what a read put in memory. A
+person's rows under rules they replaced go when they save new rules; rows past TTL_SECONDS or under another label go as
+answers land (at most once per PRUNE_SECONDS). An item that is gone is never read again, and its row goes with its
+week.
+
 What each item's input holds: a task's or a thread's lane, kind, sender, title, labels and at most TEXT_CHARS of its
 line, never a body; a mail's stored metadata (sender name and address, subject, Gmail's system labels, list id, whether
 the sender is a teammate), never a snippet or any of the body, and never a Gmail read of its own. Mail is outside text:
@@ -30,6 +38,7 @@ import hashlib
 import json
 import logging
 import math
+import sqlite3
 import threading
 import time
 from collections import OrderedDict, deque
@@ -54,6 +63,8 @@ WAIT_SECONDS = 0.3  # how long a read waits for answers before it answers withou
 WORKERS = 4
 TEXT_CHARS = 400
 THREAD_NAME = "inbox-rank"
+KEPT_CHUNK = 500  # item refs one read of `inbox_answers` asks about at once
+PRUNE_SECONDS = 3600  # how often answers landing also delete the expired rows
 
 Key = tuple[str, str, str, str, str]
 V = TypeVar("V")
@@ -155,6 +166,31 @@ class Cache(Generic[V]):
                 return None, flight, False
             flight = self._flights[key] = threading.Event()
             return None, flight, True
+
+    def seed(self, key: Key, verdict: V, ttl: float) -> None:
+        """Keep an answer read back from `inbox_answers` (its key matched the item as it is now) for its `ttl` left,
+        unless one is already kept. The item's wanted key is the lookup's to set."""
+        with self._lock:
+            if self._answer(key) is None and ttl > 0:
+                self._keep(self._found, key, (self.clock() + ttl, verdict), self.size)
+                self.version += 1  # a count kept before (inbox._COUNT_CACHE) may now apply it
+
+    def missing(self, keys: Mapping[str, Key]) -> dict[str, Key]:
+        """The keys with no answer kept, not failed lately and not being asked: the ones worth a look in the database."""
+        with self._lock:
+            return {
+                ref: key
+                for ref, key in keys.items()
+                if key not in self._flights and not self._refused(key) and self._answer(key) is None
+            }
+
+    def wanted_version(self, key: Key) -> str | None:
+        """The item version `key` was wanted at, or None when its item no longer wants it."""
+        with self._lock:
+            if self._wanted.get((key[0], key[3])) != key:
+                return None
+            entry = self._wanted_versions.get((key[0], key[3]))
+            return entry[1] if entry is not None and entry[0] == key else ""
 
     def cached_verdicts(self, person: str, rules: str, versions: Mapping[str, str], label: str = LABEL) -> dict[str, V]:
         """Kept verdicts for `person`'s current `rules`, looked up by item_ref and version without rebuilding full
@@ -328,6 +364,86 @@ def _tell(store: Any, person: str) -> None:
         events.inbox_ranked(c, person)
 
 
+# ---------------------------------------------------------------- kept answers (inbox_answers)
+def _wall() -> float:
+    return time.time()
+
+
+def _rows(c: Any, person: str, refs: list[str]) -> list[Any]:
+    out: list[Any] = []
+    for start in range(0, len(refs), KEPT_CHUNK):
+        part = refs[start : start + KEPT_CHUNK]
+        out += c.execute(
+            "SELECT item_ref, rules_digest, label, input_digest, item_version, priority, needs_me, hide, answered_at "
+            f"FROM inbox_answers WHERE person_id=? AND item_ref IN ({','.join('?' * len(part))})",
+            (person, *part),
+        ).fetchall()
+    return out
+
+
+def _load(c: Any, person: str, keys: Mapping[str, Key]) -> None:
+    """Keep each row whose whole key is `keys`' for its item, and young enough, in memory: a row under other rules,
+    another label or another input is never read."""
+    if not keys:
+        return
+    now = _wall()
+    for ref, rules_digest, label, input_digest, _version, priority, needs_me, hide, answered_at in _rows(
+        c, person, list(keys)
+    ):
+        key = keys.get(ref)
+        if key is None or (rules_digest, label, input_digest) != (key[1], key[2], key[4]):
+            continue
+        CACHE.seed(
+            key, Verdict(float(priority), float(needs_me), float(hide)), TTL_SECONDS - (now - float(answered_at))
+        )
+
+
+def load(store: Any, person: str, keys: Mapping[str, Key], c: Any = None) -> None:
+    """Read back the kept answers `keys` have none for in memory. A database that cannot answer only means asking
+    again."""
+    missing = CACHE.missing(keys)
+    if not missing:
+        return
+    try:
+        if c is not None:
+            _load(c, person, missing)
+        else:
+            with store.read() as conn:
+                _load(conn, person, missing)
+    except sqlite3.Error as exc:
+        LOG.warning("Inbox kept answers unread: %s", type(exc).__name__)
+
+
+_PRUNED_AT = [0.0]
+
+
+def _keep(c: Any, person: str, answers: list[tuple[Key, Verdict]]) -> None:
+    """Write each answer whose item still wants its key (looked at here, under the write lock, so a newer key's row is
+    not overwritten by a slower reply), with its whole key. At most once per PRUNE_SECONDS, rows past TTL_SECONDS or
+    under another label go (a person's rows under rules they replaced go when they save: forget_rules)."""
+    now = _wall()
+    for key, v in answers:
+        version = CACHE.wanted_version(key)
+        if version is None:
+            continue
+        c.execute(
+            "INSERT INTO inbox_answers(person_id, item_ref, rules_digest, label, input_digest, item_version, priority, "
+            "needs_me, hide, answered_at) VALUES (?,?,?,?,?,?,?,?,?,?) ON CONFLICT(person_id, item_ref) DO UPDATE SET "
+            "rules_digest=excluded.rules_digest, label=excluded.label, input_digest=excluded.input_digest, "
+            "item_version=excluded.item_version, priority=excluded.priority, needs_me=excluded.needs_me, "
+            "hide=excluded.hide, answered_at=excluded.answered_at",
+            (person, key[3], key[1], key[2], key[4], version, v.priority, v.needs_me, v.hide, now),
+        )
+    if now - _PRUNED_AT[0] >= PRUNE_SECONDS:
+        _PRUNED_AT[0] = now
+        c.execute("DELETE FROM inbox_answers WHERE answered_at<? OR label<>?", (now - TTL_SECONDS, LABEL))
+
+
+def forget_rules(c: Any, person: str, rules: str) -> None:
+    """The person saved new rules: their rows under any other rules are never read again, so they go in that write."""
+    c.execute("DELETE FROM inbox_answers WHERE person_id=? AND rules_digest<>?", (person, digest(rules)))
+
+
 Check = Callable[[list[Key]], set[Key]]
 OnVerdict = Callable[[str, Verdict], None]
 
@@ -361,12 +477,15 @@ def _job(
                     continue
                 calls: list[DG.Call] = []
                 replies = DG.ask_run(engine, [pairs[n] for n in places], label, calls, places)
+                verdicts = [verdict_of(reply) for reply in replies]
+                keeping = [(entries[n][0], v) for n, v in zip(places, verdicts, strict=True) if v is not None]
                 with store.transaction() as c:
                     for call in calls:
                         H.event(c, H.TICO_ACTOR, "judge.call", label, DG.audit_row(call, label, about="inbox"))
-                for n, reply in zip(places, replies, strict=True):
+                    # Kept across restarts in the calls' own write.
+                    _keep(c, person, keeping)
+                for n, verdict in zip(places, verdicts, strict=True):
                     done.add(n)
-                    verdict = verdict_of(reply)
                     kept = CACHE.land(entries[n][0], verdict)
                     if kept and verdict is not None and on_verdict is not None:
                         try:
@@ -396,15 +515,18 @@ def rank(
     ask: bool = True,
     check: Check | None = None,
     on_verdict: OnVerdict | None = None,
+    c: Any = None,
 ) -> Ranking:
     """The kept answers for `wanted` (at most TOP of them), asking about the rest when `ask` (a read of the Inbox; a
     count only looks) and waiting at most `wait` seconds (WAIT_SECONDS) for them. `check` is each queued ask's last
-    look before it is sent (_job)."""
+    look before it is sent (_job). Answers not in memory are read back from `inbox_answers` first (on `c` when the
+    caller holds a read)."""
     if not rules.strip():
         return Ranking({}, "default", False)
     if engine is None:
         return Ranking({}, "rules_off", False)
     keys = {w.item_ref: key_of(person, rules, w.item_ref, w.state) for w in wanted[:TOP]}
+    load(store, person, keys, c)
     found: dict[str, Verdict] = {}
     flights: dict[str, threading.Event] = {}
     # Each call to queue: (its first item's place in the list, its entries, how many items a call holds).

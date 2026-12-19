@@ -1179,7 +1179,7 @@ def get_inbox(
         )
         asked = wanted(c, built) if engine is not None else []
         if not asked:
-            apply(built, inbox_cache.rank(store, me, rules["rules"], [], engine))
+            apply(built, inbox_cache.rank(store, me, rules["rules"], [], engine, c=c))
             shown = page(c, built, section, cursor, size, lane)
     if asked:
         # Outside the read: the wait for Decide's answers holds no connection.
@@ -1451,6 +1451,7 @@ def put_inbox_rules(request: Request, body: InboxRulesBody, deps: Injected) -> d
         # The rules are the person's own words: the company's audit (events, read by its owner) says only that they
         # changed, never what they say.
         H.event(c, inbox_marks.by_of(who), "inbox.rules", me, {"changed": True, "length": len(text)})
+        inbox_cache.forget_rules(c, me, text)
         return {"rules": text, "previous_rules": before, "can_revert": True, "changed": True, **hiding}
 
     return deps.mutate(request, body, run)
