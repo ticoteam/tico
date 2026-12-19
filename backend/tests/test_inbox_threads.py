@@ -224,6 +224,62 @@ def test_done_snoozed_and_hidden_roots_take_no_place_of_the_bot_cap_in_the_list_
     assert counts["main"] == count["lanes"]["threads"] == 2
 
 
+def test_a_root_whose_newest_message_is_a_notice_of_tico_or_an_agent_is_never_raised_unless_it_ats_them(api):
+    """A "Started task" notice in a chat with an agent, or an agent's Update, is read on its thread: the root leaves the
+    Inbox, its list and its count, until someone writes in it again. A root that @s the person stays."""
+    setup_attempt(api, "finance")
+    with api.app.state.store.transaction() as c:
+        chat = threads.dm(c, "human:ana", ["bot:finance"], title="Finance")["id"]
+    say(api, chat, "Numbers are in.", actor="bot:finance")
+    at = bot_at(api, title="Numbers")
+    assert {chat, at} <= set(lane(api)[0])
+
+    def notice(root, actor, text, refs):
+        with api.app.state.store.transaction() as c:
+            H._write_message(c, actor, "human:ana", text, threads.thread_row(c, root), "notice", refs, None, None)
+
+    started = {"task": "t1", "task_started": True, "quiet": True}
+    notice(chat, H.TICO_ACTOR, "Started task: Weekly review", started)
+    notice(at, H.TICO_ACTOR, "Started task: Weekly review", started)
+    listed = lane(api)[0]
+    assert chat not in listed and at in listed
+    assert get(api, "inbox/count", token="ana-test")["lanes"]["threads"] == len(listed)
+    say(api, chat, "One more thing.", actor="bot:finance")
+    assert chat in lane(api)[0]
+    notice(chat, "bot:finance", "Update, 2026-12-18", {"card": "update", "quiet": True})
+    assert chat not in lane(api)[0]
+
+
+def test_roots_past_the_bot_cap_are_asked_too_so_the_ones_a_hide_lets_in_have_their_own_answers(api, monkeypatch):
+    """Decide hides the two newest of a bot's roots, which lets the two past the cap into main: they were asked about
+    with the rest, so the one Decide hides stays hidden (it was never asked, and so sat in main unscored, before)."""
+    from backend import judge
+    from backend.tests.test_inbox_cache import FakeDecide
+
+    monkeypatch.setattr(IT, "BOT_ROOTS_EACH", 2)
+    setup_attempt(api, "finance")
+    oldest, older = bot_at(api, title="Oldest"), bot_at(api, title="Older")
+    newer, newest = bot_at(api, title="Newer"), bot_at(api, title="Newest")
+    assert set(lane(api)[0]) == {newer, newest}
+    fake = FakeDecide()
+    fake.hidden = {"Newest", "Newer", "Oldest"}
+    monkeypatch.setattr(judge, "primary_engine", lambda settings, store=None, vault=None: fake)
+    inbox_cache.CACHE.clear()
+    try:
+        put(api, "inbox/rules", {"rules": "Hide what I name."}, token="ana-test")
+        lane(api)
+        assert inbox_cache.idle(10)
+        asked = {item["title"] for call in fake.calls for item in call}
+        assert {"Oldest", "Older"} <= asked, asked
+        shown, _ = lane(api)
+        assert set(shown) == {older}, "the root past the cap has its own answer: hidden"
+        hidden = get(api, "inbox?lane=threads&section=hidden", token="ana-test")["items"]
+        assert {i["thread_id"] for i in hidden} == {oldest, newer, newest}
+    finally:
+        assert inbox_cache.idle(10)
+        inbox_cache.CACHE.clear()
+
+
 def test_an_unread_message_of_a_person_the_reader_may_not_read_never_lifts_the_bot_cap(api, monkeypatch):
     monkeypatch.setattr(IT, "BOT_ROOTS_EACH", 1)
     setup_attempt(api, "finance")

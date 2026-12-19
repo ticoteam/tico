@@ -428,6 +428,9 @@ class Built:
 
     def __init__(self) -> None:
         self.ranked: list[tuple[dict[str, Any], rank_.Ranked]] = []
+        # `ranked` with the roots past the bot cap too (`_ranked`): Decide is asked about those as well, since a hide
+        # frees their place in main.
+        self.every: list[tuple[dict[str, Any], rank_.Ranked]] = []
         self.pairs: list[tuple[rank_.Item, rank_.Mark | None]] = []
         self.by_ref: dict[str, dict[str, Any]] = {}
         self.now = _now()
@@ -602,6 +605,7 @@ def _ranked(
     from . import inbox_threads
 
     ranked = [(built.by_ref[r.item.item_ref], r) for r in rank_.rank(pairs, built.now, unscored_base=unscored_base)]
+    built.every = ranked
     main = [cd for cd, r in ranked if r.section == "main" and not built.pins.get(cd["item_ref"])]
     out = inbox_threads.left_out(main)
     return [(cd, r) for cd, r in ranked if cd["item_ref"] not in out] if out else ranked
@@ -758,7 +762,7 @@ def auto_clear(store: Any, auth: Any, who: Any, person: str, built: Built) -> in
     - Tasks: never auto-closed (stay safely in Hidden)."""
     from . import channel_hooks, inbox_threads
 
-    mentioned = {cd["item_ref"] for cd, _ in built.ranked if cd["lane"] == "threads" and cd.get("mention")}
+    mentioned = {cd["item_ref"] for cd, _ in built.every if cd["lane"] == "threads" and cd.get("mention")}
 
     def clear(item_ref: str, verdict: inbox_cache.Verdict) -> None:
         if verdict.hide < AUTO_CLEAR_AT or store.settings.demo or store.settings.rehearsal:
@@ -809,21 +813,23 @@ def auto_clear(store: Any, auth: Any, who: Any, person: str, built: Built) -> in
     return clear
 
 
-def _visible(built: Built, lane: str = "all") -> list[tuple[dict[str, Any], rank_.Ranked]]:
-    """Items visible for `lane`: in the unified `all` feed, a task thread whose task already has an active Tasks card
-    in `main` is deduplicated out (keeping pinned threads and keeping `lane='threads'` unchanged)."""
+def _visible(
+    built: Built, lane: str = "all", rows: list[tuple[dict[str, Any], rank_.Ranked]] | None = None
+) -> list[tuple[dict[str, Any], rank_.Ranked]]:
+    """Items visible for `lane` (of `rows`, `built.ranked` by default): in the unified `all` feed, a task thread whose
+    task already has an active Tasks card in `main` is deduplicated out (keeping pinned threads and keeping
+    `lane='threads'` unchanged)."""
+    rows = built.ranked if rows is None else rows
     if lane != "all":
-        return [(cd, r) for cd, r in built.ranked if cd["lane"] == lane]
+        return [(cd, r) for cd, r in rows if cd["lane"] == lane]
     task_in_main = {
-        str(cd["task_id"])
-        for cd, r in built.ranked
-        if r.section == "main" and cd["lane"] == "tasks" and cd.get("task_id")
+        str(cd["task_id"]) for cd, r in rows if r.section == "main" and cd["lane"] == "tasks" and cd.get("task_id")
     }
     if not task_in_main:
-        return built.ranked
+        return rows
     return [
         (cd, r)
-        for cd, r in built.ranked
+        for cd, r in rows
         if not (
             r.section == "main"
             and cd["lane"] == "threads"
@@ -836,9 +842,11 @@ def _visible(built: Built, lane: str = "all") -> list[tuple[dict[str, Any], rank
 def wanted(c: Any, built: Built) -> list[inbox_cache.Wanted]:
     """Up to inbox_cache.TOP main-list visible items, round-robin interleaved across lanes in Stage-3 order (ordered by
     each lane's highest-ranked item) so the #1 overall item stays first and a large Threads backlog cannot starve Mail
-    or Tasks from being ranked/hidden by Decide."""
+    or Tasks from being ranked/hidden by Decide. The roots past the bot cap (inbox_threads.left_out) are asked too: once
+    Decide hides some of main they take the freed places, and without an answer of their own they would sit in main
+    unscored on every read."""
     by_lane: dict[str, list[dict[str, Any]]] = {}
-    for cd, r in _visible(built, "all"):
+    for cd, r in _visible(built, "all", built.every):
         if r.section == "main" and cd["lane"] in ("tasks", "threads", "mail"):
             by_lane.setdefault(cd["lane"], []).append(cd)
     top: list[dict[str, Any]] = []
