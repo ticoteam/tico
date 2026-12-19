@@ -908,6 +908,28 @@ fn quota_exhausted_re() -> &'static regex::Regex {
     R.get_or_init(|| regex::Regex::new(r"\breason:QUOTA_EXHAUSTED\b").unwrap())
 }
 
+/// A reply chunk that is wholly agy's own notice that the account or model ran out of quota, which agy may send as the
+/// answer's text and end the prompt as if it succeeded: "⚠ Individual quota reached. Please upgrade your subscription to
+/// increase your limits. Resets in 2h30m0s." (Orca's isAntigravityQuotaNotice). Only these leads are agy's, on one line
+/// of at most 2048 characters: other warning prose naming a quota is the model's.
+fn quota_notice(text: &str) -> bool {
+    use std::sync::OnceLock;
+    static R: OnceLock<regex::Regex> = OnceLock::new();
+    let lead = R.get_or_init(|| {
+        regex::Regex::new(concat!(
+            r"^\x{26a0} (?:(?:Individual|Third-party|Weekly) quota reached",
+            r"|(?:5-hour|Weekly) (?:third-party )?(?:(?:usage|quota) )?limit reached",
+            r"|(?:Third-party (?:usage|quota)|Usage|Quota) limit reached",
+            r"|You have exhausted your (?:quota|capacity) on this model",
+            r"|Your organization's prepaid balance is insufficient",
+            r"|Your AI credits balance is too low to continue)\b",
+        ))
+        .unwrap()
+    });
+    let line = text.trim();
+    text.len() <= 2048 && !line.contains('\n') && lead.is_match(line)
+}
+
 /// Shared classification for a parsed Google / Antigravity HTTP error (`code`, `name`):
 /// - `429` / `RESOURCE_EXHAUSTED` with quota or a reset -> `usage_limit` / `api_error_429` (shared login hold).
 /// - `429` / `RESOURCE_EXHAUSTED` that is temporary capacity only (no reset, `is_capacity`) -> `usage_limit` /
@@ -1972,6 +1994,8 @@ struct Stream {
     children: Vec<Value>,
     /// What the turn's earlier prompts spent (a continued turn's first answer): input, output, cached.
     spent: (i64, i64, i64),
+    /// agy's quota notice, sent as reply text (`quota_notice`): the turn fails on the usage limit it names.
+    notice: Option<String>,
 }
 
 impl Stream {
@@ -3025,9 +3049,16 @@ impl AntigravityHost {
             }
             // A continuation's 404 is never an unknown model: the model answered earlier in this turn.
             let now = crate::util::epoch_s();
-            let failure = error.map(|(text, answered)| {
-                step_failure(&text, answered || continued, refused, now, c.scrub)
-            });
+            let notice = c.stream.notice.take();
+            let failure = error
+                .map(|(text, answered)| {
+                    step_failure(&text, answered || continued, refused, now, c.scrub)
+                })
+                .or_else(|| {
+                    // agy's quota notice in place of an answer: the usage limit, with the reset it names.
+                    let reset = reset_at(&notice?, now);
+                    Some(Failure::usage_limit(quota_failure(reset.clone()), reset))
+                });
             break (answer, failure);
         };
         let mut inner = self.inner();
@@ -3449,19 +3480,29 @@ impl AntigravityHost {
         let text = acp::chunk(u).filter(|t| t.is_string());
         let (tid, turn) = (Some(tid), Some(turn));
         match u["sessionUpdate"].as_str().unwrap_or_default() {
-            "agent_message_chunk" => {
-                stream.worked = true;
-                if let Some(text) = text.and_then(Value::as_str) {
-                    let moved = acp::new_message(&mut stream.message, u);
-                    let new_message = std::mem::take(&mut stream.new_message) || moved;
-                    if moved {
-                        stream.reply.clear();
-                    }
-                    super::add_piece(&mut stream.reply, new_message, text);
-                    let piece = super::add_piece(&mut stream.streamed, new_message, text);
-                    let _ = inner.tx.send(acp::text_delta(tid, turn, &piece));
+            "agent_message_chunk" => match text.and_then(Value::as_str) {
+                // agy's quota notice is no answer and no work: the turn fails on it (`run`), unless more of the reply
+                // follows, when it was the model's own words.
+                Some(text) if quota_notice(text) => stream.notice = Some(text.to_string()),
+                // agy's line break after it is still the notice's.
+                Some(text) if text.trim().is_empty() && stream.notice.is_some() => {
+                    stream.notice.get_or_insert_default().push_str(text)
                 }
-            }
+                text => {
+                    stream.worked = true;
+                    let quoted = text.and_then(|_| stream.notice.take());
+                    for text in quoted.as_deref().into_iter().chain(text) {
+                        let moved = acp::new_message(&mut stream.message, u);
+                        let new_message = std::mem::take(&mut stream.new_message) || moved;
+                        if moved {
+                            stream.reply.clear();
+                        }
+                        super::add_piece(&mut stream.reply, new_message, text);
+                        let piece = super::add_piece(&mut stream.streamed, new_message, text);
+                        let _ = inner.tx.send(acp::text_delta(tid, turn, &piece));
+                    }
+                }
+            },
             "agent_thought_chunk" => {
                 stream.worked = true;
                 if let Some(text) = text {
@@ -5704,6 +5745,93 @@ for line in sys.stdin:
             "{events:?}"
         );
         host.stop().await;
+    }
+
+    #[test]
+    fn only_agys_own_quota_notices_are_read_as_one() {
+        for notice in [
+            "\u{26a0} Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 30h12m5s.",
+            "\n\u{26a0} Weekly quota reached. Resets in 2h30m0s.\n",
+            "\u{26a0} 5-hour third-party usage limit reached. Resets in 1h.",
+            "\u{26a0} You have exhausted your capacity on this model.",
+            "\u{26a0} Your AI credits balance is too low to continue.",
+        ] {
+            assert!(quota_notice(notice), "{notice}");
+        }
+        for reply in [
+            // The model's prose, a notice quoted in a longer answer, another warning, and a line too long to be agy's.
+            "Individual quota reached. Resets in 2h.",
+            "agy said:\n\u{26a0} Individual quota reached. Resets in 2h.",
+            "\u{26a0} The quota on this project looks low.",
+            &format!("\u{26a0} Individual quota reached. {}", "x".repeat(2048)),
+        ] {
+            assert!(!quota_notice(reply), "{reply}");
+        }
+    }
+
+    #[tokio::test]
+    async fn agys_quota_notice_as_reply_text_fails_the_turn_on_its_usage_limit() {
+        let rig = Rig::new();
+        let chunk = |text: &str| {
+            json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "@SID@",
+                   "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}}}})
+        };
+        let end = json!({"jsonrpc": "2.0", "id": "@ID@", "result": {"stopReason": "end_turn"}});
+        // As agy 1.6 sends it (Tico Team #7931): the notice framed on lines of its own, the prompt ended as answered.
+        let notice = "\n\u{26a0} Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 30h0m0s.\n";
+        let before = crate::util::epoch_s();
+        let (host, _, events) = played(&rig, "notice", &[chunk(notice), end.clone()], None).await;
+        host.stop().await;
+        // Its line break in a chunk of its own leaves it the notice.
+        let bare = notice.trim();
+        let parts = [chunk(bare), chunk("\n"), end.clone()];
+        let (host, _, apart) = played(&rig, "notice-apart", &parts, None).await;
+        host.stop().await;
+        assert!(
+            apart
+                .iter()
+                .any(|e| e["kind"] == "turn_failed" && e["class"] == "usage_limit"),
+            "{apart:?}"
+        );
+        let failed = events
+            .iter()
+            .find(|e| e["kind"] == "turn_failed")
+            .unwrap_or_else(|| panic!("{events:?}"));
+        assert_eq!(failed["limit"], true, "{failed}");
+        assert_eq!(failed["class"], "usage_limit", "{failed}");
+        let reset = crate::util::parse_iso(failed["resets_at"].as_str().unwrap());
+        assert!((reset - before - 30.0 * 3600.0).abs() < 120.0, "{failed}");
+        assert!(
+            !events
+                .iter()
+                .any(|e| e.to_string().contains("Individual quota")),
+            "the notice is no answer: {events:?}"
+        );
+        // A reply that quotes it is the model's answer, in one chunk or with the notice in a chunk of its own.
+        let quoted = "agy said:\n\u{26a0} Individual quota reached. Resets in 2h.";
+        let (host, _, events) = played(&rig, "quoted", &[chunk(quoted), end.clone()], None).await;
+        host.stop().await;
+        assert!(
+            events.contains(&json!({"kind": "message", "text": quoted, "final": true})),
+            "{events:?}"
+        );
+        let split = [
+            chunk("agy said: "),
+            chunk("\u{26a0} Individual quota reached. Resets in 2h."),
+            chunk(" So wait two hours."),
+            end,
+        ];
+        let (host, _, events) = played(&rig, "split", &split, None).await;
+        host.stop().await;
+        assert!(
+            events.iter().all(|e| e["kind"] != "turn_failed"),
+            "{events:?}"
+        );
+        assert!(
+            events.contains(&json!({"kind": "message", "final": true,
+                "text": "agy said: \u{26a0} Individual quota reached. Resets in 2h. So wait two hours."})),
+            "{events:?}"
+        );
     }
 
     #[tokio::test]

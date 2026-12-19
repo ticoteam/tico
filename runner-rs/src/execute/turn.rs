@@ -1894,6 +1894,8 @@ impl Runner {
             user.permit_reuse();
         }
         vault.remove_files();
+        // An Antigravity plan's usage is read from a copy of its sign-in, taken while the turn still holds it.
+        crate::agy_usage::after_turn(&self.config.state_dir(), &vault.subscriptions, &aid);
         // The subscription homes' sign-in files go now; a login Codex refreshed is masked in all that follows (the
         // reply, the changes, the result) before it is sent back.
         let refreshed = crate::model_subscriptions::finish(&mut vault.subscriptions);

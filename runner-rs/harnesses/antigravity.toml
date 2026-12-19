@@ -78,6 +78,8 @@ persistent_session = true
 # A message for the running turn goes in as another session/prompt, which agy 1.5.0 and later take as a steer
 # (hosts/antigravity.rs `steer`); an older one's message waits for the next turn.
 steer = true
+# A plan's weekly and 5-hour windows, read with `agy usage --json` after its turns (crate::agy_usage).
+weekly_usage = "turns"
 mcp_unsupported = "agy takes no http or sse MCP servers over ACP (its initialize offers none), and Tico does not touch the config file in the operator's home (the operator's own servers would reach every bot)"
 resume_command = "agy --conversation"
 # `agy models` lists the account's models once per thinking level; the sign-in check below runs it, and its output is
