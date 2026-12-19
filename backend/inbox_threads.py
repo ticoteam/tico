@@ -212,6 +212,26 @@ def _is_task_started(refs):
     return isinstance(data, dict) and bool(data.get("task_started"))
 
 
+def _notice_last(c, newest):
+    """The roots of `newest` ({root id: its activity, the seq of its newest message}) whose newest message is a notice
+    Tico or an agent wrote: a "Started task" notice in a chat with an agent, an agent's Update in its Home. Such a root
+    is read on its thread or the agent's page and never raised in the Inbox (`items`), until someone writes in it. The
+    caller asks only about roots bots alone raised (`_raisers`): never one a person raised, that @s the person or that
+    they pinned."""
+    by_seq = {seq: rid for rid, seq in newest.items() if seq}
+    out = set()
+    for part in H.chunks(sorted(by_seq)):
+        for r in c.execute(
+            "SELECT m.seq, COALESCE(s.root_id, s.id) AS root FROM messages m CROSS JOIN conversations s "
+            "ON s.id=m.conversation_id WHERE m.seq IN (SELECT value FROM json_each(?)) AND m.kind='notice' "
+            "AND m.sender_id NOT LIKE 'human:%' AND m.deleted_at IS NULL",
+            (json.dumps(part),),
+        ):
+            if by_seq.get(int(r["seq"])) == r["root"]:
+                out.add(r["root"])
+    return out
+
+
 def _preview_line(body):
     from . import org_rule_check
 
@@ -688,10 +708,23 @@ def items(c, auth, who, marked=None, pinned=frozenset(), source_modes=None, done
         )
         task_owners = _task_owners(c, [it["row"].get("task_id") for it in listed if it["row"].get("task_id")])
         me = str(who.actor)
+        notices = _notice_last(
+            c,
+            {
+                it["row"]["id"]: int(it["activity"] or 0)
+                for it in listed
+                if bots.get(it["row"]["id"]) is not None
+                and it["row"]["id"] not in pinned
+                and not it["mention"]
+                and it["row"]["id"] not in sourced
+            },
+        )
         for it in listed:
             rid = it["row"]["id"]
             it["bot"] = bots.get(rid)
             tid = it["row"].get("task_id")
+            if rid in notices:
+                continue
             # Routine bot progress updates on a task thread where the reader is not the task's active owner
             # (and not explicitly @mentioned / replied to / pinned) stay readable on the task, not in Inbox.
             if tid and rid not in pinned and it["bot"] is not None and not it["mention"] and task_owners.get(tid) != me:

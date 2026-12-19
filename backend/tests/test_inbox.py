@@ -1071,7 +1071,7 @@ def test_wanted_interleaves_lanes_and_hold_title_is_descriptive(monkeypatch):
         ({"item_ref": "mail:1", "lane": "mail", "kind": "mail", "title": "M1"}, 0.2),
         ({"item_ref": "ask:1", "lane": "tasks", "kind": "ask", "title": "A1"}, 0.1),
     ]
-    built.ranked = [
+    built.ranked = built.every = [
         (cd, rank_.Ranked(rank_.Item(cd["item_ref"], cd["lane"], "2026-12-17T00:00:00Z", "v1"), "main", sc))
         for cd, sc in rows
     ]
