@@ -320,13 +320,13 @@ export const myAssistantQuery = queryOptions({
   queryFn: ({ signal }) => operation('GET /api/v2/me/assistant', {}, { signal }),
 });
 
-export const saveMyAssistant = (ask_first: boolean) =>
+export const saveMyAssistant = (change: { ask_first: boolean } | { inbox_tidy: boolean }) =>
   write({
     key: myAssistantQuery.queryKey,
     wait: true,
-    optimistic: (v: MyAssistantSettings | undefined) => (v ? { ...v, ask_first } : { ask_first }),
+    optimistic: (v: MyAssistantSettings | undefined) => v && { ...v, ...change },
     settle: (_cur: MyAssistantSettings | undefined, answer: MyAssistantSettings) => answer,
-    send: (idempotencyKey) => operation('PUT /api/v2/me/assistant', { body: { ask_first } }, { idempotencyKey }),
+    send: (idempotencyKey) => operation('PUT /api/v2/me/assistant', { body: change }, { idempotencyKey }),
   });
 
 // ---------------------------------------------------------------- security

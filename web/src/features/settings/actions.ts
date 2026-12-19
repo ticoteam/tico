@@ -181,9 +181,20 @@ export const setAssistantAskFirst = defineAction({
   kind: 'change',
   input: z.strictObject({ askFirst: z.boolean() }),
   tico: false,
-  run: (_ctx, { askFirst }) => saveMyAssistant(askFirst),
+  run: (_ctx, { askFirst }) => saveMyAssistant({ ask_first: askFirst }),
   did: ({ askFirst }) => (askFirst ? 'Turned on' : 'Turned off'),
   target: () => setting('assistant_ask_first'),
+});
+
+export const setAssistantInboxTidy = defineAction({
+  id: 'settings.assistantInboxTidy',
+  title: 'Change whether your Assistant tidies your Inbox daily',
+  kind: 'change',
+  input: z.strictObject({ on: z.boolean() }),
+  tico: false,
+  run: (_ctx, { on }) => saveMyAssistant({ inbox_tidy: on }),
+  did: ({ on }) => (on ? 'Turned on' : 'Turned off'),
+  target: () => setting('assistant_inbox_tidy'),
 });
 
 export const signOut = defineAction({

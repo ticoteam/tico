@@ -314,3 +314,38 @@ describe('Settings › Account › Ask before acting', () => {
     await waitFor(() => expect(toggle.getAttribute('aria-checked')).toBe('true'));
   });
 });
+
+describe('Settings › Account › Tidy my Inbox daily', () => {
+  it('is on by default and turns off once the server confirms', async () => {
+    let tidy = true;
+    let resolvePut: ((reply: Reply) => void) | undefined;
+    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+      const method = init?.method ?? 'GET';
+      const body = typeof init?.body === 'string' ? JSON.parse(init.body) : init?.body;
+      if (method !== 'GET') sent.push({ url: String(url), method, body });
+      if (url === '/api/v2/me/assistant' && method === 'GET') {
+        return new Response(JSON.stringify({ ask_first: false, inbox_tidy: tidy }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (url === '/api/v2/me/assistant' && method === 'PUT') {
+        const reply = await new Promise<Reply>((resolve) => {
+          resolvePut = resolve;
+        });
+        return new Response(JSON.stringify(reply.body), { status: reply.status, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (url === '/api/v2/me/tokens') {
+        return new Response(JSON.stringify({ tokens: [], can_create: true }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      return new Response(JSON.stringify({ people: [] }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    });
+
+    show(<SettingsPage section="account" />, '/settings/account');
+    const toggle = await screen.findByRole('switch', { name: 'Tidy my Inbox daily' });
+    expect(toggle.getAttribute('aria-checked')).toBe('true');
+
+    fireEvent.click(toggle);
+    await waitFor(() => expect(sent).toContainEqual({ url: '/api/v2/me/assistant', method: 'PUT', body: { inbox_tidy: false } }));
+    tidy = false;
+    resolvePut?.({ status: 200, body: { ask_first: false, inbox_tidy: false } });
+    await waitFor(() => expect(toggle.getAttribute('aria-checked')).toBe('false'));
+  });
+});

@@ -38,8 +38,8 @@ def _finish_attempt(api, r, attempt):
 
 def test_default_off_lets_assistant_act_and_on_requires_confirm_card_for_that_person_only(api):
     # Off by default: Ben's Assistant completes his task directly as before.
-    assert get(api, "me/assistant", token="ben-test") == {"ask_first": False}
-    assert get(api, "me/assistant", token="ana-test") == {"ask_first": False}
+    assert get(api, "me/assistant", token="ben-test") == {"ask_first": False, "inbox_tidy": True}
+    assert get(api, "me/assistant", token="ana-test") == {"ask_first": False, "inbox_tidy": True}
     with api.app.state.store.transaction() as c:
         ben_task_1 = H.task_create(c, "bot:ops", "Invoice Q1", "Send.", "human:ben")["id"]
         ben_task_2 = H.task_create(c, "bot:ops", "Invoice Q2", "Send.", "human:ben")["id"]
@@ -54,9 +54,9 @@ def test_default_off_lets_assistant_act_and_on_requires_confirm_card_for_that_pe
     _finish_attempt(api, r, ben_attempt_1)
 
     # Ben turns on Ask before acting.
-    assert put(api, "me/assistant", {"ask_first": True}, token="ben-test") == {"ask_first": True}
-    assert get(api, "me/assistant", token="ben-test") == {"ask_first": True}
-    assert get(api, "me/assistant", token="ana-test") == {"ask_first": False}
+    assert put(api, "me/assistant", {"ask_first": True}, token="ben-test") == {"ask_first": True, "inbox_tidy": True}
+    assert get(api, "me/assistant", token="ben-test") == {"ask_first": True, "inbox_tidy": True}
+    assert get(api, "me/assistant", token="ana-test") == {"ask_first": False, "inbox_tidy": True}
 
     # Ben's Assistant now receives confirm_required saying this person turned on Ask before acting.
     say(api, "Close Q2", "ben-test")
@@ -123,7 +123,7 @@ def test_default_off_lets_assistant_act_and_on_requires_confirm_card_for_that_pe
     _finish_attempt(api, r, ana_attempt)
 
     # Turning it back off restores direct writes for Ben.
-    assert put(api, "me/assistant", {"ask_first": False}, token="ben-test") == {"ask_first": False}
+    assert put(api, "me/assistant", {"ask_first": False}, token="ben-test") == {"ask_first": False, "inbox_tidy": True}
     with api.app.state.store.transaction() as c:
         ben_task_3 = H.task_create(c, "bot:ops", "Invoice Q4", "Send.", "human:ben")["id"]
     say(api, "Close Q4", "ben-test")
@@ -262,12 +262,12 @@ def test_only_the_person_signed_in_themselves_can_read_or_change_ask_first(api):
 
     # 5. Another admin/owner calling PUT /api/v2/me/assistant only changes their own setting, never Ben's.
     put(api, "me/assistant", {"ask_first": False}, token="ana-test")
-    assert get(api, "me/assistant", token="ben-test") == {"ask_first": True}
+    assert get(api, "me/assistant", token="ben-test") == {"ask_first": True, "inbox_tidy": True}
 
     # 6. A personal API token reads and changes only its own person's setting.
     token = post(api, "me/tokens", {"label": "script"}, token="ana-test")["token"]
-    assert get(api, "me/assistant", token=token) == {"ask_first": False}
+    assert get(api, "me/assistant", token=token) == {"ask_first": False, "inbox_tidy": True}
     put(api, "me/assistant", {"ask_first": True}, token=token)
-    assert get(api, "me/assistant", token="ana-test") == {"ask_first": True}
+    assert get(api, "me/assistant", token="ana-test") == {"ask_first": True, "inbox_tidy": True}
     put(api, "me/assistant", {"ask_first": False}, token=token)
-    assert get(api, "me/assistant", token="ben-test") == {"ask_first": True}
+    assert get(api, "me/assistant", token="ben-test") == {"ask_first": True, "inbox_tidy": True}

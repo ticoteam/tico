@@ -254,13 +254,17 @@ def _own_person_session(who):
     ),
 )
 def my_assistant_settings(request: Request, deps: Injected):
-    from . import assistant
-
     who = request.state.identity
     deps.auth.domain(who)
     _own_person_session(who)
     with deps.store.read() as c:
-        return {"ask_first": assistant.ask_first_for(c, who.actor)}
+        return _my_assistant(c, who.actor)
+
+
+def _my_assistant(c, actor):
+    from . import assistant, inbox_daily_tidy
+
+    return {"ask_first": assistant.ask_first_for(c, actor), "inbox_tidy": inbox_daily_tidy.on_for(c, actor)}
 
 
 @session_router.put(
@@ -279,7 +283,19 @@ def set_my_assistant_settings(request: Request, body: M.MyAssistantSettingsUpdat
     who = request.state.identity
     deps.auth.domain(who)
     _own_person_session(who)
-    return deps.mutate(request, body, lambda c: assistant.set_ask_first(c, who.actor, body.ask_first))
+    if body.ask_first is None and body.inbox_tidy is None:
+        raise Problem("validation", "Give ask_first, inbox_tidy or both", 422)
+
+    def run(c):
+        from . import inbox_daily_tidy
+
+        if body.ask_first is not None:
+            assistant.set_ask_first(c, who.actor, body.ask_first)
+        if body.inbox_tidy is not None:
+            inbox_daily_tidy.set_on(c, who.actor, body.inbox_tidy)
+        return _my_assistant(c, who.actor)
+
+    return deps.mutate(request, body, run)
 
 
 # A person's own API tokens (backend/personal_tokens.py). Made only from a browser sign-in: a token is that
