@@ -289,8 +289,8 @@ export function PdfSign({
   return (
     <>
       <BaseDialog.Root open onOpenChange={(open) => !open && onClose()}>
-        <BaseDialog.Portal>
-          <BaseDialog.Backdrop className="scrim kit-scrim" />
+        <BaseDialog.Portal className="dialog-stack">
+          <BaseDialog.Backdrop className="scrim kit-scrim" forceRender />
           <BaseDialog.Viewport className="scrim kit-viewport fv-pdf-viewport">
             <BaseDialog.Popup className="fv-pdf-full sg" aria-label={`Sign ${title}`}>
               <div className="fv-pdf-bar sg-bar">

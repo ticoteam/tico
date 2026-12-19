@@ -108,8 +108,8 @@ export function Viewer({ open, onClose, onClosed, title, meta, actions, look = '
         }
       }}
     >
-      <BaseDialog.Portal>
-        <BaseDialog.Backdrop className="scrim kit-scrim vw-scrim" />
+      <BaseDialog.Portal className="dialog-stack">
+        <BaseDialog.Backdrop className="scrim kit-scrim vw-scrim" forceRender data-testid={`layer-dim:${depth}`} />
         <BaseDialog.Viewport className="scrim kit-viewport vw-viewport" onClick={(e) => e.target === e.currentTarget && onClose()}>
           <BaseDialog.Popup
             className={`vw is-${look}${className ? ` ${className}` : ''}`}

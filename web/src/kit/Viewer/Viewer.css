@@ -36,7 +36,8 @@
   .vw-bar,.vw-bar .ib{color:var(--ink)}
   .vw-meta{color:var(--muted);opacity:1}
   .vw-grab{background:var(--ink);opacity:.25}
-  .vw.is-bare{background:var(--scrim)}
+  /* bare, it lies on the layer's own dim (the backdrop), with no ground of its own: a second fill would darken it twice */
+  .vw.is-bare{background:none}
   .vw.is-bare .vw-bar,.vw.is-bare .vw-bar .ib{color:var(--on-scrim)}
   .vw.is-bare .vw-grab{background:var(--on-scrim)}
   .vw-bar{height:auto;min-height:56px;padding:var(--s-3) var(--s-2) var(--s-1) var(--s-4);touch-action:none}

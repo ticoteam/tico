@@ -225,6 +225,83 @@ test("an agent's newest pictures and videos appear in its sidebar and task galle
   clean(page);
 });
 
+test("a picture opened from a task dims the whole task window under one dim; Esc, Close and the dim close only the picture", async ({ browser, hub }) => {
+  const made = await call<{ id: string; number: number; title: string }>(hub, `/_e2e/made?title=${encodeURIComponent('Beach clean promo')}`, 'POST');
+  // a picture already sent in one of the task's comments
+  const { files } = await api<{ files: { id: string; name: string }[] }>(hub, `tasks/${made.id}/files`);
+  const still = files.find((f) => f.name === 'beach-close.png');
+  await post(hub, `tasks/${made.id}/comments`, { text: `The close shot:\n\n![Beach close](/api/v2/files/${still!.id})` });
+  for (const phone of [false, true]) {
+    const page = await open(browser, hub, `/tasks/launch/${made.number}/comments`, phone ? PHONE : { viewport: { width: 1280, height: 800 } });
+    const over = modal(page, made.title);
+    await expect(over).toBeVisible();
+    const picture = over.getByRole('img', { name: 'Beach close' });
+    /** Where the task's window shows (its title, Details, comments), what paints on top there, topmost first: the
+        picture's dim (`layer-dim:2`) over the task (`layer:1`), or the task over its own dim. Hit testing reads paint
+        order, so a dim drawn under the task's window, or none, reads as the task first. */
+    const onTop = () =>
+      page.evaluate(() => {
+        const task = document.querySelector('[data-testid="layer:1"]')!;
+        const box = task.getBoundingClientRect();
+        const spots = [
+          [box.left + 24, box.top + 24],
+          [box.left + box.width / 2, box.top + box.height / 2],
+          [box.right - 24, box.bottom - 24],
+        ];
+        return spots.map(([x, y]) => {
+          const marks = document.elementsFromPoint(x!, y!).map((el) => el.closest('[data-testid^="layer"]')?.getAttribute('data-testid'));
+          return marks.find((m) => m === 'layer:1' || m === 'layer-dim:2') ?? null;
+        });
+      });
+    /** How much each layer's dim shows, settled: the screen around the windows is dimmed once, never twice. */
+    const dims = () => page.evaluate(() => [...document.querySelectorAll('[data-testid^="layer-dim:"]')].map((el) => `${el.getAttribute('data-testid')}=${getComputedStyle(el).opacity}`));
+    /** How dark the task's window shows under the picture's layer near its foot, beside the picture: every fill painted
+        over the task there, composited. One dim is the scrim's own .66; a second fill would make it about .88. */
+    const darkness = () =>
+      page.evaluate(() => {
+        const task = document.querySelector('[data-testid="layer:1"]')!;
+        const box = task.getBoundingClientRect();
+        let clear = 1;
+        for (const el of document.elementsFromPoint(box.left + 24, box.bottom - 24)) {
+          if (task.contains(el)) break;
+          const css = getComputedStyle(el);
+          const alpha = Number(/rgba?\([^)]*?,\s*([\d.]+)\)$/.exec(css.backgroundColor)?.[1] ?? (css.backgroundColor.startsWith('rgb(') ? 1 : 0));
+          clear *= 1 - alpha * Number(css.opacity);
+        }
+        return (1 - clear).toFixed(2);
+      });
+    const opened = async () => {
+      await picture.click();
+      await expect(layers(page)).toHaveCount(2);
+      await expect(page.locator('.pv-img')).toBeVisible();
+      await expect.poll(onTop).toEqual(['layer-dim:2', 'layer-dim:2', 'layer-dim:2']);
+      await expect.poll(dims).toEqual(['layer-dim:1=0', 'layer-dim:2=1']);
+      await expect.poll(darkness).toBe('0.66');
+    };
+    const closed = async () => {
+      await expect(layers(page)).toHaveCount(1);
+      await expect(over).toBeVisible();
+      await expect.poll(dims).toEqual(['layer-dim:1=1']);
+      await expect.poll(onTop).toEqual(['layer:1', 'layer:1', 'layer:1']);
+      // the task's own bar is back
+      await expect(layerTitles(page).filter({ visible: true })).toHaveText([made.title]);
+    };
+    await opened();
+    await page.keyboard.press('Escape');
+    await closed();
+    await opened();
+    await page.getByTestId('layer:2').getByRole('button', { name: 'Close', exact: true }).click();
+    await closed();
+    await opened();
+    // a click, or on a phone a tap, on the dim beside the picture, over the task's window
+    const box = (await over.boundingBox())!;
+    if (phone) await page.touchscreen.tap(box.x + 24, box.y + box.height - 24);
+    else await page.mouse.click(box.x + 24, box.y + box.height - 24);
+    await closed();
+    clean(page);
+  }
+});
+
 test("a task's link from outside opens it over Tasks' list with the Inbox as its list; a file opens one layer up and Esc closes it first", async ({ browser, hub }) => {
   const [draft] = hub.facts.board.tasks;
   const page = await open(browser, hub, `/task/${draft!.number}`);

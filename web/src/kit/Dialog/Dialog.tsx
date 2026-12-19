@@ -30,8 +30,8 @@ export function Dialog({ open, onOpenChange, lead, title, description, children,
   return (
     <BaseDialog.Root open={open} onOpenChange={(next) => onOpenChange(next)} disablePointerDismissal={alert}>
       {trigger && <BaseDialog.Trigger render={trigger} />}
-      <BaseDialog.Portal>
-        <BaseDialog.Backdrop className="scrim kit-scrim" />
+      <BaseDialog.Portal className="dialog-stack">
+        <BaseDialog.Backdrop className="scrim kit-scrim" forceRender />
         <BaseDialog.Viewport className="scrim kit-viewport">
           <BaseDialog.Popup className={className ? `modal kit-modal ${className}` : 'modal kit-modal'} role={alert ? 'alertdialog' : 'dialog'}>
             <FillContext value>

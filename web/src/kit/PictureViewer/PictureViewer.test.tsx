@@ -151,4 +151,27 @@ describe('PictureViewer', () => {
     fireEvent.pointerUp(stage, { pointerId: 3, pointerType: 'mouse', button: 0, clientX: 20, clientY: 20 });
     expect(screen.getByTestId('at').textContent).toBe('null');
   });
+  it('closes on a finger tap on the dim beside the picture at fit; a tap on the picture or a zoomed one stays open', async () => {
+    render(<Harness />);
+    const front = await screen.findByRole('img', { name: 'Front.png' });
+    const stage = front.parentElement!;
+    const tap = (el: Element, id: number) => {
+      fireEvent.pointerDown(el, { pointerId: id, pointerType: 'touch', clientX: 20, clientY: 20 });
+      fireEvent.pointerUp(el, { pointerId: id, pointerType: 'touch', clientX: 20, clientY: 20 });
+    };
+
+    // a tap on the picture itself waits for a second tap (double-tap zoom), never closes
+    tap(front, 1);
+    expect(screen.getByTestId('at').textContent).toBe('0');
+
+    // zoomed in, the stage beside the picture pans and double-taps: a tap there keeps it open
+    fireEvent.click(screen.getByRole('button', { name: 'Zoom in' }));
+    tap(stage, 2);
+    expect(screen.getByTestId('at').textContent).toBe('0');
+
+    // at fit, a tap on the dim beside the picture closes it, as a mouse click there does
+    fireEvent.click(screen.getByRole('button', { name: 'Zoom out' }));
+    tap(stage, 3);
+    expect(screen.getByTestId('at').textContent).toBe('null');
+  });
 });

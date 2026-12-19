@@ -212,6 +212,13 @@ export function PictureViewer({ pictures, at, onAtChange, local = false }: Pictu
       else if (isFit(z)) onAtChange(null);
       return;
     }
+    // a finger on the dim beside the picture at fit closes it, as a click there does (on a phone the stage fills the
+    // screen, so the dim round the picture is the stage's); a tap on the picture waits for a double tap
+    if (!g.onImg && isFit(z)) {
+      lastTap.current = null;
+      onAtChange(null);
+      return;
+    }
     const tap = lastTap.current;
     if (tap && e.timeStamp - tap.t < DOUBLE_MS && dist(tap.at, pt) < DOUBLE_PX) {
       lastTap.current = null;
