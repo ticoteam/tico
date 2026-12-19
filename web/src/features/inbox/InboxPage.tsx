@@ -200,7 +200,7 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
       : sendAnchorRef && at && sendBatch.some((i) => i.item_ref === at)
         ? items.findIndex((i) => i.item_ref === sendAnchorRef)
         : -1;
-  const index = found >= 0 ? found : Math.min(last, Math.max(0, items.length - 1));
+  const index = fromTop ? 0 : found >= 0 ? found : Math.min(last, Math.max(0, items.length - 1));
   const current = items[index];
   const isSendBatchAnchor = !!current && current.item_ref === sendAnchorRef;
 
@@ -450,6 +450,7 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
         void snooze(t, item, snoozeTimes()[1]!.until);
       } else if (k === 'r') document.querySelector<HTMLElement>('.ibx-foot textarea')?.focus();
       else return;
+      setTouched(true); // a key the deck acts on is a touch (InboxPage `fromTop`)
       e.preventDefault();
     };
     window.addEventListener('keydown', onKey);
@@ -771,7 +772,11 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
           )}
         </div>
       </div>
-      {cards && reply}
+      {cards && (
+        <div className="ibx-touch" onPointerDown={touch} onFocus={touch}>
+          {reply}
+        </div>
+      )}
       <Dialog open={queueOpen} onOpenChange={setQueueOpen} title="Queue" className="ibx-q-dialog">
         {queueNode}
       </Dialog>
