@@ -1414,6 +1414,25 @@ def delete_message(request: Request, deps: Injected, message_id: str):
     )
 
 
+@router.post(
+    "/api/v2/messages/{message_id}/withdraw",
+    **api_v2(
+        "Threads",
+        "withdrawMessage",
+        "Take back the @s of one's own message, once answered elsewhere: it stays in its thread, marked withdrawn, "
+        "and leaves every Inbox it was in",
+        "ThreadMessage",
+    ),
+)
+def withdraw_message(request: Request, deps: Injected, message_id: str):
+    who = request.state.identity
+    return deps.mutate(
+        request,
+        Nothing(),
+        lambda c: _thread_message(threads.withdraw_mentions(c, threads.viewer(deps.auth, who), message_id)),
+    )
+
+
 def _audit_assistant_thread_read(c, who, thread_id, action, result):
     if who.via == "assistant" and (delegation := H.DELEGATION.get()):
         audit_log.write(

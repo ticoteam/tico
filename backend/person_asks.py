@@ -245,13 +245,14 @@ def _waits_on(conn: "sqlite3.Connection", person: str, task_id: str | None) -> b
 
 
 def open_mention(conn: "sqlite3.Connection", message_id: str) -> bool:
-    """Whether a comment `mention` wrote still waits on the person it asks: not deleted, they have posted nothing in
-    its chat since, and it can still wait on them (`_waits_on`: still here, its task open and theirs to read)."""
+    """Whether a comment `mention` wrote still waits on the person it asks: not deleted or withdrawn, they have posted
+    nothing in its chat since, and it can still wait on them (`_waits_on`: still here, its task open and theirs to
+    read)."""
     found: Any = conn.execute(
         "SELECT m.conversation_id, m.created_at, json_extract(m.refs, '$.' || ?), "
         "COALESCE(c.task_id, json_extract(m.refs, '$.task')) FROM messages m "
         "LEFT JOIN conversations c ON c.id = m.conversation_id "
-        "WHERE m.id=? AND m.deleted_at IS NULL AND json_valid(m.refs)",
+        "WHERE m.id=? AND m.deleted_at IS NULL AND m.withdrawn_at IS NULL AND json_valid(m.refs)",
         (ASKS, message_id),
     ).fetchone()
     if not found or not found[2]:
@@ -274,7 +275,8 @@ def open_asked(conn: "sqlite3.Connection", task_id: str) -> set[str]:
     people: Any = conn.execute(
         "SELECT DISTINCT json_extract(m.refs, '$.' || ?) FROM tasks t JOIN messages m "
         "ON m.conversation_id = t.conversation_id WHERE t.id=? AND t.status='open' "
-        "AND m.deleted_at IS NULL AND json_valid(m.refs) AND json_extract(m.refs, '$.' || ?) IS NOT NULL "
+        "AND m.deleted_at IS NULL AND m.withdrawn_at IS NULL AND json_valid(m.refs) "
+        "AND json_extract(m.refs, '$.' || ?) IS NOT NULL "
         "AND NOT EXISTS (SELECT 1 FROM messages r WHERE r.conversation_id = m.conversation_id "
         "AND r.sender_id = json_extract(m.refs, '$.' || ?) AND r.created_at > m.created_at AND r.deleted_at IS NULL)",
         (ASKS, task_id, ASKS, ASKS),
@@ -288,7 +290,8 @@ def asking_bots(conn: "sqlite3.Connection", conversation_id: str, person: str, e
     the post being delivered, which is not an answer to itself."""
     rows: Any = conn.execute(
         "SELECT m.id, m.sender_id FROM messages m WHERE m.conversation_id=? AND m.id<>? AND m.sender_id LIKE 'bot:%' "
-        "AND m.deleted_at IS NULL AND json_valid(m.refs) AND json_extract(m.refs, '$.' || ?)=? AND NOT EXISTS "
+        "AND m.deleted_at IS NULL AND m.withdrawn_at IS NULL AND json_valid(m.refs) "
+        "AND json_extract(m.refs, '$.' || ?)=? AND NOT EXISTS "
         "(SELECT 1 FROM messages r WHERE r.conversation_id = m.conversation_id AND r.sender_id=? AND r.id<>? "
         "AND r.created_at > m.created_at AND r.deleted_at IS NULL) ORDER BY m.created_at, m.id",
         (conversation_id, exclude or "", ASKS, person, person, exclude or ""),

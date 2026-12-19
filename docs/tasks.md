@@ -708,6 +708,14 @@ tico task comment-edit <id> <comment-id> "Use the August numbers."
 tico task comment-delete <id> <comment-id>
 ```
 
+When an @ you wrote was answered somewhere else, such as a reply on the pull request, withdraw it instead of deleting
+the comment. The comment stays, marked withdrawn, and leaves the Inbox of everyone it named. Only its author can. A new
+@ or message raises the thread again as usual. The chat offers the same on your own message as **Withdraw @**.
+
+```sh
+tico task comment-withdraw <id> <comment-id>
+```
+
 ## Deleting tasks made by mistake
 
 Closing keeps a task as history. A task made by mistake, such as a duplicate, can be deleted instead: by its human

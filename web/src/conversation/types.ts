@@ -90,6 +90,9 @@ export interface ChatMessage {
   /** What a reply to a Human approval ask counted as (backend/approval_asks.py views), once the decision model read
       it: the muted line under it, and Undo for whoever wrote it while it counts. */
   approval?: MessageApproval;
+  /** When its author took back its @s (backend/thread_edits.py withdraw_mentions): it stays, shown quietly, waiting on
+      no one. */
+  withdrawn_at?: string | null;
 }
 
 /** A reply to a stage's Human approval ask, as it counted: `approved` ("Counted as approval"), `sent_back`, `undone`
