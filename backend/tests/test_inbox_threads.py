@@ -955,7 +955,7 @@ def test_a_root_the_person_wrote_last_is_hidden_and_never_asked_about_until_some
     posted as them, leaves the main list for Hidden ("You wrote last"), and Decide is not asked about it. The next
     message from anyone else brings it back; a pin keeps it, and so does an open @ of them in another sub-thread."""
     from backend import judge
-    from backend.tests.test_inbox_cache import FakeDecide
+    from backend.tests.helpers.inbox_cache import FakeDecide
 
     setup_attempt(api, "finance")
     with api.app.state.store.transaction() as c:

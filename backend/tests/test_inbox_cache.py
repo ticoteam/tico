@@ -25,46 +25,13 @@ from backend import inbox as I
 from backend import inbox_cache as C
 from backend import judge
 from backend.tests.helpers.api import get, put
+from backend.tests.helpers.inbox_cache import FakeDecide
 from backend.tests.helpers.thread_seed import members_thread, say
 
 # Mail a moment old: older than inbox_rank.MAIL_QUIET_DAYS would go to Hidden by itself.
 RECENT_MS = str(int(time.time() * 1000) - 3_600_000)
 
 ANA, BEN = "human:ana", "human:ben"
-
-
-class FakeDecide:
-    """Answers each item as the Gateway would: `hide` for an item whose title or subject is in `hidden`, a low priority
-    for one in `low`. `gate`, when set, holds every call until it opens; `fail` raises instead. `calls` has the items of
-    each call."""
-
-    model, provider = J.GATEWAY_MODEL, J.GATEWAY_PROVIDER
-
-    def __init__(self):
-        self.calls, self.hidden, self.low, self.fail, self.gate = [], set(), set(), None, None
-
-    def __call__(self, state, questions, label=None):
-        parts = DG.split(state, questions)
-        items = [(one, mine) for _, one, mine in parts] if parts else [(state, {q: q for q in questions})]
-        self.calls.append([one["item"] for one, _ in items])
-        if self.gate is not None:
-            assert self.gate.wait(10)
-        if self.fail:
-            raise self.fail
-        answers = {}
-        for one, mine in items:
-            names = {one["item"].get("title"), one["item"].get("subject")}
-            hide = bool(names & self.hidden)
-            answers[mine["priority"]] = {"score": 0.0 if hide else 1.0 if names & self.low else 3.0, "confidence": 0.9}
-            answers[mine["needs_me"]] = {"noul": 0.1 if hide else 0.9}
-            answers[mine["hide"]] = {"noul": 0.95 if hide else 0.05}
-        return {
-            "model": self.model,
-            "provider": self.provider,
-            "usage": {"input_tokens": 300},
-            "ms": 5,
-            "answers": answers,
-        }
 
 
 @pytest.fixture
