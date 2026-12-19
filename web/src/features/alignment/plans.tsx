@@ -10,6 +10,7 @@ import { Icon } from '@/kit/Icon';
 import { Popover } from '@/kit/Popover';
 import { toast } from '@/kit/Toast';
 import { allPlansQuery, COMPANY_PLAN_TARGET, nodePlanQuery, pickablePagesQuery, type PlanRef } from './queries';
+import './alignment.css';
 
 export { allPlansQuery, COMPANY_PLAN_TARGET, nodePlanQuery, type PlanRef };
 
@@ -42,6 +43,8 @@ export function PlanChip({
   loading = false,
   error = false,
   onRetry,
+  addClass = 'al-add-quiet',
+  addIcon = 'plus',
 }: {
   target: string;
   plan: PlanRef | null | undefined;
@@ -57,6 +60,9 @@ export function PlanChip({
   /** Plans query failed with no cached plan yet: show a non-destructive retry control, never `+`. */
   error?: boolean;
   onRetry?: () => void;
+  /** A compact `+`'s class and icon, where a row shows the page icon for a plan not written yet. */
+  addClass?: string;
+  addIcon?: 'plus' | 'file';
 }) {
   const [open, setOpen] = useState(false);
   const [words, setWords] = useState('');
@@ -121,8 +127,8 @@ export function PlanChip({
       label={`Add a ${label.toLowerCase()}`}
       trigger={
         compact ? (
-          <button type="button" className="al-add-quiet" data-target={`plan-add:${target}`} aria-label={`Add plan for ${ownerName ?? 'this teammate'}`} title="Add plan">
-            <Icon name="plus" />
+          <button type="button" className={addClass} data-target={`plan-add:${target}`} aria-label={`Add plan for ${ownerName ?? 'this teammate'}`} title="Add plan">
+            <Icon name={addIcon} />
           </button>
         ) : (
           <button type="button" className="al-add-btn al-plan-add" data-target={`plan-add:${target}`}>

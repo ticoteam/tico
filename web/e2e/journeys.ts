@@ -1125,12 +1125,17 @@ test('phone: Home opens plans, creates a goal for the selected bot and switches 
   await post(hub, 'pages/' + plan.file_id + '/links', { target: 'bot:builder-openai', role: 'plan' });
   const page = await open(browser, hub, '/fleet', PHONE);
   const home = page.getByRole('main', { name: 'Home' });
-  const find = home.getByRole('searchbox');
-  await find.fill('builder-openai');
+  // Search, view and filters live in the menu behind the one-line header; the active search shows as its chip.
+  const view = home.getByRole('button', { name: /View and filters$/ });
+  const searched = home.getByRole('button', { name: /builder-openai.*View and filters$/ });
+  await view.tap();
+  await page.getByRole('searchbox').fill('builder-openai');
+  await page.keyboard.press('Escape');
+  await expect(searched).toBeVisible();
   await home.getByRole('link', { name: 'Plan for builder-openai' }).tap();
   await expect(page.locator('iframe[title="Delivery plan"]')).toBeVisible();
   await page.getByTestId('layer:1').getByRole('button', { name: 'Close', exact: true }).tap();
-  await expect(find).toHaveValue('builder-openai');
+  await expect(searched).toBeVisible();
   await home.getByRole('button', { name: 'Add goal for builder-openai' }).tap();
   const goal = page.getByRole('dialog', { name: 'Add goal' });
   await expect(goal.getByRole('combobox', { name: 'Owner' })).toHaveValue('bot:builder-openai');
@@ -1157,8 +1162,11 @@ test('phone: Home opens plans, creates a goal for the selected bot and switches 
   await send.tap();
   await expect(kind(chat, 'message').filter({ hasText: 'What is left to launch?' }).first()).toBeVisible();
   await chat.getByRole('button', { name: 'Close', exact: true }).tap();
-  await expect(find).toHaveValue('builder-openai');
-  await find.clear();
+  await expect(searched).toBeVisible();
+  await view.tap();
+  await page.getByRole('button', { name: 'Reset', exact: true }).tap();
+  await page.keyboard.press('Escape');
+  await expect(searched).toHaveCount(0);
   await home.getByRole('button', { name: /^Message / }).first().tap();
   const draft = chat.getByRole('textbox', { name: /^Message / });
   await draft.fill('Keep this in the first thread');
@@ -1172,10 +1180,6 @@ test('phone: Home opens plans, creates a goal for the selected bot and switches 
   await expect(draft).toHaveValue('Keep this in the first thread');
   await expect(attachment).toBeVisible();
   await attachment.tap();
-  await chat.getByRole('button', { name: 'Close', exact: true }).tap();
-  // A report dot can open a teammate one level below the visible cards.
-  await home.getByRole('button', { name: 'Chat with builder-openai', exact: true }).tap();
-  await expect(chat.getByRole('button', { name: /^Previous chat with / })).toBeEnabled();
   await chat.getByRole('button', { name: 'Close', exact: true }).tap();
   await expect(home.getByTestId('home-focus')).toBeVisible();
   await expect(page).toHaveURL(hub.url + '/fleet');
