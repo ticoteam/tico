@@ -22,6 +22,10 @@ written to it.
 A `.py` migration that rebuilds a table may set `FOREIGN_KEYS_OFF = True`. Foreign keys can only be switched off
 outside a transaction, so the runner turns them off before BEGIN, runs `PRAGMA foreign_key_check` before COMMIT and
 rolls back when the migration left a broken reference the database did not already have, then restores the setting.
+A whole-database check reads every row (about 5 minutes on an 8.5 GB company, longer than a release may take to start),
+so such a migration also names the tables it rewrites: `FOREIGN_KEY_TABLES = ("name", ...)` in the module, or an entry
+in FOREIGN_KEY_TABLES here for a file already shipped (an applied file is never edited). The check then covers those
+tables and every table whose foreign keys point at them.
 
 `preflight` runs before anything writes to a database. It refuses a file below the floor, a recorded migration this
 code does not know (a newer Tico wrote it) and one whose file has changed. `apply` refuses the same on every
@@ -64,6 +68,8 @@ CUTOVER_PREREQUISITES = {
     "20261206143114_retire_qmarks_batch_opinions": ("20261205234103_inbox_marks.py",),
 }
 RETIRED_LIST = "retired.txt"
+# The tables a shipped FOREIGN_KEYS_OFF migration rewrites, when its file does not say (see the module docstring).
+FOREIGN_KEY_TABLES = {"20261218225657_improve_briefs": ("improve_items",)}
 # Older releases recorded their pre-file history as `legacy_user_version_<N>` and `legacy_cloud_<N>` rows with this
 # checksum. They name steps every database at the floor ran; nothing reads them.
 LEGACY = "legacy"
@@ -281,9 +287,27 @@ def _load_baseline(conn, directory=None):
         raise
 
 
-def _broken_references(conn):
-    """How many rows of each (table, parent) refer to a missing row."""
-    return Counter((row[0], row[2]) for row in conn.execute("PRAGMA foreign_key_check"))
+def _checked_tables(conn, named):
+    """`named` and every table whose foreign keys point at one of them; None (the whole database) when none is named."""
+    if not named:
+        return None
+    named = set(named)
+    found = set(named)
+    for (table,) in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall():
+        if any(row[2] in named for row in conn.execute("SELECT * FROM pragma_foreign_key_list(?)", (table,))):
+            found.add(table)
+    return sorted(found)
+
+
+def _broken_references(conn, tables=None):
+    """How many rows of each (table, parent) refer to a missing row, in `tables` (None: the whole database)."""
+    if tables is None:
+        return Counter((row[0], row[2]) for row in conn.execute("PRAGMA foreign_key_check"))
+    found = Counter()
+    for table in tables:
+        if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone():
+            found.update((row[0], row[2]) for row in conn.execute(f'PRAGMA foreign_key_check("{table}")'))
+    return found
 
 
 def _run(conn, migration):
@@ -306,7 +330,9 @@ def _run(conn, migration):
             if conn.execute("SELECT 1 FROM schema_migrations WHERE version=?", (migration.version,)).fetchone():
                 conn.execute("ROLLBACK")
                 return
-            before = _broken_references(conn) if keys_off else None
+            named = getattr(module, "FOREIGN_KEY_TABLES", None) or FOREIGN_KEY_TABLES.get(migration.version)
+            checked = _checked_tables(conn, named) if keys_off else None
+            before = _broken_references(conn, checked) if keys_off else None
             if module:
                 module.up(conn)
             else:
@@ -314,7 +340,7 @@ def _run(conn, migration):
                     conn.execute(statement)
             if keys_off:
                 # Only references this migration broke count: a file may already hold some from before.
-                after = _broken_references(conn)
+                after = _broken_references(conn, checked if checked is None else _checked_tables(conn, named))
                 broken = {key: n - before.get(key, 0) for key, n in after.items() if n > before.get(key, 0)}
                 if broken:
                     raise MigrationError(

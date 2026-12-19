@@ -159,6 +159,55 @@ def test_a_broken_reference_the_file_already_had_does_not_block_a_foreign_keys_o
         conn.close()
 
 
+SCOPED = REBUILD.replace("FOREIGN_KEYS_OFF = True\n", "FOREIGN_KEYS_OFF = True\nFOREIGN_KEY_TABLES = ('parent',)\n")
+
+
+def test_a_scoped_foreign_keys_off_migration_checks_its_tables_and_their_children(tmp_path):
+    conn, directory = _family(tmp_path, SCOPED.replace("SELECT * FROM parent_old", "SELECT * FROM parent_old WHERE 0"))
+    try:
+        conn.executescript(FAMILY)
+        assert migrations._checked_tables(conn, ("parent",)) == ["child", "parent"]
+        conn.executescript("DROP TABLE child; DROP TABLE parent;")
+        with pytest.raises(
+            migrations.MigrationError, match="20261101000002_rebuild left rows referring to missing rows"
+        ):
+            migrations.apply(conn, directory)
+        assert _versions(conn) == ["20261101000001_family"]
+    finally:
+        conn.close()
+
+
+def test_a_scoped_foreign_keys_off_migration_does_not_read_unrelated_tables(tmp_path, monkeypatch):
+    conn, directory = _family(tmp_path, SCOPED)
+    conn.execute("CREATE TABLE other(id TEXT PRIMARY KEY)")
+    conn.execute("CREATE TABLE elsewhere(id TEXT PRIMARY KEY, other_id TEXT REFERENCES other(id))")
+    checked = []
+    real = migrations._broken_references
+    monkeypatch.setattr(
+        migrations, "_broken_references", lambda c, tables=None: checked.append(tables) or real(c, tables)
+    )
+    try:
+        migrations.apply(conn, directory)
+        assert _versions(conn) == ["20261101000001_family", "20261101000002_rebuild"]
+        assert checked == [["child", "parent"], ["child", "parent"]]
+    finally:
+        conn.close()
+
+
+def test_every_new_foreign_keys_off_migration_names_the_tables_it_checks():
+    """A whole-database foreign_key_check took ~10 minutes of start on TIDY (8.5 GB) and rolled two releases back."""
+    unscoped = []
+    for migration in migrations.files():
+        if migration.kind != "py" or migration.version < "20261218225657":
+            continue
+        module = migrations._module(migration)
+        if getattr(module, "FOREIGN_KEYS_OFF", False) and not (
+            getattr(module, "FOREIGN_KEY_TABLES", None) or migrations.FOREIGN_KEY_TABLES.get(migration.version)
+        ):
+            unscoped.append(migration.version)
+    assert unscoped == []
+
+
 @pytest.mark.parametrize("kind", ["sql", "py"])
 def test_failed_migration_rolls_back_its_ddl_and_row_then_runs_once_fixed(tmp_path, kind):
     directory = tmp_path / "migrations"
