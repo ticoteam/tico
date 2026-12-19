@@ -142,12 +142,14 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
   }, [activePages]);
 
   const scoringFinished = order.view === viewKey && order.wasScoring && !first?.scoring;
-  // The quick read's cards (tasks and mail, drawn while the full read runs) gave way to the full read: the card on
-  // screen stays first, and the full read's order follows it.
+  // The quick read's cards (tasks and mail, drawn while the full read runs) gave way to the full read. A person who has
+  // not moved off the first card gets the full read's order from its top (its first card may be a thread the quick read
+  // could not draw); one who moved on keeps the card on screen first, and the full read's order follows it.
   const isQuick = !!first?.quick;
   const quickEnded = order.view === viewKey && order.wasQuick && !isQuick;
+  const fromTop = quickEnded && cursor.last === 0;
   const { ordered, orderChanged } = useMemo(() => {
-    if (order.view !== viewKey || order.refs.length === 0 || scoringFinished) {
+    if (order.view !== viewKey || order.refs.length === 0 || scoringFinished || fromTop) {
       return { ordered: loaded, orderChanged: false };
     }
     const byRef = new Map(loaded.map((i) => [i.item_ref, i]));
@@ -165,14 +167,15 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
     }
     const changed = out.length === loaded.length && out.some((it, i) => loaded[i]?.item_ref !== it.item_ref);
     return { ordered: out, orderChanged: changed };
-  }, [loaded, order, viewKey, scoringFinished]);
+  }, [loaded, order, viewKey, scoringFinished, fromTop]);
 
   const listed = useMemo(() => visible(ordered, pending, section), [ordered, pending, section]);
   // The card on screen stays on screen when the Inbox is read again (answers about other items landed and moved them):
   // `cursor.at` names it from its first draw. Moved past the pages loaded, it is kept where it was while the list may
   // still hold it; it goes when the whole list is read without it, its thread is lost, or it is triaged, and the card
   // that took its place shows.
-  const { at, held, last } = cursor;
+  const { held, last } = cursor;
+  const at = fromTop ? null : cursor.at;
   const keep =
     !!held &&
     !cursor.quick &&
@@ -203,7 +206,7 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
   const isScoring = !!first?.scoring;
   const nextOrderRefs = (() => {
     if (quickEnded) {
-      const shown = cursor.at && loaded.some((i) => i.item_ref === cursor.at) ? [cursor.at] : [];
+      const shown = !fromTop && cursor.at && loaded.some((i) => i.item_ref === cursor.at) ? [cursor.at] : [];
       return [...shown, ...loaded.map((i) => i.item_ref).filter((r) => r !== cursor.at)];
     }
     if (order.view !== viewKey || order.refs.length === 0 || scoringFinished) return loaded.map((i) => i.item_ref);
