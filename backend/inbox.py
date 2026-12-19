@@ -469,8 +469,10 @@ def build(
     refresh: bool = False,
     count_only: bool = False,
     prefetched_mail: dict[str, Any] | None = None,
+    threads: bool = True,
 ) -> Built:
-    """The person's Inbox (`lane` one lane or all). `count_only` reads no more than sections need."""
+    """The person's Inbox (`lane` one lane or all). `count_only` reads no more than sections need. `threads` False
+    leaves the Threads lane out (a quick read: its walk is most of a read's time)."""
     from . import channel_hooks, inbox_marks, inbox_pass, inbox_threads, stage_order
 
     me = str(who.actor)
@@ -497,7 +499,7 @@ def build(
             ref for ref, row in held.items() if row.get("pinned") and not ref.startswith(("thread:", "mail:"))
         } | inbox_pass.active_passed_task_refs(c, auth, who, owner_links)
         cards += tasks_lane(c, auth, who, count_only=count_only, source_modes=source_modes, kept_refs=task_kept)
-    if lane in ("all", "threads"):
+    if threads and lane in ("all", "threads"):
         pins = {ref.partition(":")[2] for ref, row in held.items() if ref.startswith("thread:") and row.get("pinned")}
         done_versions = {
             ref.partition(":")[2]: int(row["at_version"])
@@ -1105,9 +1107,10 @@ router = api_routing.router()
 
 
 def _prefetch_mail(
-    store: Any, who: Any, me: str, *, lane: str = "all", refresh: bool = False
+    store: Any, who: Any, me: str, *, lane: str = "all", refresh: bool = False, warm_only: bool = False
 ) -> tuple[dict[str, Any], dict[str, Any]] | None:
-    """Prepare and fetch the Mail lane outside `read_transaction()` so Gmail HTTP holds no SQLite snapshot."""
+    """Prepare and fetch the Mail lane outside `read_transaction()` so Gmail HTTP holds no SQLite snapshot. `warm_only`
+    keeps only the mailboxes read lately (a quick read): one Gmail has to be asked about again is left for the full read."""
     from . import channel_hooks
 
     demo = bool(store.settings.demo)
@@ -1119,7 +1122,9 @@ def _prefetch_mail(
         if not need_mail:
             return None
         modes = sources_of(c, me)
-        plan = channel_hooks.mail().inbox_mail_prepare(c, who, demo=demo, refresh=refresh, modes=modes)
+        plan = channel_hooks.mail().inbox_mail_prepare(
+            c, who, demo=demo, refresh=refresh, modes=modes, warm_only=warm_only
+        )
     fetched = channel_hooks.mail().inbox_mail_fetch(plan)
     return plan, fetched
 
@@ -1133,7 +1138,9 @@ def _prefetch_mail(
         "its lane, section, score and version, in the Inbox's order, paged by `cursor`, with every section's count, your Inbox "
         "Rules, `mail_status`, `ranked_by` (rules, rules_off when Decide is off or at its cap and nothing is hidden, or "
         "default with no rules) and `scoring` (answers about some items are still coming: the Inbox reads again when they "
-        "land). `refresh` reads your mail from Gmail again. Only you, or your own Assistant",
+        "land). `refresh` reads your mail from Gmail again. `quick` answers the first page at once from the Tasks lane and "
+        "the mail read lately, asking Decide nothing (`quick` true, no next page): the Inbox draws it while the full read "
+        "runs. Only you, or your own Assistant",
         answers.Inbox,
         responses={"400": error("cursor: not a cursor this list gave")},
     ),
@@ -1146,6 +1153,7 @@ def get_inbox(
     cursor: str | None = None,
     refresh: bool = False,
     limit: int = PAGE,
+    quick: bool = False,
 ) -> dict[str, Any]:
     from . import channel_hooks
 
@@ -1157,6 +1165,8 @@ def get_inbox(
         raise Problem("section", "section is main, hidden, snoozed or passed", 422)
     lane = _lane(lane)
     size = max(1, min(int(limit or PAGE), PAGE_MAX))
+    if quick and cursor is None and not refresh:
+        return _quick(store, auth, who, me, lane, section, size)
     prefetched = _prefetch_mail(store, who, me, lane=lane, refresh=refresh)
     with store.read_transaction() as c:
         rules = rules_of(c, me)
@@ -1179,6 +1189,47 @@ def get_inbox(
         fold(store, auth, who, me, built, engine)
         with store.read_transaction() as c:
             shown = page(c, built, section, cursor, size, lane)
+    return _answer(store, who, built, shown, section, lane, rules)
+
+
+def _quick(store: Any, auth: Any, who: Any, me: str, lane: str, section: str, size: int) -> dict[str, Any]:
+    """The first page of a quick read, for the Inbox to draw while the full read runs: the Tasks lane and the mail
+    read lately, ordered and hidden by the answers Decide already gave for each item as it is now (the full read's own
+    keys, asking nothing, waiting on nothing). An item an answer kept would fold under another is left to the full
+    read, which knows whether that card still shows. No Threads lane (its walk is most of a full read's time) and no
+    Google call, so it may list fewer items than the full read and its `counts` count only what it read. Always
+    `quick`, with no `next_cursor`."""
+    from . import channel_hooks
+
+    prefetched = _prefetch_mail(store, who, me, lane=lane, warm_only=True)
+    with store.read_transaction() as c:
+        rules = rules_of(c, me)
+        engine = inbox_cache.engine_for(store, c, me) if rules["rules"].strip() else None
+        mail = channel_hooks.mail().inbox_mail_finish(c, *prefetched) if prefetched is not None else None
+        built = build(c, auth, who, store, lane=lane, prefetched_mail=mail, threads=False)
+        asked = wanted(c, built) if engine is not None else []
+        apply(built, inbox_cache.rank(store, me, rules["rules"], asked, engine, ask=False))
+        if engine is not None:
+            versions = {ref: str(cd.get("item_version") or "") for ref, cd in built.by_ref.items()}
+            at = inbox_folds.threshold()
+            folding = {
+                ref
+                for ref, f in inbox_folds.cached(me, versions).items()
+                if f.into and f.p >= at and not built.pins.get(ref)
+            }
+            if folding:
+                built.ranked = [(cd, r) for cd, r in built.ranked if cd["item_ref"] not in folding]
+        shown = page(c, built, section, None, size, lane)
+    built.partial = True
+    return {**_answer(store, who, built, {**shown, "next_cursor": None}, section, lane, rules), "quick": True}
+
+
+def _answer(
+    store: Any, who: Any, built: Built, shown: dict[str, Any], section: str, lane: str, rules: dict[str, Any]
+) -> dict[str, Any]:
+    """A read's answer: the page `shown`, with the read's counts, lanes' states and the person's rules."""
+    from . import channel_hooks
+
     # Guard S1 (fail-closed): taint once per distinct shown non-shared mailbox (own personal OR delegated personal).
     if not store.settings.demo:
         tainted_addrs = {
@@ -1195,6 +1246,7 @@ def get_inbox(
         "partial_coverage": built.partial,
         "ranked_by": built.ranked_by,
         "scoring": built.scoring,
+        "quick": False,
         **rules,
         "can_revert": rules["previous_rules"] is not None,
     }

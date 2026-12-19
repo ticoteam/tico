@@ -138,6 +138,9 @@ class Inbox(TypedDict):
     its monthly cap, so nothing is hidden; `default`: no rules, no model asked"""
     scoring: bool
     """Answers about some items are still being asked for: the Inbox reads again when they land"""
+    quick: bool
+    """A quick read (`quick=true`): the Tasks lane and the mail read lately with the answers already kept, no Threads lane
+    and no next page, drawn while the full read runs. Its `counts` count only what it read"""
     rules: str
     previous_rules: str | None
     can_revert: bool

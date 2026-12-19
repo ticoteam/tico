@@ -230,9 +230,10 @@ class Mail(Protocol):
         demo: bool = False,
         refresh: bool = False,
         modes: dict[str, str] | None = None,
+        warm_only: bool = False,
     ) -> dict[str, Any]:
         """Phase 1 of the Inbox's Mail lane: resolve enabled mailboxes and OAuth tokens for cold ones inside a short
-        DB read, with no Gmail HTTP (inbox_mail.prepare)."""
+        DB read, with no Gmail HTTP (inbox_mail.prepare). `warm_only` leaves cold mailboxes out, resolving no token."""
         ...
 
     def inbox_mail_fetch(self, plan: dict[str, Any]) -> dict[str, Any]:

@@ -21,7 +21,7 @@ import { InboxDeck } from './InboxDeck';
 import { InboxList } from './InboxList';
 import { appendRuleLine, ruleCueForItem, RULES_MAX } from './mailFormat';
 import { prefetchCard } from './prefetch';
-import { countText, inboxKeys, inboxQuery, readRules, refreshInbox, saveRules, type InboxItem, type Lane, type Section } from './queries';
+import { countText, inboxCountQuery, inboxKeys, inboxQuery, inboxQuickQuery, readRules, refreshInbox, saveRules, type InboxItem, type Lane, type Section } from './queries';
 import { ReplyBar } from './ReplyBar';
 import { RulesSheet } from './RulesSheet';
 import { collapseSendAsks, SendBatchCard } from './SendBatch';
@@ -93,7 +93,11 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
   const [reorgPrompt, setReorgPrompt] = useState<'saved' | 'reverted' | null>(null);
   const client = useQueryClient();
   const read = useInfiniteQuery({ ...inboxQuery(lane, section), enabled: !everyThread });
-  const pages = read.data?.pages;
+  // The quick read's page (queries.ts drawQuick) stands in while the list's first read is still out, never after.
+  const { data: quickPage } = useQuery(inboxQuickQuery(lane, section));
+  const { data: badge } = useQuery({ ...inboxCountQuery, enabled: false });
+  const drawQuick = read.isPending && read.isFetching && !!quickPage;
+  const pages = useMemo(() => read.data?.pages ?? (drawQuick && quickPage ? [quickPage] : undefined), [read.data, drawQuick, quickPage]);
   // A page read after Decide's answers moved the order is the list's first page again (`reset`): slice from the latest
   // reset page immediately in render so stale pre-reset pages never flash before the cache trims.
   const resetAt = pages ? pages.findLastIndex((p, n) => n > 0 && p.reset) : -1;
@@ -114,7 +118,8 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
 
   // Triaged here with its write pending, by the version the person saw: out of view until it settles (or Undo).
   const [pending, setPending] = useState<ReadonlyMap<string, Pending>>(new Map());
-  const [cursor, setCursor] = useState<{ at: string | null; held: InboxItem | null; last: number }>({
+  // `quick`: the card on screen came from the quick read, so it is held over only if the full read lists it.
+  const [cursor, setCursor] = useState<{ at: string | null; held: InboxItem | null; last: number; quick?: boolean }>({
     at: null,
     held: null,
     last: 0,
@@ -123,10 +128,11 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
   // Freeze the deck order during active triage so background rereads never jump "3 of 41" to "17 of 41" under the
   // person. Unfreeze automatically when initial Decide scoring finishes (`scoring: true -> false`), on view change,
   // or on explicit Re-prioritize / Re-sort.
-  const [order, setOrder] = useState<{ view: string; refs: string[]; wasScoring: boolean }>({
+  const [order, setOrder] = useState<{ view: string; refs: string[]; wasScoring: boolean; wasQuick: boolean }>({
     view: viewKey,
     refs: [],
     wasScoring: false,
+    wasQuick: false,
   });
 
   // Each item once: pages read across a move of the order may both hold it.
@@ -136,6 +142,10 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
   }, [activePages]);
 
   const scoringFinished = order.view === viewKey && order.wasScoring && !first?.scoring;
+  // The quick read's cards (tasks and mail, drawn while the full read runs) gave way to the full read: the card on
+  // screen stays first, and the full read's order follows it.
+  const isQuick = !!first?.quick;
+  const quickEnded = order.view === viewKey && order.wasQuick && !isQuick;
   const { ordered, orderChanged } = useMemo(() => {
     if (order.view !== viewKey || order.refs.length === 0 || scoringFinished) {
       return { ordered: loaded, orderChanged: false };
@@ -165,6 +175,7 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
   const { at, held, last } = cursor;
   const keep =
     !!held &&
+    !cursor.quick &&
     held.item_ref === at &&
     !listed.some((i) => i.item_ref === at) &&
     read.hasNextPage &&
@@ -191,6 +202,10 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
   // (never firing on object-identity churn from identical refetches).
   const isScoring = !!first?.scoring;
   const nextOrderRefs = (() => {
+    if (quickEnded) {
+      const shown = cursor.at && loaded.some((i) => i.item_ref === cursor.at) ? [cursor.at] : [];
+      return [...shown, ...loaded.map((i) => i.item_ref).filter((r) => r !== cursor.at)];
+    }
     if (order.view !== viewKey || order.refs.length === 0 || scoringFinished) return loaded.map((i) => i.item_ref);
     const inLoaded = new Set(loaded.map((i) => i.item_ref));
     const kept = order.refs.filter((r) => inLoaded.has(r));
@@ -200,23 +215,25 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
   const orderSame =
     order.view === viewKey &&
     order.wasScoring === isScoring &&
+    order.wasQuick === isQuick &&
     order.refs.length === nextOrderRefs.length &&
     order.refs.every((r, idx) => r === nextOrderRefs[idx]);
-  if (!orderSame) setOrder({ view: viewKey, refs: nextOrderRefs, wasScoring: isScoring });
+  if (!orderSame) setOrder({ view: viewKey, refs: nextOrderRefs, wasScoring: isScoring, wasQuick: isQuick });
 
   const nextAt = current ? current.item_ref : cursor.at;
   const nextHeld = current ? (rawItems.find((i) => i.item_ref === current.item_ref) ?? current) : cursor.held;
   const sameHeld =
     cursor.held === nextHeld ||
     (!!cursor.held && !!nextHeld && cursor.held.item_ref === nextHeld.item_ref && cursor.held.item_version === nextHeld.item_version);
-  if (cursor.at !== nextAt || cursor.last !== index || !sameHeld) {
-    setCursor({ at: nextAt, held: nextHeld, last: index });
+  const nextQuick = current ? isQuick : cursor.quick;
+  if (cursor.at !== nextAt || cursor.last !== index || !sameHeld || !!cursor.quick !== !!nextQuick) {
+    setCursor({ at: nextAt, held: nextHeld, last: index, quick: nextQuick });
   }
 
   const setAt = (next: string | null) => setCursor((prev) => (prev.at === next ? prev : { ...prev, at: next }));
   const restart = () => {
     setCursor({ at: null, held: null, last: 0 });
-    setOrder({ view: viewKey, refs: [], wasScoring: false });
+    setOrder({ view: viewKey, refs: [], wasScoring: false, wasQuick: false });
     setExternalFill(null);
     setExpandSends(false);
   };
@@ -310,7 +327,7 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
       if (saved.next === null || on === saved.next) setAt(saved.focusRef);
     },
     focus: (itemRef) => {
-      setOrder((prev) => (prev.refs.includes(itemRef) ? prev : { view: viewKey, refs: [], wasScoring: isScoring }));
+      setOrder((prev) => (prev.refs.includes(itemRef) ? prev : { view: viewKey, refs: [], wasScoring: isScoring, wasQuick: isQuick }));
       setAt(itemRef);
     },
   };
@@ -518,7 +535,9 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
     setPassOpenFor(null);
     restart();
   };
-  const counts = first?.counts;
+  // A quick read counts only what it read: until the full read lands, the badge's count stands in for the whole
+  // Inbox's, and a lane's own view counts what it has drawn.
+  const counts = isQuick ? (lane === 'all' ? badge : undefined) : first?.counts;
   const left = leftCount(counts?.main ?? 0, loaded, pending, section);
   const collapsedDelta = sendBatch.length >= 2 ? sendBatch.length - 1 : 0;
   const of = Math.max(section === 'main' ? left - collapsedDelta : 0, items.length);

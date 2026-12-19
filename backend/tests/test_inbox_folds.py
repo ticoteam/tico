@@ -35,6 +35,7 @@ class FakeDecide:
 
     def __init__(self):
         self.covered, self.batches, self.same, self.gate = [], [], {}, None
+        self.hides, self.ranked = {}, 0  # title -> how sure it is to hide; the items the rules were asked about
 
     def __call__(self, state, questions, label=None):
         parts = DG.split(state, questions)
@@ -53,10 +54,11 @@ class FakeDecide:
                 answers[mine["covered"]] = {"choice": pick, "confidence": sure}
         else:
             answers = {}
-            for _one, mine in items:
+            for one, mine in items:
+                self.ranked += 1
                 answers[mine["priority"]] = {"score": 2.0, "confidence": 0.9}
                 answers[mine["needs_me"]] = {"noul": 0.8}
-                answers[mine["hide"]] = {"noul": 0.05}
+                answers[mine["hide"]] = {"noul": self.hides.get((one.get("item") or one).get("title"), 0.05)}
         return {
             "model": self.model,
             "provider": self.provider,
@@ -394,3 +396,25 @@ def test_a_thread_a_person_mentioned_the_reader_in_never_folds_but_an_agents_doe
     assert f"thread:{person}" in main, "a person's @ is never folded away"
     assert hidden[f"thread:{agent}"]["folded_into"] == task["item_ref"]
     assert all(name != "Gmail routing for Steven" for name, _ in decide.covered)
+
+
+def test_a_quick_read_hides_by_the_answers_kept_for_each_item_as_it_is_now_and_asks_nothing(api, decide):
+    """The quick first read applies only answers kept for an item's current input (the full read's own key): one kept
+    for the item before it changed is not applied, and nothing is asked."""
+    kept = ask_ben(api, "Renew the newsletter")
+    other = ask_ben(api, "Sign the lease")
+    decide.hides = {"Renew the newsletter": 0.99}
+    put(api, "inbox/rules", {"rules": "Hide newsletters."}, token="ben-test")
+    read_settled(api)
+    asked = decide.ranked
+    quick = inbox(api, quick="true")
+    assert quick["quick"] is True and quick["ranked_by"] == "rules"
+    assert [i["item_ref"] for i in quick["items"]] == [other["item_ref"]], "the kept Hide applies"
+    assert [i["item_ref"] for i in inbox(api, quick="true", section="hidden")["items"]] == [kept["item_ref"]]
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE tasks SET title=? WHERE id=?", ("Sign the venue contract", kept["task_id"]))
+    quick = inbox(api, quick="true")
+    assert kept["item_ref"] in [i["item_ref"] for i in quick["items"]], (
+        "an answer kept before it changed is not applied"
+    )
+    assert decide.ranked == asked and C.idle(10) and decide.ranked == asked, "a quick read asks nothing"
