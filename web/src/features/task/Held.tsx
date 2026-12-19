@@ -24,6 +24,7 @@ const NOUN: Record<string, string> = {
   comment: 'Comment',
   comment_edit: 'Comment edit',
   threads_edit: 'Message edit',
+  reply: 'Reply',
   task_create: 'New task',
   task_update: 'Task change',
   task_owner: 'Assignment',
@@ -69,8 +70,8 @@ export function HeldDecision({ t, dock = false }: { t: TaskData; dock?: boolean 
   );
 }
 
-/** One held write and its decision, on its review task `task`. */
-export function HeldBox({ task, summary }: { task: string; summary: Hold }) {
+/** One held write and its decision, on its review task `task`, or on its own where it has none (a run's held reply). */
+export function HeldBox({ task = null, summary }: { task?: string | null; summary: Hold }) {
   const opened = useQuery(holdQuery(summary.id));
   const keep = useAction('task.keepHold');
   const send = useAction('task.sendHold');
@@ -88,7 +89,8 @@ export function HeldBox({ task, summary }: { task: string; summary: Hold }) {
   const decide = async (how: 'keep' | 'send') => {
     const more = othersHeld(task, h.id);
     start(task, more ? h.id : null);
-    const res = how === 'send' ? await send.run({ task, hold: h.id, nonce: h.nonce }) : await keep.run({ task, hold: h.id });
+    const on = task ? { task, hold: h.id } : { hold: h.id };
+    const res = how === 'send' ? await send.run({ ...on, nonce: h.nonce }) : await keep.run(on);
     if (!res.ok) return refused(res);
     toast({ text: how === 'send' ? 'Sent anyway' : 'Kept blocked', name: holdName(h) });
     // Another hold of the rule waits: it takes this one's place in the box (an Inbox card is still told it was taken).
@@ -101,7 +103,7 @@ export function HeldBox({ task, summary }: { task: string; summary: Hold }) {
     <AskCard
       name={holdName(h)}
       who={h.author}
-      target={`task-answer:${task}`}
+      target={task ? `task-answer:${task}` : `hold:${h.id}`}
       actions={
         <>
           <Button busy={keep.pending} disabled={busy} onClick={() => decide('keep')}>

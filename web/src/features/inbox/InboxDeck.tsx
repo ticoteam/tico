@@ -126,9 +126,9 @@ export function TriageBar({
     (stages
       ? !!stepsOf(stages, detail).next
       : !!detail.next && detail.pipeline_id !== 'general' && detail.next.name.toLowerCase() !== 'done');
-  // a held write is reviewed on its card when its review task is there; else where it waits
+  // a held write is reviewed on its card; one that will not open, where it waits
   const hold = useQuery({ ...holdQuery(item.hold_id ?? ''), enabled: inline === 'hold' && !!item.hold_id });
-  const holdAway = inline === 'hold' && (hold.isError || (!!hold.data && !hold.data.task_id));
+  const holdAway = inline === 'hold' && hold.isError;
   const guide = cardActionGuide(item, section, { holdAway, canMove, hasNext, docReview });
 
   const row = (start: ReactNode, end?: ReactNode) => (

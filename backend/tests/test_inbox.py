@@ -115,6 +115,40 @@ def test_a_quick_read_lists_tasks_at_once_without_the_threads_walk_or_decide(api
     assert inbox(api, quick="true", refresh="true")["quick"] is False and walks
 
 
+def held_reply(api, answered, text, author="human:cara", to=(ANA,)):
+    """A run's reply held for Ana's review, as org_rule_check stores it: the message it answers names its conversation."""
+    with api.app.state.store.transaction() as c:
+        hid = H.new_id()
+        payload = {"text": text, "replay": {"attempt": "turn-1", "message": answered, "text": text}}
+        c.execute(
+            "INSERT INTO org_rule_holds(id, operation, payload, author, destinations, rule_ids, verdict, nonce, state, "
+            "reviewer, task_id, created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+            (hid, "reply", json.dumps(payload), author, json.dumps(list(to)), "[]", "{}", "n", "held", ANA, None, H.now()),
+        )
+    return hid
+
+
+def test_a_held_reply_says_where_it_was_going_who_wrote_it_and_what_it_says(api):
+    """A reply's place is the conversation of the message it answers: its card names that conversation and opens it,
+    and its line is its author and the start of its text. One whose conversation the reviewer may not read names who
+    it was for instead, and still says what it says (they review it)."""
+    seen = members_thread(api, title="Launch")
+    unseen = members_thread(api, members=("human:ben",), title="Payroll")
+    with api.app.state.store.transaction() as c:
+        asked = threads.post(c, "human:cara", seen, "Numbers?")
+        asked_away = threads.post(c, "human:cara", unseen, "Payroll?")
+    here = held_reply(api, asked["id"], "See [the plan](/doc/1) " + "and more " * 40)
+    away = held_reply(api, asked_away["id"], "Paid.", to=(BEN,))
+    listed = {i["item_ref"]: i for i in inbox(api, "ana-test")["items"]}
+    item = listed["hold:" + here]
+    assert item["href"] == "/threads/" + seen
+    assert item["title"] == "Held reply · Launch"
+    assert item["line"].startswith("Cara") and "See the plan and more" in item["line"] and item["line"].endswith("…")
+    other = listed["hold:" + away]
+    assert other["title"] == "Held reply to Ben"
+    assert other["line"].endswith(": Paid.")
+
+
 def test_a_snooze_in_the_inbox_is_the_needs_you_snooze_and_clearing_it_brings_it_back(api):
     item = ask_ben(api)
     ref, needs_id = item["item_ref"], item["needs_id"]

@@ -175,13 +175,42 @@ describe('an Inbox card', () => {
     expect((await screen.findByRole('button', { name: 'Review' })).hasAttribute('disabled')).toBe(false);
   });
 
-  it('a held write whose review task is not there is reviewed where it waits, never a blank card', async () => {
-    const held: InboxItem = { ...HOLD, hold_id: 'w1', href: '/threads/th1' };
-    reads = (url) => (url.endsWith('/rule-holds/w1') ? { id: 'w1', state: 'held', rules: [] } : {});
+  it('a held write that will not open is reviewed where it waits, its line said, never a blank card', async () => {
+    const held: InboxItem = { ...HOLD, hold_id: 'w1', href: '/threads/th1', line: 'You may not read what it says' };
+    reads = (url) => (url.endsWith('/rule-holds/w1') ? new Response('{}', { status: 404, headers: { 'Content-Type': 'application/json' } }) : {});
     draw(<InboxDeck items={[held]} current={held} triage={triage()} onStep={() => undefined} />);
     const review = await screen.findByRole('button', { name: 'Review' });
+    expect(screen.getByText('You may not read what it says')).toBeTruthy();
     fireEvent.click(review);
     await waitFor(() => expect(drawn.router?.state.location.pathname).toBe('/threads/th1'));
+  });
+
+  it('a held reply with no review task is decided on its card: who it was for, what it says, the rule, Keep or Send', async () => {
+    const held: InboxItem = { ...HOLD, hold_id: 'w1', href: '/threads/th1', line: 'Builder: Moved 57 tasks to people' };
+    const hold = {
+      id: 'w1',
+      operation: 'reply',
+      author: 'bot:builder',
+      state: 'held',
+      outcome: 'blocked',
+      rules: [{ id: 'r1', kind: 'internal', text: 'Tell Security first', if_broken: 'block' }],
+      to: ['Ana'],
+      task_id: null,
+      created_at: base.created_at,
+      can_send: true,
+      can_withdraw: false,
+      text: 'Moved 57 tasks to people',
+      nonce: 'n1',
+    };
+    reads = (url) => (url.endsWith('/rule-holds/w1') ? hold : {});
+    draw(<InboxDeck items={[held]} current={held} triage={triage()} onStep={() => undefined} />);
+    expect(await screen.findByText('Moved 57 tasks to people')).toBeTruthy();
+    expect(screen.getByText('Reply to Ana')).toBeTruthy();
+    expect(screen.getByText('Tell Security first')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Send anyway' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Review' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Keep blocked' }));
+    await waitFor(() => expect(sent.map((s) => [s.method, s.url])).toEqual([['POST', expect.stringMatching(/\/api\/v2\/rule-holds\/w1\/keep$/)]]));
   });
 
   it('in the Snoozed view a card is brought back: Unsnooze clears its snooze and the next shows', async () => {
