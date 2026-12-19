@@ -8,6 +8,7 @@ agrees with the list; a new message on a folded item asks again; a folded item w
 back; a queued ask is not sent once the person may no longer read an option. Fictional people only: ana, ben, cara."""
 
 import threading
+import time
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -21,6 +22,9 @@ from backend import inbox_folds as F
 from backend import judge
 from backend.tests.helpers.api import get, put
 from backend.tests.helpers.thread_seed import members_thread, say
+
+# Mail a moment old: older than inbox_rank.MAIL_QUIET_DAYS would go to Hidden by itself.
+RECENT_MS = str(int(time.time() * 1000) - 3_600_000)
 
 ANA, BEN = "human:ana", "human:ben"
 
@@ -312,7 +316,7 @@ def test_a_mail_folds_under_the_agents_thread_alone_in_its_call_and_reads_only_m
             "from": "AWS Billing <billing@aws.example>",
             "subject": "Your AWS invoice is past due",
             "list_id": "",
-            "internal_date": "1764900000000",
+            "internal_date": RECENT_MS,
             "label_ids": ["INBOX", "UNREAD"],
         }
     ]

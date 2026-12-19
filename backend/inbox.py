@@ -49,6 +49,7 @@ from . import api_routing
 from . import inbox_marks
 from . import inbox_cache
 from . import inbox_folds
+from . import inbox_tidy
 from . import inbox_rank as rank_
 from .api_answers import inbox as answers
 from .api_contract import api_v2, error
@@ -518,6 +519,8 @@ class Built:
         self.unscored_base = rank_.UNSCORED
         self.verdicts: dict[str, inbox_cache.Verdict] = {}
         self.folds: dict[str, str] = {}  # duplicate's ref -> the main-list card it folds under (inbox_folds)
+        # Agent-raised threads quiet for inbox_tidy.AGENT_QUIET_DAYS: left out of this read, marked Done after it
+        self.quiet: dict[str, str] = {}
 
 
 def _now() -> datetime:
@@ -582,7 +585,8 @@ def build(
         found, out.partial, out.full = inbox_threads.items(
             c, auth, who, marked, pins, source_modes=source_modes, done_versions=done_versions, count_only=count_only
         )
-        cards += found
+        out.quiet = inbox_tidy.quiet_agent_threads(c, found, held, passed_thread_refs, now)
+        cards += [cd for cd in found if cd["item_ref"] not in out.quiet] if out.quiet else found
     if lane in ("all", "mail"):
         mail = (
             prefetched_mail
@@ -1032,10 +1036,17 @@ def _hidden_by(cd: dict[str, Any]) -> str:
     return "Matched your Hide rules"
 
 
-def _public(c: Any, cd: dict[str, Any], r: rank_.Ranked, pinned: bool, into_title: str = "") -> dict[str, Any]:
+QUIET_MAIL_CUE = f"No new mail in {rank_.MAIL_QUIET_DAYS} days"
+
+
+def _public(
+    c: Any, cd: dict[str, Any], r: rank_.Ranked, pinned: bool, into_title: str = "", now: datetime | None = None
+) -> dict[str, Any]:
     out = {k: v for k, v in cd.items() if not k.startswith("_") and v is not None}
     out.update(section=r.section, score=r.score, pinned=pinned)
-    if r.section == "hidden" and r.item.folded_into:
+    if r.section == "hidden" and now is not None and rank_.quiet_mail(r.item, now):
+        out["hidden_by"] = QUIET_MAIL_CUE
+    elif r.section == "hidden" and r.item.folded_into:
         out["hidden_by"] = _clip("Same as " + (into_title or "a card in your Inbox"), 120)
         out["folded_into"] = r.item.folded_into
     elif r.section == "hidden":
@@ -1063,7 +1074,7 @@ def page(c: Any, built: Built, section: str, cursor: str | None, limit: int, lan
     budget = PAGE_BYTES
     for cd, r in shown:
         into = built.by_ref.get(r.item.folded_into) if r.item.folded_into else None
-        item = _public(c, cd, r, built.pins.get(cd["item_ref"], False), str((into or {}).get("title") or ""))
+        item = _public(c, cd, r, built.pins.get(cd["item_ref"], False), str((into or {}).get("title") or ""), built.now)
         budget -= len(json.dumps(item, default=str))
         if budget < 0 and items:
             break
@@ -1259,6 +1270,8 @@ def get_inbox(
         if not asked:
             apply(built, inbox_cache.rank(store, me, rules["rules"], [], engine, c=c))
             shown = page(c, built, section, cursor, size, lane)
+    # The quiet agent threads this read left out are marked Done now, outside the read (inbox_tidy).
+    inbox_tidy.mark_quiet(store, auth, who, me, built.quiet)
     if asked:
         # Outside the read: the wait for Decide's answers holds no connection.
         check = still_asked(store, auth, who, me)

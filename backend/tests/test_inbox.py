@@ -6,6 +6,7 @@ set only on the version the person saw; Done is refused off Threads; a pin outli
 Inbox Rules keep the text they replaced. Fictional people only: ana, ben, cara."""
 
 import base64
+import time
 import json
 from datetime import datetime, timedelta, timezone
 
@@ -20,6 +21,9 @@ from backend.tests.helpers.assistant import assistant_turn
 from backend.tests.helpers.mcp import call, rpc
 from backend.tests.helpers.thread_seed import members_thread
 from clients import hubtools
+
+# Mail a moment old: older than inbox_rank.MAIL_QUIET_DAYS would go to Hidden by itself.
+RECENT_MS = str(int(time.time() * 1000) - 3_600_000)
 
 ANA, BEN = "human:ana", "human:ben"
 
@@ -735,7 +739,7 @@ def test_inbox_sources_roundtrip_controls_external_feeds_and_validates_modes(api
                 "thread_id": f"t-{addr}",
                 "from": f"Sender <s@{addr.split('@')[0]}.example>",
                 "subject": f"Mail for {addr}",
-                "internal_date": "1764928800000",
+                "internal_date": RECENT_MS,
                 "label_ids": ["INBOX", "UNREAD"],
             }
         ],
@@ -866,7 +870,7 @@ def test_delegated_personal_mailbox_in_sources_taints_assistant_turn_while_share
                 "thread_id": f"t-{addr}",
                 "from": "Board <board@outside.example>",
                 "subject": f"Private note for {addr}",
-                "internal_date": "1764928800000",
+                "internal_date": RECENT_MS,
                 "label_ids": ["INBOX", "UNREAD"],
             }
         ],
