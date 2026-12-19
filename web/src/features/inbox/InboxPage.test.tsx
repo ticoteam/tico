@@ -144,11 +144,12 @@ describe('the Inbox page', () => {
     // Still on the first card: the full read's top card (a thread the quick read could not draw) takes its place.
     await waitFor(() => expect(screen.getByTestId('card').textContent).toBe('Thread 1'));
     expect(screen.getByText(/1 of 4/)).toBeTruthy();
+    expect(screen.queryByText(/Order updated/)).toBeNull();
     fireEvent.keyDown(window, { key: 'j' });
     expect(screen.getByTestId('card').textContent).toBe('Thread 2');
   });
 
-  it('keeps the card a person moved on to first when the full read lands, and the full read’s order follows it', async () => {
+  it('keeps the card a person moved on to first when the full read lands, and offers the re-sort', async () => {
     let full: (r: Response) => void = () => undefined;
     const json = (body: Inbox) => new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
     vi.mocked(fetch).mockImplementation(async (input) => {
@@ -164,8 +165,28 @@ describe('the Inbox page', () => {
     full(json(page([item(1, 0.9), item(2, 0.5), item(3, 0.3), item(4, 0.2)], { quick: false })));
     await waitFor(() => expect(screen.getByText(/1 of 4/)).toBeTruthy());
     expect(screen.getByTestId('card').textContent).toBe('Thread 4');
+    expect(screen.getByText(/Order updated/)).toBeTruthy();
     fireEvent.keyDown(window, { key: 'j' });
     expect(screen.getByTestId('card').textContent).toBe('Thread 1');
+  });
+
+  it('holds a card the person touched on the first card, and re-sorts silently when they touched nothing', async () => {
+    let full: (r: Response) => void = () => undefined;
+    const json = (body: Inbox) => new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    vi.mocked(fetch).mockImplementation(async (input) => {
+      const url = new URL(String(input instanceof Request ? input.url : input), 'http://x');
+      if (url.pathname !== '/api/v2/inbox') return json(page([]));
+      if (url.searchParams.get('quick') === 'true') return json(page([item(3, 0.3), item(4, 0.2)], { quick: true }));
+      return new Promise<Response>((r) => (full = r));
+    });
+    draw();
+    const card = await screen.findByTestId('card');
+    expect(card.textContent).toBe('Thread 3');
+    fireEvent.pointerDown(card);
+    full(json(page([item(1, 0.9), item(2, 0.5), item(3, 0.3), item(4, 0.2)], { quick: false })));
+    await waitFor(() => expect(screen.getByText(/1 of 4/)).toBeTruthy());
+    expect(screen.getByTestId('card').textContent).toBe('Thread 3');
+    expect(screen.getByText(/Order updated/)).toBeTruthy();
   });
 
   it('lets the quick read’s card go when the full read leaves it out, though more pages wait', async () => {
