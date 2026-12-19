@@ -100,6 +100,18 @@ describe('the Inbox’s reply box', () => {
     await waitFor(async () => expect((await box('Reply to Builder')) as HTMLTextAreaElement).toHaveProperty('value', ''));
   });
 
+  it('an @ inside a sub-thread (a Slack thread reply): the reply goes into that sub-thread, not the top level', async () => {
+    const onSent = vi.fn();
+    sent.message.mockResolvedValue({ id: 'm1', seq: 12, conversation_id: 'sub1' });
+    const item: InboxItem = { ...thread(1), focus_message_id: 'at1', reply_thread_id: 'sub1' };
+    draw(item, onSent);
+    await reply('Reply in thread to Builder', 'Checking now');
+    await waitFor(() =>
+      expect(sent.message).toHaveBeenCalledWith({ id: 't1', under: 'sub1', variant: 'side', text: 'Checking now', me: 'human:dana', retry: expect.stringMatching(/^tmp:/) }),
+    );
+    await waitFor(() => expect(onSent).toHaveBeenCalledWith(item, { thread_id: 'sub1', seq: 12 }));
+  });
+
   it('a reply that went is told with its card and the message it became (the Inbox reads up to it); a held one is not', async () => {
     const onSent = vi.fn();
     sent.message.mockResolvedValueOnce({ id: 'm1', seq: 9, conversation_id: 't1' });

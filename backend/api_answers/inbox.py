@@ -70,6 +70,9 @@ class InboxItem(TypedDict):
     focus_message_id: NotRequired[str]
     """Threads: the root's newest open @ of the person, where opening the card lands; a mentions-mode channel's card
     takes its line, sender, time and version from that message"""
+    reply_thread_id: NotRequired[str]
+    """Threads: the sub-thread that @ is in, when it is not the root (a Slack thread reply): the card's replies post
+    there"""
     mailbox: NotRequired[str]
     mailbox_id: NotRequired[str]
     mail_thread_id: NotRequired[str]

@@ -106,7 +106,7 @@ export function cardActionGuide(
           body: 'Hides this thread until the time you pick (tomorrow morning on swipe). Returns early if someone posts a new message.',
         },
       ],
-      note: item.title ? `Replies post to: ${item.title}` : undefined,
+      note: item.title ? `Replies post to: ${item.reply_thread_id ? `a thread in ${item.title}` : item.title}` : undefined,
     };
   }
 

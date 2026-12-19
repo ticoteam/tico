@@ -820,6 +820,20 @@ def test_an_at_on_a_native_thread_opens_on_that_message(api):
     asked = say(api, root, "@ana can you approve the price?")
     say(api, root, "I also updated the sheet.")
     assert lane(api, "ana-test")[0][root]["focus_message_id"] == asked["id"]
+    assert "reply_thread_id" not in lane(api, "ana-test")[0][root]
+
+
+def test_an_at_in_a_sub_thread_opens_on_it_and_replies_go_into_that_sub_thread(api):
+    """An @ inside a sub-thread (a Slack thread reply) is where the card opens (the root's flat chat shows it), and the
+    card names that sub-thread (`reply_thread_id`) so its reply box posts there, not at the root's top level."""
+    root = members_thread(api, title="#developer")
+    start = say(api, root, "Quick check on declined-card alerts", actor="human:ben")
+    with api.app.state.store.transaction() as c:
+        sub = threads.sub_thread(c, "human:ben", start["id"])["id"]
+    asked = say(api, sub, "@ana please check that, thanks", actor="human:ben")
+    card = lane(api, "ana-test")[0][root]
+    assert card["focus_message_id"] == asked["id"]
+    assert card["reply_thread_id"] == sub
 
 
 def test_threads_older_than_45_days_stay_out_of_inbox_unless_pinned_snoozed_or_active_in_subthread(api):

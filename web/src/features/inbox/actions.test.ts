@@ -67,6 +67,7 @@ describe('inbox action guide & swipe specs', () => {
     expect(cardActionGuide(thread).rows[0]?.body).toMatch(/Marks seen messages read/);
     expect(cardActionGuide(thread).rows.map((r) => r.label)).toEqual(['Mark read', 'Snooze']);
     expect(cardActionGuide(thread).note).toBe('Replies post to: QA check complete');
+    expect(cardActionGuide({ ...thread, reply_thread_id: 'sub1' }).note).toBe('Replies post to: a thread in QA check complete');
     expect(mailGuide.note).toBeUndefined();
     expect(cardActionGuide(mentionThread).rows[0]?.body).toMatch(/@mention/);
     expect(cardActionGuide(taskAsk).rows.find((r) => r.label === 'Snooze')?.body).toMatch(/Does not change the task/);

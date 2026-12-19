@@ -118,13 +118,15 @@ export function useReplyTo(
   if (item.lane === 'threads') {
     const thread = item.thread_id;
     if (!thread) return null;
+    // an @ inside a sub-thread (a Slack thread reply) is answered there, so the reply lands in that Slack thread
+    const under = item.reply_thread_id;
     return {
       to,
-      label: `Reply to ${to}`,
+      label: under ? `Reply in thread to ${to}` : `Reply to ${to}`,
       // sendMessage resolves null both when it failed (its row kept for Retry, under `retry`) and when a rule held it
       send: async (text, id) => {
         const tmp = `tmp:${id}`;
-        const m = await sendMessage({ id: thread, variant: 'side', text, me, retry: tmp });
+        const m = await sendMessage({ id: thread, variant: 'side', text, me, retry: tmp, ...(under && { under }) });
         if (m) return typeof m.seq === 'number' ? { read: { thread_id: m.conversation_id ?? thread, seq: m.seq } } : 'sent';
         const why = sendFailure(thread, tmp);
         return why ? { failed: why } : { held: 'Held for review' };

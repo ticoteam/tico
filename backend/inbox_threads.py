@@ -1043,8 +1043,7 @@ def items(c, auth, who, marked=None, pinned=frozenset(), source_modes=None, done
     previews = _mention_previews(c, v, {rid: ids for rid, ids in mentioned.items() if ids}, seen)
     focus, mention_at = {}, {}
     for rid, (mline, mwrote, mid, at, thread) in previews.items():
-        if thread == rid:
-            focus[rid] = mid
+        focus[rid] = (mid, thread)
         _, _, newest_wrote, msg_id, clean = lines.get(rid, ("", "", "", "", ""))
         if rid in channel_mentions:
             mention_at[rid] = at
@@ -1070,7 +1069,11 @@ def items(c, auth, who, marked=None, pinned=frozenset(), source_modes=None, done
         if rid in mention_at:
             found["created_at"] = mention_at[rid]
         if mention and rid in focus:
-            found["focus_message_id"] = focus[rid]
+            # An @ in a sub-thread (a Slack thread reply, say) is shown in the root's flat chat, and a reply from the
+            # card goes into that sub-thread (`reply_thread_id`), so it lands where the @ was, not at the top level.
+            found["focus_message_id"], at_thread = focus[rid]
+            if at_thread != rid:
+                found["reply_thread_id"] = at_thread
         return found
 
     out = [
