@@ -450,3 +450,22 @@ def test_run_now_wakes_the_bot_while_a_notice_on_the_task_is_held(api):
     assert post(api, f"tasks/{task['id']}/run-now", {})["queued"] is True
     [run] = [j for j in jobs(api) if j["body"].startswith("Run now:")]
     assert (run["state"], run["held"]) == ("queued", 0)
+
+
+def test_duplicate_notice_looks_in_its_room_even_when_replies_look_selective(api):
+    # A few messages per (reply, kind) on average can hide a company full of notices with no reply.
+    with api.app.state.store.transaction() as c:
+        c.execute("ANALYZE messages")
+        c.execute("DELETE FROM sqlite_stat1 WHERE tbl='messages'")
+        c.executemany(
+            "INSERT INTO sqlite_stat1 VALUES('messages',?,?)",
+            [
+                ("sqlite_autoindex_messages_1", "100000 1"),
+                ("messages_reply_kind", "100000 3 3"),
+                ("messages_room_rowid", "100000 100"),
+            ],
+        )
+        c.execute("ANALYZE sqlite_schema")
+        plan = c.execute(f"EXPLAIN QUERY PLAN SELECT {W._DUPLICATE} FROM jobs AS new WHERE id='job'")
+        steps = [row[3] for row in plan]
+    assert any("SEARCH om USING INDEX messages_room_rowid (conversation_id=? AND rowid<?)" in s for s in steps), steps

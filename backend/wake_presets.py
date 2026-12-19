@@ -105,21 +105,23 @@ _SAME_EVENT = (
     "om.sender_id IS m.sender_id AND om.kind IS m.kind AND om.body=m.body "
     "AND om.refs IS m.refs AND om.in_reply_to IS m.in_reply_to"
 )
-# A Tico notice repeats any earlier one in its room; a person's or a bot's message repeats only the room's message
-# just before it (nothing said in between). Two lookups rather than one OR, so each seeks: Tico's walks only its
-# room's earlier messages, and the other reads that one previous message by rowid, found once per insert.
-_EARLIER = (
+# A Tico notice repeats any earlier one in its room. Pin the room lookup because the reply index can
+# look selective on average even when almost every notice in the company has a NULL in_reply_to.
+# A person or bot repeats only the immediately preceding message, still fetched by rowid.
+_EARLIER_JOINS = (
+    "JOIN messages om INDEXED BY messages_room_rowid ON "
     f"m.sender_id='{H.TICO_ACTOR}' AND om.conversation_id=m.conversation_id AND om.rowid<m.rowid",
-    "om.rowid=(SELECT max(x.rowid) FROM messages x WHERE x.conversation_id=m.conversation_id AND x.rowid<m.rowid)",
+    "JOIN messages om ON om.rowid=(SELECT max(x.rowid) FROM messages x "
+    "WHERE x.conversation_id=m.conversation_id AND x.rowid<m.rowid)",
 )
 _DUPLICATE = " OR ".join(
-    f"""EXISTS(SELECT 1 FROM messages m JOIN messages om ON {earlier}
+    f"""EXISTS(SELECT 1 FROM messages m {earlier}
    JOIN jobs o ON o.message_id=om.id AND o.bot_id=NEW.bot_id AND o.id<>NEW.id
    AND (o.state<>'canceled' OR o.wake_carrier IS NOT NULL)
    LEFT JOIN jobs cj ON cj.id=o.wake_carrier LEFT JOIN attempts a ON a.id=coalesce(cj.attempt_id,o.attempt_id)
    WHERE m.id=NEW.message_id AND {_SAME_EVENT} AND (coalesce(cj.state,o.state) IN ('queued','leased','running','input')
    OR a.finished_at>=strftime('%Y-%m-%dT%H:%M:%fZ',m.created_at,'-{DUPLICATE_SECONDS} seconds')))"""
-    for earlier in _EARLIER
+    for earlier in _EARLIER_JOINS
 )
 # The hold reads only the job's own notice: nothing per bot (no preset, no profile number) decides what waits.
 HOLD_TRIGGER = f"""CREATE TRIGGER wake_preset_hold AFTER INSERT ON jobs WHEN NEW.state='queued' BEGIN
