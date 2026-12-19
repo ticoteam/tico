@@ -67,9 +67,11 @@ textarea.composer-text::placeholder{color:var(--muted)}
 .composer-drop{display:contents}
 .composer-drop[hidden]{display:none}
 /* the files picked to send: a picture or video opens large (kit/PictureViewer, kit/Viewer) and only its X removes it.
-   The X is a 20px drawn circle on the corner with a 44px tap area that reaches at most 18px into the picture, so 38px
-   of it still opens; the tray keeps room above and between for those tap areas. */
-.composer-tray{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s-5) var(--s-6);max-width:100%;padding-top:var(--s-3)}
+   The X is a 20px drawn circle on the corner with a 44px tap area that reaches 18px into the picture, so 38px of it
+   still opens, and 26px (--reach) past it above and to the right. The tray keeps that much room above, to the right
+   and between tiles, so no picture paints over another's X and no X over the next picture. A full tray (25 files)
+   scrolls inside at most two rows and a peek of the third, so the box and Send stay on a short phone's screen. */
+.composer-tray{--reach:calc(var(--s-6) + var(--s-0));display:flex;flex-wrap:wrap;align-items:center;gap:calc(var(--reach));max-width:100%;padding:calc(var(--reach)) calc(var(--reach)) 0 0;max-height:min(calc(var(--reach) * 3 + 56px * 2 + var(--s-5)),30dvh);overflow-y:auto;overscroll-behavior:contain}
 .composer-tray .file{margin-top:0;border:0}
 .composer-file{max-width:100%;padding-right:var(--s-1)}
 .composer-file .ico{flex:none}
@@ -80,7 +82,7 @@ textarea.composer-text::placeholder{color:var(--muted)}
 .composer-open:disabled{cursor:default;opacity:.6}
 .composer-x{flex:none;display:grid;place-items:center;width:44px;height:44px;padding:0;border:0;background:none;color:inherit;cursor:pointer}
 .composer-x:disabled{cursor:default;opacity:.6}
-.composer-thumb .composer-x{position:absolute;top:-26px;right:-26px}
+.composer-thumb .composer-x{position:absolute;top:calc(var(--reach) * -1);right:calc(var(--reach) * -1)}
 .composer-thumb .composer-x .ico{width:20px;height:20px;padding:var(--s-0);border-radius:var(--r-pill);background:var(--scrim);color:var(--on-scrim);box-shadow:0 0 0 1px var(--surface)}
 /* in a file's chip the X keeps its 44px tap area without making the chip taller */
 .composer-file .composer-x{margin:calc(var(--s-1) * -1) calc(var(--s-2) * -1) calc(var(--s-1) * -1) calc(var(--s-1h) * -1)}
