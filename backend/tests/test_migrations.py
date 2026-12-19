@@ -194,6 +194,27 @@ def test_a_scoped_foreign_keys_off_migration_does_not_read_unrelated_tables(tmp_
         conn.close()
 
 
+def test_a_scoped_rebuild_that_renames_a_parent_aside_still_counts_the_children_it_breaks(tmp_path):
+    """Without legacy_alter_table the rename repoints child at parent_old, so only the list from before names it."""
+    conn, directory = _family(tmp_path, SCOPED.replace("SELECT * FROM parent_old", "SELECT * FROM parent_old WHERE 0"))
+    conn.execute("PRAGMA legacy_alter_table=OFF")
+    try:
+        with pytest.raises(migrations.MigrationError, match="left rows referring to missing rows"):
+            migrations.apply(conn, directory)
+        assert _versions(conn) == ["20261101000001_family"]
+    finally:
+        conn.close()
+
+
+def test_named_tables_match_whatever_their_case(tmp_path):
+    conn = sqlite3.connect(tmp_path / "hub.sqlite", isolation_level=None)
+    try:
+        conn.executescript(FAMILY)
+        assert migrations._checked_tables(conn, ("PARENT",)) == ["child", "parent"]
+    finally:
+        conn.close()
+
+
 def test_every_new_foreign_keys_off_migration_names_the_tables_it_checks():
     """A whole-database foreign_key_check took ~10 minutes of start on TIDY (8.5 GB) and rolled two releases back."""
     unscoped = []

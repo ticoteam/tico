@@ -291,11 +291,12 @@ def _checked_tables(conn, named):
     """`named` and every table whose foreign keys point at one of them; None (the whole database) when none is named."""
     if not named:
         return None
-    named = set(named)
+    named = {name.lower() for name in named}
     found = set(named)
     for (table,) in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall():
-        if any(row[2] in named for row in conn.execute("SELECT * FROM pragma_foreign_key_list(?)", (table,))):
-            found.add(table)
+        parents = conn.execute("SELECT * FROM pragma_foreign_key_list(?)", (table,))
+        if table.lower() in named or any(row[2].lower() in named for row in parents):
+            found.add(table.lower())
     return sorted(found)
 
 
@@ -305,7 +306,9 @@ def _broken_references(conn, tables=None):
         return Counter((row[0], row[2]) for row in conn.execute("PRAGMA foreign_key_check"))
     found = Counter()
     for table in tables:
-        if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone():
+        if conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=? COLLATE NOCASE", (table,)
+        ).fetchone():
             found.update((row[0], row[2]) for row in conn.execute(f'PRAGMA foreign_key_check("{table}")'))
     return found
 
@@ -340,7 +343,10 @@ def _run(conn, migration):
                     conn.execute(statement)
             if keys_off:
                 # Only references this migration broke count: a file may already hold some from before.
-                after = _broken_references(conn, checked if checked is None else _checked_tables(conn, named))
+                # Both lists: a rebuild that renames a parent aside repoints its children's REFERENCES at the old
+                # name, so after the old table is dropped only the list from before still names those children.
+                again = None if checked is None else sorted(set(checked) | set(_checked_tables(conn, named)))
+                after = _broken_references(conn, again)
                 broken = {key: n - before.get(key, 0) for key, n in after.items() if n > before.get(key, 0)}
                 if broken:
                     raise MigrationError(
