@@ -1,8 +1,8 @@
 {
   "id": "pipeline-requirement",
-  "version": 2,
+  "version": 3,
   "owner": "pipelines",
-  "summary": "Does one attachment meet one pipeline stage requirement's rubric, for the work as it is now? The caller (backend/pipeline_judges.py) sends the requirement, the work and the attachment. Routing only: a probability at or below 0.2 is not met, at or above 0.75 is met, and anything between goes to a person. Nothing here passes work on its own.",
+  "summary": "Does one attachment meet one pipeline stage requirement's rubric, for the work as it is now? The caller (backend/pipeline_judges.py) sends the requirement, the work and the attachment. Routing only: a probability at or below 0.2 is not met, at or above 0.8 is met, and anything between goes to a person. Nothing here passes work on its own.",
   "state": [
     "requirement",
     "work",
@@ -15,6 +15,6 @@
     }
   },
   "thresholds": {
-    "met": 0.75
+    "met": 0.8
   }
 }

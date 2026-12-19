@@ -1,4 +1,4 @@
-"""Decisions (the Tico AI Gateway's Tico Decide 1.0 is the default provider, TypeSafe's Jev an optional own key; the
+"""Decisions (the Tico AI Gateway's Tico Decide is the default provider, TypeSafe's Jev an optional own key; the
 question format matches OpenRouter's Decisions API),
 the one decision primitive the hub and every bot share. The module keeps its old name, `judge`.
 
@@ -51,10 +51,15 @@ from pathlib import Path
 from clients import gateway as G
 
 URL = "https://api.typesafe.ai/v1/systemone"
-MODEL = "jev-latest"
+# Pinned, never `jev-latest`: probabilities shift between Jev versions, and the thresholds that read them
+# (backend/inbox_rank.py HIDE_AT, backend/inbox.py AUTO_CLEAR_AT, backend/pipeline_judges.py MET_AT) are tuned on Jev
+# 1.16, the model the Gateway's Decide Low answers on (evals/pipeline_judge, and 89 hand-labeled live inbox items that
+# are not committed, Dec 18).
+MODEL = "jev-1.16.0"
 KEY_ENV = "TYPESAFE_API_KEY"
 # The Tico AI Gateway (Tico HQ): the same contract, answered as a Tico model. Low is `tico-decide-low`, the tier's current
-# version; a choice question (`tico_classify`'s spam check) is a Decide question like any other.
+# version (Jev 1.16, the same model as MODEL); a choice question (`tico_classify`'s spam check) is a Decide question like
+# any other.
 GATEWAY_PROVIDER = "Tico AI Gateway"
 GATEWAY_MODEL = "tico-decide-low"
 # How hard the Gateway thinks on a decision: Low uses a typed decision model. Medium and High use language models and
@@ -112,7 +117,7 @@ TYPES = ("choice", "score", "noul")
 QUESTIONS_DIR = Path(__file__).resolve().parents[1] / "questions"
 _REGISTRY_DIR_FD = os.open in os.supports_dir_fd and os.stat in os.supports_dir_fd
 
-# What one call may carry. TypeSafe takes up to 255 options and 10 levels, and Jev 1.13 reads
+# What one call may carry. TypeSafe takes up to 255 options and 10 levels, and Jev (1.13 to 1.16) reads
 # 32k tokens of state plus the longest question (64k for the whole call); the limits here are
 # that budget at roughly four characters a token, less about 6% for text that takes more tokens
 # per character (code, JSON, non-Latin scripts), so an oversized call is split or refused before

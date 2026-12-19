@@ -457,7 +457,7 @@ def test_a_tasks_input_names_who_asked_and_settled_unscored_items_sit_below_scor
 def test_high_confidence_hide_auto_clears_unmentioned_threads_and_mail_but_never_tasks_or_mentions(
     api, decide, monkeypatch
 ):
-    """p_hide >= AUTO_CLEAR_AT (0.85) marks unmentioned threads Done and archives eligible mail in Gmail (reversible),
+    """p_hide >= AUTO_CLEAR_AT (0.90) marks unmentioned threads Done and archives eligible mail in Gmail (reversible),
     while Tasks and @mention threads stay safely in Hidden."""
     from backend import gmail_live, gmail_watch, google_tokens
     from backend.modules.channels.mail import inbox_mail as M, mailbox_access

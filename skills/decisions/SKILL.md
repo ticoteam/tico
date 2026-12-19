@@ -133,7 +133,7 @@ credential request) get a tight criterion and a low threshold, not trust.
 
 ## What the decision model is bad at
 
-Tico Decide 1.0 answers on TypeSafe's Jev 1.13, whose own list is `https://docs.typesafe.ai/model-jaggedness/jev-1.13.md`; the short
+Decide Low answers on TypeSafe's Jev 1.16, whose own list is `https://docs.typesafe.ai/model-jaggedness.md`; the short
 version for a bot:
 
 - **Counting, arithmetic, magnitudes.** Count in code (one noul per item, then sum). Do not

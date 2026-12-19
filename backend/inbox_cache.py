@@ -45,7 +45,7 @@ from .store import H
 LOG = logging.getLogger("tico.inbox_cache")
 
 QUESTION_SET = "inbox-rank"
-LABEL = "inbox-rank@2"
+LABEL = "inbox-rank@3"
 SIZE = 20_000
 TTL_SECONDS = 7 * 86400
 NEGATIVE_SECONDS = 600

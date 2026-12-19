@@ -74,9 +74,9 @@ def test_the_bands_decide_met_not_met_or_unsure(tmp_path):
     def verdict(p):
         return P.judge_once(c, REQ, ATTACHMENT, settings=settings, engine=_engine(p))["verdict"]
 
-    assert verdict(0.75) == "met" and verdict(0.8) == "met" and verdict(0.95) == "met"
+    assert verdict(0.8) == "met" and verdict(0.95) == "met"
     assert verdict(0.2) == "not_met" and verdict(0.01) == "not_met"
-    assert verdict(0.5) == "unsure" and verdict(0.74) == "unsure" and verdict(0.21) == "unsure"
+    assert verdict(0.5) == "unsure" and verdict(0.79) == "unsure" and verdict(0.21) == "unsure"
     assert verdict(float("nan")) == "failed"  # an answer with no probability is a judge failure, not a pass
 
 
