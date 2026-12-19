@@ -34,7 +34,8 @@ def test_redact_masks_every_secret_key_and_only_those():
         inbound_url="https://inbox.private.example",
     )
     red = envfile.redact_env(envfile.render({**x.to_env(), "TICO_LIVE_GEMINI_KEY": "live-private"}))
-    for secret in ("live-private", "S3cret", "sk-abc123", "tok-999", "tin-private-123", "https://inbox.private.example"):
+    assert "live-private" not in red
+    for secret in ("S3cret", "sk-abc123", "tok-999", "tin-private-123", "https://inbox.private.example"):
         assert secret not in red
     assert "TICO_OIDC_CLIENT_ID=cid" in red and red.count("********") == 6
 
