@@ -23,8 +23,10 @@ the Inbox lists it in Hidden, asking Decide nothing of it (inbox_rank `mine_last
 Never a pinned root. An @ of the person keeps nothing in main here, even one still open in another sub-thread: their
 word is the root's newest, so it is after every @ in it, and their newest word counts as their answer; their @ of
 themselves is no one asking. Only a newer message brings it back. Such a root does not stop the walk. A mentions-mode
-channel's card is its @ (`mention_versions`), so the rule reads that message: the person's own later chatter in the
-channel answers nothing and leaves it where it is.
+card's version is its @ (`mention_versions`), but the rule never reads the @ itself, which is someone else's: a task's
+thread (a pipeline's) reads its root's newest message, as any root does; a channel (Slack) reads the newest message of
+the @'s own Slack thread, when newer than the @ (`_thread_newest`), so the person's reply there answers it, while their
+chatter elsewhere in the channel answers nothing and leaves it where it is.
 
 An item's version is its root's activity (the newest message seq in its open subtree), so a Done or a snooze lapses at
 the next message; a mentions-mode channel's is its newest @ of the person (`mention_versions`), so only a new @ ends
@@ -259,6 +261,43 @@ def _mine_last(c, me, newest):
             if by_seq.get(int(r["seq"])) == r["root"]:
                 out.add(r["root"])
     return out
+
+
+def _thread_newest(c, ats):
+    """{root id: the seq of the newest message in the Slack thread of its @} for `ats` ({root id: the seq of a
+    mentions-mode channel's @ of the person}), where that message is newer than the @. The @'s Slack thread is its own
+    sub-thread, or, for an @ at the channel's top level, the sub-thread started on it (threads_parent_message). Read by
+    seq and by id, never by sender; `_mine_last` then reads who wrote it."""
+    by_seq = {int(seq): rid for rid, seq in ats.items() if seq}
+    at = {}  # root id: (the key its Slack thread is found by, the @'s seq)
+    for part in H.chunks(sorted(by_seq)):
+        for r in c.execute(
+            "SELECT m.seq, m.id, m.conversation_id, COALESCE(s.root_id, s.id) AS root FROM messages m "
+            "INDEXED BY messages_seq CROSS JOIN conversations s ON s.id=m.conversation_id "
+            "WHERE m.seq IN (SELECT value FROM json_each(?)) AND m.seq IS NOT NULL",
+            (json.dumps(part),),
+        ):
+            root = str(r["root"])
+            if by_seq.get(int(r["seq"])) == root:
+                top = str(r["conversation_id"]) == root
+                at[root] = (
+                    ("message" if top else "thread", str(r["id"] if top else r["conversation_id"])),
+                    int(r["seq"]),
+                )
+    newest = {}
+    keys = sorted({key for key, _ in at.values()})
+    for part in H.chunks(keys):
+        threads_ = json.dumps([k for kind, k in part if kind == "thread"])
+        messages_ = json.dumps([k for kind, k in part if kind == "message"])
+        for r in c.execute(
+            "SELECT 'thread' AS kind, id AS k, last_seq FROM conversations "
+            "WHERE id IN (SELECT value FROM json_each(?)) "
+            "UNION ALL SELECT 'message', parent_message_id, last_seq FROM conversations "
+            "WHERE parent_message_id IN (SELECT value FROM json_each(?))",
+            (threads_, messages_),
+        ):
+            newest[(str(r["kind"]), str(r["k"]))] = int(r["last_seq"] or 0)
+    return {rid: newest[key] for rid, (key, seq) in at.items() if newest.get(key, 0) > seq}
 
 
 def _preview_line(body):
@@ -731,6 +770,7 @@ def items(c, auth, who, marked=None, pinned=frozenset(), source_modes=None, done
         by_mention = {rid for rid, (sid, default_mode) in sourced.items() if modes.get(sid, default_mode) == "mentions"}
         mention_seq = mention_versions(c, str(who.actor), by_mention)
         for it in batch:
+            it["newest"] = int(it["activity"] or 0)
             if it["row"]["id"] in mention_seq:
                 it["activity"] = int(mention_seq[it["row"]["id"]])
         channel_mentions.update(mention_seq)
@@ -828,10 +868,20 @@ def items(c, auth, who, marked=None, pinned=frozenset(), source_modes=None, done
                 and not it["row"].get("task_id")
             },
         )
-        # The person wrote the newest message: the root is theirs to wait on, not to answer (`_mine_last`).
-        mine = _mine_last(
-            c, me, {it["row"]["id"]: int(it["activity"] or 0) for it in listed if it["row"]["id"] not in pinned}
+        # The person wrote the newest message: the root is theirs to wait on, not to answer (`_mine_last`). A
+        # mentions-mode card's version is its @, which is not the person's: a task's thread reads its root's newest
+        # message, a channel the newest of the @'s own Slack thread (`_thread_newest`).
+        unpinned = [it for it in listed if it["row"]["id"] not in pinned]
+        channels = {
+            it["row"]["id"] for it in unpinned if it["row"]["id"] in mention_seq and not it["row"].get("task_id")
+        }
+        newest = {it["row"]["id"]: it["newest"] for it in unpinned if it["row"]["id"] not in channels}
+        newest.update(
+            _thread_newest(
+                c, {it["row"]["id"]: int(it["activity"] or 0) for it in unpinned if it["row"]["id"] in channels}
+            )
         )
+        mine = _mine_last(c, me, newest)
         for it in listed:
             rid = it["row"]["id"]
             it["bot"] = bots.get(rid)
