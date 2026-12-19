@@ -563,3 +563,107 @@ def test_superseded_scoring_job_does_not_poison_failed_cache_and_notifies_bell(a
     reverted = C.rank(store, BEN, "Hide newsletters.", [item], engine, wait=10)
     assert C.idle(10)
     assert item.item_ref in reverted.verdicts and len(decide.calls) == 1
+
+
+def kept_rows(api):
+    with api.app.state.store.read() as c:
+        return c.execute("SELECT item_ref, rules_digest, label, item_version FROM inbox_answers").fetchall()
+
+
+def restart():
+    """A deploy or a restart: nothing kept in this process's memory."""
+    assert C.idle(10)
+    C.CACHE.clear()
+
+
+def test_answers_outlive_a_restart_and_the_count_and_list_hide_at_once_without_asking(api, decide):
+    news = ask_ben(api, "Weekly newsletter")
+    launch = ask_ben(api, "Launch plan")
+    put(api, "inbox/rules", {"rules": "Hide newsletters."}, token="ben-test")
+    decide.hidden = {"Weekly newsletter"}
+    inbox(api)
+    assert C.idle(10)
+    assert len(decide.calls) == 1
+    assert len(kept_rows(api)) == 2, "each answer is written with its key as it lands"
+    restart()
+    after = inbox(api)
+    assert (after["ranked_by"], after["scoring"]) == ("rules", False), "nothing left to score"
+    shown = {i.get("requirement_id") for i in after["items"]}
+    assert launch in shown and news not in shown
+    assert get(api, "inbox/count", token="ben-test")["hidden"] == 1
+    assert len(decide.calls) == 1, "a restart asks Decide nothing again"
+
+
+def test_a_count_before_any_read_applies_a_kept_row_only_at_the_items_version(api, decide):
+    """A count builds no inputs: after a restart it applies a row only for an item it has a version for, at that
+    version (an ask has none, so it waits for the first read)."""
+    ask_ben(api, "Weekly newsletter")
+    rules = "Hide newsletters."
+    put(api, "inbox/rules", {"rules": rules}, token="ben-test")
+    decide.hidden = {"Weekly newsletter"}
+    inbox(api)
+    restart()
+    ref = kept_rows(api)[0][0]
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE inbox_answers SET item_version='v1'")
+    with api.app.state.store.read() as c:
+        assert C.rank_cached(BEN, rules, {ref: "v1"}, object(), c=c).verdicts[ref].hide > 0.5
+        assert C.rank_cached(BEN, rules, {ref: "v2"}, object(), c=c).verdicts == {}, "another version: not applied"
+        assert C.rank_cached(BEN, rules, {ref: ""}, object(), c=c).verdicts == {}, "no version: not applied"
+        assert C.rank_cached(BEN, "Other rules.", {ref: "v1"}, object(), c=c).verdicts == {}, "other rules: not applied"
+
+
+def test_a_kept_answer_is_never_read_for_a_changed_item_or_changed_rules_and_old_rows_go(api, decide, monkeypatch):
+    news = ask_ben(api, "Weekly newsletter")
+    put(api, "inbox/rules", {"rules": "Hide newsletters."}, token="ben-test")
+    decide.hidden = {"Weekly newsletter"}
+    inbox(api)
+    restart()
+    # The item changed while no one looked: its row's input is not the item's, so it is asked again, not hidden.
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE tasks SET title='Launch plan' WHERE title='Weekly newsletter'")
+    decide.gate = threading.Event()
+    changed = inbox(api)
+    assert changed["scoring"] is True and ref_of(api, news)["section"] == "main"
+    assert get(api, "inbox/count", token="ben-test")["hidden"] == 0
+    assert len(decide.calls) == 2
+    decide.gate.set()
+    assert C.idle(10)
+    # New rules: the rows under the old ones are never read, and go once an answer under the new ones lands.
+    put(api, "inbox/rules", {"rules": "Hide launches."}, token="ben-test")
+    before = {r[1] for r in kept_rows(api)}
+    restart()
+    assert get(api, "inbox/count", token="ben-test")["hidden"] == 0, "a row under the old rules is not applied"
+    decide.hidden = {"Launch plan"}
+    inbox(api)
+    assert C.idle(10)
+    assert len(decide.calls) == 3
+    after = {r[1] for r in kept_rows(api)}
+    assert after and not (after & before), "only rows under the person's rules now are left"
+    # A row past its week is not read, and goes with the next answer that lands.
+    restart()
+    monkeypatch.setattr(C, "_wall", lambda: __import__("time").time() + C.TTL_SECONDS + 60)
+    assert get(api, "inbox/count", token="ben-test")["hidden"] == 0
+    inbox(api)
+    assert C.idle(10)
+    assert len(decide.calls) == 4, "asked again, as the week in memory would"
+    with api.app.state.store.read() as c:
+        ages = [r[0] for r in c.execute("SELECT answered_at FROM inbox_answers")]
+    assert ages and min(ages) > __import__("time").time(), "only the fresh answer is left"
+
+
+def test_an_answer_for_an_item_that_moved_on_is_not_kept(api, decide):
+    ask_ben(api, "Weekly newsletter")
+    put(api, "inbox/rules", {"rules": "Hide newsletters."}, token="ben-test")
+    decide.hidden, decide.gate = {"Weekly newsletter"}, threading.Event()
+    inbox(api)
+    # While it is asked, the item changes and a read wants its new key: the old answer is neither used nor written.
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE tasks SET title='Launch plan' WHERE title='Weekly newsletter'")
+    inbox(api)
+    decide.gate.set()
+    assert C.idle(10)
+    with api.app.state.store.read() as c:
+        digests = {r[0] for r in c.execute("SELECT input_digest FROM inbox_answers")}
+    wanted = {k[4] for k in C.CACHE._wanted.values()}
+    assert digests and digests <= wanted, "only the answer for the item as it is now is written"

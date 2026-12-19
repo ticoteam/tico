@@ -39,6 +39,8 @@ from .hubdb import now, shift
 EMPTY = (
     # A file from before the Pipelines v3 cut-over still has the old OKs; the copy's first start drops the table.
     "approvals",
+    # Decide's kept answers about Inbox items (backend/inbox_cache.py): a copy asks again, under its own rules.
+    "inbox_answers",
     # Provider jobs and send grants never become actionable in a rehearsal copy.
     "letter_sources",
     "letter_proofs",

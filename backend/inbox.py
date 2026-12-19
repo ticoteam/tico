@@ -1169,7 +1169,7 @@ def get_inbox(
         )
         asked = wanted(c, built) if engine is not None else []
         if not asked:
-            apply(built, inbox_cache.rank(store, me, rules["rules"], [], engine))
+            apply(built, inbox_cache.rank(store, me, rules["rules"], [], engine, c=c))
             shown = page(c, built, section, cursor, size, lane)
     if asked:
         # Outside the read: the wait for Decide's answers holds no connection.
@@ -1297,7 +1297,7 @@ def get_inbox_count(request: Request, deps: Injected) -> dict[str, Any]:
         built = build(c, auth, who, store, count_only=True, prefetched_mail=mail)
         if engine is not None:
             versions = {ref: str(cd.get("item_version") or "") for ref, cd in built.by_ref.items()}
-            apply(built, inbox_cache.rank_cached(me, rules, versions, engine))
+            apply(built, inbox_cache.rank_cached(me, rules, versions, engine, c))
             _fold(built, inbox_folds.cached(me, versions))
         answer: dict[str, Any] = {**counts(built), "mail_status": built.mail_status}
         if key is not None:
