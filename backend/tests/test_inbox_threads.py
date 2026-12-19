@@ -1054,3 +1054,86 @@ def test_an_at_on_a_task_sub_thread_the_person_wrote_after_is_hidden(api, monkey
 
     monkeypatch.setattr(IT, "_mine_last", lambda c, me, newest: set())
     assert task in lane(api)[0], "without the rule, the open @ is in the main list"
+
+
+def hidden_threads(api, token="ana-test"):
+    return {i["thread_id"]: i for i in get(api, "inbox?lane=threads&section=hidden", token=token)["items"]}
+
+
+def test_an_at_on_a_pipeline_tasks_thread_the_person_answered_is_hidden_and_keeps_its_version(api):
+    """The TIDY shape: a Backlog task's thread (a pipeline's, read in mentions mode) an agent @'d them on, answered in
+    the thread. Its card's version is the @ (`mention_versions`), but the rule reads the root's newest message, theirs:
+    the card is in Hidden ("You wrote last"), at the @'s version, in the list and in the count; a newer @ brings it
+    back."""
+    setup_attempt(api, "finance")
+    post(api, "pipelines/backlog", {"name": "Backlog", "prefix": "B", "stages": [{"id": "bugs", "name": "Bugs"}]})
+    with api.app.state.store.transaction() as c:
+        made = H.task_create(c, "human:ana", "Billing token", "Details.", "bot:finance", pipeline="backlog", lint=False)
+    task = made["conversation_id"]
+    asked = say(api, task, "@ana low-severity hardening, filed for you", actor="bot:finance")
+    first = lane(api)[0][task]
+    assert first["item_version"] == str(asked["seq"]), "a pipeline's thread is read in mentions mode: the @ is its card"
+
+    say(api, task, "Being fixed in batch D50031.", actor="human:ana")
+    listed = lane(api)[0]
+    assert task not in listed
+    hidden = hidden_threads(api)
+    assert hidden[task]["hidden_by"] == "You wrote last" and hidden[task]["mention"]
+    assert hidden[task]["item_version"] == first["item_version"], "the card's version is still its @"
+    count = get(api, "inbox/count", token="ana-test")
+    assert count["lanes"]["threads"] == len(listed) and count["hidden"] == len(hidden)
+
+    again = say(api, task, "@ana one more on this", actor="bot:finance")
+    back = lane(api)[0][task]
+    assert back["item_version"] == str(again["seq"])
+
+
+def test_a_slack_at_the_person_answered_in_its_own_slack_thread_is_hidden_and_chatter_elsewhere_answers_nothing(api):
+    """The TIDY #developer shape: a mentions-mode Slack channel's card is its @. The person's word elsewhere in the
+    channel answers nothing; their reply in the @'s own Slack thread (the sub-thread started on a top-level @, or the
+    sub-thread the @ is in) puts the card in Hidden ("You wrote last"), at the @'s version, in the list and in the count.
+    Anyone else's newer word in that Slack thread, or a newer @, brings it back."""
+    now = H.now()
+    with api.app.state.store.transaction() as c:
+        ch = threads.create(c, "human:ana", audience="company", title="#developer")["id"]
+        c.execute(
+            "INSERT INTO slack_thread_links(id,thread_id,channel_ref,channel_id,channel_name,state,linked_by,"
+            "created_at,updated_at) VALUES ('lnk-dev',?,'#developer','C000888888','developer','active','human:ana',?,?)",
+            (ch, now, now),
+        )
+        c.execute(
+            "INSERT OR REPLACE INTO thread_followers(id,thread_id,actor,following,notify,reason,created_at,updated_at) "
+            "VALUES ('fl-dev',?,?,1,'live','manual',?,?)",
+            (ch, "human:ana", now, now),
+        )
+    asked = say(api, ch, "@ana quick check on declined-card alerts", actor="human:ben")
+    first = lane(api)[0][ch]
+    assert first["item_version"] == str(asked["seq"])
+
+    say(api, ch, "Morning all, deploy is out", actor="human:ana")
+    assert ch in lane(api)[0], "her word elsewhere in the channel answers nothing"
+
+    with api.app.state.store.transaction() as c:
+        slack_thread = threads.sub_thread(c, "human:ana", asked["id"])["id"]
+    say(api, slack_thread, "Checking, I moved that off Zapier", actor="human:ana")
+    listed = lane(api)[0]
+    assert ch not in listed
+    hidden = hidden_threads(api)
+    assert hidden[ch]["hidden_by"] == "You wrote last" and hidden[ch]["item_version"] == first["item_version"]
+    count = get(api, "inbox/count", token="ana-test")
+    assert count["lanes"]["threads"] == len(listed) and count["hidden"] == len(hidden)
+
+    say(api, slack_thread, "Thanks, still seeing two today", actor="human:ben")
+    assert ch in lane(api)[0], "Ben wrote after her in the Slack thread: back in main"
+
+    # An @ inside a Slack thread, answered in that same Slack thread.
+    start = say(api, ch, "Release notes for today", actor="human:cara")
+    with api.app.state.store.transaction() as c:
+        other = threads.sub_thread(c, "human:cara", start["id"])["id"]
+    again = say(api, other, "@ana can you approve these?", actor="human:cara")
+    assert lane(api)[0][ch]["item_version"] == str(again["seq"])
+    say(api, slack_thread, "Two left, both old", actor="human:ana")
+    assert ch in lane(api)[0], "her reply in another Slack thread answers nothing"
+    say(api, other, "Approved.", actor="human:ana")
+    assert ch not in lane(api)[0]
+    assert hidden_threads(api)[ch]["item_version"] == str(again["seq"])
