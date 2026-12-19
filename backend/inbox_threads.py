@@ -361,9 +361,7 @@ def _from(c, known, root, wrote):
     return {"sender": actor, "_from": str(H.actor_name(c, actor))} if actor else {}
 
 
-def _card(
-    c, v, row, activity, mention, new_count, line="", sender=None, name=None, bot=None, direct=None, mine=False
-):
+def _card(c, v, row, activity, mention, new_count, line="", sender=None, name=None, bot=None, direct=None, mine=False):
     """One root's item. `bot` (the bot that alone raised it, and when: `_raisers`) is private (`_bot`, `_bot_at`), for
     the cap on such roots (`left_out`); so is `mine` (`_mine_last`: the person wrote its newest message)."""
     audience = T.audience_of(row)

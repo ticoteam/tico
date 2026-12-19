@@ -950,7 +950,6 @@ def test_thread_preview_skips_task_started_and_shows_older_mention(api):
     assert listed[quiet_root]["line"] == "Actual discussion message"
 
 
-
 def test_a_root_the_person_wrote_last_is_hidden_and_never_asked_about_until_someone_else_writes(api, monkeypatch):
     """Sent mail: a root whose newest message (anywhere in its open subtree) is the person's own, typed by them or
     posted as them, leaves the main list for Hidden ("You wrote last"), and Decide is not asked about it. The next
