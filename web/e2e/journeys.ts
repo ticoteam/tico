@@ -1164,3 +1164,91 @@ test('settings: create a Pool and add a standalone computer on desktop, then che
   await expect(card).toHaveCount(0);
   clean(page);
 });
+
+test('phone: a picked picture opens large from the composer tray and stays picked; only its 44px X removes it', async ({ browser, hub }) => {
+  const page = await open(browser, hub, '/', PHONE);
+  // a phone's bar opens Tico's chat; its composer takes the files
+  await page.getByRole('button', { name: 'Message Tico', exact: true }).tap();
+  await expect(page.getByRole('textbox', { name: /^Message/ }).first()).toBeVisible();
+  // a 1×1 PNG, drawn for real by the viewer
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==', 'base64');
+  await page.locator('input[type="file"]').first().setInputFiles([
+    { name: 'front.png', mimeType: 'image/png', buffer: png },
+    { name: 'brief.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4') },
+    { name: 'back.png', mimeType: 'image/png', buffer: png },
+  ]);
+  const tray = page.locator('.composer-tray');
+  const removes = tray.getByRole('button', { name: /^Remove / });
+  await expect(removes).toHaveCount(3);
+
+  // the X: at least 44 × 44 px to tap, and at least 38 × 38 px of the picture still opens it
+  const x = await tray.getByRole('button', { name: 'Remove front.png' }).boundingBox();
+  expect(x!.width).toBeGreaterThanOrEqual(44);
+  expect(x!.height).toBeGreaterThanOrEqual(44);
+  const pic = (await tray.getByRole('button', { name: 'Open front.png' }).boundingBox())!;
+  const opens = await page.evaluate(
+    ({ left, bottom }) => {
+      // the square's middle and the three corners nearest the X (its own corner is cut by the picture's rounding)
+      const corners = [[left + 19, bottom - 19], [left + 37, bottom - 1], [left + 1, bottom - 37], [left + 37, bottom - 37]];
+      return corners.map(([cx, cy]) => document.elementFromPoint(cx!, cy!)?.closest('button')?.getAttribute('aria-label'));
+    },
+    { left: pic.x, bottom: pic.y + pic.height },
+  );
+  expect(opens).toEqual(Array(4).fill('Open front.png'));
+  await page.screenshot({ path: test.info().outputPath('tray-390.png') });
+
+  await tray.getByRole('button', { name: 'Open front.png' }).tap();
+  const viewer = page.getByRole('dialog', { name: 'front.png' });
+  await expect(viewer.locator('.pv-img')).toBeVisible();
+  await expect(viewer.getByText('1 of 2')).toBeVisible();
+  await page.screenshot({ path: test.info().outputPath('tray-viewer-390.png') });
+  await viewer.getByRole('button', { name: 'Close', exact: true }).tap();
+  await expect(page.locator('.pv-img')).toHaveCount(0);
+  await expect(removes).toHaveCount(3);
+
+  await tray.getByRole('button', { name: 'Remove front.png' }).tap();
+  await expect(removes).toHaveCount(2);
+  await expect(page.locator('.pv-img')).toHaveCount(0);
+  clean(page);
+});
+
+test('short phone: a full tray of 25 pictures scrolls inside, Send stays on screen, and each X takes taps to its edges', async ({ browser, hub }) => {
+  const page = await open(browser, hub, '/', { ...PHONE, viewport: { width: 390, height: 667 } });
+  await page.getByRole('button', { name: 'Message Tico', exact: true }).tap();
+  const box = page.getByRole('textbox', { name: /^Message/ }).first();
+  await expect(box).toBeVisible();
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==', 'base64');
+  await page.locator('input[type="file"]').first().setInputFiles(
+    Array.from({ length: 25 }, (_, i) => ({ name: `p${i + 1}.png`, mimeType: 'image/png', buffer: png })),
+  );
+  const tray = page.locator('.composer-tray');
+  await expect(tray.getByRole('button', { name: /^Remove / })).toHaveCount(25);
+
+  // the box and Send are on the screen, and the tray scrolls inside at most about a third of it, so the chat above
+  // keeps its room (without a limit its seven rows squeeze the messages and header out of sight)
+  await box.fill('see these');
+  await expect(box).toBeInViewport({ ratio: 1 });
+  await expect(page.getByRole('button', { name: 'Send', exact: true })).toBeInViewport({ ratio: 1 });
+  const fit = await tray.evaluate((t) => ({ height: t.getBoundingClientRect().height, scrolls: t.scrollHeight > t.clientHeight }));
+  expect.soft(fit.height).toBeLessThanOrEqual(667 / 3 + 1);
+  expect.soft(fit.scrolls).toBe(true);
+
+  // p1 and p2 sit side by side: every edge of p1's 44px X takes the tap, and p2 still opens over its own 38px square
+  const x = (await tray.getByRole('button', { name: 'Remove p1.png' }).boundingBox())!;
+  const p2 = (await tray.getByRole('button', { name: 'Open p2.png' }).boundingBox())!;
+  expect(Math.abs(p2.y - (x.y + 26))).toBeLessThan(2); // the same row
+  const hits = await page.evaluate(
+    ({ x, p2 }) => {
+      const at = (cx: number, cy: number) => document.elementFromPoint(cx, cy)?.closest('button')?.getAttribute('aria-label');
+      const { x: l, y: t, width: w, height: h } = x;
+      const edges = [[l + 1, t + 1], [l + w - 1, t + 1], [l + 1, t + h - 1], [l + w - 1, t + h - 1], [l + w - 1, t + h / 2], [l + w / 2, t + 1]];
+      const square = [[p2.x + 19, p2.y + p2.height - 19], [p2.x + 1, p2.y + p2.height - 37], [p2.x + 37, p2.y + p2.height - 37]];
+      return { edges: edges.map(([cx, cy]) => at(cx!, cy!)), square: square.map(([cx, cy]) => at(cx!, cy!)) };
+    },
+    { x, p2 },
+  );
+  expect.soft(hits.edges).toEqual(Array(6).fill('Remove p1.png'));
+  expect.soft(hits.square).toEqual(Array(3).fill('Open p2.png'));
+  await page.screenshot({ path: test.info().outputPath('tray-full-390x667.png') });
+  clean(page);
+});
