@@ -1,3 +1,4 @@
+import { InfiniteQueryObserver } from '@tanstack/react-query';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { queryClient } from '@/data';
 import { inboxKeys, inboxQuery, refreshInbox, saveRules, type InboxRead } from './queries';
@@ -71,6 +72,24 @@ describe('The first read of a list', () => {
     land(json({ ...inbox(''), quick: false, items: [item('thread:b'), item('task:a')] }));
     await reading;
     expect(pages()!.map((p) => p.items.map((i) => i.item_ref))).toEqual([['thread:b', 'task:a']]);
+  });
+
+  it('keeps the quick page on screen when a write rereads the Inbox while the first read is out', async () => {
+    // TanStack Query never cancels a first read (no data yet) for a reread: the read out answers both.
+    const lands: ((r: Response) => void)[] = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) =>
+      isQuick(input) ? json({ ...inbox(''), quick: true, items: [item('task:a')] }) : new Promise<Response>((r) => lands.push(r)),
+    );
+    const observer = new InfiniteQueryObserver(queryClient, inboxQuery('all', 'main'));
+    const stop = observer.subscribe(() => undefined);
+    await vi.waitFor(() => expect(quick()?.items).toHaveLength(1));
+    void queryClient.invalidateQueries({ queryKey: inboxKeys.root });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(lands).toHaveLength(1);
+    expect(quick()?.items).toHaveLength(1);
+    lands[0]!(json({ ...inbox(''), quick: false, items: [item('thread:c')] }));
+    await vi.waitFor(() => expect(observer.getCurrentResult().data).toBeTruthy());
+    stop();
   });
 
   it('drops a quick read that lands after the full one, and asks for none once the list is read', async () => {
