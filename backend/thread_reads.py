@@ -128,7 +128,8 @@ def mark_all_read(c: Any, v: Any, thread_id: Any, ago_ms: Any = None):
 
 def unread_message_sql(m: Any = "m", *, me: Any = "?", delivery: Any = None):
     """What makes a message unread for a reader once it is past their mark (contract §5), as SQL over a messages row:
-    written by a person or delivered to the reader, not their own, and not history written back. Takes the reader's actor twice. Every surface
+    written by a person or delivered to the reader, not their own, not withdrawn by its author (thread_edits.
+    withdraw_mentions), and not history written back. Takes the reader's actor twice. Every surface
     that counts unread (the thread, the sidebar, DMs, email digests) reads this one rule. `delivery`, when given, is the
     already joined unique delivery for this message and reader; `me` can name a shared SQL parameter."""
     T = _T()
@@ -139,7 +140,7 @@ def unread_message_sql(m: Any = "m", *, me: Any = "?", delivery: Any = None):
         f"AND unread_d.recipient={me} AND {H.delivery_counts_sql(m, 'unread_d.recipient', 'unread_d.reason')})"
     )
     return (
-        f"{m}.deleted_at IS NULL AND {m}.sender_id<>{me} AND NOT {T._backfill_sql(m)} "
+        f"{m}.deleted_at IS NULL AND {m}.withdrawn_at IS NULL AND {m}.sender_id<>{me} AND NOT {T._backfill_sql(m)} "
         f"AND ({m}.sender_id LIKE 'human:%' OR {delivered})"
     )
 

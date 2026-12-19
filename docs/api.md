@@ -286,6 +286,13 @@ and external copies already delivered remain outside this operation. An edit acc
 not `ask` or attachments.
 A client can tell a server offers this by the `editTaskComment` and `deleteTaskComment` operations in `GET /api/v2/openapi.json`.
 
+`POST /api/v2/tasks/{tid}/comments/{mid}/withdraw` with `{}` withdraws the @s of a message the caller wrote on the task,
+once it was answered elsewhere; `POST /api/v2/messages/{message_id}/withdraw` does the same for any thread message. The
+message stays, with its words, and carries `withdrawn_at`; it no longer waits on anyone it named or replied to, so it
+leaves their Inbox, and a bot's run it had not started yet does not start. Only its author may, signed in as themselves (`403` otherwise);
+`422 no_mentions` when it names and answers no one. Doing it again changes nothing. A new @ or message raises the
+thread again as usual.
+
 ## Branches
 
 `POST /api/v2/bots/{bot}/copies` (also `/branches`) makes the caller's branch and returns its definition,

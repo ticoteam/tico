@@ -1265,14 +1265,15 @@ def quiet_notice(message: dict[str, Any] | None) -> bool:
 
 
 def carrier_current(c: Any, carrier: Any, bot: Any) -> bool:
-    """Whether a carrier may still start `bot`'s run: the message it carries is still there, undeleted, in the same
-    thread, the bot is still in that thread's audience, and the per-message check passes for it. Checked when the
-    carrier is written and again when its job is claimed (execution.start_claimed)."""
+    """Whether a carrier may still start `bot`'s run: the message it carries is still there, undeleted and not withdrawn
+    by its author (thread_edits.withdraw_mentions), in the same thread, the bot is still in that thread's audience, and
+    the per-message check passes for it. Checked when the carrier is written and again when its job is claimed
+    (execution.start_claimed) or its deferral comes due (delivery._fire)."""
     T = _T()
     carrier = dict(carrier or {})
     refs: dict[str, Any] | str | None = carrier.get("refs") or H._json(carrier.get("refs"), {}) or {}  # pyright: ignore[reportPrivateUsage, reportUnknownMemberType]
     source = H.message(c, refs.get("carries")) if isinstance(refs, dict) and refs.get("carries") else None
-    if not source or source.get("conversation_id") != carrier.get("conversation_id"):
+    if not source or source.get("conversation_id") != carrier.get("conversation_id") or source.get("withdrawn_at"):
         return False
     return T.source_readable(c, T.thread_row(c, source["conversation_id"]), source, bot)
 

@@ -475,6 +475,7 @@ def _message_out(m: Any):
             "in_reply_to",
             "created_at",
             "edited_at",
+            "withdrawn_at",
             "seq",
             "revision",
             "origin_id",
@@ -1313,7 +1314,7 @@ def unread_terms(c: Any, v: Any):
         f"EXISTS (SELECT 1 FROM {subtree}JOIN messages m INDEXED BY messages_thread_human ON "
         f"m.conversation_id=s.id AND m.seq>{mark} WHERE s.root_id=r.id AND {T._SUBTREE_OPEN} "
         f"AND s.last_unread_seq>{mark} AND m.sender_id LIKE 'human:%' AND m.sender_id<>:me "
-        "AND m.deleted_at IS NULL)"
+        "AND m.deleted_at IS NULL AND m.withdrawn_at IS NULL)"
     )
     return by_person, f"r.id IN ({T._to_viewer_roots(c, v)})"
 
@@ -1331,7 +1332,8 @@ def _to_viewer_roots(c: Any, v: Any):
         "CROSS JOIN conversations s ON s.id=d.thread_id LEFT JOIN thread_followers f ON f.thread_id=s.id "
         "AND f.actor=d.recipient WHERE d.recipient=:me AND d.state IN ('pending','delivered','capped','held') "
         f"AND {H.delivery_counts_sql('m', 'd.recipient', 'd.reason')} "
-        f"AND {T._SUBTREE_OPEN} AND m.seq>{mark} AND m.sender_id<>:me AND m.deleted_at IS NULL"
+        f"AND {T._SUBTREE_OPEN} AND m.seq>{mark} AND m.sender_id<>:me AND m.deleted_at IS NULL "
+        "AND m.withdrawn_at IS NULL"
     )
 
 

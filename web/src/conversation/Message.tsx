@@ -29,7 +29,7 @@ import { faultHides, ReadFault } from '@/pagekinds';
 import { Quote } from './Quote';
 import { isPicture, linkRender, ownFile, richText, Shelf } from './Rich';
 import { unwarned, useRuleBreaks } from './RuleBreaks';
-import { fromSlack, proposalQuery, retryWake, runActivityQuery, stopRun, THINKING, type ShownOnce, takeShownOnce, type Proposal as Card, undoApproval, slackPlaceOf, slackThreadQuery, type SlackPlace } from './queries';
+import { fromSlack, proposalQuery, retryWake, runActivityQuery, stopRun, THINKING, type ShownOnce, takeShownOnce, type Proposal as Card, undoApproval, slackPlaceOf, slackThreadQuery, type SlackPlace, withdrawMentions } from './queries';
 import type { WakeRetry } from './replying';
 import type { BotFix, ChatMessage, LiveRun, ReplyQuote, Variant } from './types';
 import { api, ApiError, type ApiPath } from '@/api/client';
@@ -489,7 +489,7 @@ const copy = (text: string) =>
  * On a phone there is no hover: a long press on a message opens its actions as a sheet, the same ones a computer
  * shows on it (Reply), and Copy, since the press takes the place of selecting the text.
  */
-function Held({ text, reply, read, children }: { text: string; reply: (() => void) | null; read: (() => void) | null; children: ReactElement }) {
+function Held({ text, reply, read, withdraw = null, children }: { text: string; reply: (() => void) | null; read: (() => void) | null; withdraw?: (() => void) | null; children: ReactElement }) {
   const cards = useCards();
   if (!cards || (!text && !reply)) return children;
   const link = firstLink(text);
@@ -501,6 +501,7 @@ function Held({ text, reply, read, children }: { text: string; reply: (() => voi
           {reply && <MenuItem icon="reply" label="Reply" onSelect={reply} />}
           {link && <MenuItem icon="popout" label="Open link" onSelect={() => void window.open(link, '_blank', 'noopener,noreferrer')} />}
           {read && <MenuItem icon="expand" label="Read" onSelect={read} />}
+          {withdraw && <MenuItem icon="bell" label="Withdraw @" onSelect={withdraw} />}
         </>
       }
     >
@@ -542,16 +543,36 @@ function CopyAct({ text }: { text: string }) {
 }
 
 /** Copy, Read for a long one, and Reply, on the message under the pointer (a phone has the long press instead). */
-function Acts({ text, reply, read }: { text: string; reply: (() => void) | null; read: (() => void) | null }) {
-  if (!text && !reply && !read) return null;
+function Acts({ text, reply, read, withdraw = null }: { text: string; reply: (() => void) | null; read: (() => void) | null; withdraw?: (() => void) | null }) {
+  if (!text && !reply && !read && !withdraw) return null;
   return (
     <div className="msg-acts">
       {text && <CopyAct text={text} />}
       {read && <IconButton icon="expand" label="Read" size="sm" quiet onClick={read} />}
+      {withdraw && <IconButton icon="bell" label="Withdraw @" size="sm" quiet onClick={withdraw} />}
       {reply && <IconButton icon="reply" label="Reply" size="sm" quiet onClick={reply} />}
     </div>
   );
 }
+
+/** Whether words @ someone: what Withdraw @ takes back (the server answers 422 when nothing waits on anyone). */
+export const atsSomeone = (words: string): boolean => /(^|[^\w@])@[\w.-]/.test(words);
+
+/** Withdraw @ on a message of yours: its @s stop waiting on anyone and it leaves their Inbox; the message stays. */
+function useWithdraw(m: ChatMessage, offered: boolean): (() => void) | null {
+  const [busy, setBusy] = useState(false);
+  if (!offered) return null;
+  return () => {
+    if (busy) return;
+    setBusy(true);
+    void withdrawMentions(m)
+      .catch((e: unknown) => toast({ text: e instanceof ApiError ? e.message : "Couldn't withdraw", kind: 'failed' }))
+      .finally(() => setBusy(false));
+  };
+}
+
+/** The quiet line under a message whose author took back its @s. */
+const Withdrawn = ({ m }: { m: ChatMessage }) => (m.withdrawn_at && !m.deleted ? <div className="msg-approval">Withdrawn</div> : null);
 
 /** ↩ beside a message's time: Reply, always in view, on a phone too (R1). */
 const ReplyAt = ({ reply }: { reply: (() => void) | null }) => (reply ? <IconButton className="msg-rpl" icon="reply" label="Reply" size="sm" quiet onClick={reply} /> : null);
@@ -628,6 +649,7 @@ export function Message({ m, variant, me, cont, onRetry, card, below, onReply, q
   const place = reading ? slackPlaceOf(m) : null;
   const real = !m.pending && !m.deleted && !m.id.startsWith('tmp:');
   const reply = real && onReply ? () => onReply(m) : null;
+  const withdraw = useWithdraw(m, real && !!me && m.sender_id === me && !m.withdrawn_at && m.kind !== 'ask' && atsSomeone(body));
   const quoted = quote && !m.deleted ? <Quote q={quote} me={me} onOpen={onQuote} /> : null;
   const [frame, long] = useOverflow(words);
   const fold = !!words && long;
@@ -649,9 +671,9 @@ export function Message({ m, variant, me, cont, onRetry, card, below, onReply, q
     const via = viaOf(m);
     return (
       <>
-        <Held text={words} reply={reply} read={read}>
+        <Held text={words} reply={reply} read={read} withdraw={withdraw}>
           <div className={['msg', 'is-mine', cont && 'is-cont', failed && 'is-failed', m.pending === 'sending' && 'is-sending'].filter(Boolean).join(' ')} data-target={`message:${m.id}`}>
-            <Acts text={words} reply={acts} read={read} />
+            <Acts text={words} reply={acts} read={read} withdraw={withdraw} />
             <div className="mine-col" onClick={pics.onClick}>
               {/* Tico's own chat names no one over your bubble: only who wrote it for you, if not you */}
               {!cont && variant === 'tico' && !via && <b className="sr-only">You</b>}
@@ -675,6 +697,7 @@ export function Message({ m, variant, me, cont, onRetry, card, below, onReply, q
               {ask}
               <Shelf m={m} onPicture={pics.openAt} />
               <ApprovalLine m={m} />
+              <Withdrawn m={m} />
               {/* one muted line under the bubble: "Not sent · Retry" (Retry sends it again, under its first key), or
                   "Held for a check" for a send a company rule holds */}
               {failed && (
@@ -727,6 +750,7 @@ export function Message({ m, variant, me, cont, onRetry, card, below, onReply, q
                 <Steps run={m.run} />
                 <Shelf m={m} onPicture={pics.openAt} />
                 <ApprovalLine m={m} />
+                <Withdrawn m={m} />
                 {aid && <Proposal aid={aid} />}
                 <Browsers m={m} me={me} />
                 <ConnectCards m={m} me={me} />

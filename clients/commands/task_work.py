@@ -437,6 +437,18 @@ def task_comment_delete(api, args):
 
 
 @tool(
+    "tico_task_comment_withdraw",
+    "Withdraw the @s of a comment you wrote on a task, once it was answered elsewhere (say a reply on the pull "
+    "request): the comment stays, marked withdrawn, and leaves the Inbox of everyone it named.",
+    {"id": TASK_ID, "comment_id": COMMENT_ID},
+    required=("id", "comment_id"),
+    writes=True,
+)
+def task_comment_withdraw(api, args):
+    return api.post(f"tasks/{args['id']}/comments/{args['comment_id']}/withdraw", {}, key=_key(args))
+
+
+@tool(
     "tico_task_delete",
     "Delete a task made by mistake, such as a duplicate: it goes to the trash and can be "
     "restored. Only a person signed in as themselves may: the task's requester, or someone who may move any "

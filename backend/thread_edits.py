@@ -1,7 +1,7 @@
 # pyright: strict
 """C5, edit and delete: a message's author or a moderator revises or deletes it (`edit_message`, `delete_message`),
 its mentions are worked out again, its copies rewritten, and a replicated revision is applied once
-(`apply_revision`).
+(`apply_revision`). Its author can also take back its @s and leave its words (`withdraw_mentions`).
 
 Split out of threads.py, which re-exports every name here, so `threads.edit_message` and `from .threads import ...`
 callers are unchanged. This module imports nothing from threads at load, so threads can import it; it reaches threads'
@@ -28,6 +28,7 @@ __all__ = [
     "_audited",
     "edit_message",
     "delete_message",
+    "withdraw_mentions",
     "apply_revision",
 ]
 
@@ -107,7 +108,11 @@ def _revise(
         if reopened:
             H.recount(c, [message.get("sender_id"), message.get("recipient_id")])
     else:
-        c.execute("UPDATE messages SET body=?, edited_at=?, revision=? WHERE id=?", (body, now, new, message["id"]))
+        # An edit is the author speaking again: a withdrawn message counts once more, and its new @s can be withdrawn.
+        c.execute(
+            "UPDATE messages SET body=?, edited_at=?, revision=?, withdrawn_at=NULL WHERE id=?",
+            (body, now, new, message["id"]),
+        )
         H._withdraw_queued_comment_copies(c, message["id"], redact=False)
         warnings = T._remention(c, {**message, "body": body, "revision": new}, now)
         T._rewrite_copies(c, message, body)
@@ -278,6 +283,68 @@ def delete_message(c: Any, principal: Any, message_id: Any):
         {"deleted": True, "revision": revision},
     )
     return {"id": message_id, "deleted": True, "revision": revision}
+
+
+# The deliveries that make a message wait on a person until they post (thread_rail._flags, inbox_threads): an @, a reply
+# to one of theirs, an ask, an assignment, or a message written to them. A follower's copy only marks the thread unread,
+# which a withdrawn message no longer does (thread_reads.unread_message_sql).
+_WAITS_ON = ("mention", "reply", "ask", "assign", "addressed")
+# What a bot's run is woken by; one already run is left as it is, as an edit leaves it (`_remention`).
+_WAKES = ("mention", "reply")
+
+
+def withdraw_mentions(c: Any, principal: Any, message_id: Any):
+    """Take back the @s of a message its author wrote, for when the question was answered somewhere else. The message
+    stays in its thread, marked `withdrawn_at`; what it raised stops waiting: the people it reached no longer have it
+    open (their deliveries go moot, so it leaves every Inbox), and a bot's run it would still start does not. Its
+    mentions stay on record, so whoever could read it still can. Only its author withdraws it, and only a `say`. A new @
+    or message raises the thread again as any post does. Doing it twice changes nothing."""
+    T = _T()
+    actor, v = T._actor_of(principal)
+    message = T._own_say(c, actor, v, message_id, check_writer=False)
+    if message.get("withdrawn_at"):
+        return message
+    mid = message["id"]
+    named = c.execute("SELECT 1 FROM message_mentions WHERE message_id=? LIMIT 1", (mid,)).fetchone()
+    waits = ",".join("?" * len(_WAITS_ON))
+    raised = c.execute(
+        f"SELECT 1 FROM message_deliveries WHERE message_id=? AND reason IN ({waits}) LIMIT 1", (mid, *_WAITS_ON)
+    ).fetchone()
+    if not (named or raised or message.get("in_reply_to")):
+        raise Problem("no_mentions", "This message has no @ to withdraw", 422)
+    now = T._now()
+    # People: every copy that waits on them, whatever came of it, but never an outside destination's.
+    c.execute(
+        f"UPDATE message_deliveries SET state='moot', updated_at=? WHERE message_id=? AND reason IN ({waits}) "
+        "AND recipient LIKE 'human:%' AND state IN ('pending','delivered','read','capped','held')",
+        (now, mid, *_WAITS_ON),
+    )
+    # Bots: a wake not run yet, and its queued job.
+    wakes = ",".join("?" * len(_WAKES))
+    for d in c.execute(
+        f"SELECT id, carrier_id FROM message_deliveries WHERE message_id=? AND reason IN ({wakes}) "
+        "AND recipient LIKE 'bot:%' AND state IN ('pending','capped','held')",
+        (mid, *_WAKES),
+    ).fetchall():
+        c.execute("UPDATE message_deliveries SET state='moot', updated_at=? WHERE id=?", (now, d["id"]))
+        if d["carrier_id"] and T._has_jobs(c):
+            c.execute("UPDATE jobs SET state='canceled' WHERE message_id=? AND state='queued'", (d["carrier_id"],))
+    c.execute("UPDATE messages SET withdrawn_at=? WHERE id=?", (now, mid))
+    # Every open chat redraws the line, and every follower's lists count it again (no longer unread). The change feed's
+    # own trigger reads none of this column, so the rows are written here.
+    c.execute(
+        "INSERT INTO changes(topic,kind,subject_id,conversation_id,created_at) "
+        "SELECT 'messages','update',id,conversation_id,? FROM messages WHERE id=?",
+        (now, mid),
+    )
+    c.execute(
+        "INSERT INTO changes(topic,kind,subject_id,created_at) SELECT DISTINCT 'needs','thread',recipient,? "
+        "FROM message_deliveries WHERE message_id=? AND recipient LIKE 'human:%'",
+        (now, mid),
+    )
+    T._event(c, actor, "message.withdrawn", mid, {"thread": message["conversation_id"]})
+    T._audit(c, actor, "message:" + mid, {"withdrawn": False}, {"withdrawn": True})
+    return H.message(c, mid)
 
 
 def apply_revision(c: Any, origin: Any, *, body: Any = None, deleted: Any = False):

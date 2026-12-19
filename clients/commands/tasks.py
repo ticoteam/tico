@@ -1361,6 +1361,14 @@ TASK = (
         run=lambda client, f: _call(client, "tico_task_comment_delete", {"id": f["id"], "comment_id": f["comment_id"]}),
     ),
     Command(
+        "task comment-withdraw",
+        "withdraw the @s of a comment you wrote, once answered elsewhere; it stays, waiting on no one",
+        example="tico task comment-withdraw T1 C1",
+        run=lambda client, f: _call(
+            client, "tico_task_comment_withdraw", {"id": f["id"], "comment_id": f["comment_id"]}
+        ),
+    ),
+    Command(
         "task delete",
         "delete a task made by mistake: its requester or a mover, never a bot",
         example="tico task delete T1",
