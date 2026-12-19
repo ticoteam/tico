@@ -77,3 +77,15 @@ def test_order_is_score_then_oldest_then_ref_and_the_same_on_every_read():
     assert [r.item.item_ref for r in R.rank(list(reversed(pairs)), NOW)] == first
     tie = [(item("z", created_at=ts(hours=-3)), None), (item("y", created_at=ts(hours=-3)), None)]
     assert [r.item.item_ref for r in R.rank(tie, NOW)] == ["y", "z"]
+
+
+def test_a_thread_the_person_wrote_last_is_hidden_unless_pinned_snoozed_or_done():
+    """Sent mail: the ball is in someone else's court. Only a thread's own flag puts it there
+    (inbox_threads._mine_last), and the person's own marks still win."""
+    mine = item("thread:t", "threads", item_version="41", mine_last=True)
+    assert R.section(mine, None, NOW) == "hidden"
+    assert R.section(item("thread:t", "threads", item_version="42"), None, NOW) == "main", "someone else wrote: back"
+    assert R.section(mine, R.Mark(pinned=True), NOW) == "main", "a pin keeps it where it is"
+    assert R.section(mine, R.Mark("snoozed", ts(hours=1), "41"), NOW) == "snoozed"
+    assert R.section(mine, R.Mark("done", None, "41"), NOW) == "done"
+    assert R.section(mine, R.Mark(passed=True), NOW) == "passed"

@@ -19,6 +19,8 @@ Sections, first match wins:
 - `done`: they marked a thread Done, and it is still that version (left out of every list): its next message is a new
   version, so it comes back;
 - `main`: they pinned it;
+- `hidden`: it is a thread whose newest message the person wrote (`mine_last`): the ball is in someone else's court,
+  as sent mail is; the next message from anyone else is a new version, and it is back;
 - `hidden`: it is mail with no new message for MAIL_QUIET_DAYS (`quiet_mail`);
 - `hidden`: it is about the same matter as a card in the main list (`folded_into`, backend/inbox_folds.py);
 - `hidden`: a model scored it and its `p_hide` is HIDE_AT or more;
@@ -55,6 +57,7 @@ class Item:
     direct: bool = False  # a DM, a mention or a reply to the person
     needs_owner: bool = False  # mail an automation left for its owner
     open_mention: bool = False  # a thread with an open @ of the person: only such a thread can be Done
+    mine_last: bool = False  # a thread whose newest message the person wrote (backend/inbox_threads.py `_mine_last`)
     p_needs_me: float | None = None
     priority: float | None = None
     p_hide: float | None = None
@@ -144,6 +147,8 @@ def section(item: Item, mark: Mark | None, now: datetime) -> str:
             return "passed"
         if mark.pinned:
             return "main"
+    if item.mine_last:
+        return "hidden"
     if quiet_mail(item, now, mark):
         return "hidden"
     if item.folded_into:

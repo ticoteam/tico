@@ -1087,3 +1087,66 @@ def test_wanted_interleaves_lanes_and_hold_title_is_descriptive(monkeypatch):
     assert inbox_mod._hold_title("threads", "Release 1.0", "reviewer") == "Held thread message · Release 1.0"
     assert inbox_mod._hold_title("mail", "", "reviewer") == "Held email"
     assert inbox_mod._hold_title("unknown_op", "", "reviewer") == "A write is held for your review"
+
+
+def test_a_confirm_card_names_what_it_acts_on_who_asks_and_why(api):
+    """A Confirm card (`tico_ok`) is never a bare "Close": its title is its summary and the task it acts on, its line
+    the why its step carries (else what confirming does), its sender the agent whose card it is. A task Ben may not
+    read is never named."""
+    from backend import assistant
+    from backend.auth import Identity
+
+    task = post(api, "tasks", {"owner": "ben", "title": "Weekly review", "body": "Please."}, "ben-test")
+    with api.app.state.store.transaction() as c:
+        secret = H.task_create(c, ANA, "Top secret budget", "Private", ANA, private=True, lint=False)
+    room = get(api, "assistant", "ben-test")["room_id"]
+    store = api.app.state.store
+    ben = Identity(BEN, "owner", "ben@acme.example")
+
+    def propose(summary, path, body):
+        with store.transaction() as c:
+            made = assistant.create_proposal(
+                c, store.settings, ben, H.conversation(c, room), "assistant", summary, "POST", path, body
+            )
+        return "tico_ok:" + made["action"]["id"]
+
+    close = propose("Close", f"/api/v2/tasks/{task['id']}/move", {"to": "closed", "version": 1, "why": "Shipped."})
+    named = propose(
+        "Close Weekly review", f"/api/v2/tasks/{task['id']}/move", {"to": "closed", "version": 1, "why": "Done."}
+    )
+    other = post(api, "tasks", {"owner": "ben", "title": "Monthly review", "body": "Please."}, "ben-test")
+
+    def stored(path, body, description, proposer="bot:release"):
+        """A card as an agent leaves it, with no message in the chat."""
+        row = {"id": H.new_id(), "owner": BEN, "room": room, "path": path, "body": json.dumps(body), "at": H.now()}
+        with store.transaction() as c:
+            c.execute(
+                "INSERT INTO assistant_actions(id,owner,conversation_id,summary,method,path,body,status,created_at,"
+                "proposer,description) VALUES(:id,:owner,:room,'Close','POST',:path,:body,'pending',:at,:by,:said)",
+                {**row, "by": proposer, "said": description},
+            )
+        return "tico_ok:" + row["id"]
+
+    def step(task_ref, **extra):
+        return {"method": "POST", "path": f"/api/v2/tasks/{task_ref}/move", "body": {"to": "closed", **extra}}
+
+    secret_card = stored(f"/api/v2/tasks/{secret['id']}/move", {"to": "closed"}, "Close task “Top secret budget”")
+    same_task = stored(
+        "/api/v2/assistant/batch",
+        {"actions": [step(task["id"], why="Shipped."), step(str(task["number"]))]},  # one task, by id and number
+        "Close 1 task",
+    )
+    two = stored("/api/v2/assistant/batch", {"actions": [step(task["id"]), step(other["id"])]}, "Close 2 tasks")
+    answer = stored(
+        f"/api/v2/tasks/{task['id']}/asks/r1/answer", {"value": "no", "note": "Not this week"}, "Send back the ask"
+    )
+    cards = {i["item_ref"]: i for i in inbox(api, lane="tasks")["items"] if i["kind"] == "tico_ok"}
+    assert cards[close]["title"] == "Close · Weekly review"
+    assert cards[close]["line"] == "Shipped." and cards[close]["sender"] == "bot:" + store.settings.assistant_bot
+    assert cards[named]["title"] == "Close Weekly review", "a summary that names it already is left as it is"
+    shown = cards[secret_card]
+    assert shown["title"] == "Close" and shown["line"] == "" and shown["sender"] == "bot:release"
+    assert "Top secret" not in json.dumps(shown), "a task Ben may not read is never named, nor its description said"
+    assert cards[same_task]["title"] == "Close · Weekly review" and cards[same_task]["line"] == "Shipped."
+    assert cards[two]["title"] == "Close · 2 tasks" and cards[two]["line"] == "Close 2 tasks"
+    assert cards[answer]["line"] == "Send back the ask", "an answer's note is the person's words, not a why"

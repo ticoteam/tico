@@ -86,7 +86,8 @@ class InboxItem(TypedDict):
     passed_from: NotRequired[InboxPassedFrom]
     """On a delegate's Threads card: who passed this item and whether they are waiting in With others"""
     hidden_by: NotRequired[str]
-    """On a Hidden item: factual cue for why the person's Hide rules matched this item, or "Same as <card>" for a fold"""
+    """On a Hidden item: factual cue for why the person's Hide rules matched this item, "Same as <card>" for a fold,
+    or a fixed rule's ("You wrote last", "No new mail in 30 days")"""
     folded_into: NotRequired[str]
     """On a Hidden item that is a duplicate: the `item_ref` of the main-list card it is folded under (Pin brings it back)"""
 

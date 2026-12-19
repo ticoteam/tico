@@ -17,6 +17,12 @@ applies once each item has its section, so a Done, snoozed or hidden root takes 
 Threads and Catch up, unread as they were. That is a rule, not a read cut short, so it leaves `partial` (and the Inbox
 count's 99+) as it was. A root the person pinned is always listed.
 
+A root whose newest message (in its open subtree: its version) the person wrote, themselves or an agent or their
+Assistant posting as them, is the person's sent mail: the ball is in someone else's court. It carries `_mine_last`, and
+the Inbox lists it in Hidden, asking Decide nothing of it (inbox_rank `mine_last`), until anyone else writes in it.
+Never a pinned root, nor one with an open @ of the person, which still waits on them. Such a root does not stop the
+walk.
+
 An item's version is its root's activity (the newest message seq in its open subtree), so a Done or a snooze lapses at
 the next message; a mentions-mode channel's is its newest @ of the person (`mention_versions`), so only a new @ ends
 one. The walk goes on past the roots the person marked Done or snoozed at their current version (`marked`) and past the
@@ -232,6 +238,25 @@ def _notice_last(c, newest):
     return out
 
 
+def _mine_last(c, me, newest):
+    """The roots of `newest` ({root id: its activity, the seq of its newest message in its open subtree}) whose newest
+    message `me` wrote: their own words, or an agent's or their Assistant's posted as them (its sender is theirs). The
+    caller leaves out the roots the person pinned or that hold an open @ of them."""
+    by_seq = {seq: rid for rid, seq in newest.items() if seq}
+    out = set()
+    for part in H.chunks(sorted(by_seq)):
+        for r in c.execute(
+            # By seq: never by sender (messages_from_kind), which would read every message the person ever wrote.
+            "SELECT m.seq, COALESCE(s.root_id, s.id) AS root FROM messages m INDEXED BY messages_seq CROSS JOIN "
+            "conversations s ON s.id=m.conversation_id WHERE m.seq IN (SELECT value FROM json_each(?)) "
+            "AND m.seq IS NOT NULL AND m.sender_id=? AND m.deleted_at IS NULL",
+            (json.dumps(part), me),
+        ):
+            if by_seq.get(int(r["seq"])) == r["root"]:
+                out.add(r["root"])
+    return out
+
+
 def _preview_line(body):
     from . import org_rule_check
 
@@ -336,13 +361,14 @@ def _from(c, known, root, wrote):
     return {"sender": actor, "_from": str(H.actor_name(c, actor))} if actor else {}
 
 
-def _card(c, v, row, activity, mention, new_count, line="", sender=None, name=None, bot=None, direct=None):
+def _card(c, v, row, activity, mention, new_count, line="", sender=None, name=None, bot=None, direct=None, mine=False):
     """One root's item. `bot` (the bot that alone raised it, and when: `_raisers`) is private (`_bot`, `_bot_at`), for
-    the cap on such roots (`left_out`)."""
+    the cap on such roots (`left_out`); so is `mine` (`_mine_last`: the person wrote its newest message)."""
     audience = T.audience_of(row)
     return {
         **(sender or {}),
         **({"_bot": bot[0], "_bot_at": bot[1]} if bot else {}),
+        **({"_mine_last": True} if mine else {}),
         "item_ref": "thread:" + row["id"],
         "lane": "threads",
         "kind": "thread",
@@ -798,9 +824,13 @@ def items(c, auth, who, marked=None, pinned=frozenset(), source_modes=None, done
                 and not it["row"].get("task_id")
             },
         )
+        # The person wrote the newest message: the root is theirs to wait on, not to answer (`_mine_last`).
+        open_to_others = [it for it in listed if it["row"]["id"] not in pinned and not it["mention"]]
+        mine = _mine_last(c, me, {it["row"]["id"]: int(it["activity"] or 0) for it in open_to_others})
         for it in listed:
             rid = it["row"]["id"]
             it["bot"] = bots.get(rid)
+            it["mine_last"] = rid in mine
             tid = it["row"].get("task_id")
             if rid in notices or rid in about_done:
                 continue
@@ -809,7 +839,7 @@ def items(c, auth, who, marked=None, pinned=frozenset(), source_modes=None, done
             if tid and rid not in pinned and it["bot"] is not None and not it["mention"] and task_owners.get(tid) != me:
                 continue
             found.append(it)
-            if it["bot"] is None:
+            if it["bot"] is None and not it["mine_last"]:
                 people += 1
                 if people >= R.CATCH_UP_SHOWN:
                     full = True
@@ -887,9 +917,12 @@ def items(c, auth, who, marked=None, pinned=frozenset(), source_modes=None, done
         )
     }
     bots = _raisers(c, v, [rid for rid in extra if rid not in pinned], on_tasks, seen)
+    # `extra` is the roots with an open @ of the person: never `_mine_last`.
+    told_open = {rid: int(told_activity.get(rid, "0") or 0) for rid in told_extra if rid not in pinned}
+    told_mine = _mine_last(c, str(who.actor), told_open)
     if count_only:
 
-        def count_card(row, activity_, mention, new_count, bot):
+        def count_card(row, activity_, mention, new_count, bot, mine=False):
             audience = T.audience_of(row)
             return _card(
                 c,
@@ -903,11 +936,18 @@ def items(c, auth, who, marked=None, pinned=frozenset(), source_modes=None, done
                 "",
                 bot,
                 direct=bool(mention) or audience == "personal",
+                mine=mine,
             )
 
-        out = [count_card(it["row"], it["activity"], it["mention"], it["new_count"], it.get("bot")) for it in walked]
+        out = [
+            count_card(it["row"], it["activity"], it["mention"], it["new_count"], it.get("bot"), it.get("mine_last"))
+            for it in walked
+        ]
         out += [count_card(row, activity.get(rid, "0"), True, 1, bots.get(rid)) for rid, row in extra.items()]
-        out += [count_card(row, told_activity.get(rid, "0"), False, 1, None) for rid, row in told_extra.items()]
+        out += [
+            count_card(row, told_activity.get(rid, "0"), False, 1, None, rid in told_mine)
+            for rid, row in told_extra.items()
+        ]
         return out, partial or capped or told_capped, full
 
     lines = _lines(c, v, [*roots, *extra, *told_extra])
@@ -952,7 +992,7 @@ def items(c, auth, who, marked=None, pinned=frozenset(), source_modes=None, done
             continue
         lines[rid] = (mline, mwrote, newest_wrote, msg_id, clean)
 
-    def card(row, activity_, mention, new_count, bot):
+    def card(row, activity_, mention, new_count, bot, mine=False):
         rid = row["id"]
         line, preview_wrote, newest_wrote, msg_id, clean = lines.get(rid, ("", "", "", "", ""))
         sender = _from(c, known, rid, preview_wrote)
@@ -964,16 +1004,21 @@ def items(c, auth, who, marked=None, pinned=frozenset(), source_modes=None, done
             newest_hits = msg_id in attention_ids.get(rid, ()) or _names_me(rid, clean)
             if not newest_hits:
                 direct = False
-        found = _card(c, v, row, activity_, mention, new_count, line, sender, names.get(rid, ""), bot, direct=direct)
+        found = _card(
+            c, v, row, activity_, mention, new_count, line, sender, names.get(rid, ""), bot, direct=direct, mine=mine
+        )
         if rid in mention_at:
             found["created_at"] = mention_at[rid]
         if mention and rid in focus:
             found["focus_message_id"] = focus[rid]
         return found
 
-    out = [card(it["row"], it["activity"], it["mention"], it["new_count"], it.get("bot")) for it in walked]
+    out = [
+        card(it["row"], it["activity"], it["mention"], it["new_count"], it.get("bot"), it.get("mine_last"))
+        for it in walked
+    ]
     out += [card(row, activity.get(rid, "0"), True, 1, bots.get(rid)) for rid, row in extra.items()]
-    out += [card(row, told_activity.get(rid, "0"), False, 1, None) for rid, row in told_extra.items()]
+    out += [card(row, told_activity.get(rid, "0"), False, 1, None, rid in told_mine) for rid, row in told_extra.items()]
     from . import inbox_pass
 
     pf = inbox_pass.passed_from_map(c, [str(cd.get("thread_id") or "") for cd in out], me)
