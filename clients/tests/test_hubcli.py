@@ -43,26 +43,18 @@ def run_hub(*args, env=None):
 def test_wake_url_commands_reach_the_tools_that_put_the_owners_address(monkeypatch):
     from clients import hubtools, remotecli
 
-    calls = []
-
-    class Api:
-        def __init__(self, *args, **kw):
-            self.__dict__["_tico_is_agent_ops"] = False
-
-        def get(self, path, **query):
-            calls.append(("GET", path))
-            return {"url": None, "set_at": None, "set_by": None}
-
-        def call(self, method, path, body=None, key=None, query=None, delegate=False):
-            calls.append((method, path, body))
-            return {"url": body["url"], "secret": None}
-
-    monkeypatch.setattr(remotecli, "Client", Api)
-    monkeypatch.setenv("HUB_API_URL", "https://tico.acme.example/api/v2")
+    wire = cli_wire(
+        monkeypatch,
+        {
+            "GET me": {"actor": "human:ana"},
+            "GET hooks/wake-url": {"url": None, "set_at": None, "set_by": None},
+            "PUT hooks/wake-url": {"url": None, "secret": None},
+        },
+    )
     for words in (["show"], ["set", "https://wake.acme.example/start"], ["off"]):
         remotecli.run(hubcli.parser().parse_args(["relay", "wake-url", *words]))
-    assert calls == [
-        ("GET", "hooks/wake-url"),
+    assert wire.requests() == [
+        ("GET", "hooks/wake-url", None),
         ("PUT", "hooks/wake-url", {"url": "https://wake.acme.example/start"}),
         ("PUT", "hooks/wake-url", {"url": None}),
     ]
@@ -72,69 +64,45 @@ def test_wake_url_commands_reach_the_tools_that_put_the_owners_address(monkeypat
 def test_page_link_queries_reach_the_api_through_cli_and_mcp(monkeypatch):
     from clients import hubtools, remotecli
 
-    calls = []
-
-    class Api:
-        def __init__(self, *args, **kw):
-            self.__dict__["_tico_is_agent_ops"] = False
-
-        def get(self, path, **query):
-            calls.append((path, {k: v for k, v in query.items() if v is not None}))
-            return {"pages": [], "results": []}
-
-    monkeypatch.setattr(remotecli, "Client", Api)
-    monkeypatch.setenv("HUB_API_URL", "https://tico.acme.example/api/v2")
+    wire = cli_wire(
+        monkeypatch, {"GET me": {"actor": "human:ana"}, "GET pages": {"pages": []}, "GET files/search": {"results": []}}
+    )
     remotecli.run(hubcli.parser().parse_args(["page", "list", "--task", "task-1", "--limit", "2", "--cursor", "next"]))
     remotecli.run(hubcli.parser().parse_args(["file", "search", "plan", "--kind", "page"]))
-    hubtools.pages_list(Api(), {"task": "task-1", "limit": 2, "cursor": "next"})
-    hubtools.files_search(Api(), {"q": "plan", "kind": "page"})
-    assert (
-        calls
-        == [
-            ("pages", {"task": "task-1", "limit": 2, "cursor": "next"}),
-            ("files/search", {"q": "plan", "kind": "page"}),
-        ]
-        * 2
-    )
-    calls.clear()
+    hubtools.pages_list(wire.client(), {"task": "task-1", "limit": 2, "cursor": "next"})
+    hubtools.files_search(wire.client(), {"q": "plan", "kind": "page"})
+    assert [path for _, path, _ in wire.requests()] == [
+        "pages?cursor=next&limit=2&task=task-1",
+        "files/search?kind=page&q=plan",
+    ] * 2
+    wire.sent.clear()
     remotecli.run(hubcli.parser().parse_args(["page", "list", "--kind", "live", "--stale", "--tag", "template"]))
     remotecli.run(hubcli.parser().parse_args(["file", "search", "plan", "--page-kind", "live", "--stale"]))
-    hubtools.pages_list(Api(), {"kind": "live", "stale": True, "tag": "template"})
-    hubtools.files_search(Api(), {"q": "plan", "page_kind": "live", "stale": True})
-    assert (
-        calls
-        == [
-            ("pages", {"page_kind": "live", "stale": True, "tag": "template"}),
-            ("files/search", {"q": "plan", "page_kind": "live", "stale": True}),
-        ]
-        * 2
-    )
+    hubtools.pages_list(wire.client(), {"kind": "live", "stale": True, "tag": "template"})
+    hubtools.files_search(wire.client(), {"q": "plan", "page_kind": "live", "stale": True})
+    assert [path for _, path, _ in wire.requests()] == [
+        "pages?page_kind=live&stale=True&tag=template",
+        "files/search?page_kind=live&q=plan&stale=True",
+    ] * 2
 
 
 def test_health_findings_and_report_reach_their_routes(monkeypatch):
     from clients import hubtools, remotecli
 
-    calls = []
-
-    class Api:
-        def __init__(self, *args, **kw):
-            self.__dict__["_tico_is_agent_ops"] = False
-
-        def get(self, path, **query):
-            if path == "me":
-                return {"actor": "human:ana"}
-            calls.append(("GET", path))
-            return {"findings": [], "botops": True, "reports_without_asking": False}
-
-        def post(self, path, body=None, key=None):
-            calls.append(("POST", path))
-            return {"ticket": "t1"}
-
-    monkeypatch.setattr(remotecli, "Client", Api)
-    monkeypatch.setenv("HUB_API_URL", "https://tico.acme.example/api/v2")
+    wire = cli_wire(
+        monkeypatch,
+        {
+            "GET me": {"actor": "human:ana"},
+            "GET health/findings": {"findings": [], "botops": True, "reports_without_asking": False},
+            "POST health/findings/hm-0123456789ab/report": {"ticket": "t1"},
+        },
+    )
     remotecli.run(hubcli.parser().parse_args(["health", "findings"]))
     remotecli.run(hubcli.parser().parse_args(["health", "report", "hm-0123456789ab"]))
-    assert calls == [("GET", "health/findings"), ("POST", "health/findings/hm-0123456789ab/report")]
+    assert [(method, path) for method, path, _ in wire.requests()] == [
+        ("GET", "health/findings"),
+        ("POST", "health/findings/hm-0123456789ab/report"),
+    ]
     assert {"tico_health_findings", "tico_health_report"} <= set(hubtools.BY_NAME)
 
 
@@ -148,22 +116,11 @@ def test_health_report_without_a_key_is_a_refusal_that_says_where_the_key_is(mon
         hubcli.parser().parse_args(["health", "report"])
     assert "on the finding's task" in capsys.readouterr().err
 
-    class Api:
-        def __init__(self, *args, **kw):
-            self.__dict__["_tico_is_agent_ops"] = False
-
-        def get(self, path, **query):
-            return {"actor": "bot:acme"} if path == "me" else {}
-
-        def post(self, *args, **kw):
-            raise AssertionError("no report without a key")
-
-    monkeypatch.setattr(remotecli, "Client", Api)
-    monkeypatch.setenv("HUB_API_URL", "https://tico.acme.example/api/v2")
+    wire = cli_wire(monkeypatch, {"GET me": {"actor": "bot:acme"}})
     assert remotecli.main(hubcli.parser().parse_args(["health", "report", "  "])) == 2
     assert "on the finding's task" in capsys.readouterr().out
 
-    protocol = hubtools.Protocol(Api(), api_error=APIError, kind="bot")
+    protocol = hubtools.Protocol(wire.client(), api_error=APIError, kind="bot")
     for args in ({}, {"key": None}, {"key": ""}, {"key": "  "}):
         reply = protocol.handle(
             {
@@ -175,48 +132,23 @@ def test_health_report_without_a_key_is_a_refusal_that_says_where_the_key_is(mon
         )["result"]
         assert reply["isError"] is True, args
         assert "on the finding's task" in reply["structuredContent"]["detail"], args
+    assert wire.writes() == []  # no report without a key
 
 
 def test_thread_commands_reach_their_routes_with_their_flags(monkeypatch):
     from clients import hubtools, remotecli
-    from clients.tico import APIError
 
-    calls = []
-
-    class Api:
-        def __init__(self, *args, **kw):
-            self.__dict__["_tico_is_agent_ops"] = False
-
-        def get(self, path, **query):
-            if path == "me":
-                return {"actor": "human:ana"}
-            calls.append(("GET", path, {k: v for k, v in query.items() if v is not None}))
-            return {}
-
-        def post(self, path, body=None, key=None):
-            calls.append(("POST", path, body))
-            return {}
-
-        def patch(self, path, body=None, key=None):
-            calls.append(("PATCH", path, body))
-            return {}
-
-        def call(self, method, path, body=None, key=None, query=None, delegate=False):
-            calls.append((method, path, body))
-            return {}
-
-    monkeypatch.setattr(remotecli, "Client", Api)
-    monkeypatch.setenv("HUB_API_URL", "https://tico.acme.example/api/v2")
+    wire = cli_wire(monkeypatch, {"GET me": {"actor": "human:ana"}}, default={})
     runs = [
-        (["thread", "list", "--limit", "10"], ("GET", "threads", {"limit": 10})),
+        (["thread", "list", "--limit", "10"], ("GET", "threads?limit=10", None)),
         (
             ["thread", "list", "--with", "bot:ops", "--cursor", "c2", "--limit", "5"],
-            ("GET", "threads", {"with": "bot:ops", "cursor": "c2", "limit": 5}),
+            ("GET", "threads?cursor=c2&limit=5&with=bot:ops", None),
         ),
-        (["thread", "show", "th1", "--cursor", "c2"], ("GET", "threads/th1/timeline", {"cursor": "c2"})),
-        (["thread", "home", "bot:ops"], ("GET", "threads/home/bot:ops", {})),
-        (["thread", "home", "group:x"], ("GET", "threads/home/group:x", {})),
-        (["thread", "dm", "human:ben"], ("GET", "threads/dm", {"with": "human:ben"})),
+        (["thread", "show", "th1", "--cursor", "c2"], ("GET", "threads/th1/timeline?cursor=c2", None)),
+        (["thread", "home", "bot:ops"], ("GET", "threads/home/bot:ops", None)),
+        (["thread", "home", "group:x"], ("GET", "threads/home/group:x", None)),
+        (["thread", "dm", "human:ben"], ("GET", "threads/dm?with=human:ben", None)),
         (
             ["thread", "dm-group", "human:ana", "bot:ops", "--body", "Hi all"],
             ("POST", "threads/dm", {"members": ["human:ana", "bot:ops"], "body": "Hi all"}),
@@ -262,8 +194,8 @@ def test_thread_commands_reach_their_routes_with_their_flags(monkeypatch):
             ["thread", "post", "th1", "Yes", "--reply-to", "m7"],
             ("POST", "threads/th1/messages", {"text": "Yes", "kind": "say", "in_reply_to": "m7"}),
         ),
-        (["thread", "show", "th1", "--flat"], ("GET", "threads/th1/timeline", {"flat": 1})),
-        (["thread", "bot-status", "th1"], ("GET", "threads/th1/bot-status", {})),
+        (["thread", "show", "th1", "--flat"], ("GET", "threads/th1/timeline?flat=1", None)),
+        (["thread", "bot-status", "th1"], ("GET", "threads/th1/bot-status", None)),
         (
             ["thread", "reply", "th1", "m7", "Side note"],
             ("POST", "threads/th1/messages", {"text": "Side note", "kind": "say", "parent_message_id": "m7"}),
@@ -272,10 +204,10 @@ def test_thread_commands_reach_their_routes_with_their_flags(monkeypatch):
         (["thread", "sub", "m7"], ("POST", "threads", {"parent_message_id": "m7"})),
         (["thread", "follow", "th1", "--notify", "mentions"], ("PUT", "threads/th1/follow", {"notify": "mentions"})),
         (["thread", "follow", "th1"], ("PUT", "threads/th1/follow", {"notify": "live"})),
-        (["thread", "unfollow", "th1"], ("DELETE", "threads/th1/follow", None)),
-        (["thread", "pin", "th1"], ("PUT", "threads/th1/pin", None)),
-        (["thread", "unpin", "th1"], ("DELETE", "threads/th1/pin", None)),
-        (["thread", "catch-up", "--limit", "5"], ("GET", "threads/catch-up", {"limit": 5})),
+        (["thread", "unfollow", "th1"], ("DELETE", "threads/th1/follow", {})),
+        (["thread", "pin", "th1"], ("PUT", "threads/th1/pin", {})),
+        (["thread", "unpin", "th1"], ("DELETE", "threads/th1/pin", {})),
+        (["thread", "catch-up", "--limit", "5"], ("GET", "threads/catch-up?limit=5", None)),
         (["thread", "update", "th1", "--pin-for-everyone"], ("PATCH", "threads/th1", {"pinned_for_everyone": True})),
         (["thread", "update", "th1", "--unpin-for-everyone"], ("PATCH", "threads/th1", {"pinned_for_everyone": False})),
         (
@@ -288,20 +220,20 @@ def test_thread_commands_reach_their_routes_with_their_flags(monkeypatch):
         ),
         (["thread", "read", "th1", "--seq", "42"], ("POST", "threads/th1/read", {"seq": 42})),
         (["thread", "read", "th1", "--all"], ("POST", "threads/th1/read-all", {})),
-        (["thread", "search", "refund terms"], ("GET", "threads/search", {"q": "refund terms"})),
-        (["thread", "members", "list", "th1"], ("GET", "threads/th1/members", {})),
+        (["thread", "search", "refund terms"], ("GET", "threads/search?q=refund terms", None)),
+        (["thread", "members", "list", "th1"], ("GET", "threads/th1/members", None)),
         (
             ["thread", "members", "add", "th1", "human:ana", "--owner"],
             ("POST", "threads/th1/members", {"actor": "human:ana", "role": "owner"}),
         ),
-        (["thread", "members", "remove", "th1", "human:ana"], ("DELETE", "threads/th1/members/human:ana", None)),
+        (["thread", "members", "remove", "th1", "human:ana"], ("DELETE", "threads/th1/members/human:ana", {})),
         (
             ["thread", "update", "th1", "--title", "Refunds", "--archive"],
             ("PATCH", "threads/th1", {"title": "Refunds", "archived": True}),
         ),
         (["thread", "update", "th1", "--unarchive"], ("PATCH", "threads/th1", {"archived": False})),
-        (["thread", "react", "m7", ":+1:"], ("PUT", "messages/m7/reactions/:+1:", None)),
-        (["thread", "unreact", "m7", ":+1:"], ("DELETE", "messages/m7/reactions/:+1:", None)),
+        (["thread", "react", "m7", ":+1:"], ("PUT", "messages/m7/reactions/:+1:", {})),
+        (["thread", "unreact", "m7", ":+1:"], ("DELETE", "messages/m7/reactions/:+1:", {})),
         (["thread", "open-earlier", "th1"], ("POST", "threads/th1/open-earlier", {})),
         (
             ["thread", "task", "m7", "--title", "Ship it", "--owner", "bot:ops"],
@@ -309,9 +241,9 @@ def test_thread_commands_reach_their_routes_with_their_flags(monkeypatch):
         ),
     ]
     for words, expected in runs:
-        calls.clear()
+        wire.sent.clear()
         remotecli.run(hubcli.parser().parse_args(words))
-        assert calls == [expected], words
+        assert wire.requests() == [expected], words
     assert {
         "tico_thread_list",
         "tico_thread_show",
@@ -344,18 +276,7 @@ def test_dm_group_needs_at_least_one_member_on_the_command_line():
 def test_review_command_and_mcp_preserve_head_body_and_retry_identity(tmp_path, monkeypatch):
     from clients import remotecli, hubtools
 
-    calls = []
-
-    class Api:
-        def __init__(self, *args, **kw):
-            pass
-
-        def post(self, path, body, key=None):
-            calls.append((path, body, key))
-            return {"event": "APPROVE"}
-
-    monkeypatch.setattr(remotecli, "Client", Api)
-    monkeypatch.setenv("HUB_API_URL", "https://tico.acme.example/api/v2")
+    wire = cli_wire(monkeypatch, {"POST github/reviews": {"event": "APPROVE"}})
     text = tmp_path / "review.txt"
     text.write_text("Checked the credential boundary.\nSecond paragraph.\n")
     args = hubcli.parser().parse_args(
@@ -369,129 +290,86 @@ def test_review_command_and_mcp_preserve_head_body_and_retry_identity(tmp_path, 
         "verdict": "approve",
         "body": text.read_text(),
     }
-    assert calls[0][:2] == ("github/reviews", expected)
-    hubtools.repo_review(Api(), expected)
-    assert calls[1] == calls[0]  # CLI and MCP retries identify the same exact review.
+    hubtools.repo_review(wire.client(), expected)
+    cli, mcp = wire.sent
+    assert (cli.path, cli.body) == ("/api/v2/github/reviews", expected)
+    # CLI and MCP retries identify the same exact review.
+    assert (mcp.path, mcp.body, mcp.headers["idempotency-key"]) == (cli.path, cli.body, cli.headers["idempotency-key"])
 
 
 def test_gateway_fetch_command_asks_the_route_with_the_url_and_size(monkeypatch):
     from clients import remotecli
 
-    calls = []
-
-    class Api:
-        def __init__(self, *args, **kw):
-            pass
-
-        def post(self, path, body, key=None):
-            calls.append((path, body))
-            return {"content": "C"}
-
-    monkeypatch.setattr(remotecli, "Client", Api)
-    monkeypatch.setenv("HUB_API_URL", "https://tico.acme.example/api/v2")
+    wire = cli_wire(monkeypatch, {"POST gateway/fetch": {"content": "C"}})
     assert remotecli.run(hubcli.parser().parse_args(["gateway", "fetch", "https://example.test/a"])) == {"content": "C"}
     remotecli.run(hubcli.parser().parse_args(["gateway", "fetch", "https://example.test/b", "--max-tokens", "2000"]))
-    assert calls == [
-        ("gateway/fetch", {"url": "https://example.test/a", "max_tokens": 10000}),
-        ("gateway/fetch", {"url": "https://example.test/b", "max_tokens": 2000}),
+    assert wire.requests() == [
+        ("POST", "gateway/fetch", {"url": "https://example.test/a", "max_tokens": 10000}),
+        ("POST", "gateway/fetch", {"url": "https://example.test/b", "max_tokens": 2000}),
     ]
+
+
+def _product_repo_wire(name="tico-mobile", capability="available", detail="Administration: write verified"):
+    """A hub whose product-repository preview names Acme/<name>; the create answers, and every request is recorded."""
+    preview = {
+        "org": "Acme",
+        "name": name,
+        "repository": f"Acme/{name}",
+        "visibility": "private",
+        "auto_init": False,
+        "capability": capability,
+        "capability_detail": detail,
+    }
+    return Wire(
+        {"GET github/product-repos/preview": preview, "POST github/product-repos": {"repository": f"Acme/{name}"}}
+    )
 
 
 def test_product_repository_cli_previews_and_requires_the_exact_typed_confirmation(monkeypatch):
     from clients import remotecli
     from io import StringIO
 
-    sent = []
-
-    class Api:
-        def get(self, path, **query):
-            sent.append(("GET", path, query))
-            return {
-                "org": "Acme",
-                "name": "tico-mobile",
-                "repository": "Acme/tico-mobile",
-                "visibility": "private",
-                "auto_init": False,
-                "capability": "available",
-                "capability_detail": "Administration: write verified",
-            }
-
-        def post(self, path, body, key=None):
-            sent.append(("POST", path, body, key))
-            return {"repository": "Acme/tico-mobile"}
-
+    wire = _product_repo_wire()
     args = hubcli.parser().parse_args(["repo", "product-create", "tico-mobile"])
     assert args.fn == "repo product-create"
     out = StringIO("Acme/tico-mobile\n")
     out.isatty = lambda: True
-    remotecli.product_repo_create(Api(), args.name, stdin=out, stderr=StringIO())
-    assert sent[0] == ("GET", "github/product-repos/preview", {"name": "tico-mobile"})
-    assert sent[1][:3] == (
+    remotecli.product_repo_create(wire.client(), args.name, stdin=out, stderr=StringIO())
+    preview, create = wire.sent
+    assert (preview.method, preview.path) == ("GET", "/api/v2/github/product-repos/preview?name=tico-mobile")
+    assert (create.method, create.path, create.body) == (
         "POST",
-        "github/product-repos",
+        "/api/v2/github/product-repos",
         {"org": "Acme", "name": "tico-mobile", "visibility": "private", "auto_init": False, "confirmed": True},
     )
-    assert sent[1][3] and len(sent[1][3]) <= 200
+    assert 0 < len(create.headers["idempotency-key"]) <= 200
 
 
 def test_product_repository_cli_never_writes_without_matching_confirmation(monkeypatch):
     from clients import remotecli
     from io import StringIO
 
-    calls = []
-
-    class Api:
-        def get(self, path, **query):
-            return {
-                "org": "Acme",
-                "name": "tico-mobile",
-                "repository": "Acme/tico-mobile",
-                "visibility": "private",
-                "auto_init": False,
-                "capability": "available",
-                "capability_detail": "Administration: write verified",
-            }
-
-        def post(self, *args, **kwargs):
-            calls.append((args, kwargs))
-
+    wire = _product_repo_wire()
     out = StringIO("Acme/other\n")
     out.isatty = lambda: True
     with pytest.raises(remotecli.APIError, match="Confirmation did not match"):
-        remotecli.product_repo_create(Api(), "tico-mobile", stdin=out, stderr=StringIO())
-    assert calls == []
+        remotecli.product_repo_create(wire.client(), "tico-mobile", stdin=out, stderr=StringIO())
+    assert wire.writes() == []
 
 
 def test_product_repository_cli_refuses_missing_capability_and_noninteractive_confirmation():
     from clients import remotecli
     from io import StringIO
 
-    class Api:
-        writes = 0
-
-        def __init__(self, capability):
-            self.capability = capability
-
-        def get(self, path, **query):
-            return {
-                "org": "Acme",
-                "name": "tico-mobile",
-                "repository": "Acme/tico-mobile",
-                "visibility": "private",
-                "auto_init": False,
-                "capability": self.capability,
-                "capability_detail": "Live Administration permission is not available",
-            }
-
-        def post(self, *args, **kwargs):
-            self.writes += 1
-
+    detail = "Live Administration permission is not available"
+    missing, available = (_product_repo_wire(capability=c, detail=detail) for c in ("missing", "available"))
     with pytest.raises(remotecli.APIError, match="not available"):
-        remotecli.product_repo_create(Api("missing"), "tico-mobile", stdin=StringIO(""), stderr=StringIO())
-    available = Api("available")
+        remotecli.product_repo_create(missing.client(), "tico-mobile", stdin=StringIO(""), stderr=StringIO())
     with pytest.raises(remotecli.APIError, match="--confirm Acme/tico-mobile, or type it at an interactive terminal"):
-        remotecli.product_repo_create(available, "tico-mobile", stdin=StringIO("Acme/tico-mobile\n"), stderr=StringIO())
-    assert available.writes == 0
+        remotecli.product_repo_create(
+            available.client(), "tico-mobile", stdin=StringIO("Acme/tico-mobile\n"), stderr=StringIO()
+        )
+    assert missing.writes() == available.writes() == []
 
 
 def test_product_repository_cli_confirms_without_a_terminal_only_with_the_exact_target():
@@ -499,33 +377,21 @@ def test_product_repository_cli_confirms_without_a_terminal_only_with_the_exact_
     from clients import remotecli
     from io import StringIO
 
-    sent = []
-
-    class Api:
-        def get(self, path, **query):
-            return {
-                "org": "Acme",
-                "name": "tico-services",
-                "repository": "Acme/tico-services",
-                "visibility": "private",
-                "auto_init": False,
-                "capability": "available",
-                "capability_detail": "Administration: write verified",
-            }
-
-        def post(self, path, body, key=None):
-            sent.append((path, body))
-            return {"repository": "Acme/tico-services"}
-
+    wire = _product_repo_wire("tico-services")
     args = hubcli.parser().parse_args(["repo", "product-create", "tico-services", "--confirm", "Acme/tico-services"])
     assert args.confirm == "Acme/tico-services"
     for wrong in ("tico-services", "Acme/other", "acme/tico-services"):
         with pytest.raises(remotecli.APIError, match="exact preview target Acme/tico-services"):
-            remotecli.product_repo_create(Api(), "tico-services", confirm=wrong, stdin=StringIO(""), stderr=StringIO())
-    assert sent == []
-    remotecli.product_repo_create(Api(), "tico-services", confirm=args.confirm, stdin=StringIO(""), stderr=StringIO())
-    assert sent == [
+            remotecli.product_repo_create(
+                wire.client(), "tico-services", confirm=wrong, stdin=StringIO(""), stderr=StringIO()
+            )
+    assert wire.writes() == []
+    remotecli.product_repo_create(
+        wire.client(), "tico-services", confirm=args.confirm, stdin=StringIO(""), stderr=StringIO()
+    )
+    assert [(m, path, body) for m, path, body in wire.requests() if m != "GET"] == [
         (
+            "POST",
             "github/product-repos",
             {"org": "Acme", "name": "tico-services", "visibility": "private", "auto_init": False, "confirmed": True},
         )
@@ -998,27 +864,16 @@ if __name__ == "__main__":
 def test_create_sends_its_pipeline_and_parent_the_same_from_the_cli_and_mcp(monkeypatch):
     from clients import remotecli, hubtools
 
-    sent = []
-
-    class Api:
-        def get(self, path, **kw):
-            return {"actor": "human:ana"}
-
-        def post(self, path, body, **kw):
-            sent.append((path, body))
-            return {"task": {"id": "synthetic"}}
-
-    api = Api()
-    monkeypatch.setenv("HUB_API_URL", "https://api.example.invalid")
-    monkeypatch.setattr(remotecli, "Client", lambda *a, **kw: api)
+    wire = cli_wire(monkeypatch, {"GET me": {"actor": "human:ana"}, "POST tasks": {"task": {"id": "synthetic"}}})
     argv = ["task", "create", "--owner", "cpo", "--title", "UI change", "--body", "x", "--pipeline", "general"]
     remotecli.run(hubcli.parser().parse_args(argv + ["--parent", "T1"]))
     hubtools.BY_NAME["tico_task_create"]["fn"](
-        api, {"owner": "cpo", "title": "UI change", "body": "x", "pipeline": "general", "parent": "T1"}
+        wire.client(), {"owner": "cpo", "title": "UI change", "body": "x", "pipeline": "general", "parent": "T1"}
     )
+    sent = wire.requests()
     assert len(sent) == 2 and sent[0] == sent[1]
-    path, body = sent[0]
-    assert path == "tasks" and (body["pipeline"], body["parent"]) == ("general", "T1")
+    method, path, body = sent[0]
+    assert (method, path) == ("POST", "tasks") and (body["pipeline"], body["parent"]) == ("general", "T1")
     assert not {"type", "step", "status", "relations", "next_run", "qa"} & set(body)
     for gone in (["--type", "Dev"], ["--step", "Build"], ["--status", "doing"], ["--next-run"], ["--qa", "yes"]):
         with pytest.raises(SystemExit):
@@ -1082,55 +937,42 @@ def test_thread_link_slack_runs_the_mcp_tool_for_each_of_its_three_behaviours(mo
     alone lists its links, and --off lists them and deletes each one."""
     from clients import remotecli
 
-    calls = []
-
-    class Api:
-        def get(self, path, /, **query):
-            if path == "me":
-                return {"actor": "human:ana", "role": "owner", "kind": "owner"}
-            calls.append(("GET", path, query))
-            return {"links": [{"id": "L1", "state": "active"}]}
-
-        def post(self, path, body=None, key=None):
-            calls.append(("POST", path, body))
-            return {"id": "L2", "state": "requested"}
-
-        def call(self, method, path, body=None, key=None, query=None, delegate=False):
-            calls.append((method, path))
-            return {"id": "L1", "state": "unlinked"}
-
-    monkeypatch.setenv("HUB_API_URL", "https://api.example.invalid")
-    monkeypatch.setattr(remotecli, "Client", lambda *a, **kw: Api())
+    wire = cli_wire(
+        monkeypatch,
+        {
+            "GET me": {"actor": "human:ana", "role": "owner", "kind": "owner"},
+            "GET slack/links": {"links": [{"id": "L1", "state": "active"}]},
+            "POST slack/links": {"id": "L2", "state": "requested"},
+            "DELETE slack/links/L1": {"id": "L1", "state": "unlinked"},
+        },
+    )
     for argv in (
         ["thread", "link-slack", "T1", "#marketing", "--history"],
         ["thread", "link-slack", "T1"],
         ["thread", "link-slack", "T1", "--off"],
     ):
         remotecli.run(hubcli.parser().parse_args(argv))
-    assert calls == [
-        ("POST", "slack/links", {"thread_id": "T1", "channel": "#marketing", "history": True}),
-        ("GET", "slack/links", {"thread": "T1", "limit": 100}),
-        ("GET", "slack/links", {"thread": "T1", "limit": 100}),
+    assert [request[:2] for request in wire.requests()] == [
+        ("POST", "slack/links"),
+        ("GET", "slack/links?limit=100&thread=T1"),
+        ("GET", "slack/links?limit=100&thread=T1"),
         ("DELETE", "slack/links/L1"),
     ]
+    assert wire.requests()[0][2] == {"thread_id": "T1", "channel": "#marketing", "history": True}
 
 
 def test_run_restart_requires_acknowledgement_and_requests_a_fresh_session(monkeypatch):
     from clients import remotecli
 
-    class Api:
-        def post(self, path, body=None, key=None):
-            assert path == "jobs/j123/retry"
-            assert body == {"acknowledge_uncertain_effects": True, "fresh_session": True}
-            return {"job_id": "j123", "state": "queued"}
-
-    monkeypatch.setenv("HUB_API_URL", "https://api.example.invalid")
-    monkeypatch.setattr(remotecli, "Client", lambda *a, **kw: Api())
+    wire = cli_wire(monkeypatch, {"POST jobs/j123/retry": {"job_id": "j123", "state": "queued"}})
     parser = hubcli.parser()
     with pytest.raises(SystemExit):
         parser.parse_args(["run", "restart", "j123"])
     args = parser.parse_args(["run", "restart", "j123", "--acknowledge-uncertain-effects"])
     assert remotecli.run(args) == {"job_id": "j123", "state": "queued"}
+    assert wire.requests() == [
+        ("POST", "jobs/j123/retry", {"acknowledge_uncertain_effects": True, "fresh_session": True})
+    ]
 
 
 def test_who_can_see_runs_from_the_cli_and_its_mcp_tools(monkeypatch):
@@ -1138,25 +980,15 @@ def test_who_can_see_runs_from_the_cli_and_its_mcp_tools(monkeypatch):
     tico_task_readers_* tools against /tasks/{id}/readers."""
     from clients import remotecli
 
-    calls = []
-
-    class Api:
-        def get(self, path, /, **query):
-            if path == "me":
-                return {"actor": "human:ana", "role": "owner", "kind": "owner"}
-            calls.append(("GET", path, None))
-            return {"private": True, "readers": []}
-
-        def post(self, path, body=None, key=None, **kw):
-            calls.append(("POST", path, body))
-            return {"id": "T1", "private": True, "readers": ["human:ben"]}
-
-        def call(self, method, path, body=None, key=None, query=None, delegate=False):
-            calls.append((method, path, body))
-            return {"id": "T1"}
-
-    monkeypatch.setenv("HUB_API_URL", "https://api.example.invalid")
-    monkeypatch.setattr(remotecli, "Client", lambda *a, **kw: Api())
+    wire = cli_wire(
+        monkeypatch,
+        {
+            "GET me": {"actor": "human:ana", "role": "owner", "kind": "owner"},
+            "GET tasks/T1/readers": {"private": True, "readers": []},
+            "POST tasks": {"id": "T1", "private": True, "readers": ["human:ben"]},
+            "POST tasks/T1/readers": {"id": "T1"},
+        },
+    )
     remotecli.run(
         hubcli.parser().parse_args(
             [
@@ -1176,36 +1008,39 @@ def test_who_can_see_runs_from_the_cli_and_its_mcp_tools(monkeypatch):
             ]
         )
     )
-    made = [body for method, path, body in calls if method == "POST" and path == "tasks"]
-    assert made and made[-1]["private"] is True and made[-1]["readers"] == ["ben", "group:desk"], calls
-    calls.clear()
+    made = [body for method, path, body in wire.requests() if method == "POST" and path == "tasks"]
+    assert made and made[-1]["private"] is True and made[-1]["readers"] == ["ben", "group:desk"], wire.requests()
+    wire.sent.clear()
     # The MCP tool takes the list as `shared_with` and sends it as `readers`, which every server takes.
     from clients.commands.tasks import task_create
 
-    task_create(Api(), {"owner": "human:ben", "title": "Draft the offer letter", "shared_with": ["ben"]})
-    assert calls[-1][2]["readers"] == ["ben"] and "shared_with" not in calls[-1][2], calls
+    task_create(wire.client(), {"owner": "human:ben", "title": "Draft the offer letter", "shared_with": ["ben"]})
+    assert wire.requests()[-1][2]["readers"] == ["ben"] and "shared_with" not in wire.requests()[-1][2], wire.requests()
     # The same people, trimmed and in any order, agree, and `readers` goes as it was given, order included.
     task_create(
-        Api(), {"owner": "human:ben", "title": "Draft it", "shared_with": ["cara", "ben"], "readers": [" ben ", "cara"]}
+        wire.client(),
+        {"owner": "human:ben", "title": "Draft it", "shared_with": ["cara", "ben"], "readers": [" ben ", "cara"]},
     )
-    assert calls[-1][2]["readers"] == [" ben ", "cara"], calls
-    sent = len(calls)
+    assert wire.requests()[-1][2]["readers"] == [" ben ", "cara"], wire.requests()
+    sent = len(wire.requests())
     # An empty list is a list, not "left out": against a non-empty other name it is a conflict, never a grant.
     for readers, shared in ((["cara"], ["ben"]), (["ben"], []), ([], ["ben"])):
         with pytest.raises(ValueError, match="one list"):
-            task_create(Api(), {"owner": "human:ben", "title": "Draft it", "shared_with": shared, "readers": readers})
+            task_create(
+                wire.client(), {"owner": "human:ben", "title": "Draft it", "shared_with": shared, "readers": readers}
+            )
     # The CLI's two flags are the same list: naming different people is refused, not merged.
     argv = ["task", "create", "--owner", "ops", "--title", "Draft it", "--private", "--reader", "ben"]
     with pytest.raises(ValueError, match="one list"):
         remotecli.run(hubcli.parser().parse_args(argv + ["--share-with", "cara"]))
-    assert len(calls) == sent, calls
+    assert len(wire.requests()) == sent, wire.requests()
     remotecli.run(hubcli.parser().parse_args(argv))
-    assert calls[-1][2]["readers"] == ["ben"], calls
+    assert wire.requests()[-1][2]["readers"] == ["ben"], wire.requests()
     # The dry run's notice reads them the same way.
     assert hubcli.readers_of(hubcli.parser().parse_args(argv + ["--share-with", "ben"])) == ["ben"]
     with pytest.raises(hubcli.CliError, match="one list"):
         hubcli.readers_of(hubcli.parser().parse_args(argv + ["--share-with", "cara"]))
-    calls.clear()
+    wire.sent.clear()
     for argv in (
         ["task", "readers", "list", "T1"],
         ["task", "readers", "add", "T1", "ben", "bot:cmo"],
@@ -1214,11 +1049,11 @@ def test_who_can_see_runs_from_the_cli_and_its_mcp_tools(monkeypatch):
         args = hubcli.parser().parse_args(argv)
         assert remotecli.tool_name(args.fn) == "tico_task_readers_" + argv[2]
         remotecli.run(args)
-    assert calls == [
+    assert wire.requests() == [
         ("GET", "tasks/T1/readers", None),
         ("POST", "tasks/T1/readers", {"add": ["ben", "bot:cmo"]}),
         ("POST", "tasks/T1/readers", {"remove": ["ben"]}),
-    ], calls
+    ], wire.requests()
 
 
 def test_followers_run_from_the_cli_and_its_mcp_tools(monkeypatch):
@@ -1226,25 +1061,14 @@ def test_followers_run_from_the_cli_and_its_mcp_tools(monkeypatch):
     /tasks/{id}/followers."""
     from clients import remotecli
 
-    calls = []
-
-    class Api:
-        def get(self, path, /, **query):
-            if path == "me":
-                return {"actor": "human:ana", "role": "owner", "kind": "owner"}
-            calls.append(("GET", path, None))
-            return {"task_id": "T1", "following": False, "notify": None, "followers": []}
-
-        def post(self, path, body=None, key=None, **kw):
-            calls.append(("POST", path, body))
-            return {"id": "T1"}
-
-        def call(self, method, path, body=None, key=None, query=None, delegate=False):
-            calls.append((method, path, body))
-            return {"task_id": "T1", "following": True, "notify": "live", "followers": []}
-
-    monkeypatch.setenv("HUB_API_URL", "https://api.example.invalid")
-    monkeypatch.setattr(remotecli, "Client", lambda *a, **kw: Api())
+    wire = cli_wire(
+        monkeypatch,
+        {
+            "GET me": {"actor": "human:ana", "role": "owner", "kind": "owner"},
+            "POST tasks": {"id": "T1"},
+            "PUT tasks/T1/followers": {"task_id": "T1", "following": True, "notify": "live", "followers": []},
+        },
+    )
     for follow in (True, False):
         remotecli.run(
             hubcli.parser().parse_args(
@@ -1252,9 +1076,9 @@ def test_followers_run_from_the_cli_and_its_mcp_tools(monkeypatch):
                 + (["--follow"] if follow else [])
             )
         )
-    made = [body for method, path, body in calls if method == "POST" and path == "tasks"]
-    assert len(made) == 2 and made[0]["follow"] is True and "follow" not in made[1], calls
-    calls.clear()
+    made = [body for method, path, body in wire.requests() if method == "POST" and path == "tasks"]
+    assert len(made) == 2 and made[0]["follow"] is True and "follow" not in made[1], wire.requests()
+    wire.sent.clear()
     for argv, tool in (
         (["task", "follow", "T1", "--level", "digest"], "tico_task_follow"),
         (["task", "follow", "T1", "--who", "bot:cpo"], "tico_task_follow"),
@@ -1264,12 +1088,12 @@ def test_followers_run_from_the_cli_and_its_mcp_tools(monkeypatch):
         args = hubcli.parser().parse_args(argv)
         assert remotecli.tool_name(args.fn) == tool
         remotecli.run(args)
-    assert calls == [
+    assert wire.requests() == [
         ("PUT", "tasks/T1/followers", {"following": True, "notify": "digest"}),
         ("PUT", "tasks/T1/followers", {"following": True, "actor": "bot:cpo"}),
         ("PUT", "tasks/T1/followers", {"following": False, "actor": "ben"}),
         ("PUT", "tasks/T1/followers", {"following": False}),
-    ], calls
+    ], wire.requests()
     with pytest.raises(SystemExit):
         hubcli.parser().parse_args(["task", "follow", "T1", "--level", "loud"])
 
@@ -1433,36 +1257,17 @@ def test_goal_checkin_list_with_the_list_word_is_checkin_list():
     assert hubcli.parser().parse_args(argv).fn == "goal checkin-list"
 
 
-class _Recorder:
-    """A client for `remotecli.run` that records each write and whether it asked to act as the requester."""
-
-    calls = []
-
-    def __init__(self, *args, **kw):
-        self.__dict__["_tico_is_agent_ops"] = True
-
-    def get(self, path, **query):
-        return {"actor": "bot:botops", "kind": "botops", "jobs": []}
-
-    def call(self, method, path, body=None, key=None, query=None, delegate=False):
-        if method != "GET":
-            _Recorder.calls.append((method, path, body, bool(delegate)))
-        return {k: {} for k in ("trigger", "recover", "relay", "replay", "job", "type")}
-
-    def post(self, path, body=None, key=None):
-        return self.call("POST", path, body, key)
-
-    def patch(self, path, body=None, key=None):
-        return self.call("PATCH", path, body, key)
-
-
 def test_agent_ops_settings_commands_run_as_the_person_who_asked(monkeypatch):
     """Each of these changes a setting the route checks against a person (an owner, an admin, a mover, whoever manages
     the trigger): Agent Ops sends them as its requester, never with its own rights."""
     from clients import remotecli
 
-    monkeypatch.setattr(remotecli, "Client", _Recorder)
-    monkeypatch.setenv("HUB_API_URL", "https://tico.acme.example/api/v2")
+    agent_ops = {"actor": "bot:botops", "kind": "botops", "jobs": []}
+    wire = cli_wire(
+        monkeypatch,
+        {"GET me": agent_ops},
+        default={**agent_ops, **{k: {} for k in ("trigger", "recover", "relay", "replay", "job", "type")}},
+    )
     commands = [
         ["release", "schedule", "--off"],
         ["release", "now", "--note", "hotfix"],
@@ -1483,43 +1288,38 @@ def test_agent_ops_settings_commands_run_as_the_person_who_asked(monkeypatch):
         ["tag", "create", "launch", "--label", "Launch"],
     ]
     for words in commands:
-        _Recorder.calls = []
+        wire.sent.clear()
         remotecli.run(hubcli.parser().parse_args(words))
-        assert _Recorder.calls and all(delegated for *_, delegated in _Recorder.calls), (words, _Recorder.calls)
+        writes = wire.writes()
+        assert writes and all(wire.delegated(sent) for sent in writes), (words, writes)
 
 
 def test_settings_cli_passes_an_id_addressed_routine_as_the_requester(monkeypatch):
     from clients import remotecli
 
-    calls = []
-
-    class Api:
-        def __init__(self, *args, **kwargs):
-            self.__dict__["_tico_is_agent_ops"] = True
-
-        def call(self, method, path, body=None, key=None, query=None, delegate=False):
-            calls.append((method, path, body, delegate))
-            if method == "POST" and path == "settings/catalog/rules.routine/plan":
-                return {
-                    "run": {"method": "POST", "path": "routines/ops:qa-review", "body": {"enabled": False}},
-                    "setting": {"name": "A bot's routine", "where": "Settings > Rules"},
-                    "value": {"enabled": False},
-                }
-            if method == "GET" and path == "settings/catalog/rules.routine":
-                return {"setting": {}, "you_may": True}
-            return {}
-
-    monkeypatch.setattr(remotecli, "Client", Api)
-    monkeypatch.setenv("HUB_API_URL", "https://tico.acme.example/api/v2")
+    wire = cli_wire(
+        monkeypatch,
+        {
+            "GET me": {"actor": "bot:botops", "kind": "botops"},
+            "POST settings/catalog/rules.routine/plan": {
+                "run": {"method": "POST", "path": "routines/ops:qa-review", "body": {"enabled": False}},
+                "setting": {"name": "A bot's routine", "where": "Settings > Rules"},
+                "value": {"enabled": False},
+            },
+            "GET settings/catalog/rules.routine": {"setting": {}, "you_may": True},
+        },
+        default={},
+    )
     args = hubcli.parser().parse_args(
         ["settings", "set", "rules.routine", '{"enabled":false}', "--id", "ops:qa-review"]
     )
     result = remotecli.run(args)
     assert result["value"] == {"enabled": False}
-    assert calls[0][0:2] == ("POST", "settings/catalog/rules.routine/plan")
-    assert calls[0][2] == {"value": '{"enabled":false}', "id": "ops:qa-review"}
-    assert calls[0][3] is True
-    assert calls[1] == ("POST", "routines/ops:qa-review", {"enabled": False}, True)
+    plan, run = wire.writes()
+    assert (plan.method, plan.path) == ("POST", "/api/v2/settings/catalog/rules.routine/plan")
+    assert plan.body == {"value": '{"enabled":false}', "id": "ops:qa-review"}
+    assert (run.method, run.path, run.body) == ("POST", "/api/v2/routines/ops:qa-review", {"enabled": False})
+    assert wire.delegated(plan) and wire.delegated(run)
 
 
 def test_settings_set_passes_on_the_routes_note_for_a_size_tico_does_not_recommend(monkeypatch):
@@ -1527,29 +1327,18 @@ def test_settings_set_passes_on_the_routes_note_for_a_size_tico_does_not_recomme
 
     note = "Costs about as much as three Large machines ($0.25/h vs $0.09/h). For more room, give busy bots their own Large machine."
 
-    class Api:
-        def __init__(self, *args, **kwargs):
-            pass
-
-        def call(self, method, path, body=None, key=None, query=None, delegate=False):
-            if path == "settings/catalog/cloud.shared_machine/plan":
-                return {
-                    "run": {"method": "POST", "path": "cloud-machines/shared", "body": {"size": "xlarge"}},
-                    "setting": {"name": "Shared cloud machine", "where": "Settings > Bots > Bot editor > Computer"},
-                    "value": {"size": "xlarge"},
-                }
-            if path == "cloud-machines/shared":
-                return {"shared": {"size": "xlarge"}, "note": note}
-            return {}
-
-        def get(self, path, **query):
-            return self.call("GET", path)
-
-        def post(self, path, body=None, key=None, **kw):
-            return self.call("POST", path, body, key)
-
-    monkeypatch.setattr(remotecli, "Client", Api)
-    monkeypatch.setenv("HUB_API_URL", "https://tico.acme.example/api/v2")
+    cli_wire(
+        monkeypatch,
+        {
+            "POST settings/catalog/cloud.shared_machine/plan": {
+                "run": {"method": "POST", "path": "cloud-machines/shared", "body": {"size": "xlarge"}},
+                "setting": {"name": "Shared cloud machine", "where": "Settings > Bots > Bot editor > Computer"},
+                "value": {"size": "xlarge"},
+            },
+            "POST cloud-machines/shared": {"shared": {"size": "xlarge"}, "note": note},
+        },
+        default={},
+    )
     args = hubcli.parser().parse_args(["settings", "set", "cloud.shared_machine", '{"size":"xlarge"}'])
     assert remotecli.run(args)["note"] == note
 
@@ -1628,26 +1417,16 @@ def test_the_shared_parser_hands_each_line_its_own_lists():
 def test_call_commands_run_the_call_tools_on_their_routes(monkeypatch):
     from clients import remotecli
 
-    sent = []
-
-    class Api:
-        def __init__(self, *args, **kw):
-            self.__dict__["_tico_is_agent_ops"] = False
-
-        def get(self, path, **query):
-            sent.append(("GET", path, query))
-            return {"kind": "owner"} if path == "me" else {"calls": [], "next_before": None}
-
-        def post(self, path, body=None, key=None):
-            sent.append(("POST", path, body, key))
-            return {"id": "call-1", "state": "live"}
-
-        def call(self, method, path, body=None, key=None, query=None, delegate=False):
-            sent.append((method, path, body, key))
-            return {"id": "call-1"}
-
-    monkeypatch.setattr(remotecli, "Client", Api)
-    monkeypatch.setenv("HUB_API_URL", "https://tico.acme.example/api/v2")
+    wire = cli_wire(
+        monkeypatch,
+        {
+            "GET me": {"kind": "owner"},
+            "GET threads/thread-1/calls": {"calls": [], "next_before": None},
+            "POST threads/thread-1/calls": {"id": "call-1", "state": "live"},
+            "POST calls/call-1/bots": {"id": "call-1"},
+            "DELETE calls/call-1/bots/ops": {"id": "call-1"},
+        },
+    )
     for words in (
         ["call", "start", "thread-1", "--title", "Acme standup"],
         ["call", "start", "thread-1", "--bot", "ops", "--bot", "finance"],
@@ -1656,12 +1435,12 @@ def test_call_commands_run_the_call_tools_on_their_routes(monkeypatch):
         ["call", "list", "thread-1", "--limit", "5"],
     ):
         remotecli.run(hubcli.parser().parse_args(words))
-    assert sent == [
-        ("POST", "threads/thread-1/calls", {"title": "Acme standup"}, None),
-        ("POST", "threads/thread-1/calls", {"bots": ["ops", "finance"]}, None),
-        ("POST", "calls/call-1/bots", {"bots": ["ops", "finance"]}, None),
-        ("DELETE", "calls/call-1/bots/ops", {}, None),
-        ("GET", "threads/thread-1/calls", {"limit": 5}),
+    assert wire.requests() == [
+        ("POST", "threads/thread-1/calls", {"title": "Acme standup"}),
+        ("POST", "threads/thread-1/calls", {"bots": ["ops", "finance"]}),
+        ("POST", "calls/call-1/bots", {"bots": ["ops", "finance"]}),
+        ("DELETE", "calls/call-1/bots/ops", {}),
+        ("GET", "threads/thread-1/calls?limit=5", None),
     ]
 
 
@@ -1959,43 +1738,27 @@ def test_maintenance_status_reads_the_one_maintenance_tool(monkeypatch):
     listing (CLI_TOOL_ALIASES), so the dispatch must name the tool that exists, tico_maintenance."""
     from clients import remotecli
 
-    reads = []
-
-    class Api:
-        def __init__(self, *args, **kw):
-            self.__dict__["_tico_is_agent_ops"] = False
-
-        def get(self, path, **query):
-            reads.append((path, query))
-            return {}
-
-    monkeypatch.setattr(remotecli, "Client", Api)
-    monkeypatch.setenv("HUB_API_URL", "https://tico.acme.example/api/v2")
+    wire = cli_wire(monkeypatch, {"GET me": {"actor": "human:ana"}, "GET maintenance": {}})
     remotecli.run(hubcli.parser().parse_args(["maintenance", "status"]))
-    assert reads == [("maintenance", {})]
+    assert wire.requests() == [("GET", "maintenance", None)]
 
 
 def test_personal_alert_cli_keeps_paid_test_identity_and_explicit_consent(monkeypatch):
     from clients import remotecli, hubtools
 
-    class API:
-        def __init__(self, *args, **kwargs):
-            self.calls = []
-
-        def post(self, path, body, key=None):
-            self.calls.append((path, body, key))
-            return {"status": "accepted"}
-
-    api = API()
-    monkeypatch.setenv("HUB_API_URL", "https://tico.acme.example")
     monkeypatch.delenv("HUB_OPERATION_ID", raising=False)
-    monkeypatch.setattr(remotecli, "Client", lambda *args, **kwargs: api)
+    wire = cli_wire(monkeypatch, default={"status": "accepted"})
     args = hubcli.parser().parse_args(["alerts", "test", "--accept-charge", "--operation-id", "paid-once"])
     assert remotecli.run(args) == {"status": "accepted"}
-    assert api.calls == [("alerts/me/test", {"accept_charge": True}, "paid-once")]
+    (test,) = wire.sent
+    assert (test.path, test.body, test.headers["idempotency-key"]) == (
+        "/api/v2/alerts/me/test",
+        {"accept_charge": True},
+        "paid-once",
+    )
     args = hubcli.parser().parse_args(["alerts", "verify", "+14155550123", "--sms-consent", "--call-consent"])
     remotecli.run(args)
-    assert api.calls[-1][1] == {"phone": "+14155550123", "sms_consent": True, "call_consent": True}
+    assert wire.sent[-1].body == {"phone": "+14155550123", "sms_consent": True, "call_consent": True}
     assert "tico_alerts_test" not in {t["name"] for t in hubtools.listing(kind="botops")}
 
 
@@ -2320,13 +2083,7 @@ def test_bot_commands_with_their_own_tool_reach_it_not_bot_create(monkeypatch):
     from clients.hubtools import BY_NAME
 
     ran = []
-
-    class Api:
-        def __init__(self, *args, **kw):
-            self.__dict__["_tico_is_agent_ops"] = False
-
-    monkeypatch.setattr(remotecli, "Client", Api)
-    monkeypatch.setenv("HUB_API_URL", "https://tico.acme.example/api/v2")
+    wire = cli_wire(monkeypatch)
     argvs = {
         "tico_bot_app_view": ["bot", "app-view", "cpo"],
         "tico_bot_app_shot": ["bot", "app-shot", "/#/tasks", "--out", "x.png"],
@@ -2337,7 +2094,7 @@ def test_bot_commands_with_their_own_tool_reach_it_not_bot_create(monkeypatch):
         monkeypatch.setitem(BY_NAME[name], "fn", lambda api, args, name=name: ran.append(name) or {"ok": True})
     for argv in argvs.values():
         assert remotecli.run(hubcli.parser().parse_args(argv)) == {"ok": True}
-    assert ran == list(argvs)
+    assert ran == list(argvs) and wire.sent == []
 
 
 def test_app_view_cli_sends_on_off_as_booleans_and_app_shot_keeps_the_token_off_the_command_line(monkeypatch, tmp_path):
@@ -2353,13 +2110,7 @@ def test_app_view_cli_sends_on_off_as_booleans_and_app_shot_keeps_the_token_off_
         cli_spec.of(args).call(None, args) if cli_spec.of(args) else remotecli.via_tool(None, args)
     assert ['on' in row for row in sent] == [False, True, True] and [r.get('on') for r in sent[1:]] == [True, False]
 
-    class Api:
-        url = 'https://team.example'
-
-        def post(self, path, body=None, key=None):
-            assert path == 'app-view'
-            return {'id': 'v1', 'token': 'tico_av_secret', 'expires_at': 'later', 'read_only': True}
-
+    wire = Wire({'POST app-view': {'id': 'v1', 'token': 'tico_av_secret', 'expires_at': 'later', 'read_only': True}})
     ran = []
 
     def run(command, env, **kw):
@@ -2367,8 +2118,11 @@ def test_app_view_cli_sends_on_off_as_booleans_and_app_shot_keeps_the_token_off_
         return subprocess.CompletedProcess(command, 0, stdout='{"file": "x.png", "width": 390, "height": 844}\n')
 
     monkeypatch.setattr(subprocess, 'run', run)
-    out = BY_NAME['tico_bot_app_shot']['fn'](Api(), {'path': '/#/tasks', 'out': str(tmp_path / 'x.png'), 'width': 390})
+    out = BY_NAME['tico_bot_app_shot']['fn'](
+        wire.client(), {'path': '/#/tasks', 'out': str(tmp_path / 'x.png'), 'width': 390}
+    )
     command, env = ran[0]
-    assert command[2] == 'https://team.example/#/tasks' and command[4] == '390'
+    assert [request[:2] for request in wire.requests()] == [('POST', 'app-view')]
+    assert command[2] == f'{BASE}/#/tasks' and command[4] == '390'
     assert 'tico_av_secret' not in ' '.join(command) and env['TICO_VIEW_TOKEN'] == 'tico_av_secret'
     assert out['view'] == 'v1' and out['read_only'] is True
