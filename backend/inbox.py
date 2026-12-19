@@ -35,6 +35,7 @@ import dataclasses
 import itertools
 import json
 import math
+import re
 import threading
 import time
 from datetime import datetime, timezone
@@ -109,8 +110,12 @@ def _holds(c: Any, auth: Any, who: Any, *, count_only: bool = False) -> list[dic
         str(row["id"]): dict(row)
         for row in c.execute(
             "SELECT h.id, h.task_id, h.operation, "
-            "CASE WHEN h.operation IN ('threads','threads_edit') THEN json_extract(h.payload,'$.replay.thread_id') END AS thread_id, "
-            "CASE WHEN h.operation IN ('threads','threads_edit') THEN json_extract(h.payload,'$.replay.message_id') END AS message_id, "
+            # Where each would land: a native post's thread, a chat message's conversation, else the message a
+            # native edit changes or a run's reply answers (its conversation).
+            "CASE WHEN h.operation IN ('threads','threads_edit') THEN json_extract(h.payload,'$.replay.thread_id') "
+            "WHEN h.operation='message' THEN json_extract(h.payload,'$.replay.body.conversation_id') END AS thread_id, "
+            "CASE WHEN h.operation IN ('threads','threads_edit') THEN json_extract(h.payload,'$.replay.message_id') "
+            "WHEN h.operation='reply' THEN json_extract(h.payload,'$.replay.message') END AS message_id, "
             "t.status AS task_status "
             "FROM org_rule_holds h LEFT JOIN tasks t ON t.id=h.task_id "
             "WHERE h.id IN (SELECT value FROM json_each(?))",
@@ -121,9 +126,8 @@ def _holds(c: Any, auth: Any, who: Any, *, count_only: bool = False) -> list[dic
     stored_msgs = H.prime_messages(c, msg_ids) if msg_ids else {}
     raw_places: dict[str, str] = {}
     for hid, row in meta.items():
-        place = row.get("thread_id") or (
-            (stored_msgs.get(row["message_id"]) or {}).get("conversation_id") if row.get("message_id") else None
-        )
+        stored = stored_msgs.get(row["message_id"]) if row.get("message_id") else None  # a sqlite3.Row
+        place = row.get("thread_id") or (stored["conversation_id"] if stored else None)
         if place:
             raw_places[hid] = str(place)
     distinct_places = sorted(set(raw_places.values()))
@@ -174,6 +178,7 @@ def _holds(c: Any, auth: Any, who: Any, *, count_only: bool = False) -> list[dic
                     title = str(trow["title"] or "").strip()
                     if title:
                         task_titles[str(trow["id"])] = title
+    details = {} if count_only else _hold_details(c, auth, who, holds)
     out = []
     for h in holds:
         hid = str(h["id"])
@@ -193,8 +198,44 @@ def _holds(c: Any, auth: Any, who: Any, *, count_only: bool = False) -> list[dic
                 "target": target,
                 "href": href,
                 "author": None if count_only else _hold_author(known, h["author"]),
+                **details.get(hid, {}),
             }
         )
+    return out
+
+
+HOLD_DETAILS = 20  # holds read whole for their card's line: the first ones, as the list is oldest first
+HOLD_PREVIEW = 160
+_MD_LINK = re.compile(r"\[([^\]]*)\]\([^)]*\)")
+
+
+def _hold_details(c: Any, auth: Any, who: Any, holds: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """What a held write's card says of it, read as opening it reads it (org_rule_check.view_hold: its reader's role,
+    page refs they may not read left out, a meeting's hold only to who was in it): a preview of its text and who it was
+    for. A hold its reader may not read says so (`preview` None)."""
+    from . import org_rule_check
+
+    roles = {str(h["id"]): h.get("role") for h in holds[:HOLD_DETAILS]}
+    if not roles:
+        return {}
+    out: dict[str, dict[str, Any]] = {}
+    rows = c.execute(
+        "SELECT * FROM org_rule_holds WHERE id IN (SELECT value FROM json_each(?))", (json.dumps(sorted(roles)),)
+    ).fetchall()
+    for row in rows:
+        hid = str(row["id"])
+        try:
+            view = org_rule_check.view_hold(c, who, dict(row), role=roles[hid], auth=auth)
+        except Problem:
+            out[hid] = {"preview": None}
+            continue
+        except (ValueError, TypeError):  # a hold stored unreadably: its card says its role line, the Inbox still reads
+            continue
+        text = _MD_LINK.sub(r"\1", str(view.get("text") or ""))
+        out[hid] = {
+            "preview": _clip(text, HOLD_PREVIEW),
+            "to": [str(n) for n in (view.get("to") or [])],
+        }
     return out
 
 
@@ -242,16 +283,40 @@ HOLD_LINES = {
 }
 
 
-def _hold_title(operation: Any, target: str, role: Any) -> str:
+HOLD_NOUNS = {"reply": "reply"}  # OPERATIONS says "a reply in a conversation": the card names the conversation
+
+
+def _hold_title(operation: Any, target: str, role: Any, to: Any = None) -> str:
+    """ "Held reply · Launch plan": what was held and where it would land, else who it was for ("Held reply to Dana")."""
     from . import org_rule_check
 
-    raw = str(org_rule_check.OPERATIONS.get(str(operation or ""), "") or "").strip()
+    raw = HOLD_NOUNS.get(str(operation or "")) or str(org_rule_check.OPERATIONS.get(str(operation or ""), "") or "")
+    raw = raw.strip()
     for art in ("an ", "a "):
         if raw.lower().startswith(art):
             raw = raw[len(art) :]
             break
     prefix = f"Held {raw}" if raw else HOLD_LINES.get(str(role), "A write is held for review")
-    return _clip(f"{prefix} · {target}" if target else prefix, 200)
+    names = [str(n) for n in (to or []) if n]
+    if target:
+        return _clip(f"{prefix} · {target}", 200)
+    if names and raw:
+        more = f" +{len(names) - 2}" if len(names) > 2 else ""
+        return _clip(f"{prefix} to {', '.join(names[:2])}{more}", 200)
+    return _clip(prefix, 200)
+
+
+def _hold_line(h: dict[str, Any], author_name: str, role_line: str) -> str:
+    """A held write's line: its author and what it says (the rule that held it is said on its card). A hold whose text
+    its reader may not read says so."""
+    if "preview" not in h:  # past HOLD_DETAILS: read when opened
+        return role_line
+    if h["preview"] is None:
+        return "You may not read what it says"
+    said = str(h["preview"] or "")
+    if not said:
+        return role_line
+    return _clip(f"{author_name}: {said}" if author_name else said)
 
 
 def _pipeline_mode(pipeline_id: Any, source_modes: dict[str, str]) -> str:
@@ -383,7 +448,12 @@ def tasks_lane(
         author = h.get("author")
         from_name = resolved_names.get(str(author), "") if (author and not count_only) else ""
         role_line = HOLD_LINES.get(str(h.get("role")), "A write is held for review")
-        title = role_line if count_only else _hold_title(h.get("operation"), str(h.get("target") or ""), h.get("role"))
+        title = (
+            role_line
+            if count_only
+            else _hold_title(h.get("operation"), str(h.get("target") or ""), h.get("role"), h.get("to"))
+        )
+        line = "" if count_only else _hold_line(h, from_name, role_line)
         out.append(
             {
                 "item_ref": "hold:" + str(h["id"]),
@@ -391,7 +461,7 @@ def tasks_lane(
                 "kind": "hold",
                 "hold_id": str(h["id"]),
                 "title": title,
-                "line": "" if count_only or title.startswith(role_line) else role_line,
+                "line": "" if title == line else line,
                 "sender": author,
                 **({"_from": from_name} if from_name else {}),
                 "created_at": str(h.get("created_at") or ""),

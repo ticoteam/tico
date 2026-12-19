@@ -147,12 +147,13 @@ function AskHere({ task, requirement, line }: { task: string; requirement: strin
   );
 }
 
-/** A held write: what was held, the rule it broke, Keep blocked or Send anyway, decided on its review task. */
-function HoldHere({ id }: { id: string }) {
+/** A held write: who wrote it and for whom, what it says, the rule it broke, Keep blocked or Send anyway, decided on
+    its review task or, with none, on its own. One that will not open says its line. */
+function HoldHere({ id, line }: { id: string; line?: string }) {
   const h = useQuery(holdQuery(id));
-  if (h.isError) return null;
+  if (h.isError) return line ? <p className="ibx-ask">{line}</p> : null;
   if (!h.data) return <Loading />;
-  return h.data.task_id ? <HeldBox task={h.data.task_id} summary={h.data} /> : null;
+  return <HeldBox task={h.data.task_id} summary={h.data} />;
 }
 
 /** A request with no task (access, a key, a key proposal, a paused agent): its own card, as Needs you holds it. */
@@ -191,11 +192,11 @@ function TaskBody({ item, triage, slot }: { item: InboxItem; triage: Triage; slo
       {(line || inline) && (
         <div className="ibx-askb">
           {asksWithFace(item) && <From item={item} />}
-          {line && inline !== 'ask' && <p className="ibx-ask">{line}</p>}
+          {line && inline !== 'ask' && inline !== 'hold' && <p className="ibx-ask">{line}</p>}
           <AskSlot value={slot === undefined ? false : slot}>
             <AnswerDone value={(ok) => void answeredHere(triage, item, ok)}>
               {inline === 'ask' && <AskHere task={item.task_id!} requirement={item.requirement_id!} line={line} />}
-              {inline === 'hold' && <HoldHere id={item.hold_id!} />}
+              {inline === 'hold' && <HoldHere id={item.hold_id!} line={line} />}
               {inline === 'request' && <RequestHere id={item.needs_id!} />}
             </AnswerDone>
           </AskSlot>

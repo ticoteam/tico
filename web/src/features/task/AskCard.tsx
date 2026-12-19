@@ -150,11 +150,11 @@ export function useAnswering() {
     done?.(true);
   };
   // an answer to `wait` on `task` starts (null: all that waits there): what it said last goes, and what else Needs you
-  // has the person do there is read now (answered.ts)
-  const start = (task: string, wait: string | null) => {
+  // has the person do there is read now (answered.ts). No task (a hold decided on its own): only the card is told.
+  const start = (task: string | null, wait: string | null) => {
     setError('');
     from?.();
-    answering(task, wait);
+    if (task) answering(task, wait);
   };
   return { error, here, refused, moveOn, taken, start };
 }
