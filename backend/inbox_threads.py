@@ -22,7 +22,9 @@ Assistant posting as them, is the person's sent mail: the ball is in someone els
 the Inbox lists it in Hidden, asking Decide nothing of it (inbox_rank `mine_last`), until anyone else writes in it.
 Never a pinned root. An @ of the person keeps nothing in main here, even one still open in another sub-thread: their
 word is the root's newest, so it is after every @ in it, and their newest word counts as their answer; their @ of
-themselves is no one asking. Only a newer message brings it back. Such a root does not stop the walk.
+themselves is no one asking. Only a newer message brings it back. Such a root does not stop the walk. A mentions-mode
+channel's card is its @ (`mention_versions`), so the rule reads that message: the person's own later chatter in the
+channel answers nothing and leaves it where it is.
 
 An item's version is its root's activity (the newest message seq in its open subtree), so a Done or a snooze lapses at
 the next message; a mentions-mode channel's is its newest @ of the person (`mention_versions`), so only a new @ ends
