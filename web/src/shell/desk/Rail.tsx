@@ -13,11 +13,9 @@ interface Mode {
   icon: IconName;
   to: string;
   on: (path: string) => boolean;
-  count?: 'improve';
 }
 /* The rail's modes after the Assistant's threads (tico/threads Dock draws the Inbox and the Assistant above): Tasks,
-   then the sections (model.ts SECTIONS), each lit on every page of its own. Alignment carries Improve's count, which its
-   strip shows on Improve's tab. Team is a section of its own under them (Team.tsx RailTeam). */
+   then the sections (model.ts SECTIONS), each lit on every page of its own. Team is a section of its own under them (Team.tsx RailTeam). */
 const MODES: Mode[] = [
   { id: 'tasks', label: 'Tasks', icon: 'tasks', to: '/tasks', on: (p) => ['/tasks', '/tags', '/needs-you'].some((b) => under(b)(p)) },
   ...SECTIONS.map((s) => ({
@@ -26,13 +24,12 @@ const MODES: Mode[] = [
     icon: s.icon,
     to: s.to,
     on: (p: string) => sectionOf(p)?.id === s.id,
-    count: s.pages.find((k) => k.count)?.count,
   })),
 ];
 
 export interface DeskRailProps {
   can?: (page: string) => boolean;
-  counts?: { support?: number; improve?: number };
+  counts?: { support?: number };
   onHelp?: () => void;
   /** Tico support's popover is open: Help shows it pressed, and a press closes it */
   helpOpen?: boolean;
@@ -50,7 +47,6 @@ export function DeskRail({ can = () => true, counts: c = {}, onHelp, helpOpen = 
       <div className="desk-modes">
         {MODES.filter((m) => can(m.id)).map((m) => {
           const on = m.on(path);
-          const n = m.count ? c[m.count] : undefined;
           return (
             <Link
               key={m.id}
@@ -59,12 +55,10 @@ export function DeskRail({ can = () => true, counts: c = {}, onHelp, helpOpen = 
               aria-current={on ? 'page' : undefined}
               // lit by its section alone: the router would mark Company on Automations' /company/routines too
               activeOptions={{ exact: true }}
-              aria-label={n ? `${m.label}, ${n}` : undefined}
               data-target={`nav:${m.id}`}
             >
               <Icon name={m.icon} />
               <span className="desk-mode-l">{m.label}</span>
-              {n ? <span className="desk-n is-quiet">{n > 99 ? '99+' : n}</span> : null}
             </Link>
           );
         })}

@@ -6,7 +6,6 @@ import { ActionsRoot } from '@/actions';
 import { queryClient } from '@/data';
 import { ImprovePage } from './ImprovePage';
 import { improveQuery, type ImproveGraph, type ImproveItem, type ImproveNode } from './queries';
-import { improveSearch } from './routing';
 
 vi.mock('@/tico/dot', () => ({ Dot: () => null, dot: { set: vi.fn(() => () => {}), clear: vi.fn(), el: () => null } }));
 
@@ -45,16 +44,17 @@ const GRAPH = {
 } as unknown as ImproveGraph;
 
 const sent: { url: string; method: string; body: unknown }[] = [];
+// the server's copy: an undo stays undone when the page reads it again
+let live: ImproveGraph = GRAPH;
 
 function show(at = '/improve') {
   const root = createRootRoute({ component: Outlet });
   const page = createRoute({
     getParentRoute: () => root,
     path: '/improve',
-    validateSearch: improveSearch,
     component: () => (
       <>
-        <ImprovePage search={page.useSearch()} />
+        <ImprovePage />
         <ActionsRoot dot={() => null} fold={() => {}} />
       </>
     ),
@@ -71,6 +71,7 @@ function show(at = '/improve') {
 beforeEach(() => {
   queryClient.clear();
   queryClient.setQueryData(improveQuery.queryKey, GRAPH);
+  live = structuredClone(GRAPH);
   sent.length = 0;
   vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
     const method = init?.method ?? 'GET';
@@ -78,10 +79,10 @@ beforeEach(() => {
     if (method !== 'GET') {
       sent.push({ url: u, method, body: init?.body ? JSON.parse(String(init.body)) : undefined });
       const id = u.split('/').pop()!;
-      const was = GRAPH.items.find((i) => i.id === id)!;
-      return new Response(JSON.stringify({ item: { ...was, status: 'dismissed' } }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      live = { ...live, items: live.items.map((i) => (i.id === id ? { ...i, status: 'undone' } : i)) };
+      return new Response(JSON.stringify({ item: live.items.find((i) => i.id === id) }), { status: 200, headers: { 'Content-Type': 'application/json' } });
     }
-    return new Response(JSON.stringify(u.includes('/api/v2/improve') ? GRAPH : {}), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    return new Response(JSON.stringify(u.includes('/api/v2/improve') ? live : {}), { status: 200, headers: { 'Content-Type': 'application/json' } });
   });
 });
 
@@ -90,49 +91,29 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe('Suggestions', () => {
-  it('opens on the queue of suggestions waiting, filters it, and decides one', async () => {
-    const router = show();
-    expect(await screen.findByRole('heading', { name: 'Suggestions' })).toBeTruthy();
-    const queue = screen.getByRole('region', { name: 'List' });
-    expect(within(queue).getByRole('button', { name: 'Waiting 1' }).getAttribute('aria-pressed')).toBe('true');
-    const card = within(queue).getByRole('article', { name: 'Log all refunds' });
-    expect(within(card).getByText('Company')).toBeTruthy();
-    expect(within(queue).queryByText('Ask before discounts')).toBeNull();
+describe('Changes', () => {
+  it('lists what was applied, opens its change in words, and undoes it', async () => {
+    show();
+    expect(await screen.findByRole('heading', { name: 'Changes' })).toBeTruthy();
+    const list = screen.getByRole('region', { name: 'Changes' });
+    expect(within(list).queryByText('Log all refunds')).toBeNull();
+    const row = within(list).getByRole('article', { name: 'Ask before discounts' });
+    expect(within(row).getByText('Sales')).toBeTruthy();
 
-    fireEvent.click(within(card).getByRole('button', { name: 'See change' }));
-    const change = within(card).getByRole('definition');
-    expect(within(card).getByRole('term').textContent).toBe('Company rule');
-    expect(change.textContent).toBe('Log all refunds');
-    expect(within(card).getByRole('button', { name: 'Hide change' })).toBeTruthy();
+    fireEvent.click(within(row).getByRole('button', { name: /Ask before discounts/, expanded: false }));
+    expect(within(row).getByRole('term').textContent).toBe('Company rule');
+    expect(within(row).getByRole('definition').textContent).toBe('Ask before discounts');
 
-    fireEvent.click(within(card).getByRole('button', { name: 'Dismiss' }));
-    await waitFor(() => expect(sent).toContainEqual(expect.objectContaining({ method: 'POST', body: { do: 'dismiss' } })));
-    expect(sent[0]!.url).toContain('/api/v2/improve/items/i1');
-
-    fireEvent.click(within(queue).getByRole('button', { name: 'Applied 1' }));
-    await waitFor(() => expect((router.state.location.search as { show?: string }).show).toBe('applied'));
-    const applied = await screen.findByRole('article', { name: 'Ask before discounts' });
-    expect(within(applied).getByText('Sales')).toBeTruthy();
-    expect(within(applied).getByRole('button', { name: 'Undo' })).toBeTruthy();
-    expect(within(applied).queryByRole('button', { name: 'Accept' })).toBeNull();
+    fireEvent.click(within(row).getByRole('button', { name: 'Undo' }));
+    await waitFor(() => expect(sent).toContainEqual(expect.objectContaining({ method: 'POST', body: { do: 'undo' } })));
+    expect(sent[0]!.url).toContain('/api/v2/improve/items/i2');
+    expect(await within(row).findByText('Undone')).toBeTruthy();
+    expect(within(row).queryByRole('button', { name: 'Undo' })).toBeNull();
   });
 
-  it('switches to By area and opens a node’s suggestions in place', async () => {
-    const router = show();
-    fireEvent.click(await screen.findByRole('button', { name: 'By area' }));
-    const chart = await screen.findByRole('region', { name: 'By area' });
-    expect(screen.queryByRole('region', { name: 'List' })).toBeNull();
-    expect((router.state.location.search as { view?: string }).view).toBe('chart');
-    fireEvent.click(within(chart).getByRole('button', { name: /Company/ }));
-    const card = await within(chart).findByRole('article', { name: 'Log all refunds' });
-    expect(within(card).getByRole('button', { name: 'Accept' })).toBeTruthy();
-    expect((router.state.location.search as { node?: string }).node).toBe('company:');
-  });
-
-  it('opens an old node address on By area', async () => {
-    show('/improve?node=company%3A');
-    expect(await screen.findByRole('region', { name: 'By area' })).toBeTruthy();
-    expect(await screen.findByRole('article', { name: 'Log all refunds' })).toBeTruthy();
+  it('lands an old Suggestions link on the history', async () => {
+    show('/improve?node=company%3A&show=all&view=chart');
+    expect(await screen.findByRole('article', { name: 'Ask before discounts' })).toBeTruthy();
+    expect(screen.queryByRole('region', { name: 'By area' })).toBeNull();
   });
 });

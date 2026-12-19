@@ -12,18 +12,17 @@ const to = (path: string) => path as LinkProps['to'];
 
 export interface SectionStripProps {
   can?: (page: string) => boolean;
-  counts?: { improve?: number };
 }
 
 /** The open section's strip of pages over each of them (model.ts SECTIONS), its open page marked; nothing outside a
     section or in one with a single page (Calendar). A phone draws it over every page (Frame). */
-export function SectionStrip({ can = () => true, counts = {} }: SectionStripProps) {
+export function SectionStrip({ can = () => true }: SectionStripProps) {
   const path = useLocation({ select: (l) => at(l.pathname) });
   const section = sectionOf(path);
   const pages = section?.pages.filter((k) => can(k.id)) ?? [];
   if (!section || pages.length < 2) return null;
   const open = sectionPageOf(path);
-  return <Row items={pages} counts={counts} open={open?.to} label={`${section.label} pages`} cls={`is-${section.id}`} />;
+  return <Row items={pages} open={open?.to} label={`${section.label} pages`} cls={`is-${section.id}`} />;
 }
 
 const same = (a: readonly number[] | null, b: readonly number[] | null) => a === b || (!!a && !!b && a.length === b.length && a.every((v, i) => v === b[i]));
@@ -32,7 +31,7 @@ const same = (a: readonly number[] | null, b: readonly number[] | null) => a ===
  * One row of the strip. On a computer the tabs that fit show and the rest go under "More" at the row's end, so no tab
  * is cut mid-word; the open one always shows. On a phone the row scrolls sideways and fades at the edge it runs off.
  */
-function Row({ items, counts, open, label, cls }: { items: SectionPage[]; counts: { improve?: number }; open: string | undefined; label: string; cls: string }) {
+function Row({ items, open, label, cls }: { items: SectionPage[]; open: string | undefined; label: string; cls: string }) {
   const cards = useCards();
   const slot = useStripSlot();
   const navigate = useNavigate();
@@ -40,8 +39,7 @@ function Row({ items, counts, open, label, cls }: { items: SectionPage[]; counts
   // null: every tab shows
   const [shown, setShown] = useState<number[] | null>(null);
   const on = items.findIndex((k) => k.to === open);
-  const nOf = (k: SectionPage) => (k.count ? counts[k.count] : undefined);
-  const key = items.map((k) => `${k.label}${nOf(k) ?? ''}`).join('|');
+  const key = items.map((k) => k.label).join('|');
 
   useLayoutEffect(() => {
     const el = row.current;
@@ -107,7 +105,6 @@ function Row({ items, counts, open, label, cls }: { items: SectionPage[]; counts
         {items.map((k, i) => {
           const isOn = i === on;
           const hid = !!shown && !shown.includes(i);
-          const n = nOf(k);
           return (
             <Link
               key={k.to}
@@ -115,12 +112,10 @@ function Row({ items, counts, open, label, cls }: { items: SectionPage[]; counts
               to={to(k.to)}
               activeOptions={k === items[0] ? { exact: true } : undefined}
               aria-current={isOn ? 'page' : undefined}
-              aria-label={n ? `${k.label}, ${n}` : undefined}
               aria-hidden={hid || undefined}
               tabIndex={hid ? -1 : undefined}
             >
               <span data-t={k.label}>{k.label}</span>
-              {n ? <span className="desk-kid-n">{n > 99 ? '99+' : n}</span> : null}
             </Link>
           );
         })}
@@ -128,10 +123,9 @@ function Row({ items, counts, open, label, cls }: { items: SectionPage[]; counts
           <span className={over.length ? 'desk-kids-more' : 'desk-kids-more is-over'} aria-hidden={over.length ? undefined : true}>
             {over.length ? (
               <Menu trigger={more(false)}>
-                {over.map((k) => {
-                  const n = nOf(k);
-                  return <MenuItem key={k.to} label={k.label} meta={n ? String(n > 99 ? '99+' : n) : undefined} onSelect={() => void navigate({ to: to(k.to) })} />;
-                })}
+                {over.map((k) => (
+                  <MenuItem key={k.to} label={k.label} onSelect={() => void navigate({ to: to(k.to) })} />
+                ))}
               </Menu>
             ) : (
               more(true)

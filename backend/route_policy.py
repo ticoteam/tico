@@ -192,7 +192,7 @@ ROUTE_POLICIES: tuple[RoutePolicy, ...] = (
         support_cap="none",
         agent_ops="person_only",
         assistant="person",
-        person_only_reason="A person accepts, dismisses or undoes an Improve item on the Improve page",
+        person_only_reason="A person dismisses an Improve item, or undoes it on Changes",
     ),
     _p(
         "POST",

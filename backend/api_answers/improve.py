@@ -118,12 +118,6 @@ class ImproveItem(TypedDict):
 
 
 @answer
-class ImproveCount(TypedDict):
-    pending: int
-    """The pending items the caller sees on Improve: the side rail's count"""
-
-
-@answer
 class ImproveBriefAsked(TypedDict):
     id: str
     task_id: str

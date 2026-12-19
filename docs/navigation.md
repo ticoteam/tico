@@ -48,7 +48,7 @@ Help, and the company and you (Settings is there).
 | Read or change the vision, goals and plans | **Alignment** → **Goals & Plans** (`/alignment`; `/company/strategy`, `/company/growth` and old Updates links open it) |
 | Read or change the company's rules | **Alignment** → **Rules** (`/rules`) |
 | Set who sees what, budgets and caps | **Alignment** → **Access & Budgets** (`/permissions`; `?tab=caps` is Budgets, and `/limits` opens it) |
-| Review suggested changes | **Alignment** → **Suggestions** (`/improve`) |
+| See or undo applied changes | **Alignment** → **Changes** (`/improve`) |
 | Add or edit a routine | **Automations** → **Routines** → **Add routine** (`/company/routines`, [Routines](routines.md)) |
 | See every routine run | **Automations** → **Routines** → **Runs** |
 | See what Tico runs on its own | **Automations** → **Routines** → **System jobs** ([System routines](system-routines.md)) |

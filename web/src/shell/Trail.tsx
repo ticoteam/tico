@@ -113,7 +113,7 @@ export function trailOf(path: string, n: TrailNames): TrailPart[] {
       break;
     case 'improve':
       add('Alignment', '/alignment');
-      add('Suggestions', '/improve');
+      add('Changes', '/improve');
       break;
     case 'permissions':
       add('Alignment', '/alignment');

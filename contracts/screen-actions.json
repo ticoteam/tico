@@ -3632,7 +3632,7 @@
     },
     {
       "id": "improve.decide",
-      "title": "Accept, dismiss or undo a change on Improve",
+      "title": "Undo a change on Changes",
       "kind": "change",
       "input": {
         "type": "object",
@@ -3644,8 +3644,6 @@
           },
           "do": {
             "enum": [
-              "accept",
-              "dismiss",
               "undo"
             ]
           }
@@ -3654,24 +3652,6 @@
           "item",
           "do"
         ],
-        "additionalProperties": false
-      }
-    },
-    {
-      "id": "improve.open",
-      "title": "Open a node on Improve, or the queue of changes waiting",
-      "kind": "view",
-      "input": {
-        "type": "object",
-        "properties": {
-          "node": {
-            "type": "string",
-            "maxLength": 200
-          },
-          "queue": {
-            "type": "boolean"
-          }
-        },
         "additionalProperties": false
       }
     },

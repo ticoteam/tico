@@ -83,8 +83,8 @@ of the person set on Improve (`POST /api/v2/improve/settings`, an owner or an ad
 How a brief ended in words (a send back's note, kept when it is declined) shows only to the person it was asked of and
 to owners and admins.
 
-An item is accepted only by approving its brief. Dismiss and Undo stay per item on Improve (`POST
-/api/v2/improve/items/{id}`); Undo works only while the target is still at the version Accept left it, otherwise 409. A `task` or `consider` is undone by closing its task while it is
+An item is accepted only by approving its brief. Undo is per item on Alignment › Changes (`/improve`); Dismiss is the API or `tico improve
+decide <id> dismiss` (both `POST /api/v2/improve/items/{id}`); Undo works only while the target is still at the version Accept left it, otherwise 409. A `task` or `consider` is undone by closing its task while it is
 open and unchanged. Deciding there is for a person signed in as themselves.
 
 A rule suggestion written on Rules by an older Loop Agent, before the pool, still settles its item when it is accepted
@@ -97,7 +97,6 @@ Every step is an event (`improve.proposed`, `improve.briefed`, `improve.brief_ap
 
 - `GET /api/v2/improve`: the chart, the pending items and the last 30 days' decided ones, the briefs waiting or decided
   lately, and who briefs are asked of.
-- `GET /api/v2/improve/count`: `{pending}`, the pool items the caller sees.
 - `POST /api/v2/improve`: `{task_id, items}`, the Loop Agent only.
 - `POST /api/v2/improve/briefs`: `{task_id, briefs, drop}`; `POST /api/v2/improve/briefs/decline`: `{task_id, reason}`.
   The Loop Agent only.

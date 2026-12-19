@@ -58,7 +58,7 @@ export const INTROS: Readonly<Record<string, Intro>> = {
   company: { line: 'Your company at a glance. Each section has its own agent.' },
   pipeline: { line: 'Shape how work moves: its stages, and who does each.' },
   inbox: { line: 'Everything that waits on you across tasks, threads and mail, one card at a time.' },
-  improve: { line: 'Your company org chart with proposed improvements highlighted for you to accept or dismiss.' },
+  improve: { line: 'Changes applied to how the company runs, with Undo.' },
   alignment: { line: 'Every teammate’s goals and newest update, on the org chart.' },
   permissions: { line: 'See who can access people, agents, tools, keys, and company rules in one place.' },
   tags: { line: 'Tags gather tasks from every pipeline.' },

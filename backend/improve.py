@@ -405,19 +405,14 @@ def _shown(item: dict[str, Any], levels: dict[str, dict[str, Any]]) -> bool:
     return all(levels.get(b, {"read": False}).get("read") for b in _item_bots(item))
 
 
-def _visible_rows(c: Any, auth: Any, who: Any, *, pending_only: bool = False) -> tuple[list[dict[str, Any]], Any]:
+def _visible_rows(c: Any, auth: Any, who: Any) -> tuple[list[dict[str, Any]], Any]:
     levels = _bot_levels(c, auth, who)
     since = H.shift(H.now(), days=-DECIDED_DAYS)
-    where = (
-        "status='pending'"
-        if pending_only
-        else ("status='pending' OR (status IN ('applied','undone') AND decided_at>=?)")
-    )
     rows = c.execute(
-        f"SELECT * FROM improve_items WHERE {where} "
+        "SELECT * FROM improve_items WHERE status='pending' OR (status IN ('applied','undone') AND decided_at>=?) "
         # Decided rows first, so a long pool never pushes the history out of the answer.
         "ORDER BY status='pending', COALESCE(decided_at, created_at) DESC, id LIMIT ?",
-        (SHOWN_ITEMS,) if pending_only else (since, SHOWN_ITEMS),
+        (since, SHOWN_ITEMS),
     ).fetchall()
     return [i for i in (_row(r) for r in rows) if _shown(i, levels)], levels
 
@@ -469,12 +464,6 @@ def _visible_briefs(c: Any, levels: dict[str, dict[str, Any]]) -> list[dict[str,
         for r in c.execute(f"SELECT * FROM improve_items WHERE id IN ({','.join('?' * len(ids))})", ids)
     }
     return [b for b in briefs if all(i in found and _shown(found[i], levels) for i in b["item_ids"])]
-
-
-def pending_count(c: Any, auth: Any, who: Any) -> int:
-    """The side rail's count: the pending items this viewer sees on the page."""
-    auth.domain(who)
-    return len(_visible_rows(c, auth, who, pending_only=True)[0])
 
 
 # ----------------------------------------------------------------------------- proposing
@@ -1918,20 +1907,6 @@ def improve_graph(request: Request, deps: Injected):
     """The chart and its items. Any signed-in teammate reads it; a source they may not read is only a ref."""
     with deps.store.read() as c:
         return graph(c, deps.auth, request.state.identity, _sa(request))
-
-
-@router.get(
-    "/api/v2/improve/count",
-    **api_v2(
-        "Improve",
-        "countImprove",
-        "How many Improve items wait for a decision among those the caller sees: the side rail's count, without the chart",
-        answers.ImproveCount,
-    ),
-)
-def improve_count(request: Request, deps: Injected):
-    with deps.store.read() as c:
-        return {"pending": pending_count(c, deps.auth, request.state.identity)}
 
 
 @router.post(

@@ -18,12 +18,11 @@ export const railPage = (path: string): string => parts(path)[0] ?? '';
 export const isInbox = (path: string): boolean => railPage(path) === 'inbox';
 
 /** A page of a section: its tab in the section's strip. `id` is its address without the leading slash, as `can`
-    takes it ('company/finance'); `count` names the figure its tab carries. */
+    takes it ('company/finance'). */
 export interface SectionPage {
   id: string;
   label: string;
   to: string;
-  count?: 'improve';
   /** Other addresses this tab stands for: an old page that now lives inside it (/limits is Access & Budgets). */
   also?: readonly string[];
 }
@@ -49,7 +48,7 @@ export const SECTIONS: readonly Section[] = [
       { id: 'alignment', label: 'Goals & Plans', to: '/alignment' },
       { id: 'rules', label: 'Rules', to: '/rules' },
       { id: 'permissions', label: 'Access & Budgets', to: '/permissions', also: ['/limits'] },
-      { id: 'improve', label: 'Suggestions', to: '/improve', count: 'improve' },
+      { id: 'improve', label: 'Changes', to: '/improve' },
     ],
   },
   {

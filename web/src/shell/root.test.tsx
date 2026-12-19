@@ -124,7 +124,6 @@ vi.mock('@/features/calls/routing', () => ({
   isCallActive: (c: { phase: string }) => c.phase === 'live',
   useDeviceZone: () => undefined,
 }));
-vi.mock('@/features/improve/routing', () => ({ improvePendingQuery: q('improve', 0) }));
 vi.mock('@/features/library/routing', () => ({ useFileOpen: () => (shellDraws.n++, false), takeHelperCode: (at: string) => at }));
 vi.mock('@/features/tasks/routing', async () => {
   const real = await vi.importActual<typeof TasksRouting>('@/features/tasks/routing');

@@ -127,16 +127,14 @@ describe('Menu', () => {
     expect(within(nav).queryByRole('link', { name: 'Docs' })).toBeNull();
   });
 
-  it('opens Alignment on Suggestions, its count on the Alignment row and on Suggestions under it', async () => {
-    const nav = await show({ counts: { improve: 3 } }, '/improve');
-    expect(within(nav).getByRole('button', { name: /^Alignment/, expanded: true }).querySelector('.nav-pill')?.textContent).toBe('3');
+  it('opens Alignment on Changes', async () => {
+    const nav = await show({}, '/improve');
+    expect(within(nav).getByRole('button', { name: /^Alignment/, expanded: true })).toBeTruthy();
     expect(within(nav).getByRole('link', { name: 'Goals & Plans' }).getAttribute('href')).toBe('/alignment');
     expect(within(nav).getByRole('link', { name: 'Rules' }).getAttribute('href')).toBe('/rules');
     expect(within(nav).getByRole('link', { name: 'Access & Budgets' }).getAttribute('href')).toBe('/permissions');
     expect(within(nav).queryByRole('link', { name: 'Limits' })).toBeNull();
-    const improve = within(nav).getByRole('link', { name: /^Suggestions/ });
-    expect(improve.getAttribute('aria-current')).toBe('page');
-    expect(improve.querySelector('.nav-pill')?.textContent).toBe('3');
+    expect(within(nav).getByRole('link', { name: 'Changes' }).getAttribute('aria-current')).toBe('page');
   });
 
   it('opens the Library fold on a library page, leaving out what the person cannot open @s1199', async () => {

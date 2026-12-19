@@ -116,7 +116,7 @@ PAGES = {
     "risk-disputes": page("matters", "matters", kind="dispute", open="true"),
     # Risk › Obligations: the dates under the risks' standing rules (backend/modules/demo/demo_sections/risk.py DATES).
     "risk-obligations": page("risk/obligations", "obligations"),
-    # Improve (web/src/features/improve): the changes proposed on the org chart (demo_sections/improve.py).
+    # Improve (web/src/features/improve): what was applied, on Changes (demo_sections/improve.py).
     "improve": page("improve", "items"),
     "rules": page("rules", "rules"),
     # The Rules section's tabs, one row each under Rules (ui/app/org-rules.ts reads).
