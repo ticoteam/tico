@@ -17,8 +17,9 @@
   (backend/inbox_threads.py `items`). The Tasks lane reads open tasks alone (waiting_on.needs).
 
 None of them touches a person's @, a person's DM, or anything pinned, snoozed or passed to others: a root a person
-raised is never `_bot`, a pin keeps any item where it is, and a snooze's wake counts as activity (inbox_marks keeps a
-woken thread or mail snooze WOKEN_DAYS for this), so a snoozed item comes back to the main list when it wakes.
+raised is never `_bot`, a pin keeps any item where it is, and a snooze's wake counts as activity (inbox_rank.held, with
+AGENT_QUIET_DAYS from the wake), so a snoozed item comes back to the main list when it wakes. Nor do they clear again what the person
+brought back (undid) at the same version (inbox_rank.held).
 """
 
 import logging
@@ -26,6 +27,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from . import inbox_marks
+from . import inbox_rank as rank_
 from .store import H
 
 AGENT_QUIET_DAYS = 10  # an agent-raised thread with no new message this long is marked Done (back on its next message)
@@ -47,21 +49,16 @@ def _moment(value: object) -> datetime | None:
     return found if found.tzinfo else found.replace(tzinfo=timezone.utc)
 
 
-def _held(mark: dict[str, Any] | None, cutoff: datetime) -> bool:
-    """Whether the person's mark keeps an item as it is: a pin, or a snooze not yet woken or woken after `cutoff`."""
-    if not mark:
-        return False
-    if mark.get("pinned"):
-        return True
-    woke = _moment(mark.get("until")) if mark.get("state") == "snoozed" else None
-    return woke is not None and woke > cutoff
+def _held(mark: dict[str, Any] | None, version: str, now: datetime) -> bool:
+    """A pin, an undo at this version, or a snooze woken within AGENT_QUIET_DAYS: the quiet window runs from the wake."""
+    return rank_.held(rank_.mark_of(mark), version, now, AGENT_QUIET_DAYS)
 
 
 def quiet_agent_threads(
     c: Any, cards: list[dict[str, Any]], held: dict[str, dict[str, Any]], passed: set[str], now: datetime
 ) -> dict[str, str]:
     """{item_ref: version} of the Threads cards that bots alone raised and that have had no new message (in the root
-    or any open sub-thread) for AGENT_QUIET_DAYS, less any the person pinned, snoozed or passed to others."""
+    or any open sub-thread) for AGENT_QUIET_DAYS, less any the person passed to others or their mark holds (`_held`)."""
     from . import inbox_threads
 
     cutoff = now - timedelta(days=AGENT_QUIET_DAYS)
@@ -70,7 +67,7 @@ def quiet_agent_threads(
         ref = str(cd.get("item_ref") or "")
         if cd.get("lane") != "threads" or not cd.get("_bot") or ref in passed:
             continue
-        if _held(held.get(ref), cutoff):
+        if _held(held.get(ref), str(cd.get("item_version") or ""), now):
             continue
         newest = _moment(cd.get("created_at"))
         if newest is not None and newest < cutoff:
@@ -89,7 +86,7 @@ def quiet_agent_threads(
 def mark_quiet(store: Any, auth: Any, who: Any, person: str, quiet: dict[str, str]) -> list[str]:
     """Mark Done each of `quiet` ({item_ref: version}, quiet_agent_threads) still at the version read, as the person's
     own Done is written, with an `inbox.auto_cleared` event naming the rule. Skips a root that moved on, that the person
-    may no longer read, or that they pinned, snoozed or passed since; MARK_MOST at most a read. The refs marked."""
+    may no longer read, or that they passed or their mark holds since; MARK_MOST at most a read. The refs marked."""
     if not quiet or store.settings.demo or store.settings.rehearsal:
         return []
     try:
@@ -103,11 +100,11 @@ def _mark_quiet(store: Any, auth: Any, who: Any, person: str, quiet: dict[str, s
     from . import inbox_threads
 
     done: list[str] = []
-    cutoff = datetime.now(timezone.utc) - timedelta(days=AGENT_QUIET_DAYS)
+    now = datetime.now(timezone.utc)
     with store.transaction() as c:
         marks = inbox_marks.marks(c, person)
         for ref, seen in sorted(quiet.items())[:MARK_MOST]:
-            if _held(marks.get(ref), cutoff):
+            if _held(marks.get(ref), seen, now):
                 continue
             if c.execute(
                 "SELECT 1 FROM inbox_item_threads WHERE owner_actor=? AND item_ref=? AND passed_at IS NOT NULL",

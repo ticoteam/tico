@@ -14,7 +14,7 @@ import pytest
 from backend import gmail_live, gmail_watch, google_tokens
 from backend.modules.channels.mail import inbox_mail as M
 from backend.store import H
-from backend.tests.helpers.api import get, post
+from backend.tests.helpers.api import get, post, put
 from backend.tests.helpers.thread_seed import members_thread
 
 ANA, BEN, CARA = "human:ana", "human:ben", "human:cara"
@@ -294,11 +294,19 @@ def test_auto_clear_skips_active_passed_thread(api):
         api, "inbox/pass", {"item_ref": ref, "to": [CARA], "note": "Please track this.", "wait": True}, token="ben-test"
     )
 
+    from backend import inbox_threads
+
+    put(api, "inbox/rules", {"rules": "Hide updates."}, token="ben-test")
     store = api.app.state.store
     auth = api.app.state.auth
-    who = type("Who", (), {"actor": BEN, "id": "ben", "kind": "human", "role": "member", "admin": False})()
-    clear = inbox_mod.auto_clear(store, auth, who, BEN, inbox_mod.Built())
-    clear(ref, inbox_cache.Verdict(priority=0.0, needs_me=0.0, hide=1.0))
+    who = auth.settings.test_identities["ben-test"]
+    with store.read_transaction() as c:
+        built = inbox_mod.build(c, auth, who, store)
+        version = inbox_threads.readable_version(c, auth, who, src_tid)
+    assert ref in {item.item_ref for item, _ in built.pairs}
+    clear = inbox_mod.auto_clear(store, auth, who, BEN, built)
+    key = (BEN, inbox_cache.digest("Hide updates."), inbox_cache.LABEL, ref, "input")
+    clear(key, inbox_cache.Verdict(priority=0.0, needs_me=0.0, hide=1.0), str(version))
 
     # Thread stays in Ben's With others (not marked done by auto_clear).
     passed_refs = [i["item_ref"] for i in _inbox(api, "ben-test", section="passed")["items"]]

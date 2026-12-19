@@ -172,7 +172,7 @@ def test_the_daily_tidy_clears_only_what_decide_is_sure_of_as_the_assistant_and_
     run(api)
     assert "The deploy finished" not in decide.asked, "an item the person brought back is not cleared again"
     assert "Budget numbers" not in decide.asked, "a kept item is not asked again at the same version for days"
-    assert mark(api, "thread:" + past) is None
+    assert mark(api, "thread:" + past)["state"] is None, "the undo's mark holds no state"
 
     next_day(api, kept_on="2000-01-01")  # long after: the kept answers are stale, the undo is not
     decide.asked.clear()
@@ -251,4 +251,4 @@ def test_an_agents_ask_is_snoozed_and_a_persons_ask_is_never_asked_about(api, de
     assert item["title"] == "Vendor contract" and item["state"] == "snoozed" and item["until"]
     assert mark(api, item["item_ref"])["by"] == "assistant:" + ANA
     put(api, "inbox/marks", {"item_ref": item["item_ref"], "clear_state": True}, token="ana-test")
-    assert mark(api, item["item_ref"]) is None
+    assert mark(api, item["item_ref"])["state"] is None

@@ -24,9 +24,10 @@ from backend import hubdb as H
 from backend import inbox as I
 from backend import inbox_cache as C
 from backend import judge
-from backend.tests.helpers.api import get, put
+from backend.tests.helpers.api import get, put, setup_attempt
 from backend.tests.helpers.inbox_cache import FakeDecide
 from backend.tests.helpers.thread_seed import members_thread, say
+from backend.tests.slug_ids import bot_ids_are_their_slugs  # noqa: F401
 
 # Mail a moment old: older than inbox_rank.MAIL_QUIET_DAYS would go to Hidden by itself.
 RECENT_MS = str(int(time.time() * 1000) - 3_600_000)
@@ -322,8 +323,9 @@ def test_a_cursor_made_before_answers_moved_the_order_starts_the_list_again(api,
 
 def test_which_items_are_asked_about_and_hidden_is_the_whole_inboxs_whatever_lane_is_read(api, decide, monkeypatch):
     ask_ben(api, "Weekly newsletter")
+    setup_attempt(api, "finance")
     tid = members_thread(api, members=(ANA, BEN), title="Lease")
-    say(api, tid, "@ben the lease?")
+    say(api, tid, "@ben the lease?", actor="bot:finance")  # a bot's @, which the rules may hide (a person's never)
     top = inbox(api)["items"][0]  # no rules yet: nothing asked
     other = "threads" if top["lane"] == "tasks" else "tasks"
     put(api, "inbox/rules", {"rules": "Hide newsletters and leases."}, token="ben-test")
@@ -429,13 +431,13 @@ def test_high_confidence_hide_auto_clears_unmentioned_threads_and_mail_but_never
     api, decide, monkeypatch
 ):
     """p_hide >= AUTO_CLEAR_AT (0.90) marks unmentioned threads Done and archives eligible mail in Gmail (reversible),
-    while Tasks and @mention threads stay safely in Hidden."""
+    while Tasks stay safely in Hidden and a person's @ stays in main: the rules never hide it."""
     from backend import gmail_live, gmail_watch, google_tokens
     from backend.modules.channels.mail import inbox_mail as M, mailbox_access
 
     monkeypatch.setattr(api.app.state.store.settings, "rehearsal", False, raising=False)
     M.clear()
-    # 1) Unmentioned thread (should auto-mark Done) and @mention thread (must stay in Hidden).
+    # 1) Unmentioned thread (should auto-mark Done) and a person's @mention thread (must stay in main).
     fyi_tid = members_thread(api, members=(ANA, BEN), title="Noisy bot digest")
     say(api, fyi_tid, "Routine status update.")
     at_tid = members_thread(api, members=(ANA, BEN), title="Direct question")
@@ -491,13 +493,14 @@ def test_high_confidence_hide_auto_clears_unmentioned_threads_and_mail_but_never
     inbox(api)
     assert C.idle(10)
 
-    # Unmentioned thread is marked Done (gone from main and hidden), while @mention thread, task, and needs_owner mail stay in Hidden.
+    # Unmentioned thread is marked Done (gone from main and hidden); task and needs_owner mail stay in Hidden; a person's
+    # @mention thread stays in main.
     after_main = {i["item_ref"] for i in inbox(api)["items"]}
     after_hidden = {i["item_ref"] for i in inbox(api, section="hidden")["items"]}
     assert f"thread:{fyi_tid}" not in after_main and f"thread:{fyi_tid}" not in after_hidden
     assert archived == ["m-spam"], "plain high-confidence hidden mail archived; needs_owner mail untouched"
     assert "mail:box-ben:t-spam" not in after_main and "mail:box-ben:t-spam" not in after_hidden
-    assert f"thread:{at_tid}" in after_hidden, "@mention thread stays safely in Hidden"
+    assert f"thread:{at_tid}" in after_main, "a person's @ is never hidden"
     assert "mail:box-ben:t-vip" in after_hidden, "needs_owner mail stays safely in Hidden"
     assert any(i.get("requirement_id") == task_req for i in inbox(api, section="hidden")["items"]), (
         "task stays in Hidden"
