@@ -665,7 +665,7 @@ def image(
 
 
 # A video job's answer keys the caller may see (HQ's public view: no provider id, no request, no content path).
-VIDEO_FIELDS = ("id", "status", "seconds", "resolution", "aspect", "audio", "cost_usd")
+VIDEO_FIELDS = ("id", "model", "status", "seconds", "resolution", "aspect", "audio", "cost_usd")
 VIDEO_MODEL = "tico-video"
 # The most one video's MP4 the computer takes from HQ (a 4k, 15-second clip is well under this).
 VIDEO_MAX_BYTES = 150 * 1024 * 1024

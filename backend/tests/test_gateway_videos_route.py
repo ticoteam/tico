@@ -135,10 +135,17 @@ def test_a_video_request_is_checked_before_anything_is_sent(api, monkeypatch):
     connect(api)
     for body in (
         {"prompt": ""},
-        {"prompt": "x", "seconds": 16},
+        {"prompt": "x", "seconds": 3},
+        {"prompt": "x", "seconds": 31},
+        {"prompt": "x", "resolution": "1080p"},
         {"prompt": "x", "resolution": "8k"},
-        {"prompt": "x", "aspect": "1:1"},
-        {"prompt": "x", "first_frame": "https://example.test/a.png"},
+        {"prompt": "x", "first_frame": "data:image/png;base64,AA=="},
+        {"prompt": "x", "images": ["https://example.test/a.png"]},
+        {"prompt": "x", "model": "tico-video-high", "seconds": 16},
+        {"prompt": "x", "model": "tico-video-high", "aspect": "1:1"},
+        {"prompt": "x", "model": "tico-video-high", "first_frame": "https://example.test/a.png"},
+        {"prompt": "x", "model": "tico-video-high", "images": ["data:image/png;base64,AA=="]},
+        {"prompt": "x", "model": "tico-video-bogus"},
     ):
         assert api.post("/api/v2/gateway/videos", json=body, headers=headers("ana-test")).status_code == 422, body
     assert api.get("/api/v2/gateway/videos/not-a-job", headers=headers("ana-test")).status_code == 404

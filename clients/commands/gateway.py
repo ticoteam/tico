@@ -272,10 +272,16 @@ HIGH_CATEGORIES = ("photo", "graphic", "character")
 SVG_QUALITIES = ("standard", "pro")
 
 
+VIDEO_MODELS = {"medium": "tico-video-medium", "high": "tico-video-high"}
+
+
 VIDEO_RESOLUTIONS = ("360p", "720p", "1080p", "4k")
 
 
-VIDEO_ASPECTS = ("16:9", "9:16")
+VIDEO_HIGH_ASPECTS = ("16:9", "9:16")
+
+
+VIDEO_ASPECTS = ("16:9", "9:16", "1:1", "4:3", "3:4", "21:9")
 
 
 VIDEO_FRAME_TYPES = ("image/png", "image/jpeg")
@@ -447,32 +453,49 @@ VIDEO_JOB = re.compile(r"gv_[0-9a-f]{24}")
 
 @tool(
     "tico_gateway_video",
-    "Start a short video through the Tico AI Gateway: 3 to 15 seconds, 360p to 4k, 16:9 or 9:16, "
-    "with sound unless `audio` is false. It answers the job id at once; check it with "
-    "tico_gateway_video_status, since a video takes minutes. `first_frame` and `last_frame` are "
-    "optional PNG or JPEG files on this computer. It spends from the company's Gateway cap, held "
-    "until the job ends. Name the `shot`: the same shot is made once, and one the Gateway never "
-    "confirmed is refused with reconcile_shot: its card asks the task's person to check Gateway usage "
-    "and mark it reconciled; never render it again under another name.",
+    "Start a short video through the Tico AI Gateway. `model`: medium (Muse Video 2, default: 4 to "
+    "30 seconds, 720p, 16:9/9:16/1:1/4:3/3:4/21:9, up to 4 optional reference images via `refs`) or "
+    "high (Gemini Omni 1.2 Flash: 3 to 15 seconds, 360p to 4k, 16:9 or 9:16, optional `first_frame` "
+    "and `last_frame` PNG or JPEG files). Both generate sound by default. It answers the job id at "
+    "once; check it with tico_gateway_video_status, since a video takes minutes. It spends from the "
+    "company's Gateway cap, held until the job ends. Name the `shot`: the same shot is made once, "
+    "and one the Gateway never confirmed is refused with reconcile_shot: its card asks the task's "
+    "person to check Gateway usage and mark it reconciled; never render it again under another name.",
     {
         "prompt": _s("What the video shows"),
+        "model": {
+            "type": "string",
+            "enum": list(VIDEO_MODELS),
+            "description": "Which Gateway video model makes it (medium by default)",
+        },
         "seconds": {
             "type": "integer",
             "minimum": 3,
-            "maximum": 15,
+            "maximum": 30,
             "default": 8,
-            "description": "3 to 15 (8 by default)",
+            "description": "4 to 30 for medium, 3 to 15 for high (8 by default)",
         },
         "resolution": {
             "type": "string",
             "enum": list(VIDEO_RESOLUTIONS),
             "default": "720p",
-            "description": "720p by default",
+            "description": "720p for medium; 360p to 4k for high (720p by default)",
         },
-        "aspect": {"type": "string", "enum": list(VIDEO_ASPECTS), "default": "16:9", "description": "16:9 by default"},
+        "aspect": {
+            "type": "string",
+            "enum": list(VIDEO_ASPECTS),
+            "default": "16:9",
+            "description": "16:9 by default (medium: 16:9, 9:16, 1:1, 4:3, 3:4, 21:9; high: 16:9, 9:16)",
+        },
         "audio": {"type": "boolean", "default": True, "description": "With sound (the default)"},
-        "first_frame": _s("A PNG or JPEG file on this computer that the video starts from"),
-        "last_frame": _s("A PNG or JPEG file on this computer that the video ends on"),
+        "refs": {
+            "type": "array",
+            "maxItems": 4,
+            "items": _s("A reference image file on this computer"),
+            "description": "Up to 4 reference images to guide medium (PNG, JPEG or WebP, 2 MiB each)",
+        },
+        "first_frame": _s("A PNG or JPEG file on this computer that a high video starts from"),
+        "last_frame": _s("A PNG or JPEG file on this computer that a high video ends on"),
         "shot": _s("The shot's name, e.g. kettle close-up (default: the prompt's first words)"),
         "operation_id": _s("Retry-safe id: a retry with the same id is the same video; optional."),
     },
@@ -480,13 +503,28 @@ VIDEO_JOB = re.compile(r"gv_[0-9a-f]{24}")
     local=True,
 )
 def gateway_video(api, args):
+    chosen = args.get("model")
+    if chosen is not None and chosen not in VIDEO_MODELS:
+        raise ValueError("model is medium or high")
+    tier = chosen or "medium"
     seconds = int(args.get("seconds") or 8)
     resolution, aspect = args.get("resolution") or "720p", args.get("aspect") or "16:9"
-    if not 3 <= seconds <= 15 or resolution not in VIDEO_RESOLUTIONS or aspect not in VIDEO_ASPECTS:
-        raise ValueError(
-            "seconds is 3 to 15, resolution is " + ", ".join(VIDEO_RESOLUTIONS) + ", aspect is 16:9 or 9:16"
-        )
-    # No model here: the Gateway route sets it, and refuses any field its body model does not declare (a 422).
+    refs = args.get("refs") or []
+    has_frames = bool(args.get("first_frame") or args.get("last_frame"))
+    if tier == "high":
+        if not 3 <= seconds <= 15 or resolution not in VIDEO_RESOLUTIONS or aspect not in VIDEO_HIGH_ASPECTS:
+            raise ValueError(
+                "high: seconds is 3 to 15, resolution is " + ", ".join(VIDEO_RESOLUTIONS) + ", aspect is 16:9 or 9:16"
+            )
+        if refs:
+            raise ValueError("high takes --first-frame/--last-frame, not --ref")
+    else:
+        if not 4 <= seconds <= 30 or resolution != "720p" or aspect not in VIDEO_ASPECTS:
+            raise ValueError("medium: seconds is 4 to 30, resolution is 720p, aspect is " + ", ".join(VIDEO_ASPECTS))
+        if has_frames:
+            raise ValueError("medium takes --ref, not --first-frame/--last-frame (use --model high for exact frames)")
+        if len(refs) > 4:
+            raise ValueError("at most 4 reference images")
     body = {
         "prompt": str(args["prompt"]),
         "seconds": seconds,
@@ -494,6 +532,10 @@ def gateway_video(api, args):
         "aspect": aspect,
         "audio": args.get("audio") is not False,
     }
+    if chosen is not None:
+        body["model"] = VIDEO_MODELS[chosen]
+    if refs:
+        body["images"] = [data_url_of(ref)[0] for ref in refs]
     for name in ("first_frame", "last_frame"):
         if args.get(name):
             body[name] = data_url_of(args[name], VIDEO_FRAME_TYPES)[0]
@@ -537,7 +579,7 @@ def gateway_video_status(api, args):
         file.write(data)
     record = {
         "id": job_id,
-        "model": "tico-video",
+        "model": job.get("model") or "tico-video",
         "seconds": job.get("seconds"),
         "resolution": job.get("resolution"),
         "aspect": job.get("aspect"),
@@ -938,6 +980,7 @@ GATEWAY = (
         args=(
             Arg("audio", "--audio", action="store_const", const=True),
             Arg("audio", "--no-audio", action="store_const", const=False),
+            Arg("refs", "--ref", metavar="FILE"),
             Arg("first_frame", metavar="FILE"),
             Arg("last_frame", metavar="FILE"),
         ),

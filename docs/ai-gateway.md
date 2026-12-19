@@ -326,9 +326,16 @@ answers the saved paths, never the image bytes.
 
 ## Videos
 
-`tico gateway video PROMPT` starts a short video: 3 to 15 seconds (8 by default), 360p, 720p (the default), 1080p or 4k,
-16:9 or 9:16, with sound unless `--no-audio`. Optional `--first-frame` and `--last-frame` are PNG or JPEG files the video
-starts or ends on. `--shot NAME` names the shot (by default, the prompt's first words). It answers a job id at once. A video takes minutes, so the command does not wait: check it with
+`tico gateway video PROMPT` starts a short video, with two models chosen by `--model`:
+
+- **`medium` (default, Muse Video 2):** 4 to 30 seconds (8 by default), 720p, `16:9` (default), `9:16`, `1:1`, `4:3`,
+  `3:4` or `21:9`, with sound unless `--no-audio`. Pass up to 4 optional reference images with repeated `--ref FILE`
+  (PNG, JPEG or WebP, up to 2 MiB each) to guide look and subject.
+- **`high` (Gemini Omni 1.2 Flash):** 3 to 15 seconds (8 by default), `360p`, `720p` (default), `1080p` or `4k`,
+  `16:9` or `9:16`, with sound unless `--no-audio`. Pass optional `--first-frame` and `--last-frame` (PNG or JPEG, up to
+  2 MiB each) to anchor the start or end frame.
+
+`--shot NAME` names the shot (by default, the prompt's first words). It answers a job id at once. A video takes minutes, so the command does not wait: check it with
 `tico gateway video-status ID --out PATH.mp4`. While the job runs the answer says so and nothing is saved; once it is done
 the MP4 is saved to `PATH.mp4` (never overwritten) with a sidecar `PATH.mp4.json`, and the answer gives its seconds and cost.
 The Gateway keeps no video: save it when it is done, as the status command does. A video that fails costs nothing;
