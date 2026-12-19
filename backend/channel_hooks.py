@@ -254,6 +254,11 @@ class Mail(Protocol):
         """Set of mailbox ids `who` may read in their Inbox now (inbox_mail.allowed_ids)."""
         ...
 
+    def inbox_mail_own_senders(self, c: Any, who: Any) -> dict[str, str]:
+        """{address: "you" | "company"}: senders whose mail the Inbox hides for `who`, their own addresses and the
+        company's own shared or agent inboxes (inbox_mail.own_senders)."""
+        ...
+
     def inbox_mail_heard(self, mailbox: str) -> None:
         """The mailbox changed (new mail heard, or Tico organized it): the next Inbox reads it again."""
         ...

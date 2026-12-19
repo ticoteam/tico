@@ -15,6 +15,7 @@ rows (DEMO_PREF, backend/modules/demo/demo_sections/inbox.py), shaped as Gmail's
 import json
 import logging
 import re
+import sqlite3
 import threading
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
@@ -273,6 +274,47 @@ def sources(c, who, saved_modes=None):
                 "status": status,
             }
         )
+    return out
+
+
+OWN_SENDER_YOU = "you"
+OWN_SENDER_COMPANY = "company"
+
+
+def own_senders(c, who):
+    """{address: "you" | "company"}: the sender addresses whose mail the Inbox puts in Hidden for `who`.
+
+    - "you": the person's own addresses: their account email (their sign-in's and their `humans` row's), every
+      personal mailbox linked to them, and the Gmail account they connected (Connect Google).
+    - "company": a mailbox the company itself runs and connected to Tico (kind 'shared': a shared or agent inbox such as
+      legal@), never the address of a person on the team, so a teammate writing from their own work address stays.
+    Only the records: no domain match."""
+    if who.role not in ("owner", "human"):
+        return {}
+    me = H.actor_id(who.actor)
+    out = {}
+    try:
+        people = {
+            str(row["id"]): _key(row["email"])
+            for row in c.execute("SELECT id, email FROM humans WHERE email IS NOT NULL AND email<>''")
+        }
+        teammates = {email for pid, email in people.items() if pid != me}
+        for row in c.execute("SELECT address FROM mailboxes WHERE kind='shared'"):
+            if _key(row["address"]) not in teammates:
+                out[_key(row["address"])] = OWN_SENDER_COMPANY
+        mine = {people.get(me, ""), _key(getattr(who, "email", ""))}
+        mine |= {
+            _key(row["address"])
+            for row in c.execute("SELECT address FROM mailboxes WHERE kind='personal' AND person_id=?", (me,))
+        }
+        mine |= {
+            _key(row["mailbox"]) for row in c.execute("SELECT mailbox FROM google_connects WHERE person_id=?", (me,))
+        }
+    except sqlite3.OperationalError:
+        return {}  # a database without the tables yet
+    for address in mine:
+        if address and "@" in address:
+            out[address] = OWN_SENDER_YOU
     return out
 
 

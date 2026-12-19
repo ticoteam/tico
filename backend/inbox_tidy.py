@@ -3,6 +3,10 @@
 - An agent-raised thread (`_bot`: bots alone raised it, backend/inbox_threads.py `_raisers`) with no new message in its
   open subtree for AGENT_QUIET_DAYS is marked Done at its current version, the same reversible mark the person's Done
   and inbox.auto_clear write: its next message is a new version, so it comes back.
+- Mail from the person's own address (their account email, a personal mailbox of theirs, the Gmail account they
+  connected) or from a mailbox the company runs and connected (a shared or agent inbox) goes to Hidden, and Decide is
+  not asked about it (inbox_rank `own_sender`, backend/modules/channels/mail/inbox_mail.py `own_senders`). A teammate
+  writing from their own work address stays: the records decide, never the domain.
 - Mail with no new message for inbox_rank.MAIL_QUIET_DAYS goes to Hidden (inbox_rank.quiet_mail).
 - A thread whose newest message (in its open subtree) the person wrote goes to Hidden, as sent mail leaves an inbox, and
   Decide is not asked about it (inbox_rank `mine_last`, backend/inbox_threads.py `_mine_last`); the next message from
