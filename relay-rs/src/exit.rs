@@ -1654,45 +1654,98 @@ mod tests {
 
     /// The whole path over real sockets: the exit's link (its token checked by a stand-in Python), a grant, both
     /// tunnel ends, the exit's status, bytes both ways, and the usage with its byte count.
-    #[tokio::test]
-    async fn bytes_flow_between_the_two_computers_and_the_closed_tunnel_is_reported() {
-        use crate::{gateway, Hub};
-        use axum::{routing::post, Json, Router};
-        use std::sync::{Arc, Mutex};
-        use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Message as M};
+    type Ws = tokio_tungstenite::WebSocketStream<
+        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+    >;
 
+    /// Python's authorize endpoint on a loopback port, allowing an exit link that carries the laptop's token.
+    /// `before` runs first on each call. It answers with the server's URL.
+    async fn python_allowing_laptop(before: impl Fn() + Clone + Send + Sync + 'static) -> String {
+        use axum::{routing::post, Json, Router};
         let python = Router::new().route(
             "/_tico/screen/v1/authorize",
-            post(|Json(body): Json<Value>| async move {
-                if body["kind"] == "exit_link" && body["authorization"] == "Bearer laptop-token" {
-                    Ok(Json(json!({"allowed": true, "runner_id": "laptop"})))
-                } else {
-                    Err(StatusCode::FORBIDDEN)
+            post(move |Json(body): Json<Value>| {
+                before();
+                async move {
+                    if body["kind"] == "exit_link" && body["authorization"] == "Bearer laptop-token"
+                    {
+                        Ok(Json(json!({"allowed": true, "runner_id": "laptop"})))
+                    } else {
+                        Err(StatusCode::FORBIDDEN)
+                    }
                 }
             }),
         );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let python_url = format!("http://{}", listener.local_addr().unwrap());
+        let url = format!("http://{}", listener.local_addr().unwrap());
         tokio::spawn(async move { axum::serve(listener, python).await.unwrap() });
-        let app = App {
-            hub: Arc::new(Mutex::new(Hub::new())),
-            key: Arc::new("k".repeat(32)),
-            python: Arc::new(python_url),
-            http: crate::tls::http_builder().build().unwrap(),
-            proxy: crate::tls::http_builder().build().unwrap(),
-            trusted_proxies: Arc::new(gateway::trusted_proxies("127.0.0.1/32").unwrap()),
-            client_ip_header: gateway::ClientIpHeader::XForwardedFor,
-        };
-        app.hub.lock().unwrap().lease = Some(("test-lease".into(), Instant::now()));
+        url
+    }
+
+    /// An app whose backend is `python` and which trusts loopback as a proxy.
+    fn loopback_app(python: &str) -> App {
+        App {
+            trusted_proxies: std::sync::Arc::new(
+                crate::gateway::trusted_proxies("127.0.0.1/32").unwrap(),
+            ),
+            ..App::test(python)
+        }
+    }
+
+    /// The gateway's routes and `extra` on a loopback port. It answers with the server's `ws://` URL.
+    async fn serve_relay(app: &App, extra: axum::Router) -> String {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let relay = format!("ws://{}", listener.local_addr().unwrap());
+        let router = crate::gateway::routes(app.clone())
+            .merge(extra)
+            .into_make_service_with_connect_info::<std::net::SocketAddr>();
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        relay
+    }
+
+    /// The laptop's exit link of `kind`, opened on `relay`.
+    async fn connect(relay: &str, kind: &str) -> Ws {
+        use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+        let mut request = format!("{relay}/api/v2/runners/me/browser-exit/ws")
+            .into_client_request()
+            .unwrap();
+        request
+            .headers_mut()
+            .insert("authorization", "Bearer laptop-token".parse().unwrap());
+        request
+            .headers_mut()
+            .insert("x-tico-exit-kind", kind.parse().unwrap());
+        tokio_tungstenite::connect_async(request).await.unwrap().0
+    }
+
+    /// The code of the close frame that ends `ws`, past its hello.
+    async fn next_close(mut ws: Ws) -> u16 {
+        use tokio_tungstenite::tungstenite::Message as M;
+        loop {
+            match tokio::time::timeout(Duration::from_secs(2), ws.next())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap()
+            {
+                M::Text(_) => continue, // hello frame
+                M::Close(Some(frame)) => break u16::from(frame.code),
+                other => panic!("expected close frame, got {other:?}"),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn bytes_flow_between_the_two_computers_and_the_closed_tunnel_is_reported() {
+        use axum::{routing::post, Router};
+        use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Message as M};
+
+        let app = loopback_app(&python_allowing_laptop(|| {}).await);
+        app.hub.lock().unwrap().lease = Some(("test-lease".into(), Instant::now()));
         let control = Router::new()
             .route("/control/v1/command", post(crate::command))
             .with_state(app.clone());
-        let router = gateway::routes(app.clone())
-            .merge(control)
-            .into_make_service_with_connect_info::<std::net::SocketAddr>();
-        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let relay = serve_relay(&app, control).await;
 
         let link_url = format!("{relay}/api/v2/runners/me/browser-exit/ws");
         assert!(tokio_tungstenite::connect_async(link_url.clone())
@@ -2078,77 +2131,17 @@ mod tests {
 
     #[tokio::test]
     async fn exit_link_rejects_after_auth_when_lease_lost_stopping_or_sharing_revoked() {
-        use crate::{gateway, Hub};
-        use axum::{routing::post, Json, Router};
-        use std::sync::{Arc, Mutex};
-        use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Message as M};
-
         // Python's authorize endpoint always says "allowed" to simulate the TOCTOU window where
         // lease loss, relay stop, or sharing revocation lands after Python authorized the link.
-        let python = Router::new().route(
-            "/_tico/screen/v1/authorize",
-            post(|Json(body): Json<Value>| async move {
-                if body["kind"] == "exit_link" && body["authorization"] == "Bearer laptop-token" {
-                    Ok(Json(json!({"allowed": true, "runner_id": "laptop"})))
-                } else {
-                    Err(StatusCode::FORBIDDEN)
-                }
-            }),
-        );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let python_url = format!("http://{}", listener.local_addr().unwrap());
-        tokio::spawn(async move { axum::serve(listener, python).await.unwrap() });
-
-        let app = App {
-            hub: Arc::new(Mutex::new(Hub::new())),
-            key: Arc::new("k".repeat(32)),
-            python: Arc::new(python_url),
-            http: crate::tls::http_builder().build().unwrap(),
-            proxy: crate::tls::http_builder().build().unwrap(),
-            trusted_proxies: Arc::new(gateway::trusted_proxies("127.0.0.1/32").unwrap()),
-            client_ip_header: gateway::ClientIpHeader::XForwardedFor,
-        };
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let relay = format!("ws://{}", listener.local_addr().unwrap());
-        let router = gateway::routes(app.clone())
-            .into_make_service_with_connect_info::<std::net::SocketAddr>();
-        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-
-        let connect = |kind: &str| {
-            let mut request = format!("{relay}/api/v2/runners/me/browser-exit/ws")
-                .into_client_request()
-                .unwrap();
-            request
-                .headers_mut()
-                .insert("authorization", "Bearer laptop-token".parse().unwrap());
-            request
-                .headers_mut()
-                .insert("x-tico-exit-kind", kind.parse().unwrap());
-            tokio_tungstenite::connect_async(request)
-        };
-        let next_close = |mut ws: tokio_tungstenite::WebSocketStream<
-            tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
-        >| async move {
-            loop {
-                match tokio::time::timeout(Duration::from_secs(2), ws.next())
-                    .await
-                    .unwrap()
-                    .unwrap()
-                    .unwrap()
-                {
-                    M::Text(_) => continue, // hello frame
-                    M::Close(Some(frame)) => break u16::from(frame.code),
-                    other => panic!("expected close frame, got {other:?}"),
-                }
-            }
-        };
+        let app = loopback_app(&python_allowing_laptop(|| {}).await);
+        let relay = serve_relay(&app, axum::Router::new()).await;
 
         // 1. No active lease: both browser and model links close with 1012 and are not inserted.
-        let (ws, _) = connect("browser").await.unwrap();
+        let ws = connect(&relay, "browser").await;
         assert_eq!(next_close(ws).await, 1012u16);
         assert!(!app.hub.lock().unwrap().exits.links.contains_key("laptop"));
 
-        let (ws, _) = connect("model").await.unwrap();
+        let ws = connect(&relay, "model").await;
         assert_eq!(next_close(ws).await, 1012u16);
         assert!(!app
             .hub
@@ -2164,7 +2157,7 @@ mod tests {
             hub.lease = Some(("lease-1".into(), Instant::now()));
             hub.stopping = true;
         }
-        let (ws, _) = connect("browser").await.unwrap();
+        let ws = connect(&relay, "browser").await;
         assert_eq!(next_close(ws).await, 1012u16);
         assert!(!app.hub.lock().unwrap().exits.links.contains_key("laptop"));
 
@@ -2176,12 +2169,12 @@ mod tests {
             off.sharing = false;
             hub.exits.set_policy("laptop", off).unwrap();
         }
-        let (ws, _) = connect("browser").await.unwrap();
+        let ws = connect(&relay, "browser").await;
         assert_eq!(next_close(ws).await, 4403u16);
         assert!(!app.hub.lock().unwrap().exits.links.contains_key("laptop"));
 
         // 4. Model links are independent of browser sharing policy and are admitted while lease is active.
-        let (_ws, _) = connect("model").await.unwrap();
+        let _ws = connect(&relay, "model").await;
         tokio::time::timeout(Duration::from_secs(2), async {
             while !app
                 .hub
@@ -2204,85 +2197,31 @@ mod tests {
     /// current word, and a later `sharing: false` push closes the link.
     #[tokio::test]
     async fn exit_link_is_bound_to_its_authorizing_lease_and_refused_while_shutting_down() {
-        use crate::{gateway, Hub, LEASE};
-        use axum::{extract::State as S, routing::post, Json, Router};
+        use crate::{Hub, LEASE};
         use std::sync::atomic::{AtomicBool, Ordering};
         use std::sync::{Arc, Mutex};
-        use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Message as M};
 
         let hub = Arc::new(Mutex::new(Hub::new()));
         // While `replace` is set, Python starts a new lease (as `start` does) before it answers the authorize call.
         let replace = Arc::new(AtomicBool::new(false));
-        let python = Router::new()
-            .route(
-                "/_tico/screen/v1/authorize",
-                post(
-                    |S((hub, replace)): S<(Arc<Mutex<Hub>>, Arc<AtomicBool>)>,
-                     Json(body): Json<Value>| async move {
-                        if replace.load(Ordering::SeqCst) {
-                            let mut hub = hub.lock().unwrap();
-                            hub.close_all(Close::new(1012, "server restarted"));
-                            hub.exits.restart(Close::new(1012, "server restarted"));
-                            hub.lease = Some((crate::id(), Instant::now()));
-                        }
-                        if body["kind"] == "exit_link"
-                            && body["authorization"] == "Bearer laptop-token"
-                        {
-                            Ok(Json(json!({"allowed": true, "runner_id": "laptop"})))
-                        } else {
-                            Err(StatusCode::FORBIDDEN)
-                        }
-                    },
-                ),
-            )
-            .with_state((hub.clone(), replace.clone()));
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let python_url = format!("http://{}", listener.local_addr().unwrap());
-        tokio::spawn(async move { axum::serve(listener, python).await.unwrap() });
-
-        let app = App {
-            hub: hub.clone(),
-            key: Arc::new("k".repeat(32)),
-            python: Arc::new(python_url),
-            http: crate::tls::http_builder().build().unwrap(),
-            proxy: crate::tls::http_builder().build().unwrap(),
-            trusted_proxies: Arc::new(gateway::trusted_proxies("127.0.0.1/32").unwrap()),
-            client_ip_header: gateway::ClientIpHeader::XForwardedFor,
-        };
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let relay = format!("ws://{}", listener.local_addr().unwrap());
-        let router = gateway::routes(app.clone())
-            .into_make_service_with_connect_info::<std::net::SocketAddr>();
-        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-
-        let connect = |kind: &str| {
-            let mut request = format!("{relay}/api/v2/runners/me/browser-exit/ws")
-                .into_client_request()
-                .unwrap();
-            request
-                .headers_mut()
-                .insert("authorization", "Bearer laptop-token".parse().unwrap());
-            request
-                .headers_mut()
-                .insert("x-tico-exit-kind", kind.parse().unwrap());
-            tokio_tungstenite::connect_async(request)
-        };
-        let next_close = |mut ws: tokio_tungstenite::WebSocketStream<
-            tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
-        >| async move {
-            loop {
-                match tokio::time::timeout(Duration::from_secs(2), ws.next())
-                    .await
-                    .unwrap()
-                    .unwrap()
-                    .unwrap()
-                {
-                    M::Text(_) => continue, // hello frame
-                    M::Close(Some(frame)) => break u16::from(frame.code),
-                    other => panic!("expected close frame, got {other:?}"),
+        let python = python_allowing_laptop({
+            let (hub, replace) = (hub.clone(), replace.clone());
+            move || {
+                if replace.load(Ordering::SeqCst) {
+                    let mut hub = hub.lock().unwrap();
+                    hub.close_all(Close::new(1012, "server restarted"));
+                    hub.exits.restart(Close::new(1012, "server restarted"));
+                    hub.lease = Some((crate::id(), Instant::now()));
                 }
             }
+        })
+        .await;
+        let app = App {
+            hub: hub.clone(),
+            ..loopback_app(&python)
         };
+        let relay = serve_relay(&app, axum::Router::new()).await;
+
         let linked = |model: bool| {
             let hub = hub.lock().unwrap();
             if model {
@@ -2307,20 +2246,20 @@ mod tests {
             Instant::now().checked_sub(LEASE * 2).unwrap(),
         ));
         for kind in ["browser", "model"] {
-            let (ws, _) = connect(kind).await.unwrap();
+            let ws = connect(&relay, kind).await;
             assert_eq!(next_close(ws).await, 1012u16, "{kind}");
             assert!(!linked(kind == "model"), "{kind}");
         }
 
         // 2. A live lease with no policy cached for the exit (a cold cache): the browser link is admitted.
         hub.lock().unwrap().lease = Some(("lease-1".into(), Instant::now()));
-        let (_browser, _) = connect("browser").await.unwrap();
+        let _browser = connect(&relay, "browser").await;
         admitted(false).await;
 
         // 3. Python starts a new lease while it authorizes: the answer belongs to the old one, so both kinds close.
         replace.store(true, Ordering::SeqCst);
         for kind in ["browser", "model"] {
-            let (ws, _) = connect(kind).await.unwrap();
+            let ws = connect(&relay, kind).await;
             assert_eq!(next_close(ws).await, 1012u16, "{kind}");
             assert!(!linked(kind == "model"), "{kind}");
         }
@@ -2334,7 +2273,7 @@ mod tests {
             hub.lease = Some(("lease-2".into(), Instant::now()));
         }
         for kind in ["browser", "model"] {
-            let (ws, _) = connect(kind).await.unwrap();
+            let ws = connect(&relay, kind).await;
             assert_eq!(next_close(ws).await, 1012u16, "{kind}");
             assert!(!linked(kind == "model"), "{kind}");
         }

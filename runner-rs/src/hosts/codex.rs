@@ -3445,9 +3445,7 @@ pub(crate) mod tests {
 
     #[test]
     fn the_operators_servers_are_stubbed_and_the_environment_trimmed() {
-        let dir =
-            std::env::temp_dir().join(format!("codex-home-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testkit::TempDir::at("codex-home");
         std::fs::write(dir.join("config.toml"), "[mcp_servers.local]\ncommand = \"npx\"\n[mcp_servers.remote]\nurl = \"https://acme.example/mcp\"\n").unwrap();
         let cfg = mcp_disable_config(Some(dir.to_str().unwrap()));
         assert_eq!(
@@ -3467,7 +3465,6 @@ pub(crate) mod tests {
             Value::Object(env_for_config(&env)),
             json!({"ACME_KEY": "v", "TICO_API_KEY": "x".repeat(32_768)})
         );
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -3740,10 +3737,8 @@ for line in sys.stdin:
     /// stopping the attempt partway (Nov 12: `turn/steer: no active turn to steer` left a review waiting on a person).
     #[tokio::test]
     async fn a_steer_into_a_turn_that_just_ended_is_refused_not_failed() {
-        let dir =
-            std::env::temp_dir().join(format!("codex-steer-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&dir).unwrap();
-        crate::util::write_script(&dir.join("codex"), FAKE_APP_SERVER);
+        let dir = crate::testkit::TempDir::at("codex-steer");
+        crate::testkit::write_script(&dir.join("codex"), FAKE_APP_SERVER);
         let path = format!(
             "{}:{}",
             dir.display(),
@@ -3784,16 +3779,13 @@ for line in sys.stdin:
             Err(HostError::Failed(_))
         ));
         assert!(steer("").await.is_ok());
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[tokio::test]
     async fn the_app_server_gets_the_turns_skill_root_once_and_a_refusal_still_runs_the_turn() {
-        let dir =
-            std::env::temp_dir().join(format!("codex-roots-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testkit::TempDir::at("codex-roots");
         let program = dir.join("codex");
-        crate::util::write_script(&program, FAKE_APP_SERVER);
+        crate::testkit::write_script(&program, FAKE_APP_SERVER);
         let path = format!(
             "{}:{}",
             dir.display(),
@@ -3866,15 +3858,12 @@ for line in sys.stdin:
             methods,
             ["initialize", "skills/extraRoots/set", "thread/start"]
         );
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// A fake app server in a folder of its own, its requests recorded in `calls.jsonl` there, with `extra` set.
     fn fake_host(name: &str, extra: &[(&str, &str)]) -> (CodexHost, std::path::PathBuf) {
-        let dir =
-            std::env::temp_dir().join(format!("codex-{name}-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&dir).unwrap();
-        crate::util::write_script(&dir.join("codex"), FAKE_APP_SERVER);
+        let dir = crate::testkit::temp(&format!("codex-{name}"));
+        crate::testkit::write_script(&dir.join("codex"), FAKE_APP_SERVER);
         let path = format!(
             "{}:{}",
             dir.display(),
@@ -4064,10 +4053,8 @@ for line in sys.stdin:
     /// rejects the access prompts of connector apps and the browser plugin before the runner sees them. The policy goes on thread/start, thread/resume and every turn/start, which overrides the thread's.
     #[tokio::test]
     async fn threads_and_turns_ask_only_mcp_elicitations() {
-        let dir =
-            std::env::temp_dir().join(format!("codex-policy-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&dir).unwrap();
-        crate::util::write_script(&dir.join("codex"), FAKE_APP_SERVER);
+        let dir = crate::testkit::TempDir::at("codex-policy");
+        crate::testkit::write_script(&dir.join("codex"), FAKE_APP_SERVER);
         let env: Env = [
             (
                 "PATH".to_string(),
@@ -4120,7 +4107,6 @@ for line in sys.stdin:
                 json!("user")
             ))
         );
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// An MCP elicitation is answered as T3 Code answers it in full access: a form takes its approve-once option and
@@ -4223,10 +4209,8 @@ for line in sys.stdin:
     /// The answer goes back on the request's own id, as a result or an error.
     #[tokio::test]
     async fn a_server_request_is_answered_on_its_own_id() {
-        let dir =
-            std::env::temp_dir().join(format!("codex-asks-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&dir).unwrap();
-        crate::util::write_script(&dir.join("codex"), FAKE_APP_SERVER);
+        let dir = crate::testkit::TempDir::at("codex-asks");
+        crate::testkit::write_script(&dir.join("codex"), FAKE_APP_SERVER);
         let answers = dir.join("answers.jsonl");
         let env: Env = [
             (
@@ -4276,7 +4260,6 @@ for line in sys.stdin:
                 json!({"jsonrpc": "2.0", "id": "s2", "result": {"action": "accept", "content": {"choice": "accept"}}}),
             ]
         );
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// A plan turn that outlives its access token keeps running: when Codex is refused (a 401) and asks for a new
@@ -4284,10 +4267,8 @@ for line in sys.stdin:
     /// where it used to get "method not found" and the turn failed.
     #[tokio::test]
     async fn a_plan_turn_refused_its_token_gets_the_plans_newer_one() {
-        let dir =
-            std::env::temp_dir().join(format!("codex-renew-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&dir).unwrap();
-        crate::util::write_script(&dir.join("codex"), FAKE_APP_SERVER);
+        let dir = crate::testkit::TempDir::at("codex-renew");
+        crate::testkit::write_script(&dir.join("codex"), FAKE_APP_SERVER);
         let (answers, log) = (dir.join("answers.jsonl"), dir.join("calls.jsonl"));
         let env: Env = [
             (
@@ -4373,7 +4354,6 @@ for line in sys.stdin:
             !crate::codex_plans::rewrite(&plan, 10, &next.to_string()),
             "the plan is let go with its host"
         );
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[tokio::test]
@@ -4705,9 +4685,8 @@ for line in sys.stdin:
 
     /// A folder with `FAKE_KEPT` as `codex`, and the environment that runs it.
     pub(crate) fn kept_rig(name: &str) -> (PathBuf, Env) {
-        let dir = std::env::temp_dir().join(format!("{name}-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&dir).unwrap();
-        crate::util::write_script(&dir.join("codex"), FAKE_KEPT);
+        let dir = crate::testkit::temp(&format!("{name}"));
+        crate::testkit::write_script(&dir.join("codex"), FAKE_KEPT);
         let env: Env = [
             (
                 "PATH".to_string(),
@@ -5830,12 +5809,8 @@ for line in sys.stdin:
     #[tokio::test]
     async fn compact_fails_immediately_on_exit_cleans_on_drop_and_stop_blanks_lease_token() {
         // 1. App-server exits mid-compaction: compact() fails immediately (never waits COMPACT_TIMEOUT).
-        let dir = std::env::temp_dir().join(format!(
-            "codex-compact-exit-{}",
-            uuid::Uuid::new_v4().simple()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        crate::util::write_script(
+        let dir = crate::testkit::temp("codex-compact-exit");
+        crate::testkit::write_script(
             &dir.join("codex"),
             r#"#!/usr/bin/env python3
 import json, os, signal, sys, time

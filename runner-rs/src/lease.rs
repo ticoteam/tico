@@ -86,23 +86,10 @@ async fn renew_loop(client: Client, aid: String, flags: Arc<Flags>, every: Durat
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::AtomicBool;
     use std::sync::Mutex;
-    use tokio::sync::Notify;
 
     fn flags() -> Arc<Flags> {
-        Arc::new(Flags {
-            lost: AtomicBool::new(false),
-            stopped: AtomicBool::new(false),
-            stop_reason: Mutex::new(None),
-            done: AtomicBool::new(false),
-            harness_allocated: Arc::new(AtomicBool::new(false)),
-            start_acknowledged: AtomicBool::new(false),
-            granted: Mutex::new(None),
-            done_notify: Notify::new(),
-            deadline: Mutex::new(Instant::now()),
-            tool_ran: std::sync::atomic::AtomicBool::new(false),
-        })
+        Arc::new(Flags::due(Instant::now()))
     }
 
     /// The hub, served from a thread of its own so blocking the runner's workers cannot stall it.

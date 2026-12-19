@@ -893,8 +893,7 @@ mod tests {
     use serde_json::json;
 
     fn checkout() -> PathBuf {
-        let dir =
-            std::env::temp_dir().join(format!("tico-files-{}", uuid::Uuid::new_v4().simple()));
+        let dir = crate::testkit::temp("tico-files");
         std::fs::create_dir_all(dir.join("reports/deep")).unwrap();
         std::fs::create_dir_all(dir.join("artifacts")).unwrap();
         dir
@@ -1088,48 +1087,8 @@ mod tests {
         .await
     }
 
-    async fn hub_with(
-        replies: Vec<(u16, String)>,
-    ) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}", listener.local_addr().unwrap());
-        let seen = std::sync::Arc::new(std::sync::Mutex::new(vec![]));
-        let log_ = seen.clone();
-        tokio::spawn(async move {
-            for (status, body) in replies {
-                let Ok((mut sock, _)) = listener.accept().await else {
-                    return;
-                };
-                let mut got = vec![];
-                let mut buf = vec![0u8; 65536];
-                loop {
-                    let n = sock.read(&mut buf).await.unwrap_or(0);
-                    got.extend_from_slice(&buf[..n]);
-                    let text = String::from_utf8_lossy(&got).to_string();
-                    let done = text.find("\r\n\r\n").is_some_and(|h| {
-                        let length = text[..h]
-                            .lines()
-                            .find_map(|l| {
-                                l.to_ascii_lowercase()
-                                    .strip_prefix("content-length:")
-                                    .map(|v| v.trim().parse::<usize>().unwrap_or(0))
-                            })
-                            .unwrap_or(0);
-                        got.len() >= h + 4 + length
-                    });
-                    if n == 0 || done {
-                        break;
-                    }
-                }
-                log_.lock()
-                    .unwrap()
-                    .push(String::from_utf8_lossy(&got).to_string());
-                let reply = format!("HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
-                let _ = sock.write_all(reply.as_bytes()).await;
-            }
-        });
-        (url, seen)
+    async fn hub_with(replies: Vec<(u16, String)>) -> (String, crate::testkit::Seen) {
+        crate::testkit::serve_replies(replies).await
     }
 
     #[tokio::test]

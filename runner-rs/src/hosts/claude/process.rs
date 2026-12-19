@@ -254,10 +254,9 @@ mod tests {
     #[tokio::test]
     async fn a_restart_opens_a_new_session_that_takes_the_recap_first_and_a_stopped_process_is_not_alive(
     ) {
-        let dir = std::env::temp_dir().join(format!("claude-process-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testkit::temp("claude-process");
         let path = dir.join("claude");
-        crate::util::write_script(
+        crate::testkit::write_script(
             &path,
             r#"#!/bin/sh
 case "$1" in --version) echo '2.1.296 (Claude Code)'; exit 0;; esac

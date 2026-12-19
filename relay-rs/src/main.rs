@@ -186,6 +186,21 @@ struct App {
     trusted_proxies: Arc<Vec<gateway::Network>>,
     client_ip_header: gateway::ClientIpHeader,
 }
+#[cfg(test)]
+impl App {
+    /// An app for tests: a fresh hub, the test key, `python` as the backend, and no trusted proxies.
+    fn test(python: &str) -> App {
+        App {
+            hub: Arc::new(Mutex::new(Hub::new())),
+            key: Arc::new("k".repeat(32)),
+            python: Arc::new(python.into()),
+            http: tls::http_builder().build().unwrap(),
+            proxy: tls::http_builder().build().unwrap(),
+            trusted_proxies: Arc::new(Vec::new()),
+            client_ip_header: gateway::ClientIpHeader::XForwardedFor,
+        }
+    }
+}
 impl App {
     fn authorized(&self, headers: &HeaderMap) -> bool {
         let wanted = format!("Bearer {}", self.key);
@@ -978,15 +993,7 @@ mod tests {
 
     #[tokio::test]
     async fn model_exit_generations_retry_is_idempotent_across_key_orders() {
-        let app = App {
-            hub: Arc::new(Mutex::new(Hub::new())),
-            key: Arc::new("k".repeat(32)),
-            python: Arc::new("http://127.0.0.1:1".into()),
-            http: tls::http_builder().build().unwrap(),
-            proxy: tls::http_builder().build().unwrap(),
-            trusted_proxies: Arc::new(Vec::new()),
-            client_ip_header: gateway::ClientIpHeader::XForwardedFor,
-        };
+        let app = App::test("http://127.0.0.1:1");
         app.hub.lock().unwrap().lease = Some(("lease-1".into(), Instant::now()));
         let mut headers = HeaderMap::new();
         headers.insert(
@@ -1045,15 +1052,7 @@ mod tests {
 
     #[tokio::test]
     async fn unauthenticated_control_requests_are_rejected_before_json_parsing() {
-        let app = App {
-            hub: Arc::new(Mutex::new(Hub::new())),
-            key: Arc::new("k".repeat(32)),
-            python: Arc::new("http://127.0.0.1:1".into()),
-            http: tls::http_builder().build().unwrap(),
-            proxy: tls::http_builder().build().unwrap(),
-            trusted_proxies: Arc::new(Vec::new()),
-            client_ip_header: gateway::ClientIpHeader::XForwardedFor,
-        };
+        let app = App::test("http://127.0.0.1:1");
         let routes = Router::new()
             .route("/control/v1/start", post(start))
             .route("/control/v1/command", post(command))

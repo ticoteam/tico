@@ -1402,8 +1402,7 @@ mod tests {
 
     #[test]
     fn a_50_mb_file_is_scanned_and_rewritten_across_chunk_boundaries() {
-        let root = std::env::temp_dir().join(format!("tico-large-scrub-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir(&root).unwrap();
+        let root = crate::testkit::TempDir::at("tico-large-scrub");
         let name = Path::new("large.txt");
         let mut file = std::fs::File::create(root.join(name)).unwrap();
         let secret = "fake-testing-secret-value";
@@ -1433,7 +1432,6 @@ mod tests {
             redactor.scrub_file(&root, name),
             Scrubbed::LeftOut
         ));
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -1447,9 +1445,7 @@ mod tests {
         assert_eq!(names, ["new.txt", "a b.txt", "漢字2.txt"]);
         assert!(changed_paths(b"R").is_empty() && changed_paths("漢".as_bytes()).is_empty());
 
-        let root =
-            std::env::temp_dir().join(format!("tico-scrub-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&root).unwrap();
+        let root = crate::testkit::TempDir::at("tico-scrub");
         let sh = |cmd: &str| {
             assert!(Command::new("sh")
                 .arg("-c")
@@ -1482,7 +1478,6 @@ mod tests {
             written.ends_with(b"key=\xe2\x80\xa2\xe2\x80\xa2\xe2\x80\xa2\xe2\x80\xa2 \xff\n"),
             "non-UTF-8 bytes kept, secret masked"
         );
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -1566,9 +1561,7 @@ mod tests {
                 r.file_outcome(data)
             );
         }
-        let root =
-            std::env::temp_dir().join(format!("tico-scrub-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&root).unwrap();
+        let root = crate::testkit::TempDir::at("tico-scrub");
         assert!(Command::new("sh")
             .arg("-c")
             .arg("git init -q && git -c user.name=t -c user.email=t@t commit -q --allow-empty -m init")
@@ -1599,7 +1592,6 @@ mod tests {
             be,
             "left as it was"
         );
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// A non-ASCII secret in UTF-16 is not valid UTF-8: bytes are masked before anything decodes them.

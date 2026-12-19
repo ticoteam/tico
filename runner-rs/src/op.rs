@@ -103,11 +103,10 @@ mod tests {
 
     #[tokio::test]
     async fn references_resolve_once_each_and_a_failure_is_an_empty_value() {
-        let dir = std::env::temp_dir().join(format!("tico-op-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testkit::TempDir::at("tico-op");
         let fake = dir.join("op");
         let calls = dir.join("calls");
-        crate::util::write_script(
+        crate::testkit::write_script(
             &fake,
             &format!(
                 "#!/bin/sh\necho \"$3 $OP_SERVICE_ACCOUNT_TOKEN\" >> '{}'\ncase \"$3\" in\n  op://v/good/password) printf 'resolved-secret' ;;\n  *) echo \"[ERROR] item not found\" >&2; exit 1 ;;\nesac\n",
@@ -164,6 +163,5 @@ mod tests {
         .collect();
         let report = resolve_with(&mut absent, "/nonexistent/op").await;
         assert!(report["A"].contains("not installed"));
-        std::fs::remove_dir_all(dir).ok();
     }
 }

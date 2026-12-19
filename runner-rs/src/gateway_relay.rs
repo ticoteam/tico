@@ -802,32 +802,9 @@ mod tests {
         let seen = Arc::new(Mutex::new(vec![]));
         let kept = seen.clone();
         tokio::spawn(async move {
-            loop {
-                let Ok((mut socket, _)) = listener.accept().await else {
-                    return;
-                };
-                let mut buf = vec![0u8; 1 << 20];
-                let mut got = 0;
-                loop {
-                    let n = socket.read(&mut buf[got..]).await.unwrap_or(0);
-                    got += n;
-                    let text = String::from_utf8_lossy(&buf[..got]).to_string();
-                    let complete = text.find("\r\n\r\n").is_some_and(|i| {
-                        let len = text[..i]
-                            .lines()
-                            .find_map(|l| {
-                                l.to_ascii_lowercase()
-                                    .strip_prefix("content-length:")
-                                    .map(|v| v.trim().parse::<usize>().unwrap_or(0))
-                            })
-                            .unwrap_or(0);
-                        got >= i + 4 + len
-                    });
-                    if n == 0 || complete {
-                        break;
-                    }
-                }
-                let request = String::from_utf8_lossy(&buf[..got]).to_string();
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let request = crate::testkit::read_request(&mut socket).await;
+                let request = request.map(|r| r.raw()).unwrap_or_default();
                 let reply = reply_to(&request);
                 kept.lock().unwrap().push(request);
                 let _ = socket.write_all(&reply).await;
@@ -1013,7 +990,7 @@ mod tests {
             {"id": "gateway-url", "env": URL_ENV, "kind": "text", "value": gateway},
             {"id": "gateway-bot", "env": BOT_ENV, "kind": "text", "value": "gb_00112233aabbccdd"}]})
         .to_string();
-        let (hub, asked) = upstream(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{answer}", answer.len()).into_bytes()).await;
+        let (hub, asked) = upstream(crate::testkit::response(200, &answer).into_bytes()).await;
         let hub = hub.trim_end_matches("/v1/gateway").to_string();
         let client = Client::new(&hub, "runner-token", 5, 0).unwrap();
         let (mut env, mut vault) = (Env::new(), Vault::default());
@@ -1211,7 +1188,7 @@ mod tests {
     #[tokio::test]
     async fn a_tico_model_turn_without_a_gateway_key_fails_as_not_isolated() {
         let answer = r#"{"credentials": []}"#;
-        let (hub, asked) = upstream(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{answer}", answer.len()).into_bytes()).await;
+        let (hub, asked) = upstream(crate::testkit::response(200, &answer).into_bytes()).await;
         let client =
             Client::new(hub.trim_end_matches("/v1/gateway"), "runner-token", 5, 0).unwrap();
         let (mut env, mut vault) = (Env::new(), Vault::default());
@@ -1237,7 +1214,7 @@ mod tests {
             {"id": "gateway-key", "env": KEY_ENV, "kind": "api_key", "value": KEY},
             {"id": "gateway-url", "env": URL_ENV, "kind": "text", "value": gateway}]})
         .to_string();
-        let (hub, asked) = upstream(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{answer}", answer.len()).into_bytes()).await;
+        let (hub, asked) = upstream(crate::testkit::response(200, &answer).into_bytes()).await;
         (
             Client::new(hub.trim_end_matches("/v1/gateway"), "runner-token", 5, 0).unwrap(),
             asked,
@@ -1487,11 +1464,7 @@ mod tests {
                 "candidate image lacks reserved user {uid}"
             );
         }
-        let root = std::env::temp_dir().join(format!(
-            "tico-turn-fixture-{}",
-            uuid::Uuid::new_v4().simple()
-        ));
-        std::fs::create_dir(&root).unwrap();
+        let root = crate::testkit::temp("tico-turn-fixture");
         std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o755)).unwrap();
         std::env::set_var("HOME", &root);
         std::env::set_var(crate::isolation::UID_ENV, "10003");

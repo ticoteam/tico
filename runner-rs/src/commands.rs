@@ -244,69 +244,28 @@ mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
     use std::sync::{Arc, Mutex};
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     /// A hub answering each `/api/v2/<path>` from `routes` (404 otherwise), recording each request line and body.
     async fn hub(routes: Vec<(&'static str, Value)>) -> (String, Arc<Mutex<Vec<String>>>) {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}", listener.local_addr().unwrap());
         let seen = Arc::new(Mutex::new(vec![]));
         let log = seen.clone();
-        tokio::spawn(async move {
-            while let Ok((mut sock, _)) = listener.accept().await {
-                let mut got = vec![];
-                let mut buf = vec![0u8; 65536];
-                loop {
-                    let n = sock.read(&mut buf).await.unwrap_or(0);
-                    got.extend_from_slice(&buf[..n]);
-                    let text = String::from_utf8_lossy(&got).to_string();
-                    let done = text.find("\r\n\r\n").is_some_and(|h| {
-                        let length = text[..h]
-                            .lines()
-                            .find_map(|l| {
-                                l.to_ascii_lowercase()
-                                    .strip_prefix("content-length:")
-                                    .map(|v| v.trim().parse::<usize>().unwrap_or(0))
-                            })
-                            .unwrap_or(0);
-                        got.len() >= h + 4 + length
-                    });
-                    if n == 0 || done {
-                        break;
-                    }
-                }
-                let text = String::from_utf8_lossy(&got).to_string();
-                let path = text
-                    .split_whitespace()
-                    .nth(1)
-                    .unwrap_or("")
-                    .trim_start_matches("/api/v2/")
-                    .split('?')
-                    .next()
-                    .unwrap_or("")
-                    .to_string();
-                log.lock().unwrap().push(
-                    format!("{} {}", text.split_whitespace().next().unwrap_or(""), path)
-                        + " "
-                        + text.split("\r\n\r\n").nth(1).unwrap_or(""),
-                );
-                let (status, body) = routes
-                    .iter()
-                    .find(|(p, _)| *p == path)
-                    .map(|(_, b)| (200, b.to_string()))
-                    .unwrap_or((404, "{}".into()));
-                let reply = format!("HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
-                let _ = sock.write_all(reply.as_bytes()).await;
-            }
-        });
+        let (url, _) = crate::testkit::serve(move |r| {
+            let path = r.path().trim_start_matches("/api/v2/").to_string();
+            log.lock()
+                .unwrap()
+                .push(format!("{} {path} {}", r.method(), r.text()));
+            routes
+                .iter()
+                .find(|(p, _)| *p == path)
+                .map(|(_, b)| (200, b.to_string()))
+                .unwrap_or((404, "{}".into()))
+        })
+        .await;
         (url, seen)
     }
 
     fn scratch() -> PathBuf {
-        let dir =
-            std::env::temp_dir().join(format!("tico-commands-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
+        crate::testkit::temp("tico-commands")
     }
 
     #[tokio::test]

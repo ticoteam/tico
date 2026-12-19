@@ -99,9 +99,7 @@ mod tests {
     use super::*;
 
     fn temp() -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!("bot-files-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
+        crate::testkit::temp("bot-files")
     }
 
     /// A write replaces a link that appears at the leaf; it never writes through it, and a read of a link is None.

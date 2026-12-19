@@ -102,9 +102,7 @@ mod tests {
     #[tokio::test]
     async fn special_files_and_oversized_files_are_refused_before_reading_or_truncating() {
         if !in_child("regular_file::tests::special_files_and_oversized_files_are_refused_before_reading_or_truncating").await { return; }
-        let root =
-            std::env::temp_dir().join(format!("tico-regular-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir(&root).unwrap();
+        let root = crate::testkit::TempDir::at("tico-regular");
         let path = root.join("file");
         fifo(&path);
         // An open writer with no data catches blocking reads as well as blocking opens.
@@ -137,6 +135,5 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
         write(&path, b"accepted", SMALL, true).unwrap();
         assert_eq!(read(&path, SMALL).unwrap(), b"accepted");
-        std::fs::remove_dir_all(root).unwrap();
     }
 }

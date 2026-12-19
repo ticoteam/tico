@@ -734,11 +734,7 @@ mod tests {
             );
             assert!(std::env::var_os("TICO_TEST_DISPOSABLE").is_some());
             assert_eq!(identity(), Some((10003, 10002)));
-            let path = std::env::temp_dir().join(format!(
-                "tico-adopt-contract-{}",
-                uuid::Uuid::new_v4().simple()
-            ));
-            std::fs::create_dir(&path).unwrap();
+            let path = crate::testkit::temp("tico-adopt-contract");
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
             Self(path)
         }
