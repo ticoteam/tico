@@ -9,6 +9,8 @@ import base64
 import json
 from datetime import datetime, timedelta, timezone
 
+import pytest
+
 from backend import hubdb as H
 from backend import inbox as I
 from backend import thread_rail
@@ -87,6 +89,30 @@ def test_a_held_write_is_one_item_in_tasks_and_a_task_threads_mention_is_in_thre
     [mention] = [i for i in listed if i["item_ref"] == "thread:" + task["conversation_id"]]
     assert mention["lane"] == "threads" and mention["mention"] is True
     assert inbox(api, "ana-test", lane="threads")["counts"]["lanes"] == {"tasks": 0, "threads": 1, "mail": 0}
+
+
+def test_a_quick_read_lists_tasks_at_once_without_the_threads_walk_or_decide(api, monkeypatch):
+    """The quick first read is drawn while the full read runs: the Tasks lane with the answers Decide already gave,
+    no Threads lane (its walk is most of a read's time), nothing asked, no next page."""
+    from backend import inbox_cache, inbox_threads
+
+    ask_ben(api)
+    tid = members_thread(api, members=(ANA, BEN))
+    with api.app.state.store.transaction() as c:
+        threads.post(c, ANA, tid, "@ben the venue needs your answer.")
+    full = inbox(api)
+    assert {i["lane"] for i in full["items"]} == {"tasks", "threads"} and full["quick"] is False
+
+    walks, asks, real = [], [], inbox_threads.items
+    monkeypatch.setattr(inbox_threads, "items", lambda *a, **k: walks.append(1) or real(*a, **k))
+    monkeypatch.setattr(inbox_cache, "_submit", lambda *a, **k: asks.append(1))
+    quick = inbox(api, quick="true", limit=1)
+    assert quick["quick"] is True and quick["next_cursor"] is None and quick["partial_coverage"] is True
+    assert [i["lane"] for i in quick["items"]] == ["tasks"]
+    assert quick["items"][0]["item_ref"] in {i["item_ref"] for i in full["items"]}
+    assert (walks, asks) == ([], []), "no threads walk, nothing asked of Decide"
+    # A refresh is the full read's.
+    assert inbox(api, quick="true", refresh="true")["quick"] is False and walks
 
 
 def test_a_snooze_in_the_inbox_is_the_needs_you_snooze_and_clearing_it_brings_it_back(api):

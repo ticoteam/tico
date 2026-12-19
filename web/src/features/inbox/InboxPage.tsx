@@ -21,7 +21,7 @@ import { InboxDeck } from './InboxDeck';
 import { InboxList } from './InboxList';
 import { appendRuleLine, ruleCueForItem, RULES_MAX } from './mailFormat';
 import { prefetchCard } from './prefetch';
-import { countText, inboxKeys, inboxQuery, readRules, refreshInbox, saveRules, type InboxItem, type Lane, type Section } from './queries';
+import { countText, inboxKeys, inboxQuery, readRules, refreshInbox, saveRules, type InboxCount, type InboxItem, type Lane, type Section } from './queries';
 import { ReplyBar } from './ReplyBar';
 import { RulesSheet } from './RulesSheet';
 import { collapseSendAsks, SendBatchCard } from './SendBatch';
@@ -123,10 +123,11 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
   // Freeze the deck order during active triage so background rereads never jump "3 of 41" to "17 of 41" under the
   // person. Unfreeze automatically when initial Decide scoring finishes (`scoring: true -> false`), on view change,
   // or on explicit Re-prioritize / Re-sort.
-  const [order, setOrder] = useState<{ view: string; refs: string[]; wasScoring: boolean }>({
+  const [order, setOrder] = useState<{ view: string; refs: string[]; wasScoring: boolean; wasQuick: boolean }>({
     view: viewKey,
     refs: [],
     wasScoring: false,
+    wasQuick: false,
   });
 
   // Each item once: pages read across a move of the order may both hold it.
@@ -136,6 +137,10 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
   }, [activePages]);
 
   const scoringFinished = order.view === viewKey && order.wasScoring && !first?.scoring;
+  // The quick read's cards (tasks and mail, drawn while the full read runs) gave way to the full read: the card on
+  // screen stays first, and the full read's order follows it.
+  const isQuick = !!first?.quick;
+  const quickEnded = order.view === viewKey && order.wasQuick && !isQuick;
   const { ordered, orderChanged } = useMemo(() => {
     if (order.view !== viewKey || order.refs.length === 0 || scoringFinished) {
       return { ordered: loaded, orderChanged: false };
@@ -191,6 +196,10 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
   // (never firing on object-identity churn from identical refetches).
   const isScoring = !!first?.scoring;
   const nextOrderRefs = (() => {
+    if (quickEnded) {
+      const shown = cursor.at && loaded.some((i) => i.item_ref === cursor.at) ? [cursor.at] : [];
+      return [...shown, ...loaded.map((i) => i.item_ref).filter((r) => r !== cursor.at)];
+    }
     if (order.view !== viewKey || order.refs.length === 0 || scoringFinished) return loaded.map((i) => i.item_ref);
     const inLoaded = new Set(loaded.map((i) => i.item_ref));
     const kept = order.refs.filter((r) => inLoaded.has(r));
@@ -200,9 +209,10 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
   const orderSame =
     order.view === viewKey &&
     order.wasScoring === isScoring &&
+    order.wasQuick === isQuick &&
     order.refs.length === nextOrderRefs.length &&
     order.refs.every((r, idx) => r === nextOrderRefs[idx]);
-  if (!orderSame) setOrder({ view: viewKey, refs: nextOrderRefs, wasScoring: isScoring });
+  if (!orderSame) setOrder({ view: viewKey, refs: nextOrderRefs, wasScoring: isScoring, wasQuick: isQuick });
 
   const nextAt = current ? current.item_ref : cursor.at;
   const nextHeld = current ? (rawItems.find((i) => i.item_ref === current.item_ref) ?? current) : cursor.held;
@@ -216,7 +226,7 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
   const setAt = (next: string | null) => setCursor((prev) => (prev.at === next ? prev : { ...prev, at: next }));
   const restart = () => {
     setCursor({ at: null, held: null, last: 0 });
-    setOrder({ view: viewKey, refs: [], wasScoring: false });
+    setOrder({ view: viewKey, refs: [], wasScoring: false, wasQuick: false });
     setExternalFill(null);
     setExpandSends(false);
   };
@@ -310,7 +320,7 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
       if (saved.next === null || on === saved.next) setAt(saved.focusRef);
     },
     focus: (itemRef) => {
-      setOrder((prev) => (prev.refs.includes(itemRef) ? prev : { view: viewKey, refs: [], wasScoring: isScoring }));
+      setOrder((prev) => (prev.refs.includes(itemRef) ? prev : { view: viewKey, refs: [], wasScoring: isScoring, wasQuick: isQuick }));
       setAt(itemRef);
     },
   };
@@ -518,7 +528,8 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
     setPassOpenFor(null);
     restart();
   };
-  const counts = first?.counts;
+  // A quick read counts only what it read: the badge's count stands in for it until the full read lands.
+  const counts = isQuick ? client.getQueryData<InboxCount>(inboxKeys.count) : first?.counts;
   const left = leftCount(counts?.main ?? 0, loaded, pending, section);
   const collapsedDelta = sendBatch.length >= 2 ? sendBatch.length - 1 : 0;
   const of = Math.max(section === 'main' ? left - collapsedDelta : 0, items.length);

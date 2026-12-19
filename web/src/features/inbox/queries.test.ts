@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { queryClient } from '@/data';
-import { inboxKeys, refreshInbox, saveRules, type InboxRead } from './queries';
+import { inboxKeys, inboxQuery, refreshInbox, saveRules, type InboxRead } from './queries';
 
 /* The Inbox's reads are numbered as they start, so the rules sheet can tell a read that saw a save from one that may not
    have (RulesSheet.test.tsx tests the sheet's side). */
@@ -53,3 +53,38 @@ describe('Inbox reads and a rules save', () => {
     expect(cached).toMatchObject({ rules: 'New.', previous_rules: 'Old.', can_revert: true });
   });
 });
+
+describe('The first read of a list', () => {
+  const item = (ref: string) => ({ item_ref: ref, lane: 'tasks', title: ref }) as unknown as InboxRead['items'][number];
+  const pages = () => queryClient.getQueryData<{ pages: InboxRead[] }>(inboxKeys.list('all', 'main'))?.pages;
+  const isQuick = (input: RequestInfo | URL) => String(input instanceof Request ? input.url : input).includes('quick=true');
+
+  it('draws the quick read while the full read is out, then the full read replaces it', async () => {
+    let land: (r: Response) => void = () => undefined;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) =>
+      isQuick(input) ? json({ ...inbox(''), quick: true, items: [item('task:a')] }) : new Promise<Response>((r) => (land = r)),
+    );
+    const reading = queryClient.fetchInfiniteQuery(inboxQuery('all', 'main'));
+    await vi.waitFor(() => expect(pages()?.[0]?.items.map((i) => i.item_ref)).toEqual(['task:a']));
+    expect(pages()![0]!.quick).toBe(true);
+    land(json({ ...inbox(''), quick: false, items: [item('thread:b'), item('task:a')] }));
+    await reading;
+    expect(pages()!.map((p) => p.items.map((i) => i.item_ref))).toEqual([['thread:b', 'task:a']]);
+    expect(pages()![0]!.quick).toBe(false);
+  });
+
+  it('drops a quick read that lands after the full one, and asks for none once the list is read', async () => {
+    let quick: (r: Response) => void = () => undefined;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) =>
+      isQuick(input) ? new Promise<Response>((r) => (quick = r)) : json({ ...inbox(''), quick: false, items: [item('thread:b')] }),
+    );
+    await queryClient.fetchInfiniteQuery(inboxQuery('all', 'main'));
+    quick(json({ ...inbox(''), quick: true, items: [item('task:a')] }));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(pages()!.map((p) => p.items.map((i) => i.item_ref))).toEqual([['thread:b']]);
+    vi.mocked(fetch).mockClear();
+    await queryClient.refetchQueries({ queryKey: inboxKeys.list('all', 'main') });
+    expect(vi.mocked(fetch).mock.calls.filter(([u]) => isQuick(u as RequestInfo))).toHaveLength(0);
+  });
+});
+

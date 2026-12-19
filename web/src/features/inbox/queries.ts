@@ -1,4 +1,4 @@
-import { infiniteQueryOptions, queryOptions, type InfiniteData } from '@tanstack/react-query';
+import { infiniteQueryOptions, queryOptions, type InfiniteData, type QueryClient } from '@tanstack/react-query';
 import { ApiError, operation } from '@/api/client';
 import type {
   Inbox,
@@ -62,18 +62,46 @@ const PAGE = 30;
 export const inboxQuery = (lane: Lane, section: Section) =>
   infiniteQueryOptions({
     queryKey: inboxKeys.list(lane, section),
-    queryFn: ({ pageParam, signal }): Promise<InboxRead> =>
-      numbered(
+    queryFn: ({ pageParam, signal, client }): Promise<InboxRead> => {
+      const key = inboxKeys.list(lane, section);
+      const first = pageParam == null && client.getQueryData(key) === undefined;
+      const full = numbered(
         operation(
           'GET /api/v2/inbox',
           { query: { lane: lane === 'all' ? undefined : lane, section, cursor: pageParam ?? undefined, limit: PAGE } },
           { signal },
         ),
         ++readsStarted,
-      ),
+      );
+      if (first) void drawQuick(client, lane, section, full, signal);
+      return full;
+    },
     initialPageParam: null as string | null,
     getNextPageParam: (last) => last.next_cursor ?? undefined,
   });
+
+/** The first read of a list: a quick read (`quick=true`: tasks and the mail read lately, nothing asked of Decide) runs
+    beside the full one, and its cards are drawn while the full read is still out. The full read replaces it as it
+    lands; a quick read that lands after it, finds nothing, or fails is dropped. */
+async function drawQuick(client: QueryClient, lane: Lane, section: Section, full: Promise<InboxRead>, signal: AbortSignal) {
+  const key = inboxKeys.list(lane, section);
+  let landed = false;
+  full.then(
+    () => (landed = true),
+    () => (landed = true),
+  );
+  try {
+    const quick = await operation(
+      'GET /api/v2/inbox',
+      { query: { lane: lane === 'all' ? undefined : lane, section, limit: PAGE, quick: true } },
+      { signal },
+    );
+    if (landed || signal.aborted || !quick.items.length || client.getQueryData(key) !== undefined) return;
+    client.setQueryData<InfiniteData<InboxRead, string | null>>(key, { pages: [{ ...quick, read_seq: 0 }], pageParams: [null] });
+  } catch {
+    // The full read still answers.
+  }
+}
 
 /** The badge's count (main, hidden and snoozed, each at most 99): no sender or subject in it. */
 export const inboxCountQuery = queryOptions({

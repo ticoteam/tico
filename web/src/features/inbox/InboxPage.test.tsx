@@ -72,6 +72,7 @@ function page(items: InboxItem[], more: Partial<Inbox> = {}): Inbox {
     partial_coverage: false,
     ranked_by: 'rules',
     scoring: false,
+    quick: false,
     rules: 'Hide newsletters.',
     previous_rules: null,
     can_revert: false,
@@ -126,6 +127,25 @@ describe('the Inbox page', () => {
     answer = page([item(2, 1.0), item(3, 0.4)]);
     await act(() => client.invalidateQueries({ queryKey: ['inbox'] }));
     await waitFor(() => expect(screen.getByTestId('card').textContent).toBe('Thread 3'));
+  });
+
+  it('draws the quick read’s cards while the full read is out, then keeps the card on screen first', async () => {
+    let full: (r: Response) => void = () => undefined;
+    const json = (body: Inbox) => new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    vi.mocked(fetch).mockImplementation(async (input) => {
+      const url = new URL(String(input instanceof Request ? input.url : input), 'http://x');
+      if (url.pathname !== '/api/v2/inbox') return json(page([]));
+      if (url.searchParams.get('quick') === 'true') return json(page([item(3, 0.3), item(4, 0.2)], { quick: true }));
+      return new Promise<Response>((r) => (full = r));
+    });
+    draw();
+    expect((await screen.findByTestId('card')).textContent).toBe('Thread 3');
+    full(json(page([item(1, 0.9), item(2, 0.5), item(3, 0.3), item(4, 0.2)], { quick: false })));
+    await waitFor(() => expect(screen.getByText(/1 of 4/)).toBeTruthy());
+    expect(screen.getByTestId('card').textContent).toBe('Thread 3');
+    // the full read's order follows it, not the quick read's
+    fireEvent.keyDown(window, { key: 'j' });
+    expect(screen.getByTestId('card').textContent).toBe('Thread 1');
   });
 
   it('keeps the card on screen when the order moves it past the pages loaded, and starts the list again on a reset', async () => {
