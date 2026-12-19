@@ -248,8 +248,9 @@ class Mail:
         demo: bool = False,
         refresh: bool = False,
         modes: dict[str, str] | None = None,
+        warm_only: bool = False,
     ) -> dict[str, Any]:
-        return dict(_inbox_mail.prepare(c, who, demo=demo, refresh=refresh, modes=modes))
+        return dict(_inbox_mail.prepare(c, who, demo=demo, refresh=refresh, modes=modes, warm_only=warm_only))
 
     def inbox_mail_fetch(self, plan: dict[str, Any]) -> dict[str, Any]:
         return dict(_inbox_mail.fetch(plan))

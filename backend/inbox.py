@@ -1122,9 +1122,9 @@ def _prefetch_mail(
         if not need_mail:
             return None
         modes = sources_of(c, me)
-        plan = channel_hooks.mail().inbox_mail_prepare(c, who, demo=demo, refresh=refresh, modes=modes)
-    if warm_only and plan.get("entries"):
-        plan = {**plan, "entries": [e for e in plan["entries"] if "warm" in e]}
+        plan = channel_hooks.mail().inbox_mail_prepare(
+            c, who, demo=demo, refresh=refresh, modes=modes, warm_only=warm_only
+        )
     fetched = channel_hooks.mail().inbox_mail_fetch(plan)
     return plan, fetched
 
@@ -1194,9 +1194,11 @@ def get_inbox(
 
 def _quick(store: Any, auth: Any, who: Any, me: str, lane: str, section: str, size: int) -> dict[str, Any]:
     """The first page of a quick read, for the Inbox to draw while the full read runs: the Tasks lane and the mail
-    read lately, ordered and hidden by the answers Decide already gave (asking nothing, waiting on nothing), folded as
-    already found. No Threads lane (its walk is most of a full read's time) and no Gmail call, so it may list fewer
-    items than the full read and its `counts` count only what it read. Always `quick`, with no `next_cursor`."""
+    read lately, ordered and hidden by the answers Decide already gave for each item as it is now (the full read's own
+    keys, asking nothing, waiting on nothing). An item an answer kept would fold under another is left to the full
+    read, which knows whether that card still shows. No Threads lane (its walk is most of a full read's time) and no
+    Google call, so it may list fewer items than the full read and its `counts` count only what it read. Always
+    `quick`, with no `next_cursor`."""
     from . import channel_hooks
 
     prefetched = _prefetch_mail(store, who, me, lane=lane, warm_only=True)
@@ -1205,10 +1207,18 @@ def _quick(store: Any, auth: Any, who: Any, me: str, lane: str, section: str, si
         engine = inbox_cache.engine_for(store, c, me) if rules["rules"].strip() else None
         mail = channel_hooks.mail().inbox_mail_finish(c, *prefetched) if prefetched is not None else None
         built = build(c, auth, who, store, lane=lane, prefetched_mail=mail, threads=False)
-        versions = {ref: str(cd.get("item_version") or "") for ref, cd in built.by_ref.items()}
-        apply(built, inbox_cache.rank_cached(me, rules["rules"], versions, engine))
+        asked = wanted(c, built) if engine is not None else []
+        apply(built, inbox_cache.rank(store, me, rules["rules"], asked, engine, ask=False))
         if engine is not None:
-            _fold(built, inbox_folds.cached(me, versions))
+            versions = {ref: str(cd.get("item_version") or "") for ref, cd in built.by_ref.items()}
+            at = inbox_folds.threshold()
+            folding = {
+                ref
+                for ref, f in inbox_folds.cached(me, versions).items()
+                if f.into and f.p >= at and not built.pins.get(ref)
+            }
+            if folding:
+                built.ranked = [(cd, r) for cd, r in built.ranked if cd["item_ref"] not in folding]
         shown = page(c, built, section, None, size, lane)
     built.partial = True
     return {**_answer(store, who, built, {**shown, "next_cursor": None}, section, lane, rules), "quick": True}

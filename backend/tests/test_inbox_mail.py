@@ -158,12 +158,14 @@ def test_mail_is_read_as_headers_alone_grouped_by_thread_and_kept(api, gmail):
         assert not c.execute("SELECT 1 FROM preferences WHERE value LIKE '%Lease%'").fetchone(), "nothing stored"
 
 
-def test_a_quick_read_lists_only_mail_read_lately_and_never_asks_gmail(api, gmail):
+def test_a_quick_read_lists_only_mail_read_lately_and_never_asks_google(api, gmail, monkeypatch):
     """The quick first read (`quick=true`) is drawn while the full read runs: a mailbox not read lately waits for the
-    full read, so the quick read never waits on Gmail."""
+    full read, so the quick read never waits on Gmail, nor on a token refresh."""
+    tokens = []
+    monkeypatch.setattr(gmail_live, "_token", lambda *a, **k: tokens.append(1) or "token")
     cold = mail_items(api, quick="true")
     assert (cold["quick"], cold["items"], cold["next_cursor"]) == (True, [], None)
-    assert gmail.urls == [], "a cold mailbox is the full read's to ask Gmail about"
+    assert (gmail.urls, tokens) == ([], []), "a cold mailbox is the full read's to ask Google about"
     full = mail_items(api)
     assert full["quick"] is False and len(full["items"]) == 2
     asked = len(gmail.urls)

@@ -148,6 +148,38 @@ describe('the Inbox page', () => {
     expect(screen.getByTestId('card').textContent).toBe('Thread 1');
   });
 
+  it('lets the quick read’s card go when the full read leaves it out, though more pages wait', async () => {
+    let full: (r: Response) => void = () => undefined;
+    vi.mocked(fetch).mockImplementation(async (input) => {
+      const url = new URL(String(input instanceof Request ? input.url : input), 'http://x');
+      const ok = (body: Inbox) => new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      if (url.pathname !== '/api/v2/inbox') return ok(page([]));
+      if (url.searchParams.get('quick') === 'true') return ok(page([item(3, 0.3)], { quick: true }));
+      if (url.searchParams.get('cursor')) return new Promise<Response>(() => undefined);
+      return new Promise<Response>((r) => (full = r));
+    });
+    draw();
+    expect((await screen.findByTestId('card')).textContent).toBe('Thread 3');
+    full(new Response(JSON.stringify(page([item(1, 0.9), item(2, 0.5)], { next_cursor: 'c1' })), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+    await waitFor(() => expect(screen.getByTestId('card').textContent).toBe('Thread 1'));
+  });
+
+  it('a full read that fails says so, never leaving the quick read’s cards as the Inbox', async () => {
+    let full: (r: Response) => void = () => undefined;
+    vi.mocked(fetch).mockImplementation(async (input) => {
+      const url = new URL(String(input instanceof Request ? input.url : input), 'http://x');
+      const ok = (body: Inbox) => new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      if (url.pathname !== '/api/v2/inbox') return ok(page([]));
+      if (url.searchParams.get('quick') === 'true') return ok(page([item(3, 0.3)], { quick: true }));
+      return new Promise<Response>((r) => (full = r));
+    });
+    draw();
+    expect((await screen.findByTestId('card')).textContent).toBe('Thread 3');
+    full(new Response(JSON.stringify({ error: { code: 'server_error', detail: 'Down' } }), { status: 500, headers: { 'Content-Type': 'application/json' } }));
+    expect(await screen.findByText(/Your Inbox didn't load/)).toBeTruthy();
+    expect(screen.queryByTestId('card')).toBeNull();
+  });
+
   it('keeps the card on screen when the order moves it past the pages loaded, and starts the list again on a reset', async () => {
     // Two pages: Thread 1 and 2, then Thread 3. The person reads Thread 3.
     paged = (cursor) => (cursor === 'c1' ? page([item(3, 0.3)]) : page([item(1, 0.5), item(2, 0.4)], { next_cursor: 'c1' }));

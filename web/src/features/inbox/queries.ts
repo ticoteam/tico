@@ -1,4 +1,4 @@
-import { infiniteQueryOptions, queryOptions, type InfiniteData, type QueryClient } from '@tanstack/react-query';
+import { infiniteQueryOptions, queryOptions, skipToken, type InfiniteData, type QueryClient } from '@tanstack/react-query';
 import { ApiError, operation } from '@/api/client';
 import type {
   Inbox,
@@ -53,6 +53,8 @@ export const inboxKeys = {
   root: ['inbox'] as const,
   list: (lane: Lane, section: Section) => ['inbox', 'list', lane, section] as const,
   count: ['inbox', 'count'] as const,
+  /** A list's quick read (drawQuick), apart from the list itself: rereads of the Inbox never touch it. */
+  quick: (lane: Lane, section: Section) => ['inbox-quick', lane, section] as const,
   sources: ['inbox', 'sources'] as const,
 };
 
@@ -63,8 +65,8 @@ export const inboxQuery = (lane: Lane, section: Section) =>
   infiniteQueryOptions({
     queryKey: inboxKeys.list(lane, section),
     queryFn: ({ pageParam, signal, client }): Promise<InboxRead> => {
-      const key = inboxKeys.list(lane, section);
-      const first = pageParam == null && client.getQueryData(key) === undefined;
+      const first = pageParam == null && client.getQueryData(inboxKeys.list(lane, section)) === undefined;
+      if (first) client.removeQueries({ queryKey: inboxKeys.quick(lane, section), exact: true });
       const full = numbered(
         operation(
           'GET /api/v2/inbox',
@@ -81,10 +83,10 @@ export const inboxQuery = (lane: Lane, section: Section) =>
   });
 
 /** The first read of a list: a quick read (`quick=true`: tasks and the mail read lately, nothing asked of Decide) runs
-    beside the full one, and its cards are drawn while the full read is still out. The full read replaces it as it
-    lands; a quick read that lands after it, finds nothing, or fails is dropped. */
+    beside the full one and is kept under its own key, which the page draws only while the list has no page and its
+    read is still out (InboxPage). The list itself stays the full read's: its retry, error and next pages. A quick read
+    that lands after the full one, finds nothing, or fails is dropped. */
 async function drawQuick(client: QueryClient, lane: Lane, section: Section, full: Promise<InboxRead>, signal: AbortSignal) {
-  const key = inboxKeys.list(lane, section);
   let landed = false;
   full.then(
     () => (landed = true),
@@ -96,12 +98,16 @@ async function drawQuick(client: QueryClient, lane: Lane, section: Section, full
       { query: { lane: lane === 'all' ? undefined : lane, section, limit: PAGE, quick: true } },
       { signal },
     );
-    if (landed || signal.aborted || !quick.items.length || client.getQueryData(key) !== undefined) return;
-    client.setQueryData<InfiniteData<InboxRead, string | null>>(key, { pages: [{ ...quick, read_seq: 0 }], pageParams: [null] });
+    if (landed || signal.aborted || !quick.items.length || client.getQueryData(inboxKeys.list(lane, section)) !== undefined) return;
+    client.setQueryData<InboxRead>(inboxKeys.quick(lane, section), { ...quick, read_seq: 0 });
   } catch {
     // The full read still answers.
   }
 }
+
+/** A list's quick read as drawQuick kept it (never read from here: a read of the list draws it). */
+export const inboxQuickQuery = (lane: Lane, section: Section) =>
+  queryOptions<InboxRead>({ queryKey: inboxKeys.quick(lane, section), queryFn: skipToken });
 
 /** The badge's count (main, hidden and snoozed, each at most 99): no sender or subject in it. */
 export const inboxCountQuery = queryOptions({

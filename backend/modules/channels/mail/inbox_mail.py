@@ -305,8 +305,9 @@ def _error_status(exc):
     return "unavailable"
 
 
-def _plan_entry(c, mid, addr, real_kind, is_own, *, refresh=False):
-    """Resolve cache state and, for cold mailboxes only, the OAuth token inside a short DB read."""
+def _plan_entry(c, mid, addr, real_kind, is_own, *, refresh=False, warm_only=False):
+    """Resolve cache state and, for cold mailboxes only, the OAuth token inside a short DB read. With `warm_only`, a
+    cold mailbox is None: no token is resolved for it (a quick read never waits on Google)."""
     if refresh:
         invalidate(addr)
     with _LOCK:
@@ -316,6 +317,8 @@ def _plan_entry(c, mid, addr, real_kind, is_own, *, refresh=False):
     if kept is not None and time.monotonic() - kept[0] < TTL:
         entry["warm"] = [_copy(t) for t in kept[1]]
         return entry
+    if warm_only:
+        return None
     try:
         entry["token"] = gmail_live._token(c, addr)
         entry["gen"] = gen
@@ -324,8 +327,9 @@ def _plan_entry(c, mid, addr, real_kind, is_own, *, refresh=False):
     return entry
 
 
-def prepare(c, who, *, demo=False, refresh=False, modes=None):
-    """Phase 1 (short DB read, no Gmail HTTP): resolve enabled watched mailboxes and OAuth tokens for cold ones."""
+def prepare(c, who, *, demo=False, refresh=False, modes=None, warm_only=False):
+    """Phase 1 (short DB read, no Gmail HTTP): resolve enabled watched mailboxes and OAuth tokens for cold ones.
+    `warm_only` keeps only the mailboxes read lately (`_plan_entry`)."""
     if demo:
         return {"demo": True, "who": who}
     saved = modes or {}
@@ -340,8 +344,9 @@ def prepare(c, who, *, demo=False, refresh=False, modes=None):
             return {"demo": False, "fast": True, "status": "unconfigured", "mailbox": None, "entries": []}
         if saved.get(source_id(own_id), "all") != "all":
             return {"demo": False, "fast": True, "status": "ok", "mailbox": personal_addr, "entries": []}
-        entry = _plan_entry(c, own_id, personal_addr, "personal", True, refresh=refresh)
-        return {"demo": False, "fast": True, "status": "ok", "mailbox": personal_addr, "entries": [entry]}
+        entry = _plan_entry(c, own_id, personal_addr, "personal", True, refresh=refresh, warm_only=warm_only)
+        entries = [entry] if entry is not None else []
+        return {"demo": False, "fast": True, "status": "ok", "mailbox": personal_addr, "entries": entries}
 
     enabled = []
     for mid, addr, real_kind, is_own in _readable_boxes(c, who):
@@ -359,9 +364,11 @@ def prepare(c, who, *, demo=False, refresh=False, modes=None):
             "mailbox": personal_addr,
             "entries": [],
         }
-    entries = [
-        _plan_entry(c, mid, addr, real_kind, is_own, refresh=refresh) for mid, addr, real_kind, is_own in enabled
-    ]
+    planned = (
+        _plan_entry(c, mid, addr, real_kind, is_own, refresh=refresh, warm_only=warm_only)
+        for mid, addr, real_kind, is_own in enabled
+    )
+    entries = [entry for entry in planned if entry is not None]
     return {"demo": False, "fast": False, "status": "ok", "mailbox": personal_addr, "entries": entries}
 
 
