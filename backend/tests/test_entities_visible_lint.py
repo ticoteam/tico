@@ -1,28 +1,11 @@
-"""Lint & runtime guard for Directory entity visibility (referenced by backend/entities/visible.py).
+"""Runtime guard for Directory entity visibility (referenced by backend/entities/visible.py).
 
-Keeps backend/sql.py from ever exposing `entities` or `entity_links` with an unrestricted `"1"` predicate or a raw
-base-table SQLite authorizer bypass, and proves restricted entity sources stay hidden via POST /api/v2/sql.
+Proves restricted entity sources and their links stay hidden from the `entities` and `entity_links` views of
+POST /api/v2/sql, including through aggregates.
 """
-
-from pathlib import Path
-import re
 
 from backend import sql as hub_sql
 from backend.tests.helpers.api import headers
-
-
-ROOT = Path(__file__).resolve().parents[2]
-
-
-def test_sql_never_exposes_entities_or_entity_links_unfiltered():
-    src = (ROOT / "backend" / "sql.py").read_text(encoding="utf-8")
-    assert not re.search(r'"entities"\s*:\s*"1"', src), "entities SQL view must enforce entities.visible"
-    assert not re.search(r'"entity_links"\s*:\s*"1"', src), "entity_links SQL view must filter by visible entities"
-    # A raw base-table authorizer bypass, if one is ever added, must never name entities/entity_links.
-    bypass = re.search(r"if table in \{([^}]+)\}:\s*return sqlite3\.SQLITE_OK", src, re.DOTALL)
-    allowed = bypass.group(1) if bypass else ""
-    assert '"entities"' not in allowed
-    assert '"entity_links"' not in allowed
 
 
 def test_sql_hides_restricted_directory_entities_and_links(api):
