@@ -1,6 +1,6 @@
 import { QueryClientProvider } from '@tanstack/react-query';
 import { StrictMode } from 'react';
-import { act, cleanup, fireEvent, render, renderHook, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { directoryQuery, queryClient, type Actor, type Directory } from '@/data';
 import { setOfflineSlot, useOfflineSlot } from '@/kit/OfflineBar';
@@ -462,5 +462,108 @@ describe('the draft', () => {
     type('hello again');
     cleanup();
     expect(JSON.parse(stored()!).text).toBe('hello again');
+  });
+});
+
+describe('a picked picture opens large; only its X removes it', () => {
+  const made: string[] = [];
+  const freed: string[] = [];
+  beforeEach(() => {
+    made.length = 0;
+    freed.length = 0;
+    // the page's own blob: addresses, the only ones the picture viewer draws with `local`
+    Object.assign(URL, {
+      createObjectURL: () => {
+        made.push(`blob:${location.origin}/${made.length}`);
+        return made.at(-1);
+      },
+      revokeObjectURL: (u: string) => freed.push(u),
+    });
+  });
+  const file = (name: string, type: string) => new File(['abc'], name, { type });
+  const paste = (files: File[]) => fireEvent.paste(box(), { clipboardData: { files, types: ['Files'] } });
+  // the open viewer is modal: the tray under it is hidden from the accessibility tree, and still there
+  const removes = () => screen.queryAllByRole('button', { name: /^Remove /, hidden: true }).map((b) => b.getAttribute('aria-label'));
+  const front = file('front.png', 'image/png');
+  const back = file('back.webp', 'image/webp');
+  const brief = file('brief.pdf', 'application/pdf');
+
+  it('opens a picture in the viewer, walks the tray’s pictures, and keeps every file picked', async () => {
+    mount();
+    paste([front, brief, back]);
+    fireEvent.click(screen.getByRole('button', { name: 'Open front.png' }));
+    expect(await screen.findByRole('dialog', { name: 'front.png' })).toBeTruthy();
+    // two pictures and a PDF: the viewer walks the pictures alone
+    expect(screen.getByText('1 of 2')).toBeTruthy();
+    expect(removes()).toEqual(['Remove front.png', 'Remove brief.pdf', 'Remove back.webp']);
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+    expect(await screen.findByRole('img', { name: 'back.webp' })).toBeTruthy();
+    expect(removes()).toEqual(['Remove front.png', 'Remove brief.pdf', 'Remove back.webp']);
+  });
+
+  it.each([
+    ['Escape', () => fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' })],
+    ['Close', () => fireEvent.click(screen.getByRole('button', { name: 'Close' }))],
+  ])('closes on %s, and every picked file stays', async (_, close) => {
+    mount();
+    paste([front, brief]);
+    fireEvent.click(screen.getByRole('button', { name: 'Open front.png' }));
+    await screen.findByRole('dialog', { name: 'front.png' });
+    close();
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(removes()).toEqual(['Remove front.png', 'Remove brief.pdf']);
+  });
+
+  it('removes a picture only with its X, and opens no viewer then', () => {
+    mount();
+    paste([front, back]);
+    fireEvent.click(screen.getByRole('button', { name: 'Remove front.png' }));
+    expect(removes()).toEqual(['Remove back.webp']);
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('gives a PDF an X and nothing to open', () => {
+    mount();
+    paste([brief]);
+    expect(screen.queryByRole('button', { name: 'Open brief.pdf' })).toBeNull();
+    fireEvent.click(screen.getByText('brief.pdf'));
+    expect(removes()).toEqual(['Remove brief.pdf']);
+    fireEvent.click(screen.getByRole('button', { name: 'Remove brief.pdf' }));
+    expect(removes()).toEqual([]);
+  });
+
+  it('opens a picked video large, playing with the browser’s controls', async () => {
+    mount();
+    const clip = file('clip.mp4', 'video/mp4');
+    paste([clip]);
+    fireEvent.click(screen.getByRole('button', { name: 'Open clip.mp4' }));
+    const dialog = await screen.findByRole('dialog', { name: 'clip.mp4' });
+    const video = dialog.querySelector('video');
+    expect(video?.controls).toBe(true);
+    expect(video?.getAttribute('src')).toMatch(/^blob:/);
+    fireEvent.keyDown(dialog, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(removes()).toEqual(['Remove clip.mp4']);
+  });
+
+  it('puts Open before Remove for each picture in the tab order', () => {
+    mount();
+    paste([front, brief]);
+    const tray = document.querySelector('.composer-tray')!;
+    const order = [...tray.querySelectorAll('button')].map((b) => b.getAttribute('aria-label'));
+    expect(order).toEqual(['Open front.png', 'Remove front.png', 'Remove brief.pdf']);
+  });
+
+  it('frees the viewer’s addresses once its files leave the tray', async () => {
+    const onSend = mount();
+    paste([front]);
+    fireEvent.click(screen.getByRole('button', { name: 'Open front.png' }));
+    const dialog = await screen.findByRole('dialog', { name: 'front.png' });
+    const shown = screen.getByRole('img', { name: 'front.png' }).getAttribute('src')!;
+    fireEvent.keyDown(dialog, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    fireEvent.keyDown(box(), { key: 'Enter' });
+    expect(onSend).toHaveBeenCalledWith('', [front]);
+    expect(freed).toContain(shown);
   });
 });

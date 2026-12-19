@@ -5,9 +5,11 @@ import { Avatar } from '@/kit/Avatar';
 import { IconButton } from '@/kit/IconButton';
 import { Icon } from '@/kit/Icon';
 import { MenuItemBody } from '@/kit/Menu';
+import { PictureViewer, type Picture } from '@/kit/PictureViewer';
 import { useCards } from '@/kit/Popover';
 import { setOfflineSlot } from '@/kit/OfflineBar';
 import { toast } from '@/kit/Toast';
+import { Viewer } from '@/kit/Viewer';
 import { isComposing } from '@/lib/keyboard';
 import { readPref, writePref } from '@/prefs';
 import { mentionAt, mentionMatches, mentionText } from './mentions';
@@ -115,6 +117,15 @@ function Thumb({ file }: { file: File }) {
     [file, video],
   );
   return video ? <video ref={show} muted playsInline preload="metadata" aria-hidden="true" /> : <img ref={show} alt="" />;
+}
+
+/** A tray file open large: its pictures walked in the picture viewer, or one video. */
+interface TrayView {
+  open: boolean;
+  urls: string[];
+  pictures: Picture[];
+  at: number;
+  video?: { src: string; name: string };
 }
 
 /** Whether a drag carries files (a dragged link or text is the browser's). */
@@ -240,6 +251,21 @@ export function Composer({ id, me, to, onSend, fill, label: own, attach = true, 
     setShut(null);
     setActive(0);
   };
+  // the tray's picture or video opened large, from object URLs of its own: freed when it is replaced, when its files
+  // leave the tray (a remove, a send) and when the box goes
+  const [view, setView] = useState<TrayView | null>(null);
+  const viewUrls = view?.urls;
+  useEffect(() => (viewUrls ? () => viewUrls.forEach((u) => URL.revokeObjectURL(u)) : undefined), [viewUrls]);
+  const openLarge = (f: File) => {
+    if (VIDEO.test(f.type)) {
+      const src = URL.createObjectURL(f);
+      setView({ open: true, urls: [src], pictures: [], at: 0, video: { src, name: f.name } });
+      return;
+    }
+    const shown = files.filter((g) => PICTURE.test(g.type));
+    const pictures = shown.map((g) => ({ src: URL.createObjectURL(g), name: g.name }));
+    setView({ open: true, urls: pictures.map((p) => p.src), pictures, at: shown.indexOf(f) });
+  };
   const add = (adding: readonly File[]) => {
     // nothing joins a send already on its way: it would be cleared when that send lands
     if (!attach || sending || !adding.length) return false;
@@ -255,6 +281,7 @@ export function Composer({ id, me, to, onSend, fill, label: own, attach = true, 
     setShownFor(`${me}:${id}`);
     setText(baseText);
     setFiles(attachments?.get(key) ?? []);
+    setView(null);
     forget();
   }
   if (fill !== filled) {
@@ -277,6 +304,7 @@ export function Composer({ id, me, to, onSend, fill, label: own, attach = true, 
     const clear = () => {
       setText('');
       setFiles([]);
+      setView(null);
       forget();
       onText?.('');
     };
@@ -396,17 +424,40 @@ export function Composer({ id, me, to, onSend, fill, label: own, attach = true, 
         <div className="composer-tray">
           {files.map((f, i) => {
             const thumb = PICTURE.test(f.type) || VIDEO.test(f.type);
-            return (
-              // a file picked and not sent: a reload would lose it (features/notices/recovery.ts), unlike the words
-              <button key={`${f.name}:${i}`} type="button" className={thumb ? 'composer-thumb' : 'file composer-file'} data-unsent="" aria-label={`Remove ${f.name}`} title={`Remove ${f.name}`} disabled={sending}
-                onClick={() => setFiles(files.filter((_, j) => j !== i))}>
-                {thumb ? <Thumb file={f} /> : <Icon name="file" />}
-                {thumb ? <Icon name="close" /> : <span>{f.name}</span>}
+            const x = (
+              <button type="button" className="composer-x" aria-label={`Remove ${f.name}`} title={`Remove ${f.name}`} disabled={sending}
+                onClick={() => {
+                  setView(null);
+                  setFiles(files.filter((_, j) => j !== i));
+                }}>
+                <Icon name="close" />
               </button>
+            );
+            // a file picked and not sent: a reload would lose it (features/notices/recovery.ts), unlike the words
+            return thumb ? (
+              <span key={`${f.name}:${i}`} className="composer-thumb" data-unsent="">
+                <button type="button" className="composer-open" aria-label={`Open ${f.name}`} title={f.name} disabled={sending} onClick={() => openLarge(f)}>
+                  <Thumb file={f} />
+                </button>
+                {x}
+              </span>
+            ) : (
+              <span key={`${f.name}:${i}`} className="file composer-file" data-unsent="">
+                <Icon name="file" />
+                <span>{f.name}</span>
+                {x}
+              </span>
             );
           })}
         </div>
       )}
+      {view?.video ? (
+        <Viewer open={view.open} onClose={() => setView({ ...view, open: false })} title={view.video.name} look="bare">
+          {view.open && <video className="composer-video" src={view.video.src} controls autoPlay playsInline aria-label={view.video.name} />}
+        </Viewer>
+      ) : view ? (
+        <PictureViewer local pictures={view.pictures} at={view.open ? view.at : null} onAtChange={(at) => setView(at == null ? { ...view, open: false } : { ...view, at })} />
+      ) : null}
       <div className={text ? 'composer is-typing' : 'composer'} data-in={entered || undefined}>
         {chip && (
           <span className={chip.at ? 'composer-aim is-at' : 'composer-aim'}>

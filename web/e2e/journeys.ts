@@ -1164,3 +1164,48 @@ test('settings: create a Pool and add a standalone computer on desktop, then che
   await expect(card).toHaveCount(0);
   clean(page);
 });
+
+test('phone: a picked picture opens large from the composer tray and stays picked; only its 44px X removes it', async ({ browser, hub }) => {
+  const page = await open(browser, hub, '/', PHONE);
+  const box = page.getByRole('textbox', { name: /^Message/ }).first();
+  await expect(box).toBeVisible();
+  // a 1×1 PNG, drawn for real by the viewer
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==', 'base64');
+  await page.locator('input[type="file"]').first().setInputFiles([
+    { name: 'front.png', mimeType: 'image/png', buffer: png },
+    { name: 'brief.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4') },
+    { name: 'back.png', mimeType: 'image/png', buffer: png },
+  ]);
+  const tray = page.locator('.composer-tray');
+  const removes = tray.getByRole('button', { name: /^Remove / });
+  await expect(removes).toHaveCount(3);
+
+  // the X: at least 44 × 44 px to tap, and at least 38 × 38 px of the picture still opens it
+  const x = await tray.getByRole('button', { name: 'Remove front.png' }).boundingBox();
+  expect(x!.width).toBeGreaterThanOrEqual(44);
+  expect(x!.height).toBeGreaterThanOrEqual(44);
+  const pic = (await tray.getByRole('button', { name: 'Open front.png' }).boundingBox())!;
+  const opens = await page.evaluate(
+    ({ left, bottom }) => {
+      const corners = [[left + 1, bottom - 1], [left + 37, bottom - 1], [left + 1, bottom - 37], [left + 37, bottom - 37]];
+      return corners.map(([cx, cy]) => document.elementFromPoint(cx!, cy!)?.closest('button')?.getAttribute('aria-label'));
+    },
+    { left: pic.x, bottom: pic.y + pic.height },
+  );
+  expect(opens).toEqual(Array(4).fill('Open front.png'));
+  await page.screenshot({ path: test.info().outputPath('tray-390.png') });
+
+  await tray.getByRole('button', { name: 'Open front.png' }).tap();
+  const viewer = page.getByRole('dialog', { name: 'front.png' });
+  await expect(viewer.locator('.pv-img')).toBeVisible();
+  await expect(viewer.getByText('1 of 2')).toBeVisible();
+  await page.screenshot({ path: test.info().outputPath('tray-viewer-390.png') });
+  await viewer.getByRole('button', { name: 'Close', exact: true }).tap();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(removes).toHaveCount(3);
+
+  await tray.getByRole('button', { name: 'Remove front.png' }).tap();
+  await expect(removes).toHaveCount(2);
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  clean(page);
+});
