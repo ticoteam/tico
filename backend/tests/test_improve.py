@@ -356,7 +356,6 @@ def test_a_bot_the_viewer_may_not_see_is_no_node_and_its_items_are_left_out(api)
     theirs = get(api, "improve", token="cara-test")
     assert "bot:finance" in {f"{n['kind']}:{n['id']}" for n in mine["nodes"]} and mine["pending"] == 1
     assert "finance" not in {n["id"] for n in theirs["nodes"]} and theirs["items"] == [] and theirs["pending"] == 0
-    assert get(api, "improve/count")["pending"] == 1 and get(api, "improve/count", token="cara-test")["pending"] == 0
 
 
 def test_a_tasks_own_monitor_is_out_of_the_digest_the_scan_and_proposals(api):
@@ -596,7 +595,6 @@ def test_the_count_is_small_and_a_long_doc_diff_is_cut(api):
         scope_task(api, "company"),
         [{"object": "doc", "op": "update", "title": "Shorter", "target": doc, "change": {"body": long + "y"}}],
     )
-    assert get(api, "improve/count") == {"pending": 1}
     diff = get(api, "improve")["items"][0]["diff"]
     assert len(diff["before"]) < improve.DIFF_CHARS + 40 and len(diff["after"]) < improve.DIFF_CHARS + 40
 

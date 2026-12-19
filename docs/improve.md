@@ -97,7 +97,6 @@ Every step is an event (`improve.proposed`, `improve.briefed`, `improve.brief_ap
 
 - `GET /api/v2/improve`: the chart, the pending items and the last 30 days' decided ones, the briefs waiting or decided
   lately, and who briefs are asked of.
-- `GET /api/v2/improve/count`: `{pending}`, the pool items the caller sees.
 - `POST /api/v2/improve`: `{task_id, items}`, the Loop Agent only.
 - `POST /api/v2/improve/briefs`: `{task_id, briefs, drop}`; `POST /api/v2/improve/briefs/decline`: `{task_id, reason}`.
   The Loop Agent only.
