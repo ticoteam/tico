@@ -32,6 +32,7 @@ import {
   peopleRosterQuery,
   renamePerson,
   requestCloudAgent,
+  resetBrowser,
   restartComputer,
   seatAgentQuery,
   seatsQuery,
@@ -808,8 +809,19 @@ export const browserOpen = defineAction({
   kind: 'change',
   tico: false,
   input: z.strictObject({ tool, account }),
-  run: (_ctx, { tool, account }) => said("The browser didn't open", () => openBrowser(tool, account)),
+  run: (_ctx, { tool, account }) => openBrowser(tool, account),
   did: () => 'Opened the browser',
+  target: ({ account }) => onBrowser(account),
+});
+
+export const browserReset = defineAction({
+  id: 'browser.reset',
+  title: "Reset a website account's browser",
+  kind: 'change',
+  tico: false,
+  input: z.strictObject({ tool, account }),
+  run: (_ctx, { tool, account }) => resetBrowser(tool, account),
+  did: () => 'Reset the browser',
   target: ({ account }) => onBrowser(account),
 });
 

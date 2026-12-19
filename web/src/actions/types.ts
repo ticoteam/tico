@@ -22,6 +22,8 @@ export interface Result {
   ok: boolean;
   did?: string;
   error?: string;
+  /** A connection failure, a gateway outage or a refusal the server marked retryable. A write may have landed. */
+  transient?: boolean;
   /** On a refusal: the server's own reason as one short sentence, for a toast's second part. Never JSON, a stack or an
       address; absent when the server gave none. */
   why?: string;

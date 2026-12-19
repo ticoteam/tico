@@ -752,6 +752,7 @@ function KeyDialog({ tool, name, keyRow, onClose }: { tool: string; name: string
 
 const VERB: Record<WebsiteTool['recent'][number]['verb'], string> = {
   open: 'Opened',
+  reset: 'Reset the browser for',
   type: 'Typed on',
   fill: 'Filled in',
   copy: 'Copied from',

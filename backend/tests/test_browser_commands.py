@@ -212,14 +212,48 @@ def test_host_offline_falls_back_to_the_callers_own_computer(setup, tools):
         assert bc.health_problem(c).startswith("Browser host offline: Host Mac")
 
 
-def test_central_only_with_the_host_offline_is_refused(setup, tools):
+def test_central_only_with_the_host_offline_is_refused(setup, tools, monkeypatch):
     s = setup
     tools.central_only = True
     stale(s, s.host)
+    monkeypatch.setattr(bc, "RECONNECT_WAIT", 0)
     r = now(s, s.ops, "open")
     assert r.status_code == 409 and r.json()["error"]["code"] == "browser_host_offline"
+    assert r.json()["error"]["retryable"] is True
     assert "Host Mac is offline" in r.json()["error"]["detail"]
     assert queued() == []
+
+
+def test_a_poll_finishes_fresh_and_covers_a_lost_read(setup, monkeypatch):
+    s = setup
+    rid = s.host["runner_id"]
+    started = time.monotonic()
+    now_at = started
+    monkeypatch.setattr(bc, "time", types.SimpleNamespace(monotonic=lambda: now_at, perf_counter=time.perf_counter))
+    before = bc.MAILBOX.polls[rid]
+    result = {}
+    poll = threading.Thread(target=lambda: result.update(commands=collect(s, s.host, wait=20)))
+    poll.start()
+    wait_for(lambda: bc.MAILBOX.polls[rid] > before, "the browser poll arrived")
+    assert bc.MAILBOX.polled_at[rid] == started
+    now_at += 20
+    s.api.portal.call(bc.MAILBOX.waker(rid).set)
+    poll.join(5)
+    assert result["commands"] == [] and bc.MAILBOX.polled_at[rid] == now_at
+    now_at += 2 * 30
+    with s.api.app.state.store.read() as c:
+        assert bc.host_view(c)["online"] is True
+
+
+def test_a_missed_browser_poll_wakes_only_for_the_right_runner(setup, tools):
+    s = setup
+    tools.central_only = True
+    stale(s, s.host)
+    thread, box = call(s, s.ops, "open")
+    wait_for(lambda: s.host["runner_id"] in bc.MAILBOX.arrivals, "waiting for the host to reconnect")
+    assert collect(s, s.own, wait=0) == [] and queued() == []
+    [cmd] = serve(s, s.host)
+    assert cmd["verb"] == "open" and done(thread, box).json()["where"] == "central"
 
 
 def test_busy_for_a_second_bot_until_close_or_the_hold_ends(setup, tools):
