@@ -604,6 +604,13 @@ time{font-size:var(--t-xs);color:var(--muted);white-space:nowrap;font-variant-nu
 
 /* ---------- modals ---------- */
 .scrim{position:fixed;inset:0;z-index:var(--z-scrim);display:grid;place-items:center;background:var(--scrim)}
+/* A dialog's portal (kit/Dialog, kit/Viewer, a PDF's full window) is one layer at the dialog's height: its dim and its
+   window stack inside it. A layer opened from inside another (a picture from a task's comment, a confirm, a PDF) is
+   portalled into that one's layer, after its window, so its dim covers the whole window under it (title, Details,
+   bar) and not only the page. The layer under gives its own dim up meanwhile, so the screen round both is dimmed once,
+   as behind a picture opened from a chat; it fades back as the one above starts to leave. */
+.dialog-stack{position:relative;z-index:var(--z-dialog)}
+.dialog-stack:has(>.dialog-stack>.kit-scrim:not([data-ending-style]))>.kit-scrim{opacity:0}
 .modal{--surface:var(--raised);--pad-t:var(--s-5);--pad-x:var(--s-5);--pad-b:var(--s-5);width:400px;max-width:calc(100% - 32px);max-height:calc(100dvh - var(--s-5) * 2);overflow-y:auto;overscroll-behavior:contain;padding:var(--pad-t) var(--pad-x) var(--pad-b);border-radius:var(--r-pane);background:var(--raised);box-shadow:var(--lift-3);display:grid;grid-template-columns:minmax(0,1fr);gap:var(--s-4)}
 /* a dialog taller than the window scrolls between its title and its buttons, which stay (the pads are the modal's own) */
 .modal>h2:first-child,.modal-row{position:sticky;z-index:1;margin-inline:calc(var(--pad-x) * -1);padding-inline:var(--pad-x);background:var(--raised)}

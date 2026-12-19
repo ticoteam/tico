@@ -216,8 +216,8 @@ export function PdfView({ src, title, url, name, sign }: { src: string; title: s
         )}
       </div>
       <BaseDialog.Root open={full} onOpenChange={setFull}>
-        <BaseDialog.Portal>
-          <BaseDialog.Backdrop className="scrim kit-scrim" />
+        <BaseDialog.Portal className="dialog-stack">
+          <BaseDialog.Backdrop className="scrim kit-scrim" forceRender />
           <BaseDialog.Viewport className="scrim kit-viewport fv-pdf-viewport">
             <BaseDialog.Popup className="fv-pdf-full" aria-label={title} finalFocus={expand}>
               <div className="fv-pdf-bar">
