@@ -1224,12 +1224,14 @@ test('short phone: a full tray of 25 pictures scrolls inside, Send stays on scre
   const tray = page.locator('.composer-tray');
   await expect(tray.getByRole('button', { name: /^Remove / })).toHaveCount(25);
 
-  // the box and Send are on the screen, and the tray scrolls inside rather than pushing them off
+  // the box and Send are on the screen, and the tray scrolls inside at most about a third of it, so the chat above
+  // keeps its room (without a limit its seven rows squeeze the messages and header out of sight)
   await box.fill('see these');
   await expect(box).toBeInViewport({ ratio: 1 });
   await expect(page.getByRole('button', { name: 'Send', exact: true })).toBeInViewport({ ratio: 1 });
-  const scrolls = await tray.evaluate((t) => t.scrollHeight > t.clientHeight && getComputedStyle(t).overflowY === 'auto');
-  expect(scrolls).toBe(true);
+  const fit = await tray.evaluate((t) => ({ height: t.getBoundingClientRect().height, scrolls: t.scrollHeight > t.clientHeight }));
+  expect.soft(fit.height).toBeLessThanOrEqual(667 / 3 + 1);
+  expect.soft(fit.scrolls).toBe(true);
 
   // p1 and p2 sit side by side: every edge of p1's 44px X takes the tap, and p2 still opens over its own 38px square
   const x = (await tray.getByRole('button', { name: 'Remove p1.png' }).boundingBox())!;
@@ -1245,8 +1247,8 @@ test('short phone: a full tray of 25 pictures scrolls inside, Send stays on scre
     },
     { x, p2 },
   );
-  expect(hits.edges).toEqual(Array(6).fill('Remove p1.png'));
-  expect(hits.square).toEqual(Array(3).fill('Open p2.png'));
+  expect.soft(hits.edges).toEqual(Array(6).fill('Remove p1.png'));
+  expect.soft(hits.square).toEqual(Array(3).fill('Open p2.png'));
   await page.screenshot({ path: test.info().outputPath('tray-full-390x667.png') });
   clean(page);
 });
