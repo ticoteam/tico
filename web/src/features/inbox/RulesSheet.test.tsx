@@ -5,16 +5,16 @@ import { composeRules, parseRules, RulesSheet } from './RulesSheet';
 
 /* The Inbox Rules sheet: a box each for Prioritize, Deprioritize and Hide, read from and saved as one text with those
    headings; older rules written under no heading are shown in their own box and saved back as they are, so nothing the
-   person wrote is lost; Revert puts the previous text back whole. Fictional words only. */
+   person wrote is lost; Re-sort asks the page to sort by the rules as they are. Fictional words only. */
 const { saveRules, toast } = vi.hoisted(() => ({ saveRules: vi.fn(), toast: vi.fn() }));
 vi.mock('./queries', () => ({ saveRules }));
 vi.mock('@/kit/Toast', () => ({ toast }));
 
 const box = (name: string) => screen.getByRole('textbox', { name }) as HTMLTextAreaElement;
 
-function sheet(rules: string, previous: string | null = null) {
+function sheet(rules: string, onResort?: () => void) {
   const onOpenChange = vi.fn();
-  render(<RulesSheet open onOpenChange={onOpenChange} rules={rules} previous={previous} canRevert={previous !== null} readSeq={1} />);
+  render(<RulesSheet open onOpenChange={onOpenChange} rules={rules} readSeq={1} onResort={onResort} />);
   return onOpenChange;
 }
 
@@ -93,14 +93,28 @@ describe('RulesSheet', () => {
     expect(box('Hide').value).toBe('Newsletters.');
   });
 
-  it('shows no Other box without older words, and Revert puts the previous text back whole', async () => {
-    saveRules.mockResolvedValue({ rules: 'Before.', previous_rules: null, can_revert: false });
-    sheet('Prioritize:\nCustomers.', 'Before.');
+  it('shows no Other box without older words, and Re-sort closes the sheet and re-sorts without saving', () => {
+    const onResort = vi.fn();
+    const onOpenChange = sheet('Prioritize:\nCustomers.', onResort);
     expect(box('Prioritize').value).toBe('Customers.');
     expect(box('Deprioritize').value).toBe('');
     expect(screen.queryByRole('textbox', { name: 'Other (from your earlier rules)' })).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: 'Revert rules' }));
-    await waitFor(() => expect(saveRules).toHaveBeenCalledWith('Before.'));
+    expect(screen.queryByRole('button', { name: 'Revert rules' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Re-sort' }));
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+    expect(onResort).toHaveBeenCalledTimes(1);
+    expect(saveRules).not.toHaveBeenCalled();
+  });
+
+  it('holds Re-sort while the boxes have unsaved edits', () => {
+    sheet('Prioritize:\nCustomers.', vi.fn());
+    fireEvent.change(box('Hide'), { target: { value: 'Newsletters.' } });
+    expect(screen.getByRole('button', { name: 'Re-sort' }).hasAttribute('disabled')).toBe(true);
+  });
+
+  it('offers no Re-sort where the page has no order to sort', () => {
+    sheet('Prioritize:\nCustomers.');
+    expect(screen.queryByRole('button', { name: 'Re-sort' })).toBeNull();
   });
 
   it('notifies onSaved without forcing an immediate inbox reread when onSaved is provided', async () => {
@@ -112,8 +126,6 @@ describe('RulesSheet', () => {
         open
         onOpenChange={onOpenChange}
         rules={'Hide:\nNewsletters'}
-        previous={null}
-        canRevert={false}
         readSeq={1}
         onSaved={onSaved}
       />,
@@ -122,7 +134,7 @@ describe('RulesSheet', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(saveRules).toHaveBeenCalledWith('Hide:\nNewsletters\nCold sales', { reread: false }));
     expect(onOpenChange).toHaveBeenCalledWith(false);
-    expect(onSaved).toHaveBeenCalledWith('saved');
+    expect(onSaved).toHaveBeenCalledWith();
   });
 });
 
@@ -135,9 +147,7 @@ describe('RulesSheet, the newest rules', () => {
   const OLDER = 'Newsletters.';
 
   /** As the Inbox page draws it: the rules of the newest page it holds, from read number `seq` (0 while loading). */
-  const at = (open: boolean, rules: string, seq: number, previous: string | null = null) => (
-    <RulesSheet open={open} onOpenChange={() => {}} rules={rules} previous={previous} canRevert={previous !== null} readSeq={seq} />
-  );
+  const at = (open: boolean, rules: string, seq: number) => <RulesSheet open={open} onOpenChange={() => {}} rules={rules} readSeq={seq} />;
   const type = (words: string) => fireEvent.change(box('Hide'), { target: { value: words } });
   const press = async (name: string) => {
     await act(async () => {
@@ -146,9 +156,9 @@ describe('RulesSheet, the newest rules', () => {
   };
 
   /** Opens on `rules` (read 1), saves SAVED over them; `startedBefore` reads had started when the save's answer came. */
-  async function saveOver(rules: string, previous: string | null, startedBefore = 1) {
+  async function saveOver(rules: string, startedBefore = 1) {
     saveRules.mockResolvedValueOnce({ rules: hide(SAVED), previous_rules: rules, can_revert: true, after_read: startedBefore });
-    const view = render(at(true, rules, 1, previous));
+    const view = render(at(true, rules, 1));
     type(SAVED);
     await press('Save');
     return view;
@@ -220,61 +230,54 @@ describe('RulesSheet, the newest rules', () => {
     expect(screen.getByRole('button', { name: 'Save' }).hasAttribute('disabled')).toBe(true);
   });
 
-  it('shows the rules just saved, and offers Revert, when reopened before the Inbox reads them again', async () => {
+  it('shows the rules just saved when reopened before the Inbox reads them again', async () => {
     // No rules yet, and the Inbox's read after the save has not landed: the page still passes the old answer.
-    const { rerender } = await saveOver('', null);
+    const { rerender } = await saveOver('');
     rerender(at(false, '', 1));
     rerender(at(true, '', 1));
     expect(box('Hide').value).toBe(SAVED);
-    expect(screen.getByRole('button', { name: 'Revert rules' })).toBeTruthy();
   });
 
   it('keeps the rules just saved when another view of the Inbox is still loading', async () => {
-    const { rerender } = await saveOver(hide(OLDER), '');
+    const { rerender } = await saveOver(hide(OLDER));
     // switched to Snoozed: its first read has not landed, so the page has no rules to pass
     rerender(at(false, '', 0));
     rerender(at(true, '', 0));
     expect(box('Hide').value).toBe(SAVED);
-    expect(screen.getByRole('button', { name: 'Revert rules' })).toBeTruthy();
   });
 
   it('keeps the rules just saved over a view read before the save', async () => {
-    const { rerender } = await saveOver(hide(OLDER), '');
-    // a view cached before the save, with the rules it read then (older still, and no Revert)
+    const { rerender } = await saveOver(hide(OLDER));
+    // a view cached before the save, with the rules it read then (older still)
     rerender(at(false, hide('Receipts.'), 1));
     rerender(at(true, hide('Receipts.'), 1));
     expect(box('Hide').value).toBe(SAVED);
-    expect(screen.getByRole('button', { name: 'Revert rules' })).toBeTruthy();
   });
 
   it('keeps the rules just saved over a Refresh that started before the save and landed after it', async () => {
     // Refresh (read 2) was sent before the save's answer came and lands after it, with the rules from before.
-    const { rerender } = await saveOver('', null, 2);
+    const { rerender } = await saveOver('', 2);
     rerender(at(false, '', 2));
     rerender(at(true, '', 2));
     expect(box('Hide').value).toBe(SAVED);
-    expect(screen.getByRole('button', { name: 'Revert rules' })).toBeTruthy();
   });
 
   it('takes a read started after the save over the save, even with the text read before it', async () => {
-    const { rerender } = await saveOver(hide(OLDER), '');
-    // another session put the older rules back; this read knows SAVED is now the one Revert restores
-    rerender(at(false, hide(OLDER), 2, hide(SAVED)));
-    rerender(at(true, hide(OLDER), 2, hide(SAVED)));
+    const { rerender } = await saveOver(hide(OLDER));
+    // another session put the older rules back
+    rerender(at(false, hide(OLDER), 2));
+    rerender(at(true, hide(OLDER), 2));
     expect(box('Hide').value).toBe(OLDER);
-    saveRules.mockResolvedValueOnce({ rules: hide(SAVED), previous_rules: hide(OLDER), can_revert: true, after_read: 2 });
-    await press('Revert rules');
-    expect(saveRules).toHaveBeenLastCalledWith(hide(SAVED));
   });
 
   it('once a newer read has won, a loading or older view does not bring the save back', async () => {
-    const { rerender } = await saveOver(hide(OLDER), '');
-    rerender(at(false, hide('Third rules.'), 2, hide(SAVED)));
+    const { rerender } = await saveOver(hide(OLDER));
+    rerender(at(false, hide('Third rules.'), 2));
     rerender(at(false, '', 0));
     rerender(at(true, '', 0));
     expect(box('Hide').value).toBe('Third rules.');
-    rerender(at(false, hide(OLDER), 1, ''));
-    rerender(at(true, hide(OLDER), 1, ''));
+    rerender(at(false, hide(OLDER), 1));
+    rerender(at(true, hide(OLDER), 1));
     expect(box('Hide').value).toBe('Third rules.');
   });
 });

@@ -13,19 +13,10 @@
   min-height: 28px;
   padding: 0 var(--s-3) 0 var(--page-x);
 }
-.ibx-rail .ibx-view,
-.ibx-rail .ibx-reorg {
+.ibx-rail .ibx-view {
   margin: 0;
   padding-left: 0;
   padding-right: 0;
-}
-.ibx-rail .ibx-reorg {
-  padding: var(--s-1h) var(--s-2) var(--s-1h) var(--s-3);
-}
-.ibx-order-note {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--s-1);
 }
 /* the view the feed is narrowed to (Snoozed, All threads, a lane an address named), and the way back */
 .ibx-view {
@@ -792,26 +783,6 @@
   flex-direction: column;
   gap: var(--s-3);
 }
-.ibx-reorg {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--s-2);
-  margin: 0 var(--s-3) 0 var(--page-x);
-  padding: var(--s-1h) var(--s-2) var(--s-1h) var(--s-3);
-  border: 1px solid var(--line);
-  border-radius: var(--r-card);
-  background: var(--well);
-  color: var(--ink-2);
-  font-size: var(--t-sm);
-}
-.ibx-reorg-acts {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  gap: var(--s-1);
-}
-
 /* card swipe stage + directional action reveal */
 .ibx-swipe {
   position: relative;
@@ -959,6 +930,15 @@
   color: var(--muted);
   font-size: var(--t-xs);
   line-height: var(--lh);
+}
+.ibx-guide-note {
+  margin: var(--s-3) 0 0;
+  padding-top: var(--s-2);
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+  font-size: var(--t-xs);
+  line-height: var(--lh);
+  overflow-wrap: anywhere;
 }
 
 .ibx-bar {
@@ -1160,10 +1140,11 @@
 }
 /* a phone: the sheet reaches down to the bar, its row of actions at the thumb on one line (Snooze, Push back and Close
    as icons, then Request changes and Approve). Only a task's row is held to one line: a thread's or a letter's wraps
-   before it is cut, what ends it kept at the right */
+   before it is cut, what ends it kept at the right. The row sits right over the reply box (the bar's box under the
+   page, which keeps the home indicator's room), a thread's or a letter's on the box's own left and right edges */
 :where(html[data-layout="cards"]) {
   .ibx-main {
-    padding-bottom: calc(var(--s-6) + var(--sab, 0px));
+    padding-bottom: 0;
   }
   .ibx-head {
     flex-wrap: wrap;
@@ -1199,7 +1180,11 @@
     align-items: flex-start;
   }
   .ibx-act {
-    padding: var(--s-2) 0;
+    padding: var(--s-2) 0 0;
+  }
+  /* on the composer's edges where the row fits (five 44px targets), less inset on a narrower phone */
+  .ibx-bar:not([data-lane="tasks"]) {
+    margin-inline: calc(min(var(--s-12) + var(--s-3h) - var(--s-3), max(0px, (100% - 248px) / 2)));
   }
   .ibx-bar,
   .ibx-slot,
