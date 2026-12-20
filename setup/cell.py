@@ -3335,12 +3335,12 @@ class Cell:
         if online:
             self._snapshot_online(slug, data, dest)
         else:
-            self._snapshot_offline(data, dest, found)
+            self._snapshot_offline(data, dest, tuple(found))
         for old in stale:
             shutil.rmtree(old, ignore_errors=True)
         return dest.name
 
-    def _snapshot_offline(self, data: Path, dest: Path, found: list[str]) -> None:
+    def _snapshot_offline(self, data: Path, dest: Path, found: tuple[str, ...]) -> None:
         try:
             dest.mkdir(parents=True, exist_ok=True, mode=0o700)
             for name in found:
