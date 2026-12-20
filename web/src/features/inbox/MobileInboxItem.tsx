@@ -561,7 +561,7 @@ function MobileAskItem({
         const msg = failedToast(res);
         toast(msg);
         if (!hasQueryFault && nextReady) setError(msg.name ?? msg.text);
-        void answeredHere(triage, item, false);
+        triage.release(item, true);
         return;
       }
       const msg = failedToast(res);

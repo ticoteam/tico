@@ -553,15 +553,23 @@ describe('mobile Inbox high-risk contracts', () => {
     cleanup();
     sent.length = 0;
 
-    // 2) task_changed where refresh returns unchanged preview: shows failedToast so rejection is never silent.
+    // 2) task_changed where refresh returns unchanged preview: shows one failedToast (no duplicate generic toast).
     phase = 'same';
     rejectNext = true;
-    renderInbox(<MobileInboxItem item={emailAsk} triage={triage()} />);
+    const sameTriage = triage();
+    renderInbox(<MobileInboxItem item={emailAsk} triage={sameTriage} />);
     const sendSame = await screen.findByRole('button', { name: /Send email/i });
     await waitFor(() => expect(sendSame.hasAttribute('disabled')).toBe(false));
+    const notifications = screen.getByRole('region', { name: 'Notifications' });
+    expect(notifications.querySelectorAll('.kit-toast[data-type="failed"]')).toHaveLength(0);
     fireEvent.click(sendSame);
-    await waitFor(() => expect(screen.getByRole('region', { name: 'Notifications' }).textContent?.trim()).not.toBe(''));
-    expect(screen.getByRole('alert')).toBeTruthy();
+    await waitFor(() => expect(sameTriage.release).toHaveBeenCalledWith(emailAsk, true));
+    const alert = screen.getByRole('alert');
+    expect(alert.textContent?.trim()).not.toBe('');
+    const failedToasts = notifications.querySelectorAll('.kit-toast[data-type="failed"]');
+    expect(failedToasts).toHaveLength(1);
+    expect(failedToasts[0]?.textContent).toContain(alert.textContent?.trim() ?? '');
+    expect(failedToasts[0]?.textContent).not.toContain("Couldn't save that answer");
     expect(screen.queryByRole('button', { name: /Changes reviewed/i })).toBeNull();
   });
 });
