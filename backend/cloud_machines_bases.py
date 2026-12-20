@@ -13,6 +13,7 @@ import json
 from typing import Any
 
 BASE_MOVE_GAP = 3600  # seconds between two moves off the same nearly full Base
+CRITICAL_MOVE_GAP = 5 * 60  # allow a fresh disk report between emergency moves
 MOVED_KEY = "cloud-machine-base-moved:"  # + Base key: when a bot last moved off it for room (`rebalance`)
 GENTLE_GAP = 6 * 3600  # seconds between two gentle moves off the same Base, and after the count changed
 GENTLE_KEY = "cloud-machine-base-gentle:"  # + Base key: when a bot last moved off it gently (`gentle_rebalance`)
@@ -56,7 +57,7 @@ def wanted(c: Any, at: Any, looks: Any = LOOKS, *, cloud: bool = True):
         return pool_scheduler.balance(c, None, at, looks, cloud)
     if not cloud:
         return False
-    if due(c, at) or extra(c):
+    if rebalance(c, None, at) or extra(c):
         return True
     if ("up" in looks or "down" in looks) and autoscale.wanted(c, at, up="up" in looks, down="down" in looks):
         return True
@@ -148,17 +149,28 @@ def move(c: Any, execution: Any, bot: Any, key: Any, reason: Any):
     return True
 
 
-def due(c: Any, at: Any):
-    """The company's Bases that may give a bot now (`rebalance`): nearly out of disk, and none given this past hour."""
+def move_due(c: Any, key: str, disk: Any, at: Any) -> bool:
+    """Pace both schedulers from the last successful move, using current disk pressure."""
+    from .cloud_machines_autoscale import critical_disk
+
+    last = _CM().meta_float(c, MOVED_KEY + key)
+    gap = CRITICAL_MOVE_GAP if critical_disk(disk) else BASE_MOVE_GAP
+    return last is None or at - last >= gap
+
+
+def due(c: Any, at: Any, disks: Any = None):
+    """Nearly full Bases that may give a bot now (`rebalance`)."""
     CM = _CM()
-    keys = CM.base_keys(CM.bases(c))
-    disks = CM.base_disks(c, keys, at) if len(keys) > 1 else {}
+    if disks is None:
+        keys = CM.base_keys(CM.bases(c))
+        disks = CM.base_disks(c, keys, at)
+    if len(disks) < 2:
+        return []
     found = []
-    for key in keys:
+    for key in disks:
         if not CM.low_disk(disks.get(key)):
             continue
-        last = CM.meta_float(c, MOVED_KEY + key)
-        if last is None or at - last >= BASE_MOVE_GAP:
+        if move_due(c, key, disks[key], at):
             found.append(key)
     return found
 
@@ -174,22 +186,29 @@ def extra(c: Any):
 
 
 def rebalance(c: Any, execution: Any, at: Any):
-    """A Base nearly out of disk (`low_disk`) gives one movable bot to another Base, at most once an hour per Base: a
+    """A Base nearly out of disk (`low_disk`) gives one movable bot to another Base, at the pace set by `move_due`: a
     checkout moves by GitHub, so the next look sees the new disks first. A Base not made yet comes first (its disk is
     fresh: taking the bot makes it), then the one with the most free of those with room to spare (`roomy`)."""
     CM = _CM()
     keys = CM.base_keys(CM.bases(c))
+    if len(keys) < 2:
+        return False
     disks = CM.base_disks(c, keys, at)
-    for key in due(c, at):
+    changed = False
+    for key in due(c, at, disks):
         unmade = [k for k in keys if k != key and (r := CM.row(c, k)) and not r["runner_id"] and CM.base_open(r)]
         roomy = sorted((k for k in keys if k != key and CM.roomy(disks[k])), key=lambda k: -disks[k]["free_bytes"])
         targets = unmade + roomy
         if not targets:
             continue
         for bot in movable(c, key):
+            if execution is None:  # preview without opening a writer for an immovable bot
+                return True
             if move(c, execution, bot, targets[0], "low_disk"):
+                changed = True
                 CM.put_meta(c, MOVED_KEY + key, str(at))
                 break
+    return changed
 
 
 def drain(c: Any, execution: Any, at: Any):
@@ -375,7 +394,7 @@ def spread(c, at, made, disks, candidates, load, pid):
     busy = {k: load(k) for k in made}
     source = max(made, key=lambda k: (busy[k], -made.index(k)))
     targets = [k for k in made if k != source and not CM.low_disk(disks[k])]
-    if not targets or _gapped(c, source, at):
+    if CM.low_disk(disks[source]) or not targets or _gapped(c, source, at):
         return found
     target = min(targets, key=lambda k: (busy[k], made.index(k)))
     gap = busy[source] - busy[target]

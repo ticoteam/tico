@@ -589,3 +589,36 @@ def test_critical_disk_waits_for_a_movable_bot_on_the_critical_base_and_does_not
         assert A.scale(c, cloud.execution, cloud.at[0], up=True, down=False)
         assert CM.bases(c) == 3
     assert bases_of(cloud, "ops", "finance") == {"ops": CM.SHARED, "finance": "_shared:3"}
+
+
+def test_critical_disk_moves_only_one_idle_bot_per_five_minutes_and_stops_on_recovery(cloud):
+    post(cloud.api, "cloud-machines/shared", {"bases": 2})
+    one = base_computer(cloud, CM.SHARED, 60)
+    two = base_computer(cloud, "_shared:2", 80)
+    on_base(cloud, one, "cpo", "finance", "ops")
+    disk(cloud, one, 5, ("cpo", "finance", "ops"))
+    balance(cloud)
+    cloud.at[0] += 299
+    balance(cloud)
+    assert bases_of(cloud, "cpo", "finance") == {"cpo": "_shared:2", "finance": CM.SHARED}
+    # At 30% free this tiny volume looks roomy by percentage, but it only has 6 GB.
+    with cloud.store.transaction() as c:
+        c.execute(
+            "UPDATE runner_states SET readiness=json_set(readiness,'$.disk.free_bytes',?,'$.disk.total_bytes',?) "
+            "WHERE runner_id=?",
+            (6 * 1024**3, 20 * 1024**3, two["runner_id"]),
+        )
+    cloud.at[0] += 1
+    with cloud.store.read() as c:
+        assert not B.wanted(c, cloud.at[0], looks=())
+    balance(cloud)
+    assert bases_of(cloud, "finance") == {"finance": CM.SHARED}
+    disk(cloud, two, 75)
+    with cloud.store.read() as c:
+        assert B.wanted(c, cloud.at[0], looks=())
+    balance(cloud)
+    assert bases_of(cloud, "finance") == {"finance": "_shared:2"}
+    disk(cloud, one, 45, ("ops",))
+    cloud.at[0] += HOUR
+    balance(cloud)
+    assert bases_of(cloud, "ops") == {"ops": CM.SHARED}

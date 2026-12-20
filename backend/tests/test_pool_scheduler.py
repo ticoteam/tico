@@ -318,3 +318,54 @@ def test_frozen_company_can_place_on_byo_but_cannot_wake_paid_machines(cloud):
     cloud_access.apply(cloud.store, cloud_access.parse(signals("frozen")))
     with cloud.store.read() as c:
         assert [m["id"] for m in scheduler.options(c, pid, "ops")] == [byo["runner_id"]]
+
+
+def test_hundred_bot_wave_avoids_a_low_disk_then_paces_emergency_moves(cloud):
+    from collections import Counter
+
+    from backend.tests.helpers.bot_list_reads import add_bots
+
+    api = cloud.api
+    pid = pool(api, tico_machines_mode="auto", tico_machines_count=3, tico_machines_min=2)
+    homes = [add(api, pid, free, base_computer(cloud, key, free)) for key, free in ((CM.SHARED, 76), ("_shared:2", 81))]
+    source = add(api, pid, 12, base_computer(cloud, "_shared:3", 12))
+    bots = {f"wave-{i}": {} for i in range(100)}
+    add_bots(api, bots)
+    host(api, pid, source, "ops", "finance", "cpo")
+    report(api, source, 12, "ops", "finance")  # cpo has local-only work
+    with cloud.store.transaction() as c:
+        placed = Counter()
+        for bot in bots:
+            pools.set_bot(c, bot, pid, "human:ana")
+            placed[placement.auto_place(c, cloud.execution, bot)["runner_id"]] += 1
+    assert placed == {h["runner_id"]: 50 for h in homes}
+    balance(cloud)
+    assert where(api, "finance") in placed
+    assert where(api) == source["runner_id"]
+    cloud.at[0] += 299
+    report(api, source, 5, "ops")
+    balance(cloud)
+    assert where(api) == source["runner_id"]
+    cloud.at[0] += 1
+    balance(cloud)
+    assert where(api) in placed
+    assert where(api) != where(api, "finance")
+    report(api, source, 45, "cpo")
+    cloud.at[0] += 3600
+    balance(cloud)
+    assert where(api, "cpo") == source["runner_id"]
+    with cloud.store.read() as c:
+        assert not bases.wanted(c, cloud.at[0], looks=())
+
+
+def test_a_low_disk_yields_to_running_cloud_capacity_but_not_a_cold_start(cloud):
+    api = cloud.api
+    pid = pool(api)
+    byo = add(api, pid, 12)
+    paid = add(api, pid, 75, base_computer(cloud, CM.SHARED, 75))
+    with cloud.store.read() as c:
+        assert scheduler.options(c, pid, "ops")[0]["id"] == paid["runner_id"]
+    away(api, paid, 900)
+    with cloud.store.transaction() as c:
+        CM.save(c, CM.SHARED, state="stopped")
+        assert scheduler.options(c, pid, "ops")[0]["id"] == byo["runner_id"]

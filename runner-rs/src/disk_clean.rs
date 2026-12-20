@@ -17,8 +17,8 @@
 //!    the clone's lock while other bots' worktree steps wait;
 //! 6. stale Docker build cache older than 24 hours (`docker builder prune -af --filter until=24h`, 60 s timeout,
 //!    best-effort when `docker` is available): never touches containers, volumes or images;
-//! 7. session worktrees (`sessions/bot-<slug>/<task>`) of open tasks whose bot has had no turn in them for a day and
-//!    that hold nothing unsaved, other bots' tasks first (sessions.rs `evict_idle_sessions`): the next turn on the
+//! 7. session worktrees (`sessions/bot-<slug>/<task>`) of finished tasks, then open tasks idle a day,
+//!    only when they hold nothing unsaved (sessions.rs `evict_idle_sessions`): the next turn on the
 //!    task checks one out again.
 //!
 //! Between the low mark and 35% free, steps 3 (with the 24-hour temp cutoff) and 4 alone run at most once a day
@@ -259,7 +259,7 @@ pub fn folder_states(rows: &[Value], busy: impl Fn(&str, &str) -> bool) -> HashM
 
 /// The runner's session worktrees, as the clean-up's last step may take them away (sessions.rs).
 pub trait Sessions: Send + Sync + 'static {
-    /// Remove session worktrees of open tasks idle a day with nothing unsaved, other bots' tasks first, until
+    /// Remove clean session worktrees of finished tasks, then open tasks idle a day, until
     /// `enough`; each one removed, with the bytes it freed on the workspace volume.
     fn evict_idle<'a>(
         &'a self,
@@ -1695,7 +1695,7 @@ async fn run(
     report(&tally, before, after, low, crate::util::epoch_s())
 }
 
-/// The last step, while the volume is still short of `target` (`enough` false): idle session worktrees of open tasks
+/// The last step, while the volume is still short of `target` (`enough` false): finished and idle session worktrees
 /// (`Sessions`), each logged and counted in the report.
 async fn idle_sessions(
     sessions: &dyn Sessions,

@@ -6,7 +6,7 @@ writes nothing.
 - Add (`up`), one at a time, below `cloud_machines.max_bases`, with no Base being made or emptied, UP_COOLDOWN after the
   last change, and the company open and under its turn stop, when any of:
   - disk: no made Base has room to spare (`roomy`) and one has been nearly full (`low_disk`) for LOW_DISK_FOR
-    unbroken, so the hourly room move (`rebalance`) has nowhere to send a bot;
+    unbroken, so the room move (`rebalance`) has nowhere to send a bot;
   - disk_critical: no made Base has room to spare (`roomy`) and at least one has been critically low (`critical_disk`:
     under CRITICAL_PCT percent or CRITICAL_BYTES free) for CRITICAL_DISK_FOR unbroken (2 h instead of 6 h). Requiring
     no roomy sibling prevents a single Base with an uncleaned disk from runaway-scaling when other Bases already have

@@ -1548,7 +1548,7 @@ def test_more_bases_make_their_rows_and_a_new_shared_bot_goes_on_the_roomiest(cl
     assert cloud.row("_shared:2")["placement"] == "shared"
 
     one = base_computer(cloud, CM.SHARED, 12)
-    base_computer(cloud, "_shared:2", 60)
+    two = base_computer(cloud, "_shared:2", 60)
     adopt(cloud, "finance", "shared")
     assert bases_of(cloud, "ops", "finance") == {"ops": CM.SHARED, "finance": "_shared:2"}  # ops stays where it was
     disk(cloud, one, 70)
@@ -1557,6 +1557,11 @@ def test_more_bases_make_their_rows_and_a_new_shared_bot_goes_on_the_roomiest(cl
     disk(cloud, one, 5)  # nearly full
     with cloud.store.read() as c:
         assert CM.roomiest_base(c, at=cloud.at[0]) == "_shared:2"
+    # Both are low and only 9 GiB apart. The quieter Base is critical.
+    disk(cloud, one, 14)
+    disk(cloud, two, 5)
+    with cloud.store.read() as c:
+        assert CM.roomiest_base(c, at=cloud.at[0]) == CM.SHARED
 
 
 def test_a_nearly_full_base_gives_one_idle_bot_an_hour_to_a_roomy_one(cloud):
@@ -1564,7 +1569,7 @@ def test_a_nearly_full_base_gives_one_idle_bot_an_hour_to_a_roomy_one(cloud):
     one = base_computer(cloud, CM.SHARED, 50)
     two = base_computer(cloud, "_shared:2", 90)
     on_base(cloud, one, "ops", "finance", "cpo")
-    disk(cloud, one, 5, ("ops", "finance", "cpo"))  # 5 of 100 GB free
+    disk(cloud, one, 12, ("ops", "finance", "cpo"))  # low but above the emergency threshold
     work(cloud, "cpo")  # a turn queued
     with cloud.store.transaction() as c:  # a task worktree on Base 1's disk
         task = H.task_create(c, "human:ana", "Work", "Keep a checkout", "bot:finance")
@@ -1584,7 +1589,10 @@ def test_a_nearly_full_base_gives_one_idle_bot_an_hour_to_a_roomy_one(cloud):
     idle(cloud)  # cpo is free to go now, but Base 1 gave a bot this hour
     balance(cloud)
     assert bases_of(cloud, "cpo") == {"cpo": CM.SHARED}
-    cloud.at[0] += 3600
+    cloud.at[0] += 3599
+    balance(cloud)
+    assert bases_of(cloud, "cpo") == {"cpo": CM.SHARED}
+    cloud.at[0] += 1
     disk(cloud, two, 20)  # 20% and under 25 GB free: no room to spare
     balance(cloud)
     assert bases_of(cloud, "cpo") == {"cpo": CM.SHARED}

@@ -96,8 +96,8 @@ this.
     The default Pool also uses `shared.pool` from `GET /api/v2/cloud-machines` for machine state,
     disk warnings, overflow and the last scaling change. Self-hosted companies can use Pools without this data.
   - **Auto adds a Base**, one at a time, when no Base is being made or emptied, 6 hours after the last change, and the
-    company is open: when no Base has over 25% or 25 GB free and one has been under 15% or 10 GB free for 6 hours
-    (disk), when any Base has been under 8% or 8 GB free for 2 hours even if another Base has room (disk_critical), or
+    company is open: when no Base has room to take another bot and one has been under 15% or 10 GB free for 6 hours
+    (disk) or under 8% or 8 GB free for 2 hours (disk_critical). It can also add capacity
     when turns waited on a Base 60% of the last 3 hours and overflow machines ran 6 hours in the last day
     (load, from the pool pressure ledger, `cloud-pool-pressure`). One idle bot from the fullest or busiest Base moves to it at once, so its
     machine is made now.
@@ -108,11 +108,14 @@ this.
   - **Auto takes back a Base HQ will not make** at once, whatever the cooldowns: when the Base it last added has no
     computer and HQ refused its create, it never enrolled, or the company is out of credit, its bot goes back and its
     row is deleted (`create_failed`). No bot is placed on such a Base meanwhile.
-  - **Placement.** A bot newly set to a shared machine goes on the Base with the most free disk, in 10 GB steps (a
-    nearly full one, under 15% or 10 GB free, last), then the least turn time this past week, then the fewest bots, and
-    stays there (`base` on its row; empty is Base 1).
-  - **Moves.** Once an hour at most per Base, a Base that is nearly full gives one bot to the Base with the most room,
-    if that one has over 25% or 25 GB free. Gently, once every 6 hours at most per Base: a Base under 35% free gives a
+  - **Placement.** Tico prefers a running computer with enough disk over one below 15% or 10 GB free.
+    A named Pool still prefers a low but noncritical local computer over waking a paid machine. It avoids a
+    critically low disk when another compatible computer is available. Among otherwise equal choices, computers
+    within 10 GB of the most free space compete on least turn time this past week, then fewest bots.
+  - **Moves.** A nearly full computer gives up at most one eligible bot an hour. Below 8% or 8 GB free it can
+    move one every five minutes. The next check uses the current disk reading and the last successful move.
+    An existing destination must have over 25% or at least 25 GB free and clear both low disk thresholds.
+    Gentle moves happen at most once every six hours per Base. A Base under 35% free gives a
     bot to a roomy one with 30 points more free, and a Base with at least twice another's turn time this week, while
     turns waited in the last day, gives it the bot that best evens them (never flipping which is busier). A bot moved
     gently stays 7 days; nothing moves gently while a Base is being made or emptied, or 6 hours after the count changed.
