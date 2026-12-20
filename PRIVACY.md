@@ -6,6 +6,8 @@ Each has its own switch.
 Tico Cloud machines also come with support access, on by default, which the owner can turn off
 ([below](#tico-support-on-cloud-machines)).
 The setup page on tico.team, which you use before installing, has its own section ([below](#the-setup-page-on-ticoteam)).
+The chat on the tico.dev home page ([below](#the-chat-on-the-ticodev-home-page)) and guided setup on tico.dev/guided
+([below](#guided-setup-on-ticodevguided)) have their own sections.
 Ask Tico, the chat on tico.team's pages, has its own section too ([below](#ask-tico-the-chat-on-ticoteam)).
 Separately, the server calls AI models for a few features, with keys set on the server or through the Tico AI Gateway ([below](#the-servers-own-model-calls)). Requests to the Gateway (Tico HQ unless you set another address) cover bots' model calls, the server's own, Tico Meet calls, the Gateway's tools, Tico Mail and personal alerts; HQ answers some itself and passes the rest to the providers named [below](#tico-models-through-tico-hq). Tico is open source, so you can read the code that
 sends them (`backend/census.py`, `backend/releases.py`, `backend/suggestions.py`, `backend/modules/support/support.py`). The service that receives them,
@@ -206,6 +208,43 @@ There are two kinds of record, with different rules.
 **Keys and passwords** you paste are never stored, in any form, not even in the saved chat: a session ID shaped like one is refused before it is hashed, and key-shaped text is removed before anything is kept. Please don't paste them; you connect tools on your own install.
 
 - **No IP addresses are stored or logged.** HQ uses the address in memory only, as a salted hash, for the request limits every other route has.
+
+## The chat on the tico.dev home page
+
+The chat beside the plan on [tico.dev](https://tico.dev/) answers you and sketches your goals and team. It calls Tico HQ at
+`https://updates.tico.team/v1/onboarding/workspace`. A copy of the chat and plan also stays in your browser.
+
+### What is sent
+
+- `POST /v1/onboarding/workspace`: the visit's ID, your message, the plan so far and the chat's last 8 turns. HQ sends
+  your message, the plan and the chat's recent turns through OpenRouter to the chat's model (OpenAI's GPT-6.2 Sol by
+  default), with data collection denied and zero retention. Key-shaped text is removed first.
+- `GET /v1/onboarding/workspace/messages`: the visit's ID and the last message the page has, every few seconds while the
+  page is open, to show replies from the Tico team.
+
+### What HQ keeps
+
+- **The chat.** Your messages, the replies (the model's and the Tico team's) and the latest plan, with key-shaped text
+  removed, kept under the visit's ID. Your message is kept before the model answers, so it is kept even when the answer
+  fails.
+- **Who can read it.** Tico staff can read the chat and reply to you in it. While a staff member has the chat, the AI
+  stops answering and the page says "The Tico team will reply here."
+- **Retention:** a chat is deleted 30 days after its last message, by the daily job.
+- **If you sign up.** A chat whose visit ID comes with a hosted sign-up is kept with that account, not deleted by this
+  rule. Deleting your account doesn't remove it; email us and we will.
+- **Off switch.** `HQ_ONBOARDING_DRAFTS=off` keeps no chat here either.
+- **Notification.** Only if the Tico team sets it, HQ tells the team's own webhook that a chat started or that you wrote
+  after they wrote in it or paused it: the visit's ID and which of the two, never what anyone wrote.
+
+Please don't paste keys or passwords. Many are removed before anything is kept, but not all.
+
+## Guided setup on tico.dev/guided
+
+[tico.dev/guided](https://tico.dev/guided) walks you through a plan in your browser and keeps it there (cleared when you
+come back a day or more after signing up). It calls `GET /v1/onboarding/health`, `POST /v1/onboarding/site` (your website address, read to
+suggest a name and description; the pages are not kept) and `POST /v1/onboarding/align` (the visit's ID, the step, your
+plan and your message, sent through OpenRouter to a model as above). HQ keeps none of what you write, only the counts
+described under the setup page, which hold no message text.
 
 ## Ask Tico, the chat on tico.team
 
