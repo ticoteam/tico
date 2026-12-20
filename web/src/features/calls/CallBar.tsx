@@ -29,7 +29,7 @@ export function CallBar() {
 function OutBar({ room }: { room: string }) {
   const c = useQuery(callQuery(room)).data;
   return (
-    <header className="cb" aria-label="Call">
+    <header className="call-top cb" aria-label="Call">
       <Link to="/call/$room" params={{ room }} className="cb-what" title="Open call">
         <Icon name="call" />
         <b>{c?.title || 'Call'}</b>
@@ -58,7 +58,7 @@ function Bar({ room, s }: { room: string; s: CallState }) {
 
   if (cards)
     return (
-      <header className="cb" aria-label="Call">
+      <header className="call-top cb" aria-label="Call">
         <Link to="/call/$room" params={{ room }} className="cb-what" title="Open call">
           <Face actor={talker?.id ?? s.me ?? me ?? ''} size={28} speaking={!!talker} />
           <span className="cb-t">
@@ -76,7 +76,7 @@ function Bar({ room, s }: { room: string; s: CallState }) {
   // Words in the agents' voice are the agent's who talks.
   const saidBy = said && said.who === s.voice ? (talker?.id ?? who.find((x) => x.id.startsWith('bot:'))?.id ?? '') : (said?.who ?? '');
   return (
-    <header className="cb" aria-label="Call">
+    <header className="call-top cb" aria-label="Call">
       <Link to="/call/$room" params={{ room }} className="cb-what" title="Open call">
         <Icon name="call" />
         <b>{title}</b>

@@ -147,10 +147,10 @@ public enum Navigation {
         return decide(toURL, NavContext(origin: origin)) != .signIn
     }
 
-    /// The microphone or camera for a page. With native calls the page never captures media (Swift owns the
-    /// microphone, so a second capture would fight it); without, only the company's own top frame may ask.
-    public static func mediaCaptureAllowed(requestingOrigin: String?, isMainFrame: Bool, companyOrigin: String, nativeCalls: Bool) -> Bool {
-        !nativeCalls && isMainFrame && requestingOrigin == companyOrigin
+    /// WebKit still prompts. A bridged page may ask for Live audio only, never camera or combined capture.
+    public static func mediaCaptureAllowed(requestingOrigin: String?, isMainFrame: Bool, companyOrigin: String,
+                                           nativeCalls: Bool, liveAudio: Bool, activePage: Bool, callBusy: Bool) -> Bool {
+        activePage && !callBusy && isMainFrame && requestingOrigin == companyOrigin && (!nativeCalls || liveAudio)
     }
 }
 

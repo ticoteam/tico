@@ -314,14 +314,19 @@ final class AppModel {
         case "reportCall":
             _ = try BridgeArgs.bool(args)
         case "signingOut":
+            session.stopCapture()
             await calls.endIfOwned(by: me)
             store.setSignedOut(me, true)
             pushCompanies()
         case "setFilesOrigin":
             session.filesOrigin = try BridgeArgs.filesOrigin(args, companyOrigin: session.origin)
+        case "calls.liveMicrophone":
+            if try BridgeArgs.bool(args) { return session.beginLiveMicrophone() }
+            session.stopCapture()
+            return true
         case "calls.join":
             let join = try BridgeArgs.callJoin(args)
-            try await calls.join(companyId: me, join)
+            try await calls.join(from: session, join)
         case "calls.leave":
             await calls.leave(companyId: me)
         case "calls.setMuted":

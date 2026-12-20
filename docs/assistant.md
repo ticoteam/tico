@@ -53,7 +53,10 @@ Use HTTPS or localhost and sign in through Tico. Personal API tokens cannot star
 keeps Live off. Removing the key and restarting disables new calls. End existing calls in the browser.
 The team pays for voice on this Gemini project. The agent still uses its configured runner and model.
 
-Press **Live** in an Assistant thread or an agent chat and allow microphone access. The bar follows you across
+Press **Call** in an Assistant thread or an agent chat and allow microphone access. The iPhone app needs a
+version that supports the Live microphone. Update the app or use Safari on older versions. Main keeps its
+Tico Meet call button when Live is unavailable and shows Join for a meeting in progress. Switching companies
+in the iPhone app ends Live. The bar follows you across
 pages and stays connected to the original thread. Use **Mute** to stop sending speech and **End** to disconnect.
 Signing out or joining a meeting also ends the session. Other people within earshot can give spoken instructions.
 

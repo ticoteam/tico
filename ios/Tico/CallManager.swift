@@ -116,6 +116,9 @@ final class CallManager: NSObject {
         }
     }
 
+    /// Includes a join waiting on permission and the native call winding down.
+    var microphoneBusy: Bool { tickets.current != nil || machine.isLive }
+
     var ownerCompanyId: String? { machine.isLive ? machine.companyId : nil }
 
     // MARK: Launch
@@ -130,7 +133,10 @@ final class CallManager: NSObject {
 
     // MARK: From the page
 
-    func join(companyId: String, _ args: CallJoin) async throws {
+    func join(from session: CompanySession, _ args: CallJoin) async throws {
+        // A warm page may finish fetching a meeting token after the person switched companies.
+        guard session.activePage else { throw CallRefused.cancelled }
+        let companyId = session.companyId
         prepareCallStack()
         if let same = tickets.current, same.companyId == companyId, same.callId == args.callId, same.attempt == args.attempt, same.me == args.me {
             // The same join asked twice: the call it started is the answer, or it is still on its way.
@@ -144,6 +150,10 @@ final class CallManager: NSObject {
             if let earlier = machine.ticket { await end(.replaced, for: earlier) }
             await releasing?.value
             try check(ticket)
+            guard session.activePage else { throw CallRefused.cancelled }
+            await session.yieldMicrophone()
+            try check(ticket)
+            guard session.activePage else { throw CallRefused.cancelled }
             try await microphone(for: ticket)
             guard machine.handle(.join(ticket, muted: args.muted)) else { throw CallRefused.busy }
             title = args.title

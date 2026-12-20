@@ -1,5 +1,6 @@
 import { useEffect, useSyncExternalStore } from 'react';
 import { onConnectionStatus } from '@/data';
+import { desktop, nativeCalls } from '@/desktop';
 import { Button } from '@/kit/Button';
 import { IconButton } from '@/kit/IconButton';
 import { toast } from '@/kit/Toast';
@@ -27,6 +28,28 @@ const useVoice = () => useSyncExternalStore(subscribe, current);
 function publish(next: State | null) {
   state = next;
   for (const fn of subscribers) fn();
+}
+
+export function canUseLive() {
+  const calls = nativeCalls();
+  return (!calls || typeof calls.liveMicrophone === 'function') && typeof RTCPeerConnection !== 'undefined' && !!navigator.mediaDevices?.getUserMedia;
+}
+
+function microphoneProblem(error: unknown) {
+  switch (error instanceof Error ? error.name : '') {
+    case 'NotAllowedError':
+    case 'SecurityError':
+      return nativeCalls()
+        ? 'Check microphone access for Tico in iPhone Settings and end any other call. Then try again.'
+        : 'Allow microphone access for this site in your browser settings. Then try again.';
+    case 'NotFoundError':
+      return 'No microphone found. Connect one and try again.';
+    case 'NotReadableError':
+    case 'AbortError':
+      return 'Microphone unavailable. End any other call and try again.';
+    default:
+      return 'Couldn’t start the microphone. Check your audio input and try again.';
+  }
 }
 
 async function start(to: Destination) {
@@ -59,11 +82,26 @@ async function start(to: Destination) {
   });
   signal.addEventListener('abort', off, { once: true });
   try {
+    // The iPhone app keeps inactive companies loaded. Their microphones must not stay live.
+    const shell = desktop();
+    const capture = shell?.calls?.liveMicrophone;
+    if (shell && capture) {
+      const offCompany = shell.companies.onChange((companies) => {
+        if (!companies.some((c) => c.self && c.active && !c.signedOut)) end();
+      });
+      signal.addEventListener('abort', () => {
+        offCompany();
+        void capture(false).catch(() => {});
+      }, { once: true });
+      if (!(await capture(true))) return end('End the other call and try again.');
+      if (signal.aborted) return;
+    }
     mic = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
     if (signal.aborted) {
       mic.getTracks().forEach((track) => track.stop());
       return;
     }
+    if (!mic.getAudioTracks().length) return end('No microphone found. Connect one and try again.');
     for (const track of mic.getAudioTracks()) {
       track.enabled = !current()?.muted;
       track.onended = () => end('Microphone disconnected.');
@@ -71,17 +109,17 @@ async function start(to: Destination) {
     const { connect } = await import('./connect');
     if (!signal.aborted)
       await connect(to, mic, signal, { status: (status) => patch({ status }), caption: (caption) => patch({ caption }), end });
-  } catch {
-    end(mic ? 'Couldn’t connect to Gemini Live. Check the connection and server settings.' : 'Allow microphone access to start live mode.');
+  } catch (error) {
+    end(mic ? 'Couldn’t connect to Gemini Live. Check the connection and server settings.' : microphoneProblem(error));
   }
 }
 
 export function LiveButton(to: Destination) {
   const live = useVoice();
-  if (live || typeof RTCPeerConnection === 'undefined' || !navigator.mediaDevices?.getUserMedia) return null;
+  if (live || !canUseLive()) return null;
   return (
     <Button
-      icon="mic"
+      icon="call"
       className="btn-sm"
       style={to.assistant ? undefined : { alignSelf: 'flex-end', margin: 'var(--s-2)' }}
       title={
@@ -93,7 +131,7 @@ export function LiveButton(to: Destination) {
         void start(to);
       }}
     >
-      Live
+      Call
     </Button>
   );
 }
@@ -106,7 +144,7 @@ export function LiveBar({ busy }: { busy: boolean }) {
   }, [busy, live?.stop]);
   if (!live || busy) return null;
   return (
-    <section className="voice-line" aria-label="Live mode">
+    <section className="call-top voice-line" aria-label="Live mode">
       <div className="voice-copy">
         <b>
           {live.to.title} · {live.muted ? 'Muted' : live.status}

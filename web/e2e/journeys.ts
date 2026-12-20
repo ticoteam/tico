@@ -1243,6 +1243,40 @@ test('settings: create a Pool and add a standalone computer on desktop, then che
   clean(page);
 });
 
+test('phone: one Assistant call control and reachable mute and hang-up while the microphone prompt is open', async ({ browser, hub }) => {
+  const page = await open(browser, hub, '/', {
+    ...PHONE,
+    prep: async (context) => {
+      // Both providers are available. Leave permission pending so the test never records or calls a service.
+      await context.addInitScript(() => {
+        if (navigator.mediaDevices) navigator.mediaDevices.getUserMedia = () => new Promise<MediaStream>(() => {});
+      });
+      await context.route('**/api/v2/assistant/info', async (route) => {
+        const response = await route.fetch();
+        if (response.status() !== 200) return route.fulfill({ response });
+        await route.fulfill({ response, json: { ...(await response.json()), live_voice: true } });
+      });
+      await context.route('**/api/v2/config', async (route) => {
+        const response = await route.fetch();
+        if (response.status() !== 200) return route.fulfill({ response });
+        const data = await response.json();
+        await route.fulfill({ response, json: { ...data, features: { ...data.features, tico_meet: true } } });
+      });
+    },
+  });
+  await page.getByRole('button', { name: 'Message Tico', exact: true }).tap();
+  const call = page.getByRole('button', { name: /^(Call|Live)$/ });
+  await expect(call).toHaveCount(1);
+  await call.tap();
+  const bar = page.getByRole('region', { name: 'Live mode' });
+  await bar.getByRole('button', { name: 'Mute', exact: true }).tap({ timeout: 5000 });
+  await bar.getByRole('button', { name: 'Unmute' }).tap();
+  await bar.getByRole('button', { name: 'End' }).tap();
+  await expect(bar).toHaveCount(0);
+  await expect(call).toHaveCount(1);
+  clean(page);
+});
+
 test('phone: a picked picture opens large from the composer tray and stays picked; only its 44px X removes it', async ({ browser, hub }) => {
   const page = await open(browser, hub, '/', PHONE);
   // a phone's bar opens Tico's chat; its composer takes the files

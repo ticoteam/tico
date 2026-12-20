@@ -19,9 +19,38 @@ it('releases even a late permission grant after End and never opens a session', 
   vi.stubGlobal('fetch', fetcher);
   vi.stubGlobal('navigator', { mediaDevices: { getUserMedia: () => request } });
   renderLine();
-  fireEvent.click(screen.getByRole('button', { name: 'Live' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Call' }));
   fireEvent.click(screen.getByRole('button', { name: 'End' }));
   await act(async () => grant({ getTracks: () => [{ stop }] }));
+  expect(stop).toHaveBeenCalledOnce();
+  expect(fetcher).not.toHaveBeenCalled();
+});
+
+it('drops the pending microphone request on an iPhone company switch, even if permission arrives later', async () => {
+  let switchAway!: () => void;
+  let grant!: (mic: unknown) => void;
+  const off = vi.fn();
+  const stop = vi.fn();
+  const fetcher = vi.fn();
+  const capture = vi.fn(async (_on: boolean) => true);
+  vi.stubGlobal('tico', {
+    platform: 'ios',
+    calls: { liveMicrophone: capture },
+    companies: { onChange: (cb: (companies: unknown[]) => void) => {
+      switchAway = () => cb([{ self: true, active: false }, { self: false, active: true }]);
+      return off;
+    } },
+  });
+  vi.stubGlobal('RTCPeerConnection', class {});
+  vi.stubGlobal('fetch', fetcher);
+  vi.stubGlobal('navigator', { mediaDevices: { getUserMedia: () => new Promise(resolve => { grant = resolve; }) } });
+  renderLine();
+  fireEvent.click(screen.getByRole('button', { name: 'Call' }));
+  await waitFor(() => expect(grant).toBeDefined());
+  act(() => switchAway());
+  expect(capture.mock.calls).toEqual([[true], [false]]);
+  await act(async () => grant({ getTracks: () => [{ stop }] }));
+  expect(off).toHaveBeenCalledOnce();
   expect(stop).toHaveBeenCalledOnce();
   expect(fetcher).not.toHaveBeenCalled();
 });
@@ -51,7 +80,7 @@ it('handles the second events channel, mute and a meeting taking over the mic', 
   });
   const view = renderLine();
   const initial = incoming.onmessage;
-  fireEvent.click(screen.getByRole('button', { name: 'Live' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Call' }));
   await waitFor(() => expect(incoming.onmessage).not.toBe(initial));
   act(() => incoming.onmessage({ data: '{"event_type":"interaction.connected"}' }));
   expect(outgoing.send).toHaveBeenCalledOnce();

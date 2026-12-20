@@ -19,7 +19,7 @@ import { clearShownThread, publishShownThread } from '@/prefs';
 // the open/close state alone, not the dialog: Tico's sheet only opens it
 import { Sheet, SheetHead, TICO_MARK, fromPage, pageAt, useSheet } from '@/shell';
 import { usePhoneCards } from '@/shell/phone';
-import { LiveButton } from '@/conversation/voice/LiveVoice';
+import { canUseLive, LiveButton } from '@/conversation/voice/LiveVoice';
 import { Dot } from '@/tico/dot';
 import { useFeedLines } from './feed';
 import { useIntroLines } from './Intro';
@@ -175,6 +175,9 @@ export function TicoSheet() {
       : thread
         ? { label: thread.visibility_label ?? (thread.personal_tainted ? TAINTED_PRIVATE_TEXT : CHAIN_VISIBLE_TEXT), tainted: !!thread.personal_tainted }
         : { label: power?.visibility_label ?? (power?.personal_tainted ? TAINTED_PRIVATE_TEXT : CHAIN_VISIBLE_TEXT), tainted: !!power?.personal_tainted };
+  const voice = chatting && power?.live_voice && chatId && canUseLive()
+    ? <LiveButton room={chatId} agent={`bot:${power.bot}`} title={title} assistant />
+    : null;
   return (
     <Sheet kind="tico" label="Tico">
       <div className="th-col">
@@ -185,9 +188,9 @@ export function TicoSheet() {
           lead={thread ? <ThreadTile icon={iconOf(thread, picks)} size={phone ? 26 : TICO_MARK} /> : phone ? undefined : <Dot size={TICO_MARK} />}
           status={chatting && me && shown && chatMod ? <chatMod.AskStrip me={me} room={room.data} /> : undefined}
         >
-          {chatting && power?.live_voice && chatId && <LiveButton room={chatId} agent={`bot:${power.bot}`} title={title} assistant />}
-          {/* a call is Main's: the server ties it to Main */}
-          {onMain && !owed && power?.available !== false && power?.bot && room.data && <AssistantCall thread={room.data} bot={power.bot} />}
+          {onMain && chatting && power?.bot && room.data
+            ? <AssistantCall thread={room.data} bot={power.bot} voice={voice} />
+            : voice}
         </SheetHead>
         {/* on a phone, who the thread pings, under its title: a face opens your chat with them over this card */}
         {phone && chatting && shown && <ThreadFaces />}
