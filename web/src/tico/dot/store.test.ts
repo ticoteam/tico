@@ -53,11 +53,11 @@ afterEach(() => {
 });
 
 describe('shape priority', () => {
-  it('shows the highest state that holds: off > cannot > speak > think > write > listen > wait > rest', () => {
-    ctl.set('wait');
-    expect(w.classList.contains('s-wait')).toBe(true);
+  it('shows the highest state that holds: off > cannot > speak > think > write > wait > listen > rest', () => {
     ctl.set('listen');
     expect(w.classList.contains('s-listen')).toBe(true);
+    ctl.set('wait');
+    expect(w.classList.contains('s-wait')).toBe(true);
     ctl.set('write');
     expect(w.classList.contains('s-write')).toBe(true);
     ctl.set('think');
@@ -108,11 +108,13 @@ describe('shape priority', () => {
   });
 
   it('shows the check briefly, without covering new activity or returning after it', () => {
+    const stopListening = ctl.set('listen');
     ctl.set('done');
     seek(899);
     expect(ctl.snapshot().shape).toBe('done');
     seek(900);
-    expect(ctl.snapshot().shape).toBe('rest');
+    expect(ctl.snapshot().shape).toBe('listen');
+    stopListening();
     ctl.set('done');
     const work = ctl.set('active');
     expect(ctl.snapshot().shape).toBe('active');

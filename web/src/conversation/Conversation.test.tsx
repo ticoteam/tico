@@ -934,6 +934,21 @@ describe('an agent answering', () => {
     queryClient.setQueryData(['directory'], { actors: [qa], byId: { [qa.id]: qa } });
   });
 
+  it('checks a matching delivered reply before the folded Tico bar has read the timeline', () => {
+    queryClient.removeQueries({ queryKey: key });
+    vi.mocked(dot.set).mockClear();
+    render(<TicoDot id={T} />, { wrapper });
+    starts();
+    waiting(wait('working', 'm2', { run_id: 'r1', detail: 'Thinking' }));
+    const reply = msg(3, 'bot:qa', 'Finished', { refs: { turn_id: 'r1' } });
+    emit('messages', [{ conversation_id: 'other', message: reply }, { conversation_id: T, message: { ...reply, refs: { turn_id: 'r1', fault: 'failed' } } }]);
+    waiting(wait('replied', 'm2'));
+    expect(dot.set).not.toHaveBeenCalledWith('done');
+    emit('messages', [{ conversation_id: T, message: reply }]);
+    expect(dot.set).toHaveBeenLastCalledWith('done');
+    expect(queryClient.getQueryData(key)).toBeUndefined();
+  });
+
   it('keeps the Tico bar on the thread status stream when it opens', () => {
     vi.mocked(dot.set).mockClear();
     const bar = render(<TicoDot id={T} />, { wrapper });

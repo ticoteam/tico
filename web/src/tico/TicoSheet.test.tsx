@@ -208,6 +208,21 @@ describe("Tico's head", () => {
       );
     }
     const page = await show(() => <Framed />, false, 'room1');
+    // Folded, Pause observes existing confirmations only for this thread.
+    const pending = (chat: string) => act(() => {
+      shown.setQueryData(flowQuery.queryKey, {
+        count: 1,
+        items: [],
+        taskless: [{ id: 'tico_ok:c1', kind: 'tico_ok', conversation_id: chat, message_id: 'm1', line: 'Make a change', since: new Date().toISOString(), snoozable: false }],
+      });
+    });
+    pending('other');
+    expect(dot.snapshot().shape).toBe('rest');
+    pending('room1');
+    await waitFor(() => expect(dot.snapshot().shape).toBe('wait'));
+    pending('other');
+    await waitFor(() => expect(dot.snapshot().shape).toBe('rest'));
+    expect(read).not.toContain('/api/v2/needs-you');
     // Tico's status row in its room: working on a step
     act(() => void shown.setQueryData(waitsQuery('room1').queryKey, { bots: [{ actor: 'bot:assistant', name: 'Tico', state: 'working', detail: 'Reading Finance', message_id: 'm1', run_id: 'r1', since: '2026-10-20T00:00:00Z' }] }));
     await waitFor(() => expect(set).toHaveBeenCalledWith('read'));

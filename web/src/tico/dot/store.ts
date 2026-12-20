@@ -46,7 +46,7 @@ export type DotController = {
 };
 
 // A chat step takes precedence over passive listening. A pending confirmation keeps Pause until answered.
-const ORDER = ['off', 'cannot', 'speak', 'think', 'read', 'handoff', 'write', 'active', 'listen', 'wait', 'done'] as const;
+const ORDER = ['off', 'cannot', 'speak', 'think', 'read', 'handoff', 'write', 'active', 'wait', 'done', 'listen'] as const;
 const CLASS: Record<DotShape, string> = {
   rest: '', think: 's-think', active: 's-work', write: 's-write', listen: 's-listen', read: 's-read', handoff: 's-pass',
   done: 's-done', speak: 's-voice', wait: 's-wait', cannot: 's-grey', off: 's-off',
@@ -223,7 +223,7 @@ export function createDot(): DotController {
   /* ---------- the app's states ---------- */
 
   function set(state: DotState, arg?: string | Level): () => void {
-    if (state !== 'done' && state !== 'fold' && state !== 'type' && held.delete('done')) doneCancel();
+    if (state !== 'done' && state !== 'fold' && state !== 'type' && state !== 'listen' && held.delete('done')) doneCancel();
     switch (state) {
       case 'work': {
         const key = typeof arg === 'string' ? arg : `w${++seq}`;
@@ -232,7 +232,7 @@ export function createDot(): DotController {
         return () => clear('work', key);
       }
       case 'done':
-        if (snap.shape !== 'rest' && snap.shape !== 'done') return () => {};
+        if (snap.shape !== 'rest' && snap.shape !== 'done' && snap.shape !== 'listen') return () => {};
         doneCancel();
         held.set('done', 1);
         render();

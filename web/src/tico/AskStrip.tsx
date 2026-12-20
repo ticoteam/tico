@@ -9,7 +9,6 @@ import { questionLine } from '@/features/task/exports';
 import { flowQuery, forYouRows, type Flow } from '@/features/tasks/routing';
 import { useFollow } from '@/live';
 import { laser, motionLevel, play } from '@/motion';
-import { dot } from './dot';
 import { limitHref, ticoFeedQuery } from './feed';
 import { showChat } from './threads/queries';
 import { followed, trackDots, trackRows, type TrackDot, type TrackRow } from './tracker';
@@ -253,10 +252,6 @@ export function AskStrip({ me, room }: { me: string; room?: string | null }) {
   useFollow({ party: me }, FED);
   const flow = useQuery(flowQuery);
   const lines = flow.data ? askLines(flow.data, room) : [];
-  const waiting = !!room && lines.some((line) => line.jump?.chat === room);
-  useEffect(() => {
-    if (waiting) return dot.set('wait');
-  }, [waiting]);
   const { rows: held, reads } = useOpenTasks(me);
   const heldFailed = reads.some((r) => r.isError && r.data === undefined);
   const on = held ? followed(held, lines, me) : [];
