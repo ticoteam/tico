@@ -1249,14 +1249,16 @@ test('phone: one Assistant call control and reachable mute and hang-up while the
     prep: async (context) => {
       // Both providers are available. Leave permission pending so the test never records or calls a service.
       await context.addInitScript(() => {
-        navigator.mediaDevices.getUserMedia = () => new Promise<MediaStream>(() => {});
+        if (navigator.mediaDevices) navigator.mediaDevices.getUserMedia = () => new Promise<MediaStream>(() => {});
       });
       await context.route('**/api/v2/assistant/info', async (route) => {
         const response = await route.fetch();
-        await route.fulfill({ response, json: { ...await response.json(), live_voice: true } });
+        if (response.status() !== 200) return route.fulfill({ response });
+        await route.fulfill({ response, json: { ...(await response.json()), live_voice: true } });
       });
       await context.route('**/api/v2/config', async (route) => {
         const response = await route.fetch();
+        if (response.status() !== 200) return route.fulfill({ response });
         const data = await response.json();
         await route.fulfill({ response, json: { ...data, features: { ...data.features, tico_meet: true } } });
       });
