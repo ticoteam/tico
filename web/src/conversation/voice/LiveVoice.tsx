@@ -118,9 +118,9 @@ export function LiveButton(to: Destination) {
   const live = useVoice();
   if (live || !canUseLive()) return null;
   return (
-    <Button
+    <IconButton
       icon="call"
-      className="btn-sm"
+      label="Call"
       style={to.assistant ? undefined : { alignSelf: 'flex-end', margin: 'var(--s-2)' }}
       title={
         to.assistant
@@ -130,9 +130,7 @@ export function LiveButton(to: Destination) {
       onClick={() => {
         void start(to);
       }}
-    >
-      Call
-    </Button>
+    />
   );
 }
 

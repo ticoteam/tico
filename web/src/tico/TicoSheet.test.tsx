@@ -316,6 +316,9 @@ describe("Tico's head", () => {
     vi.stubGlobal('tico', { platform: 'ios', calls: { liveMicrophone: async () => true } });
     await act(async () => { shown.setQueryData(ticoPowerQuery.queryKey, { ...power, personal_tainted: false }); });
     await waitFor(() => expect(screen.getByRole('button', { name: 'Call' })).not.toBe(call));
+    const voice = screen.getByRole('button', { name: 'Call' });
+    expect(voice.textContent).toBe('');
+    expect(voice.title).toContain('Gemini Live');
     expect(screen.queryByRole('button', { name: 'Live' })).toBeNull();
   });
 
