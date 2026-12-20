@@ -326,8 +326,7 @@ final class AppModel {
             return true
         case "calls.join":
             let join = try BridgeArgs.callJoin(args)
-            pool.session(pool.activeId)?.stopCapture()
-            try await calls.join(companyId: me, join)
+            try await calls.join(from: session, join)
         case "calls.leave":
             await calls.leave(companyId: me)
         case "calls.setMuted":

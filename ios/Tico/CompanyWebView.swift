@@ -462,7 +462,7 @@ final class CompanySession: NSObject, WKNavigationDelegate, WKUIDelegate, WKDown
         return nil
     }
 
-    private var activePage: Bool {
+    var activePage: Bool {
         guard let webView else { return false }
         return AppModel.shared.pool.activeWebView === webView && isShowingAppPage
             && (!capabilities.bridge || (bridgeReady && !bridgeRevoked))
@@ -481,6 +481,14 @@ final class CompanySession: NSObject, WKNavigationDelegate, WKUIDelegate, WKDown
         liveMicrophone = false
         if let webView, webView.microphoneCaptureState != .none {
             webView.setMicrophoneCaptureState(.none, completionHandler: nil)
+        }
+    }
+
+    /// The native join holds a ticket so a new Live request cannot start while WebKit is stopping.
+    func yieldMicrophone() async {
+        liveMicrophone = false
+        if let webView, webView.microphoneCaptureState != .none {
+            await webView.setMicrophoneCaptureState(.none)
         }
     }
 
