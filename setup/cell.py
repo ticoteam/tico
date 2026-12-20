@@ -355,8 +355,8 @@ SNAPSHOT_SECONDS_PER_GB = 60
 # Runs inside the live server container (`docker compose exec -T server python -c ...`): takes a single-snapshot
 # online SQLite backup (`pages=-1`) without blocking concurrent writers or Litestream replication in WAL mode, and
 # advises the kernel not to retain the written pages so the backup does not evict the live database from page cache.
-# It shares the server's memory limit (no swap), so it stays light: the live database opened read-only, small page
-# caches. When it fails anyway (an OOM kill is exit 137), `update` takes the stopped server's copy instead.
+# It shares the server's memory limit (no swap) and opens the live database read-only. When it fails (an OOM kill is
+# exit 137), `update` takes the stopped server's copy instead.
 ONLINE_SNAPSHOT_SCRIPT = """
 import glob, os, sqlite3, sys, threading, time, urllib.parse
 DB = "/data/hub.sqlite"
@@ -374,8 +374,6 @@ def run():
     try:
         source = sqlite3.connect("file:" + urllib.parse.quote(DB) + "?mode=ro", uri=True, timeout=30)
         target = sqlite3.connect(part)
-        for conn in (source, target):
-            conn.execute("PRAGMA cache_size=-1024")
         source.backup(target, pages=-1)
         target.close()
         target = None
@@ -3137,15 +3135,17 @@ class Cell:
             self.pull(args.version)
             self.make_room(slug, args.version, pending)  # the pull may have taken the room
             online = running and self._server_running(slug)
-            snap = None
+            snap, note = None, {}
             if online and not pending:
                 # Snapshot online before stopping the server so downtime is only container stop + start. One that
-                # fails (in the server's memory limit an OOM kill is exit 137) falls back to the stopped server's copy.
+                # fails (in the server's memory limit an OOM kill is exit 137) falls back to the stopped server's copy;
+                # one that ran out of time or room does not (the copy would too).
                 try:
                     snap = {"from": c["version"], "snapshot": self.snapshot(slug, c["version"], online=True)}
                 except CellError as e:
-                    if e.code == "disk_full":
+                    if e.code == "disk_full" or "timed out" in e.detail:
                         raise self.unchanged(c, e) from None
+                    note = {"online_snapshot_failed": e.detail}
             if snap:
                 try:
                     self.ensure_stopped(slug)
@@ -3169,7 +3169,7 @@ class Cell:
             if pending and pending["from"] == args.version:
                 # Back to the release its database still belongs to: the pending update's own rollback.
                 self.rollback(c, args.timeout, restart=running)
-                return self.answer(c, self.wait_healthy(c, started, args.timeout) if running else 0, True)
+                return self.answer(c, self.wait_healthy(c, started, args.timeout) if running else 0, True) | note
             try:
                 self.write_compose(c)
                 _write_atomic(d / ".env", _with_tag(env_text, args.version, extra, c, meet), 0o600)
@@ -3180,8 +3180,8 @@ class Cell:
             c["version"], c["pending"] = args.version, snap
             self.save(c)
             if not running:
-                return self.answer(c, 0, True)
-            return self.answer(c, self.launch(c, started, args.timeout), True)
+                return self.answer(c, 0, True) | note
+            return self.answer(c, self.launch(c, started, args.timeout), True) | note
 
     def _server_running(self, slug: str) -> bool:
         """Whether Docker reports this company's server container as currently running."""
@@ -3302,7 +3302,7 @@ class Cell:
         """The server's database, before a new release migrates it, in snapshots/<name>; the name, or "" when there is
         no database yet. When `online` is true, takes a single-snapshot SQLite backup (`pages=-1`) inside the running
         container before stopping it; when false, copies the stopped server's plain files. The last SNAPSHOTS_KEPT are
-        kept: the oldest is removed once the new copy is made, or before it when the disk could not hold one more. A copy that would leave less than
+        kept: the oldest is removed once the new copy is made (before it when the disk could not hold one more). A copy that would leave less than
         SNAPSHOT_SPARE free is refused as disk_full before a byte is copied (`update` has `prune` make room first).
         data/ belongs to the server, and its updater lets the company itself start this, so only plain files are
         copied: a symlink there would have root copy a host file into snapshots/, and a rollback would hand it to the
@@ -3489,10 +3489,13 @@ class Cell:
             ) from None
         if pending.get("snapshot"):
             snapshot = self.dir(slug) / "snapshots" / pending["snapshot"]
-            staged = {name: data / f".{name}.restoring" for name in DB_FILES if (snapshot / name).exists()}
+            # The snapshot's database and its WAL (the server never folds the WAL in on close); SQLite rebuilds -shm.
+            staged = {n: data / f".{n}.restoring" for n in DB_FILES[:2] if os.path.lexists(snapshot / n)}
             try:
                 if "hub.sqlite" not in staged or not (snapshot / "hub.sqlite").is_file():
                     raise FileNotFoundError(f"{snapshot} has no hub.sqlite")
+                if sum(os.lstat(snapshot / n).st_size for n in staged) > self.system.free_bytes(str(data)):
+                    self.prune_quietly({old})
                 # Copied in full and on disk before the database is touched: a copy that fails leaves the migrated
                 # database in place, never none or half of one.
                 for name, part in staged.items():
@@ -3508,11 +3511,12 @@ class Cell:
                 # Litestream's record is of the migrated database; left in place it could treat the restored file as
                 # a break and upload it as the newest copy. Removed, it starts from what is on disk.
                 shutil.rmtree(data / ".hub.sqlite-litestream", ignore_errors=True)
+                # The migrated database's WAL goes first and the snapshot's comes last, so no moment pairs a database
+                # with another's WAL (SQLite would apply it): a stop in between leaves an older, consistent one.
                 for name in DB_FILES[1:]:
-                    if name not in staged:
-                        with contextlib.suppress(FileNotFoundError):
-                            (data / name).unlink()
-                for name in reversed(DB_FILES):  # hub.sqlite last
+                    with contextlib.suppress(FileNotFoundError):
+                        (data / name).unlink()
+                for name in DB_FILES[:2]:
                     if name in staged:
                         os.replace(staged[name], data / name)
                 fd = os.open(data, os.O_RDONLY)

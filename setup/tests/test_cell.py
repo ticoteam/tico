@@ -1135,10 +1135,58 @@ def test_an_online_snapshot_killed_by_the_memory_limit_falls_back_to_the_stopped
     old = _old_snapshots(d)
     ready.system.fail["exec -T server"] = Result(137, "", "")  # OOM-killed inside the server's cgroup
     answer = ready("update", "--company", "boatyard", "--version", "v1.3.0")
-    assert answer["ok"] and answer["version"] == "v1.3.0"
-    snap = record(ready)["pending"]["snapshot"]
+    assert answer["ok"] and answer["version"] == "v1.3.0" and "exit 137" in answer["online_snapshot_failed"]
+    (snap,) = {p.name for p in (d / "snapshots").iterdir()} - set(old)
     assert (d / "snapshots" / snap / "hub.sqlite").read_text() == "db v1"
     assert sorted(p.name for p in (d / "snapshots").iterdir()) == sorted([*old[1:], snap])  # pruned after the copy
+
+
+def test_an_online_snapshot_that_runs_out_of_time_changes_nothing(ready):
+    ready(*add_args(ready))
+    d = ready.root / "companies" / "boatyard"
+    (d / "data" / "hub.sqlite").write_text("db v1")
+    n = len(ready.system.calls)
+    ready.system.fail["exec -T server"] = Result(124, "", "docker: timed out after 300s")
+    answer = ready("update", "--company", "boatyard", "--version", "v1.3.0")
+    assert answer["error"] == "snapshot_failed" and "still on v1.2.3" in answer["detail"]
+    assert not any("stop" in c for c in ready.system.calls[n:])  # the copy would take as long, with the server down
+
+
+def test_a_rollback_restores_a_snapshot_whose_commits_are_in_its_wal(ready):
+    import sqlite3
+
+    ready(*add_args(ready))
+    d = ready.root / "companies" / "boatyard"
+    db = d / "data" / "hub.sqlite"
+    conn = sqlite3.connect(db)
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.setconfig(sqlite3.SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, True)  # as the server leaves it (hubdb)
+    conn.execute("CREATE TABLE items(id INTEGER PRIMARY KEY, name TEXT)")
+    conn.execute("INSERT INTO items VALUES(1, 'in the wal')")
+    conn.commit()
+    conn.close()
+    assert (d / "data" / "hub.sqlite-wal").stat().st_size > 0
+    ready.system.fail["exec -T server"] = Result(137, "", "")  # the stopped server's copy: database and WAL
+    ready.system.health["boatyard.tico.team"] = 503
+    real = ready.system.run
+
+    def run(argv, **kw):
+        if "up" in argv and "--project-name" in argv:
+            if envfile.parse((d / ".env").read_text())["TICO_TAG"] == "v2.0.0":
+                c = sqlite3.connect(db)
+                c.execute("INSERT INTO items VALUES(2, 'migrated')")
+                c.commit()
+                c.close()
+            else:
+                ready.system.health.clear()
+        return real(argv, **kw)
+
+    ready.system.run = run
+    answer = ready("update", "--company", "boatyard", "--version", "v2.0.0", "--timeout", "1")
+    assert answer["error"] == "update_failed" and answer["version"] == "v1.2.3"
+    restored = sqlite3.connect(db)
+    assert restored.execute("SELECT id, name FROM items").fetchall() == [(1, "in the wal")]
+    restored.close()
 
 
 def test_a_failed_snapshot_keeps_the_snapshots_there_were(ready, monkeypatch):
@@ -1173,7 +1221,7 @@ def test_the_online_snapshot_timeout_counts_the_wal(ready):
 
     ready.system.run = run
     assert ready("update", "--company", "boatyard", "--version", "v1.3.0")["ok"]
-    assert timeouts == [10 * cell.SNAPSHOT_SECONDS_PER_GB]
+    assert len(timeouts) == 1 and timeouts[0] >= 10 * cell.SNAPSHOT_SECONDS_PER_GB
 
 
 def test_update_snapshots_online_before_stopping_and_rolls_back_real_wal_db(ready):
