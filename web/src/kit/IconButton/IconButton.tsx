@@ -5,9 +5,9 @@ import './IconButton.css';
 
 type IconName = ComponentProps<typeof Icon>['name'];
 
-export type IconButtonProps = Omit<ComponentProps<'button'>, 'children' | 'aria-label' | 'title' | 'onClick'> & {
+export type IconButtonProps = Omit<ComponentProps<'button'>, 'children' | 'aria-label' | 'onClick'> & {
   icon: IconName;
-  /** Read aloud and shown on hover. */
+  /** Read aloud and used as the hover title unless a longer title is supplied. */
   label: string;
   size?: 'md' | 'sm';
   quiet?: boolean;
@@ -19,14 +19,14 @@ export type IconButtonProps = Omit<ComponentProps<'button'>, 'children' | 'aria-
   onClick?: PressHandler<HTMLButtonElement>;
 };
 
-export function IconButton({ icon, label, size = 'md', quiet = false, on, busy: told = false, onClick, disabled, className, type = 'button', ...rest }: IconButtonProps) {
+export function IconButton({ icon, label, title = label, size = 'md', quiet = false, on, busy: told = false, onClick, disabled, className, type = 'button', ...rest }: IconButtonProps) {
   const { busy, onClick: press } = usePress(onClick, told);
   return (
     <button
       {...rest}
       type={type}
       aria-label={label}
-      title={label}
+      title={title}
       aria-pressed={on}
       onClick={press}
       disabled={disabled || busy}
