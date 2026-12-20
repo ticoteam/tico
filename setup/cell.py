@@ -3496,9 +3496,14 @@ class Cell:
                 # Copied in full and on disk before the database is touched: a copy that fails leaves the migrated
                 # database in place, never none or half of one.
                 for name, part in staged.items():
-                    shutil.copy2(snapshot / name, part)
-                    with open(part, "rb") as f:
-                        os.fsync(f.fileno())
+                    # data/ is the server's: never write through a link it left at the staging name.
+                    with contextlib.suppress(FileNotFoundError):
+                        part.unlink()
+                    fd = os.open(part, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+                    with open(snapshot / name, "rb") as src, os.fdopen(fd, "wb") as dst:
+                        shutil.copyfileobj(src, dst)
+                        dst.flush()
+                        os.fsync(dst.fileno())
                     self.system.chown(part, SERVER_UID, SERVER_UID)
                 # Litestream's record is of the migrated database; left in place it could treat the restored file as
                 # a break and upload it as the newest copy. Removed, it starts from what is on disk.

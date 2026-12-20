@@ -1035,18 +1035,21 @@ def test_a_rollback_swaps_the_database_in_whole_and_drops_litestreams_record(rea
     d = ready.root / "companies" / "boatyard"
     (d / "data" / "hub.sqlite").write_text("db v1")
     (d / "data" / ".hub.sqlite-litestream").mkdir()  # Litestream's record of the database it follows
+    (ready.tmp / "host-file").write_text("root's file")
+    (d / "data" / ".hub.sqlite.restoring").symlink_to(ready.tmp / "host-file")  # left by the server
     migrate_then_fail(ready)
-    real_copy2 = shutil.copy2
+    real_copyfileobj = shutil.copyfileobj
 
-    def copy2(src, dst, *a, **kw):
-        if str(dst).endswith(".restoring") and copy == "interrupted":
-            Path(dst).write_text("db")  # half written, then the disk fills
+    def copyfileobj(src, dst, *a, **kw):
+        if "/snapshots/" in str(getattr(src, "name", "")) and copy == "interrupted":
+            dst.write(b"db")  # half written, then the disk fills
             raise OSError(28, "No space left on device")
-        return real_copy2(src, dst, *a, **kw)
+        return real_copyfileobj(src, dst, *a, **kw)
 
-    monkeypatch.setattr(shutil, "copy2", copy2)
+    monkeypatch.setattr(shutil, "copyfileobj", copyfileobj)
     answer = ready("update", "--company", "boatyard", "--version", "v2.0.0", "--timeout", "1")
     assert not list((d / "data").glob("*.restoring"))
+    assert (ready.tmp / "host-file").read_text() == "root's file"
     if copy == "interrupted":
         assert answer["error"] == "rollback_failed" and "No space left" in answer["detail"]
         assert (d / "data" / "hub.sqlite").read_text() == "db v2"  # the migrated database, whole
