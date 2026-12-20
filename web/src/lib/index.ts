@@ -11,6 +11,7 @@ export { boardSearch, changeBoardSearch, closeTask, forgetPlaces, FROM_LIST, FRO
 export { changeWords, coldOf, coldPage, isTaskKey, messageOfHash, openOf, pageSearch, withOpen, type TaskOpen, type TaskWords } from './taskAddress';
 export { stepBackIs, watchSteps } from './backTo';
 export { csvRows, delimiterOf } from './csv';
+export { decodePart } from './decode';
 export { FRAME_POLICY, safeFrame } from './safeFrame';
 export { decodeWords, firstLines, parseEml, parseIcs, parseVcf, stripAnsi, type Contact, type Invite, type Mail } from './smallFiles';
 export { isFolder, zipEnd, zipEntries, ZIP_DIR_MAX, ZIP_TAIL, type ZipEnd, type ZipEntry } from './zip';

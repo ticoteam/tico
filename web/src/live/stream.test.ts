@@ -4,6 +4,7 @@ import { api, type ApiError } from '@/api/client';
 import { clearHeld, heldCount, hold } from '@/data/held';
 import { quietRoot } from '@/data/optimistic';
 import { queryClient } from '@/data/query-client';
+import { loseThread, threadLost } from '@/data/lostThreads';
 import { behind, resetBuild } from '@/lib/build';
 import { FakeEventSource, frame, opening, task, taskFrame } from './fake-stream';
 import { flushFrame } from './frame';
@@ -83,7 +84,8 @@ describe('the stream', () => {
     entry.remove();
   });
 
-  it('drops a frame it has already applied, and keeps frames that carry no change number', () => {
+  it('drops a frame it has already applied, and keeps frames that carry no change number', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ actor: 'human:a', email: '', role: 'human' })));
     const batches = seen();
     startLive();
     FakeEventSource.last.feed(opening(900) + taskFrame(901, task('t1')) + taskFrame(902, task('t2')));
@@ -96,6 +98,7 @@ describe('the stream', () => {
         taskFrame(903, task('t3')) +
         frame(null, 'tasks', { task_id: 't1', gone: true }),
     );
+    await vi.waitFor(() => expect(liveStatus()).toBe('live'));
     flushFrame();
     expect(batches.map((b) => b.map((e) => e.id ?? e.task_id))).toEqual([['t1', 't2', 't3', 't1']]);
   });
@@ -235,6 +238,64 @@ describe('who is signed in', () => {
     expect(reload).toHaveBeenCalledTimes(1);
     expect(send).not.toHaveBeenCalled();
     expect(liveStatus()).not.toBe('live');
+  });
+
+  it('on a 401, nothing queued flushes after, and nothing of the last stream carries into the next', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ error: { code: 'unauthenticated', detail: 'x' } }, { status: 401 })));
+    queryClient.setQueryData(['me'], me);
+    const batches = seen();
+    startLive();
+    FakeEventSource.last.feed(opening(900) + taskFrame(901, task('t1')));
+    loseThread('th-secret');
+    FakeEventSource.last.feed('event: expired\ndata: {}\n\n');
+    await vi.waitFor(() => expect(liveStatus()).toBe('signed-out'));
+    flushFrame();
+    expect(batches).toEqual([]);
+    expect(threadLost('th-secret')).toBe(false);
+    startLive();
+    expect(FakeEventSource.last.params.has('after')).toBe(false);
+  });
+
+  it('a resumed stream applies nothing until it knows who is signed in, and nothing at all for someone else', async () => {
+    let answerMe: (r: Response) => void = () => {};
+    vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>((res) => (answerMe = res))));
+    const reload = vi.fn();
+    vi.stubGlobal('location', { reload });
+    queryClient.setQueryData(['me'], me);
+    const batches = seen();
+    startLive();
+    FakeEventSource.last.feed(opening(900));
+    FakeEventSource.last.fail();
+    vi.advanceTimersByTime(1_750);
+    FakeEventSource.last.feed(opening(905, 900) + taskFrame(901, task('t-of-b')) + frame(902, 'cursor', { seq: 902 }));
+    flushFrame();
+    expect(batches).toEqual([]);
+    answerMe(Response.json({ actor: 'human:b', email: '', role: 'human' }));
+    await vi.waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+    flushFrame();
+    expect(batches).toEqual([]);
+    expect(liveStatus()).not.toBe('live');
+  });
+
+  it('a resumed stream applies what it held, in order, once the same person is confirmed', async () => {
+    let answerMe: (r: Response) => void = () => {};
+    vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>((res) => (answerMe = res))));
+    queryClient.setQueryData(['me'], me);
+    const batches = seen();
+    startLive();
+    FakeEventSource.last.feed(opening(900));
+    FakeEventSource.last.fail();
+    vi.advanceTimersByTime(1_750);
+    FakeEventSource.last.feed(opening(905, 900) + taskFrame(901, task('t1')) + frame(902, 'cursor', { seq: 902 }) + taskFrame(903, task('t2')));
+    flushFrame();
+    expect(batches).toEqual([]);
+    answerMe(Response.json({ actor: 'human:a', email: '', role: 'human' }));
+    await vi.waitFor(() => expect(liveStatus()).toBe('live'));
+    flushFrame();
+    expect(batches.map((b) => b.map((e) => e.id))).toEqual([['t1', 't2']]);
+    FakeEventSource.last.fail();
+    vi.advanceTimersByTime(1_750);
+    expect(FakeEventSource.last.params.get('after')).toBe('903');
   });
 
   it('back as the same person: goes live and sends what was held', async () => {

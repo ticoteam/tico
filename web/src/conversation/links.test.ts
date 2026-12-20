@@ -39,6 +39,14 @@ describe('pointerOf', () => {
     expect(at('/library/pages')).toMatchObject({ kind: 'app', what: 'page' });
   });
 
+  it('reads an address with a bare or malformed % as it is, never throwing', () => {
+    expect(at('https://example.com/50%off')).toMatchObject({ kind: 'web', site: 'example.com' });
+    expect(at('https://en.wikipedia.org/wiki/100%_cotton')).toMatchObject({ kind: 'web' });
+    expect(at('https://github.com/org/repo/%E0%A4%A')).toMatchObject({ kind: 'web' });
+    expect(at('/api/v2/files/%ZZ')).toBeNull();
+    expect(() => at('/team/%ZZ')).not.toThrow();
+  });
+
   it('leaves what is neither alone', () => {
     expect(at('mailto:ana@fernhill.example')).toBeNull();
     expect(at('/api/v2/me')).toBeNull();

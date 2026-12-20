@@ -1,6 +1,7 @@
 /* The places the shell keeps as the person moves: each board's search (the list beside a task draws its pipeline's
    tasks as the board did), and the list beside the open task, for the row below it once it is answered. */
 
+import { decodePart } from './decode';
 import { openOf, pageSearch } from './taskAddress';
 
 /** What closing a task needs of the router: the history (to step back to the page it opened over) and a plain move. */
@@ -47,8 +48,8 @@ export function notePlace(path: string, _searchStr: string, search: Record<strin
   const own = board ? pageSearch(search) : null;
   const at = board ? `${board}?${JSON.stringify(own)}` : null;
   if (board && at !== place) {
-    boards.set(decodeURIComponent(board), own!);
-    given.delete(decodeURIComponent(board));
+    boards.set(decodePart(board), own!);
+    given.delete(decodePart(board));
   }
   place = at;
   if (!openOf(search)) given.clear();
