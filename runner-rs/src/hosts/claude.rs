@@ -1838,9 +1838,9 @@ impl ClaudeHost {
         reader.abort();
         let _ = reader.await;
         let (mark, tracking) = {
-            let inner = self.inner();
+            let mut inner = self.inner();
             let kept = inner.pipe.as_ref().is_some_and(|p| p.kept.is_some());
-            (inner.mark.clone().filter(|_| !kept), inner.tracking.clone())
+            (inner.mark.clone().filter(|_| !kept), inner.tracking.take())
         };
         if let Some(mark) = mark {
             let left = crate::turn_sweep::Turn {
@@ -3019,6 +3019,8 @@ impl ClaudeHost {
         launched: &[(u32, Option<String>)],
         held: Option<&Live>,
     ) {
+        // Let go here, so its macOS watch ends with the process that holds it (a kept one) or now.
+        let tracking = self.inner().tracking.take();
         let target = if let Some(live) = held {
             live.leftovers(true)
         } else {
@@ -3046,7 +3048,7 @@ impl ClaudeHost {
                     .collect(),
                 keep,
                 keep_trees,
-                tracking: inner.tracking.clone(),
+                tracking,
             }
         };
         if let Some(report) =
