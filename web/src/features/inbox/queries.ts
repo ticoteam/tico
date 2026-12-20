@@ -76,6 +76,7 @@ export type InboxRulesSavedData = Omit<InboxRulesSaved, 'rewrite_models'> & {
 export interface SaveRulesOptions {
   reread?: boolean;
   rewrite?: InboxRewriteConfig;
+  expected_rewrite?: InboxRewriteConfig;
 }
 
 export const inboxKeys = {
@@ -222,13 +223,19 @@ export const inboxRulesQuery = queryOptions({
 /** Save the person's Inbox Rules (and optional LLM rewrite settings). `after_read` is the number of the last Inbox read
     started when the save's answer came: reads numbered past it saw the save. Pass `reread: false` when the caller asks
     the person whether to re-prioritize (in which case cached pages and rules are patched in place with a bumped
-    `read_seq` so RulesSheet always sees the save). Omit `rewrite` to leave saved rewrite preferences untouched. */
+    `read_seq` so RulesSheet always sees the save). Pass `undefined` for `rules` on settings-only saves to omit `rules`
+    from the request body; omit `rewrite` to leave saved rewrite preferences untouched. */
 export async function saveRules(
-  rules: string,
+  rules: string | undefined,
   opts: SaveRulesOptions = {},
 ): Promise<InboxRulesSavedData & { after_read: number }> {
+  let conflict = false;
   try {
-    const body: InboxRulesBody = opts.rewrite ? { rules, rewrite: opts.rewrite } : { rules };
+    const body: InboxRulesBody = {
+      ...(rules !== undefined ? { rules } : {}),
+      ...(opts.rewrite ? { rewrite: opts.rewrite } : {}),
+      ...(opts.expected_rewrite ? { expected_rewrite: opts.expected_rewrite } : {}),
+    };
     const saved: InboxRulesSavedData = await operation('PUT /api/v2/inbox/rules', { body }, { idempotencyKey: newId() });
     const seq = opts.reread === false ? ++readsStarted : readsStarted;
     if (opts.reread === false) {
@@ -265,8 +272,12 @@ export async function saveRules(
       });
     }
     return { ...saved, after_read: seq };
+  } catch (e) {
+    conflict = isMoved(e);
+    throw e;
   } finally {
     if (opts.reread !== false) void rereadInbox();
+    else if (conflict) void queryClient.invalidateQueries({ queryKey: inboxKeys.rules });
   }
 }
 

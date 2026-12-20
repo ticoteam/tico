@@ -136,7 +136,6 @@ def key_of(
     return (workspace_id, viewer, item_ref, source_version, source_digest, PROMPT_VERSION, model, cfg_digest)
 
 
-# ---------------------------------------------------------------- secret guard
 def contains_secret(text: str) -> bool:
     """True when `text` matches any Tico secret-drop rule or redaction secret pattern."""
     if not text:
@@ -149,7 +148,6 @@ def contains_secret(text: str) -> bool:
     return bool(redaction.SECRET_FIELD.search(text))
 
 
-# ---------------------------------------------------------------- pools & models
 def _allowed_pool_owner(c: Any, auth: Any, who: Any, owner: str) -> bool:
     """Only the actual viewer's own personal keys or (for owners/admins) unowned company keys. Never another person's."""
     from . import model_subscriptions as MS
@@ -430,7 +428,6 @@ def writer_for_choice(
     return cast(Callable[[str, str], Any], J.llm_writer(via, str(secret), model, timeout=REWRITE_TIMEOUT))
 
 
-# ---------------------------------------------------------------- eligibility & grounded source
 def is_structured_ask(c: Any, requirement_id: str, ask: dict[str, Any] | None) -> bool:
     """True for bound OKs, file/page/email/action approvals, or private OKs — never rewritten."""
     from . import task_asks
@@ -629,7 +626,6 @@ def parse_rewrite(answer: Any) -> Rewrite | None:
     return Rewrite(ask=ask, context=context)
 
 
-# ---------------------------------------------------------------- isolated LRU cache & dedup
 class RewriteCache:
     """Viewer/workspace/version/prompt/model/config-isolated LRU with in-flight deduplication and negative cache."""
 
@@ -732,9 +728,8 @@ class RewriteCache:
 CACHE = RewriteCache()
 
 
-# ---------------------------------------------------------------- async worker pool & read budget
 class ReadBudget:
-    """Thread-safe cap on source reads and scheduled rewrites shared across a read and its async `on_verdict` hooks."""
+    """Thread-safe scheduling cap shared between `attach_and_schedule` and async `on_verdict` hooks."""
 
     def __init__(self, limit: int = MAX_ITEMS_PER_READ):
         self._lock = threading.Lock()
@@ -833,6 +828,17 @@ def _live_identity(c: Any, auth: Any, who: Any, person: str) -> Any | None:
     return live
 
 
+class _RewriteCancelled(Exception):
+    """Sentinel raised inside `judge.metered` when consent or pool authorization changed before dispatch."""
+
+
+def _live_authorized(c: Any, auth: Any, who: Any, person: str, cfg: dict[str, Any]) -> Any | None:
+    live_who = _live_identity(c, auth, who, person)
+    if live_who is None or not _still_configured(c, person, cfg) or not _pool_allowed(c, auth, live_who, cfg["pool"]):
+        return None
+    return live_who
+
+
 def _job(
     store: Any,
     auth: Any,
@@ -853,8 +859,8 @@ def _job(
                 return
             # 1. Pre-inference permission, config, version, source, secret, and route recheck.
             with store.read() as c:
-                live_who = _live_identity(c, auth, who, person)
-                if live_who is None or not _still_configured(c, person, cfg):
+                live_who = _live_authorized(c, auth, who, person, cfg)
+                if live_who is None:
                     CACHE.cancel(key)
                     settled = True
                     return
@@ -884,6 +890,10 @@ def _job(
             model = str(getattr(writer, "model", "") or cfg["model"])
 
             def call() -> dict[str, Any]:
+                # Recheck consent and pool authorization after reservations, closing the read before inference.
+                with store.read() as c:
+                    if _live_authorized(c, auth, who, person, cfg) is None:
+                        raise _RewriteCancelled
                 ans = writer(SYSTEM_PROMPT, user_text)
                 return {"answers": True, "model": model, "answer": ans, "usage": getattr(ans, "usage", None) or {}}
 
@@ -891,6 +901,11 @@ def _job(
                 with J.one_try(REWRITE_TIMEOUT):
                     metered_res = judge.metered(store, [model], user_text, SYSTEM_PROMPT, REWRITE_LABEL, call)
                 parsed = parse_rewrite(metered_res.get("answer"))
+            except _RewriteCancelled:
+                judge.release_call(store, taken)
+                CACHE.cancel(key)
+                settled = True
+                return
             except J.JudgeError as exc:
                 unsent = exc.code in DG.UNSENT_CODES or exc.sent is False
                 if unsent and not getattr(exc, "paid", None):
@@ -912,12 +927,8 @@ def _job(
                 return
             # 4. Post-inference recheck: discard if revoked, demoted, stale, or config changed while in flight.
             with store.read() as c:
-                live_who = _live_identity(c, auth, who, person)
-                if (
-                    live_who is None
-                    or not _still_configured(c, person, cfg)
-                    or not _pool_allowed(c, auth, live_who, cfg["pool"])
-                ):
+                live_who = _live_authorized(c, auth, who, person, cfg)
+                if live_who is None:
                     CACHE.cancel(key)
                     settled = True
                     return
@@ -952,9 +963,15 @@ def attach_and_schedule(
     budget: ReadBudget | None = None,
 ) -> dict[str, dict[str, str]]:
     """Return cached `{item_ref: {ask, context?}}` for eligible unclear candidates and asynchronously enqueue missing
-    ones (never waiting). Bounds source reads and scheduling to MAX_ITEMS_PER_READ per read."""
+    ones (never waiting). Scheduling shares `budget` with async `on_verdict` hooks; attachment separately reads at most
+    MAX_ITEMS_PER_READ sources for current digests so valid cache hits remain usable when new work budget runs out."""
     norm = normalize_config(cfg)
-    if not norm["enabled"] or not candidates or not _pool_allowed(c, auth, who, norm["pool"]):
+    if (
+        not norm["enabled"]
+        or not candidates
+        or not _still_configured(c, person, norm)
+        or not _pool_allowed(c, auth, who, norm["pool"])
+    ):
         return {}
     ws = _workspace_id(store, c)
     cfg_sig = config_digest(norm)
@@ -1015,12 +1032,8 @@ def trigger_one(
     if budget is not None and not budget.has_room():
         return
     with store.read() as c:
-        live_who = _live_identity(c, auth, who, person)
-        if (
-            live_who is None
-            or not _still_configured(c, person, norm)
-            or not _pool_allowed(c, auth, live_who, norm["pool"])
-        ):
+        live_who = _live_authorized(c, auth, who, person, norm)
+        if live_who is None:
             return
         if budget is not None and not budget.take():
             return

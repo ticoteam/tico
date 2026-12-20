@@ -33,7 +33,7 @@ from backend import judge, limits, task_asks
 from backend.tests.helpers.api import get, post, put
 from backend.tests.helpers.inbox_cache import FakeDecide
 from backend.tests.helpers.thread_seed import members_thread, say
-from backend.tests.slug_ids import bot_ids_are_their_slugs  # noqa: F401
+from backend.tests.slug_ids import bot_ids_are_their_slugs  # noqa: F401 - autouse pytest fixture
 
 ANA, BEN, CARA = "human:ana", "human:ben", "human:cara"
 SYNTHETIC_GATEWAY_KEY = "tgw_synthetic_test_key_000000000000"
@@ -1254,3 +1254,226 @@ def test_enable_rewrite_requires_decide_provider_not_transient_caps_and_allows_d
     put(api, "inbox/rules", {"rewrite": {"enabled": True}}, token="ben-test", expected=422)
     disabled = put(api, "inbox/rules", {"rewrite": {"enabled": False}}, token="ben-test")
     assert disabled["rewrite"] == {"enabled": False, "model": "claude-haiku-5-5", "pool": BEN}
+
+
+def test_expected_rewrite_compare_and_set_prevents_stale_reenable_and_override(api, monkeypatch):
+    _connect_gateway(api, monkeypatch)
+    _add_api_key(api, token="ben-test", kind="anthropic_key", secret=SYNTHETIC_ANTHROPIC_KEY)
+    put(api, "inbox/rules", {"rules": "Hide promos.", "rewrite": {"enabled": True}}, token="ben-test")
+
+    # Another tab disables rewrites while an enabled session still holds the older config.
+    put(api, "inbox/rules", {"rewrite": {"enabled": False}}, token="ben-test")
+
+    # Stale enabled session attempting a model/pool edit (and rules change) fails with 409 revision; neither writes.
+    stale_edit = put(
+        api,
+        "inbox/rules",
+        {
+            "rules": "Hide promos and ads.",
+            "rewrite": {"enabled": True, "model": "claude-haiku-5-5", "pool": BEN},
+            "expected_rewrite": {"enabled": True, "model": "tico-low-1.0", "pool": "default"},
+        },
+        token="ben-test",
+        expected=409,
+    )
+    assert stale_edit["error"]["code"] == "revision"
+    assert "reopen" in stale_edit["error"]["detail"].lower()
+    after_conflict = get(api, "inbox/rules", token="ben-test")
+    assert after_conflict["rules"] == "Hide promos."
+    assert after_conflict["rewrite"] == {"enabled": False, "model": "tico-low-1.0", "pool": "default"}
+
+    # Reopening and saving against the fresh snapshot succeeds.
+    enabled_own = put(
+        api,
+        "inbox/rules",
+        {
+            "rewrite": {"enabled": True, "model": "claude-haiku-5-5", "pool": BEN},
+            "expected_rewrite": after_conflict["rewrite"],
+        },
+        token="ben-test",
+    )
+    assert enabled_own["rewrite"] == {"enabled": True, "model": "claude-haiku-5-5", "pool": BEN}
+
+    # Another stale disabled tab trying to opt in on Default cannot override the active personal provider.
+    stale_opt_in = put(
+        api,
+        "inbox/rules",
+        {
+            "rewrite": {"enabled": True, "model": "tico-low-1.0", "pool": "default"},
+            "expected_rewrite": {"enabled": False, "model": "tico-low-1.0", "pool": "default"},
+        },
+        token="ben-test",
+        expected=409,
+    )
+    assert stale_opt_in["error"]["code"] == "revision"
+    assert get(api, "inbox/rules", token="ben-test")["rewrite"] == {
+        "enabled": True,
+        "model": "claude-haiku-5-5",
+        "pool": BEN,
+    }
+
+    # Deliberate partial API writes omitting expected_rewrite continue to work.
+    partial_off = put(api, "inbox/rules", {"rewrite": {"enabled": False}}, token="ben-test")
+    assert partial_off["rewrite"] == {"enabled": False, "model": "claude-haiku-5-5", "pool": BEN}
+
+
+def test_get_inbox_does_not_attach_cached_rewrites_when_config_disabled_or_changed_during_slow_decide(
+    api, env, monkeypatch
+):
+    _connect_gateway(api, monkeypatch)
+    _add_api_key(api, token="ben-test", kind="anthropic_key", secret=SYNTHETIC_ANTHROPIC_KEY)
+    put(api, "inbox/rules", {"rules": "Hide news.", "rewrite": {"enabled": True}}, token="ben-test")
+
+    t1 = members_thread(api, members=(ANA, BEN), title="Vendor renewal")
+    say(api, t1, "@ben please approve the 12-month fallback clause?", actor=ANA)
+    env.clarity_map["Vendor renewal"] = ("buried", 0.92)
+
+    writer_calls: list[tuple[str, str, str]] = []
+
+    def fake_writer(store, c, auth, who, pool, model, **kw):
+        def write(system, user):
+            title = json.loads(user)["title"]
+            writer_calls.append((pool, model, title))
+            return J.Written({"ask": f"[{model}] {title}?"}, {"input_tokens": 60, "output_tokens": 10})
+
+        setattr(write, "model", model)
+        return write
+
+    monkeypatch.setattr(RW, "writer_for_choice", fake_writer)
+
+    # Warm cache for Vendor renewal under default/tico-low-1.0.
+    get(api, "inbox", token="ben-test")
+    assert C.idle(10) and RW.idle(10)
+    warm = get(api, "inbox", token="ben-test")
+    assert next(it for it in warm["items"] if it["title"] == "Vendor renewal")["rewrite"] == {
+        "ask": "[tico-low-1.0] Vendor renewal?"
+    }
+    writer_calls.clear()
+
+    def run_gated_inbox(mutate_mid_decide):
+        entered = threading.Event()
+        release = threading.Event()
+
+        class Gated:
+            def __getattr__(self, name):
+                return getattr(env, name)
+
+            def __call__(self, state, questions, label=None):
+                entered.set()
+                assert release.wait(5)
+                return env(state, questions, label)
+
+        gated = Gated()
+        monkeypatch.setattr(judge, "primary_engine", lambda settings, store=None, vault=None: gated)
+        box: dict[str, object] = {}
+
+        def worker():
+            box["res"] = get(api, "inbox", token="ben-test")
+
+        th = threading.Thread(target=worker, daemon=True)
+        th.start()
+        assert entered.wait(5)
+        mutate_mid_decide()
+        release.set()
+        th.join(timeout=5)
+        assert not th.is_alive()
+        monkeypatch.setattr(judge, "primary_engine", lambda settings, store=None, vault=None: env)
+        assert C.idle(10) and RW.idle(10)
+        return box["res"]
+
+    # 1. Disable rewrites while slow Decide is in flight: cached rewrite must NOT attach and nothing schedules.
+    t2 = members_thread(api, members=(ANA, BEN), title="Contract draft")
+    say(api, t2, "@ben confirm indemnity wording?", actor=ANA)
+    env.clarity_map["Contract draft"] = ("buried", 0.9)
+    after_disable = run_gated_inbox(lambda: put(api, "inbox/rules", {"rewrite": {"enabled": False}}, token="ben-test"))
+    assert all("rewrite" not in it for it in after_disable["items"])
+    assert writer_calls == []
+    # Subsequent disabled read also stays clean.
+    assert all("rewrite" not in it for it in get(api, "inbox", token="ben-test")["items"])
+
+    # 2. Re-enable on default, then switch to Ben's personal pool mid-Decide: stale default rewrite must NOT attach.
+    put(api, "inbox/rules", {"rewrite": {"enabled": True}}, token="ben-test")
+    t3 = members_thread(api, members=(ANA, BEN), title="Budget memo")
+    say(api, t3, "@ben approve Q4 marketing cap?", actor=ANA)
+    env.clarity_map["Budget memo"] = ("buried", 0.9)
+    after_switch = run_gated_inbox(
+        lambda: put(
+            api,
+            "inbox/rules",
+            {"rewrite": {"enabled": True, "pool": BEN, "model": "claude-haiku-5-5"}},
+            token="ben-test",
+        )
+    )
+    assert all("rewrite" not in it for it in after_switch["items"])
+    assert writer_calls == []
+
+    # Next fresh read after the config change uses the new pool/model and attaches its rewrites.
+    get(api, "inbox", token="ben-test")
+    assert C.idle(10) and RW.idle(10)
+    assert writer_calls and all(pool == BEN and model == "claude-haiku-5-5" for pool, model, _ in writer_calls)
+    fresh = get(api, "inbox", token="ben-test")
+    assert next(it for it in fresh["items"] if it["title"] == "Vendor renewal")["rewrite"] == {
+        "ask": "[claude-haiku-5-5] Vendor renewal?"
+    }
+
+
+def test_metered_callback_rechecks_consent_after_reservations_and_cancels_cleanly(api, env, monkeypatch):
+    _connect_gateway(api, monkeypatch)
+    monkeypatch.setitem(limits.CEILINGS, RW.REWRITE_LIMIT_ACTION, {"hr": 1, "day": 1})
+    put(api, "inbox/rules", {"rewrite": {"enabled": True}}, token="ben-test")
+
+    tid = members_thread(api, members=(ANA, BEN), title="Board deck")
+    say(api, tid, "@ben can we lock the Q4 slides by noon?", actor=ANA)
+    env.clarity_map["Board deck"] = ("buried", 0.92)
+
+    writer_calls = 0
+
+    def fake_writer(store, c, auth, who, pool, model, **kw):
+        def write(system, user):
+            nonlocal writer_calls
+            writer_calls += 1
+            # Prove no DB transaction is held open across inference.
+            with store.transaction() as tx:
+                assert tx.execute("SELECT 1").fetchone()[0] == 1
+            return J.Written({"ask": "Lock Q4 slides by noon?"}, {"input_tokens": 60, "output_tokens": 10})
+
+        setattr(write, "model", model)
+        return write
+
+    monkeypatch.setattr(RW, "writer_for_choice", fake_writer)
+
+    # Disable rewrites AFTER Step 1 and AFTER reserve_call, before judge.metered dispatches writer.
+    real_reserve = judge.reserve_call
+    revoked_once = False
+
+    def reserve_then_revoke(store, scope, action=judge.DECIDE_CALL, *, now_ms=None):
+        nonlocal revoked_once
+        taken = real_reserve(store, scope, action, now_ms=now_ms)
+        if action == RW.REWRITE_LIMIT_ACTION and not revoked_once:
+            revoked_once = True
+            put(api, "inbox/rules", {"rewrite": {"enabled": False}}, token="ben-test")
+        return taken
+
+    monkeypatch.setattr(judge, "reserve_call", reserve_then_revoke)
+
+    get(api, "inbox", token="ben-test")
+    assert C.idle(10) and RW.idle(10)
+    assert revoked_once is True
+    assert writer_calls == 0
+    assert judge._RESERVED[0] == 0.0
+    with api.app.state.store.read() as c:
+        spend_rows = c.execute(
+            "SELECT COUNT(*) FROM events WHERE action=? AND target=?",
+            (judge.SPEND_ACTION, RW.REWRITE_LABEL),
+        ).fetchone()[0]
+    assert spend_rows == 0
+    # Disabled read after save attaches nothing.
+    assert "rewrite" not in get(api, "inbox", token="ben-test")["items"][0]
+
+    # Re-enabling succeeds immediately: rate limit slot was released and key was NOT negative-cached.
+    put(api, "inbox/rules", {"rewrite": {"enabled": True}}, token="ben-test")
+    get(api, "inbox", token="ben-test")
+    assert C.idle(10) and RW.idle(10)
+    assert writer_calls == 1
+    after = get(api, "inbox", token="ben-test")
+    assert after["items"][0]["rewrite"] == {"ask": "Lock Q4 slides by noon?"}

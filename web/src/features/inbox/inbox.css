@@ -1296,7 +1296,7 @@
   display: contents;
 }
 
-/* ---------- mobile-only simplified Inbox item view (320-430px, light & dark, desktop untouched) ---------- */
+/* mobile-only simplified Inbox item view (320-430px, light & dark, desktop untouched) */
 :where(html[data-layout="cards"]) {
   .ibx .pk-head {
     gap: var(--s-1);

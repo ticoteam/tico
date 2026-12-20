@@ -85,6 +85,35 @@ describe('Inbox reads and a rules save', () => {
     vi.mocked(fetch).mockResolvedValueOnce(json({ rules: 'New.', ...baseRules, rewrite: updated, ...choices }));
     expect((await readRules()).read_seq).toBeGreaterThan(saved.after_read);
   });
+
+  it('omits rules key on settings-only PUT, sends expected_rewrite, and invalidates rules cache on 409 conflict', async () => {
+    const prior = { enabled: true, model: 'tico-low-1.0', pool: 'default' };
+    const updated = { enabled: true, model: 'claude-sonnet-4-5', pool: 'human:u1' };
+    const choices = { rewrite_models: [{ id: 'tico-low-1.0', name: 'Haiku' }], rewrite_pools: [{ id: 'default', name: 'Default' }] };
+    const baseRules = { previous_rules: null, can_revert: false, hiding: true, hiding_off: null, hiding_resumes_at: null };
+    queryClient.setQueryData<InboxRulesRead>(inboxKeys.rules, { rules: 'Old.', ...baseRules, rewrite: prior, ...choices, read_seq: 1 });
+    const sent: Record<string, unknown>[] = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      if (((input instanceof Request ? input.method : init?.method) ?? 'GET') === 'PUT') {
+        sent.push(JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>);
+        if (sent.length === 1) return json({ rules: 'Old.', ...baseRules, rewrite: updated, changed: true });
+        return new Response(
+          JSON.stringify({ error: { code: 'revision', detail: 'Your LLM rewrite settings changed in another session.' } }),
+          { status: 409, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return json({ rules: 'Old.', ...baseRules, rewrite: { ...prior, enabled: false }, ...choices });
+    });
+
+    await saveRules(undefined, { reread: false, rewrite: updated, expected_rewrite: prior });
+    expect('rules' in sent[0]!).toBe(false);
+    expect(sent[0]).toEqual({ rewrite: updated, expected_rewrite: prior });
+
+    await expect(
+      saveRules('New.', { reread: false, rewrite: updated, expected_rewrite: prior }),
+    ).rejects.toMatchObject({ status: 409, code: 'revision' });
+    expect(queryClient.getQueryState(inboxKeys.rules)?.isInvalidated).toBe(true);
+  });
 });
 
 describe('The first read of a list', () => {

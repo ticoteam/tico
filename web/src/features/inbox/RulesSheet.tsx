@@ -201,8 +201,8 @@ export interface RulesSheetProps {
 }
 
 /** The person's Inbox Rules: a plain-text box each for what to rank higher, lower and hide, older rules written under
-    no heading kept until they move or clear them, and the personal LLM rewrites setting below them. Saving sends the
-    rules text and, when changed, the rewrite setting in one request. */
+    no heading kept until they move or clear them, and the personal LLM rewrites setting below them. Saving sends
+    changed rules text and/or rewrite settings in one request. */
 export function RulesSheet({
   open,
   onOpenChange,
@@ -266,7 +266,7 @@ export function RulesSheet({
   const stored = parseRules(rules);
   const composed = composeRules(draft);
   const textChanged = composed !== composeRules(stored);
-  const rewriteChanged = !rewriteEqual(rewriteDraft, storedRewrite);
+  const rewriteChanged = !rewriteEqual(rewriteDraft, filledRewrite);
   const hasChanges = textChanged || rewriteChanged;
   const rewriteIssue = rewriteValidationError(rewriteDraft, availableModels, availablePools);
   const rewriteBlocked = rewriteChanged && rewriteDraft.enabled && rewriteIssue !== null;
@@ -278,17 +278,26 @@ export function RulesSheet({
       const sentRewrite: InboxRewriteConfig | undefined = rewriteChanged
         ? rewriteDraft.enabled
           ? rewriteDraft
-          : { enabled: false, model: storedRewrite.model, pool: storedRewrite.pool }
+          : { enabled: false, model: filledRewrite.model, pool: filledRewrite.pool }
         : undefined;
       const resort = !!onSaved && textChanged;
       const opts: SaveRulesOptions = {};
       if (resort) opts.reread = false;
-      if (sentRewrite) opts.rewrite = sentRewrite;
-      const saved = Object.keys(opts).length > 0 ? await saveRules(composed, opts) : await saveRules(composed);
+      if (sentRewrite) {
+        opts.rewrite = sentRewrite;
+        opts.expected_rewrite = filledRewrite;
+      }
+      const saved = textChanged
+        ? Object.keys(opts).length > 0
+          ? await saveRules(composed, opts)
+          : await saveRules(composed)
+        : await saveRules(undefined, opts);
       const order = saved.after_read + 0.5;
-      setNewest((had) => (had && had.order > order ? had : { answer: saved, order }));
-      setFilled(saved.rules);
-      setDraft(parseRules(saved.rules));
+      if (saved.rules !== undefined) {
+        setNewest((had) => (had && had.order > order ? had : { answer: saved, order }));
+        setFilled(saved.rules);
+        setDraft(parseRules(saved.rules));
+      }
       const savedRewrite = saved.rewrite ?? sentRewrite;
       if (savedRewrite) {
         const nextModels = saved.rewrite_models ?? activeModels;

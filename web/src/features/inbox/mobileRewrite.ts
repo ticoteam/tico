@@ -31,17 +31,22 @@ export function isRewriteEligible(item: InboxItem, opts: RewriteEligibility = {}
 }
 
 /** Latch an item's initial rewrite for `(item_ref, item_version)` so late-arriving rewrites never swap in while
-    viewing or typing, and reset cleanly whenever the item or its version changes. */
+    viewing or typing, drop the displayed rewrite immediately if a refresh removes it on the same version, and reset
+    cleanly whenever the item or its version changes. */
 export function useStableRewrite(item: InboxItem, eligible: boolean): InboxItemRewrite | null {
   const key = pendingKey(item);
-  const initial = normalizeRewrite(item.rewrite);
+  const current = normalizeRewrite(item.rewrite);
   const [latched, setLatched] = useState<{ key: string; rewrite: InboxItemRewrite | null }>(() => ({
     key,
-    rewrite: initial,
+    rewrite: current,
   }));
   if (latched.key !== key) {
-    setLatched({ key, rewrite: initial });
-    return eligible ? initial : null;
+    setLatched({ key, rewrite: current });
+    return eligible ? current : null;
+  }
+  if (latched.rewrite !== null && current === null) {
+    setLatched({ key, rewrite: null });
+    return null;
   }
   return eligible ? latched.rewrite : null;
 }
@@ -182,52 +187,56 @@ export function keyRequestTitle(k: { title: string; label?: string; env?: string
   return fallback ? (KEY_NOUN.test(fallback) ? `Save ${fallback}?` : `Save ${fallback} key?`) : 'Save this key?';
 }
 
-/** Storage key for mobile approval feedback drafts, scoped strictly to one item and version. */
-export const feedbackDraftKey = (item: Pick<InboxItem, 'item_ref' | 'item_version'>) =>
-  `inbox:feedback:${item.item_ref}:${item.item_version}`;
-
-// Fallback memory store when `me` has not loaded yet, scoped per `(item_ref, item_version)`.
-const memoryDrafts = new Map<string, string>();
-
-/** Clear in-memory fallback drafts (tests). */
-export function clearFeedbackMemoryDrafts(): void {
-  memoryDrafts.clear();
-}
-
-function loadScopedDraft(me: string | undefined, key: string): string {
-  if (me) return readDraft(me, key);
-  return memoryDrafts.get(key) ?? '';
-}
-
-function saveScopedDraft(me: string | undefined, key: string, text: string): void {
-  if (me) {
-    writeDraft(me, key, text);
-    memoryDrafts.delete(key);
-  } else if (text) {
-    memoryDrafts.set(key, text);
-  } else {
-    memoryDrafts.delete(key);
+/** Fingerprint for a displayed rewrite so drafts written against a rewrite never load onto an unrewritten card,
+    without storing ask or context text in browser storage keys. */
+function rewriteDraftSuffix(rewrite: InboxItemRewrite | null | undefined): string {
+  const norm = normalizeRewrite(rewrite);
+  if (!norm) return '';
+  const text = `${norm.ask}\u0000${norm.context ?? ''}`;
+  let h1 = 0xdeadbeef;
+  let h2 = 0x41c6ce57;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 2654435761);
+    h2 = Math.imul(h2 ^ ch, 1597334677);
   }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return `:rw:${(h2 >>> 0).toString(16).padStart(8, '0')}${(h1 >>> 0).toString(16).padStart(8, '0')}`;
 }
 
-/** Feedback text scoped by `(item_ref, item_version)` so drafts never leak across cards or newer versions. */
-export function useScopedFeedbackDraft(item: Pick<InboxItem, 'item_ref' | 'item_version'>, me: string | undefined) {
-  const key = feedbackDraftKey(item);
+/** Storage key for mobile approval feedback drafts, scoped strictly to one item, version, and displayed rewrite. */
+export const feedbackDraftKey = (
+  item: Pick<InboxItem, 'item_ref' | 'item_version'>,
+  rewrite?: InboxItemRewrite | null,
+) => `inbox:feedback:${item.item_ref}:${item.item_version}${rewriteDraftSuffix(rewrite)}`;
+
+/** Feedback text scoped by `(me, item_ref, item_version, displayed rewrite)` so drafts never leak across accounts,
+    cards, newer versions, or dropped rewrites. Stays empty and ignores writes until `me` is known. */
+export function useScopedFeedbackDraft(
+  item: Pick<InboxItem, 'item_ref' | 'item_version'>,
+  me: string | undefined,
+  rewrite?: InboxItemRewrite | null,
+) {
+  const key = feedbackDraftKey(item, rewrite);
   const scope = `${me ?? ''}\u0000${key}`;
+  const load = () => (me ? readDraft(me, key) : '');
   const [state, setState] = useState<{ scope: string; text: string }>(() => ({
     scope,
-    text: loadScopedDraft(me, key),
+    text: load(),
   }));
-  const text = state.scope === scope ? state.text : loadScopedDraft(me, key);
+  const text = state.scope === scope ? state.text : load();
   if (state.scope !== scope) {
     setState({ scope, text });
   }
   const setText = (next: string) => {
-    saveScopedDraft(me, key, next);
+    if (!me) return;
+    writeDraft(me, key, next);
     setState({ scope, text: next });
   };
   const discard = () => {
-    saveScopedDraft(me, key, '');
+    if (!me) return;
+    writeDraft(me, key, '');
     setState({ scope, text: '' });
   };
   return { text, setText, discard, key };

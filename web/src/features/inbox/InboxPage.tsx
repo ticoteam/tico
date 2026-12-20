@@ -759,8 +759,9 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
                 <MenuItem label="Delegate" icon="person" onSelect={() => setPassOpen(true)} />
                 {(current.lane !== 'tasks' || current.snoozable) && (
                   <MenuSub label="Snooze" icon="clock">
-                    {snoozeChoices().map((s) => (
-                      <MenuItem key={s.label} label={s.label} onSelect={() => void snooze(triage, current, s.until)} />
+                    {snoozeChoices().map((s, i) => (
+                      // Compute deadline on selection so an idle menu never sends a past timestamp.
+                      <MenuItem key={s.label} label={s.label} onSelect={() => void snooze(triage, current, snoozeChoices()[i]!.until)} />
                     ))}
                   </MenuSub>
                 )}

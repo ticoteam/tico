@@ -10,7 +10,6 @@ import { Toasts } from '@/kit/Toast';
 import { Commits } from './commits';
 import { InboxPage } from './InboxPage';
 import { MobileInboxItem } from './MobileInboxItem';
-import { clearFeedbackMemoryDrafts } from './mobileRewrite';
 import type { Inbox, InboxItem } from './queries';
 import type { Triage } from './triage';
 
@@ -50,13 +49,13 @@ const makeEmail = (to: string[], bcc: string[], more: Partial<EmailSendDetail> =
 });
 const triage = (): Triage => ({ commits: new Commits(), hold: () => undefined, release: vi.fn() });
 
-function renderInbox(ui: ReactNode, { cards = true, requests = [] }: { cards?: boolean; requests?: NeedsYouItem[] } = {}) {
+function renderInbox(ui: ReactNode, { cards = true, requests = [], me = { id: 'human:dana', name: 'Dana Ruiz' } }: { cards?: boolean; requests?: NeedsYouItem[]; me?: { id: string; name: string } | null } = {}) {
   if (cards) document.documentElement.dataset.layout = 'cards';
   else delete document.documentElement.dataset.layout;
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
   const byId = Object.fromEntries(ACTORS.map((a) => [a.id, a]));
   for (const c of [client, queryClient]) {
-    c.setQueryData(keys.me(), { id: 'human:dana', name: 'Dana Ruiz' });
+    if (me) c.setQueryData(keys.me(), me);
     c.setQueryData(keys.directory(), { actors: ACTORS, byId });
   }
   client.setQueryData(['flow'], { items: [], requests, order: [], waits: {} });
@@ -89,7 +88,6 @@ afterEach(() => {
   cleanup();
   delete document.documentElement.dataset.layout;
   vi.restoreAllMocks();
-  clearFeedbackMemoryDrafts();
   localStorage.clear();
   queryClient.clear();
 });
@@ -216,6 +214,9 @@ describe('mobile Inbox high-risk contracts', () => {
     const hits = { ok: 0, mail: 0 };
     let mode: 'mismatch' | 'match25' | 'match26' = 'mismatch';
     getResponder = (url) => {
+      if (url.includes('/api/v2/me')) {
+        return { actor: 'human:dana', email: 'dana@acme.example', role: 'person' };
+      }
       if (url.includes('/api/v2/tasks/t-email')) {
         return {
           task: {
@@ -571,5 +572,215 @@ describe('mobile Inbox high-risk contracts', () => {
     expect(failedToasts[0]?.textContent).toContain(alert.textContent?.trim() ?? '');
     expect(failedToasts[0]?.textContent).not.toContain("Couldn't save that answer");
     expect(screen.queryByRole('button', { name: /Changes reviewed/i })).toBeNull();
+  });
+
+  it('computes mobile More > Snooze deadline at selection time after long idle', async () => {
+    const snoozable = ask('rs1', 't-snz', { snoozable: true, line: 'Approve plan?' });
+    getResponder = (url) => {
+      if (url.includes('/api/v2/inbox/tidied')) return { at: null, items: [] };
+      if (url.includes('/api/v2/inbox')) return makeInbox([snoozable]);
+      if (url.includes('/api/v2/tasks/t-snz')) {
+        return { task: { id: 't-snz', version: 1, status: 'open', title: 'Plan', to_leave: [{ requirement_id: 'rs1', met: false, may: ['ok', 'no'], line: 'Approve plan?', asked_by: 'bot:ops' }] } };
+      }
+      return url.includes('/api/v2/oks/') ? jsonResp({}, 404) : {};
+    };
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(new Date('2026-12-20T12:00:00.000Z'));
+      renderInbox(<InboxPage />);
+      await screen.findByRole('button', { name: /^Approve$/i });
+
+      fireEvent.click(screen.getByRole('button', { name: 'More' }));
+      fireEvent.click(await screen.findByRole('menuitem', { name: 'Snooze' }));
+      const fiveMin = await screen.findByRole('menuitem', { name: '5 min' });
+
+      // Simulate long idle before selecting the already-rendered Snooze item.
+      vi.setSystemTime(new Date('2026-12-20T12:20:00.000Z'));
+      fireEvent.click(fiveMin);
+
+      await waitFor(() => expect(sent.some((s) => s.url.includes('/api/v2/inbox/mark'))).toBe(true));
+      expect(sent.find((s) => s.url.includes('/api/v2/inbox/mark'))?.body).toMatchObject({
+        item_ref: snoozable.item_ref,
+        state: 'snoozed',
+        until: '2026-12-20T12:25:00.000Z',
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('blocks Request changes on stale document approval versions, requires explicit re-review, and keeps feedback recoverable', async () => {
+    const docAsk = ask('rd1', 't-doc', { item_version: '1', line: 'Review spec?' });
+    let docVer = 1;
+    getResponder = (url) => {
+      if (url.includes('/api/v2/tasks/t-doc')) {
+        return {
+          task: {
+            id: 't-doc',
+            version: docVer + 1,
+            visit_id: `visit-${docVer}`,
+            status: 'open',
+            title: 'Spec',
+            documents: [{ file_id: 'doc-1', version: docVer, title: 'Spec', name: 'spec.md' }],
+            to_leave: [
+              {
+                requirement_id: 'rd1',
+                kind: 'document',
+                line: 'Review spec?',
+                met: false,
+                may: ['ok', 'no'],
+                shows: [`file:doc-1@v${docVer}`],
+                approval: { file_id: 'doc-1', document: 'Spec', version: docVer, visit_id: `visit-${docVer}` },
+                asked_by: 'bot:ops',
+              },
+            ],
+          },
+        };
+      }
+      return url.includes('/api/v2/oks/') ? jsonResp({}, 404) : {};
+    };
+
+    let setCur!: (next: InboxItem) => void;
+    const Host = () => {
+      const [cur, set] = useState(docAsk);
+      setCur = set;
+      return <MobileInboxItem item={cur} triage={triage()} />;
+    };
+    const { client } = renderInbox(<Host />);
+    await screen.findByRole('link', { name: /Review v1/i });
+
+    // Type feedback against v1, then update the document to v2 (new page version + visit) on the same item_version.
+    const fb = () => screen.getByRole('textbox', { name: /Feedback/i }) as HTMLInputElement;
+    fireEvent.change(fb(), { target: { value: 'Clarify section 2' } });
+    expect(screen.getByRole('button', { name: /Request changes/i }).hasAttribute('disabled')).toBe(false);
+
+    docVer = 2;
+    await act(async () => {
+      await client.invalidateQueries({ queryKey: keys.tasks.detail('t-doc') });
+      await queryClient.invalidateQueries({ queryKey: keys.tasks.detail('t-doc') });
+    });
+
+    // Request changes is blocked (button + Enter), feedback remains in place, and explicit re-review unlocks it.
+    await screen.findByRole('button', { name: /Changes reviewed/i });
+    expect(fb().value).toBe('Clarify section 2');
+    const reqBtn = screen.getByRole('button', { name: /Request changes/i });
+    expect(reqBtn.hasAttribute('disabled')).toBe(true);
+    fireEvent.click(reqBtn);
+    fireEvent.keyDown(fb(), { key: 'Enter' });
+    expect(sent.filter((s) => s.url.endsWith('/asks/rd1/answer'))).toHaveLength(0);
+
+    fireEvent.click(screen.getByRole('button', { name: /Changes reviewed/i }));
+    await waitFor(() => expect(screen.getByRole('button', { name: /Request changes/i }).hasAttribute('disabled')).toBe(false));
+    expect(fb().value).toBe('Clarify section 2');
+    fireEvent.click(screen.getByRole('button', { name: /Request changes/i }));
+    await waitFor(() => expect(sent.filter((s) => s.url.endsWith('/asks/rd1/answer'))).toHaveLength(1));
+    expect(sent.find((s) => s.url.endsWith('/asks/rd1/answer'))?.body).toMatchObject({
+      value: 'no',
+      note: 'Clarify section 2',
+      page_version: 'doc-1@2',
+      visit_id: 'visit-2',
+    });
+
+    // When item_version also bumps while typing, note never silently targets v3 and stays recoverable via explicit restore.
+    fireEvent.change(fb(), { target: { value: 'Hold on v2' } });
+    docVer = 3;
+    act(() => setCur({ ...docAsk, item_version: '2' }));
+    await act(async () => {
+      await client.invalidateQueries({ queryKey: keys.tasks.detail('t-doc') });
+      await queryClient.invalidateQueries({ queryKey: keys.tasks.detail('t-doc') });
+    });
+    await screen.findByRole('link', { name: /Review v3/i });
+    expect(fb().value).toBe('');
+    fireEvent.click(await screen.findByRole('button', { name: /Restore draft/i }));
+    expect(fb().value).toBe('Hold on v2');
+    expect(screen.getByRole('button', { name: /Request changes/i }).hasAttribute('disabled')).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: /Changes reviewed/i }));
+    await waitFor(() => expect(screen.getByRole('button', { name: /Request changes/i }).hasAttribute('disabled')).toBe(false));
+    fireEvent.click(screen.getByRole('button', { name: /Request changes/i }));
+    await waitFor(() => expect(sent.filter((s) => s.url.endsWith('/asks/rd1/answer'))).toHaveLength(2));
+    expect(sent.filter((s) => s.url.endsWith('/asks/rd1/answer')).at(-1)?.body).toMatchObject({
+      value: 'no',
+      note: 'Hold on v2',
+      page_version: 'doc-1@3',
+      visit_id: 'visit-3',
+    });
+  });
+
+  it('drops a displayed rewrite immediately when removed on same version, stays non-jumpy on arrivals, and avoids mismatching drafts', async () => {
+    const withRewrite = ask('rr1', 'tr1', {
+      item_version: '1',
+      line: 'Original ask text?',
+      rewrite: { ask: 'Rewritten ask?', context: 'Short summary' },
+    });
+    getResponder = (url) => {
+      if (url.includes('/api/v2/tasks/tr1')) {
+        return { task: { id: 'tr1', version: 1, status: 'open', title: 'R', to_leave: [{ requirement_id: 'rr1', met: false, may: ['ok', 'no'], line: 'Original ask text?', asked_by: 'bot:ops' }] } };
+      }
+      return url.includes('/api/v2/oks/') ? jsonResp({}, 404) : {};
+    };
+    let setCur!: (next: InboxItem) => void;
+    const Host = () => {
+      const [cur, set] = useState(withRewrite);
+      setCur = set;
+      return <MobileInboxItem item={cur} triage={triage()} />;
+    };
+    renderInbox(<Host />);
+    expect(await screen.findByRole('heading', { name: 'Rewritten ask?' })).toBeTruthy();
+    expect(screen.getByText('Short summary')).toBeTruthy();
+    await waitFor(() => expect(screen.getByRole('button', { name: /^Approve$/i }).hasAttribute('disabled')).toBe(false));
+
+    const fb = () => screen.getByRole('textbox', { name: /Feedback/i }) as HTMLInputElement;
+    fireEvent.change(fb(), { target: { value: 'Draft for rewritten copy' } });
+
+    // Refreshed item on same version with rewrite gone drops the rewrite immediately and does not mismatch the draft.
+    act(() => setCur({ ...withRewrite, rewrite: undefined }));
+    expect(screen.getByRole('heading', { name: 'Original ask text?' })).toBeTruthy();
+    expect(screen.queryByText('Short summary')).toBeNull();
+    expect(fb().value).toBe('');
+    expect(screen.getByRole('button', { name: /Changes reviewed/i })).toBeTruthy();
+
+    // Subsequent late-arriving rewrite on the same version remains non-jumpy.
+    act(() => setCur({ ...withRewrite, rewrite: { ask: 'Late replacement?' } }));
+    expect(screen.getByRole('heading', { name: 'Original ask text?' })).toBeTruthy();
+  });
+
+  it('gates feedback composing until identity loads and never copies drafts across accounts', async () => {
+    const plain = ask('rm1', 'tm1', { item_version: '1', line: 'Approve launch?' });
+    let resolveMe!: (resp: Response) => void;
+    getResponder = (url) => {
+      if (url.includes('/api/v2/me')) {
+        return new Promise<Response>((resolve) => {
+          resolveMe = resolve;
+        });
+      }
+      if (url.includes('/api/v2/tasks/tm1')) {
+        return { task: { id: 'tm1', version: 1, status: 'open', title: 'Launch', to_leave: [{ requirement_id: 'rm1', met: false, may: ['ok', 'no'], line: 'Approve launch?', asked_by: 'bot:ops' }] } };
+      }
+      return url.includes('/api/v2/oks/') ? jsonResp({}, 404) : {};
+    };
+
+    const { client } = renderInbox(<MobileInboxItem item={plain} triage={triage()} />, { me: null });
+    const fb = (await screen.findByRole('textbox', { name: /Feedback/i })) as HTMLInputElement;
+    expect(fb.hasAttribute('disabled')).toBe(true);
+
+    // Identity resolves as Dana -> composer unlocks.
+    act(() => {
+      resolveMe(jsonResp({ actor: 'human:dana', email: 'dana@acme.example', role: 'person' }));
+    });
+    await waitFor(() => expect(fb.hasAttribute('disabled')).toBe(false));
+    fireEvent.change(fb, { target: { value: 'Dana private note' } });
+    expect(fb.value).toBe('Dana private note');
+
+    // Switching identity to Ben never copies Dana's draft across accounts.
+    act(() => {
+      client.setQueryData(keys.me(), { id: 'human:ben', name: 'Ben Patel' });
+    });
+    await waitFor(() => expect(fb.value).toBe(''));
+
+    // Switching back to Dana retains Dana's own scoped draft.
+    act(() => {
+      client.setQueryData(keys.me(), { id: 'human:dana', name: 'Dana Ruiz' });
+    });
+    await waitFor(() => expect(fb.value).toBe('Dana private note'));
   });
 });

@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '@/api/client';
 import type { InboxRewriteChoice, InboxRewriteConfig, InboxRewriteModelChoice } from './queries';
-import { composeRules, parseRules, REWRITE_NOTE, RulesSheet } from './RulesSheet';
+import { composeRules, parseRules, RulesSheet } from './RulesSheet';
 
 /* The Inbox Rules sheet: a box each for Prioritize, Deprioritize and Hide, read from and saved as one text with those
    headings; older rules written under no heading are shown in their own box and saved back as they are, so nothing the
@@ -303,15 +303,9 @@ describe('RulesSheet, LLM rewrites setting', () => {
     rerender(<RulesSheet {...props(more)} />);
   };
 
-  it('titles the dialog Inbox rules and shows sparse rewrite clarity copy', () => {
-    render(<RulesSheet {...props()} />);
-    expect(screen.getByRole('dialog', { name: 'Inbox rules' })).toBeTruthy();
-    expect(screen.getByText(REWRITE_NOTE).textContent).toBe('Simplify unclear requests. Originals stay in Details.');
-  });
-
-  it('saves settings-only changes, holds Re-sort while dirty, and preserves stored rewrite prefs on text-only or off saves', async () => {
-    saveRules.mockImplementation(async (rules: string, opts?: { rewrite?: InboxRewriteConfig }) => ({
-      rules, previous_rules: '', can_revert: true, after_read: 2, rewrite: opts?.rewrite,
+  it('saves settings-only changes without sending rules text, holds Re-sort while dirty, and preserves stored rewrite prefs on text-only or off saves', async () => {
+    saveRules.mockImplementation(async (rules: string | undefined, opts?: { rewrite?: InboxRewriteConfig }) => ({
+      rules: rules ?? 'Hide:\nSpam', previous_rules: '', can_revert: true, after_read: 2, rewrite: opts?.rewrite,
     }));
     const onSaved = vi.fn();
     const { rerender } = render(<RulesSheet {...props({ onSaved, onResort: vi.fn() })} />);
@@ -322,7 +316,7 @@ describe('RulesSheet, LLM rewrites setting', () => {
     await pick('Pool', 'Your pool');
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     const savedOn = { enabled: true, model: 'claude-sonnet-4-5', pool: 'human:u1' };
-    await waitFor(() => expect(saveRules).toHaveBeenCalledWith('Hide:\nSpam', { rewrite: savedOn }));
+    await waitFor(() => expect(saveRules).toHaveBeenCalledWith(undefined, { rewrite: savedOn, expected_rewrite: OFF }));
     expect(onSaved).not.toHaveBeenCalled();
 
     // Text-only edit with onSaved skips reread and notifies onSaved; toggling off keeps default invalidation.
@@ -335,7 +329,12 @@ describe('RulesSheet, LLM rewrites setting', () => {
     reopen(rerender, { readSeq: 4, rewrite: savedOn, rewriteReadSeq: 4, onSaved });
     fireEvent.click(sw());
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
-    await waitFor(() => expect(saveRules).toHaveBeenLastCalledWith('Hide:\nSpam', { rewrite: { ...savedOn, enabled: false } }));
+    await waitFor(() =>
+      expect(saveRules).toHaveBeenLastCalledWith(undefined, {
+        rewrite: { ...savedOn, enabled: false },
+        expected_rewrite: savedOn,
+      }),
+    );
     expect(onSaved).toHaveBeenCalledTimes(1);
   });
 
@@ -381,8 +380,9 @@ describe('RulesSheet, LLM rewrites setting', () => {
     expect(screen.getByRole('button', { name: 'Save' }).hasAttribute('disabled')).toBe(false);
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() =>
-      expect(saveRules).toHaveBeenCalledWith('Hide:\nSpam', {
+      expect(saveRules).toHaveBeenCalledWith(undefined, {
         rewrite: { enabled: true, model: 'claude-sonnet-4-5', pool: 'human:u1' },
+        expected_rewrite: { enabled: true, model: 'tico-low-1.0', pool: 'default' },
       }),
     );
   });
@@ -406,7 +406,12 @@ describe('RulesSheet, LLM rewrites setting', () => {
     fireEvent.click(sw());
     expect(screen.getByRole('button', { name: 'Save' }).hasAttribute('disabled')).toBe(false);
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
-    await waitFor(() => expect(saveRules).toHaveBeenLastCalledWith('Hide:\nSpam', { rewrite: { ...broken, enabled: false } }));
+    await waitFor(() =>
+      expect(saveRules).toHaveBeenLastCalledWith(undefined, {
+        rewrite: { ...broken, enabled: false },
+        expected_rewrite: broken,
+      }),
+    );
 
     // Re-enabling from disconnected saved choices blocks Save until valid choices are selected.
     reopen(rerender, { readSeq: 4, rewrite: { ...broken, enabled: false }, rewriteReadSeq: 4 });
@@ -458,5 +463,52 @@ describe('RulesSheet, LLM rewrites setting', () => {
 
     reopen(rerender, { readSeq: 4, rewriteReadSeq: 4 });
     expect(sw().getAttribute('aria-checked')).toBe('false');
+  });
+
+  it('binds expected_rewrite to filledRewrite even after background updates and resolves 409 conflicts on reopen', async () => {
+    const startOn: InboxRewriteConfig = { enabled: true, model: 'tico-low-1.0', pool: 'default' };
+    const disabledElsewhere: InboxRewriteConfig = { enabled: false, model: 'tico-low-1.0', pool: 'default' };
+    const onOpenChange = vi.fn();
+    saveRules.mockRejectedValueOnce(
+      new ApiError(409, 'revision', 'Your LLM rewrite settings changed in another session: reopen Inbox rules and try again'),
+    );
+    const { rerender } = render(<RulesSheet {...props({ open: true, onOpenChange, rewrite: startOn, rewriteReadSeq: 1 })} />);
+
+    // User begins editing from startOn; meanwhile another tab disables rewrites and a background read lands.
+    await pick('Model', 'Sonnet');
+    rerender(<RulesSheet {...props({ open: true, onOpenChange, rewrite: disabledElsewhere, rewriteReadSeq: 2 })} />);
+
+    // Save sends expected_rewrite bound to filledRewrite (startOn), never the newer server update (disabledElsewhere).
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() =>
+      expect(saveRules).toHaveBeenCalledWith(undefined, {
+        rewrite: { enabled: true, model: 'claude-sonnet-4-5', pool: 'default' },
+        expected_rewrite: startOn,
+      }),
+    );
+    await waitFor(() =>
+      expect(toast).toHaveBeenCalledWith({
+        text: "Couldn't save your rules",
+        name: 'Your LLM rewrite settings changed in another session: reopen Inbox rules and try again',
+        kind: 'failed',
+      }),
+    );
+    expect(onOpenChange).not.toHaveBeenCalled();
+
+    // Closing and reopening adopts the latest server state and lets a fresh intentional save succeed.
+    reopen(rerender, { onOpenChange, rewrite: disabledElsewhere, rewriteReadSeq: 2 });
+    expect(sw().getAttribute('aria-checked')).toBe('false');
+    const nextOn: InboxRewriteConfig = { enabled: true, model: 'claude-sonnet-4-5', pool: 'default' };
+    saveRules.mockResolvedValueOnce({ rules: 'Hide:\nSpam', previous_rules: '', can_revert: true, after_read: 3, rewrite: nextOn });
+    fireEvent.click(sw());
+    await pick('Model', 'Sonnet');
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() =>
+      expect(saveRules).toHaveBeenLastCalledWith(undefined, {
+        rewrite: nextOn,
+        expected_rewrite: disabledElsewhere,
+      }),
+    );
+    await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
   });
 });

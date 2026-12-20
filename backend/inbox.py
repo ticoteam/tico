@@ -1958,12 +1958,21 @@ class InboxRewritePatch(Contract):
     pool: str | None = Field(default=None, max_length=120)
 
 
+class InboxRewriteExpected(Contract):
+    enabled: bool
+    model: str = Field(max_length=120)
+    pool: str = Field(max_length=120)
+
+
 class InboxRulesBody(Contract):
     rules: str | None = Field(default=None, max_length=RULES_MAX)
     # `rules_revision` of the rules this text replaces: other rules saved since refuse it, so a save written from an
     # older read (an Assistant card confirmed later, backend/assistant.py) never overwrites them.
     expected_revision: str | None = Field(default=None, max_length=64)
     rewrite: InboxRewritePatch | None = None
+    # Full `{enabled, model, pool}` rewrite config this edit began from: if another session changed rewrite settings
+    # since, the write is refused with 409 `revision` so stale edits never re-enable or override a provider.
+    expected_rewrite: InboxRewriteExpected | None = None
 
 
 def rules_revision(text: str) -> str:
@@ -1996,6 +2005,23 @@ def put_inbox_rules(request: Request, body: InboxRulesBody, deps: Injected) -> d
         before_rewrite = cur["rewrite"]
         if body.expected_revision is not None and body.expected_revision != rules_revision(before_text):
             raise Problem("revision", "Your Inbox Rules changed since this was written: read them again", 409)
+        if body.expected_rewrite is not None:
+            exp_model = (
+                str(gateway_tiers.new_id(body.expected_rewrite.model.strip()))
+                if body.expected_rewrite.model.strip()
+                else ""
+            )
+            exp_pool = body.expected_rewrite.pool.strip()
+            if (
+                body.expected_rewrite.enabled != before_rewrite["enabled"]
+                or exp_model != before_rewrite["model"]
+                or exp_pool != before_rewrite["pool"]
+            ):
+                raise Problem(
+                    "revision",
+                    "Your LLM rewrite settings changed in another session: reopen Inbox rules and try again",
+                    409,
+                )
         next_text = before_text if body.rules is None else body.rules.strip()
         text_changed = body.rules is not None and next_text != before_text
         if body.rewrite is None:

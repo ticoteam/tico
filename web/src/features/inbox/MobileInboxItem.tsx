@@ -70,7 +70,7 @@ import {
   useScopedFeedbackDraft,
   useStableRewrite,
 } from './mobileRewrite';
-import { rereadInbox, type InboxItem } from './queries';
+import { rereadInbox, type InboxItem, type InboxItemRewrite } from './queries';
 import { answeredHere, answerLabel, inlineOf, nativeHref, returnToOwner, type Triage } from './triage';
 
 const mateHref = (id: string | null | undefined) => {
@@ -184,10 +184,12 @@ function EmailRecipientRow({ label, addresses }: { label: 'To' | 'Cc' | 'Bcc'; a
 
 /** Pinned bottom feedback + primary action dock for approvals.
     No autofocus; typing or active IME composition immediately removes Approve/Send and switches to Request changes +
-    Discard so approval can never fire with typed feedback. Drafts are strictly scoped by item/version. */
+    Discard so approval can never fire with typed feedback. Drafts are strictly scoped by identity, item, version, and
+    displayed rewrite; composing stays gated until identity is known so drafts can never cross accounts. */
 function MobileApprovalDock({
   item,
   dock,
+  draftRewrite,
   requesterName,
   canRequestChanges,
   canApprove,
@@ -204,6 +206,7 @@ function MobileApprovalDock({
 }: {
   item: InboxItem;
   dock?: HTMLElement | null;
+  draftRewrite?: InboxItemRewrite | null;
   requesterName: string;
   canRequestChanges: boolean;
   canApprove: boolean;
@@ -219,18 +222,50 @@ function MobileApprovalDock({
   onRequestChanges: (note: string) => Promise<boolean>;
 }) {
   const me = useQuery(meQuery).data?.id;
-  const { text: feedback, setText: setFeedback, discard, key: draftKey } = useScopedFeedbackDraft(item, me);
+  const canCompose = canRequestChanges && !!me;
+  const { text: feedback, setText: setFeedback, discard, key: draftKey } = useScopedFeedbackDraft(item, me, draftRewrite);
   const [comp, setComp] = useState<{ key: string; active: boolean }>({ key: draftKey, active: false });
+  const [trackedDraft, setTrackedDraft] = useState<{
+    me: string | undefined;
+    ref: string;
+    key: string;
+    text: string;
+    recoverable: string | null;
+  }>(() => ({
+    me,
+    ref: item.item_ref,
+    key: draftKey,
+    text: feedback,
+    recoverable: null,
+  }));
+  let recoverable = trackedDraft.recoverable;
+  if (trackedDraft.me !== me || trackedDraft.ref !== item.item_ref) {
+    recoverable = null;
+    setTrackedDraft({ me, ref: item.item_ref, key: draftKey, text: feedback, recoverable: null });
+  } else if (trackedDraft.key !== draftKey) {
+    recoverable =
+      trackedDraft.text.trim().length > 0 && feedback.length === 0
+        ? trackedDraft.text
+        : feedback.length > 0
+          ? null
+          : trackedDraft.recoverable;
+    setTrackedDraft({ me, ref: item.item_ref, key: draftKey, text: feedback, recoverable });
+  } else if (trackedDraft.text !== feedback) {
+    recoverable = feedback.length > 0 ? null : trackedDraft.recoverable;
+    setTrackedDraft({ me, ref: item.item_ref, key: draftKey, text: feedback, recoverable });
+  }
+
   const inputRef = useRef<HTMLInputElement>(null);
   const composingRef = useRef(false);
   useEffect(() => {
     composingRef.current = false;
   }, [draftKey]);
 
-  const composing = comp.key === draftKey && comp.active;
-  const hasTrimmedFeedback = feedback.trim().length > 0;
-  const feedbackActive = canRequestChanges && (composing || feedback.length > 0);
+  const composing = canCompose && comp.key === draftKey && comp.active;
+  const hasTrimmedFeedback = canCompose && feedback.trim().length > 0;
+  const feedbackActive = canCompose && (composing || feedback.length > 0);
   const busy = approveBusy || requestBusy;
+  const blockedRequest = requestDisabled || needsReview;
 
   const clearDraft = () => {
     composingRef.current = false;
@@ -241,7 +276,7 @@ function MobileApprovalDock({
 
   const submitChanges = async () => {
     const trimmed = feedback.trim();
-    if (!trimmed || composing || composingRef.current || requestDisabled) return;
+    if (!canCompose || !trimmed || composing || composingRef.current || blockedRequest) return;
     const ok = await onRequestChanges(trimmed);
     if (ok) clearDraft();
   };
@@ -249,7 +284,7 @@ function MobileApprovalDock({
   const onKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
     if (e.key !== 'Enter' || e.shiftKey || e.nativeEvent.isComposing || composingRef.current || composing) return;
     e.preventDefault();
-    if (hasTrimmedFeedback && !requestDisabled) void submitChanges();
+    if (hasTrimmedFeedback && !blockedRequest) void submitChanges();
   };
 
   const placeholder = requesterName ? `Feedback for ${requesterName}…` : 'Feedback…';
@@ -264,29 +299,44 @@ function MobileApprovalDock({
           className="ibx-mob-feedback"
           value={feedback}
           maxLength={4000}
-          disabled={busy}
+          disabled={busy || !me}
           placeholder={placeholder}
           aria-label={inputLabel}
-          onChange={(e) => setFeedback(e.currentTarget.value)}
+          onChange={(e) => {
+            if (!me) return;
+            setFeedback(e.currentTarget.value);
+          }}
           onCompositionStart={() => {
+            if (!me) return;
             composingRef.current = true;
             setComp({ key: draftKey, active: true });
           }}
           onCompositionEnd={(e) => {
             composingRef.current = false;
             setComp({ key: draftKey, active: false });
+            if (!me) return;
             setFeedback(e.currentTarget.value);
           }}
           onKeyDown={onKeyDown}
         />
       )}
-      {feedbackActive && canRequestChanges ? (
+      {feedbackActive && canCompose ? (
         <div className="ibx-mob-dock-stack">
+          {needsReview && reviewLink && (
+            <Link className="btn btn-quiet ibx-mob-secondary" href={reviewLink}>
+              {primaryLabel}
+            </Link>
+          )}
+          {needsReview && onAcknowledgeReview && (
+            <Button variant="quiet" className="ibx-mob-secondary" disabled={busy} onClick={onAcknowledgeReview}>
+              Changes reviewed
+            </Button>
+          )}
           <Button
             variant="primary"
             className="ibx-mob-primary"
             busy={requestBusy}
-            disabled={requestDisabled || composing || !hasTrimmedFeedback}
+            disabled={blockedRequest || composing || !hasTrimmedFeedback}
             onClick={() => void submitChanges()}
           >
             Request changes
@@ -295,40 +345,64 @@ function MobileApprovalDock({
             Discard
           </Button>
         </div>
-      ) : reviewLink ? (
-        <Link className="btn btn-primary ibx-mob-primary" href={reviewLink}>
-          {primaryLabel}
-        </Link>
-      ) : canApprove ? (
-        needsReview && onAcknowledgeReview ? (
-          <div className="ibx-mob-dock-stack">
+      ) : (
+        <>
+          {canCompose && recoverable && (
+            <Button variant="quiet" className="ibx-mob-secondary" disabled={busy} onClick={() => setFeedback(recoverable)}>
+              Restore draft
+            </Button>
+          )}
+          {reviewLink ? (
+            needsReview && onAcknowledgeReview ? (
+              <div className="ibx-mob-dock-stack">
+                <Button variant="quiet" className="ibx-mob-secondary" disabled={busy} onClick={onAcknowledgeReview}>
+                  Changes reviewed
+                </Button>
+                <Link className="btn btn-primary ibx-mob-primary" href={reviewLink}>
+                  {primaryLabel}
+                </Link>
+              </div>
+            ) : (
+              <Link className="btn btn-primary ibx-mob-primary" href={reviewLink}>
+                {primaryLabel}
+              </Link>
+            )
+          ) : canApprove ? (
+            needsReview && onAcknowledgeReview ? (
+              <div className="ibx-mob-dock-stack">
+                <Button variant="quiet" className="ibx-mob-secondary" disabled={busy} onClick={onAcknowledgeReview}>
+                  Changes reviewed
+                </Button>
+                <Button variant="primary" className="ibx-mob-primary" busy={approveBusy} disabled>
+                  {primaryLabel}
+                </Button>
+              </div>
+            ) : (
+              <Button
+                variant="primary"
+                className="ibx-mob-primary"
+                busy={approveBusy}
+                disabled={approveDisabled || feedbackActive || needsReview}
+                onClick={() => {
+                  if (
+                    approveDisabled ||
+                    needsReview ||
+                    (canCompose && (composingRef.current || composing || feedback.length > 0 || (inputRef.current?.value.length ?? 0) > 0))
+                  )
+                    return;
+                  onApprove();
+                }}
+              >
+                {primaryLabel}
+              </Button>
+            )
+          ) : needsReview && onAcknowledgeReview ? (
             <Button variant="quiet" className="ibx-mob-secondary" disabled={busy} onClick={onAcknowledgeReview}>
               Changes reviewed
             </Button>
-            <Button variant="primary" className="ibx-mob-primary" busy={approveBusy} disabled>
-              {primaryLabel}
-            </Button>
-          </div>
-        ) : (
-          <Button
-            variant="primary"
-            className="ibx-mob-primary"
-            busy={approveBusy}
-            disabled={approveDisabled || feedbackActive || needsReview}
-            onClick={() => {
-              if (
-                approveDisabled ||
-                needsReview ||
-                (canRequestChanges && (composingRef.current || composing || feedback.length > 0 || (inputRef.current?.value.length ?? 0) > 0))
-              )
-                return;
-              onApprove();
-            }}
-          >
-            {primaryLabel}
-          </Button>
-        )
-      ) : null}
+          ) : null}
+        </>
+      )}
     </DockPortal>
   );
 }
@@ -416,12 +490,13 @@ function MobileAskItem({
     : preview?.complete === true && (r?.kind !== 'page' || !!drawn);
 
   // Scope seen state to the open ask (excluding item_version) so updates arriving while open never silently replace
-  // reviewed content; the user must explicitly acknowledge the new visible content before approving.
+  // reviewed content; the user must explicitly acknowledge the new visible content before approving or requesting changes.
   const seenScope = `${item.item_ref}:${rid}`;
   const scopeRef = useRef(seenScope);
   useEffect(() => {
     scopeRef.current = seenScope;
   }, [seenScope]);
+  const rewriteSig = stableRewrite ? `\u0000rw:${stableRewrite.ask}\u0000${stableRewrite.context ?? ''}` : '';
   const keyFor = (
     nextDetail: typeof detail,
     nextR: typeof r,
@@ -430,7 +505,19 @@ function MobileAskItem({
   ): string | null => {
     if (!nextDetail || !nextR) return null;
     const nextSend = emailOf(nextR);
+    const nextDocReview = isDocumentApproval(nextR);
     const nextDrawn = answerKey(nextR, nextDetail.visit_id);
+    if (nextDocReview) {
+      const nextTarget = targetOf(nextR);
+      const nextReqVer = nextR.approval?.version ?? nextR.page?.version ?? nextR.earlier?.version ?? nextTarget?.version;
+      const nextDoc = nextTarget
+        ? nextDetail.documents?.find((d) => d.file_id === nextTarget.id && (nextReqVer == null || d.version === nextReqVer))
+        : undefined;
+      const nextVer = nextReqVer ?? nextDoc?.version;
+      const pagePart = nextDrawn?.page_version ?? (nextTarget ? `${nextTarget.id}@${nextVer ?? ''}` : '');
+      const visitPart = nextDrawn?.visit_id ?? nextDetail.visit_id ?? '';
+      return `doc:${item.item_version}:${nextDetail.id}:${nextDetail.version ?? ''}:${pagePart}:${visitPart}${rewriteSig}`;
+    }
     const nextMailHash = typeof nextMail?.shown_hash === 'string' && nextMail.shown_hash.trim() ? nextMail.shown_hash : null;
     const nextPreviewHash = typeof nextPreview?.hash === 'string' && nextPreview.hash.trim() ? nextPreview.hash : null;
     const nextReady = nextSend
@@ -443,18 +530,16 @@ function MobileAskItem({
         nextMailHash === nextPreviewHash
       : nextPreview?.complete === true && (nextR.kind !== 'page' || !!nextDrawn);
     if (!nextReady) return null;
-    return nextSend
-      ? `${nextSend}:${nextMailHash}`
-      : (nextPreviewHash ?? nextDrawn?.page_version ?? `${item.item_version}:${nextDetail.version ?? ''}`);
+    if (nextSend) return `${nextSend}:${nextMailHash}:${nextDetail.visit_id ?? ''}`;
+    const drawnPart = nextDrawn ? `${nextDrawn.page_version}:${nextDrawn.visit_id ?? nextDetail.visit_id ?? ''}` : (nextDetail.visit_id ?? '');
+    if (nextPreviewHash) return `hash:${nextPreviewHash}:${drawnPart}:${nextDetail.version ?? ''}${rewriteSig}`;
+    if (nextDrawn) return `page:${item.item_version}:${nextDetail.version ?? ''}:${drawnPart}${rewriteSig}`;
+    return `ask:${item.item_version}:${nextDetail.version ?? ''}:${nextDetail.visit_id ?? ''}${rewriteSig}`;
   };
-  const currentKey = ready
-    ? send
-      ? `${send}:${mailHash}`
-      : (previewHash ?? drawn?.page_version ?? `${item.item_version}:${detail?.version ?? ''}`)
-    : null;
+  const currentKey = keyFor(detail, r, preview, mailData);
   const visibleKey = send
     ? mailData && mailData.preview_complete === true && emailSummary.hasData && mailHash
-      ? `${send}:${mailHash}`
+      ? `${send}:${mailHash}:${detail?.visit_id ?? ''}`
       : null
     : currentKey;
   let seen = seenState.scope === seenScope ? seenState.key : null;
@@ -469,23 +554,85 @@ function MobileAskItem({
 
   const notBefore = sendState && 'not_before' in sendState ? sendState.not_before : mailData?.not_before;
   const scheduleNote = send ? heldUntil(notBefore) : null;
-  const fault =
-    !!error ||
+  const queryFault =
     (!docReview && shown.isError) ||
     (send ? mail.isError || emailMismatch || (!!mailData && !mailData.preview_complete) : false) ||
     (!docReview && preview?.complete === false);
+  const fault = !!error || queryFault;
 
   const refreshing = refreshingScope === seenScope;
   const busy = approve.pending || request.pending || refreshing;
 
   const acknowledgeChanged = () => {
-    if (!ready || currentKey === null || busy) return;
+    if (currentKey === null || busy) return;
+    if (!docReview && !ready) return;
+    setError('');
     setSeenState({ scope: seenScope, key: currentKey });
+  };
+
+  const refreshAfterTaskChanged = async (scope: string, beforeKey: string | null) => {
+    recoveringScopeRef.current = scope;
+    setRefreshingScope(scope);
+    try {
+      const detailRes = await detailQuery.refetch();
+      const nextDetail = detailRes.data;
+      const nextR = nextDetail ? askOf(nextDetail, rid) : null;
+      const nextSend = emailOf(nextR);
+      const nextDocReview = !!(nextR && isDocumentApproval(nextR));
+      const nextIsOutbound = !!nextR?.shows?.some((s) => s.startsWith('outbound:'));
+      const sameShownQuery =
+        !!nextDetail &&
+        !!detail &&
+        nextDetail.version === detail.version &&
+        nextSend === send &&
+        nextIsOutbound === isOutbound;
+      const sameMailQuery = !!nextSend && nextSend === send;
+
+      const [nextShownRes, nextMailRes] = await Promise.all([
+        nextDetail && nextR && !nextDocReview
+          ? sameShownQuery
+            ? shown.refetch().then((x) => ({ ok: !x.isError, data: x.data }))
+            : qc
+                .fetchQuery({
+                  ...decisionShownQuery(taskId, rid, nextDetail.version, nextSend, nextIsOutbound),
+                  staleTime: 0,
+                })
+                .then(
+                  (data) => ({ ok: true, data }),
+                  () => ({ ok: false, data: undefined }),
+                )
+          : Promise.resolve({ ok: true, data: undefined }),
+        nextDetail && nextSend
+          ? sameMailQuery
+            ? mail.refetch().then((x) => ({ ok: !x.isError, data: x.data }))
+            : qc
+                .fetchQuery({ ...emailSendQuery(taskId, nextSend), staleTime: 0 })
+                .then(
+                  (data) => ({ ok: true, data }),
+                  () => ({ ok: false, data: undefined }),
+                )
+          : Promise.resolve({ ok: true, data: undefined }),
+      ]);
+
+      const hasQueryFault = detailRes.isError || !nextShownRes.ok || !nextMailRes.ok;
+      const nextKey = keyFor(
+        nextDetail,
+        nextR,
+        nextShownRes.ok ? nextShownRes.data : undefined,
+        nextMailRes.ok ? nextMailRes.data : undefined,
+      );
+      const nextReady = nextKey !== null;
+      const previewChanged = nextReady && nextKey !== beforeKey;
+      return { previewChanged, hasQueryFault, nextReady };
+    } finally {
+      if (recoveringScopeRef.current === scope) recoveringScopeRef.current = null;
+      if (here.current) setRefreshingScope((prev) => (prev === scope ? null : prev));
+    }
   };
 
   const onApprove = async () => {
     const scope = seenScope;
-    if (!detail || !r || !ready || changed || busy || recoveringScopeRef.current === scope) return;
+    if (docReview || !detail || !r || !ready || changed || busy || recoveringScopeRef.current === scope) return;
     const shownHash = send ? mailHash : previewHash;
     if (send && !shownHash) return;
     const beforeKey = currentKey;
@@ -498,69 +645,12 @@ function MobileAskItem({
     });
     if (!res.ok) {
       if (res.error?.startsWith('task_changed') && here.current && scopeRef.current === scope) {
-        recoveringScopeRef.current = scope;
-        setRefreshingScope(scope);
-        let previewChanged: boolean;
-        let hasQueryFault: boolean;
-        let nextReady: boolean;
-        try {
-          const detailRes = await detailQuery.refetch();
-          const nextDetail = detailRes.data;
-          const nextR = nextDetail ? askOf(nextDetail, rid) : null;
-          const nextSend = emailOf(nextR);
-          const nextDocReview = !!(nextR && isDocumentApproval(nextR));
-          const nextIsOutbound = !!nextR?.shows?.some((s) => s.startsWith('outbound:'));
-          const sameShownQuery =
-            !!nextDetail &&
-            nextDetail.version === detail.version &&
-            nextSend === send &&
-            nextIsOutbound === isOutbound;
-          const sameMailQuery = !!nextSend && nextSend === send;
-
-          const [nextShownRes, nextMailRes] = await Promise.all([
-            nextDetail && nextR && !nextDocReview
-              ? sameShownQuery
-                ? shown.refetch().then((x) => ({ ok: !x.isError, data: x.data }))
-                : qc
-                    .fetchQuery({
-                      ...decisionShownQuery(taskId, rid, nextDetail.version, nextSend, nextIsOutbound),
-                      staleTime: 0,
-                    })
-                    .then(
-                      (data) => ({ ok: true, data }),
-                      () => ({ ok: false, data: undefined }),
-                    )
-              : Promise.resolve({ ok: true, data: undefined }),
-            nextDetail && nextSend
-              ? sameMailQuery
-                ? mail.refetch().then((x) => ({ ok: !x.isError, data: x.data }))
-                : qc
-                    .fetchQuery({ ...emailSendQuery(taskId, nextSend), staleTime: 0 })
-                    .then(
-                      (data) => ({ ok: true, data }),
-                      () => ({ ok: false, data: undefined }),
-                    )
-              : Promise.resolve({ ok: true, data: undefined }),
-          ]);
-
-          hasQueryFault = detailRes.isError || !nextShownRes.ok || !nextMailRes.ok;
-          const nextKey = keyFor(
-            nextDetail,
-            nextR,
-            nextShownRes.ok ? nextShownRes.data : undefined,
-            nextMailRes.ok ? nextMailRes.data : undefined,
-          );
-          nextReady = nextKey !== null;
-          previewChanged = nextReady && nextKey !== beforeKey;
-        } finally {
-          if (recoveringScopeRef.current === scope) recoveringScopeRef.current = null;
-          if (here.current) setRefreshingScope((prev) => (prev === scope ? null : prev));
-        }
+        const outcome = await refreshAfterTaskChanged(scope, beforeKey);
         if (!here.current || scopeRef.current !== scope) return;
-        if (previewChanged) return;
+        if (outcome.previewChanged) return;
         const msg = failedToast(res);
         toast(msg);
-        if (!hasQueryFault && nextReady) setError(msg.name ?? msg.text);
+        if (!outcome.hasQueryFault && outcome.nextReady) setError(msg.name ?? msg.text);
         triage.release(item, true);
         return;
       }
@@ -593,7 +683,9 @@ function MobileAskItem({
   };
 
   const onRequestChanges = async (note: string): Promise<boolean> => {
-    if (!detail || !r || busy) return false;
+    const scope = seenScope;
+    if (!detail || !r || changed || busy || recoveringScopeRef.current === scope) return false;
+    const beforeKey = currentKey;
     setError('');
     const on: AnswerKey | undefined = answerKey(r, detail.visit_id);
     const res = await request.run({
@@ -603,6 +695,16 @@ function MobileAskItem({
       ...(on && { key: on }),
     });
     if (!res.ok) {
+      if (res.error?.startsWith('task_changed') && here.current && scopeRef.current === scope) {
+        const outcome = await refreshAfterTaskChanged(scope, beforeKey);
+        if (!here.current || scopeRef.current !== scope) return false;
+        if (outcome.previewChanged) return false;
+        const msg = failedToast(res);
+        toast(msg);
+        if (!outcome.hasQueryFault && outcome.nextReady) setError(msg.name ?? msg.text);
+        triage.release(item, true);
+        return false;
+      }
       const msg = failedToast(res);
       setError(msg.name ?? msg.text);
       void answeredHere(triage, item, false);
@@ -654,10 +756,10 @@ function MobileAskItem({
       <>
         <MobileCardHead item={item} overrideActor={requesterActor} />
         <h2 className="ibx-mob-title">{emailSummary.title}</h2>
-        {!fault && (scheduleNote || changed) && (
+        {((!fault && scheduleNote) || (!queryFault && changed)) && (
           <div className="ibx-mob-meta">
-            {scheduleNote && <span className="ibx-mob-note">{scheduleNote}</span>}
-            {changed && (
+            {!fault && scheduleNote && <span className="ibx-mob-note">{scheduleNote}</span>}
+            {!queryFault && changed && (
               <span className="ibx-mob-note" role="status">
                 Updated while open — review before sending
               </span>
@@ -729,8 +831,8 @@ function MobileAskItem({
           approveDisabled={busy || !ready || changed}
           approveBusy={approve.pending || refreshing}
           requestBusy={request.pending}
-          requestDisabled={busy || !detail}
-          needsReview={!fault && changed}
+          requestDisabled={busy || !detail || changed}
+          needsReview={!queryFault && changed}
           onAcknowledgeReview={acknowledgeChanged}
           onApprove={() => void onApprove()}
           onRequestChanges={onRequestChanges}
@@ -801,13 +903,15 @@ function MobileAskItem({
     <>
       <MobileCardHead item={item} overrideActor={requesterActor} />
       <h2 className="ibx-mob-title">{title}</h2>
-      {(docSpec || (!fault && (effect || changed)) || review) && (
+      {(docSpec || (!fault && effect) || (!queryFault && changed) || review) && (
         <div className="ibx-mob-meta">
           {docSpec && <span className="ibx-mob-note">{docSpec}</span>}
           {!fault && effect && <span className="ibx-mob-note">{effect}</span>}
-          {!fault && changed && (
+          {!queryFault && changed && (
             <span className="ibx-mob-note" role="status">
-              Updated while open — review before approving
+              {docReview
+                ? 'Updated while open — review before requesting changes'
+                : 'Updated while open — review before approving'}
             </span>
           )}
           {review && <Pill>{review}</Pill>}
@@ -839,6 +943,7 @@ function MobileAskItem({
       <MobileApprovalDock
         item={item}
         dock={dock}
+        draftRewrite={stableRewrite}
         requesterName={requesterName}
         canRequestChanges={r.may.includes('no')}
         canApprove={!docReview && r.may.includes('ok')}
@@ -847,8 +952,8 @@ function MobileAskItem({
         approveDisabled={busy || !ready || changed}
         approveBusy={!docReview && (approve.pending || refreshing)}
         requestBusy={request.pending}
-        requestDisabled={busy || !detail}
-        needsReview={!docReview && !fault && changed}
+        requestDisabled={busy || !detail || changed}
+        needsReview={!queryFault && changed}
         onAcknowledgeReview={acknowledgeChanged}
         onApprove={() => void onApprove()}
         onRequestChanges={onRequestChanges}
