@@ -380,6 +380,8 @@ describe('Call window', () => {
     await joinNow();
     await screen.findByRole('button', { name: 'Mute' });
     expect(document.querySelector('.tc-orb .dot')).toBeTruthy();
+    act(() => room().emit('ActiveSpeakersChanged', [{ identity: callState().me }]));
+    await waitFor(() => expect(dot.set).toHaveBeenCalledWith('listen'));
     const voice = { identity: `tico-recorder-${ROOM}`, isMicrophoneEnabled: true };
     act(() => {
       room().remoteParticipants.set(voice.identity, voice);

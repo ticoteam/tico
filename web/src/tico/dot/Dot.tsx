@@ -1,8 +1,5 @@
-/* Tico's Dot (tico/dot.html). The markup is the mock's (dot-states.js L48-53): the Flow mark's shape under the Dot, the
-   Dot, five tiny droplets for work in progress and the message droplet. What it does comes from a controller:
-   Tico's own `dot` by default, one given in `of`, or its own when `state` is given. */
-import { useEffect, useId, useRef, useState, type CSSProperties } from 'react';
-import { flowPaths } from './shapes';
+/* Every live Dot shares its controller. A still avatar needs only the original jade mark. */
+import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import { createDot, dot, type DotController, type DotShape } from './store';
 
 export type DotProps = {
@@ -21,41 +18,43 @@ export type DotProps = {
 };
 
 /** The droplets' start angles (DS.js L50). */
-const START = [40, 200, 130, 290, 245];
-const [ROUND_BACK, ROUND_FRONT] = flowPaths(0);
+const ORBITS = [[40, 23], [200, 29], [130, 19], [290, 25], [245, 31]] as const;
 
-export function Dot({ size = 30, state, work, message, of, still }: DotProps) {
+const face = <span className="dot"><i /><b /></span>;
+const forms = (
+  <span className="morph">
+    <i /><i /><i />
+    <svg width="100%" height="100%" viewBox="0 0 100 100" stroke="currentColor" strokeWidth="18" strokeLinecap="round" strokeLinejoin="round" fill="none">
+      <path d="M10 65 Q23 26 40 49 T69 52 T90 32" />
+      <path d="M12 50 38 76 88 23" />
+    </svg>
+  </span>
+);
+
+export function Dot({ size = 30, still, ...props }: DotProps) {
+  const style = { '--d': `${size}px` } as CSSProperties;
+  if (still) return <span className="dw is-still" style={style} aria-hidden="true">{face}</span>;
+  return <LiveDot {...props} style={style} />;
+}
+
+function LiveDot({ state, work, message, of, style }: DotProps & { style: CSSProperties }) {
   const [own] = useState(createDot);
   const local = state !== undefined || work !== undefined || message !== undefined;
   const ctl = of ?? (local ? own : dot);
   const ref = useRef<HTMLSpanElement>(null);
-  const gid = `fg${useId().replace(/[^\w-]/g, '')}`;
 
-  useEffect(() => (ref.current && !still ? ctl.attach(ref.current) : undefined), [ctl, still]);
+  useEffect(() => (ref.current ? ctl.attach(ref.current) : undefined), [ctl]);
   useEffect(() => {
-    if (ctl === own && local && !still) own.show(state ?? 'rest', work ?? 0, !!message);
-  }, [ctl, own, local, state, work, message, still]);
+    if (ctl === own && local) own.show(state ?? 'rest', work ?? 0, !!message);
+  }, [ctl, own, local, state, work, message]);
 
   return (
-    <span ref={ref} className={still ? 'dw is-still' : 'dw'} style={{ '--d': `${size}px` } as CSSProperties} aria-hidden="true">
-      <svg className="fshape" viewBox="0 0 48 48" aria-hidden="true">
-        <defs>
-          <radialGradient id={gid} cx=".3" cy=".2" r="1.2">
-            <stop offset="0" style={{ stopColor: 'var(--dot-hi)' }} />
-            <stop offset=".52" style={{ stopColor: 'var(--dot)' }} />
-            <stop offset="1" style={{ stopColor: 'var(--dot-lo)' }} />
-          </radialGradient>
-        </defs>
-        <path className="fb" d={ROUND_BACK} />
-        <path className="ff" fill={`url(#${gid})`} d={ROUND_FRONT} />
-      </svg>
-      <span className="dot">
-        <i />
-        <b />
-      </span>
+    <span ref={ref} className="dw" style={style} aria-hidden="true">
+      {face}
+      {forms}
       <span className="motes">
-        {START.map((a) => (
-          <em key={a} style={{ '--a0': `${a}deg` } as CSSProperties} />
+        {ORBITS.map(([a, duration]) => (
+          <em key={a} style={{ '--a0': `${a}deg`, '--orbit': `${duration}s` } as CSSProperties} />
         ))}
       </span>
       <span className="bud" />

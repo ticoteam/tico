@@ -4,6 +4,7 @@ import { desktop, nativeCalls } from '@/desktop';
 import { Button } from '@/kit/Button';
 import { IconButton } from '@/kit/IconButton';
 import { toast } from '@/kit/Toast';
+import { dot } from '@/tico/dot';
 import type { Destination } from './work';
 
 interface State {
@@ -140,6 +141,13 @@ export function LiveBar({ busy }: { busy: boolean }) {
   useEffect(() => {
     if (busy) current()?.stop();
   }, [busy, live?.stop]);
+  const assistant = !busy && live?.to.assistant;
+  const listening = assistant && !live.muted && live.status === 'Listening';
+  const working = assistant && live.status === 'Working…';
+  useEffect(() => {
+    if (listening) return dot.set('listen');
+    if (working) return dot.set('active');
+  }, [listening, working]);
   if (!live || busy) return null;
   return (
     <section className="call-top voice-line" aria-label="Live mode">

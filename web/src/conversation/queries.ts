@@ -794,7 +794,7 @@ export const THINKING = 'Thinking';
 /** The step the live row names while a reply under an org rule's check is written: its words show once delivered. */
 export const CHECKING_REPLY = 'Checking reply';
 /** The step a row first seen mid-reply names until the reply's next piece. */
-const WRITING = 'Writing a reply';
+export const WRITING = 'Writing a reply';
 
 /** One run's state change or piece of output, as the server's live reply joins them (backend/turns.py reply_parts). A
     run whose start came before the view opened gets its row from its first output: a tool call or a thought says what

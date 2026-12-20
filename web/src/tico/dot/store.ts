@@ -1,20 +1,13 @@
-/* What the Dot is doing (motion.md 4). Four channels on one wrapper, as the mock draws them (dot-states.css L225-270):
-   - shape, one at a time, highest first: off > cannot > speak > wait > think > write > rest;
-   - droplets, one for each thing in progress, up to five (hidden in wait and off);
-   - the message droplet (`fold`);
-   - one-shots on the wrapper (shake > bump > kick > pulse > nudge), plus the lean while you type.
-   A controller drives every wrapper drawn for it (Tico's head and the phone lip draw the same Dot) by classes, Web
-   Animations and one shared frame loop; React only draws the markup once. `dot` is Tico's own. */
+/* Tico's activity, background work, unread message and one-shot gestures are independent.
+   Only the call voice and typing lean need the shared motion clock. CSS owns the other loops. */
 import {
   after,
   BUMP,
   clamp,
   eio,
   f,
-  isFrozen,
   KICK,
   levelRank,
-  MOTION,
   now,
   onFrame,
   play,
@@ -23,12 +16,12 @@ import {
   SHAKE,
   stop,
 } from '@/motion';
-import { flowPaths, voiceRadius } from './shapes';
+import { voiceRadius } from './shapes';
 
-export type DotShape = 'rest' | 'think' | 'write' | 'speak' | 'wait' | 'cannot' | 'off';
+export type DotShape = 'rest' | 'think' | 'active' | 'read' | 'handoff' | 'write' | 'listen' | 'done' | 'speak' | 'wait' | 'cannot' | 'off';
 
 /** What the app tells the Dot. `done` is a one-shot; the rest hold until cleared (`cannot` lets go by itself). */
-export type DotState = Exclude<DotShape, 'rest'> | 'work' | 'type' | 'fold' | 'done';
+export type DotState = Exclude<DotShape, 'rest'> | 'work' | 'type' | 'fold';
 
 /** A level 0..1 at a moment on the motion clock: Tico's voice on a call. */
 export type Level = (t: number) => number;
@@ -52,34 +45,25 @@ export type DotController = {
   snapshot(): DotSnapshot;
 };
 
-const ORDER: Exclude<DotShape, 'rest'>[] = ['off', 'cannot', 'speak', 'wait', 'think', 'write'];
-const CLASS: Record<DotShape, string> = { rest: '', think: 's-think', write: 's-busy', speak: 's-voice', wait: 's-flow', cannot: 's-grey', off: 's-off' };
-const ALL_CLASSES = Object.values(CLASS).filter(Boolean);
-/** The CSS animation on `.dot i` in each shape: a change between them gets the 400ms blend (motion.md 4). */
-const ANIM: Partial<Record<DotShape, 'blob' | 'think'>> = { rest: 'blob', write: 'blob', cannot: 'blob', think: 'think' };
-const FIRST = {
-  blob: { transform: 'scale(1) rotate(0deg)' },
-  think: { transform: 'scale(1.02) rotate(0deg)' },
+// A chat step takes precedence over passive listening. A pending confirmation keeps Pause until answered.
+const ORDER = ['off', 'cannot', 'speak', 'think', 'read', 'handoff', 'write', 'active', 'wait', 'done', 'listen'] as const;
+const CLASS: Record<DotShape, string> = {
+  rest: '', think: 's-think', active: 's-work', write: 's-write', listen: 's-listen', read: 's-read', handoff: 's-pass',
+  done: 's-done', speak: 's-voice', wait: 's-wait', cannot: 's-grey', off: 's-off',
 };
-
+const ALL_CLASSES = Object.values(CLASS).filter(Boolean);
+const FORMS = new Set<DotShape>(['think', 'active', 'read', 'write', 'handoff', 'wait', 'done']);
 const CANNOT_MS = 2400;
-const BLEND_MS = 400;
-const EASE = 'cubic-bezier(.2,0,0,1)'; // --ease
-const FLOW_IN_MS = 1200;
-const FLOW_OUT_MS = 800;
-const NUDGE_FIRST_MS = 2600; // after the morph starts: the mock's 700 -> 3300
-const NUDGE_EVERY_MS = 2400;
 const BUD_AFTER_MS = 100;
 const BUD_OFF_MS = 150;
 const BUMP_AGAIN_MS = 2000;
 const RAMP_VOICE_MS = 300;
 const LEAN_IN_MS = 200;
 const LEAN_OUT_MS = 300;
-const WRITE_BREATH_MS = 1500;
 
-type ShotKind = 'shake' | 'bump' | 'kick' | 'pulse' | 'nudge';
+type ShotKind = 'shake' | 'bump' | 'kick' | 'pulse';
 type Shot = { kind: ShotKind; ms: number; min: number; at: (k: number) => string };
-const RANK: Record<ShotKind, number> = { shake: 5, bump: 4, kick: 3, pulse: 2, nudge: 1 };
+const RANK: Record<ShotKind, number> = { shake: 5, bump: 4, kick: 3, pulse: 2 };
 
 const SHOTS = {
   kick: (): Shot => ({ kind: 'kick', ms: 340, min: 1, at: (k) => { const v = KICK(k); return `scale(${f(v[0]!)},${f(v[1]!)})`; } }),
@@ -89,31 +73,23 @@ const SHOTS = {
     const p = pulseOf(top);
     return { kind: 'pulse', ms, min: 1, at: (k) => `scale(${f(p(k)[0]!)})` };
   },
-  nudge: (): Shot => ({ kind: 'nudge', ms: 700, min: 2, at: (k) => `translateX(${f(8 * Math.sin(Math.PI * eio(k)))}%)` }),
 };
-
-const parts = (w: HTMLElement) => ({
-  i: w.querySelector<HTMLElement>(':scope > .dot > i'),
-  b: w.querySelector<HTMLElement>(':scope > .dot > b'),
-  fb: w.querySelector<SVGPathElement>(':scope > .fshape > .fb'),
-  ff: w.querySelector<SVGPathElement>(':scope > .fshape > .ff'),
-});
 
 export function createDot(): DotController {
   const wrappers = new Set<HTMLElement>();
   const subs = new Set<() => void>();
 
-  const held = { think: false, write: false, wait: false, cannot: false, off: false, fold: false };
+  // Calls and the chat can hold the same state at once. Each release belongs to its caller.
+  const held = new Map<DotShape, number>();
   const work = new Set<string>();
-  let shown: DotShape = 'rest';
   let bud = false;
   let snap: DotSnapshot = { shape: 'rest', droplets: 0, message: false };
   let seq = 0;
 
   // timers that belong to a state, cancelled when it changes
   let cannotCancel = () => {};
-  let leaveWait = () => {};
-  let nudgeCancel = () => {};
+  let doneCancel = () => {};
+  let folded = false;
   let budCancel = () => {};
   let speakCancel = () => {};
   let leanCancel = () => {};
@@ -122,9 +98,6 @@ export function createDot(): DotController {
   // continuous motion, painted by one frame function
   let speak: { sig: Level; start: number; end: number } | null = null;
   let lean: { start: number; end: number } | null = null;
-  let morph: { from: number; to: number; start: number; ms: number } | null = null;
-  let morphE = 0;
-  let flowLeaving = false;
   let painting: (() => void) | null = null;
 
   // one-shots
@@ -137,109 +110,30 @@ export function createDot(): DotController {
 
   function shape(): DotShape {
     for (const s of ORDER) {
-      if (s === 'speak' ? speak !== null : s === 'wait' ? held.wait || flowLeaving : held[s as keyof typeof held]) return s;
+      if (s === 'speak' ? speak !== null : held.has(s)) return s;
     }
     return 'rest';
   }
 
-  const droplet = () => MOTION.think === 'droplet';
-  const count = () => Math.min(5, work.size + (droplet() && shown === 'think' ? 1 : 0));
-
   function render(): void {
     const s = shape();
-    const prev = shown;
-    const blend = s !== prev ? readBlend(prev, s) : null;
-    shown = s;
-    const n = count();
-    const cls = droplet() && s === 'think' ? '' : CLASS[s];
+    const n = Math.min(5, work.size);
+    const cls = CLASS[s];
     for (const w of wrappers) {
+      // Keep the last strokes through the exit transition. Only a live class on
+      // the wrapper runs a loop, so nothing keeps moving behind the resting Dot.
+      if (FORMS.has(s)) {
+        const form = w.querySelector('.morph');
+        if (form && !form.classList.contains(cls)) form.setAttribute('class', `morph ${cls}`);
+      }
+      w.classList.toggle('has-form', FORMS.has(s));
       for (const c of ALL_CLASSES) w.classList.toggle(c, c === cls);
       for (let i = 1; i <= 5; i++) w.classList.toggle(`n${i}`, i === n);
       w.classList.toggle('has-bud', bud);
     }
-    if (s !== prev) changed(prev, s, blend);
-    const want = s === 'wait' && held.wait ? 1 : 0;
-    if (s !== 'wait') {
-      if (morph || morphE) {
-        morph = null;
-        setMorph(0);
-      }
-    } else if ((morph ? morph.to : morphE) !== want) {
-      morph = { from: morphE, to: want, start: now(), ms: lv() ? (want ? FLOW_IN_MS : FLOW_OUT_MS) : 1 };
-      paint();
-    }
     if (snap.shape !== s || snap.droplets !== n || snap.message !== bud) {
       snap = { shape: s, droplets: n, message: bud };
       for (const fn of [...subs]) fn();
-    }
-  }
-
-  /** Before the classes change: the shape `.dot i` has now, if the change swaps its animation. */
-  function readBlend(prev: DotShape, next: DotShape): Map<HTMLElement, Keyframe> | null {
-    const a = ANIM[prev];
-    const b = ANIM[droplet() && next === 'think' ? 'rest' : next];
-    if (!a || !b || a === b || isFrozen() || lv() < 1) return null;
-    const out = new Map<HTMLElement, Keyframe>();
-    for (const w of wrappers) {
-      const { i } = parts(w);
-      if (!i?.isConnected) continue;
-      const cs = getComputedStyle(i);
-      out.set(w, { transform: cs.transform });
-    }
-    return out;
-  }
-
-  /** After the classes change: the blend, the quicker breath, and the wait's nudges. */
-  function changed(prev: DotShape, next: DotShape, blend: Map<HTMLElement, Keyframe> | null): void {
-    const a = ANIM[prev];
-    const b = ANIM[droplet() && next === 'think' ? 'rest' : next];
-    for (const w of wrappers) {
-      const { i } = parts(w);
-      if (a !== b) w.classList.toggle('is-blend', !!blend?.has(w));
-      const from = blend?.get(w);
-      if (i && from && b) play(i, [from, FIRST[b]], { duration: BLEND_MS, easing: EASE });
-    }
-    if (next === 'write' || prev === 'write') breathRate(next === 'write');
-    if (next === 'wait' && prev !== 'wait') nudges();
-  }
-
-  /** It writes back: the breath at 1.5s by playback rate, which keeps the phase (motion.md A8). Frozen pictures use the
-   *  mock's class rule instead (dot.css). */
-  function breathRate(quick: boolean): void {
-    if (isFrozen()) return;
-    for (const w of wrappers) {
-      const { i, b } = parts(w);
-      for (const el of [i, b]) {
-        for (const anim of el?.getAnimations?.() ?? []) {
-          const name = (anim as CSSAnimation).animationName;
-          if (name !== 'blob' && name !== 'glint') continue;
-          const ms = Number(anim.effect?.getTiming().duration) || 0;
-          anim.updatePlaybackRate(quick && ms ? ms / WRITE_BREATH_MS : 1);
-        }
-      }
-    }
-  }
-
-  function nudges(): void {
-    nudgeCancel();
-    if (!MOTION.flowNudge) return;
-    const tick = () => {
-      if (shown !== 'wait' || !held.wait) return;
-      shot(SHOTS.nudge());
-      nudgeCancel = after(NUDGE_EVERY_MS, tick);
-    };
-    nudgeCancel = after(NUDGE_FIRST_MS, tick);
-  }
-
-  /* ---------- the frame: voice, lean, the Flow morph ---------- */
-
-  function setMorph(e: number): void {
-    morphE = e;
-    const [back, front] = flowPaths(e);
-    for (const w of wrappers) {
-      const { fb, ff } = parts(w);
-      fb?.setAttribute('d', back);
-      ff?.setAttribute('d', front);
     }
   }
 
@@ -260,18 +154,13 @@ export function createDot(): DotController {
       const e = eio(clamp(Math.min((t - lean.start) / LEAN_IN_MS, (lean.end - t) / LEAN_OUT_MS)));
       tf += `${tf ? ' ' : ''}translate(${f(0.8 * e)}%,${f(3 * e)}%)`;
     }
-    if (morph) {
-      const k = clamp((t - morph.start) / morph.ms);
-      setMorph(morph.from + (morph.to - morph.from) * eio(k));
-      if (k >= 1) morph = null;
-    }
     for (const w of wrappers) {
       w.style.transform = tf;
-      const { i } = parts(w);
+      const i = w.querySelector<HTMLElement>(':scope > .dot > i');
       if (i) i.style.borderRadius = br;
     }
     const leanMoving = lean !== null && level >= 2 && (lean.end !== Infinity || t - lean.start < LEAN_IN_MS);
-    if (!speak && !leanMoving && !morph && painting) {
+    if (!speak && !leanMoving && painting) {
       painting();
       painting = null;
     }
@@ -334,6 +223,7 @@ export function createDot(): DotController {
   /* ---------- the app's states ---------- */
 
   function set(state: DotState, arg?: string | Level): () => void {
+    if (state !== 'done' && state !== 'fold' && state !== 'type' && state !== 'listen' && held.delete('done')) doneCancel();
     switch (state) {
       case 'work': {
         const key = typeof arg === 'string' ? arg : `w${++seq}`;
@@ -342,8 +232,12 @@ export function createDot(): DotController {
         return () => clear('work', key);
       }
       case 'done':
-        shot(SHOTS.pulse(1.14, 520));
-        return () => {};
+        if (snap.shape !== 'rest' && snap.shape !== 'done' && snap.shape !== 'listen') return () => {};
+        doneCancel();
+        held.set('done', 1);
+        render();
+        doneCancel = after(900, () => clear('done'));
+        break;
       case 'speak': {
         speakCancel();
         const sig = typeof arg === 'function' ? arg : () => 0;
@@ -366,32 +260,30 @@ export function createDot(): DotController {
           lastBump = now();
           shot(SHOTS.bump());
         }
-        if (!held.fold) {
-          held.fold = true;
+        if (!folded) {
+          folded = true;
           budCancel();
           budCancel = after(BUD_AFTER_MS, () => {
-            bud = held.fold;
+            bud = folded;
             render();
           });
         }
         break;
       case 'cannot':
-        held.cannot = true;
+        held.set('cannot', 1);
         cannotCancel();
         cannotCancel = after(CANNOT_MS, () => clear('cannot'));
         render();
         shot(SHOTS.shake());
         break;
-      case 'wait':
-        held.wait = true;
-        leaveWait();
-        flowLeaving = false;
-        render();
-        if (shown === 'wait') nudges();
-        break;
       default:
-        held[state] = true;
+        held.set(state, (held.get(state) ?? 0) + 1);
         render();
+        return () => {
+          const count = held.get(state) ?? 0;
+          if (count > 1) held.set(state, count - 1);
+          else clear(state);
+        };
     }
     return () => clear(state);
   }
@@ -402,8 +294,6 @@ export function createDot(): DotController {
         if (key) work.delete(key);
         else work.clear();
         render();
-        return;
-      case 'done':
         return;
       case 'speak': {
         if (!speak || speak.end !== Infinity) return;
@@ -424,8 +314,8 @@ export function createDot(): DotController {
         paint();
         return;
       case 'fold':
-        if (!held.fold) return;
-        held.fold = false;
+        if (!folded) return;
+        folded = false;
         budCancel();
         budCancel = after(BUD_OFF_MS, () => {
           bud = false;
@@ -435,36 +325,19 @@ export function createDot(): DotController {
         return;
       case 'cannot':
         cannotCancel();
-        held.cannot = false;
+        held.delete('cannot');
         render();
         return;
-      case 'wait': {
-        if (!held.wait) return;
-        held.wait = false;
-        nudgeCancel();
-        if (shown !== 'wait') {
-          render();
-          return;
-        }
-        flowLeaving = true;
-        const ms = lv() ? FLOW_OUT_MS : 1;
-        render();
-        leaveWait = after(ms, () => {
-          flowLeaving = false;
-          render();
-          after(100, () => shot(SHOTS.pulse(1.1, 420)));
-        });
-        return;
-      }
       default:
-        held[state] = false;
+        if (state === 'done') doneCancel();
+        held.delete(state);
         render();
     }
   }
 
   function show(target: DotShape, n = 0, message = false): void {
-    for (const s of ORDER) if (s !== target) clear(s);
-    const holding = target === 'speak' ? speak?.end === Infinity : target !== 'rest' && held[target];
+    for (const s of ORDER) if (s !== target && (held.has(s) || (s === 'speak' && speak))) clear(s);
+    const holding = target === 'speak' ? speak?.end === Infinity : held.has(target);
     if (target !== 'rest' && !holding) set(target);
     const keys = [...work];
     for (let i = keys.length; i < n; i++) work.add(`p${i}`);
@@ -475,27 +348,23 @@ export function createDot(): DotController {
   }
 
   function reset(): void {
-    for (const c of [cannotCancel, leaveWait, nudgeCancel, budCancel, speakCancel, leanCancel]) c();
+    for (const c of [cannotCancel, doneCancel, budCancel, speakCancel, leanCancel]) c();
     running?.end();
     queue = [];
-    Object.assign(held, { think: false, write: false, wait: false, cannot: false, off: false, fold: false });
+    held.clear();
+    folded = false;
     work.clear();
     bud = false;
     speak = null;
     lean = null;
-    morph = null;
-    flowLeaving = false;
     lastBump = -Infinity;
     painting?.();
     painting = null;
-    setMorph(0);
     for (const w of wrappers) {
       w.style.transform = '';
-      const { i } = parts(w);
+      const i = w.querySelector<HTMLElement>(':scope > .dot > i');
       if (i) i.style.borderRadius = '';
-      w.classList.remove('is-blend');
     }
-    shown = 'rest';
     render();
   }
 
@@ -520,10 +389,8 @@ export function createDot(): DotController {
     io?.observe(w);
     if (typeof document !== 'undefined') document.addEventListener('visibilitychange', syncIdle);
     syncIdle();
-    setMorph(morphE);
     render();
     if (lean && !painting) frame(now());
-    if (shown === 'write') breathRate(true);
     return () => {
       wrappers.delete(w);
       io?.disconnect();

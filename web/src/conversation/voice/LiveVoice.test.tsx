@@ -1,5 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
+import { dot } from '@/tico/dot';
 import { LiveBar, LiveButton } from './LiveVoice';
 
 const room = { title: 'Tico', assistant: true, room: 'main', agent: 'bot:assistant' };
@@ -84,11 +85,15 @@ it('handles the second events channel, mute and a meeting taking over the mic', 
   await waitFor(() => expect(incoming.onmessage).not.toBe(initial));
   act(() => incoming.onmessage({ data: '{"event_type":"interaction.connected"}' }));
   expect(outgoing.send).toHaveBeenCalledOnce();
+  expect(dot.snapshot().shape).toBe('listen');
   fireEvent.click(screen.getByRole('button', { name: 'Mute' }));
   expect(track.enabled).toBe(false);
+  expect(dot.snapshot().shape).toBe('rest');
   fireEvent.click(screen.getByRole('button', { name: 'Unmute' }));
   expect(track.enabled).toBe(true);
+  expect(dot.snapshot().shape).toBe('listen');
   view.rerender(<LiveBar busy />);
+  expect(dot.snapshot().shape).toBe('rest');
   expect(track.stop).toHaveBeenCalledOnce();
   expect(close).toHaveBeenCalledOnce();
 });

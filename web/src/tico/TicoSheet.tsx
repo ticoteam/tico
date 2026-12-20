@@ -8,6 +8,7 @@ import { ticoRoomQuery } from '@/conversation/queries';
 import { TicoDot } from '@/conversation/TicoDot';
 import { CHAIN_VISIBLE_TEXT, TAINTED_PRIVATE_TEXT, VisibilityChip } from '@/conversation/VisibilityChip';
 import { meQuery } from '@/data';
+import { flowQuery } from '@/features/tasks/routing';
 import { AssistantCall } from '@/features/calls/exports';
 import { useSetupOwed, useSetupTranscript, wentLive } from '@/features/start/routing';
 import { Button } from '@/kit/Button';
@@ -20,7 +21,7 @@ import { clearShownThread, publishShownThread } from '@/prefs';
 import { Sheet, SheetHead, TICO_MARK, fromPage, pageAt, useSheet } from '@/shell';
 import { usePhoneCards } from '@/shell/phone';
 import { canUseLive, LiveButton } from '@/conversation/voice/LiveVoice';
-import { Dot } from '@/tico/dot';
+import { Dot, dot } from '@/tico/dot';
 import { useFeedLines } from './feed';
 import { useIntroLines } from './Intro';
 import { ticoPowerQuery, useTicoPower } from './power';
@@ -136,6 +137,16 @@ export function TicoSheet() {
   useEffect(() => clearShownThread, []);
   const thread = pick && pick !== NEW ? list.find((t) => t.id === pick) : undefined;
   const chatId = pick === NEW ? null : (pick ?? room.data);
+  // The strip reads Needs you when shown. Keep observing its cached confirmations
+  // for the current chat while folded, without fetching the list for the Dot.
+  const waiting = useQuery({
+    ...flowQuery,
+    enabled: false,
+    select: (flow) => chatting && !!chatId && !!flow.taskless?.some((it) => it.kind === 'tico_ok' && it.conversation_id === chatId),
+  }).data;
+  useEffect(() => {
+    if (waiting) return dot.set('wait');
+  }, [waiting]);
   const onMain = pick === null;
   const title = pick === NEW ? newTitle || 'New thread' : (thread?.title ?? 'Tico');
   const editKey = !phone && chatting ? (pick === NEW ? NEW : thread && !thread.main ? thread.id : null) : null;
