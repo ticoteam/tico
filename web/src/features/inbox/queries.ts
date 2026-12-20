@@ -1,15 +1,18 @@
 import { infiniteQueryOptions, queryOptions, skipToken, type InfiniteData, type QueryClient } from '@tanstack/react-query';
 import { ApiError, operation } from '@/api/client';
 import type {
-  Inbox as ApiInbox,
+  Inbox,
   InboxCount,
-  InboxItem as ApiInboxItem,
+  InboxItem,
   InboxMark,
   InboxPassBody,
   InboxPassedFrom,
   InboxPassResult,
   InboxReturnBody,
   InboxReturnResult,
+  InboxRewrite as InboxItemRewrite,
+  InboxRewriteChoice,
+  InboxRewriteConfig,
   InboxRules,
   InboxRulesBody,
   InboxRulesSaved,
@@ -23,27 +26,18 @@ import type {
 import { queryClient, quietRoot } from '@/data';
 import { newId } from '@/lib/ids';
 
-/** Optional concise rewrite for free-text Inbox items (never applied to deterministic/structured approvals). */
-export interface InboxItemRewrite {
-  ask: string;
-  context?: string;
-}
-
-export type InboxItem = ApiInboxItem & {
-  rewrite?: InboxItemRewrite;
-};
-
-export type Inbox = Omit<ApiInbox, 'items'> & {
-  items: InboxItem[];
-};
-
 export type {
+  Inbox,
   InboxCount,
+  InboxItem,
+  InboxItemRewrite,
   InboxPassBody,
   InboxPassedFrom,
   InboxPassResult,
   InboxReturnBody,
   InboxReturnResult,
+  InboxRewriteChoice,
+  InboxRewriteConfig,
   InboxSideChat,
   InboxSource,
   InboxSources,
@@ -67,37 +61,22 @@ export type Section = 'main' | 'hidden' | 'snoozed' | 'passed';
    read again after the person's own writes, on reconnect and when the page opens stale. Nothing polls. */
 quietRoot('inbox');
 
-export interface InboxRewrite {
-  enabled: boolean;
-  model: string;
-  pool: string;
-}
+/** A rewrite model choice with optional compatible pool ids (absent means any pool). */
+export type InboxRewriteModelChoice = InboxRewriteChoice & { pools?: string[] };
 
-export interface InboxRewriteChoice {
-  id: string;
-  name: string;
-}
-
-export type InboxRulesData = InboxRules & {
-  rewrite?: InboxRewrite;
-  rewrite_models?: InboxRewriteChoice[];
-  rewrite_pools?: InboxRewriteChoice[];
+export type InboxRulesRead = Omit<InboxRules, 'rewrite_models'> & {
+  rewrite_models: InboxRewriteModelChoice[];
+  read_seq?: number;
 };
 
-export type InboxRulesRead = InboxRulesData & { read_seq?: number };
-
-export type InboxRulesSavedData = InboxRulesSaved & {
-  rewrite?: InboxRewrite;
-  rewrite_models?: InboxRewriteChoice[];
-  rewrite_pools?: InboxRewriteChoice[];
+export type InboxRulesSavedData = Omit<InboxRulesSaved, 'rewrite_models'> & {
+  rewrite_models: InboxRewriteModelChoice[];
 };
 
 export interface SaveRulesOptions {
   reread?: boolean;
-  rewrite?: InboxRewrite;
+  rewrite?: InboxRewriteConfig;
 }
-
-type InboxRulesPutBody = InboxRulesBody & { rewrite?: InboxRewrite };
 
 export const inboxKeys = {
   root: ['inbox'] as const,
@@ -229,7 +208,7 @@ export function returnPassedItem(body: InboxReturnBody): Promise<InboxReturnResu
     list reads so stale responses cannot overwrite a newer save. */
 export async function readRules(opts: { signal?: AbortSignal } = {}): Promise<InboxRulesRead> {
   const seq = ++readsStarted;
-  const answer: InboxRulesData = await operation('GET /api/v2/inbox/rules', {}, opts);
+  const answer: InboxRulesRead = await operation('GET /api/v2/inbox/rules', {}, opts);
   return { ...answer, read_seq: seq };
 }
 
@@ -249,7 +228,7 @@ export async function saveRules(
   opts: SaveRulesOptions = {},
 ): Promise<InboxRulesSavedData & { after_read: number }> {
   try {
-    const body: InboxRulesPutBody = opts.rewrite ? { rules, rewrite: opts.rewrite } : { rules };
+    const body: InboxRulesBody = opts.rewrite ? { rules, rewrite: opts.rewrite } : { rules };
     const saved: InboxRulesSavedData = await operation('PUT /api/v2/inbox/rules', { body }, { idempotencyKey: newId() });
     const seq = opts.reread === false ? ++readsStarted : readsStarted;
     if (opts.reread === false) {
@@ -279,7 +258,7 @@ export async function saveRules(
           hiding: saved.hiding,
           hiding_off: saved.hiding_off,
           hiding_resumes_at: saved.hiding_resumes_at,
-          ...(nextRewrite !== undefined ? { rewrite: nextRewrite } : {}),
+          rewrite: nextRewrite,
           ...(saved.rewrite_models !== undefined ? { rewrite_models: saved.rewrite_models } : {}),
           ...(saved.rewrite_pools !== undefined ? { rewrite_pools: saved.rewrite_pools } : {}),
         };

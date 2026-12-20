@@ -197,6 +197,8 @@ function MobileApprovalDock({
   approveBusy,
   requestBusy,
   requestDisabled,
+  needsReview = false,
+  onAcknowledgeReview,
   onApprove,
   onRequestChanges,
 }: {
@@ -211,6 +213,8 @@ function MobileApprovalDock({
   approveBusy: boolean;
   requestBusy: boolean;
   requestDisabled: boolean;
+  needsReview?: boolean;
+  onAcknowledgeReview?: () => void;
   onApprove: () => void;
   onRequestChanges: (note: string) => Promise<boolean>;
 }) {
@@ -296,18 +300,34 @@ function MobileApprovalDock({
           {primaryLabel}
         </Link>
       ) : canApprove ? (
-        <Button
-          variant="primary"
-          className="ibx-mob-primary"
-          busy={approveBusy}
-          disabled={approveDisabled || feedbackActive}
-          onClick={() => {
-            if (canRequestChanges && (composingRef.current || composing || feedback.length > 0 || (inputRef.current?.value.length ?? 0) > 0)) return;
-            onApprove();
-          }}
-        >
-          {primaryLabel}
-        </Button>
+        needsReview && onAcknowledgeReview ? (
+          <div className="ibx-mob-dock-stack">
+            <Button variant="quiet" className="ibx-mob-secondary" disabled={busy} onClick={onAcknowledgeReview}>
+              Changes reviewed
+            </Button>
+            <Button variant="primary" className="ibx-mob-primary" busy={approveBusy} disabled>
+              {primaryLabel}
+            </Button>
+          </div>
+        ) : (
+          <Button
+            variant="primary"
+            className="ibx-mob-primary"
+            busy={approveBusy}
+            disabled={approveDisabled || feedbackActive || needsReview}
+            onClick={() => {
+              if (
+                approveDisabled ||
+                needsReview ||
+                (canRequestChanges && (composingRef.current || composing || feedback.length > 0 || (inputRef.current?.value.length ?? 0) > 0))
+              )
+                return;
+              onApprove();
+            }}
+          >
+            {primaryLabel}
+          </Button>
+        )
       ) : null}
     </DockPortal>
   );
@@ -369,23 +389,49 @@ function MobileAskItem({
     });
   const stableRewrite = useStableRewrite(item, rewriteEligible);
 
-  const preview = shown.data;
+  const preview = shown.isPlaceholderData || shown.isError ? undefined : shown.data;
   const drawn = r && detail ? answerKey(r, detail.visit_id) : undefined;
-  const mailData = mail.isPlaceholderData ? undefined : mail.data;
+  const mailData = mail.isPlaceholderData || mail.isError ? undefined : mail.data;
   const emailSummary = emailApprovalSummary(mailData);
+  const mailHash = typeof mailData?.shown_hash === 'string' && mailData.shown_hash.trim() ? mailData.shown_hash : null;
+  const previewHash = typeof preview?.hash === 'string' && preview.hash.trim() ? preview.hash : null;
+  const emailHashMatch = !!send && mailHash !== null && previewHash !== null && mailHash === previewHash;
+  const emailMismatch =
+    !!send &&
+    !mail.isPending &&
+    !shown.isPending &&
+    !mail.isError &&
+    !shown.isError &&
+    !mail.isPlaceholderData &&
+    !shown.isPlaceholderData &&
+    !!mailData &&
+    mailData.preview_complete === true &&
+    preview?.complete === true &&
+    !emailHashMatch;
   const ready = send
-    ? preview?.complete === true && !shown.isPlaceholderData && !!mailData && mailData.preview_complete === true && emailSummary.hasData
-    : preview?.complete === true && !shown.isPlaceholderData && (r?.kind !== 'page' || !!drawn);
+    ? preview?.complete === true && !!mailData && mailData.preview_complete === true && emailSummary.hasData && emailHashMatch
+    : preview?.complete === true && (r?.kind !== 'page' || !!drawn);
 
-  const seenScope = `${item.item_ref}:${item.item_version}:${rid}`;
-  const currentKey = ready ? (preview?.hash ?? drawn?.page_version ?? '') : null;
+  // Scope seen state to the open ask (excluding item_version) so updates arriving while open never silently replace
+  // reviewed content; the user must explicitly acknowledge the new visible content before approving.
+  const seenScope = `${item.item_ref}:${rid}`;
+  const currentKey = ready
+    ? send
+      ? `${send}:${mailHash}`
+      : (previewHash ?? drawn?.page_version ?? `${item.item_version}:${detail?.version ?? ''}`)
+    : null;
+  const visibleKey = send
+    ? mailData && mailData.preview_complete === true && emailSummary.hasData && mailHash
+      ? `${send}:${mailHash}`
+      : null
+    : currentKey;
   let seen = seenState.scope === seenScope ? seenState.key : null;
   if (seenState.scope !== seenScope) {
-    seen = currentKey;
-    setSeenState({ scope: seenScope, key: currentKey });
-  } else if (currentKey !== null && seen === null) {
-    seen = currentKey;
-    setSeenState({ scope: seenScope, key: currentKey });
+    seen = visibleKey;
+    setSeenState({ scope: seenScope, key: visibleKey });
+  } else if (visibleKey !== null && seen === null) {
+    seen = visibleKey;
+    setSeenState({ scope: seenScope, key: visibleKey });
   }
   const changed = currentKey !== null && seen !== null && currentKey !== seen;
 
@@ -394,23 +440,30 @@ function MobileAskItem({
   const fault =
     !!error ||
     (!docReview && shown.isError) ||
-    (send ? mail.isError || (!!mailData && !mailData.preview_complete) : false) ||
-    (!docReview && preview?.complete === false && !shown.isPlaceholderData);
+    (send ? mail.isError || emailMismatch || (!!mailData && !mailData.preview_complete) : false) ||
+    (!docReview && preview?.complete === false);
 
   const busy = approve.pending || request.pending;
 
-  const onApprove = async () => {
-    if (!detail || !r || !ready || busy) return;
-    setError('');
+  const acknowledgeChanged = () => {
+    if (!ready || currentKey === null || busy) return;
     setSeenState({ scope: seenScope, key: currentKey });
+  };
+
+  const onApprove = async () => {
+    if (!detail || !r || !ready || changed || busy) return;
+    const shownHash = send ? mailHash : previewHash;
+    if (send && !shownHash) return;
+    setError('');
     const res = await approve.run({
       task: detail.id,
       requirement: r.requirement_id,
-      shown: preview?.hash ?? null,
+      shown: shownHash,
       ...(drawn && { key: drawn }),
     });
     if (!res.ok) {
-      if (res.error?.startsWith('task_changed') && here.current && preview?.hash) {
+      if (res.error?.startsWith('task_changed') && here.current && shownHash) {
+        void detailQuery.refetch();
         void shown.refetch();
         if (send) void mail.refetch();
         return;
@@ -501,12 +554,20 @@ function MobileAskItem({
   // 1) Email Approval: deterministic title + Send label, compact To/Cc/Bcc disclosures, uncut body & attachments
   if (send) {
     const files = mailData?.files ?? [];
-    const statusNote = !fault && (changed ? 'Changed' : scheduleNote);
     return (
       <>
         <MobileCardHead item={item} overrideActor={requesterActor} />
         <h2 className="ibx-mob-title">{emailSummary.title}</h2>
-        {statusNote && <p className="ibx-mob-note">{statusNote}</p>}
+        {!fault && (scheduleNote || changed) && (
+          <div className="ibx-mob-meta">
+            {scheduleNote && <span className="ibx-mob-note">{scheduleNote}</span>}
+            {changed && (
+              <span className="ibx-mob-note" role="status">
+                Updated while open — review before sending
+              </span>
+            )}
+          </div>
+        )}
         {mail.isPending ? (
           <Loading />
         ) : mailData ? (
@@ -547,10 +608,11 @@ function MobileAskItem({
                 <ReadFault what="Part of it" reads={[shown]} inline />
               ) : (
                 <>
-                  Part of it did not load
+                  {emailMismatch ? 'Email preview is out of date' : 'Part of it did not load'}
                   <Button
                     variant="quiet"
                     onClick={() => {
+                      setError('');
                       void mail.refetch();
                       void shown.refetch();
                     }}
@@ -568,10 +630,12 @@ function MobileAskItem({
           canRequestChanges={r.may.includes('no')}
           canApprove={r.may.includes('ok')}
           primaryLabel={emailSummary.buttonLabel}
-          approveDisabled={busy || !ready}
+          approveDisabled={busy || !ready || changed}
           approveBusy={approve.pending}
           requestBusy={request.pending}
           requestDisabled={busy || !detail}
+          needsReview={!fault && changed}
+          onAcknowledgeReview={acknowledgeChanged}
           onApprove={() => void onApprove()}
           onRequestChanges={onRequestChanges}
         />
@@ -582,11 +646,26 @@ function MobileAskItem({
   // 2) Document & Other Task Approvals: lead with only the question through '?' in bold, remaining requester context
   //    in plain text; omit unrelated task body when the actual question is known (full original stays in Details).
   const target = targetOf(r);
-  const doc = docReview && target ? detail.documents?.find((d) => d.file_id === target.id) : undefined;
-  const version = docReview ? (r.approval?.version ?? r.page?.version ?? r.earlier?.version ?? target?.version ?? doc?.version) : undefined;
+  const reqVersion = docReview ? (r.approval?.version ?? r.page?.version ?? r.earlier?.version ?? target?.version) : undefined;
+  const doc =
+    docReview && target
+      ? detail.documents?.find((d) => d.file_id === target.id && (reqVersion == null || d.version === reqVersion))
+      : undefined;
+  const version = reqVersion ?? doc?.version;
   const docName = docReview ? r.approval?.document || (doc ? doc.title || doc.name : undefined) : undefined;
   const explicitAsk = (r.line || lineOf(item) || '').trim();
   const hasBoundPreview = !docReview && !!(preview?.rule || preview?.action);
+  const explicitLower = explicitAsk.toLowerCase();
+  const isDocLabel =
+    docReview &&
+    !!explicitAsk &&
+    [r.approval?.document, doc?.title, doc?.name].some((s) => !!s && s.trim().toLowerCase() === explicitLower);
+  const isShortDocLabel =
+    docReview &&
+    !!explicitAsk &&
+    !/[?!\n]/.test(explicitAsk) &&
+    !/\.(?:\s|$)/.test(explicitAsk) &&
+    (isDocLabel || (!/^review\b/i.test(explicitAsk) && explicitAsk.length <= 40 && explicitAsk.split(/\s+/).length <= 3));
 
   let title: string;
   let context: string | undefined;
@@ -594,6 +673,15 @@ function MobileAskItem({
     const split = splitAskLead(stableRewrite.ask);
     title = split.lead || stableRewrite.ask;
     context = hasBoundPreview ? undefined : [split.rest, stableRewrite.context].filter(Boolean).join('\n\n') || undefined;
+  } else if (isShortDocLabel) {
+    title = `Review “${explicitAsk}”?`;
+    const docTitle = doc?.title?.trim();
+    const docTitleUseful =
+      !!docTitle &&
+      !explicitLower.includes(docTitle.toLowerCase()) &&
+      (docTitle.length > explicitAsk.length || docTitle.split(/\s+/).length >= 2);
+    const ctx = docTitleUseful ? docTitle : item.title.trim();
+    context = ctx && !title.toLowerCase().includes(ctx.toLowerCase()) ? ctx : undefined;
   } else if (explicitAsk) {
     const split = splitAskLead(explicitAsk);
     title = split.lead;
@@ -605,19 +693,27 @@ function MobileAskItem({
   }
 
   const docSpec =
-    docName && !title.toLowerCase().includes(docName.toLowerCase()) ? (version ? `${docName} v${version}` : docName) : undefined;
+    docName && !title.toLowerCase().includes(docName.toLowerCase()) && !context?.toLowerCase().includes(docName.toLowerCase())
+      ? version
+        ? `${docName} v${version}`
+        : docName
+      : undefined;
   const effect = effectOf(detail, r);
-  const note = !fault && (changed ? 'Changed' : effect);
   const review = reviewOf(detail);
 
   return (
     <>
       <MobileCardHead item={item} overrideActor={requesterActor} />
       <h2 className="ibx-mob-title">{title}</h2>
-      {(docSpec || note || review) && (
+      {(docSpec || (!fault && (effect || changed)) || review) && (
         <div className="ibx-mob-meta">
           {docSpec && <span className="ibx-mob-note">{docSpec}</span>}
-          {note && <span className="ibx-mob-note">{note}</span>}
+          {!fault && effect && <span className="ibx-mob-note">{effect}</span>}
+          {!fault && changed && (
+            <span className="ibx-mob-note" role="status">
+              Updated while open — review before approving
+            </span>
+          )}
           {review && <Pill>{review}</Pill>}
         </div>
       )}
@@ -652,10 +748,12 @@ function MobileAskItem({
         canApprove={!docReview && r.may.includes('ok')}
         primaryLabel={docReview ? (version ? `Review v${version}` : 'Review document') : 'Approve'}
         reviewLink={docReview ? reviewHref(detail, r) : undefined}
-        approveDisabled={busy || !ready}
+        approveDisabled={busy || !ready || changed}
         approveBusy={!docReview && approve.pending}
         requestBusy={request.pending}
         requestDisabled={busy || !detail}
+        needsReview={!docReview && !fault && changed}
+        onAcknowledgeReview={acknowledgeChanged}
         onApprove={() => void onApprove()}
         onRequestChanges={onRequestChanges}
       />
@@ -1103,13 +1201,11 @@ function MobileGeneralItem({
   item,
   triage,
   segment,
-  onSegmentChange,
   onUseInEmail,
 }: {
   item: InboxItem;
   triage: Triage;
   segment: 'source' | 'team';
-  onSegmentChange?: (next: 'source' | 'team') => void;
   onUseInEmail?: (text: string) => void;
 }) {
   const navigate = useNavigate();
@@ -1132,7 +1228,6 @@ function MobileGeneralItem({
           {item.passed_from.waiting && <span className="ibx-passed-wait">Waiting for you to send back</span>}
         </div>
       )}
-      {item.side && <SideSegment item={item} segment={segment} onSegmentChange={onSegmentChange} />}
       {showSide ? (
         <SideChatBody threadId={item.side!.thread_id} onUseInEmail={item.lane === 'mail' ? onUseInEmail : undefined} />
       ) : stableRewrite ? (
@@ -1205,8 +1300,9 @@ export function MobileInboxItem({
 
   return (
     <article className="ibx-card ibx-mob-card" data-lane={item.lane} aria-label={item.title} data-target={`inbox-item:${item.item_ref}`}>
+      {item.side && <SideSegment item={item} segment={segment} onSegmentChange={onSegmentChange} />}
       {showSide ? (
-        <MobileGeneralItem item={item} triage={triage} segment={segment} onSegmentChange={onSegmentChange} onUseInEmail={onUseInEmail} />
+        <MobileGeneralItem item={item} triage={triage} segment={segment} onUseInEmail={onUseInEmail} />
       ) : inline === 'ask' ? (
         <MobileAskItem item={item} triage={triage} dock={dock} />
       ) : inline === 'hold' ? (
@@ -1214,7 +1310,7 @@ export function MobileInboxItem({
       ) : inline === 'request' ? (
         <MobileRequestItem item={item} triage={triage} dock={dock} />
       ) : (
-        <MobileGeneralItem item={item} triage={triage} segment={segment} onSegmentChange={onSegmentChange} onUseInEmail={onUseInEmail} />
+        <MobileGeneralItem item={item} triage={triage} segment={segment} onUseInEmail={onUseInEmail} />
       )}
     </article>
   );

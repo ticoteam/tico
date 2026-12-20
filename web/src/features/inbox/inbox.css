@@ -1175,10 +1175,9 @@
     font-size: var(--t-xs);
   }
 }
-/* a phone: the sheet reaches down to the bar, its row of actions at the thumb on one line (Snooze, Push back and Close
-   as icons, then Request changes and Approve). Only a task's row is held to one line: a thread's or a letter's wraps
-   before it is cut, what ends it kept at the right. The row sits right over the reply box (the bar's box under the
-   page, which keeps the home indicator's room), a thread's or a letter's on the box's own left and right edges */
+/* a phone: the sheet reaches down to the bar, its row of actions at the thumb wrapping before anything is cut, with
+   what ends it kept at the right. The row sits right over the reply box (the bar's box under the page, which keeps the
+   home indicator's room), a thread's or a letter's on the box's own left and right edges */
 :where(html[data-layout="cards"]) {
   .ibx-main {
     padding-bottom: 0;
@@ -1195,9 +1194,6 @@
   }
   .ibx-chat .chat-body {
     overscroll-behavior: auto;
-  }
-  .ibx-bar[data-lane="tasks"] {
-    flex-wrap: nowrap;
   }
   .ibx-deck,
   .ibx-swipe,

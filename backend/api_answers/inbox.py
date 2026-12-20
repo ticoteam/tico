@@ -48,6 +48,8 @@ class InboxRewriteConfig(TypedDict):
 class InboxRewriteChoice(TypedDict):
     id: str
     name: str
+    pools: NotRequired[list[str]]
+    """On `rewrite_models`: compatible pool ids (`rewrite_pools[*].id`) that can route this model."""
 
 
 @answer

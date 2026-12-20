@@ -150,8 +150,45 @@ def contains_secret(text: str) -> bool:
 
 
 # ---------------------------------------------------------------- pools & models
+def _allowed_pool_owner(c: Any, auth: Any, who: Any, owner: str) -> bool:
+    """Only the actual viewer's own personal keys or (for owners/admins) unowned company keys. Never another person's."""
+    from . import model_subscriptions as MS
+
+    actor = str(getattr(who, "actor", "") or "")
+    if (
+        getattr(who, "role", "") not in ("human", "owner")
+        or not H.is_human(actor)
+        or getattr(who, "support", "")
+        or getattr(who, "view", "")
+    ):
+        return False
+    fresh_fn = getattr(auth, "fresh_identity", None)
+    if callable(fresh_fn):
+        try:
+            who = fresh_fn(c, who)
+        except Problem:
+            return False
+    else:
+        auth.sync_access(c)
+    if owner == actor:
+        return True
+    if owner == "":
+        return bool(MS._may_manage(auth, who))
+    return False
+
+
+def _pool_allowed(c: Any, auth: Any, who: Any, pool: str) -> bool:
+    if pool == DEFAULT_POOL:
+        return True
+    if pool == COMPANY_POOL:
+        return _allowed_pool_owner(c, auth, who, "")
+    if pool.startswith("human:"):
+        return _allowed_pool_owner(c, auth, who, pool)
+    return False
+
+
 def _vault_api_keys(c: Any, auth: Any, who: Any) -> list[dict[str, Any]]:
-    """Active, portable vault API keys (`anthropic_key`, `openai_key`) the viewer is authorized to assign."""
+    """Active, portable vault API keys (`anthropic_key`, `openai_key`) the viewer is authorized to use."""
     from . import agent_subscriptions as AS
 
     if not H._has_table(c, "model_subscriptions") or getattr(who, "support", False):
@@ -165,7 +202,7 @@ def _vault_api_keys(c: Any, auth: Any, who: Any) -> list[dict[str, Any]]:
     for row in rows:
         sub = dict(row)
         owner = str(sub.get("owner_id") or "")
-        if not AS.can_assign(auth, who, owner):
+        if not _allowed_pool_owner(c, auth, who, owner):
             continue
         if not AS.portable(c, sub):
             continue
@@ -178,27 +215,16 @@ def _pool_id_for_owner(owner_id: str) -> str:
 
 
 def pools_for(c: Any, auth: Any, who: Any) -> list[dict[str, str]]:
-    """Dynamic valid pools `{id, name}` usable by `who` for one-shot HTTP inference."""
+    """Dynamic valid pools `{id, name}` usable by `who`: Default, own personal pool, and (for admins) company keys."""
     me = str(who.actor)
     out: list[dict[str, str]] = [{"id": DEFAULT_POOL, "name": "Default"}]
-    owners_seen: list[str] = []
+    owners_seen: set[str] = set()
     for sub in _vault_api_keys(c, auth, who):
-        owner = str(sub.get("owner_id") or "")
-        if owner not in owners_seen:
-            owners_seen.append(owner)
-    # Order: viewer's own pool first, then company keys, then teammates alphabetically.
+        owners_seen.add(str(sub.get("owner_id") or ""))
     if me in owners_seen:
         out.append({"id": me, "name": "Your pool"})
     if "" in owners_seen:
         out.append({"id": COMPANY_POOL, "name": "Company API keys"})
-    others = [o for o in owners_seen if o and o != me]
-    named: list[tuple[str, str]] = []
-    for owner in others:
-        label = str(H.actor_name(c, owner) or owner)
-        named.append((label.casefold(), owner))
-    for _sort_key, owner in sorted(named):
-        label = str(H.actor_name(c, owner) or owner)
-        out.append({"id": owner, "name": f"{label}'s pool"})
     return out
 
 
@@ -278,15 +304,20 @@ def models_for_pool(
 
 def models_for(
     c: Any, auth: Any, who: Any, settings: Any, *, env: dict[str, str] | None = None
-) -> list[dict[str, str]]:
-    """Dynamic deduplicated union of valid models `{id, name}` across all pools authorized for `who`."""
-    seen: set[str] = set()
-    out: list[dict[str, str]] = []
+) -> list[dict[str, Any]]:
+    """Dynamic deduplicated union of valid models `{id, name, pools}` across all pools authorized for `who`."""
+    by_id: dict[str, dict[str, Any]] = {}
+    out: list[dict[str, Any]] = []
     for pool in pools_for(c, auth, who):
-        for item in models_for_pool(c, auth, who, settings, pool["id"], env=env):
-            if item["id"] not in seen:
-                seen.add(item["id"])
-                out.append(item)
+        pool_id = pool["id"]
+        for item in models_for_pool(c, auth, who, settings, pool_id, env=env):
+            existing = by_id.get(item["id"])
+            if existing is None:
+                entry: dict[str, Any] = {"id": item["id"], "name": item["name"], "pools": [pool_id]}
+                by_id[item["id"]] = entry
+                out.append(entry)
+            elif pool_id not in existing["pools"]:
+                existing["pools"].append(pool_id)
     return out
 
 
@@ -294,16 +325,19 @@ def validate_choice(
     c: Any, auth: Any, who: Any, settings: Any, pool: str, model: str, *, env: dict[str, str] | None = None
 ) -> tuple[str, str]:
     """Validate `(pool, model)` against real authorized pools and routable models. Raises 403/422."""
-    from . import agent_subscriptions as AS
-
     pool = str(pool or "").strip() or DEFAULT_POOL
     model = str(gateway_tiers.new_id(str(model or "").strip()))
     if pool != DEFAULT_POOL:
-        owner = "" if pool == COMPANY_POOL else pool
         if pool != COMPANY_POOL and not pool.startswith("human:"):
             raise Problem("rewrite_pool", f"Unknown rewrite pool: {pool}", 422)
-        if not AS.can_assign(auth, who, owner):
-            raise Problem("forbidden", "You may not use another person's provider pool for Inbox rewrites", 403)
+        owner = "" if pool == COMPANY_POOL else pool
+        if not _allowed_pool_owner(c, auth, who, owner):
+            detail = (
+                "Only an owner or admin may use company API keys for Inbox rewrites"
+                if pool == COMPANY_POOL
+                else "You may not use another person's provider pool for Inbox rewrites"
+            )
+            raise Problem("forbidden", detail, 403)
     valid_pools = {p["id"] for p in pools_for(c, auth, who)}
     if pool not in valid_pools:
         raise Problem("rewrite_pool", f"Rewrite pool '{pool}' has no active portable API key", 422)
@@ -368,8 +402,8 @@ def writer_for_choice(
             return None
         api_model = openrouter.model_id(model) if via == "openrouter" else model
         return cast(Callable[[str, str], Any], J.llm_writer(via, key, api_model, timeout=REWRITE_TIMEOUT))
-    # Vault API-key provider pool (strictly direct HTTP via llm_writer; never Gateway models).
-    if gateway_connection.is_tico(model):
+    # Vault API-key provider pool (strictly direct HTTP via llm_writer; never Gateway models or others' keys).
+    if gateway_connection.is_tico(model) or not _pool_allowed(c, auth, who, pool):
         return None
     row = providers.MODEL_BY_ID.get(model)
     if not row or row.get("deprecated") or row.get("held") or row.get("meeting"):
@@ -468,11 +502,8 @@ def _read_thread_source(c: Any, auth: Any, who: Any, cand: Candidate) -> tuple[d
     v = T.viewer(auth, who)
     conv_id = cand.reply_thread_id or root_id
     conv_row = T.thread_row(c, conv_id)
-    if conv_row is None or not T.readable(c, v, conv_row):
-        conv_id = root_id
-        conv_row = T.thread_row(c, root_id)
-        if conv_row is None or not T.readable(c, v, conv_row):
-            return None
+    if conv_row is None or str(conv_row.get("root_id") or conv_row["id"]) != root_id or not T.readable(c, v, conv_row):
+        return None
     rows = [
         dict(r)
         for r in c.execute(
@@ -482,33 +513,48 @@ def _read_thread_source(c: Any, auth: Any, who: Any, cand: Candidate) -> tuple[d
             (conv_id,),
         )
     ]
-    if cand.focus_message_id and not any(str(r["id"]) == cand.focus_message_id for r in rows):
+    focus_id = cand.focus_message_id
+    if focus_id and not any(str(r["id"]) == focus_id for r in rows):
         focus = c.execute(
             f"SELECT m.id, m.conversation_id, m.sender_id, m.body, m.seq, {R.PLAIN} AS plain "
-            "FROM messages m WHERE m.id=? AND m.deleted_at IS NULL AND m.superseded_at IS NULL",
-            (cand.focus_message_id,),
+            "FROM messages m WHERE m.id=? AND m.conversation_id=? "
+            "AND m.deleted_at IS NULL AND m.superseded_at IS NULL",
+            (focus_id, conv_id),
         ).fetchone()
-        if focus is not None:
-            rows.append(dict(focus))
+        if focus is None:
+            return None
+        rows.append(dict(focus))
     readable = R._readable_rows(c, v, rows, {})
     if not readable:
         return None
-    readable.sort(key=lambda r: int(r.get("seq") or 0))
-    selected = readable[-MAX_MESSAGES:]
-    msgs: list[dict[str, str]] = []
+    readable.sort(key=lambda r: (int(r.get("seq") or 0), str(r.get("id") or "")))
+    entries = [(msg, body) for msg in readable if (body := _clip(msg.get("body"), MAX_MESSAGE_CHARS))]
+    if not entries:
+        return None
+    chosen: list[tuple[dict[str, Any], str]] = []
     total = 0
-    for msg in selected:
-        body = _clip(msg.get("body"), MAX_MESSAGE_CHARS)
-        if not body:
-            continue
-        if total + len(body) > MAX_SOURCE_CHARS and msgs:
+    if focus_id:
+        focus_entry = next((entry for entry in entries if str(entry[0]["id"]) == focus_id), None)
+        if focus_entry is None:
+            return None
+        chosen.append(focus_entry)
+        total = len(focus_entry[1])
+        others = [entry for entry in entries if str(entry[0]["id"]) != focus_id]
+    else:
+        others = entries
+    for msg, body in reversed(others):
+        if len(chosen) >= MAX_MESSAGES:
             break
+        if total + len(body) > MAX_SOURCE_CHARS and chosen:
+            break
+        chosen.append((msg, body))
+        total += len(body)
+    chosen.sort(key=lambda item: (int(item[0].get("seq") or 0), str(item[0].get("id") or "")))
+    msgs: list[dict[str, str]] = []
+    for msg, body in chosen:
         sender = str(msg.get("sender_id") or "")
         role = "reader" if sender == str(who.actor) else ("bot" if sender.startswith("bot:") else "teammate")
         msgs.append({"from": role, "text": body})
-        total += len(body)
-    if not msgs:
-        return None
     source: dict[str, Any] = {
         "lane": "threads",
         "title": _clip(cand.title, 200),
@@ -686,10 +732,35 @@ class RewriteCache:
 CACHE = RewriteCache()
 
 
-# ---------------------------------------------------------------- async worker pool
+# ---------------------------------------------------------------- async worker pool & read budget
+class ReadBudget:
+    """Thread-safe cap on source reads and scheduled rewrites shared across a read and its async `on_verdict` hooks."""
+
+    def __init__(self, limit: int = MAX_ITEMS_PER_READ):
+        self._lock = threading.Lock()
+        self._remaining = max(0, int(limit))
+
+    def has_room(self) -> bool:
+        with self._lock:
+            return self._remaining > 0
+
+    def take(self) -> bool:
+        with self._lock:
+            if self._remaining <= 0:
+                return False
+            self._remaining -= 1
+            return True
+
+
 _POOL = threading.Condition()
-_QUEUE: deque[Callable[[], None]] = deque()
+_QUEUE: deque[tuple[str, Callable[[], None]]] = deque()
+_PENDING_BY_PERSON: dict[str, int] = {}
 _RUNNING = [0]
+
+
+def _pending_for(person: str) -> int:
+    with _POOL:
+        return _PENDING_BY_PERSON.get(person, 0)
 
 
 def _work() -> None:
@@ -699,20 +770,33 @@ def _work() -> None:
                 _RUNNING[0] -= 1
                 _POOL.notify_all()
                 return
-            job = _QUEUE.popleft()
+            person, job = _QUEUE.popleft()
         try:
             job()
         except Exception as exc:  # noqa: BLE001 - a failed rewrite never kills a worker thread
             LOG.warning("Inbox rewrite failed: %s", type(exc).__name__)
+        finally:
+            with _POOL:
+                left = _PENDING_BY_PERSON.get(person, 0) - 1
+                if left > 0:
+                    _PENDING_BY_PERSON[person] = left
+                else:
+                    _PENDING_BY_PERSON.pop(person, None)
 
 
-def _submit(job: Callable[[], None]) -> None:
+def _submit(person: str, job: Callable[[], None]) -> bool:
+    """Enqueue `job` if `person` has fewer than MAX_ITEMS_PER_READ jobs pending or running."""
     with _POOL:
-        _QUEUE.append(job)
+        pending = _PENDING_BY_PERSON.get(person, 0)
+        if pending >= MAX_ITEMS_PER_READ:
+            return False
+        _PENDING_BY_PERSON[person] = pending + 1
+        _QUEUE.append((person, job))
         if _RUNNING[0] >= WORKERS:
-            return
+            return True
         _RUNNING[0] += 1
     threading.Thread(target=_work, name=THREAD_NAME, daemon=True).start()
+    return True
 
 
 def idle(timeout: float = 10.0) -> bool:
@@ -735,6 +819,20 @@ def _still_configured(c: Any, person: str, cfg: dict[str, Any]) -> bool:
     return live["enabled"] and live["model"] == cfg["model"] and live["pool"] == cfg["pool"]
 
 
+def _live_identity(c: Any, auth: Any, who: Any, person: str) -> Any | None:
+    """Re-verify live membership, credential validity, and synced owner/admin role from `c`."""
+    from .auth import validate_identity
+
+    try:
+        validate_identity(c, who)
+        live = auth.fresh_identity(c, who)
+    except Problem:
+        return None
+    if live.role not in ("owner", "human") or getattr(live, "support", "") or str(live.actor) != person:
+        return None
+    return live
+
+
 def _job(
     store: Any,
     auth: Any,
@@ -755,11 +853,12 @@ def _job(
                 return
             # 1. Pre-inference permission, config, version, source, secret, and route recheck.
             with store.read() as c:
-                if not _still_configured(c, person, cfg):
+                live_who = _live_identity(c, auth, who, person)
+                if live_who is None or not _still_configured(c, person, cfg):
                     CACHE.cancel(key)
                     settled = True
                     return
-                extracted = read_source(c, auth, who, cand)
+                extracted = read_source(c, auth, live_who, cand)
                 if extracted is None or extracted[1] != key[4]:
                     CACHE.cancel(key)
                     settled = True
@@ -769,7 +868,7 @@ def _job(
                     CACHE.land(key, None)
                     settled = True
                     return
-                writer = writer_for_choice(store, c, auth, who, cfg["pool"], cfg["model"], vault=vault)
+                writer = writer_for_choice(store, c, auth, live_who, cfg["pool"], cfg["model"], vault=vault)
                 if writer is None:
                     CACHE.cancel(key)
                     settled = True
@@ -813,11 +912,12 @@ def _job(
                 return
             # 4. Post-inference recheck: discard if revoked, stale, or config changed while in flight.
             with store.read() as c:
-                if not _still_configured(c, person, cfg):
+                live_who = _live_identity(c, auth, who, person)
+                if live_who is None or not _still_configured(c, person, cfg):
                     CACHE.cancel(key)
                     settled = True
                     return
-                after = read_source(c, auth, who, cand)
+                after = read_source(c, auth, live_who, cand)
                 if after is None or after[1] != key[4]:
                     CACHE.cancel(key)
                     settled = True
@@ -845,25 +945,35 @@ def attach_and_schedule(
     *,
     ask: bool = True,
     vault: Any = None,
+    budget: ReadBudget | None = None,
 ) -> dict[str, dict[str, str]]:
     """Return cached `{item_ref: {ask, context?}}` for eligible unclear candidates and asynchronously enqueue missing
-    ones (never waiting). Bound to MAX_ITEMS_PER_READ per read."""
+    ones (never waiting). Bounds source reads and scheduling to MAX_ITEMS_PER_READ per read."""
     norm = normalize_config(cfg)
-    if not norm["enabled"]:
+    if not norm["enabled"] or not candidates or not _pool_allowed(c, auth, who, norm["pool"]):
         return {}
     ws = _workspace_id(store, c)
     cfg_sig = config_digest(norm)
+    active_budget = budget or ReadBudget(MAX_ITEMS_PER_READ)
+    can_ask = ask and not store.settings.demo and not store.settings.rehearsal
     out: dict[str, dict[str, str]] = {}
-    scheduled = 0
+    reads = 0
     for cand in candidates:
         if clarity_by_ref.get(cand.item_ref) not in CLARITY_ELIGIBLE:
             continue
+        if reads >= MAX_ITEMS_PER_READ:
+            break
+        reads += 1
         extracted = read_source(c, auth, who, cand)
         if extracted is None:
             continue
         source, src_digest = extracted
         key = key_of(ws, person, cand.item_ref, cand.item_version, src_digest, norm["model"], cfg_sig)
-        allow_ask = ask and scheduled < MAX_ITEMS_PER_READ and not store.settings.demo and not store.settings.rehearsal
+        cached = CACHE.get(key)
+        if cached is not None:
+            out[cand.item_ref] = cached.to_dict()
+            continue
+        allow_ask = can_ask and active_budget.has_room() and _pending_for(person) < MAX_ITEMS_PER_READ
         if allow_ask and contains_secret(_source_text_blob(source)):
             CACHE.land(key, None)
             continue
@@ -871,8 +981,9 @@ def attach_and_schedule(
         if found is not None:
             out[cand.item_ref] = found.to_dict()
         elif mine:
-            scheduled += 1
-            _submit(_job(store, auth, who, person, norm, cand, key, vault=vault))
+            if active_budget.take() and _submit(person, _job(store, auth, who, person, norm, cand, key, vault=vault)):
+                continue
+            CACHE.cancel(key)
     return out
 
 
@@ -886,17 +997,30 @@ def trigger_one(
     clarity: str | None,
     *,
     vault: Any = None,
+    budget: ReadBudget | None = None,
 ) -> None:
-    """Async hook called when a Jev clarity verdict lands after the Inbox response was already sent."""
+    """Async hook called when a Jev clarity verdict lands after the Inbox response was already sent. Bounded by both
+    the read's shared `ReadBudget` and the per-person pending cap before reading source rows."""
     if clarity not in CLARITY_ELIGIBLE or store.settings.demo or store.settings.rehearsal:
         return
     norm = normalize_config(cfg)
     if not norm["enabled"]:
         return
+    if _pending_for(person) >= MAX_ITEMS_PER_READ:
+        return
+    if budget is not None and not budget.has_room():
+        return
     with store.read() as c:
-        if not _still_configured(c, person, norm):
+        live_who = _live_identity(c, auth, who, person)
+        if (
+            live_who is None
+            or not _still_configured(c, person, norm)
+            or not _pool_allowed(c, auth, live_who, norm["pool"])
+        ):
             return
-        extracted = read_source(c, auth, who, cand)
+        if budget is not None and not budget.take():
+            return
+        extracted = read_source(c, auth, live_who, cand)
         if extracted is None:
             return
         source, src_digest = extracted
@@ -907,4 +1031,5 @@ def trigger_one(
         return
     _found, mine = CACHE.lookup(key, ask=True)
     if mine:
-        _submit(_job(store, auth, who, person, norm, cand, key, vault=vault))
+        if not _submit(person, _job(store, auth, live_who, person, norm, cand, key, vault=vault)):
+            CACHE.cancel(key)

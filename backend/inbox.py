@@ -941,17 +941,19 @@ def readable(c: Any, auth: Any, who: Any, refs: set[str]) -> set[str]:
 
 
 def still_asked(store: Any, auth: Any, who: Any, person: str) -> inbox_cache.Check:
-    """The last look a queued ask takes before it is sent (inbox_cache._job): its key's rules are still the person's
-    (cleared or changed rules ask nothing more unless opt-in clarity rewrites are enabled), and the person may still
-    read its item."""
+    """The last look a queued ask takes before it is sent (inbox_cache._job): its key's rules and active variant label
+    are still the person's (cleared or changed rules ask nothing more unless opt-in clarity rewrites are enabled), and
+    the person may still read its item."""
 
     def check(keys: list[inbox_cache.Key]) -> set[inbox_cache.Key]:
         with store.read() as c:
             saved = rules_of(c, person)
             rules = saved["rules"]
-            if not rules.strip() and not saved["rewrite"]["enabled"]:
+            rewrite_on = bool(saved["rewrite"]["enabled"])
+            if not rules.strip() and not rewrite_on:
                 return set()
-            current = [k for k in keys if k[1] == inbox_cache.digest(rules)]
+            expected_label = inbox_cache.label_for(rewrite_on)
+            current = [k for k in keys if k[1] == inbox_cache.digest(rules) and k[2] == expected_label]
             found = readable(c, auth, who, {k[3] for k in current}) if current else set()
         return {k for k in current if k[3] in found}
 
@@ -1209,10 +1211,9 @@ def _public(
     return out
 
 
-def page(c: Any, built: Built, section: str, cursor: str | None, limit: int, lane: str = "all") -> dict[str, Any]:
-    """One page of `section` (of `lane` alone when one is asked for), at most `limit` items and PAGE_BYTES, and the
-    cursor on. A cursor made before Decide's answers moved the order starts the list again, saying `reset`. Each
-    item's pin is the one its section was found with (Built.pins), never a later read."""
+def _page_rows(
+    built: Built, section: str, cursor: str | None, limit: int, lane: str = "all"
+) -> tuple[list[tuple[dict[str, Any], rank_.Ranked]], list[tuple[dict[str, Any], rank_.Ranked]], bool]:
     found = _after(cursor)
     reset = found is not None and found[1] != built.order
     after = None if found is None or reset else found[0]
@@ -1222,7 +1223,16 @@ def page(c: Any, built: Built, section: str, cursor: str | None, limit: int, lan
         if r.section == section
         and (after is None or rank_.order_key(r.score, r.item.created_at, r.item.item_ref) > after)
     ]
-    shown = rows[:limit]
+    return rows, rows[:limit], reset
+
+
+def _render_page(
+    c: Any,
+    built: Built,
+    rows: list[tuple[dict[str, Any], rank_.Ranked]],
+    shown: list[tuple[dict[str, Any], rank_.Ranked]],
+    reset: bool,
+) -> dict[str, Any]:
     items: list[dict[str, Any]] = []
     budget = PAGE_BYTES
     for cd, r in shown:
@@ -1243,6 +1253,14 @@ def page(c: Any, built: Built, section: str, cursor: str | None, limit: int, lan
     last = shown[len(items) - 1][1] if items else None
     more = last is not None and len(items) < len(rows)
     return {"items": items, "next_cursor": _cursor(last, built.order) if more else None, "reset": reset}
+
+
+def page(c: Any, built: Built, section: str, cursor: str | None, limit: int, lane: str = "all") -> dict[str, Any]:
+    """One page of `section` (of `lane` alone when one is asked for), at most `limit` items and PAGE_BYTES, and the
+    cursor on. A cursor made before Decide's answers moved the order starts the list again, saying `reset`. Each
+    item's pin is the one its section was found with (Built.pins), never a later read."""
+    rows, shown, reset = _page_rows(built, section, cursor, limit, lane)
+    return _render_page(c, built, rows, shown, reset)
 
 
 def rules_of(c: Any, actor: str) -> dict[str, Any]:
@@ -1384,26 +1402,49 @@ def _prefetch_mail(
     return plan, fetched
 
 
-def _rewrite_candidates(c: Any, built: Built) -> list[inbox_rewrite.Candidate]:
-    """Main-list eligible free-text ask candidates in final ranked order."""
-    out: list[inbox_rewrite.Candidate] = []
-    for cd, r in _visible(built, "all"):
-        if r.section != "main" or not inbox_rewrite.is_eligible_card(c, cd):
+def _candidate_of(c: Any, cd: dict[str, Any]) -> inbox_rewrite.Candidate | None:
+    if not inbox_rewrite.is_eligible_card(c, cd):
+        return None
+    version = task_version(c, cd) if cd["lane"] == "tasks" else str(cd.get("item_version") or "")
+    return inbox_rewrite.Candidate(
+        item_ref=str(cd["item_ref"]),
+        lane=str(cd["lane"]),
+        item_version=version,
+        title=str(cd.get("title") or ""),
+        focus_message_id=str(cd.get("focus_message_id") or ""),
+        reply_thread_id=str(cd.get("reply_thread_id") or ""),
+        task_id=str(cd.get("task_id") or ""),
+        requirement_id=str(cd.get("requirement_id") or ""),
+    )
+
+
+def _select_rewrite_candidates(
+    c: Any,
+    shown: list[tuple[dict[str, Any], rank_.Ranked]],
+    *,
+    clarity_by_ref: dict[str, str | None] | None = None,
+    reuse: dict[str, inbox_rewrite.Candidate] | None = None,
+    limit: int = inbox_rewrite.MAX_ITEMS_PER_READ,
+) -> tuple[list[inbox_rewrite.Candidate], list[dict[str, Any]]]:
+    """Select at most `limit` eligible main-list candidates from the requested page slice before expensive checks."""
+    cands: list[inbox_rewrite.Candidate] = []
+    cards: list[dict[str, Any]] = []
+    for cd, r in shown:
+        if len(cands) >= limit:
+            break
+        if r.section != "main":
             continue
-        version = task_version(c, cd) if cd["lane"] == "tasks" else str(cd.get("item_version") or "")
-        out.append(
-            inbox_rewrite.Candidate(
-                item_ref=str(cd["item_ref"]),
-                lane=str(cd["lane"]),
-                item_version=version,
-                title=str(cd.get("title") or ""),
-                focus_message_id=str(cd.get("focus_message_id") or ""),
-                reply_thread_id=str(cd.get("reply_thread_id") or ""),
-                task_id=str(cd.get("task_id") or ""),
-                requirement_id=str(cd.get("requirement_id") or ""),
-            )
-        )
-    return out
+        ref = str(cd["item_ref"])
+        if clarity_by_ref is not None and clarity_by_ref.get(ref) not in inbox_rewrite.CLARITY_ELIGIBLE:
+            continue
+        cand = reuse.get(ref) if reuse is not None else None
+        if cand is None:
+            cand = _candidate_of(c, cd)
+        if cand is None:
+            continue
+        cands.append(cand)
+        cards.append(cd)
+    return cands, cards
 
 
 @router.get(
@@ -1447,13 +1488,18 @@ def get_inbox(
         return _quick(store, auth, who, me, lane, section, size, vault=vault)
     prefetched = _prefetch_mail(store, who, me, lane=lane, refresh=refresh)
     asked_clarity: list[inbox_cache.Wanted] = []
+    pre_cands: list[inbox_rewrite.Candidate] = []
     cand_by_ref: dict[str, inbox_rewrite.Candidate] = {}
+    page_rows: list[tuple[dict[str, Any], rank_.Ranked]] = []
+    shown_rows: list[tuple[dict[str, Any], rank_.Ranked]] = []
+    page_reset = False
     with store.read_transaction() as c:
         rules = rules_of(c, me)
         has_rules = bool(rules["rules"].strip())
         rewrite_cfg = rules["rewrite"]
         rewrite_on = bool(rewrite_cfg["enabled"])
-        engine = inbox_cache.engine_for(store, c, me) if (has_rules or rewrite_on) else None
+        rewrite_page = rewrite_on and section == "main" and lane != "mail"
+        engine = inbox_cache.engine_for(store, c, me) if (has_rules or rewrite_page) else None
         mail = channel_hooks.mail().inbox_mail_finish(c, *prefetched) if prefetched is not None else None
         # With rules, every lane is built and ranked: which items are asked about and which are hidden is the whole
         # Inbox's, whatever lane this page shows (the count's too).
@@ -1466,15 +1512,34 @@ def get_inbox(
             refresh=refresh,
             prefetched_mail=mail,
         )
-        if rewrite_on:
-            cand_by_ref = {cand.item_ref: cand for cand in _rewrite_candidates(c, built)}
+        if rewrite_page and engine is not None:
+            page_rows, shown_rows, page_reset = _page_rows(built, section, cursor, size, lane)
+            pre_cands, pre_cards = _select_rewrite_candidates(c, shown_rows)
+            cand_by_ref = {cand.item_ref: cand for cand in pre_cands}
+        else:
+            pre_cards = []
         asked = wanted(c, built) if (has_rules and engine is not None) else []
-        if not has_rules and rewrite_on and engine is not None and cand_by_ref:
-            asked_clarity = [w for w in wanted(c, built) if w.item_ref in cand_by_ref]
+        if not has_rules and rewrite_page and engine is not None and pre_cards:
+            asked_clarity = [
+                inbox_cache.Wanted(
+                    cd["item_ref"],
+                    False,
+                    score_input(cd, set()),
+                    item_version=str(cd.get("item_version") or ""),
+                )
+                for cd in pre_cards
+            ]
         if not asked and not asked_clarity:
             if has_rules:
-                apply(built, inbox_cache.rank(store, me, rules["rules"], [], engine, c=c))
-            shown = page(c, built, section, cursor, size, lane)
+                apply(
+                    built,
+                    inbox_cache.rank(store, me, rules["rules"], [], engine, c=c, include_clarity=rewrite_on),
+                )
+                shown = page(c, built, section, cursor, size, lane)
+            elif rewrite_page and engine is not None:
+                shown = _render_page(c, built, page_rows, shown_rows, page_reset)
+            else:
+                shown = page(c, built, section, cursor, size, lane)
     # The quiet agent threads this read left out are marked Done now, outside the read (inbox_tidy).
     inbox_tidy.mark_quiet(store, auth, who, me, built.quiet)
     if asked:
@@ -1482,34 +1547,65 @@ def get_inbox(
         check = still_asked(store, auth, who, me)
         clear = auto_clear(store, auth, who, me, built)
         protected_refs = _protected(built, built.pairs)
+        rewrite_budget = inbox_rewrite.ReadBudget(inbox_rewrite.MAX_ITEMS_PER_READ)
 
         def on_verdict(key: inbox_cache.Key, verdict: inbox_cache.Verdict, asked_ver: str) -> None:
             clear(key, verdict, asked_ver)
             if (
-                rewrite_on
+                rewrite_page
                 and (verdict.hide < rank_.HIDE_AT or key[3] in protected_refs)
                 and (cand := cand_by_ref.get(key[3])) is not None
             ):
-                inbox_rewrite.trigger_one(store, auth, who, me, rewrite_cfg, cand, verdict.clarity, vault=vault)
-
-        apply(built, inbox_cache.rank(store, me, rules["rules"], asked, engine, check=check, on_verdict=on_verdict))
-        fold(store, auth, who, me, built, engine)
-        clarity_by_ref = {ref: v.clarity for ref, v in built.verdicts.items()}
-        with store.read_transaction() as c:
-            if rewrite_on and clarity_by_ref:
-                cands = _rewrite_candidates(c, built)
-                built.rewrites = inbox_rewrite.attach_and_schedule(
-                    store, c, auth, who, me, rewrite_cfg, cands, clarity_by_ref, ask=True, vault=vault
+                inbox_rewrite.trigger_one(
+                    store, auth, who, me, rewrite_cfg, cand, verdict.clarity, vault=vault, budget=rewrite_budget
                 )
-            shown = page(c, built, section, cursor, size, lane)
+
+        apply(
+            built,
+            inbox_cache.rank(
+                store,
+                me,
+                rules["rules"],
+                asked,
+                engine,
+                check=check,
+                on_verdict=on_verdict,
+                include_clarity=rewrite_on,
+            ),
+        )
+        fold(store, auth, who, me, built, engine)
+        clarity_by_ref = {ref: v.clarity for ref, v in built.verdicts.items()} if rewrite_page else {}
+        with store.read_transaction() as c:
+            rows, final_shown, reset = _page_rows(built, section, cursor, size, lane)
+            if rewrite_page and clarity_by_ref:
+                page_cands, _ = _select_rewrite_candidates(
+                    c, final_shown, clarity_by_ref=clarity_by_ref, reuse=cand_by_ref
+                )
+                built.rewrites = inbox_rewrite.attach_and_schedule(
+                    store,
+                    c,
+                    auth,
+                    who,
+                    me,
+                    rewrite_cfg,
+                    page_cands,
+                    clarity_by_ref,
+                    ask=True,
+                    vault=vault,
+                    budget=rewrite_budget,
+                )
+            shown = _render_page(c, built, rows, final_shown, reset)
     elif asked_clarity:
         # Opt-in rewrites with empty rules: ask Decide for clarity asynchronously (wait=0) without altering ranking,
         # hiding, folds, auto-clear, or counts.
         check = still_asked(store, auth, who, me)
+        rewrite_budget = inbox_rewrite.ReadBudget(inbox_rewrite.MAX_ITEMS_PER_READ)
 
         def on_clarity(key: inbox_cache.Key, verdict: inbox_cache.Verdict, _asked_ver: str) -> None:
             if (cand := cand_by_ref.get(key[3])) is not None:
-                inbox_rewrite.trigger_one(store, auth, who, me, rewrite_cfg, cand, verdict.clarity, vault=vault)
+                inbox_rewrite.trigger_one(
+                    store, auth, who, me, rewrite_cfg, cand, verdict.clarity, vault=vault, budget=rewrite_budget
+                )
 
         clarity_ranking = inbox_cache.rank(
             store,
@@ -1521,15 +1617,28 @@ def get_inbox(
             check=check,
             on_verdict=on_clarity,
             allow_empty_rules=True,
+            include_clarity=True,
         )
         clarity_by_ref = {ref: v.clarity for ref, v in clarity_ranking.verdicts.items()}
         with store.read_transaction() as c:
             if clarity_by_ref:
-                cands = _rewrite_candidates(c, built)
+                eligible_cands = [
+                    cand for cand in pre_cands if clarity_by_ref.get(cand.item_ref) in inbox_rewrite.CLARITY_ELIGIBLE
+                ]
                 built.rewrites = inbox_rewrite.attach_and_schedule(
-                    store, c, auth, who, me, rewrite_cfg, cands, clarity_by_ref, ask=True, vault=vault
+                    store,
+                    c,
+                    auth,
+                    who,
+                    me,
+                    rewrite_cfg,
+                    eligible_cands,
+                    clarity_by_ref,
+                    ask=True,
+                    vault=vault,
+                    budget=rewrite_budget,
                 )
-            shown = page(c, built, section, cursor, size, lane)
+            shown = _render_page(c, built, page_rows, shown_rows, page_reset)
     return _answer(store, who, built, shown, section, lane, rules)
 
 
@@ -1550,33 +1659,79 @@ def _quick(
         has_rules = bool(rules["rules"].strip())
         rewrite_cfg = rules["rewrite"]
         rewrite_on = bool(rewrite_cfg["enabled"])
-        engine = inbox_cache.engine_for(store, c, me) if (has_rules or rewrite_on) else None
+        rewrite_page = rewrite_on and section == "main" and lane != "mail"
+        engine = inbox_cache.engine_for(store, c, me) if (has_rules or rewrite_page) else None
         mail = channel_hooks.mail().inbox_mail_finish(c, *prefetched) if prefetched is not None else None
         built = build(c, auth, who, store, lane=lane, prefetched_mail=mail, threads=False)
-        asked = wanted(c, built) if engine is not None else []
         if has_rules:
-            apply(built, inbox_cache.rank(store, me, rules["rules"], asked, engine, ask=False))
-            clarity_by_ref = {ref: v.clarity for ref, v in built.verdicts.items()}
-        elif rewrite_on and engine is not None:
-            cached = inbox_cache.rank(store, me, "", asked, engine, ask=False, allow_empty_rules=True)
-            clarity_by_ref = {ref: v.clarity for ref, v in cached.verdicts.items()}
-        else:
-            clarity_by_ref = {}
-        if has_rules and engine is not None:
-            versions = {ref: str(cd.get("item_version") or "") for ref, cd in built.by_ref.items()}
-            at = inbox_folds.threshold()
-            kept = _protected(built, built.pairs)
-            folding = {
-                ref for ref, f in inbox_folds.cached(me, versions).items() if f.into and f.p >= at and ref not in kept
-            }
-            if folding:
-                built.ranked = [(cd, r) for cd, r in built.ranked if cd["item_ref"] not in folding]
-        if rewrite_on and clarity_by_ref:
-            cands = _rewrite_candidates(c, built)
-            built.rewrites = inbox_rewrite.attach_and_schedule(
-                store, c, auth, who, me, rewrite_cfg, cands, clarity_by_ref, ask=False, vault=vault
+            asked = wanted(c, built) if engine is not None else []
+            apply(
+                built,
+                inbox_cache.rank(store, me, rules["rules"], asked, engine, ask=False, c=c, include_clarity=rewrite_on),
             )
-        shown = page(c, built, section, None, size, lane)
+            clarity_by_ref = {ref: v.clarity for ref, v in built.verdicts.items()} if rewrite_page else {}
+            if engine is not None:
+                versions = {ref: str(cd.get("item_version") or "") for ref, cd in built.by_ref.items()}
+                at = inbox_folds.threshold()
+                kept = _protected(built, built.pairs)
+                folding = {
+                    ref
+                    for ref, f in inbox_folds.cached(me, versions).items()
+                    if f.into and f.p >= at and ref not in kept
+                }
+                if folding:
+                    built.ranked = [(cd, r) for cd, r in built.ranked if cd["item_ref"] not in folding]
+            rows, shown_rows, reset = _page_rows(built, section, None, size, lane)
+            if rewrite_page and clarity_by_ref:
+                page_cands, _ = _select_rewrite_candidates(c, shown_rows, clarity_by_ref=clarity_by_ref)
+                built.rewrites = inbox_rewrite.attach_and_schedule(
+                    store, c, auth, who, me, rewrite_cfg, page_cands, clarity_by_ref, ask=False, vault=vault
+                )
+        else:
+            rows, shown_rows, reset = _page_rows(built, section, None, size, lane)
+            if rewrite_page and engine is not None:
+                page_cands, page_cards = _select_rewrite_candidates(c, shown_rows)
+                if page_cards:
+                    asked_clarity = [
+                        inbox_cache.Wanted(
+                            cd["item_ref"],
+                            False,
+                            score_input(cd, set()),
+                            item_version=str(cd.get("item_version") or ""),
+                        )
+                        for cd in page_cards
+                    ]
+                    cached = inbox_cache.rank(
+                        store,
+                        me,
+                        "",
+                        asked_clarity,
+                        engine,
+                        ask=False,
+                        c=c,
+                        allow_empty_rules=True,
+                        include_clarity=True,
+                    )
+                    clarity_by_ref = {ref: v.clarity for ref, v in cached.verdicts.items()}
+                    if clarity_by_ref:
+                        eligible_cands = [
+                            cand
+                            for cand in page_cands
+                            if clarity_by_ref.get(cand.item_ref) in inbox_rewrite.CLARITY_ELIGIBLE
+                        ]
+                        built.rewrites = inbox_rewrite.attach_and_schedule(
+                            store,
+                            c,
+                            auth,
+                            who,
+                            me,
+                            rewrite_cfg,
+                            eligible_cands,
+                            clarity_by_ref,
+                            ask=False,
+                            vault=vault,
+                        )
+        shown = _render_page(c, built, rows, shown_rows, reset)
     built.partial = True
     return {**_answer(store, who, built, {**shown, "next_cursor": None}, section, lane, rules), "quick": True}
 
@@ -1697,7 +1852,9 @@ def get_inbox_count(request: Request, deps: Injected) -> dict[str, Any]:
     me = inbox_marks.person(who)
     prefetched = _prefetch_mail(store, who, me, lane="all", refresh=False)
     with store.read_transaction() as c:
-        rules = rules_of(c, me)["rules"]
+        saved = rules_of(c, me)
+        rules = saved["rules"]
+        rewrite_on = bool(saved["rewrite"]["enabled"])
         engine = inbox_cache.engine_for(store, c, me) if rules.strip() else None
         mail = channel_hooks.mail().inbox_mail_finish(c, *prefetched) if prefetched is not None else None
         key = _count_cache_key(c, who, store, me, rules, engine is not None, prefetched_mail=mail)
@@ -1722,7 +1879,7 @@ def get_inbox_count(request: Request, deps: Injected) -> dict[str, Any]:
                 # count does not build again.
                 built = build(c, auth, who, store, prefetched_mail=mail)
                 asked = wanted(c, built)
-                inbox_cache.want(me, rules, asked)
+                inbox_cache.want(me, rules, asked, include_clarity=rewrite_on)
                 inbox_cache.CACHE.forget(me, moved - {w.item_ref for w in asked[: inbox_cache.TOP]})
                 versions = {ref: str(cd.get("item_version") or "") for ref, cd in built.by_ref.items()}
             apply(built, inbox_cache.rank_cached(me, rules, versions, engine))
@@ -1852,7 +2009,12 @@ def put_inbox_rules(request: Request, body: InboxRulesBody, deps: Injected) -> d
             target_changed = (body.rewrite.model is not None and norm_model != before_rewrite["model"]) or (
                 body.rewrite.pool is not None and norm_pool != before_rewrite["pool"]
             )
-            if next_enabled or target_changed:
+            reset_default = (
+                not next_enabled
+                and norm_pool == inbox_rewrite.DEFAULT_POOL
+                and norm_model == inbox_rewrite.DEFAULT_MODEL
+            )
+            if next_enabled or (target_changed and not reset_default):
                 norm_pool, norm_model = inbox_rewrite.validate_choice(
                     c, auth, who, deps.store.settings, raw_pool, raw_model
                 )

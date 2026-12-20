@@ -25,28 +25,31 @@ vi.mock('@/features/threads/exports', () => ({ MenuThreads: () => null }));
 
 const sent: { url: string; body: unknown }[] = [];
 let getResponder: (url: string) => unknown = () => ({});
-let postResponder: (url: string, body: unknown) => Response | null = () => null;
 const jsonResp = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: { 'Content-Type': 'application/json' } });
 
-const base = { created_at: '2026-12-05T10:00:00.000000Z', item_version: 'v1', pinned: false, score: 0.8, section: 'main' as const, line: '' };
 const ACTORS = [
   { id: 'human:dana', kind: 'person' as const, name: 'Dana Ruiz', hue: 210 },
   { id: 'bot:ops', kind: 'agent' as const, name: 'Ops Lead', hue: 140 },
   { id: 'human:ben', kind: 'person' as const, name: 'Ben Patel', hue: 30 },
 ];
+const ask = (id: string, taskId: string, more: Partial<InboxItem> = {}): InboxItem => ({
+  created_at: '2026-12-05T10:00:00.000000Z', item_version: '1', pinned: false, score: 0.8, section: 'main',
+  item_ref: `ask:v1:${id}`, lane: 'tasks', kind: 'ask', needs_id: `v1:${id}`, task_id: taskId, requirement_id: id,
+  title: `Ask ${id}`, line: `Approve ${id}?`, sender: 'bot:ops', ...more,
+});
 const makeInbox = (items: InboxItem[]): Inbox => ({
   items, next_cursor: null, reset: false, section: 'main', lane: 'all', mail_status: 'ok', partial_coverage: false,
   ranked_by: 'rules', scoring: false, quick: false, rules: '', previous_rules: null, can_revert: false,
   counts: { main: items.length, hidden: 0, snoozed: 0, passed: 0, capped: false, lanes: { tasks: items.length, threads: 0, mail: 0 } },
 });
-const makeEmailDetail = (to: string[], bcc: string[], more: Partial<EmailSendDetail> = {}): EmailSendDetail => ({
-  to, cc: [], bcc, body: 'Full uncut body.\n\nFinal line.', bodies: [], not_before: null, preview_complete: true, shown_hash: 'sha-email-25',
+const makeEmail = (to: string[], bcc: string[], more: Partial<EmailSendDetail> = {}): EmailSendDetail => ({
+  to, cc: [], bcc, body: 'Full uncut body.\n\nFinal line.', bodies: [], not_before: null, preview_complete: true, shown_hash: 'sha-25',
   send: { id: 'send-25', subject: 'Q4 Update', recipients: [...to, ...bcc], state: 'waiting_approval', attachments: [] } as unknown as EmailSendDetail['send'],
   ...more,
 });
+const triage = (): Triage => ({ commits: new Commits(), hold: () => undefined, release: vi.fn() });
 
-function renderInbox(ui: ReactNode, opts: { cards?: boolean; requests?: NeedsYouItem[] } = {}) {
-  const cards = opts.cards ?? true;
+function renderInbox(ui: ReactNode, { cards = true, requests = [] }: { cards?: boolean; requests?: NeedsYouItem[] } = {}) {
   if (cards) document.documentElement.dataset.layout = 'cards';
   else delete document.documentElement.dataset.layout;
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
@@ -55,31 +58,25 @@ function renderInbox(ui: ReactNode, opts: { cards?: boolean; requests?: NeedsYou
     c.setQueryData(keys.me(), { id: 'human:dana', name: 'Dana Ruiz' });
     c.setQueryData(keys.directory(), { actors: ACTORS, byId });
   }
-  client.setQueryData(['flow'], { items: [], requests: opts.requests ?? [], order: [], waits: {} });
+  client.setQueryData(['flow'], { items: [], requests, order: [], waits: {} });
   const router = createRouter({
     routeTree: createRootRoute({ component: () => <CardsContext value={cards}><Toasts />{ui}</CardsContext> }),
     history: createMemoryHistory({ initialEntries: ['/inbox'] }),
   });
-  return render(<QueryClientProvider client={client}><RouterProvider router={router} /></QueryClientProvider>);
+  return { client, ...render(<QueryClientProvider client={client}><RouterProvider router={router} /></QueryClientProvider>) };
 }
-const makeTriage = (): Triage => ({ commits: new Commits(), hold: () => undefined, release: vi.fn() });
 
 beforeEach(() => {
   sent.length = 0;
   getResponder = () => ({});
-  postResponder = () => null;
-  clearFeedbackMemoryDrafts();
-  localStorage.clear();
-  queryClient.clear();
   vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
-    if (((init?.method ?? (input instanceof Request ? input.method : 'GET'))).toUpperCase() === 'GET') {
+    if ((init?.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase() === 'GET') {
       const res = getResponder(url);
       return res instanceof Response ? res : jsonResp(res);
     }
-    const body = init?.body ? JSON.parse(String(init.body)) : null;
-    sent.push({ url, body });
-    return postResponder(url, body) ?? jsonResp({ task: { id: 't1', version: 4 }, moved: true, version: 4 });
+    sent.push({ url, body: init?.body ? JSON.parse(String(init.body)) : null });
+    return jsonResp({ ok: true, state: 'granted', level: 'read', task: { id: 't1', version: 4 }, moved: true, version: 4 });
   });
 });
 
@@ -95,34 +92,26 @@ afterEach(() => {
 describe('mobile Inbox high-risk contracts', () => {
   it('enforces version-bound 25-recipient preview and ensures feedback can only request changes (never approve)', async () => {
     const bcc24 = Array.from({ length: 24 }, (_, i) => `member${i + 1}@acme.example`);
-    const emailAsk: InboxItem = {
-      ...base, item_ref: 'ask:v1:re1', item_version: '10', lane: 'tasks', kind: 'ask', needs_id: 'v1:re1',
-      task_id: 't-email', requirement_id: 're1', title: 'Send: Q4 Update', line: 'Send this email?', sender: 'bot:ops',
-      rewrite: { ask: 'REWRITTEN SHOULD NOT SHOW', context: 'FAKE' },
-    };
+    const emailAsk = ask('re1', 't-email', { item_version: '10', line: 'Send this email?', rewrite: { ask: 'IGNORED', context: 'IGNORED' } });
     let ready = false;
     getResponder = (url) => {
-      if (url.includes('/api/v2/tasks/t-email')) {
-        return { task: { id: 't-email', version: 2, status: 'open', title: emailAsk.title, to_leave: [{ requirement_id: 're1', kind: 'ok', line: 'Send this email?', met: false, may: ['ok', 'no'], shows: ['email:send-25'], asked_by: 'bot:ops' }] } };
-      }
-      if (url.includes('/api/v2/oks/re1')) return { requirement_id: 're1', subject: 'email_send:send-25', shown_hash: ready ? 'sha-email-25' : null, standing: 'waiting', task_id: 't-email' };
-      if (url.includes('/api/v2/email/sends/send-25')) {
-        return ready ? makeEmailDetail(['Lead <lead@acme.example>'], bcc24) : makeEmailDetail([], [], { preview_complete: false, shown_hash: null });
-      }
+      if (url.includes('/api/v2/tasks/t-email')) return { task: { id: 't-email', version: 2, status: 'open', title: 'Send', to_leave: [{ requirement_id: 're1', kind: 'ok', line: 'Send this email?', met: false, may: ['ok', 'no'], shows: ['email:send-25'], asked_by: 'bot:ops' }] } };
+      if (url.includes('/api/v2/oks/re1')) return { requirement_id: 're1', subject: 'email_send:send-25', shown_hash: ready ? 'sha-25' : null, standing: 'waiting', task_id: 't-email' };
+      if (url.includes('/api/v2/email/sends/send-25')) return ready ? makeEmail(['Lead <lead@acme.example>'], bcc24) : makeEmail([], [], { preview_complete: false, shown_hash: null });
       return {};
     };
 
     // Incomplete/unhashed preview never guesses recipient count and keeps Send disabled.
-    const first = renderInbox(<MobileInboxItem item={emailAsk} triage={makeTriage()} />);
+    renderInbox(<MobileInboxItem item={emailAsk} triage={triage()} />);
     expect((await screen.findByRole('button', { name: /Send email/i })).hasAttribute('disabled')).toBe(true);
     expect(screen.queryByRole('heading', { name: /25/ })).toBeNull();
-    first.unmount();
+    cleanup();
 
     // Complete preview binds 25 recipients (1 To + 24 Bcc), ignores rewrites, and enables Send to 25.
     ready = true;
-    renderInbox(<MobileInboxItem item={emailAsk} triage={makeTriage()} />);
+    renderInbox(<MobileInboxItem item={emailAsk} triage={triage()} />);
     expect(await screen.findByRole('heading', { name: /25 recipients/i })).toBeTruthy();
-    expect(screen.queryByText('REWRITTEN SHOULD NOT SHOW')).toBeNull();
+    expect(screen.queryByText('IGNORED')).toBeNull();
     expect(screen.getByText(/lead@acme\.example/)).toBeTruthy();
     const bccToggle = screen.queryByRole('button', { name: /Bcc.*24/i });
     if (bccToggle) fireEvent.click(bccToggle);
@@ -131,15 +120,15 @@ describe('mobile Inbox high-risk contracts', () => {
     const sendBtn = await screen.findByRole('button', { name: /Send to 25/i });
     await waitFor(() => expect(sendBtn.hasAttribute('disabled')).toBe(false));
 
-    // Typing feedback removes Send (even after blur); Discard restores it; Request changes sends value:'no' and never calls /ok.
-    const feedback = screen.getByRole('textbox', { name: /Feedback/i }) as HTMLInputElement;
-    fireEvent.change(feedback, { target: { value: 'Remove member24' } });
-    fireEvent.blur(feedback);
+    // Feedback removes Send (even after blur); Discard restores it; Request changes posts value:'no' and never /ok.
+    const fb = screen.getByRole('textbox', { name: /Feedback/i }) as HTMLInputElement;
+    fireEvent.change(fb, { target: { value: 'Remove member24' } });
+    fireEvent.blur(fb);
     expect(screen.queryByRole('button', { name: /Send to 25/i })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: /Discard/i }));
     expect(await screen.findByRole('button', { name: /Send to 25/i })).toBeTruthy();
 
-    fireEvent.change(feedback, { target: { value: 'Remove member24' } });
+    fireEvent.change(fb, { target: { value: 'Remove member24' } });
     fireEvent.click(screen.getByRole('button', { name: /Request changes/i }));
     await waitFor(() => expect(sent.some((s) => s.url.endsWith('/asks/re1/answer'))).toBe(true));
     expect(sent.some((s) => s.url.endsWith('/asks/re1/ok'))).toBe(false);
@@ -147,30 +136,24 @@ describe('mobile Inbox high-risk contracts', () => {
   });
 
   it('latches rewrites and scopes feedback drafts strictly by (item_ref, item_version)', async () => {
-    const a1: InboxItem = { ...base, item_ref: 'ask:v1:ra', item_version: '1', lane: 'tasks', kind: 'ask', task_id: 'ta', requirement_id: 'ra', title: 'Original A', line: 'Original ask A?', sender: 'bot:ops' };
-    const b1: InboxItem = { ...base, item_ref: 'ask:v1:rb', item_version: '1', lane: 'tasks', kind: 'ask', task_id: 'tb', requirement_id: 'rb', title: 'Original B', line: 'Original ask B?', sender: 'human:ben' };
+    const a1 = ask('ra', 'ta', { line: 'Original ask A?' });
+    const b1 = ask('rb', 'tb', { line: 'Original ask B?', sender: 'human:ben' });
     getResponder = (url) => {
       if (url.includes('/api/v2/tasks/ta')) return { task: { id: 'ta', version: 1, status: 'open', title: 'A', to_leave: [{ requirement_id: 'ra', met: false, may: ['ok', 'no'], line: 'Original ask A?', asked_by: 'bot:ops' }] } };
       if (url.includes('/api/v2/tasks/tb')) return { task: { id: 'tb', version: 1, status: 'open', title: 'B', to_leave: [{ requirement_id: 'rb', met: false, may: ['ok', 'no'], line: 'Original ask B?', asked_by: 'human:ben' }] } };
       return url.includes('/api/v2/oks/') ? jsonResp({}, 404) : {};
     };
     let setCur!: (next: InboxItem) => void;
-    const Host = () => {
-      const [cur, setState] = useState(a1);
-      setCur = setState;
-      return <MobileInboxItem item={cur} triage={makeTriage()} />;
-    };
+    const Host = () => { const [cur, set] = useState(a1); setCur = set; return <MobileInboxItem item={cur} triage={triage()} />; };
     renderInbox(<Host />);
     expect(await screen.findByRole('heading', { name: 'Original ask A?' })).toBeTruthy();
-
     const fb = () => screen.getByRole('textbox', { name: /Feedback/i }) as HTMLInputElement;
+
     fireEvent.change(fb(), { target: { value: 'Draft A1' } });
-    // Late rewrite on same (item_ref, item_version) must not swap in or clear draft.
     act(() => setCur({ ...a1, rewrite: { ask: 'Late rewrite A?' } }));
     expect(screen.getByRole('heading', { name: 'Original ask A?' })).toBeTruthy();
     expect(fb().value).toBe('Draft A1');
 
-    // Switching items isolates drafts; switching back restores A1; version bump resets rewrite latch & draft.
     act(() => setCur(b1));
     expect(await screen.findByRole('heading', { name: 'Original ask B?' })).toBeTruthy();
     expect(fb().value).toBe('');
@@ -188,11 +171,10 @@ describe('mobile Inbox high-risk contracts', () => {
 
   it('saves keys via direct masked input to credential-requests with no chat box, grants read-only access, and preserves desktop Push back', async () => {
     const keyReq = { id: 'req-key', kind: 'key', line: 'Stripe key', from_id: 'bot:ops', key: { id: 'k-stripe', title: 'Replace Stripe key', env: 'STRIPE_KEY', label: 'Stripe' } } as NeedsYouItem;
-    const keyItem: InboxItem = { ...base, item_ref: 'key:req-key', lane: 'tasks', kind: 'key', needs_id: 'req-key', title: 'Replace Stripe key', sender: 'bot:ops' };
+    const keyItem = ask('req-key', '', { item_ref: 'key:req-key', kind: 'key', needs_id: 'req-key', task_id: undefined, requirement_id: undefined, title: 'Replace Stripe key' });
     getResponder = (url) => (url.includes('/api/v2/inbox/tidied') ? { at: null, items: [] } : url.includes('/api/v2/inbox') ? makeInbox([keyItem]) : {});
-    postResponder = () => jsonResp({ ok: true, state: 'granted', level: 'read' });
 
-    const keyView = renderInbox(<InboxPage />, { requests: [keyReq] });
+    renderInbox(<InboxPage />, { requests: [keyReq] });
     const keyInput = (await screen.findByLabelText(/^Key$/i, { selector: 'input' })) as HTMLInputElement;
     expect(keyInput.type).toBe('password');
     expect(keyInput.getAttribute('autocomplete')).toBe('off');
@@ -205,26 +187,187 @@ describe('mobile Inbox high-risk contracts', () => {
     fireEvent.click(saveBtn);
     await waitFor(() => expect(sent.find((s) => s.url.includes('/credential-requests/k-stripe/save'))?.body).toEqual({ value: 'sk_test_synthetic_123' }));
     expect(keyInput.value).toBe('');
-    keyView.unmount();
+    cleanup();
 
     const accReq = { id: 'req-acc', kind: 'access', line: 'GitHub', from_id: 'bot:ops', access: { id: 'acc-1', subject: 'bot:ops', subject_name: 'Ops Lead', resource_name: 'GitHub', level: 'read_write', why: 'PRs' } } as NeedsYouItem;
-    const accItem: InboxItem = { ...base, item_ref: 'access:req-acc', lane: 'tasks', kind: 'access', needs_id: 'req-acc', title: 'GitHub', sender: 'bot:ops' };
-    const accView = renderInbox(<MobileInboxItem item={accItem} triage={makeTriage()} />, { requests: [accReq] });
+    const accItem = ask('req-acc', '', { item_ref: 'access:req-acc', kind: 'access', needs_id: 'req-acc', task_id: undefined, requirement_id: undefined, title: 'GitHub' });
+    renderInbox(<MobileInboxItem item={accItem} triage={triage()} />, { requests: [accReq] });
     expect(await screen.findByRole('button', { name: /^Grant(?: read and write)?$/i })).toBeTruthy();
     expect(screen.queryByRole('textbox')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: /^(?:Grant )?read only$/i }));
     await waitFor(() => expect(sent.find((s) => s.url.includes('/access-requests/acc-1/grant'))?.body).toMatchObject({ level: 'read' }));
-    accView.unmount();
+    cleanup();
 
-    const deskAsk: InboxItem = { ...base, item_ref: 'ask:v1:r-desk', lane: 'tasks', kind: 'ask', needs_id: 'v1:r-desk', task_id: 't-desk', requirement_id: 'r-desk', title: 'Budget', line: 'Approve budget?', sender: 'bot:ops' };
-    getResponder = (url) => {
-      if (url.includes('/api/v2/inbox/tidied')) return { at: null, items: [] };
-      if (url.includes('/api/v2/inbox')) return makeInbox([deskAsk]);
-      if (url.includes('/api/v2/tasks/t-desk')) return { task: { id: 't-desk', version: 1, status: 'open', title: 'Budget', to_leave: [{ requirement_id: 'r-desk', met: false, may: ['ok', 'no'], line: 'Approve budget?' }] } };
-      return {};
-    };
+    const deskAsk = ask('r-desk', 't-desk', { title: 'Budget', line: 'Approve budget?' });
+    getResponder = (url) => (url.includes('/api/v2/inbox/tidied') ? { at: null, items: [] } : url.includes('/api/v2/inbox') ? makeInbox([deskAsk]) : url.includes('/api/v2/tasks/t-desk') ? { task: { id: 't-desk', version: 1, status: 'open', title: 'Budget', to_leave: [{ requirement_id: 'r-desk', met: false, may: ['ok', 'no'], line: 'Approve budget?' }] } } : {});
     renderInbox(<InboxPage />, { cards: false });
     expect(await screen.findByRole('button', { name: 'Push back' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Inbox filters' })).toBeTruthy();
+  });
+
+  it('blocks mismatched email hashes with refresh for both, requires explicit review on fresh hash while open, and passes same-version approval', async () => {
+    const bcc24 = Array.from({ length: 24 }, (_, i) => `member${i + 1}@acme.example`);
+    const emailAsk = ask('re1', 't-email', { item_version: '10', line: 'Send this email?' });
+    const hits = { ok: 0, mail: 0 };
+    let mode: 'mismatch' | 'match25' | 'match26' = 'mismatch';
+    getResponder = (url) => {
+      if (url.includes('/api/v2/tasks/t-email')) {
+        return {
+          task: {
+            id: 't-email',
+            version: mode === 'match26' ? 3 : 2,
+            status: 'open',
+            title: 'Send',
+            to_leave: [{ requirement_id: 're1', kind: 'ok', line: 'Send this email?', met: false, may: ['ok', 'no'], shows: ['email:send-25'], asked_by: 'bot:ops' }],
+          },
+        };
+      }
+      if (url.includes('/api/v2/oks/re1')) {
+        hits.ok += 1;
+        return {
+          requirement_id: 're1',
+          subject: mode === 'mismatch' ? 'email_send:send-other' : 'email_send:send-25',
+          shown_hash: mode === 'match25' ? 'sha-25' : mode === 'match26' ? 'sha-26' : 'sha-other',
+          standing: 'waiting',
+          task_id: 't-email',
+        };
+      }
+      if (url.includes('/api/v2/email/sends/send-other')) {
+        return makeEmail(['Other <other@acme.example>'], [], { shown_hash: 'sha-other' });
+      }
+      if (url.includes('/api/v2/email/sends/send-25')) {
+        hits.mail += 1;
+        if (mode === 'match26') {
+          return makeEmail(['Lead <lead@acme.example>', 'New <new@acme.example>'], bcc24, {
+            shown_hash: 'sha-26',
+            body: 'Updated body after edit.',
+            not_before: '2026-12-25T15:00:00Z',
+          });
+        }
+        return makeEmail(['Lead <lead@acme.example>'], bcc24, {
+          shown_hash: 'sha-25',
+          not_before: '2026-12-25T15:00:00Z',
+        });
+      }
+      return {};
+    };
+
+    // Mismatched preview disables Send, shows alert + Try again refetching both, and never approves.
+    renderInbox(<MobileInboxItem item={emailAsk} triage={triage()} />);
+    expect(await screen.findByRole('alert')).toBeTruthy();
+    const sendMismatch = screen.getByRole('button', { name: /Send to 25/i });
+    expect(sendMismatch.hasAttribute('disabled')).toBe(true);
+    fireEvent.click(sendMismatch);
+    expect(sent.some((s) => s.url.endsWith('/asks/re1/ok'))).toBe(false);
+
+    // Refreshing into matching same-version preview enables Send and preserves schedule semantics.
+    const beforeHits = { ...hits };
+    mode = 'match25';
+    fireEvent.click(screen.getByRole('button', { name: /Try again/i }));
+    await waitFor(() => {
+      expect(hits.ok).toBeGreaterThan(beforeHits.ok);
+      expect(hits.mail).toBeGreaterThan(beforeHits.mail);
+      expect(screen.getByRole('button', { name: /Send to 25/i }).hasAttribute('disabled')).toBe(false);
+    });
+    expect(screen.getByText(/Sends Dec 25/i)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /Send to 25/i }));
+    await waitFor(() => expect(sent.find((s) => s.url.endsWith('/asks/re1/ok'))?.body).toEqual({ shown_hash: 'sha-25' }));
+    cleanup();
+    sent.length = 0;
+
+    // Fresh hash arriving while open (even when item_version bumps) requires explicit review before approving.
+    let setCur!: (next: InboxItem) => void;
+    const Host = () => {
+      const [cur, set] = useState(emailAsk);
+      setCur = set;
+      return <MobileInboxItem item={cur} triage={triage()} />;
+    };
+    const { client } = renderInbox(<Host />);
+    await waitFor(() => expect(screen.getByRole('button', { name: /Send to 25/i }).hasAttribute('disabled')).toBe(false));
+
+    mode = 'match26';
+    act(() => setCur({ ...emailAsk, item_version: '11' }));
+    await act(async () => {
+      await client.invalidateQueries();
+      await queryClient.invalidateQueries();
+    });
+    expect(await screen.findByRole('heading', { name: /26 recipients/i })).toBeTruthy();
+    expect(screen.getByRole('region', { name: /Email body/i }).textContent).toContain('Updated body after edit.');
+    expect(screen.getByText(/Sends Dec 25/i)).toBeTruthy();
+    expect(screen.getByRole('button', { name: /Send to 26/i }).hasAttribute('disabled')).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: /Send to 26/i }));
+    expect(sent.some((s) => s.url.endsWith('/asks/re1/ok'))).toBe(false);
+
+    // Typing and discarding feedback never bypasses the review gate.
+    const fb = screen.getByRole('textbox', { name: /Feedback/i });
+    fireEvent.change(fb, { target: { value: 'Hold on' } });
+    fireEvent.click(screen.getByRole('button', { name: /Discard/i }));
+    expect(screen.getByRole('button', { name: /Send to 26/i }).hasAttribute('disabled')).toBe(true);
+
+    // Explicit acknowledgment enables Send for the reviewed hash.
+    fireEvent.click(screen.getByRole('button', { name: /changes reviewed/i }));
+    await waitFor(() => expect(screen.getByRole('button', { name: /Send to 26/i }).hasAttribute('disabled')).toBe(false));
+    fireEvent.click(screen.getByRole('button', { name: /Send to 26/i }));
+    await waitFor(() => expect(sent.find((s) => s.url.endsWith('/asks/re1/ok'))?.body).toEqual({ shown_hash: 'sha-26' }));
+  });
+
+  it('renders SideSegment once on ask, hold, and key items with item.side, toggles back and forth, and keeps Team replies internal', async () => {
+    const side = { thread_id: 'side-1', members: ['human:dana', 'human:ben'], unread: 1, last_line: 'Can you check?', passed: false };
+    const askWithSide = ask('r-side', 't-side', { title: 'Approve spend', line: 'Approve $500?', side });
+    const holdWithSide = ask('h-side', '', {
+      item_ref: 'hold:h-side', kind: 'hold', needs_id: undefined, task_id: undefined, requirement_id: undefined,
+      hold_id: 'h-side', title: 'Held message', line: 'Held message', side,
+    });
+    const keyReq = { id: 'req-key-side', kind: 'key', line: 'Stripe key', from_id: 'bot:ops', key: { id: 'k-side', title: 'Save Stripe key', env: 'STRIPE_KEY', label: 'Stripe' } } as NeedsYouItem;
+    const keyWithSide = ask('req-key-side', '', {
+      item_ref: 'key:req-key-side', kind: 'key', needs_id: 'req-key-side', task_id: undefined, requirement_id: undefined,
+      title: 'Save Stripe key', side,
+    });
+
+    const cases: { item: InboxItem; requests?: NeedsYouItem[]; sourceCheck: () => void }[] = [
+      { item: askWithSide, sourceCheck: () => expect(screen.getByRole('button', { name: /^Approve$/i })).toBeTruthy() },
+      { item: holdWithSide, sourceCheck: () => expect(screen.getByRole('button', { name: /Keep blocked/i })).toBeTruthy() },
+      { item: keyWithSide, requests: [keyReq], sourceCheck: () => expect(screen.getByLabelText(/^Key$/i, { selector: 'input' })).toBeTruthy() },
+    ];
+
+    for (const c of cases) {
+      sent.length = 0;
+      getResponder = (url) => {
+        if (url.includes('/api/v2/inbox/tidied')) return { at: null, items: [] };
+        if (url.includes('/api/v2/inbox')) return makeInbox([c.item]);
+        if (url.includes('/api/v2/tasks/t-side')) return { task: { id: 't-side', version: 1, status: 'open', title: 'Approve spend', to_leave: [{ requirement_id: 'r-side', met: false, may: ['ok', 'no'], line: 'Approve $500?', asked_by: 'bot:ops' }] } };
+        if (url.includes('/api/v2/oks/r-side')) return jsonResp({}, 404);
+        if (url.includes('/api/v2/rule-holds/h-side')) return { id: 'h-side', operation: 'mail', state: 'held', outcome: 'blocked', to: ['Client'], task_id: null, created_at: '2026-12-05T10:00:00Z', can_withdraw: false, text: 'Draft email', text_cut: 0, can_send: true, nonce: 'n-1', author: 'bot:ops', rules: [{ id: 'rule-1', kind: 'external', text: 'Approval required', if_broken: 'block' }] };
+        return {};
+      };
+
+      renderInbox(<InboxPage />, { requests: c.requests ?? [] });
+      await waitFor(() => {
+        expect(screen.getAllByRole('group', { name: 'Conversation view' })).toHaveLength(1);
+        c.sourceCheck();
+      });
+
+      // Switch to Team: segment switch still appears once, internal chat and Message team composer appear.
+      fireEvent.click(screen.getByRole('button', { name: /^Team/i }));
+      await waitFor(() => {
+        expect(screen.getAllByRole('group', { name: 'Conversation view' })).toHaveLength(1);
+        expect(screen.getByTestId('inbox-side-chat')).toBeTruthy();
+      });
+      const teamBox = screen.getByRole('textbox', { name: /Message team/i });
+      fireEvent.change(teamBox, { target: { value: 'Internal check only' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+      await waitFor(() => expect(sent.some((s) => s.url.endsWith('/api/v2/threads/side-1/messages'))).toBe(true));
+      expect(sent.every((s) => s.url.endsWith('/api/v2/threads/side-1/messages'))).toBe(true);
+
+      // Switch back to source and back to Team again.
+      fireEvent.click(screen.getByRole('button', { name: /^Task$/i }));
+      await waitFor(() => {
+        expect(screen.getAllByRole('group', { name: 'Conversation view' })).toHaveLength(1);
+        c.sourceCheck();
+      });
+      fireEvent.click(screen.getByRole('button', { name: /^Team/i }));
+      await waitFor(() => expect(screen.getByTestId('inbox-side-chat')).toBeTruthy());
+      cleanup();
+    }
   });
 });

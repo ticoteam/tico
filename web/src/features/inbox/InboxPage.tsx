@@ -407,7 +407,7 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
   }, [shown]);
 
   const activeSegment: 'source' | 'team' =
-    current && current.side && segmentState.ref === current.item_ref ? segmentState.value : 'source';
+    current && current.side?.thread_id && segmentState.ref === current.item_ref ? segmentState.value : 'source';
   const setSegment = (next: 'source' | 'team') => {
     if (current) setSegmentState({ ref: current.item_ref, value: next });
   };
@@ -751,8 +751,8 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
                 <MenuItem label="Delegate" icon="person" onSelect={() => setPassOpen(true)} />
                 {(current.lane !== 'tasks' || current.snoozable) && (
                   <MenuSub label="Snooze" icon="clock">
-                    {snoozeChoices().map((s, i) => (
-                      <MenuItem key={s.label} label={s.label} onSelect={() => void snooze(triage, current, snoozeChoices()[i]!.until)} />
+                    {snoozeChoices().map((s) => (
+                      <MenuItem key={s.label} label={s.label} onSelect={() => void snooze(triage, current, s.until)} />
                     ))}
                   </MenuSub>
                 )}

@@ -1,15 +1,20 @@
-"""Per-viewer opt-in Inbox ask rewrites (backend/inbox_rewrite.py) and optional Jev clarity choice.
+"""Per-viewer opt-in Inbox ask rewrites (backend/inbox_rewrite.py) and opt-in Jev clarity variant.
 
 Guards:
 - defaults off (`tico-low-1.0` on `default` pool), partial updates preserve omitted text/settings, per-viewer isolation;
-- dynamic valid `rewrite_pools` and `rewrite_models`, authorization on teammate pools, incompatible pool+model refused;
-- Jev `inbox-rank@4` optional `clarity` never triggers retries when omitted in grouped or single-item calls;
+- dynamic valid `rewrite_pools` and `rewrite_models` (with per-model `pools` compatibility), strict pool isolation
+  (Default, own personal, and owner/admin unowned company keys only; never teammates' keys even for admins), stale
+  settings and disable/reset handling;
+- `questions/inbox-rank.json` stays `@3` (exact 3-question wire/cache behavior for opted-out, persisted `@3` rows
+  preserved across opted-in pruning), opt-in dynamically adds optional `clarity` under `inbox-rank@3+clarity` without
+  cold start or retries when omitted, including `quick` and `count`;
 - opt-in with empty rules runs asynchronously without altering `ranked_by`, order, hiding, or counts;
-- real pool + model routing (Gateway `tico-low-1.0` vs personal vault API key pool), zero silent substitutions;
+- real pool + model routing (Gateway `tico-low-1.0` vs personal/company vault API key pool), zero silent substitutions;
 - structured approvals (holds, Confirm cards, bound OKs with `shows`/`ok_grants`) and mail are never rewritten;
 - secrets in source or reply abstain/discard; LLM `{"abstain": true}` discards and negative-caches;
 - pre/post-inference version, permission, and config rechecks discard stale/revoked results;
-- cache isolation across viewers and configs, in-flight deduplication, and `inbox.rewrite` rate-limit bound.
+- source reads and scheduling (including async `on_verdict` and `trigger_one`) are scoped to requested lane/page and
+  strictly bounded to `MAX_ITEMS_PER_READ`, while enabled users still receive real rewrites without delay.
 Fictional people only: ana, ben, cara. Synthetic keys only.
 """
 
@@ -41,8 +46,10 @@ class ClarityDecide(FakeDecide):
     def __init__(self):
         super().__init__()
         self.clarity_map: dict[str, tuple[str, float]] = {}
+        self.wire_calls: list[tuple[str | None, list[str]]] = []
 
     def __call__(self, state, questions, label=None):
+        self.wire_calls.append((label, sorted(questions)))
         result = super().__call__(state, questions, label)
         parts = DG.split(state, questions)
         items = [(one, mine) for _, one, mine in parts] if parts else [(state, {q: q for q in questions})]
@@ -91,11 +98,12 @@ def test_rules_rewrite_settings_defaults_partial_updates_and_dynamic_pool_permis
     put(api, "inbox/rules", {"rewrite": {"enabled": True}}, token="ben-test", expected=422)
     put(api, "inbox/rules", {}, token="ben-test", expected=422)
 
-    # Connect Gateway: tico-low-1.0 appears first in dynamic rewrite_models.
+    # Connect Gateway: tico-low-1.0 appears first in dynamic rewrite_models with compatible pool `default`.
     _connect_gateway(api, monkeypatch)
     connected = get(api, "inbox/rules", token="ben-test")
     assert connected["rewrite_models"][0]["id"] == "tico-low-1.0"
     assert "Haiku" in connected["rewrite_models"][0]["name"]
+    assert connected["rewrite_models"][0]["pools"] == ["default"]
 
     # Partial update: save rules text first, then toggle rewrite on without resending rules text.
     put(api, "inbox/rules", {"rules": "Hide newsletters."}, token="ben-test")
@@ -117,7 +125,8 @@ def test_rules_rewrite_settings_defaults_partial_updates_and_dynamic_pool_permis
     _add_api_key(api, token="ben-test")
     ben_choices = get(api, "inbox/rules", token="ben-test")
     assert {"id": BEN, "name": "Your pool"} in ben_choices["rewrite_pools"]
-    assert any(m["id"] == "claude-haiku-5-5" for m in ben_choices["rewrite_models"])
+    haiku_direct = next(m for m in ben_choices["rewrite_models"] if m["id"] == "claude-haiku-5-5")
+    assert haiku_direct["pools"] == [BEN]
 
     # Incompatible pair (Gateway model on personal API key pool) is refused.
     put(
@@ -158,24 +167,31 @@ def test_rules_rewrite_settings_defaults_partial_updates_and_dynamic_pool_permis
 
 def test_optional_clarity_never_retries_in_grouped_or_single_calls():
     qset = J.load_set("inbox-rank")
-    assert qset["version"] == 4
-    assert set(qset["questions"]["clarity"]["criteria"]) == {
+    assert qset["version"] == 3
+    assert qset["label"] == C.LABEL == "inbox-rank@3"
+    assert set(qset["questions"]) == {"priority", "needs_me", "hide"}
+
+    # Opt-in dynamically composes optional clarity onto `@3` without mutating the base set.
+    opt_questions, opt_label = C.questions_for(qset, True)
+    assert opt_label == C.CLARITY_LABEL == "inbox-rank@3+clarity"
+    assert set(opt_questions) == {"priority", "needs_me", "hide", "clarity"}
+    assert set(opt_questions["clarity"]["criteria"]) == {
         "clear",
         "buried",
         "needs context",
         "informational",
         "uncertain",
     }
-    assert qset["questions"]["clarity"]["optional"] is True
-    assert "optional" not in J.clean(qset["questions"])["clarity"]
+    assert opt_questions["clarity"]["optional"] is True
+    assert "optional" not in J.clean(opt_questions)["clarity"]
+    assert "clarity" not in qset["questions"]
 
     # Grouped call where provider omits `clarity` completely: zero retries (1 call total, not 1 + 2).
     fake = FakeDecide()
     items = [
-        ({"rules": "Hide news.", "item": {"lane": "threads", "title": f"Item {i}"}}, qset["questions"])
-        for i in range(2)
+        ({"rules": "Hide news.", "item": {"lane": "threads", "title": f"Item {i}"}}, opt_questions) for i in range(2)
     ]
-    replies, calls = DG.ask(fake, items, qset["label"])
+    replies, calls = DG.ask(fake, items, opt_label)
     assert len(calls) == 1 and len(fake.calls) == 1
     assert all(isinstance(r, dict) and "priority" in r["answers"] and "clarity" not in r["answers"] for r in replies)
 
@@ -187,7 +203,7 @@ def test_optional_clarity_never_retries_in_grouped_or_single_calls():
             "hide": {"noul": 0.1},
             "clarity": {"choice": "bogus", "confidence": 0.9},
         },
-        qset["questions"],
+        opt_questions,
     )
     assert set(checked) == {"priority", "needs_me", "hide"}
 
@@ -493,3 +509,518 @@ def test_revoked_config_discards_in_flight_rewrite_and_rules_share_one_jev_pass(
     # Re-enable: cache was NOT populated by the discarded in-flight call, and disabled read had no rewrite.
     after_off = get(api, "inbox", token="ben-test")
     assert "rewrite" not in after_off["items"][0]
+
+
+def test_s1_opted_out_keeps_v3_and_opt_in_upgrades_cached_entries_without_cold_start(api, env, monkeypatch):
+    _connect_gateway(api, monkeypatch)
+    # Both Ana (opted out) and Ben (opted out initially) have rules; a task ask stays in Hidden (never auto-cleared),
+    # so `inbox/count` and `quick=True` both observe it alongside the buried thread.
+    put(api, "inbox/rules", {"rules": "Hide newsletters."}, token="ana-test")
+    put(api, "inbox/rules", {"rules": "Hide newsletters."}, token="ben-test")
+
+    with api.app.state.store.transaction() as c:
+        for person in (ANA, BEN):
+            task = H.task_create(c, CARA, "Weekly newsletter", "Digest notes.", CARA, lint=False)
+            ver = H.task(c, task["id"])["version"]
+            H.task_ask(c, CARA, task["id"], person, "Review weekly digest?", kind="ok", seen_version=ver)
+    work_tid = members_thread(api, members=(ANA, BEN), title="Vendor terms")
+    say(api, work_tid, "@ana @ben can you sign off on clause 3?", actor=CARA)
+
+    env.hidden = {"Weekly newsletter"}
+    env.clarity_map["Vendor terms"] = ("buried", 0.92)
+
+    # 1. Opted-out reads send exact `@3` label and exact 3 questions (no clarity).
+    ana_first = get(api, "inbox", token="ana-test")
+    ben_first = get(api, "inbox", token="ben-test")
+    assert C.idle(10)
+    assert [it["title"] for it in ana_first["items"]] == ["Vendor terms"]
+    assert [it["title"] for it in ben_first["items"]] == ["Vendor terms"]
+    assert all(lbl == "inbox-rank@3" for lbl, _ in env.wire_calls)
+    assert all(not any("clarity" in q for q in qs) for _, qs in env.wire_calls)
+    assert get(api, "inbox/count", token="ben-test")["hidden"] == 1
+
+    # Simulate restart: only persisted `@3` rows in inbox_answers remain.
+    C.CACHE.clear()
+    env.wire_calls.clear()
+
+    # 2. Ben opts in; gate Jev so we verify cold-start avoidance while `@3+clarity` is still in flight.
+    put(api, "inbox/rules", {"rewrite": {"enabled": True}}, token="ben-test")
+    # Quick read before full read reuses persisted `@3` (asks nothing, newsletter task stays hidden).
+    quick_res = get(api, "inbox?quick=true", token="ben-test")
+    assert quick_res["ranked_by"] == "rules"
+    assert quick_res["counts"]["hidden"] == 1
+    assert quick_res["items"] == []
+    assert env.wire_calls == []
+
+    env.gate = threading.Event()
+    writer_calls: list[str] = []
+
+    def fake_writer(store, c, auth, who, pool, model, **kw):
+        def write(system, user):
+            writer_calls.append(json.loads(user)["title"])
+            return J.Written({"ask": "Sign off on clause 3?"}, {"input_tokens": 60, "output_tokens": 10})
+
+        write.model = model
+        return write
+
+    monkeypatch.setattr(RW, "writer_for_choice", fake_writer)
+    monkeypatch.setattr(C, "_PRUNED_AT", [0.0])  # force prune when Ben's `@3+clarity` lands
+
+    upgrading = get(api, "inbox", token="ben-test")
+    # Newsletter stays hidden immediately from persisted `@3` fallback (no cold-start flash or badge flicker!).
+    assert [it["title"] for it in upgrading["items"]] == ["Vendor terms"]
+    assert upgrading["counts"]["hidden"] == 1
+    assert upgrading["scoring"] is False
+    assert get(api, "inbox/count", token="ben-test")["hidden"] == 1
+
+    # Release the `@3+clarity` call: Ben gets clarity + rewrite in ONE combined Jev call.
+    env.gate.set()
+    assert C.idle(10)
+    assert RW.idle(10)
+    assert len(env.wire_calls) == 1
+    assert env.wire_calls[0][0] == "inbox-rank@3+clarity"
+    assert any("clarity" in q for q in env.wire_calls[0][1])
+    assert writer_calls == ["Vendor terms"]
+
+    after_opt_in = get(api, "inbox", token="ben-test")
+    assert after_opt_in["items"][0]["rewrite"] == {"ask": "Sign off on clause 3?"}
+    assert get(api, "inbox/count", token="ben-test")["hidden"] == 1
+
+    # 3. Opted-out Ana's persisted `@3` rows were NOT deleted by Ben's pruning, and Ana makes ZERO extra Jev calls!
+    with api.app.state.store.read() as c:
+        ana_labels = {r[0] for r in c.execute("SELECT label FROM inbox_answers WHERE person_id=?", (ANA,)).fetchall()}
+    assert ana_labels == {"inbox-rank@3"}
+    env.wire_calls.clear()
+    ana_after = get(api, "inbox", token="ana-test")
+    assert [it["title"] for it in ana_after["items"]] == ["Vendor terms"]
+    assert env.wire_calls == []
+
+    # 4. Missing optional clarity on `@3+clarity` does not re-ask on subsequent reads.
+    env.clarity_map.clear()
+    missing_tid = members_thread(api, members=(ANA, BEN), title="No clarity returned")
+    say(api, missing_tid, "@ben quick ping", actor=CARA)
+    get(api, "inbox", token="ben-test")
+    assert C.idle(10)
+    assert len(env.wire_calls) == 1
+    get(api, "inbox", token="ben-test")
+    assert C.idle(10)
+    assert len(env.wire_calls) == 1
+
+    # 5. Opting back out keeps cached verdicts (no cold start) and uses exact `@3` for new items.
+    put(api, "inbox/rules", {"rewrite": {"enabled": False}}, token="ben-test")
+    env.wire_calls.clear()
+    off_again = get(api, "inbox", token="ben-test")
+    assert off_again["counts"]["hidden"] == 1
+    assert env.wire_calls == []
+    fresh_tid = members_thread(api, members=(ANA, BEN), title="After opt out")
+    say(api, fresh_tid, "@ben fresh note", actor=CARA)
+    get(api, "inbox", token="ben-test")
+    assert C.idle(10)
+    assert len(env.wire_calls) == 1
+    assert env.wire_calls[0][0] == "inbox-rank@3"
+    assert not any("clarity" in q for q in env.wire_calls[0][1])
+
+
+def test_s2_pool_isolation_for_admins_company_keys_compatibility_and_stale_settings(api, monkeypatch):
+    _connect_gateway(api, monkeypatch)
+    # Ben (non-owner) adds his own personal Anthropic key; owner Ana adds an unowned company OpenAI key.
+    _add_api_key(api, token="ben-test", kind="anthropic_key", secret=SYNTHETIC_ANTHROPIC_KEY, name="Ben personal")
+    # Seed an unowned company OpenAI key directly (owner_id = "").
+    company_sub = post(
+        api,
+        "model-subscriptions",
+        {"name": "Company OpenAI", "kind": "openai_key", "secret": "sk-proj-synthetic-company-key-000000000000"},
+        token="ana-test",
+    )
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE model_subscriptions SET owner_id='' WHERE id=?", (company_sub["id"],))
+    # Also add Ana's own personal Anthropic key so Ana has Default + Your pool + Company API keys.
+    _add_api_key(api, token="ana-test", kind="anthropic_key", secret=SYNTHETIC_ANTHROPIC_KEY, name="Ana personal")
+
+    # 1. Owner/admin Ana sees Default, Your pool (human:ana), and Company API keys — NEVER Ben's personal pool!
+    ana_rules = get(api, "inbox/rules", token="ana-test")
+    ana_pool_ids = [p["id"] for p in ana_rules["rewrite_pools"]]
+    assert ana_pool_ids == ["default", ANA, "company"]
+    assert BEN not in ana_pool_ids
+
+    # Model compatibility lists exact valid pools per model.
+    models_by_id = {m["id"]: m for m in ana_rules["rewrite_models"]}
+    assert models_by_id["tico-low-1.0"]["pools"] == ["default"]
+    assert models_by_id["claude-haiku-5-5"]["pools"] == [ANA]
+    openai_model = next(m for m in ana_rules["rewrite_models"] if m["pools"] == ["company"])
+    assert openai_model["id"]
+
+    # Owner/admin Ana CANNOT select Ben's personal pool (403) and CANNOT route through it directly.
+    put(
+        api,
+        "inbox/rules",
+        {"rewrite": {"enabled": True, "pool": BEN, "model": "claude-haiku-5-5"}},
+        token="ana-test",
+        expected=403,
+    )
+    with api.app.state.store.read() as c:
+        ana_who = api.app.state.auth.identity_for_actor(c, ANA)
+        assert (
+            RW.writer_for_choice(
+                api.app.state.store, c, api.app.state.auth, ana_who, BEN, "claude-haiku-5-5", vault=api.app.state.vault
+            )
+            is None
+        )
+        # Owner/admin Ana CAN select and route through the unowned company key pool.
+        assert (
+            RW.writer_for_choice(
+                api.app.state.store,
+                c,
+                api.app.state.auth,
+                ana_who,
+                "company",
+                openai_model["id"],
+                vault=api.app.state.vault,
+            )
+            is not None
+        )
+    on_company = put(
+        api,
+        "inbox/rules",
+        {"rewrite": {"enabled": True, "pool": "company", "model": openai_model["id"]}},
+        token="ana-test",
+    )
+    assert on_company["rewrite"] == {"enabled": True, "model": openai_model["id"], "pool": "company"}
+
+    # 2. Non-admin Cara sees only Default (neither Ben's pool nor company keys) and is refused (403) on company pool.
+    cara_rules = get(api, "inbox/rules", token="cara-test")
+    assert [p["id"] for p in cara_rules["rewrite_pools"]] == ["default"]
+    put(
+        api,
+        "inbox/rules",
+        {"rewrite": {"enabled": True, "pool": "company", "model": openai_model["id"]}},
+        token="cara-test",
+        expected=403,
+    )
+    with api.app.state.store.read() as c:
+        cara_who = api.app.state.auth.identity_for_actor(c, CARA)
+        assert (
+            RW.writer_for_choice(
+                api.app.state.store,
+                c,
+                api.app.state.auth,
+                cara_who,
+                "company",
+                openai_model["id"],
+                vault=api.app.state.vault,
+            )
+            is None
+        )
+
+    # 3. Stale saved settings (e.g. legacy teammate pool persisted in preferences): read succeeds, rules-only edit
+    # succeeds, enabling fails with 403, disabling succeeds, and resetting to default succeeds even without Gateway.
+    with api.app.state.store.transaction() as c:
+        c.execute(
+            "INSERT INTO preferences(actor,key,value,updated_at) VALUES(?,?,?,?) "
+            "ON CONFLICT(actor,key) DO UPDATE SET value=excluded.value",
+            (
+                CARA,
+                "inbox.rules",
+                json.dumps(
+                    {
+                        "text": "Hide promos.",
+                        "previous": None,
+                        "rewrite": {"enabled": True, "model": "claude-haiku-5-5", "pool": BEN},
+                    }
+                ),
+                H.now(),
+            ),
+        )
+    stale = get(api, "inbox/rules", token="cara-test")
+    assert stale["rewrite"] == {"enabled": True, "model": "claude-haiku-5-5", "pool": BEN}
+    put(api, "inbox/rules", {"rules": "Hide promos and spam."}, token="cara-test")
+    put(api, "inbox/rules", {"rewrite": {"enabled": True}}, token="cara-test", expected=403)
+    disabled = put(api, "inbox/rules", {"rewrite": {"enabled": False}}, token="cara-test")
+    assert disabled["rewrite"] == {"enabled": False, "model": "claude-haiku-5-5", "pool": BEN}
+    monkeypatch.setattr(api.app.state.store.settings, "gateway_key", "")
+    reset = put(
+        api,
+        "inbox/rules",
+        {"rewrite": {"enabled": False, "pool": "default", "model": "tico-low-1.0"}},
+        token="cara-test",
+    )
+    assert reset["rewrite"] == {"enabled": False, "model": "tico-low-1.0", "pool": "default"}
+
+
+def test_s3_s4_bounded_source_reads_and_async_trigger_one_scoped_to_page(api, env, monkeypatch):
+    _connect_gateway(api, monkeypatch)
+    put(api, "inbox/rules", {"rules": "Hide spam.", "rewrite": {"enabled": True}}, token="ben-test")
+
+    # Seed 25 unclear threads (more than MAX_ITEMS_PER_READ=20).
+    tids: list[str] = []
+    for i in range(25):
+        title = f"Unclear thread {i:02d}"
+        tid = members_thread(api, members=(ANA, BEN), title=title)
+        say(api, tid, f"@ben long background notes for item {i} — can you confirm the budget?", actor=ANA)
+        env.clarity_map[title] = ("buried", 0.9)
+        tids.append(tid)
+
+    source_reads: list[str] = []
+    real_read_source = RW.read_source
+
+    def counting_read_source(c, auth, who, cand):
+        source_reads.append(cand.item_ref)
+        return real_read_source(c, auth, who, cand)
+
+    monkeypatch.setattr(RW, "read_source", counting_read_source)
+
+    writer_calls: list[str] = []
+
+    def fake_writer(store, c, auth, who, pool, model, **kw):
+        def write(system, user):
+            title = json.loads(user)["title"]
+            writer_calls.append(title)
+            return J.Written({"ask": f"Confirm budget for {title}?"}, {"input_tokens": 50, "output_tokens": 10})
+
+        write.model = model
+        return write
+
+    monkeypatch.setattr(RW, "writer_for_choice", fake_writer)
+
+    # 1. Reading hidden section or mail lane performs ZERO rewrite source reads and ZERO LLM calls.
+    get(api, "inbox?section=hidden", token="ben-test")
+    assert C.idle(10) and RW.idle(10)
+    assert source_reads == []
+    assert writer_calls == []
+
+    # 2. Reading main page with limit=4 scopes source reads and rewrites strictly to the 4 returned items.
+    small = get(api, "inbox?section=main&limit=4", token="ben-test")
+    assert C.idle(10) and RW.idle(10)
+    shown_refs = {it["item_ref"] for it in small["items"]}
+    assert len(shown_refs) == 4
+    assert set(source_reads) <= shown_refs
+    assert len(writer_calls) == 4
+    # Next read attaches those 4 real rewrites immediately without extra LLM calls.
+    small_again = get(api, "inbox?section=main&limit=4", token="ben-test")
+    assert sum(1 for it in small_again["items"] if "rewrite" in it) == 4
+    assert len(writer_calls) == 4
+
+    # 3. Fresh read with limit=30 (all 25 unclear items visible) and async on_verdict + trigger_one:
+    # total scheduled jobs and initial source reads stay bounded at <= MAX_ITEMS_PER_READ (20).
+    C.CACHE.clear()
+    RW.CACHE.clear()
+    source_reads.clear()
+    writer_calls.clear()
+    env.gate = threading.Event()
+    get(api, "inbox?section=main&limit=30", token="ben-test")
+    env.gate.set()
+    assert C.idle(10) and RW.idle(10)
+    assert len(writer_calls) <= RW.MAX_ITEMS_PER_READ
+    assert len(writer_calls) == RW.MAX_ITEMS_PER_READ
+
+    # 4. Direct trigger_one spam (> MAX_ITEMS_PER_READ without a ReadBudget) is still bounded by per-person cap.
+    RW.CACHE.clear()
+    source_reads.clear()
+    block = threading.Event()
+
+    def slow_writer(store, c, auth, who, pool, model, **kw):
+        def write(system, user):
+            assert block.wait(5)
+            return J.Written({"ask": "Ok?"}, {"input_tokens": 40, "output_tokens": 5})
+
+        write.model = model
+        return write
+
+    monkeypatch.setattr(RW, "writer_for_choice", slow_writer)
+    with api.app.state.store.read() as c:
+        ben_who = api.app.state.auth.identity_for_actor(c, BEN)
+        cands = [
+            RW.Candidate(
+                item_ref=f"thread:{tid}",
+                lane="threads",
+                item_version=str(
+                    c.execute("SELECT MAX(seq) FROM messages WHERE conversation_id=?", (tid,)).fetchone()[0]
+                ),
+                title=f"Unclear thread {i:02d}",
+            )
+            for i, tid in enumerate(tids)
+        ]
+    try:
+        for cand in cands:
+            RW.trigger_one(
+                api.app.state.store,
+                api.app.state.auth,
+                ben_who,
+                BEN,
+                {"enabled": True, "model": "tico-low-1.0", "pool": "default"},
+                cand,
+                "buried",
+                vault=api.app.state.vault,
+            )
+        assert len(set(source_reads)) == RW.MAX_ITEMS_PER_READ
+        assert RW._pending_for(BEN) == RW.MAX_ITEMS_PER_READ
+    finally:
+        block.set()
+        assert RW.idle(10)
+
+
+def test_thread_source_fail_closed_focus_and_live_role_recheck(api, monkeypatch):
+    from backend import access, inbox_threads, threads
+    from backend.auth import Identity
+
+    store = api.app.state.store
+    auth = api.app.state.auth
+
+    # 1. Thread source privacy & focus guarantees (for non-admin Cara).
+    root = members_thread(api, members=(ANA, CARA), title="Vendor thread")
+    start = say(api, root, "Root context message.", actor=ANA)
+    with store.transaction() as c:
+        sub = threads.sub_thread(c, ANA, start["id"])["id"]
+    other_root = members_thread(api, members=(ANA, CARA), title="Unrelated thread")
+    other_msg = say(api, other_root, "Secret from another conversation.", actor=ANA)
+    sub_ask = say(api, sub, "@cara please confirm the SLA cap?", actor=ANA)
+
+    # Make the sub-thread unreadable to Cara (attached to Ana's private task) while root remains readable.
+    with store.transaction() as c:
+        priv_task = H.task_create(c, ANA, "Private", "Ana only", ANA, private=True, lint=False)
+        c.execute("UPDATE conversations SET task_id=? WHERE id=?", (priv_task["id"], sub))
+    with store.read() as c:
+        cara_who = auth.identity_for_actor(c, CARA)
+        ver = inbox_threads.readable_version(c, auth, cara_who, root)
+        assert ver is not None
+        # Unreadable reply_thread_id fails closed (never falls back to root).
+        cand_unreadable_sub = RW.Candidate(
+            item_ref=f"thread:{root}",
+            lane="threads",
+            item_version=str(ver),
+            title="Vendor thread",
+            focus_message_id=sub_ask["id"],
+            reply_thread_id=sub,
+        )
+        assert RW.read_source(c, auth, cara_who, cand_unreadable_sub) is None
+        # focus_message_id from another conversation is rejected.
+        cand_cross_conv = RW.Candidate(
+            item_ref=f"thread:{root}",
+            lane="threads",
+            item_version=str(ver),
+            title="Vendor thread",
+            focus_message_id=other_msg["id"],
+        )
+        assert RW.read_source(c, auth, cara_who, cand_cross_conv) is None
+
+    # Older focus @mention is preserved even past last 4 messages and MAX_SOURCE_CHARS budget.
+    focus_root = members_thread(api, members=(ANA, CARA), title="Long thread")
+    old_ask = say(api, focus_root, "@cara can we freeze the Q3 rate card?", actor=ANA)
+    for i in range(5):
+        say(api, focus_root, f"Chatter {i}: " + ("details " * 60), actor=ANA)
+    with store.read() as c:
+        cara_who = auth.identity_for_actor(c, CARA)
+        ver = inbox_threads.readable_version(c, auth, cara_who, focus_root)
+        assert ver is not None
+        cand_old_focus = RW.Candidate(
+            item_ref=f"thread:{focus_root}",
+            lane="threads",
+            item_version=str(ver),
+            title="Long thread",
+            focus_message_id=old_ask["id"],
+        )
+        extracted = RW.read_source(c, auth, cara_who, cand_old_focus)
+        assert extracted is not None
+        texts = [m["text"] for m in extracted[0]["messages"]]
+        assert any("freeze the Q3 rate card?" in t for t in texts)
+        assert len(texts) <= RW.MAX_MESSAGES
+        assert sum(len(t) for t in texts) <= RW.MAX_SOURCE_CHARS
+
+    # Focus at the end of 4 max-length messages is also preserved under MAX_SOURCE_CHARS.
+    end_ask = say(api, focus_root, "@cara final sign-off on Q3?", actor=ANA)
+    with store.read() as c:
+        cara_who = auth.identity_for_actor(c, CARA)
+        ver = inbox_threads.readable_version(c, auth, cara_who, focus_root)
+        assert ver is not None
+        cand_end_focus = RW.Candidate(
+            item_ref=f"thread:{focus_root}",
+            lane="threads",
+            item_version=str(ver),
+            title="Long thread",
+            focus_message_id=end_ask["id"],
+        )
+        extracted_end = RW.read_source(c, auth, cara_who, cand_end_focus)
+        assert extracted_end is not None
+        assert any("final sign-off on Q3?" in m["text"] for m in extracted_end[0]["messages"])
+
+    # If focus becomes unreadable (restricted to Ana's private task), read_source skips (returns None).
+    with store.transaction() as c:
+        c.execute(
+            "UPDATE messages SET restricted=1, refs=? WHERE id=?",
+            (json.dumps({"task": priv_task["id"]}), end_ask["id"]),
+        )
+    with store.read() as c:
+        cara_who = auth.identity_for_actor(c, CARA)
+        ver = inbox_threads.readable_version(c, auth, cara_who, focus_root)
+        assert ver is not None
+        cand_restricted = RW.Candidate(
+            item_ref=f"thread:{focus_root}",
+            lane="threads",
+            item_version=str(ver),
+            title="Long thread",
+            focus_message_id=end_ask["id"],
+        )
+        assert RW.read_source(c, auth, cara_who, cand_restricted) is None
+
+    # 2. Stale queued `who` actor (owner demoted after job queued) must not access company provider keys.
+    created_sub = _add_api_key(api, token="ana-test", name="Company Key")
+    with store.transaction() as c:
+        c.execute("UPDATE model_subscriptions SET owner_id='' WHERE id=?", (created_sub["id"],))
+    put(
+        api,
+        "inbox/rules",
+        {"rewrite": {"enabled": True, "pool": "company", "model": "claude-haiku-5-5"}},
+        token="ana-test",
+    )
+    ana_tid = members_thread(api, members=(ANA, BEN), title="Company key check")
+    say(api, ana_tid, "@ana please approve the Q4 budget?", actor=BEN)
+    with store.read() as c:
+        stale_ana_who = Identity(ANA, "owner", "ana@acme.example")
+        ver = inbox_threads.readable_version(c, auth, stale_ana_who, ana_tid)
+        assert ver is not None
+        cand_ana = RW.Candidate(
+            item_ref=f"thread:{ana_tid}",
+            lane="threads",
+            item_version=str(ver),
+            title="Company key check",
+        )
+        extracted_ana = RW.read_source(c, auth, stale_ana_who, cand_ana)
+        assert extracted_ana is not None
+        cfg = {"enabled": True, "pool": "company", "model": "claude-haiku-5-5"}
+        key = RW.key_of(
+            RW._workspace_id(store, c),
+            ANA,
+            cand_ana.item_ref,
+            cand_ana.item_version,
+            extracted_ana[1],
+            cfg["model"],
+            RW.config_digest(cfg),
+        )
+    llm_calls = 0
+
+    def spy_llm_writer(provider, api_key, model, timeout=None, opener=None):
+        nonlocal llm_calls
+        llm_calls += 1
+        return lambda s, u: J.Written({"ask": "Approve Q4 budget?"}, {})
+
+    monkeypatch.setattr(J, "llm_writer", spy_llm_writer)
+    with store.read() as c:
+        w = RW.writer_for_choice(
+            store, c, auth, stale_ana_who, "company", "claude-haiku-5-5", vault=api.app.state.vault
+        )
+        assert w is not None
+    assert llm_calls == 1
+    llm_calls = 0
+    # Transfer ownership away from Ana (and she is not in bot_admins) before the queued job executes.
+    with store.transaction() as c:
+        c.execute("DELETE FROM registry_metadata WHERE key=?", (access.OWNER,))
+        c.execute(
+            "INSERT INTO registry_metadata VALUES(?, ?)",
+            (access.OWNER, json.dumps({"email": "ben@acme.example", "revision": 2, "source": "owner"})),
+        )
+    _, started = RW.CACHE.lookup(key, ask=True)
+    assert started is True
+    RW._job(store, auth, stale_ana_who, ANA, cfg, cand_ana, key, vault=api.app.state.vault)()
+    assert llm_calls == 0
+    assert RW.CACHE.get(key) is None
+    RW.CACHE.clear()
