@@ -51,16 +51,15 @@ export function ThreadCallHead({ thread, members, canPost }: ThreadCallHeadProps
 }
 
 /**
- * The Assistant's call control in its sheet's head, only where Tico Meet is set up: one press starts a voice call with
- * it in the person's Assistant chat, busy until it starts. While the chat has a live call, Join (or "In call") when it
- * is a Tico Meet call one can join, and nothing for a Google Meet or one still ending: a start would be refused there.
+ * Keep Join for a meeting already in progress. Otherwise prefer live voice, falling back to Tico Meet
+ * when the server or client does not support live voice.
  */
-export function AssistantCall({ thread, bot }: { thread: string; bot: string }) {
+export function AssistantCall({ thread, bot, voice }: { thread: string; bot: string; voice?: ReactNode }) {
   const meet = useTicoMeet();
   const { data: live } = useQuery({ ...threadLiveQuery(thread), enabled: meet.available });
-  if (!meet.available || !live) return null;
-  const on = live.calls[0];
+  const on = meet.available && live?.calls[0];
   if (on) return on.provider === 'tico' && on.state === 'live' ? <JoinHere id={on.id} /> : null;
+  if (voice || !meet.available || !live) return voice ?? null;
   return <IconButton icon="call" label="Call" onClick={() => press('calls.startIn', { thread, agents: [`bot:${bot}`] })} />;
 }
 

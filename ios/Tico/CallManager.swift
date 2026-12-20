@@ -116,6 +116,9 @@ final class CallManager: NSObject {
         }
     }
 
+    /// Includes a join waiting on permission and the native call winding down.
+    var microphoneBusy: Bool { tickets.current != nil || machine.isLive }
+
     var ownerCompanyId: String? { machine.isLive ? machine.companyId : nil }
 
     // MARK: Launch

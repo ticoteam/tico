@@ -452,8 +452,12 @@ final class CompanySession: NSObject, WKNavigationDelegate, WKUIDelegate, WKDown
                  type: WKMediaCaptureType, decisionHandler: @escaping @MainActor @Sendable (WKPermissionDecision) -> Void)
     {
         let requesting = WebURL("\(origin.protocol)://\(origin.host)\(origin.port == 0 ? "" : ":\(origin.port)")")?.origin
+        let app = AppModel.shared
+        let active = webView === self.webView && app.pool.activeWebView === webView && isShowingAppPage
+            && (!capabilities.bridge || (bridgeReady && !bridgeRevoked))
         let allowed = Navigation.mediaCaptureAllowed(requestingOrigin: requesting, isMainFrame: frame.isMainFrame,
-                                                     companyOrigin: self.origin, nativeCalls: capabilities.bridge)
+                                                     companyOrigin: self.origin, nativeCalls: capabilities.bridge,
+                                                     microphoneOnly: type == .microphone, activePage: active, callBusy: app.calls.microphoneBusy)
         decisionHandler(allowed ? .prompt : .deny)
     }
 

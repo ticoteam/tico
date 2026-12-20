@@ -305,6 +305,18 @@ describe("Tico's head", () => {
     const strip = await stripOf(page);
     expect(call.closest('.tico-head')).toBe(strip.closest('.tico-head'));
     expect(strip.compareDocumentPosition(call) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+    // The older iPhone bridge exposes WebRTC but denies capture. Only the newer bridge can prefer Live.
+    vi.stubGlobal('RTCPeerConnection', class {});
+    vi.stubGlobal('navigator', { mediaDevices: { getUserMedia: vi.fn() } });
+    vi.stubGlobal('tico', { platform: 'ios', calls: {} });
+    const power = { available: true, bot: 'assistant', can_turn_on: false, state: 'active', live_voice: true };
+    await act(async () => { shown.setQueryData(ticoPowerQuery.queryKey, power); });
+    expect(screen.getAllByRole('button', { name: /^(Call|Live)$/ })).toEqual([call]);
+    vi.stubGlobal('tico', { platform: 'ios', calls: { liveMicrophone: true } });
+    await act(async () => { shown.setQueryData(ticoPowerQuery.queryKey, { ...power, personal_tainted: false }); });
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Call' })).not.toBe(call));
+    expect(screen.queryByRole('button', { name: 'Live' })).toBeNull();
   });
 
   it('fits its marks to a narrow head, the rest in +N, at most five however wide', () => {

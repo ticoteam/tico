@@ -173,6 +173,7 @@ private let bridgeScript = #"""
     signingOut: () => call('signingOut').then(none),
     setFilesOrigin: (origin) => send('setFilesOrigin', origin),
     calls: {
+      liveMicrophone: true,
       join: (a) => call('calls.join', a).then(none),
       leave: () => call('calls.leave').then(none),
       setMuted: (on) => call('calls.setMuted', on).then(none),
