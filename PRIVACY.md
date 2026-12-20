@@ -234,14 +234,14 @@ The chat beside the plan on [tico.dev](https://tico.dev/) answers you and sketch
   rule. Deleting your account doesn't remove it; email us and we will.
 - **Off switch.** `HQ_ONBOARDING_DRAFTS=off` keeps no chat here either.
 - **Notification.** Only if the Tico team sets it, HQ tells the team's own webhook that a chat started or that you wrote
-  after they did: the visit's ID and which of the two, never what anyone wrote.
+  after they wrote in it or paused it: the visit's ID and which of the two, never what anyone wrote.
 
 Please don't paste keys or passwords. Many are removed before anything is kept, but not all.
 
 ## Guided setup on tico.dev/guided
 
-[tico.dev/guided](https://tico.dev/guided) walks you through a plan in your browser and keeps it there (cleared a day
-after you sign up). It calls `GET /v1/onboarding/health`, `POST /v1/onboarding/site` (your website address, read to
+[tico.dev/guided](https://tico.dev/guided) walks you through a plan in your browser and keeps it there (cleared when you
+come back a day or more after signing up). It calls `GET /v1/onboarding/health`, `POST /v1/onboarding/site` (your website address, read to
 suggest a name and description; the pages are not kept) and `POST /v1/onboarding/align` (the visit's ID, the step, your
 plan and your message, sent through OpenRouter to a model as above). HQ keeps none of what you write, only the counts
 described under the setup page, which hold no message text.
