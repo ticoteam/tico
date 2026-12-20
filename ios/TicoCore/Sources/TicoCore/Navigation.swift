@@ -149,8 +149,8 @@ public enum Navigation {
 
     /// WebKit still prompts. A bridged page may ask for Live audio only, never camera or combined capture.
     public static func mediaCaptureAllowed(requestingOrigin: String?, isMainFrame: Bool, companyOrigin: String,
-                                           nativeCalls: Bool, microphoneOnly: Bool, activePage: Bool, callBusy: Bool) -> Bool {
-        activePage && !callBusy && isMainFrame && requestingOrigin == companyOrigin && (!nativeCalls || microphoneOnly)
+                                           nativeCalls: Bool, liveAudio: Bool, activePage: Bool, callBusy: Bool) -> Bool {
+        activePage && !callBusy && isMainFrame && requestingOrigin == companyOrigin && (!nativeCalls || liveAudio)
     }
 }
 

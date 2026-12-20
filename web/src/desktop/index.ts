@@ -42,7 +42,7 @@ export type NativeCallPatch = NativeCallState & {
     screen and still tells the server it joined and left. */
 export interface TicoNativeCalls {
   /** Older iPhone apps deny all web microphone requests, even after iOS grants the app permission. */
-  readonly liveMicrophone?: boolean;
+  liveMicrophone?(on: boolean): Promise<boolean>;
   /** `me` is the signed-in actor the call is for, `attempt` the page's number for this join (it only grows): native
       code keeps both and returns them from current() and on every patch. Rejects with an Error whose message is
       'mic-refused' or 'no-mic' when the microphone cannot be had. */

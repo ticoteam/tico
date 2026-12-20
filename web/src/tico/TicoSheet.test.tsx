@@ -313,7 +313,7 @@ describe("Tico's head", () => {
     const power = { available: true, bot: 'assistant', can_turn_on: false, state: 'active', live_voice: true };
     await act(async () => { shown.setQueryData(ticoPowerQuery.queryKey, power); });
     expect(screen.getAllByRole('button', { name: /^(Call|Live)$/ })).toEqual([call]);
-    vi.stubGlobal('tico', { platform: 'ios', calls: { liveMicrophone: true } });
+    vi.stubGlobal('tico', { platform: 'ios', calls: { liveMicrophone: async () => true } });
     await act(async () => { shown.setQueryData(ticoPowerQuery.queryKey, { ...power, personal_tainted: false }); });
     await waitFor(() => expect(screen.getByRole('button', { name: 'Call' })).not.toBe(call));
     expect(screen.queryByRole('button', { name: 'Live' })).toBeNull();

@@ -167,7 +167,7 @@ final class NavigationTests: XCTestCase {
         func mayAsk(_ origin: String? = "https://acme.tico.team", main: Bool = true, active: Bool = true,
                     busy: Bool = false, microphone: Bool = true, bridge: Bool = true) -> Bool {
             Navigation.mediaCaptureAllowed(requestingOrigin: origin, isMainFrame: main, companyOrigin: ctx.origin,
-                                           nativeCalls: bridge, microphoneOnly: microphone, activePage: active, callBusy: busy)
+                                           nativeCalls: bridge, liveAudio: microphone, activePage: active, callBusy: busy)
         }
         XCTAssertTrue(mayAsk())
         XCTAssertFalse(mayAsk(nil))

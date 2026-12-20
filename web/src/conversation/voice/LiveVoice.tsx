@@ -32,7 +32,7 @@ function publish(next: State | null) {
 
 export function canUseLive() {
   const calls = nativeCalls();
-  return (!calls || calls.liveMicrophone === true) && typeof RTCPeerConnection !== 'undefined' && !!navigator.mediaDevices?.getUserMedia;
+  return (!calls || typeof calls.liveMicrophone === 'function') && typeof RTCPeerConnection !== 'undefined' && !!navigator.mediaDevices?.getUserMedia;
 }
 
 function microphoneProblem(error: unknown) {
@@ -84,11 +84,17 @@ async function start(to: Destination) {
   try {
     // The iPhone app keeps inactive companies loaded. Their microphones must not stay live.
     const shell = desktop();
-    if (shell?.calls) {
+    const capture = shell?.calls?.liveMicrophone;
+    if (shell && capture) {
       const offCompany = shell.companies.onChange((companies) => {
         if (!companies.some((c) => c.self && c.active && !c.signedOut)) end();
       });
-      signal.addEventListener('abort', offCompany, { once: true });
+      signal.addEventListener('abort', () => {
+        offCompany();
+        void capture(false).catch(() => {});
+      }, { once: true });
+      if (!(await capture(true))) return end('End the other call and try again.');
+      if (signal.aborted) return;
     }
     mic = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
     if (signal.aborted) {
@@ -138,7 +144,7 @@ export function LiveBar({ busy }: { busy: boolean }) {
   }, [busy, live?.stop]);
   if (!live || busy) return null;
   return (
-    <section className="voice-line" aria-label="Live mode">
+    <section className="call-top voice-line" aria-label="Live mode">
       <div className="voice-copy">
         <b>
           {live.to.title} · {live.muted ? 'Muted' : live.status}

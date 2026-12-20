@@ -32,9 +32,10 @@ it('drops the pending microphone request on an iPhone company switch, even if pe
   const off = vi.fn();
   const stop = vi.fn();
   const fetcher = vi.fn();
+  const capture = vi.fn(async (_on: boolean) => true);
   vi.stubGlobal('tico', {
     platform: 'ios',
-    calls: { liveMicrophone: true },
+    calls: { liveMicrophone: capture },
     companies: { onChange: (cb: (companies: unknown[]) => void) => {
       switchAway = () => cb([{ self: true, active: false }, { self: false, active: true }]);
       return off;
@@ -45,7 +46,9 @@ it('drops the pending microphone request on an iPhone company switch, even if pe
   vi.stubGlobal('navigator', { mediaDevices: { getUserMedia: () => new Promise(resolve => { grant = resolve; }) } });
   renderLine();
   fireEvent.click(screen.getByRole('button', { name: 'Call' }));
+  await waitFor(() => expect(grant).toBeDefined());
   act(() => switchAway());
+  expect(capture.mock.calls).toEqual([[true], [false]]);
   await act(async () => grant({ getTracks: () => [{ stop }] }));
   expect(off).toHaveBeenCalledOnce();
   expect(stop).toHaveBeenCalledOnce();

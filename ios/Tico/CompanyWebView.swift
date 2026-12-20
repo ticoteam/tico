@@ -28,6 +28,8 @@ final class CompanySession: NSObject, WKNavigationDelegate, WKUIDelegate, WKDown
     private(set) var failure: String?
     /// WebContent process terminated while backgrounded: reload cleanly on foreground without burning CrashLoop.
     private(set) var needsReloadOnForeground = false
+    private var liveMicrophone = false
+    private var captureObservation: NSKeyValueObservation?
     private var themeObservation: NSKeyValueObservation?
     private var bridge: Bridge?
     private var keyboard: KeyboardControls?
@@ -86,6 +88,13 @@ final class CompanySession: NSObject, WKNavigationDelegate, WKUIDelegate, WKDown
                 self.themeChanged(view.themeColor)
             }
         }
+        // A permission sheet can outlive a switch or hang-up. Stop even a late grant in the warm view.
+        captureObservation = view.observe(\.microphoneCaptureState, options: [.new]) { [weak self] view, _ in
+            MainActor.assumeIsolated {
+                guard let self, view === self.webView, view.microphoneCaptureState != .none else { return }
+                if !self.canCapture || (self.capabilities.bridge && !self.liveMicrophone) { self.stopCapture() }
+            }
+        }
         webView = view
         let start = url ?? company.lastUrl.flatMap { Address.isAppURL($0, origin: origin) ? $0 : nil } ?? Address.appURL(origin)
         open(start)
@@ -118,6 +127,8 @@ final class CompanySession: NSObject, WKNavigationDelegate, WKUIDelegate, WKDown
 
     /// Unloads the page. Native calls go on; the page adopts the call again when it loads (`calls.current()`).
     func unload() {
+        stopCapture()
+        captureObservation = nil
         failSignInLoad()
         themeObservation = nil
         webView?.stopLoading()
@@ -153,6 +164,7 @@ final class CompanySession: NSObject, WKNavigationDelegate, WKUIDelegate, WKDown
     /// that loads next gets no `window.tico`. The page itself stays until it is made again.
     func revokeBridge() {
         guard !bridgeRevoked else { return }
+        stopCapture()
         bridgeRevoked = true
         bridgeReady = false
         docGen += 1
@@ -167,6 +179,7 @@ final class CompanySession: NSObject, WKNavigationDelegate, WKUIDelegate, WKDown
 
     /// The bridge's hello: a new document starts, and everything addressed to an older one is stale.
     func newDocument() -> Int {
+        stopCapture()
         docGen += 1
         bridgeReady = true
         AppModel.shared.pageAttached(self)
@@ -275,6 +288,7 @@ final class CompanySession: NSObject, WKNavigationDelegate, WKUIDelegate, WKDown
         if let url = webView.url?.absoluteString {
             if Navigation.signInOver(url, origin: origin) { signingIn = false }
             if !Address.isAppURL(url, origin: origin) {
+                stopCapture()
                 bridgeReady = false
                 keyboard?.restoreBar()
                 AppModel.shared.pool.noteChange()
@@ -448,16 +462,37 @@ final class CompanySession: NSObject, WKNavigationDelegate, WKUIDelegate, WKDown
         return nil
     }
 
+    private var activePage: Bool {
+        guard let webView else { return false }
+        return AppModel.shared.pool.activeWebView === webView && isShowingAppPage
+            && (!capabilities.bridge || (bridgeReady && !bridgeRevoked))
+    }
+
+    private var canCapture: Bool { activePage && !AppModel.shared.calls.microphoneBusy }
+
+    /// Only a page with the Live controls can opt in. WebKit still prompts for permission.
+    func beginLiveMicrophone() -> Bool {
+        guard canCapture else { return false }
+        liveMicrophone = true
+        return true
+    }
+
+    func stopCapture() {
+        liveMicrophone = false
+        if let webView, webView.microphoneCaptureState != .none {
+            webView.setMicrophoneCaptureState(.none, completionHandler: nil)
+        }
+    }
+
     func webView(_ webView: WKWebView, requestMediaCapturePermissionFor origin: WKSecurityOrigin, initiatedByFrame frame: WKFrameInfo,
                  type: WKMediaCaptureType, decisionHandler: @escaping @MainActor @Sendable (WKPermissionDecision) -> Void)
     {
         let requesting = WebURL("\(origin.protocol)://\(origin.host)\(origin.port == 0 ? "" : ":\(origin.port)")")?.origin
-        let app = AppModel.shared
-        let active = webView === self.webView && app.pool.activeWebView === webView && isShowingAppPage
-            && (!capabilities.bridge || (bridgeReady && !bridgeRevoked))
         let allowed = Navigation.mediaCaptureAllowed(requestingOrigin: requesting, isMainFrame: frame.isMainFrame,
                                                      companyOrigin: self.origin, nativeCalls: capabilities.bridge,
-                                                     microphoneOnly: type == .microphone, activePage: active, callBusy: app.calls.microphoneBusy)
+                                                     liveAudio: liveMicrophone && type == .microphone,
+                                                     activePage: webView === self.webView && activePage,
+                                                     callBusy: AppModel.shared.calls.microphoneBusy)
         decisionHandler(allowed ? .prompt : .deny)
     }
 
@@ -502,6 +537,7 @@ final class WebViewPool {
 
     /// Shows a company, loading its page if it is not warm, then trims the pool.
     func show(_ company: Company, url: String?, store: WKWebsiteDataStore, capabilities: ServerCapabilities, callCompany: String?) {
+        if activeId != company.id { self.session(activeId)?.stopCapture() }
         let session: CompanySession
         // A page whose bridge was revoked is never shown again, even when its server now offers that bridge back.
         if let existing = sessions[company.id], existing.capabilities == capabilities, !existing.bridgeRevoked {

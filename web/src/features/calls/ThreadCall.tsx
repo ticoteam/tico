@@ -56,7 +56,8 @@ export function ThreadCallHead({ thread, members, canPost }: ThreadCallHeadProps
  */
 export function AssistantCall({ thread, bot, voice }: { thread: string; bot: string; voice?: ReactNode }) {
   const meet = useTicoMeet();
-  const { data: live } = useQuery({ ...threadLiveQuery(thread), enabled: meet.available });
+  const { data: live, isPending } = useQuery({ ...threadLiveQuery(thread), enabled: meet.available });
+  if (meet.isPending || (meet.available && isPending)) return null;
   const on = meet.available && live?.calls[0];
   if (on) return on.provider === 'tico' && on.state === 'live' ? <JoinHere id={on.id} /> : null;
   if (voice || !meet.available || !live) return voice ?? null;
