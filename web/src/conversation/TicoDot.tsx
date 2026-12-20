@@ -1,7 +1,7 @@
 import { useInfiniteQuery } from '@tanstack/react-query';
 import { useEffect, useRef } from 'react';
 import { useFollow } from '@/live';
-import { dot, type DotState } from '@/tico/dot';
+import { dot, type DotShape } from '@/tico/dot';
 import { installConversationLive, rowsOf, timelineQuery, useUnsent, withUnsent, WRITING } from './queries';
 import { useReplying, type Answering } from './replying';
 import type { ChatMessage, LiveRun } from './types';
@@ -10,7 +10,7 @@ import type { ChatMessage, LiveRun } from './types';
 
 /** Queueing waits on Tico, not the person. Only a confirmation should show Pause.
     Tool details are the short, server-provided activity labels (backend/turns.py). */
-function dotFor({ doing, label }: LiveRun): DotState {
+export function dotFor({ doing, label }: LiveRun): Exclude<DotShape, 'rest'> {
   if (doing === 'wait' || doing === 'think') return 'think';
   if (doing === 'type' || label === WRITING) return 'write';
   if (label?.startsWith('Reading ')) return 'read';

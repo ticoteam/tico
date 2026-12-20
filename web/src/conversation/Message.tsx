@@ -21,6 +21,7 @@ import { agentWords, isTico, TICO_NAME } from '@/lib/actors';
 import { fmtWhen } from '@/lib/format';
 import { newAddressFor } from '@/oldAddress/map';
 import { Dot } from '@/tico/dot';
+import { dotFor } from './TicoDot';
 import { clock, took } from './dates';
 import { Markdown } from '@/kit/Markdown';
 import { PictureViewer, type Picture } from '@/kit/PictureViewer';
@@ -40,12 +41,12 @@ export interface Who {
   hue: number;
 }
 
-/** A teammate's avatar, or Tico's face: the Dot in its `.av-dot` frame (parts-kit.js av()), drawn still here.
+/** A teammate's avatar, or Tico's face: only a live reply moves, even with the phone bar hidden by the keyboard.
     `decorative` beside the name already (a message's line of who and when): a screen reader hears the name once. */
-export function Face({ who, size, live, decorative }: { who: Who; size: AvatarSize; live?: boolean; decorative?: boolean }) {
-  if (who.kind !== 'tico') return <Avatar kind={who.kind} name={who.name} hue={who.hue} size={size} live={live} decorative={decorative} />;
+export function Face({ who, size, live, decorative }: { who: Who; size: AvatarSize; live?: LiveRun; decorative?: boolean }) {
+  if (who.kind !== 'tico') return <Avatar kind={who.kind} name={who.name} hue={who.hue} size={size} live={!!live} decorative={decorative} />;
   const d = Math.round(size * 0.86);
-  return <Avatar kind="agent" name={who.name} size={size} live={live} decorative={decorative} dot={live ? <Dot size={d} state="rest" /> : <Dot size={d} still />} />;
+  return <Avatar kind="agent" name={who.name} size={size} live={!!live} decorative={decorative} dot={live ? <Dot size={d} state={live.ended ? 'rest' : dotFor(live)} /> : <Dot size={d} still />} />;
 }
 
 /** The face in a message's line of who and when, before the name: the words start at the chat's own edge. Drawn at 22,
@@ -831,7 +832,7 @@ function Live({ r, variant, text, queued, stoppable }: { r: LiveRun; variant: Va
       <div className={['msg', 'is-live'].filter(Boolean).join(' ')} data-testid={`live:${r.run}`}>
         <div className="msg-main">
           <div className="msg-meta" aria-hidden="true">
-            <Face who={who} size={metaFace(who)} live decorative />
+            <Face who={who} size={metaFace(who)} live={r} decorative />
             <b>{who.name}</b>
           </div>
           <div aria-hidden="true">
