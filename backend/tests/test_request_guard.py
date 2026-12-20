@@ -425,23 +425,26 @@ def test_a_stream_goes_out_hardened_and_timed_as_it_starts_and_holds_no_fair_sha
 
 # Every write open with no identity, and the most it may send: the guard reads it bounded before the route does.
 OPEN_WRITES = (
-    ("/api/v2/github/webhook", 25 * 1024 * 1024),
-    ("/api/v2/hooks/t1/secret", 256 * 1024),
-    ("/api/v2/hooks/t1", 256 * 1024),
-    ("/scim/v2/Users", 1_000_000),
-    ("/api/v2/setup/handoff", 2_000_000),
-    ("/api/v2/listening/in/token", 2_000_000),
-    ("/api/v2/skills/devices/codes", 2_000_000),
-    ("/api/v2/skills/devices/token", 2_000_000),
-    ("/api/v2/oauth/token", 2_000_000),
-    ("/auth/token", 2_000_000),
-    ("/auth/session", 2_000_000),
-    ("/auth/owner-link", 2_000_000),
+    ("POST", "/api/v2/github/webhook", 25 * 1024 * 1024),
+    ("POST", "/api/v2/hooks/t1/secret", 256 * 1024),
+    ("POST", "/api/v2/hooks/t1", 256 * 1024),
+    ("POST", "/scim/v2/Users", 1_000_000),
+    ("PATCH", "/scim/v2/Users/p1", 1_000_000),
+    ("POST", "/api/v2/setup/handoff", 2_000_000),
+    ("POST", "/api/v2/listening/in/token", 2_000_000),
+    ("POST", "/api/v2/skills/devices/codes", 2_000_000),
+    ("POST", "/api/v2/skills/devices/token", 2_000_000),
+    ("POST", "/api/v2/oauth/register", 2_000_000),
+    ("POST", "/api/v2/oauth/token", 2_000_000),
+    ("POST", "/auth/token", 2_000_000),
+    ("POST", "/auth/session", 2_000_000),
+    ("POST", "/auth/owner-link", 2_000_000),
+    ("DELETE", "/public/roadmaps/r1/tasks/t1/requesters/x1", 2_000_000),
 )
 
 
-def _endless_post(api, path, limit):
-    """A POST straight to the app whose chunked body never ends: its status, and how many pieces the app read."""
+def _endless_write(api, method, path, limit):
+    """A write straight to the app whose chunked body never ends: its status, and how many pieces the app read."""
     chunk, read, status = b"x" * 256 * 1024, 0, []
 
     async def receive():
@@ -458,7 +461,7 @@ def _endless_post(api, path, limit):
         "type": "http",
         "asgi": {"version": "3.0"},
         "http_version": "1.1",
-        "method": "POST",
+        "method": method,
         "scheme": "http",
         "path": path,
         "raw_path": path.encode(),
@@ -472,14 +475,14 @@ def _endless_post(api, path, limit):
     return status[0], read
 
 
-@pytest.mark.parametrize("path,limit", OPEN_WRITES)
-def test_an_open_write_past_its_limit_is_refused_before_it_is_read_whole(api, path, limit):
-    status, read = _endless_post(api, path, limit)
+@pytest.mark.parametrize("method,path,limit", OPEN_WRITES)
+def test_an_open_write_past_its_limit_is_refused_before_it_is_read_whole(api, method, path, limit):
+    status, read = _endless_write(api, method, path, limit)
     assert status == 413, path
     assert read <= limit // (256 * 1024) + 2, (path, read)  # stopped one piece past the limit
-    claimed = api.post(path, content=b"{}", headers={"Content-Length": str(limit + 1)})
+    claimed = api.request(method, path, content=b"{}", headers={"Content-Length": str(limit + 1)})
     assert claimed.status_code == 413, path
-    bad = api.post(path, content=b"{}", headers={"Content-Length": "-1"})
+    bad = api.request(method, path, content=b"{}", headers={"Content-Length": "-1"})
     assert bad.status_code == 400 and bad.json()["error"]["code"] == "content_length", path
 
 
