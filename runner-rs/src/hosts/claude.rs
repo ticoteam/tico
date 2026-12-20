@@ -481,6 +481,8 @@ struct Live {
     /// The turn mark it and all it starts carry (crate::turn_sweep), and the scope stem it was launched under.
     mark: String,
     stem: Option<String>,
+    /// Every process it started, followed even out of its group and session (crate::turn_sweep::Tracking).
+    tracking: Option<Arc<Mutex<crate::turn_sweep::Tracking>>>,
     thread: String,
     /// What it was started with (`fingerprint`); None when it is not to be kept.
     key: Option<Inputs>,
@@ -622,7 +624,7 @@ impl Live {
                 .collect(),
             keep,
             keep_trees,
-            tracking: None,
+            tracking: self.tracking.clone(),
         }
     }
 }
@@ -1324,8 +1326,9 @@ struct Inner {
     reaping: Option<std::path::PathBuf>,
     /// What the session the last launched Claude starts from had spent (Pipe::cost).
     start_spent: Option<Spent>,
-    /// The turn mark of the process the running turn reads (Live::mark).
+    /// The turn mark of the process the running turn reads (Live::mark), and what it started (Live::tracking).
     mark: Option<String>,
+    tracking: Option<Arc<Mutex<crate::turn_sweep::Tracking>>>,
     /// How far each thread's transcript has been read for goal records.
     goal_offsets: HashMap<String, u64>,
     /// This turn's tool calls by `tool_use` id, the bot's own and its subagents'.
@@ -1834,17 +1837,17 @@ impl ClaudeHost {
         }
         reader.abort();
         let _ = reader.await;
-        let mark = {
-            let inner = self.inner();
+        let (mark, tracking) = {
+            let mut inner = self.inner();
             let kept = inner.pipe.as_ref().is_some_and(|p| p.kept.is_some());
-            inner.mark.clone().filter(|_| !kept)
+            (inner.mark.clone().filter(|_| !kept), inner.tracking.take())
         };
         if let Some(mark) = mark {
             let left = crate::turn_sweep::Turn {
                 mark,
                 groups: vec![],
                 cgroups: vec![],
-                tracking: None,
+                tracking,
                 keep: vec![],
                 keep_trees: vec![],
             };
@@ -2230,12 +2233,25 @@ impl ClaudeHost {
             scrub.clone(),
         );
         let pid = child.id();
+        // On macOS a child that leaves Claude's group and session, and whose environment (its mark) cannot be read,
+        // is found only by having been followed from Claude (as CodexHost does).
+        let tracking = pid.map(crate::turn_sweep::Tracking::new);
+        #[cfg(target_os = "macos")]
+        if let Some(tracking) = &tracking {
+            crate::turn_sweep::Tracking::watch(tracking);
+        }
         let stdout = child
             .stdout
             .take()
             .ok_or_else(|| std::io::Error::other("claude has no stdout"))?;
         let stdin = child.stdin.take();
-        let (stopper, status) = super::own(child);
+        #[cfg(target_os = "macos")]
+        let before_reap = tracking
+            .clone()
+            .map(|tracking| move || crate::turn_sweep::Tracking::sample_before_reap(&tracking));
+        #[cfg(not(target_os = "macos"))]
+        let before_reap = None::<fn()>;
+        let (stopper, status) = super::own_with_before_reap(child, before_reap);
         let exited = super::exit_code(status);
         Ok(Live {
             stdin: Arc::new(tokio::sync::Mutex::new(stdin)),
@@ -2249,6 +2265,7 @@ impl ClaudeHost {
             reaping,
             mark: mark.to_string(),
             stem: env.get(crate::turn_limits::SCOPE_ENV).cloned(),
+            tracking,
             thread: thread_id.to_string(),
             unit: crate::turn_limits::launch_unit(&env, pid),
             key,
@@ -2441,6 +2458,7 @@ impl ClaudeHost {
             };
             inner.reaping = live.reaping.clone();
             inner.mark = Some(live.mark.clone());
+            inner.tracking = live.tracking.clone();
             inner.turn = Some((thread_id.into(), turn.clone()));
             inner.started_process = Some(live.exited.clone());
             inner.reply.insert(turn.clone(), String::new());
@@ -2885,7 +2903,10 @@ impl ClaudeHost {
                             let key = self.fingerprint(&tid, &t, effort.as_deref()).ok();
                             self.spawn(&tid, &t, effort.as_deref(), &mark, key)
                                 .ok()
-                                .inspect(|l| inner.reaping = l.reaping.clone())
+                                .inspect(|l| {
+                                    inner.reaping = l.reaping.clone();
+                                    inner.tracking = l.tracking.clone();
+                                })
                         }
                         _ => None,
                     }
@@ -2998,6 +3019,8 @@ impl ClaudeHost {
         launched: &[(u32, Option<String>)],
         held: Option<&Live>,
     ) {
+        // Let go here, so its macOS watch ends with the process that holds it (a kept one) or now.
+        let tracking = self.inner().tracking.take();
         let target = if let Some(live) = held {
             live.leftovers(true)
         } else {
@@ -3025,7 +3048,7 @@ impl ClaudeHost {
                     .collect(),
                 keep,
                 keep_trees,
-                tracking: None,
+                tracking,
             }
         };
         if let Some(report) =
