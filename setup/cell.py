@@ -352,6 +352,7 @@ SNAPSHOT_SPARE = 1 << 30  # free bytes a snapshot must leave beyond its own copy
 SNAPSHOT_PART_PREFIX = ".snapshot-"
 SNAPSHOT_TIMEOUT_FLOOR = 300
 SNAPSHOT_SECONDS_PER_GB = 60
+ROLLBACK_SPARE = 256 << 20  # free bytes a rollback keeps beyond its staged copy, or it copies in place
 # Runs inside the live server container (`docker compose exec -T server python -c ...`): takes a single-snapshot
 # online SQLite backup (`pages=-1`) without blocking concurrent writers or Litestream replication in WAL mode, and
 # advises the kernel not to retain the written pages so the backup does not evict the live database from page cache.
@@ -3494,10 +3495,17 @@ class Cell:
             try:
                 if "hub.sqlite" not in staged or not (snapshot / "hub.sqlite").is_file():
                     raise FileNotFoundError(f"{snapshot} has no hub.sqlite")
-                if sum(os.lstat(snapshot / n).st_size for n in staged) > self.system.free_bytes(str(data)):
+                need = sum(os.lstat(snapshot / n).st_size for n in staged) + ROLLBACK_SPARE
+                if need > self.system.free_bytes(str(data)):
                     self.prune_quietly({old})
-                # Copied in full and on disk before the database is touched: a copy that fails leaves the migrated
-                # database in place, never none or half of one.
+                if need > self.system.free_bytes(str(data)):
+                    # No room for both: the migrated database goes first. The snapshot and `pending` stay until this
+                    # succeeds, so a copy that fails here is retried by the next rollback.
+                    for name in DB_FILES:
+                        with contextlib.suppress(FileNotFoundError):
+                            (data / name).unlink()
+                # Otherwise copied in full and on disk before the database is touched: a copy that fails leaves the
+                # migrated database in place, never none or half of one.
                 for name, part in staged.items():
                     # data/ is the server's: never write through a link it left at the staging name.
                     with contextlib.suppress(FileNotFoundError):

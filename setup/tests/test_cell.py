@@ -1029,7 +1029,7 @@ def test_a_rollback_never_replaces_the_database_under_a_running_server(ready, st
     assert (d / "data" / "hub.sqlite").read_text() == "db v2"  # untouched while it may still run
 
 
-@pytest.mark.parametrize("copy", ["interrupted", "whole"])
+@pytest.mark.parametrize("copy", ["interrupted", "whole", "no room for both"])
 def test_a_rollback_swaps_the_database_in_whole_and_drops_litestreams_record(ready, copy, monkeypatch):
     ready(*add_args(ready))
     d = ready.root / "companies" / "boatyard"
@@ -1047,6 +1047,15 @@ def test_a_rollback_swaps_the_database_in_whole_and_drops_litestreams_record(rea
         return real_copyfileobj(src, dst, *a, **kw)
 
     monkeypatch.setattr(shutil, "copyfileobj", copyfileobj)
+    inner = ready.system.run
+
+    def run(argv, **kw):
+        if copy == "no room for both" and "up" in argv and "--project-name" in argv:
+            if envfile.parse((d / ".env").read_text())["TICO_TAG"] == "v2.0.0":
+                ready.system.free = 1000  # the migration took the room: the rollback copies in place
+        return inner(argv, **kw)
+
+    ready.system.run = run
     answer = ready("update", "--company", "boatyard", "--version", "v2.0.0", "--timeout", "1")
     assert not list((d / "data").glob("*.restoring"))
     assert (ready.tmp / "host-file").read_text() == "root's file"
