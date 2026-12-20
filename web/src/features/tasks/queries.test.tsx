@@ -165,6 +165,9 @@ describe('a thread’s tasks (This thread, the Team column’s lights)', () => {
     await vi.waitFor(() => expect(reads).toBe(1));
     // The follow reconnected the stream: it says where it starts (and who is signed in) before its frames apply.
     FakeEventSource.last.feed(opening(900, 900, ['tasks']));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
 
     const feed = (seq: number) => {
       FakeEventSource.last.feed(taskFrame(seq, task('t1', { requester_id: 'human:maya', version: seq })));
