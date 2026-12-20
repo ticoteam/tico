@@ -82,8 +82,11 @@ it('handles the second events channel, mute and a meeting taking over the mic', 
   const view = renderLine();
   const initial = incoming.onmessage;
   fireEvent.click(screen.getByRole('button', { name: 'Call' }));
+  const caption = () => view.container.querySelector('.voice-copy span');
+  expect(caption()).toBeNull();
   await waitFor(() => expect(incoming.onmessage).not.toBe(initial));
   act(() => incoming.onmessage({ data: '{"event_type":"interaction.connected"}' }));
+  expect(caption()).toBeNull();
   expect(outgoing.send).toHaveBeenCalledOnce();
   expect(dot.snapshot().shape).toBe('listen');
   fireEvent.click(screen.getByRole('button', { name: 'Mute' }));
@@ -92,6 +95,11 @@ it('handles the second events channel, mute and a meeting taking over the mic', 
   fireEvent.click(screen.getByRole('button', { name: 'Unmute' }));
   expect(track.enabled).toBe(true);
   expect(dot.snapshot().shape).toBe('listen');
+  act(() => {
+    incoming.onmessage({ data: '{"event_type":"output.transcript.start","transcript_id":"reply","source":"model"}' });
+    incoming.onmessage({ data: '{"event_type":"output.transcript.delta","transcript_id":"reply","text":"Good morning"}' });
+  });
+  expect(caption()?.textContent).toBe('Good morning');
   view.rerender(<LiveBar busy />);
   expect(dot.snapshot().shape).toBe('rest');
   expect(track.stop).toHaveBeenCalledOnce();
