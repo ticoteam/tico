@@ -5,7 +5,7 @@ In order, each step refusing or answering before the next:
 1. A dot segment anywhere, and anything on the visual address but its visuals and health: 404 (`refuse_unsafe`).
 2. A route that is its own credential, or has nothing to protect, answers at once (`public_answer`): one whose handler
    declares `api_routing.guarded(public_auth="all")`, and the few addresses `is_public_or_self_authed` matches by
-   prefix or by the request itself.
+   prefix or by the request itself. Its body, on a write, is read here first, bounded by its size limit.
 3. Sign-in, and the gates on who signed in (`_Guard.authenticate_and_gate`): Tico Support, a bot's read-only view, fair
    share, a locked Cloud company, the Rules Owner, the census, and the request's context (H.VIA, H.BY_TOKEN, H.RUN,
    wake_rules.CAUSE). A route declared `public_auth="sign_in"` skips this step alone.
@@ -196,6 +196,18 @@ async def _read_bounded(request, limit, refusal):
     request._body = b"".join(chunks)
 
 
+async def _read_public_body(request, settings, route):
+    """An open write's body, read whole here: past its route's `guarded(body_limit=...)`, or DEFAULT_BODY_LIMIT,
+    refused with 413 whether its Content-Length says so or the stream runs over."""
+    size = request.headers.get("content-length", "0")
+    if not size.isdigit():
+        raise Problem("content_length", "Invalid Content-Length", 400)
+    limit, _ = body_limit(request, settings, route)
+    if int(size) > limit:
+        raise Problem("too_large", "Request exceeds the upload limit", 413)
+    await _read_bounded(request, limit, "Request exceeds the upload limit")
+
+
 def as_is(answer):
     """The route's answer, its headers as it set them."""
 
@@ -223,6 +235,11 @@ async def public_answer(request, settings, route):
     if method in ("GET", "HEAD") and brand_icons.public(path):
         return brand_file
     if is_public_or_self_authed(request, settings, route):
+        # Its body is read here, bounded, before a route that checks its own credential reads it again from the buffer:
+        # no caller with no identity makes the server hold more than the route's limit. A proxied tool call streams
+        # its own, bounded as it reads (backend/tool_proxy.py).
+        if method not in READS and not path.startswith(TOOL_PROXY_PATH):
+            await _read_public_body(request, settings, route)
         return as_is
     # Tools > Settings > Email's setup command (backend/google_workspace.py): the script, and the key upload and its
     # keep check when they carry the command's code. Nothing else passes without a session. The body is read here,

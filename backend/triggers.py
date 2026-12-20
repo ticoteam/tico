@@ -1447,10 +1447,12 @@ def _answer(got):
     raise Problem(got.code or "not_found", got.reason or "Not found", got.status)
 
 
+# The request guard reads a hook's body, bounded at MAX_BODY, before the route does (request_guard.public_answer).
+HOOK_BODY = api_routing.BodyLimit(MAX_BODY)
+
+
 async def _take(request: Request, trigger_id: str, secret: str, store, auth):
     body = await request.body()
-    if len(body) > MAX_BODY:
-        raise Problem("too_large", f"A webhook body is at most {MAX_BODY // 1024} KB", 413)
     if not secret:
         bearer = request.headers.get("authorization", "")
         secret = bearer[7:].strip() if bearer[:7].lower() == "bearer " else ""
@@ -1462,6 +1464,7 @@ async def _take(request: Request, trigger_id: str, secret: str, store, auth):
 
 
 @router.post(PATH + "{trigger_id}")
+@api_routing.guarded(body_limit=HOOK_BODY)
 async def hook_bearer(request: Request, trigger_id: str, deps: Injected):
     store = deps.store
     auth = deps.auth
@@ -1469,6 +1472,7 @@ async def hook_bearer(request: Request, trigger_id: str, deps: Injected):
 
 
 @router.post(PATH + "{trigger_id}/{secret}")
+@api_routing.guarded(body_limit=HOOK_BODY)
 async def hook(request: Request, trigger_id: str, secret: str, deps: Injected):
     store = deps.store
     auth = deps.auth
