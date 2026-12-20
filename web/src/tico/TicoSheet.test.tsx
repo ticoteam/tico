@@ -318,7 +318,10 @@ describe("Tico's head", () => {
     await waitFor(() => expect(screen.getByRole('button', { name: 'Call' })).not.toBe(call));
     const voice = screen.getByRole('button', { name: 'Call' });
     expect(voice.textContent).toBe('');
-    expect(voice.title).toContain('Gemini Live');
+    // Keep all three data sources and the recipient discoverable on the icon.
+    for (const term of ['microphone audio', 'recent chat', 'Needs you', 'Gemini Live']) {
+      expect(voice.title).toContain(term);
+    }
     expect(screen.queryByRole('button', { name: 'Live' })).toBeNull();
   });
 
