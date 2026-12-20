@@ -705,7 +705,7 @@ pub async fn finish(
         diagnostic = Some(report(&stopped));
     }
     if let Some(error) = mark_error {
-        let incomplete = format!("Codex process cleanup incomplete. {error}");
+        let incomplete = format!("Process cleanup incomplete. {error}");
         crate::util::log(&format!("{host}: {incomplete}"));
         let note = diagnostic.get_or_insert_with(|| json!({}));
         note["text"] = json!(match note["text"].as_str() {
