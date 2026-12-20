@@ -1029,6 +1029,33 @@ def test_a_rollback_never_replaces_the_database_under_a_running_server(ready, st
     assert (d / "data" / "hub.sqlite").read_text() == "db v2"  # untouched while it may still run
 
 
+@pytest.mark.parametrize("copy", ["interrupted", "whole"])
+def test_a_rollback_swaps_the_database_in_whole_and_drops_litestreams_record(ready, copy, monkeypatch):
+    ready(*add_args(ready))
+    d = ready.root / "companies" / "boatyard"
+    (d / "data" / "hub.sqlite").write_text("db v1")
+    (d / "data" / ".hub.sqlite-litestream").mkdir()  # Litestream's record of the database it follows
+    migrate_then_fail(ready)
+    real_copy2 = shutil.copy2
+
+    def copy2(src, dst, *a, **kw):
+        if str(dst).endswith(".restoring") and copy == "interrupted":
+            Path(dst).write_text("db")  # half written, then the disk fills
+            raise OSError(28, "No space left on device")
+        return real_copy2(src, dst, *a, **kw)
+
+    monkeypatch.setattr(shutil, "copy2", copy2)
+    answer = ready("update", "--company", "boatyard", "--version", "v2.0.0", "--timeout", "1")
+    assert not list((d / "data").glob("*.restoring"))
+    if copy == "interrupted":
+        assert answer["error"] == "rollback_failed" and "No space left" in answer["detail"]
+        assert (d / "data" / "hub.sqlite").read_text() == "db v2"  # the migrated database, whole
+    else:
+        assert answer["error"] == "update_failed" and answer["version"] == "v1.2.3"
+        assert (d / "data" / "hub.sqlite").read_text() == "db v1"
+        assert not (d / "data" / ".hub.sqlite-litestream").exists()
+
+
 @pytest.mark.parametrize("old_up", ["fails", "unhealthy"])
 def test_a_rollback_says_when_the_old_release_does_not_come_back(ready, old_up):
     ready(*add_args(ready))
@@ -1066,7 +1093,7 @@ def test_add_with_another_release_points_to_update(ready):
 
 
 @pytest.mark.parametrize("step", ["stop", "snapshot"])
-def test_a_failed_stop_or_snapshot_leaves_the_old_release_running(ready, step):
+def test_a_failed_stop_or_snapshot_leaves_the_old_release_running(ready, step, monkeypatch):
     ready(*add_args(ready))
     d = ready.root / "companies" / "boatyard"
     (d / "data" / "hub.sqlite").write_text("db v1")
@@ -1074,18 +1101,76 @@ def test_a_failed_stop_or_snapshot_leaves_the_old_release_running(ready, step):
     calls_before = len(ready.system.calls)
     if step == "stop":
         ready.system.fail["stop server"] = Result(1, "", "daemon busy")
-    else:
-        ready.system.fail["exec -T server"] = Result(1, "", "No space left on device")
+    else:  # the online copy and then the stopped server's copy both fail
+        ready.system.fail["exec -T server"] = Result(137, "", "")
+
+        def copy2(*a, **kw):
+            raise OSError(28, "No space left on device")
+
+        monkeypatch.setattr(shutil, "copy2", copy2)
     answer = ready("update", "--company", "boatyard", "--version", "v2.0.0")
     assert answer["error"] == f"{step}_failed" and "still on v1.2.3" in answer["detail"]
     assert answer["version"] == "v1.2.3" and (d / ".env").read_text() == env_before
     assert record(ready)["version"] == "v1.2.3" and "pending" not in record(ready)
-    if step == "stop":
-        assert ready.system.calls[-1][-3:] == ["up", "-d", "--remove-orphans"]
-    else:
-        # An online snapshot runs before stopping the server, so a failure never stops it (0s downtime).
-        assert not any("stop" in c for c in ready.system.calls[calls_before:])
+    assert ready.system.calls[-1][-3:] == ["up", "-d", "--remove-orphans"]
+    assert any("stop" in c for c in ready.system.calls[calls_before:])
     assert not (d / "snapshots").exists() or not any((d / "snapshots").iterdir())
+
+
+def _old_snapshots(d, n=cell.SNAPSHOTS_KEPT):
+    names = [f"2026121{i}T000000Z-v1.2.{i}" for i in range(n)]
+    for name in names:
+        (d / "snapshots" / name).mkdir(parents=True)
+        (d / "snapshots" / name / "hub.sqlite").write_text("old")
+    return names
+
+
+def test_an_online_snapshot_killed_by_the_memory_limit_falls_back_to_the_stopped_copy(ready):
+    ready(*add_args(ready))
+    d = ready.root / "companies" / "boatyard"
+    (d / "data" / "hub.sqlite").write_text("db v1")
+    old = _old_snapshots(d)
+    ready.system.fail["exec -T server"] = Result(137, "", "")  # OOM-killed inside the server's cgroup
+    answer = ready("update", "--company", "boatyard", "--version", "v1.3.0")
+    assert answer["ok"] and answer["version"] == "v1.3.0"
+    snap = record(ready)["pending"]["snapshot"]
+    assert (d / "snapshots" / snap / "hub.sqlite").read_text() == "db v1"
+    assert sorted(p.name for p in (d / "snapshots").iterdir()) == sorted([*old[1:], snap])  # pruned after the copy
+
+
+def test_a_failed_snapshot_keeps_the_snapshots_there_were(ready, monkeypatch):
+    ready(*add_args(ready))
+    d = ready.root / "companies" / "boatyard"
+    (d / "data" / "hub.sqlite").write_text("db v1")
+    old = _old_snapshots(d)
+    ready.system.fail["exec -T server"] = Result(137, "", "")
+
+    def copy2(*a, **kw):
+        raise OSError(5, "Input/output error")
+
+    monkeypatch.setattr(shutil, "copy2", copy2)
+    answer = ready("update", "--company", "boatyard", "--version", "v1.3.0")
+    assert answer["error"] == "snapshot_failed" and "still on v1.2.3" in answer["detail"]
+    assert sorted(p.name for p in (d / "snapshots").iterdir()) == old
+
+
+def test_the_online_snapshot_timeout_counts_the_wal(ready):
+    ready(*add_args(ready))
+    d = ready.root / "companies" / "boatyard"
+    (d / "data" / "hub.sqlite").write_text("db v1")
+    with open(d / "data" / "hub.sqlite-wal", "wb") as f:
+        f.truncate(10 << 30)  # sparse: 10 GB of WAL beside a tiny database
+    timeouts = []
+    inner = ready.system.run
+
+    def run(argv, **kw):
+        if "exec" in argv:
+            timeouts.append(kw.get("timeout"))
+        return inner(argv, **kw)
+
+    ready.system.run = run
+    assert ready("update", "--company", "boatyard", "--version", "v1.3.0")["ok"]
+    assert timeouts == [10 * cell.SNAPSHOT_SECONDS_PER_GB]
 
 
 def test_update_snapshots_online_before_stopping_and_rolls_back_real_wal_db(ready):

@@ -355,8 +355,11 @@ SNAPSHOT_SECONDS_PER_GB = 60
 # Runs inside the live server container (`docker compose exec -T server python -c ...`): takes a single-snapshot
 # online SQLite backup (`pages=-1`) without blocking concurrent writers or Litestream replication in WAL mode, and
 # advises the kernel not to retain the written pages so the backup does not evict the live database from page cache.
+# It shares the server's memory limit (no swap), so it stays light: the live database opened read-only, small page
+# caches. When it fails anyway (an OOM kill is exit 137), `update` takes the stopped server's copy instead.
 ONLINE_SNAPSHOT_SCRIPT = """
-import glob, os, sqlite3, sys, threading, time
+import glob, os, sqlite3, sys, threading, time, urllib.parse
+DB = "/data/hub.sqlite"
 part, seconds = sys.argv[1], float(sys.argv[2])
 deadline = time.monotonic() + seconds
 def cleanup():
@@ -369,8 +372,10 @@ err = []
 def run():
     source = target = None
     try:
-        source = sqlite3.connect("/data/hub.sqlite", timeout=30)
+        source = sqlite3.connect("file:" + urllib.parse.quote(DB) + "?mode=ro", uri=True, timeout=30)
         target = sqlite3.connect(part)
+        for conn in (source, target):
+            conn.execute("PRAGMA cache_size=-1024")
         source.backup(target, pages=-1)
         target.close()
         target = None
@@ -3132,12 +3137,16 @@ class Cell:
             self.pull(args.version)
             self.make_room(slug, args.version, pending)  # the pull may have taken the room
             online = running and self._server_running(slug)
+            snap = None
             if online and not pending:
-                # Snapshot online before stopping the server so downtime is only container stop + start.
+                # Snapshot online before stopping the server so downtime is only container stop + start. One that
+                # fails (in the server's memory limit an OOM kill is exit 137) falls back to the stopped server's copy.
                 try:
                     snap = {"from": c["version"], "snapshot": self.snapshot(slug, c["version"], online=True)}
                 except CellError as e:
-                    raise self.unchanged(c, e) from None
+                    if e.code == "disk_full":
+                        raise self.unchanged(c, e) from None
+            if snap:
                 try:
                     self.ensure_stopped(slug)
                 except CellError as e:
@@ -3231,6 +3240,8 @@ class Cell:
 
     def _snapshot_online(self, slug: str, data: Path, dest: Path) -> None:
         size = os.lstat(data / "hub.sqlite").st_size
+        with contextlib.suppress(OSError):  # the backup copies the WAL's commits too
+            size += os.lstat(data / "hub.sqlite-wal").st_size
         outer_s = max(SNAPSHOT_TIMEOUT_FLOOR, math.ceil(size / (1 << 30) * SNAPSHOT_SECONDS_PER_GB))
         inner_s = max(outer_s - 30, outer_s * 4 // 5)
         stage_name = f"{SNAPSHOT_PART_PREFIX}{secrets.token_hex(8)}.sqlite.part"
@@ -3291,7 +3302,7 @@ class Cell:
         """The server's database, before a new release migrates it, in snapshots/<name>; the name, or "" when there is
         no database yet. When `online` is true, takes a single-snapshot SQLite backup (`pages=-1`) inside the running
         container before stopping it; when false, copies the stopped server's plain files. The last SNAPSHOTS_KEPT are
-        kept, the oldest removed before the copy so the disk never holds one more. A copy that would leave less than
+        kept: the oldest is removed once the new copy is made, or before it when the disk could not hold one more. A copy that would leave less than
         SNAPSHOT_SPARE free is refused as disk_full before a byte is copied (`update` has `prune` make room first).
         data/ belongs to the server, and its updater lets the company itself start this, so only plain files are
         copied: a symlink there would have root copy a host file into snapshots/, and a rollback would hand it to the
@@ -3307,8 +3318,11 @@ class Cell:
             )
         self._clean_snapshot_parts(data)
         older = sorted(p for p in snaps.iterdir() if p.is_dir()) if snaps.is_dir() else []
-        for old in older[: max(0, len(older) - (SNAPSHOTS_KEPT - 1))]:
-            shutil.rmtree(old, ignore_errors=True)
+        stale = older[: max(0, len(older) - (SNAPSHOTS_KEPT - 1))]
+        if stale and self.short_of_space(slug):  # only then before the copy: a failed copy keeps the ones there were
+            for old in stale:
+                shutil.rmtree(old, ignore_errors=True)
+            stale = []
         short = self.short_of_space(slug)
         if short:
             raise CellError(
@@ -3319,7 +3333,13 @@ class Cell:
         dest = snaps / f"{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}-{version}"
         if online:
             self._snapshot_online(slug, data, dest)
-            return dest.name
+        else:
+            self._snapshot_offline(data, dest, found)
+        for old in stale:
+            shutil.rmtree(old, ignore_errors=True)
+        return dest.name
+
+    def _snapshot_offline(self, data: Path, dest: Path, found: list[str]) -> None:
         try:
             dest.mkdir(parents=True, exist_ok=True, mode=0o700)
             for name in found:
@@ -3334,7 +3354,6 @@ class Cell:
         except OSError as e:
             shutil.rmtree(dest, ignore_errors=True)
             raise CellError("snapshot_failed", f"copying the database to {dest}: {e.strerror or e}") from None
-        return dest.name
 
     # disk
     def prune(self, args=None, keep: set[str] = frozenset()) -> dict:
@@ -3470,16 +3489,36 @@ class Cell:
             ) from None
         if pending.get("snapshot"):
             snapshot = self.dir(slug) / "snapshots" / pending["snapshot"]
+            staged = {name: data / f".{name}.restoring" for name in DB_FILES if (snapshot / name).exists()}
             try:
-                if not (snapshot / "hub.sqlite").is_file():
+                if "hub.sqlite" not in staged or not (snapshot / "hub.sqlite").is_file():
                     raise FileNotFoundError(f"{snapshot} has no hub.sqlite")
-                for name in DB_FILES:
-                    with contextlib.suppress(FileNotFoundError):
-                        (data / name).unlink()
-                    if (snapshot / name).exists():
-                        shutil.copy2(snapshot / name, data / name)
-                        self.system.chown(data / name, SERVER_UID, SERVER_UID)
+                # Copied in full and on disk before the database is touched: a copy that fails leaves the migrated
+                # database in place, never none or half of one.
+                for name, part in staged.items():
+                    shutil.copy2(snapshot / name, part)
+                    with open(part, "rb") as f:
+                        os.fsync(f.fileno())
+                    self.system.chown(part, SERVER_UID, SERVER_UID)
+                # Litestream's record is of the migrated database; left in place it could treat the restored file as
+                # a break and upload it as the newest copy. Removed, it starts from what is on disk.
+                shutil.rmtree(data / ".hub.sqlite-litestream", ignore_errors=True)
+                for name in DB_FILES[1:]:
+                    if name not in staged:
+                        with contextlib.suppress(FileNotFoundError):
+                            (data / name).unlink()
+                for name in reversed(DB_FILES):  # hub.sqlite last
+                    if name in staged:
+                        os.replace(staged[name], data / name)
+                fd = os.open(data, os.O_RDONLY)
+                try:
+                    os.fsync(fd)
+                finally:
+                    os.close(fd)
             except OSError as e:
+                for part in staged.values():
+                    with contextlib.suppress(OSError):
+                        part.unlink()
                 raise failed(
                     f"could not put the database from {old} back ({e}); the server is stopped on {c['version']}"
                 ) from None
