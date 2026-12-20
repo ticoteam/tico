@@ -24,7 +24,9 @@
 /* Group ten pulses per iteration so fast work doesn't wake the main thread each beat. */
 @keyframes signal{0%,10%,20%,30%,40%,50%,60%,70%,80%,90%,100%{transform:scaleY(1)}5%,15%,25%,35%,45%,55%,65%,75%,85%,95%{transform:scaleY(.72)}}
 .s-read .morph{transform:rotate(90deg)}
+.morph.s-read i{transform-origin:bottom;animation-duration:16s}
 .morph.s-read i:first-child{height:76%;translate:-132% 11%}
+.morph.s-read i:nth-child(3){translate:132% 35%}
 .morph.s-wait i{width:28%;height:82%;border-radius:50% / 17%;translate:71%}
 .morph.s-wait i:first-child{translate:-71%}
 .morph:is(.s-wait,.s-pass) i:nth-child(3),.morph:is(.s-write,.s-done) i,.morph svg{display:none}

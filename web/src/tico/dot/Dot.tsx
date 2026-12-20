@@ -24,7 +24,7 @@ const face = <span className="dot"><i /><b /></span>;
 const forms = (
   <span className="morph">
     <i /><i /><i />
-    <svg viewBox="0 0 100 100" stroke="currentColor" strokeWidth="18" strokeLinecap="round" strokeLinejoin="round" fill="none">
+    <svg width="100%" height="100%" viewBox="0 0 100 100" stroke="currentColor" strokeWidth="18" strokeLinecap="round" strokeLinejoin="round" fill="none">
       <path d="M10 65 Q23 26 40 49 T69 52 T90 32" />
       <path d="M12 50 38 76 88 23" />
     </svg>

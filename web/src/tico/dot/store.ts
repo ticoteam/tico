@@ -45,8 +45,8 @@ export type DotController = {
   snapshot(): DotSnapshot;
 };
 
-// Direct activity wins over pending requests. Background work never hides a pending request.
-const ORDER = ['off', 'cannot', 'speak', 'listen', 'think', 'read', 'handoff', 'write', 'active', 'done', 'wait'] as const;
+// A chat step takes precedence over passive listening. A pending confirmation keeps Pause until answered.
+const ORDER = ['off', 'cannot', 'speak', 'think', 'read', 'handoff', 'write', 'active', 'listen', 'wait', 'done'] as const;
 const CLASS: Record<DotShape, string> = {
   rest: '', think: 's-think', active: 's-work', write: 's-write', listen: 's-listen', read: 's-read', handoff: 's-pass',
   done: 's-done', speak: 's-voice', wait: 's-wait', cannot: 's-grey', off: 's-off',

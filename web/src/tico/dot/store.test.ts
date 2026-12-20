@@ -53,15 +53,15 @@ afterEach(() => {
 });
 
 describe('shape priority', () => {
-  it('shows the highest state that holds: off > cannot > speak > listen > think > write > wait > rest', () => {
+  it('shows the highest state that holds: off > cannot > speak > think > write > listen > wait > rest', () => {
     ctl.set('wait');
     expect(w.classList.contains('s-wait')).toBe(true);
+    ctl.set('listen');
+    expect(w.classList.contains('s-listen')).toBe(true);
     ctl.set('write');
     expect(w.classList.contains('s-write')).toBe(true);
     ctl.set('think');
     expect(ctl.snapshot().shape).toBe('think');
-    ctl.set('listen');
-    expect(w.classList.contains('s-listen')).toBe(true);
     ctl.set('speak', () => 0.5);
     expect(w.classList.contains('s-voice')).toBe(true);
     ctl.set('cannot');
@@ -89,6 +89,8 @@ describe('shape priority', () => {
     const read = ctl.set('read');
     expect(ctl.snapshot().shape).toBe('read');
     read();
+    ctl.set('done');
+    expect(ctl.snapshot().shape).toBe('wait');
     seek(6000);
     expect(ctl.snapshot().shape).toBe('wait');
     expect(calls).toHaveLength(0);
