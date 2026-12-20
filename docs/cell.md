@@ -219,7 +219,7 @@ A company's `state` is one of `running`, `starting`, `unhealthy`, `stopped`, `sl
   without `--keep-data`.
 - **Updates.** `update` pulls the new image first: if the pull fails, nothing changes. It then stops the server and
   waits until Docker says it is stopped, copies its database to `snapshots/` (the last two are kept; the oldest goes
-  before the copy; short of room for it plus 1 GB, `update` runs `prune` before it stops the server, and a copy that
+  once the copy is made, or before it when there is no room for both; short of room for it plus 1 GB, `update` runs `prune` before it stops the server, and a copy that
   still does not fit fails as `disk_full`), and only then
   points `.env` at the new release, with the update marked pending in `company.json`. If the stop or the copy fails,
   nothing changes and the old release is started again. A running company starts the new release at once. A stopped
