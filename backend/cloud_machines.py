@@ -814,6 +814,7 @@ def roomiest_base(c, keys=None, at=None):
     PLACE_DISK_STEP steps (a Base with no reading yet, such as one not made, counts as a fresh disk), then the least
     turn time this past week of the bots on it (`cloud_machines_bases.turn_minutes`), then the fewest bots, then the lowest
     number."""
+    from .cloud_machines_autoscale import critical_disk
     from .cloud_machines_bases import turn_minutes
 
     keys = list(keys or base_keys(bases(c)) or [SHARED])
@@ -825,7 +826,7 @@ def roomiest_base(c, keys=None, at=None):
     found = {key: all_rows.get(key) for key in keys}
 
     def rank(key):
-        return not base_open(found[key]), low_disk(disks[key])
+        return not base_open(found[key]), critical_disk(disks[key]), low_disk(disks[key])
 
     best = min(map(rank, keys))
     tied = [key for key in keys if rank(key) == best]

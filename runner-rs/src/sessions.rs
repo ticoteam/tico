@@ -1611,8 +1611,8 @@ pub async fn remove(main: &Path, path: &Path, task: &str, turn: &Env) -> bool {
 pub const IDLE_EVICT_S: f64 = 24.0 * 3600.0;
 
 /// On low disk retry finished sessions first, including ones the periodic sweep skipped while
-/// Git was busy. Open tasks still need a day of inactivity, other bots' tasks first. Keep rows
-/// without an owner or last turn (older servers). Every candidate still goes through evict_one.
+/// Git was busy. All rows need a last turn. Open tasks also need an owner and a day of
+/// inactivity, other bots' tasks first. Every candidate still goes through evict_one.
 pub fn idle_order(
     rows: &[Value],
     now: f64,
@@ -1626,9 +1626,8 @@ pub fn idle_order(
             crate::util::parse_iso(&text_of(&row["last_turn_at"])),
         );
         let finished = CLOSED.contains(&text_of(&row["status"]).as_str());
-        if owner.is_empty()
-            || last <= 0.0
-            || (!finished && now - last < IDLE_EVICT_S)
+        if last <= 0.0
+            || (!finished && (owner.is_empty() || now - last < IDLE_EVICT_S))
             || running.contains(&(bot.clone(), lane_of_folder(&task)))
         {
             continue;
@@ -3707,13 +3706,7 @@ mod tests {
                 "2026-11-22T12:00:00+00:00",
             ),
             row("qa", "own-day", "snoozed", "bot:qa", "2026-11-25T12:00:00Z"),
-            row(
-                "qa",
-                "just-done",
-                "closed",
-                "bot:qa",
-                "2026-11-27T11:59:59Z",
-            ),
+            row("qa", "just-done", "closed", "", "2026-11-27T11:59:59Z"),
             row("qa", "closing", "done", "bot:qa", "2026-11-27T11:59:59Z"),
             row(
                 "qa",
@@ -3732,6 +3725,7 @@ mod tests {
             ),
             // An older server says neither the owner nor the last turn: kept.
             json!({"bot": "qa", "task": "older-server", "status": "open"}),
+            json!({"bot": "qa", "task": "older-closed", "status": "done"}),
             row("qa", "no-owner", "open", "", "2026-11-01T12:00:00+00:00"),
         ];
         let running = HashSet::from([

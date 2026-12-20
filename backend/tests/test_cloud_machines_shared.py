@@ -1548,7 +1548,7 @@ def test_more_bases_make_their_rows_and_a_new_shared_bot_goes_on_the_roomiest(cl
     assert cloud.row("_shared:2")["placement"] == "shared"
 
     one = base_computer(cloud, CM.SHARED, 12)
-    base_computer(cloud, "_shared:2", 60)
+    two = base_computer(cloud, "_shared:2", 60)
     adopt(cloud, "finance", "shared")
     assert bases_of(cloud, "ops", "finance") == {"ops": CM.SHARED, "finance": "_shared:2"}  # ops stays where it was
     disk(cloud, one, 70)
@@ -1557,6 +1557,11 @@ def test_more_bases_make_their_rows_and_a_new_shared_bot_goes_on_the_roomiest(cl
     disk(cloud, one, 5)  # nearly full
     with cloud.store.read() as c:
         assert CM.roomiest_base(c, at=cloud.at[0]) == "_shared:2"
+    # Both are low and only 9 GiB apart. The quieter Base is critical.
+    disk(cloud, one, 14)
+    disk(cloud, two, 5)
+    with cloud.store.read() as c:
+        assert CM.roomiest_base(c, at=cloud.at[0]) == CM.SHARED
 
 
 def test_a_nearly_full_base_gives_one_idle_bot_an_hour_to_a_roomy_one(cloud):
