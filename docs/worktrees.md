@@ -108,8 +108,9 @@ anyone. It removes only what nothing can still need, in this order, and stops on
 6. Stale Docker build cache older than 24 hours (`docker builder prune -af --filter until=24h`, 60-second timeout,
    best-effort when `docker` is available). It never touches containers, named volumes or images, and does not run
    during the daily sweep.
-7. Session worktrees (`sessions/bot-<slug>/<task>`, [Sessions](sessions.md)) of open tasks whose bot has had no turn
-   in that task's lane on this computer for 24 hours, other bots' tasks first, then the longest idle. One goes only
+7. Session worktrees (`sessions/bot-<slug>/<task>`, [Sessions](sessions.md)) of finished tasks first, including any the
+   regular sweep skipped while Git was busy. Next come open tasks whose bot has had no turn in that lane on this
+   computer for 24 hours, other bots' tasks first, then the longest idle. One goes only
    when no turn of its bot is in its lane or on its task (checked again once its checkout's Git lock is held),
    nothing in it is a mount point (a same-volume bind mount included) or a live socket, pipe or device, and every folder in it could be read, no file in it waits to upload (an upload queue
    that cannot be read counts as waiting), and Git shows no change, no commit that is on no remote on HEAD or on its

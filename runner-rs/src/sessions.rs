@@ -1610,31 +1610,31 @@ pub async fn remove(main: &Path, path: &Path, task: &str, turn: &Env) -> bool {
 /// next turn on the task makes it again (`ensure`).
 pub const IDLE_EVICT_S: f64 = 24.0 * 3600.0;
 
-/// The session worktrees of open tasks a low disk may take away, as (bot, task) in the order they go: those whose
-/// bot's last turn in the task's lane here ended `IDLE_EVICT_S` or more ago and none of whose turns runs, other bots'
-/// tasks before the bot's own, then the longest idle first. Read from the server's `session-tasks` rows; a row
-/// without an owner or a last turn (an older server) never goes.
+/// On low disk retry finished sessions first, including ones the periodic sweep skipped while
+/// Git was busy. Open tasks still need a day of inactivity, other bots' tasks first. Keep rows
+/// without an owner or last turn (older servers). Every candidate still goes through evict_one.
 pub fn idle_order(
     rows: &[Value],
     now: f64,
     running: &HashSet<(String, String)>,
 ) -> Vec<(String, String)> {
-    let mut idle: Vec<(bool, f64, String, String)> = vec![];
+    let mut idle = vec![];
     for row in rows {
         let (bot, task) = (text_of(&row["bot"]), text_of(&row["task"]));
         let (owner, last) = (
             text_of(&row["owner"]),
             crate::util::parse_iso(&text_of(&row["last_turn_at"])),
         );
-        if CLOSED.contains(&text_of(&row["status"]).as_str())
-            || owner.is_empty()
+        let finished = CLOSED.contains(&text_of(&row["status"]).as_str());
+        if owner.is_empty()
             || last <= 0.0
-            || now - last < IDLE_EVICT_S
+            || (!finished && now - last < IDLE_EVICT_S)
             || running.contains(&(bot.clone(), lane_of_folder(&task)))
         {
             continue;
         }
-        idle.push((owner == format!("bot:{bot}"), last, bot, task));
+        let rank = (!finished, !finished && owner == format!("bot:{bot}"));
+        idle.push((rank, last, bot, task));
     }
     idle.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
     idle.into_iter()
@@ -3454,8 +3454,8 @@ impl Runner {
         (configs, found)
     }
 
-    /// On a low disk (disk_clean.rs), take away session worktrees of open tasks whose bot has been idle in them a day
-    /// (`idle_order`) and that hold nothing unsaved (`remove_idle`), other bots' tasks first, until `enough`. Each
+    /// On low disk retry finished sessions before open ones idle for a day (`idle_order`).
+    /// Remove only worktrees holding nothing unsaved (`remove_idle`), until `enough`. Each
     /// lane is taken only if free, and its checkout's git lock is held while the worktree goes. Each one removed,
     /// with the bytes it freed on the workspace volume.
     pub async fn evict_idle_sessions(
@@ -3511,7 +3511,7 @@ impl Runner {
             .await
             {
                 log(&format!(
-                    "Tico runner: {bot}: disk low; removed the worktree of open task {task}, idle a day with nothing unsaved ({:.1} MB); its next turn makes it again",
+                    "Tico runner: {bot}: disk low; removed the session worktree of task {task} with nothing unsaved ({:.1} MB); its next turn makes it again",
                     bytes as f64 / 1e6
                 ));
                 gone.push((path.clone(), bytes));
@@ -3674,8 +3674,7 @@ mod tests {
     }
 
     #[test]
-    fn a_low_disk_takes_open_tasks_worktrees_idle_a_day_other_bots_tasks_first_longest_idle_first()
-    {
+    fn a_low_disk_retries_finished_sessions_before_open_sessions_idle_a_day() {
         let now = crate::util::parse_iso("2026-11-27T12:00:00+00:00");
         let row = |bot: &str, task: &str, status: &str, owner: &str, last: &str| json!({"bot": bot, "task": task, "status": status, "owner": owner, "last_turn_at": last});
         let rows = vec![
@@ -3708,7 +3707,14 @@ mod tests {
                 "2026-11-22T12:00:00+00:00",
             ),
             row("qa", "own-day", "snoozed", "bot:qa", "2026-11-25T12:00:00Z"),
-            // A finished task's worktree is the ordinary sweep's, not this one's.
+            row(
+                "qa",
+                "just-done",
+                "closed",
+                "bot:qa",
+                "2026-11-27T11:59:59Z",
+            ),
+            row("qa", "closing", "done", "bot:qa", "2026-11-27T11:59:59Z"),
             row(
                 "qa",
                 "done-old",
@@ -3728,12 +3734,25 @@ mod tests {
             json!({"bot": "qa", "task": "older-server", "status": "open"}),
             row("qa", "no-owner", "open", "", "2026-11-01T12:00:00+00:00"),
         ];
-        let running = HashSet::from([("qa".to_string(), "task:running".to_string())]);
+        let running = HashSet::from([
+            ("qa".to_string(), "task:running".to_string()),
+            ("qa".to_string(), "task:closing".to_string()),
+        ]);
         let got: Vec<String> = idle_order(&rows, now, &running)
             .into_iter()
             .map(|(_, task)| task)
             .collect();
-        assert_eq!(got, vec!["pm-old", "dev-a-day", "own-old", "own-day"]);
+        assert_eq!(
+            got,
+            vec![
+                "done-old",
+                "just-done",
+                "pm-old",
+                "dev-a-day",
+                "own-old",
+                "own-day"
+            ]
+        );
     }
 
     #[test]

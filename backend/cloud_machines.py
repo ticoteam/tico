@@ -790,8 +790,8 @@ def base_disks(c, keys, at=None):
 
 
 def roomy(disk):
-    """Whether a Base's disk reading has room to take another Base's bot: ROOMY_PCT percent or ROOMY_GB free."""
-    if not disk:
+    """A low disk cannot take another Base's bot, even if it meets one of the two room thresholds."""
+    if not disk or low_disk(disk):
         return False
     free, total = disk["free_bytes"], disk["total_bytes"]
     return free * 100 > ROOMY_PCT * total or free >= ROOMY_GB * 1024**3
@@ -812,9 +812,9 @@ def roomiest_base(c, keys=None, at=None):
     """Which of shared Bases `keys` (the company's, by default) a bot goes on: one that can take it (`base_open`) before
     one being deleted or stuck, then one with room before one nearly full (`low_disk`), then the most free disk in
     PLACE_DISK_STEP steps (a Base with no reading yet, such as one not made, counts as a fresh disk), then the least
-    turn time this past week of the bots on it (`cloud_machines_bases.base_load`), then the fewest bots, then the lowest
+    turn time this past week of the bots on it (`cloud_machines_bases.turn_minutes`), then the fewest bots, then the lowest
     number."""
-    from .cloud_machines_bases import base_load
+    from .cloud_machines_bases import turn_minutes
 
     keys = list(keys or base_keys(bases(c)) or [SHARED])
     if len(keys) == 1:
@@ -823,20 +823,24 @@ def roomiest_base(c, keys=None, at=None):
     disks = base_disks(c, keys, at)
     all_rows = rows(c)
     found = {key: all_rows.get(key) for key in keys}
-    busy = {key: base_load(c, key, at) for key in keys}
 
     def rank(key):
-        disk = disks[key]
-        return (
-            not base_open(found[key]),
-            low_disk(disk),
-            -(disk["free_bytes"] // PLACE_DISK_STEP) if disk else -float("inf"),
-            busy[key],
-            len(members(c, key)),
-            keys.index(key),
-        )
+        return not base_open(found[key]), low_disk(disks[key])
 
-    return min(keys, key=rank)
+    best = min(map(rank, keys))
+    tied = [key for key in keys if rank(key) == best]
+    fresh = [key for key in tied if not disks[key]]
+    if fresh:
+        tied = fresh
+    else:
+        most = max(disks[key]["free_bytes"] for key in tied)
+        tied = [key for key in tied if most - disks[key]["free_bytes"] < PLACE_DISK_STEP]
+    # Only read a week of turn history if disk and availability leave a tie.
+    if len(tied) == 1:
+        return tied[0]
+    assigned = {key: members(c, key) for key in tied}
+    minutes = turn_minutes(c, [b for bots in assigned.values() for b in bots], at)
+    return min(tied, key=lambda k: (sum(minutes.get(b, 0) for b in assigned[k]), len(assigned[k])))
 
 
 def to_base(c, bot):

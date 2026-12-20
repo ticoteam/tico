@@ -1564,7 +1564,7 @@ def test_a_nearly_full_base_gives_one_idle_bot_an_hour_to_a_roomy_one(cloud):
     one = base_computer(cloud, CM.SHARED, 50)
     two = base_computer(cloud, "_shared:2", 90)
     on_base(cloud, one, "ops", "finance", "cpo")
-    disk(cloud, one, 5, ("ops", "finance", "cpo"))  # 5 of 100 GB free
+    disk(cloud, one, 12, ("ops", "finance", "cpo"))  # low but above the emergency threshold
     work(cloud, "cpo")  # a turn queued
     with cloud.store.transaction() as c:  # a task worktree on Base 1's disk
         task = H.task_create(c, "human:ana", "Work", "Keep a checkout", "bot:finance")
@@ -1584,7 +1584,10 @@ def test_a_nearly_full_base_gives_one_idle_bot_an_hour_to_a_roomy_one(cloud):
     idle(cloud)  # cpo is free to go now, but Base 1 gave a bot this hour
     balance(cloud)
     assert bases_of(cloud, "cpo") == {"cpo": CM.SHARED}
-    cloud.at[0] += 3600
+    cloud.at[0] += 3599
+    balance(cloud)
+    assert bases_of(cloud, "cpo") == {"cpo": CM.SHARED}
+    cloud.at[0] += 1
     disk(cloud, two, 20)  # 20% and under 25 GB free: no room to spare
     balance(cloud)
     assert bases_of(cloud, "cpo") == {"cpo": CM.SHARED}

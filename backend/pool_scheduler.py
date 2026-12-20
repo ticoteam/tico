@@ -105,20 +105,52 @@ def ranked(c, bot, members, at):
     config = H._json((bot_settings.one(c, bot) or {"config": "{}"})["config"], {}) or {}
     eligible = [m for m in members if available(c, m) and (not m["online"] or compatible(m, bot, config))]
 
+    eligible = [m for m in eligible if not scale.critical_disk(m["disk"])] or eligible
+
     def rank(m):
-        bots = active(c, m)
-        free = (m["disk"] or {}).get("free_bytes", 0)
+        # Use a healthy running sibling before filling a low disk. Keep the cost
+        # preference over starting a new paid machine for a noncritical warning.
         return (
+            CM.low_disk(m["disk"]) or not m["online"],
             m["tier"],
             CM.low_disk(m["disk"]),
             not m["online"],
-            -(free // CM.PLACE_DISK_STEP),
-            sum(bases.turn_minutes(c, bots, at).values()),
-            len(bots),
-            m["id"] or m["key"],
         )
 
-    return sorted([m for m in eligible if not scale.critical_disk(m["disk"])] or eligible, key=rank)
+    # A placement runs inside a write transaction. Only tied candidates need the
+    # expensive turn history, and each bot contributes to just one computer.
+    groups = {}
+    for m in eligible:
+        groups.setdefault(rank(m), []).append(m)
+    result = []
+    for key in sorted(groups):
+        # Measure the gap from the freest eligible disk. Fixed buckets would
+        # send a whole wave to a disk with 110 GB over one with 109 GB.
+        group = groups[key]
+        most = max(free_bytes(m) for m in group)
+        bands = {}
+        for m in group:
+            band = (most - free_bytes(m)) // CM.PLACE_DISK_STEP
+            bands.setdefault(band, []).append(m)
+        for band in sorted(bands):
+            peers = bands[band]
+            result.extend(by_load(c, peers, at) if len(peers) > 1 else peers)
+    return result
+
+
+def free_bytes(m):
+    return (m["disk"] or {}).get("free_bytes", 0)
+
+
+def by_load(c, group, at):
+    assigned = {m["key"]: active(c, m) for m in group}
+    minutes = bases.turn_minutes(c, [b for bots in assigned.values() for b in bots], at)
+
+    def load(m):
+        bots = assigned[m["key"]]
+        return sum(minutes.get(b, 0) for b in bots), len(bots), m["id"] or m["key"]
+
+    return sorted(group, key=load)
 
 
 def options(c, pid, bot):
@@ -298,7 +330,9 @@ def balance(c, execution, at, looks, cloud, drain_only=False):
                 seen = CM.epoch(m["last_seen_at"])
                 if seen and at - seen >= OFFLINE_EVICT_DELAY:
                     changed |= transfer(c, execution, m, others, "offline", at)
-            elif CM.low_disk(m["disk"]) and elapsed(c, bases.MOVED_KEY + key, at, bases.BASE_MOVE_GAP):
+            elif CM.low_disk(m["disk"]):
+                if not bases.move_due(c, key, m["disk"], at):
+                    continue
                 roomy = [t for t in others if CM.roomy(t["disk"]) or not t["id"]]
                 if roomy and transfer(c, execution, m, roomy, "low_disk", at):
                     changed = True
