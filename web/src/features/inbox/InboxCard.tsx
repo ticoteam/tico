@@ -164,7 +164,7 @@ function RequestHere({ id }: { id: string }) {
 
 /** What the task is about, under what it asks: its request in the person's words, once (its comments are on the task,
     the ↗ beside the title away). */
-function TaskRequest({ task }: { task: string }) {
+export function TaskRequest({ task }: { task: string }) {
   const q = useQuery(taskDetailQuery(task));
   if (q.isPending) return <div className="ibx-req-bone" aria-hidden="true" />;
   const request = (q.data?.request?.text || q.data?.body || '').trim();
@@ -172,7 +172,7 @@ function TaskRequest({ task }: { task: string }) {
 }
 
 /** The line a Tasks item says, unless it only says its title again. */
-const lineOf = (item: InboxItem) => (item.line && item.line !== item.title ? item.line : undefined);
+export const lineOf = (item: InboxItem) => (item.line && item.line !== item.title ? item.line : undefined);
 
 /** Whether the block of what it asks names who asks (their face and name on its first line): an ask, or a line said on
     a task. A held write or a request names its own (their card's face). */
@@ -227,7 +227,7 @@ function Title({ item }: { item: InboxItem }) {
 /** A Threads item: the thread itself, read in place; the box under the card writes in it. The Inbox marks it read only
     when the person says so (Mark Read, sent late), so the chat never marks it read by being drawn (`pageReads`). An @'d
     card opens on its @ (`focus_message_id`), lit, not at the chat's bottom. */
-function ThreadBody({ item }: { item: InboxItem }) {
+export function ThreadBody({ item }: { item: InboxItem }) {
   if (!item.thread_id) return null;
   return (
     <div className="ibx-body ibx-chat">
@@ -309,7 +309,7 @@ function LetterView({
 
 /** A Mail item: its letters read live from Gmail (the Inbox list carries headers alone); older messages in a thread
     collapse to 1-line headers, quoted history folds behind `…`, and unsent drafts live in ReplyBar. */
-function MailBody({ item }: { item: InboxItem }) {
+export function MailBody({ item }: { item: InboxItem }) {
   const box = item.mailbox ?? '';
   const id = item.mail_thread_id ?? '';
   const { data, isPending, isError, error, refetch } = useQuery({ ...letterQuery(box, id), enabled: !!box && !!id });
@@ -353,7 +353,7 @@ function MailBody({ item }: { item: InboxItem }) {
 const SOURCE_LABEL = { mail: 'Email', threads: 'Thread', tasks: 'Task' } as const;
 
 /** Inline switch between the original item (Email/Thread/Task) and its linked internal Team side chat. */
-function SideSegment({
+export function SideSegment({
   item,
   segment,
   onSegmentChange,
@@ -385,7 +385,7 @@ function SideSegment({
 
 /** Linked internal Team side chat folded onto an Inbox card; marks itself read when opened and never posts externally.
     When attached to a Mail card, offers a one-tap "Use reply" bridge copying the latest team reply into the email box. */
-function SideChatBody({ threadId, onUseInEmail }: { threadId: string; onUseInEmail?: (text: string) => void }) {
+export function SideChatBody({ threadId, onUseInEmail }: { threadId: string; onUseInEmail?: (text: string) => void }) {
   const me = useQuery(meQuery).data?.id;
   const tl = useInfiniteQuery({ ...timelineQuery(threadId), enabled: !!onUseInEmail });
   const msgs = rowsOf(tl.data);

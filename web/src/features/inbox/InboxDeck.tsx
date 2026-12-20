@@ -14,6 +14,7 @@ import { toast } from '@/kit/Toast';
 import { CardActionInfo } from './ActionInfo';
 import { cardActionGuide, swipeSpec, type CardSwipeSide } from './actions';
 import { InboxCard, isDocumentApproval } from './InboxCard';
+import { MobileInboxItem } from './MobileInboxItem';
 import { PassMenu } from './PassMenu';
 import { rereadInbox, type InboxItem } from './queries';
 import { answeredHere, answerLabel, inlineOf, markRead, nativeHref, returnToOwner, snooze, snoozeChoices, snoozeTimes, unsnooze, type Triage } from './triage';
@@ -39,6 +40,10 @@ export interface DeckProps {
   onTeachHide?: (item: InboxItem) => void;
   /** Under the row of actions, on a computer: the box that replies on the card (ReplyBar). */
   reply?: ReactNode;
+  /** Mobile-only simplified Main Inbox card view (desktop, snoozed, passed keep full card + TriageBar). */
+  mobileSimple?: boolean;
+  /** Pinned bottom dock host element for mobile simplified approvals/requests. */
+  mobileDock?: HTMLElement | null;
   /** Called right before a committed swipe triggers triage, so the page skips adding a second fade. */
   onSwipeCommit?: () => void;
 }
@@ -407,6 +412,8 @@ export function InboxDeck({
   onUseInEmail,
   onTeachHide,
   reply,
+  mobileSimple = false,
+  mobileDock,
   onSwipeCommit,
 }: DeckProps) {
   const [slot, setSlot] = useState<HTMLDivElement | null>(null);
@@ -584,29 +591,42 @@ export function InboxDeck({
           </div>
         )}
         <div key={current.item_ref} ref={cardEl} className="ibx-swipe-card">
-          <InboxCard
-            item={current}
-            triage={triage}
-            slot={slot}
-            segment={segment}
-            onSegmentChange={onSegmentChange}
-            onUseInEmail={onUseInEmail}
-          />
+          {mobileSimple ? (
+            <MobileInboxItem
+              item={current}
+              triage={triage}
+              dock={mobileDock}
+              segment={segment}
+              onSegmentChange={onSegmentChange}
+              onUseInEmail={onUseInEmail}
+            />
+          ) : (
+            <InboxCard
+              item={current}
+              triage={triage}
+              slot={slot}
+              segment={segment}
+              onSegmentChange={onSegmentChange}
+              onUseInEmail={onUseInEmail}
+            />
+          )}
         </div>
       </div>
-      <footer className="ibx-act" data-testid={`inbox-acts:${current.item_ref}`}>
-        <TriageBar
-          item={current}
-          triage={triage}
-          section={section}
-          slot={slotRef}
-          passOpen={passOpen}
-          onPassOpenChange={onPassOpenChange}
-          onPassed={() => onSegmentChange?.('team')}
-          onTeachHide={onTeachHide}
-        />
-        {reply}
-      </footer>
+      {!mobileSimple && (
+        <footer className="ibx-act" data-testid={`inbox-acts:${current.item_ref}`}>
+          <TriageBar
+            item={current}
+            triage={triage}
+            section={section}
+            slot={slotRef}
+            passOpen={passOpen}
+            onPassOpenChange={onPassOpenChange}
+            onPassed={() => onSegmentChange?.('team')}
+            onTeachHide={onTeachHide}
+          />
+          {reply}
+        </footer>
+      )}
     </div>
   );
 }

@@ -1,7 +1,7 @@
 import { InfiniteQueryObserver } from '@tanstack/react-query';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { queryClient } from '@/data';
-import { inboxKeys, inboxQuery, refreshInbox, saveRules, type InboxRead } from './queries';
+import { inboxKeys, inboxQuery, inboxRulesQuery, readRules, refreshInbox, saveRules, type InboxRead, type InboxRulesRead } from './queries';
 
 /* The Inbox's reads are numbered as they start, so the rules sheet can tell a read that saw a save from one that may not
    have (RulesSheet.test.tsx tests the sheet's side). */
@@ -52,6 +52,38 @@ describe('Inbox reads and a rules save', () => {
     expect(fetch).toHaveBeenCalledTimes(1);
     const [cached] = queryClient.getQueryData<{ pages: InboxRead[] }>(inboxKeys.list('all', 'main'))!.pages;
     expect(cached).toMatchObject({ rules: 'New.', previous_rules: 'Old.', can_revert: true });
+  });
+
+  it('omits rewrite on text-only PUT, preserves cached rewrite prefs, and numbers rules reads against saves', async () => {
+    const rewrite = { enabled: true, model: 'tico-low-1.0', pool: 'default' };
+    const choices = { rewrite_models: [{ id: 'tico-low-1.0', name: 'Haiku' }], rewrite_pools: [{ id: 'default', name: 'Default' }] };
+    const baseRules = { previous_rules: null, can_revert: false, hiding: true, hiding_off: null, hiding_resumes_at: null };
+    queryClient.setQueryData<InboxRulesRead>(inboxKeys.rules, { rules: 'Old.', ...baseRules, rewrite, ...choices, read_seq: 1 });
+    const sent: unknown[] = [];
+    let landRead: (r: Response) => void = () => undefined;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      if (((input instanceof Request ? input.method : init?.method) ?? 'GET') === 'PUT') {
+        sent.push(JSON.parse(String(init?.body ?? '{}')));
+        return json({ rules: 'New.', ...baseRules, changed: true });
+      }
+      return new Promise<Response>((r) => (landRead = r));
+    });
+
+    await saveRules('New.', { reread: false });
+    expect(sent[0]).toEqual({ rules: 'New.' });
+    expect(queryClient.getQueryData<InboxRulesRead>(inboxKeys.rules)).toMatchObject({ rules: 'New.', rewrite, ...choices });
+
+    const updated = { enabled: true, model: 'claude-sonnet-4-5', pool: 'human:u1' };
+    const staleRead = queryClient.fetchQuery(inboxRulesQuery);
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+    const saved = await saveRules('New.', { reread: false, rewrite: updated });
+    expect(sent[1]).toEqual({ rules: 'New.', rewrite: updated });
+    expect(queryClient.getQueryData<InboxRulesRead>(inboxKeys.rules)).toMatchObject({ rewrite: updated, ...choices });
+
+    landRead(json({ rules: 'Stale.', ...baseRules, rewrite: { enabled: false, model: 'tico-low-1.0', pool: 'default' }, ...choices }));
+    expect((await staleRead).read_seq).toBeLessThanOrEqual(saved.after_read);
+    vi.mocked(fetch).mockResolvedValueOnce(json({ rules: 'New.', ...baseRules, rewrite: updated, ...choices }));
+    expect((await readRules()).read_seq).toBeGreaterThan(saved.after_read);
   });
 });
 

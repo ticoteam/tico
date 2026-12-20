@@ -57,7 +57,8 @@ from .store import H
 LOG = logging.getLogger("tico.inbox_cache")
 
 QUESTION_SET = "inbox-rank"
-LABEL = "inbox-rank@3"
+LABEL = "inbox-rank@4"
+CLARITY_CHOICES = frozenset({"clear", "buried", "needs context", "informational", "uncertain"})
 SIZE = 20_000
 TTL_SECONDS = 7 * 86400
 NEGATIVE_SECONDS = 600
@@ -78,6 +79,8 @@ class Verdict:
     priority: float  # 0 (can wait) to 3 (urgent), the probability-weighted level
     needs_me: float
     hide: float
+    clarity: str | None = None
+    clarity_confidence: float | None = None
 
 
 @dataclass(frozen=True)
@@ -343,7 +346,23 @@ def verdict_of(reply: Any) -> Verdict | None:
         priority = float(J.score(answers, "priority")[0])
         if not math.isfinite(priority):
             return None
-        return Verdict(max(0.0, min(3.0, priority)), _unit(J.noul(answers, "needs_me")), _unit(J.noul(answers, "hide")))
+        clarity: str | None = None
+        clarity_conf: float | None = None
+        if isinstance(answers, dict) and "clarity" in answers:
+            try:
+                choice_val, conf_val = J.choice(answers, "clarity")
+                if choice_val in CLARITY_CHOICES and math.isfinite(conf_val):
+                    clarity = str(choice_val)
+                    clarity_conf = _unit(conf_val)
+            except (KeyError, TypeError, ValueError):
+                pass
+        return Verdict(
+            max(0.0, min(3.0, priority)),
+            _unit(J.noul(answers, "needs_me")),
+            _unit(J.noul(answers, "hide")),
+            clarity,
+            clarity_conf,
+        )
     except (KeyError, TypeError, ValueError):
         return None
 
@@ -402,7 +421,8 @@ def _rows(c: Any, person: str, refs: list[str]) -> list[Any]:
     for start in range(0, len(refs), KEPT_CHUNK):
         part = refs[start : start + KEPT_CHUNK]
         out += c.execute(
-            "SELECT item_ref, rules_digest, label, input_digest, item_version, priority, needs_me, hide, answered_at "
+            "SELECT item_ref, rules_digest, label, input_digest, item_version, priority, needs_me, hide, answered_at, "
+            "clarity, clarity_confidence "
             f"FROM inbox_answers WHERE person_id=? AND item_ref IN ({','.join('?' * len(part))})",
             (person, *part),
         ).fetchall()
@@ -415,14 +435,28 @@ def _load(c: Any, person: str, keys: Mapping[str, Key]) -> None:
     if not keys:
         return
     now = _wall()
-    for ref, rules_digest, label, input_digest, _version, priority, needs_me, hide, answered_at in _rows(
-        c, person, list(keys)
-    ):
+    for (
+        ref,
+        rules_digest,
+        label,
+        input_digest,
+        _version,
+        priority,
+        needs_me,
+        hide,
+        answered_at,
+        clarity,
+        clarity_confidence,
+    ) in _rows(c, person, list(keys)):
         key = keys.get(ref)
         if key is None or (rules_digest, label, input_digest) != (key[1], key[2], key[4]):
             continue
+        stored_clarity = str(clarity) if clarity in CLARITY_CHOICES else None
+        stored_conf = float(clarity_confidence) if stored_clarity and clarity_confidence is not None else None
         CACHE.seed(
-            key, Verdict(float(priority), float(needs_me), float(hide)), TTL_SECONDS - (now - float(answered_at))
+            key,
+            Verdict(float(priority), float(needs_me), float(hide), stored_clarity, stored_conf),
+            TTL_SECONDS - (now - float(answered_at)),
         )
 
 
@@ -456,11 +490,26 @@ def _keep(c: Any, person: str, answers: list[tuple[Key, Verdict]]) -> None:
             continue
         c.execute(
             "INSERT INTO inbox_answers(person_id, item_ref, rules_digest, label, input_digest, item_version, priority, "
-            "needs_me, hide, answered_at) VALUES (?,?,?,?,?,?,?,?,?,?) ON CONFLICT(person_id, item_ref) DO UPDATE SET "
+            "needs_me, hide, answered_at, clarity, clarity_confidence) VALUES (?,?,?,?,?,?,?,?,?,?,?,?) "
+            "ON CONFLICT(person_id, item_ref) DO UPDATE SET "
             "rules_digest=excluded.rules_digest, label=excluded.label, input_digest=excluded.input_digest, "
             "item_version=excluded.item_version, priority=excluded.priority, needs_me=excluded.needs_me, "
-            "hide=excluded.hide, answered_at=excluded.answered_at",
-            (person, key[3], key[1], key[2], key[4], version, v.priority, v.needs_me, v.hide, now),
+            "hide=excluded.hide, answered_at=excluded.answered_at, clarity=excluded.clarity, "
+            "clarity_confidence=excluded.clarity_confidence",
+            (
+                person,
+                key[3],
+                key[1],
+                key[2],
+                key[4],
+                version,
+                v.priority,
+                v.needs_me,
+                v.hide,
+                now,
+                v.clarity,
+                v.clarity_confidence,
+            ),
         )
     if now - _PRUNED_AT[0] >= PRUNE_SECONDS:
         _PRUNED_AT[0] = now
@@ -547,15 +596,18 @@ def rank(
     check: Check | None = None,
     on_verdict: OnVerdict | None = None,
     c: Any = None,
+    allow_empty_rules: bool = False,
 ) -> Ranking:
     """The kept answers for `wanted` (at most TOP of them), asking about the rest when `ask` (a read of the Inbox; a
     count only looks) and waiting at most `wait` seconds (WAIT_SECONDS) for them. `check` is each queued ask's last
     look before it is sent (_job). Answers not in memory are read back from `inbox_answers` first (on `c` when the
-    caller holds a read)."""
-    if not rules.strip():
+    caller holds a read). When `allow_empty_rules` is set and `rules` is blank, clarity answers are still collected
+    without changing `ranked_by` from `default` or setting `scoring`."""
+    has_rules = bool(rules.strip())
+    if not has_rules and not allow_empty_rules:
         return Ranking({}, "default", False)
     if engine is None:
-        return Ranking({}, "rules_off", False)
+        return Ranking({}, "rules_off" if has_rules else "default", False)
     keys = {w.item_ref: key_of(person, rules, w.item_ref, w.state) for w in wanted[:TOP]}
     load(store, person, keys, c)
     found: dict[str, Verdict] = {}
@@ -591,7 +643,11 @@ def rank(
         verdict = CACHE.get(keys[ref])
         if verdict is not None:
             found[ref] = verdict
-    return Ranking(found, "rules", any(not flight.is_set() for flight in flights.values()))
+    return Ranking(
+        found,
+        "rules" if has_rules else "default",
+        any(not flight.is_set() for flight in flights.values()) if has_rules else False,
+    )
 
 
 def want(person: str, rules: str, wanted: list[Wanted]) -> None:

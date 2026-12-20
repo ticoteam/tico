@@ -783,6 +783,43 @@
   flex-direction: column;
   gap: var(--s-3);
 }
+.ibx-rewrite {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+  min-width: 0;
+  padding-top: var(--s-3);
+  border-top: 1px solid var(--line);
+}
+.ibx-rewrite-toggle {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-0);
+}
+.ibx-rewrite-toggle .opt {
+  color: var(--ink);
+  font-size: var(--t-sm);
+  font-weight: var(--w-strong);
+}
+.ibx-rewrite-note,
+.ibx-rewrite-err {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--t-xs);
+  line-height: var(--lh);
+  overflow-wrap: anywhere;
+}
+.ibx-rewrite-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--s-2);
+  min-width: 0;
+}
+@media (max-width: 420px) {
+  .ibx-rewrite-fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
 /* card swipe stage + directional action reveal */
 .ibx-swipe {
   position: relative;
@@ -1261,4 +1298,357 @@
 /* The deck as one place a person touches (InboxPage `touch`): no box of its own. */
 .ibx-touch {
   display: contents;
+}
+
+/* ---------- mobile-only simplified Inbox item view (320-430px, light & dark, desktop untouched) ---------- */
+:where(html[data-layout="cards"]) {
+  .ibx .pk-head {
+    gap: var(--s-1);
+    padding-inline: var(--s-4) var(--s-2);
+  }
+  .ibx .ibx-pager {
+    gap: 0;
+    margin-left: var(--s-1);
+    font-size: var(--t-sm);
+  }
+  .ibx .ibx-pager-btn {
+    min-height: var(--tap);
+    padding: 0 var(--s-1h);
+    white-space: nowrap;
+  }
+  .ibx.is-mob-simple .ibx-rail.is-empty {
+    display: none;
+  }
+  .ibx.is-mob-simple .ibx-main {
+    padding: var(--s-2) var(--s-4) var(--s-4);
+    scroll-padding-bottom: var(--s-6);
+  }
+}
+
+.ibx-mob-card {
+  gap: var(--s-4);
+  padding: var(--s-2) 0 var(--s-6);
+}
+.ibx-mob-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-2);
+  min-width: 0;
+}
+.ibx-mob-who {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.ibx-mob-from {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-2);
+  min-width: 0;
+  max-width: 100%;
+  border-radius: var(--r-ctl);
+  color: var(--ink);
+  text-decoration: none;
+}
+.ibx-mob-from.is-link {
+  min-height: var(--tap);
+}
+.ibx-mob-from.is-link:hover {
+  background: var(--hover);
+}
+.ibx-mob-name {
+  min-width: 0;
+  overflow: hidden;
+  font-size: var(--t-base);
+  font-weight: var(--w-strong);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ibx-mob-head time {
+  flex: none;
+  color: var(--muted);
+  font-size: var(--t-sm);
+  white-space: nowrap;
+}
+.ibx-mob-title {
+  margin: 0;
+  color: var(--ink);
+  font-family: var(--font-display);
+  font-size: var(--t-lg);
+  font-weight: var(--w-title);
+  line-height: var(--lh-ask);
+  letter-spacing: var(--track-title);
+  overflow-wrap: anywhere;
+}
+.ibx-mob-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-2);
+}
+.ibx-mob-note {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--t-sm);
+  line-height: var(--lh);
+}
+.ibx-mob-ctx {
+  margin: 0;
+  color: var(--ink-2);
+  font-size: var(--t-md);
+  line-height: var(--lh-read);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.ibx-mob-email {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-4);
+  min-width: 0;
+}
+.ibx-mob-env {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-1h);
+  margin: 0;
+  padding: var(--s-3);
+  border-radius: var(--r-card);
+  background: var(--well);
+  font-size: var(--t-sm);
+  line-height: var(--lh);
+}
+.ibx-mob-env-row {
+  display: grid;
+  grid-template-columns: 3.75rem minmax(0, 1fr);
+  gap: var(--s-2);
+  align-items: baseline;
+  min-width: 0;
+}
+.ibx-mob-env-row.is-multi {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-1);
+}
+.ibx-mob-env-k {
+  color: var(--muted);
+  font-weight: var(--w-strong);
+  white-space: nowrap;
+}
+.ibx-mob-env-v {
+  min-width: 0;
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+}
+.ibx-mob-env-subj {
+  color: var(--ink);
+  font-weight: var(--w-strong);
+}
+.ibx-mob-env-toggle {
+  display: flex;
+  gap: var(--s-2);
+  align-items: center;
+  justify-content: space-between;
+  width: calc(100% + var(--s-2));
+  min-height: 36px;
+  margin: calc(-1 * var(--s-1)) calc(-1 * var(--s-1));
+  padding: var(--s-1);
+  border: 0;
+  border-radius: var(--r-ctl);
+  background: none;
+  color: var(--ink-2);
+  font: inherit;
+  font-weight: var(--w-strong);
+  text-align: left;
+  cursor: pointer;
+}
+.ibx-mob-env-summary {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.ibx-mob-env-toggle:hover {
+  background: var(--hover);
+}
+.ibx-mob-env-toggle:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: var(--focus-gap-in);
+}
+.ibx-mob-env-chev {
+  width: 14px;
+  height: 14px;
+  color: var(--muted);
+  transition: transform var(--dur-fast) var(--ease);
+}
+.ibx-mob-env-chev.is-open {
+  transform: rotate(90deg);
+}
+[data-motion="off"] .ibx-mob-env-chev {
+  transition: none;
+}
+.ibx-mob-env-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-0);
+  max-height: 180px;
+  margin: 0;
+  padding: var(--s-1) 0 var(--s-1) var(--s-2h);
+  overflow-y: auto;
+  border-left: 2px solid var(--line);
+  list-style: none;
+  color: var(--ink-2);
+  font-size: var(--t-xs);
+  line-height: var(--lh);
+  overflow-wrap: anywhere;
+}
+.ibx-mob-email-body {
+  margin: 0;
+  color: var(--ink);
+  font-size: var(--t-md);
+  line-height: var(--lh-read);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.ibx-mob-files {
+  margin-top: 0;
+}
+.ibx-mob-hold {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-3);
+}
+.ibx-mob-hold-text {
+  margin: 0;
+  padding: var(--s-3);
+  border-radius: var(--r-card);
+  background: var(--well);
+  color: var(--ink);
+  font-size: var(--t-md);
+  line-height: var(--lh-read);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.ibx-mob-hold-text mark {
+  background: var(--well-2);
+  color: inherit;
+  text-decoration: underline 2px var(--ink-2);
+  text-underline-offset: 3px;
+}
+.ibx-mob-key-field {
+  margin: 0;
+}
+.ibx-mob-inline-act {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-2);
+}
+
+/* pinned bottom dock for mobile approvals & requests */
+.ibx-mob-dock-host {
+  flex: none;
+  border-top: 1px solid var(--line);
+  background: var(--surface);
+}
+.ibx-mob-dock-host:empty {
+  display: none;
+}
+.ibx-mob-dock {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+  width: 100%;
+  max-width: 720px;
+  margin: 0 auto;
+  padding: var(--s-2h) var(--s-4) var(--s-3);
+  box-sizing: border-box;
+}
+.ibx-mob-feedback {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  min-height: var(--tap);
+  padding: 0 var(--s-3);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-ctl);
+  background: var(--well);
+  color: var(--ink);
+  font-family: inherit;
+  font-size: var(--t-field);
+  line-height: var(--lh);
+  box-sizing: border-box;
+}
+.ibx-mob-feedback::placeholder {
+  color: var(--muted);
+}
+.ibx-mob-feedback:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: var(--focus-gap-in);
+}
+.ibx-mob-dock-stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-1h);
+  width: 100%;
+}
+.ibx-mob-dock-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-2);
+  width: 100%;
+}
+.ibx-mob-dock-row > .btn {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.ibx-mob-primary {
+  width: 100%;
+  min-height: var(--tap);
+  justify-content: center;
+  font-size: var(--t-md);
+  font-weight: var(--w-strong);
+}
+.ibx-mob-secondary {
+  width: 100%;
+  min-height: var(--tap);
+  justify-content: center;
+  font-size: var(--t-base);
+}
+
+/* mobile More dialogs (View details, Delegate, Sources) */
+.ibx-details-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-3);
+  max-height: 70dvh;
+  overflow: auto;
+}
+.ibx-details-title {
+  margin: 0;
+  color: var(--ink);
+  font-size: var(--t-md);
+  font-weight: var(--w-title);
+  line-height: var(--lh-tight);
+  overflow-wrap: anywhere;
+}
+.ibx-details-ask,
+.ibx-details-req {
+  margin: 0;
+  color: var(--ink-2);
+  font-size: var(--t-base);
+  line-height: var(--lh-read);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.ibx-details-acts {
+  display: flex;
+  justify-content: flex-start;
+  padding-top: var(--s-1);
+}
+.ibx-pass-dialog-body,
+.ibx-sources-dialog-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2h);
+  max-height: 72dvh;
+  overflow: auto;
 }

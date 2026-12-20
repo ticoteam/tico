@@ -6,6 +6,7 @@ import { meQuery, useIdentities, type ActorIdentity } from '@/data';
 import { Avatar } from '@/kit/Avatar';
 import { Button } from '@/kit/Button';
 import { Combobox } from '@/kit/Combobox';
+import { Dialog } from '@/kit/Dialog';
 import { Field } from '@/kit/Field';
 import { Icon } from '@/kit/Icon';
 import { IconButton } from '@/kit/IconButton';
@@ -36,12 +37,14 @@ export interface PassMenuProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   icon?: boolean;
+  /** Render as a modal Dialog without a trigger button (used by mobile More > Delegate). */
+  asDialog?: boolean;
   onPassed?: (threadId: string) => void;
 }
 
 /** Anchored popover (desktop) / bottom sheet (phone) to pass an Inbox item to 1+ people or bots via a linked Team
     side chat, with an optional Assign task action for longer tracked work. */
-export function PassMenu({ item, triage, open, onOpenChange, icon = false, onPassed }: PassMenuProps) {
+export function PassMenu({ item, triage, open, onOpenChange, icon = false, asDialog = false, onPassed }: PassMenuProps) {
   const me = useQuery(meQuery).data?.id;
   const actors = useIdentities()?.actors ?? [];
   const [pickedIds, setPickedIds] = useState<string[]>([]);
@@ -129,23 +132,9 @@ export function PassMenu({ item, triage, open, onOpenChange, icon = false, onPas
     }
   };
 
-  return (
-    <Popover
-      open={open}
-      onOpenChange={handleOpenChange}
-      side="top"
-      align="end"
-      className="ibx-pass-pop"
-      label="Pass to teammates or agents"
-      trigger={
-        icon ? (
-          <IconButton icon="person" label="Pass" className="ibx-icon" />
-        ) : (
-          <Button icon="person">Pass</Button>
-        )
-      }
-    >
-      <p className="ibx-info-title">Pass to team or agent</p>
+  const body = (
+    <>
+      {!asDialog && <p className="ibx-info-title">Pass to team or agent</p>}
       {recentActors.length > 0 && (
         <div className="ibx-pass-recents" aria-label="Recent teammates">
           {recentActors.map((a) => (
@@ -213,6 +202,34 @@ export function PassMenu({ item, triage, open, onOpenChange, icon = false, onPas
           Pass
         </Button>
       </div>
+    </>
+  );
+
+  if (asDialog) {
+    return (
+      <Dialog open={open} onOpenChange={handleOpenChange} title="Pass to team or agent" className="ibx-pass-dialog">
+        <div className="ibx-pass-dialog-body">{body}</div>
+      </Dialog>
+    );
+  }
+
+  return (
+    <Popover
+      open={open}
+      onOpenChange={handleOpenChange}
+      side="top"
+      align="end"
+      className="ibx-pass-pop"
+      label="Pass to teammates or agents"
+      trigger={
+        icon ? (
+          <IconButton icon="person" label="Pass" className="ibx-icon" />
+        ) : (
+          <Button icon="person">Pass</Button>
+        )
+      }
+    >
+      {body}
     </Popover>
   );
 }

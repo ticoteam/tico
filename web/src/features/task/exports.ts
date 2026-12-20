@@ -6,15 +6,48 @@ import { lazyRetry } from '@/kit/lazyRetry';
 export const TaskModal = lazyRetry(() => import('./TaskModal').then((m) => ({ default: m.TaskModal })));
 export { loadTask, taskRefQuery, taskDetailQuery, taskAddress } from './routing';
 export { useApprovalCards, approvalCard, type ApprovalScope } from './ThreadCards';
-export { AnswerDone, AnswerFrom, AskCard, AskSlot } from './AskCard';
-export { Decision } from './Answer';
-export { HeldBox } from './Held';
-export { holdQuery } from './holds';
-export { grantAccess, declineAccess, answerAsk, askKey, moveTask, type AnswerKey } from './queries';
-export { askOf, reviewHref, targetOf, thingsOf } from './model';
+export { AnswerDone, AnswerFrom, AskCard, AskSlot, useAnswering } from './AskCard';
+export { ActionShown, Decision, RuleShown } from './Answer';
+export { HeldBox, holdName } from './Held';
+export { holdQuery, othersHeld, type Hold } from './holds';
+export {
+  addressesOf,
+  answerAsk,
+  answerKey,
+  askKey,
+  companyPauseQuery,
+  decisionShownQuery,
+  declineAccess,
+  emailSendQuery,
+  grantAccess,
+  grantKeyDrop,
+  moveTask,
+  resumeCompany,
+  saveKey,
+  sendStateQuery,
+  type AnswerKey,
+  type BoundAction,
+  type BoundRule,
+  type EmailFile,
+  type TaskData,
+} from './queries';
+export {
+  askOf,
+  changesAskedOf,
+  decisionName,
+  effectOf,
+  emailOf,
+  failedToast,
+  heldUntil,
+  personOf,
+  reviewHref,
+  reviewOf,
+  targetOf,
+  thingsOf,
+} from './model';
 export { stepsOf } from './shell';
 export { ChatApprovals, usePinnedBy } from './ChatApprovals';
-export { SendMark, TaskSend } from './sending';
-export { RequestCard, requestFrom, requestTitle } from './Requests';
+export { followSend, SendMark, TaskSend } from './sending';
+export { accessDone, keyDropDone, RequestCard, requestFrom, requestTitle } from './Requests';
 export { questionLine } from './waits';
-export { lineFor, StatusLine } from './StatusLine';
+export { fixHref, lineFor, StatusLine } from './StatusLine';

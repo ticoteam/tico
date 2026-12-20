@@ -427,7 +427,7 @@ const names = (s: { groups?: { id: string; name?: string }[]; bots?: { id: strin
 const BROKEN_WORDS = { block: 'Stop', escalate: 'Ask first', warn: 'Ask: block or not' } as const;
 
 /** The rule a rule's OK adds, exactly as it was asked: its words and every field that decides what it stops. */
-function RuleShown({ rule }: { rule: BoundRule }) {
+export function RuleShown({ rule }: { rule: BoundRule }) {
   // each part of Who on its own: Everyone does not hide the names
   const who = [
     ...(rule.who.everyone ? ['Everyone'] : []),
@@ -471,7 +471,7 @@ function RuleShown({ rule }: { rule: BoundRule }) {
 const PAYLOAD_LABELS: Record<string, string> = { to: 'Status', body: 'Text' };
 
 /** The outbound action an OK lets go, exactly as it was asked: where it goes, what it does, and its payload's words. */
-function ActionShown({ action }: { action: BoundAction }) {
+export function ActionShown({ action }: { action: BoundAction }) {
   // The site an action is for (Jira's) is shown with its destination: `HM-12` alone does not say which Jira.
   const { site, ...rest } = action.payload;
   const fields = Object.entries(rest).map(([k, v]) => [k, typeof v === 'string' ? v : JSON.stringify(v)] as const);

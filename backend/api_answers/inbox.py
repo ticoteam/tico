@@ -32,6 +32,25 @@ class InboxPassedFrom(TypedDict):
 
 
 @answer
+class InboxRewrite(TypedDict):
+    ask: str
+    context: NotRequired[str]
+
+
+@answer
+class InboxRewriteConfig(TypedDict):
+    enabled: bool
+    model: str
+    pool: str
+
+
+@answer
+class InboxRewriteChoice(TypedDict):
+    id: str
+    name: str
+
+
+@answer
 class InboxItem(TypedDict):
     item_ref: str
     """The item: `ask:<visit>:<requirement>`, `hold:<id>`, a Needs-you id, `thread:<root>` or `mail:<mailbox>:<thread>`"""
@@ -93,6 +112,8 @@ class InboxItem(TypedDict):
     or a fixed rule's ("You wrote last", "No new mail in 30 days")"""
     folded_into: NotRequired[str]
     """On a Hidden item that is a duplicate: the `item_ref` of the main-list card it is folded under (Pin brings it back)"""
+    rewrite: NotRequired[InboxRewrite]
+    """Optional grounded one-shot ask clarification for unclear free-text asks when opted in"""
 
 
 @answer
@@ -188,6 +209,9 @@ class InboxRules(TypedDict):
         str | None
     )  # when not: no_rules, off, cap (the month's spend), limit (the person's hour or day), unavailable
     hiding_resumes_at: str | None  # with `limit`: when the person's window has room again
+    rewrite: InboxRewriteConfig
+    rewrite_models: list[InboxRewriteChoice]
+    rewrite_pools: list[InboxRewriteChoice]
 
 
 class InboxRulesSaved(InboxRules):

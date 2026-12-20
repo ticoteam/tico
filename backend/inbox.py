@@ -46,9 +46,11 @@ from fastapi import Request
 from pydantic import Field
 
 from . import api_routing
+from . import gateway_tiers
 from . import inbox_marks
 from . import inbox_cache
 from . import inbox_folds
+from . import inbox_rewrite
 from . import inbox_tidy
 from . import inbox_rank as rank_
 from .api_answers import inbox as answers
@@ -618,6 +620,8 @@ class Built:
         self.folds: dict[str, str] = {}  # duplicate's ref -> the main-list card it folds under (inbox_folds)
         # Agent-raised threads quiet for inbox_tidy.AGENT_QUIET_DAYS: left out of this read, marked Done after it
         self.quiet: dict[str, str] = {}
+        # Optional grounded one-shot ask rewrites keyed by item_ref (inbox_rewrite): never alters order or counts.
+        self.rewrites: dict[str, dict[str, str]] = {}
 
 
 def _now() -> datetime:
@@ -938,12 +942,14 @@ def readable(c: Any, auth: Any, who: Any, refs: set[str]) -> set[str]:
 
 def still_asked(store: Any, auth: Any, who: Any, person: str) -> inbox_cache.Check:
     """The last look a queued ask takes before it is sent (inbox_cache._job): its key's rules are still the person's
-    (cleared or changed rules ask nothing more), and the person may still read its item."""
+    (cleared or changed rules ask nothing more unless opt-in clarity rewrites are enabled), and the person may still
+    read its item."""
 
     def check(keys: list[inbox_cache.Key]) -> set[inbox_cache.Key]:
         with store.read() as c:
-            rules = rules_of(c, person)["rules"]
-            if not rules.strip():
+            saved = rules_of(c, person)
+            rules = saved["rules"]
+            if not rules.strip() and not saved["rewrite"]["enabled"]:
                 return set()
             current = [k for k in keys if k[1] == inbox_cache.digest(rules)]
             found = readable(c, auth, who, {k[3] for k in current}) if current else set()
@@ -1175,7 +1181,13 @@ OWN_SENDER_CUES = {"you": "From you", "company": "From a company inbox"}
 
 
 def _public(
-    c: Any, cd: dict[str, Any], r: rank_.Ranked, pinned: bool, into_title: str = "", now: datetime | None = None
+    c: Any,
+    cd: dict[str, Any],
+    r: rank_.Ranked,
+    pinned: bool,
+    into_title: str = "",
+    now: datetime | None = None,
+    rewrite: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     out = {k: v for k, v in cd.items() if not k.startswith("_") and v is not None}
     out.update(section=r.section, score=r.score, pinned=pinned)
@@ -1192,6 +1204,8 @@ def _public(
         out["hidden_by"] = _hidden_by(cd)
     if cd["lane"] == "tasks":
         out["item_version"] = task_version(c, cd)
+    if rewrite:
+        out["rewrite"] = rewrite
     return out
 
 
@@ -1213,7 +1227,15 @@ def page(c: Any, built: Built, section: str, cursor: str | None, limit: int, lan
     budget = PAGE_BYTES
     for cd, r in shown:
         into = built.by_ref.get(r.item.folded_into) if r.item.folded_into else None
-        item = _public(c, cd, r, built.pins.get(cd["item_ref"], False), str((into or {}).get("title") or ""), built.now)
+        item = _public(
+            c,
+            cd,
+            r,
+            built.pins.get(cd["item_ref"], False),
+            str((into or {}).get("title") or ""),
+            built.now,
+            built.rewrites.get(cd["item_ref"]),
+        )
         budget -= len(json.dumps(item, default=str))
         if budget < 0 and items:
             break
@@ -1224,7 +1246,8 @@ def page(c: Any, built: Built, section: str, cursor: str | None, limit: int, lan
 
 
 def rules_of(c: Any, actor: str) -> dict[str, Any]:
-    """{rules, previous_rules}: the person's Inbox Rules and the text they replaced (what Revert puts back)."""
+    """{rules, previous_rules, rewrite}: the person's Inbox Rules, the text they replaced (what Revert puts back), and
+    their opt-in ask rewrite setting."""
     row = c.execute("SELECT value FROM preferences WHERE actor=? AND key=?", (actor, RULES_PREF)).fetchone()
     try:
         found = json.loads(row[0]) if row else {}
@@ -1232,7 +1255,11 @@ def rules_of(c: Any, actor: str) -> dict[str, Any]:
         found = {}
     found = found if isinstance(found, dict) else {}
     previous = found.get("previous")
-    return {"rules": str(found.get("text") or ""), "previous_rules": previous if isinstance(previous, str) else None}
+    return {
+        "rules": str(found.get("text") or ""),
+        "previous_rules": previous if isinstance(previous, str) else None,
+        "rewrite": inbox_rewrite.normalize_config(found.get("rewrite")),
+    }
 
 
 def sources_of(c: Any, actor: str) -> dict[str, str]:
@@ -1357,6 +1384,28 @@ def _prefetch_mail(
     return plan, fetched
 
 
+def _rewrite_candidates(c: Any, built: Built) -> list[inbox_rewrite.Candidate]:
+    """Main-list eligible free-text ask candidates in final ranked order."""
+    out: list[inbox_rewrite.Candidate] = []
+    for cd, r in _visible(built, "all"):
+        if r.section != "main" or not inbox_rewrite.is_eligible_card(c, cd):
+            continue
+        version = task_version(c, cd) if cd["lane"] == "tasks" else str(cd.get("item_version") or "")
+        out.append(
+            inbox_rewrite.Candidate(
+                item_ref=str(cd["item_ref"]),
+                lane=str(cd["lane"]),
+                item_version=version,
+                title=str(cd.get("title") or ""),
+                focus_message_id=str(cd.get("focus_message_id") or ""),
+                reply_thread_id=str(cd.get("reply_thread_id") or ""),
+                task_id=str(cd.get("task_id") or ""),
+                requirement_id=str(cd.get("requirement_id") or ""),
+            )
+        )
+    return out
+
+
 @router.get(
     "/api/v2/inbox",
     **api_v2(
@@ -1387,6 +1436,7 @@ def get_inbox(
 
     store: Any = deps.store
     auth: Any = deps.auth
+    vault: Any = getattr(request.app.state, "vault", None)
     who = request.state.identity
     me = inbox_marks.person(who)
     if section not in SECTIONS:
@@ -1394,20 +1444,36 @@ def get_inbox(
     lane = _lane(lane)
     size = max(1, min(int(limit or PAGE), PAGE_MAX))
     if quick and cursor is None and not refresh:
-        return _quick(store, auth, who, me, lane, section, size)
+        return _quick(store, auth, who, me, lane, section, size, vault=vault)
     prefetched = _prefetch_mail(store, who, me, lane=lane, refresh=refresh)
+    asked_clarity: list[inbox_cache.Wanted] = []
+    cand_by_ref: dict[str, inbox_rewrite.Candidate] = {}
     with store.read_transaction() as c:
         rules = rules_of(c, me)
-        engine = inbox_cache.engine_for(store, c, me) if rules["rules"].strip() else None
+        has_rules = bool(rules["rules"].strip())
+        rewrite_cfg = rules["rewrite"]
+        rewrite_on = bool(rewrite_cfg["enabled"])
+        engine = inbox_cache.engine_for(store, c, me) if (has_rules or rewrite_on) else None
         mail = channel_hooks.mail().inbox_mail_finish(c, *prefetched) if prefetched is not None else None
         # With rules, every lane is built and ranked: which items are asked about and which are hidden is the whole
         # Inbox's, whatever lane this page shows (the count's too).
         built = build(
-            c, auth, who, store, lane="all" if engine is not None else lane, refresh=refresh, prefetched_mail=mail
+            c,
+            auth,
+            who,
+            store,
+            lane="all" if (has_rules and engine is not None) else lane,
+            refresh=refresh,
+            prefetched_mail=mail,
         )
-        asked = wanted(c, built) if engine is not None else []
-        if not asked:
-            apply(built, inbox_cache.rank(store, me, rules["rules"], [], engine, c=c))
+        if rewrite_on:
+            cand_by_ref = {cand.item_ref: cand for cand in _rewrite_candidates(c, built)}
+        asked = wanted(c, built) if (has_rules and engine is not None) else []
+        if not has_rules and rewrite_on and engine is not None and cand_by_ref:
+            asked_clarity = [w for w in wanted(c, built) if w.item_ref in cand_by_ref]
+        if not asked and not asked_clarity:
+            if has_rules:
+                apply(built, inbox_cache.rank(store, me, rules["rules"], [], engine, c=c))
             shown = page(c, built, section, cursor, size, lane)
     # The quiet agent threads this read left out are marked Done now, outside the read (inbox_tidy).
     inbox_tidy.mark_quiet(store, auth, who, me, built.quiet)
@@ -1415,14 +1481,61 @@ def get_inbox(
         # Outside the read: the wait for Decide's answers holds no connection.
         check = still_asked(store, auth, who, me)
         clear = auto_clear(store, auth, who, me, built)
-        apply(built, inbox_cache.rank(store, me, rules["rules"], asked, engine, check=check, on_verdict=clear))
+        protected_refs = _protected(built, built.pairs)
+
+        def on_verdict(key: inbox_cache.Key, verdict: inbox_cache.Verdict, asked_ver: str) -> None:
+            clear(key, verdict, asked_ver)
+            if (
+                rewrite_on
+                and (verdict.hide < rank_.HIDE_AT or key[3] in protected_refs)
+                and (cand := cand_by_ref.get(key[3])) is not None
+            ):
+                inbox_rewrite.trigger_one(store, auth, who, me, rewrite_cfg, cand, verdict.clarity, vault=vault)
+
+        apply(built, inbox_cache.rank(store, me, rules["rules"], asked, engine, check=check, on_verdict=on_verdict))
         fold(store, auth, who, me, built, engine)
+        clarity_by_ref = {ref: v.clarity for ref, v in built.verdicts.items()}
         with store.read_transaction() as c:
+            if rewrite_on and clarity_by_ref:
+                cands = _rewrite_candidates(c, built)
+                built.rewrites = inbox_rewrite.attach_and_schedule(
+                    store, c, auth, who, me, rewrite_cfg, cands, clarity_by_ref, ask=True, vault=vault
+                )
+            shown = page(c, built, section, cursor, size, lane)
+    elif asked_clarity:
+        # Opt-in rewrites with empty rules: ask Decide for clarity asynchronously (wait=0) without altering ranking,
+        # hiding, folds, auto-clear, or counts.
+        check = still_asked(store, auth, who, me)
+
+        def on_clarity(key: inbox_cache.Key, verdict: inbox_cache.Verdict, _asked_ver: str) -> None:
+            if (cand := cand_by_ref.get(key[3])) is not None:
+                inbox_rewrite.trigger_one(store, auth, who, me, rewrite_cfg, cand, verdict.clarity, vault=vault)
+
+        clarity_ranking = inbox_cache.rank(
+            store,
+            me,
+            "",
+            asked_clarity,
+            engine,
+            wait=0.0,
+            check=check,
+            on_verdict=on_clarity,
+            allow_empty_rules=True,
+        )
+        clarity_by_ref = {ref: v.clarity for ref, v in clarity_ranking.verdicts.items()}
+        with store.read_transaction() as c:
+            if clarity_by_ref:
+                cands = _rewrite_candidates(c, built)
+                built.rewrites = inbox_rewrite.attach_and_schedule(
+                    store, c, auth, who, me, rewrite_cfg, cands, clarity_by_ref, ask=True, vault=vault
+                )
             shown = page(c, built, section, cursor, size, lane)
     return _answer(store, who, built, shown, section, lane, rules)
 
 
-def _quick(store: Any, auth: Any, who: Any, me: str, lane: str, section: str, size: int) -> dict[str, Any]:
+def _quick(
+    store: Any, auth: Any, who: Any, me: str, lane: str, section: str, size: int, *, vault: Any = None
+) -> dict[str, Any]:
     """The first page of a quick read, for the Inbox to draw while the full read runs: the Tasks lane and the mail
     read lately, ordered and hidden by the answers Decide already gave for each item as it is now (the full read's own
     keys, asking nothing, waiting on nothing). An item an answer kept would fold under another is left to the full
@@ -1434,12 +1547,22 @@ def _quick(store: Any, auth: Any, who: Any, me: str, lane: str, section: str, si
     prefetched = _prefetch_mail(store, who, me, lane=lane, warm_only=True)
     with store.read_transaction() as c:
         rules = rules_of(c, me)
-        engine = inbox_cache.engine_for(store, c, me) if rules["rules"].strip() else None
+        has_rules = bool(rules["rules"].strip())
+        rewrite_cfg = rules["rewrite"]
+        rewrite_on = bool(rewrite_cfg["enabled"])
+        engine = inbox_cache.engine_for(store, c, me) if (has_rules or rewrite_on) else None
         mail = channel_hooks.mail().inbox_mail_finish(c, *prefetched) if prefetched is not None else None
         built = build(c, auth, who, store, lane=lane, prefetched_mail=mail, threads=False)
         asked = wanted(c, built) if engine is not None else []
-        apply(built, inbox_cache.rank(store, me, rules["rules"], asked, engine, ask=False))
-        if engine is not None:
+        if has_rules:
+            apply(built, inbox_cache.rank(store, me, rules["rules"], asked, engine, ask=False))
+            clarity_by_ref = {ref: v.clarity for ref, v in built.verdicts.items()}
+        elif rewrite_on and engine is not None:
+            cached = inbox_cache.rank(store, me, "", asked, engine, ask=False, allow_empty_rules=True)
+            clarity_by_ref = {ref: v.clarity for ref, v in cached.verdicts.items()}
+        else:
+            clarity_by_ref = {}
+        if has_rules and engine is not None:
             versions = {ref: str(cd.get("item_version") or "") for ref, cd in built.by_ref.items()}
             at = inbox_folds.threshold()
             kept = _protected(built, built.pairs)
@@ -1448,6 +1571,11 @@ def _quick(store: Any, auth: Any, who: Any, me: str, lane: str, section: str, si
             }
             if folding:
                 built.ranked = [(cd, r) for cd, r in built.ranked if cd["item_ref"] not in folding]
+        if rewrite_on and clarity_by_ref:
+            cands = _rewrite_candidates(c, built)
+            built.rewrites = inbox_rewrite.attach_and_schedule(
+                store, c, auth, who, me, rewrite_cfg, cands, clarity_by_ref, ask=False, vault=vault
+            )
         shown = page(c, built, section, None, size, lane)
     built.partial = True
     return {**_answer(store, who, built, {**shown, "next_cursor": None}, section, lane, rules), "quick": True}
@@ -1476,7 +1604,8 @@ def _answer(
         "ranked_by": built.ranked_by,
         "scoring": built.scoring,
         "quick": False,
-        **rules,
+        "rules": rules["rules"],
+        "previous_rules": rules["previous_rules"],
         "can_revert": rules["previous_rules"] is not None,
     }
 
@@ -1647,18 +1776,37 @@ def _hiding(store: Any, c: Any, person: str, rules: str) -> dict[str, Any]:
 )
 def get_inbox_rules(request: Request, deps: Injected) -> dict[str, Any]:
     store: Any = deps.store
-    me = inbox_marks.person(request.state.identity)
+    auth: Any = deps.auth
+    who = request.state.identity
+    me = inbox_marks.person(who)
     with store.read_transaction() as c:
         found = rules_of(c, me)
         hiding = _hiding(store, c, me, found["rules"])
-    return {**found, "can_revert": found["previous_rules"] is not None, **hiding}
+        rewrite_models = inbox_rewrite.models_for(c, auth, who, store.settings)
+        rewrite_pools = inbox_rewrite.pools_for(c, auth, who)
+    return {
+        "rules": found["rules"],
+        "previous_rules": found["previous_rules"],
+        "can_revert": found["previous_rules"] is not None,
+        **hiding,
+        "rewrite": found["rewrite"],
+        "rewrite_models": rewrite_models,
+        "rewrite_pools": rewrite_pools,
+    }
+
+
+class InboxRewritePatch(Contract):
+    enabled: bool | None = None
+    model: str | None = Field(default=None, max_length=120)
+    pool: str | None = Field(default=None, max_length=120)
 
 
 class InboxRulesBody(Contract):
-    rules: str = Field(max_length=RULES_MAX)
+    rules: str | None = Field(default=None, max_length=RULES_MAX)
     # `rules_revision` of the rules this text replaces: other rules saved since refuse it, so a save written from an
     # older read (an Assistant card confirmed later, backend/assistant.py) never overwrites them.
     expected_revision: str | None = Field(default=None, max_length=64)
+    rewrite: InboxRewritePatch | None = None
 
 
 def rules_revision(text: str) -> str:
@@ -1670,36 +1818,86 @@ def rules_revision(text: str) -> str:
     **api_v2(
         "Inbox",
         "setInboxRules",
-        "Save your Inbox Rules, in plain words: what to keep out of your main list. The text they replace is kept "
-        "(`previous_rules`), so Revert is saving it again; `changed` is false when the text was already saved (nothing to "
-        "undo); `hiding` and `hiding_off` as getInboxRules. Rules hide from your Inbox only; they never silence a push",
+        "Save your Inbox Rules and/or opt-in ask rewrite settings (`rewrite`). Partial updates preserve omitted "
+        "`rules` text or omitted `rewrite` fields. The text replaced by a rules update is kept (`previous_rules`), "
+        "so Revert is saving it again; `changed` is false when neither text nor rewrite settings changed; `hiding`, "
+        "`hiding_off`, `rewrite`, `rewrite_models` and `rewrite_pools` as getInboxRules",
         answers.InboxRulesSaved,
     ),
 )
 def put_inbox_rules(request: Request, body: InboxRulesBody, deps: Injected) -> dict[str, Any]:
+    auth: Any = deps.auth
     who = request.state.identity
     me = inbox_marks.person(who)
-    text = body.rules.strip()
+    if body.rules is None and body.rewrite is None:
+        raise Problem("rules", "Provide rules or rewrite settings", 422)
 
     def run(c: Any) -> dict[str, Any]:
-        before = rules_of(c, me)["rules"]
-        if body.expected_revision is not None and body.expected_revision != rules_revision(before):
+        cur = rules_of(c, me)
+        before_text = cur["rules"]
+        before_prev = cur["previous_rules"]
+        before_rewrite = cur["rewrite"]
+        if body.expected_revision is not None and body.expected_revision != rules_revision(before_text):
             raise Problem("revision", "Your Inbox Rules changed since this was written: read them again", 409)
-        hiding = _hiding(deps.store, c, me, text)
-        if before == text:
-            found = rules_of(c, me)
-            return {**found, "can_revert": found["previous_rules"] is not None, "changed": False, **hiding}
-        value = json.dumps({"text": text, "previous": before})
-        c.execute(
-            "INSERT INTO preferences(actor,key,value,updated_at) VALUES(?,?,?,?) "
-            "ON CONFLICT(actor,key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
-            (me, RULES_PREF, value, H.now()),
-        )
-        # The rules are the person's own words: the company's audit (events, read by its owner) says only that they
-        # changed, never what they say.
-        H.event(c, inbox_marks.by_of(who), "inbox.rules", me, {"changed": True, "length": len(text)})
-        inbox_cache.forget_rules(c, me, text)
-        return {"rules": text, "previous_rules": before, "can_revert": True, "changed": True, **hiding}
+        next_text = before_text if body.rules is None else body.rules.strip()
+        text_changed = body.rules is not None and next_text != before_text
+        if body.rewrite is None:
+            next_rewrite = dict(before_rewrite)
+        else:
+            next_enabled = before_rewrite["enabled"] if body.rewrite.enabled is None else bool(body.rewrite.enabled)
+            raw_model = before_rewrite["model"] if body.rewrite.model is None else body.rewrite.model
+            raw_pool = before_rewrite["pool"] if body.rewrite.pool is None else body.rewrite.pool
+            norm_model = str(gateway_tiers.new_id(raw_model.strip())) if raw_model.strip() else ""
+            norm_pool = raw_pool.strip() or inbox_rewrite.DEFAULT_POOL
+            target_changed = (body.rewrite.model is not None and norm_model != before_rewrite["model"]) or (
+                body.rewrite.pool is not None and norm_pool != before_rewrite["pool"]
+            )
+            if next_enabled or target_changed:
+                norm_pool, norm_model = inbox_rewrite.validate_choice(
+                    c, auth, who, deps.store.settings, raw_pool, raw_model
+                )
+            else:
+                norm_model = norm_model or inbox_rewrite.DEFAULT_MODEL
+            next_rewrite = {"enabled": next_enabled, "model": norm_model, "pool": norm_pool}
+        rewrite_changed = next_rewrite != before_rewrite
+        changed = text_changed or rewrite_changed
+        next_prev = before_text if text_changed else before_prev
+        hiding = _hiding(deps.store, c, me, next_text)
+        if changed:
+            value = json.dumps({"text": next_text, "previous": next_prev, "rewrite": next_rewrite})
+            c.execute(
+                "INSERT INTO preferences(actor,key,value,updated_at) VALUES(?,?,?,?) "
+                "ON CONFLICT(actor,key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+                (me, RULES_PREF, value, H.now()),
+            )
+            if text_changed:
+                # The rules are the person's own words: the company's audit (events, read by its owner) says only
+                # that they changed, never what they say.
+                H.event(c, inbox_marks.by_of(who), "inbox.rules", me, {"changed": True, "length": len(next_text)})
+                inbox_cache.forget_rules(c, me, next_text)
+            if rewrite_changed:
+                H.event(
+                    c,
+                    inbox_marks.by_of(who),
+                    "inbox.rewrite_settings",
+                    me,
+                    {
+                        "enabled": next_rewrite["enabled"],
+                        "model": next_rewrite["model"],
+                        "pool": next_rewrite["pool"],
+                    },
+                )
+                inbox_rewrite.CACHE.forget_viewer(inbox_rewrite._workspace_id(deps.store, c), me)
+        return {
+            "rules": next_text,
+            "previous_rules": next_prev,
+            "can_revert": next_prev is not None,
+            "changed": changed,
+            **hiding,
+            "rewrite": next_rewrite,
+            "rewrite_models": inbox_rewrite.models_for(c, auth, who, deps.store.settings),
+            "rewrite_pools": inbox_rewrite.pools_for(c, auth, who),
+        }
 
     return deps.mutate(request, body, run)
 

@@ -1,9 +1,9 @@
 import { infiniteQueryOptions, queryOptions, skipToken, type InfiniteData, type QueryClient } from '@tanstack/react-query';
 import { ApiError, operation } from '@/api/client';
 import type {
-  Inbox,
+  Inbox as ApiInbox,
   InboxCount,
-  InboxItem,
+  InboxItem as ApiInboxItem,
   InboxMark,
   InboxPassBody,
   InboxPassedFrom,
@@ -11,6 +11,8 @@ import type {
   InboxReturnBody,
   InboxReturnResult,
   InboxRules,
+  InboxRulesBody,
+  InboxRulesSaved,
   InboxSideChat,
   InboxSource,
   InboxSources,
@@ -21,10 +23,22 @@ import type {
 import { queryClient, quietRoot } from '@/data';
 import { newId } from '@/lib/ids';
 
+/** Optional concise rewrite for free-text Inbox items (never applied to deterministic/structured approvals). */
+export interface InboxItemRewrite {
+  ask: string;
+  context?: string;
+}
+
+export type InboxItem = ApiInboxItem & {
+  rewrite?: InboxItemRewrite;
+};
+
+export type Inbox = Omit<ApiInbox, 'items'> & {
+  items: InboxItem[];
+};
+
 export type {
-  Inbox,
   InboxCount,
-  InboxItem,
   InboxPassBody,
   InboxPassedFrom,
   InboxPassResult,
@@ -53,12 +67,45 @@ export type Section = 'main' | 'hidden' | 'snoozed' | 'passed';
    read again after the person's own writes, on reconnect and when the page opens stale. Nothing polls. */
 quietRoot('inbox');
 
+export interface InboxRewrite {
+  enabled: boolean;
+  model: string;
+  pool: string;
+}
+
+export interface InboxRewriteChoice {
+  id: string;
+  name: string;
+}
+
+export type InboxRulesData = InboxRules & {
+  rewrite?: InboxRewrite;
+  rewrite_models?: InboxRewriteChoice[];
+  rewrite_pools?: InboxRewriteChoice[];
+};
+
+export type InboxRulesRead = InboxRulesData & { read_seq?: number };
+
+export type InboxRulesSavedData = InboxRulesSaved & {
+  rewrite?: InboxRewrite;
+  rewrite_models?: InboxRewriteChoice[];
+  rewrite_pools?: InboxRewriteChoice[];
+};
+
+export interface SaveRulesOptions {
+  reread?: boolean;
+  rewrite?: InboxRewrite;
+}
+
+type InboxRulesPutBody = InboxRulesBody & { rewrite?: InboxRewrite };
+
 export const inboxKeys = {
   root: ['inbox'] as const,
   list: (lane: Lane, section: Section) => ['inbox', 'list', lane, section] as const,
   count: ['inbox', 'count'] as const,
   /** A list's quick read (drawQuick), apart from the list itself: rereads of the Inbox never touch it. */
   quick: (lane: Lane, section: Section) => ['inbox-quick', lane, section] as const,
+  rules: ['inbox', 'rules'] as const,
   sources: ['inbox', 'sources'] as const,
   tidied: ['inbox', 'tidied'] as const,
 };
@@ -178,17 +225,32 @@ export function returnPassedItem(body: InboxReturnBody): Promise<InboxReturnResu
   return operation('POST /api/v2/inbox/pass/return', { body }, { idempotencyKey: newId() });
 }
 
-/** Read the person's current Inbox Rules directly (used when teaching rules while the Inbox list isn't loaded). */
-export function readRules(): Promise<InboxRules> {
-  return operation('GET /api/v2/inbox/rules', {});
+/** Read the person's current Inbox Rules and rewrite settings directly, numbered in the same read sequence as Inbox
+    list reads so stale responses cannot overwrite a newer save. */
+export async function readRules(opts: { signal?: AbortSignal } = {}): Promise<InboxRulesRead> {
+  const seq = ++readsStarted;
+  const answer: InboxRulesData = await operation('GET /api/v2/inbox/rules', {}, opts);
+  return { ...answer, read_seq: seq };
 }
 
-/** Save the person's Inbox Rules. `after_read` is the number of the last Inbox read started when the save's answer came:
-    reads numbered past it saw the save. Pass `reread: false` when the caller asks the person whether to re-prioritize
-    (in which case cached pages are patched in place with a bumped `read_seq` so RulesSheet always sees the save). */
-export async function saveRules(rules: string, opts: { reread?: boolean } = {}): Promise<InboxRules & { after_read: number }> {
+/** The person's Inbox Rules and LLM rewrite settings, including current dynamic model and pool choices. */
+export const inboxRulesQuery = queryOptions({
+  queryKey: inboxKeys.rules,
+  queryFn: ({ signal }): Promise<InboxRulesRead> => readRules({ signal }),
+  staleTime: 0,
+});
+
+/** Save the person's Inbox Rules (and optional LLM rewrite settings). `after_read` is the number of the last Inbox read
+    started when the save's answer came: reads numbered past it saw the save. Pass `reread: false` when the caller asks
+    the person whether to re-prioritize (in which case cached pages and rules are patched in place with a bumped
+    `read_seq` so RulesSheet always sees the save). Omit `rewrite` to leave saved rewrite preferences untouched. */
+export async function saveRules(
+  rules: string,
+  opts: SaveRulesOptions = {},
+): Promise<InboxRulesSavedData & { after_read: number }> {
   try {
-    const saved = await operation('PUT /api/v2/inbox/rules', { body: { rules } }, { idempotencyKey: newId() });
+    const body: InboxRulesPutBody = opts.rewrite ? { rules, rewrite: opts.rewrite } : { rules };
+    const saved: InboxRulesSavedData = await operation('PUT /api/v2/inbox/rules', { body }, { idempotencyKey: newId() });
     const seq = opts.reread === false ? ++readsStarted : readsStarted;
     if (opts.reread === false) {
       queryClient.setQueriesData<InfiniteData<InboxRead>>({ queryKey: ['inbox', 'list'] }, (data) =>
@@ -205,6 +267,23 @@ export async function saveRules(rules: string, opts: { reread?: boolean } = {}):
             }
           : data,
       );
+      queryClient.setQueryData<InboxRulesRead>(inboxKeys.rules, (prev) => {
+        if (!prev) return prev;
+        const nextRewrite = saved.rewrite ?? opts.rewrite ?? prev.rewrite;
+        return {
+          ...prev,
+          read_seq: seq,
+          rules: saved.rules,
+          previous_rules: saved.previous_rules,
+          can_revert: saved.can_revert,
+          hiding: saved.hiding,
+          hiding_off: saved.hiding_off,
+          hiding_resumes_at: saved.hiding_resumes_at,
+          ...(nextRewrite !== undefined ? { rewrite: nextRewrite } : {}),
+          ...(saved.rewrite_models !== undefined ? { rewrite_models: saved.rewrite_models } : {}),
+          ...(saved.rewrite_pools !== undefined ? { rewrite_pools: saved.rewrite_pools } : {}),
+        };
+      });
     }
     return { ...saved, after_read: seq };
   } finally {

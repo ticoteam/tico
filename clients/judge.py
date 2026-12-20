@@ -139,8 +139,8 @@ TIMEOUT = 20
 HUB_WAIT = 45
 RETRIES = 2
 BACKOFF = (0.5, 1.5)
-# Keys a question may carry beyond `type`; `dynamic` is ours (see `with_options`) and is stripped.
-QUESTION_KEYS = {"type", "instructions", "criteria", "dynamic"}
+# Keys a question may carry beyond `type`; `dynamic` and `optional` are ours and stripped before sending.
+QUESTION_KEYS = {"type", "instructions", "criteria", "dynamic", "optional"}
 # Instructions, an option's description, a level and a noul's true/false are "entries": a string,
 # or JSON structure (an object of named parts, a list of things to check) when that reads more
 # clearly; null for an option that needs no description.
@@ -395,6 +395,8 @@ def validate(state, questions, label=None):
         extra = set(q) - QUESTION_KEYS
         if extra:
             raise JudgeError("invalid", f"{qid}: unknown keys {', '.join(sorted(extra))}")
+        if "optional" in q and not isinstance(q["optional"], bool):
+            raise JudgeError("invalid", f"{qid}: optional must be true or false")
         kind = q.get("type")
         if kind not in TYPES:
             raise JudgeError("invalid", f"{qid}: type must be one of {', '.join(TYPES)}")
@@ -498,8 +500,8 @@ def pack(items, build):
 
 
 def clean(questions):
-    """The questions as TypeSafe sees them: our `dynamic` marker stripped."""
-    return {qid: {k: v for k, v in q.items() if k != "dynamic"} for qid, q in questions.items()}
+    """The questions as TypeSafe sees them: our `dynamic` and `optional` markers stripped."""
+    return {qid: {k: v for k, v in q.items() if k not in ("dynamic", "optional")} for qid, q in questions.items()}
 
 
 def check_evidence(value):
@@ -562,7 +564,7 @@ def check_answers(answers, questions):
         try:
             _check_answer(answers.get(qid), q, qid)
         except JudgeError:
-            if _PARTIAL.get():
+            if _PARTIAL.get() or q.get("optional"):
                 continue
             raise
         kept[qid] = q

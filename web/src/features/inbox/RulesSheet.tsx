@@ -3,14 +3,86 @@ import { useState } from 'react';
 import { Button } from '@/kit/Button';
 import { Dialog } from '@/kit/Dialog';
 import { Field } from '@/kit/Field';
+import { Select, type SelectOption } from '@/kit/Select';
+import { Switch } from '@/kit/Switch';
 import { toast } from '@/kit/Toast';
 import type { InboxRules } from '@/api/schema';
-import { saveRules } from './queries';
+import { saveRules, type InboxRewrite, type InboxRewriteChoice, type SaveRulesOptions } from './queries';
 
 type SheetRules = Pick<InboxRules, 'rules'>;
 
+interface RewriteSnapshot {
+  rewrite: InboxRewrite;
+  models?: readonly InboxRewriteChoice[];
+  pools?: readonly InboxRewriteChoice[];
+  order: number;
+}
+
 /** What hiding does not reach: pull hiding changes this list alone. */
 export const PUSH_NOTE = 'Pull hiding does not silence mobile or Slack push notifications — use Mute or a Push rule for that.';
+
+/** Minimal explanation for the personal LLM rewrites setting. */
+export const REWRITE_NOTE = 'Rewrite Inbox items for clarity. Originals stay available.';
+
+const FALLBACK_MODELS: readonly InboxRewriteChoice[] = [{ id: 'tico-low-1.0', name: 'Haiku' }];
+const FALLBACK_POOLS: readonly InboxRewriteChoice[] = [{ id: 'default', name: 'Default' }];
+const DEFAULT_REWRITE: InboxRewrite = { enabled: false, model: '', pool: '' };
+
+function pickDefaultModel(models: readonly InboxRewriteChoice[]): string {
+  const haiku = models.find((m) => m.id === 'tico-low-1.0' || /haiku/i.test(m.id) || /haiku/i.test(m.name));
+  return haiku?.id ?? models[0]?.id ?? '';
+}
+
+function pickDefaultPool(pools: readonly InboxRewriteChoice[]): string {
+  const def = pools.find((p) => p.id === 'default' || p.id === '' || p.name.toLowerCase() === 'default');
+  return def?.id ?? pools[0]?.id ?? '';
+}
+
+function resolveChoice(
+  current: string,
+  choices: readonly InboxRewriteChoice[] | undefined,
+  pickDefault: (list: readonly InboxRewriteChoice[]) => string,
+): string {
+  if (!choices || choices.length === 0) return current;
+  if (choices.some((c) => c.id === current)) return current;
+  if (current !== '') return current;
+  return pickDefault(choices);
+}
+
+function normalizeRewrite(
+  raw: InboxRewrite,
+  models: readonly InboxRewriteChoice[] | undefined,
+  pools: readonly InboxRewriteChoice[] | undefined,
+): InboxRewrite {
+  return {
+    enabled: raw.enabled,
+    model: resolveChoice(raw.model, models, pickDefaultModel),
+    pool: resolveChoice(raw.pool, pools, pickDefaultPool),
+  };
+}
+
+function rewriteEqual(a: InboxRewrite, b: InboxRewrite): boolean {
+  if (a.enabled !== b.enabled) return false;
+  if (!a.enabled) return true;
+  return a.model === b.model && a.pool === b.pool;
+}
+
+function rewriteIdentical(a: InboxRewrite, b: InboxRewrite): boolean {
+  return a.enabled === b.enabled && a.model === b.model && a.pool === b.pool;
+}
+
+function toSelectOptions(
+  choices: readonly InboxRewriteChoice[] | undefined,
+  current: string,
+  fallback: readonly InboxRewriteChoice[],
+): SelectOption[] {
+  const source = choices ?? fallback;
+  const opts: SelectOption[] = source.map((c) => ({ value: c.id, label: c.name }));
+  if (source.length > 0 && current !== '' && !opts.some((o) => o.value === current)) {
+    opts.push({ value: current, label: current });
+  }
+  return opts;
+}
 
 /** The rules as the sheet's boxes hold them. The server keeps one text; the boxes are headings in it. */
 export interface RuleSections {
@@ -82,19 +154,41 @@ export interface RulesSheetProps {
   rules: string;
   /** The number of the read that brought these rules, in the order reads started (`read_seq`); 0 while loading. */
   readSeq: number;
+  /** Current personal LLM rewrite settings from GET /api/v2/inbox/rules. */
+  rewrite?: InboxRewrite;
+  /** Dynamic available models for LLM rewrites. */
+  rewriteModels?: readonly InboxRewriteChoice[];
+  /** Dynamic available pools for LLM rewrites. */
+  rewritePools?: readonly InboxRewriteChoice[];
+  /** Read sequence for `rewrite` / choices; defaults to `readSeq` when `rewrite` is given directly. */
+  rewriteReadSeq?: number;
+  /** True while the initial GET /api/v2/inbox/rules read is in flight. */
+  rewriteLoading?: boolean;
+  /** True when loading rewrite settings failed with no cached values. */
+  rewriteError?: boolean;
+  /** Retry loading rewrite settings after an error. */
+  onRetryRewrite?: () => void;
   /** Called after rules are saved, so the page re-sorts by them. */
   onSaved?: () => void;
   /** Re-sort the Inbox by the rules as they are (shown when given). */
   onResort?: () => void;
 }
 
-/** The person's Inbox Rules: a plain-text box each for what to rank higher, lower and hide, and the words of older rules
-    written under no heading, kept until they move or clear them. Saving sends the one text the boxes make. */
+/** The person's Inbox Rules: a plain-text box each for what to rank higher, lower and hide, older rules written under
+    no heading kept until they move or clear them, and the personal LLM rewrites setting below them. Saving sends the
+    rules text and, when changed, the rewrite setting in one request. */
 export function RulesSheet({
   open,
   onOpenChange,
   rules: read,
   readSeq,
+  rewrite: readRewrite,
+  rewriteModels,
+  rewritePools,
+  rewriteReadSeq,
+  rewriteLoading = false,
+  rewriteError = false,
+  onRetryRewrite,
   onSaved,
   onResort,
 }: RulesSheetProps) {
@@ -104,8 +198,31 @@ export function RulesSheet({
   const known = fromRead ?? newest;
   const rules = known ? known.answer.rules : read;
 
+  const effectiveRewriteSeq = rewriteReadSeq ?? (readRewrite !== undefined ? readSeq : 0);
+  const [newestRewrite, setNewestRewrite] = useState<RewriteSnapshot | null>(null);
+  const fromRewriteRead =
+    readRewrite !== undefined && effectiveRewriteSeq > (newestRewrite?.order ?? 0)
+      ? {
+          rewrite: readRewrite,
+          models: rewriteModels ?? newestRewrite?.models,
+          pools: rewritePools ?? newestRewrite?.pools,
+          order: effectiveRewriteSeq,
+        }
+      : null;
+  if (fromRewriteRead) setNewestRewrite(fromRewriteRead);
+  const knownRewrite = fromRewriteRead ?? newestRewrite;
+  const activeModels = knownRewrite?.models ?? rewriteModels;
+  const activePools = knownRewrite?.pools ?? rewritePools;
+  const storedRewrite = normalizeRewrite(
+    knownRewrite?.rewrite ?? readRewrite ?? DEFAULT_REWRITE,
+    activeModels ?? FALLBACK_MODELS,
+    activePools ?? FALLBACK_POOLS,
+  );
+
   const [filled, setFilled] = useState(rules);
   const [draft, setDraft] = useState(() => parseRules(rules));
+  const [filledRewrite, setFilledRewrite] = useState<InboxRewrite>(storedRewrite);
+  const [rewriteDraft, setRewriteDraft] = useState<InboxRewrite>(storedRewrite);
   const [wasOpen, setWasOpen] = useState(open);
   const reopened = open && !wasOpen;
   if (wasOpen !== open) setWasOpen(open);
@@ -114,16 +231,49 @@ export function RulesSheet({
     setFilled(rules);
     setDraft(parseRules(rules));
   }
+  const rewriteUntouched = rewriteEqual(rewriteDraft, filledRewrite);
+  if (reopened || (rewriteUntouched && !rewriteIdentical(filledRewrite, storedRewrite))) {
+    setFilledRewrite(storedRewrite);
+    setRewriteDraft(storedRewrite);
+  }
 
   const [busy, setBusy] = useState(false);
-  const save = async (words: string) => {
+
+  const stored = parseRules(rules);
+  const composed = composeRules(draft);
+  const textChanged = composed !== composeRules(stored);
+  const rewriteChanged = !rewriteEqual(rewriteDraft, storedRewrite);
+  const hasChanges = textChanged || rewriteChanged;
+
+  const save = async () => {
     setBusy(true);
     try {
-      const saved = onSaved ? await saveRules(words, { reread: false }) : await saveRules(words);
+      const sentRewrite: InboxRewrite | undefined = rewriteChanged
+        ? rewriteDraft.enabled
+          ? rewriteDraft
+          : { enabled: false, model: storedRewrite.model, pool: storedRewrite.pool }
+        : undefined;
+      const opts: SaveRulesOptions = {};
+      if (onSaved) opts.reread = false;
+      if (sentRewrite) opts.rewrite = sentRewrite;
+      const saved = Object.keys(opts).length > 0 ? await saveRules(composed, opts) : await saveRules(composed);
       const order = saved.after_read + 0.5;
       setNewest((had) => (had && had.order > order ? had : { answer: saved, order }));
       setFilled(saved.rules);
       setDraft(parseRules(saved.rules));
+      const savedRewrite = saved.rewrite ?? sentRewrite;
+      if (savedRewrite) {
+        const nextModels = saved.rewrite_models ?? activeModels;
+        const nextPools = saved.rewrite_pools ?? activePools;
+        const normalized = normalizeRewrite(savedRewrite, nextModels ?? FALLBACK_MODELS, nextPools ?? FALLBACK_POOLS);
+        setNewestRewrite((had) =>
+          had && had.order > order
+            ? had
+            : { rewrite: normalized, models: nextModels, pools: nextPools, order },
+        );
+        setFilledRewrite(normalized);
+        setRewriteDraft(normalized);
+      }
       onOpenChange(false);
       if (onSaved) onSaved();
       else toast({ text: 'Filters saved' });
@@ -138,8 +288,17 @@ export function RulesSheet({
     setDraft((d) => ({ ...d, [part]: value }));
   };
 
-  const stored = parseRules(rules);
-  const composed = composeRules(draft);
+  const toggleRewrite = (enabled: boolean) => {
+    setRewriteDraft((prev) => ({
+      enabled,
+      model: enabled ? resolveChoice(prev.model, activeModels ?? FALLBACK_MODELS, pickDefaultModel) : prev.model,
+      pool: enabled ? resolveChoice(prev.pool, activePools ?? FALLBACK_POOLS, pickDefaultPool) : prev.pool,
+    }));
+  };
+
+  const rewriteUnavailable = !knownRewrite && readRewrite === undefined && (rewriteLoading || rewriteError);
+  const modelOptions = toSelectOptions(activeModels, rewriteDraft.model, FALLBACK_MODELS);
+  const poolOptions = toSelectOptions(activePools, rewriteDraft.pool, FALLBACK_POOLS);
 
   return (
     <Dialog
@@ -151,7 +310,7 @@ export function RulesSheet({
         <>
           {onResort && (
             <Button
-              disabled={busy || composed !== composeRules(stored)}
+              disabled={busy || hasChanges}
               onClick={() => {
                 onOpenChange(false);
                 onResort();
@@ -160,7 +319,7 @@ export function RulesSheet({
               Re-sort
             </Button>
           )}
-          <Button variant="primary" busy={busy} disabled={composed === composeRules(stored)} onClick={() => void save(composed)}>
+          <Button variant="primary" busy={busy} disabled={!hasChanges} onClick={() => void save()}>
             Save
           </Button>
         </>
@@ -173,6 +332,50 @@ export function RulesSheet({
         {(stored.other || draft.other) && (
           <Field label="Other (from your earlier rules)" area value={draft.other} onValueChange={edit('other')} />
         )}
+        <div className="ibx-rewrite">
+          <div className="ibx-rewrite-toggle">
+            <Switch
+              label="LLM rewrites"
+              checked={rewriteDraft.enabled}
+              disabled={busy || rewriteUnavailable}
+              onCheckedChange={toggleRewrite}
+            />
+            <p className="ibx-rewrite-note">{REWRITE_NOTE}</p>
+            {rewriteError && !knownRewrite && readRewrite === undefined && (
+              <p className="ibx-rewrite-err" role="alert">
+                Couldn’t load rewrite settings.
+                {onRetryRewrite && (
+                  <>
+                    {' '}
+                    <Button variant="quiet" onClick={onRetryRewrite}>
+                      Retry
+                    </Button>
+                  </>
+                )}
+              </p>
+            )}
+          </div>
+          {rewriteDraft.enabled && (
+            <div className="ibx-rewrite-fields">
+              <Select
+                label="Model"
+                options={modelOptions}
+                value={modelOptions.some((o) => o.value === rewriteDraft.model) ? rewriteDraft.model : null}
+                placeholder={modelOptions.length === 0 ? 'No models available' : 'Haiku'}
+                disabled={busy || modelOptions.length === 0}
+                onValueChange={(model) => setRewriteDraft((prev) => ({ ...prev, model }))}
+              />
+              <Select
+                label="Pool"
+                options={poolOptions}
+                value={poolOptions.some((o) => o.value === rewriteDraft.pool) ? rewriteDraft.pool : null}
+                placeholder={poolOptions.length === 0 ? 'No pools available' : 'Default'}
+                disabled={busy || poolOptions.length === 0}
+                onValueChange={(pool) => setRewriteDraft((prev) => ({ ...prev, pool }))}
+              />
+            </div>
+          )}
+        </div>
       </div>
       <p className="ibx-note">{PUSH_NOTE}</p>
     </Dialog>
