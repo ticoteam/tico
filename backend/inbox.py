@@ -1512,7 +1512,7 @@ def get_inbox(
             refresh=refresh,
             prefetched_mail=mail,
         )
-        if rewrite_page and engine is not None:
+        if rewrite_page and engine is not None and not (has_rules and cursor):
             page_rows, shown_rows, page_reset = _page_rows(built, section, cursor, size, lane)
             pre_cands, pre_cards = _select_rewrite_candidates(c, shown_rows)
             cand_by_ref = {cand.item_ref: cand for cand in pre_cands}
@@ -1525,9 +1525,9 @@ def get_inbox(
                     cd["item_ref"],
                     False,
                     score_input(cd, set()),
-                    item_version=str(cd.get("item_version") or ""),
+                    item_version=cand.item_version,
                 )
-                for cd in pre_cards
+                for cand, cd in zip(pre_cands, pre_cards, strict=True)
             ]
         if not asked and not asked_clarity:
             if has_rules:
@@ -1697,9 +1697,9 @@ def _quick(
                             cd["item_ref"],
                             False,
                             score_input(cd, set()),
-                            item_version=str(cd.get("item_version") or ""),
+                            item_version=cand.item_version,
                         )
-                        for cd in page_cards
+                        for cand, cd in zip(page_cands, page_cards, strict=True)
                     ]
                     cached = inbox_cache.rank(
                         store,
@@ -2020,6 +2020,16 @@ def put_inbox_rules(request: Request, body: InboxRulesBody, deps: Injected) -> d
                 )
             else:
                 norm_model = norm_model or inbox_rewrite.DEFAULT_MODEL
+            if next_enabled:
+                from . import judge
+
+                if not judge.live(judge.primary_engine(deps.store.settings, deps.store), c, deps.store.settings):
+                    raise Problem(
+                        "rewrite",
+                        "Inbox ask rewrites require Decide to be configured "
+                        "(connect Tico AI Gateway or set a TypeSafe key)",
+                        422,
+                    )
             next_rewrite = {"enabled": next_enabled, "model": norm_model, "pool": norm_pool}
         rewrite_changed = next_rewrite != before_rewrite
         changed = text_changed or rewrite_changed

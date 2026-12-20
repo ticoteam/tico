@@ -910,10 +910,14 @@ def _job(
                 CACHE.land(key, None)
                 settled = True
                 return
-            # 4. Post-inference recheck: discard if revoked, stale, or config changed while in flight.
+            # 4. Post-inference recheck: discard if revoked, demoted, stale, or config changed while in flight.
             with store.read() as c:
                 live_who = _live_identity(c, auth, who, person)
-                if live_who is None or not _still_configured(c, person, cfg):
+                if (
+                    live_who is None
+                    or not _still_configured(c, person, cfg)
+                    or not _pool_allowed(c, auth, live_who, cfg["pool"])
+                ):
                     CACHE.cancel(key)
                     settled = True
                     return

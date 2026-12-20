@@ -1,4 +1,4 @@
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from '@tanstack/react-router';
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
@@ -344,6 +344,7 @@ function MobileAskItem({
   triage: Triage;
   dock?: HTMLElement | null;
 }) {
+  const qc = useQueryClient();
   const me = useQuery(meQuery).data?.id;
   const taskId = item.task_id!;
   const rid = item.requirement_id!;
@@ -367,8 +368,10 @@ function MobileAskItem({
   const approve = useAction('task.approve');
   const request = useAction('task.requestChanges');
   const [error, setError] = useState('');
+  const [refreshingScope, setRefreshingScope] = useState<string | null>(null);
   const [seenState, setSeenState] = useState<{ scope: string; key: string | null }>({ scope: '', key: null });
   const here = useRef(true);
+  const recoveringScopeRef = useRef<string | null>(null);
   useEffect(() => {
     here.current = true;
     return () => {
@@ -415,6 +418,35 @@ function MobileAskItem({
   // Scope seen state to the open ask (excluding item_version) so updates arriving while open never silently replace
   // reviewed content; the user must explicitly acknowledge the new visible content before approving.
   const seenScope = `${item.item_ref}:${rid}`;
+  const scopeRef = useRef(seenScope);
+  useEffect(() => {
+    scopeRef.current = seenScope;
+  }, [seenScope]);
+  const keyFor = (
+    nextDetail: typeof detail,
+    nextR: typeof r,
+    nextPreview: typeof preview,
+    nextMail: typeof mailData,
+  ): string | null => {
+    if (!nextDetail || !nextR) return null;
+    const nextSend = emailOf(nextR);
+    const nextDrawn = answerKey(nextR, nextDetail.visit_id);
+    const nextMailHash = typeof nextMail?.shown_hash === 'string' && nextMail.shown_hash.trim() ? nextMail.shown_hash : null;
+    const nextPreviewHash = typeof nextPreview?.hash === 'string' && nextPreview.hash.trim() ? nextPreview.hash : null;
+    const nextReady = nextSend
+      ? nextPreview?.complete === true &&
+        !!nextMail &&
+        nextMail.preview_complete === true &&
+        emailApprovalSummary(nextMail).hasData &&
+        nextMailHash !== null &&
+        nextPreviewHash !== null &&
+        nextMailHash === nextPreviewHash
+      : nextPreview?.complete === true && (nextR.kind !== 'page' || !!nextDrawn);
+    if (!nextReady) return null;
+    return nextSend
+      ? `${nextSend}:${nextMailHash}`
+      : (nextPreviewHash ?? nextDrawn?.page_version ?? `${item.item_version}:${nextDetail.version ?? ''}`);
+  };
   const currentKey = ready
     ? send
       ? `${send}:${mailHash}`
@@ -443,7 +475,8 @@ function MobileAskItem({
     (send ? mail.isError || emailMismatch || (!!mailData && !mailData.preview_complete) : false) ||
     (!docReview && preview?.complete === false);
 
-  const busy = approve.pending || request.pending;
+  const refreshing = refreshingScope === seenScope;
+  const busy = approve.pending || request.pending || refreshing;
 
   const acknowledgeChanged = () => {
     if (!ready || currentKey === null || busy) return;
@@ -451,9 +484,11 @@ function MobileAskItem({
   };
 
   const onApprove = async () => {
-    if (!detail || !r || !ready || changed || busy) return;
+    const scope = seenScope;
+    if (!detail || !r || !ready || changed || busy || recoveringScopeRef.current === scope) return;
     const shownHash = send ? mailHash : previewHash;
     if (send && !shownHash) return;
+    const beforeKey = currentKey;
     setError('');
     const res = await approve.run({
       task: detail.id,
@@ -462,10 +497,71 @@ function MobileAskItem({
       ...(drawn && { key: drawn }),
     });
     if (!res.ok) {
-      if (res.error?.startsWith('task_changed') && here.current && shownHash) {
-        void detailQuery.refetch();
-        void shown.refetch();
-        if (send) void mail.refetch();
+      if (res.error?.startsWith('task_changed') && here.current && scopeRef.current === scope) {
+        recoveringScopeRef.current = scope;
+        setRefreshingScope(scope);
+        let previewChanged: boolean;
+        let hasQueryFault: boolean;
+        let nextReady: boolean;
+        try {
+          const detailRes = await detailQuery.refetch();
+          const nextDetail = detailRes.data;
+          const nextR = nextDetail ? askOf(nextDetail, rid) : null;
+          const nextSend = emailOf(nextR);
+          const nextDocReview = !!(nextR && isDocumentApproval(nextR));
+          const nextIsOutbound = !!nextR?.shows?.some((s) => s.startsWith('outbound:'));
+          const sameShownQuery =
+            !!nextDetail &&
+            nextDetail.version === detail.version &&
+            nextSend === send &&
+            nextIsOutbound === isOutbound;
+          const sameMailQuery = !!nextSend && nextSend === send;
+
+          const [nextShownRes, nextMailRes] = await Promise.all([
+            nextDetail && nextR && !nextDocReview
+              ? sameShownQuery
+                ? shown.refetch().then((x) => ({ ok: !x.isError, data: x.data }))
+                : qc
+                    .fetchQuery({
+                      ...decisionShownQuery(taskId, rid, nextDetail.version, nextSend, nextIsOutbound),
+                      staleTime: 0,
+                    })
+                    .then(
+                      (data) => ({ ok: true, data }),
+                      () => ({ ok: false, data: undefined }),
+                    )
+              : Promise.resolve({ ok: true, data: undefined }),
+            nextDetail && nextSend
+              ? sameMailQuery
+                ? mail.refetch().then((x) => ({ ok: !x.isError, data: x.data }))
+                : qc
+                    .fetchQuery({ ...emailSendQuery(taskId, nextSend), staleTime: 0 })
+                    .then(
+                      (data) => ({ ok: true, data }),
+                      () => ({ ok: false, data: undefined }),
+                    )
+              : Promise.resolve({ ok: true, data: undefined }),
+          ]);
+
+          hasQueryFault = detailRes.isError || !nextShownRes.ok || !nextMailRes.ok;
+          const nextKey = keyFor(
+            nextDetail,
+            nextR,
+            nextShownRes.ok ? nextShownRes.data : undefined,
+            nextMailRes.ok ? nextMailRes.data : undefined,
+          );
+          nextReady = nextKey !== null;
+          previewChanged = nextReady && nextKey !== beforeKey;
+        } finally {
+          if (recoveringScopeRef.current === scope) recoveringScopeRef.current = null;
+          if (here.current) setRefreshingScope((prev) => (prev === scope ? null : prev));
+        }
+        if (!here.current || scopeRef.current !== scope) return;
+        if (previewChanged) return;
+        const msg = failedToast(res);
+        toast(msg);
+        if (!hasQueryFault && nextReady) setError(msg.name ?? msg.text);
+        void answeredHere(triage, item, false);
         return;
       }
       const msg = failedToast(res);
@@ -631,7 +727,7 @@ function MobileAskItem({
           canApprove={r.may.includes('ok')}
           primaryLabel={emailSummary.buttonLabel}
           approveDisabled={busy || !ready || changed}
-          approveBusy={approve.pending}
+          approveBusy={approve.pending || refreshing}
           requestBusy={request.pending}
           requestDisabled={busy || !detail}
           needsReview={!fault && changed}
@@ -749,7 +845,7 @@ function MobileAskItem({
         primaryLabel={docReview ? (version ? `Review v${version}` : 'Review document') : 'Approve'}
         reviewLink={docReview ? reviewHref(detail, r) : undefined}
         approveDisabled={busy || !ready || changed}
-        approveBusy={!docReview && approve.pending}
+        approveBusy={!docReview && (approve.pending || refreshing)}
         requestBusy={request.pending}
         requestDisabled={busy || !detail}
         needsReview={!docReview && !fault && changed}

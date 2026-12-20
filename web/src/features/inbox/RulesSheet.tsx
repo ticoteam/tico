@@ -280,8 +280,9 @@ export function RulesSheet({
           ? rewriteDraft
           : { enabled: false, model: storedRewrite.model, pool: storedRewrite.pool }
         : undefined;
+      const resort = !!onSaved && textChanged;
       const opts: SaveRulesOptions = {};
-      if (onSaved) opts.reread = false;
+      if (resort) opts.reread = false;
       if (sentRewrite) opts.rewrite = sentRewrite;
       const saved = Object.keys(opts).length > 0 ? await saveRules(composed, opts) : await saveRules(composed);
       const order = saved.after_read + 0.5;
@@ -301,7 +302,7 @@ export function RulesSheet({
         setRewriteDraft(savedRewrite);
       }
       onOpenChange(false);
-      if (onSaved) onSaved();
+      if (onSaved && textChanged) onSaved();
       else toast({ text: 'Filters saved' });
     } catch (e) {
       toast(refusalFor(e, "Couldn't save your rules"));

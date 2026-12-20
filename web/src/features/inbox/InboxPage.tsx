@@ -592,7 +592,15 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
   const currentPipelinesResult = useQuery({ ...pipelinesQuery, enabled: mobileSimple && !!currentPipelineId });
   const currentStages = currentPipelineId ? currentPipelinesResult.data?.find((p) => p.id === currentPipelineId)?.stages : undefined;
   const currentPipelinesReady = !currentPipelineId || currentPipelineId === 'general' || !currentPipelinesResult.isPending;
-  const currentCanMove = mobileSimple && currentInline === 'ask' && !!currentDetail && currentDetail.status === 'open' && !!(currentDetail.can_close || currentDetail.mover);
+  const currentCanMove =
+    mobileSimple &&
+    currentInline === 'ask' &&
+    !!currentDetail &&
+    currentDetail.status === 'open' &&
+    !!(currentDetail.can_close || currentDetail.mover) &&
+    !!currentAsk &&
+    !currentSend &&
+    (currentDocReview || (currentShown.data?.complete === true && currentShown.data?.stage === true));
   const currentHasNext =
     !!currentDetail &&
     (currentStages

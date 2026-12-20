@@ -322,19 +322,21 @@ describe('RulesSheet, LLM rewrites setting', () => {
     await pick('Pool', 'Your pool');
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     const savedOn = { enabled: true, model: 'claude-sonnet-4-5', pool: 'human:u1' };
-    await waitFor(() => expect(saveRules).toHaveBeenCalledWith('Hide:\nSpam', { reread: false, rewrite: savedOn }));
-    expect(onSaved).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(saveRules).toHaveBeenCalledWith('Hide:\nSpam', { rewrite: savedOn }));
+    expect(onSaved).not.toHaveBeenCalled();
 
-    // Text-only edit omits rewrite; toggling off preserves stored model/pool.
-    reopen(rerender, { readSeq: 3, rewrite: savedOn, rewriteReadSeq: 3 });
+    // Text-only edit with onSaved skips reread and notifies onSaved; toggling off keeps default invalidation.
+    reopen(rerender, { readSeq: 3, rewrite: savedOn, rewriteReadSeq: 3, onSaved });
     fireEvent.change(box('Hide'), { target: { value: 'Spam\nReceipts' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
-    await waitFor(() => expect(saveRules).toHaveBeenLastCalledWith('Hide:\nSpam\nReceipts'));
+    await waitFor(() => expect(saveRules).toHaveBeenLastCalledWith('Hide:\nSpam\nReceipts', { reread: false }));
+    expect(onSaved).toHaveBeenCalledTimes(1);
 
-    reopen(rerender, { readSeq: 4, rewrite: savedOn, rewriteReadSeq: 4 });
+    reopen(rerender, { readSeq: 4, rewrite: savedOn, rewriteReadSeq: 4, onSaved });
     fireEvent.click(sw());
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(saveRules).toHaveBeenLastCalledWith('Hide:\nSpam', { rewrite: { ...savedOn, enabled: false } }));
+    expect(onSaved).toHaveBeenCalledTimes(1);
   });
 
   it('enforces routable model/pool pairs, preserves compatible pools, and requires an explicit pool switch otherwise', async () => {

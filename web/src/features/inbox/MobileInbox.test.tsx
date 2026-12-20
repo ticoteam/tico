@@ -25,6 +25,7 @@ vi.mock('@/features/threads/exports', () => ({ MenuThreads: () => null }));
 
 const sent: { url: string; body: unknown }[] = [];
 let getResponder: (url: string) => unknown = () => ({});
+let postResponder: ((url: string, body: unknown) => Response | undefined | Promise<Response | undefined>) | null = null;
 const jsonResp = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: { 'Content-Type': 'application/json' } });
 
 const ACTORS = [
@@ -69,13 +70,17 @@ function renderInbox(ui: ReactNode, { cards = true, requests = [] }: { cards?: b
 beforeEach(() => {
   sent.length = 0;
   getResponder = () => ({});
+  postResponder = null;
   vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
     if ((init?.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase() === 'GET') {
-      const res = getResponder(url);
+      const res = await getResponder(url);
       return res instanceof Response ? res : jsonResp(res);
     }
-    sent.push({ url, body: init?.body ? JSON.parse(String(init.body)) : null });
+    const body = init?.body ? JSON.parse(String(init.body)) : null;
+    sent.push({ url, body });
+    const custom = await postResponder?.(url, body);
+    if (custom) return custom;
     return jsonResp({ ok: true, state: 'granted', level: 'read', task: { id: 't1', version: 4 }, moved: true, version: 4 });
   });
 });
@@ -369,5 +374,194 @@ describe('mobile Inbox high-risk contracts', () => {
       await waitFor(() => expect(screen.getByTestId('inbox-side-chat')).toBeTruthy());
       cleanup();
     }
+  });
+
+  it('guards mobile More move/done actions against email approvals, non-stage asks, and answered tasks while allowing doc approvals', async () => {
+    const cases: {
+      name: string;
+      item: InboxItem;
+      task: Record<string, unknown>;
+      okResp: () => unknown;
+      canMove: boolean;
+      canClose: boolean;
+    }[] = [
+      {
+        name: 'email approval',
+        item: ask('re1', 't-mail', { line: 'Send this email?' }),
+        task: {
+          id: 't-mail', version: 2, status: 'open', title: 'Send', can_close: true, mover: true,
+          to_leave: [{ requirement_id: 're1', kind: 'ok', line: 'Send this email?', met: false, may: ['ok', 'no'], shows: ['email:send-25'], asked_by: 'bot:ops' }],
+        },
+        okResp: () => ({ requirement_id: 're1', subject: 'email_send:send-25', shown_hash: 'sha-25', standing: 'waiting', task_id: 't-mail' }),
+        canMove: false,
+        canClose: false,
+      },
+      {
+        name: 'outbound non-stage ask',
+        item: ask('ro1', 't-out', { line: 'Approve post?' }),
+        task: {
+          id: 't-out', version: 2, status: 'open', title: 'Post', can_close: true, mover: true,
+          to_leave: [{ requirement_id: 'ro1', kind: 'ok', line: 'Approve post?', met: false, may: ['ok', 'no'], shows: ['outbound:o1'], asked_by: 'bot:ops' }],
+        },
+        okResp: () => ({ requirement_id: 'ro1', subject: 'outbound:o1', shown_hash: 'sha-o1', standing: 'waiting', task_id: 't-out', action: { id: 'o1', kind: 'post', text: 'Hi' } }),
+        canMove: false,
+        canClose: false,
+      },
+      {
+        name: 'answered ask',
+        item: ask('ra1', 't-ans', { line: 'Approve?' }),
+        task: {
+          id: 't-ans', version: 2, status: 'open', title: 'Done ask', can_close: true, mover: true,
+          to_leave: [{ requirement_id: 'ra1', kind: 'ok', line: 'Approve?', met: true, may: ['ok', 'no'], asked_by: 'bot:ops' }],
+        },
+        okResp: () => jsonResp({}, 404),
+        canMove: false,
+        canClose: false,
+      },
+      {
+        name: 'document review ask',
+        item: ask('rd1', 't-doc', { line: 'Review spec?' }),
+        task: {
+          id: 't-doc', version: 2, status: 'open', title: 'Spec', can_close: true, mover: true,
+          documents: [{ file_id: 'doc-1', version: 1, title: 'Spec', name: 'spec.md' }],
+          to_leave: [{ requirement_id: 'rd1', kind: 'document', line: 'Review spec?', met: false, may: ['ok', 'no'], shows: ['file:doc-1@v1'], approval: { file_id: 'doc-1', document: 'Spec', version: 1 }, asked_by: 'bot:ops' }],
+        },
+        okResp: () => jsonResp({}, 404),
+        canMove: true,
+        canClose: true,
+      },
+      {
+        name: 'plain stage ask',
+        item: ask('rp1', 't-plain', { line: 'Approve budget?' }),
+        task: {
+          id: 't-plain', version: 2, status: 'open', title: 'Budget', can_close: true, mover: true,
+          to_leave: [{ requirement_id: 'rp1', kind: 'ok', line: 'Approve budget?', met: false, may: ['ok', 'no'], asked_by: 'bot:ops' }],
+        },
+        okResp: () => jsonResp({}, 404),
+        canMove: true,
+        canClose: true,
+      },
+    ];
+
+    for (const c of cases) {
+      getResponder = (url) => {
+        if (url.includes('/api/v2/inbox/tidied')) return { at: null, items: [] };
+        if (url.includes('/api/v2/inbox')) return makeInbox([c.item]);
+        if (url.includes(`/api/v2/tasks/${c.item.task_id}`)) return { task: c.task, can_close: true, mover: true };
+        if (url.includes('/api/v2/oks/')) return c.okResp();
+        if (url.includes('/api/v2/email/sends/send-25')) return makeEmail(['Lead <lead@acme.example>'], []);
+        return {};
+      };
+      renderInbox(<InboxPage />);
+      await waitFor(() => expect(screen.getByRole('button', { name: 'More' })).toBeTruthy());
+      // Wait for task detail & preview queries to settle before opening More.
+      if (c.name === 'email approval') {
+        const b = await screen.findByRole('button', { name: /Send email/i });
+        await waitFor(() => expect(b.hasAttribute('disabled')).toBe(false));
+      } else if (c.name === 'document review ask') {
+        await screen.findByRole('link', { name: /Review v1/i });
+      } else if (c.name === 'plain stage ask') {
+        const b = await screen.findByRole('button', { name: /^Approve$/i });
+        await waitFor(() => expect(b.hasAttribute('disabled')).toBe(false));
+      } else if (c.name === 'outbound non-stage ask') {
+        await screen.findByRole('alert');
+      } else {
+        await screen.findByRole('heading', { name: new RegExp(c.item.line!) });
+        await waitFor(() => expect(screen.queryByRole('button', { name: /^Approve$/i })).toBeNull());
+      }
+
+      fireEvent.click(screen.getByRole('button', { name: 'More' }));
+      await screen.findByRole('menuitem', { name: 'View details' });
+      expect(!!screen.queryByRole('menuitem', { name: 'Mark done' }), `${c.name}: Mark done`).toBe(c.canMove);
+      expect(!!screen.queryByRole('menuitem', { name: 'Close task' }), `${c.name}: Close task`).toBe(c.canClose);
+      cleanup();
+    }
+  });
+
+  it('guards approval while task_changed refetches are pending, preserves Changes reviewed on updated preview, and surfaces failedToast if preview is unchanged', async () => {
+    const emailAsk = ask('re1', 't-email', { item_version: '10', line: 'Send this email?' });
+    let phase: 'v2' | 'v3' | 'same' = 'v2';
+    const releases: (() => void)[] = [];
+    let blockRefetch = false;
+    getResponder = async (url) => {
+      if (blockRefetch && url.includes('/api/v2/email/sends/send-25')) {
+        await new Promise<void>((resolve) => {
+          releases.push(resolve);
+        });
+      }
+      if (url.includes('/api/v2/tasks/t-email')) {
+        return {
+          task: {
+            id: 't-email',
+            version: phase === 'v3' ? 3 : 2,
+            status: 'open',
+            title: 'Send',
+            to_leave: [{ requirement_id: 're1', kind: 'ok', line: 'Send this email?', met: false, may: ['ok', 'no'], shows: ['email:send-25'], asked_by: 'bot:ops' }],
+          },
+        };
+      }
+      if (url.includes('/api/v2/oks/re1')) {
+        return {
+          requirement_id: 're1',
+          subject: 'email_send:send-25',
+          shown_hash: phase === 'v3' ? 'sha-26' : 'sha-25',
+          standing: 'waiting',
+          task_id: 't-email',
+        };
+      }
+      if (url.includes('/api/v2/email/sends/send-25')) {
+        if (phase === 'v3') {
+          return makeEmail(['Lead <lead@acme.example>', 'New <new@acme.example>'], [], { shown_hash: 'sha-26', body: 'Changed body.' });
+        }
+        return makeEmail(['Lead <lead@acme.example>'], [], { shown_hash: 'sha-25' });
+      }
+      return {};
+    };
+    let rejectNext = true;
+    postResponder = (url) => {
+      if (url.endsWith('/asks/re1/ok') && rejectNext) {
+        rejectNext = false;
+        return jsonResp({ error: 'task_changed', detail: 'Changed since you saw it' }, 409);
+      }
+      return undefined;
+    };
+
+    // 1) task_changed with updated preview: Send stays disabled while refetches are pending, then requires Changes reviewed.
+    renderInbox(<MobileInboxItem item={emailAsk} triage={triage()} />);
+    const sendBtn = await screen.findByRole('button', { name: /Send email/i });
+    await waitFor(() => expect(sendBtn.hasAttribute('disabled')).toBe(false));
+
+    phase = 'v3';
+    blockRefetch = true;
+    fireEvent.click(sendBtn);
+    await waitFor(() => expect(releases.length).toBeGreaterThan(0));
+    // Pending refresh must keep Send disabled and block duplicate /ok requests.
+    expect(screen.getByRole('button', { name: /Send email/i }).hasAttribute('disabled')).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: /Send email/i }));
+    expect(sent.filter((s) => s.url.endsWith('/asks/re1/ok'))).toHaveLength(1);
+
+    blockRefetch = false;
+    act(() => {
+      releases.splice(0).forEach((fn) => fn());
+    });
+    expect(await screen.findByRole('button', { name: /Changes reviewed/i })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /Send to 2/i }).hasAttribute('disabled')).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: /Changes reviewed/i }));
+    await waitFor(() => expect(screen.getByRole('button', { name: /Send to 2/i }).hasAttribute('disabled')).toBe(false));
+    fireEvent.click(screen.getByRole('button', { name: /Send to 2/i }));
+    await waitFor(() => expect(sent.filter((s) => s.url.endsWith('/asks/re1/ok')).at(-1)?.body).toEqual({ shown_hash: 'sha-26' }));
+    cleanup();
+    sent.length = 0;
+
+    // 2) task_changed where refresh returns unchanged preview: shows failedToast so rejection is never silent.
+    phase = 'same';
+    rejectNext = true;
+    renderInbox(<MobileInboxItem item={emailAsk} triage={triage()} />);
+    const sendSame = await screen.findByRole('button', { name: /Send email/i });
+    await waitFor(() => expect(sendSame.hasAttribute('disabled')).toBe(false));
+    fireEvent.click(sendSame);
+    await waitFor(() => expect(screen.getByRole('region', { name: 'Notifications' }).textContent?.trim()).not.toBe(''));
+    expect(screen.getByRole('alert')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /Changes reviewed/i })).toBeNull();
   });
 });
