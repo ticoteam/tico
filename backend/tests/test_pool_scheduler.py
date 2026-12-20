@@ -358,14 +358,35 @@ def test_hundred_bot_wave_avoids_a_low_disk_then_paces_emergency_moves(cloud):
         assert not bases.wanted(c, cloud.at[0], looks=())
 
 
-def test_a_low_disk_yields_to_running_cloud_capacity_but_not_a_cold_start(cloud):
+def test_a_low_disk_yields_to_running_or_sleeping_cloud_capacity(cloud):
     api = cloud.api
     pid = pool(api)
-    byo = add(api, pid, 12)
+    add(api, pid, 12)
     paid = add(api, pid, 75, base_computer(cloud, CM.SHARED, 75))
     with cloud.store.read() as c:
         assert scheduler.options(c, pid, "ops")[0]["id"] == paid["runner_id"]
     away(api, paid, 900)
     with cloud.store.transaction() as c:
         CM.save(c, CM.SHARED, state="stopped")
-        assert scheduler.options(c, pid, "ops")[0]["id"] == byo["runner_id"]
+        assert scheduler.options(c, pid, "ops")[0]["id"] == paid["runner_id"]
+
+
+def test_pool_defers_new_work_on_every_low_machine_and_recovers(api):
+    pid = pool(api)
+    src = add(api, pid)
+    on(api, "ops", "codex", providers.recommended("openai", "codex"))
+    host(api, pid, src, "ops")
+    body = heartbeat(api, src)
+    post(api, "chat/ops", {"text": "Work"})
+
+    def free(gib):
+        body["readiness"]["disk"] = {"free_bytes": gib * 1024**3, "total_bytes": 100 * 1024**3}
+        post(api, "runners/heartbeat", body, token=src["token"])
+
+    free(14)
+    with api.app.state.store.read() as c:
+        assert not scheduler.options(c, pid, "finance")
+    answer = post(api, "jobs/claim", {"bot": "ops", "start_places": True}, token=src["token"])
+    assert not answer["attempt"] and "disk" in answer["paused"]
+    free(15)
+    assert claim(api, src, "ops") is not None

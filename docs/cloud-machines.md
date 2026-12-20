@@ -123,10 +123,14 @@ this.
   - **Auto takes back a Base HQ will not make** at once, whatever the cooldowns: when the Base it last added has no
     computer and HQ refused its create, it never enrolled, or the company is out of credit, its bot goes back and its
     row is deleted (`create_failed`). No bot is placed on such a Base meanwhile.
-  - **Placement.** Tico prefers a running computer with enough disk over one below 15% or 10 GB free.
-    A named Pool still prefers a low but noncritical local computer over waking a paid machine. It avoids a
-    critically low disk when another compatible computer is available. Among otherwise equal choices, computers
-    within 10 GB of the most free space compete on least turn time this past week, then fewest bots.
+  - **Placement.** A pool skips computers reporting less than 15% or 10 GiB free, even if every computer
+    is low. A compatible sleeping machine with space can wake. If none qualify, placement waits.
+    Among otherwise equal choices, computers within 10 GiB of the most free space compete on least turn
+    time this past week, then fewest bots.
+  - **New turns.** The same reserve applies to claims on cloud and pool computers, including bots already
+    assigned there. Running turns finish. Queued jobs can be claimed once space recovers. The newest recent
+    disk sample since boot takes priority over the readiness report. A missing reading alone does not hold work.
+    The old computer also checks for [generated files left after moves](worktrees.md#low-disk).
   - **Moves.** A nearly full computer gives up at most one eligible bot an hour. Below 8% or 8 GB free it can
     move one every five minutes. The next check uses the current disk reading and the last successful move.
     An existing destination must have over 25% or at least 25 GB free and clear both low disk thresholds.

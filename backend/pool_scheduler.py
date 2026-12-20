@@ -103,19 +103,14 @@ def active(c, m):
 
 def ranked(c, bot, members, at):
     config = H._json((bot_settings.one(c, bot) or {"config": "{}"})["config"], {}) or {}
-    eligible = [m for m in members if available(c, m) and (not m["online"] or compatible(m, bot, config))]
-
-    eligible = [m for m in eligible if not scale.critical_disk(m["disk"])] or eligible
+    eligible = [
+        m
+        for m in members
+        if available(c, m) and not CM.low_disk(m["disk"]) and (not m["online"] or compatible(m, bot, config))
+    ]
 
     def rank(m):
-        # Use a healthy running sibling before filling a low disk. Keep the cost
-        # preference over starting a new paid machine for a noncritical warning.
-        return (
-            CM.low_disk(m["disk"]) or not m["online"],
-            m["tier"],
-            CM.low_disk(m["disk"]),
-            not m["online"],
-        )
+        return not m["online"], m["tier"]
 
     # A placement runs inside a write transaction. Only tied candidates need the
     # expensive turn history, and each bot contributes to just one computer.
