@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '@/api/client';
+import type { InboxRewriteChoice, InboxRewriteConfig, InboxRewriteModelChoice } from './queries';
 import { composeRules, parseRules, RulesSheet } from './RulesSheet';
 
 /* The Inbox Rules sheet: a box each for Prioritize, Deprioritize and Hide, read from and saved as one text with those
@@ -279,5 +280,235 @@ describe('RulesSheet, the newest rules', () => {
     rerender(at(false, hide(OLDER), 1));
     rerender(at(true, hide(OLDER), 1));
     expect(box('Hide').value).toBe('Third rules.');
+  });
+});
+
+describe('RulesSheet, LLM rewrites setting', () => {
+  const MODELS: InboxRewriteModelChoice[] = [{ id: 'tico-low-1.0', name: 'Haiku' }, { id: 'claude-sonnet-4-5', name: 'Sonnet' }];
+  const POOLS: InboxRewriteChoice[] = [{ id: 'default', name: 'Default' }, { id: 'human:u1', name: 'Your pool' }];
+  const OFF: InboxRewriteConfig = { enabled: false, model: 'tico-low-1.0', pool: 'default' };
+  const props = (more: Partial<Parameters<typeof RulesSheet>[0]> = {}) => ({
+    open: true, onOpenChange: () => {}, rules: 'Hide:\nSpam', readSeq: 1, rewrite: OFF, rewriteModels: MODELS, rewritePools: POOLS, rewriteReadSeq: 1, ...more,
+  });
+  const pick = async (label: string, name: string) => {
+    fireEvent.click(screen.getByRole('combobox', { name: new RegExp(label) }));
+    const opt = await screen.findByRole('option', { name });
+    fireEvent.pointerDown(opt, { pointerType: 'mouse' });
+    fireEvent.click(opt);
+  };
+  const sw = () => screen.getByRole('switch', { name: /LLM rewrites/i });
+
+  const reopen = (rerender: (ui: React.ReactElement) => void, more: Partial<Parameters<typeof RulesSheet>[0]>) => {
+    rerender(<RulesSheet {...props({ ...more, open: false })} />);
+    rerender(<RulesSheet {...props(more)} />);
+  };
+
+  it('saves settings-only changes without sending rules text, holds Re-sort while dirty, and preserves stored rewrite prefs on text-only or off saves', async () => {
+    saveRules.mockImplementation(async (rules: string | undefined, opts?: { rewrite?: InboxRewriteConfig }) => ({
+      rules: rules ?? 'Hide:\nSpam', previous_rules: '', can_revert: true, after_read: 2, rewrite: opts?.rewrite,
+    }));
+    const onSaved = vi.fn();
+    const { rerender } = render(<RulesSheet {...props({ onSaved, onResort: vi.fn() })} />);
+    expect(screen.getByRole('button', { name: 'Save' }).hasAttribute('disabled')).toBe(true);
+    fireEvent.click(sw());
+    expect(screen.getByRole('button', { name: 'Re-sort' }).hasAttribute('disabled')).toBe(true);
+    await pick('Model', 'Sonnet');
+    await pick('Pool', 'Your pool');
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    const savedOn = { enabled: true, model: 'claude-sonnet-4-5', pool: 'human:u1' };
+    await waitFor(() => expect(saveRules).toHaveBeenCalledWith(undefined, { rewrite: savedOn, expected_rewrite: OFF }));
+    expect(onSaved).not.toHaveBeenCalled();
+
+    // Text-only edit with onSaved skips reread and notifies onSaved; toggling off keeps default invalidation.
+    reopen(rerender, { readSeq: 3, rewrite: savedOn, rewriteReadSeq: 3, onSaved });
+    fireEvent.change(box('Hide'), { target: { value: 'Spam\nReceipts' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(saveRules).toHaveBeenLastCalledWith('Hide:\nSpam\nReceipts', { reread: false }));
+    expect(onSaved).toHaveBeenCalledTimes(1);
+
+    reopen(rerender, { readSeq: 4, rewrite: savedOn, rewriteReadSeq: 4, onSaved });
+    fireEvent.click(sw());
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() =>
+      expect(saveRules).toHaveBeenLastCalledWith(undefined, {
+        rewrite: { ...savedOn, enabled: false },
+        expected_rewrite: savedOn,
+      }),
+    );
+    expect(onSaved).toHaveBeenCalledTimes(1);
+  });
+
+  it('enforces routable model/pool pairs, preserves compatible pools, and requires an explicit pool switch otherwise', async () => {
+    const models: InboxRewriteModelChoice[] = [
+      { id: 'tico-low-1.0', name: 'Haiku', pools: ['default'] },
+      { id: 'claude-sonnet-4-5', name: 'Sonnet', pools: ['human:u1'] },
+      { id: 'any-pool-model', name: 'AnyModel' },
+    ];
+    saveRules.mockResolvedValueOnce({
+      rules: 'Hide:\nSpam', previous_rules: '', can_revert: true, after_read: 2,
+      rewrite: { enabled: true, model: 'claude-sonnet-4-5', pool: 'human:u1' },
+    });
+    render(
+      <RulesSheet
+        {...props({
+          rewrite: { enabled: true, model: 'tico-low-1.0', pool: 'default' },
+          rewriteModels: models,
+          rewritePools: POOLS,
+        })}
+      />,
+    );
+
+    // Model without pools list assumes any pool and preserves current pool.
+    await pick('Model', 'AnyModel');
+    expect(screen.getByRole('combobox', { name: /Model/ }).textContent).toBe('AnyModel');
+    expect(screen.getByRole('combobox', { name: /Pool/ }).textContent).toBe('Default');
+    expect(screen.getByRole('button', { name: 'Save' }).hasAttribute('disabled')).toBe(false);
+
+    // Switching to Sonnet requires a pool switch: keep Sonnet selected, block Save, only offer compatible pools.
+    await pick('Model', 'Sonnet');
+    expect(screen.getByRole('combobox', { name: /Model/ }).textContent).toBe('Sonnet');
+    expect(screen.getByRole('alert').textContent).toMatch(/Default.*Sonnet.*compatible pool/i);
+    expect(screen.getByRole('button', { name: 'Save' }).hasAttribute('disabled')).toBe(true);
+
+    fireEvent.click(screen.getByRole('combobox', { name: /Pool/ }));
+    expect(screen.queryByRole('option', { name: 'Default' })).toBeNull();
+    const yourPool = await screen.findByRole('option', { name: 'Your pool' });
+    fireEvent.pointerDown(yourPool, { pointerType: 'mouse' });
+    fireEvent.click(yourPool);
+
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Save' }).hasAttribute('disabled')).toBe(false);
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() =>
+      expect(saveRules).toHaveBeenCalledWith(undefined, {
+        rewrite: { enabled: true, model: 'claude-sonnet-4-5', pool: 'human:u1' },
+        expected_rewrite: { enabled: true, model: 'tico-low-1.0', pool: 'default' },
+      }),
+    );
+  });
+
+  it('never silently substitutes disconnected saved rewrite choices, allows independent text edits and turning off', async () => {
+    const broken: InboxRewriteConfig = { enabled: true, model: 'removed-model', pool: 'removed-pool' };
+    saveRules.mockImplementation(async (rules: string, opts?: { rewrite?: InboxRewriteConfig }) => ({
+      rules, previous_rules: '', can_revert: true, after_read: 2, rewrite: opts?.rewrite ?? broken,
+    }));
+    const { rerender } = render(<RulesSheet {...props({ rewrite: broken })} />);
+    expect(screen.getByRole('alert').textContent).toMatch(/removed-model/i);
+
+    // Independent rules text edit is allowed and omits rewrite.
+    fireEvent.change(box('Hide'), { target: { value: 'Spam\nPromo' } });
+    expect(screen.getByRole('button', { name: 'Save' }).hasAttribute('disabled')).toBe(false);
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(saveRules).toHaveBeenCalledWith('Hide:\nSpam\nPromo'));
+
+    // Turning off is always allowed and preserves the stored model/pool verbatim.
+    reopen(rerender, { readSeq: 3, rewrite: broken, rewriteReadSeq: 3 });
+    fireEvent.click(sw());
+    expect(screen.getByRole('button', { name: 'Save' }).hasAttribute('disabled')).toBe(false);
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() =>
+      expect(saveRules).toHaveBeenLastCalledWith(undefined, {
+        rewrite: { ...broken, enabled: false },
+        expected_rewrite: broken,
+      }),
+    );
+
+    // Re-enabling from disconnected saved choices blocks Save until valid choices are selected.
+    reopen(rerender, { readSeq: 4, rewrite: { ...broken, enabled: false }, rewriteReadSeq: 4 });
+    fireEvent.click(sw());
+    expect(screen.getByRole('alert').textContent).toMatch(/removed-model/i);
+    expect(screen.getByRole('button', { name: 'Save' }).hasAttribute('disabled')).toBe(true);
+  });
+
+  it('shows no hardcoded fake choices when backend provides none and blocks saving enabled rewrites', () => {
+    render(
+      <RulesSheet
+        {...props({
+          rewrite: { enabled: false, model: '', pool: '' },
+          rewriteModels: [],
+          rewritePools: [],
+        })}
+      />,
+    );
+    fireEvent.click(sw());
+    const modelSelect = screen.getByRole('combobox', { name: /Model/ });
+    const poolSelect = screen.getByRole('combobox', { name: /Pool/ });
+    expect(modelSelect.textContent).toBe('No models available');
+    expect(poolSelect.textContent).toBe('No pools available');
+    expect(modelSelect.hasAttribute('disabled')).toBe(true);
+    expect(poolSelect.hasAttribute('disabled')).toBe(true);
+    expect(screen.getByRole('alert').textContent).toMatch(/No models or pools available/i);
+    expect(screen.getByRole('button', { name: 'Save' }).hasAttribute('disabled')).toBe(true);
+  });
+
+  it('protects dirty rewrite drafts and ignores stale rewrite reads until a read after the save arrives', async () => {
+    saveRules.mockResolvedValueOnce({
+      rules: 'Hide:\nSpam', previous_rules: '', can_revert: true, after_read: 2,
+      rewrite: { enabled: true, model: 'claude-sonnet-4-5', pool: 'default' },
+    });
+    const { rerender } = render(<RulesSheet {...props({ rewrite: undefined, rewriteReadSeq: 0, rewriteLoading: true })} />);
+    expect(sw().getAttribute('aria-disabled')).toBe('true');
+
+    rerender(<RulesSheet {...props({ readSeq: 2, rewriteReadSeq: 2 })} />);
+    fireEvent.click(sw());
+    await pick('Model', 'Sonnet');
+    rerender(<RulesSheet {...props({ readSeq: 2, rewriteReadSeq: 2, rewriteModels: [...MODELS, { id: 'm3', name: 'M3' }] })} />);
+    expect(sw().getAttribute('aria-checked')).toBe('true');
+    expect(screen.getByRole('combobox', { name: /Model/ }).textContent).toBe('Sonnet');
+
+    // Save at after_read=2 (order 2.5): stale rewriteReadSeq=2 on reopen is ignored; rewriteReadSeq=4 supersedes.
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Save' })));
+    reopen(rerender, { readSeq: 3, rewriteReadSeq: 2 });
+    expect(sw().getAttribute('aria-checked')).toBe('true');
+
+    reopen(rerender, { readSeq: 4, rewriteReadSeq: 4 });
+    expect(sw().getAttribute('aria-checked')).toBe('false');
+  });
+
+  it('binds expected_rewrite to filledRewrite even after background updates and resolves 409 conflicts on reopen', async () => {
+    const startOn: InboxRewriteConfig = { enabled: true, model: 'tico-low-1.0', pool: 'default' };
+    const disabledElsewhere: InboxRewriteConfig = { enabled: false, model: 'tico-low-1.0', pool: 'default' };
+    const onOpenChange = vi.fn();
+    saveRules.mockRejectedValueOnce(
+      new ApiError(409, 'revision', 'Your LLM rewrite settings changed in another session: reopen Inbox rules and try again'),
+    );
+    const { rerender } = render(<RulesSheet {...props({ open: true, onOpenChange, rewrite: startOn, rewriteReadSeq: 1 })} />);
+
+    // User begins editing from startOn; meanwhile another tab disables rewrites and a background read lands.
+    await pick('Model', 'Sonnet');
+    rerender(<RulesSheet {...props({ open: true, onOpenChange, rewrite: disabledElsewhere, rewriteReadSeq: 2 })} />);
+
+    // Save sends expected_rewrite bound to filledRewrite (startOn), never the newer server update (disabledElsewhere).
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() =>
+      expect(saveRules).toHaveBeenCalledWith(undefined, {
+        rewrite: { enabled: true, model: 'claude-sonnet-4-5', pool: 'default' },
+        expected_rewrite: startOn,
+      }),
+    );
+    await waitFor(() =>
+      expect(toast).toHaveBeenCalledWith({
+        text: "Couldn't save your rules",
+        name: 'Your LLM rewrite settings changed in another session: reopen Inbox rules and try again',
+        kind: 'failed',
+      }),
+    );
+    expect(onOpenChange).not.toHaveBeenCalled();
+
+    // Closing and reopening adopts the latest server state and lets a fresh intentional save succeed.
+    reopen(rerender, { onOpenChange, rewrite: disabledElsewhere, rewriteReadSeq: 2 });
+    expect(sw().getAttribute('aria-checked')).toBe('false');
+    const nextOn: InboxRewriteConfig = { enabled: true, model: 'claude-sonnet-4-5', pool: 'default' };
+    saveRules.mockResolvedValueOnce({ rules: 'Hide:\nSpam', previous_rules: '', can_revert: true, after_read: 3, rewrite: nextOn });
+    fireEvent.click(sw());
+    await pick('Model', 'Sonnet');
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() =>
+      expect(saveRules).toHaveBeenLastCalledWith(undefined, {
+        rewrite: nextOn,
+        expected_rewrite: disabledElsewhere,
+      }),
+    );
+    await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
   });
 });

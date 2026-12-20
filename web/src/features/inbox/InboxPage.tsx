@@ -1,13 +1,15 @@
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { refusalFor } from '@/actions';
 import { threadLost } from '@/data';
+import { askOf, decisionShownQuery, emailOf, moveTask as moveTaskApi, stepsOf, taskDetailQuery } from '@/features/task/exports';
+import { pipelinesQuery } from '@/features/tasks/routing';
 import { MenuThreads } from '@/features/threads/exports';
 import { asksOf, catchUpQuery } from '@/features/threads/routing';
 import { Button } from '@/kit/Button';
 import { Dialog } from '@/kit/Dialog';
 import { IconButton } from '@/kit/IconButton';
-import { Menu as Drop, MenuItem } from '@/kit/Menu';
+import { Menu as Drop, MenuItem, MenuRule, MenuSub } from '@/kit/Menu';
 import { useCards } from '@/kit/Popover';
 import { SkeletonRows } from '@/kit/Skeleton';
 import { toast } from '@/kit/Toast';
@@ -17,17 +19,20 @@ import { PageHead } from '@/pagekinds';
 import { readPref, writePref } from '@/prefs';
 import { useCommits } from './commits';
 import { HiddenDrawer } from './HiddenDrawer';
+import { isDocumentApproval } from './InboxCard';
 import { InboxDeck } from './InboxDeck';
 import { InboxList } from './InboxList';
 import { appendRuleLine, ruleCueForItem, RULES_MAX } from './mailFormat';
+import { MobileCloseTaskDialog, MobileDetailsDialog, mobileUsesReplyBar } from './MobileInboxItem';
+import { PassMenu } from './PassMenu';
 import { prefetchCard } from './prefetch';
-import { countText, inboxCountQuery, inboxKeys, inboxQuery, inboxQuickQuery, inboxTidiedQuery, readRules, refreshInbox, saveRules, type InboxItem, type Lane, type Section } from './queries';
+import { countText, inboxCountQuery, inboxKeys, inboxQuery, inboxQuickQuery, inboxRulesQuery, inboxTidiedQuery, readRules, refreshInbox, rereadInbox, saveRules, type InboxItem, type Lane, type Section } from './queries';
 import { ReplyBar } from './ReplyBar';
 import { RulesSheet } from './RulesSheet';
 import { collapseSendAsks, SendBatchCard } from './SendBatch';
 import { Sources } from './Sources';
 import { TidiedDrawer } from './TidiedDrawer';
-import { answeredHere, bulkArchiveMail, inlineOf, leftCount, markRead, pendingKey, readAfterReply, snooze, snoozeTimes, visible, type Pending, type ReadMark, type Triage } from './triage';
+import { answeredHere, bulkArchiveMail, inlineOf, leftCount, markRead, pendingKey, pin, readAfterReply, snooze, snoozeChoices, snoozeTimes, visible, type Pending, type ReadMark, type Triage } from './triage';
 import './inbox.css';
 
 /** The next page is read once the card shown is this close to the last one loaded. */
@@ -83,6 +88,14 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
   const [hiddenOpen, setHiddenOpen] = useState(false);
   const [tidiedOpen, setTidiedOpen] = useState(false);
   const [queueOpen, setQueueOpen] = useState(false);
+  const [sourcesOpen, setSourcesOpen] = useState(false);
+  const [detailsFor, setDetailsFor] = useState<string | null>(null);
+  const [closeTaskFor, setCloseTaskFor] = useState<string | null>(null);
+  const [movingTask, setMovingTask] = useState(false);
+  const [mobileDock, setMobileDock] = useState<HTMLDivElement | null>(null);
+  const mobileDockRef = useCallback((el: HTMLDivElement | null) => {
+    setMobileDock((prev) => (prev === el ? prev : el));
+  }, []);
   const [railOpen, setRailOpen] = useState(() => readPref<boolean>('inbox.queue.rail', true));
   const [externalFill, setExternalFill] = useState<{ key: string; id: number; text: string } | null>(null);
   const fillSeq = useRef(0);
@@ -98,6 +111,7 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
   const { data: quickPage } = useQuery(inboxQuickQuery(lane, section));
   const { data: badge } = useQuery({ ...inboxCountQuery, enabled: false });
   const { data: tidied } = useQuery({ ...inboxTidiedQuery, enabled: !everyThread });
+  const rulesDetail = useQuery({ ...inboxRulesQuery, enabled: rulesOpen });
   const drawQuick = read.isPending && read.isFetching && !!quickPage;
   const pages = useMemo(() => read.data?.pages ?? (drawQuick && quickPage ? [quickPage] : undefined), [read.data, drawQuick, quickPage]);
   // A page read after Decide's answers moved the order is the list's first page again (`reset`): slice from the latest
@@ -393,7 +407,7 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
   }, [shown]);
 
   const activeSegment: 'source' | 'team' =
-    current && current.side && segmentState.ref === current.item_ref ? segmentState.value : 'source';
+    current && current.side?.thread_id && segmentState.ref === current.item_ref ? segmentState.value : 'source';
   const setSegment = (next: 'source' | 'team') => {
     if (current) setSegmentState({ ref: current.item_ref, value: next });
   };
@@ -552,7 +566,105 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
   const of = Math.max(section === 'main' ? left - collapsedDelta : 0, items.length);
   // on a computer the box replies under the sheet's row; on a phone it is the bar's box at the foot
   const cards = useCards();
-  const reply = !everyThread && !isSendBatchAnchor && (
+  const mobileSimple = cards && section === 'main' && !everyThread && !isSendBatchAnchor;
+  const mobileReply = mobileSimple ? mobileUsesReplyBar(current, activeSegment) : true;
+  const detailsOpen = !!current && detailsFor === current.item_ref;
+  const setDetailsOpen = (open: boolean) => setDetailsFor(open && current ? current.item_ref : null);
+  const closeTaskOpen = !!current && closeTaskFor === current.item_ref;
+  const setCloseTaskOpen = (open: boolean) => setCloseTaskFor(open && current ? current.item_ref : null);
+
+  // Task metadata for mobile More menu actions (Move forward, Mark done, Close task with existing permissions).
+  const currentInline = mobileSimple && current ? inlineOf(current) : null;
+  const currentAsked = currentInline === 'ask' ? current?.requirement_id : undefined;
+  const currentDetail = useQuery({
+    ...taskDetailQuery(current?.task_id),
+    enabled: mobileSimple && current?.lane === 'tasks' && !!current.task_id,
+  }).data;
+  const currentAsk = currentAsked && currentDetail ? askOf(currentDetail, currentAsked) : null;
+  const currentSend = emailOf(currentAsk);
+  const currentDocReview = !!(currentAsk && isDocumentApproval(currentAsk));
+  const currentIsOutbound = !!currentAsk?.shows?.some((s) => s.startsWith('outbound:'));
+  const currentShown = useQuery({
+    ...decisionShownQuery(current?.task_id ?? '', currentAsked ?? '', currentDetail?.version ?? 0, currentSend, currentIsOutbound),
+    enabled: mobileSimple && !!currentDetail && !!currentAsk && !currentDocReview,
+  });
+  const currentPipelineId = current?.pipeline_id ?? currentDetail?.pipeline_id;
+  const currentPipelinesResult = useQuery({ ...pipelinesQuery, enabled: mobileSimple && !!currentPipelineId });
+  const currentStages = currentPipelineId ? currentPipelinesResult.data?.find((p) => p.id === currentPipelineId)?.stages : undefined;
+  const currentPipelinesReady = !currentPipelineId || currentPipelineId === 'general' || !currentPipelinesResult.isPending;
+  const currentCanMove =
+    mobileSimple &&
+    currentInline === 'ask' &&
+    !!currentDetail &&
+    currentDetail.status === 'open' &&
+    !!(currentDetail.can_close || currentDetail.mover) &&
+    !!currentAsk &&
+    !currentSend &&
+    (currentDocReview || (currentShown.data?.complete === true && currentShown.data?.stage === true));
+  const currentHasNext =
+    !!currentDetail &&
+    (currentStages
+      ? !!stepsOf(currentStages, currentDetail).next
+      : !!currentDetail.next && currentDetail.pipeline_id !== 'general' && currentDetail.next.name.toLowerCase() !== 'done');
+  const currentCanClose =
+    mobileSimple &&
+    !!current &&
+    current.lane === 'tasks' &&
+    !!currentDetail &&
+    currentDetail.status === 'open' &&
+    currentDetail.can_close &&
+    (currentInline === 'ask'
+      ? !currentSend && (currentDocReview || (currentShown.data?.complete === true && currentShown.data?.stage === true))
+      : currentInline === null);
+
+  const moveCurrentTask = async (to: 'next' | 'done') => {
+    if (!current || !currentDetail || movingTask) return;
+    setMovingTask(true);
+    const onlyThisAskOrOwner = (currentDetail.to_leave ?? []).every(
+      (r) => r.met || r.kind === 'owner_done' || r.requirement_id === currentAsked,
+    );
+    const why = !onlyThisAskOrOwner
+      ? undefined
+      : to === 'next'
+        ? 'Moved forward from Inbox'
+        : 'Marked done from Inbox';
+    let res;
+    try {
+      res = await moveTaskApi(currentDetail.id, to, why);
+    } catch (e) {
+      toast(refusalFor(e, 'Not saved'));
+      return;
+    } finally {
+      setMovingTask(false);
+    }
+    if ('held' in res) {
+      toast({ text: res.held.text || 'Held by a company rule' });
+      return;
+    }
+    if (!res.moved) {
+      void rereadInbox();
+      return;
+    }
+    if (to === 'done') {
+      const undoVersion = res.version ?? res.task?.version;
+      toast({
+        text: 'Marked done',
+        action: {
+          label: 'Undo',
+          run: () =>
+            void moveTaskApi(currentDetail.id, 'reopen', 'Undid mark done', true, undoVersion).then(
+              () => void rereadInbox(),
+              (e) => void toast(refusalFor(e, 'Not saved')),
+            ),
+        },
+      });
+    } else {
+      toast({ text: 'Moved forward' });
+    }
+    void answeredHere(triage, current, true);
+  };
+
+  const reply = !everyThread && !isSendBatchAnchor && (!mobileSimple || mobileReply) && (
     <ReplyBar
       item={pages ? current : undefined}
       segment={activeSegment}
@@ -598,13 +710,18 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
   const showTidied = tidiedCount > 0 && !everyThread && section === 'main';
   const hasBanner = showTidied || !!(view || first?.scoring || reprioritizing || status || first?.ranked_by === 'rules_off');
   return (
-    <main ref={mainRef} className="pane page pk ibx" aria-label="Inbox" onPointerDownCapture={() => (by.current = 'pointer')}>
+    <main
+      ref={mainRef}
+      className={mobileSimple ? 'pane page pk ibx is-mob-simple' : 'pane page pk ibx'}
+      aria-label="Inbox"
+      onPointerDownCapture={() => (by.current = 'pointer')}
+    >
       <PageHead
         title="Inbox"
         path="/inbox"
         after={
           <>
-            <IconButton icon="rules" label="Inbox filters" quiet onClick={() => setRulesOpen(true)} />
+            {!cards && <IconButton icon="rules" label="Inbox filters" quiet onClick={() => setRulesOpen(true)} />}
             {!everyThread && !cards && (
               <IconButton
                 icon="list"
@@ -633,9 +750,45 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
             )}
           </>
         }
-        actions={!everyThread && lane === 'all' ? <Sources onChanged={acceptNewOrder} /> : undefined}
+        actions={!cards && !everyThread && lane === 'all' ? <Sources onChanged={acceptNewOrder} /> : undefined}
         more={
           <Drop trigger={<IconButton icon="more" label="More" quiet />} side="bottom" align="end">
+            {mobileSimple && current && (
+              <>
+                <MenuItem label="View details" icon="file" onSelect={() => setDetailsOpen(true)} />
+                <MenuItem label="Delegate" icon="person" onSelect={() => setPassOpen(true)} />
+                {(current.lane !== 'tasks' || current.snoozable) && (
+                  <MenuSub label="Snooze" icon="clock">
+                    {snoozeChoices().map((s, i) => (
+                      // Compute deadline on selection so an idle menu never sends a past timestamp.
+                      <MenuItem key={s.label} label={s.label} onSelect={() => void snooze(triage, current, snoozeChoices()[i]!.until)} />
+                    ))}
+                  </MenuSub>
+                )}
+                {currentCanMove && currentPipelinesReady && currentHasNext && (
+                  <MenuItem label="Move forward" icon="arrow" disabled={movingTask} onSelect={() => void moveCurrentTask('next')} />
+                )}
+                {currentCanMove && (
+                  <MenuItem label="Mark done" icon="check" disabled={movingTask} onSelect={() => void moveCurrentTask('done')} />
+                )}
+                {current.lane === 'mail' && (
+                  <MenuItem label="Archive" icon="archive" onSelect={() => markRead(triage, current, true)} />
+                )}
+                {current.lane === 'threads' && (
+                  <MenuItem label="Mark read" icon="check" onSelect={() => markRead(triage, current, false)} />
+                )}
+                <MenuItem label="Hide similar" icon="filter" onSelect={() => void teachRule(current, 'hide')} />
+                {current.pinned && <MenuItem label="Unpin" icon="close" onSelect={() => void pin(current, false)} />}
+                {currentCanClose && (
+                  <MenuItem label="Close task" icon="close" onSelect={() => setCloseTaskOpen(true)} />
+                )}
+                <MenuRule />
+              </>
+            )}
+            {cards && <MenuItem label="Inbox rules" icon="rules" onSelect={() => setRulesOpen(true)} />}
+            {cards && !everyThread && lane === 'all' && (
+              <MenuItem label="Sources" icon="sliders" onSelect={() => setSourcesOpen(true)} />
+            )}
             <MenuItem
               label="With others"
               icon="person"
@@ -746,6 +899,8 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
                   onUseInEmail={useInEmail}
                   onTeachHide={section === 'main' ? (it) => void teachRule(it, 'hide') : undefined}
                   reply={cards ? undefined : reply}
+                  mobileSimple={mobileSimple}
+                  mobileDock={mobileSimple && !mobileReply ? mobileDock : undefined}
                   onSwipeCommit={() => (by.current = 'swipe')}
                 />
               )}
@@ -763,8 +918,32 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
       </div>
       {cards && (
         <div className="ibx-touch" onPointerDown={touch} onFocus={touch}>
-          {reply}
+          {mobileSimple && !mobileReply ? <div ref={mobileDockRef} className="ibx-mob-dock-host" /> : reply}
         </div>
+      )}
+      {mobileSimple && current && (
+        <>
+          <MobileDetailsDialog item={current} open={detailsOpen} onOpenChange={setDetailsOpen} />
+          <MobileCloseTaskDialog
+            item={current}
+            detail={currentDetail}
+            triage={triage}
+            open={closeTaskOpen}
+            onOpenChange={setCloseTaskOpen}
+          />
+          <PassMenu
+            key={`mob-pass:${current.item_ref}`}
+            item={current}
+            triage={triage}
+            open={passOpen}
+            onOpenChange={setPassOpen}
+            asDialog
+            onPassed={() => setSegment('team')}
+          />
+        </>
+      )}
+      {cards && !everyThread && lane === 'all' && (
+        <Sources open={sourcesOpen} onOpenChange={setSourcesOpen} asDialog onChanged={acceptNewOrder} />
       )}
       <Dialog open={queueOpen} onOpenChange={setQueueOpen} title="Queue" className="ibx-q-dialog">
         {queueNode}
@@ -775,8 +954,15 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
           if (!open) latestRules.current = null;
           setRulesOpen(open);
         }}
-        rules={rulesRead?.rules ?? ''}
-        readSeq={rulesRead?.read_seq ?? 0}
+        rules={(rulesDetail.data?.read_seq ?? 0) > (rulesRead?.read_seq ?? 0) ? (rulesDetail.data?.rules ?? '') : (rulesRead?.rules ?? '')}
+        readSeq={Math.max(rulesRead?.read_seq ?? 0, rulesDetail.data?.read_seq ?? 0)}
+        rewrite={rulesDetail.data?.rewrite}
+        rewriteModels={rulesDetail.data?.rewrite_models}
+        rewritePools={rulesDetail.data?.rewrite_pools}
+        rewriteReadSeq={rulesDetail.data?.read_seq ?? 0}
+        rewriteLoading={rulesOpen && rulesDetail.isPending && !rulesDetail.data}
+        rewriteError={rulesOpen && rulesDetail.isError && !rulesDetail.data}
+        onRetryRewrite={() => void rulesDetail.refetch()}
         onSaved={everyThread ? undefined : onRulesSaved}
         onResort={everyThread ? undefined : () => reprioritize(false)}
       />

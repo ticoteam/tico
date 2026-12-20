@@ -294,6 +294,9 @@ def test_inbox_rules_keep_the_text_they_replaced_for_revert(api):
         "hiding": False,
         "hiding_off": "off",
         "hiding_resumes_at": None,
+        "rewrite": {"enabled": False, "model": "tico-low-1.0", "pool": "default"},
+        "rewrite_models": [],
+        "rewrite_pools": [{"id": "default", "name": "Default"}],
     }
     put(api, "inbox/rules", {"rules": "Hide newsletters and receipts."}, token="ben-test")
     shown = inbox(api)
@@ -350,6 +353,9 @@ def test_the_rules_read_alone_say_whether_they_can_hide_anything_now_and_why_not
         "hiding": False,
         "hiding_off": "no_rules",
         "hiding_resumes_at": None,
+        "rewrite": {"enabled": False, "model": "tico-low-1.0", "pool": "default"},
+        "rewrite_models": [],
+        "rewrite_pools": [{"id": "default", "name": "Default"}],
     }
     # The test install has no Decide provider at all: Decide is off, read from the real settings, nothing stubbed.
     saved = put(api, "inbox/rules", {"rules": "Hide newsletters."}, token="ben-test")
