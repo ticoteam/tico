@@ -710,8 +710,10 @@ def test_what_a_handler_declares_for_the_guard_rides_include_and_stays_out_of_th
     with pytest.raises(ValueError):
         api_routing.guarded()
     limit = api_routing.BodyLimit(1024)
-    with pytest.raises(ValueError):
-        api_routing.guarded(public_auth="all", body_limit=limit)  # answered before the limit is read
+    api_routing.guarded(public_auth="all", body_limit=limit)  # read whole before the route, at its limit
+    for open_limit in (api_routing.BodyLimit(1024, roles=("bot",)), api_routing.BodyLimit(1024, streamed=bool)):
+        with pytest.raises(ValueError):
+            api_routing.guarded(public_auth="all", body_limit=open_limit)  # no role, and no streaming, with no sign-in
     made = api_routing.router()
 
     @made.post("/api/v2/doors")
