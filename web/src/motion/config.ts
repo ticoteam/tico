@@ -43,9 +43,7 @@ export const FLIGHT = {
   minLevel: { standard: 1, small: 2, tiny: 2, burstExtra: 2 } as Record<DropletSize | 'burstExtra', number>,
 };
 
-/* Flags beside it (motion.md 7). The README's call wins over motion.md D2: the nudge shows, at More only. */
+/* Flags beside it (motion.md 7). */
 export const MOTION = {
-  think: 'shape' as 'shape' | 'droplet',
   callBars: 'A' as 'A' | 'B',
-  flowNudge: true,
 };

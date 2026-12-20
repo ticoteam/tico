@@ -14,6 +14,7 @@ import { FileCard } from './FileCard';
 import { jumpTo, Outline } from './Outline';
 import { CHAIN_VISIBLE_TEXT, TAINTED_PRIVATE_TEXT, VisibilityChip, visibilityText } from './VisibilityChip';
 import { Message } from './Message';
+import { dot } from '@/tico/dot';
 import { TicoDot } from './TicoDot';
 import { showPageName } from '@/tico/pageName';
 import { liveKey, markRead, seedRun, waitsQuery, type Timeline } from './queries';
@@ -934,6 +935,7 @@ describe('an agent answering', () => {
   });
 
   it('keeps the Tico bar on the thread status stream when it opens', () => {
+    vi.mocked(dot.set).mockClear();
     const bar = render(<TicoDot id={T} />, { wrapper });
     expect(followScope).toHaveBeenLastCalledWith({ thread: T });
 
@@ -944,11 +946,22 @@ describe('an agent answering', () => {
     expect(live()).toContain('Got it');
     starts();
     waiting(wait('working', 'm2', { run_id: 'r1', detail: 'Thinking' }));
+    expect(dot.set).toHaveBeenLastCalledWith('think');
+    const tool = (label: string) => emit('runs', [{ run_id: 'r1', conversation_id: T, output: { kind: 'tool', label } }]);
+    tool('Filing a task');
+    expect(dot.set).toHaveBeenLastCalledWith('active');
+    tool('Handing a task over');
+    expect(dot.set).toHaveBeenLastCalledWith('handoff');
     words('I found the task');
     expect(live()).toContain('I found the task');
+    expect(dot.set).toHaveBeenLastCalledWith('write');
 
     waiting(wait('replied', 'm2'));
     expect(live()).toBeNull();
+    expect(dot.set).not.toHaveBeenCalledWith('done');
+    const reply = msg(3, 'bot:qa', 'I found the task', { refs: { turn_id: 'r1' } });
+    emit('messages', [{ id: reply.id, conversation_id: T, message: reply }]);
+    expect(dot.set).toHaveBeenLastCalledWith('done');
   });
 
   it("on a task's comments: the agent an @mention woke got it, then writes its reply under the comment, then the reply takes its place", () => {

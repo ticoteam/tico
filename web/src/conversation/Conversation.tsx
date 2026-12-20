@@ -35,7 +35,7 @@ import { ReplyBox } from './ReplyBox';
 import { StreamLineRow } from './Stream';
 import type { ChatMessage, StreamAsk, StreamLine, Variant } from './types';
 import { windowOf, type StreamWindow } from './window';
-import { dotFor, useDot } from './TicoDot';
+import { useDot } from './TicoDot';
 import { VisibilityChip } from './VisibilityChip';
 
 export { TicoDot } from './TicoDot';
@@ -794,7 +794,7 @@ export function Conversation({ id, variant, title, actor, session, visibility, t
   useEffect(() => land(), [drawn, focusKey, items.length]);
 
   /* ---- the Dot, for Tico's own chat only */
-  useDot(!hide && variant === 'tico' ? dotFor(rows, answering) : null);
+  useDot(!hide && variant === 'tico' ? id : null, own, answering);
 
   const send = (text: string, files: File[], retry?: ChatMessage, answering?: ChatMessage) => {
     if (!myId) return;

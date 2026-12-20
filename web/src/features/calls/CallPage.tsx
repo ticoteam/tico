@@ -244,8 +244,9 @@ function Stage({
     if (!isTico || !live) return undefined;
     if (ticoTalks && s.voice) return dot.set('speak', levelOf(s.voice));
     if (voice === 'thinking' || voice === 'making_voice') return dot.set('think');
+    if (meTalks) return dot.set('listen');
     return undefined;
-  }, [isTico, live, ticoTalks, s.voice, voice]);
+  }, [isTico, live, ticoTalks, s.voice, voice, meTalks]);
 
   const trouble = TROUBLE[phase];
   if (trouble)

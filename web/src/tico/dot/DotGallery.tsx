@@ -149,18 +149,20 @@ const SCENES: Scene[] = [
     name: 'Thinking',
     len: 9000,
     gap: 1200,
-    tiles: [one('main', 72, 'Picked: slow turn'), one('alt', 72, 'Also tried: one droplet')],
+    tiles: [one('main', 72, 'Thinking'), one('alt', 72, 'Working')],
     script(c) {
       c.at(900, () => {
         c.dot.set('think');
-        c.dots.alt!.set('work', 'alt');
+        c.dots.alt!.set('active');
       });
       c.at(7600, () => {
         c.dot.clear('think');
-        c.dots.alt!.clear('work', 'alt');
+        c.dots.alt!.clear('active');
       });
     },
   },
+  { id: 'listen', name: 'Listening', len: 6000, gap: 0, script: (c) => void c.dot.set('listen') },
+  { id: 'handoff', name: 'Handoff', len: 3500, gap: 0, script: (c) => void c.dot.set('handoff') },
   {
     id: 'work',
     name: 'Working out of sight',
@@ -348,9 +350,9 @@ const SCENES: Scene[] = [
     name: 'Reads a page or a file',
     len: 5400,
     script(c) {
-      c.at(900, () => c.dot.set('think'));
+      c.at(900, () => c.dot.set('read'));
       c.at(3600, () => {
-        c.dot.clear('think');
+        c.dot.clear('read');
         c.dot.set('write');
       });
       c.at(4300, () => c.dot.clear('write'));

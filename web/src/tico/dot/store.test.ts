@@ -53,13 +53,15 @@ afterEach(() => {
 });
 
 describe('shape priority', () => {
-  it('shows the highest state that holds: off > cannot > speak > wait > think > write > rest', () => {
+  it('shows the highest state that holds: off > cannot > speak > listen > think > write > wait > rest', () => {
+    ctl.set('wait');
+    expect(w.classList.contains('s-wait')).toBe(true);
     ctl.set('write');
-    expect(w.classList.contains('s-busy')).toBe(true);
+    expect(w.classList.contains('s-write')).toBe(true);
     ctl.set('think');
     expect(ctl.snapshot().shape).toBe('think');
-    ctl.set('wait');
-    expect(w.classList.contains('s-flow')).toBe(true);
+    ctl.set('listen');
+    expect(w.classList.contains('s-listen')).toBe(true);
     ctl.set('speak', () => 0.5);
     expect(w.classList.contains('s-voice')).toBe(true);
     ctl.set('cannot');
@@ -82,29 +84,38 @@ describe('shape priority', () => {
     expect(ctl.snapshot().shape).toBe('think');
   });
 
-  it('holds the Flow shape while leaving, then pulses once', () => {
-    ctl.set('wait');
-    seek(1200);
-    const fb = w.querySelector('.fshape .fb')!.getAttribute('d');
-    ctl.clear('wait');
-    seek(1999);
+  it('keeps Pause still, allows foreground work, then returns to Pause', () => {
+    const resume = ctl.set('wait');
+    const read = ctl.set('read');
+    expect(ctl.snapshot().shape).toBe('read');
+    read();
+    seek(6000);
     expect(ctl.snapshot().shape).toBe('wait');
-    expect(w.querySelector('.fshape .fb')!.getAttribute('d')).not.toBe(fb);
-    seek(2000);
+    expect(calls).toHaveLength(0);
+    resume();
     expect(ctl.snapshot().shape).toBe('rest');
-    const before = shots('scale').length;
-    seek(2100);
-    expect(shots('scale').length).toBe(before + 1);
   });
 
-  it('nudges a waiting Dot at 2.6s and every 2.4s after', () => {
-    ctl.set('wait');
-    seek(2599);
-    expect(shots('translateX')).toHaveLength(0);
-    seek(2600);
-    expect(shots('translateX')).toHaveLength(1);
-    seek(5000);
-    expect(shots('translateX')).toHaveLength(2);
+  it('keeps a shared state until the chat and the call both release it', () => {
+    const chat = ctl.set('active');
+    const call = ctl.set('active');
+    chat();
+    expect(ctl.snapshot().shape).toBe('active');
+    call();
+    expect(ctl.snapshot().shape).toBe('rest');
+  });
+
+  it('shows the check briefly, without covering new activity or returning after it', () => {
+    ctl.set('done');
+    seek(899);
+    expect(ctl.snapshot().shape).toBe('done');
+    seek(900);
+    expect(ctl.snapshot().shape).toBe('rest');
+    ctl.set('done');
+    const work = ctl.set('active');
+    expect(ctl.snapshot().shape).toBe('active');
+    work();
+    expect(ctl.snapshot().shape).toBe('rest');
   });
 });
 
@@ -138,7 +149,7 @@ describe('droplets and the message', () => {
 describe('one-shots and levels', () => {
   it('lets a different one-shot wait for the running one, and restarts the same one', () => {
     ctl.kick();
-    ctl.set('done');
+    ctl.pulse();
     expect(shots('scale')).toHaveLength(1);
     ctl.kick();
     expect(shots('scale')).toHaveLength(2);
@@ -172,6 +183,20 @@ describe('lean RAF lifecycle and visibility pause (C1)', () => {
     vi.restoreAllMocks();
     vi.useRealTimers();
     freeze(0);
+  });
+
+  it('schedules no JS frames for the logo states or static avatars', () => {
+    thaw();
+    const raf = vi.spyOn(globalThis, 'requestAnimationFrame');
+    const { container } = render(createElement(Dot, { still: true }));
+    expect(container.querySelector('.morph, .motes')).toBeNull();
+    for (const shape of ['think', 'active', 'read', 'write', 'handoff', 'listen', 'wait'] as const) {
+      const release = ctl.set(shape);
+      expect(ctl.snapshot().shape).toBe(shape);
+      release();
+    }
+    expect(raf).not.toHaveBeenCalled();
+    expect(calls).toHaveLength(0);
   });
 
   it('stops painting once lean-in completes and re-arms painting on clear("type")', () => {
