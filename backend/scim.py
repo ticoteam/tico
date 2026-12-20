@@ -44,6 +44,8 @@ ERROR = "urn:ietf:params:scim:api:messages:2.0:Error"
 MEDIA = "application/scim+json"
 MAX_COUNT = 200
 MAX_BODY = 1_000_000
+# A write's body, read by the request guard before the bearer token is checked (request_guard.public_answer).
+WRITE_BODY = api_routing.BodyLimit(MAX_BODY)
 
 
 class ScimError(Exception):
@@ -230,11 +232,6 @@ def _guard(request):
     stored = (cfg["scim"] or {}).get("token_hash") or ""
     if cfg["source"] != "scim" or not stored or not token or not hmac.compare_digest(digest(token), stored):
         raise ScimError(401, "Invalid or missing bearer token")
-    try:
-        if int(request.headers.get("content-length") or 0) > MAX_BODY:
-            raise ScimError(413, "Request too large")
-    except ValueError:
-        raise ScimError(400, "Invalid Content-Length") from None
     return cfg
 
 
@@ -446,6 +443,7 @@ def group(request: Request, gid: str):
 
 
 @router.post("/scim/v2/Groups")
+@api_routing.guarded(body_limit=WRITE_BODY)
 @_wrap
 def group_create(request: Request):
     raise ScimError(501, "Groups are not supported; turn off group provisioning and provision users only")
@@ -479,6 +477,7 @@ def users(request: Request, deps: Injected):
 
 
 @router.post("/scim/v2/Users")
+@api_routing.guarded(body_limit=WRITE_BODY)
 @_wrap
 async def create(request: Request, deps: Injected):
     store = deps.store
@@ -512,6 +511,7 @@ def get_user(request: Request, pid: str, deps: Injected):
 
 
 @router.put("/scim/v2/Users/{pid}")
+@api_routing.guarded(body_limit=WRITE_BODY)
 @_wrap
 async def replace(request: Request, pid: str, deps: Injected):
     store = deps.store
@@ -536,6 +536,7 @@ async def replace(request: Request, pid: str, deps: Injected):
 
 
 @router.patch("/scim/v2/Users/{pid}")
+@api_routing.guarded(body_limit=WRITE_BODY)
 @_wrap
 async def patch(request: Request, pid: str, deps: Injected):
     store = deps.store

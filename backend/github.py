@@ -2736,8 +2736,12 @@ def _item_metadata(c, github_app, event, payload):
 router = api_routing.router()
 
 
+# GitHub sends no webhook over 25 MB: every delivery fits, and nothing past it is held.
+WEBHOOK_BYTES = 25 * 1024 * 1024
+
+
 @router.post(PATH)
-@api_routing.guarded(public_auth="all")
+@api_routing.guarded(public_auth="all", body_limit=api_routing.BodyLimit(WEBHOOK_BYTES))
 async def webhook(request: Request, deps: Injected):
     # The secret read (sealed, maybe KMS) and the write transaction wait on the database: off the event loop.
     return await asyncio.to_thread(

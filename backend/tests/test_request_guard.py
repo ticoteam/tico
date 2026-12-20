@@ -4,6 +4,9 @@ unknown path or another method signs in and may send 2 MB. The app's own routes 
 
 import asyncio
 from contextlib import contextmanager
+import hashlib
+import hmac
+import json
 import threading
 from types import SimpleNamespace
 
@@ -418,3 +421,76 @@ def test_a_stream_goes_out_hardened_and_timed_as_it_starts_and_holds_no_fair_sha
     assert answer.headers["x-content-type-options"] == "nosniff"
     assert answer.headers["server-timing"].startswith("auth;dur=")
     assert running == [{}]
+
+
+# Every write open with no identity, and the most it may send: the guard reads it bounded before the route does.
+OPEN_WRITES = (
+    ("POST", "/api/v2/github/webhook", 25 * 1024 * 1024),
+    ("POST", "/api/v2/hooks/t1/secret", 256 * 1024),
+    ("POST", "/api/v2/hooks/t1", 256 * 1024),
+    ("POST", "/scim/v2/Users", 1_000_000),
+    ("PATCH", "/scim/v2/Users/p1", 1_000_000),
+    ("POST", "/api/v2/setup/handoff", 2_000_000),
+    ("POST", "/api/v2/listening/in/token", 2_000_000),
+    ("POST", "/api/v2/skills/devices/codes", 2_000_000),
+    ("POST", "/api/v2/skills/devices/token", 2_000_000),
+    ("POST", "/api/v2/oauth/register", 2_000_000),
+    ("POST", "/api/v2/oauth/token", 2_000_000),
+    ("POST", "/auth/token", 2_000_000),
+    ("POST", "/auth/session", 2_000_000),
+    ("POST", "/auth/owner-link", 2_000_000),
+    ("DELETE", "/public/roadmaps/r1/tasks/t1/requesters/x1", 2_000_000),
+)
+
+
+def _endless_write(api, method, path, limit):
+    """A write straight to the app whose chunked body never ends: its status, and how many pieces the app read."""
+    chunk, read, status = b"x" * 256 * 1024, 0, []
+
+    async def receive():
+        nonlocal read
+        read += 1
+        assert read <= limit // len(chunk) + 40, f"{path} read on past its limit"
+        return {"type": "http.request", "body": chunk, "more_body": True}
+
+    async def send(message):
+        if message["type"] == "http.response.start":
+            status.append(message["status"])
+
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": method,
+        "scheme": "http",
+        "path": path,
+        "raw_path": path.encode(),
+        "root_path": "",
+        "query_string": b"",
+        "headers": [(b"host", b"testserver"), (b"transfer-encoding", b"chunked")],
+        "client": ("127.0.0.1", 50000),
+        "server": ("testserver", 80),
+    }
+    api.portal.call(api.app, scope, receive, send)
+    return status[0], read
+
+
+@pytest.mark.parametrize("method,path,limit", OPEN_WRITES)
+def test_an_open_write_past_its_limit_is_refused_before_it_is_read_whole(api, method, path, limit):
+    status, read = _endless_write(api, method, path, limit)
+    assert status == 413, path
+    assert read <= limit // (256 * 1024) + 2, (path, read)  # stopped one piece past the limit
+    claimed = api.request(method, path, content=b"{}", headers={"Content-Length": str(limit + 1)})
+    assert claimed.status_code == 413, path
+    bad = api.request(method, path, content=b"{}", headers={"Content-Length": "-1"})
+    assert bad.status_code == 400 and bad.json()["error"]["code"] == "content_length", path
+
+
+def test_an_open_write_within_its_limit_reaches_its_route(api):
+    api.app.state.store.settings.github_webhook_secret = "hook-secret"
+    body = json.dumps({"zen": "x" * 1_000_000}).encode()  # a big delivery, under 25 MB
+    sig = "sha256=" + hmac.new(b"hook-secret", body, hashlib.sha256).hexdigest()
+    answer = api.post(
+        "/api/v2/github/webhook", content=body, headers={"X-Hub-Signature-256": sig, "X-GitHub-Event": "ping"}
+    )
+    assert answer.status_code == 200 and answer.json() == {"ok": True}
