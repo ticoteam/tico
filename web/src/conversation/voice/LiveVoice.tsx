@@ -155,7 +155,7 @@ export function LiveBar({ busy }: { busy: boolean }) {
         <b>
           {live.to.title} · {live.muted ? 'Muted' : live.status}
         </b>
-        <span title={live.caption}>{live.caption || 'Gemini Live'}</span>
+        {live.caption && <span title={live.caption}>{live.caption}</span>}
       </div>
       <IconButton icon={live.muted ? 'micoff' : 'mic'} label={live.muted ? 'Unmute' : 'Mute'} on={live.muted} onClick={live.toggle} />
       <Button className="btn-sm" icon="leave" onClick={() => live.stop()}>
