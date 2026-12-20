@@ -17,6 +17,7 @@ describe('arrangementFor', () => {
     expect(arrangementFor('/team/qa', {}, isActor)).toBe('agent');
     expect(arrangementFor('/team/p%201', {}, isActor)).toBe('agent');
     expect(arrangementFor('/team/engineering', {}, isActor)).toBe('page');
+    expect(arrangementFor('/team/%ZZ', {}, isActor)).toBe('page'); // a malformed escape is read as typed
     expect(arrangementFor('/team/engineering', { chat: 'agent:qa' }, isActor)).toBe('chat');
     expect(arrangementFor('/team/anyone')).toBe('agent');
   });

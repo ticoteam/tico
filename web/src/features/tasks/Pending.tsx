@@ -1,4 +1,5 @@
 import { useLocation, useSearch } from '@tanstack/react-router';
+import { decodePart } from '@/lib';
 import { Board, List } from '@/pagekinds';
 import { usePref } from '@/prefs';
 import { VIEW_PREF } from './search';
@@ -7,7 +8,7 @@ import { VIEW_PREF } from './search';
     the board's three columns of cards, or the list's rows). Tico and the menu are already there. */
 export function TasksPending() {
   const path = useLocation({ select: (l) => l.pathname });
-  const pipeline = decodeURIComponent(path.split('/')[2] ?? '');
+  const pipeline = decodePart(path.split('/')[2] ?? '');
   const { view } = useSearch({ strict: false }) as { view?: string };
   const [saved] = usePref<'board' | 'list'>(`${VIEW_PREF}:${pipeline}`, 'board');
   const board = (view ?? saved) === 'board';

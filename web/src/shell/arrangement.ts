@@ -1,4 +1,5 @@
 import { useLocation } from '@tanstack/react-router';
+import { decodePart } from '@/lib/decode';
 import type { Arrangement } from './layout';
 
 /* Which arrangement the address asks for (architecture.md 3, layout.md 6 "Which memory"):
@@ -11,7 +12,7 @@ export function arrangementFor(pathname: string, search: Record<string, unknown>
   const parts = pathname.replace(/^\/next(?=\/|$)/, '').split('/').filter(Boolean);
   const [root, a] = parts;
   if (root === 'call' && a) return 'call';
-  if (root === 'team' && a && (isActor?.(decodeURIComponent(a)) ?? true)) return 'agent';
+  if (root === 'team' && a && (isActor?.(decodePart(a)) ?? true)) return 'agent';
   if (typeof search.chat === 'string' && search.chat) return 'chat';
   return 'page';
 }

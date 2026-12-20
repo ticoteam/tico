@@ -3,6 +3,7 @@ import { defineAction, refusalFor, toldOf, type Ctx } from '@/actions';
 import { ApiError } from '@/api/client';
 import { directoryQuery } from '@/data';
 import { toast } from '@/kit/Toast';
+import { decodePart } from '@/lib';
 import {
   addAgent,
   addCloudAgent,
@@ -497,7 +498,7 @@ export const cancelCloud = defineAction({
     const out = await said("Couldn't cancel the request", async () => ({ ...(await cancelCloudRequest(seat)), agent: known?.agent ?? '' }));
     // On the seat's own page, which is gone now: back home, its team shown in the menu.
     const group = queryClient.getQueryData(groupsQuery.queryKey)?.find((g) => g.id === known?.team);
-    if (decodeURIComponent(router.state.location.pathname) === decodeURIComponent(seatHref(seat))) {
+    if (decodePart(router.state.location.pathname) === decodePart(seatHref(seat))) {
       if (group) await router.navigate({ to: '/', search: { team: group.id } as never });
       else router.history.back();
     }

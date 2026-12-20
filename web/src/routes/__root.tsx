@@ -97,7 +97,7 @@ import { PageIntro, TicoDock, TicoSheet, useThreadPings, useTicoPower } from '@/
 import { LiveBar } from '@/conversation/voice/LiveVoice';
 import { Dot, dot } from '@/tico/dot';
 import { pageName, usePageName } from '@/tico/pageName';
-import { chatAddress, closeTask, hasOpenModal, isComposing, notePlace, OPEN_MODAL_SELECTOR, openOf, pageSearch, watchKeyboard } from '@/lib';
+import { chatAddress, closeTask, decodePart, hasOpenModal, isComposing, notePlace, OPEN_MODAL_SELECTOR, openOf, pageSearch, watchKeyboard } from '@/lib';
 
 export interface RouterContext {
   queryClient: QueryClient;
@@ -292,7 +292,7 @@ function App() {
   const [, top, a] = at.path.split('/');
   // A teammate's own page is the `agent` arrangement; a team's old address and your own page are plain pages. Only that
   // one answer is read from the directory, so an agent's status line does not redraw the shell.
-  const who = top === 'team' && a ? decodeURIComponent(a) : '';
+  const who = top === 'team' && a ? decodePart(a) : '';
   const known = useDirectory((d) => (who ? isTeammate(who, (key) => d.byId[key], me.data?.id) : false));
   // a team's old address is a plain page on its way home; a teammate's page is your DM with them
   const isActor = (w: string) => !w.startsWith('team:') && (known ?? isTeammate(w, undefined, me.data?.id));
@@ -375,12 +375,12 @@ function App() {
   if (arrangement === 'call' && a) {
     side = (
       <SafeSuspense resetKey={a}>
-        <CallSideBeside room={decodeURIComponent(a)} />
+        <CallSideBeside room={decodePart(a)} />
       </SafeSuspense>
     );
   } else if (arrangement === 'agent' && a) {
     widgets = page;
-    page = <TeammateSheet who={decodeURIComponent(a)} />;
+    page = <TeammateSheet who={decodePart(a)} />;
     chat = undefined;
   } else if (top === 'team' && !a) {
     // `/team`: the org chart, read here in the root as the menu's Team tab is
@@ -534,7 +534,7 @@ function useTrailParts(path: string, who: string): TrailPart[] {
   const head = usePageName();
   // a call's title comes with its data, after the route has drawn: read from the call itself, not its head
   const room = /^\/call\/([^/]+)/.exec(path)?.[1];
-  const call = useQuery({ ...callQuery(room ? decodeURIComponent(room) : ''), enabled: !!room, select: (c) => c.title });
+  const call = useQuery({ ...callQuery(room ? decodePart(room) : ''), enabled: !!room, select: (c) => c.title });
   const page = room ? call.data || head : head;
   return trailOf(path, { company: config?.company_name || config?.app_name || '', pipelines, who: name, page });
 }

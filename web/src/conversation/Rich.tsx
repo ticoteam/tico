@@ -8,7 +8,7 @@ import { Link } from '@/kit/Link';
 import type { LinkRender } from '@/kit/Markdown';
 import { Tooltip } from '@/kit/Tooltip';
 import { Viewer } from '@/kit/Viewer';
-import { besideThread, fileKind } from '@/lib';
+import { besideThread, decodePart, fileKind } from '@/lib';
 import { FileCard, isCardKind } from './FileCard';
 import { LivePage } from './LivePage';
 import { isRawWords, pointerOf, withFileRefs, type Pointer } from './links';
@@ -50,8 +50,8 @@ function WebChip({ p }: { p: Extract<Pointer, { kind: 'web' }> }) {
 /** The words an app link shows when it was written bare: the teammate's name, else what kind of page it is. */
 function AppWords({ p }: { p: Extract<Pointer, { kind: 'app' }> }) {
   const path = new URL(p.to, 'http://app').pathname.split('/').filter(Boolean);
-  const who = useActorIdentity(p.what === 'teammate' ? decodeURIComponent(path[1] ?? '') : undefined);
-  if (p.what === 'teammate') return who?.name ?? titleCase(decodeURIComponent(path[1] ?? 'Person'));
+  const who = useActorIdentity(p.what === 'teammate' ? decodePart(path[1] ?? '') : undefined);
+  if (p.what === 'teammate') return who?.name ?? titleCase(decodePart(path[1] ?? 'Person'));
   if (p.what === 'task') return 'Task';
   if (p.what === 'thread') return 'Thread';
   if (p.what === 'doc') return 'Doc';

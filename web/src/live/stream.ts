@@ -221,6 +221,15 @@ function connect(): void {
   openedAt = Date.now();
   liveConfirmed = false;
   const mine = () => es === source;
+  // Until the stream is confirmed live (a resumed one waits on who is signed in), what it says is held, in order, and
+  // applied once it is: never into the last person's cache under someone else's cookie. A stream that ends first
+  // drops it, and `after` has not moved, so the next one replays it.
+  const held: (() => void)[] = [];
+  const hold = (fn: () => void) => (liveConfirmed ? fn() : void held.push(fn));
+  const confirmed = () => {
+    isLive();
+    for (const fn of held.splice(0)) fn();
+  };
   if (document.visibilityState !== 'hidden') {
     clearTimeout(connectTimer);
     connectTimer = setTimeout(function onConnectTimeout() {
@@ -239,7 +248,7 @@ function connect(): void {
       // the quiet areas again, isLive). Follows that changed while it opened reconnect from its number, so the
       // stream runs on without a gap.
       after = seqOf(d);
-      isLive();
+      confirmed();
       if (heldRestart) {
         heldRestart = false;
         // A ready with no change number may come twice: one held restart, never two.
@@ -251,34 +260,19 @@ function connect(): void {
     // A resumed stream keeps its own number, and the server replays from it. The cookie may be someone else's by
     // now (another tab signed in): ask who it is before held changes go out under it.
     void probe(false).then((same) => {
-      if (same && mine()) isLive();
+      if (same && mine()) confirmed();
+      else held.length = 0;
     });
   });
   source.addEventListener('cursor', (e) => {
-    if (mine()) advance(seqOf(parse(e)));
+    if (!mine()) return;
+    const seq = seqOf(parse(e));
+    hold(() => advance(seq));
   });
   source.addEventListener('reset', (e) => {
     if (!mine()) return;
-    // Further behind than the server keeps: what is queued is older than what a read in full will bring.
-    after = seqOf(parse(e)) ?? after;
-    dropFrame();
-    // A hidden tab defers all reads until shown (data/onScreen.ts); visible tabs mark stale immediately and
-    // stagger the full-cache refetch with jitter so open tabs do not stampede the server together.
-    const delay = tabHidden() ? 0 : Math.round(Math.random() * resetJitterMs);
-    if (delay === 0) {
-      clearTimeout(resetTimer);
-      resetTimer = undefined;
-      invalidateOnScreen({}, { cancelRefetch: false });
-    } else {
-      void queryClient.invalidateQueries({ refetchType: 'none' });
-      clearTimeout(resetTimer);
-      resetTimer = setTimeout(() => {
-        resetTimer = undefined;
-        if (!started || status === 'signed-out') return;
-        invalidateOnScreen({}, { cancelRefetch: false });
-      }, delay);
-    }
-    dispatch('reset', [{ seq: after }]);
+    const seq = seqOf(parse(e));
+    hold(() => applyReset(seq));
   });
   source.addEventListener('expired', () => {
     if (!mine()) return;
@@ -289,18 +283,44 @@ function connect(): void {
     source.addEventListener(topic, (e) => {
       if (!mine()) return;
       const d = parse(e);
-      if (!d) return;
-      // Frames without a seq (a followed task's access loss) are never replays. A seq at or below the newest
-      // seen is one already applied: a replay after a reconnect, so it is dropped.
-      const seq = seqOf(d);
-      if (seq != null) {
-        if (after != null && seq <= after) return;
-        after = seq;
-      }
-      delivered = true;
-      push(topic, d);
+      if (d) hold(() => applyTopic(topic, d));
     });
   source.onerror = () => handleFailure(source);
+}
+
+/** Further behind than the server keeps: what is queued is older than what a read in full will bring. */
+function applyReset(seq: number | null): void {
+  after = seq ?? after;
+  dropFrame();
+  // A hidden tab defers all reads until shown (data/onScreen.ts); visible tabs mark stale immediately and
+  // stagger the full-cache refetch with jitter so open tabs do not stampede the server together.
+  const delay = tabHidden() ? 0 : Math.round(Math.random() * resetJitterMs);
+  if (delay === 0) {
+    clearTimeout(resetTimer);
+    resetTimer = undefined;
+    invalidateOnScreen({}, { cancelRefetch: false });
+  } else {
+    void queryClient.invalidateQueries({ refetchType: 'none' });
+    clearTimeout(resetTimer);
+    resetTimer = setTimeout(() => {
+      resetTimer = undefined;
+      if (!started || status === 'signed-out') return;
+      invalidateOnScreen({}, { cancelRefetch: false });
+    }, delay);
+  }
+  dispatch('reset', [{ seq: after }]);
+}
+
+function applyTopic(topic: Topic, d: LiveEvent): void {
+  // Frames without a seq (a followed task's access loss) are never replays. A seq at or below the newest
+  // seen is one already applied: a replay after a reconnect, so it is dropped.
+  const seq = seqOf(d);
+  if (seq != null) {
+    if (after != null && seq <= after) return;
+    after = seq;
+  }
+  delivered = true;
+  push(topic, d);
 }
 
 function isLive(): void {
@@ -403,6 +423,14 @@ function halt(): void {
  */
 function signedOut(error: ApiError): void {
   halt();
+  // Nothing of the last person's flushes after this or carries into a later sign-in: queued frames, the patchers'
+  // memory, and where the stream was.
+  dropFrame();
+  resetPatchState();
+  after = null;
+  delivered = false;
+  tries = 0;
+  heldRestart = false;
   setStatus('signed-out');
   clearHeld();
   queryClient.removeQueries({ predicate: (q) => q.queryKey[0] !== keys.me()[0] });
