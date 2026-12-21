@@ -1,8 +1,7 @@
 """Computer routes: enrollment, heartbeat, runner logins and harness actions, revoke."""
 
 import json
-import sqlite3
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING
 
 from fastapi import Request
 from . import (
@@ -62,10 +61,9 @@ def heartbeat(request: Request, deps: Injected, body: M.Heartbeat):
     execution: Execution = request.app.state.execution
     from .worktrees import live_turn_cache
 
-    # Keep the expensive, repeated provenance walks off the write lock. As for claim, a concurrent
-    # commit invalidates this selection and the write falls back to current state under its lock.
+    # Keep the expensive, repeated provenance walks off the write lock, and close the read connection
+    # before queuing on WriterGate so heartbeats never hold two pooled connections at once.
     with store.read() as snapshot:
-        version = cast(sqlite3.Row, snapshot.execute("PRAGMA data_version").fetchone())[0]
         snapshot.execute("BEGIN")
         try:
             # Inside the read transaction, so the two share one read of the computer's row (read_cache).
@@ -75,20 +73,17 @@ def heartbeat(request: Request, deps: Injected, body: M.Heartbeat):
         finally:
             snapshot.rollback()
 
-        def work(c):
-            from . import provenance_clock
+    def work(c):
+        from . import provenance_clock
 
-            clock = selected.get(("provenance_clock",))
-            unchanged = (
-                provenance_clock.current(c) == clock
-                if clock is not None
-                else cast(sqlite3.Row, snapshot.execute("PRAGMA data_version").fetchone())[0] == version
-            )
-            return execution.heartbeat(c, request.state.identity, body, live_tasks=selected if unchanged else None)
+        clock = selected.get(("provenance_clock",))
+        unchanged = clock is not None and provenance_clock.current(c) == clock
+        return execution.heartbeat(c, request.state.identity, body, live_tasks=selected if unchanged else None)
 
-        result = mutate(request, body, work)
-        # Idempotent heartbeat replays also need the remaining time at this read.
-        if lease := cloud_machines.burst_lease(snapshot, request.state.identity.runner_id):
+    result = mutate(request, body, work)
+    # Idempotent heartbeat replays also need the remaining time at this read.
+    with store.read() as c:
+        if lease := cloud_machines.burst_lease(c, request.state.identity.runner_id):
             result["burst_lease"] = lease
     return result
 

@@ -940,6 +940,7 @@ class Store:
         # The server's file reader, set by the app once it has one (backend/media.py); None until then.
         self.blobs = None
         self.credential_vault = None
+        self._replay_auth = None
         # The flight recorder (backend/flight.py) times every statement and write transaction when one is given.
         self.recorder = recorder
         self.factory = sqlite3.Connection
@@ -1258,6 +1259,7 @@ class Store:
         sql_pool = getattr(self, "_sql_pool", None)
         if sql_pool is not None:
             sql_pool.close()
+        self._replay_auth = None
         if getattr(self.settings, "db_path", None) is not None:
             from . import store_hooks
 
@@ -1342,10 +1344,13 @@ class Store:
         fence = bound[1] if bound is not None and bound[0] is self.token else None
         while True:
             to_close = []
+            # Stat the database path outside pool_lock so concurrent readers never serialize behind filesystem calls.
+            current_file = self._file()
             with self.pool_lock:
                 if fence is not None and fence != self.epoch:
                     raise StoreClosed("this worker's run of the store has closed")
-                identity = (self._file(), self.pool_age)
+                seen_pool_file = self.pool_file
+                identity = (current_file, self.pool_age)
                 if identity != self.pool_file:
                     # A restored or replaced database file, or retire_pool: connections opened before are not reused.
                     to_close = list(self.pool)
@@ -1363,9 +1368,13 @@ class Store:
             if to_close:
                 _close_idle(to_close)
             # Connect outside pool_lock so concurrent readers do not serialize behind SQLite schema parsing.
+            c = None
             try:
                 c = self.connect(factory=self.pooled, check_same_thread=False)
+                after_file = self._file()
             except BaseException:
+                if c is not None:
+                    c.close()
                 if fence is not None:
                     with self.pool_lock:
                         self._fenced_connecting -= 1
@@ -1382,10 +1391,14 @@ class Store:
                         self._fenced_idle.set()
                     if stale:
                         raise StoreClosed("this worker's run of the store has closed")
-                if self._file() != identity[0] or self.pool_age != identity[1]:
+                if after_file != identity[0] or self.pool_age != identity[1]:
                     c.close()
                     continue
                 if identity != self.pool_file:
+                    if self.pool_file != seen_pool_file:
+                        # Another thread updated pool_file while we connected; re-stat outside pool_lock before replacing.
+                        c.close()
+                        continue
                     from . import compute_pool, plan_exits
                     from .provenance_clock import Cache
                     from .row_clock import Cache as RowCache
@@ -1408,6 +1421,7 @@ class Store:
                         self.provenance_cache = Cache()
                         self.roster_rows = {}
                         self.row_cache = RowCache()
+                        self._replay_auth = None
                 policy, burst = self.plan_exit_policy, self.burst_rehome
                 prov, roster, rowc = self.provenance_cache, self.roster_rows, self.row_cache
             break
@@ -1711,12 +1725,27 @@ class Store:
             is not None
         )
 
+    def _replay_authenticator(self):
+        """Cached Auth for idempotency replays so repeated replays do not re-parse YAML from disk."""
+        auth = self._replay_auth
+        if auth is None:
+            from .auth import Auth
+
+            auth = Auth(self)
+            self._replay_auth = auth
+        return auth
+
     def mutate(self, identity, operation, key, body, fn, check=None, durable=False, retry_body=None, receipt=None):
         """`receipt(result)`: who a saved answer is read back as on a retry, when not `identity` (the person a turn of
         their own Assistant filed a private handoff for, task_privacy.as_the_person); `identity` is still validated."""
         if not key or len(key) > 200:
             raise Problem("idempotency_key", "Provide an Idempotency-Key of 1–200 characters", 422)
-        hashed = digest(encode(body))
+        # Unconditional polls never store new receipts, so defer body hashing until a legacy stored receipt matches.
+        defer_hash = (
+            operation in ("/api/v2/runners/heartbeat", "/api/v2/runners/performance")
+            or (operation.startswith("/api/v2/attempts/") and operation.endswith(("/renew", "/events")))
+        ) and is_poll(operation, None)
+        hashed = None if defer_hash else digest(encode(body))
         principal = self._principal(identity)
         refusal = logged = None
         # Only a money write asks for the durable commit; every other keyed write keeps the plain call.
@@ -1733,14 +1762,15 @@ class Store:
             ).fetchone()
             if row:
                 result = json.loads(row["response"])
+                if hashed is None:
+                    hashed = digest(encode(body))
                 if row["request_hash"] != hashed:
                     legacy = retry_body(c, result) if retry_body else None
                     if legacy is None or row["request_hash"] != digest(encode(legacy)):
                         raise Problem("idempotency_conflict", "This key was used for different content", 409)
-                from .auth import Auth
                 from . import task_privacy as privacy
 
-                replay_auth = Auth(self)
+                replay_auth = self._replay_authenticator()
                 replay_auth.sync_access(c)
                 aid = saved = None
                 if identity.role == "runner" and isinstance(result, dict):
@@ -1841,6 +1871,8 @@ class Store:
                     }
                 }
             if not is_poll(operation, result):
+                if hashed is None:
+                    hashed = digest(encode(body))
                 cached = (
                     {k: v for k, v in result.items() if k not in SHOWN_ONCE + SHOWN_ONCE_AT.get(operation, ())}
                     if isinstance(result, dict)

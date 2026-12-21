@@ -294,10 +294,12 @@ class _StoreFinance:
         return finance_of(c).events_waiting(c)
 
     def books_check(self, c: Any, auth: Any, at: str) -> dict[str, Any]:
-        return finance_of(c).books_check(c, auth, at)
+        target = _finance_of_store(c) if hasattr(c, "read_transaction") else finance_of(c)
+        return target.books_check(c, auth, at)
 
     def books_watch(self, c: Any, auth: Any, at: str) -> dict[str, Any]:
-        return finance_of(c).books_watch(c, auth, at)
+        target = _finance_of_store(c) if hasattr(c, "read_transaction") else finance_of(c)
+        return target.books_watch(c, auth, at)
 
     def rules_digest(self, c: Any, auth: Any, at: str) -> dict[str, Any]:
         return finance_of(c).rules_digest(c, auth, at)

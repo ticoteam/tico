@@ -88,3 +88,39 @@ def test_a_bot_moved_between_computers_reaches_both_through_their_bot_lists(api)
     assert slugs[1] not in listed(api, computer)
     assert listed(api, other)[slugs[1]]["generation"] == 2
     assert "assignments" not in beat(api, other).json()
+
+
+def test_heartbeat_releases_read_connection_before_mutate(api, monkeypatch):
+    """POST /api/v2/runners/heartbeat closes its pre-read snapshot connection before queuing on WriterGate,
+    so a heartbeat never holds two pooled SQLite connections simultaneously."""
+    store = api.app.state.store
+    computer = runner(api)
+    checked_out = 0
+    observed_during_mutate = []
+    real_take, real_give, real_mutate = store._take, store._give, store.mutate
+
+    def tracked_take():
+        nonlocal checked_out
+        c = real_take()
+        checked_out += 1
+        return c
+
+    def tracked_give(c):
+        nonlocal checked_out
+        checked_out -= 1
+        return real_give(c)
+
+    def tracked_mutate(*args, **kwargs):
+        observed_during_mutate.append(checked_out)
+        return real_mutate(*args, **kwargs)
+
+    monkeypatch.setattr(store, "_take", tracked_take)
+    monkeypatch.setattr(store, "_give", tracked_give)
+    monkeypatch.setattr(store, "mutate", tracked_mutate)
+
+    response = beat(api, computer)
+    assert response.status_code == 200
+    assert observed_during_mutate == [0], (
+        f"snapshot connection was still checked out during mutate: {observed_during_mutate}"
+    )
+    assert checked_out == 0

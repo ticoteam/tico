@@ -124,6 +124,7 @@ from .automation_builtins import (
     ensure_listening as ensure_listening,
     top_person as top_person,
     _catalog as _catalog,
+    builtins_needed as builtins_needed,
     ensure_builtins as ensure_builtins,
     MIRROR_VIA as MIRROR_VIA,
     MIRRORS_SQL as MIRRORS_SQL,
@@ -132,6 +133,7 @@ from .automation_builtins import (
     _mirror_failed as _mirror_failed,
     _monotonic as _monotonic,
     _health_mirror as _health_mirror,
+    system_mirrors_needed as system_mirrors_needed,
     sync_system_mirrors as sync_system_mirrors,
 )
 from .automation_triggers import (
@@ -1699,6 +1701,156 @@ def _intake_step(c, rid, work, *args, **kwargs):
         c.execute("RELEASE intake_step")
 
 
+def _listening_due(c, now):
+    """Whether `listening.run_pass` has any source, active item, or due send clock to work on."""
+    if not (H._has_table(c, "listening_items") and H._has_table(c, "listening_sources")):
+        return False
+    rows = c.execute(
+        "SELECT id, enabled, flow, next_due_at FROM automations WHERE deleted_at IS NULL AND trigger_type='listening'"
+    ).fetchall()
+    if not rows:
+        return False
+    if c.execute("SELECT 1 FROM listening_items WHERE status IN ('new','kept','sending') LIMIT 1").fetchone():
+        return True
+    ids = [r["id"] for r in rows]
+    if c.execute(
+        f"SELECT 1 FROM listening_sources WHERE deleted_at IS NULL AND automation_id IN ({','.join('?' * len(ids))}) "
+        "LIMIT 1",
+        ids,
+    ).fetchone():
+        return True
+    clock = max(now, H.now())
+    for row in rows:
+        if not row["enabled"]:
+            continue
+        flow = flow_of(row)
+        if F.ended(flow, clock):
+            continue
+        if (flow.get("trigger") or {}).get("sources"):
+            return True
+        if not row["next_due_at"] or row["next_due_at"] <= now:
+            return True
+    return False
+
+
+def _due_needs_write(c, row, at, now):
+    """Whether `_due_pass` would initialize a cursor, fire/retry a due day, or record a deferral."""
+    flow = flow_of(row)
+    if F.ended(flow, now):
+        return False
+    if row["next_due_at"] is None:
+        return True
+    trigger = flow["trigger"]
+    cursor = _next_due_day(row, trigger, at)
+    zone, open_days = D.zone_of(trigger), D.open_days_of(trigger)
+    owed = _owed(c, row, trigger)
+    if why := (cloud_access.routines_paused(c) or _bot_away(c, row)):
+        waiting = [date.fromisoformat(ref[4:]) for ref, _ in owed]
+        if cursor and D.fire_at(cursor, open_days, zone) <= at:
+            waiting.append(cursor)
+        if not waiting:
+            return False
+        last = c.execute(
+            "SELECT detail FROM events WHERE action='automation.deferred' AND target=? ORDER BY rowid DESC LIMIT 1",
+            (row["id"],),
+        ).fetchone()
+        return not (last and json.loads(last[0] or "{}") == {"due_on": min(waiting).isoformat(), "reason": why})
+    cutoff = _iso(at - DUE_RETRY)
+    if any(not last or last <= cutoff for _, last in owed) and not _held_by_find(c, row):
+        return True
+    if cursor and D.fire_at(cursor, open_days, zone) <= at and not _held_by_find(c, row):
+        return True
+    return False
+
+
+def _tick_needs_write(c, at, now, settings):
+    """Read-first check for `tick`: True if any housekeeping, schedule, due pass, or mirror sync has work."""
+    from . import channel_hooks, outside_intake
+
+    if c.execute(
+        "SELECT 1 FROM holds INDEXED BY holds_open WHERE kind='runaway' AND holdable_type='automation' "
+        "AND reason='sustained' AND released_at IS NULL AND created_at<=? LIMIT 1",
+        (H.shift(now, hours=-1),),
+    ).fetchone():
+        return True
+    if builtins_needed(c, settings=settings):
+        return True
+    try:
+        if system_mirrors_needed(c):
+            return True
+    except Exception:  # noqa: BLE001 - fall through to the write path's warning handler
+        return True
+    for row in c.execute(
+        "SELECT flow, next_due_at FROM automations WHERE deleted_at IS NULL AND enabled=1 AND trigger_type='schedule' "
+        "AND (next_due_at IS NULL OR next_due_at<=?)",
+        (now,),
+    ).fetchall():
+        if not F.ended(flow_of(row), now):
+            return True
+    for row in c.execute(
+        "SELECT * FROM automations WHERE deleted_at IS NULL AND enabled=1 AND trigger_type='due'"
+    ).fetchall():
+        if _due_needs_write(c, row, at, now):
+            return True
+    for row in c.execute(
+        "SELECT flow, next_due_at FROM automations WHERE deleted_at IS NULL AND enabled=1 AND trigger_type='message' "
+        "AND (next_due_at IS NULL OR next_due_at<=?) AND json_extract(flow, '$.sweep') IS NOT NULL",
+        (now,),
+    ).fetchall():
+        flow = flow_of(row)
+        sweep = flow.get("sweep")
+        if not isinstance(sweep, dict) or F.ended(flow, now):
+            continue
+        if not row["next_due_at"]:
+            if _next_sweep(sweep, at):
+                return True
+            continue
+        if row["next_due_at"] <= now:
+            return True
+    if c.execute("SELECT 1 FROM automation_runs WHERE status='waiting' AND wake_at<=? LIMIT 1", (now,)).fetchone():
+        return True
+    deadline = H.shift(now, hours=-outside_intake.DEADLINE_HOURS)
+    due_intake = (
+        "trigger_ref LIKE 'intake:%' "
+        f"AND ((status='held' AND (started_at<=? OR ({RUNNABLE})='queued')) "
+        "OR (status='failed' AND wake_at<=?))"
+    )
+    for (aid,) in c.execute(
+        f"SELECT DISTINCT automation_id FROM automation_runs WHERE automation_id GLOB ? AND {due_intake}",
+        (INTAKE_AUTOMATION + "*", deadline, now),
+    ).fetchall():
+        box = channel_hooks.mail().row_by_id(c, aid.removeprefix(INTAKE_AUTOMATION))
+        if outside_intake.eligible_owner(c, box):
+            return True
+    stale = H.shift(now, minutes=-STALE_MINUTES)
+    if c.execute("SELECT 1 FROM automation_runs WHERE status='running' AND claimed_at<? LIMIT 1", (stale,)).fetchone():
+        return True
+    if c.execute(
+        "SELECT 1 FROM automation_runs WHERE status='skipped' AND claimed_at IS NOT NULL AND claimed_at<? LIMIT 1",
+        (stale,),
+    ).fetchone():
+        return True
+    cutoff = H.shift(now, days=-TURN_WAIT_DAYS)
+    for run in c.execute(
+        "SELECT started_at, saved_state FROM automation_runs WHERE status='waiting' AND wake_at IS NULL AND started_at<?",
+        (cutoff,),
+    ).fetchall():
+        state = json.loads(run["saved_state"] or "{}")
+        if (state.get("waiting_since") or run["started_at"]) < cutoff:
+            return True
+    if c.execute(
+        "SELECT 1 FROM automation_mail_actions WHERE state='claimed' AND claimed_at<=? LIMIT 1",
+        (H.shift(now, minutes=-MAIL_LEASE_MINUTES),),
+    ).fetchone():
+        return True
+    if c.execute(
+        "SELECT 1 FROM automation_holds WHERE created_at<? LIMIT 1",
+        (H.shift(now, hours=-HOLD_STALE_HOURS),),
+    ).fetchone():
+        return True
+    return False
+
+
 # ---------------------------------------------------------------------------------------------------- the tick and due dates
 def tick(store, at=None, drain=True):
     """The scheduler's pass: due schedules fire, batch waits whose time came and answered turns go back in the
@@ -1707,13 +1859,20 @@ def tick(store, at=None, drain=True):
     hub = getattr(store, "automations", None)
     at = at or datetime.now(timezone.utc)
     now = at.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f") + "Z"
-    try:
-        # The listenings' pass, before and outside this tick's transaction: it asks the decision model and compares
-        # texts between short transactions of its own. What it sends is queued here and drained below.
-        state = getattr(getattr(hub, "app", None), "state", None)
-        listening.run_pass(store, at, getattr(state, "judge", None), getattr(state, "github_app", None))
-    except Exception:  # the automations go on without it
-        log.exception("listening pass failed")
+    settings = getattr(store, "settings", None)
+    with store.read() as c:
+        run_listening = _listening_due(c, now)
+        needs_write = _tick_needs_write(c, at, now, settings)
+    if run_listening:
+        try:
+            # The listenings' pass, before and outside this tick's transaction: it asks the decision model and compares
+            # texts between short transactions of its own. What it sends is queued here and drained below.
+            state = getattr(getattr(hub, "app", None), "state", None)
+            listening.run_pass(store, at, getattr(state, "judge", None), getattr(state, "github_app", None))
+        except Exception:  # the automations go on without it
+            log.exception("listening pass failed")
+    if not needs_write:
+        return hub.drain() if hub and drain else 0
     with store.transaction() as c:
         # Legacy sustained holds started their hour at created_at.
         for (aid,) in c.execute(
@@ -1722,9 +1881,11 @@ def tick(store, at=None, drain=True):
             (H.shift(now, hours=-1),),
         ).fetchall():
             _unhold(c, aid, H.TICO_ACTOR, "release")
-        ensure_builtins(c, settings=getattr(store, "settings", None))
+        if builtins_needed(c, settings=settings):
+            ensure_builtins(c, settings=settings)
         try:
-            sync_system_mirrors(c)  # the system jobs' read-only mirrors, in step with JOBS
+            if system_mirrors_needed(c):
+                sync_system_mirrors(c)  # the system jobs' read-only mirrors, in step with JOBS
         except Exception as exc:  # noqa: BLE001 - the mirrors wait for the next tick; the automations go on
             log.warning("System mirror sync failed: %s", type(exc).__name__)
         from .scheduler import next_due
