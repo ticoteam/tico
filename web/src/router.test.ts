@@ -84,4 +84,11 @@ describe('where a page keeps its scroll place', () => {
     expect(scrollKey({ pathname: '/company/listening', search: { watch: 42 } })).toBe('/company/listening?watch=42');
     expect(scrollKey({ pathname: '/company/listening', search: { watch: true } })).toBe('/company/listening');
   });
+
+  it('keeps a separate scroll place for each Home view and drilled-down branch', () => {
+    expect(scrollKey({ pathname: '/fleet', search: {} })).toBe('/fleet');
+    expect(scrollKey({ pathname: '/fleet', search: { focus: 'human:larissa' } })).toBe('/fleet?focus=human:larissa');
+    expect(scrollKey({ pathname: '/fleet', search: { scope: 'all' } })).toBe('/fleet?scope=all');
+    expect(scrollKey({ pathname: '/fleet', search: { by: 'goals', view: 'table' } })).toBe('/fleet?by=goals&view=table');
+  });
 });

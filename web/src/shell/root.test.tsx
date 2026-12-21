@@ -312,6 +312,7 @@ function show(at: string, browser = false, opened?: (p: { pipeline: string; task
     },
   });
   const finance = createRoute({ getParentRoute: () => root, path: '/company/finance', component: () => <main className="pane page"><h1>Finance</h1></main> });
+  const fleet = createRoute({ getParentRoute: () => root, path: '/fleet', component: () => <main className="pane page"><h1>Home</h1></main> });
   // the root draws Team's page itself (AppTeam); the route only gives the address a page
   const team = createRoute({ getParentRoute: () => root, path: '/team/', component: () => null });
   const mate = createRoute({ getParentRoute: () => root, path: '/team/$who', component: () => <main className="pane page"><h1>Their page</h1></main> });
@@ -328,7 +329,7 @@ function show(at: string, browser = false, opened?: (p: { pipeline: string; task
       return <main className="pane page"><h1>Risk</h1></main>;
     },
   });
-  const router = createRouter({ routeTree: root.addChildren([page, call, calendar, task, tasks, needs, editor, board, open, tab, finance, team, mate, riskPage]),
+  const router = createRouter({ routeTree: root.addChildren([page, call, calendar, task, tasks, needs, editor, board, open, tab, finance, fleet, team, mate, riskPage]),
     context: { queryClient },
     // the window's own history where a test needs what the phone's cards push onto it (shell/phone PhoneCards)
     history: browser ? (window.history.replaceState(null, '', at), createBrowserHistory()) : createMemoryHistory({ initialEntries: [at] }),
@@ -664,6 +665,18 @@ describe('the root', () => {
     expect(document.querySelector('.desk-tico')?.hasAttribute('hidden')).toBe(true);
     fireEvent.click(document.querySelector('.desk-scrim')!);
     await waitFor(() => expect(router.state.location.pathname).toBe('/team'));
+  });
+
+  it('closing a teammate modal opened from a nested Home address preserves its query parameters', async () => {
+    people(MAYA, QA);
+    const router = show('/fleet?focus=human%3Alarissa&status=at_risk');
+    await screen.findByRole('heading', { name: 'Home' });
+    await act(() => router.navigate({ href: '/team/qa' }));
+    await screen.findByRole('dialog', { name: 'Teammate' });
+    await act(() => router.navigate({ href: '/team/qa?tab=settings' }));
+    fireEvent.keyDown(document, { key: 'Escape' });
+    await waitFor(() => expect(router.state.location.pathname).toBe('/fleet'));
+    expect(router.state.location.search).toEqual({ focus: 'human:larissa', status: 'at_risk' });
   });
 
   it('Cmd+J goes to the Assistant from any page', async () => {
