@@ -362,7 +362,7 @@ def held_answer(c: Any, runner_id: Any):
 
 def claim_runner_status(c: Any, runner_id: Any):
     E = _E()
-    paused = E.runner_versions.paused(c, runner_id)
+    paused = E.runner_versions.new_work_hold(c, runner_id)
     return (paused, "") if paused else E.cloud_machines.claim_status(c, runner_id)
 
 
@@ -417,7 +417,7 @@ def company_waiter(self: Any, c: Any, who: Any, body: Any, runner: Any, failed: 
                 and not (remote and not E.claiming(rid, E.CLAIMED_WAITING_FRESH))
                 and E.runner_online.is_online(target['last_seen_at'])
                 and self.awake(target['awake_since'], E.H.now(), target['platform'])
-                and not E.runner_versions.paused(c, rid)
+                and not E.runner_versions.new_work_hold(c, rid)
                 and not E.cloud_machines.held(c, rid)
                 and not E.start_places.computer_hold(c, rid, row=target, person=bool(queued['person']))
                 and not E.start_places.ready_waiting(c, rid)

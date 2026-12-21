@@ -664,7 +664,7 @@ def _summaries(c, runner_ids, settings, default=None, classify=True):
         else:
             out[rid]['queued'] += 1
     from . import read_cache
-    from . import wait_reasons
+    from . import runner_versions, wait_reasons
     from .execution import PRIME_QUEUED, claim_refusal, continuation_run, people_only, queued_reasons
 
     runners = {
@@ -735,6 +735,9 @@ def _summaries(c, runner_ids, settings, default=None, classify=True):
             # A notice batch, digest or routine run its release policy holds (backend/wake_presets.py): no claim takes
             # it before its release, so it is not queued work the computer leaves waiting.
             add(rid, HELD_WAIT, row['n'], row['oldest'])
+            continue
+        if not why and rid not in asleep and runner_versions.holding_since(c, rid):
+            add(rid, phrase("updating"), row['n'], row['oldest'], "updating")
             continue
         if not why and (rid in asleep or (runner and classify and row['has_payer'])):
             # Paid by follows the job's tool. A sleeping computer's reported readiness may also be stale.

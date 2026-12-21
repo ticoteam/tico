@@ -1,9 +1,9 @@
 """Named Pool scheduling with real assignments, a fake clock and no external machines."""
 
 from backend import cloud_machines as CM, cloud_machines_bases as bases, cloud_machines_pressure as pressure
-from backend import compute_pool, hubdb_pools as pools, placement, pool_scheduler as scheduler, providers
+from backend import compute_pool, hubdb_pools as pools, placement, pool_scheduler as scheduler, providers, start_places
 from backend.store import H, encode
-from backend.tests.helpers.api import assign, claim, get, post, put, runner
+from backend.tests.helpers.api import assign, claim, get, post, put, ready, runner
 from backend.tests.helpers.cloud_machines import cloud, work
 from backend.tests.helpers.cloud_machines_shared import base_computer, balance
 from backend.tests.helpers.model_subscriptions import on
@@ -413,3 +413,99 @@ def test_hybrid_placement_prefers_capacity_then_byo(cloud):
     with cloud.store.transaction() as c:
         c.execute("UPDATE runners SET turns_at_once=2 WHERE id=?", (local["runner_id"],))
         assert scheduler.options(c, pid, "cpo")[0]["id"] == local["runner_id"]
+
+
+def version(api, r, release="0.6.500", state="idle"):
+    body = dict(
+        version="test",
+        platform="test",
+        readiness={"ops": True, "finance": True},
+        release=release,
+        kind="docker",
+        update=dict(state=state, target="0.6.501"),
+    )
+    if state == "waiting":
+        body["update"].update(running=1, handed_back=0)
+    post(api, "runners/heartbeat", body, token=r["token"])
+    report(api, r, 70, "ops", "finance")
+
+
+def wanted(api, r):
+    return get(api, "runners/desired?kind=docker", token=r["token"])["version"]
+
+
+def test_planned_update_keeps_one_pool_member_accepting_work(cloud, monkeypatch):
+    api = cloud.api
+    monkeypatch.setenv("TICO_VERSION", "0.6.500")
+    pid = pool(api)
+    a, b = add(api, pid), add(api, pid)
+    host(api, pid, a, "ops")
+    host(api, pid, b, "finance")
+    version(api, a)
+    version(api, b)
+    post(api, "chat/ops", {"text": "Long turn"})
+    ready(api, a, ["ops"])
+    turn = claim(api, a)
+    assert turn
+    monkeypatch.setenv("TICO_VERSION", "0.6.501")
+    version(api, a)
+    version(api, b)
+    assert wanted(api, a) == "0.6.501"
+    assert wanted(api, b) == "0.6.500"
+    version(api, a, state="waiting")
+    with cloud.store.read() as c:
+        assert [r["id"] for r in scheduler.options(c, pid, "ops")] == [b["runner_id"]]
+        member = scheduler.fleet(c, pid, cloud.at[0])[a["runner_id"]]
+        assert compute_pool.slot_admission(c, cloud.execution, member) is None
+        assert compute_pool.slot_admission(c, cloud.execution, member, burst=True) is None
+        assert c.execute("SELECT state FROM attempts WHERE id=?", (turn["id"],)).fetchone()[0] in ("leased", "running")
+    post(api, "chat/ops", {"text": "No new claim on the updating worker"})
+    with cloud.store.read() as c:
+        waits = start_places.summary(c, a["runner_id"], cloud.store.settings)["waits"]
+        assert any(w.get("code") == "updating" for w in waits)
+    assert "paused" in post(api, "jobs/claim", {"start_places": True}, token=a["token"])
+    post(api, "chat/finance", {"text": "Independent check"})
+    ready(api, b, ["finance"])
+    assert claim(api, b)
+    version(api, a, "0.6.501", "updating")
+    version(api, b)
+    assert wanted(api, b) == "0.6.500"
+    version(api, a, "0.6.501")
+    version(api, b)
+    assert wanted(api, b) == "0.6.501"
+
+
+def test_update_stall_and_compatibility_escape(cloud, monkeypatch):
+    api = cloud.api
+    monkeypatch.setenv("TICO_VERSION", "0.6.501")
+    pid = pool(api)
+    a, b = add(api, pid), add(api, pid)
+    version(api, a)
+    version(api, b)
+    assert wanted(api, b) == "0.6.500"
+    version(api, a, state="blocked")
+    version(api, b)
+    assert wanted(api, b) == "0.6.501"
+    version(api, a)
+    assert wanted(api, a) == "0.6.500"
+    monkeypatch.setenv("TICO_VERSION", "0.6.520")
+    assert wanted(api, a) == "0.6.520"
+
+
+def test_restart_grace_survives_offline_and_does_not_stall_forever(cloud, monkeypatch):
+    api = cloud.api
+    monkeypatch.setenv("TICO_VERSION", "0.6.501")
+    pid = pool(api)
+    a, b = add(api, pid), add(api, pid)
+    version(api, a, state="updating")
+    away(api, a, 180)
+    version(api, b)
+    assert wanted(api, b) == "0.6.500"
+    with cloud.store.transaction() as c:
+        c.execute(
+            "UPDATE runner_versions SET reported_at=? WHERE runner_id=?",
+            (H.shift(H.now(), seconds=-601), a["runner_id"]),
+        )
+    away(api, a, 601)
+    version(api, b)
+    assert wanted(api, b) == "0.6.501"

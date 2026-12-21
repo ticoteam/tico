@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 from . import bot_settings, cloud_machines as CM, cloud_machines_autoscale as scale
 from . import cloud_machines_bases as bases, compute_pool, gateway_connection, hybrid_cloud, models_preset, performance
-from . import runner_online, start_places
+from . import runner_online, runner_versions, start_places
 from .store import H, Problem, readiness_document, bot_readiness
 
 OFFLINE_EVICT_DELAY = 10 * 60
@@ -87,7 +87,7 @@ def available(c, m):
             return False
         if not m["online"] and machine["state"] in ("none", "stopped", "stopping"):
             return not hybrid_cloud.paused(c)  # HQ would refuse the start: the Pool's own computers take the bot
-    return m["online"]
+    return m["online"] and not runner_versions.new_work_hold(c, m["id"])
 
 
 def active(c, m):

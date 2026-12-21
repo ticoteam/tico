@@ -103,8 +103,14 @@ def held(row, server=None, kind=""):
 
 def desired_for(c, runner_id, kind=""):
     """target() for one runner, from its stored report."""
-    row = _version(c, runner_id)
-    return target(dict(row) if row else None, kind)
+    from . import pool_updates
+
+    stored = _version(c, runner_id)
+    row = dict(stored) if stored else None
+    wanted = target(row, kind)
+    if row and pool_updates.wait(c, runner_id, row, releases.version(), kind):
+        wanted["version"] = row["release"]
+    return wanted
 
 
 def remember_kind(c, runner_id, kind):
@@ -223,6 +229,9 @@ def record(c, runner_id, body):
         )
     else:
         forget_entry(c, runner_id)
+    from . import pool_updates
+
+    pool_updates.heartbeat(c, runner_id, clean(body.release))
     nudge(c, runner_id)
 
 
@@ -374,15 +383,20 @@ def drain_progress(c, runner_id):
     return f"{row['update_running']} running, {row['update_handed_back'] or 0} handed back"
 
 
+def new_work_hold(c, runner_id):
+    """A reported drain closes new claims and placements. Existing leases still settle."""
+    if holding_since(c, runner_id):
+        return "Waiting for the computer to update"
+    return paused(c, runner_id)
+
+
 def paused(c, runner_id):
     """Why this computer must not claim work, or "" when it may.
 
     Claim waiter order asks once per candidate computer; reuse the release row for the
     current read snapshot via `read_cache.one`.
     """
-    from .read_cache import one
-
-    row = one(c, "SELECT release FROM runner_versions WHERE runner_id=?", (runner_id,))
+    row = _version(c, runner_id)
     if not row or not incompatible(row["release"]):
         return ""
     return (
