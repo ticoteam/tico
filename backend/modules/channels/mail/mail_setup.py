@@ -850,10 +850,15 @@ def may_show(c, auth, who, sid):
     in its turn for that person). A person who only reads the bot does not hand a setup to someone else. Each reader's
     card then reads it with their own rights."""
     try:
-        _, full = readable(c, auth, who, _row(c, sid))
+        row = _row(c, sid)
+        if _readers(auth, c, who, row):
+            return True
+        if who.role != "bot":
+            return False
+        auth.require_read(c, who, row["bot_id"])
     except Problem:
         return False
-    return full or who.role == "bot"
+    return True
 
 
 # ----------------------------------------------------------------------------------------------------- routes
@@ -889,7 +894,7 @@ def list_route(request: Request, bot: str, deps: Injected, state: str = ""):
 
 @router.get("/api/v2/mailboxes/{mid}/mail-setups")
 def mailbox_list_route(request: Request, mid: str, deps: Injected):
-    """A mailbox's active and proposed setups that the reader may read, newest first: what its page shows with
+    """A mailbox's active and proposed setups that the reader may read in full, newest first: what its page shows with
     History and Revoke, a setup that only sets a bot's sending policy (no access, so no agent of the mailbox)
     included."""
     who = request.state.identity
@@ -902,14 +907,7 @@ def mailbox_list_route(request: Request, mid: str, deps: Injected):
             "ORDER BY created_at DESC LIMIT 50",
             (box["id"],),
         ).fetchall()
-        out = []
-        for found in rows:
-            try:
-                readable(c, deps.auth, who, dict(found))
-            except Problem:
-                continue
-            out.append(view(c, deps.auth, dict(found)))
-        return {"setups": out}
+        return {"setups": [view(c, deps.auth, dict(r)) for r in rows if _readers(deps.auth, c, who, dict(r))]}
 
 
 @router.get("/api/v2/mail-setups/{sid}")

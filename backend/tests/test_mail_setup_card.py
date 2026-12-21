@@ -62,4 +62,6 @@ def test_the_mailboxs_page_finds_a_setup_that_grants_no_access(api, agent_ops):
     assert [line["setting"] for line in setup["lines"]] == ["daily_cap"]
     listed = get(api, f"mailboxes/{box['id']}/mail-setups")["setups"]
     assert [s["id"] for s in listed] == [setup["id"]]
+    # A person who only reads the bot does not read its setups, on the mailbox's page either.
+    assert get(api, f"mailboxes/{box['id']}/mail-setups", "cara-test")["setups"] == []
     get(api, "mailboxes/no-such-mailbox/mail-setups", expected=404)
