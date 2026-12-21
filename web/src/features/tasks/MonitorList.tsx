@@ -5,6 +5,7 @@ import {
   type MonitorRule,
   type StagePreviewWatchRuleDraft,
 } from '@/features/routines/routing';
+import { Select } from '@/kit/Select';
 import { Icon } from '@/kit/Icon';
 import { IconButton } from '@/kit/IconButton';
 import { newId } from '@/lib';
@@ -328,18 +329,14 @@ export function MonitorList({
                       patchRule(rule, { when: { ...rule.when, hours: Number.isFinite(n) && n > 0 ? n : 1 } });
                     }}
                   />
-                  <select
-                    className="sp-inl-select"
-                    aria-label="When"
+                  <Select
+                    look="quiet"
+                    label="When"
+                    labelHidden
                     value={rule.when.kind}
-                    onChange={(e) => patchRule(rule, { when: { ...rule.when, kind: asWhenKind(e.target.value) } })}
-                  >
-                    {WHEN_KINDS.map(([v, label]) => (
-                      <option key={v} value={v}>
-                        {label}
-                      </option>
-                    ))}
-                  </select>
+                    options={WHEN_KINDS.map(([value, label]) => ({ value, label }))}
+                    onValueChange={(kind) => patchRule(rule, { when: { ...rule.when, kind } })}
+                  />
                   {tag ? (
                     <span className="sf-chip">
                       <span>{tag}</span>
@@ -385,18 +382,14 @@ export function MonitorList({
                 />
                 <span className="sp-ml-lab">Do</span>
                 <div className="sp-ml-row">
-                  <select
-                    className="sp-inl-select"
-                    aria-label="Do"
+                  <Select
+                    look="quiet"
+                    label="Do"
+                    labelHidden
                     value={rule.do}
-                    onChange={(e) => patchRule(rule, { do: asDoKind(e.target.value) })}
-                  >
-                    {doOptions.map(([v, label]) => (
-                      <option key={v} value={v}>
-                        {label}
-                      </option>
-                    ))}
-                  </select>
+                    options={doOptions.map(([value, label]) => ({ value, label }))}
+                    onValueChange={(action) => patchRule(rule, { do: action })}
+                  />
                 </div>
                 <div className="sp-ml-acts">
                   <button type="button" className="sp-mini danger" onClick={() => removeRule(rule)}>

@@ -12,6 +12,7 @@ import { whoHref } from '@/features/team/routing';
 import { FileLink } from '@/conversation/FileLink';
 import { useCards } from '@/kit/Popover';
 import { Icon } from '@/kit/Icon';
+import { Select } from '@/kit/Select';
 import { Link } from '@/kit/Link';
 import { toast } from '@/kit/Toast';
 import { Board } from './Board';
@@ -58,6 +59,8 @@ function NewGoal({
 }) {
   const [busy, setBusy] = useState(false);
   const [owner, setOwner] = useState(initialOwner ?? (company ? 'company' : people[0]?.id));
+  const [parent, setParent] = useState('');
+  const container = useRef<HTMLDivElement>(null);
   const available = owner === 'company' ? company : people.some((p) => p.id === owner);
   return (
     <Sheet title="Add goal" close={close}>
@@ -69,7 +72,7 @@ function NewGoal({
           const title = String(form.get('title')).trim();
           if (!title || busy || !available) return;
           setBusy(true);
-          const result = await run('goals.create', { title, owner, parent: form.get('parent') || undefined }, { via: 'click' });
+          const result = await run('goals.create', { title, owner, parent: goals.find((g) => g.id === parent)?.id }, { via: 'click' });
           // The original sheet may have closed and another draft may already be open.
           if (!draft.isConnected) return;
           if (result.ok) close();
@@ -83,37 +86,26 @@ function NewGoal({
           Goal
           <input required name="title" maxLength={300} placeholder="Reduce hosting costs by 15%" />
         </label>
-        <label>
-          Owner
-          <select required name="owner" value={owner} onChange={(e) => setOwner(e.target.value)}>
-            {!available && (
-              <option value={owner} disabled>
-                Choose an owner
-              </option>
-            )}
-            {company && <option value="company">Company</option>}
-            {people.map((p) => (
-              <option value={p.id} key={p.id}>
-                {p.name}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label>
-          Supports
-          <select name="parent">
-            <option value="">No parent goal</option>
-            {goals.map((g) => (
-              <option key={g.id} value={g.id}>
-                {g.title}
-              </option>
-            ))}
-          </select>
-        </label>
+        <Select
+          label="Owner"
+          container={container}
+          value={owner ?? null}
+          placeholder="Choose an owner"
+          options={[...(company ? [{ value: 'company', label: 'Company' }] : []), ...people.map((p) => ({ value: p.id, label: p.name }))]}
+          onValueChange={setOwner}
+        />
+        <Select
+          label="Supports"
+          container={container}
+          value={parent}
+          options={[{ value: '', label: 'No parent goal' }, ...goals.map((g) => ({ value: g.id, label: g.title }))]}
+          onValueChange={setParent}
+        />
         <button className="mc-save" disabled={busy || !available}>
           Add goal
         </button>
       </form>
+      <div ref={container} />
     </Sheet>
   );
 }

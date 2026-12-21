@@ -47,6 +47,31 @@ describe('Menu', () => {
     expect(document.activeElement).toBe(more);
   });
 
+  it('filters a nested owner list and picks the matching owner with Enter', async () => {
+    const pick = vi.fn();
+    render(
+      <Menu trigger={<IconButton icon="filter" label="Filter" />}>
+        <MenuItem label="For you" on={false} onSelect={() => {}} />
+        <MenuSub label="Owner">
+          {['Dana', 'Omar', 'Priya'].map((name) => (
+            <MenuItem key={name} label={name} onSelect={() => pick(name)} />
+          ))}
+        </MenuSub>
+      </Menu>,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Filter' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Owner' }));
+    const search = await screen.findByLabelText('Search Owner');
+    fireEvent.input(search, { target: { value: 'xyz' }, inputType: 'insertText' });
+    expect(await screen.findByText('No matches')).toBeTruthy();
+    fireEvent.input(search, { target: { value: 'RIY' }, inputType: 'insertText' });
+    expect(await screen.findByRole('menuitem', { name: 'Priya' })).toBeTruthy();
+    expect(screen.queryByRole('menuitem', { name: 'Dana' })).toBeNull();
+    fireEvent.keyDown(search, { key: 'Enter' });
+    expect(pick).toHaveBeenCalledWith('Priya');
+    await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
+  });
+
   it('does not pick a disabled item', async () => {
     render(<TaskMenu />);
     fireEvent.click(screen.getByRole('button', { name: 'More' }));

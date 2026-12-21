@@ -1,4 +1,5 @@
-import { Select as BaseSelect } from '@base-ui/react/select';
+import type { RefObject } from 'react';
+import { Combobox as BaseCombobox } from '@base-ui/react/combobox';
 import { Icon } from '@/kit/Icon';
 import { MenuItemBody } from '@/kit/Menu';
 import { sheetScrim, usePlacement } from '@/kit/Popover';
@@ -26,6 +27,8 @@ export type SelectProps<V extends string = string> = {
   look?: 'field' | 'quiet';
   disabled?: boolean;
   error?: boolean;
+  /** A native modal dialog makes portals outside it inert. */
+  container?: RefObject<HTMLElement | null>;
 };
 
 /** A button that shows the chosen value and opens the list; on a phone the list is a sheet from the bottom edge. */
@@ -39,32 +42,36 @@ export function Select<V extends string>({
   look = 'field',
   disabled = false,
   error = false,
+  container,
 }: SelectProps<V>) {
   const at = usePlacement();
   const chosen = options.find((o) => o.value === value);
   const shown = chosen ? <span>{chosen.label}</span> : <span className="ph">{placeholder}</span>;
   const trigger =
     look === 'field' ? (
-      <BaseSelect.Trigger
+      <BaseCombobox.Trigger
         className={['field is-wide is-select', error && 'is-error', disabled && 'is-disabled'].filter(Boolean).join(' ')}
         aria-label={labelHidden ? label : undefined}
       >
         {shown}
         <Icon name="chevdown" />
-      </BaseSelect.Trigger>
+      </BaseCombobox.Trigger>
     ) : (
-      <BaseSelect.Trigger className={chosen ? 'dd' : 'dd is-same'} aria-label={labelHidden ? label : undefined}>
+      <BaseCombobox.Trigger className={chosen ? 'dd' : 'dd is-same'} aria-label={labelHidden ? label : undefined}>
         {shown}
         <Icon name="chevdown" />
-      </BaseSelect.Trigger>
+      </BaseCombobox.Trigger>
     );
   return (
-    <BaseSelect.Root
-      value={value}
+    <BaseCombobox.Root<SelectOption<V>>
+      items={options}
+      value={chosen ?? null}
+      autoHighlight
+      itemToStringLabel={(item: SelectOption<V>) => item.label}
+      isItemEqualToValue={(a, b) => a.value === b.value}
       onValueChange={(next) => {
-        if (next !== null) onValueChange(next as V);
+        if (next !== null) onValueChange(next.value);
       }}
-      items={options.map((o) => ({ value: o.value, label: o.label }))}
       disabled={disabled}
       modal={at.sheet}
     >
@@ -72,29 +79,35 @@ export function Select<V extends string>({
         trigger
       ) : (
         <div className="f">
-          <BaseSelect.Label className="f-label">{label}</BaseSelect.Label>
+          <BaseCombobox.Label className="f-label">{label}</BaseCombobox.Label>
           {trigger}
         </div>
       )}
-      <BaseSelect.Portal>
-        {at.sheet && <BaseSelect.Backdrop className={sheetScrim} />}
-        <BaseSelect.Positioner className={at.layer} style={at.style} alignItemWithTrigger={false} align="start" sideOffset={6}>
-          <BaseSelect.Popup className={`menu is-select ${at.look}`}>
-            {options.map((o) => (
-              <BaseSelect.Item
-                key={o.value}
-                value={o.value}
-                label={o.label}
-                disabled={o.disabled}
-                render={<a />}
-                className={(state) => [state.selected && 'is-on', o.disabled && 'is-disabled'].filter(Boolean).join(' ')}
-              >
-                <MenuItemBody label={o.label} meta={o.meta} on={o.value === value} />
-              </BaseSelect.Item>
-            ))}
-          </BaseSelect.Popup>
-        </BaseSelect.Positioner>
-      </BaseSelect.Portal>
-    </BaseSelect.Root>
+      <BaseCombobox.Portal container={container}>
+        {at.sheet && <BaseCombobox.Backdrop className={sheetScrim} />}
+        <BaseCombobox.Positioner className={at.layer} style={at.style} align="start" sideOffset={6}>
+          <BaseCombobox.Popup className={`menu is-select has-search ${at.look}`}>
+            <label className="search menu-search">
+              <Icon name="search" />
+              <BaseCombobox.Input aria-label={`Search ${label}`} placeholder="Search" />
+            </label>
+            <BaseCombobox.Empty className="menu-empty">No matches</BaseCombobox.Empty>
+            <BaseCombobox.List className="menu-options">
+              {(o: SelectOption<V>) => (
+                <BaseCombobox.Item
+                  key={o.value}
+                  value={o}
+                  disabled={o.disabled}
+                  render={<a />}
+                  className={(state) => [state.selected && 'is-on', o.disabled && 'is-disabled'].filter(Boolean).join(' ')}
+                >
+                  <MenuItemBody label={o.label} meta={o.meta} on={o.value === value} />
+                </BaseCombobox.Item>
+              )}
+            </BaseCombobox.List>
+          </BaseCombobox.Popup>
+        </BaseCombobox.Positioner>
+      </BaseCombobox.Portal>
+    </BaseCombobox.Root>
   );
 }
