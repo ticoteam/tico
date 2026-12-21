@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { filtered, forest, health, type Objective } from './model';
+import { below, filtered, forest, health, type Objective } from './model';
 const people = [
   { id: 'a', name: 'Maya', human: true },
   { id: 'b', name: 'Payments', human: false, parent: 'a' },
@@ -42,4 +42,19 @@ it('keeps the company goal first and finds a recorded owner outside the director
   );
   expect(roots.map((n) => n.id)).toEqual(['y', 'x']);
   expect(filtered(roots, 'former lead', false)[0]?.id).toBe('x');
+});
+
+it('narrows to my reports, direct reports, humans or bots', () => {
+  const org = forest(people, goals, false);
+  const under = below(people, 'a');
+  expect([...under.direct]).toEqual(['b']);
+  expect([...under.all].sort()).toEqual(['b', 'c']);
+  const flat = (keep: Parameters<typeof filtered>[4]) => filtered(org.roots, '', false, true, keep).map((n) => n.id);
+  expect(flat((n) => under.all.has(n.person?.id ?? ''))).toEqual(['b', 'c']);
+  expect(flat((n) => under.direct.has(n.person?.id ?? ''))).toEqual(['b']);
+  expect(flat((n) => !!n.person?.human)).toEqual(['a']);
+  expect(filtered(org.roots, '', false, false, (n) => n.id === 'c')[0]?.children[0]?.children[0]?.id).toBe('c');
+  const byGoal = forest(people, goals, true);
+  expect(filtered(byGoal.roots, '', false, true, (n) => n.person?.human === false).map((n) => n.id)).toEqual(['2', '3']);
+  expect(below([{ ...people[0]!, parent: 'c' }, people[1]!, people[2]!], 'a').all.has('a')).toBe(false);
 });

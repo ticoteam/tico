@@ -3,7 +3,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useAction, run, refusal } from '@/actions';
 import { directoryQuery, meQuery } from '@/data';
 import { faultHides } from '@/data/readFault';
-import { allPlansQuery, orgRows, isLive, isColour, latestByAuthor } from '@/features/alignment/exports';
+import { allPlansQuery, orgRows, isLive, isColour, latestByAuthor, PlanChip } from '@/features/alignment/exports';
 import { goalsTreeQuery, goalQuery } from '@/features/company/exports';
 import { latestUpdatesQuery, updateTitle } from '@/features/threads/exports';
 import { firstPipeline, pipelinesQuery } from '@/features/tasks/routing';
@@ -239,6 +239,7 @@ export function FleetPage() {
             ? 'green'
             : 'gray',
   }));
+  const mayPlan = new Set(allowed.map((a) => a.id));
   const message = (a: Person, peers: string[] = []) => setConversation({ id: a.id, peers: peers.includes(a.id) ? peers : [...peers, a.id] });
   const byId = new Map(people.map((a) => [a.id, a]));
   const selected = conversation && byId.get(conversation.id);
@@ -258,13 +259,15 @@ export function FleetPage() {
         plan={(p) => {
           const map = faultHides(plans) ? undefined : plans.data;
           const plan = map?.get(p.id) ?? (p.slug ? map?.get('bot:' + p.slug) : undefined);
-          return (
-            plan && (
+          if (plan)
+            return (
               <FileLink file={plan.id} title={plan.title} aria-label={'Plan for ' + p.name} className={phone ? undefined : 'mc-square'}>
                 <Icon name="file" />
               </FileLink>
-            )
-          );
+            );
+          // On the phone a person writes a plan like a bot does: the same page icon, quiet until there is one.
+          if (!phone || !map || !mayPlan.has(p.id)) return null;
+          return <PlanChip target={p.id} plan={null} maySet ownerName={p.name} compact addIcon="file" addClass="mc-noplan" />;
         }}
         notice={
           <>

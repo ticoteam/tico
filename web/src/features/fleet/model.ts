@@ -75,17 +75,34 @@ export function forest(people: Person[], goals: Objective[], byGoal: boolean) {
   return { roots, nodes };
 }
 
-export function filtered(roots: Branch[], words: string, attention: boolean, flat = false): Branch[] {
+export function filtered(roots: Branch[], words: string, attention: boolean, flat = false, keep?: (node: Branch) => boolean): Branch[] {
   const q = words.trim().toLowerCase();
-  if (!q && !attention) return roots;
+  if (!q && !attention && !keep) return roots;
   const visit = (node: Branch): Branch[] => {
     const { person: a, objectives } = node;
     const hit = [node.title, a?.name, a?.team, a?.update, ...objectives.flatMap((g) => [g.title, g.ownerName])].some((s) =>
       s?.toLowerCase().includes(q),
     );
-    if (flat) return [...(hit && (!attention || warned(node.status)) ? [node] : []), ...node.children.flatMap(visit)];
-    const children = hit && !attention ? node.children : node.children.flatMap(visit);
-    return (hit && (!attention || warned(node.status))) || children.length ? [{ ...node, children }] : [];
+    const shown = hit && (!attention || warned(node.status)) && (!keep || keep(node));
+    if (flat) return [...(shown ? [node] : []), ...node.children.flatMap(visit)];
+    const children = hit && !attention && !keep ? node.children : node.children.flatMap(visit);
+    return shown || children.length ? [{ ...node, children }] : [];
   };
   return roots.flatMap(visit);
+}
+
+/** Who sits under `viewer` on the reporting line: their direct reports, and everyone below them. */
+export function below(people: Person[], viewer?: string) {
+  const kids = new Map<string, string[]>();
+  for (const p of people) if (p.parent) kids.set(p.parent, [...(kids.get(p.parent) ?? []), p.id]);
+  const direct = new Set(viewer ? (kids.get(viewer) ?? []) : []);
+  const all = new Set<string>();
+  const stack = [...direct];
+  while (stack.length) {
+    const id = stack.pop()!;
+    if (all.has(id) || id === viewer) continue;
+    all.add(id);
+    stack.push(...(kids.get(id) ?? []));
+  }
+  return { direct, all };
 }

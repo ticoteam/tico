@@ -1,7 +1,10 @@
 import { useMemo, useState, type CSSProperties, type ReactNode } from 'react';
 import { Icon } from '@/kit/Icon';
 import { Link } from '@/kit/Link';
-import { filtered, forest, labels, type Branch, type Health, type Objective, type Person } from './model';
+import { Popover } from '@/kit/Popover';
+import { Segmented } from '@/kit/Segmented';
+import { Switch } from '@/kit/Switch';
+import { below, filtered, forest, labels, type Branch, type Health, type Objective, type Person } from './model';
 import './fleet.css';
 
 type Controls = {
@@ -67,6 +70,19 @@ function Match({ item, active, click, children }: { item: string; active: boolea
   );
 }
 
+type Scope = 'all' | 'reports' | 'direct';
+type Kind = 'all' | 'human' | 'bot';
+const scopes = [
+  { value: 'all', label: 'Everyone' },
+  { value: 'reports', label: 'My reports' },
+  { value: 'direct', label: 'Direct' },
+] as const;
+const kinds = [
+  { value: 'all', label: 'All' },
+  { value: 'human', label: 'Humans' },
+  { value: 'bot', label: 'Bots' },
+] as const;
+
 function ancestors(node?: Branch): Branch[] {
   const path: Branch[] = [];
   for (let p = node; p; p = p.parent) path.unshift(p);
@@ -78,12 +94,33 @@ export function Board({ people, viewer, goals, chat, mobile, addBot, addGoal, pl
   const [graph, setGraph] = useState(initial?.graph ?? true);
   const [q, search] = useState('');
   const [attention, setAttention] = useState(false);
+  const [scope, setScope] = useState<Scope>('all');
+  const [kind, setKind] = useState<Kind>('all');
+  const [menu, setMenu] = useState(false);
   const [goal, open] = useState<Objective>();
   const [focus, zoom] = useState<string>();
   const [folds, setFolds] = useState<Set<string>>(new Set());
   const tree = useMemo(() => forest(people, goals, byGoal), [people, goals, byGoal]);
-  const roots = useMemo(() => filtered(tree.roots, q, attention, graph), [tree, q, attention, graph]);
-  const filtering = !!q.trim() || attention;
+  const under = useMemo(() => below(people, viewer), [people, viewer]);
+  const keep = useMemo(() => {
+    if (scope === 'all' && kind === 'all') return undefined;
+    return (n: Branch) => {
+      const a = n.person;
+      if (!a || (kind === 'human' && !a.human) || (kind === 'bot' && a.human)) return false;
+      return scope === 'all' || (scope === 'direct' ? under.direct : under.all).has(a.id);
+    };
+  }, [scope, kind, under]);
+  // Whose and who filters list the matches flat in both layouts: a tree would show the people above them too.
+  const roots = useMemo(() => filtered(tree.roots, q, attention, graph || !!keep, keep), [tree, q, attention, graph, keep]);
+  const filtering = !!q.trim() || attention || !!keep;
+  const chip = [
+    scope !== 'all' && scopes.find((o) => o.value === scope)?.label,
+    kind !== 'all' && kinds.find((o) => o.value === kind)?.label,
+    attention && 'At risk',
+    q.trim() && '“' + q.trim() + '”',
+  ]
+    .filter(Boolean)
+    .join(' · ');
   const me = !byGoal && viewer ? tree.nodes.get(viewer) : undefined;
   const openBranch = me && me.children.length ? ancestors(me) : [];
   const first = openBranch[0];
@@ -182,48 +219,36 @@ export function Board({ people, viewer, goals, chat, mobile, addBot, addGoal, pl
       <span className="mc-no">No goals</span>
     );
   }
-  function dots(n: Branch) {
-    if (!n.children.length) return null;
+  /** One segment per report or subgoal, coloured by its health. No count: the colours are the summary. */
+  function bar(n: Branch) {
     return (
-      <span className="mc-reports">
-        {n.children.map((c) => {
-          const title = c.title + ' · ' + (c.objectives.length ? labels[c.status] : 'No goals');
-          const person = c.person;
-          if (!byGoal && person && mobile) {
-            const mark = c.objectives.length ? <Mark status={c.status} /> : <i className="mc-mark is-empty" role="img" aria-label="No goals" />;
-            return person.id === viewer ? (
-              <span key={c.id} title={title}>
-                {mark}
-              </span>
-            ) : (
-              <button key={c.id} title={title} aria-label={'Chat with ' + c.title} onClick={() => message(person)}>
-                {mark}
-              </button>
-            );
-          }
-          return !byGoal && c.person ? (
-            <Link key={c.id} href={chat(c.person)} title={title} aria-label={'Chat with ' + c.title}>
-              {c.objectives.length ? <Mark status={c.status} /> : <i className="mc-mark is-empty" role="img" aria-label="No goals" />}
-            </Link>
-          ) : (
-            <button key={c.id} title={title} aria-label={title} onClick={() => open(c.objectives[0])}>
-              <Mark status={c.status} />
-            </button>
-          );
-        })}
+      <span className="mc-bar" aria-hidden="true">
+        {n.children.map((c) => (
+          <i key={c.id} data-health={c.objectives.length ? c.status : 'none'} />
+        ))}
       </span>
     );
+  }
+  function healthLabel(n: Branch) {
+    const tally = new Map<string, number>();
+    for (const c of n.children) {
+      const k = c.objectives.length ? labels[c.status] : 'No goals';
+      tally.set(k, (tally.get(k) ?? 0) + 1);
+    }
+    return [...tally].map(([k, v]) => v + ' ' + k.toLowerCase()).join(', ');
   }
   function row(n: Branch, depth: number): ReactNode {
     const a = n.person;
     const expanded = expandedRow(n, depth);
     const update = byGoal ? (n.objectives[0]?.note ?? a?.update) : a?.update;
     const count = n.children.length;
+    // A flat filtered list keeps each match's own children; its rows never open, or a match would show twice.
+    const nested = count > 0 && !keep;
     return (
       <div key={n.id}>
         <div className="mc-tr" style={{ '--level': Math.min(depth, 5) } as CSSProperties}>
           <div className="mc-name">
-            {count > 0 ? (
+            {nested ? (
               <button
                 className="mc-square mc-fold"
                 aria-expanded={expanded}
@@ -240,10 +265,9 @@ export function Board({ people, viewer, goals, chat, mobile, addBot, addGoal, pl
           </div>
           <div className="mc-contributors">
             {count > 0 && (
-              <>
-                <span>{count}</span>
-                {dots(n)}
-              </>
+              <span className="mc-health" role="img" aria-label={healthLabel(n)}>
+                {bar(n)}
+              </span>
             )}
           </div>
           <div className="mc-goals">{byGoal ? who(n) : summary(n)}</div>
@@ -265,7 +289,7 @@ export function Board({ people, viewer, goals, chat, mobile, addBot, addGoal, pl
           </div>
           {a && shortcuts(a)}
         </div>
-        {expanded && n.children.map((c) => row(c, depth + 1))}
+        {expanded && nested && n.children.map((c) => row(c, depth + 1))}
       </div>
     );
   }
@@ -277,43 +301,108 @@ export function Board({ people, viewer, goals, chat, mobile, addBot, addGoal, pl
   function card(n: Branch, main = false) {
     const size = n.children.length;
     return (
-      <article className={'mc-card' + (main ? ' mc-primary' : '')} key={n.id} data-testid={main ? 'home-focus' : undefined}>
-        {byGoal ? (
-          <>
-            {summary(n)}
-            {who(n)}
-          </>
-        ) : (
-          <>
-            {who(n)}
-            <div className="mc-goals">{summary(n)}</div>
-          </>
-        )}
-        {size > 0 && (
-          <div className="mc-card-bottom">
+      <article className={'mc-card' + (main ? ' mc-primary' : '')} key={n.id} data-testid={main ? 'home-focus' : undefined} data-by={byGoal ? 'goal' : 'person'}>
+        {who(n)}
+        {byGoal ? summary(n) : <div className="mc-goals">{summary(n)}</div>}
+        {size > 0 &&
+          (main ? (
+            <span className="mc-health" role="img" aria-label={healthLabel(n)}>
+              {bar(n)}
+            </span>
+          ) : (
             <button
-              className="mc-more"
+              className="mc-health"
               onClick={() => {
                 zoom(n.id);
                 search('');
                 setAttention(false);
+                setScope('all');
+                setKind('all');
               }}
-              disabled={main}
-              aria-label={'Explore ' + n.title}
+              aria-label={'Explore ' + n.title + ': ' + healthLabel(n)}
             >
-              {size} {byGoal ? (size === 1 ? 'subgoal' : 'subgoals') : size === 1 ? 'report' : 'reports'}
-              {!main && <Icon name="chevron" />}
+              {bar(n)}
+              <Icon name="chevron" />
             </button>
-            {dots(n)}
-          </div>
-        )}
+          ))}
         {!size && !byGoal && n.person?.update && <p>{n.person.update}</p>}
         {n.person && shortcuts(n.person)}
       </article>
     );
   }
+  const active = filtering;
+  function reset() {
+    search('');
+    setAttention(false);
+    setScope('all');
+    setKind('all');
+  }
+  const phoneHead = (
+    <header className="mc-head mc-phonehead">
+      <h1>
+        <Popover
+          open={menu}
+          onOpenChange={setMenu}
+          className="mc-menu"
+          label="View and filters"
+          trigger={
+            <button className="mc-view" aria-label={'Home, ' + (byGoal ? 'Goals' : 'Org') + (chip ? ', ' + chip : '') + '. View and filters'}>
+              <span className="mc-crumb">Home</span>
+              <span className="mc-crumb">›</span>
+              <span>{byGoal ? 'Goals' : 'Org'}</span>
+              {chip && <span className="mc-chip">{chip}</span>}
+              <Icon name="chevdown" />
+            </button>
+          }
+        >
+          <label className="mc-search">
+            <Icon name="search" />
+            <input
+              type="search"
+              aria-label="Search"
+              placeholder={byGoal ? 'Find goals or owners' : 'Find people or bots'}
+              value={q}
+              onChange={(e) => search(e.target.value)}
+            />
+          </label>
+          <Segmented
+            label="Group by"
+            options={[
+              { value: 'org', label: 'Org' },
+              { value: 'goals', label: 'Goals' },
+            ]}
+            value={byGoal ? 'goals' : 'org'}
+            onValueChange={(v) => group(v === 'goals')}
+          />
+          <Segmented
+            label="Layout"
+            options={[
+              { value: 'graph', label: 'Graph' },
+              { value: 'table', label: 'Table' },
+            ]}
+            value={graph ? 'graph' : 'table'}
+            onValueChange={(v) => setGraph(v === 'graph')}
+          />
+          {viewer && <Segmented label="Whose" options={scopes} value={scope} onValueChange={setScope} />}
+          <Segmented label="Humans or bots" options={kinds} value={kind} onValueChange={setKind} />
+          <Switch label="At risk" checked={attention} onCheckedChange={setAttention} />
+          {active && (
+            <button className="mc-reset" onClick={reset}>
+              Reset
+            </button>
+          )}
+        </Popover>
+      </h1>
+      <button className="mc-plus" onClick={add} disabled={!add} aria-label={byGoal ? 'Add goal' : 'Add bot'} title={byGoal ? 'Add goal' : 'Add bot'}>
+        <Icon name="plus" />
+      </button>
+    </header>
+  );
   return (
     <main className="pane page mc" aria-label="Home" data-target="page:/fleet">
+      {mobile ? (
+        phoneHead
+      ) : (
       <header className="mc-head">
         <div className="mc-controls">
           <h1>Home</h1>
@@ -361,6 +450,7 @@ export function Board({ people, viewer, goals, chat, mobile, addBot, addGoal, pl
           </label>
         </div>
       </header>
+      )}
       {notice}
       {graph ? (
         <div className="mc-graph" key={root?.id ?? 'roots'} data-scroll-restoration-id="mission-graph">
