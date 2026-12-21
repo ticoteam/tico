@@ -109,6 +109,13 @@ def _count(value):
     return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value >= 0
 
 
+def _listed_id(model):
+    """`model` as `providers.PRICES` lists it: OpenRouter's `vendor/model` id without the vendor when only that has a
+    price. Only this meter reads it: a bot's run keeps the price of the exact id it reported."""
+    bare = str(model or "").rsplit("/", 1)[-1]
+    return bare if providers.price_of(model) is None and providers.price_of(bare) is not None else model
+
+
 def tokens(usage):
     """(uncached input, cached input, output) tokens from a provider's usage, whichever names it uses. A count that is
     not a finite, non-negative number is not read."""
@@ -154,6 +161,7 @@ def _list_cost(model, fresh, cached, out, usage):
     Anthropic's write premium on a Claude model (providers.CACHE_WRITE). A model in `providers.PER_REQUEST_LONG_TIER` is
     one request: its prompt is the uncached input, the cache writes and the cache reads, and it pays the long tier when
     over the limit."""
+    model = _listed_id(model)
     prompt, split = fresh + cache_writes(usage), cache_write_split(usage)
     requests = [(prompt, cached, out)] if providers.per_request_long_tier(model) else None
     return providers.estimate(model, prompt, cached, out, requests, cache_writes=split)[0]
@@ -173,7 +181,7 @@ def priced(settings, model):
         return True
     if str(model or "").lower().startswith("jev"):
         return bool(settings.decisions_jev_usd_per_mtok_input or settings.decisions_jev_usd_per_mtok_output)
-    return providers.estimate_cost(model, 1, 0, 1) is not None
+    return providers.estimate_cost(_listed_id(model), 1, 0, 1) is not None
 
 
 def cost_usd(settings, model, usage):

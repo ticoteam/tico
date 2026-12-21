@@ -40,6 +40,7 @@ import {
   changeOwnerEmail,
   editSubscription,
   modelsQuery,
+  providersQuery,
   purgeQueue,
   reconcileRun,
   restoreAgent,
@@ -509,6 +510,7 @@ export const pastePlan = defineAction({
       ? await replaceSubscriptionSecret(input.subscription, input.secret, input.confirm)
       : await addSubscription(input.kind, input.secret, undefined, input.owner);
     void ctx.queryClient.invalidateQueries({ queryKey: subscriptionsQuery.queryKey });
+    void ctx.queryClient.invalidateQueries({ queryKey: providersQuery.queryKey });
     return saved;
   },
   did: () => 'Plan connected',
@@ -540,11 +542,12 @@ export const addKey = defineAction({
   id: 'settings.addKey',
   title: 'Add a model key',
   kind: 'change',
-  input: z.strictObject({ kind: id('a subscription kind'), secret: z.string().check(z.minLength(8), z.maxLength(20000), z.describe('the key')), name: z.optional(subscriptionName), owner: z.optional(id('a person id')) }),
+  input: z.strictObject({ kind: id('a subscription kind'), secret: z.string().check(z.minLength(8), z.maxLength(20000), z.describe('the key')), name: z.optional(subscriptionName), owner: z.optional(id('a person id')), company: z.optional(z.boolean().check(z.describe('the whole company owns the key, not a person'))) }),
   tico: false,
-  run: async (ctx, { kind, secret, name, owner }) => {
-    const added = await addSubscription(kind, secret, name, owner);
+  run: async (ctx, { kind, secret, name, owner, company }) => {
+    const added = await addSubscription(kind, secret, name, company ? '' : owner);
     void ctx.queryClient.invalidateQueries({ queryKey: subscriptionsQuery.queryKey });
+    void ctx.queryClient.invalidateQueries({ queryKey: providersQuery.queryKey });
     return added;
   },
   did: () => 'Key added',

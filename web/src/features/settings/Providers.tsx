@@ -5,6 +5,7 @@ import { reasonIn, run } from '@/actions';
 import type { PlanExit } from '@/api/schema';
 import { meQuery } from '@/data';
 import { Button } from '@/kit/Button';
+import { Checkbox } from '@/kit/Checkbox';
 import { Dialog } from '@/kit/Dialog';
 import { Field } from '@/kit/Field';
 import { IconButton } from '@/kit/IconButton';
@@ -47,6 +48,8 @@ type Change = 'reconnect' | 'replace' | 'rename' | 'limit' | 'remove';
 
 function KeyDialog({ kind, label, subscription, owner, onClose }: { kind: string; label: string; subscription?: Subscription; owner?: Owner; onClose: () => void }) {
   const [secret, setSecret] = useState('');
+  const [company, setCompany] = useState(false);
+  const mayShare = useAdmin() && !subscription && !owner;
   const [restart, setRestart] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -54,7 +57,7 @@ function KeyDialog({ kind, label, subscription, owner, onClose }: { kind: string
     setBusy(true);
     try {
       if (!subscription) {
-        if (await act('settings.addKey', { kind, secret: secret.trim(), ...(owner && { owner: owner.id }) })) onClose();
+        if (await act('settings.addKey', { kind, secret: secret.trim(), ...(owner && { owner: owner.id }), ...(mayShare && company && { company: true }) })) onClose();
         return;
       }
       const result = await run('settings.pastePlan', { subscription: subscription.id, secret: secret.trim(), ...(confirm && { confirm: true }) }, { via: 'click' });
@@ -85,6 +88,7 @@ function KeyDialog({ kind, label, subscription, owner, onClose }: { kind: string
       }
     >
       {!restart && <Field label={label} type="password" value={secret} onValueChange={setSecret} disabled={busy} autoComplete="off" autoFocus />}
+      {mayShare && <Checkbox label="Company key (shared with team and Decide)" checked={company} onCheckedChange={setCompany} disabled={busy} />}
     </Dialog>
   );
 }

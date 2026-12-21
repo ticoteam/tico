@@ -602,9 +602,9 @@ export const editSubscription = (id: string, change: { name?: string; owner_id?:
       operation('POST /api/v2/model-subscriptions/{sid}', { path: { sid: id }, body: change }, { idempotencyKey }),
   });
 
-/** A key or a token: the secret goes to the server once and is never read back. */
+/** A key or a token: the secret goes to the server once and is never read back. An empty `owner` is the company. */
 export const addSubscription = (kind: string, secret: string, name?: string, owner?: string) =>
-  operation('POST /api/v2/model-subscriptions', { body: { kind, secret, ...(name && { name }), ...(owner && { owner_id: owner }) } });
+  operation('POST /api/v2/model-subscriptions', { body: { kind, secret, ...(name && { name }), ...(owner !== undefined && { owner_id: owner }) } });
 
 export const replaceSubscriptionSecret = (id: string, secret: string, confirm?: boolean) =>
   operation('POST /api/v2/model-subscriptions/{sid}', { path: { sid: id }, body: { secret, confirm } });

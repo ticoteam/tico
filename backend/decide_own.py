@@ -4,8 +4,8 @@ TypeSafe key. Exactly one source answers, in this order:
 1. the model named in the environment (`TICO_DECIDE_PROVIDER` or `TICO_DECIDE_BASE_URL`, `TICO_DECIDE_MODEL`,
    `TICO_DECIDE_API_KEY`). Once any of them is set, the environment decides alone: a setting that is wrong or missing
    turns Decide off and says why, and never sends the team's text to another provider instead;
-2. the company's own API key saved in Settings > Providers, on that provider's inexpensive model. Only a key with no
-   personal owner counts: a person's key pays for what they chose, never for the whole server.
+2. the company's own API key saved in Settings > Providers, on that provider's inexpensive model. Only a key an owner
+   or admin saved for the company counts: a person's key pays for what they chose, never for the whole server.
 
 A provider's usual key on its own (`ANTHROPIC_API_KEY` and the like) turns nothing on: servers hold those for other
 things. The transport, the prompt and the checks on an answer are `clients/judge.py` `llm_decide`.
@@ -27,14 +27,8 @@ DEFAULT_MODELS = {
     "google": "gemini-3.5-flash-lite",
     "openrouter": "deepseek/deepseek-v4.1-flash",
 }
-# Saved key kinds (backend/model_subscriptions.py) in the order they are looked for. One the server does not offer yet
-# has no rows, so it is never found.
-KEY_KINDS = {
-    "anthropic_key": "anthropic",
-    "openai_key": "openai",
-    "gemini_key": "google",
-    "openrouter_key": "openrouter",
-}
+# The saved key kinds (backend/model_subscriptions.py API_KINDS) and the provider each one asks.
+KEY_KINDS = {"anthropic_key": "anthropic", "openai_key": "openai"}
 SERVER_PROVIDERS = ("openai-compatible", "local")  # names for a model server of the team's own, which needs a URL
 ENV = "env"  # a step's `own` when the environment names it; a saved key's step has its kind there
 
@@ -60,7 +54,7 @@ def named(settings: Any) -> Named | None:
         try:
             J.chat_url(base_url)
         except J.JudgeError:
-            return Named(why="TICO_DECIDE_BASE_URL is not a plain http(s) URL")
+            return Named(why="TICO_DECIDE_BASE_URL is not an https:// URL, or an http:// one on your own network")
         if not model:
             return Named(why="TICO_DECIDE_MODEL is not set")
         # Only the key set for this server: a provider's own key is never sent to another address.
@@ -80,20 +74,21 @@ def named(settings: Any) -> Named | None:
     return Named(provider, model, "", key)
 
 
-def saved_key(c: Any, kind: str) -> dict[str, Any] | None:
-    """The company's oldest usable saved key of `kind`: no personal owner, not waiting to be replaced, and not one that
-    belongs to a single computer."""
-    from . import agent_subscriptions, model_subscriptions
-    from .store import H
-
-    if not H._has_table(c, "model_subscriptions"):
-        return None
-    rows = c.execute(
-        f"SELECT * FROM {model_subscriptions.SUBS} WHERE kind=? AND owner_id='' AND status<>'needs_reconnect' "
-        "ORDER BY created_at, id",
-        (kind,),
-    ).fetchall()
-    return next((dict(row) for row in rows if agent_subscriptions.portable(c, row)), None)
+def saved_key(c: Any, *kinds: str) -> dict[str, Any] | None:
+    """The company's first usable saved key of `kinds` (any kind when none is named), Anthropic's before OpenAI's and the
+    oldest first: no personal owner, not waiting to be replaced, not one that belongs to a single computer, and with its
+    value still there, so a broken row never hides a working one."""
+    kinds = kinds or tuple(KEY_KINDS)
+    row = c.execute(
+        "SELECT s.* FROM model_subscriptions s LEFT JOIN credentials v ON v.id=s.credential_id "
+        f"WHERE s.owner_id='' AND s.kind IN ({','.join('?' * len(kinds))}) AND s.status<>'needs_reconnect' "
+        "AND coalesce(v.source,'') NOT LIKE 'computer:%' "
+        # A row with no credential keeps its value in `sealed` (model_subscriptions.value_of).
+        "AND CASE WHEN coalesce(s.credential_id,'')='' THEN s.sealed<>'' ELSE coalesce(length(v.ciphertext),0)>0 END "
+        "ORDER BY s.kind, s.created_at, s.id LIMIT 1",
+        kinds,
+    ).fetchone()
+    return dict(row) if row else None
 
 
 def _saved_step(store: Any, vault: Any, kind: str, provider: str, timeout: float) -> Callable[..., Any]:
@@ -134,9 +129,12 @@ def steps(settings: Any, store: Any, vault: Any, timeout: float) -> list[Any]:
 
 
 def live(candidates: list[Any], c: Any) -> list[Any]:
-    """The one of `candidates` (each marked `own`) that can ask now, as a list: the environment's, else the first whose
-    key is saved."""
-    return next(([step] for step in candidates if step.own == ENV or saved_key(c, step.own)), [])
+    """The one of `candidates` (each marked `own`) that can ask now, as a list: the environment's, else the one for the
+    company's saved key."""
+    if not candidates or candidates[0].own == ENV:
+        return candidates[:1]
+    found = saved_key(c)
+    return [step for step in candidates if found and step.own == found["kind"]]
 
 
 def label(step: Any) -> str:
@@ -147,6 +145,8 @@ def label(step: Any) -> str:
 
 
 def off_label(settings: Any) -> str:
-    """Why Decide is off, in what turns it on. Pasting a key in Settings is not one: that key belongs to a person."""
+    """Why Decide is off, in what turns it on."""
     choice = named(settings)
-    return f"Off ({choice.why if choice and choice.why else 'connect Tico Gateway or set TICO_DECIDE_PROVIDER'})"
+    if choice and choice.why:
+        return f"Off ({choice.why})"
+    return "Off (add a company API key in Settings > Providers, connect Tico Gateway or set TICO_DECIDE_PROVIDER)"

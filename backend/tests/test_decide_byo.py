@@ -26,10 +26,6 @@ ANSWERS = {
     "urgency": {"score": 1.5, "confidence": 0.7, "probabilities": {"0": 0.1, "1": 0.2, "2": 0.7}},
     "is_ask": {"noul": 0.9},
 }
-EVIDENCE = {
-    "summary": "s" * 700,
-    "findings": [{"file": "mail", "line": 0, "issue": "asks for a date", "severity": "low"}],
-}
 LOCAL = "http://127.0.0.1:11434/v1/chat/completions"
 CHOICE = {"bucket": QUESTIONS["bucket"]}
 
@@ -49,13 +45,16 @@ class Net:
     """The network the decision transports see: each request kept, and one answer for every model."""
 
     def __init__(self):
-        self.requests, self.text, self.fail = [], json.dumps({"answers": ANSWERS}), None
+        self.requests, self.text, self.fail, self.usage = [], json.dumps({"answers": ANSWERS}), None, {}
 
     def __call__(self, request, timeout=None):
         self.requests.append(request)
         if self.fail:
             raise self.fail
-        return io.BytesIO(json.dumps(body_of(request.full_url, self.text)).encode())
+        body = body_of(request.full_url, self.text)
+        if self.usage:
+            body["usage"].update(self.usage)
+        return io.BytesIO(json.dumps(body).encode())
 
     def urls(self):
         return [r.full_url for r in self.requests]
@@ -87,12 +86,11 @@ def server(api, net, monkeypatch):
 
 def save_key(api, kind="anthropic_key", secret="sk-ant-synthetic-company", company=True):
     saved = api.post(
-        "/api/v2/model-subscriptions", json={"kind": kind, "name": kind, "secret": secret}, headers=headers("ana-test")
+        "/api/v2/model-subscriptions",
+        json={"kind": kind, "name": kind, "secret": secret, **({"owner_id": ""} if company else {})},
+        headers=headers("ana-test"),
     )
     assert saved.status_code == 200, saved.text
-    if company:
-        with api.app.state.store.transaction() as c:
-            c.execute("UPDATE model_subscriptions SET owner_id='' WHERE id=?", (saved.json()["id"],))
     return saved.json()["id"]
 
 
@@ -121,34 +119,28 @@ def decide_view(api):
             "X-goog-api-key",
             "Google",
         ),
+        ("openrouter", None, "https://openrouter.ai/api/v1/chat/completions", "Authorization", "OpenRouter"),
         ("local", LOCAL, LOCAL, None, "Local endpoint"),
         ("local", "https://llm.acme.example/v1/", "https://llm.acme.example/v1/chat/completions", None, "Own endpoint"),
     ],
 )
-@pytest.mark.parametrize("evidence", [False, True])
-def test_every_question_type_is_asked_and_answered_on_each_provider(
-    net, provider, base_url, url, header, name, evidence
-):
-    if evidence:
-        net.text = "```json\n" + json.dumps({"answers": ANSWERS, "evidence": EVIDENCE}) + "\n```"
+def test_every_question_type_is_asked_and_answered_on_each_provider(net, provider, base_url, url, header, name):
+    net.text = "```json\n" + net.text + "\n```"
     engine = J.llm_decide(provider, "" if base_url else "k-synthetic", "m-1", base_url=base_url)
-    result = engine({"subject": "Hello"}, QUESTIONS, "acme@1", evidence=evidence)
+    result = engine({"subject": "Hello"}, QUESTIONS, "acme@1")
 
     (request,) = net.requests
     assert request.full_url == url
     assert ("k-synthetic" in (request.get_header(header) or "")) if header else not request.has_header("Authorization")
     sent = request.data.decode()
-    assert "Where does it go?" in sent and "subject" in sent and ("findings" in sent) is evidence
+    assert "Where does it go?" in sent and "subject" in sent
+    # Only OpenRouter is asked for its own cost of the call: another server may refuse a field it does not know.
+    assert json.loads(sent).get("usage") == ({"include": True} if provider == "openrouter" else None)
     assert result["answers"]["bucket"] == ANSWERS["bucket"]
     assert result["answers"]["urgency"]["score"] == 1.5 and result["answers"]["urgency"]["probabilities"][2] == 0.7
     assert result["answers"]["is_ask"] == {"noul": 0.9}
     assert (result["provider"], result["model"], result["calibrated"]) == (name, "m-1", False)
     assert (result["usage"].get("cost_usd") == 0.0) is (name == "Local endpoint")
-    if evidence:
-        assert len(result["evidence"]["summary"]) == J.EVIDENCE_SUMMARY
-        assert result["evidence"]["findings"] == EVIDENCE["findings"]
-    else:
-        assert "evidence" not in result
 
 
 @pytest.mark.parametrize(
@@ -173,15 +165,11 @@ def test_an_answer_that_is_not_what_was_asked_is_refused_and_still_counted_as_pa
     assert paid["model"] == "claude-haiku-5-5" and paid["usage"]["input_tokens"] == 1000
 
 
-def test_scores_nouls_and_evidence_out_of_range_are_refused(net):
+def test_scores_and_nouls_out_of_range_are_refused(net):
     for qid, answer in (("urgency", {"score": 3, "confidence": 1}), ("is_ask", {"noul": -0.1})):
         net.text = json.dumps({"answers": {qid: answer}})
         with pytest.raises(J.JudgeError, match=qid):
             J.llm_decide("openai", "k-synthetic", "m-1")({}, {qid: QUESTIONS[qid]})
-    net.text = json.dumps({"answers": ANSWERS, "evidence": {"summary": "x", "findings": [{"file": "a"}]}})
-    with pytest.raises(J.JudgeError) as failed:
-        J.llm_decide("openai", "k-synthetic", "m-1")({}, QUESTIONS, evidence=True)
-    assert failed.value.code == "unavailable"
 
 
 @pytest.mark.parametrize(("status", "code"), [(401, "auth"), (429, "unavailable"), (500, "unavailable"), (404, "http")])
@@ -194,9 +182,29 @@ def test_a_refusal_keeps_its_status_and_never_the_providers_text(net, status, co
 
 @pytest.mark.parametrize(
     "url",
-    ["ftp://127.0.0.1/v1", "file:///etc/passwd", "127.0.0.1:11434", "http://", "http://u:p@h/v1", "http://h/?k=1"],
+    [
+        "ftp://127.0.0.1/v1",
+        "file:///etc/passwd",
+        "127.0.0.1:11434",
+        "http://",
+        "http://u:p@h/v1",
+        "http://h/?k=1",
+        # The key and the state in the clear over the internet.
+        "http://llm.acme.example/v1",
+        "http://8.8.8.8/v1",
+        # A cloud's metadata service, however its address is written, and addresses that are no server.
+        "http://169.254.169.254/v1",
+        "https://169.254.169.254/v1",
+        "https://169.254.169.254./v1",
+        "http://2852039166/v1",
+        "http://[::ffff:169.254.169.254]/v1",
+        "http://[fe80::1]/v1",
+        "http://0.0.0.0:11434/v1",
+        "http://[::]:11434/v1",
+        "http://224.0.0.1/v1",
+    ],
 )
-def test_a_base_url_that_is_not_plain_http_is_refused_before_anything_is_sent(net, url):
+def test_an_unsafe_base_url_is_refused_before_anything_is_sent(net, url):
     with pytest.raises(J.JudgeError) as failed:
         J.llm_decide("local", "", "m-1", base_url=url)
     assert failed.value.code == "unconfigured" and net.requests == []
@@ -210,14 +218,20 @@ def test_a_key_is_needed_without_a_base_url():
 
 def test_only_a_server_on_the_teams_own_network_is_free():
     for url in (
-        "http://localhost:1/v1",
+        "http://127.0.0.1:11434/v1",
+        "http://localhost:11434/v1",
         "http://ollama:11434",
         "http://10.0.0.4/v1",
+        "http://172.16.0.4/v1",
+        "http://192.168.1.4/v1",
+        "http://100.64.0.4/v1",  # Tailscale
         "http://[::1]:1",
         "http://a.internal",
     ):
-        assert J.is_local(url), url
-    for url in ("https://llm.acme.example/v1", "https://8.8.8.8/v1", "https://localhost.acme.example", ""):
+        assert J.is_local(url) and J.chat_url(url).endswith("/v1/chat/completions"), url
+    for url in ("https://llm.acme.example/v1", "https://8.8.8.8/v1", "https://localhost.acme.example"):
+        assert not J.is_local(url) and J.chat_url(url), url
+    for url in ("", "http://169.254.169.254/v1", "http://0.0.0.0:11434/v1", "http://[fe80::1]", "http://224.0.0.1"):
         assert not J.is_local(url), url
 
 
@@ -249,7 +263,8 @@ def test_the_order_is_gateway_typesafe_environment_saved_key_then_off(server, ne
     with api.app.state.store.transaction() as c:
         c.execute("UPDATE model_subscriptions SET status='needs_reconnect'")
     sent = len(net.requests)
-    assert decide_view(api) == {"mode": "off", "label": "Off (connect Tico Gateway or set TICO_DECIDE_PROVIDER)"}
+    view = decide_view(api)
+    assert view["mode"] == "off" and "company API key in Settings > Providers" in view["label"]
     assert ask(api).json()["error"]["code"] == "judge_unconfigured" and len(net.requests) == sent
 
 
@@ -260,6 +275,44 @@ def test_a_persons_own_key_and_a_bare_provider_key_never_decide_for_the_server(s
     server()
     assert decide_view(api)["mode"] == "off"
     assert ask(api).status_code == 503 and net.requests == []
+
+
+def test_only_an_owner_or_admin_saves_a_company_key_and_only_an_api_key(server, net):
+    api = server()
+
+    def post(token, path="", **body):
+        return api.post(f"/api/v2/model-subscriptions{path}", json=body, headers=headers(token))
+
+    key = {"kind": "openai_key", "secret": "sk-synthetic-openai", "owner_id": ""}
+    refused = post("cara-test", **key)
+    assert refused.status_code == 403 and refused.json()["error"]["code"] == "forbidden"
+    plan = post("ana-test", kind="claude_token", secret="sk-ant-oat01-" + "a" * 90, owner_id="")
+    assert plan.status_code == 422 and plan.json()["error"]["code"] == "owner"
+    mine = post("cara-test", kind="openai_key", secret="sk-synthetic-cara").json()
+    assert mine["owner_id"] == "human:cara" and decide_view(api)["mode"] == "off"
+
+    saved = post("ben-test", **key).json()  # an admin
+    assert (saved["owner_id"], saved["owner_name"], saved["added_by"]) == ("", "", "human:ben")
+    assert ask(api).status_code == 200 and net.requests[-1].get_header("Authorization") == "Bearer sk-synthetic-openai"
+
+    sid = "/" + saved["id"]
+    assert post("cara-test", sid, name="Mine").status_code == 403
+    assert post("ana-test", sid, owner_id="", name="Team").json()["name"] == "Team"
+    assert post("ana-test", sid, owner_id="human:ana").json()["error"]["code"] == "owner"  # never made personal
+    assert post("ana-test", "/" + mine["id"], owner_id="").json()["error"]["code"] == "owner"  # nor the team's
+
+
+def test_a_saved_key_with_no_value_never_hides_a_working_one(server, net):
+    api = server()
+    broken = save_key(api)
+    save_key(api, "openai_key", "sk-synthetic-openai")
+    with api.app.state.store.transaction() as c:
+        c.execute(
+            "UPDATE credentials SET ciphertext=NULL WHERE id=(SELECT credential_id FROM model_subscriptions WHERE id=?)",
+            (broken,),
+        )
+    assert decide_view(api) == {"mode": "byo_key", "label": "Own OpenAI key (gpt-6-luna)"}
+    assert ask(api).status_code == 200 and net.urls() == [J.LLM_URLS["openai"]]
 
 
 def test_the_anthropic_key_is_found_before_the_openai_one(server):
@@ -352,7 +405,19 @@ def test_an_unusable_answer_is_audited_and_its_cost_counted(server, net):
         assert B.spent_this_month(c) == pytest.approx(0.00055)
 
 
-def test_a_local_model_costs_nothing_and_holds_nothing_under_the_cap(server, net):
+def test_openrouter_counts_its_own_cost_else_the_models_list_price(server, net):
+    api = server(decide_provider="openrouter", decide_api_key="k-env")
+    assert ask(api).status_code == 200
+    net.usage = {"cost": 0.0123}
+    assert ask(api).status_code == 200
+    costs = sorted(detail["cost_usd"] for _, detail in events(api, "human:ben"))
+    # deepseek/deepseek-v4.1-flash: 1,000 in at $0.30 and 100 out at $1.20 a million, then what OpenRouter said.
+    assert costs == [pytest.approx(0.00042), pytest.approx(0.0123)]
+
+
+@pytest.mark.parametrize("usage", [{}, {"cost": None}, {"cost_usd": None}, {"cost": "0.5"}])
+def test_a_local_model_costs_nothing_and_holds_nothing_under_the_cap(server, net, usage):
+    net.usage = usage
     api = server(decide_base_url=LOCAL, decide_model="llama3.3", decisions_monthly_usd=0.0001)
     assert decide_view(api) == {"mode": "byo_env", "label": "Local endpoint (llama3.3)"}
     assert [ask(api).status_code for _ in range(2)] == [200, 200]

@@ -25,7 +25,8 @@ spare for an agent currently using another plan from the pool. Old links to Mode
 ## Subscriptions
 
 Open **Settings → Providers → Add** to connect a plan or paste a key. Each person can save plans and API keys
-in their own pool. Owners and admins can add for a teammate. The provider's owner or an admin can reconnect,
+in their own pool. Owners and admins can add for a teammate, or tick **Company key** to save an API key for the whole
+company: agents can be set to use it, and the server uses it for [Decide](configuration.md) when it has nothing else. The provider's owner or an admin can reconnect,
 rename, replace or remove it.
 
 A personal plan pool shows **Exit** in its header. Tico picks the owner's most recently seen registered personal

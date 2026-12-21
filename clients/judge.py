@@ -174,6 +174,11 @@ def error_code(exc):
     return code if isinstance(code, str) and code in ERROR_CODES else "unreadable"
 
 
+def _amount(value):
+    """Whether `value` is a count or cost a provider can have sent: a finite number, not negative."""
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value >= 0
+
+
 def clean_usage(usage):
     """A provider's usage as kept and counted: a map, with any number that is not finite and non-negative dropped."""
     if not isinstance(usage, dict):
@@ -182,7 +187,7 @@ def clean_usage(usage):
     for key, value in usage.items():
         if isinstance(value, dict):
             out[key] = clean_usage(value)
-        elif isinstance(value, bool) or not isinstance(value, (int, float)) or (math.isfinite(value) and value >= 0):
+        elif isinstance(value, bool) or not isinstance(value, (int, float)) or _amount(value):
             out[key] = value
     return out
 
@@ -808,13 +813,34 @@ MAX_OUTPUT_TOKENS = 4096
 LLM_OUTPUT_LIMIT = {"openai": "max_completion_tokens", "xai": "max_tokens", "openrouter": "max_tokens"}
 
 
+def _address(host):
+    """The IP address `host` is, however it is written (`127.1`, `2130706433`, `::ffff:10.0.0.4`), or None for a name."""
+    host = host.rstrip(".")
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        try:
+            ip = ipaddress.ip_address(socket.inet_aton(host))
+        except (OSError, ValueError):
+            return None
+    return getattr(ip, "ipv4_mapped", None) or ip
+
+
+def _no_server(ip):
+    """Whether `ip` is an address no model server has: link-local (a cloud's metadata service), unspecified, multicast."""
+    return ip is not None and (ip.is_link_local or ip.is_unspecified or ip.is_multicast)
+
+
 def chat_url(base_url):
     """The chat-completions address of an OpenAI-compatible server: `base_url` as given when it already ends there, else
-    with the path added (`http://127.0.0.1:11434` and `.../v1` both work). `unconfigured` for anything but a plain
-    http(s) URL: a user, a query or a fragment could carry a secret into a log or change where the request goes."""
+    with the path added (`http://127.0.0.1:11434` and `.../v1` both work). `unconfigured` for a URL with a user, a query
+    or a fragment, which could carry a secret into a log or change where the request goes; for `http://` anywhere but
+    the team's own network (`is_local`), since the key and the state would cross the internet in the clear; and for an
+    address no model server has (`_no_server`)."""
     url = str(base_url or "").strip()
     bad = JudgeError(
-        "unconfigured", "the model server's URL must be http:// or https://, with no user, query or fragment"
+        "unconfigured",
+        "the model server's URL must be https://, or http:// on your own network, with no user, query or fragment",
     )
     if not url or any(ch in url for ch in " \t\r\n\0\\?#@"):
         raise bad
@@ -823,7 +849,9 @@ def chat_url(base_url):
         _ = parts.port  # raises on a bad port
     except ValueError:
         raise bad from None
-    if parts.scheme not in ("http", "https") or not parts.hostname:
+    if parts.scheme not in ("http", "https") or not parts.hostname or _no_server(_address(parts.hostname)):
+        raise bad
+    if parts.scheme == "http" and not is_local(url):
         raise bad
     path = parts.path.rstrip("/")
     if not path.endswith("/chat/completions"):
@@ -840,10 +868,9 @@ def is_local(base_url):
         return False
     if not host:
         return False
-    try:
-        return not ipaddress.ip_address(host).is_global
-    except ValueError:
-        return "." not in host or host.endswith((".localhost", ".local", ".internal", ".lan", ".home.arpa"))
+    if (ip := _address(host)) is not None:
+        return not ip.is_global and not _no_server(ip)
+    return "." not in host or host.endswith((".localhost", ".local", ".internal", ".lan", ".home.arpa"))
 
 
 def llm_request(provider, api_key, model, system, user, max_output=None, base_url=None):
@@ -880,6 +907,8 @@ def llm_request(provider, api_key, model, system, user, max_output=None, base_ur
             "response_format": {"type": "json_object"},
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
             **({limit: max_output} if max_output else {}),
+            # OpenRouter's own cost of the call, which the meter counts before any list price.
+            **({"usage": {"include": True}} if provider == "openrouter" and not base_url else {}),
         }
     return urllib.request.Request(url, data=json.dumps(body).encode(), method="POST", headers=headers)
 
@@ -1039,12 +1068,6 @@ and may fall between two levels.
 - noul: {"noul": <0 to 1>}, the probability that the answer is yes. Its criteria, if any, say what true and false mean.
 
 Give honest probabilities, near 0.5 for a noul the state does not settle."""
-DECIDE_EVIDENCE_PROMPT = f"""
-
-Beside `answers`, add "evidence": {{"summary": "<at most {EVIDENCE_SUMMARY} characters>", "findings": [{{"file": \
-"<path or source>", "line": <whole number, 0 when unknown>, "issue": "<at most {EVIDENCE_ISSUE} characters>", \
-"severity": "low" | "medium" | "high"}}, ...]}}, with at most {EVIDENCE_FINDINGS} findings and an empty list when there \
-are none."""
 
 
 def marked(engine, **marks):
@@ -1056,7 +1079,7 @@ def marked(engine, **marks):
 
 def llm_decide(provider, api_key, model, *, base_url=None, timeout=GATEWAY_SLOW_TIMEOUT, opener=None):
     """Decisions on a language model the team pays for or runs itself: one try, the contract's questions in and its
-    answers out, checked as every transport's are (`check_answers`, `check_evidence`). `base_url` is an OpenAI-compatible
+    answers out, checked as every transport's are (`check_answers`). `base_url` is an OpenAI-compatible
     server, which may need no key. An answer that is not the JSON asked for is `unavailable`, never a guess, and carries
     `paid`, since it was billed. The key and the state never follow a redirect (`gateway_open`). `opener(request,
     timeout)` is the seam the tests use."""
@@ -1069,12 +1092,10 @@ def llm_decide(provider, api_key, model, *, base_url=None, timeout=GATEWAY_SLOW_
         name = LLM_PROVIDERS[provider]
     free = bool(base_url) and is_local(base_url)
 
-    def engine(state, questions, label=None, *, level=None, evidence=False):
-        """`level` is accepted as the Gateway's callers send it and changes nothing: there is one model here."""
+    def engine(state, questions, label=None):
         validate(state, questions, label)
-        system = DECIDE_PROMPT + (DECIDE_EVIDENCE_PROMPT if evidence else "")
         user = json.dumps({"state": state, "questions": clean(questions)}, default=str, ensure_ascii=False)
-        request = llm_request(provider, api_key, model, system, user, MAX_OUTPUT_TOKENS, base_url)
+        request = llm_request(provider, api_key, model, DECIDE_PROMPT, user, MAX_OUTPUT_TOKENS, base_url)
         started = time.monotonic()
         try:
             with one_try(timeout) as seconds, (opener or gateway_open)(request, timeout=seconds) as response:
@@ -1091,12 +1112,11 @@ def llm_decide(provider, api_key, model, *, base_url=None, timeout=GATEWAY_SLOW_
             raise JudgeError("unavailable", f"{name} did not answer: {type(exc).__name__}", retryable=True) from exc
         ms = round((time.monotonic() - started) * 1000)
         usage = _usage(payload)
-        if free and not ("cost" in usage or "cost_usd" in usage):
+        if free and not any(_amount(usage.get(key)) for key in ("cost_usd", "cost")):
             usage["cost_usd"] = 0.0
         try:
             written = _written(llm_text(provider if not base_url else "openai", payload).strip(), model, usage)
             answers = check_answers(written.get("answers"), questions)
-            checked = check_evidence(written.get("evidence")) if evidence else None
         except JudgeError as exc:
             raise _paid(JudgeError("unavailable", f"{name}: {exc.detail}", retryable=True), model, usage) from exc
         except (ValueError, KeyError, IndexError, TypeError, AttributeError) as exc:
@@ -1109,7 +1129,6 @@ def llm_decide(provider, api_key, model, *, base_url=None, timeout=GATEWAY_SLOW_
             "ms": ms,
             "provider": name,
             "calibrated": False,
-            **({"evidence": checked} if evidence else {}),
         }
 
     return marked(engine, model=model, provider=name, free=free)
