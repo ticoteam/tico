@@ -797,3 +797,52 @@ def test_after_commit_releases_writer_gate_for_non_barrier_hooks(tmp_path):
             c.after_commit.append(lambda: suppressed.append("ran"))
             c.after_commit.append(BrokenBarrier())
     assert suppressed == []
+
+
+def test_give_runs_shrink_memory_outside_pool_lock_and_closes_if_pool_rotates(tmp_path):
+    """Cold idle connections run PRAGMA shrink_memory without holding pool_lock, and close instead of rejoining if the
+    pool rotates while shrink_memory is running."""
+    from backend import store as store_module
+
+    s = store(tmp_path)
+    lock_states = []
+    rotate_on_shrink = False
+    shrunk_closed = []
+
+    class SpyConnection(s.pooled):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            self._shrunk = False
+
+        def execute(self, sql, *args, **kwargs):
+            if sql == "PRAGMA shrink_memory":
+                self._shrunk = True
+                lock_states.append(s.pool_lock.locked())
+                if rotate_on_shrink:
+                    s.retire_pool()
+            return super().execute(sql, *args, **kwargs)
+
+        def close(self):
+            if self._shrunk:
+                shrunk_closed.append(True)
+            return super().close()
+
+    s.pooled = SpyConnection
+    s.retire_pool()
+
+    with ExitStack() as burst:
+        for _ in range(store_module.POOL_WARM + 1):
+            burst.enter_context(s.read())
+    assert lock_states == [False]
+    assert len(s.pool) == store_module.POOL_WARM + 1
+    assert shrunk_closed == []
+
+    # If the pool rotates while a cold connection runs shrink_memory, _give closes it instead of appending to the new pool.
+    lock_states.clear()
+    rotate_on_shrink = True
+    with ExitStack() as burst:
+        for _ in range(store_module.POOL_WARM + 1):
+            burst.enter_context(s.read())
+    assert lock_states == [False]
+    assert shrunk_closed == [True]
+    assert len(s.pool) == store_module.POOL_WARM

@@ -241,13 +241,17 @@ def _link_plan(c, who, url, text):
     }
 
 
-def _store_link(c, blobs, files, plan, task_id, text, title):
+def _store_link(c, blobs, files, plan, task_id, text, title, stored_blob=None):
     """Save a link's text as the planned version: the file starts on the read task, or keeps the task it started on."""
     if not plan["changed"]:
         return
-    data = text.encode("utf-8")
-    blobs.put(data, "text/plain; charset=utf-8")
-    blob = register(c, Identity("bot:" + SLUG, "bot"), plan["digest"], len(data), "document.txt", "text/plain")
+    if stored_blob and stored_blob["digest"] == plan["digest"]:
+        size = stored_blob["size"]
+    else:
+        data = text.encode("utf-8")
+        blobs.put(data, "text/plain; charset=utf-8")
+        size = len(data)
+    blob = register(c, Identity("bot:" + SLUG, "bot"), plan["digest"], size, "document.txt", "text/plain")
     row = plan["row"]
     scope, task = (row["scope"], row["task_id"]) if row else ("task:" + task_id, task_id)
     saved, _, _ = files.add_version(
@@ -264,7 +268,7 @@ def _store_link(c, blobs, files, plan, task_id, text, title):
         mime="text/plain",
         blob_id=blob["id"],
         digest=plan["digest"],
-        size=len(data),
+        size=size,
         source_digest=plan["digest"],
         fid=plan["id"],
     )
@@ -339,7 +343,8 @@ def _screen(store, text):
 
 def prepare(store, auth, who, blobs, body):
     """Outside any write: the document's text as the Rules Owner reads it, and its screening verdict. A link is fetched here
-    with no credential (`env={}`: no server token reaches the fetch). Nothing is written."""
+    with no credential (`env={}`: no server token reaches the fetch). Changed link blobs are staged via `blobs.put`
+    outside the write lock while SQLite stays read-only."""
     if bool(body.file_id) == bool(body.url):
         raise Problem("validation", "Say which document: a file (file_id) or a link (url), not both", 422)
     if body.file_id:
@@ -384,6 +389,14 @@ def prepare(store, auth, who, blobs, body):
             "fetched": fetched,
         }
     found["verdict"] = _screen(store, found["text"])
+    if found["file_id"] is None:
+        # Stage the link's blob outside the write lock so S3/disk I/O never holds WriterGate.
+        with store.read() as c:
+            plan = _link_plan(c, who, body.url, found["text"])
+        if plan["changed"]:
+            data = found["text"].encode("utf-8")
+            blobs.put(data, "text/plain; charset=utf-8")
+            found["stored_blob"] = {"digest": plan["digest"], "size": len(data)}
     return found
 
 
@@ -481,7 +494,7 @@ def read(c, auth, who, files, blobs, body, found):
         c, who, f"Read document (file {file_id} v{number}; source {source['id']})", "\n".join(lines), labels=labels
     )
     if plan:
-        _store_link(c, blobs, files, plan, task["id"], text, title)
+        _store_link(c, blobs, files, plan, task["id"], text, title, stored_blob=found.get("stored_blob"))
     H.event(
         c,
         who.actor,

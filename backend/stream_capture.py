@@ -94,7 +94,13 @@ def scrub_value(c, value, label, attempt_id="", conversation_id=""):
             )
 
 
-def keep(c, row, body):
+def prepare(frames):
+    """Mask credential shapes and compute UTF-8 byte length outside the write lock."""
+    masked = mask(frames)
+    return masked, len(masked.encode())
+
+
+def keep(c, row, body, *, prepared=None):
     """A runner hands in its attempt's stream (`row` is the attempt, already checked as that runner's)."""
     sweep(c)
     found = BS.one(c, row["bot_id"])
@@ -109,7 +115,7 @@ def keep(c, row, body):
         # The org rule check held this run's reply (backend/org_rule_check.py): its stream would carry it again.
         c.execute("DELETE FROM attempt_captures WHERE attempt_id=?", (row["id"],))
         return {"kept": False, "reason": "this run's reply was held by an org rule"}
-    frames = mask(body.frames)
+    frames, size = prepared if prepared is not None else prepare(body.frames)
     c.execute(
         "INSERT INTO attempt_captures(attempt_id,bot,provider,frames,truncated,dropped_bytes,bytes,created_at) "
         "VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(attempt_id) DO UPDATE SET provider=excluded.provider,"
@@ -122,11 +128,11 @@ def keep(c, row, body):
             frames,
             int(body.truncated),
             body.dropped_bytes,
-            len(frames.encode()),
+            size,
             H.now(),
         ),
     )
-    return {"kept": True, "bytes": len(frames.encode()), "truncated": body.truncated}
+    return {"kept": True, "bytes": size, "truncated": body.truncated}
 
 
 def may_read(c, who):

@@ -1146,3 +1146,36 @@ def test_counsel_cites_only_the_version_it_was_asked_to_read(api):
     assert suggest(api, file_id, CONSENT, token=token).status_code == 404
     # Counsel outside that run cites nothing.
     assert suggest(api, file_id, CONSENT, version=first).status_code == 403
+
+
+def test_rules_read_link_stages_blob_outside_write_lock(api, monkeypatch):
+    """POST /api/v2/rules/read stages fetched link text into blob storage outside WriterGate."""
+    from clients import doc_fetch
+
+    org(api)
+    counsel_on(api)
+    store = api.app.state.store
+    blobs = api.app.state.blobs
+    put_under_writer = []
+    real_put = blobs.put
+
+    def checked_put(*args, **kwargs):
+        put_under_writer.append(bool(store.writer.queue))
+        return real_put(*args, **kwargs)
+
+    monkeypatch.setattr(blobs, "put", checked_put)
+    monkeypatch.setattr(
+        doc_fetch,
+        "fetch",
+        lambda url, **_kw: {"title": "Vendor Terms", "text": CONTRACT, "truncated": False},
+    )
+
+    body = {"url": "https://acme.example/terms", "source_id": source(api)}
+    first = post(api, "rules/read", body)
+    assert first["file"]["version"] == 1 and put_under_writer == [False]
+
+    # Re-reading the unchanged URL after closing the first task skips blob upload completely.
+    post(api, f"tasks/{first['task_id']}/done", {})
+    put_under_writer.clear()
+    second = post(api, "rules/read", body)
+    assert second["file"]["version"] == 1 and put_under_writer == []

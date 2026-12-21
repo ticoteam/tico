@@ -289,13 +289,16 @@ def create_pairing(c, body, client):
     }
 
 
-def poll_pairing(c, pairing_id, secret):
-    """What the profile sees. The credential is handed over exactly once; a wrong secret is a 404."""
+def poll_pairing(c, pairing_id, secret, *, expire=True):
+    """What the profile sees. The credential is handed over exactly once; a wrong secret is a 404.
+    With `expire=False`, returns None when an active pairing needs to be marked expired under a write lock."""
     record = c.execute("SELECT * FROM agent_pairings WHERE id=?", (pairing_id,)).fetchone()
     if not record or not hmac.compare_digest(record["secret_hash"], digest(secret or "")):
         raise Problem("not_found", "No such pairing", 404)
     state = record["state"]
     if state in ("pending", "approved") and record["expires_at"] <= H.now():
+        if not expire:
+            return None
         c.execute("UPDATE agent_pairings SET state='expired',token=NULL WHERE id=?", (pairing_id,))
         return {"state": "expired"}
     if state == "approved":

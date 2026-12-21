@@ -1512,3 +1512,59 @@ def test_an_email_the_write_will_not_queue_is_found_before_the_rule_check_and_a_
             rules=S._raced,
         )
     assert raced.value.status == 409
+
+
+def test_send_detail_parses_mime_outside_write_lock_and_skips_writes_when_unneeded(inbox, monkeypatch):
+    """GET /api/v2/email/sends/{sid} parses MIME outside the write lock, records a preview once for an own-click
+    waiting send, and takes zero write transactions on repeat views, non-own-click reads, or already-sent emails."""
+    store = inbox.app.state.store
+    queued = queue(inbox, operation_id="detail-read-first")
+    assert queued["state"] == "waiting_approval"
+
+    txns = []
+    real_txn = store.transaction
+
+    def counted_txn(*args, **kwargs):
+        import sys
+
+        if sys._getframe(1).f_code.co_name == "send_detail":
+            txns.append(kwargs)
+        return real_txn(*args, **kwargs)
+
+    snap_under_writer = []
+    real_snapshot = S.snapshot
+
+    def checked_snapshot(*args, **kwargs):
+        snap_under_writer.append(bool(store.writer.queue))
+        return real_snapshot(*args, **kwargs)
+
+    monkeypatch.setattr(store, "transaction", counted_txn)
+    monkeypatch.setattr(S, "snapshot", checked_snapshot)
+
+    first = inbox.get("/api/v2/email/sends/" + queued["id"], headers=headers("ana-test"))
+    assert first.status_code == 200 and first.json()["shown_hash"]
+    assert snap_under_writer == [False]
+    assert len(txns) == 1 and txns[0].get("durable") is True
+
+    txns.clear()
+    snap_under_writer.clear()
+    second = inbox.get("/api/v2/email/sends/" + queued["id"], headers=headers("ana-test"))
+    assert second.status_code == 200 and second.json()["shown_hash"] == first.json()["shown_hash"]
+    assert snap_under_writer == [False]
+    assert txns == []
+
+    # An OK using the returned shown_hash still passes after read-first preview recording.
+    approved(inbox, queued)
+    txns.clear()
+    assert inbox.get("/api/v2/email/sends/" + queued["id"], headers=headers("ana-test")).status_code == 200
+    assert txns == []
+
+    # A non-own-click caller (Assistant acting for the owner) never opens a write transaction.
+    from backend.auth import Identity
+
+    store.settings.test_identities["ana-assistant"] = Identity("human:ana", "owner", via="assistant")
+    waiting2 = queue(inbox, raw=mime(body="Second held email."), operation_id="detail-read-first-bot")
+    txns.clear()
+    assistant_view = inbox.get("/api/v2/email/sends/" + waiting2["id"], headers=headers("ana-assistant"))
+    assert assistant_view.status_code == 200 and assistant_view.json()["shown_hash"]
+    assert txns == []

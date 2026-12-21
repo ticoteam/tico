@@ -458,19 +458,21 @@ class RemoteRegistry:
             reported_links = answer.get("model_exit_links") or {}
             links = reported_links if isinstance(reported_links, dict) else dict.fromkeys(reported_links)
             model_links_changed = (epoch, links) != self.model_links
-            with self.store.transaction(notify=model_links_changed) as c:
-                for report in reports:
-                    self._record(c, report)
-                recorded = browser_exit.record_batch(c, boot, usage)
-                if prune:
-                    browser_exit.prune(c)
-                if model_links_changed:
-                    from .store import hold_writer
+            recorded = None
+            if reports or usage or prune or model_links_changed:
+                with self.store.transaction(notify=model_links_changed) as c:
+                    for report in reports:
+                        self._record(c, report)
+                    recorded = browser_exit.record_batch(c, boot, usage)
+                    if prune:
+                        browser_exit.prune(c)
+                    if model_links_changed:
+                        from .store import hold_writer
 
-                    self._model_links_changed(c, links, epoch)
-                    c.after_commit.append(
-                        hold_writer(lambda snapshot=(epoch, links): setattr(self, "model_links", snapshot))
-                    )
+                        self._model_links_changed(c, links, epoch)
+                        c.after_commit.append(
+                            hold_writer(lambda snapshot=(epoch, links): setattr(self, "model_links", snapshot))
+                        )
             if prune:
                 self.pruned = time.monotonic()
             with self.lock:

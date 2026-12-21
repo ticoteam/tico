@@ -816,8 +816,13 @@ def agent_pairing_create(request: Request, body: M.AgentPairingCreate, deps: Inj
 @after_go_live_router.get("/api/v2/agents/pairings/{pairing_id}")
 @api_routing.guarded(public_auth="sign_in")
 def agent_pairing_poll(request: Request, pairing_id: str, deps: Injected):
-    with deps.store.transaction() as c:
-        result = agents.poll_pairing(c, pairing_id, request.headers.get("x-pairing-secret", ""))
+    secret = request.headers.get("x-pairing-secret", "")
+    # Read first so unauthenticated polls and 404s never take the write lock unless an active pairing expired.
+    with deps.store.read() as c:
+        result = agents.poll_pairing(c, pairing_id, secret, expire=False)
+    if result is None:
+        with deps.store.transaction() as c:
+            result = agents.poll_pairing(c, pairing_id, secret)
     return {**result, "url": deps.settings.runner_url} if result["state"] == "approved" else result
 
 
@@ -1368,11 +1373,15 @@ def keep_capture(request: Request, aid: str, body: M.StreamCapture, deps: Inject
     from . import stream_capture
 
     body = scrub_attempt(aid, body)  # a secret set in this run never reaches the record
+    prepared = stream_capture.prepare(body.frames)
     return deps.mutate(
         request,
         body,
         lambda c: stream_capture.keep(
-            c, request.app.state.execution.attempt(c, request.state.identity, aid, active=False), body
+            c,
+            request.app.state.execution.attempt(c, request.state.identity, aid, active=False),
+            body,
+            prepared=prepared,
         ),
     )
 

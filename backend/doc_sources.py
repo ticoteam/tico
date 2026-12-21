@@ -1,6 +1,7 @@
 """Public GitHub docs: durable, commit-pinned snapshots and section-level SQLite search."""
 
 import base64
+import contextlib
 import hashlib
 import json
 import logging
@@ -17,7 +18,7 @@ from fastapi import Query, Request
 from pydantic import Field
 
 from clients import github_scope
-from . import api_routing, manual
+from . import api_routing, manual, outbound_tls
 from .deps import Injected
 from .docs import Docs, LinkCreate, LinkEdit, add_link
 from .models import Empty
@@ -163,7 +164,15 @@ class GitHub:
             except Problem:
                 pass
 
-    def get(self, path, repository=False):
+    def client(self):
+        return httpx.Client(
+            timeout=httpx.Timeout(15, connect=3),
+            follow_redirects=False,
+            trust_env=False,
+            verify=outbound_tls.context(trust_env=False),
+        )
+
+    def get(self, path, repository=False, *, client=None):
         if self.stopped.is_set():
             raise Canceled()
         headers = {'Accept': 'application/vnd.github+json', 'User-Agent': 'TicoDocs/1.0'}
@@ -174,8 +183,8 @@ class GitHub:
         if cached:
             headers['If-None-Match'] = cached[0]
         try:
-            with httpx.Client(timeout=httpx.Timeout(15, connect=3), follow_redirects=False, trust_env=False) as client:
-                with client.stream(
+            with contextlib.nullcontext(client) if client is not None else self.client() as http:
+                with http.stream(
                     'GET', 'https://api.github.com/repos/' + self.repo + path, headers=headers
                 ) as response:
                     if response.status_code == 304 and cached:
@@ -401,6 +410,26 @@ class Sources:
 
     def claim(self):
         now = time.time()
+        # Check under a read connection first so idle ticks never take the write lock.
+        with self.store.read() as c:
+            has_due = (
+                c.execute(
+                    "SELECT 1 FROM doc_sources s JOIN linked_docs l ON l.id=s.source_id "
+                    "WHERE l.archived=0 AND s.repo!='' AND s.next_check_at<=? "
+                    "AND NOT EXISTS(SELECT 1 FROM doc_source_jobs j WHERE j.source_id=s.source_id) LIMIT 1",
+                    (now,),
+                ).fetchone()
+                is not None
+                or c.execute(
+                    'SELECT 1 FROM doc_source_jobs j JOIN linked_docs l ON l.id=j.source_id '
+                    'WHERE l.archived=0 AND j.next_try_at<=? AND j.lease_until<=? '
+                    'AND NOT EXISTS(SELECT 1 FROM doc_source_jobs busy WHERE busy.lease_until>?) LIMIT 1',
+                    (now, now, now),
+                ).fetchone()
+                is not None
+            )
+        if not has_due:
+            return None
         with self.store.transaction() as c:
             for row in c.execute(
                 "SELECT s.source_id FROM doc_sources s JOIN linked_docs l ON l.id=s.source_id "
@@ -610,40 +639,47 @@ class Sources:
                         job['source_id'],
                     ),
                 )
-        for file in json.loads(job['inventory']):
-            doc_id = identifier(job['source_id'], file['path'])
-            with self.store.transaction() as c:
-                self.guard(c, job)
-                if c.execute(
-                    'SELECT 1 FROM external_snapshot_docs WHERE snapshot_id=? AND document_id=?',
-                    (job['snapshot_id'], doc_id),
-                ).fetchone():
+        open_client = getattr(transport, 'client', None)
+        with open_client() if open_client else contextlib.nullcontext() as shared:
+            for file in json.loads(job['inventory']):
+                doc_id = identifier(job['source_id'], file['path'])
+                with self.store.transaction() as c:
+                    self.guard(c, job)
+                    if c.execute(
+                        'SELECT 1 FROM external_snapshot_docs WHERE snapshot_id=? AND document_id=?',
+                        (job['snapshot_id'], doc_id),
+                    ).fetchone():
+                        continue
+                    version = c.execute(
+                        'SELECT id FROM external_versions WHERE document_id=? AND blob_sha=? AND ready=1',
+                        (doc_id, file['sha']),
+                    ).fetchone()
+                    if version:
+                        c.execute(
+                            'INSERT INTO external_snapshot_docs VALUES(?,?,?)',
+                            (job['snapshot_id'], doc_id, version['id']),
+                        )
+                        continue
+                blob = (
+                    get('/git/blobs/' + file['sha'], client=shared)
+                    if shared is not None
+                    else get('/git/blobs/' + file['sha'])
+                )
+                if blob.get('encoding') != 'base64':
+                    raise FetchFailure('invalid_file')
+                raw = base64.b64decode(blob['content'])
+                if len(raw) > self.max_file:
+                    job['skipped'] += 1
                     continue
-                version = c.execute(
-                    'SELECT id FROM external_versions WHERE document_id=? AND blob_sha=? AND ready=1',
-                    (doc_id, file['sha']),
-                ).fetchone()
-                if version:
-                    c.execute(
-                        'INSERT INTO external_snapshot_docs VALUES(?,?,?)', (job['snapshot_id'], doc_id, version['id'])
-                    )
+                try:
+                    text = raw.decode('utf-8-sig')
+                except UnicodeError:
+                    job['skipped'] += 1
                     continue
-            blob = get('/git/blobs/' + file['sha'])
-            if blob.get('encoding') != 'base64':
-                raise FetchFailure('invalid_file')
-            raw = base64.b64decode(blob['content'])
-            if len(raw) > self.max_file:
-                job['skipped'] += 1
-                continue
-            try:
-                text = raw.decode('utf-8-sig')
-            except UnicodeError:
-                job['skipped'] += 1
-                continue
-            if '\x00' in text:
-                job['skipped'] += 1
-                continue
-            self.stage(job, file, text)
+                if '\x00' in text:
+                    job['skipped'] += 1
+                    continue
+                self.stage(job, file, text)
         # An App may still read a repository that turned private during a long initial import.
         if get('', repository=True).get('private') is not False:
             raise FetchFailure('github_access', INTERVAL, hide=True)
@@ -730,6 +766,35 @@ class Sources:
 
     def cleanup(self):
         """Small deletion batches, never in the snapshot-switch transaction."""
+        cutoff = time.time() - 3600
+        # Check under a read connection first so idle ticks never take the write lock.
+        with self.store.read() as c:
+            has_work = (
+                c.execute(
+                    'SELECT 1 FROM external_snapshots n JOIN doc_sources s ON s.source_id=n.source_id '
+                    "JOIN linked_docs l ON l.id=s.source_id WHERE n.id!=COALESCE(s.active_snapshot,'') "
+                    'AND NOT EXISTS(SELECT 1 FROM doc_source_jobs j WHERE j.snapshot_id=n.id) '
+                    "AND (n.created_at<? OR n.generation!=s.generation OR l.archived=1 OR s.status='access_needed') "
+                    'LIMIT 1',
+                    (cutoff,),
+                ).fetchone()
+                is not None
+                or c.execute(
+                    'SELECT 1 FROM external_sections x WHERE NOT EXISTS '
+                    '(SELECT 1 FROM external_snapshot_docs m WHERE m.version_id=x.version_id) '
+                    'AND NOT EXISTS(SELECT 1 FROM external_versions v JOIN external_documents d ON d.id=v.document_id '
+                    'JOIN doc_source_jobs j ON j.source_id=d.source_id WHERE v.id=x.version_id) LIMIT 1'
+                ).fetchone()
+                is not None
+                or c.execute(
+                    'SELECT 1 FROM external_versions v WHERE NOT EXISTS '
+                    '(SELECT 1 FROM external_sections x WHERE x.version_id=v.id) AND NOT EXISTS '
+                    '(SELECT 1 FROM external_snapshot_docs m WHERE m.version_id=v.id) LIMIT 1'
+                ).fetchone()
+                is not None
+            )
+        if not has_work:
+            return
         with self.store.transaction() as c:
             # Old revisions remain readable for one hour, unless the source is removed or changes scope.
             snapshots = c.execute(
@@ -738,7 +803,7 @@ class Sources:
                 'AND NOT EXISTS(SELECT 1 FROM doc_source_jobs j WHERE j.snapshot_id=n.id) '
                 "AND (n.created_at<? OR n.generation!=s.generation OR l.archived=1 OR s.status='access_needed') "
                 'ORDER BY n.created_at LIMIT 1',
-                (time.time() - 3600,),
+                (cutoff,),
             ).fetchall()
             for row in snapshots[:1]:
                 ids = c.execute(
