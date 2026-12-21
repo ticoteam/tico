@@ -570,7 +570,7 @@ async def company_server_connect(request: Request, deps: Injected):
     store = deps.store
     settings = deps.settings
     who = request.state.identity
-    proof = _actor(request, who)
+    proof = await asyncio.to_thread(_actor, request, who)
     try:
         if request.headers.get("content-type", "").split(";", 1)[0] != "application/json":
             raise ValueError()

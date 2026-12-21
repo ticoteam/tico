@@ -907,6 +907,15 @@ def show_import(request: Request, iid: str, deps: Injected, on_behalf_of: str = 
     store = deps.store
     vault = _services(request).vault
     caller = request.state.identity
+    # Read first so status polls take the write lock only when an import is due to sweep.
+    with cast("AbstractContextManager[sqlite3.Connection]", store.read_transaction()) as c:
+        validate_identity(c, caller)
+        person = _acting(request, c, caller, on_behalf_of, metadata_only=True)
+        if not _imports_due(c):
+            row = c.execute("SELECT * FROM credential_imports WHERE id=?", (iid,)).fetchone()
+            if not row or (row["requester"] != person.actor and not administrator(c, person, vault.admins)):
+                raise Problem("not_found", "No such import", 404)
+            return _import_view(row)
     with cast("AbstractContextManager[sqlite3.Connection]", store.transaction()) as c:
         validate_identity(c, caller)
         person = _acting(request, c, caller, on_behalf_of, metadata_only=True)

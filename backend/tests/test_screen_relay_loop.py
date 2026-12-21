@@ -161,3 +161,23 @@ def test_a_cancel_mid_rest_still_winds_the_relay_down_once(relay):
     assert periodic.passes == 1
     assert len(fake.ops("stop")) == 1 and not registry.healthy, "stopped and drained once"
     assert registry.http.is_closed
+
+
+def test_idle_screen_relay_tick_takes_zero_write_transactions(relay, monkeypatch):
+    """An idle screen relay heartbeat with no reports, exit usage, prune or link changes takes zero write locks."""
+    registry, _fake = relay
+    registry.start()
+    registry.tick()  # initial tick syncs model_links and prune timestamp
+
+    txns = []
+    real_txn = registry.store.transaction
+
+    def counted_txn(*args, **kwargs):
+        txns.append(1)
+        return real_txn(*args, **kwargs)
+
+    monkeypatch.setattr(registry.store, "transaction", counted_txn)
+    for _ in range(5):
+        registry.tick()
+    assert txns == []
+    registry.http.close()

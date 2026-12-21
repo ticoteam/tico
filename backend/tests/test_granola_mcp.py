@@ -275,3 +275,34 @@ def test_two_refreshes_of_one_granola_connection_send_its_rotated_refresh_token_
     assert first[2]["access_token"] == second[2]["access_token"] == "fake-access-rotated"
     saved = provider.service.load("human:ana")
     assert saved[2]["refresh_token"] == "fake-refresh-rotated" and saved[1]["state"] == "connected"
+
+
+def test_granola_load_uses_read_connection_and_http_uses_cached_tls_context(api, monkeypatch):
+    """GranolaMCP.load reads without taking a write lock and GranolaMCP.http reuses the cached TLS context."""
+    from backend import outbound_tls
+
+    provider = Provider(api)
+    provider.connect()
+    store = api.app.state.store
+    txns = []
+    real_txn = store.transaction
+
+    def counted_txn(*args, **kwargs):
+        txns.append(1)
+        return real_txn(*args, **kwargs)
+
+    monkeypatch.setattr(store, "transaction", counted_txn)
+    loaded = provider.service.load("human:ana")
+    assert loaded is not None and loaded[1]["state"] == "connected"
+    assert txns == []
+
+    seen_verify = []
+    real_async_client = httpx.AsyncClient
+
+    def capture_client(*args, **kwargs):
+        seen_verify.append(kwargs.get("verify"))
+        return real_async_client(*args, **kwargs)
+
+    monkeypatch.setattr(httpx, "AsyncClient", capture_client)
+    provider.sync()
+    assert seen_verify and all(v is outbound_tls.context() for v in seen_verify)

@@ -24,7 +24,7 @@ from fastapi import Request
 
 from clients import transcript_formats as TF
 
-from backend import api_routing, mcp_client, oauth_refresh
+from backend import api_routing, mcp_client, oauth_refresh, outbound_tls
 from backend.auth import Identity, validate_identity
 from backend.imports import MeetingImport, segments_of
 from backend.store import H, Problem, encode
@@ -156,7 +156,8 @@ class GranolaMCP:
         return self.locks.setdefault(actor, asyncio.Lock())
 
     def load(self, actor):
-        with self.store.transaction() as c:
+        self.app.state.vault.cipher.prepare(self.store)
+        with self.store.read() as c:
             row = c.execute("SELECT * FROM granola_connections WHERE actor=?", (actor,)).fetchone()
             if not row:
                 return None
@@ -191,7 +192,12 @@ class GranolaMCP:
         else:
             await self.pace(meeting_meta)
         try:
-            async with httpx.AsyncClient(transport=self.transport, timeout=45, follow_redirects=False) as client:
+            async with httpx.AsyncClient(
+                transport=self.transport,
+                timeout=45,
+                follow_redirects=False,
+                verify=outbound_tls.context(),
+            ) as client:
                 async with client.stream(method, url, **kwargs) as response:
                     payload = bytearray()
                     async for chunk in response.aiter_bytes():

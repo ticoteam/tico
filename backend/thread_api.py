@@ -973,6 +973,13 @@ def dm_thread(
     ):  # a read-only view never starts a DM (backend/app_view.py)
         with deps.store.read() as c:
             return threads.dm(c, v, [peer], make=False, private=private)
+    # An existing DM is read under a snapshot; only creating a missing one takes the write lock.
+    with deps.store.read_transaction() as c:
+        try:
+            return threads.dm(c, v, [peer], make=False, private=private)
+        except Problem as exc:
+            if exc.code != "no_dm":
+                raise
     with deps.store.transaction() as c:
         return threads.dm(c, v, [peer], private=private)
 
@@ -1720,7 +1727,7 @@ async def thread_upload(request: Request, deps: Injected, thread_id: str):
         raise Problem("identity", "A person or a bot posts files to a thread", 403)
     to_dm = thread_id == DM_ADDRESS
     # the Home, before the check; a `/threads/dm/messages` upload's DM is looked up read only in `admit`
-    target: str | None = None if to_dm else bot_home_merge.named_home(deps.store, thread_id)
+    target: str | None = None if to_dm else await asyncio.to_thread(bot_home_merge.named_home, deps.store, thread_id)
     checked = {}
 
     def admit(body, files):

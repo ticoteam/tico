@@ -2243,6 +2243,36 @@ def _preview_row(auth, c, request, sid):
     return row
 
 
+def _detail_fields(c, auth, who, row):
+    held = not_before(c, row["task_id"]) if row["state"] in OPEN_STATES and _reads(auth, c, who, row["task_id"]) else ""
+    # Its undo deadline: set once it may go, else what an OK now would set.
+    undo = effective(c, row["mailbox"], row["bot"])["undo_seconds"]
+    due = row["send_after"] if row["state"] != "waiting_approval" else H.shift(H.now(), seconds=undo)
+    return (
+        with_archived(c, auth, who, row, public(row)),
+        # The later day a send still to go is held for (its matter's not before past its undo deadline), or null.
+        in_company_zone(held) if held > max(due, H.now()) else None,
+    )
+
+
+def _detail_response(send, not_before_value, snap, shown):
+    # Who each address is to, as its frozen headers say (the stored `recipients` is all of them in one list);
+    # empty once the frozen copy is gone, as `body` is.
+    groups = (snap or {}).get("recipient_headers") or {}
+    return {
+        "send": send,
+        "not_before": not_before_value,
+        "body": (snap or {}).get("body", ""),
+        "bodies": (snap or {}).get("visible_bodies", []),
+        "preview_complete": bool(snap),
+        "to": groups.get("to", []),
+        "cc": groups.get("cc", []),
+        "bcc": groups.get("bcc", []),
+        # What the OK button sends back: POST /api/v2/tasks/{task}/asks/{approval_id}/ok {"shown_hash"}.
+        "shown_hash": shown,
+    }
+
+
 @router.get(
     "/api/v2/email/sends/{sid}",
     **api_v2(
@@ -2257,35 +2287,37 @@ def send_detail(request: Request, sid: str, response: Response, deps: Injected):
     auth: Any = deps.auth
     response.headers["Cache-Control"] = "no-store"
     who = request.state.identity
+    # Read first and parse MIME outside the write lock; only record a durable preview when this person's own click on a
+    # waiting send is not yet recorded.
+    with store.read_transaction() as c:
+        row = _preview_row(auth, c, request, sid)
+        raw, mailbox = row["raw"], row["mailbox"]
+        bound = task_asks.grant(c, row["approval_id"]) if row["approval_id"] else None
+        bound_ok = bool(bound and bound["subject"] == SUBJECT + row["id"])
+        digest = task_asks.content_hash(content(row)) if bound_ok else None
+        own = bool(raw) and row["state"] == "waiting_approval" and task_asks.own_click(who, c)
+        needs_write = own and (
+            not seen(c, who.actor, row)
+            or (
+                bound_ok
+                and task_asks.is_human(who.actor)
+                and not c.execute(
+                    "SELECT 1 FROM ok_shown WHERE requirement_id=? AND person_id=? AND content_hash=?",
+                    (row["approval_id"], who.actor, digest),
+                ).fetchone()
+            )
+        )
+        send, not_before_value = _detail_fields(c, auth, who, row) if not needs_write else (None, None)
+    snap = snapshot(raw, mailbox) if raw else None
+    if not needs_write:
+        return _detail_response(send, not_before_value, snap, digest if snap else None)
     with store.transaction(durable=True) as c:
         row = _preview_row(auth, c, request, sid)
-        snap = snapshot(row["raw"], row["mailbox"]) if row["raw"] else None
+        if row["raw"] != raw:
+            snap = snapshot(row["raw"], row["mailbox"]) if row["raw"] else None
         shown = shown_to(c, who, row) if snap else None
-        # Who each address is to, as its frozen headers say (the stored `recipients` is all of them in one list);
-        # empty once the frozen copy is gone, as `body` is.
-        groups = (snap or {}).get("recipient_headers") or {}
-        held = (
-            not_before(c, row["task_id"])
-            if row["state"] in OPEN_STATES and _reads(auth, c, who, row["task_id"])
-            else ""
-        )
-        # Its undo deadline: set once it may go, else what an OK now would set.
-        undo = effective(c, row["mailbox"], row["bot"])["undo_seconds"]
-        due = row["send_after"] if row["state"] != "waiting_approval" else H.shift(H.now(), seconds=undo)
-        return {
-            "send": with_archived(c, auth, who, row, public(row)),
-            # The later day a send still to go is held for (its matter's not before past its undo deadline), or
-            # null.
-            "not_before": in_company_zone(held) if held > max(due, H.now()) else None,
-            "body": (snap or {}).get("body", ""),
-            "bodies": (snap or {}).get("visible_bodies", []),
-            "preview_complete": bool(snap),
-            "to": groups.get("to", []),
-            "cc": groups.get("cc", []),
-            "bcc": groups.get("bcc", []),
-            # What the OK button sends back: POST /api/v2/tasks/{task}/asks/{approval_id}/ok {"shown_hash"}.
-            "shown_hash": shown,
-        }
+        send, not_before_value = _detail_fields(c, auth, who, row)
+        return _detail_response(send, not_before_value, snap, shown)
 
 
 @router.get(

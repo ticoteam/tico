@@ -170,3 +170,28 @@ def test_every_run_list_check_guards_the_export_and_a_bot_gets_metadata_only(api
 
     brief = run_export(Api(), {"run": a["id"]})
     assert "transcript" not in brief and "input" not in brief and brief["provider"] == "claude"
+
+
+def test_stream_capture_masks_frames_outside_write_lock(api, monkeypatch):
+    """POST /api/v2/attempts/{aid}/capture runs regex masking and UTF-8 sizing before acquiring WriterGate."""
+    from backend import stream_capture
+
+    store = api.app.state.store
+    r, _msg, a = setup_attempt(api)
+    post(api, f"attempts/{a['id']}/started", {"thread_id": "thread"}, r["token"])
+    turn_on(api, "ops")
+
+    mask_under_writer = []
+    real_mask = stream_capture.mask
+
+    def checked_mask(text):
+        mask_under_writer.append(bool(store.writer.queue))
+        return real_mask(text)
+
+    monkeypatch.setattr(stream_capture, "mask", checked_mask)
+    raw_frames = '{"dir":"in","ms":1,"frame":{"token":"sk-ant-1234567890abcdef"}}'
+    saved = post(api, f"attempts/{a['id']}/capture", {"provider": "claude", "frames": raw_frames}, r["token"])
+    assert saved["kept"] is True and mask_under_writer == [False]
+    with store.read() as c:
+        row = c.execute("SELECT frames, bytes FROM attempt_captures WHERE attempt_id=?", (a["id"],)).fetchone()
+    assert "sk-ant-" not in row["frames"] and row["bytes"] == len(row["frames"].encode()) == saved["bytes"]

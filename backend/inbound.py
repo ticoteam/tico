@@ -329,7 +329,7 @@ class Inbound:
         return {'reported_install_id': ident, 'actor': who.actor}
 
     async def company_connection(self, who, body):
-        proof = self.connection_actor(who)
+        proof = await asyncio.to_thread(self.connection_actor, who)
         unavailable = 'Inbox could not confirm the connection. Retry the same code or check the portal.'
         if self.off or self.url not in ('https://api.tico.dev', 'https://updates.tico.team'):
             raise Problem('inbox_connection_unavailable', unavailable, 503, retryable=True)
@@ -900,7 +900,7 @@ async def company_connection(request: Request):
     service: Inbound = request.app.state.inbound
     # Authenticate before parsing; ordinary validation errors can reveal supplied secrets.
     who = request.state.identity
-    service.connection_actor(who)
+    await asyncio.to_thread(service.connection_actor, who)
     try:
         if request.headers.get('content-type', '').split(';', 1)[0] != 'application/json':
             raise ValueError()

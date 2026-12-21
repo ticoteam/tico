@@ -1450,6 +1450,7 @@ class Store:
                 c.row_factory = sqlite3.Row
         except sqlite3.Error:
             c.tainted = True
+        shrink = False
         with self.pool_lock:
             # Once the store is freed, its finalizer has closed the idle connections: one given back after that would
             # wait in a dead pool, open, until the garbage collector frees it (and warns).
@@ -1457,20 +1458,36 @@ class Store:
                 self._pool_finalizer.alive
                 and not c.tainted
                 and not c.installed
+                and c.pool_file is not None
                 and c.pool_file == self.pool_file
+                and c.pool_file[1] == self.pool_age
                 and len(self.pool) < POOL_IDLE
             ):
                 warm = sum(1 for idle in self.pool if getattr(idle, "pool_warm", False))
                 c.pool_warm = warm < POOL_WARM  # pyright: ignore[reportAttributeAccessIssue] - the pooled subclass carries this field
-                if not c.pool_warm:
-                    # Past POOL_WARM warm ones, an idle connection keeps its parsed schema (the costly part of opening
-                    # one) but hands back its page cache, so a burst does not leave POOL_IDLE x CACHE_MIB held.
-                    try:
-                        c.execute("PRAGMA shrink_memory")
-                    except sqlite3.Error:
-                        pass
-                self.pool.append(c)
-                return
+                if c.pool_warm:
+                    self.pool.append(c)
+                    return
+                shrink = True
+        if shrink:
+            # Past POOL_WARM warm ones, an idle connection keeps its parsed schema (the costly part of opening one)
+            # but hands back its page cache outside pool_lock so other readers never wait behind shrink_memory.
+            try:
+                c.execute("PRAGMA shrink_memory")
+            except sqlite3.Error:
+                pass
+            with self.pool_lock:
+                if (
+                    self._pool_finalizer.alive
+                    and not c.tainted
+                    and not c.installed
+                    and c.pool_file is not None
+                    and c.pool_file == self.pool_file
+                    and c.pool_file[1] == self.pool_age
+                    and len(self.pool) < POOL_IDLE
+                ):
+                    self.pool.append(c)
+                    return
         c.close()
 
     def _warmest(self):
