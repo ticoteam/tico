@@ -1135,7 +1135,7 @@ test('phone: Home opens plans, creates a goal for the selected bot and switches 
   await expect(find).toHaveValue('builder-openai');
   await home.getByRole('button', { name: 'Add goal for builder-openai' }).tap();
   const goal = page.getByRole('dialog', { name: 'Add goal' });
-  await expect(goal.getByRole('combobox', { name: 'Owner' })).toHaveValue('bot:builder-openai');
+  await expect(goal.getByRole('combobox', { name: 'Owner' })).toHaveText('builder-openai');
   await goal.getByRole('textbox').fill('Improve launch reliability');
   await goal.getByRole('button', { name: 'Add goal' }).tap();
   await expect(goal).toBeHidden();
