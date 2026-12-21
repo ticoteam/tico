@@ -49,6 +49,7 @@ pub const CAPABILITIES: &[&str] = &[
     // Still accepted by every supported server (backend/models.py); nothing on this runner keys on it.
     "private_lanes_v1",
     "model_subscriptions_v1",
+    "inbox_rewrites_v1",
     ATTEMPT_CREDENTIALS,
     "model_subscription_activation_v1",
     // Turns of a bot with a browser exit go through it (browser_exit.rs); the server hands them to no other runner.
@@ -117,6 +118,7 @@ pub fn holding() -> std::sync::MutexGuard<'static, ()> {
 /// Every capability a heartbeat may carry, newest first: what a refusal that names no element drops, one by one, so
 /// an older server loses only what it does not know. A new capability goes at the top (`newest_first_lists_all`).
 const NEWEST_FIRST: &[&str] = &[
+    "inbox_rewrites_v1",
     crate::model_subscriptions::AGY_ACP_CAPABILITY,
     BURST_PREPARATION,
     crate::model_exit::CODEX_CAPABILITY,
@@ -700,6 +702,7 @@ mod tests {
             .copied()
             .filter(|c| {
                 ![
+                    "inbox_rewrites_v1",
                     crate::model_subscriptions::AGY_ACP_CAPABILITY,
                     BURST_PREPARATION,
                     crate::model_exit::CODEX_CAPABILITY,
@@ -745,11 +748,19 @@ mod tests {
         // A bare capabilities refusal from an older hub drops the newest offer first.
         assert_eq!(
             refused_field("body.capabilities: bad", &all).as_deref(),
-            Some(crate::model_subscriptions::AGY_ACP_CAPABILITY)
+            Some("inbox_rewrites_v1")
         );
         let older: Vec<&str> = CAPABILITIES
             .iter()
             .copied()
+            .filter(|c| *c != "inbox_rewrites_v1")
+            .collect();
+        assert_eq!(
+            refused_field("body.capabilities: bad", &json!({"capabilities": older})).as_deref(),
+            Some(crate::model_subscriptions::AGY_ACP_CAPABILITY)
+        );
+        let older: Vec<&str> = older
+            .into_iter()
             .filter(|c| *c != crate::model_subscriptions::AGY_ACP_CAPABILITY)
             .collect();
         assert_eq!(

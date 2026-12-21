@@ -111,6 +111,8 @@ def normalize_config(raw: Any) -> dict[str, Any]:
     model_raw = str(raw.get("model") or "").strip()
     model = str(gateway_tiers.new_id(model_raw)) if model_raw else DEFAULT_MODEL
     pool = str(raw.get("pool") or "").strip() or DEFAULT_POOL
+    if pool == DEFAULT_POOL and not gateway_connection.is_tico(model):
+        pool = ENV_POOL
     return {"enabled": enabled, "model": model, "pool": pool}
 
 
@@ -425,27 +427,26 @@ def writer_for_choice(
     if not model:
         return None
     if pool == DEFAULT_POOL:
-        if gateway_connection.is_tico(model):
-            if not gateway_connection.connected(c, settings):
-                return None
-            row = gateway_tiers.row_for(model)
-            if not row or row.get("held") or row.get("meeting"):
-                return None
-            base = G.chat_base(gateway_connection.url(c, settings))
+        if not gateway_connection.is_tico(model):
+            return None
+        if not gateway_connection.connected(c, settings):
+            return None
+        row = gateway_tiers.row_for(model)
+        if not row or row.get("held") or row.get("meeting"):
+            return None
+        base = G.chat_base(gateway_connection.url(c, settings))
 
-            def key_of() -> str:
-                from .credentials import Vault
+        def key_of() -> str:
+            from .credentials import Vault
 
-                keys = vault or Vault(store)
-                if not keys.configured and not gateway_connection.env_key(settings):
-                    return ""
-                with store.read() as conn:
-                    secret, now_base, _ = gateway_connection.target(conn, keys, settings)
-                return secret if G.chat_base(now_base) == base else ""
+            keys = vault or Vault(store)
+            if not keys.configured and not gateway_connection.env_key(settings):
+                return ""
+            with store.read() as conn:
+                secret, now_base, _ = gateway_connection.target(conn, keys, settings)
+            return secret if G.chat_base(now_base) == base else ""
 
-            return cast(Callable[[str, str], Any], J.gateway_writer(key_of, base, model, timeout=REWRITE_TIMEOUT))
-        # Preserve legacy saved `default` + direct server-env model settings without silently changing routing.
-        return _env_writer(c, settings, model, env=env)
+        return cast(Callable[[str, str], Any], J.gateway_writer(key_of, base, model, timeout=REWRITE_TIMEOUT))
     if pool == ENV_POOL:
         if gateway_connection.is_tico(model):
             return None

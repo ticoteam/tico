@@ -10,8 +10,10 @@ Workers in `backend/inbox_rewrite.py` enqueue eligible jobs non-blockingly and w
 
 Security and consistency invariants:
 - No lock is ever held across database, vault, cache, or rate-limit calls.
-- Live viewer identity, current config, item permissions, source digest/version, secret scan, and runner eligibility
-  are rechecked immediately before claim and again on completion; stale or revoked state never writes to cache or DB.
+- Live viewer identity, current config (plan and model), item permissions, source digest/version, secret scan, and
+  runner eligibility are rechecked immediately before claim; on completion, live identity, config, plan, item
+  permissions, source digest, and runner ownership/revocation/plan-exit pin are rechecked without rejecting already-
+  claimed jobs for transient preference, live-turn capacity, or offline heartbeat changes.
 - Claiming is atomic (`pending` -> `claiming` -> `claimed`) so a job is never claimed twice, and completion is strictly
   bound to `(job.id, claiming_runner_id)`.
 - Subscription credentials are never stored in the queue, DB, or logs; they are leased strictly at claim time via
@@ -31,7 +33,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import Any, Literal
 
-from . import inbox_plans, inbox_rewrite, judge, limits
+from . import inbox_plans, inbox_rewrite, judge, limits, plan_exits
 
 LOG = logging.getLogger("tico.inbox_rewrite_jobs")
 
@@ -62,6 +64,7 @@ class PendingJob:
     runner_ids: frozenset[str]
     taken: str | None
     created_at: float
+    notified_runners: frozenset[str] = frozenset()
     claimed_by: str | None = None
     claimed_at: float | None = None
     state: JobState = "pending"
@@ -79,6 +82,14 @@ class RewriteJobQueue:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._jobs: OrderedDict[str, PendingJob] = OrderedDict()
+
+    def _rearm_locked(self, runner_ids: Iterable[str]) -> None:
+        rids = frozenset(runner_ids)
+        if not rids:
+            return
+        for job in self._jobs.values():
+            if job.notified_runners and (job.notified_runners & rids):
+                job.notified_runners = job.notified_runners - rids
 
     def _collect_expired_locked(self, now: float) -> list[_ExpiredCleanup]:
         expired: list[_ExpiredCleanup] = []
@@ -137,6 +148,7 @@ class RewriteJobQueue:
         now = _now()
         with self._lock:
             expired = self._collect_expired_locked(now)
+            self._rearm_locked((runner_id,))
             found = any(job.state == "pending" and runner_id in job.runner_ids for job in self._jobs.values())
             return found, expired
 
@@ -151,11 +163,13 @@ class RewriteJobQueue:
         now = _now()
         with self._lock:
             expired = self._collect_expired_locked(now)
+            self._rearm_locked((runner_id,))
             for job in self._jobs.values():
                 if job.state == "pending" and runner_id in job.runner_ids:
                     job.state = "claiming"
                     job.claimed_by = runner_id
                     job.claimed_at = now
+                    job.notified_runners = frozenset()
                     return job, expired
             return None, expired
 
@@ -171,7 +185,7 @@ class RewriteJobQueue:
             return True
 
     def release_claiming(self, job_id: str, runner_id: str, next_runners: frozenset[str]) -> bool:
-        """Return a `claiming` job to `pending` for other eligible runners; False if it was already removed."""
+        """Return a `claiming` job to `pending` for replacement runners and re-arm wakes for them."""
         with self._lock:
             job = self._jobs.get(job_id)
             if job is None or job.state != "claiming" or job.claimed_by != runner_id:
@@ -180,7 +194,35 @@ class RewriteJobQueue:
             job.claimed_by = None
             job.claimed_at = None
             job.runner_ids = next_runners
+            job.notified_runners = frozenset()
+            self._rearm_locked(next_runners)
             return True
+
+    def runners_to_wake(self, job_id: str, runner_ids: frozenset[str]) -> frozenset[str]:
+        """Return `runner_ids` not already covered by another successfully notified still-pending job."""
+        now = _now()
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if job is None or job.state != "pending" or job.runner_ids != runner_ids:
+                return frozenset()
+            already_notified: set[str] = set()
+            for other in self._jobs.values():
+                if (
+                    other.id != job_id
+                    and other.state == "pending"
+                    and now - other.created_at < PENDING_TTL_SECONDS
+                    and other.notified_runners
+                ):
+                    already_notified.update(other.notified_runners)
+            return runner_ids - already_notified
+
+    def mark_notified(self, job_id: str, runner_ids: frozenset[str], woken: frozenset[str]) -> None:
+        """Mark `woken` on `job_id` after `_tell` succeeds only if the same pending job and `runner_ids` match."""
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if job is None or job.state != "pending" or job.runner_ids != runner_ids:
+                return
+            job.notified_runners = job.notified_runners | (woken & job.runner_ids)
 
     def drop_job(self, job_id: str, *, runner_id: str | None = None) -> PendingJob | None:
         with self._lock:
@@ -188,6 +230,14 @@ class RewriteJobQueue:
             if job is None:
                 return None
             if runner_id is not None and job.claimed_by != runner_id:
+                return None
+            return self._jobs.pop(job_id, None)
+
+    def drop_pending(self, job_id: str) -> PendingJob | None:
+        """Drop `job_id` only while still `pending` so a wake error never removes an already-claimed job."""
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if job is None or job.state != "pending":
                 return None
             return self._jobs.pop(job_id, None)
 
@@ -254,6 +304,18 @@ def _prepare_vault(store: Any, vault: Any) -> None:
         cipher.prepare(store)
 
 
+def _wake_job_runners(store: Any, q: RewriteJobQueue, job_id: str, runner_ids: frozenset[str]) -> None:
+    """Wake `runner_ids` for pending `job_id` via `claude_login._tell`, deduping against notified pending jobs."""
+    from . import claude_login
+
+    to_wake = q.runners_to_wake(job_id, runner_ids)
+    if not to_wake:
+        return
+    with store.transaction(notify=True) as c:
+        claude_login._tell(c, to_wake)
+    q.mark_notified(job_id, runner_ids, to_wake)
+
+
 def enqueue(
     store: Any,
     auth: Any,
@@ -266,8 +328,6 @@ def enqueue(
     taken: str | None,
 ) -> bool:
     """Enqueue a personal Claude subscription rewrite job and wake eligible runners via `claude_login._tell`."""
-    from . import claude_login
-
     q = _queue_for(store, create=True)
     assert q is not None
     job, expired = q.try_add(
@@ -284,12 +344,10 @@ def enqueue(
     if job is None:
         return False
     try:
-        with store.transaction(notify=True) as c:
-            claude_login._tell(c, job.runner_ids)
+        _wake_job_runners(store, q, job.id, job.runner_ids)
     except Exception as exc:  # noqa: BLE001 - never leave an unnotified orphan job on DB error
         LOG.warning("Failed to wake runner for inbox rewrite: %s", type(exc).__name__)
-        q.drop_job(job.id)
-        return False
+        return q.drop_pending(job.id) is None
     return True
 
 
@@ -463,8 +521,18 @@ def claim(store: Any, vault: Any, runner_id: str) -> dict[str, Any]:
                 handled = True
                 continue
             if status == "retarget":
-                q.release_claiming(job.id, runner_id, other_runners)
+                retargeted = q.release_claiming(job.id, runner_id, other_runners)
                 handled = True
+                if retargeted:
+                    try:
+                        _wake_job_runners(store, q, job.id, other_runners)
+                    except Exception as exc:  # noqa: BLE001 - never leave an unnotified retargeted job on DB error
+                        LOG.warning("Failed to wake replacement runner for inbox rewrite: %s", type(exc).__name__)
+                        dropped = q.drop_pending(job.id)
+                        if dropped is not None:
+                            inbox_rewrite.CACHE.cancel(dropped.key)
+                            if dropped.taken:
+                                judge.release_call(store, dropped.taken)
                 continue
             if not q.promote_claimed(job.id, runner_id):
                 handled = True
@@ -485,6 +553,32 @@ def claim(store: Any, vault: Any, runner_id: str) -> dict[str, Any]:
                 _cancel_job(store, q, job)
 
 
+def _runner_authorized_for_complete(c: Any, person: str, runner_id: str) -> bool:
+    """Verify `runner_id` is still owned by `person`, unrevoked, and permitted by any active plan exit pin."""
+    if not runner_id or not isinstance(person, str) or not person.startswith("human:"):
+        return False
+    person_id = person.removeprefix("human:")
+    row = c.execute(
+        "SELECT r.id, "
+        f"(CASE WHEN {plan_exits.PERSONAL_RUNNER} THEN 1 ELSE 0 END) AS is_personal "
+        "FROM runners r "
+        "WHERE r.id=? AND r.owner_id=? AND r.revoked_at IS NULL",
+        (runner_id, person_id),
+    ).fetchone()
+    if row is None:
+        return False
+    if plan_exits.enabled(c):
+        exit_row = c.execute("SELECT runner_id FROM plan_exits WHERE person_id=?", (person_id,)).fetchone()
+        if exit_row is not None:
+            pinned = str(exit_row["runner_id"]) if exit_row["runner_id"] else None
+            if pinned is not None:
+                if pinned != runner_id:
+                    return False
+            elif bool(row["is_personal"]):
+                return False
+    return True
+
+
 def complete(store: Any, runner_id: str, job_id: str, result: str | None) -> dict[str, Any]:
     """Complete a claimed rewrite job bound to `(job_id, runner_id)`. Always returns `{}`."""
     q = _queue_for(store, create=False)
@@ -501,6 +595,10 @@ def complete(store: Any, runner_id: str, job_id: str, result: str | None) -> dic
             inbox_rewrite.CACHE.cancel(job.key)
             settled = True
             return {}
+        if job.cfg.get("pool") != inbox_plans.PLAN_POOL:
+            inbox_rewrite.CACHE.cancel(job.key)
+            settled = True
+            return {}
         valid_models = {m["id"] for m in inbox_plans.model_choices()}
         if job.cfg["model"] not in valid_models:
             inbox_rewrite.CACHE.cancel(job.key)
@@ -509,15 +607,11 @@ def complete(store: Any, runner_id: str, job_id: str, result: str | None) -> dic
         parsed = parse_result_text(result)
         with store.read() as c:
             live_who = inbox_rewrite._live_authorized(c, job.auth, job.who, job.person, job.cfg)
-            if live_who is None:
+            if live_who is None or not _runner_authorized_for_complete(c, job.person, runner_id):
                 fresh = False
             else:
-                live_runners = inbox_plans.eligible_runner_ids(c, job.person, job.cfg["model"])
-                if runner_id not in live_runners:
-                    fresh = False
-                else:
-                    after = inbox_rewrite.read_source(c, job.auth, live_who, job.cand)
-                    fresh = after is not None and after[1] == job.key[4]
+                after = inbox_rewrite.read_source(c, job.auth, live_who, job.cand)
+                fresh = after is not None and after[1] == job.key[4]
         if not fresh:
             inbox_rewrite.CACHE.cancel(job.key)
             settled = True

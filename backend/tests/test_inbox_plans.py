@@ -15,8 +15,8 @@ from backend.tests.helpers.model_subscriptions import OTHER, TOKEN, add, codex_f
 ANA, BEN = "human:ana", "human:ben"
 MODEL = "claude-haiku-5-5"
 SYNTHETIC_API_KEY = "sk-ant-api03-synthetic-test-key-000000000000"
-FULL_CAPS = ["attempt_credentials_v1", "claude_login_v1", "model_subscriptions_v1"]
-TOKEN_ONLY_CAPS = ["attempt_credentials_v1", "model_subscriptions_v1"]
+FULL_CAPS = ["attempt_credentials_v1", "claude_login_v1", "model_subscriptions_v1", inbox_plans.CAPABILITY]
+TOKEN_ONLY_CAPS = ["attempt_credentials_v1", "model_subscriptions_v1", inbox_plans.CAPABILITY]
 
 
 def _enroll_personal(api, operator="ana", label="Mac", platform="linux", caps=FULL_CAPS, installed=True):
@@ -206,7 +206,11 @@ def test_runner_boundaries_owned_preference_cloud_hosted_and_hard_denials(api):
 
     m_ok = _enroll_personal(api, operator="ana", label="Owned Personal")
     m_no_cli = _enroll_personal(api, operator="ana", label="No Claude CLI", installed=False)
-    m_no_cap = _enroll_personal(api, operator="ana", label="No Attempt Cap", caps=["model_subscriptions_v1"])
+    m_no_cap = _enroll_personal(api, label="No Attempt Cap", caps=["model_subscriptions_v1", inbox_plans.CAPABILITY])
+    m_no_sub_cap = _enroll_personal(api, label="No Sub Cap", caps=["attempt_credentials_v1", inbox_plans.CAPABILITY])
+    m_no_rewrite_cap = _enroll_personal(
+        api, label="No Rewrite Cap", caps=["attempt_credentials_v1", "model_subscriptions_v1"]
+    )
     m_offline = _enroll_personal(api, operator="ana", label="Offline")
     m_revoked = _enroll_personal(api, operator="ana", label="Revoked")
     m_cloud_own = _enroll_personal(api, operator="ana", label="Dedicated Cloud")
@@ -274,6 +278,8 @@ def test_runner_boundaries_owned_preference_cloud_hosted_and_hard_denials(api):
         for denied in (
             m_no_cli,
             m_no_cap,
+            m_no_sub_cap,
+            m_no_rewrite_cap,
             m_offline,
             m_revoked,
             m_cloud_own,
@@ -496,3 +502,29 @@ def test_owned_cloud_shared_base_with_plan_exit_routing_on_and_no_personal_exit(
     with store.read() as c:
         assert inbox_plans.eligible_runner_ids(c, BEN, MODEL) == []
         assert inbox_plans.turn_subscription(c, vault, BEN, MODEL, m_shared["runner_id"]) is None
+
+
+def test_rollout_older_runners_without_rewrite_or_subscription_cap_do_not_preempt_upgraded_computer(api, monkeypatch):
+    """Older personal runners lacking `inbox_rewrites_v1` cannot preempt an upgraded computer or bypass via exit pin."""
+    assert inbox_plans.CAPABILITY == "inbox_rewrites_v1"
+    setup(api)
+    company(api)
+    store, vault = api.app.state.store, api.app.state.vault
+    plan_id = add(api, "claude_token", TOKEN, name="Ana Plan", token="ana-test")["id"]
+    old = _enroll_personal(api, label="Old No Rewrite", caps=FULL_CAPS[:-1])
+    upgraded = _enroll_personal(api, label="Upgraded Cloud", caps=FULL_CAPS)
+    with store.transaction() as c:
+        c.execute("UPDATE runners SET accepts_member_bots=0 WHERE id=?", (upgraded["runner_id"],))
+        c.execute("INSERT INTO cloud_machines(bot,runner_id,state) VALUES('ops',?,'running')", (upgraded["runner_id"],))
+        assert inbox_plans.eligible_runner_ids(c, ANA, MODEL) == [upgraded["runner_id"]]
+        assert inbox_plans.turn_subscription(c, vault, ANA, MODEL, old["runner_id"]) is None
+        assert (inbox_plans.turn_subscription(c, vault, ANA, MODEL, upgraded["runner_id"]) or {}).get("id") == plan_id
+
+    monkeypatch.setattr(store.screen_sessions, "healthy", True)
+    monkeypatch.setattr(store.screen_sessions, "model_online", lambda _: True)
+    put(api, "settings/plan-exit-routing", {"enabled": True})
+    put(api, "model-subscriptions/plan-exits/ana", {"runner_id": old["runner_id"]})
+    with store.read() as c:
+        assert inbox_plans.eligible_runner_ids(c, ANA, MODEL) == []
+        assert inbox_plans.turn_subscription(c, vault, ANA, MODEL, old["runner_id"]) is None
+        assert inbox_plans.turn_subscription(c, vault, ANA, MODEL, upgraded["runner_id"]) is None

@@ -21,6 +21,8 @@ from . import (
 from .store import Problem
 
 PLAN_POOL = "claude-plan"
+CAPABILITY = "inbox_rewrites_v1"
+SUBSCRIPTION_CAPABILITY = "model_subscriptions_v1"
 
 _RUNTIME = "claude"
 _KINDS = ("claude_token", "claude_login")
@@ -148,7 +150,7 @@ def _runner_ready(c: Connection, runner: Any) -> bool:
     if runner["is_cloud"] and CM.held(c, runner["id"]):
         return False
     caps: list[str] = H._json(runner["capabilities"], []) or []
-    if agent_subscriptions.CAPABILITY not in caps:
+    if agent_subscriptions.CAPABILITY not in caps or SUBSCRIPTION_CAPABILITY not in caps or CAPABILITY not in caps:
         return False
     ready = read_cache.readiness(c, runner["id"], runner["readiness"])
     claude_ready: Row = (ready.get("runtimes") or {}).get(_RUNTIME) or {}

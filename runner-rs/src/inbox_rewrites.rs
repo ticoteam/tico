@@ -1,28 +1,32 @@
 //! Opt-in Inbox rewrites run on an authorized computer through the official Claude Code CLI.
 //!
 //! When the server's first `runner-claude-logins` poll answer includes `"inbox_rewrites": true`, this runner spawns at
-//! most one background worker (never blocking the relay loop and skipped while stopping) that claims and completes up
-//! to `MAX_JOBS` serial jobs (`runner-inbox-rewrites/claim` -> `runner-inbox-rewrites/complete`). Each job runs in a
-//! fresh ephemeral home, config directory, and empty working directory with strictly its delivered Claude subscription
-//! (`claude_token` or `claude_login`) bound and cleaned up through `model_subscriptions`, with no ambient credentials,
-//! no tools, no MCP servers, no settings, no hooks, no session persistence, and `source` delivered over stdin only.
+//! most one background worker (never blocking the relay loop and skipped while stopping) that drains serial jobs
+//! (`runner-inbox-rewrites/claim` -> `runner-inbox-rewrites/complete`) until the queue is empty, an error occurs, the
+//! runner is stopping, `DRAIN_BUDGET` elapses between claims, or `MAX_JOBS` is reached. A wake arriving while the
+//! worker is busy queues one fresh serial drain without concurrency. Each job runs in a fresh ephemeral home, config
+//! directory, and empty working directory with strictly its delivered Claude subscription (`claude_token` or
+//! `claude_login`) bound and cleaned up through `model_subscriptions`, with no ambient credentials, no tools, no MCP
+//! servers, no settings, no hooks, no session persistence, and `source` delivered over stdin only.
 //!
 //! Never logs tokens, prompts, source content, or CLI output.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::{Arc, OnceLock};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::sync::watch;
 
 use crate::env::Env;
 use crate::model_subscriptions::Delivered;
 use crate::runner::Runner;
 
-const MAX_JOBS: usize = 4;
+const MAX_JOBS: usize = 24;
+const DRAIN_BUDGET: Duration = Duration::from_secs(80);
 const EXEC_TIMEOUT: Duration = Duration::from_secs(25);
 const MAX_RESULT_BYTES: usize = 4096;
 const MAX_STDOUT_BYTES: usize = 256 * 1024;
@@ -52,28 +56,97 @@ const SAFE_ENV_KEYS: &[&str] = &[
 ];
 
 #[derive(Default)]
+struct WorkerState {
+    running: bool,
+    pending_wake: Option<Arc<Runner>>,
+}
+
+struct RunningGuard {
+    state: Arc<Mutex<WorkerState>>,
+    busy_tx: watch::Sender<bool>,
+    armed: bool,
+}
+
+impl RunningGuard {
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for RunningGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            st.running = false;
+            st.pending_wake = None;
+            self.busy_tx.send_replace(false);
+        }
+    }
+}
+
 struct Worker {
-    slot: Arc<tokio::sync::Mutex<()>>,
+    state: Arc<Mutex<WorkerState>>,
+    busy_tx: watch::Sender<bool>,
+}
+
+impl Default for Worker {
+    fn default() -> Self {
+        let (busy_tx, _rx) = watch::channel(false);
+        Self {
+            state: Arc::new(Mutex::new(WorkerState::default())),
+            busy_tx,
+        }
+    }
 }
 
 impl Worker {
     fn busy(&self) -> bool {
-        self.slot.try_lock().is_err()
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).running
     }
 
     fn trigger(&self, runner: &Arc<Runner>) -> bool {
         if runner.stopping() {
             return false;
         }
-        let Ok(permit) = self.slot.clone().try_lock_owned() else {
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if st.running {
+            st.pending_wake = Some(runner.clone());
             return false;
+        }
+        st.running = true;
+        st.pending_wake = None;
+        self.busy_tx.send_replace(true);
+        let mut guard = RunningGuard {
+            state: self.state.clone(),
+            busy_tx: self.busy_tx.clone(),
+            armed: true,
         };
-        let me = runner.clone();
+        drop(st);
+
+        let state = self.state.clone();
+        let busy_tx = self.busy_tx.clone();
+        let mut me = runner.clone();
         tokio::spawn(async move {
-            let _permit = permit;
-            drain(&me).await;
+            loop {
+                drain(&me).await;
+                let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(next) = st.pending_wake.take().filter(|r| !r.stopping()) {
+                    me = next;
+                    continue;
+                }
+                st.running = false;
+                busy_tx.send_replace(false);
+                guard.disarm();
+                break;
+            }
         });
         true
+    }
+
+    #[cfg(test)]
+    async fn wait_idle(&self) {
+        let mut rx = self.busy_tx.subscribe();
+        let _ = rx.wait_for(|busy| !*busy).await;
     }
 }
 
@@ -87,20 +160,30 @@ pub fn busy() -> bool {
     worker().busy()
 }
 
-/// Start a bounded single-concurrent drain if idle and not stopping; returns whether one started.
+/// Start a bounded single-concurrent drain if idle and not stopping, or queue one fresh pass if busy; returns whether a new worker started.
 pub fn trigger(runner: &Arc<Runner>) -> bool {
     worker().trigger(runner)
 }
 
 async fn drain(runner: &Runner) {
     let base_env = crate::env::process_environment();
-    drain_with(runner, &base_env, EXEC_TIMEOUT).await;
+    drain_with(runner, &base_env, EXEC_TIMEOUT, DRAIN_BUDGET, MAX_JOBS).await;
 }
 
-async fn drain_with(runner: &Runner, base_env: &Env, timeout: Duration) {
+async fn drain_with(
+    runner: &Runner,
+    base_env: &Env,
+    timeout: Duration,
+    budget: Duration,
+    max_jobs: usize,
+) {
     let state_dir = runner.config.state_dir();
-    for _ in 0..MAX_JOBS {
+    let started = Instant::now();
+    for claimed in 0..max_jobs {
         if runner.stopping() {
+            break;
+        }
+        if claimed > 0 && started.elapsed() >= budget {
             break;
         }
         let answer = match runner
@@ -568,8 +651,8 @@ mod tests {
     use std::io::{Read, Write};
     use std::net::TcpListener;
     use std::os::unix::fs::PermissionsExt;
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::{mpsc, Mutex};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::mpsc;
 
     struct MockServer {
         port: u16,
@@ -702,62 +785,73 @@ mod tests {
         listener.set_nonblocking(true).unwrap();
         let stop = Arc::new(AtomicBool::new(false));
         let stop_flag = stop.clone();
+        let handler = Arc::new(handler);
         let handle = std::thread::spawn(move || {
+            let mut conns = Vec::new();
             while !stop_flag.load(Ordering::Relaxed) {
                 match listener.accept() {
                     Ok((mut sock, _)) => {
-                        let _ = sock.set_nonblocking(false);
-                        let _ = sock.set_read_timeout(Some(Duration::from_secs(2)));
-                        let mut buf = Vec::new();
-                        let mut chunk = [0u8; 4096];
-                        let mut header_end = None;
-                        let mut content_len = 0usize;
-                        while let Ok(n) = sock.read(&mut chunk) {
-                            if n == 0 {
-                                break;
-                            }
-                            buf.extend_from_slice(&chunk[..n]);
-                            if header_end.is_none() {
-                                if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-                                    header_end = Some(pos + 4);
-                                    let head = String::from_utf8_lossy(&buf[..pos]);
-                                    for line in head.lines() {
-                                        if let Some((k, v)) = line.split_once(':') {
-                                            if k.eq_ignore_ascii_case("content-length") {
-                                                content_len = v.trim().parse().unwrap_or(0);
+                        let handler = handler.clone();
+                        conns.push(std::thread::spawn(move || {
+                            let _ = sock.set_nonblocking(false);
+                            let _ = sock.set_read_timeout(Some(Duration::from_secs(2)));
+                            let mut buf = Vec::new();
+                            let mut chunk = [0u8; 4096];
+                            let mut header_end = None;
+                            let mut content_len = 0usize;
+                            while let Ok(n) = sock.read(&mut chunk) {
+                                if n == 0 {
+                                    break;
+                                }
+                                buf.extend_from_slice(&chunk[..n]);
+                                if header_end.is_none() {
+                                    if let Some(pos) =
+                                        buf.windows(4).position(|w| w == b"\r\n\r\n")
+                                    {
+                                        header_end = Some(pos + 4);
+                                        let head = String::from_utf8_lossy(&buf[..pos]);
+                                        for line in head.lines() {
+                                            if let Some((k, v)) = line.split_once(':') {
+                                                if k.eq_ignore_ascii_case("content-length") {
+                                                    content_len = v.trim().parse().unwrap_or(0);
+                                                }
                                             }
                                         }
                                     }
                                 }
-                            }
-                            if let Some(end) = header_end {
-                                if buf.len() >= end + content_len {
-                                    break;
+                                if let Some(end) = header_end {
+                                    if buf.len() >= end + content_len {
+                                        break;
+                                    }
                                 }
                             }
-                        }
-                        let Some(end) = header_end else { continue };
-                        let head = String::from_utf8_lossy(&buf[..end]);
-                        let path = head
-                            .lines()
-                            .next()
-                            .and_then(|l| l.split_whitespace().nth(1))
-                            .unwrap_or("");
-                        let body: Value = serde_json::from_slice(&buf[end..end + content_len])
-                            .unwrap_or(json!({}));
-                        let (status, resp) = handler(path, body);
-                        let text = resp.to_string();
-                        let reply = format!(
-                            "HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
-                            text.len()
-                        );
-                        let _ = sock.write_all(reply.as_bytes());
+                            let Some(end) = header_end else { return };
+                            let head = String::from_utf8_lossy(&buf[..end]);
+                            let path = head
+                                .lines()
+                                .next()
+                                .and_then(|l| l.split_whitespace().nth(1))
+                                .unwrap_or("");
+                            let body: Value =
+                                serde_json::from_slice(&buf[end..end + content_len])
+                                    .unwrap_or(json!({}));
+                            let (status, resp) = handler(path, body);
+                            let text = resp.to_string();
+                            let reply = format!(
+                                "HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
+                                text.len()
+                            );
+                            let _ = sock.write_all(reply.as_bytes());
+                        }));
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                         std::thread::sleep(Duration::from_millis(5));
                     }
                     Err(_) => break,
                 }
+            }
+            for conn in conns {
+                let _ = conn.join();
             }
         });
         MockServer {
@@ -1112,24 +1206,23 @@ print(json.dumps({{
     }
 
     #[tokio::test]
-    async fn drain_protocol_caps_at_four_serial_and_completes_errors_with_null() {
+    async fn drain_protocol_drains_at_least_six_and_enforces_hard_cap_and_budget() {
+        assert!(MAX_JOBS >= 20, "hard cap must cover server per-person max");
+        assert_eq!(DRAIN_BUDGET, Duration::from_secs(80));
+
         let dir = temp_dir("protocol");
         let bin = dir.join("bin");
         write_fake_claude(
             &bin,
-            r#"#!/usr/bin/env python3
-import json, sys
-src = json.loads(sys.stdin.read())
-print(json.dumps({
-    "type": "result",
-    "subtype": "success",
-    "is_error": False,
-    "result": json.dumps({"rewritten": src["n"]}),
-}))
+            r#"#!/bin/sh
+src=$(cat)
+n=$(printf '%s' "$src" | tr -dc '0-9')
+printf '{"type":"result","subtype":"success","is_error":false,"result":"{\\"rewritten\\": %s}"}\n' "$n"
 "#,
         );
         let env = env_with_path_and_ambient(&bin);
 
+        let total_offered = MAX_JOBS + 3;
         let claimed = Arc::new(Mutex::new(0usize));
         let completed = Arc::new(Mutex::new(Vec::<Value>::new()));
         let claimed_h = claimed.clone();
@@ -1140,9 +1233,9 @@ print(json.dumps({
                 let mut n = claimed_h.lock().unwrap();
                 *n += 1;
                 let idx = *n;
-                // Offer 6 jobs total: job 2 has an invalid subscription (must complete with null);
-                // runner must stop after 4 claims.
-                if idx <= 6 {
+                // Offer MAX_JOBS + 3 jobs: job 2 has an invalid subscription (must complete with null);
+                // runner must drain >= 6 successes and stop at the MAX_JOBS hard cap.
+                if idx <= total_offered {
                     let sub = if idx == 2 {
                         json!({"id": "bad", "runtime": "claude", "kind": "anthropic_key", "billing": "api", "env": "ANTHROPIC_API_KEY", "value": "synthetic"})
                     } else {
@@ -1172,74 +1265,247 @@ print(json.dumps({
         });
 
         let runner = make_runner(&dir, server.port);
-        drain_with(&runner, &env, Duration::from_secs(5)).await;
+        drain_with(
+            &runner,
+            &env,
+            Duration::from_secs(5),
+            DRAIN_BUDGET,
+            MAX_JOBS,
+        )
+        .await;
         drop(server);
 
-        assert_eq!(*claimed.lock().unwrap(), 4);
+        assert_eq!(*claimed.lock().unwrap(), MAX_JOBS);
         let done = completed.lock().unwrap().clone();
-        assert_eq!(done.len(), 4);
-        assert_eq!(
-            done[0],
-            json!({"id": "job-1", "result": "{\"rewritten\": 1}"})
+        assert_eq!(done.len(), MAX_JOBS);
+        let mut successes = 0usize;
+        for (i, entry) in done.iter().enumerate() {
+            let idx = i + 1;
+            if idx == 2 {
+                assert_eq!(*entry, json!({"id": "job-2", "result": null}));
+            } else {
+                assert_eq!(
+                    *entry,
+                    json!({"id": format!("job-{idx}"), "result": format!("{{\"rewritten\": {idx}}}")})
+                );
+                successes += 1;
+            }
+        }
+        assert!(
+            successes >= 6,
+            "expected >=6 successful claims per wake, got {successes}"
         );
-        assert_eq!(done[1], json!({"id": "job-2", "result": null}));
-        assert_eq!(
-            done[2],
-            json!({"id": "job-3", "result": "{\"rewritten\": 3}"})
+
+        // Time budget stops between claims without aborting an in-flight job.
+        write_fake_claude(
+            &bin,
+            r#"#!/bin/sh
+src=$(cat)
+sleep 0.05
+n=$(printf '%s' "$src" | tr -dc '0-9')
+printf '{"type":"result","subtype":"success","is_error":false,"result":"{\\"rewritten\\": %s}"}\n' "$n"
+"#,
         );
+        let budget_claimed = Arc::new(Mutex::new(0usize));
+        let budget_completed = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let bc_h = budget_claimed.clone();
+        let bd_h = budget_completed.clone();
+        let budget_server = start_mock_server(move |path, body| match path {
+            "/api/v2/runner-inbox-rewrites/claim" => {
+                let mut n = bc_h.lock().unwrap();
+                *n += 1;
+                let idx = *n;
+                (
+                    200,
+                    json!({
+                        "job": {
+                            "id": format!("bjob-{idx}"),
+                            "model": "claude-haiku-5-5",
+                            "system": "Rewrite.",
+                            "source": json!({"n": idx}).to_string(),
+                            "subscription": token_sub(&format!("bsub-{idx}"), &format!("synthetic-btok-{idx}")),
+                        }
+                    }),
+                )
+            }
+            "/api/v2/runner-inbox-rewrites/complete" => {
+                bd_h.lock().unwrap().push(body);
+                (200, json!({}))
+            }
+            _ => (404, json!({})),
+        });
+        let budget_runner = make_runner(&dir.join("budget"), budget_server.port);
+        drain_with(
+            &budget_runner,
+            &env,
+            Duration::from_secs(5),
+            Duration::from_millis(25),
+            MAX_JOBS,
+        )
+        .await;
+        drop(budget_server);
+
+        assert_eq!(*budget_claimed.lock().unwrap(), 1);
         assert_eq!(
-            done[3],
-            json!({"id": "job-4", "result": "{\"rewritten\": 4}"})
+            *budget_completed.lock().unwrap(),
+            vec![json!({"id": "bjob-1", "result": "{\"rewritten\": 1}"})]
         );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
-    async fn single_concurrent_worker_skips_when_busy_or_stopping() {
+    async fn wake_while_busy_finishing_triggers_fresh_serial_drain_without_concurrency() {
         let dir = temp_dir("gate");
-        let claims = Arc::new(Mutex::new(0usize));
-        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
-        let (release_tx, release_rx) = mpsc::channel();
-        let entered_tx = Mutex::new(Some(entered_tx));
-        let release_rx = Mutex::new(release_rx);
+        let claims = Arc::new(AtomicUsize::new(0));
+        let in_flight = Arc::new(AtomicUsize::new(0));
+        let max_in_flight = Arc::new(AtomicUsize::new(0));
+        let (claim1_entered_tx, claim1_entered_rx) = tokio::sync::oneshot::channel();
+        let (claim1_release_tx, claim1_release_rx) = mpsc::channel();
+        let (complete_entered_tx, complete_entered_rx) = tokio::sync::oneshot::channel();
+        let (complete_release_tx, complete_release_rx) = mpsc::channel();
+        let (claim5_entered_tx, claim5_entered_rx) = tokio::sync::oneshot::channel();
+        let (claim5_release_tx, claim5_release_rx) = mpsc::channel();
+
+        let claim1_entered_tx = Mutex::new(Some(claim1_entered_tx));
+        let claim1_release_rx = Mutex::new(claim1_release_rx);
+        let complete_entered_tx = Mutex::new(Some(complete_entered_tx));
+        let complete_release_rx = Mutex::new(complete_release_rx);
+        let claim5_entered_tx = Mutex::new(Some(claim5_entered_tx));
+        let claim5_release_rx = Mutex::new(claim5_release_rx);
+
         let claims_h = claims.clone();
-        let server = start_mock_server(move |path, _| match path {
-            "/api/v2/runner-inbox-rewrites/claim" => {
-                *claims_h.lock().unwrap() += 1;
-                if let Some(tx) = entered_tx.lock().unwrap().take() {
-                    let _ = tx.send(());
+        let in_flight_h = in_flight.clone();
+        let max_in_flight_h = max_in_flight.clone();
+        let server = start_mock_server(move |path, _| {
+            let now = in_flight_h.fetch_add(1, Ordering::SeqCst) + 1;
+            max_in_flight_h.fetch_max(now, Ordering::SeqCst);
+            let reply = match path {
+                "/api/v2/runner-inbox-rewrites/claim" => {
+                    let n = claims_h.fetch_add(1, Ordering::SeqCst) + 1;
+                    match n {
+                        1 => {
+                            if let Some(tx) = claim1_entered_tx.lock().unwrap().take() {
+                                let _ = tx.send(());
+                            }
+                            let _ = claim1_release_rx
+                                .lock()
+                                .unwrap()
+                                .recv_timeout(Duration::from_secs(5));
+                            (200, json!({}))
+                        }
+                        // Claim 2 is the fresh drain queued while Claim 1 was busy finishing.
+                        2 => (200, json!({})),
+                        // Claim 3 returns a job that fails validation and posts `complete`.
+                        3 => (
+                            200,
+                            json!({
+                                "job": {
+                                    "id": "job-finish-wake",
+                                    "model": "claude-haiku-5-5",
+                                    "system": "Rewrite.",
+                                    "source": "{}",
+                                    "subscription": {
+                                        "id": "bad",
+                                        "runtime": "claude",
+                                        "kind": "anthropic_key",
+                                        "billing": "api",
+                                        "env": "ANTHROPIC_API_KEY",
+                                        "value": "synthetic",
+                                    },
+                                }
+                            }),
+                        ),
+                        // Claim 4 is the fresh drain queued while `complete` was finishing.
+                        4 => (200, json!({})),
+                        // Claim 5 checks that stopping suppresses a queued pending wake.
+                        5 => {
+                            if let Some(tx) = claim5_entered_tx.lock().unwrap().take() {
+                                let _ = tx.send(());
+                            }
+                            let _ = claim5_release_rx
+                                .lock()
+                                .unwrap()
+                                .recv_timeout(Duration::from_secs(5));
+                            (200, json!({}))
+                        }
+                        _ => (200, json!({})),
+                    }
                 }
-                let _ = release_rx
-                    .lock()
-                    .unwrap()
-                    .recv_timeout(Duration::from_secs(5));
-                (200, json!({}))
-            }
-            _ => (404, json!({})),
+                "/api/v2/runner-inbox-rewrites/complete" => {
+                    if let Some(tx) = complete_entered_tx.lock().unwrap().take() {
+                        let _ = tx.send(());
+                    }
+                    let _ = complete_release_rx
+                        .lock()
+                        .unwrap()
+                        .recv_timeout(Duration::from_secs(5));
+                    // Return error so the current drain exits immediately; only a queued wake starts Claim 4.
+                    (500, json!({}))
+                }
+                _ => (404, json!({})),
+            };
+            in_flight_h.fetch_sub(1, Ordering::SeqCst);
+            reply
         });
         let runner = make_runner(&dir, server.port);
         let w = Worker::default();
 
-        // First trigger acquires slot; while held on the claim barrier, second trigger skips.
+        // 1. Wake(s) while Claim 1 is held coalesce into one fresh serial drain (Claim 2) with no concurrency.
         assert!(w.trigger(&runner));
-        tokio::time::timeout(Duration::from_secs(5), entered_rx)
+        tokio::time::timeout(Duration::from_secs(5), claim1_entered_rx)
             .await
             .unwrap()
             .unwrap();
         assert!(w.busy());
         assert!(!w.trigger(&runner));
-
-        release_tx.send(()).unwrap();
-        let _idle = w.slot.lock().await;
-        drop(_idle);
-        assert!(!w.busy());
-        assert_eq!(*claims.lock().unwrap(), 1);
-
-        // Stopping runner skips immediately without claiming.
-        runner.stop.store(true, Ordering::SeqCst);
         assert!(!w.trigger(&runner));
-        assert_eq!(*claims.lock().unwrap(), 1);
+        assert_eq!(claims.load(Ordering::SeqCst), 1);
+        assert_eq!(max_in_flight.load(Ordering::SeqCst), 1);
+
+        claim1_release_tx.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(5), w.wait_idle())
+            .await
+            .unwrap();
+        assert!(!w.busy());
+        assert_eq!(claims.load(Ordering::SeqCst), 2);
+        assert_eq!(max_in_flight.load(Ordering::SeqCst), 1);
+
+        // 2. Wake while worker is busy finishing `complete` causes fresh drain (Claim 4) without concurrency.
+        assert!(w.trigger(&runner));
+        tokio::time::timeout(Duration::from_secs(5), complete_entered_rx)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(w.busy());
+        assert!(!w.trigger(&runner));
+        assert_eq!(claims.load(Ordering::SeqCst), 3);
+
+        complete_release_tx.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(5), w.wait_idle())
+            .await
+            .unwrap();
+        assert!(!w.busy());
+        assert_eq!(claims.load(Ordering::SeqCst), 4);
+        assert_eq!(max_in_flight.load(Ordering::SeqCst), 1);
+
+        // 3. Stopping suppresses both a queued pending wake and subsequent triggers.
+        assert!(w.trigger(&runner));
+        tokio::time::timeout(Duration::from_secs(5), claim5_entered_rx)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!w.trigger(&runner));
+        runner.stop.store(true, Ordering::SeqCst);
+        claim5_release_tx.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(5), w.wait_idle())
+            .await
+            .unwrap();
+        assert!(!w.busy());
+        assert_eq!(claims.load(Ordering::SeqCst), 5);
+        assert!(!w.trigger(&runner));
+        assert_eq!(claims.load(Ordering::SeqCst), 5);
+        assert_eq!(max_in_flight.load(Ordering::SeqCst), 1);
 
         drop(server);
         let _ = std::fs::remove_dir_all(&dir);
@@ -1295,8 +1561,9 @@ print(json.dumps({
             .unwrap();
         assert!(busy());
         release_tx.send(()).unwrap();
-        let _idle = worker().slot.lock().await;
-        drop(_idle);
+        tokio::time::timeout(Duration::from_secs(5), worker().wait_idle())
+            .await
+            .unwrap();
         assert_eq!(*claims.lock().unwrap(), 1);
 
         drop(server);
