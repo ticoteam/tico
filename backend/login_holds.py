@@ -86,11 +86,15 @@ _LIMITED_RE = re.compile(r"\b(?:QUOTA_EXHAUSTED|RESOURCE_EXHAUSTED)\b|\b(?:Error
 # quotaResetTimeStamp:2026-11-09T01:05:00Z] reason:QUOTA_EXHAUSTED". The timestamp wins; a delay (a Go duration such as
 # 1h2m3.5s) counts from the hit. Both are bounded, so a long or odd notice costs nothing and falls back to the backoff.
 # With no quota delay, a plain rate limit's google.rpc.RetryInfo (retryDelay:30s), then Antigravity 1.5's message
-# ("... Resets in 4m42s."), as T3 Code's AntigravityTurnOutcome reads them.
-_QUOTA_STAMP_RE = re.compile(r"\bquotaResetTimeStamp:(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z)")
+# ("... Resets in 4m42s."), as T3 Code's AntigravityTurnOutcome reads them. Antigravity 1.5 may send the same details
+# as the HTTP JSON body instead ("quotaResetDelay": "3600s"), pretty-printed or compact: both forms are read.
+_FIELD = r'"?\s{0,8}:\s{0,8}"?'
+_QUOTA_STAMP_RE = re.compile(
+    rf"\bquotaResetTimeStamp{_FIELD}(\d{{4}}-\d{{2}}-\d{{2}}T\d{{2}}:\d{{2}}:\d{{2}}(?:\.\d{{1,9}})?Z)"
+)
 _GO_DURATION = r"((?:\d{1,9}(?:\.\d{1,9})?(?:ns|us|µs|ms|h|m|s)){1,6})(?!\w|\.\d)"
-_QUOTA_DELAY_RE = re.compile(rf"\bquotaResetDelay:{_GO_DURATION}")
-_RETRY_DELAY_RES = tuple(re.compile(rf"\b{words}{_GO_DURATION}") for words in ("retryDelay:", "Resets in "))
+_QUOTA_DELAY_RE = re.compile(rf"\bquotaResetDelay{_FIELD}{_GO_DURATION}")
+_RETRY_DELAY_RES = tuple(re.compile(rf"\b{words}{_GO_DURATION}") for words in (f"retryDelay{_FIELD}", "Resets in "))
 _GO_PART_RE = re.compile(r"(\d{1,9}(?:\.\d{1,9})?)(ns|us|µs|ms|h|m|s)")
 _GO_SECONDS = {"ns": 1e-9, "us": 1e-6, "µs": 1e-6, "ms": 1e-3, "s": 1, "m": 60, "h": 3600}
 
