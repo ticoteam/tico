@@ -1,0 +1,43 @@
+# The iOS app (ios/) on a pull request that touches it: TicoCore's tests, then an unsigned simulator build of the app,
+# so a Swift change is compiled and tested before it merges (ios-testflight.yml only runs once it is on main).
+name: iOS
+
+on:
+  pull_request:
+    paths:
+      - 'ios/**'
+      - '.github/workflows/ios.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ios:
+    if: github.event.pull_request.draft != true
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Select newest installed Xcode
+        run: |
+          newest="$(find /Applications -maxdepth 1 -name 'Xcode*.app' 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [ -n "$newest" ]; then
+            sudo xcode-select -s "$newest/Contents/Developer"
+          fi
+          xcodebuild -version
+
+      - name: TicoCore tests
+        run: swift test --package-path ios/TicoCore
+
+      - name: Build the app for the simulator, unsigned
+        run: |
+          xcodebuild -project ios/Tico.xcodeproj -scheme Tico -configuration Debug \
+            -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO -quiet build

@@ -22,6 +22,8 @@ final class PortalSignIn: NSObject, ASWebAuthenticationPresentationContextProvid
     @ObservationIgnored private var pickerSheet: ASWebAuthenticationSession?
     @ObservationIgnored private var pickerToken = 0
     @ObservationIgnored private var timer: Task<Void, Never>?
+    /// The sheet waiting for the system sign-in sheet to leave; a newer one replaces it.
+    @ObservationIgnored private var pendingSheet: (next: AppSheet, task: Task<Void, Never>)?
     /// Sign-outs under way, each in its company's own website data store, tagged with its company ID.
     @ObservationIgnored private var revokers: [ObjectIdentifier: (companyId: String, revoker: SessionRevoker)] = [:]
     /// Cloud companies picked but not yet signed in, tagged with the Cloud picker generation they came from. If the
@@ -65,9 +67,18 @@ final class PortalSignIn: NSObject, ASWebAuthenticationPresentationContextProvid
     /// company was added.
     func addPicks(_ picks: Picks, dismissSheet: @MainActor () -> Void = {}) async -> Bool {
         let app = AppModel.shared
+        // Every server at once (each ask times out after 8 s, HealthProbe), kept in the order they were picked.
+        let results = await withTaskGroup(of: (Int, Company?).self) { group in
+            for (index, server) in picks.servers.enumerated() {
+                group.addTask { @MainActor in (index, await app.addServer(server, show: false)) }
+            }
+            var found: [Int: Company] = [:]
+            for await (index, company) in group { found[index] = company }
+            return found
+        }
         var added: [Company] = []
-        for server in picks.servers {
-            if let company = await app.addServer(server, show: false) { added.append(company) }
+        for index in picks.servers.indices {
+            if let company = results[index], !added.contains(where: { $0.id == company.id }) { added.append(company) }
         }
         guard let first = added.first else { return false }
         pickerGeneration += 1
@@ -114,6 +125,10 @@ final class PortalSignIn: NSObject, ASWebAuthenticationPresentationContextProvid
     /// Cancels any in-flight sign-in, pending lazy sign-in, or active revoker for a company being removed.
     func cancelCompany(_ companyId: String) {
         lazy.removeValue(forKey: companyId)
+        if case let .signInError(id, _, _)? = pendingSheet?.next, id == companyId {
+            pendingSheet?.task.cancel()
+            pendingSheet = nil
+        }
         if flow.companyId == companyId {
             timer?.cancel()
             run(flow.handle(.cancelCompany(companyId)))
@@ -208,14 +223,22 @@ final class PortalSignIn: NSObject, ASWebAuthenticationPresentationContextProvid
 
     /// Waits for ASWebAuthenticationSession's Safari modal to finish dismissing before presenting a SwiftUI sheet,
     /// so UIKit never drops `.signInError` or `.cloudPicks` while a presentation is still winding down.
+    /// Only the newest waits, and it never covers a sheet the person opened meanwhile.
     private func presentSheetAfterAuth(_ next: AppSheet) {
-        Task { @MainActor [weak self] in
+        pendingSheet?.task.cancel()
+        let task = Task { @MainActor [weak self] in
             guard let self else { return }
             await self.waitForDismissalIfNeeded()
             // Give UIKit one extra beat after SFAuthenticationViewController leaves the hierarchy.
             try? await Task.sleep(for: .milliseconds(100))
-            AppModel.shared.sheet = next
+            guard !Task.isCancelled else { return }
+            self.pendingSheet = nil
+            let app = AppModel.shared
+            guard app.sheet == nil else { return }
+            if case let .signInError(companyId, _, _) = next, app.store.company(companyId) == nil { return }
+            app.sheet = next
         }
+        pendingSheet = (next, task)
     }
 
     /// Waits briefly if a SwiftUI sheet or system Safari auth sheet is mid-dismissal so neither ASWebAuthenticationSession

@@ -26,8 +26,8 @@ struct TicoApp: App {
                 if wasBackground {
                     wasBackground = false
                     app.foreground()
-                } else if let active = app.pool.session(app.pool.activeId), active.needsReloadOnForeground {
-                    active.reload()
+                } else {
+                    app.reactivated()
                 }
             }
         }

@@ -126,6 +126,14 @@ final class AppModel {
         askServers(force: false)
     }
 
+    /// Active again without having been in the background (Control Center, a system alert): a page that needs it
+    /// loads again, and call state held back while the app was inactive reaches the page, with level metering resumed.
+    func reactivated() {
+        guard launched else { return }
+        if let active = pool.session(pool.activeId), active.needsReloadOnForeground { active.reload() }
+        calls.appVisibilityChanged()
+    }
+
     private func askServers(force: Bool) {
         guard healthGate.allow(at: Date().timeIntervalSince1970, force: force) else { return }
         Task { await refreshCapabilities() }
@@ -156,8 +164,7 @@ final class AppModel {
 
     /// The page was made for other capabilities than its server's now.
     private func pageOutdated(_ session: CompanySession) -> Bool {
-        let now = probe.caps(session.companyId)
-        return session.capabilities.nativeBridge != now.nativeBridge || session.capabilities.nativeSignIn != now.nativeSignIn
+        !session.capabilities.samePage(as: probe.caps(session.companyId))
     }
 
     private func rebuildIfIdle(_ companyId: String) {

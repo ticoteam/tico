@@ -547,8 +547,11 @@ final class WebViewPool {
     func show(_ company: Company, url: String?, store: WKWebsiteDataStore, capabilities: ServerCapabilities, callCompany: String?) {
         if activeId != company.id { self.session(activeId)?.stopCapture() }
         let session: CompanySession
-        // A page whose bridge was revoked is never shown again, even when its server now offers that bridge back.
-        if let existing = sessions[company.id], existing.capabilities == capabilities, !existing.bridgeRevoked {
+        // A page whose bridge was revoked is never shown again, even when its server now offers that bridge back;
+        // but the page holding the call is kept until the call is released (AppModel.callReleased makes it again).
+        if let existing = sessions[company.id],
+           company.id == callCompany || (existing.capabilities.samePage(as: capabilities) && !existing.bridgeRevoked)
+        {
             session = existing
         } else {
             sessions[company.id]?.unload()
