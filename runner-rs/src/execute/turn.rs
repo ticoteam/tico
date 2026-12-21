@@ -1276,6 +1276,8 @@ impl Runner {
         let mut start_refused = false;
         // Whether the last fallback's turn failed: its agy is never kept (below).
         let mut hop_failed = false;
+        // A fallback Codex's managed requirements refused to start, in plain words (hosts::failure::codex_requirement).
+        let mut hop_refused: Option<String> = None;
         while let (Some(hop), true, Some(base)) = (pending.take(), prepared, base_env.clone()) {
             tried.push(crate::fallback::slot(&hop.runtime, &hop.model));
             uses.push(hop.runtime.clone());
@@ -1286,7 +1288,9 @@ impl Runner {
                 self.stop_host(h, &aid).await;
             }
             fallback = Some(hop.harness.clone());
-            drove = Drove::interrupted();
+            // What the turn came to before this hop: it stands again when the hop never started (below).
+            let before_hop = std::mem::replace(&mut drove, Drove::interrupted());
+            hop_refused = None;
             let primary = Some(text_of(&config["harness"]))
                 .filter(|h| !h.is_empty())
                 .unwrap_or_else(|| runtime.clone());
@@ -1628,6 +1632,13 @@ impl Runner {
                         &mut auth_rejected,
                         &mut subscription_unavailable,
                     );
+                } else if let Some((_, why)) = crate::hosts::failure::codex_requirement(&e.text) {
+                    let _ = self.state.append(&aid, "error", &json!({"error": why}));
+                    self.diagnose(
+                        &aid,
+                        &format!("The fallback {} did not start: {why}", hop.harness),
+                    );
+                    hop_refused = Some(why);
                 } else {
                     self.diagnose(
                         &aid,
@@ -1668,13 +1679,24 @@ impl Runner {
                 );
                 pending = crate::gateway_relay::admit(next, vault.relay.is_some());
             }
+            if hop_refused.is_some() && held.is_none() && pending.is_none() {
+                // The fallback never started, so the turn is what it was before the hop: the primary's limit decides
+                // when it runs again, and the refusal is told in the run's errors above.
+                drove = before_hop;
+                fallback = None;
+            }
         }
-        if let (Some(_), false, Some(f)) = (&held, acked, fallback.clone()) {
+        // A fallback its managed requirements refused ran nothing, whether or not its thread had come up.
+        if let (Some(_), false, Some(f)) = (&held, acked && hop_refused.is_none(), fallback.clone())
+        {
             // Sent away from a held login, its fallback failed before it acknowledged the turn: nothing ran. It ends
             // like a turn with no fallback ready, so the server settles it unstarted and the bot waits out the hold
             // instead of the job being leased to the same fallback again and again.
             // A start the server refused for good stays interrupted, so the server settles it as skipped.
-            let why = format!("{runtime} login held (usage limit); its fallback {f} did not start on this computer");
+            let why = match &hop_refused {
+                Some(refused) => format!("{runtime} login held (usage limit); its fallback {f} did not start: {refused}"),
+                None => format!("{runtime} login held (usage limit); its fallback {f} did not start on this computer"),
+            };
             let (ended, error) = std::mem::replace(&mut drove, Drove::interrupted())
                 .unacked_fallback(start_refused, why);
             drove = ended;
