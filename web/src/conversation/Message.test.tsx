@@ -9,7 +9,7 @@ import { toast } from '@/kit/Toast';
 import type * as Live from '@/live';
 import type * as ToastModule from '@/kit/Toast';
 import { Conversation } from './Conversation';
-import { connectsGoogle } from './Message';
+import { connectsGoogle, FOLD_LINES, Message } from './Message';
 import { timelineKey } from './queries';
 import type { ChatMessage, Variant } from './types';
 
@@ -800,5 +800,51 @@ describe('Withdraw @ on a message of yours', () => {
     serve();
     show([msg(1, ANA, 'Is the deploy done @me?', { withdrawn_at: at(3) })]);
     expect(await within(await rowOf(/Is the deploy done/)).findByText('Withdrawn')).toBeTruthy();
+  });
+});
+
+describe('Message fold height', () => {
+  const LONG_BODY = Array.from({ length: 30 }, (_, i) => `Line ${i + 1} of a long message`).join('\n');
+  const savedScrollHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollHeight');
+  let measuredHeight = 0;
+  let roCb: ResizeObserverCallback | null = null;
+
+  beforeEach(() => {
+    measuredHeight = 0;
+    roCb = null;
+    Object.defineProperty(HTMLElement.prototype, 'scrollHeight', {
+      configurable: true,
+      get() { return this.classList?.contains('msg-body') ? measuredHeight : 0; },
+    });
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(cb: ResizeObserverCallback) { roCb = cb; }
+      observe() {}
+      disconnect() {}
+    });
+  });
+
+  afterEach(() => {
+    if (savedScrollHeight) Object.defineProperty(HTMLElement.prototype, 'scrollHeight', savedScrollHeight);
+    else delete (HTMLElement.prototype as { scrollHeight?: unknown }).scrollHeight;
+    vi.unstubAllGlobals();
+  });
+
+  it('folds at FOLD_LINES by default and respects --msg-fold-lines on initial render and remeasure', () => {
+    queryClient.setQueryData(['me'], { id: ME, email: '', role: 'person', slug: null });
+    const draw = (style: Record<string, string>) =>
+      render(<QueryClientProvider client={queryClient}><article style={style}><Message m={msg(1, 'bot:qa', LONG_BODY)} variant="side" me={ME} /></article></QueryClientProvider>);
+
+    measuredHeight = (FOLD_LINES + 5) * 20;
+    const def = draw({ lineHeight: '20px' });
+    expect(def.container.querySelector('.msg-body.is-folded')).toBeTruthy();
+    def.unmount();
+
+    measuredHeight = 80 * 20;
+    const { container } = draw({ lineHeight: '20px', '--msg-fold-lines': '120' });
+    expect(container.querySelector('.msg-body.is-folded')).toBeNull();
+    measuredHeight = 121 * 20;
+    act(() => roCb?.([], {} as ResizeObserver));
+    expect(container.querySelector('.msg-body.is-folded')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Read all ›' })).toBeTruthy();
   });
 });

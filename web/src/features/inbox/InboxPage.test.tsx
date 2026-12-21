@@ -2,6 +2,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { createMemoryHistory, createRootRoute, createRouter, RouterProvider } from '@tanstack/react-router';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { timelineKey } from '@/conversation';
 import { queryClient } from '@/data';
 import { AskCard, AskSlot } from '@/features/task/exports';
 import { InboxPage } from './InboxPage';
@@ -549,6 +550,8 @@ describe('the Inbox page', () => {
     expect(screen.getByTestId('card').textContent).toBe('Thread 3');
 
     // Held E (repeat: true) only triages one card; Z undoes it and brings it right back.
+    for (const id of ['t1', 't2', 't3'])
+      queryClient.setQueryData(timelineKey(id), { pages: [{ messages: [{ id: `m-${id}`, seq: 1, conversation_id: id }] }], pageParams: [null] });
     fireEvent.keyDown(window, { key: 'e' });
     fireEvent.keyDown(window, { key: 'e', repeat: true });
     expect(screen.getByTestId('card').textContent).toBe('Thread 1');

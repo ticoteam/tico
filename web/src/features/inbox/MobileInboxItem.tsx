@@ -80,9 +80,16 @@ const mateHref = (id: string | null | undefined) => {
 
 /** Resolve requester display identity for the mobile header row (Avatar + name left, date right). */
 function useRequester(item: InboxItem, overrideActor?: string | null) {
+  const me = useQuery(meQuery).data?.id;
   const actorId = item.lane === 'mail' ? null : (overrideActor ?? item.sender ?? null);
   const system = item.lane !== 'mail' && isTico(actorId);
   const actor = useActorIdentity(item.lane === 'mail' || system ? null : actorId);
+  const self =
+    item.lane !== 'mail' &&
+    !system &&
+    !!me &&
+    !!actorId &&
+    (actorId === me || actor?.id === me || actorId.replace(/^person:/, 'human:') === me);
   const name =
     item.lane === 'mail'
       ? senderName({ from_header: item.sender }) || item.sender || 'Sender'
@@ -90,31 +97,32 @@ function useRequester(item: InboxItem, overrideActor?: string | null) {
         ? TICO_NAME
         : actor?.name ?? actorId ?? '';
   const href = item.lane === 'mail' || system ? null : mateHref(actorId);
-  return { name, system, actor, href };
+  return { name, self, system, actor, href };
 }
 
 /** Clean mobile card header: avatar + requester name left, date right. No lane chips, workspace labels, or tags. */
 function MobileCardHead({ item, overrideActor }: { item: InboxItem; overrideActor?: string | null }) {
-  const { name, system, actor, href } = useRequester(item, overrideActor);
-  const face = name ? (
+  const { name, self, system, actor, href } = useRequester(item, overrideActor);
+  const display = self ? 'You' : name;
+  const face = display ? (
     <>
       <Avatar
         kind={system ? 'agent' : actor?.kind ?? 'person'}
-        name={name}
+        name={name || display}
         hue={actor?.hue}
         dot={system ? <Dot size={28} still /> : undefined}
         size={28}
         decorative
       />
-      <span className="ibx-mob-name">{name}</span>
+      <span className="ibx-mob-name">{display}</span>
     </>
   ) : null;
   return (
     <header className="ibx-mob-head">
       <div className="ibx-mob-who">
         {face &&
-          (href ? (
-            <Link className="ibx-mob-from is-link" href={href} title={`Open ${name}`}>
+          (href && !self ? (
+            <Link className="ibx-mob-from is-link" href={href} title={`Open ${display}`}>
               {face}
             </Link>
           ) : (

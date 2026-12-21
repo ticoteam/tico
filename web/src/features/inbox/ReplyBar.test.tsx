@@ -112,6 +112,21 @@ describe('the Inbox’s reply box', () => {
     await waitFor(() => expect(onSent).toHaveBeenCalledWith(item, { thread_id: 'sub1', seq: 12 }));
   });
 
+  it('a Threads card whose preview sender is the viewer uses a neutral label without changing delivery', async () => {
+    sent.message.mockResolvedValue({ id: 'm1' });
+    const to = draw({ ...thread(1), sender: 'human:dana' });
+    await reply('Reply in chat', 'Follow up');
+    await waitFor(() =>
+      expect(sent.message).toHaveBeenCalledWith({ id: 't1', variant: 'side', text: 'Follow up', me: 'human:dana', retry: expect.stringMatching(/^tmp:/) }),
+    );
+
+    to({ ...thread(1), sender: 'human:dana', reply_thread_id: 'sub1' });
+    await reply('Reply in thread', 'Subthread note');
+    await waitFor(() =>
+      expect(sent.message).toHaveBeenCalledWith({ id: 't1', under: 'sub1', variant: 'side', text: 'Subthread note', me: 'human:dana', retry: expect.stringMatching(/^tmp:/) }),
+    );
+  });
+
   it('a reply that went is told with its card and the message it became (the Inbox reads up to it); a held one is not', async () => {
     const onSent = vi.fn();
     sent.message.mockResolvedValueOnce({ id: 'm1', seq: 9, conversation_id: 't1' });

@@ -1,4 +1,4 @@
-import { timelineKey, type ChatMessage } from '@/conversation';
+import { timelineKey, timelineQuery, type ChatMessage } from '@/conversation';
 import { queryClient } from '@/data';
 import { toast } from '@/kit/Toast';
 import type { Commits, Send } from './commits';
@@ -120,10 +120,16 @@ const failed = (e: unknown, what: string) =>
 
 /** Mark Read: the card leaves at once; after the Undo window one write goes. A thread is read up to what the card showed,
     with an open @ marked Done in the same write at the version the person saw (409 when it moved on: nothing is read,
-    and the card is back). Mail is read, or read and archived, in one Gmail change. */
+    and the card is back). If a thread has neither shown messages nor an open @, fail closed without dismissing it so
+    unloaded messages are never marked read unshown. Mail is read, or read and archived, in one Gmail change. */
 export function markRead(t: Triage, item: InboxItem, archive = false) {
   const reads = item.lane === 'threads' && item.thread_id ? shownReads(item.thread_id) : [];
   const done = item.lane === 'threads' && !!item.mention;
+  if (item.lane === 'threads' && !reads.length && !done) {
+    toast({ text: "Messages haven't loaded. Try again.", kind: 'failed' });
+    if (item.thread_id) void queryClient.prefetchInfiniteQuery({ ...timelineQuery(item.thread_id), staleTime: 0 });
+    return;
+  }
   t.hold(item, 'read');
   const run: Send = async ({ keepalive }) => {
     try {

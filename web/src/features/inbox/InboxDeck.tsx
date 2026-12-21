@@ -49,7 +49,7 @@ export interface DeckProps {
 }
 
 /** Snooze's choices, 5 min first; rendered as a clean icon in the action bar. */
-function SnoozeButton({ t, item, icon = false }: { t: Triage; item: InboxItem; icon?: boolean }) {
+export function SnoozeButton({ t, item, icon = false }: { t: Triage; item: InboxItem; icon?: boolean }) {
   return (
     <Drop trigger={icon ? <IconButton icon="clock" label="Snooze" className="ibx-icon" /> : <Button icon="clock">Snooze</Button>} side="top" align="start">
       {snoozeChoices().map((s, i) => (

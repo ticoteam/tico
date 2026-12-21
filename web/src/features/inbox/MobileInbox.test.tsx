@@ -1,13 +1,14 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { createMemoryHistory, createRootRoute, createRouter, RouterProvider } from '@tanstack/react-router';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { useState, type ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { EmailSendDetail, NeedsYouItem } from '@/api/schema';
+import { timelineKey } from '@/conversation';
 import { keys, queryClient } from '@/data';
 import { CardsContext } from '@/kit/Popover';
 import { Toasts } from '@/kit/Toast';
-import { Commits } from './commits';
+import { Commits, UNDO_MS } from './commits';
 import { InboxPage } from './InboxPage';
 import { MobileInboxItem } from './MobileInboxItem';
 import type { Inbox, InboxItem } from './queries';
@@ -782,5 +783,108 @@ describe('mobile Inbox high-risk contracts', () => {
       client.setQueryData(keys.me(), { id: 'human:dana', name: 'Dana Ruiz' });
     });
     await waitFor(() => expect(fb.value).toBe('Dana private note'));
+  });
+
+  it('shows mobile thread Snooze + Mark read shortcuts, remounts on version/card switch, handles undo/passed/self, and scopes to Main source threads', async () => {
+    const side = { thread_id: 'side-t1', members: ['human:dana', 'human:ben'], unread: 0, last_line: 'Side note', passed: false };
+    const thread1: InboxItem = {
+      created_at: '2026-12-05T10:00:00.000000Z', item_version: '1', pinned: false, score: 0.9, section: 'main',
+      item_ref: 'thread:th-1', lane: 'threads', kind: 'thread', thread_id: 'th-1', title: 'Launch checklist',
+      line: 'Can you confirm timing?', sender: 'human:ben', mention: true, side,
+    };
+    const thread2: InboxItem = {
+      created_at: '2026-12-05T10:05:00.000000Z', item_version: '1', pinned: false, score: 0.7, section: 'main',
+      item_ref: 'thread:th-2', lane: 'threads', kind: 'thread', thread_id: 'th-2', title: 'Self DM',
+      line: 'My latest message', sender: 'human:dana', mention: true,
+      passed_from: { owner: 'human:ben', owner_name: 'Ben Patel', waiting: true },
+    };
+    const mailItem: InboxItem = {
+      created_at: '2026-12-05T10:10:00.000000Z', item_version: '1', pinned: false, score: 0.6, section: 'main',
+      item_ref: 'mail:b1:m1', lane: 'mail', kind: 'mail', mailbox: 'dana@acme.example', mail_thread_id: 'm1',
+      title: 'Vendor quote', line: '', sender: 'Vendor <v@acme.example>',
+    };
+
+    let currentItems: InboxItem[] = [thread1, thread2, mailItem];
+    getResponder = (url) => {
+      if (url.includes('/api/v2/inbox/tidied')) return { at: null, items: [] };
+      if (url.includes('/api/v2/inbox')) return makeInbox(currentItems);
+      if (url.includes('/api/v2/mail/')) return { messages: [] };
+      return {};
+    };
+    queryClient.setQueryData(timelineKey('th-1'), { pages: [{ messages: [{ id: 'm1', seq: 4, conversation_id: 'th-1' }] }], pageParams: [null] });
+
+    const { client, container } = renderInbox(<InboxPage />);
+    const bar = await screen.findByRole('group', { name: 'Thread actions' });
+    expect(within(bar).getAllByRole('button').map((b) => b.textContent)).toEqual(['Snooze', 'Mark read']);
+    expect(container.querySelector('.ibx-main')?.contains(bar)).toBe(false);
+    expect(bar.nextElementSibling?.classList.contains('ibx-foot')).toBe(true);
+
+    // Team segment hides shortcuts; Thread restores them.
+    fireEvent.click(screen.getByRole('button', { name: /^Team/i }));
+    await waitFor(() => expect(screen.queryByRole('group', { name: 'Thread actions' })).toBeNull());
+    fireEvent.click(screen.getByRole('button', { name: /^Thread$/i }));
+    await screen.findByRole('group', { name: 'Thread actions' });
+
+    // Same ref with newer version remounts the whole bar, closing open Snooze and replacing Mark read.
+    const markBefore = screen.getByRole('button', { name: 'Mark read' });
+    fireEvent.click(screen.getByRole('button', { name: 'Snooze' }));
+    await screen.findByRole('menuitem', { name: '5 min' });
+    currentItems = [{ ...thread1, item_version: '2' }, thread2, mailItem];
+    await act(() => client.invalidateQueries({ queryKey: ['inbox'] }));
+    await waitFor(() => expect(screen.queryByRole('menuitem', { name: '5 min' })).toBeNull());
+    expect(screen.getByRole('button', { name: 'Mark read' })).not.toBe(markBefore);
+
+    // Card switch while Snooze is open closes it; self-sender card shows "You" header, "Reply in chat", and non-primary Mark read when passed.
+    fireEvent.click(screen.getByRole('button', { name: 'Snooze' }));
+    await screen.findByRole('menuitem', { name: '5 min' });
+    currentItems = [thread2, mailItem];
+    await act(() => client.invalidateQueries({ queryKey: ['inbox'] }));
+    await waitFor(() => expect(screen.queryByRole('menuitem', { name: '5 min' })).toBeNull());
+    expect(container.querySelector('.ibx-mob-name')?.textContent).toBe('You');
+    expect(screen.getByRole('textbox', { name: 'Reply in chat' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Mark read' }).className).not.toContain('btn-primary');
+
+    // Snooze writes mark and advances to Mail where shortcuts disappear.
+    fireEvent.click(screen.getByRole('button', { name: 'Snooze' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: '5 min' }));
+    await waitFor(() =>
+      expect(sent.find((s) => s.url.includes('/api/v2/inbox/marks'))?.body).toMatchObject({ item_ref: 'thread:th-2', state: 'snoozed', expected_version: '1' }),
+    );
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Vendor quote' })).toBeTruthy());
+    expect(screen.queryByRole('group', { name: 'Thread actions' })).toBeNull();
+    cleanup();
+    sent.length = 0;
+
+    // Mark read uses undo window; Undo cancels, expiry writes done + read_marks.
+    currentItems = [thread1, thread2];
+    renderInbox(<InboxPage />);
+    await screen.findByRole('group', { name: 'Thread actions' });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      fireEvent.click(screen.getByRole('button', { name: 'Mark read' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+      await act(() => vi.advanceTimersByTimeAsync(UNDO_MS + 100));
+      expect(sent).toHaveLength(0);
+
+      fireEvent.click(screen.getByRole('button', { name: 'Mark read' }));
+      await act(() => vi.advanceTimersByTimeAsync(UNDO_MS + 100));
+      expect(sent.find((s) => s.url.includes('/api/v2/inbox/marks'))?.body).toMatchObject({
+        item_ref: 'thread:th-1', state: 'done', expected_version: '1', read_marks: [{ thread_id: 'th-1', seq: 4 }],
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+    cleanup();
+
+    // Absent on desktop and Snoozed.
+    currentItems = [thread1];
+    renderInbox(<InboxPage />, { cards: false });
+    await screen.findByRole('toolbar', { name: 'Triage' });
+    expect(screen.queryByRole('group', { name: 'Thread actions' })).toBeNull();
+    cleanup();
+
+    renderInbox(<InboxPage section="snoozed" />);
+    await screen.findByRole('toolbar', { name: 'Triage' });
+    expect(screen.queryByRole('group', { name: 'Thread actions' })).toBeNull();
   });
 });

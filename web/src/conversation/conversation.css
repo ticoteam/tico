@@ -300,8 +300,8 @@ button.head-name:focus-visible{outline:var(--focus-ring);outline-offset:var(--fo
 /* R1: ↩ beside the time, in view on a phone and a computer alike */
 .msg-meta .msg-rpl{align-self:center;margin:calc(-1 * var(--s-1)) 0;color:var(--muted)}
 .msg-meta .msg-turn{align-self:center}
-/* a long message folds at about forty lines with a soft bottom fade; Read all opens it full screen */
-.msg-body.is-folded{max-height:40lh;overflow:hidden;-webkit-mask-image:linear-gradient(#000 calc(100% - 2.5lh),transparent);mask-image:linear-gradient(#000 calc(100% - 2.5lh),transparent)} /* stylelint-disable-line color-no-hex -- mask */
+/* a long message folds at about forty lines with a soft bottom fade (overridable via --msg-fold-lines); Read all opens it full screen */
+.msg-body.is-folded{max-height:calc(var(--msg-fold-lines,40) * 1lh);overflow:hidden;-webkit-mask-image:linear-gradient(#000 calc(100% - 2.5lh),transparent);mask-image:linear-gradient(#000 calc(100% - 2.5lh),transparent)} /* stylelint-disable-line color-no-hex -- mask */
 .msg-readall{display:inline-flex;align-items:center;margin-top:var(--s-1);padding:0;border:0;background:none;color:var(--ink-2);font-size:var(--t-sm);font-weight:var(--w-strong);position:relative;transition:color var(--dur-fast) var(--ease)}
 .msg-readall:hover{color:var(--ink)}
 .msg-readall:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap);border-radius:var(--r-chip)}

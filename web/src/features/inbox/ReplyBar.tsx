@@ -120,9 +120,10 @@ export function useReplyTo(
     if (!thread) return null;
     // an @ inside a sub-thread (a Slack thread reply) is answered there, so the reply lands in that Slack thread
     const under = item.reply_thread_id;
+    const self = !!item.sender && (item.sender === me || who?.id === me || item.sender.replace(/^person:/, 'human:') === me);
     return {
       to,
-      label: under ? `Reply in thread to ${to}` : `Reply to ${to}`,
+      label: self ? (under ? 'Reply in thread' : 'Reply in chat') : under ? `Reply in thread to ${to}` : `Reply to ${to}`,
       // sendMessage resolves null both when it failed (its row kept for Retry, under `retry`) and when a rule held it
       send: async (text, id) => {
         const tmp = `tmp:${id}`;
