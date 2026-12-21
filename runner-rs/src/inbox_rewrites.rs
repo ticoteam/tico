@@ -64,6 +64,7 @@ struct WorkerState {
 struct RunningGuard {
     state: Arc<Mutex<WorkerState>>,
     busy_tx: watch::Sender<bool>,
+    events: Arc<crate::events::Events>,
     armed: bool,
 }
 
@@ -80,6 +81,8 @@ impl Drop for RunningGuard {
             st.running = false;
             st.pending_wake = None;
             self.busy_tx.send_replace(false);
+            drop(st);
+            self.events.wake.notify_one();
         }
     }
 }
@@ -105,7 +108,7 @@ impl Worker {
     }
 
     fn trigger(&self, runner: &Arc<Runner>) -> bool {
-        if runner.stopping() {
+        if runner.closing_work() {
             return false;
         }
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -119,6 +122,7 @@ impl Worker {
         let mut guard = RunningGuard {
             state: self.state.clone(),
             busy_tx: self.busy_tx.clone(),
+            events: runner.events.clone(),
             armed: true,
         };
         drop(st);
@@ -130,13 +134,16 @@ impl Worker {
             loop {
                 drain(&me).await;
                 let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
-                if let Some(next) = st.pending_wake.take().filter(|r| !r.stopping()) {
+                if let Some(next) = st.pending_wake.take().filter(|r| !r.closing_work()) {
                     me = next;
+                    guard.events = me.events.clone();
                     continue;
                 }
                 st.running = false;
                 busy_tx.send_replace(false);
                 guard.disarm();
+                drop(st);
+                me.events.wake.notify_one();
                 break;
             }
         });
@@ -160,6 +167,14 @@ pub fn busy() -> bool {
     worker().busy()
 }
 
+#[cfg(test)]
+pub(crate) static TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+#[cfg(test)]
+pub(crate) async fn wait_idle() {
+    worker().wait_idle().await;
+}
+
 /// Start a bounded single-concurrent drain if idle and not stopping, or queue one fresh pass if busy; returns whether a new worker started.
 pub fn trigger(runner: &Arc<Runner>) -> bool {
     worker().trigger(runner)
@@ -180,7 +195,7 @@ async fn drain_with(
     let state_dir = runner.config.state_dir();
     let started = Instant::now();
     for claimed in 0..max_jobs {
-        if runner.stopping() {
+        if runner.closing_work() {
             break;
         }
         if claimed > 0 && started.elapsed() >= budget {
@@ -231,7 +246,7 @@ async fn drain_with(
                 break;
             }
         }
-        if runner.stopping() {
+        if runner.closing_work() {
             break;
         }
     }
@@ -1513,6 +1528,7 @@ printf '{"type":"result","subtype":"success","is_error":false,"result":"{\\"rewr
 
     #[tokio::test]
     async fn claude_logins_poll_triggers_non_blocking_only_on_boolean_true() {
+        let _lock = TEST_LOCK.lock().await;
         let dir = temp_dir("poll-hook");
         let mode = Arc::new(Mutex::new(json!({"tokens": []})));
         let claims = Arc::new(Mutex::new(0usize));

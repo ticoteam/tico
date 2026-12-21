@@ -1537,3 +1537,55 @@ def test_legacy_default_direct_model_normalizes_to_server_env_and_forbids_mismat
     assert writer(RW.ENV_POOL, "claude-haiku-5-5") is None
     put(api, "inbox/rules", {"rewrite": {"enabled": True}}, token="cara-test", expected=422)
     assert put(api, "inbox/rules", {"rewrite": {"enabled": False}}, token="cara-test")["rewrite"]["enabled"] is False
+
+
+def test_server_env_persists_as_default_for_rollback_and_preserves_invalid_tico_model(api, monkeypatch):
+    store, auth, vault = api.app.state.store, api.app.state.auth, api.app.state.vault
+    _connect_gateway(api, monkeypatch)
+    monkeypatch.setattr(store.settings, "enabled_providers", ("anthropic",))
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-api03-synthetic-env-key-000000000000")
+
+    def stored_rewrite(actor):
+        with store.read() as c:
+            row = c.execute("SELECT value FROM preferences WHERE actor=? AND key='inbox.rules'", (actor,)).fetchone()
+        return json.loads(row[0])["rewrite"]
+
+    # Disabled and enabled `server-env` + direct model return `server-env` via GET/PUT, but persist `default`
+    # so a rollback to an older Tico build still sees and routes server API keys.
+    env_off = {"enabled": False, "model": "claude-haiku-5-5", "pool": RW.ENV_POOL}
+    env_on = {**env_off, "enabled": True}
+    assert put(api, "inbox/rules", {"rewrite": env_off}, token="ben-test")["rewrite"] == env_off
+    assert get(api, "inbox/rules", token="ben-test")["rewrite"] == env_off
+    assert stored_rewrite(BEN) == {"enabled": False, "model": "claude-haiku-5-5", "pool": RW.DEFAULT_POOL}
+
+    assert put(api, "inbox/rules", {"rewrite": {"enabled": True}}, token="ben-test")["rewrite"] == env_on
+    assert get(api, "inbox/rules", token="ben-test")["rewrite"] == env_on
+    saved_on = stored_rewrite(BEN)
+    assert saved_on == {"enabled": True, "model": "claude-haiku-5-5", "pool": RW.DEFAULT_POOL}
+    assert RW.normalize_config(saved_on) == env_on
+
+    # Disabling (even without the server key) and text-only saves keep the rollback-safe `default` format.
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    assert put(api, "inbox/rules", {"rewrite": {"enabled": False}}, token="ben-test")["rewrite"] == env_off
+    assert stored_rewrite(BEN) == {"enabled": False, "model": "claude-haiku-5-5", "pool": RW.DEFAULT_POOL}
+    assert put(api, "inbox/rules", {"rules": "Hide promos."}, token="ben-test")["rewrite"] == env_off
+    assert get(api, "inbox/rules", token="ben-test")["rewrite"] == env_off
+    assert stored_rewrite(BEN) == {"enabled": False, "model": "claude-haiku-5-5", "pool": RW.DEFAULT_POOL}
+
+    # Stored invalid `server-env` + Tico model is never rewritten to `default` (must not become Gateway enabled).
+    invalid = {"enabled": True, "model": "tico-low-1.0", "pool": RW.ENV_POOL}
+    with store.transaction() as c:
+        c.execute(
+            "INSERT OR REPLACE INTO preferences VALUES(?,?,?,?)",
+            (CARA, "inbox.rules", json.dumps({"text": "Hide.", "previous": None, "rewrite": invalid}), H.now()),
+        )
+    assert put(api, "inbox/rules", {"rules": "Hide digests."}, token="cara-test")["rewrite"] == invalid
+    assert stored_rewrite(CARA) == invalid
+    assert get(api, "inbox/rules", token="cara-test")["rewrite"] == invalid
+    with store.read() as c:
+        who = auth.identity_for_actor(c, CARA)
+        assert RW.writer_for_choice(store, c, auth, who, invalid["pool"], invalid["model"], vault=vault) is None
+    invalid_off = {**invalid, "enabled": False}
+    assert put(api, "inbox/rules", {"rewrite": {"enabled": False}}, token="cara-test")["rewrite"] == invalid_off
+    assert stored_rewrite(CARA) == invalid_off
+    assert get(api, "inbox/rules", token="cara-test")["rewrite"] == invalid_off

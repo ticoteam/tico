@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from sqlite3 import Connection
 from typing import Any
 
@@ -226,6 +227,137 @@ def eligible_runner_ids(c: Connection, person: str, model: str) -> list[str]:
     if not subs:
         return []
     return [str(runner["id"]) for runner, _ in _eligible_runners(c, owner, model, subs)]
+
+
+@dataclass(frozen=True)
+class PlanExitBinding:
+    subscription_id: str
+    enabled: bool
+    policy: tuple[bool, int] | None
+    route: plan_exits.Route | None
+    exit_row: tuple[str | None, int] | None
+
+
+def _policy_of(c: Connection) -> tuple[bool, int] | None:
+    raw = getattr(c, "plan_exit_policy", None)
+    if isinstance(raw, tuple) and len(raw) == 2:
+        return (bool(raw[0]), int(raw[1]))
+    return None
+
+
+def _personal_plan(c: Connection, person: str, subscription_id: str) -> Row | None:
+    """Recheck that the same personal Claude subscription still exists, is owned by `person`, and is readable."""
+    if not subscription_id or not MS._present(c):
+        return None
+    sub: Row | None = MS.row(c, subscription_id)
+    if (
+        sub is None
+        or sub["owner_id"] != person
+        or sub["kind"] not in _KINDS
+        or sub["status"] == "needs_reconnect"
+        or not agent_subscriptions.portable(c, sub)
+    ):
+        return None
+    if sub["credential_id"] is None:
+        if not sub["sealed"]:
+            return None
+    elif not c.execute(
+        "SELECT 1 FROM credentials WHERE id=? AND ciphertext IS NOT NULL", (sub["credential_id"],)
+    ).fetchone():
+        return None
+    if not MS.payer_readable(c, sub):
+        return None
+    return sub
+
+
+def _runner_exit_state(
+    c: Connection, person_id: str, runner_id: str
+) -> tuple[bool, tuple[str | None, int] | None] | None:
+    if not runner_id or not person_id:
+        return None
+    row = c.execute(
+        "SELECT r.id, "
+        f"(CASE WHEN {plan_exits.PERSONAL_RUNNER} THEN 1 ELSE 0 END) AS is_personal "
+        "FROM runners r "
+        "WHERE r.id=? AND r.owner_id=? AND r.revoked_at IS NULL",
+        (runner_id, person_id),
+    ).fetchone()
+    if row is None:
+        return None
+    exit_db = c.execute("SELECT runner_id, generation FROM plan_exits WHERE person_id=?", (person_id,)).fetchone()
+    exit_row: tuple[str | None, int] | None = (
+        (str(exit_db["runner_id"]) if exit_db["runner_id"] else None, int(exit_db["generation"]))
+        if exit_db is not None
+        else None
+    )
+    return bool(row["is_personal"]), exit_row
+
+
+def plan_exit_binding(c: Connection, person: str, subscription_id: str, runner_id: str) -> PlanExitBinding | None:
+    """Bind one direct Claude rewrite handoff to its subscription, plan-exit generation, and cutover policy."""
+    owner = _live_person(c, person)
+    if not owner:
+        return None
+    sub = _personal_plan(c, owner, subscription_id)
+    if sub is None:
+        return None
+    state = _runner_exit_state(c, owner.removeprefix("human:"), runner_id)
+    if state is None:
+        return None
+    is_personal, exit_row = state
+    enabled = plan_exits.enabled(c)
+    route = plan_exits.for_turn(c, sub, runner_id)
+    if enabled:
+        if exit_row is not None:
+            pinned = exit_row[0]
+            if pinned is not None:
+                if pinned != runner_id:
+                    return None
+            elif is_personal:
+                return None
+        if route is not None and route.runner_id != runner_id:
+            return None
+    return PlanExitBinding(
+        subscription_id=subscription_id,
+        enabled=enabled,
+        policy=_policy_of(c),
+        route=route,
+        exit_row=exit_row if enabled else None,
+    )
+
+
+def complete_binding_valid(c: Connection, person: str, runner_id: str, binding: PlanExitBinding) -> bool:
+    """Verify the same personal subscription, runner ownership, plan-exit generation, and cutover policy still match."""
+    owner = _live_person(c, person)
+    if not owner:
+        return False
+    sub = _personal_plan(c, owner, binding.subscription_id)
+    if sub is None:
+        return False
+    state = _runner_exit_state(c, owner.removeprefix("human:"), runner_id)
+    if state is None:
+        return False
+    is_personal, exit_row = state
+    enabled = plan_exits.enabled(c)
+    if enabled != binding.enabled:
+        return False
+    policy = _policy_of(c)
+    if binding.policy is not None and policy != binding.policy:
+        return False
+    route = plan_exits.for_turn(c, sub, runner_id)
+    if not plan_exits.matches(route, runner_id, binding.route.generation if binding.route else None):
+        return False
+    if enabled:
+        if exit_row != binding.exit_row:
+            return False
+        if exit_row is not None:
+            pinned = exit_row[0]
+            if pinned is not None:
+                if pinned != runner_id:
+                    return False
+            elif is_personal:
+                return False
+    return True
 
 
 def turn_subscription(c: Connection, vault: Any, person: str, model: str, runner_id: str) -> dict[str, Any] | None:

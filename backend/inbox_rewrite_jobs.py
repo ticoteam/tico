@@ -33,7 +33,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import Any, Literal
 
-from . import inbox_plans, inbox_rewrite, judge, limits, plan_exits
+from . import agent_subscriptions, inbox_plans, inbox_rewrite, judge, limits
 
 LOG = logging.getLogger("tico.inbox_rewrite_jobs")
 
@@ -68,12 +68,15 @@ class PendingJob:
     claimed_by: str | None = None
     claimed_at: float | None = None
     state: JobState = "pending"
+    binding: inbox_plans.PlanExitBinding | None = None
 
 
 @dataclass(frozen=True)
 class _ExpiredCleanup:
     key: inbox_rewrite.RewriteKey
     taken: str | None
+    claimed_job_id: str | None = None
+    claimed_by: str | None = None
 
 
 class RewriteJobQueue:
@@ -100,7 +103,14 @@ class RewriteJobQueue:
                     expired.append(_ExpiredCleanup(job.key, job.taken))
             elif job.claimed_at is not None and now - job.claimed_at >= CLAIMED_TTL_SECONDS:
                 self._jobs.pop(jid, None)
-                expired.append(_ExpiredCleanup(job.key, job.taken))
+                expired.append(
+                    _ExpiredCleanup(
+                        job.key,
+                        job.taken,
+                        job.id if job.state == "claimed" else None,
+                        job.claimed_by,
+                    )
+                )
         return expired
 
     def try_add(
@@ -173,7 +183,9 @@ class RewriteJobQueue:
                     return job, expired
             return None, expired
 
-    def promote_claimed(self, job_id: str, runner_id: str) -> bool:
+    def promote_claimed(
+        self, job_id: str, runner_id: str, *, binding: inbox_plans.PlanExitBinding | None = None
+    ) -> bool:
         now = _now()
         with self._lock:
             job = self._jobs.get(job_id)
@@ -182,6 +194,7 @@ class RewriteJobQueue:
             job.state = "claimed"
             job.claimed_at = now
             job.taken = None
+            job.binding = binding
             return True
 
     def release_claiming(self, job_id: str, runner_id: str, next_runners: frozenset[str]) -> bool:
@@ -286,14 +299,25 @@ def _queue_for(store: Any, *, create: bool = False) -> RewriteJobQueue | None:
         return q
 
 
+def _release_taken(store: Any, taken: str, *, c: Any = None) -> None:
+    try:
+        if c is not None:
+            limits.release_action(c, taken)
+        else:
+            judge.release_call(store, taken)
+    except Exception as exc:  # noqa: BLE001 - best-effort release; failed rate slots expire naturally
+        LOG.warning("Failed to release inbox rewrite rate-limit slot: %s", type(exc).__name__)
+
+
 def _cleanup(store: Any, items: list[_ExpiredCleanup], *, c: Any = None) -> None:
+    token = getattr(store, "token", None)
     for item in items:
         inbox_rewrite.CACHE.cancel(item.key)
+        if item.claimed_job_id is not None:
+            agent_subscriptions.release_live_turn(token, item.claimed_job_id, runner_id=item.claimed_by)
+    for item in items:
         if item.taken:
-            if c is not None:
-                limits.release_action(c, item.taken)
-            else:
-                judge.release_call(store, item.taken)
+            _release_taken(store, item.taken, c=c)
 
 
 def _prepare_vault(store: Any, vault: Any) -> None:
@@ -396,11 +420,13 @@ def prune(store: Any) -> int:
 def clear(store: Any = None) -> None:
     """Clear in-memory pending/claimed jobs (tests, shutdown)."""
     if store is not None:
+        agent_subscriptions.clear_live_turns(getattr(store, "token", None))
         q = _queue_for(store, create=False)
         if q is not None:
             for item in q.clear():
                 inbox_rewrite.CACHE.cancel(item.key)
         return
+    agent_subscriptions.clear_live_turns()
     with _QUEUES_LOCK:
         queues = list(_QUEUES.values())
         _QUEUES.clear()
@@ -428,7 +454,7 @@ def parse_result_text(result: str | None) -> inbox_rewrite.Rewrite | None:
                 text = rest.strip()
     try:
         obj = json.loads(text)
-    except ValueError:
+    except (ValueError, RecursionError):
         return None
     return inbox_rewrite.parse_rewrite(obj)
 
@@ -442,7 +468,7 @@ def _cancel_job(store: Any, q: RewriteJobQueue, job: PendingJob, *, negative: bo
     else:
         inbox_rewrite.CACHE.cancel(dropped.key)
     if dropped.taken:
-        judge.release_call(store, dropped.taken)
+        _release_taken(store, dropped.taken)
 
 
 def claim(store: Any, vault: Any, runner_id: str) -> dict[str, Any]:
@@ -450,6 +476,7 @@ def claim(store: Any, vault: Any, runner_id: str) -> dict[str, Any]:
     q = _queue_for(store, create=False)
     if q is None:
         return {}
+    token = getattr(store, "token", None)
     while True:
         job, expired = q.reserve_for_claim(runner_id)
         if expired:
@@ -457,6 +484,7 @@ def claim(store: Any, vault: Any, runner_id: str) -> dict[str, Any]:
         if job is None:
             return {}
         handled = False
+        held_job_id: str | None = None
         try:
             if store.settings.demo or store.settings.rehearsal:
                 _cancel_job(store, q, job)
@@ -468,32 +496,46 @@ def claim(store: Any, vault: Any, runner_id: str) -> dict[str, Any]:
                 handled = True
                 continue
             _prepare_vault(store, vault)
+            # Pre-read authorization, source freshness, and secret scan off the write lock.
+            pre_status = "ok"
             with store.read() as c:
                 live_who = inbox_rewrite._live_authorized(c, job.auth, job.who, job.person, job.cfg)
                 if live_who is None:
-                    source: dict[str, Any] | None = None
-                    subscription: dict[str, Any] | None = None
-                    status = "stale"
-                    other_runners: frozenset[str] = frozenset()
+                    pre_status = "stale"
                 else:
                     extracted = inbox_rewrite.read_source(c, job.auth, live_who, job.cand)
                     if extracted is None or extracted[1] != job.key[4]:
-                        source = None
-                        subscription = None
-                        status = "stale"
-                        other_runners = frozenset()
+                        pre_status = "stale"
                     elif inbox_rewrite.contains_secret(inbox_rewrite._source_text_blob(extracted[0])):
-                        source = None
-                        subscription = None
-                        status = "secret"
-                        other_runners = frozenset()
+                        pre_status = "secret"
+            if pre_status == "secret":
+                _cancel_job(store, q, job, negative=True)
+                handled = True
+                continue
+            if pre_status == "stale":
+                _cancel_job(store, q, job)
+                handled = True
+                continue
+
+            source: dict[str, Any] | None = None
+            subscription: dict[str, Any] | None = None
+            other_runners: frozenset[str] = frozenset()
+            status = "stale"
+            # Serialize final eligibility, plan-exit binding, and live-turn reservation with ordinary admission and
+            # policy cutovers. Vault key was prepared outside so no external IO runs under the transaction.
+            with store.transaction() as c:
+                live_who = inbox_rewrite._live_authorized(c, job.auth, job.who, job.person, job.cfg)
+                if live_who is None:
+                    status = "stale"
+                else:
+                    extracted = inbox_rewrite.read_source(c, job.auth, live_who, job.cand)
+                    if extracted is None or extracted[1] != job.key[4]:
+                        status = "stale"
                     else:
                         live_runners = [
                             str(r) for r in inbox_plans.eligible_runner_ids(c, job.person, job.cfg["model"]) if r
                         ]
                         if runner_id not in live_runners:
-                            source = None
-                            subscription = None
                             other_runners = frozenset(live_runners)
                             status = "retarget" if other_runners else "stale"
                         else:
@@ -501,19 +543,35 @@ def claim(store: Any, vault: Any, runner_id: str) -> dict[str, Any]:
                                 c, vault, job.person, job.cfg["model"], runner_id
                             )
                             if sub_payload is None:
-                                source = None
-                                subscription = None
                                 other_runners = frozenset(
                                     r for r in live_runners if r in job.runner_ids and r != runner_id
                                 )
                                 status = "retarget" if other_runners else "stale"
                             else:
-                                source = extracted[0]
-                                subscription = sub_payload
-                                other_runners = frozenset()
-                                status = "ready"
-            if status == "secret":
-                _cancel_job(store, q, job, negative=True)
+                                sub_id = str(sub_payload.get("id") or "")
+                                binding = inbox_plans.plan_exit_binding(c, job.person, sub_id, runner_id)
+                                if binding is None or not store.plan_exit_current(c):
+                                    status = "stale"
+                                elif not agent_subscriptions.hold_live_turn(
+                                    store,
+                                    binding.subscription_id,
+                                    job.id,
+                                    runner_id=runner_id,
+                                    ttl=CLAIMED_TTL_SECONDS,
+                                    clock=_now,
+                                ):
+                                    status = "stale"
+                                else:
+                                    held_job_id = job.id
+                                    if not q.promote_claimed(job.id, runner_id, binding=binding):
+                                        agent_subscriptions.release_live_turn(token, job.id, runner_id=runner_id)
+                                        held_job_id = None
+                                        status = "dropped"
+                                    else:
+                                        source = extracted[0]
+                                        subscription = sub_payload
+                                        status = "ready"
+            if status == "dropped":
                 handled = True
                 continue
             if status == "stale":
@@ -532,10 +590,7 @@ def claim(store: Any, vault: Any, runner_id: str) -> dict[str, Any]:
                         if dropped is not None:
                             inbox_rewrite.CACHE.cancel(dropped.key)
                             if dropped.taken:
-                                judge.release_call(store, dropped.taken)
-                continue
-            if not q.promote_claimed(job.id, runner_id):
-                handled = True
+                                _release_taken(store, dropped.taken)
                 continue
             handled = True
             assert source is not None and subscription is not None
@@ -550,46 +605,26 @@ def claim(store: Any, vault: Any, runner_id: str) -> dict[str, Any]:
             }
         finally:
             if not handled:
+                if held_job_id is not None:
+                    agent_subscriptions.release_live_turn(token, held_job_id, runner_id=runner_id)
                 _cancel_job(store, q, job)
-
-
-def _runner_authorized_for_complete(c: Any, person: str, runner_id: str) -> bool:
-    """Verify `runner_id` is still owned by `person`, unrevoked, and permitted by any active plan exit pin."""
-    if not runner_id or not isinstance(person, str) or not person.startswith("human:"):
-        return False
-    person_id = person.removeprefix("human:")
-    row = c.execute(
-        "SELECT r.id, "
-        f"(CASE WHEN {plan_exits.PERSONAL_RUNNER} THEN 1 ELSE 0 END) AS is_personal "
-        "FROM runners r "
-        "WHERE r.id=? AND r.owner_id=? AND r.revoked_at IS NULL",
-        (runner_id, person_id),
-    ).fetchone()
-    if row is None:
-        return False
-    if plan_exits.enabled(c):
-        exit_row = c.execute("SELECT runner_id FROM plan_exits WHERE person_id=?", (person_id,)).fetchone()
-        if exit_row is not None:
-            pinned = str(exit_row["runner_id"]) if exit_row["runner_id"] else None
-            if pinned is not None:
-                if pinned != runner_id:
-                    return False
-            elif bool(row["is_personal"]):
-                return False
-    return True
 
 
 def complete(store: Any, runner_id: str, job_id: str, result: str | None) -> dict[str, Any]:
     """Complete a claimed rewrite job bound to `(job_id, runner_id)`. Always returns `{}`."""
+    token = getattr(store, "token", None)
     q = _queue_for(store, create=False)
     if q is None:
+        agent_subscriptions.release_live_turn(token, job_id, runner_id=runner_id)
         return {}
     job, expired = q.pop_claimed(job_id, runner_id)
     if expired:
         _cleanup(store, expired)
     if job is None:
+        agent_subscriptions.release_live_turn(token, job_id, runner_id=runner_id)
         return {}
     settled = False
+    notify_person = False
     try:
         if store.settings.demo or store.settings.rehearsal:
             inbox_rewrite.CACHE.cancel(job.key)
@@ -600,31 +635,36 @@ def complete(store: Any, runner_id: str, job_id: str, result: str | None) -> dic
             settled = True
             return {}
         valid_models = {m["id"] for m in inbox_plans.model_choices()}
-        if job.cfg["model"] not in valid_models:
+        if job.cfg["model"] not in valid_models or job.binding is None:
             inbox_rewrite.CACHE.cancel(job.key)
             settled = True
             return {}
         parsed = parse_result_text(result)
-        with store.read() as c:
+        _prepare_vault(store, getattr(store, "credential_vault", None))
+        with store.transaction() as c:
             live_who = inbox_rewrite._live_authorized(c, job.auth, job.who, job.person, job.cfg)
-            if live_who is None or not _runner_authorized_for_complete(c, job.person, runner_id):
+            if (
+                live_who is None
+                or not store.plan_exit_current(c)
+                or not inbox_plans.complete_binding_valid(c, job.person, runner_id, job.binding)
+            ):
                 fresh = False
             else:
                 after = inbox_rewrite.read_source(c, job.auth, live_who, job.cand)
                 fresh = after is not None and after[1] == job.key[4]
-        if not fresh:
-            inbox_rewrite.CACHE.cancel(job.key)
-            settled = True
-            return {}
-        if parsed is None:
-            inbox_rewrite.CACHE.land(job.key, None)
-            settled = True
-            return {}
-        kept = inbox_rewrite.CACHE.land(job.key, parsed)
-        settled = True
-        if kept:
+            if not fresh:
+                inbox_rewrite.CACHE.cancel(job.key)
+                settled = True
+            elif parsed is None:
+                inbox_rewrite.CACHE.land(job.key, None)
+                settled = True
+            else:
+                notify_person = inbox_rewrite.CACHE.land(job.key, parsed)
+                settled = True
+        if notify_person:
             inbox_rewrite._tell(store, job.person)
         return {}
     finally:
+        agent_subscriptions.release_live_turn(token, job.id, runner_id=runner_id)
         if not settled:
             inbox_rewrite.CACHE.cancel(job.key)

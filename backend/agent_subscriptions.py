@@ -2,6 +2,10 @@
 """Paid by selections and the payer for the next turn."""
 
 import re
+import threading
+import time
+import weakref
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from sqlite3 import Connection
@@ -383,9 +387,130 @@ def _pool_members(c: Connection, people: set[str]) -> dict[str, list[tuple[str, 
     return found
 
 
+@dataclass
+class _LiveHold:
+    subscription_id: str
+    runner_id: str
+    expires_at: float
+    clock: Callable[[], float]
+
+
+@dataclass
+class _StoreHolds:
+    by_job: dict[str, _LiveHold] = field(default_factory=dict)
+    by_sub: dict[str, set[str]] = field(default_factory=dict)
+
+
+_LIVE_HOLDS_LOCK = threading.Lock()
+_LIVE_HOLDS: dict[object, _StoreHolds] = {}
+_FINALIZED_STORES: weakref.WeakSet[Any] = weakref.WeakSet()
+_MAX_LIVE_HOLDS_PER_STORE = 256
+
+
+def _prune_sub_locked(bucket: _StoreHolds, sid: str) -> int:
+    jids = bucket.by_sub.get(sid)
+    if not jids:
+        return 0
+    expired = [jid for jid in jids if (h := bucket.by_job.get(jid)) is None or h.clock() >= h.expires_at]
+    for jid in expired:
+        jids.discard(jid)
+        bucket.by_job.pop(jid, None)
+    if not jids:
+        bucket.by_sub.pop(sid, None)
+        return 0
+    return len(jids)
+
+
+def _prune_store_locked(bucket: _StoreHolds) -> None:
+    for jid, hold in list(bucket.by_job.items()):
+        if hold.clock() >= hold.expires_at:
+            bucket.by_job.pop(jid, None)
+            jids = bucket.by_sub.get(hold.subscription_id)
+            if jids is not None:
+                jids.discard(jid)
+                if not jids:
+                    bucket.by_sub.pop(hold.subscription_id, None)
+
+
+def hold_live_turn(
+    store: Any,
+    subscription_id: str,
+    job_id: str,
+    *,
+    runner_id: str,
+    ttl: float,
+    clock: Callable[[], float] = time.monotonic,
+) -> bool:
+    """Reserve one bounded, expiring in-memory live-turn hold for a claimed rewrite job."""
+    token = getattr(store, "token", None)
+    if token is None or not subscription_id or not job_id or not runner_id or ttl <= 0:
+        return False
+    expires_at = clock() + ttl
+    with _LIVE_HOLDS_LOCK:
+        bucket = _LIVE_HOLDS.get(token)
+        if bucket is None:
+            bucket = _StoreHolds()
+            _LIVE_HOLDS[token] = bucket
+        else:
+            _prune_store_locked(bucket)
+        if job_id not in bucket.by_job and len(bucket.by_job) >= _MAX_LIVE_HOLDS_PER_STORE:
+            if not bucket.by_job:
+                _LIVE_HOLDS.pop(token, None)
+            return False
+        prev = bucket.by_job.get(job_id)
+        if prev is not None:
+            old_jids = bucket.by_sub.get(prev.subscription_id)
+            if old_jids is not None:
+                old_jids.discard(job_id)
+                if not old_jids:
+                    bucket.by_sub.pop(prev.subscription_id, None)
+        bucket.by_job[job_id] = _LiveHold(subscription_id, runner_id, expires_at, clock)
+        bucket.by_sub.setdefault(subscription_id, set()).add(job_id)
+        try:
+            if store not in _FINALIZED_STORES:
+                _FINALIZED_STORES.add(store)
+                weakref.finalize(store, clear_live_turns, token)
+        except TypeError:
+            pass
+    return True
+
+
+def release_live_turn(store_token: object | None, job_id: str, *, runner_id: str | None = None) -> bool:
+    """Release an in-memory live-turn hold bound to `job_id` (and `runner_id` when given)."""
+    if store_token is None or not job_id:
+        return False
+    with _LIVE_HOLDS_LOCK:
+        bucket = _LIVE_HOLDS.get(store_token)
+        if bucket is None:
+            return False
+        hold = bucket.by_job.get(job_id)
+        if hold is None:
+            return False
+        if runner_id is not None and hold.runner_id != runner_id:
+            return False
+        bucket.by_job.pop(job_id, None)
+        jids = bucket.by_sub.get(hold.subscription_id)
+        if jids is not None:
+            jids.discard(job_id)
+            if not jids:
+                bucket.by_sub.pop(hold.subscription_id, None)
+        if not bucket.by_job:
+            _LIVE_HOLDS.pop(store_token, None)
+        return True
+
+
+def clear_live_turns(store_token: object | None = None) -> None:
+    """Clear in-memory live-turn holds for one store token or all stores."""
+    with _LIVE_HOLDS_LOCK:
+        if store_token is None:
+            _LIVE_HOLDS.clear()
+        else:
+            _LIVE_HOLDS.pop(store_token, None)
+
+
 def live_turns(c: Connection, subscription_ids: list[str], *, exclude: str | None = None) -> dict[str, int]:
     """{subscription_id: turns holding a place} across the team, excluding shell sign-ins. Parked managed starts (no
-    unexpired start_until) and expired leases do not count."""
+    unexpired start_until) and expired leases do not count; active in-memory rewrite holds for the same store do."""
     if not subscription_ids:
         return {}
     now = H.now()
@@ -406,6 +531,17 @@ def live_turns(c: Connection, subscription_ids: list[str], *, exclude: str | Non
             params,
         ):
             found[sid] = turns
+    token = getattr(c, "store_token", None)
+    if token is not None:
+        with _LIVE_HOLDS_LOCK:
+            bucket = _LIVE_HOLDS.get(token)
+            if bucket is not None:
+                for sid in set(subscription_ids):
+                    extra = _prune_sub_locked(bucket, sid)
+                    if extra:
+                        found[sid] = found.get(sid, 0) + extra
+                if not bucket.by_job:
+                    _LIVE_HOLDS.pop(token, None)
     return found
 
 

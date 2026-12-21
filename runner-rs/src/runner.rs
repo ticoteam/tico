@@ -302,6 +302,15 @@ impl Runner {
         self.stop.load(Ordering::SeqCst)
     }
 
+    /// Whether this runner is stopping, restarting, or draining and must not start new background work.
+    pub(crate) fn closing_work(&self) -> bool {
+        self.stopping()
+            || self.shutdown.lock().unwrap().is_some()
+            || self.restart.lock().unwrap().is_some()
+            || self.drain.claims_closed()
+            || crate::follow::shared().is_some_and(|f| f.draining())
+    }
+
     /// A stop that lets the running turns finish (a container's SIGTERM, whose grace is 15 minutes). A second
     /// stop, or SIGINT, stops at once.
     pub fn shut_down(&self) {
@@ -1535,6 +1544,13 @@ impl Clock {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum LoopExit {
+    Continue,
+    Stop(&'static str),
+    Sleep,
+}
+
 impl Runner {
     /// Kept harness sessions past their time are released every crate::keeper::PRUNE_EVERY, however the claim loop
     /// backs off.
@@ -1545,12 +1561,16 @@ impl Runner {
         }
     }
 
+    /// Whether no bot turn, unanswered claim, or background inbox rewrite is active.
+    fn is_idle(&self, workers_empty: bool) -> bool {
+        workers_empty && !self.has_unanswered_claim() && !crate::inbox_rewrites::busy()
+    }
+
     /// What keeps a sandbox that sleeps when idle awake. `asked`: the hub answered this tick and the last claim found
     /// nothing queued.
     fn activity(&self, asked: bool, turns: bool, maintaining: bool) -> Activity {
         if !asked
-            || turns
-            || self.has_unanswered_claim()
+            || !self.is_idle(!turns)
             || self.perbot.watchers.busy()
             || crate::afterwatch::watching()
             || crate::follow::shared().is_some_and(|f| f.draining())
@@ -1565,6 +1585,47 @@ impl Runner {
             }
             other => other,
         }
+    }
+
+    fn loop_exit(
+        &self,
+        now: Instant,
+        workers_empty: bool,
+        asked: bool,
+        maintaining: bool,
+        idle_exit: &mut crate::sandbox::IdleExit,
+    ) -> LoopExit {
+        let shutdown = *self.shutdown.lock().unwrap();
+        let idle = self.is_idle(workers_empty);
+        // A check of main in the background may be mid-preparation or rollback: a restart waits for it to end.
+        let may_restart = idle && !crate::follow::shared().is_some_and(|f| f.main_busy());
+        if shutdown.is_some() && idle {
+            return LoopExit::Stop("Tico runner: no turn running; stopping");
+        }
+        if shutdown.is_some_and(|at| {
+            now.saturating_duration_since(at) >= Duration::from_secs(STOP_DRAIN_S)
+        }) {
+            return LoopExit::Stop(
+                "Tico runner: turns still running at the stop deadline; interrupting them",
+            );
+        }
+        if self.restart.lock().unwrap().is_some() && may_restart {
+            return LoopExit::Stop(
+                "Tico runner: no turn running; exiting so the supervisor starts the runner again",
+            );
+        }
+        if crate::follow::shared().is_some_and(|f| f.restart_due()) && may_restart {
+            return LoopExit::Stop(
+                "Tico runner: no turn running; exiting so the supervisor starts the updated runner",
+            );
+        }
+        if idle_exit.enabled() && shutdown.is_none() && self.restart.lock().unwrap().is_none() {
+            let activity = self.activity(asked, !workers_empty, maintaining);
+            if idle_exit.due(now, activity) {
+                return LoopExit::Sleep;
+            }
+        }
+        LoopExit::Continue
     }
 
     /// Runs until a stop, a restart or, where TICO_IDLE_EXIT_SECS is set, enough idle time: true for the last.
@@ -1643,33 +1704,19 @@ impl Runner {
                     (2f64.powi(failures.min(5) as i32)).min(30.0)
                 }
             };
-            let shutdown = *self.shutdown.lock().unwrap();
-            let idle = workers.is_empty() && !self.has_unanswered_claim();
-            // A check of main in the background may be mid-preparation or rollback: a restart waits for it to end.
-            let may_restart = idle && !crate::follow::shared().is_some_and(|f| f.main_busy());
-            if shutdown.is_some() && idle {
-                log("Tico runner: no turn running; stopping");
-                break;
-            }
-            if shutdown.is_some_and(|at| at.elapsed() >= Duration::from_secs(STOP_DRAIN_S)) {
-                log("Tico runner: turns still running at the stop deadline; interrupting them");
-                break;
-            }
-            if self.restart.lock().unwrap().is_some() && may_restart {
-                log("Tico runner: no turn running; exiting so the supervisor starts the runner again");
-                break;
-            }
-            if crate::follow::shared().is_some_and(|f| f.restart_due()) && may_restart {
-                log("Tico runner: no turn running; exiting so the supervisor starts the updated runner");
-                break;
-            }
-            if idle_exit.enabled() && shutdown.is_none() && self.restart.lock().unwrap().is_none() {
-                let activity = self.activity(
-                    failures == 0 && clock.idle_claims > 0,
-                    !workers.is_empty(),
-                    maintenance.as_ref().is_some_and(|m| !m.is_finished()),
-                );
-                if idle_exit.due(Instant::now(), activity) {
+            match self.loop_exit(
+                Instant::now(),
+                workers.is_empty(),
+                failures == 0 && clock.idle_claims > 0,
+                maintenance.as_ref().is_some_and(|m| !m.is_finished()),
+                &mut idle_exit,
+            ) {
+                LoopExit::Continue => {}
+                LoopExit::Stop(msg) => {
+                    log(msg);
+                    break;
+                }
+                LoopExit::Sleep => {
                     log("Tico runner: no work for TICO_IDLE_EXIT_SECS; exiting so this computer can sleep");
                     slept = true;
                     break;
@@ -1812,7 +1859,7 @@ impl Runner {
         if !blocked {
             if let Some(follower) = crate::follow::shared() {
                 blocked = follower
-                    .blocks_claims(!workers.is_empty() || self.has_unanswered_claim())
+                    .blocks_claims(!self.is_idle(workers.is_empty()))
                     .await;
                 if !follower.draining() {
                     self.drain.end();
@@ -2604,5 +2651,309 @@ mod tests {
         );
         std::env::set_var("PATH", path);
         std::fs::remove_dir_all(root).ok();
+    }
+
+    #[tokio::test]
+    async fn running_inbox_rewrite_blocks_graceful_exit_and_stops_claiming_new_jobs() {
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+        use tokio::net::TcpListener;
+
+        struct RestoreEnv {
+            path: String,
+            idle: Option<String>,
+            root: std::path::PathBuf,
+        }
+        impl Drop for RestoreEnv {
+            fn drop(&mut self) {
+                std::env::set_var("PATH", &self.path);
+                match &self.idle {
+                    Some(v) => std::env::set_var("TICO_IDLE_EXIT_SECS", v),
+                    None => std::env::remove_var("TICO_IDLE_EXIT_SECS"),
+                }
+                let _ = std::fs::remove_dir_all(&self.root);
+            }
+        }
+
+        let _path_guard = crate::readiness::probe_tests::PATH_LOCK.lock().await;
+        let _rewrite_guard = crate::inbox_rewrites::TEST_LOCK.lock().await;
+
+        let root = std::env::temp_dir().join(format!(
+            "tico-runner-rewrite-exit-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(root.join("projects")).unwrap();
+        let bin = root.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let _restore = RestoreEnv {
+            path: std::env::var("PATH").unwrap_or_default(),
+            idle: std::env::var("TICO_IDLE_EXIT_SECS").ok(),
+            root: root.clone(),
+        };
+
+        // Gate socket so the fake claude process pauses deterministically until released.
+        let gate_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let gate_port = gate_listener.local_addr().unwrap().port();
+        let fake_claude = bin.join(crate::harness_tools::executable_for("claude"));
+        let script = format!(
+            r#"#!/usr/bin/env python3
+import json, os, socket, sys
+_ = sys.stdin.read()
+s = socket.create_connection(("127.0.0.1", {gate_port}), timeout=10)
+info = json.dumps({{
+    "cfg": os.environ["CLAUDE_CONFIG_DIR"],
+    "home": os.environ["HOME"],
+    "cwd": os.getcwd(),
+}}) + "\n"
+s.sendall(info.encode())
+while s.recv(64):
+    pass
+s.close()
+print(json.dumps({{
+    "type": "result",
+    "subtype": "success",
+    "is_error": False,
+    "result": json.dumps({{"rewritten": True}}),
+}}))
+"#
+        );
+        std::fs::write(&fake_claude, script).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&fake_claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::env::set_var("PATH", format!("{}:{}", bin.display(), _restore.path));
+        std::env::set_var("TICO_IDLE_EXIT_SECS", "10");
+        let mut idle_exit = crate::sandbox::IdleExit::from_env();
+        std::env::remove_var("TICO_IDLE_EXIT_SECS");
+        let mut disabled_idle = crate::sandbox::IdleExit::from_env();
+
+        // Async mock hub offering two rewrite jobs so we prove job-2 is never claimed once stopping.
+        let hub_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let hub_port = hub_listener.local_addr().unwrap().port();
+        let claims = Arc::new(AtomicUsize::new(0));
+        let completed = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let claims_h = claims.clone();
+        let completed_h = completed.clone();
+        let hub_task = tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = hub_listener.accept().await else {
+                    break;
+                };
+                let claims_h = claims_h.clone();
+                let completed_h = completed_h.clone();
+                tokio::spawn(async move {
+                    let mut buf = Vec::new();
+                    let mut chunk = [0u8; 4096];
+                    let mut header_end = None;
+                    let mut content_len = 0usize;
+                    while let Ok(n) = sock.read(&mut chunk).await {
+                        if n == 0 {
+                            break;
+                        }
+                        buf.extend_from_slice(&chunk[..n]);
+                        if header_end.is_none() {
+                            if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                                header_end = Some(pos + 4);
+                                let head = String::from_utf8_lossy(&buf[..pos]);
+                                for line in head.lines() {
+                                    if let Some((k, v)) = line.split_once(':') {
+                                        if k.eq_ignore_ascii_case("content-length") {
+                                            content_len = v.trim().parse().unwrap_or(0);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if let Some(end) = header_end {
+                            if buf.len() >= end + content_len {
+                                break;
+                            }
+                        }
+                    }
+                    let Some(end) = header_end else { return };
+                    let head = String::from_utf8_lossy(&buf[..end]);
+                    let path = head
+                        .lines()
+                        .next()
+                        .and_then(|l| l.split_whitespace().nth(1))
+                        .unwrap_or("");
+                    let body: Value =
+                        serde_json::from_slice(&buf[end..end + content_len]).unwrap_or(json!({}));
+                    let reply_body = match path {
+                        "/api/v2/runner-inbox-rewrites/claim" => {
+                            let n = claims_h.fetch_add(1, Ordering::SeqCst) + 1;
+                            if n <= 2 {
+                                json!({
+                                    "job": {
+                                        "id": format!("job-{n}"),
+                                        "model": "claude-haiku-5-5",
+                                        "system": "Rewrite.",
+                                        "source": json!({"n": n}).to_string(),
+                                        "subscription": {
+                                            "id": format!("sub-{n}"),
+                                            "runtime": "claude",
+                                            "kind": "claude_token",
+                                            "billing": "subscription",
+                                            "env": "CLAUDE_CODE_OAUTH_TOKEN",
+                                            "value": format!("synthetic-tok-{n}"),
+                                        },
+                                    }
+                                })
+                            } else {
+                                json!({})
+                            }
+                        }
+                        "/api/v2/runner-inbox-rewrites/complete" => {
+                            completed_h.lock().unwrap().push(body);
+                            json!({})
+                        }
+                        _ => json!({}),
+                    };
+                    let text = reply_body.to_string();
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
+                        text.len()
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+
+        let cfg_path = root.join("runner.json");
+        std::fs::write(
+            &cfg_path,
+            json!({
+                "url": format!("http://127.0.0.1:{hub_port}"),
+                "token": "synthetic-runner-token",
+                "runner_id": "r1",
+                "projects_dir": root.join("projects"),
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let config = Config::load(&cfg_path).unwrap();
+        let client = Client::new(&config.url(), &config.token(), 5, 0).unwrap();
+        let runner = Arc::new(Runner::new(
+            config,
+            client,
+            State::open(&root.join("state")).unwrap(),
+        ));
+
+        // Seed idle timer before rewrite begins so we prove a running rewrite resets it (Activity::Busy, not Settling).
+        let t0 = Instant::now();
+        assert_eq!(runner.activity(true, false, false), Activity::Idle);
+        assert_eq!(
+            runner.loop_exit(t0, true, true, false, &mut idle_exit),
+            LoopExit::Continue
+        );
+
+        assert!(crate::inbox_rewrites::trigger(&runner));
+        let (gate_sock, _) = tokio::time::timeout(Duration::from_secs(5), gate_listener.accept())
+            .await
+            .unwrap()
+            .unwrap();
+        let mut reader = BufReader::new(gate_sock);
+        let mut line = String::new();
+        tokio::time::timeout(Duration::from_secs(5), reader.read_line(&mut line))
+            .await
+            .unwrap()
+            .unwrap();
+        let dirs: Value = serde_json::from_str(line.trim()).unwrap();
+        let cfg_dir = std::path::PathBuf::from(dirs["cfg"].as_str().unwrap());
+        let home_dir = std::path::PathBuf::from(dirs["home"].as_str().unwrap());
+        let work_dir = std::path::PathBuf::from(dirs["cwd"].as_str().unwrap());
+        assert!(cfg_dir.exists() && home_dir.exists() && work_dir.exists());
+        assert!(crate::inbox_rewrites::busy());
+
+        // 1. Idle exit: running rewrite counts as Busy (resets idle clock) and blocks idle sleep.
+        let t1 = t0 + Duration::from_secs(15);
+        assert_eq!(runner.activity(true, false, false), Activity::Busy);
+        assert_eq!(
+            runner.loop_exit(t1, true, true, false, &mut idle_exit),
+            LoopExit::Continue
+        );
+
+        // 2. Graceful restart: waits while rewrite is running and refuses new rewrite triggers.
+        *runner.restart.lock().unwrap() = Some(t1);
+        assert_eq!(
+            runner.loop_exit(t1, true, true, false, &mut disabled_idle),
+            LoopExit::Continue
+        );
+        assert!(!crate::inbox_rewrites::trigger(&runner));
+        *runner.restart.lock().unwrap() = None;
+
+        // 3. Graceful shutdown: waits while rewrite is running, refuses new triggers, and preserves STOP_DRAIN_S deadline.
+        runner.shut_down();
+        let shutdown_at = runner.shutdown.lock().unwrap().unwrap();
+        assert_eq!(
+            runner.loop_exit(shutdown_at, true, true, false, &mut disabled_idle),
+            LoopExit::Continue
+        );
+        assert!(!crate::inbox_rewrites::trigger(&runner));
+        assert!(matches!(
+            runner.loop_exit(
+                shutdown_at + Duration::from_secs(STOP_DRAIN_S),
+                true,
+                true,
+                false,
+                &mut disabled_idle,
+            ),
+            LoopExit::Stop(_)
+        ));
+
+        // Release fake claude: job-1 must post its result, clean scratch, not claim job-2, wake the loop, and allow graceful exit.
+        let _ =
+            tokio::time::timeout(Duration::from_millis(50), runner.events.wake.notified()).await;
+        let woke = runner.events.wake.notified();
+        drop(reader);
+        tokio::time::timeout(Duration::from_secs(5), crate::inbox_rewrites::wait_idle())
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(1), woke)
+            .await
+            .expect("finishing rewrite must wake the runner loop");
+        assert!(!crate::inbox_rewrites::busy());
+        assert_eq!(
+            claims.load(Ordering::SeqCst),
+            1,
+            "must not claim job-2 while stopping"
+        );
+        assert_eq!(
+            *completed.lock().unwrap(),
+            vec![json!({"id": "job-1", "result": "{\"rewritten\": true}"})]
+        );
+        assert!(!cfg_dir.exists(), "ephemeral config dir must be cleaned");
+        assert!(!home_dir.exists(), "ephemeral home dir must be cleaned");
+        assert!(!work_dir.exists(), "ephemeral workdir must be cleaned");
+
+        // Graceful shutdown, restart, and idle exit (after fresh idle window) now proceed cleanly.
+        assert!(matches!(
+            runner.loop_exit(shutdown_at, true, true, false, &mut disabled_idle),
+            LoopExit::Stop(_)
+        ));
+        *runner.shutdown.lock().unwrap() = None;
+        *runner.restart.lock().unwrap() = Some(t1);
+        assert!(matches!(
+            runner.loop_exit(t1, true, true, false, &mut disabled_idle),
+            LoopExit::Stop(_)
+        ));
+        *runner.restart.lock().unwrap() = None;
+
+        let t2 = t1 + Duration::from_secs(1);
+        assert_eq!(
+            runner.loop_exit(t2, true, true, false, &mut idle_exit),
+            LoopExit::Continue,
+            "idle timer must restart fresh after rewrite completed"
+        );
+        assert_eq!(
+            runner.loop_exit(
+                t2 + Duration::from_secs(10),
+                true,
+                true,
+                false,
+                &mut idle_exit,
+            ),
+            LoopExit::Sleep
+        );
+
+        hub_task.abort();
     }
 }

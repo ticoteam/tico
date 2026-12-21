@@ -17,6 +17,7 @@ Fictional people only: ana, ben, cara. Synthetic keys and tokens only.
 """
 
 import json
+import sqlite3
 import threading
 
 import pytest
@@ -1084,3 +1085,284 @@ def test_retarget_and_wake_dedup_rearm_failure_safety(api, env, monkeypatch):
     JOBS.clear(api.app.state.store)
     mode[0] = "claim-then-fail"
     assert _enq("claimed-mid-wake", [priv["runner_id"]]) and JOBS.pending_for(api.app.state.store, BEN) == 1
+
+
+def test_live_turns_shared_admission_two_runners_bot_turn_and_settings_toggle(api, env, monkeypatch):
+    from backend import agent_subscriptions as AS
+
+    setup_vault(api)
+    _connect_typesafe(api, monkeypatch)
+    sub = _add_personal_claude_plan(api, token="ben-test", email="ben@acme.example", n=81)
+    ben_box_1 = _online_personal_runner(api, operator="ben", label="Ben Race 1")
+    ben_box_2 = _online_personal_runner(api, operator="ben", label="Ben Race 2")
+    ana_box = _online_personal_runner(api, operator="ana", label="Ana Other")
+    store = api.app.state.store
+
+    with store.transaction() as c:
+        c.execute("UPDATE model_subscriptions SET max_live_turns=1 WHERE id=?", (sub["id"],))
+        bot = c.execute("SELECT id FROM bots WHERE state='active' LIMIT 1").fetchone()["id"]
+        c.execute(
+            "INSERT INTO agent_subscriptions(bot,runtime,kind,person,subscription_id,set_by,updated_at) "
+            "VALUES(?,'claude','pool',?,'','human:ben',?) "
+            "ON CONFLICT(bot,runtime) DO UPDATE SET kind='pool',person=excluded.person,subscription_id=''",
+            (bot, BEN, H.now()),
+        )
+
+    put(
+        api,
+        "inbox/rules",
+        {"rewrite": {"enabled": True, "pool": IP.PLAN_POOL, "model": "claude-haiku-5-5"}},
+        token="ben-test",
+    )
+
+    # Idle live_turns runs only the attempts SQL query (no extra DB reads).
+    with store.read() as c:
+        traced: list[str] = []
+        c.set_trace_callback(traced.append)
+        try:
+            assert AS.live_turns(c, [sub["id"]]) == {}
+        finally:
+            c.set_trace_callback(None)
+        assert len(traced) == 1
+
+    # Two runners racing on 2 pending jobs with max_live_turns=1: only one can spend the last place.
+    for title in ("Race A", "Race B"):
+        say(api, members_thread(api, members=(ANA, BEN), title=title), f"@ben approve {title}?", actor=ANA)
+        env.clarity_map[title] = ("buried", 0.9)
+    get(api, "inbox", token="ben-test")
+    assert C.idle(10) and RW.idle(10)
+    assert JOBS.pending_for(store, BEN) == 2
+
+    barrier = threading.Barrier(2, timeout=5)
+    results: list[tuple[dict, dict]] = []
+    lock = threading.Lock()
+
+    def race_claim(box: dict) -> None:
+        barrier.wait()
+        ans = _claim(api, box)
+        with lock:
+            results.append((box, ans))
+
+    t1 = threading.Thread(target=race_claim, args=(ben_box_1,), daemon=True)
+    t2 = threading.Thread(target=race_claim, args=(ben_box_2,), daemon=True)
+    t1.start()
+    t2.start()
+    t1.join(timeout=5)
+    t2.join(timeout=5)
+    assert not t1.is_alive() and not t2.is_alive()
+
+    winners = [(box, ans["job"]) for box, ans in results if "job" in ans]
+    losers = [ans for _, ans in results if "job" not in ans]
+    assert len(winners) == 1 and losers == [{}]
+    winner_box, winner_job = winners[0]
+
+    # Active claimed rewrite counts in agent_subscriptions.live_turns and blocks normal bot admission.
+    # Another store/raw connection without this store's token sees 0 (store-token isolation).
+    with store.read() as c:
+        assert AS.live_turns(c, [sub["id"]]) == {sub["id"]: 1}
+        runner_row = c.execute("SELECT * FROM runners_with_state WHERE id=?", (winner_box["runner_id"],)).fetchone()
+        payment = AS.for_runner(c, runner_row, bot, {"runtime": "claude", "model": "claude-haiku-5-5"})
+        assert payment is not None and payment.subscription is None and payment.full is True
+    raw = sqlite3.connect(store.settings.db_path)
+    try:
+        assert AS.live_turns(raw, [sub["id"]]) == {}
+    finally:
+        raw.close()
+
+    # Toggling settings off/on does NOT free already-running capacity early; wrong runner cannot release it.
+    put(api, "inbox/rules", {"rewrite": {"enabled": False}}, token="ben-test")
+    put(
+        api,
+        "inbox/rules",
+        {"rewrite": {"enabled": True, "pool": IP.PLAN_POOL, "model": "claude-haiku-5-5"}},
+        token="ben-test",
+    )
+    assert _complete(api, ana_box, winner_job["id"], '{"ask": "Spoof?"}') == {}
+    with store.read() as c:
+        assert AS.live_turns(c, [sub["id"]]) == {sub["id"]: 1}
+        assert IP.eligible_runner_ids(c, BEN, "claude-haiku-5-5") == []
+
+    # Claiming runner completing releases the hold and unblocks normal bot admission.
+    assert _complete(api, winner_box, winner_job["id"], '{"ask": "Done?"}') == {}
+    with store.read() as c:
+        assert AS.live_turns(c, [sub["id"]]) == {}
+        runner_row = c.execute("SELECT * FROM runners_with_state WHERE id=?", (winner_box["runner_id"],)).fetchone()
+        payment = AS.for_runner(c, runner_row, bot, {"runtime": "claude", "model": "claude-haiku-5-5"})
+        assert payment is not None and payment.subscription is not None and payment.subscription["id"] == sub["id"]
+
+    # Expiry naturally releases the hold without calling complete or prune.
+    now = [2000.0]
+    monkeypatch.setattr(JOBS, "_CLOCK", lambda: now[0])
+    JOBS.clear(store)
+    RW.CACHE.clear()
+    C.CACHE.clear()
+    env.clarity_map.clear()
+    with store.transaction() as c:
+        c.execute("DELETE FROM inbox_answers WHERE person_id=?", (BEN,))
+    say(api, members_thread(api, members=(ANA, BEN), title="Hold expiry"), "@ben confirm expiry?", actor=ANA)
+    env.clarity_map["Hold expiry"] = ("buried", 0.9)
+    get(api, "inbox", token="ben-test")
+    assert C.idle(10) and RW.idle(10)
+    assert "job" in _claim(api, ben_box_1)
+    with store.read() as c:
+        assert AS.live_turns(c, [sub["id"]]) == {sub["id"]: 1}
+    now[0] += JOBS.CLAIMED_TTL_SECONDS + 1.0
+    with store.read() as c:
+        assert AS.live_turns(c, [sub["id"]]) == {}
+
+
+def test_plan_exit_cutover_binding_away_back_subscription_ownership_and_temp_hold(api, env, monkeypatch):
+    from backend import login_holds
+
+    setup_vault(api)
+    _connect_typesafe(api, monkeypatch)
+    sub1 = _add_personal_claude_plan(api, token="ben-test", email="ben1@acme.example", n=91, name="Ben Plan 1")
+    sub2 = _add_personal_claude_plan(api, token="ben-test", email="ben2@acme.example", n=92, name="Ben Plan 2")
+    priv = _online_personal_runner(api, operator="ben", label="Ben Priv")
+    shared = _online_personal_runner(api, operator="ben", label="Ben Shared")
+    store = api.app.state.store
+    with store.transaction() as c:
+        c.execute("UPDATE runners SET accepts_member_bots=0 WHERE id=?", (priv["runner_id"],))
+        c.execute("UPDATE runners SET accepts_member_bots=1 WHERE id=?", (shared["runner_id"],))
+
+    cfg = {"enabled": True, "pool": IP.PLAN_POOL, "model": "claude-haiku-5-5"}
+    put(api, "inbox/rules", {"rewrite": cfg}, token="ben-test")
+    monkeypatch.setattr(store.screen_sessions, "healthy", True)
+    monkeypatch.setattr(store.screen_sessions, "model_online", lambda _: True)
+
+    def _enqueue_and_claim(title: str, box: dict) -> dict:
+        JOBS.clear(store)
+        RW.CACHE.clear()
+        C.CACHE.clear()
+        env.clarity_map.clear()
+        with store.transaction() as c:
+            c.execute("DELETE FROM inbox_answers WHERE person_id=?", (BEN,))
+        say(api, members_thread(api, members=(ANA, BEN), title=title), f"@ben approve {title}?", actor=ANA)
+        env.clarity_map[title] = ("buried", 0.9)
+        get(api, "inbox", token="ben-test")
+        assert C.idle(10) and RW.idle(10)
+        return _claim(api, box)["job"]
+
+    # 1. Away-back plan-exit pin (`priv -> shared -> priv`) bumps generation and rejects completion.
+    put(api, "settings/plan-exit-routing", {"enabled": True})
+    put(api, "model-subscriptions/plan-exits/ben", {"runner_id": priv["runner_id"]}, token="ben-test")
+    job_ab = _enqueue_and_claim("Away back pin", priv)
+    put(api, "model-subscriptions/plan-exits/ben", {"runner_id": shared["runner_id"]}, token="ben-test")
+    put(api, "model-subscriptions/plan-exits/ben", {"runner_id": priv["runner_id"]}, token="ben-test")
+    assert _complete(api, priv, job_ab["id"], '{"ask": "Away back?"}') == {}
+    assert RW.CACHE._found == {}
+
+    # 2. Policy toggle ON -> OFF rejects, ON -> OFF -> ON rejects, and OFF -> ON -> OFF rejects.
+    job_on_off = _enqueue_and_claim("Toggle on off", priv)
+    put(api, "settings/plan-exit-routing", {"enabled": False})
+    assert _complete(api, priv, job_on_off["id"], '{"ask": "On off?"}') == {}
+    assert RW.CACHE._found == {}
+
+    job_off_on_off = _enqueue_and_claim("Toggle off on off", priv)
+    put(api, "settings/plan-exit-routing", {"enabled": True})
+    put(api, "settings/plan-exit-routing", {"enabled": False})
+    assert _complete(api, priv, job_off_on_off["id"], '{"ask": "Off on off?"}') == {}
+    assert RW.CACHE._found == {}
+
+    put(api, "settings/plan-exit-routing", {"enabled": True})
+    put(api, "model-subscriptions/plan-exits/ben", {"runner_id": priv["runner_id"]}, token="ben-test")
+    job_on_off_on = _enqueue_and_claim("Toggle on off on", priv)
+    put(api, "settings/plan-exit-routing", {"enabled": False})
+    put(api, "settings/plan-exit-routing", {"enabled": True})
+    assert _complete(api, priv, job_on_off_on["id"], '{"ask": "On off on?"}') == {}
+    assert RW.CACHE._found == {}
+    put(api, "settings/plan-exit-routing", {"enabled": False})
+
+    # 3. Stale cutover (`store.plan_exit_current(c) == False`) refuses both claim handoff and completion.
+    JOBS.clear(store)
+    RW.CACHE.clear()
+    C.CACHE.clear()
+    env.clarity_map.clear()
+    with store.transaction() as c:
+        c.execute("DELETE FROM inbox_answers WHERE person_id=?", (BEN,))
+    say(api, members_thread(api, members=(ANA, BEN), title="Stale policy claim"), "@ben check policy?", actor=ANA)
+    env.clarity_map["Stale policy claim"] = ("buried", 0.9)
+    get(api, "inbox", token="ben-test")
+    assert C.idle(10) and RW.idle(10)
+    real_current = store.plan_exit_current
+    monkeypatch.setattr(store, "plan_exit_current", lambda c: False)
+    assert _claim(api, priv) == {}
+    monkeypatch.setattr(store, "plan_exit_current", real_current)
+
+    job_stale_complete = _enqueue_and_claim("Stale policy complete", priv)
+    monkeypatch.setattr(store, "plan_exit_current", lambda c: False)
+    assert _complete(api, priv, job_stale_complete["id"], '{"ask": "Stale?"}') == {}
+    assert RW.CACHE._found == {}
+    monkeypatch.setattr(store, "plan_exit_current", real_current)
+
+    # 4. Temporarily held subscription on return STILL lands paid result; transferred/deleted subscription rejects
+    #    even when Ben still owns a second personal plan.
+    job_held = _enqueue_and_claim("Temp held sub", priv)
+    leased_id = job_held["subscription"]["id"]
+    with store.transaction() as c:
+        login_holds._save(
+            c,
+            {
+                "runner_id": "",
+                "profile": login_holds.subscription_login(leased_id),
+                "runtime": "claude",
+                "until": H.shift(H.now(), seconds=300),
+                "error": "rate limit",
+                "streak": 1,
+            },
+        )
+    assert _complete(api, priv, job_held["id"], '{"ask": "Temp hold ok?"}') == {}
+    card = next(it for it in get(api, "inbox", token="ben-test")["items"] if it["title"] == "Temp held sub")
+    assert card.get("rewrite") == {"ask": "Temp hold ok?"}
+    with store.transaction() as c:
+        login_holds.clear(c, "", login_holds.subscription_login(leased_id), "claude")
+
+    job_transfer = _enqueue_and_claim("Transferred sub", priv)
+    leased_t = job_transfer["subscription"]["id"]
+    assert leased_t in (sub1["id"], sub2["id"])
+    with store.transaction() as c:
+        c.execute("UPDATE model_subscriptions SET owner_id=? WHERE id=?", (ANA, leased_t))
+    assert _complete(api, priv, job_transfer["id"], '{"ask": "Transferred?"}') == {}
+    assert RW.CACHE._found == {}
+
+    # Restore transferred plan, claim again, then delete that exact plan while the other plan still stands.
+    with store.transaction() as c:
+        c.execute("UPDATE model_subscriptions SET owner_id=? WHERE id=?", (BEN, leased_t))
+    job_deleted = _enqueue_and_claim("Deleted sub", priv)
+    leased_d = job_deleted["subscription"]["id"]
+    with store.transaction() as c:
+        c.execute("DELETE FROM claude_logins WHERE subscription_id=?", (leased_d,))
+        c.execute("DELETE FROM model_subscriptions WHERE id=?", (leased_d,))
+    assert _complete(api, priv, job_deleted["id"], '{"ask": "Deleted?"}') == {}
+    assert RW.CACHE._found == {}
+
+
+def test_cleanup_release_failure_does_not_strand_flights_and_parse_recursion_error(api, monkeypatch, caplog):
+    store = api.app.state.store
+    k1 = RW.key_of("ws", BEN, "thread:c1", "1", "d1", "claude-haiku-5-5", "cfg")
+    k2 = RW.key_of("ws", BEN, "thread:c2", "1", "d2", "claude-haiku-5-5", "cfg")
+    assert RW.CACHE.lookup(k1, ask=True) == (None, True)
+    assert RW.CACHE.lookup(k2, ask=True) == (None, True)
+
+    attempted: list[str] = []
+
+    def flaky_release(st, taken):
+        attempted.append(taken)
+        if taken == "tok-1":
+            raise RuntimeError("transient db error")
+
+    monkeypatch.setattr(judge, "release_call", flaky_release)
+    with caplog.at_level("WARNING", logger="tico.inbox_rewrite_jobs"):
+        JOBS._cleanup(store, [JOBS._ExpiredCleanup(k1, "tok-1"), JOBS._ExpiredCleanup(k2, "tok-2")])
+
+    assert attempted == ["tok-1", "tok-2"]
+    assert RW.CACHE.lookup(k1, ask=True) == (None, True)
+    assert RW.CACHE.lookup(k2, ask=True) == (None, True)
+    assert any("RuntimeError" in rec.message for rec in caplog.records)
+    RW.CACHE.cancel(k1)
+    RW.CACHE.cancel(k2)
+
+    # Deeply nested JSON within MAX_RESULT_BYTES must return None rather than raising RecursionError.
+    nested = "[" * 2000 + "]" * 2000
+    assert len(nested.encode("utf-8")) <= JOBS.MAX_RESULT_BYTES
+    assert JOBS.parse_result_text(nested) is None
