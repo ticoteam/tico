@@ -37,10 +37,12 @@ it('keeps a render failure inside Tico\'s sheet: the page beside it stays, and T
   );
   expect(await screen.findByText('Could not load Tico')).toBeTruthy();
   expect(screen.getByText('the page')).toBeTruthy();
-  expect(container.querySelector('.tico-head')).toBeNull();
+  // still Tico's sheet, with its head (and its fold), the failure in place of the chat
+  expect(container.querySelector('aside[aria-label="Tico"] .tico-head')).toBeTruthy();
 
   broken = false;
   fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
-  await vi.waitFor(() => expect(container.querySelector('.tico-head')).toBeTruthy());
+  await vi.waitFor(() => expect(screen.queryByText('Could not load Tico')).toBeNull());
+  expect(container.querySelector('.tico-head')).toBeTruthy();
   expect(screen.getByText('the page')).toBeTruthy();
 });

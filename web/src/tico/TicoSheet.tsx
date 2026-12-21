@@ -65,17 +65,22 @@ export function TicoSheet() {
 function SheetFailed({ error, reset }: ErrorComponentProps) {
   useEffect(() => reportError(error, { source: 'tico_sheet' }), [error]);
   return (
-    <div className="chat-body">
-      <div className="empty">
-        <span aria-hidden="true">
-          <Fault label="Could not load Tico" size={16} />
-        </span>
-        <p>Could not load Tico</p>
-        <div className="q-row">
-          <Button onClick={reset}>Try again</Button>
+    <Sheet kind="tico" label="Tico">
+      <div className="th-col">
+        <SheetHead kind="tico" title="Tico" />
+        <div className="chat-body">
+          <div className="empty">
+            <span aria-hidden="true">
+              <Fault label="Could not load Tico" size={16} />
+            </span>
+            <p>Could not load Tico</p>
+            <div className="q-row">
+              <Button onClick={reset}>Try again</Button>
+            </div>
+          </div>
         </div>
       </div>
-    </div>
+    </Sheet>
   );
 }
 

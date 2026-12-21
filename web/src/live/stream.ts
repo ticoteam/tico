@@ -394,7 +394,8 @@ async function probe(reconnect: boolean): Promise<boolean> {
     return false;
   }
   // Still signed in (another tab signed in again after `expired`): reconnect after a pause.
-  if (reconnect && !es) {
+  // offline, the browser's online event reconnects instead
+  if (reconnect && !es && navigator.onLine !== false) {
     clearTimeout(retryTimer);
     retryTimer = setTimeout(connect, jitter(BACKOFF_MS[BACKOFF_MS.length - 1] as number));
   }
@@ -486,8 +487,10 @@ const onPageShow = (e: PageTransitionEvent) => {
 };
 const onOffline = () => {
   if (!started || status === 'signed-out') return;
-  // A retry already waiting would open a stream while offline; online, focus or a read that lands reconnects instead.
+  // A retry or restart already waiting would open a stream while offline; online, focus or a read that lands reconnects
+  // instead.
   clearTimeout(retryTimer);
+  clearTimeout(restartTimer);
   clearConnect();
   es?.close();
   es = null;
