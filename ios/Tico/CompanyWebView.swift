@@ -548,7 +548,10 @@ final class WebViewPool {
         if activeId != company.id { self.session(activeId)?.stopCapture() }
         let session: CompanySession
         // A page whose bridge was revoked is never shown again, even when its server now offers that bridge back.
-        if let existing = sessions[company.id], existing.capabilities == capabilities, !existing.bridgeRevoked {
+        // Otherwise the page holding the call is kept until the call is released (AppModel.callReleased).
+        if let existing = sessions[company.id], !existing.bridgeRevoked,
+           company.id == callCompany || existing.capabilities.samePage(as: capabilities)
+        {
             session = existing
         } else {
             sessions[company.id]?.unload()

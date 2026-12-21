@@ -90,6 +90,16 @@ final class NavigationTests: XCTestCase {
         }
     }
 
+    func testRefusesAnHttpLinkFoundationReadsWithNoHost() {
+        for raw in ["https:example.com", "https:/x", "https://", "https:", "http:x", "HTTPS:evil.example/a"] {
+            XCTAssertNil(WebURL(raw), raw)
+            XCTAssertEqual(decideNavigation(raw, ctx), .block, raw)
+            XCTAssertEqual(decideNewWindow(raw, ctx), .block, raw)
+        }
+        XCTAssertEqual(WebURL("https://[::1]/x")?.host, "[::1]")
+        XCTAssertEqual(WebURL("mailto:a@example.com")?.host, "")
+    }
+
     func testGivesNoPageANewWindow() {
         XCTAssertEqual(decideNewWindow("https://example.com/", ctx), .external(url: "https://example.com/"))
         XCTAssertEqual(decideNewWindow("https://beta.tico.team/", ctx), .switchTo(companyId: "cother", url: "https://beta.tico.team/"))
@@ -236,6 +246,14 @@ final class AddressTests: XCTestCase {
         XCTAssertEqual(Health.classify(origin: origin, status: 200, location: nil, body: odd), .tico(.none))
         XCTAssertEqual(Health.classify(origin: origin, status: 302, location: "https://team.cloudflareaccess.com/cdn-cgi/access/login/acme.tico.team?kid=1", body: nil),
                        .accessLogin)
+    }
+
+    func testKeepsAPageAcrossAServerReleaseButNotAcrossWhatItOffers() {
+        let page = ServerCapabilities(nativeBridge: 1, nativeSignIn: true, release: "2026.12.1")
+        XCTAssertTrue(page.samePage(as: ServerCapabilities(nativeBridge: 1, nativeSignIn: true, release: "2026.12.2")))
+        XCTAssertTrue(page.samePage(as: ServerCapabilities(nativeBridge: 1, nativeSignIn: true)))
+        XCTAssertFalse(page.samePage(as: ServerCapabilities(nativeBridge: 2, nativeSignIn: true, release: "2026.12.1")))
+        XCTAssertFalse(page.samePage(as: ServerCapabilities(nativeBridge: 1, nativeSignIn: false, release: "2026.12.1")))
     }
 
     func testFailsAnythingElse() {

@@ -35,7 +35,9 @@ public struct WebURL: Equatable, Sendable {
         let host = parts.percentEncodedHost ?? ""
         if special {
             // A browser decodes and validates the host; a percent sign or a space left in one is not a server name.
-            if host.contains("%") || host.contains(" ") { return nil }
+            // An http(s) URL has a host. Foundation reads `https:x` as a path with none; a browser would read x as the
+            // host, so refusing it only turns a link away.
+            if host.isEmpty || host.contains("%") || host.contains(" ") { return nil }
             self.host = host.lowercased()
         } else {
             self.host = host
