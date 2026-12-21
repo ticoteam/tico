@@ -594,10 +594,10 @@ impl CodexHost {
 
     /// What a process for this turn would be started with, the turn's own token, scope, sweep mark and company skills
     /// folder aside: its command line (a plan's settings among it), its environment, and the thread as this turn would
-    /// resume it (its model, folder, MCP servers, commands' environment and config), which a kept process is not told
-    /// again. The effort goes with each turn, and the company skills with each turn's resume (`set_skill_roots`). A
-    /// plan's home made for each turn (model_subscriptions `turn_only`) is named by its plan, the payer: a kept process
-    /// goes on in the home it was started in, held until it goes (`release`).
+    /// resume it (its model, folder, MCP servers, commands' environment and config, the effort among it: Codex keeps a
+    /// loaded thread's), which a kept process is not told again. The company skills go with each turn's resume
+    /// (`set_skill_roots`). A plan's home made for each turn (model_subscriptions `turn_only`) is named by its plan, the
+    /// payer: a kept process goes on in the home it was started in, held until it goes (`release`).
     fn fingerprint(&self, settings: &Settings) -> Inputs {
         let mut inputs = Inputs::default();
         let plan = self.0.plan.as_ref().map(|p| {
@@ -2211,6 +2211,11 @@ impl CodexHost {
         // No memory under this computer's CODEX_HOME, even where the operator's config.toml turns it on: a bot
         // remembers in its repository's memory/ (Dev 301).
         cfg.insert("features.memories".into(), json!(false));
+        // The turn's effort, as T3 Code's thread/resume and thread/fork give it (CodexAdapterV2.ts): Codex runs a
+        // loaded thread at the effort it was loaded with, not a turn/start's. None keeps the model's own.
+        if let Some(effort) = settings.effort.as_deref().filter(|e| !e.is_empty()) {
+            cfg.insert("model_reasoning_effort".into(), json!(effort));
+        }
         // The bot's verbosity; none keeps the model's own.
         if let Some(level) = settings.verbosity.as_deref() {
             cfg.insert("model_verbosity".into(), json!(level));
@@ -3726,6 +3731,8 @@ for line in sys.stdin:
     elif method == "thread/unarchive":
         unarchived = True
         say({"id": msg["id"], "result": {"thread": {"id": p["threadId"]}}})
+    elif method == "thread/resume" and os.environ.get("FAKE_RESUME_PROVIDER"):
+        say({"id": msg["id"], "result": {"thread": {"id": p["threadId"], "modelProvider": os.environ["FAKE_RESUME_PROVIDER"]}}})
     elif method == "thread/resume":
         say({"id": msg["id"], "result": {"thread": {"id": p["threadId"]}}})
     elif method == "initialize":
@@ -3953,6 +3960,90 @@ for line in sys.stdin:
                 "sandboxPolicy": {"type": "dangerFullAccess"},
                 "collaborationMode": {"mode": "default", "settings": {"model": "gpt-5.5", "reasoning_effort": "high"}},
             })
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// As T3 Code's thread/resume and thread/fork do (CodexAdapterV2.ts at 33369749ea): Codex runs a loaded thread at
+    /// the effort it was started, resumed or forked with, and a higher `effort` on turn/start is not taken, so each of
+    /// the three names the turn's effort.
+    #[tokio::test]
+    async fn a_thread_is_started_resumed_and_forked_at_the_turns_effort() {
+        let (host, dir) = fake_host(
+            "effort",
+            &[("FAKE_RESUME_PROVIDER", crate::model_exit::CODEX_PROVIDER)],
+        );
+        let settings = Settings {
+            effort: Some("xhigh".into()),
+            ..Settings::default()
+        };
+        host.start().await.unwrap();
+        host.start_thread("ops", &settings).await.unwrap();
+        host.resume_thread("th-7", &settings).await.unwrap();
+        host.stop().await;
+        let calls = fake_calls(&dir);
+        let threads: Vec<(String, Value)> = calls
+            .iter()
+            .filter(|c| text_of(&c["method"]).starts_with("thread/"))
+            .map(|c| {
+                (
+                    text_of(&c["method"]),
+                    c["params"]["config"]["model_reasoning_effort"].clone(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            threads,
+            [
+                ("thread/start".to_string(), json!("xhigh")),
+                ("thread/resume".to_string(), json!("xhigh")),
+                ("thread/fork".to_string(), json!("xhigh")),
+            ]
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+
+        // No effort keeps the model's own.
+        let (host, dir) = fake_host("no-effort", &[]);
+        host.start().await.unwrap();
+        host.start_thread(
+            "ops",
+            &Settings {
+                effort: Some(String::new()),
+                ..Settings::default()
+            },
+        )
+        .await
+        .unwrap();
+        host.stop().await;
+        let calls = fake_calls(&dir);
+        let start = calls
+            .iter()
+            .find(|c| c["method"] == "thread/start")
+            .unwrap();
+        assert!(
+            start["params"]["config"]
+                .get("model_reasoning_effort")
+                .is_none(),
+            "{start}"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A kept app server has its thread loaded at the effort it was resumed with, and a turn's own effort does not
+    /// change it, so a turn at another effort never takes it (`take_kept`): the effort is part of what the process is
+    /// started with, by that name.
+    #[test]
+    fn a_kept_app_server_is_kept_only_for_the_same_effort() {
+        let (host, dir) = fake_host("effort-key", &[]);
+        let at = |effort: &str| Settings {
+            effort: Some(effort.into()),
+            ..turn_settings("turn-1", "gpt-5.5")
+        };
+        assert_eq!(host.fingerprint(&at("high")), host.fingerprint(&at("high")));
+        assert_eq!(
+            host.fingerprint(&at("high"))
+                .changed(&host.fingerprint(&at("xhigh"))),
+            ["config:model_reasoning_effort"]
         );
         std::fs::remove_dir_all(dir).unwrap();
     }
