@@ -22,3 +22,10 @@ CREATE TABLE mail_setups(
 );
 CREATE INDEX mail_setups_bot_mailbox ON mail_setups(bot_id, mailbox_id, state);
 CREATE INDEX mail_setups_ends ON mail_setups(state, ends_at);
+-- Sends that were waiting for an OK when a setup was applied or revoked: the queue never decides them again on its
+-- own (email_sending._lease); a person's answer on the OK does, and dispatch checks the rules then in force.
+CREATE TABLE mail_setup_kept_sends(
+    send_id TEXT NOT NULL,
+    setup_id TEXT NOT NULL,
+    PRIMARY KEY(send_id, setup_id)
+);

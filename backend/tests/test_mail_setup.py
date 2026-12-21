@@ -419,3 +419,182 @@ def test_the_person_who_may_confirm_declines_it_and_nothing_changes(api, agent_o
     assert state(api) == ("none", {})
     assert [r["event"] for r in audit(api, setup)] == ["proposed", "refused", "refused", "declined"]
     assert confirm(api, setup).status_code == 409
+
+
+# ------------------------------------------------------------------------- after review: the bot layer's whole reach
+def grant_ops(api, address=SHARED, level="read_write"):
+    box = mailbox(api, address)
+    with api.app.state.store.transaction() as c:
+        MA.grant(c, "human:ana", box["id"], "bot", "ops", level)
+
+
+def test_a_value_that_tightens_one_mailbox_but_loosens_another_the_bot_uses_needs_an_admin(api, agent_ops):
+    """The bot layer applies to every mailbox the bot uses: 20 a day is tighter than Ana's 50, looser than the shared
+    inbox's 10, so it loosens and a bot manager who is not an admin may not confirm it."""
+    mailbox(api)
+    grant_ops(api)
+    res = api.put(f"/api/v2/email/inboxes/{SHARED}/sending-policy", json={"daily_cap": 10}, headers=headers())
+    assert res.status_code == 200, res.text
+    bot_owner(api, "cara")
+    setup = prepared(api, agent_ops, {"mailbox": ANA, "policy": {"daily_cap": 20}})
+    assert setup["loosens"] == ["daily_cap"] and SHARED in setup["scope"]
+    res = confirm(api, setup, "cara-test")
+    assert res.status_code == 403 and "admin" in res.json()["error"]["detail"], res.text
+    assert state(api) == ("none", {})
+
+
+def test_a_company_value_changed_since_it_was_prepared_voids_it(api, agent_ops):
+    """The confirm was shown 20 a day as a tightening; the company's cap dropped to 10 since, so it now loosens."""
+    mailbox(api)
+    setup = prepared(api, agent_ops, {"mailbox": ANA, "policy": {"daily_cap": 20}})
+    assert setup["loosens"] == []
+    assert api.put("/api/v2/email/sending-policy", json={"daily_cap": 10}, headers=headers()).status_code == 200
+    res = confirm(api, setup)
+    assert res.status_code == 409 and "company or inbox" in res.json()["error"]["detail"], res.text
+    with api.app.state.store.read() as c:
+        assert MS._row(c, setup["id"])["state"] == "voided"
+    assert state(api) == ("none", {})
+
+
+def test_a_new_mailbox_the_bot_uses_since_it_was_prepared_voids_it(api, agent_ops):
+    mailbox(api)
+    setup = prepared(api, agent_ops, {"mailbox": ANA, "policy": {"daily_cap": 20}})
+    grant_ops(api)
+    res = confirm(api, setup)
+    assert res.status_code == 409 and "mailboxes the bot uses" in res.json()["error"]["detail"], res.text
+    assert state(api) == ("none", {})
+
+
+def test_revoke_keeps_a_value_that_would_be_looser_on_another_mailbox_the_bot_uses(api, agent_ops):
+    """Ana's inbox says Never, so restoring On their own is no looser there; on the shared inbox it would be."""
+    mailbox(api)
+    grant_ops(api)
+    put = api.put("/api/v2/bots/ops/email-sending-policy", json={"mode": "on_their_own"}, headers=headers())
+    assert put.status_code == 200, put.text
+    res = api.put(f"/api/v2/email/inboxes/{ANA}/sending-policy", json={"mode": "never"}, headers=headers())
+    assert res.status_code == 200, res.text
+    setup = prepared(api, agent_ops, {"mailbox": ANA, "policy": {"mode": "ask_first"}})
+    assert confirm(api, setup).json()["state"] == "active"
+    done = api.post(f"/api/v2/mail-setups/{setup['id']}/revoke", headers=headers()).json()
+    assert done["result"]["kept_looser"] == ["mode"], done
+    assert state(api)[1] == {"mode": "ask_first"}
+
+
+# --------------------------------------------------------------------- after review: the end date and who revokes
+def test_a_setup_whose_end_date_passed_before_its_confirm_is_never_applied(api, agent_ops, monkeypatch):
+    mailbox(api)
+    end = H.shift(H.now(), days=1)
+    setup = prepared(api, agent_ops, {"mailbox": ANA, "access": "read", "ends_at": end})
+    later = H.shift(end, minutes=1)
+    monkeypatch.setattr(H, "now", lambda: later)
+    res = confirm(api, setup)
+    assert res.status_code == 409 and "end date" in res.json()["error"]["detail"], res.text
+    with api.app.state.store.read() as c:
+        assert MS._row(c, setup["id"])["state"] == "voided"
+    assert state(api) == ("none", {})
+
+
+def test_a_confirmer_who_manages_nothing_else_still_revokes(api, agent_ops):
+    """Cara confirmed the bot's tighter cap as its manager; she no longer manages it, and still revokes what she
+    confirmed."""
+    mailbox(api)
+    bot_owner(api, "cara")
+    setup = prepared(api, agent_ops, {"mailbox": ANA, "policy": {"daily_cap": 10}})
+    assert confirm(api, setup, "cara-test").json()["state"] == "active"
+    nobody_manages_ops(api)
+    res = api.post(f"/api/v2/mail-setups/{setup['id']}/revoke", headers=headers("cara-test"))
+    assert res.status_code == 200 and res.json()["state"] == "revoked", res.text
+
+
+# ------------------------------------------------------------------------------- after review: who reads the record
+def nobody_manages_ops(api):
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE bot_config SET bot_owners='[]', owner_id='ana' WHERE bot='ops'")
+
+
+def test_a_bot_reads_only_its_own_settings_and_a_reader_of_the_bot_reads_nothing(api, agent_ops):
+    mailbox(api)
+    setup = prepared(api, agent_ops)
+    confirm(api, setup)
+    bot_token = setup_attempt(api, "ops")[2]["token"]
+    own = api.get(f"/api/v2/mail-setups/{setup['id']}", headers=headers(bot_token)).json()
+    assert own == {
+        "id": setup["id"],
+        "state": "active",
+        "bot": "ops",
+        "mailbox": ANA,
+        "access": "read_write",
+        "policy": OUTREACH,
+        "ends_at": None,
+    }
+    listed = api.get("/api/v2/bots/ops/mail-setups", headers=headers(bot_token)).json()["setups"]
+    assert listed == [own]
+    # Cara reads the bot (a member reads the team's bots) but neither confirms, revokes nor asked for it.
+    nobody_manages_ops(api)
+    assert api.get("/api/v2/bots/ops", headers=headers("cara-test")).status_code == 200
+    assert api.get(f"/api/v2/mail-setups/{setup['id']}", headers=headers("cara-test")).status_code == 404
+    seen = api.get("/api/v2/bots/ops/mail-setups", headers=headers("cara-test"))
+    assert seen.status_code in (403, 404) or seen.json()["setups"] == [], seen.text
+
+
+def test_the_inbox_setup_audit_lists_each_event_for_those_who_may_read_it(api, agent_ops):
+    mailbox(api)
+    setup = prepared(api, agent_ops)
+    confirm(api, setup)
+    twice = confirm(api, setup)  # the repeat reaches the service: refused, and recorded
+    assert twice.status_code == 409, twice.text
+    page = api.get(f"/api/v2/email/inboxes/{ANA}/setup-audit?limit=2", headers=headers()).json()
+    assert [r["after"]["event"] for r in page["rows"]] == ["refused", "applied"] and page["next"]
+    rest = api.get(f"/api/v2/email/inboxes/{ANA}/setup-audit?before={page['next']}", headers=headers()).json()
+    assert [r["after"]["event"] for r in rest["rows"]] == ["confirmed", "proposed"] and rest["next"] is None
+    assert page["rows"][0]["after"]["rule"] == "not_open"
+    nobody_manages_ops(api)
+    other = api.get(f"/api/v2/email/inboxes/{ANA}/setup-audit", headers=headers("cara-test")).json()
+    assert other["rows"] == []
+
+
+# --------------------------------------------------------------- after review: the queue pass after a setup applies
+def test_a_queue_pass_keeps_a_waiting_send_and_its_ok_and_dispatch_still_enforces(inbox, agent_ops, monkeypatch):
+    """A setup that turns the bot to Never: the next pass over the queue leaves the send waiting for its OK as it was,
+    its OK still open, and the held pending send held; once the hold passes, dispatch refuses it under Never."""
+    from backend import task_asks
+    from backend.tests.helpers.email_sending import approved, dispatch
+
+    with inbox.app.state.store.transaction() as c:
+        case = H.task_create(c, "bot:ops", "Winberg: records", "Answer.", "bot:ops", lint=False)["id"]
+        day = H.shift(H.now(), days=3)[:10]
+        c.execute(
+            "INSERT INTO matter_dates(id,task_id,label,starts_at,created_by_id,created_at,updated_by_id,updated_at) "
+            "VALUES(?,?,?,?,?,?,?,?)",
+            (H.new_id(), case, "Records produced", day, "human:ana", H.now(), "human:ana", H.now()),
+        )
+    waiting = queue(inbox, raw=mime(body="One."), actor="bot:ops")
+    pending = queue(inbox, raw=mime(body="Two."), actor="bot:ops", task_id=case)
+    approved(inbox, pending)
+    with inbox.app.state.store.transaction() as c:  # its OK moves it to the queue, where its matter's date holds it
+        S._lease(c, inbox.app.state.auth, ANA, "runner", lease=False)
+
+    def rows():
+        with inbox.app.state.store.read() as c:
+            found = {
+                r["id"]: (r["queue_state"], r["approval_id"])
+                for r in c.execute("SELECT * FROM outbound_email WHERE id IN (?,?)", (waiting["id"], pending["id"]))
+            }
+            return found, task_asks.standing(c, waiting["approval_id"])
+
+    before, standing = rows()
+    assert before[waiting["id"]][0] == "waiting_approval" and before[pending["id"]][0] == "queued"
+    assert standing == task_asks.WAITING
+    setup = prepared(inbox, agent_ops, {"mailbox": ANA, "policy": {"mode": "never"}})
+    assert confirm(inbox, setup).json()["state"] == "active"
+    for lease in (False, True):
+        with inbox.app.state.store.transaction() as c:
+            assert S._lease(c, inbox.app.state.auth, ANA, "runner", lease=lease) is None
+    assert dispatch(inbox) == []
+    assert rows() == (before, task_asks.WAITING)
+    monkeypatch.setattr(H, "now", lambda: day + "T23:00:00.000000Z")
+    assert dispatch(inbox) == []  # the hold has passed; Never keeps it from going
+    with inbox.app.state.store.read() as c:
+        assert c.execute("SELECT queue_state FROM outbound_email WHERE id=?", (waiting["id"],)).fetchone()[0] == (
+            "waiting_approval"
+        )

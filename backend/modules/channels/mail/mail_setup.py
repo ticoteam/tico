@@ -146,6 +146,35 @@ def _effective(c, address, bot, layer=None):
     return S.effective(c, address, bot, read=lambda scope: layer if scope == "bot:" + bot else S.saved(c, scope))
 
 
+def _scope(c, bot, address):
+    """Every mailbox the bot's own policy layer reaches: the ones it uses now and the setup's own. The bot layer is
+    one for all of them (email_sending.effective), so a setup is judged on each, and on sends from no inbox."""
+    boxes = {box["address"] for box in MA.mailboxes_for(c, "bot:" + bot)}
+    return sorted(boxes | {address})
+
+
+def _looser_anywhere(c, bot, scope, key, before_layer, after_layer):
+    """Whether `after_layer` lets the bot do more for `key` than `before_layer` on any mailbox in `scope`."""
+    return any(
+        looser(key, _effective(c, box, bot, before_layer)[key], _effective(c, box, bot, after_layer)[key])
+        for box in (*scope, "")
+    )
+
+
+def _assess(c, bot, address, values, layer):
+    """What `values` on the bot layer do from `layer`: the mailboxes they reach, the named mailbox's effective values
+    before and after, and the keys they loosen anywhere in that reach. Prepared once, checked again at apply."""
+    after_layer = {**layer, **values}
+    scope = _scope(c, bot, address)
+    eff_before = _effective(c, address, bot, layer)
+    eff_after = _effective(c, address, bot, after_layer)
+    return {
+        "scope": scope,
+        "effective": {key: {"before": eff_before[key], "after": eff_after[key]} for key in sorted({*values, "mode"})},
+        "loosens": sorted(key for key in values if _looser_anywhere(c, bot, scope, key, layer, after_layer)),
+    }
+
+
 def _now_values(c, content):
     """What the setup's before values are now: the bot's access level and its bot-layer values (None: not set)."""
     bot, box = content["bot"], content["mailbox"]
@@ -164,6 +193,14 @@ def _stale(c, content):
     for key, change in content["policy"].items():
         if now["policy"][key] != change["before"]:
             return key
+    if content["policy"]:
+        # The company and inbox layers under it, and the mailboxes it reaches, are what the confirm was shown too.
+        values = {key: change["after"] for key, change in content["policy"].items()}
+        found = _assess(c, content["bot"], content["mailbox"]["address"], values, _layer(c, content["bot"]))
+        if found["scope"] != content["scope"]:
+            return "the mailboxes the bot uses"
+        if found["effective"] != content["effective"] or found["loosens"] != _policy_loosens(content):
+            return "the company or inbox policy under it"
     return ""
 
 
@@ -241,15 +278,19 @@ def _readers(auth, c, who, row):
     confirms = json.loads(row["confirms"] or "{}")
     if who.actor in (row["requested_by"], *(v["by"] for v in confirms.values())):
         return True
-    return _may_revoke(auth, c, who, content)
+    return _may_revoke(auth, c, who, content, row)
 
 
-def _may_revoke(auth, c, who, content):
-    """A confirmer, the mailbox's person, a manager of the bot or an admin, as themselves or through Agent Ops."""
+def _may_revoke(auth, c, who, content, row=None):
+    """A confirmer still on the team, the mailbox's person, a manager of the bot or an admin, as themselves or
+    through Agent Ops."""
     if who.role not in ("owner", "human") or not str(who.actor).startswith("human:"):
         return False
     if who.support or getattr(who, "view", "") or who.via not in ("", "botops"):
         return False
+    confirms = json.loads(row["confirms"] or "{}") if row else {}
+    if who.actor in {v["by"] for v in confirms.values()} and _person(auth, c, who.actor):
+        return True
     if auth.bot_admin(who) or auth.bot_manager(c, who, content["bot"]):
         return True
     box = content["mailbox"]
@@ -366,10 +407,8 @@ def prepare(c, auth, who, bot, body):
             raise Problem("invalid", "The end date has passed", 422)
     layer = _layer(c, bot)
     before_level = _access_level(c, box["id"], bot)
-    after_layer = {**layer, **values}
-    eff_before = _effective(c, box["address"], bot)
-    eff_after = _effective(c, box["address"], bot, after_layer)
-    loosens = sorted(key for key in values if looser(key, eff_before[key], eff_after[key]))
+    assessed = _assess(c, bot, box["address"], values, layer)
+    loosens = list(assessed["loosens"])
     access = None
     if body.access is not None and body.access != before_level:
         access = {"before": before_level, "after": body.access}
@@ -385,7 +424,8 @@ def prepare(c, auth, who, bot, body):
         },
         "access": access,
         "policy": {key: {"before": layer.get(key), "after": values[key]} for key in sorted(values)},
-        "effective": {key: {"before": eff_before[key], "after": eff_after[key]} for key in sorted({*values, "mode"})},
+        "effective": assessed["effective"],
+        "scope": assessed["scope"],
         "ends_at": ends_at,
         "prepared_by": preparer,
         "requested_by": requester,
@@ -434,6 +474,8 @@ def _lapsed(c, row):
         return ""
     if row["expires_at"] <= H.now():
         return "expired"
+    if row["ends_at"] and row["ends_at"] <= H.now():
+        return "its end date passed"
     stale = _stale(c, _content(row))
     return "changed since it was prepared: " + stale if stale else ""
 
@@ -448,7 +490,7 @@ def _lapse(c, row):
     return row
 
 
-def _standing(c, row):
+def _standing(c, row, who):
     """Refuse a confirm or decline of a proposal that lapsed; the route voids it once this write is undone."""
     why = _lapsed(c, row)
     if why:
@@ -458,7 +500,12 @@ def _standing(c, row):
             lapse=True,
         )
     if row["state"] != "proposed":
-        raise Problem("not_open", "This setup is " + row["state"] + "; Agent Ops prepares it again", 409)
+        raise Refusal(
+            Problem("not_open", "This setup is " + row["state"] + "; Agent Ops prepares it again", 409),
+            row["id"],
+            who.actor,
+            who.via or None,
+        )
 
 
 def confirm(c, auth, who, sid, body):
@@ -476,7 +523,7 @@ def confirm(c, auth, who, sid, body):
                 403,
             ),
         )
-    _standing(c, row)
+    _standing(c, row, who)
     if body.content_sha256 != row["content_hash"]:
         raise refuse(c, row, who, Problem("changed", "This setup is not the one you were shown", 409))
     content = _content(row)
@@ -520,9 +567,26 @@ def _apply(c, auth, row):
         row = _set(c, row["id"], state="failed", result=S.dump(failed))
         _audit(c, row, "failed", "system", failed)
         return row
+    kept = _keep_waiting(c, row, content)
     row = _set(c, row["id"], state="active", applied_at=H.now())
-    _audit(c, row, "applied", "system", {"confirms": confirms})
+    _audit(c, row, "applied", "system", {"confirms": confirms, "kept_sends": len(kept)})
     return row
+
+
+def _keep_waiting(c, row, content):
+    """The bot's sends waiting for an OK now: a setup, applied or revoked, never decides them again. The queue leaves
+    each as it is until a person answers its OK (email_sending._lease, `kept_by_setup`); the rules then in force
+    decide it from there, and at dispatch."""
+    ids = [
+        r["id"]
+        for r in c.execute(
+            "SELECT id FROM outbound_email WHERE bot=? AND queue_state='waiting_approval'", (content["bot"],)
+        )
+    ]
+    c.executemany(
+        "INSERT OR IGNORE INTO mail_setup_kept_sends(send_id, setup_id) VALUES(?,?)", [(i, row["id"]) for i in ids]
+    )
+    return ids
 
 
 class _Who:
@@ -553,7 +617,7 @@ def decline(c, auth, who, sid):
     row = _row(c, sid)
     if not signed_in(who):
         raise refuse(c, row, who, Problem("own_click", "Only a person signed in to Tico declines a setup", 403))
-    _standing(c, row)
+    _standing(c, row, who)
     content = _content(row)
     if not any(holds(auth, c, content, p, who.actor) for p in content["parts"]):
         raise refuse(c, row, who, Problem("forbidden", "Only a person who may confirm it declines it", 403))
@@ -589,7 +653,7 @@ def _undo(c, content):
             MA.sync_directory_visibility(c, box["id"])
             out["restored"].append("access")
     layer = _layer(c, bot)
-    eff_now = _effective(c, box["address"], bot)
+    scope = _scope(c, bot, box["address"])
     restore = {}
     for key, change in content["policy"].items():
         if now["policy"][key] != change["after"]:
@@ -600,7 +664,7 @@ def _undo(c, content):
             candidate.pop(key, None)
         else:
             candidate[key] = change["before"]
-        if looser(key, eff_now[key], _effective(c, box["address"], bot, candidate)[key]):
+        if _looser_anywhere(c, bot, scope, key, layer, candidate):
             out["kept_looser"].append(key)
             continue
         restore[key] = change["before"]
@@ -623,7 +687,7 @@ def _undo(c, content):
 def revoke(c, auth, who, sid, *, expired=False):
     row = _row(c, sid)
     content = _content(row)
-    if not expired and not _may_revoke(auth, c, who, content):
+    if not expired and not _may_revoke(auth, c, who, content, row):
         raise Problem(
             "forbidden",
             "Only a person who confirmed it, the mailbox's person, a person who manages the bot or an admin revokes it",
@@ -631,6 +695,7 @@ def revoke(c, auth, who, sid, *, expired=False):
         )
     if row["state"] != "active":
         raise Problem("not_active", "This setup is " + row["state"], 409)
+    kept = _keep_waiting(c, row, content)
     result = _undo(c, content)
     actor = "system" if expired else who.actor
     row = _set(
@@ -641,7 +706,8 @@ def revoke(c, auth, who, sid, *, expired=False):
         ended_by=actor,
         result=S.dump(result),
     )
-    _audit(c, row, "expired" if expired else "revoked", actor, result, via=None if expired else (who.via or None))
+    event = "expired" if expired else "revoked"
+    _audit(c, row, event, actor, {**result, "kept_sends": len(kept)}, via=None if expired else (who.via or None))
     return view(c, auth, row)
 
 
@@ -680,6 +746,7 @@ def view(c, auth, row, *, history=False):
         "policy": content["policy"],
         "access": content["access"],
         "loosens": content["loosens"],
+        "scope": content.get("scope", [content["mailbox"]["address"]]),
         "never_stays": eff_mode["after"] == "never"
         and "mode" in content["policy"]
         and content["policy"]["mode"]["after"] != "never",
@@ -717,19 +784,64 @@ def _kept(c, content):
     }
 
 
-def readable(c, auth, who, row):
-    """A person who may read the record with its history; the bot itself, or a bot or person who reads that bot,
-    the record without its history. Others: 404."""
+def _bot_view(row):
+    """What the bot itself reads of a setup: the settings it results in, never who prepared, asked or confirmed it."""
+    content = _content(row)
+    return {
+        "id": row["id"],
+        "state": row["state"],
+        "bot": content["bot"],
+        "mailbox": content["mailbox"]["address"],
+        "access": (content["access"] or {}).get("after"),
+        "policy": {key: change["after"] for key, change in content["policy"].items()},
+        "ends_at": content["ends_at"],
+    }
+
+
+def _the_bot(who, row):
+    return who.role == "bot" and who.actor == "bot:" + row["bot_id"] and not who.via
+
+
+def shown(c, auth, who, row, *, history=False):
+    """A setup as `who` may read it: the whole record (with its history when asked) for a person who may confirm,
+    revoke or asked for it; the resulting settings for the bot itself; None for anyone else."""
     if _readers(auth, c, who, row):
-        return True, True
-    bot = row["bot_id"]
-    if who.role == "bot" and who.actor == "bot:" + bot and not who.via:
-        return True, False
-    try:
-        auth.require_read(c, who, bot)
-    except Problem:
-        raise Problem("not_found", "Setup not found", 404) from None
-    return True, False
+        return view(c, auth, row, history=history)
+    if _the_bot(who, row):
+        return _bot_view(row)
+    return None
+
+
+def audit_page(c, auth, who, mailbox, before="", limit=audit_log.LIMIT):
+    """One mailbox's setup events, newest first, for the setups `who` may read in full; paged and capped as
+    audit_log.rows."""
+    box = MA._row(c, mailbox)
+    if not box:
+        raise Problem("not_found", "Mailbox not found", 404)
+    objects = [
+        "mail_setup:" + row["id"]
+        for row in c.execute("SELECT * FROM mail_setups WHERE mailbox_id=? ORDER BY created_at DESC", (box["id"],))
+        if _readers(auth, c, who, row)
+    ]
+    sql = "SELECT * FROM audit_log WHERE object IN (SELECT value FROM json_each(?))"
+    args = [json.dumps(objects)]
+    if before:
+        at, _, row_id = before.partition("|")
+        sql += " AND (created_at<? OR (created_at=? AND id<?))"
+        args += [at, at, row_id]
+    limit = max(1, min(int(limit or audit_log.LIMIT), 200))
+    found = [
+        audit_log._row(r) for r in c.execute(sql + " ORDER BY created_at DESC, id DESC LIMIT ?", (*args, limit + 1))
+    ]
+    rows, used = [], 256
+    for row in found[:limit]:
+        size = len(json.dumps(row, default=str).encode()) + 1
+        if rows and used + size > audit_log.LIST_BYTES:
+            break  # the first row of a page always fits
+        used += size
+        rows.append(row)
+    last = rows[-1] if len(rows) < len(found) else None
+    return {"rows": rows, "next": last and last["created_at"] + "|" + last["id"]}
 
 
 # ----------------------------------------------------------------------------------------------------- routes
@@ -751,7 +863,7 @@ def list_route(request: Request, bot: str, deps: Injected, state: str = ""):
     who = request.state.identity
     with deps.store.read() as c:
         bot = _bot_id(c, bot)
-        if not (who.role == "bot" and who.actor == "bot:" + bot):
+        if not (who.role == "bot" and who.actor == "bot:" + bot and not who.via):
             deps.auth.require_read(c, who, bot)
         states = (state,) if state else ("active", "proposed")
         rows = c.execute(
@@ -759,17 +871,27 @@ def list_route(request: Request, bot: str, deps: Injected, state: str = ""):
             "ORDER BY created_at DESC LIMIT 50",
             (bot, *states),
         ).fetchall()
-        return {"setups": [view(c, deps.auth, dict(found)) for found in rows]}
+        setups = (shown(c, deps.auth, who, found) for found in rows)
+        return {"setups": [setup for setup in setups if setup is not None]}
 
 
 @router.get("/api/v2/mail-setups/{sid}")
 def read_route(request: Request, sid: str, deps: Injected):
-    """One setup, with its history for the people who may confirm or revoke it."""
+    """One setup with its history, for the people who may confirm, revoke or asked for it; its resulting settings for
+    the bot itself."""
     who = request.state.identity
     with deps.store.read() as c:
-        row = _row(c, sid)
-        _, history = readable(c, deps.auth, who, row)
-        return view(c, deps.auth, row, history=history)
+        found = shown(c, deps.auth, who, _row(c, sid), history=True)
+        if found is None:
+            raise Problem("not_found", "Setup not found", 404)
+        return found
+
+
+@router.get("/api/v2/email/inboxes/{mailbox}/setup-audit")
+def audit_route(request: Request, mailbox: str, deps: Injected, before: str = "", limit: int = audit_log.LIMIT):
+    """One mailbox's setup events, newest first, for the setups you may read in full."""
+    with deps.store.read() as c:
+        return audit_page(c, deps.auth, request.state.identity, mailbox, before, limit)
 
 
 @router.post("/api/v2/mail-setups/{sid}/confirm")
