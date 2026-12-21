@@ -483,7 +483,7 @@ def operator_or_default(c, bot):
     held tickets go to the same person (backend/modules/support/support_triage.py person_for)."""
     row = (
         c.execute("SELECT owner_id FROM bot_config WHERE bot=?", (bot,)).fetchone()
-        if c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='bot_config'").fetchone()
+        if H._has_table(c, "bot_config")
         else None
     )
     for pid in ((row["owner_id"] if row else "") or "", H.default_human(c)):

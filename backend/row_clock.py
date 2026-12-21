@@ -49,7 +49,7 @@ def ensure(c):
     c.execute("CREATE TABLE IF NOT EXISTS row_clock(name TEXT PRIMARY KEY, value INTEGER NOT NULL)")
     c.execute(
         "INSERT OR IGNORE INTO row_clock "
-        "VALUES('parties',0),('access',0),('refs',0),('bots',0),('copies',0),('page_identities',0)"
+        "VALUES('parties',0),('access',0),('refs',0),('bots',0),('copies',0),('page_identities',0),('bot_owners',0)"
     )
     bump = "UPDATE row_clock SET value=value+1 WHERE name='%s'"
     triggers = (
@@ -91,6 +91,7 @@ def ensure(c):
     )
     # Every column of every bot, `last_turn_at` with them (roster_clock leaves it out): H.bots reads them all.
     triggers += tuple((f"row_clock_bots_{op.lower()}", f"AFTER {op} ON bots", bump % "bots") for op in OPS)
+    triggers += _bot_owners_triggers(bump % "bot_owners")
     triggers += _copies_triggers(bump % "copies")
     triggers += _page_identities_triggers(bump % "page_identities")
     existing = {
@@ -106,17 +107,28 @@ def ensure(c):
         c.execute(want)
 
 
+def _deleted_page_digest_sql(expr):
+    """Whether `expr` (a digest or source_digest) matches a deleted page's version or purged alias, so a live
+    non-page file with that digest can supersede it in `files._identities`."""
+    return (
+        f"({expr} IS NOT NULL AND ("
+        f"EXISTS (SELECT 1 FROM bot_file_versions dv JOIN pages dp ON dp.file_id=dv.file_id "
+        f"JOIN bot_files df ON df.id=dp.file_id WHERE dv.digest={expr} AND df.state='deleted') "
+        f"OR EXISTS (SELECT 1 FROM bot_file_versions dv JOIN pages dp ON dp.file_id=dv.file_id "
+        f"JOIN bot_files df ON df.id=dp.file_id WHERE dv.source_digest={expr} AND df.state='deleted') "
+        f"OR EXISTS (SELECT 1 FROM page_identities pi JOIN bot_files df ON df.id=pi.file_id "
+        f"WHERE pi.identity={expr} AND df.state='deleted')))"
+    )
+
+
 def _page_identities_triggers(action):
-    """What files._identities reads: pages, bot_file_versions identity columns, page_identities aliases, and
-    bot_files identity/context/state columns (including live non-page files that supersede a deleted page's digest).
-    Update triggers require a watched column's value to change so no-op rewrites (e.g. file_metadata setting
-    poster_blob_id/thumb_blob_id=NULL on plain files) do not bump page_identities."""
+    """What files._identities reads: pages, page_identities aliases, and bot_files / bot_file_versions rows that
+    either belong to a page or carry a digest that can supersede a deleted page's digest. Ordinary non-page file
+    uploads and metadata updates leave `page_identities` untouched instead of forcing full map rebuilds."""
     found = []
     for table, columns in (
         ("pages", ("file_id",)),
-        ("bot_file_versions", ("file_id", "blob_id", "poster_blob_id", "thumb_blob_id", "digest", "source_digest")),
         ("page_identities", ("identity", "file_id")),
-        ("bot_files", ("id", "state", "task_id", "bot_id", "scope", "conversation_id")),
     ):
         cols = ",".join(columns)
         changed = " OR ".join(f"OLD.{col} IS NOT NEW.{col}" for col in columns)
@@ -125,7 +137,74 @@ def _page_identities_triggers(action):
             (f"row_clock_page_ids_{table}_delete", f"AFTER DELETE ON {table}", action),
             (f"row_clock_page_ids_{table}_update", f"AFTER UPDATE OF {cols} ON {table} WHEN {changed}", action),
         ]
+
+    # bot_file_versions: bump only for rows belonging to a page or carrying a digest that matches a deleted page.
+    bfv_cols = ("file_id", "blob_id", "poster_blob_id", "thumb_blob_id", "digest", "source_digest")
+    bfv_changed = " OR ".join(f"OLD.{col} IS NOT NEW.{col}" for col in bfv_cols)
+
+    def bfv_relevant(prefix):
+        return (
+            f"(EXISTS (SELECT 1 FROM pages WHERE file_id={prefix}.file_id) "
+            f"OR {_deleted_page_digest_sql(prefix + '.digest')} "
+            f"OR {_deleted_page_digest_sql(prefix + '.source_digest')})"
+        )
+
+    found += [
+        (
+            "row_clock_page_ids_bot_file_versions_insert",
+            f"AFTER INSERT ON bot_file_versions WHEN {bfv_relevant('NEW')}",
+            action,
+        ),
+        (
+            "row_clock_page_ids_bot_file_versions_delete",
+            f"AFTER DELETE ON bot_file_versions WHEN {bfv_relevant('OLD')}",
+            action,
+        ),
+        (
+            "row_clock_page_ids_bot_file_versions_update",
+            f"AFTER UPDATE OF {','.join(bfv_cols)} ON bot_file_versions "
+            f"WHEN ({bfv_changed}) AND ({bfv_relevant('NEW')} OR {bfv_relevant('OLD')})",
+            action,
+        ),
+    ]
+
+    # bot_files: bump only for page files or files with a version whose digest matches a deleted page.
+    bf_cols = ("id", "state", "task_id", "bot_id", "scope", "conversation_id")
+    bf_changed = " OR ".join(f"OLD.{col} IS NOT NEW.{col}" for col in bf_cols)
+
+    def bf_relevant(prefix):
+        return (
+            f"(EXISTS (SELECT 1 FROM pages WHERE file_id={prefix}.id) "
+            f"OR EXISTS (SELECT 1 FROM bot_file_versions v WHERE v.file_id={prefix}.id "
+            f"AND ({_deleted_page_digest_sql('v.digest')} OR {_deleted_page_digest_sql('v.source_digest')})))"
+        )
+
+    found += [
+        ("row_clock_page_ids_bot_files_insert", f"AFTER INSERT ON bot_files WHEN {bf_relevant('NEW')}", action),
+        ("row_clock_page_ids_bot_files_delete", f"AFTER DELETE ON bot_files WHEN {bf_relevant('OLD')}", action),
+        (
+            "row_clock_page_ids_bot_files_update",
+            f"AFTER UPDATE OF {','.join(bf_cols)} ON bot_files "
+            f"WHEN ({bf_changed}) AND ({bf_relevant('NEW')} OR {bf_relevant('OLD')})",
+            action,
+        ),
+    ]
     return tuple(found)
+
+
+def _bot_owners_triggers(action):
+    """What teammate_access.levels_many reads of bot_config: each bot's owner_id and bot_owners."""
+    cols = ("bot", "owner_id", "bot_owners")
+    changed = " OR ".join(f"OLD.{col} IS NOT NEW.{col}" for col in cols)
+    return (
+        ("row_clock_bot_owners_insert", "AFTER INSERT ON bot_config", action),
+        ("row_clock_bot_owners_delete", "AFTER DELETE ON bot_config", action),
+        (
+            "row_clock_bot_owners_update",
+            f"AFTER UPDATE OF {','.join(cols)} ON bot_config WHEN {changed}",
+            action,
+        ),
+    )
 
 
 def _copies_triggers(action):
@@ -296,3 +375,17 @@ def page_identities(c, build):
     """files.page_identities' compact map, `build(c)`, shared until pages, versions, files or aliases change.
     Callers must not mutate the returned mapping or its frozenset values."""
     return _shared(c, "page_identities", "page_identities", lambda conn, _statement: build(conn), writer_reads=True)
+
+
+BOT_OWNERS = "SELECT bot,owner_id,bot_owners FROM bot_config"
+
+
+def bot_owners(c):
+    """{bot: sqlite3.Row(bot, owner_id, bot_owners)} shared across requests until bot_config ownership changes."""
+    return _shared(
+        c,
+        "bot_owners",
+        BOT_OWNERS,
+        lambda conn, statement: MappingProxyType({r["bot"]: r for r in conn.execute(statement)}),
+        writer_reads=True,
+    )

@@ -1772,11 +1772,7 @@ def letter_content_readable(c, principals, row):
 
 def has_letters(c):
     # Privacy also runs while upgrading older schemas, before the Letters tables exist.
-    return read_cache.value(
-        c,
-        "privacy_letters_table",
-        lambda: bool(c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='letters'").fetchone()),
-    )
+    return H._has_table(c, "letters")
 
 
 def letter_blob_readable(c, principals, row, seen, memo):

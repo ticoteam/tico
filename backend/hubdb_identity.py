@@ -435,7 +435,7 @@ def default_human(conn: Any):
     """Who an unaddressed human item goes to: the roster's `default_user`, else its first
     person. The environment configures this in registry/people.yaml, never here."""
     H = _H()
-    if H._one(conn, "SELECT 1 FROM sqlite_master WHERE type='table' AND name='registry_metadata'"):
+    if H._has_table(conn, "registry_metadata"):
         row = H._one(conn, "SELECT value FROM registry_metadata WHERE key='people'")
         pid = str(cast("dict[str, Any]", H._json(row["value"], {}) if row else {}).get("default_user") or "")
         if pid and H.human(conn, pid):

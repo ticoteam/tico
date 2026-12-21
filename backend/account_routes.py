@@ -1,5 +1,7 @@
 """Account routes: onboarding, local sign-in, sign-out, the manifest, personal tokens, agent skill."""
 
+import asyncio
+import contextvars
 import re
 from typing import TYPE_CHECKING
 
@@ -213,17 +215,30 @@ def observability_config(request: Request, deps: Injected):
 
 
 @session_router.get("/api/v2/me", **api_v2("Session", "getMe", "The signed-in caller", "Me"))
-def me(request: Request, deps: Injected):
+async def me(request: Request, deps: Injected):
     store = deps.store
     auth = deps.auth
     from .mcp import caller_kind, tool_packs
 
     who = request.state.identity
-    slug = None
-    with store.read() as c:
-        if who.role == "bot":  # the bot's label beside its id (the actor), for a client that shows it
-            slug = (H.bot(c, H.actor_id(who.actor)) or {}).get("slug")
-        packs = tool_packs(c, auth, who)
+
+    def _read():
+        slug = None
+        with store.read() as c:
+            if who.role == "bot":  # the bot's label beside its id (the actor), for a client that shows it
+                slug = (H.bot(c, H.actor_id(who.actor)) or {}).get("slug")
+            packs = tool_packs(c, auth, who)
+        return slug, packs
+
+    pool = getattr(request.app.state, "auth_pool", None)
+    if pool is not None:
+        ctx = contextvars.copy_context()
+        try:
+            slug, packs = await asyncio.get_running_loop().run_in_executor(pool, ctx.run, _read)
+        except RuntimeError:
+            slug, packs = await asyncio.to_thread(_read)
+    else:
+        slug, packs = await asyncio.to_thread(_read)
     return {
         "actor": who.actor,
         "role": who.role,

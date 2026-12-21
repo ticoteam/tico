@@ -103,7 +103,7 @@ def grant(c, task_id, participants, author):
 
 def record_sent_link(c, meeting_id, task_id, author):
     """Record sent provenance in the same transaction when the links migration is installed."""
-    if c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='meeting_task_links'").fetchone():
+    if H._has_table(c, "meeting_task_links"):
         c.execute(
             "INSERT OR IGNORE INTO meeting_task_links(id,meeting_id,task_id,kind,created_by,created_at) "
             "VALUES(?,?,?,'sent',?,?)",
@@ -132,13 +132,13 @@ def participant_sql(c, actor_sql, table='tasks'):
         "ON mr.meeting_id=i.meeting_id "
         f"WHERE i.result_ref={table}.id AND i.status='pushed' AND mr.human_id=substr(r.actor,7)) THEN 1 "
     )
-    if read_cache.one(c, "SELECT 1 FROM sqlite_master WHERE type='table' AND name='meeting_task_links'"):
+    if H._has_table(c, "meeting_task_links"):
         sent += (
             "WHEN EXISTS (SELECT 1 FROM meeting_task_links l JOIN meeting_participant_readers mr "
             "ON mr.meeting_id=l.meeting_id "
             f"WHERE l.task_id={table}.id AND l.kind='sent' AND mr.human_id=substr(r.actor,7)) THEN 1 "
         )
-    if read_cache.one(c, "SELECT 1 FROM sqlite_master WHERE type='table' AND name='meeting_deliveries'"):
+    if H._has_table(c, "meeting_deliveries"):
         sent += (
             "WHEN EXISTS (SELECT 1 FROM meeting_deliveries d JOIN meeting_participant_readers mr "
             "ON mr.meeting_id=d.meeting_id "

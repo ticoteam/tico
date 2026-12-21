@@ -50,6 +50,7 @@ from typing import Any, overload
 from . import bot_access as A
 from . import people as P
 from . import read_cache
+from . import row_clock
 from . import sources
 from .store import H, Problem
 
@@ -512,17 +513,10 @@ def levels_many(c, viewer, targets, auth=None):
     ctx = _Context(c, viewer, auth)
     bots = [ident for kind, ident in parsed.values() if kind == "bot"]
     bot_out = bot_levels(c, viewer, bots, auth=auth, ctx=ctx) if bots else {}
-    # Each bot's owners for the manage rule, in one read (a fleet-wide page asked them once a bot): only a person
-    # who is not an admin reaches that rule (Auth.bot_manager).
+    # Each bot's owners for the manage rule, shared across requests via row_clock: only a person who is not an admin
+    # reaches that rule (Auth.bot_manager).
     owners_read = role == "human" and not ctx.admin
-    configs = {}
-    for part in H.chunks(bots if owners_read else []):
-        configs.update(
-            (r["bot"], r)
-            for r in c.execute(
-                "SELECT bot,owner_id,bot_owners FROM bot_config WHERE bot IN (%s)" % ",".join("?" * len(part)), part
-            )
-        )
+    configs = row_clock.bot_owners(c) if owners_read and bots else {}
     out = {}
     for target, (kind, ident) in parsed.items():
         if kind == "bot":

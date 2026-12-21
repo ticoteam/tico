@@ -136,7 +136,7 @@ def _revise(
 
 
 def _has_jobs(c: Any):
-    return c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='jobs'").fetchone() is not None
+    return H._has_table(c, "jobs")
 
 
 def _remention(c: Any, message: Any, now: Any):
@@ -218,7 +218,7 @@ def _rewrite_copies(c: Any, message: Any, body: Any):
     text = "" if body is None else f"{message.get('sender_id') or ''} in this thread: {body}"
     for carrier in carriers:
         c.execute("UPDATE messages SET body=? WHERE id=? AND sender_id=?", (text, carrier, H.TICO_ACTOR))
-    if c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='notes'").fetchone():
+    if H._has_table(c, "notes"):
         if body is None:
             c.execute(
                 "UPDATE notes SET body='', canceled_at=COALESCE(canceled_at,?) WHERE message_id=?",

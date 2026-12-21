@@ -380,11 +380,23 @@ def test_page_identities_update_trigger_ignores_noop_rewrites_and_upgrades_legac
         after_noop = c.execute("SELECT value FROM row_clock WHERE name='page_identities'").fetchone()[0]
     assert after_noop == before
 
-    # A real change to a watched identity column (NULL -> 'blob-thumb-1') still bumps the clock.
+    # Non-page file updates (even to thumb_blob_id) never bump page_identities when no deleted page shares the digest.
     with store.transaction() as c:
         c.execute("UPDATE bot_file_versions SET thumb_blob_id='blob-thumb-1' WHERE blob_id='blob-plain-1'")
+        after_plain = c.execute("SELECT value FROM row_clock WHERE name='page_identities'").fetchone()[0]
+    assert after_plain == before
+
+    # A real change to a watched identity column on a page file still bumps the clock.
+    with store.transaction() as c:
+        c.execute(
+            "INSERT INTO pages(file_id,created_at,updated_at) VALUES('file-plain-1',?,?)",
+            (now, now),
+        )
+        page_before = c.execute("SELECT value FROM row_clock WHERE name='page_identities'").fetchone()[0]
+    with store.transaction() as c:
+        c.execute("UPDATE bot_file_versions SET poster_blob_id='blob-thumb-1' WHERE blob_id='blob-plain-1'")
         after_real = c.execute("SELECT value FROM row_clock WHERE name='page_identities'").fetchone()[0]
-    assert after_real == before + 1
+    assert after_real == page_before + 1
 
     # row_clock.ensure upgrades a legacy trigger missing the WHEN guard in place.
     with store.transaction() as c:
@@ -398,4 +410,4 @@ def test_page_identities_update_trigger_ignores_noop_rewrites_and_upgrades_legac
         sql = c.execute(
             "SELECT sql FROM sqlite_master WHERE type='trigger' AND name='row_clock_page_ids_bot_file_versions_update'"
         ).fetchone()[0]
-    assert "WHEN OLD.file_id IS NOT NEW.file_id" in sql
+    assert "OLD.file_id IS NOT NEW.file_id" in sql and "EXISTS (SELECT 1 FROM pages" in sql
