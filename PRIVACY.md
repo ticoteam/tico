@@ -202,7 +202,8 @@ There are two kinds of record, with different rules.
 - **Events.** For that visit: the steps you reached, which parts of the plan changed at each save (names only), the outcome of the strategy jobs, and how the visit ended (download, hosted sign-up or copied install).
 - **Who can read it.** Tico staff with a staff key can read a visit's draft and its events. The Tico team's daily totals, above, never show a visit's text.
 - **Retention:** an unclaimed draft and its events are deleted 30 days after the draft's last update, by the daily job.
-- **If you sign up.** A draft claimed by a hosted sign-up is kept with that account, not deleted by this rule.
+- **If you sign up.** A draft claimed by a hosted sign-up is kept with that account, not deleted by this rule. Deleting
+  the account deletes the draft and its chat too.
 - **Off switch.** `HQ_ONBOARDING_DRAFTS=off` keeps no draft and no chat: the page's saves still get a 204 and nothing is kept.
 
 **Keys and passwords** you paste are never stored, in any form, not even in the saved chat: a session ID shaped like one is refused before it is hashed, and key-shaped text is removed before anything is kept. Please don't paste them; you connect tools on your own install.
@@ -225,16 +226,16 @@ The chat beside the plan on [tico.dev](https://tico.dev/) answers you and sketch
 ### What HQ keeps
 
 - **The chat.** Your messages, the replies (the model's and the Tico team's) and the latest plan, with key-shaped text
-  removed, kept under the visit's ID. Your message is kept before the model answers, so it is kept even when the answer
+  removed, kept under a salted hash of the visit's ID, never the ID itself. Your message is kept before the model answers, so it is kept even when the answer
   fails.
 - **Who can read it.** Tico staff can read the chat and reply to you in it. While a staff member has the chat, the AI
   stops answering and the page says "The Tico team will reply here."
 - **Retention:** a chat is deleted 30 days after its last message, by the daily job.
 - **If you sign up.** A chat whose visit ID comes with a hosted sign-up is kept with that account, not deleted by this
-  rule. Deleting your account doesn't remove it; email us and we will.
+  rule. Deleting the account deletes the chat too.
 - **Off switch.** `HQ_ONBOARDING_DRAFTS=off` keeps no chat here either.
 - **Notification.** Only if the Tico team sets it, HQ tells the team's own webhook that a chat started or that you wrote
-  after they wrote in it or paused it: the visit's ID and which of the two, never what anyone wrote.
+  after they wrote in it or paused it: the chat's ID (not the visit's) and which of the two, never what anyone wrote.
 
 Please don't paste keys or passwords. Many are removed before anything is kept, but not all.
 
