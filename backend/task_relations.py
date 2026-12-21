@@ -71,6 +71,10 @@ def child_ids(conn, task_id):
     return [r[0] for r in conn.execute(CHILD_IDS + " ORDER BY created_at, rowid", (task_id,))]
 
 
+def has_children(conn, task_id):
+    return conn.execute(CHILD_IDS + " LIMIT 1", (task_id,)).fetchone() is not None
+
+
 def prime_ancestry(conn, task_ids):
     """Read the parents of these tasks and of all their ancestors, one query a level, for the parent_of and ancestors
     lookups that follow in this snapshot. Returns every task id it met. Without a read snapshot it reads nothing:
@@ -142,6 +146,15 @@ def grouped(conn, task_ids, visible_sql="1"):
     out = {tid: {} for tid in task_ids}
     for part in _parts(task_ids):
         marks = ",".join("?" * len(part))
+        # Which kinds of edge there are, from the indexes alone: most tasks have none, and each statement below prepares
+        # the reader's whole rule (`visible_sql`), which costs more than the rows it reads.
+        edges = conn.execute(
+            f"SELECT 'out',kind FROM task_relations WHERE from_task IN ({marks}) "
+            f"UNION SELECT 'in',kind FROM task_relations WHERE to_task IN ({marks}) AND kind<>'parent'",
+            (*part, *part),
+        ).fetchall()
+        if not edges:
+            continue
         # Enumerate existing edges before targets: otherwise large IN lists can make SQLite
         # probe every page/visible-task pair through the composite relationship key.
         rows = conn.execute(
@@ -177,7 +190,7 @@ def grouped(conn, task_ids, visible_sql="1"):
             if row["until"]:
                 entry["until"] = row["until"]  # a dependency held until the other task is released
             out[row["here"]].setdefault(row["kind"], []).append(entry)
-        if visible_sql == "1":
+        if visible_sql == "1" or not any(edge[0] == "out" and edge[1] == "parent" for edge in edges):
             continue
         # A company-visible task under a private parent (privacy does not spread, hubdb.new_task_private) that the
         # reader cannot open: the parent is there, as "a private task", with nothing of it but that.

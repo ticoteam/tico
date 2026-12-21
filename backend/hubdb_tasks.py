@@ -768,7 +768,19 @@ def descendants(conn: Any, task_id: Any):
 def children_summaries(conn: Any, task_ids: Any, visible_sql: Any = "1") -> dict[Any, Any]:
     if not task_ids:
         return {}
+    keys = ("total", "open", "done", "prs_total", "prs_merged", "direct_total", "direct_done")
+    result = {tid: dict.fromkeys(keys, 0) for tid in task_ids}
     marks = ",".join("?" * len(task_ids))
+    # Most tasks have no subtask: found from the index alone, without preparing the reader's whole rule below.
+    parents = [
+        row[0]
+        for row in conn.execute(
+            f"SELECT DISTINCT to_task FROM task_relations WHERE to_task IN ({marks}) AND kind='parent'", tuple(task_ids)
+        )
+    ]
+    if not parents:
+        return result
+    marks = ",".join("?" * len(parents))
     # Visibility is checked per child by primary key. A `visible` CTE over the whole tasks table was
     # materialized on every call by older SQLite (the server image's), a full scan for one task page.
     seen = "EXISTS (SELECT 1 FROM tasks WHERE tasks.id=r.from_task AND (" + visible_sql + "))"
@@ -787,10 +799,8 @@ def children_summaries(conn: Any, task_ids: Any, visible_sql: Any = "1") -> dict
         "sum(tree.direct) direct_total,sum(tree.direct AND t.status IN ('done','closed')) direct_done,"
         "sum(coalesce(prs.total,0)) prs_total,sum(coalesce(prs.merged,0)) prs_merged "
         "FROM tree JOIN tasks t ON t.id=tree.id LEFT JOIN prs ON prs.task_id=t.id GROUP BY tree.root",
-        task_ids,
+        parents,
     )
-    keys = ("total", "open", "done", "prs_total", "prs_merged", "direct_total", "direct_done")
-    result = {tid: dict.fromkeys(keys, 0) for tid in task_ids}
     for row in rows:
         result[row["root"]] = {key: row[key] for key in keys}
     return result

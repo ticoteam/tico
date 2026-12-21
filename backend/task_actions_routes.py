@@ -1203,17 +1203,21 @@ def task(request: Request, tid: str, deps: Injected, view: Literal["detail"] | N
         who = request.state.identity
         # Each related task is read under the reader's own rule: reading this one grants no other.
         related_sql = auth.task_sql(c, who)
-        child_rows = H._rows(
-            c.execute(
-                # A check sub-task's role (backend/check_models.py): the task page shows a second review's state.
-                "SELECT id,title,status,owner_id,"
-                "(SELECT role FROM task_check_models m WHERE m.task_id=tasks.id) AS role FROM tasks WHERE id IN ("
-                + TR.CHILD_IDS
-                + ") AND ("
-                + related_sql
-                + ") ORDER BY (rank IS NULL), rank, created_at",
-                (tid,),
+        child_rows = (
+            H._rows(
+                c.execute(
+                    # A check sub-task's role (backend/check_models.py): the task page shows a second review's state.
+                    "SELECT id,title,status,owner_id,"
+                    "(SELECT role FROM task_check_models m WHERE m.task_id=tasks.id) AS role FROM tasks WHERE id IN ("
+                    + TR.CHILD_IDS
+                    + ") AND ("
+                    + related_sql
+                    + ") ORDER BY (rank IS NULL), rank, created_at",
+                    (tid,),
+                )
             )
+            if TR.has_children(c, tid)
+            else []
         )
         child_refs = H.ticket_refs(c, [t["id"] for t in child_rows])
         children = [
