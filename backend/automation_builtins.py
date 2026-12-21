@@ -18,6 +18,7 @@ __all__ = [
     "ensure_listening",
     "top_person",
     "_catalog",
+    "builtins_needed",
     "ensure_builtins",
     "MIRROR_VIA",
     "MIRRORS_SQL",
@@ -26,6 +27,7 @@ __all__ = [
     "_mirror_failed",
     "_monotonic",
     "_health_mirror",
+    "system_mirrors_needed",
     "sync_system_mirrors",
 ]
 
@@ -133,6 +135,23 @@ def _catalog(c: Any, settings: Any = None) -> Any:
     return [*wakes, *AU.BUILTINS]
 
 
+def builtins_needed(c: Any, catalog: Any = None, settings: Any = None) -> bool:
+    """Whether `ensure_builtins` has any built-in or ready-made listening left to create."""
+    AU = _AU()
+    for spec in AU._catalog(c, settings) if catalog is None else catalog:
+        aid = "auto_builtin_" + spec["key"]
+        if not c.execute("SELECT 1 FROM automations WHERE id=?", (aid,)).fetchone():
+            return True
+    if (
+        catalog is None
+        and not c.execute("SELECT 1 FROM registry_metadata WHERE key=?", (AU.LISTENING_MADE,)).fetchone()
+    ):
+        found = AU.H.bot(c, AU.LIBRARIAN)
+        if (bool(found) and found.get("state") != "archived") or AU.top_person(c):
+            return True
+    return False
+
+
 def ensure_builtins(c: Any, catalog: Any = None, settings: Any = None) -> Any:
     """Make each built-in that does not exist yet; one already made is left as its people changed it."""
     AU = _AU()
@@ -189,24 +208,11 @@ def _health_mirror(owner: Any, bot: Any) -> Any:
     )
 
 
-def sync_system_mirrors(c: Any) -> Any:
-    """Keep the read-only mirrors (redesign_migration `_mirror`) in step with what Tico runs, in the caller's write, on
-    every automations tick (its first pass runs at startup):
-    - a system job (system_routines.JOBS) with no mirror gets one, owned by the top of the org, and so does the Health
-      Monitor while its bot is there (restored after it was archived). Only once a person is there to own them;
-    - a mirror of a job no longer in JOBS, a second mirror of one job, and the Health Monitor's once its bot is gone
-      or archived are retired as a delete retires an automation (`remove`): off, soft-deleted, their unfinished runs
-      skipped; their runs stay as history;
-    - a job's mirror whose name or words are not the job's takes the job's; the Health Monitor's takes its bot's
-      on/off.
-    A job that cannot run on this install keeps its mirror: the reads hide it (automation_overview `hidden_jobs`).
-    One read of the mirrors; writes only for what differs, so a second pass changes nothing. Never raises: a mirror
-    that cannot be written is logged once and tried again after MIRROR_RETRY_SECONDS (per process). Returns {made,
-    retired, renamed} automation ids."""
+def _mirror_plan(c: Any) -> Any:
+    """Classify current read-only mirrors against JOBS and Health Monitor (read-only)."""
     AU = _AU()
-    from . import automation_overview as AO, redesign_migration as M, system_routines as SR
+    from . import automation_overview as AO, system_routines as SR
 
-    done = {"made": cast("list[Any]", []), "retired": cast("list[Any]", []), "renamed": cast("list[Any]", [])}
     health = AU.H.bot(c, AU.H.HEALTH_MONITOR)
     health = dict(health) if health and health["state"] != "archived" else None
     jobs, retire, health_mirror = cast("dict[Any, Any]", {}), cast("list[Any]", []), cast(Any, None)
@@ -224,7 +230,68 @@ def sync_system_mirrors(c: Any) -> Any:
                 retire.append(row)
             else:
                 health_mirror = (row, flow)
+    return health, jobs, retire, health_mirror
 
+
+def _mirror_waiting(c: Any, database: list[Any], what: Any) -> bool:
+    """Whether `what` failed under MIRROR_RETRY_SECONDS ago in this process: it is not tried, nor warned, again."""
+    AU = _AU()
+    if not database:
+        found = c.execute("PRAGMA database_list").fetchone()
+        database.append(str(found[2]) if found else "")
+    at = AU._mirror_failed.get((database[0], what))
+    return at is not None and AU._monotonic() - at < AU.MIRROR_RETRY_SECONDS
+
+
+def system_mirrors_needed(c: Any) -> bool:
+    """Whether `sync_system_mirrors` would retire, update, or create any mirror right now (read-only)."""
+    from . import redesign_migration as M, system_routines as SR
+
+    health, jobs, retire, health_mirror = _mirror_plan(c)
+    database: list[Any] = []
+    if any(not _mirror_waiting(c, database, "retire:" + row["id"]) for row in retire):
+        return True
+    for key, (row, flow) in jobs.items():
+        job = cast(Any, SR).BY_KEY[key]
+        if (flow.get("name") != job.name[:120] or flow.get("description") != job.what[:500]) and not _mirror_waiting(
+            c, database, "update:" + row["id"]
+        ):
+            return True
+    if health_mirror:
+        row, flow = health_mirror
+        on = health.get("state") == "active"
+        if bool(flow.get("enabled")) != on and not _mirror_waiting(c, database, "update:" + row["id"]):
+            return True
+    missing = [
+        job
+        for job in cast(Any, SR).JOBS
+        if job.key not in jobs and not _mirror_waiting(c, database, "make:job:" + job.key)
+    ]
+    lost_health = bool(health and not health_mirror and not _mirror_waiting(c, database, "make:health"))
+    if not (missing or lost_health):
+        return False
+    return bool(cast(Any, M)._owner_person(cast(Any, M).system_who(c)))
+
+
+def sync_system_mirrors(c: Any) -> Any:
+    """Keep the read-only mirrors (redesign_migration `_mirror`) in step with what Tico runs, in the caller's write, on
+    every automations tick (its first pass runs at startup):
+    - a system job (system_routines.JOBS) with no mirror gets one, owned by the top of the org, and so does the Health
+      Monitor while its bot is there (restored after it was archived). Only once a person is there to own them;
+    - a mirror of a job no longer in JOBS, a second mirror of one job, and the Health Monitor's once its bot is gone
+      or archived are retired as a delete retires an automation (`remove`): off, soft-deleted, their unfinished runs
+      skipped; their runs stay as history;
+    - a job's mirror whose name or words are not the job's takes the job's; the Health Monitor's takes its bot's
+      on/off.
+    A job that cannot run on this install keeps its mirror: the reads hide it (automation_overview `hidden_jobs`).
+    One read of the mirrors; writes only for what differs, so a second pass changes nothing. Never raises: a mirror
+    that cannot be written is logged once and tried again after MIRROR_RETRY_SECONDS (per process). Returns {made,
+    retired, renamed} automation ids."""
+    AU = _AU()
+    from . import redesign_migration as M, system_routines as SR
+
+    done = {"made": cast("list[Any]", []), "retired": cast("list[Any]", []), "renamed": cast("list[Any]", [])}
+    health, jobs, retire, health_mirror = _mirror_plan(c)
     database: list[Any] = []
 
     def what_of(what: Any) -> Any:
@@ -234,9 +301,7 @@ def sync_system_mirrors(c: Any) -> Any:
         return database[0], what
 
     def waiting(what: Any):
-        """Whether `what` failed under MIRROR_RETRY_SECONDS ago in this process: it is not tried, nor warned, again."""
-        at = AU._mirror_failed.get(what_of(what))
-        return at is not None and AU._monotonic() - at < AU.MIRROR_RETRY_SECONDS
+        return _mirror_waiting(c, database, what)
 
     def step(what: Any, work: Any):
         """`work()` in a savepoint of its own: True when it was written."""
@@ -275,7 +340,7 @@ def sync_system_mirrors(c: Any) -> Any:
             update(row, flow, {**flow, "name": name, "description": words})
     if health_mirror:
         row, flow = health_mirror
-        on = cast(Any, health).get("state") == "active"
+        on = health.get("state") == "active"
         if bool(flow.get("enabled")) != on:
             controls = {**(flow.get("controls") or cast("dict[Any, Any]", {})), "on": on}
             update(row, flow, {**flow, "enabled": on, "controls": controls})

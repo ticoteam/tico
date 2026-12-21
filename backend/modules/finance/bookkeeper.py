@@ -641,15 +641,10 @@ def _set_listed(c, task_id: str, keys: list[str]) -> None:
         c.execute("INSERT INTO bookkeeper_watch_listed(task_id,key) VALUES(?,?)", (task_id, key))
 
 
-def watch(c, auth, at: str) -> dict[str, Any]:
-    """One pass of the Watch checks. Nothing new is a quiet run: no task, no wake. Something new opens or updates one
-    "Watch" task for the Finance Owner (private, like the Books check), which opens a task for the owner only when a
-    person must act on an item."""
+def _watch_items(c, at: str) -> list[dict[str, str]]:
     from .finance import reads as FR
 
-    if not FR.is_set_up(c) or not active(c):
-        return {"items": 0, "words": "The Finance Owner is off", "task": None, "state": ""}
-    items = [
+    return [
         {
             "kind": f["kind"],
             "id": f["key"],
@@ -659,6 +654,9 @@ def watch(c, auth, at: str) -> dict[str, Any]:
         }
         for f in FR.watch_findings(c, ACTOR, at)
     ]
+
+
+def _commit_watch(c, items: list[dict[str, str]], at: str) -> dict[str, Any]:
     fresh = _fresh(c, items, at, repeat=False)
     task_id, state = None, ""
     left_out: set[str] = set()  # new or listed, but the body cannot hold them: not seen, so news again later
@@ -686,6 +684,35 @@ def watch(c, auth, at: str) -> dict[str, Any]:
         )
     words = f"{len(fresh)} new to watch" if fresh else "Nothing new to watch"
     return {"items": len(fresh), "words": words, "task": task_id, "state": state}
+
+
+def _watch_store(store, auth, at: str) -> dict[str, Any]:
+    from .finance import reads as FR
+
+    # Run the heavy watch analytics on a read snapshot so WriterGate stays free while scanning the ledger.
+    with store.read_transaction() as c:
+        if not FR.is_set_up(c) or not active(c):
+            return {"items": 0, "words": "The Finance Owner is off", "task": None, "state": ""}
+        items = _watch_items(c, at)
+    if not items:
+        return {"items": 0, "words": "Nothing new to watch", "task": None, "state": ""}
+    with store.transaction() as c:
+        if not FR.is_set_up(c) or not active(c):
+            return {"items": 0, "words": "The Finance Owner is off", "task": None, "state": ""}
+        return _commit_watch(c, items, at)
+
+
+def watch(c, auth, at: str) -> dict[str, Any]:
+    """One pass of the Watch checks. Nothing new is a quiet run: no task, no wake. Something new opens or updates one
+    "Watch" task for the Finance Owner (private, like the Books check), which opens a task for the owner only when a
+    person must act on an item. Accepts either a Store (read-first) or a write connection."""
+    if hasattr(c, "read_transaction"):
+        return _watch_store(c, auth, at)
+    from .finance import reads as FR
+
+    if not FR.is_set_up(c) or not active(c):
+        return {"items": 0, "words": "The Finance Owner is off", "task": None, "state": ""}
+    return _commit_watch(c, _watch_items(c, at), at)
 
 
 def _reach_owner(c, auth, task_id: str) -> None:
@@ -738,8 +765,94 @@ def rules_digest(c, auth, at: str) -> dict[str, Any]:
     }
 
 
+def _check_prep_needed(c, auth) -> bool:
+    """Whether `grant_defaults`, `grant_view`, or `bills_address.reconcile` would write before `collect`."""
+    from .finance import reads as FR
+
+    if built(c) and (not _has_event(c, "bookkeeper.rights_granted") or not _has_event(c, "bookkeeper.rights_version")):
+        return True
+    owner = _owner(c, auth)
+    if (
+        owner
+        and not _has_event(c, "bookkeeper.view_granted")
+        and not c.execute(
+            "SELECT 1 FROM fin_view_grants WHERE subject_kind='teammate' AND subject=? "
+            "AND what='everything' AND status='revoked' LIMIT 1",
+            (ACTOR,),
+        ).fetchone()
+    ):
+        return True
+    rows = [
+        r["file_id"]
+        for r in c.execute(
+            "SELECT file_id FROM bills_inbound WHERE state='needs_entry' "
+            "AND file_id IS NOT NULL ORDER BY updated_at LIMIT 500"
+        )
+    ]
+    return bool(rows and FR.files_in_books(c, rows))
+
+
+def _check_store(store, auth, at):
+    from . import bills_address
+    from .finance import reads as FR
+
+    prune_cutoff = H.shift(at, days=-KEEP_DAYS)
+
+    def read_queue(c):
+        items, counts = collect(c)
+        return (
+            items,
+            counts,
+            _fresh(c, items, at),
+            c.execute("SELECT 1 FROM bookkeeper_seen WHERE seen_at<? LIMIT 1", (prune_cutoff,)).fetchone(),
+        )
+
+    # Run the multi-page inbox collection on a read snapshot so WriterGate stays free while scanning Finance.
+    with store.read_transaction() as c:
+        if not FR.is_set_up(c) or not active(c):
+            return {"items": 0, "words": "The Finance Owner is off", "task": None}
+        prep = _check_prep_needed(c, auth)
+        if not prep:
+            items, counts, fresh, stale_seen = read_queue(c)
+    if prep:
+        with store.transaction() as c:
+            if not FR.is_set_up(c) or not active(c):
+                return {"items": 0, "words": "The Finance Owner is off", "task": None}
+            grant_defaults(c)
+            grant_view(c, _owner(c, auth))
+            bills_address.reconcile(c)
+        with store.read_transaction() as c:
+            if not FR.is_set_up(c) or not active(c):
+                return {"items": 0, "words": "The Finance Owner is off", "task": None}
+            items, counts, fresh, stale_seen = read_queue(c)
+    if not fresh and not stale_seen:
+        return {"items": 0, "words": "Nothing new", "task": None, "state": ""}
+    body, shown = render_shown(items, counts) if fresh else ("", [])
+    with store.transaction() as c:
+        if not FR.is_set_up(c) or not active(c):
+            return {"items": 0, "words": "The Finance Owner is off", "task": None}
+        fresh = _fresh(c, items, at) if fresh else []
+        task_id, state = None, ""
+        if fresh:
+            task_id, state = deliver(c, body, sum(counts.values()))
+            bills_address.listed(c, [item["id"] for item in shown if item["kind"] == "bill_email"])
+            for item in fresh:
+                c.execute(
+                    "INSERT INTO bookkeeper_seen(key,stamp,seen_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET "
+                    "stamp=excluded.stamp, seen_at=excluded.seen_at",
+                    (item["key"], item["stamp"], at),
+                )
+            H.event(c, H.TICO_ACTOR, "bookkeeper.check", SLUG, {"items": len(items), "new": len(fresh), "state": state})
+        c.execute("DELETE FROM bookkeeper_seen WHERE seen_at<?", (prune_cutoff,))
+    words = f"{len(fresh)} new, {len(items)} in the queue" if fresh else "Nothing new"
+    return {"items": len(fresh), "words": words, "task": task_id, "state": state}
+
+
 def check(c, auth, at):
-    """One pass. Returns {"items", "words", "task"}. Nothing new is a quiet run: no task, no wake."""
+    """One pass. Returns {"items", "words", "task"}. Nothing new is a quiet run: no task, no wake.
+    Accepts either a Store (read-first) or a write connection."""
+    if hasattr(c, "read_transaction"):
+        return _check_store(c, auth, at)
     from .finance import reads as FR
 
     if not FR.is_set_up(c) or not active(c):

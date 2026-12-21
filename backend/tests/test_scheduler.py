@@ -661,3 +661,168 @@ def test_staggered_scheduler_spreads_non_urgent_guards_across_startup_window(api
     assert billing_runs() == 1
     assert ("planner_checked", True) in fired
     assert len(S.STARTUP_STAGGER) == 12
+
+
+def test_idle_tick_and_automations_tick_open_zero_write_transactions(api, monkeypatch):
+    """After initial warmup, an idle 10s Scheduler.tick() and automations.tick() open zero SQLite write transactions,
+    honoring HEALTH_KEEPALIVE instead of churning WriterGate every 10 seconds."""
+    import contextlib
+    from datetime import timedelta
+    from types import SimpleNamespace
+
+    from backend import automations
+    from backend import heartbeat as HB
+    from backend import maintenance
+
+    store = api.app.state.store
+    # Pause Maintenance so Updates does not queue every seeded bot during this idle proof.
+    with store.transaction() as c:
+        c.execute(
+            "INSERT INTO registry_metadata VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            (maintenance.REGISTRY_KEY, '{"paused": true}'),
+        )
+    scheduler = Scheduler(store, api.app.state.execution, stagger=False)
+    # Match served mode where the Outside workers own the poll/model lanes, leaving the beat's own 10s steps here.
+    scheduler.outside = SimpleNamespace(held=lambda: frozenset(HB.LANES), take_failures=lambda: [])
+    t0 = datetime(2026, 9, 10, 12, 0, tzinfo=timezone.utc)
+    # Two warmup passes: t0 initializes mirrors/listening/first rows; t0+1s settles the steady-state "All quiet" row.
+    first = scheduler.tick(t0)
+    assert not first["failures"]
+    warmup = scheduler.tick(t0 + timedelta(seconds=1))
+    assert not warmup["failures"]
+
+    writes = []
+    real_tx = store.transaction
+
+    @contextlib.contextmanager
+    def counted_tx(*args, **kwargs):
+        import traceback
+
+        caller = " -> ".join(
+            f"{f.filename.rsplit('/', 1)[-1]}:{f.lineno}:{f.name}" for f in traceback.extract_stack()[-6:-2]
+        )
+        writes.append(caller)
+        with real_tx(*args, **kwargs) as c:
+            yield c
+
+    monkeypatch.setattr(store, "transaction", counted_tx)
+
+    # Idle automations.tick() alone opens zero write transactions.
+    assert automations.tick(store, t0 + timedelta(seconds=10), drain=True) == 0
+    assert writes == [], f"idle automations.tick opened {len(writes)} write transaction(s): {writes}"
+
+    # Idle full Scheduler.tick() inside HEALTH_KEEPALIVE (30s) opens zero write transactions.
+    second = scheduler.tick(t0 + timedelta(seconds=10))
+    assert not second["failures"]
+    assert writes == [], f"idle Scheduler.tick opened {len(writes)} write transaction(s): {writes}"
+
+    # At HEALTH_KEEPALIVE (30s after last health write at t0), liveness refreshes cleanly.
+    third = scheduler.tick(t0 + timedelta(seconds=31))
+    assert not third["failures"]
+    assert len(writes) >= 1
+
+
+def test_read_first_guards_trigger_on_pending_work_and_finance_off(api):
+    """Read-first predicates in scheduler, automations, and automation_builtins trigger whenever work is present
+    (no false negatives) and FinanceOff skips write transactions in bookkeeper runs."""
+    from datetime import timedelta
+
+    from backend import area_hooks, automation_builtins as AB, automations, heartbeat as HB, scheduler as S
+
+    store = api.app.state.store
+    execution = api.app.state.execution
+    scheduler = Scheduler(store, execution, stagger=False)
+    t0 = datetime(2026, 9, 10, 12, 0, tzinfo=timezone.utc)
+    now = S.stamp(t0)
+
+    # 1. Bookkeeper scheduler entrypoints respect FinanceOff without opening a write transaction.
+    area_hooks.register_finance(area_hooks.FinanceOff(lambda *a: []), store=store)
+    try:
+        S.run_bookkeeper_check(store, execution.auth, t0)
+        S.run_bookkeeper_watch(store, execution.auth, t0)
+    finally:
+        from backend import store_hooks
+
+        store_hooks.closed(store)
+
+    # 2. Automation builtins & mirror sync detect retired/renamed/health mirrors and stale automation rows.
+    assert automations.tick(store, t0, drain=False) == 0
+    with store.transaction() as c:
+        c.execute(
+            "UPDATE automations SET flow=json_set(flow,'$.name','Stale mirror name') "
+            "WHERE builtin=1 AND json_extract(flow,'$.readonly')=1"
+        )
+        c.execute("DELETE FROM registry_metadata WHERE key=?", (AB.LISTENING_MADE,))
+    with store.read() as c:
+        assert AB.builtins_needed(c, settings=store.settings) is True
+        assert AB.system_mirrors_needed(c) is True
+    assert automations.tick(store, t0 + timedelta(seconds=5), drain=False) == 0
+    with store.read() as c:
+        assert AB.system_mirrors_needed(c) is False
+    # Stale automation hold triggers automations.tick() write path and gets swept.
+    with store.transaction() as c:
+        aid = c.execute("SELECT id FROM automations LIMIT 1").fetchone()[0]
+        c.execute(
+            "INSERT INTO automation_holds(ref,automation_id,run_id,amount,created_at) VALUES('r1',?,'run1',1.0,?)",
+            (aid, H.shift(now, hours=-48)),
+        )
+    assert automations.tick(store, t0 + timedelta(seconds=10), drain=False) == 0
+    with store.read() as c:
+        assert not c.execute("SELECT 1 FROM automation_holds WHERE ref='r1'").fetchone()
+
+    # 3. Scheduler read-first helpers detect draining/limited/hold rows, burst guests, archived queued jobs,
+    # past-day queued updates, and ship_deployed config.
+    with store.transaction() as c:
+        c.execute("INSERT OR REPLACE INTO bot_control(bot,draining) VALUES('ops',1)")
+        c.execute("INSERT OR REPLACE INTO bot_status(bot,state,changed_at) VALUES('ops','limited',?)", (now,))
+        c.execute(
+            "INSERT INTO holds(id,kind,holdable_type,holdable_id,bot_id,reason,created_by_id,created_at,updated_at,until_at) "
+            "VALUES('h-run','runaway','bot','ops','ops','cap','keeper',?,?,NULL)",
+            (now, now),
+        )
+        c.execute(
+            "INSERT INTO holds(id,kind,holdable_type,holdable_id,bot_id,reason,created_by_id,created_at,updated_at,until_at) "
+            "VALUES('h-cs','cant_start','task','t1','ops','stuck','keeper',?,?,?)",
+            (now, now, H.shift(now, hours=-1)),
+        )
+        c.execute(
+            "INSERT INTO update_queue(id,day,kind,bot,rank,state,tries,redo) VALUES('uq-past',?,'update','ops',1,'queued',0,0)",
+            ("2026-09-09",),
+        )
+        c.execute(
+            "INSERT INTO burst_guests(bot,runner_id,generation,base_runner,return_pending) "
+            "VALUES('ops','r-burst',1,'r-base','')"
+        )
+        c.execute("INSERT INTO bots(id,slug,display_name,state) VALUES('retired','retired','Retired','archived')")
+        c.execute(
+            "INSERT INTO conversations(id,kind,participants,created_at,updated_at) "
+            "VALUES('cv-arch','dm','[\"human:ana\",\"bot:retired\"]',?,?)",
+            (now, now),
+        )
+        c.execute(
+            "INSERT INTO messages(id,conversation_id,sender_id,recipient_id,kind,body,created_at) "
+            "VALUES('msg-arch','cv-arch','human:ana','bot:retired','message','hi',?)",
+            (now,),
+        )
+        c.execute(
+            "INSERT INTO jobs(id,bot_id,message_id,state,created_at) VALUES('job-arch','retired','msg-arch','queued',?)",
+            (now,),
+        )
+    with store.read() as c:
+        due = S._housekeeping_due(c, execution)
+        assert {
+            "auto_reconcile",
+            "hold_unrunnable",
+            "release_deploy_drains",
+            "release_limits",
+            "release_due",
+            "release_cant_start_due",
+        } <= due
+        assert S._updates_due(c, t0, build=False) is True
+
+    # 4. step_ship_deployed checks release_commit/release_repo and runs read-first when configured.
+    store.settings.release_repo = "acme/tico"
+    store.settings.release_commit = "a" * 40
+    ctx = HB.Context(scheduler, t0)
+    assert S.step_ship_deployed(ctx) == ("Nothing to ship", True)
+    assert ctx.holds == []

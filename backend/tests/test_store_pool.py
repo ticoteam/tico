@@ -846,3 +846,98 @@ def test_give_runs_shrink_memory_outside_pool_lock_and_closes_if_pool_rotates(tm
     assert lock_states == [False]
     assert shrunk_closed == [True]
     assert len(s.pool) == store_module.POOL_WARM
+
+
+def test_take_calls_file_stat_outside_pool_lock(tmp_path, monkeypatch):
+    """Store._take() stats the database file outside pool_lock on initial connect, pool hits, misses, and replacement."""
+    s = store(tmp_path)
+    lock_states = []
+    real_file = s._file
+
+    def tracked_file():
+        lock_states.append(s.pool_lock.locked())
+        return real_file()
+
+    monkeypatch.setattr(s, "_file", tracked_file)
+    # Initial connect (pool miss)
+    with s.read():
+        pass
+    # Pool hit
+    with s.read():
+        pass
+    # Concurrent miss while warm connection is checked out
+    with s.read():
+        with s.read():
+            pass
+    # File replacement
+    copy = tmp_path / "replaced.sqlite"
+    with closing(sqlite3.connect(copy)) as replacement:
+        replacement.execute("CREATE TABLE t(x)")
+        replacement.execute("INSERT INTO t VALUES(2)")
+        replacement.commit()
+    os.replace(copy, s.settings.db_path)
+    with s.read() as c:
+        assert c.execute("SELECT x FROM t").fetchone()["x"] == 2
+    assert lock_states and all(locked is False for locked in lock_states), lock_states
+
+
+def test_mutate_skips_idempotency_for_runner_polls_and_reuses_replay_auth(api, monkeypatch):
+    """Runner-level unconditional polls skip hashing and idempotency SELECT; replays reuse cached Auth without
+    constructing a fresh Auth inside WriterGate."""
+    from backend import auth as auth_mod
+    from backend import store as store_mod
+    from backend.auth import Identity
+    from backend.tests.helpers.api import post, runner
+
+    s = api.app.state.store
+    machine = runner(api)
+    runner_id = Identity("runner:" + machine["runner_id"], "runner", runner_id=machine["runner_id"])
+    human = Identity("human:ana", "human")
+
+    encode_calls = []
+    real_encode = store_mod.encode
+
+    def tracked_encode(value):
+        encode_calls.append(value)
+        return real_encode(value)
+
+    monkeypatch.setattr(store_mod, "encode", tracked_encode)
+    # Runner heartbeat and performance skip body hashing and idempotency lookup entirely.
+    for op in ("/api/v2/runners/heartbeat", "/api/v2/runners/performance"):
+        encode_calls.clear()
+        seen_sql = []
+        result = s.mutate(
+            runner_id,
+            op,
+            "poll-key-1",
+            {"version": "test"},
+            lambda c: (seen_sql.append(c.in_transaction), {"ok": True})[1],
+        )
+        assert result == {"ok": True} and seen_sql == [True]
+        assert encode_calls == [], f"{op} should not hash request body"
+
+    # Attempt renew/events defer body hashing on normal misses (no legacy receipt).
+    encode_calls.clear()
+    assert s.mutate(runner_id, "/api/v2/attempts/a1/renew", "renew-key-1", {"seq": 1}, lambda c: {"ok": True}) == {
+        "ok": True
+    }
+    assert encode_calls == [], "attempt renew miss should not hash request body"
+    monkeypatch.setattr(store_mod, "encode", real_encode)
+
+    # Idempotency replay reuses cached Auth and never constructs Auth inside WriterGate.
+    in_writer_auth_inits = []
+    real_auth_init = auth_mod.Auth.__init__
+
+    def tracked_auth_init(self, *args, **kwargs):
+        in_writer_auth_inits.append(bool(s.writer.queue))
+        return real_auth_init(self, *args, **kwargs)
+
+    monkeypatch.setattr(auth_mod.Auth, "__init__", tracked_auth_init)
+    s._replay_auth = None
+    first = s.mutate(human, "/api/v2/test-replay", "replay-key-1", {"n": 1}, lambda c: {"ok": 1})
+    second = s.mutate(human, "/api/v2/test-replay", "replay-key-1", {"n": 1}, lambda c: {"ok": 2})
+    third = s.mutate(human, "/api/v2/test-replay", "replay-key-1", {"n": 1}, lambda c: {"ok": 3})
+    assert first == second == third == {"ok": 1}
+    assert in_writer_auth_inits == [False], "Auth should be created once outside WriterGate and reused on replays"
+    # Keep a regular route call working after cached Auth reuse.
+    assert post(api, "tasks", {"title": "Replay smoke", "body": "ok", "owner": "bot:ops"})["id"]
