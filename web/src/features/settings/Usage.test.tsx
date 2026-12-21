@@ -181,7 +181,7 @@ describe('Usage › Spend: a filter', () => {
     show(<UsagePage search={{}} />, '/company/usage');
     fireEvent.click(await screen.findByRole('button', { name: 'Filter' }));
     expect(screen.queryByRole('combobox', { name: 'Harness' })).toBeNull();
-    await pick(await screen.findByRole('combobox', { name: 'Model' }), /^haiku$/);
+    await pick(await screen.findByRole('combobox', { name: 'Model' }), /^Claude Haiku$/);
     await waitFor(() => expect(read.some((u) => u.includes('model=haiku') && u.includes('group=bot'))).toBe(true));
     expect(read.filter((u) => u.includes('group=bot') && !u.includes('model=')).length).toBe(1);
     expect(await screen.findByRole('button', { name: 'Filter, 1 on', hidden: true })).toBeTruthy();

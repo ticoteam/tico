@@ -49,11 +49,16 @@
 
 .lim-row {
   display: grid;
-  grid-template-columns: minmax(180px, 1.35fr) minmax(160px, 1.25fr) minmax(110px, 0.7fr) minmax(110px, 0.7fr) auto;
+  grid-template-columns: minmax(180px, 1.35fr) minmax(160px, 1.25fr) minmax(110px, 0.7fr) minmax(110px, 0.7fr) 72px;
   gap: var(--s-3);
   align-items: center;
   padding: var(--s-3) var(--s-4);
   border-bottom: 1px solid var(--line);
+}
+
+/* one width for every row's button, so the columns line up down the card */
+.lim-row > .lim-col-act {
+  justify-self: end;
 }
 
 .lim-row:last-child {

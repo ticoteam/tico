@@ -6,7 +6,7 @@ import { Button } from '@/kit/Button';
 import { FlowMark } from '@/kit/FlowMark';
 import { MenuItem } from '@/kit/Menu';
 import { useCards } from '@/kit/Popover';
-import { fmtAge } from '@/lib';
+import { fmtAge, fmtCount } from '@/lib';
 import { Dashboard, PageMore, ReadFault, SidePanel } from '@/pagekinds';
 import { Face, Go, NameOf, PanelLink, usd } from './parts';
 import { floorQuery, loadMoreStageTasks, revenueQuery, spendQuery, stageTasksQuery, type Pipeline, type Stage } from './queries';
@@ -106,10 +106,10 @@ function CompanyFigures({ pipelines }: { pipelines: readonly Pipeline[] }) {
     const waits = pipelines.reduce((n, p) => n + waitsOf(p), 0);
     const moved = pipelines.reduce((m, p) => ({ in: m.in + p.in.day, out: m.out + p.out.day }), { in: 0, out: 0 });
     const where = pipelines.filter((p) => waitsOf(p) > 0).map((p) => p.name);
-    figures.push({ label: 'Open tasks', value: open.toLocaleString('en-US'), zero: open === 0, sub: `${moved.in} in, ${moved.out} out a day`, to: '/tasks', target: 'figure:open' });
+    figures.push({ label: 'Open tasks', value: fmtCount(open), zero: open === 0, sub: `${fmtCount(moved.in)} in, ${fmtCount(moved.out)} out a day`, to: '/tasks', target: 'figure:open' });
     figures.push({
       label: 'Waits on you',
-      value: String(waits),
+      value: fmtCount(waits),
       zero: waits === 0,
       dot: waits > 0,
       sub: where.length > 2 ? `in ${where.length} pipelines` : where.length ? `in ${where.join(', ')}` : '',
@@ -143,7 +143,7 @@ function PipeHead({ pipe, rate }: { pipe: Pipeline; rate: ReactNode }) {
       <Go to={`/tasks/${encodeURIComponent(pipe.id)}`} className="pipe-name" title={pipe.name}>
         {pipe.name}
       </Go>
-      {open > 0 && <span className="pipe-n">{open} open</span>}
+      {open > 0 && <span className="pipe-n">{fmtCount(open)} open</span>}
       <span className="grow" />
       {first && (
         <PanelLink panel={`stage:${pipe.id}:${first.id}`} className="pipe-wait" data-target={`waits:${pipe.id}`}>
@@ -173,7 +173,7 @@ function Pipe({ pipe, open, idle }: { pipe: Pipeline; open: string | null; idle?
   const rate = rateOf(pipe);
   return (
     <div className={idle ? 'pipe is-idle' : 'pipe'}>
-      <PipeHead pipe={pipe} rate={rate && <span className="rate" title={rate.title}>{rate.n}/day</span>} />
+      <PipeHead pipe={pipe} rate={rate && <span className="rate" title={rate.title}>{fmtCount(rate.n)}/day</span>} />
       <div className="line">
         {pipe.stages.map((st) => (
           <PanelLink key={st.id} panel={`stage:${pipe.id}:${st.id}`} className={stageClass(st, open, 'st')} aria-label={stageLabel(st)} title={`${st.name}: ${st.count}`} data-target={`stage:${st.id}`}>

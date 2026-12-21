@@ -9,6 +9,7 @@ import { Link } from '@/kit/Link';
 import { Select } from '@/kit/Select';
 import { Switch } from '@/kit/Switch';
 import { toast } from '@/kit/Toast';
+import { fmtMoney } from '@/lib';
 import { ReadFault, Section } from '@/pagekinds';
 import { LimitDrawer, type DrawerEdit } from './LimitDrawer';
 import {
@@ -201,7 +202,7 @@ export function LimitsBody({ search, onSearch }: { search: LimitsSearch; onSearc
                       <div className="lim-val">
                         {row.summary}
                         {row.spent_usd != null && !row.redacted && (
-                          <span className="lim-meta"> (${row.spent_usd.toFixed(row.spent_usd % 1 === 0 ? 0 : 2)} spent)</span>
+                          <span className="lim-meta"> ({fmtMoney(row.spent_usd, { cents: true })} spent)</span>
                         )}
                       </div>
                       {row.percent != null && !row.redacted && (

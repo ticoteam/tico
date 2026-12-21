@@ -175,5 +175,10 @@
 :root[data-layout="cards"] .al .al-up.is-empty{display:none}
 :root[data-layout="cards"] .al .al-fold{width:32px;height:32px}
 :root[data-layout="cards"] .al .al-more{opacity:1}
+/* the bar clears the search over it; a goal's line and Company plan share one height; the quiet + of the goals and of
+   the plan stand on one edge */
+:root[data-layout="cards"] .al .al-bar{margin-top:var(--s-2)}
+:root[data-layout="cards"] .al .al-co-plan{min-height:var(--tap)}
+:root[data-layout="cards"] .al .al-row .al-add:has(>.al-add-quiet){padding:0}
 :root[data-layout="cards"] .al .al-add.is-tucked{position:static;opacity:1}
 :root[data-layout="cards"] .al-peek{display:none}

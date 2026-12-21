@@ -2,6 +2,7 @@ import { useId, type ReactNode } from 'react';
 import { FoldButton } from '@/kit/SectionHead';
 import { Skeleton } from '@/kit/Skeleton';
 import { Page, PanelSlot } from '@/pagekinds/_parts';
+import { fmtCount, fmtShortCount } from '@/lib';
 import type { PageBaseProps, PageTab } from '@/pagekinds/types';
 
 export interface BoardProps extends PageBaseProps {
@@ -64,11 +65,11 @@ export function BoardColumn({ name, count, waits, folded = false, onToggle, targ
       <header className="col-head">
         <h2 className="sec-name">
           {editing ?? (onToggle ? (
-            <FoldButton name={name} count={count} open={!folded} onToggle={onToggle} controls={id} />
+            <FoldButton name={name} count={count} short={folded} open={!folded} onToggle={onToggle} controls={id} />
           ) : (
             <>
               {name}
-              {count !== undefined && <span className="stage-n">{count}</span>}
+              {count !== undefined && <span className="stage-n">{folded ? fmtShortCount(count) : fmtCount(count)}</span>}
             </>
           ))}
         </h2>

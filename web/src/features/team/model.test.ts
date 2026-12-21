@@ -10,6 +10,7 @@ import {
   instructionsChange,
   managerOf,
   modelLine,
+  modelName,
   needsNewerCodex,
   pickable,
   resolveWho,
@@ -211,4 +212,17 @@ describe("an agent's files", () => {
     expect(fileOpen(file({ locator: 'remote_link', open: { type: 'external', url: 'http://example.com/a' } }))).toBeNull();
     expect(fileOpen(file({ open: null }))).toBeNull();
   });
+});
+
+describe('modelName', () => {
+  it.each([
+    ['opus 5.5', 'Claude Opus 5.5'],
+    ['claude-opus-5-5', 'Claude Opus 5.5'],
+    ['claude-haiku-4-5-20251001', 'Claude Haiku 4.5'],
+    ['claude-opus-5-5[1m]', 'Claude Opus 5.5 1M'],
+    ['gpt-6.2-sol', 'GPT 6.2 Sol'],
+    ['gpt-5.4-2026-03-05', 'GPT 5.4'],
+    ['gemini-4-neon', 'Gemini 4 Neon'],
+    ['Not recorded', 'Not recorded'],
+  ])('reads %s as %s', (id, name) => expect(modelName(id)).toBe(name));
 });

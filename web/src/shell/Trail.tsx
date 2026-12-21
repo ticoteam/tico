@@ -24,6 +24,9 @@ export interface TrailNames {
   page: string;
 }
 
+/** Sections whose first page has a name of its own and no address of its own. */
+const FIRST_PAGES: Record<string, string> = { '/company': 'Overview', '/alignment': 'Goals & Plans' };
+
 /** "catch-up" → "Catch up": a fixed part of an address, as the menu names it. */
 const words = (slug: string) => {
   const s = slug.replace(/-/g, ' ');
@@ -128,7 +131,13 @@ export function trailOf(path: string, n: TrailNames): TrailPart[] {
   if (page && !named.some((p) => p.label === page)) named.push({ label: page });
   const last = named.at(-1);
   if (last) named[named.length - 1] = { label: last.label };
-  return named;
+  // a section on its own first page (Automations on Routines, Company on Overview) is no step up: its link is the page
+  // already open. A file or a doc opened over a page keeps its link, which puts it away.
+  return named.map((p, i) => {
+    const next = parts.filter((x) => x.label)[i + 1];
+    const same = p.to && (next?.to === p.to || (i === named.length - 2 && FIRST_PAGES[p.to] === page));
+    return same ? { label: p.label } : p;
+  });
 }
 
 /* addresses that only pass on to another page: nothing to go back up to */

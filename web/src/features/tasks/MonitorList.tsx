@@ -8,7 +8,7 @@ import {
 import { Select } from '@/kit/Select';
 import { Icon } from '@/kit/Icon';
 import { IconButton } from '@/kit/IconButton';
-import { newId } from '@/lib';
+import { fmtHours, newId } from '@/lib';
 
 export type WatchWhenKind = 'quiet' | 'in_stage' | 'waiting_person';
 export type WatchDoKind = 'wake_owner' | 'tell_manager' | 'leave_alone' | 'file';
@@ -198,10 +198,10 @@ export async function syncWatchRules(
 }
 
 export function whenLabel(w: Pick<WatchDraft, 'when'>): string {
-  const h = w.when.hours;
-  if (w.when.kind === 'in_stage') return `After ${h} h in stage`;
-  if (w.when.kind === 'waiting_person') return `After ${h} h waiting on a person`;
-  return `After ${h} h quiet`;
+  const h = fmtHours(w.when.hours);
+  if (w.when.kind === 'in_stage') return `After ${h} in stage`;
+  if (w.when.kind === 'waiting_person') return `After ${h} waiting on a person`;
+  return `After ${h} quiet`;
 }
 
 export function doLabel(

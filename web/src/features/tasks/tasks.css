@@ -17,7 +17,7 @@ div.tk-end{height:1px}
 .tk-item>.tk-more{position:absolute;top:50%;right:0;margin-top:calc(var(--ctl-sm)/-2);opacity:0;pointer-events:none}
 .tk-item>.card~.tk-more{top:6px;right:6px;margin-top:0}
 /* a one-line card's "⋯" sits left of its face and date, with Snooze and Done before it */
-.tk-item{--card-end:calc(var(--s-2h) + var(--av-sm) + var(--s-1h) + 38px + var(--s-1))}
+.tk-item{--card-end:calc(var(--s-2h) + var(--av-sm) + var(--s-1h) + 46px + var(--s-1))}
 .tk-item>.card.is-line~.tk-more{top:var(--s-1h);right:var(--card-end)}
 .tk-item:hover>.tk-more,.tk-item>.tk-more:focus-visible,.tk-item>.tk-more[aria-expanded="true"]{opacity:1;pointer-events:auto}
 /* a touch screen has no pointer to hover with: there it always shows, as a stage head's do */
@@ -94,8 +94,8 @@ html[data-layout="cards"] .tasks-page .tk-heads .col{padding-bottom:0}
 .arch-done{display:inline-grid;place-items:center;color:var(--muted)}
 .arch-done .ico{width:14px;height:14px}
 /* paid shots to reconcile take an auto track of their own, so the row stays one line */
-:where(html:not([data-layout="cards"])) .task.is-arch{grid-template-columns:24px minmax(0,1fr) 104px var(--av-sm) 38px}
-:where(html:not([data-layout="cards"])) .task.is-arch:has(>.pill){grid-template-columns:24px minmax(0,1fr) 104px auto var(--av-sm) 38px}
+:where(html:not([data-layout="cards"])) .task.is-arch{grid-template-columns:24px minmax(0,1fr) 104px var(--av-sm) 46px}
+:where(html:not([data-layout="cards"])) .task.is-arch:has(>.pill){grid-template-columns:24px minmax(0,1fr) 104px auto var(--av-sm) 46px}
 :where(html[data-layout="cards"]) .task.is-arch .row-stage{grid-area:pills;padding:0}
 
 /* Inline Edit stage & Edit pipeline SidePanels (v4.2) */
@@ -275,7 +275,8 @@ html[data-layout="cards"] .modal.new-sheet{margin-bottom:calc(var(--sheet-gap) +
 /* the owner and, beside it, the person it is assigned to (parts.tsx Faces) */
 .card-faces{display:inline-flex;align-items:center;gap:var(--s-0)}
 .card.is-line>.card-marks{grid-column:1/-1;min-height:0}
-.card.is-line .row-age{width:38px;min-width:0;text-align:right;line-height:var(--av-sm)}
+/* as wide as a row's: it holds "Nov 17" */
+.card.is-line .row-age{width:46px;min-width:0;text-align:right;line-height:var(--av-sm)}
 .card-mark{display:inline-flex;align-items:center;height:var(--av-sm);margin-right:var(--s-2);vertical-align:top}
 .card-mark>.stuck{width:auto;height:auto}
 .card-mark>.check{display:inline-flex}

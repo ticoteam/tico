@@ -14,7 +14,8 @@
 .call-src{list-style:none;margin:0;padding:0;display:grid;gap:var(--s-2h)}
 /* the head's ⋯ carries a dot while a meeting source needs a look (meetings-sources.ts meetSourcesDot) */
 .call-more{position:relative;display:inline-flex}
-.call-more.is-trouble::after{content:"";position:absolute;right:5px;top:5px;width:7px;height:7px;border-radius:50%;background:var(--ink);pointer-events:none}
+/* on the icon's own corner, whatever the button's size */
+.call-more.is-trouble::after{content:"";position:absolute;right:calc(50% - 12px);top:calc(50% - 12px);width:7px;height:7px;border-radius:50%;background:var(--ink);pointer-events:none}
 .call-src-row{display:flex;align-items:center;flex-wrap:wrap;gap:var(--s-1h) var(--s-2h)}
 .call-src-st,.call-src-facts{font-size:var(--t-sm);color:var(--muted)}
 .call-src-facts{display:flex;flex-wrap:wrap;gap:var(--s-2h);flex-basis:100%;order:3}
@@ -74,6 +75,7 @@
   .cal-results{right:auto;left:0}
   .cal-tools>.ib{width:var(--s-8)}
   .cal-tools>.cal-fbtn{gap:var(--s-1);padding:0 var(--s-1h);margin:0 var(--s-0)}
+  .cal-tools>.cal-fbtn:not(.is-set,[data-popup-open]){background:none}
 }
 
 /* ---------- what drops from the bar: the filter, and what the search finds ---------- */

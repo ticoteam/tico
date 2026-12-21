@@ -80,9 +80,13 @@
 }
 .ibx-q-top {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
   gap: var(--s-1);
+}
+/* level with the first line of chips, which may take two */
+.ibx-q-top > .btn {
+  height: 26px;
 }
 .ibx-q-chips {
   display: flex;

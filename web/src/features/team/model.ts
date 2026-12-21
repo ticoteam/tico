@@ -167,9 +167,16 @@ export function ownedThings(pipelines: readonly OwnershipPipeline[], actorId: st
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 const CLAUDE = new Set(['opus', 'sonnet', 'haiku', 'fable']);
 /** The server names models in lower case ("opus 5.5", "gpt 6.2 sol"); on screen they read "Claude Opus 5.5" and
-    "GPT 6.2 Sol" (rules.md). A name already in capitals is left as it is. */
+    "GPT 6.2 Sol" (rules.md). A model with no name comes as its id ("claude-opus-5-5"), which reads the same way. A name
+    already in capitals is left as it is. */
 export function modelName(label: string | null | undefined): string {
   if (!label) return '';
+  // The id's own variant ("[1m]", a 1M window) is said after the name; its release date is not.
+  const id = /^((?:claude|gpt|gemini|tico)-[a-z0-9.-]+)(?:\[(\w+)\])?$/i.exec(label);
+  if (id) {
+    const words = id[1]!.toLowerCase().replace(/-(\d{8}|\d{4}-\d\d-\d\d)$/, '').replace(/(\d)-(?=\d)/g, '$1.').split('-');
+    return [...words.map((w) => (w === 'gpt' ? 'GPT' : cap(w))), ...(id[2] ? [id[2].toUpperCase()] : [])].join(' ');
+  }
   if (/[A-Z]/.test(label)) return label;
   const words = label.split(' ').map((w) => (w === 'gpt' ? 'GPT' : cap(w)));
   return CLAUDE.has(label.split(' ')[0] ?? '') ? `Claude ${words.join(' ')}` : words.join(' ');

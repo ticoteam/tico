@@ -420,6 +420,8 @@ html:not([data-layout="cards"]) .rec.is-col .task{height:var(--row);min-height:0
 html:not([data-layout="cards"]) .rec.is-col .task>*{grid-area:auto}
 html:not([data-layout="cards"]) .rec.is-col .task .row-title{display:block;white-space:nowrap;line-height:inherit;padding-right:0}
 html:not([data-layout="cards"]) .rec.is-col .task .row-mark{align-self:center;height:auto}
+/* a file's icon is the size of a task's mark, so its name keeps the same gap */
+html:not([data-layout="cards"]) .rec.is-col .task .row-mark>.ico{width:12px;height:12px;color:var(--muted)}
 /* the date keeps a gap from what is before it and stands at the right */
 html:not([data-layout="cards"]) .rec.is-col .task .row-age{align-self:center;line-height:inherit;padding-left:var(--s-3);text-align:right}
 html:not([data-layout="cards"]) .rec.is-col .task .row-pills,html:not([data-layout="cards"]) .rec.is-col .task .row-pills:empty{display:flex;align-items:center;gap:var(--s-2);padding:0 0 0 var(--s-2h)}

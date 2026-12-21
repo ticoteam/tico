@@ -214,6 +214,7 @@ export function FleetPage({ search = {} }: { search?: FleetSearch } = {}) {
       parent: above.at(-1),
       update: news ? updateTitle(news) : a.status,
       working: a.working,
+      hue: a.hue,
     };
   });
   const allowed = people.filter((p, i) => me?.role === 'owner' || p.id === me?.id || rows[i]?.above.includes(me?.id ?? ''));

@@ -70,7 +70,7 @@ function whoWords(ref: string, nameOf: (ref: string) => string | undefined): str
 
 /** The words under a name: their title and team, else what they are. Never an internal id. */
 const aboutWords = (a: Pick<Actor, 'kind' | 'title' | 'team'>) =>
-  [a.title, a.team].filter(Boolean).join(', ') || (a.kind === 'agent' ? 'Agent' : 'Person');
+  [...new Set([a.title, a.team])].filter(Boolean).join(', ') || (a.kind === 'agent' ? 'Agent' : 'Person');
 
 export function PermissionsPage({ search }: { search: PermissionsSearch }) {
   const navigate = useNavigate();
@@ -344,7 +344,7 @@ function AccessDialog({
     title = data ? `${data.subject.name}'s access` : 'Access';
     if (data) {
       const team = face?.team ?? (data.subject.group ? nameOf(`group:${data.subject.group}`) : undefined);
-      description = [roleWords(data.subject.kind === 'bot' ? 'agent' : data.subject.role), face?.title, team].filter(Boolean).join(', ');
+      description = [...new Set([roleWords(data.subject.kind === 'bot' ? 'agent' : data.subject.role), face?.title, team])].filter(Boolean).join(', ');
       lead = (
         <div className="perm-dialog-face">
           <Avatar decorative kind={data.subject.kind === 'bot' ? 'agent' : 'person'} name={data.subject.name} hue={face?.hue} size={36} />

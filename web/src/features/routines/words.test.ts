@@ -12,6 +12,9 @@ describe('routines words', () => {
     // Valid ranges still work
     expect(cronWords('0 9 * * 1-3,5')).toBe('Mon, Tue, Wed, Fri at 9:00 AM');
     expect(cronWords('0 9 1-7 * 1')).toBe('first Mon of the month at 9:00 AM');
+    expect(cronWords('0 9 3 1 *')).toBe('every Jan 3 at 9:00 AM');
+    expect(cronWords('0 9 3 13 *')).toBe('0 9 3 13 *');
+    expect(cronWords('0 9 * 1 1')).toBe('0 9 * 1 1');
   });
 
   it('parseSchedule requires numeric minutes so non-numeric minutes never produce 09:NaN', () => {
