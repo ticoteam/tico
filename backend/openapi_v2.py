@@ -218,29 +218,147 @@ def operations(app):
     return found
 
 
+def _stable_path_entries(app):
+    """Per-path regex specs for every stable path except the event stream."""
+    path_params = {
+        (route.path_format, name)
+        for route in app.routes
+        if MARK in (getattr(route, "openapi_extra", None) or {})
+        for name in re.findall(r"\{([^}:]+):path\}", getattr(route, "path", ""))
+    }
+
+    def _pattern_for(path):
+        def _repl(match):
+            name = match.group(1)
+            return ".+" if (path, name) in path_params else "[^/]+"
+
+        return re.sub(r"\\\{([^}]+)\\\}", _repl, re.escape(path))
+
+    seen = set()
+    entries = []
+    for path, *_ in operations(app):
+        if path == "/api/v2/events" or path in seen:
+            continue
+        seen.add(path)
+        has_path = any(p == path for p, _ in path_params)
+        entries.append((path, has_path, path.split("/"), _pattern_for(path)))
+    return entries
+
+
 def stable_path(app):
     """The pattern of every stable path but the event stream: the answers that carry display names (app.py). Built once
     per app, on first use."""
     pattern = getattr(app.state, "stable_path", None)
     if pattern is None:
-        path_params = {
-            (route.path_format, name)
-            for route in app.routes
-            if MARK in (getattr(route, "openapi_extra", None) or {})
-            for name in re.findall(r"\{([^}:]+):path\}", getattr(route, "path", ""))
-        }
-
-        def _pattern_for(path):
-            def _repl(match):
-                name = match.group(1)
-                return ".+" if (path, name) in path_params else "[^/]+"
-
-            return re.sub(r"\\\{([^}]+)\\\}", _repl, re.escape(path))
-
-        pattern = app.state.stable_path = re.compile(
-            "|".join(_pattern_for(path) for path, *_ in operations(app) if path != "/api/v2/events")
-        )
+        pattern = app.state.stable_path = re.compile("|".join(pat for _, _, _, pat in _stable_path_entries(app)))
     return pattern
+
+
+def _plain_param_shape(segments):
+    """Normalized segment tuple when every parameterized segment is a whole `{name}`, else None."""
+    shape = []
+    for seg in segments:
+        if "{" in seg or "}" in seg:
+            if not (seg.startswith("{") and seg.endswith("}") and seg.count("{") == 1 and seg.count("}") == 1):
+                return None
+            shape.append("{}")
+        else:
+            shape.append(seg)
+    return tuple(shape)
+
+
+def _segments_can_overlap(a_segs, a_has_path, b_segs, b_has_path):
+    if not a_has_path and not b_has_path and len(a_segs) != len(b_segs):
+        return False
+    for a, b in zip(a_segs, b_segs, strict=False):
+        if "{" in a or "}" in a or "{" in b or "}" in b:
+            if a_has_path or b_has_path:
+                break
+            continue
+        if a != b:
+            return False
+    return True
+
+
+def _build_stable_route_table(app):
+    """Map each route in `app.routes` to True, False, a small compiled regex, or None (fall back to `stable_path`),
+    so matching a request's resolved route avoids running the giant alternation regex on every request."""
+    from fastapi.routing import APIRoute
+    from starlette.convertors import FloatConvertor, IntegerConvertor, StringConvertor, UUIDConvertor
+    from starlette.routing import Route as StarletteRoute
+
+    single_seg = (StringConvertor, IntegerConvertor, FloatConvertor, UUIDConvertor)
+    std_matches = (StarletteRoute.matches, APIRoute.matches)
+    entries = _stable_path_entries(app)
+    if not entries:
+        return {}
+    stable_static = {path for path, _, segs, _ in entries if all("{" not in s and "}" not in s for s in segs)}
+    param_entries = [e for e in entries if e[0] not in stable_static]
+    stable_shapes = set()
+    for _, has_path, segs, _ in entries:
+        if not has_path and (shape := _plain_param_shape(segs)) is not None:
+            stable_shapes.add(shape)
+
+    table = {}
+    for route in app.routes:
+        if not (isinstance(route, StarletteRoute) and type(route).matches in std_matches):
+            continue
+        extra = getattr(route, "openapi_extra", None) or {}
+        is_seg = all(isinstance(c, single_seg) for c in route.param_convertors.values())
+        if MARK in extra and route.path_format != "/api/v2/events" and is_seg:
+            table[id(route)] = (route, True)
+            continue
+        if not route.param_convertors and route.path_regex.pattern == f"^{re.escape(route.path)}$":
+            if route.path in stable_static:
+                table[id(route)] = (route, True)
+                continue
+            r_segs = route.path.split("/")
+            overlapping = [
+                pat for _, sp_pc, s_segs, pat in param_entries if _segments_can_overlap(r_segs, False, s_segs, sp_pc)
+            ]
+            table[id(route)] = (
+                route,
+                bool(overlapping and re.compile("|".join(overlapping)).fullmatch(route.path) is not None),
+            )
+            continue
+        r_segs = route.path_format.split("/")
+        if is_seg and (shape := _plain_param_shape(r_segs)) is not None and shape in stable_shapes:
+            table[id(route)] = (route, True)
+            continue
+        overlapping = [
+            pat for _, sp_pc, s_segs, pat in entries if _segments_can_overlap(r_segs, not is_seg, s_segs, sp_pc)
+        ]
+        if not overlapping:
+            table[id(route)] = (route, False)
+        elif len(overlapping) <= 32:
+            table[id(route)] = (route, re.compile("|".join(overlapping)))
+        else:
+            table[id(route)] = (route, None)
+    return table
+
+
+def _stable_route_table(app):
+    routes = app.routes
+    kept = getattr(app.state, "stable_route_match", None)
+    if kept is None or kept[0] is not routes or kept[1] != len(routes):
+        kept = (routes, len(routes), _build_stable_route_table(app))
+        app.state.stable_route_match = kept
+    return kept[2]
+
+
+def matches_stable_path(app, path, route=None):
+    """Whether `path` matches `stable_path(app)`, resolved in O(1) from `route` when known."""
+    if route is not None and not path.endswith("\n"):
+        found = _stable_route_table(app).get(id(route))
+        if found is not None and found[0] is route:
+            entry = found[1]
+            if entry is True:
+                return True
+            if entry is False:
+                return False
+            if entry is not None:
+                return entry.fullmatch(path) is not None
+    return stable_path(app).fullmatch(path) is not None
 
 
 def spec(app):

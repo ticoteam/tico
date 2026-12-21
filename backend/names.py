@@ -18,7 +18,7 @@ import asyncio
 import sqlite3
 from fastapi.responses import JSONResponse
 from . import runs
-from .openapi_v2 import stable_path
+from .openapi_v2 import matches_stable_path
 
 from . import fast_json, read_cache
 import re
@@ -270,11 +270,10 @@ def _named_json(store, raw, render_notices, actors):
 def _takes_names(request):
     """Whether this request's answer may carry display names: the stable v2 routes (backend/openapi_v2.py), but for a
     HEAD and a count."""
-    return (
-        request.method != "HEAD"
-        and "count" not in request.query_params
-        and stable_path(request.app).fullmatch(request.url.path) is not None
-    )
+    if request.method == "HEAD" or "count" in request.query_params:
+        return False
+    route = None if request.scope.get("root_path") else request.scope.get("route")
+    return matches_stable_path(request.app, request.url.path, route)
 
 
 def _reader(request):

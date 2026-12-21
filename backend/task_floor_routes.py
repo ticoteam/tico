@@ -9,6 +9,7 @@ import base64
 import json
 import sqlite3
 import time
+from collections.abc import Callable
 from contextlib import AbstractContextManager
 from typing import Any, cast
 
@@ -78,22 +79,57 @@ def _and(words: list[str]) -> str:
     return words[0] if len(words) == 1 else ", ".join(words[:-1]) + " and " + words[-1]
 
 
-def _save_text(c: Any, by: str, detail: dict[str, Any], pipeline_id: str) -> str:
-    """What a pipeline save says in the Log. Tico's move of untouched preset wording names the stages it moved (the goal
-    for the pipeline's own goal); any other save names its first change from and to (pipeline_changes.sentence)."""
-    who = H.actor_name(c, by)
+def _actor_resolver(c: Any, actors: set[str]) -> Callable[[str], str]:
+    """Batch-load human and bot display names matching `H.actor_name` and cache lookups per actor."""
+    cache: dict[str, str] = {}
+    human_ids = sorted({a[6:] for a in actors if a.startswith("human:") and a[6:]})
+    tico_bot = "bot:" + str(H.TICO_ACTOR)
+    bot_ids = sorted({a[4:] for a in actors if a.startswith("bot:") and a != tico_bot and a[4:]})
+    humans: dict[str, str] = {}
+    for part in H.chunks(human_ids):
+        for r in c.execute(f"SELECT id, name FROM humans WHERE id IN ({','.join('?' * len(part))})", part):
+            humans[str(r[0])] = str(r[1] or "")
+    bots: dict[str, str] = {}
+    for part in H.chunks(bot_ids):
+        for r in c.execute(f"SELECT id, slug, display_name FROM bots WHERE id IN ({','.join('?' * len(part))})", part):
+            bots[str(r[0])] = str(r[2] or r[1] or r[0])
+
+    def resolve(actor: Any) -> str:
+        actor = str(actor or "")
+        if actor in cache:
+            return cache[actor]
+        if actor.startswith("human:"):
+            key = actor[6:]
+            name = humans.get(key) or key
+        elif actor.startswith("bot:") and actor != tico_bot and actor[4:] in bots:
+            name = bots[actor[4:]]
+        else:
+            name = str(H.actor_name(c, actor))
+        cache[actor] = name
+        return name
+
+    return resolve
+
+
+def _save_entry(
+    c: Any,
+    by: str,
+    detail: dict[str, Any],
+    pipeline_id: str,
+    stage_names: dict[str, str],
+    actor_name: Callable[[str], str],
+) -> tuple[str, list[str]]:
+    """(summary line, detailed change list) for one `pipeline.save` event, evaluating `pipeline_changes.sentence` once."""
     moved = detail.get("newer_preset_text")
     if not moved:
-        return pipeline_changes.sentence(c, by, pipeline_id, detail)[0]
-    names = {
-        str(r["id"]): r["name"] for r in c.execute("SELECT id,name FROM stages WHERE pipeline_id=?", (pipeline_id,))
-    }
+        return pipeline_changes.sentence(c, by, pipeline_id, detail)
+    who = actor_name(by)
     where: list[str] = []
     for path in moved:
-        label = "the goal" if path.endswith("/goal") else names.get(path.split("/")[0])
+        label = "the goal" if path.endswith("/goal") else stage_names.get(path.split("/")[0])
         if label and label not in where:
             where.append(label)
-    return f"{who} updated check wording to the new default" + (f" on {_and(where)}" if where else "")
+    return f"{who} updated check wording to the new default" + (f" on {_and(where)}" if where else ""), []
 
 
 def log(c: Any, pipeline_id: str, visible_sql: str) -> list[dict[str, Any]]:
@@ -102,31 +138,55 @@ def log(c: Any, pipeline_id: str, visible_sql: str) -> list[dict[str, Any]]:
     target), and each change a person made to a rule in force on it (`pipeline.rule`), newest first. Tasks by title; a
     task the reader may not read is left out."""
     t_visible = f"t.id IN (SELECT id FROM tasks WHERE {visible_sql})"
-    lines: list[dict[str, Any]] = []
-    for at, by, title, stage, why, tid in c.execute(
+    pushed_rows = c.execute(
         "SELECT v.left_at, v.by_id, t.title, s.name, v.why, t.id FROM visits v JOIN stages s ON s.id=v.stage_id "
         "JOIN tasks t ON t.id=v.task_id "
         f"WHERE s.pipeline_id=? AND v.how='pushed_past' AND {t_visible} ORDER BY v.left_at DESC LIMIT ?",
         (pipeline_id, LOG_LIMIT),
-    ):
-        text = f"{H.actor_name(c, by) if by else 'Someone'} moved {title or 'a task'} past {stage}"
-        lines.append({"at": at, "text": text, "task_id": tid, "by": by, "why": why or ""})
-    for at, by, title, why, tid in c.execute(
+    ).fetchall()
+    snooze_rows = c.execute(
         "SELECT z.created_at, z.by_id, t.title, z.why, t.id FROM snoozes z JOIN tasks t ON t.id=z.task_id "
         f"WHERE t.pipeline_id=? AND z.until_at IS NULL AND z.by_id LIKE 'bot:%' AND {t_visible} "
         "ORDER BY z.created_at DESC LIMIT ?",
         (pipeline_id, LOG_LIMIT),
-    ):
-        text = f"{H.actor_name(c, by)} snoozed {title or 'a task'} with no end"
+    ).fetchall()
+    save_rows = [
+        (at, by, H._json(detail, {}))
+        for at, by, detail in c.execute(
+            "SELECT created_at, actor, detail FROM events WHERE action='pipeline.save' AND target=? "
+            "ORDER BY created_at DESC LIMIT ?",
+            (pipeline_id, LOG_LIMIT),
+        ).fetchall()
+    ]
+    rule_rows = [
+        (at, by, H._json(detail, {}))
+        for at, by, detail in c.execute(
+            "SELECT created_at, actor, detail FROM events WHERE action='pipeline.rule' AND target=? "
+            "ORDER BY created_at DESC LIMIT ?",
+            (pipeline_id, LOG_LIMIT),
+        ).fetchall()
+    ]
+    actor_ids: set[str] = {str(by) for _, by, _, _, _, _ in pushed_rows if by}
+    actor_ids.update(str(by) for _, by, _, _, _ in snooze_rows if by)
+    actor_ids.update(str(by) for _, by, data in save_rows if by and data.get("newer_preset_text"))
+    actor_name = _actor_resolver(c, actor_ids)
+    stage_names = (
+        {
+            str(r["id"]): str(r["name"])
+            for r in c.execute("SELECT id,name FROM stages WHERE pipeline_id=?", (pipeline_id,))
+        }
+        if any(data.get("newer_preset_text") for _, _, data in save_rows)
+        else {}
+    )
+    lines: list[dict[str, Any]] = []
+    for at, by, title, stage, why, tid in pushed_rows:
+        text = f"{actor_name(str(by)) if by else 'Someone'} moved {title or 'a task'} past {stage}"
         lines.append({"at": at, "text": text, "task_id": tid, "by": by, "why": why or ""})
-    for at, by, detail in c.execute(
-        "SELECT created_at, actor, detail FROM events WHERE action='pipeline.save' AND target=? "
-        "ORDER BY created_at DESC LIMIT ?",
-        (pipeline_id, LOG_LIMIT),
-    ):
-        data = H._json(detail, {})
-        text = _save_text(c, by, data, pipeline_id)
-        every = [] if data.get("newer_preset_text") else pipeline_changes.sentence(c, by, pipeline_id, data)[1]
+    for at, by, title, why, tid in snooze_rows:
+        text = f"{actor_name(str(by))} snoozed {title or 'a task'} with no end"
+        lines.append({"at": at, "text": text, "task_id": tid, "by": by, "why": why or ""})
+    for at, by, data in save_rows:
+        text, every = _save_entry(c, by, data, pipeline_id, stage_names, actor_name)
         lines.append(
             {
                 "at": at,
@@ -138,16 +198,15 @@ def log(c: Any, pipeline_id: str, visible_sql: str) -> list[dict[str, Any]]:
                 "changes": every,
             }
         )
-    for at, by, detail in c.execute(
-        "SELECT created_at, actor, detail FROM events WHERE action='pipeline.rule' AND target=? "
-        "ORDER BY created_at DESC LIMIT ?",
-        (pipeline_id, LOG_LIMIT),
-    ):
-        data = H._json(detail, {})
+    rule_ids = sorted({str(data.get("rule") or "") for _, _, data in rule_rows if data.get("rule")})
+    rule_targets: dict[str, str] = {}
+    for part in H.chunks(rule_ids):
+        for r in c.execute(f"SELECT id, target_id FROM stage_rules WHERE id IN ({','.join('?' * len(part))})", part):
+            rule_targets[str(r[0])] = str(r[1] or "")
+    for at, by, data in rule_rows:
         rid = str(data.get("rule") or "")
         if rid:
-            rule_row = c.execute("SELECT target_id FROM stage_rules WHERE id=?", (rid,)).fetchone()
-            tid = str(rule_row[0] or "") if rule_row else ""
+            tid = rule_targets.get(rid, "")
             if tid and not c.execute(f"SELECT 1 FROM tasks WHERE id=? AND ({visible_sql})", (tid,)).fetchone():
                 continue  # never leak private task-scoped rule changes in pipeline log
         # A rule in force on it changed, such as a timer's hours (pipeline_settings.rule_changed): no version.

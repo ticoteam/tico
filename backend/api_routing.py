@@ -259,6 +259,10 @@ def include(app: FastAPI, made: APIRouter) -> None:
     known.update(app.routes, seen)
     if getattr(app.state, "stable_path", None) is not None:
         app.state.stable_path = None  # built again on next use, with these routes (openapi_v2.stable_path)
+    if getattr(app.state, "stable_route_match", None) is not None:
+        app.state.stable_route_match = (
+            None  # built again on next use, with these routes (openapi_v2.matches_stable_path)
+        )
 
 
 class _KnownKeys:
