@@ -1,7 +1,8 @@
 """The models each harness reports it runs, merged onto the model table (providers.MODEL_CATALOG) in two views.
 
 A ChatGPT plan's Codex lists its models with their efforts on each usage read (claude_login.usage_result,
-`codex_models`), and a computer's Antigravity and Claude Code list their own in readiness (`listed_models`, read from
+`codex_models`), a Claude plan's Claude Code its own on the same read (`claude_models`, so a cloud computer with no
+Claude login of its own still hears of a new model), and a computer's Antigravity and Claude Code list their own in readiness (`listed_models`, read from
 `agy models` and from Claude Code's stream-json `initialize` answer).
 
 `offered(c)`, what the pickers list. Once any report has come for a runtime, that runtime offers what was reported:
@@ -86,16 +87,21 @@ def _lists_itself(runtime: str) -> bool:
 
 def reports(c: Any) -> dict[str, dict[str, Row]]:
     """{runtime: {slug: {efforts, default_effort, display_name}}} for each runtime a harness has reported a list for:
-    the Codex models of every connected ChatGPT plan, and each recent computer's readiness lists. A runtime with no
-    report is absent; a plan that lists nothing maps Codex to {}."""
+    the Codex models of every connected ChatGPT plan, the Claude Code models of every connected Claude plan, and each
+    recent computer's readiness lists. A runtime with no report is absent; a ChatGPT plan that lists nothing maps Codex
+    to {} (a Claude plan's list is never empty)."""
     from . import claude_login
 
     out: dict[str, dict[str, Row]] = {}
-    connected = "SELECT id FROM model_subscriptions WHERE kind='codex_login' AND status<>'needs_reconnect'"
+    connected = (
+        "SELECT id, kind FROM model_subscriptions WHERE kind IN ('codex_login','claude_login') "
+        "AND status<>'needs_reconnect'"
+    )
     for sub in c.execute(connected).fetchall():
-        kept = claude_login._usage_meta(c, sub["id"]).get("codex_models")
-        if isinstance(kept, list):
-            _add(out.setdefault("codex", {}), kept)
+        key, runtime = ("codex_models", "codex") if sub["kind"] == "codex_login" else ("claude_models", "claude")
+        kept = claude_login._usage_meta(c, sub["id"]).get(key)
+        if isinstance(kept, list) and (kept or runtime == "codex"):
+            _add(out.setdefault(runtime, {}), kept)
     since = H.shift(H.now(), days=-STALE_DAYS)
     for runtime, text in c.execute(_LISTED_SQL, (since,)).fetchall():
         if not _lists_itself(str(runtime)):

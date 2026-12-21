@@ -1067,6 +1067,59 @@ def test_only_connected_plans_decide_and_a_model_takes_the_efforts_its_plan_list
     assert list(rows["gpt-6-luna"]["efforts"]) == ["low", "max"] and rows["gpt-6-luna"]["default_effort"] == "max"
 
 
+def claude_rows(api):
+    return {m["id"]: m for m in get(api, "models")["models"] if m["runtime"] == "claude"}
+
+
+def test_a_claude_plans_usage_read_brings_the_models_its_claude_code_lists(api, computers):
+    """A cloud computer that runs only on a company Claude plan has no Claude login of its own, so its readiness lists
+    no models. The plan's usage read asks its Claude Code instead (`initialize` signed in with the plan's token), and the
+    pickers offer a model Claude Code lists that the table has no row for yet."""
+    e, _ = computers
+    sid = add(api, "claude_login", full(minutes=360))["id"]
+    select(api, e)
+    everything = claude_rows(api)
+    request_usage(api, sid)
+    [usage] = poll(api, e, sid)["usage"]
+    assert usage["models"] is True, "the job asks the computer for the plan's model list"
+    listed = [
+        {"slug": slug, "efforts": ["high", "max"]} for slug in everything if not everything[slug].get("deprecated")
+    ]
+    new = {"slug": "claude-opus-9-9", "efforts": ["low", "high", "max"], "display_name": "Opus 9.9"}
+    report = {"id": usage["id"], "state": "succeeded", "seven_day": window(42), "claude_models": [*listed, new]}
+    assert post(api, f"runner-claude-logins/{sid}/usage", report, e["token"])["state"] == "succeeded"
+    rows = claude_rows(api)
+    added = rows["claude-opus-9-9"]
+    assert (added["label"], added["provider"], list(added["efforts"])) == (
+        "opus 9.9",
+        "anthropic",
+        ["low", "high", "max"],
+    )
+    assert added["default_effort"] == "high", "Claude Code names no default: high where it can"
+    assert all(not rows[m["slug"]].get("deprecated") for m in listed), "what it lists stays offered"
+    # Needs reconnecting: its list no longer decides.
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE model_subscriptions SET status='needs_reconnect' WHERE id=?", (sid,))
+    assert "claude-opus-9-9" not in claude_rows(api)
+
+
+def test_an_empty_claude_plan_list_is_neither_sent_nor_read(api, computers):
+    """None would take every Claude model off the pickers: an empty list is refused as no list, and one kept as empty
+    is not read."""
+    e, _ = computers
+    sid = add(api, "claude_login", full(minutes=360))["id"]
+    select(api, e)
+    everything = claude_rows(api)
+    request_usage(api, sid)
+    [usage] = poll(api, e, sid)["usage"]
+    body = {"id": usage["id"], "state": "succeeded", "seven_day": window(42), "claude_models": []}
+    assert post(api, f"runner-claude-logins/{sid}/usage", body, e["token"])["state"] == "succeeded"
+    with api.app.state.store.transaction() as c:
+        assert "claude_models" not in claude_login._usage_meta(c, sid)
+        claude_login._save_usage_meta(c, sid, {"claude_models": []})
+    assert claude_rows(api) == everything
+
+
 def test_a_turns_model_week_shows_on_the_model_row_the_plans_read_named(api):
     """A turn's model-scoped weekly window (Claude Code's `seven_day_overage_included`, runner-rs claude.rs
     `rate_limit_windows`) is the week of one model: the first model-scoped limit the plan's last usage read listed

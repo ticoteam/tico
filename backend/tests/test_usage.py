@@ -51,7 +51,9 @@ def test_anthropic_cache_hits_follow_the_pricing_pages_multipliers():
     for model, ratio in (
         ("claude-fable-5-2", 0.025),
         ("claude-fable-5-1", 0.025),
+        ("claude-opus-5-6", 0.05),
         ("claude-opus-5-5", 0.05),
+        ("claude-sonnet-5-6", 0.05),
         ("claude-sonnet-5-5", 0.05),
         ("claude-sonnet-5", 0.1),
         ("claude-haiku-4-5", 0.1),

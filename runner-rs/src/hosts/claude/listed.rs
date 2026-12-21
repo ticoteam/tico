@@ -115,8 +115,15 @@ fn kept() -> &'static Kept {
 }
 
 /// The models the Claude Code at `exe` offers `login` ("" is the computer's own) at `version`, asked at most once each
-/// READ_EVERY: an ask that fails or lists none keeps the last list, and is not retried before then.
-pub async fn listed(exe: &Path, login: &str, version: &str, env: Option<&Env>) -> Vec<Value> {
+/// READ_EVERY: an ask that fails or lists none keeps the last list, and is not retried before then. `as_runner` asks
+/// as the runner itself rather than the bot user (`read`).
+pub async fn listed(
+    exe: &Path,
+    login: &str,
+    version: &str,
+    env: Option<&Env>,
+    as_runner: bool,
+) -> Vec<Value> {
     let key = (
         exe.display().to_string(),
         login.to_string(),
@@ -126,7 +133,7 @@ pub async fn listed(exe: &Path, login: &str, version: &str, env: Option<&Env>) -
     if let Some((_, rows)) = last.as_ref().filter(|(at, _)| at.elapsed() < READ_EVERY) {
         return rows.clone();
     }
-    let rows = read(exe, env)
+    let rows = read(exe, env, as_runner)
         .await
         .filter(|rows| !rows.is_empty())
         .or(last.map(|(_, rows)| rows))
@@ -145,14 +152,20 @@ pub fn forget(login: &str) {
 
 /// One `initialize` on a fresh `claude -p` in `env`, in an empty directory of its own with only the project's settings
 /// (there are none), no hooks and no MCP servers, as the bot user, saving no session. None when it gave no answer in
-/// time, exited with an error, or the computer manages Claude Code (`managed`).
-pub async fn read(exe: &Path, env: Option<&Env>) -> Option<Vec<Value>> {
+/// time, exited with an error, or the computer manages Claude Code (`managed`). `as_runner`: as the runner itself,
+/// for an `env` that holds a company plan's own access token, which no bot's process may read (claude_login.rs).
+pub async fn read(exe: &Path, env: Option<&Env>, as_runner: bool) -> Option<Vec<Value>> {
+    use std::os::unix::fs::DirBuilderExt;
     if managed(env) {
         return None;
     }
     let dir = std::env::temp_dir().join(format!("tico-claude-models-{}", uuid::Uuid::new_v4()));
-    crate::isolation::mkdir(&dir, 0o700).ok()?;
-    let answer = ask(exe, env, &dir).await;
+    if as_runner {
+        std::fs::DirBuilder::new().mode(0o700).create(&dir).ok()?;
+    } else {
+        crate::isolation::mkdir(&dir, 0o700).ok()?;
+    }
+    let answer = ask(exe, env, &dir, as_runner).await;
     let _ = std::fs::remove_dir_all(&dir);
     answer
 }
@@ -180,8 +193,12 @@ fn managed(env: Option<&Env>) -> bool {
         || config_home.is_some_and(|h| h.join("remote-settings.json").exists())
 }
 
-async fn ask(exe: &Path, env: Option<&Env>, dir: &Path) -> Option<Vec<Value>> {
-    let mut cmd = crate::isolation::command(exe);
+async fn ask(exe: &Path, env: Option<&Env>, dir: &Path, as_runner: bool) -> Option<Vec<Value>> {
+    let mut cmd = if as_runner {
+        tokio::process::Command::new(exe)
+    } else {
+        crate::isolation::command(exe)
+    };
     cmd.args([
         "-p",
         "--input-format",
@@ -349,10 +366,10 @@ mod tests {
         let env = unmanaged(&root);
         // More input than the request, or an exit other than 0, gives no list.
         let exe = fake(&root, "claude", "read -r more && exit 4\nexit 0");
-        let rows = read(&exe, Some(&env)).await;
+        let rows = read(&exe, Some(&env), false).await;
         let argv = std::fs::read_to_string(root.join("args")).unwrap_or_default();
         let failing = fake(&root, "failing", "exit 1");
-        let failed = read(&failing, Some(&env)).await;
+        let failed = read(&failing, Some(&env), false).await;
         super::super::tests::MANAGED.with(|m| *m.borrow_mut() = None);
         let _ = std::fs::remove_dir_all(&root);
         assert_eq!(
@@ -392,10 +409,10 @@ mod tests {
             let path = root.join(file);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(&path, "{}").unwrap();
-            asked.push(read(&exe, Some(&env)).await.is_some() || root.join("args").exists());
+            asked.push(read(&exe, Some(&env), false).await.is_some() || root.join("args").exists());
             std::fs::remove_file(&path).unwrap();
         }
-        let after = read(&exe, Some(&env)).await;
+        let after = read(&exe, Some(&env), false).await;
         super::super::tests::MANAGED.with(|m| *m.borrow_mut() = None);
         let _ = std::fs::remove_dir_all(&root);
         assert_eq!(asked, [false; 4]);

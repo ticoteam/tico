@@ -205,6 +205,19 @@ def test_astra_6_3_and_gemini_helium_are_offered_beside_their_predecessors():
         assert P.complete_choice([row["provider"]], model=new) == (runtime, new)
 
 
+def test_opus_5_6_and_sonnet_5_6_are_offered_beside_their_predecessors():
+    """Opus 5.6 and Sonnet 5.6 (Claude Code, 2026-12-21) are offered and priced beside 5.5."""
+    for new, old, price in (
+        ("claude-opus-5-6", "claude-opus-5-5", (4.0, 0.20, 20.0)),
+        ("claude-sonnet-5-6", "claude-sonnet-5-5", (2.0, 0.10, 10.0)),
+    ):
+        row = P.MODEL_BY_ID[new]
+        assert row["runtime"] == "claude" and not row.get("deprecated") and not P.MODEL_BY_ID[old].get("deprecated")
+        assert new in [r["id"] for r in P.provider_models("anthropic")]
+        assert P.price_of(new) == price
+        assert P.complete_choice(["anthropic"], model=new) == ("claude", new)
+
+
 def test_the_gateway_still_holds_terra_so_a_live_hq_tier_for_it_stays_hidden(monkeypatch):
     """The Gateway keeps gpt-6.1-terra held for paid use: an HQ tier that runs it is not published, and a tier row for
     the id never replaces the Codex row."""
@@ -477,7 +490,9 @@ def test_settings_offers_the_claude_models_the_runner_knows_and_only_t3s_current
         "claude-fable-5-2",
         "claude-haiku-5-5",
         "claude-opus-5-5",
+        "claude-opus-5-6",
         "claude-sonnet-5-5",
+        "claude-sonnet-5-6",
     ]
 
 
