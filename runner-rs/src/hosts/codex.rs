@@ -2906,7 +2906,10 @@ fn archived(message: &str) -> bool {
 
 /// Why the app server whose `initialize` answered with `user_agent` (`tico-keeper/0.172.0 (Ubuntu ...) ...`) is not
 /// used: its release is on `compat`'s broken list. None for any other release, or a user agent with no version.
-fn refused_version(compat: &crate::cli_compat::Compat, user_agent: &Value) -> Option<String> {
+pub(crate) fn refused_version(
+    compat: &crate::cli_compat::Compat,
+    user_agent: &Value,
+) -> Option<String> {
     let version = user_agent
         .as_str()?
         .split_once('/')?

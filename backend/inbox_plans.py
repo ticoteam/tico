@@ -1,8 +1,9 @@
 # pyright: strict
-"""Personal Claude Code subscription eligibility and per-turn credential handoff for Inbox rewrites."""
+"""Personal subscription pool eligibility and per-turn credential handoff for Inbox rewrites."""
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 from sqlite3 import Connection
 from typing import Any
@@ -23,10 +24,17 @@ from .store import Problem
 
 PLAN_POOL = "claude-plan"
 CAPABILITY = "inbox_rewrites_v1"
+V2_CAPABILITY = "inbox_rewrites_v2"
 SUBSCRIPTION_CAPABILITY = "model_subscriptions_v1"
 
-_RUNTIME = "claude"
-_KINDS = ("claude_token", "claude_login")
+RUNTIMES: tuple[str, ...] = ("claude", "codex", "antigravity")
+_KINDS_BY_RUNTIME: dict[str, tuple[str, ...]] = {
+    "claude": ("claude_token", "claude_login"),
+    "codex": ("codex_login",),
+    "antigravity": ("antigravity_login",),
+}
+_ALL_KINDS: tuple[str, ...] = tuple(kind for kinds in _KINDS_BY_RUNTIME.values() for kind in kinds)
+_RUNTIME_ORDER: dict[str, int] = {runtime: index for index, runtime in enumerate(RUNTIMES)}
 _PREFERRED_MODEL = "claude-haiku-5-5"
 _POOL_BOT = "__inbox_plan__"
 
@@ -82,13 +90,16 @@ def _person_from_identity(c: Connection, who: Any) -> str | None:
     return _live_person(c, actor)
 
 
-def _personal_plans(c: Connection, person: str) -> list[Row]:
+def _personal_plans(c: Connection, person: str, *, runtime: str | None = None) -> list[Row]:
     if not MS._present(c):
+        return []
+    kinds = _KINDS_BY_RUNTIME.get(runtime, ()) if runtime is not None else _ALL_KINDS
+    if not kinds:
         return []
     ids = [
         sid
         for sid, kind, status in agent_subscriptions._pool_members(c, {person}).get(person, ())
-        if kind in _KINDS and status != "needs_reconnect"
+        if kind in kinds and status != "needs_reconnect"
     ]
     if not ids:
         return []
@@ -96,40 +107,86 @@ def _personal_plans(c: Connection, person: str) -> list[Row]:
     return [sub for sid in ids if (sub := subs.get(sid)) is not None and sub["owner_id"] == person]
 
 
-def has_plan(c: Connection, who: Any) -> bool:
-    """Whether `who` has a configured personal Claude plan (even if temporarily held, busy, or offline)."""
+def connected_runtimes(c: Connection, who: Any) -> frozenset[str]:
+    """Subscription runtimes for which `who` has a connected personal plan (even if held, busy, or offline)."""
+    person = _person_from_identity(c, who)
+    if not person:
+        return frozenset()
+    return frozenset(
+        str(MS.KINDS[sub["kind"]]["runtime"])
+        for sub in _personal_plans(c, person)
+        if sub.get("kind") in MS.KINDS and MS.payer_readable(c, sub)
+    )
+
+
+def has_plan(c: Connection, who: Any, *, runtime: str | None = None) -> bool:
+    """Whether `who` has a configured personal plan (optionally for `runtime`, even if held, busy, or offline)."""
     person = _person_from_identity(c, who)
     if not person:
         return False
-    return any(MS.payer_readable(c, sub) for sub in _personal_plans(c, person))
+    return any(MS.payer_readable(c, sub) for sub in _personal_plans(c, person, runtime=runtime))
+
+
+def pool_name(c: Connection, who: Any) -> str:
+    """Display label for `who`'s personal subscription pool (`"<Name>'s pool"`, matching Paid by, never an email)."""
+    person = _person_from_identity(c, who)
+    label = str(MS._name_of(c, person)) if person else "A teammate"
+    return f"{label}'s pool"
 
 
 def _model_label(row: Row) -> str:
     raw = str(row.get("label") or row["id"]).strip()
     if not any(ch.isupper() for ch in raw):
-        raw = " ".join(part[:1].upper() + part[1:] for part in raw.split())
-    return raw if raw.startswith("Claude ") else f"Claude {raw}"
+        raw = " ".join("GPT" if part == "gpt" else part[:1].upper() + part[1:] for part in raw.split())
+    return raw if row.get("runtime") != "claude" or raw.startswith("Claude ") else f"Claude {raw}"
 
 
-def model_choices() -> list[dict[str, str]]:
-    """Stable direct Claude models from the catalog, Haiku first."""
-    choices = [
-        {"id": str(row["id"]), "name": _model_label(row)}
-        for row in P.MODEL_CATALOG
-        if row.get("runtime") == _RUNTIME
-        and row.get("provider") == "anthropic"
-        and not row.get("deprecated")
-        and not row.get("held")
-        and not row.get("meeting")
-    ]
-    choices.sort(key=lambda item: 0 if item["id"] == _PREFERRED_MODEL else 1)
+def _offered_rows(c: Connection | None) -> Any:
+    return P.offered(c).values() if c is not None and MS._present(c) else P.MODEL_CATALOG
+
+
+def model_choices(c: Connection | None = None, *, runtimes: Iterable[str] | None = None) -> list[dict[str, str]]:
+    """Active bot-catalog models for personal subscription runtimes, Haiku first when Claude is included."""
+    allowed = set(RUNTIMES) if runtimes is None else (set(runtimes) & set(RUNTIMES))
+    if not allowed:
+        return []
+    choices: list[dict[str, str]] = []
+    for row in _offered_rows(c):
+        runtime = str(row.get("runtime") or "")
+        if (
+            runtime in allowed
+            and row.get("provider") == P.runtime_provider(runtime)
+            and not row.get("deprecated")
+            and not row.get("held")
+            and not row.get("meeting")
+        ):
+            choices.append({"id": str(row["id"]), "name": _model_label(row), "runtime": runtime})
+    choices.sort(key=lambda item: (0 if item["id"] == _PREFERRED_MODEL else 1, _RUNTIME_ORDER.get(item["runtime"], 99)))
     return choices
 
 
-def _valid_model(model: str) -> bool:
+def model_runtime(c: Connection | None, model: str) -> str | None:
+    """Subscription runtime (`'claude'`, `'codex'`, `'antigravity'`) for an active catalog `model`, or None."""
     if not isinstance(model, str) or not model or gateway_connection.is_tico(model):
-        return False
-    return any(choice["id"] == model for choice in model_choices())
+        return None
+    catalog = P.accepted(c) if c is not None and MS._present(c) else P.MODEL_BY_ID
+    row: Any = catalog.get(model)
+    if not isinstance(row, dict) or str(row.get("id") or "") != model:
+        return None
+    runtime = str(row.get("runtime") or "")
+    if (
+        runtime not in _KINDS_BY_RUNTIME
+        or row.get("provider") != P.runtime_provider(runtime)
+        or row.get("deprecated")
+        or row.get("held")
+        or row.get("meeting")
+    ):
+        return None
+    return runtime
+
+
+def valid_model(c: Connection | None, model: str) -> bool:
+    return model_runtime(c, model) is not None
 
 
 def _configured_exit_id(c: Connection, person_id: str) -> str | None:
@@ -147,33 +204,38 @@ def _owned_runners(c: Connection, person_id: str, runner_id: str | None = None) 
     return c.execute(_RUNNERS_SQL + " AND r.id=?", (person_id, runner_online.cutoff(), runner_id)).fetchall()
 
 
-def _runner_ready(c: Connection, runner: Any) -> bool:
+def _runner_ready(c: Connection, runner: Any, runtime: str) -> bool:
     if runner["is_cloud"] and CM.held(c, runner["id"]):
         return False
     caps: list[str] = H._json(runner["capabilities"], []) or []
     if agent_subscriptions.CAPABILITY not in caps or SUBSCRIPTION_CAPABILITY not in caps or CAPABILITY not in caps:
         return False
+    if runtime != "claude" and V2_CAPABILITY not in caps:
+        return False
     ready = read_cache.readiness(c, runner["id"], runner["readiness"])
-    claude_ready: Row = (ready.get("runtimes") or {}).get(_RUNTIME) or {}
-    return bool(claude_ready.get("installed"))
+    runtime_ready: Row = (ready.get("runtimes") or {}).get(runtime) or {}
+    return bool(runtime_ready.get("installed"))
 
 
-def _resolve_for_runner(c: Connection, person: str, model: str, runner: Any, subs: list[Row]) -> Row | None:
-    if not _runner_ready(c, runner):
+def _resolve_for_runner(
+    c: Connection, person: str, runtime: str, model: str, runner: Any, subs: list[Row]
+) -> Row | None:
+    if not _runner_ready(c, runner, runtime):
         return None
+    kinds = _KINDS_BY_RUNTIME[runtime]
     candidates = [
-        {"bot": _POOL_BOT, "runtime": _RUNTIME, "payer_parent": None, **sub}
+        {"bot": _POOL_BOT, "runtime": runtime, "payer_parent": None, **sub}
         for sub in subs
-        if MS._runner_takes(runner, sub)
+        if sub.get("kind") in kinds and MS._runner_takes(runner, sub)
     ]
     if not candidates:
         return None
     snapshot = agent_subscriptions.Inputs(
         picks={
             _POOL_BOT: {
-                _RUNTIME: {
+                runtime: {
                     "bot": _POOL_BOT,
-                    "runtime": _RUNTIME,
+                    "runtime": runtime,
                     "kind": "pool",
                     "person": person,
                     "subscription_id": "",
@@ -181,27 +243,30 @@ def _resolve_for_runner(c: Connection, person: str, model: str, runner: Any, sub
                 }
             }
         },
-        candidates={(_POOL_BOT, _RUNTIME): candidates},
+        candidates={(_POOL_BOT, runtime): candidates},
     )
     payment = agent_subscriptions.resolve(
-        c, _POOL_BOT, _RUNTIME, model, inputs=snapshot, enforce_live_limit=True, runner=runner
+        c, _POOL_BOT, runtime, model, inputs=snapshot, enforce_live_limit=True, runner=runner
     )
     if payment is None or payment.subscription is None or payment.delivery != "claim":
         return None
     sub: Row = payment.subscription
-    if sub.get("owner_id") != person or sub.get("kind") not in _KINDS:
+    if sub.get("owner_id") != person or sub.get("kind") not in kinds:
         return None
     return sub
 
 
-def _eligible_runners(c: Connection, owner: str, model: str, subs: list[Row]) -> list[tuple[Any, Row]]:
+def _eligible_runners(c: Connection, owner: str, runtime: str, model: str, subs: list[Row]) -> list[tuple[Any, Row]]:
     person_id = owner.removeprefix("human:")
-    exit_id = _configured_exit_id(c, person_id)
+    uses_exit = any(kind in plan_exits.PLAN_KINDS for kind in _KINDS_BY_RUNTIME[runtime])
+    exit_id = _configured_exit_id(c, person_id) if uses_exit else None
     runners = _owned_runners(c, person_id, exit_id)
     if not runners:
         return []
     eligible = [
-        (runner, sub) for runner in runners if (sub := _resolve_for_runner(c, owner, model, runner, subs)) is not None
+        (runner, sub)
+        for runner in runners
+        if (sub := _resolve_for_runner(c, owner, runtime, model, runner, subs)) is not None
     ]
     if not eligible:
         return []
@@ -219,19 +284,21 @@ def _eligible_runners(c: Connection, owner: str, model: str, subs: list[Row]) ->
 
 
 def eligible_runner_ids(c: Connection, person: str, model: str) -> list[str]:
-    """Online runner IDs owned by `person` (`'human:<id>'`) eligible for a direct Claude plan turn."""
+    """Online runner IDs owned by `person` (`'human:<id>'`) eligible for a direct personal-plan turn."""
     owner = _live_person(c, person)
-    if not owner or not _valid_model(model):
+    runtime = model_runtime(c, model)
+    if not owner or runtime is None:
         return []
-    subs = _personal_plans(c, owner)
+    subs = _personal_plans(c, owner, runtime=runtime)
     if not subs:
         return []
-    return [str(runner["id"]) for runner, _ in _eligible_runners(c, owner, model, subs)]
+    return [str(runner["id"]) for runner, _ in _eligible_runners(c, owner, runtime, model, subs)]
 
 
 @dataclass(frozen=True)
 class PlanExitBinding:
     subscription_id: str
+    runtime: str
     enabled: bool
     policy: tuple[bool, int] | None
     route: plan_exits.Route | None
@@ -246,14 +313,14 @@ def _policy_of(c: Connection) -> tuple[bool, int] | None:
 
 
 def _personal_plan(c: Connection, person: str, subscription_id: str) -> Row | None:
-    """Recheck that the same personal Claude subscription still exists, is owned by `person`, and is readable."""
+    """Recheck that the same personal subscription still exists, is owned by `person`, and is readable."""
     if not subscription_id or not MS._present(c):
         return None
     sub: Row | None = MS.row(c, subscription_id)
     if (
         sub is None
         or sub["owner_id"] != person
-        or sub["kind"] not in _KINDS
+        or sub["kind"] not in _ALL_KINDS
         or sub["status"] == "needs_reconnect"
         or not agent_subscriptions.portable(c, sub)
     ):
@@ -293,20 +360,26 @@ def _runner_exit_state(
     return bool(row["is_personal"]), exit_row
 
 
-def plan_exit_binding(c: Connection, person: str, subscription_id: str, runner_id: str) -> PlanExitBinding | None:
-    """Bind one direct Claude rewrite handoff to its subscription, plan-exit generation, and cutover policy."""
+def plan_exit_binding(
+    c: Connection, person: str, subscription_id: str, runner_id: str, *, runtime: str | None = None
+) -> PlanExitBinding | None:
+    """Bind one direct personal-plan rewrite handoff to its subscription, runtime, and plan-exit state."""
     owner = _live_person(c, person)
     if not owner:
         return None
     sub = _personal_plan(c, owner, subscription_id)
     if sub is None:
         return None
+    sub_runtime = str(MS.KINDS[sub["kind"]]["runtime"])
+    if runtime is not None and sub_runtime != runtime:
+        return None
     state = _runner_exit_state(c, owner.removeprefix("human:"), runner_id)
     if state is None:
         return None
     is_personal, exit_row = state
-    enabled = plan_exits.enabled(c)
-    route = plan_exits.for_turn(c, sub, runner_id)
+    routed_kind = sub["kind"] in plan_exits.PLAN_KINDS
+    enabled = plan_exits.enabled(c) if routed_kind else False
+    route = plan_exits.for_turn(c, sub, runner_id) if routed_kind else None
     if enabled:
         if exit_row is not None:
             pinned = exit_row[0]
@@ -319,24 +392,32 @@ def plan_exit_binding(c: Connection, person: str, subscription_id: str, runner_i
             return None
     return PlanExitBinding(
         subscription_id=subscription_id,
+        runtime=sub_runtime,
         enabled=enabled,
-        policy=_policy_of(c),
+        policy=_policy_of(c) if routed_kind else None,
         route=route,
         exit_row=exit_row if enabled else None,
     )
 
 
-def complete_binding_valid(c: Connection, person: str, runner_id: str, binding: PlanExitBinding) -> bool:
-    """Verify the same personal subscription, runner ownership, plan-exit generation, and cutover policy still match."""
+def complete_binding_valid(
+    c: Connection, person: str, runner_id: str, binding: PlanExitBinding, *, runtime: str | None = None
+) -> bool:
+    """Verify the same personal subscription, runtime, runner ownership, and plan-exit state still match."""
     owner = _live_person(c, person)
     if not owner:
         return False
     sub = _personal_plan(c, owner, binding.subscription_id)
     if sub is None:
         return False
+    sub_runtime = str(MS.KINDS[sub["kind"]]["runtime"])
+    if sub_runtime != binding.runtime or (runtime is not None and sub_runtime != runtime):
+        return False
     state = _runner_exit_state(c, owner.removeprefix("human:"), runner_id)
     if state is None:
         return False
+    if sub["kind"] not in plan_exits.PLAN_KINDS:
+        return True
     is_personal, exit_row = state
     enabled = plan_exits.enabled(c)
     if enabled != binding.enabled:
@@ -361,16 +442,17 @@ def complete_binding_valid(c: Connection, person: str, runner_id: str, binding: 
 
 
 def turn_subscription(c: Connection, vault: Any, person: str, model: str, runner_id: str) -> dict[str, Any] | None:
-    """Strictly recheck eligibility and return `model_subscriptions._lease_value` for one direct Claude turn."""
+    """Strictly recheck eligibility and return `model_subscriptions._lease_value` for one personal-plan turn."""
     if vault is None or getattr(vault, "cipher", None) is None or not isinstance(runner_id, str) or not runner_id:
         return None
     owner = _live_person(c, person)
-    if not owner or not _valid_model(model):
+    runtime = model_runtime(c, model)
+    if not owner or runtime is None:
         return None
-    subs = _personal_plans(c, owner)
+    subs = _personal_plans(c, owner, runtime=runtime)
     if not subs:
         return None
-    match = next(((r, s) for r, s in _eligible_runners(c, owner, model, subs) if r["id"] == runner_id), None)
+    match = next(((r, s) for r, s in _eligible_runners(c, owner, runtime, model, subs) if r["id"] == runner_id), None)
     if match is None:
         return None
     runner, sub = match
@@ -378,7 +460,7 @@ def turn_subscription(c: Connection, vault: Any, person: str, model: str, runner
     if route is not None and route.runner_id != runner["id"]:
         return None
     given: Row = {
-        "runtime": _RUNTIME,
+        "runtime": runtime,
         "exit_generation": route.generation if route else None,
         "capabilities": runner["capabilities"],
         "readiness": runner["readiness"],

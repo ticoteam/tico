@@ -1,8 +1,14 @@
+import { Popover as BasePopover } from '@base-ui/react/popover';
+import { Radio } from '@base-ui/react/radio';
+import { RadioGroup } from '@base-ui/react/radio-group';
 import { refusalFor } from '@/actions';
-import { useState } from 'react';
-import { Button } from '@/kit/Button';
+import { useId, useState } from 'react';
+import { Button, FillContext } from '@/kit/Button';
 import { Dialog } from '@/kit/Dialog';
 import { Field } from '@/kit/Field';
+import { Icon } from '@/kit/Icon';
+import { sheetScrim, usePlacement } from '@/kit/Popover';
+import { Segmented } from '@/kit/Segmented';
 import { Select, type SelectOption } from '@/kit/Select';
 import { Switch } from '@/kit/Switch';
 import { toast } from '@/kit/Toast';
@@ -14,6 +20,7 @@ import {
   type InboxRewriteModelChoice,
   type SaveRulesOptions,
 } from './queries';
+import './rewriteModelPicker.css';
 
 type SheetRules = Pick<InboxRules, 'rules'>;
 
@@ -36,21 +43,58 @@ export const PUSH_NOTE = 'Pull hiding does not silence mobile or Slack push noti
 /** Minimal explanation for the personal LLM rewrites setting. */
 export const REWRITE_NOTE = 'Simplify unclear requests. Originals stay in Details.';
 
-/** Pool id for the person's Claude Code subscription route. */
+/** Historical pool id for the viewer's personal subscription pool (Claude, Codex, Antigravity). */
 export const CLAUDE_PLAN_POOL_ID = 'claude-plan';
 
-/** Note shown when the personal Claude subscription pool is selected for LLM rewrites. */
+/** Fallback display label when the personal subscription pool has no server-supplied name or is unavailable. */
+export const PERSONAL_POOL_FALLBACK = 'Personal pool';
+
+/** Note shown when the personal subscription pool is selected for LLM rewrites. */
 export const CLAUDE_PLAN_NOTE =
-  'Runs via Claude Code on your Tico computer (which may be shared). Pauses if unavailable — never switches to Tico Gateway.';
+  'Runs on your Tico computer (may be shared). Pauses if unavailable — no fallback.';
 
 const DEFAULT_REWRITE: InboxRewriteConfig = { enabled: false, model: '', pool: '' };
+const PLAN_RUNTIME_ORDER = ['claude', 'codex', 'antigravity'] as const;
+const PLAN_RUNTIME_LABELS: Record<string, string> = {
+  claude: 'Claude',
+  codex: 'Codex',
+  antigravity: 'Antigravity',
+};
+
+function planRuntimeOf(model: InboxRewriteModelChoice): string {
+  const runtime = model.runtime?.trim().toLowerCase();
+  return runtime || 'claude';
+}
+
+function runtimeRank(runtime: string): number {
+  const idx = (PLAN_RUNTIME_ORDER as readonly string[]).indexOf(runtime);
+  return idx === -1 ? PLAN_RUNTIME_ORDER.length : idx;
+}
+
+function runtimeLabel(runtime: string): string {
+  return PLAN_RUNTIME_LABELS[runtime] ?? (runtime.slice(0, 1).toUpperCase() + runtime.slice(1));
+}
+
+function planRuntimesFor(models: readonly InboxRewriteModelChoice[]): string[] {
+  const present = new Set(models.map(planRuntimeOf));
+  const ordered: string[] = [];
+  for (const rt of PLAN_RUNTIME_ORDER) {
+    if (present.has(rt)) ordered.push(rt);
+  }
+  for (const rt of present) {
+    if (!ordered.includes(rt)) ordered.push(rt);
+  }
+  return ordered;
+}
 
 function compatibleModelsFor(
   poolId: string,
   models: readonly InboxRewriteModelChoice[],
 ): readonly InboxRewriteModelChoice[] {
   if (poolId === '') return [];
-  return models.filter((m) => m.pools === undefined || m.pools.includes(poolId));
+  const filtered = models.filter((m) => m.pools === undefined || m.pools.includes(poolId));
+  if (poolId !== CLAUDE_PLAN_POOL_ID) return filtered;
+  return [...filtered].sort((a, b) => runtimeRank(planRuntimeOf(a)) - runtimeRank(planRuntimeOf(b)));
 }
 
 function pickDefaultPool(
@@ -67,8 +111,14 @@ function pickDefaultPool(
   return pools[0]?.id ?? '';
 }
 
+function poolDisplayName(choice: InboxRewriteChoice): string {
+  const name = choice.name.trim();
+  if (name) return name;
+  return choice.id === CLAUDE_PLAN_POOL_ID ? PERSONAL_POOL_FALLBACK : `Pool ${choice.id}`;
+}
+
 function poolLabel(poolId: string): string {
-  return poolId === CLAUDE_PLAN_POOL_ID ? 'Your Claude subscription' : `Pool ${poolId}`;
+  return poolId === CLAUDE_PLAN_POOL_ID ? PERSONAL_POOL_FALLBACK : `Pool ${poolId}`;
 }
 
 function rewriteEqual(a: InboxRewriteConfig, b: InboxRewriteConfig): boolean {
@@ -83,6 +133,10 @@ function rewriteIdentical(a: InboxRewriteConfig, b: InboxRewriteConfig): boolean
 
 function toSelectOptions(choices: readonly InboxRewriteChoice[]): SelectOption[] {
   return choices.map((c) => ({ value: c.id, label: c.name }));
+}
+
+function toPoolSelectOptions(choices: readonly InboxRewriteChoice[]): SelectOption[] {
+  return choices.map((c) => ({ value: c.id, label: poolDisplayName(c) }));
 }
 
 function rewriteValidationError(
@@ -103,18 +157,128 @@ function rewriteValidationError(
   if (models.length === 0) {
     return 'No models available for rewrites.';
   }
+  const poolName = poolDisplayName(selectedPool);
   const compat = compatibleModelsFor(selectedPool.id, models);
   if (compat.length === 0) {
-    return `No compatible models are available for ${selectedPool.name}.`;
+    return `No compatible models are available for ${poolName}.`;
   }
   if (!compat.some((m) => m.id === draft.model)) {
-    if (draft.model === '') return `Choose a model for ${selectedPool.name}.`;
+    if (draft.model === '') return `Choose a model for ${poolName}.`;
     const currentModel = models.find((m) => m.id === draft.model);
     return currentModel
-      ? `${currentModel.name} isn’t available for ${selectedPool.name}. Choose a compatible model.`
+      ? `${currentModel.name} isn’t available for ${poolName}. Choose a compatible model.`
       : `Model ${draft.model} isn’t available. Choose a compatible model.`;
   }
   return null;
+}
+
+interface PlanModelFieldProps {
+  models: readonly InboxRewriteModelChoice[];
+  value: string;
+  placeholder: string;
+  disabled: boolean;
+  sheetOpen: boolean;
+  onValueChange: (model: string) => void;
+}
+
+function PlanModelField({ models, value, placeholder, disabled, sheetOpen, onValueChange }: PlanModelFieldProps) {
+  const labelId = useId();
+  const at = usePlacement();
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [viewedRuntime, setViewedRuntime] = useState<string | null>(null);
+  const isOpen = pickerOpen && sheetOpen && !disabled;
+
+  const runtimes = planRuntimesFor(models);
+  const selectedModel = models.find((m) => m.id === value);
+  const selectedRuntime = selectedModel ? planRuntimeOf(selectedModel) : undefined;
+  const activeRuntime =
+    viewedRuntime && runtimes.includes(viewedRuntime)
+      ? viewedRuntime
+      : selectedRuntime && runtimes.includes(selectedRuntime)
+        ? selectedRuntime
+        : (runtimes[0] ?? 'claude');
+  const runtimeModels = models.filter((m) => planRuntimeOf(m) === activeRuntime);
+
+  const handleOpenChange = (next: boolean) => {
+    if (next) setViewedRuntime(null);
+    setPickerOpen(next);
+  };
+
+  return (
+    <BasePopover.Root open={isOpen} onOpenChange={handleOpenChange} modal={at.sheet}>
+      <div className="f">
+        <span id={labelId} className="f-label">
+          Model
+        </span>
+        <BasePopover.Trigger
+          disabled={disabled}
+          aria-labelledby={labelId}
+          className={['field is-wide is-select', disabled && 'is-disabled'].filter(Boolean).join(' ')}
+        >
+          {selectedModel ? <span className="ibx-mp-val">{selectedModel.name}</span> : <span className="ph">{placeholder}</span>}
+          <Icon name="chevdown" />
+        </BasePopover.Trigger>
+      </div>
+      <BasePopover.Portal>
+        {at.sheet && <BasePopover.Backdrop className={sheetScrim} />}
+        <BasePopover.Positioner className={at.layer} style={at.style} side="bottom" align="start" sideOffset={6}>
+          <BasePopover.Popup className={`ibx-mp-pop ${at.look}`} aria-label="Choose model">
+            <FillContext value>
+              {runtimes.length > 1 && (
+                <div className="f">
+                  <span className="f-label">Harness</span>
+                  <Segmented
+                    className="ibx-mp-seg"
+                    label="Harness"
+                    options={runtimes.map((rt) => ({ value: rt, label: runtimeLabel(rt) }))}
+                    value={activeRuntime}
+                    onValueChange={setViewedRuntime}
+                  />
+                </div>
+              )}
+              <div className="f">
+                <span className="f-label">Model</span>
+                <RadioGroup
+                  className="ibx-mp-list"
+                  value={value}
+                  onValueChange={(next, details) => {
+                    const id = String(next);
+                    if (!id) return;
+                    onValueChange(id);
+                    const key = details.event instanceof KeyboardEvent ? details.event.key : '';
+                    if (!key.startsWith('Arrow')) setPickerOpen(false);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      setPickerOpen(false);
+                    }
+                  }}
+                  aria-label="Model"
+                >
+                  {runtimeModels.map((m) => {
+                    const isOn = m.id === value;
+                    return (
+                      <label
+                        key={m.id}
+                        className={isOn ? 'radio is-on' : 'radio'}
+                        onClick={() => {
+                          if (isOn) setPickerOpen(false);
+                        }}
+                      >
+                        <Radio.Root value={m.id} className="radio-box" />
+                        <span className="ibx-mp-name">{m.name}</span>
+                      </label>
+                    );
+                  })}
+                </RadioGroup>
+              </div>
+            </FillContext>
+          </BasePopover.Popup>
+        </BasePopover.Positioner>
+      </BasePopover.Portal>
+    </BasePopover.Root>
+  );
 }
 
 /** The rules as the sheet's boxes hold them. The server keeps one text; the boxes are headings in it. */
@@ -383,9 +547,18 @@ export function RulesSheet({
 
   const rewriteUnavailable = !knownRewrite && readRewrite === undefined && (rewriteLoading || rewriteError);
   const selectedPool = availablePools.find((p) => p.id === rewriteDraft.pool);
+  const isPlanPool = selectedPool?.id === CLAUDE_PLAN_POOL_ID;
   const visibleModels = selectedPool ? compatibleModelsFor(selectedPool.id, availableModels) : [];
-  const poolOptions = toSelectOptions(availablePools);
+  const poolOptions = toPoolSelectOptions(availablePools);
   const modelOptions = toSelectOptions(visibleModels);
+  const modelPlaceholder =
+    visibleModels.length === 0
+      ? availableModels.length === 0
+        ? 'No models available'
+        : !selectedPool
+          ? 'Choose a pool first'
+          : 'No compatible models'
+      : 'Choose a model';
 
   return (
     <Dialog
@@ -453,22 +626,25 @@ export function RulesSheet({
                   disabled={busy || poolOptions.length === 0}
                   onValueChange={handlePoolChange}
                 />
-                <Select
-                  label="Model"
-                  options={modelOptions}
-                  value={modelOptions.some((o) => o.value === rewriteDraft.model) ? rewriteDraft.model : null}
-                  placeholder={
-                    modelOptions.length === 0
-                      ? availableModels.length === 0
-                        ? 'No models available'
-                        : !selectedPool
-                          ? 'Choose a pool first'
-                          : 'No compatible models'
-                      : 'Choose a model'
-                  }
-                  disabled={busy || modelOptions.length === 0}
-                  onValueChange={handleModelChange}
-                />
+                {isPlanPool ? (
+                  <PlanModelField
+                    models={visibleModels}
+                    value={rewriteDraft.model}
+                    placeholder={modelPlaceholder}
+                    disabled={busy || visibleModels.length === 0}
+                    sheetOpen={open}
+                    onValueChange={handleModelChange}
+                  />
+                ) : (
+                  <Select
+                    label="Model"
+                    options={modelOptions}
+                    value={modelOptions.some((o) => o.value === rewriteDraft.model) ? rewriteDraft.model : null}
+                    placeholder={modelPlaceholder}
+                    disabled={busy || modelOptions.length === 0}
+                    onValueChange={handleModelChange}
+                  />
+                )}
               </div>
               {rewriteDraft.pool === CLAUDE_PLAN_POOL_ID && (
                 <p className="ibx-rewrite-note">{CLAUDE_PLAN_NOTE}</p>

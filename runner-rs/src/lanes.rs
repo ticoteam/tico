@@ -50,6 +50,7 @@ pub const CAPABILITIES: &[&str] = &[
     "private_lanes_v1",
     "model_subscriptions_v1",
     "inbox_rewrites_v1",
+    "inbox_rewrites_v2",
     ATTEMPT_CREDENTIALS,
     "model_subscription_activation_v1",
     // Turns of a bot with a browser exit go through it (browser_exit.rs); the server hands them to no other runner.
@@ -118,6 +119,7 @@ pub fn holding() -> std::sync::MutexGuard<'static, ()> {
 /// Every capability a heartbeat may carry, newest first: what a refusal that names no element drops, one by one, so
 /// an older server loses only what it does not know. A new capability goes at the top (`newest_first_lists_all`).
 const NEWEST_FIRST: &[&str] = &[
+    "inbox_rewrites_v2",
     "inbox_rewrites_v1",
     crate::model_subscriptions::AGY_ACP_CAPABILITY,
     BURST_PREPARATION,
@@ -702,6 +704,7 @@ mod tests {
             .copied()
             .filter(|c| {
                 ![
+                    "inbox_rewrites_v2",
                     "inbox_rewrites_v1",
                     crate::model_subscriptions::AGY_ACP_CAPABILITY,
                     BURST_PREPARATION,
@@ -748,11 +751,31 @@ mod tests {
         // A bare capabilities refusal from an older hub drops the newest offer first.
         assert_eq!(
             refused_field("body.capabilities: bad", &all).as_deref(),
-            Some("inbox_rewrites_v1")
+            Some("inbox_rewrites_v2")
+        );
+        let index_v2 = CAPABILITIES
+            .iter()
+            .position(|c| *c == "inbox_rewrites_v2")
+            .unwrap();
+        assert_eq!(
+            refused_field(
+                &format!("body.capabilities.{index_v2}: Input should be 'task_lanes_v2'"),
+                &all
+            )
+            .as_deref(),
+            Some("inbox_rewrites_v2")
         );
         let older: Vec<&str> = CAPABILITIES
             .iter()
             .copied()
+            .filter(|c| *c != "inbox_rewrites_v2")
+            .collect();
+        assert_eq!(
+            refused_field("body.capabilities: bad", &json!({"capabilities": older})).as_deref(),
+            Some("inbox_rewrites_v1")
+        );
+        let older: Vec<&str> = older
+            .into_iter()
             .filter(|c| *c != "inbox_rewrites_v1")
             .collect();
         assert_eq!(

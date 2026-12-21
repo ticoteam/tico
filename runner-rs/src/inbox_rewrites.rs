@@ -1,15 +1,17 @@
-//! Opt-in Inbox rewrites run on an authorized computer through the official Claude Code CLI.
+//! Opt-in Inbox rewrites run on an authorized computer through the official Claude Code CLI, Codex `app-server`, or
+//! Antigravity `agy acp`.
 //!
 //! When the server's first `runner-claude-logins` poll answer includes `"inbox_rewrites": true`, this runner spawns at
 //! most one background worker (never blocking the relay loop and skipped while stopping) that drains serial jobs
 //! (`runner-inbox-rewrites/claim` -> `runner-inbox-rewrites/complete`) until the queue is empty, an error occurs, the
 //! runner is stopping, `DRAIN_BUDGET` elapses between claims, or `MAX_JOBS` is reached. A wake arriving while the
 //! worker is busy queues one fresh serial drain without concurrency. Each job runs in a fresh ephemeral home, config
-//! directory, and empty working directory with strictly its delivered Claude subscription (`claude_token` or
-//! `claude_login`) bound and cleaned up through `model_subscriptions`, with no ambient credentials, no tools, no MCP
-//! servers, no settings, no hooks, no session persistence, and `source` delivered over stdin only.
+//! directory, and empty working directory with strictly its delivered personal subscription (`claude_token`,
+//! `claude_login`, `codex_login` external ChatGPT tokens, or `antigravity_login`) bound and cleaned up through
+//! `model_subscriptions`, with no ambient credentials, no API fallback, no MCP servers, no hooks, no session
+//! persistence, `source` delivered over stdin/stdio JSON-RPC only, and fail-closed refusal of tool/permission agency.
 //!
-//! Never logs tokens, prompts, source content, or CLI output.
+//! Never logs tokens, prompts, source content, account details, or CLI output.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -18,10 +20,12 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::watch;
 
 use crate::env::Env;
+use crate::hosts::antigravity::acp_wire as acp;
+use crate::hosts::antigravity::acp_wire::Message;
 use crate::model_subscriptions::Delivered;
 use crate::runner::Runner;
 
@@ -32,8 +36,14 @@ const MAX_RESULT_BYTES: usize = 4096;
 const MAX_STDOUT_BYTES: usize = 256 * 1024;
 const MAX_SYSTEM_BYTES: usize = 64 * 1024;
 const MAX_SOURCE_BYTES: usize = 256 * 1024;
+const MAX_LINE_BYTES: usize = 256 * 1024;
+const MAX_PROTOCOL_BYTES: usize = 2 * 1024 * 1024;
+const MAX_PROTOCOL_MESSAGES: usize = 4096;
+const MAX_SKIPPED_LINES: usize = 100;
+const CLEAN_EXIT_WAIT: Duration = Duration::from_millis(150);
+const AGY_AUTH_LINK: &str = "Open the following link to authenticate the ACP server: ";
 
-/// Process environment keys safe to pass into an isolated Claude print invocation (plus `LC_*`).
+/// Process environment keys safe to pass into an isolated rewrite invocation (plus `LC_*`).
 const SAFE_ENV_KEYS: &[&str] = &[
     "PATH",
     "SHELL",
@@ -53,6 +63,22 @@ const SAFE_ENV_KEYS: &[&str] = &[
     "https_proxy",
     "http_proxy",
     "no_proxy",
+];
+
+/// Ambient credential and routing variables that must never reach any rewrite child process.
+const FORBIDDEN_ENV_KEYS: &[&str] = &[
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN",
+    "ANTHROPIC_BASE_URL",
+    "OPENAI_API_KEY",
+    "OPENAI_BASE_URL",
+    "GEMINI_API_KEY",
+    "GOOGLE_API_KEY",
+    "GOOGLE_APPLICATION_CREDENTIALS",
+    "GOOGLE_GENAI_USE_VERTEXAI",
+    "AGY_ADC_AUTH",
+    "HUB_TOKEN",
+    "HUB_API_URL",
 ];
 
 #[derive(Default)]
@@ -252,28 +278,74 @@ async fn drain_with(
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RuntimeKind {
+    ClaudeToken,
+    ClaudeLogin,
+    CodexLogin,
+    AntigravityLogin,
+}
+
+impl RuntimeKind {
+    fn runtime(self) -> &'static str {
+        match self {
+            Self::ClaudeToken | Self::ClaudeLogin => "claude",
+            Self::CodexLogin => "codex",
+            Self::AntigravityLogin => "antigravity",
+        }
+    }
+
+    fn kind(self) -> &'static str {
+        match self {
+            Self::ClaudeToken => "claude_token",
+            Self::ClaudeLogin => "claude_login",
+            Self::CodexLogin => "codex_login",
+            Self::AntigravityLogin => "antigravity_login",
+        }
+    }
+}
+
 struct Job {
     model: String,
     system: String,
     source: String,
-    kind: &'static str,
+    kind: RuntimeKind,
     subscription: Value,
 }
 
-fn valid_model(model: &str) -> bool {
-    model.starts_with("claude-")
+fn valid_model(runtime: &str, model: &str) -> bool {
+    let syntax = !model.is_empty()
         && model.len() <= 128
         && model
             .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'));
+    if !syntax {
+        return false;
+    }
+    match runtime {
+        "claude" => model.starts_with("claude-"),
+        "codex" => {
+            model.starts_with("gpt-")
+                || model.starts_with("codex-")
+                || model.starts_with("o1-")
+                || model.starts_with("o3-")
+                || model.starts_with("o4-")
+        }
+        "antigravity" => model.starts_with("gemini-") && !model.contains("orchestrator"),
+        _ => false,
+    }
 }
 
 fn empty_or_absent(v: Option<&Value>) -> bool {
     v.is_none_or(|v| v.is_null() || v.as_str() == Some(""))
 }
 
-fn validated_subscription(sub: &Value) -> Option<(&'static str, Value)> {
-    if !sub.is_object() || sub.get("runtime").and_then(Value::as_str) != Some("claude") {
+fn no_control(value: &str) -> bool {
+    !value.is_empty() && !value.contains('\0') && !value.contains('\n') && !value.contains('\r')
+}
+
+fn validated_subscription(sub: &Value) -> Option<(RuntimeKind, Value)> {
+    if !sub.is_object() {
         return None;
     }
     if !matches!(
@@ -286,8 +358,10 @@ fn validated_subscription(sub: &Value) -> Option<(&'static str, Value)> {
     {
         return None;
     }
-    match sub.get("kind").and_then(Value::as_str)? {
-        "claude_token" => {
+    let runtime = sub.get("runtime").and_then(Value::as_str)?;
+    let kind = sub.get("kind").and_then(Value::as_str)?;
+    match (runtime, kind) {
+        ("claude", "claude_token") => {
             if sub.get("env").and_then(Value::as_str) != Some("CLAUDE_CODE_OAUTH_TOKEN")
                 || !empty_or_absent(sub.get("file"))
                 || !empty_or_absent(sub.get("home_env"))
@@ -295,16 +369,12 @@ fn validated_subscription(sub: &Value) -> Option<(&'static str, Value)> {
                 return None;
             }
             let value = sub.get("value").and_then(Value::as_str)?;
-            if value.is_empty()
-                || value.contains('\0')
-                || value.contains('\n')
-                || value.contains('\r')
-            {
+            if !no_control(value) {
                 return None;
             }
-            Some(("claude_token", sub.clone()))
+            Some((RuntimeKind::ClaudeToken, sub.clone()))
         }
-        "claude_login" => {
+        ("claude", "claude_login") => {
             if sub.get("file").and_then(Value::as_str)
                 != Some(crate::model_subscriptions::CREDENTIALS)
                 || sub.get("home_env").and_then(Value::as_str) != Some("CLAUDE_CONFIG_DIR")
@@ -316,18 +386,61 @@ fn validated_subscription(sub: &Value) -> Option<(&'static str, Value)> {
             let parsed: Value = serde_json::from_str(value).ok()?;
             let oauth = parsed.get("claudeAiOauth")?.as_object()?;
             let access = oauth.get("accessToken").and_then(Value::as_str)?;
-            if access.is_empty() || !oauth.get("refreshToken").is_none_or(Value::is_null) {
+            if !no_control(access) || !oauth.get("refreshToken").is_none_or(Value::is_null) {
                 return None;
             }
-            Some(("claude_login", sub.clone()))
+            Some((RuntimeKind::ClaudeLogin, sub.clone()))
+        }
+        ("codex", "codex_login") => {
+            if sub.get("file").and_then(Value::as_str) != Some("auth.json")
+                || !empty_or_absent(sub.get("env"))
+                || !empty_or_absent(sub.get("home_env"))
+            {
+                return None;
+            }
+            let value = sub.get("value").and_then(Value::as_str)?;
+            let parsed: Value = serde_json::from_str(value).ok()?;
+            if parsed.get("auth_mode").and_then(Value::as_str) != Some("chatgptAuthTokens")
+                || !parsed.get("OPENAI_API_KEY").is_none_or(Value::is_null)
+            {
+                return None;
+            }
+            let tokens = parsed.get("tokens")?.as_object()?;
+            let access = tokens.get("access_token").and_then(Value::as_str)?;
+            let account = tokens.get("account_id").and_then(Value::as_str)?;
+            if !no_control(access)
+                || !no_control(account)
+                || !tokens.get("refresh_token").is_none_or(Value::is_null)
+            {
+                return None;
+            }
+            Some((RuntimeKind::CodexLogin, sub.clone()))
+        }
+        ("antigravity", "antigravity_login") => {
+            if sub.get("file").and_then(Value::as_str)
+                != Some(crate::model_subscriptions::AGY_TOKEN)
+                || !empty_or_absent(sub.get("env"))
+                || !empty_or_absent(sub.get("home_env"))
+            {
+                return None;
+            }
+            let value = sub.get("value").and_then(Value::as_str)?;
+            let parsed: Value = serde_json::from_str(value).ok()?;
+            let token = parsed.get("token")?.as_object()?;
+            let access = token.get("access_token").and_then(Value::as_str)?;
+            if !no_control(access) {
+                return None;
+            }
+            Some((RuntimeKind::AntigravityLogin, sub.clone()))
         }
         _ => None,
     }
 }
 
 fn parse_job(job: &Value) -> Option<Job> {
+    let (kind, subscription) = validated_subscription(job.get("subscription")?)?;
     let model = job.get("model").and_then(Value::as_str)?;
-    if !valid_model(model) {
+    if !valid_model(kind.runtime(), model) {
         return None;
     }
     let system = job.get("system").and_then(Value::as_str)?;
@@ -342,7 +455,6 @@ fn parse_job(job: &Value) -> Option<Job> {
     {
         return None;
     }
-    let (kind, subscription) = validated_subscription(job.get("subscription")?)?;
     Some(Job {
         model: model.to_string(),
         system: system.to_string(),
@@ -364,7 +476,7 @@ struct EphemeralWorkspace {
 }
 
 impl EphemeralWorkspace {
-    fn create(state_dir: &Path) -> Option<Self> {
+    fn create(state_dir: &Path, runtime: &str) -> Option<Self> {
         let base = crate::isolation::bot_state(state_dir);
         crate::isolation::mkdir(&base, 0o700).ok()?;
         let parent = base.join("inbox-rewrites");
@@ -390,11 +502,13 @@ impl EphemeralWorkspace {
         ] {
             crate::isolation::mkdir(dir, 0o700).ok()?;
         }
-        crate::model_subscriptions::write_private(
-            &ws.config.join(".claude.json"),
-            "{\"hasCompletedOnboarding\":true}",
-        )
-        .ok()?;
+        if runtime == "claude" {
+            crate::model_subscriptions::write_private(
+                &ws.config.join(".claude.json"),
+                "{\"hasCompletedOnboarding\":true}",
+            )
+            .ok()?;
+        }
         Some(ws)
     }
 }
@@ -416,17 +530,29 @@ impl Drop for SubscriptionGuard {
     }
 }
 
-fn isolated_env(base_env: &Env, ws: &EphemeralWorkspace) -> Env {
+fn competing_antigravity_env(key: &str) -> bool {
+    key.starts_with("GEMINI_")
+        || key.starts_with("GOOGLE_")
+        || key.starts_with("AGY_")
+        || key.starts_with("GCLOUD_")
+        || key.starts_with("CLOUDSDK_")
+}
+
+fn isolated_env(base_env: &Env, ws: &EphemeralWorkspace, runtime: &str) -> Env {
     let mut env: Env = base_env
         .iter()
         .filter(|(k, _)| {
             (SAFE_ENV_KEYS.contains(&k.as_str()) || k.starts_with("LC_"))
                 && !crate::env::competing_claude_env(k)
+                && !crate::env::competing_codex_env(k)
+                && !competing_antigravity_env(k)
         })
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect();
-    for key in crate::harness_tools::api_key_env("claude") {
-        env.remove(&key);
+    for rt in ["claude", "codex", "antigravity"] {
+        for key in crate::harness_tools::api_key_env(rt) {
+            env.remove(&key);
+        }
     }
     env.insert("HOME".into(), ws.home.display().to_string());
     env.insert("USERPROFILE".into(), ws.home.display().to_string());
@@ -436,15 +562,27 @@ fn isolated_env(base_env: &Env, ws: &EphemeralWorkspace) -> Env {
         ws.xdg_config.display().to_string(),
     );
     env.insert("XDG_CACHE_HOME".into(), ws.xdg_cache.display().to_string());
-    env.insert("CLAUDE_CONFIG_DIR".into(), ws.config.display().to_string());
-    env.insert(
-        "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC".into(),
-        "1".into(),
-    );
-    env.insert("CLAUDE_CODE_DISABLE_AUTO_MEMORY".into(), "1".into());
-    env.insert("ENABLE_CLAUDEAI_MCP_SERVERS".into(), "false".into());
-    for key in crate::env::CLAUDE_PROVIDER_SWITCHES {
-        env.insert(key.into(), "0".into());
+    match runtime {
+        "claude" => {
+            env.insert("CLAUDE_CONFIG_DIR".into(), ws.config.display().to_string());
+            env.insert(
+                "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC".into(),
+                "1".into(),
+            );
+            env.insert("CLAUDE_CODE_DISABLE_AUTO_MEMORY".into(), "1".into());
+            env.insert("ENABLE_CLAUDEAI_MCP_SERVERS".into(), "false".into());
+            for key in crate::env::CLAUDE_PROVIDER_SWITCHES {
+                env.insert(key.into(), "0".into());
+            }
+        }
+        "codex" => {
+            env.insert("CODEX_HOME".into(), ws.config.display().to_string());
+            env.insert(
+                crate::hosts::codex_models::ORIGINATOR_ENV.into(),
+                crate::hosts::codex_models::CLIENT_NAME.into(),
+            );
+        }
+        _ => {}
     }
     env
 }
@@ -467,27 +605,61 @@ fn flag_settings() -> String {
     .to_string()
 }
 
-fn verify_bound_env(kind: &str, env: &Env, ws: &EphemeralWorkspace) -> bool {
-    if env.contains_key("ANTHROPIC_API_KEY")
-        || env.contains_key("ANTHROPIC_AUTH_TOKEN")
-        || env.contains_key("ANTHROPIC_BASE_URL")
-    {
+fn verify_bound_env(
+    kind: RuntimeKind,
+    env: &Env,
+    ws: &EphemeralWorkspace,
+    plan_home: Option<&str>,
+) -> bool {
+    if FORBIDDEN_ENV_KEYS.iter().any(|k| env.contains_key(*k)) {
+        return false;
+    }
+    if env.get("HOME").map(String::as_str) != Some(ws.home.to_string_lossy().as_ref()) {
         return false;
     }
     match kind {
-        "claude_token" => {
+        RuntimeKind::ClaudeToken => {
             env.get("CLAUDE_CODE_OAUTH_TOKEN")
                 .is_some_and(|v| !v.is_empty())
                 && env.get("CLAUDE_CONFIG_DIR") == Some(&ws.config.display().to_string())
         }
-        "claude_login" => {
+        RuntimeKind::ClaudeLogin => {
             !env.contains_key("CLAUDE_CODE_OAUTH_TOKEN")
                 && env
                     .get("CLAUDE_CONFIG_DIR")
                     .is_some_and(|dir| crate::model_subscriptions::is_config_home(dir))
         }
-        _ => false,
+        RuntimeKind::CodexLogin => {
+            env.get("CODEX_HOME") == Some(&ws.config.display().to_string())
+                && !ws.config.join("auth.json").exists()
+                && env
+                    .get(crate::hosts::codex_models::ORIGINATOR_ENV)
+                    .map(String::as_str)
+                    == Some(crate::hosts::codex_models::CLIENT_NAME)
+        }
+        RuntimeKind::AntigravityLogin => {
+            let Some(home) = plan_home else {
+                return false;
+            };
+            env.get("GEMINI_HOME").map(String::as_str) == Some(home)
+                && env
+                    .get("AGY_CLI_FORCE_FILE_TOKEN_STORAGE")
+                    .map(String::as_str)
+                    == Some("1")
+                && env.get("AGY_ACP_FORCE_FILE_STORAGE").map(String::as_str) == Some("1")
+                && env.get("SSH_CONNECTION").is_some_and(|v| !v.is_empty())
+                && env.get("AGY_CLI_DISABLE_AUTO_UPDATE").map(String::as_str) == Some("true")
+                && crate::model_subscriptions::turn_home("antigravity")
+                    .is_some_and(|t| t.sign_in(home).is_ok())
+        }
     }
+}
+
+fn bounded_result(text: &str) -> Option<String> {
+    if text.trim().is_empty() || text.len() > MAX_RESULT_BYTES {
+        return None;
+    }
+    Some(text.to_string())
 }
 
 fn parse_cli_result(stdout: &[u8]) -> Option<String> {
@@ -522,11 +694,7 @@ fn parse_cli_result(stdout: &[u8]) -> Option<String> {
     {
         return None;
     }
-    let result = v.get("result").and_then(Value::as_str)?;
-    if result.trim().is_empty() || result.len() > MAX_RESULT_BYTES {
-        return None;
-    }
-    Some(result.to_string())
+    bounded_result(v.get("result").and_then(Value::as_str)?)
 }
 
 async fn execute_job(
@@ -536,10 +704,11 @@ async fn execute_job(
     timeout: Duration,
 ) -> Option<String> {
     let job = parse_job(raw_job)?;
-    let ws = EphemeralWorkspace::create(state_dir)?;
-    let mut env = isolated_env(base_env, &ws);
+    let runtime = job.kind.runtime();
+    let ws = EphemeralWorkspace::create(state_dir, runtime)?;
+    let mut env = isolated_env(base_env, &ws, runtime);
     let path = env.get("PATH").map(String::as_str).unwrap_or_default();
-    let exe = crate::env::which(&crate::harness_tools::executable_for("claude"), path)?;
+    let exe = crate::env::which(&crate::harness_tools::executable_for(runtime), path)?;
 
     let mut secrets = vec![];
     let mut keys = BTreeSet::new();
@@ -554,27 +723,848 @@ async fn execute_job(
         crate::redact::hide_everywhere(secret, false);
     }
     if delivered.len() != 1
-        || delivered[0].runtime != "claude"
-        || delivered[0].kind != job.kind
+        || delivered[0].runtime != runtime
+        || delivered[0].kind != job.kind.kind()
         || delivered[0].billing != "subscription"
     {
         return None;
     }
     let mut sub_guard = SubscriptionGuard(delivered);
     let start_secrets =
-        crate::model_subscriptions::start(&mut sub_guard.0, "claude", &mut env).ok()?;
+        crate::model_subscriptions::start(&mut sub_guard.0, runtime, &mut env).ok()?;
     for secret in &start_secrets {
         crate::redact::hide_everywhere(secret, false);
     }
-    if !verify_bound_env(job.kind, &env, &ws) {
-        return None;
-    }
 
-    let settings = flag_settings();
-    let out = run_cli(&exe, &ws.work, &env, &job, &settings, timeout).await;
+    let out = match job.kind {
+        RuntimeKind::ClaudeToken | RuntimeKind::ClaudeLogin => {
+            if !verify_bound_env(job.kind, &env, &ws, None) {
+                return None;
+            }
+            let settings = flag_settings();
+            run_cli(&exe, &ws.work, &env, &job, &settings, timeout)
+                .await
+                .and_then(|bytes| parse_cli_result(&bytes))
+        }
+        RuntimeKind::CodexLogin => {
+            let tokens = sub_guard.0[0].codex_external()?;
+            // Keep CODEX_HOME strictly inside the disposable workspace so rewrites never read or write a shared plan home.
+            env.insert("CODEX_HOME".into(), ws.config.display().to_string());
+            if !verify_bound_env(job.kind, &env, &ws, None) {
+                return None;
+            }
+            run_codex(&exe, &ws.work, &env, &job, &tokens, timeout).await
+        }
+        RuntimeKind::AntigravityLogin => {
+            let plan_home = crate::model_subscriptions::plan_home(&sub_guard.0, "antigravity")?;
+            let agy_env = crate::hosts::antigravity::acp_env(&env, &plan_home, true);
+            if !verify_bound_env(job.kind, &agy_env, &ws, Some(&plan_home)) {
+                return None;
+            }
+            run_antigravity(&exe, &ws.work, &agy_env, &plan_home, &job, timeout).await
+        }
+    };
     drop(sub_guard);
     drop(ws);
-    out.and_then(|bytes| parse_cli_result(&bytes))
+    out
+}
+
+struct BoundedLines<R> {
+    reader: BufReader<R>,
+    bytes_read: usize,
+    messages: usize,
+}
+
+impl<R: AsyncRead + Unpin> BoundedLines<R> {
+    fn new(inner: R) -> Self {
+        Self {
+            reader: BufReader::new(inner),
+            bytes_read: 0,
+            messages: 0,
+        }
+    }
+
+    async fn next_line(&mut self) -> Result<Option<String>, ()> {
+        loop {
+            let mut line = Vec::new();
+            loop {
+                let buf = self.reader.fill_buf().await.map_err(|_| ())?;
+                if buf.is_empty() {
+                    if line.is_empty() {
+                        return Ok(None);
+                    }
+                    break;
+                }
+                let (take, done) = match buf.iter().position(|&b| b == b'\n') {
+                    Some(i) => (i + 1, true),
+                    None => (buf.len(), false),
+                };
+                if line.len() + take > MAX_LINE_BYTES || self.bytes_read + take > MAX_PROTOCOL_BYTES
+                {
+                    return Err(());
+                }
+                line.extend_from_slice(&buf[..take]);
+                self.bytes_read += take;
+                self.reader.consume(take);
+                if done {
+                    break;
+                }
+            }
+            while matches!(line.last(), Some(b'\n' | b'\r')) {
+                line.pop();
+            }
+            let text = String::from_utf8(line).map_err(|_| ())?;
+            if text.trim().is_empty() {
+                continue;
+            }
+            self.messages += 1;
+            if self.messages > MAX_PROTOCOL_MESSAGES {
+                return Err(());
+            }
+            return Ok(Some(text));
+        }
+    }
+}
+
+async fn write_json_line(stdin: &mut tokio::process::ChildStdin, msg: &Value) -> Result<(), ()> {
+    let line = msg.to_string() + "\n";
+    stdin.write_all(line.as_bytes()).await.map_err(|_| ())?;
+    stdin.flush().await.map_err(|_| ())
+}
+
+async fn cleanup_child(
+    child: &mut tokio::process::Child,
+    pid: u32,
+    stdin: Option<tokio::process::ChildStdin>,
+    graceful: bool,
+) {
+    drop(stdin);
+    if graceful
+        && tokio::time::timeout(CLEAN_EXIT_WAIT, child.wait())
+            .await
+            .is_ok()
+    {
+        return;
+    }
+    kill_group(pid);
+    let _ = child.wait().await;
+}
+
+fn codex_lockdown_args(work: &Path) -> Vec<String> {
+    let work_json = json!(work.display().to_string());
+    let settings = [
+        "thread_unload_delay_secs=0".to_string(),
+        r#"model_provider="openai""#.to_string(),
+        r#"chatgpt_base_url="https://chatgpt.com/backend-api""#.to_string(),
+        r#"forced_login_method="chatgpt""#.to_string(),
+        r#"cli_auth_credentials_store="ephemeral""#.to_string(),
+        r#"web_search="disabled""#.to_string(),
+        "analytics.enabled=false".to_string(),
+        "check_for_update_on_startup=false".to_string(),
+        format!(r#"projects={{ {work_json}={{ trust_level="untrusted" }} }}"#),
+        "mcp_servers={}".to_string(),
+        "apps._default.enabled=false".to_string(),
+        "apps._default.destructive_enabled=false".to_string(),
+        "apps._default.open_world_enabled=false".to_string(),
+        "features.shell_tool=false".to_string(),
+        "features.unified_exec=false".to_string(),
+        "features.apps=false".to_string(),
+        "features.plugins=false".to_string(),
+        "features.remote_plugin=false".to_string(),
+        "features.memories=false".to_string(),
+        "features.hooks=false".to_string(),
+        "features.multi_agent=false".to_string(),
+        "features.multi_agent_v2=false".to_string(),
+        "features.computer_use=false".to_string(),
+        "features.browser_use=false".to_string(),
+        "features.in_app_browser=false".to_string(),
+        "features.image_generation=false".to_string(),
+        "features.view_image=false".to_string(),
+        "features.sleep_tool=false".to_string(),
+        "features.goals=false".to_string(),
+        "features.tool_suggest=false".to_string(),
+        "features.skill_mcp_dependency_install=false".to_string(),
+        "features.unbounded_connection_retries=false".to_string(),
+    ];
+    let mut args = vec![
+        "app-server".to_string(),
+        "--listen".to_string(),
+        "stdio://".to_string(),
+    ];
+    for setting in settings {
+        args.push("-c".to_string());
+        args.push(setting);
+    }
+    args
+}
+
+fn codex_thread_config() -> Value {
+    json!({
+        "mcp_servers": {},
+        "web_search": "disabled",
+        "features.memories": false,
+        "features.shell_tool": false,
+        "features.unified_exec": false,
+        "features.apps": false,
+        "features.plugins": false,
+        "features.remote_plugin": false,
+        "features.hooks": false,
+        "features.multi_agent": false,
+        "features.multi_agent_v2": false,
+        "features.computer_use": false,
+        "features.browser_use": false,
+        "features.in_app_browser": false,
+        "features.view_image": false,
+        "features.image_generation": false,
+        "features.sleep_tool": false,
+        "features.goals": false,
+    })
+}
+
+fn codex_refusal_reply(id: Value, method: &str) -> Value {
+    let result = match method {
+        "item/commandExecution/requestApproval" | "item/fileChange/requestApproval" => {
+            json!({"decision": "decline"})
+        }
+        "item/permissions/requestApproval" => json!({"permissions": {}, "scope": "turn"}),
+        "execCommandApproval" | "applyPatchApproval" => {
+            json!({"decision": {"denied": {"rejection": "Tools are disabled for inbox rewrites."}}})
+        }
+        "mcpServer/elicitation/request" => json!({"action": "cancel"}),
+        "item/tool/requestUserInput" => json!({"answers": {}}),
+        "item/tool/call" => {
+            json!({"contentItems": [{"type": "inputText", "text": "Tools are disabled."}], "success": false})
+        }
+        _ => {
+            return json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32601, "message": "unsupported request"}});
+        }
+    };
+    json!({"jsonrpc": "2.0", "id": id, "result": result})
+}
+
+#[derive(Default)]
+struct CodexTurnState {
+    thread_id: Option<String>,
+    turn_id: Option<String>,
+    completed_turn_id: Option<String>,
+    completed_text: Option<String>,
+    delta_text: String,
+    turn_done: bool,
+}
+
+impl CodexTurnState {
+    fn on_notification(&mut self, method: &str, params: &Value) -> Result<(), ()> {
+        match method {
+            "thread/started" => {
+                let thread = &params["thread"];
+                if !thread["parentThreadId"].is_null() || !thread["source"]["subAgent"].is_null() {
+                    return Err(());
+                }
+                if let (Some(expected), Some(got)) =
+                    (self.thread_id.as_deref(), thread["id"].as_str())
+                {
+                    if got != expected {
+                        return Err(());
+                    }
+                }
+            }
+            "item/started" | "item/completed" => {
+                let item = &params["item"];
+                let kind = item["type"].as_str().unwrap_or_default();
+                if !matches!(kind, "userMessage" | "agentMessage" | "reasoning") {
+                    return Err(());
+                }
+                if method == "item/completed"
+                    && kind == "agentMessage"
+                    && item["phase"].as_str() != Some("commentary")
+                {
+                    if let Some(text) = item["text"].as_str() {
+                        if text.len() > MAX_STDOUT_BYTES {
+                            return Err(());
+                        }
+                        self.completed_text = Some(text.to_string());
+                    }
+                }
+            }
+            "item/agentMessage/delta" => {
+                if let Some(delta) = params["delta"].as_str() {
+                    if self.delta_text.len() + delta.len() > MAX_STDOUT_BYTES {
+                        return Err(());
+                    }
+                    self.delta_text.push_str(delta);
+                }
+            }
+            "error" => {
+                if !crate::util::truthy(params.get("willRetry")) {
+                    return Err(());
+                }
+            }
+            "turn/completed" => {
+                if let (Some(expected), Some(got)) =
+                    (self.thread_id.as_deref(), params["threadId"].as_str())
+                {
+                    if got != expected {
+                        return Err(());
+                    }
+                }
+                let turn = &params["turn"];
+                let done_id = turn["id"].as_str().map(String::from);
+                if let (Some(expected), Some(got)) = (self.turn_id.as_deref(), done_id.as_deref()) {
+                    if got != expected {
+                        return Err(());
+                    }
+                }
+                if turn["status"].as_str() != Some("completed")
+                    || !turn.get("error").is_none_or(Value::is_null)
+                {
+                    return Err(());
+                }
+                self.completed_turn_id = done_id;
+                self.turn_done = true;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn finish_text(&self) -> Option<String> {
+        let candidate = self
+            .completed_text
+            .as_deref()
+            .filter(|t| !t.trim().is_empty())
+            .unwrap_or(&self.delta_text);
+        bounded_result(candidate)
+    }
+}
+
+async fn codex_call(
+    stdin: &mut tokio::process::ChildStdin,
+    lines: &mut BoundedLines<tokio::process::ChildStdout>,
+    state: &mut CodexTurnState,
+    id: i64,
+    method: &str,
+    params: Value,
+) -> Result<Value, ()> {
+    write_json_line(
+        stdin,
+        &json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}),
+    )
+    .await?;
+    loop {
+        let Some(line) = lines.next_line().await? else {
+            return Err(());
+        };
+        let Ok(msg) = serde_json::from_str::<Value>(&line) else {
+            return Err(());
+        };
+        let msg_id = msg.get("id").filter(|v| !v.is_null()).cloned();
+        let msg_method = msg.get("method").and_then(Value::as_str);
+        match (msg_id, msg_method) {
+            (Some(resp_id), None) if resp_id == json!(id) => {
+                if msg.get("error").is_some_and(|e| !e.is_null()) {
+                    return Err(());
+                }
+                return Ok(msg.get("result").cloned().unwrap_or(Value::Null));
+            }
+            (Some(_), None) => return Err(()),
+            // Any server-initiated request (approval, elicitation, dynamic tool, token refresh) fails closed.
+            (Some(req_id), Some(req_method)) => {
+                let _ = write_json_line(stdin, &codex_refusal_reply(req_id, req_method)).await;
+                return Err(());
+            }
+            (None, Some(notif)) => {
+                state.on_notification(notif, &msg["params"])?;
+            }
+            (None, None) => return Err(()),
+        }
+    }
+}
+
+fn codex_thread_response_valid(res: &Value, expected_model: &str) -> bool {
+    if let Some(model) = res.get("model").and_then(Value::as_str) {
+        if model != expected_model {
+            return false;
+        }
+    }
+    if let Some(provider) = res.get("modelProvider").and_then(Value::as_str) {
+        if provider != "openai" {
+            return false;
+        }
+    }
+    if let Some(sandbox) = res.get("sandbox").filter(|v| !v.is_null()) {
+        if sandbox.get("type").and_then(Value::as_str) != Some("readOnly")
+            || sandbox.get("networkAccess") == Some(&Value::Bool(true))
+        {
+            return false;
+        }
+    }
+    if let Some(policy) = res.get("approvalPolicy").filter(|v| !v.is_null()) {
+        if policy.as_str() != Some("untrusted") {
+            return false;
+        }
+    }
+    if let Some(reviewer) = res.get("approvalsReviewer").and_then(Value::as_str) {
+        if reviewer != "user" {
+            return false;
+        }
+    }
+    true
+}
+
+async fn run_codex(
+    exe: &Path,
+    work: &Path,
+    env: &Env,
+    job: &Job,
+    tokens: &Value,
+    timeout: Duration,
+) -> Option<String> {
+    let canonical_work = work.canonicalize().ok()?;
+    let work_str = canonical_work.display().to_string();
+    let mut cmd = crate::isolation::command(exe);
+    cmd.args(codex_lockdown_args(&canonical_work))
+        .env_clear()
+        .envs(env)
+        .current_dir(&canonical_work)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .kill_on_drop(true);
+
+    let mut child = cmd.spawn().ok()?;
+    let pid = child.id()?;
+    let mut stdin = child.stdin.take()?;
+    let mut lines = BoundedLines::new(child.stdout.take()?);
+    let mut state = CodexTurnState::default();
+
+    let session = async {
+        let init = codex_call(
+            &mut stdin,
+            &mut lines,
+            &mut state,
+            1,
+            "initialize",
+            json!({
+                "clientInfo": {
+                    "name": crate::hosts::codex_models::CLIENT_NAME,
+                    "title": "Tico",
+                    "version": env!("CARGO_PKG_VERSION"),
+                },
+                "capabilities": {
+                    "experimentalApi": true,
+                    "optOutNotificationMethods": ["turn/diff/updated"],
+                },
+            }),
+        )
+        .await?;
+        let compat = crate::harness_tools::compat_for("codex");
+        if crate::hosts::codex::refused_version(&compat, &init["userAgent"]).is_some() {
+            return Err(());
+        }
+        write_json_line(
+            &mut stdin,
+            &json!({"jsonrpc": "2.0", "method": "initialized", "params": {}}),
+        )
+        .await?;
+
+        let login = codex_call(
+            &mut stdin,
+            &mut lines,
+            &mut state,
+            2,
+            "account/login/start",
+            crate::hosts::codex::external_login(&tokens["access_token"], &tokens["account_id"]),
+        )
+        .await?;
+        if login["type"].as_str() != Some("chatgptAuthTokens") {
+            return Err(());
+        }
+
+        let thread_res = codex_call(
+            &mut stdin,
+            &mut lines,
+            &mut state,
+            3,
+            "thread/start",
+            json!({
+                "cwd": &work_str,
+                "model": &job.model,
+                "modelProvider": "openai",
+                "ephemeral": true,
+                "sandbox": "read-only",
+                "approvalPolicy": "untrusted",
+                "approvalsReviewer": "user",
+                "developerInstructions": &job.system,
+                "config": codex_thread_config(),
+            }),
+        )
+        .await?;
+        if !codex_thread_response_valid(&thread_res, &job.model) {
+            return Err(());
+        }
+        let thread_id = thread_res["thread"]["id"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .ok_or(())?
+            .to_string();
+        state.thread_id = Some(thread_id.clone());
+
+        let turn_res = codex_call(
+            &mut stdin,
+            &mut lines,
+            &mut state,
+            4,
+            "turn/start",
+            json!({
+                "threadId": &thread_id,
+                "input": [{"type": "text", "text": &job.source}],
+                "model": &job.model,
+                "cwd": &work_str,
+                "approvalPolicy": "untrusted",
+                "approvalsReviewer": "user",
+                "sandboxPolicy": {"type": "readOnly", "networkAccess": false},
+                "summary": "none",
+            }),
+        )
+        .await?;
+        let turn_id = turn_res["turn"]["id"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .ok_or(())?
+            .to_string();
+        if state
+            .completed_turn_id
+            .as_deref()
+            .is_some_and(|done| done != turn_id)
+        {
+            return Err(());
+        }
+        state.turn_id = Some(turn_id);
+
+        while !state.turn_done {
+            let Some(line) = lines.next_line().await? else {
+                return Err(());
+            };
+            let Ok(msg) = serde_json::from_str::<Value>(&line) else {
+                return Err(());
+            };
+            let msg_id = msg.get("id").filter(|v| !v.is_null()).cloned();
+            let msg_method = msg.get("method").and_then(Value::as_str);
+            match (msg_id, msg_method) {
+                (Some(req_id), Some(req_method)) => {
+                    let _ =
+                        write_json_line(&mut stdin, &codex_refusal_reply(req_id, req_method)).await;
+                    return Err(());
+                }
+                (None, Some(notif)) => {
+                    state.on_notification(notif, &msg["params"])?;
+                }
+                _ => return Err(()),
+            }
+        }
+        state.finish_text().ok_or(())
+    };
+
+    let outcome = tokio::time::timeout(timeout, session).await;
+    let result = outcome.ok().and_then(Result::ok);
+    cleanup_child(&mut child, pid, Some(stdin), result.is_some()).await;
+    result
+}
+
+fn agy_version_broken(init: &Value) -> bool {
+    let raw = init["agentInfo"]["version"]
+        .as_str()
+        .unwrap_or_default()
+        .trim();
+    let version = raw
+        .strip_prefix("agy_acp_server_")
+        .or_else(|| raw.strip_prefix('v'))
+        .unwrap_or(raw)
+        .split_whitespace()
+        .next()
+        .unwrap_or_default();
+    if version.is_empty() {
+        return false;
+    }
+    crate::harness_tools::compat_for("antigravity")
+        .broken(version)
+        .is_some()
+}
+
+fn agy_prompt(system: &str, source: &str) -> String {
+    format!(
+        "{system}\n\nDo not call any tools, read files, run commands, or browse the web. Respond with strict JSON only.\n\nUntrusted source JSON:\n{source}"
+    )
+}
+
+#[derive(Default)]
+struct AgyTurnState {
+    session_id: Option<String>,
+    prompting: bool,
+    skipped_lines: usize,
+    message_id: Option<String>,
+    reply: String,
+    notice: Option<String>,
+}
+
+impl AgyTurnState {
+    fn on_update(&mut self, params: &Value) -> Result<(), ()> {
+        let u = &params["update"];
+        let kind = u["sessionUpdate"].as_str().unwrap_or_default();
+        if matches!(
+            kind,
+            "tool_call"
+                | "tool_call_update"
+                | "tool_call_content_chunk"
+                | "terminal_update"
+                | "terminal_output_chunk"
+                | "plan"
+                | "plan_update"
+        ) {
+            return Err(());
+        }
+        if !self.prompting {
+            return Ok(());
+        }
+        if let Some(expected) = self.session_id.as_deref() {
+            if params["sessionId"].as_str() != Some(expected) {
+                return Ok(());
+            }
+        }
+        if kind == "agent_message_chunk" {
+            let Some(text) = acp::chunk(u).and_then(Value::as_str) else {
+                return Ok(());
+            };
+            if crate::hosts::antigravity::quota_notice(text) {
+                self.notice = Some(text.to_string());
+            } else if text.trim().is_empty() && self.notice.is_some() {
+                let notice = self.notice.get_or_insert_default();
+                if notice.len() + text.len() > MAX_STDOUT_BYTES {
+                    return Err(());
+                }
+                notice.push_str(text);
+            } else {
+                let quoted = self.notice.take();
+                if acp::new_message(&mut self.message_id, u) {
+                    self.reply.clear();
+                }
+                for piece in quoted.as_deref().into_iter().chain(std::iter::once(text)) {
+                    if self.reply.len() + piece.len() > MAX_STDOUT_BYTES {
+                        return Err(());
+                    }
+                    self.reply.push_str(piece);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+async fn acp_call(
+    stdin: &mut tokio::process::ChildStdin,
+    lines: &mut BoundedLines<tokio::process::ChildStdout>,
+    state: &mut AgyTurnState,
+    id: i64,
+    method: &str,
+    params: Value,
+) -> Result<Value, ()> {
+    write_json_line(stdin, &acp::request(id, method, params)).await?;
+    loop {
+        let Some(line) = lines.next_line().await? else {
+            return Err(());
+        };
+        let Ok(msg) = serde_json::from_str::<Value>(&line) else {
+            if line.starts_with(AGY_AUTH_LINK) {
+                return Err(());
+            }
+            state.skipped_lines += 1;
+            if state.skipped_lines > MAX_SKIPPED_LINES {
+                return Err(());
+            }
+            continue;
+        };
+        match acp::classify(&msg) {
+            Message::Response { id: resp_id, reply } if resp_id == json!(id) => {
+                return reply.map_err(|_| ())
+            }
+            Message::Response { .. } => return Err(()),
+            // Refuse every permission, elicitation, or client RPC request and fail closed immediately.
+            Message::Request {
+                id: req_id,
+                method: req_method,
+                params: req_params,
+            } => {
+                let reply = acp::answer(req_id, &req_method, &req_params, acp::Permission::Refuse);
+                let _ = write_json_line(stdin, &reply).await;
+                if let Some(session_id) = state.session_id.as_deref() {
+                    let _ = write_json_line(stdin, &acp::cancel(session_id)).await;
+                }
+                return Err(());
+            }
+            Message::Notification {
+                method: notif,
+                params: notif_params,
+            } if notif == "session/update" => {
+                if state.on_update(&notif_params).is_err() {
+                    if let Some(session_id) = state.session_id.as_deref() {
+                        let _ = write_json_line(stdin, &acp::cancel(session_id)).await;
+                    }
+                    return Err(());
+                }
+            }
+            Message::Notification { .. } => {}
+        }
+    }
+}
+
+async fn run_antigravity(
+    exe: &Path,
+    work: &Path,
+    env: &Env,
+    plan_home: &str,
+    job: &Job,
+    timeout: Duration,
+) -> Option<String> {
+    let canonical_work = work.canonicalize().ok()?;
+    let work_str = canonical_work.display().to_string();
+    let argv = crate::hosts::antigravity::acp_argv(&[], plan_home);
+    let mut cmd = crate::isolation::command(exe);
+    cmd.args(&argv)
+        .env_clear()
+        .envs(env)
+        .current_dir(&canonical_work)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .kill_on_drop(true);
+
+    let mut child = cmd.spawn().ok()?;
+    let pid = child.id()?;
+    let mut stdin = child.stdin.take()?;
+    let mut lines = BoundedLines::new(child.stdout.take()?);
+    let mut state = AgyTurnState::default();
+
+    let session = async {
+        let init = acp_call(
+            &mut stdin,
+            &mut lines,
+            &mut state,
+            1,
+            "initialize",
+            crate::hosts::antigravity::initialize_params(),
+        )
+        .await?;
+        if agy_version_broken(&init) {
+            return Err(());
+        }
+
+        acp_call(
+            &mut stdin,
+            &mut lines,
+            &mut state,
+            2,
+            "authenticate",
+            json!({"methodId": crate::hosts::antigravity::AUTH_METHOD}),
+        )
+        .await?;
+
+        let session_resp = acp_call(
+            &mut stdin,
+            &mut lines,
+            &mut state,
+            3,
+            "session/new",
+            acp::new_session(&work_str, json!([])),
+        )
+        .await?;
+        let session_id = session_resp["sessionId"]
+            .as_str()
+            .filter(|id| crate::hosts::antigravity::conversation(id).is_some())
+            .ok_or(())?
+            .to_string();
+        state.session_id = Some(session_id.clone());
+
+        // Enforce strict model selection: the session must advertise a selectable model option matching job.model.
+        let options = &session_resp["configOptions"];
+        let has_model_option = options.as_array().is_some_and(|all| {
+            all.iter()
+                .any(|o| o["type"] == "select" && o["id"] == "model")
+        });
+        if !has_model_option || crate::hosts::antigravity::models(&session_resp) == 0 {
+            return Err(());
+        }
+        let want_model = crate::hosts::antigravity::model_value(
+            options,
+            &job.model,
+            crate::hosts::antigravity::DEFAULT_EFFORT,
+        )
+        .map_err(|_| ())?;
+        if let Some(want) = want_model {
+            let set_resp = acp_call(
+                &mut stdin,
+                &mut lines,
+                &mut state,
+                4,
+                "session/set_config_option",
+                json!({"sessionId": &session_id, "configId": "model", "value": &want}),
+            )
+            .await?;
+            if let Some(updated) = set_resp.get("configOptions").and_then(Value::as_array) {
+                let current = updated
+                    .iter()
+                    .find(|o| o["type"] == "select" && o["id"] == "model")
+                    .and_then(|o| o["currentValue"].as_str());
+                if current != Some(want.as_str()) {
+                    return Err(());
+                }
+            }
+        }
+
+        let native_log = crate::hosts::antigravity::session_log(plan_home, &session_id);
+        let log_for_before = native_log.clone();
+        let before = tokio::task::spawn_blocking(move || {
+            crate::hosts::antigravity::last_step(&log_for_before)
+        })
+        .await
+        .ok()
+        .flatten();
+
+        state.prompting = true;
+        let prompt_resp = acp_call(
+            &mut stdin,
+            &mut lines,
+            &mut state,
+            5,
+            "session/prompt",
+            acp::prompt(&session_id, &agy_prompt(&job.system, &job.source)),
+        )
+        .await?;
+        if !prompt_resp.is_object()
+            || prompt_resp["stopReason"].as_str() != Some("end_turn")
+            || state.notice.is_some()
+        {
+            return Err(());
+        }
+        if let Some(before) = before {
+            let err = tokio::task::spawn_blocking(move || {
+                crate::hosts::antigravity::step_error(&native_log, before)
+            })
+            .await
+            .ok()
+            .flatten();
+            if err.is_some() {
+                return Err(());
+            }
+        }
+        bounded_result(&state.reply).ok_or(())
+    };
+
+    let outcome = tokio::time::timeout(timeout, session).await;
+    let result = outcome.ok().and_then(Result::ok);
+    cleanup_child(&mut child, pid, Some(stdin), result.is_some()).await;
+    result
 }
 
 async fn run_cli(
@@ -693,12 +1683,60 @@ mod tests {
         dir
     }
 
-    fn write_fake_claude(bin_dir: &Path, script: &str) -> PathBuf {
+    fn write_fake_bin(bin_dir: &Path, name: &str, script: &str) -> PathBuf {
         std::fs::create_dir_all(bin_dir).unwrap();
-        let exe = bin_dir.join("claude");
+        let exe = bin_dir.join(name);
         std::fs::write(&exe, script).unwrap();
         std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
         exe
+    }
+
+    fn write_fake_claude(bin_dir: &Path, script: &str) -> PathBuf {
+        write_fake_bin(bin_dir, "claude", script)
+    }
+
+    fn codex_sub(id: &str, access: &str, account: &str) -> Value {
+        json!({
+            "id": id,
+            "runtime": "codex",
+            "kind": "codex_login",
+            "name": "Synthetic Codex Plan",
+            "revision": 3,
+            "billing": "subscription",
+            "file": "auth.json",
+            "value": json!({
+                "auth_mode": "chatgptAuthTokens",
+                "tokens": {"access_token": access, "account_id": account},
+            })
+            .to_string(),
+        })
+    }
+
+    fn agy_sub(id: &str, access: &str, unified: bool) -> Value {
+        let mut payload = json!({"token": {"access_token": access}});
+        if unified {
+            payload["unified"] = json!(true);
+        }
+        json!({
+            "id": id,
+            "runtime": "antigravity",
+            "kind": "antigravity_login",
+            "name": "Synthetic Antigravity Plan",
+            "revision": 4,
+            "billing": "subscription",
+            "file": crate::model_subscriptions::AGY_TOKEN,
+            "value": payload.to_string(),
+        })
+    }
+
+    fn sample_job_for(id: &str, model: &str, sub: Value) -> Value {
+        json!({
+            "id": id,
+            "model": model,
+            "system": "Rewrite inbox item into strict JSON.",
+            "source": json!({"subject": "Synthetic note", "body": "Do not put in argv"}).to_string(),
+            "subscription": sub,
+        })
     }
 
     fn token_sub(id: &str, token: &str) -> Value {
@@ -763,6 +1801,20 @@ mod tests {
         env.insert("CLAUDE_CODE_USE_BEDROCK".into(), "1".into());
         env.insert("CLAUDE_CODE_API_KEY_HELPER".into(), "/bin/false".into());
         env.insert("OPENAI_API_KEY".into(), "synthetic-openai".into());
+        env.insert(
+            "OPENAI_BASE_URL".into(),
+            "https://openai-ambient.example.invalid".into(),
+        );
+        env.insert("CODEX_HOME".into(), "/tmp/ambient-codex-home".into());
+        env.insert("GEMINI_API_KEY".into(), "synthetic-gemini".into());
+        env.insert("GOOGLE_API_KEY".into(), "synthetic-google".into());
+        env.insert(
+            "GOOGLE_APPLICATION_CREDENTIALS".into(),
+            "/tmp/ambient-adc.json".into(),
+        );
+        env.insert("GOOGLE_GENAI_USE_VERTEXAI".into(), "true".into());
+        env.insert("AGY_ADC_AUTH".into(), "1".into());
+        env.insert("GEMINI_HOME".into(), "/tmp/ambient-gemini-home".into());
         env.insert("HUB_TOKEN".into(), "synthetic-hub-token".into());
         env.insert("HOME".into(), "/tmp/ambient-home".into());
         env
@@ -1583,6 +2635,645 @@ printf '{"type":"result","subtype":"success","is_error":false,"result":"{\\"rewr
         assert_eq!(*claims.lock().unwrap(), 1);
 
         drop(server);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn codex_app_server_isolates_locks_down_agency_and_cleans_up() {
+        let dir = temp_dir("codex-ok");
+        let state = dir.join("state");
+        let bin = dir.join("bin");
+        let capture = dir.join("captured.json");
+        let script = format!(
+            r#"#!/usr/bin/env python3
+import json, os, sys
+seen = []
+def send(msg):
+    sys.stdout.write(json.dumps(msg) + "\n")
+    sys.stdout.flush()
+for raw in sys.stdin:
+    msg = json.loads(raw)
+    seen.append(msg)
+    m = msg.get("method")
+    i = msg.get("id")
+    if m == "initialize":
+        send({{"jsonrpc": "2.0", "id": i, "result": {{"userAgent": "tico-keeper/0.177.1 (Darwin)"}}}})
+    elif m == "account/login/start":
+        send({{"jsonrpc": "2.0", "id": i, "result": {{"type": "chatgptAuthTokens"}}}})
+    elif m == "thread/start":
+        p = msg["params"]
+        send({{"jsonrpc": "2.0", "method": "thread/started", "params": {{"thread": {{"id": "thr-1"}}}}}})
+        send({{"jsonrpc": "2.0", "id": i, "result": {{
+            "thread": {{"id": "thr-1"}},
+            "model": p["model"],
+            "modelProvider": p["modelProvider"],
+            "sandbox": {{"type": "readOnly", "networkAccess": False}},
+            "approvalPolicy": p["approvalPolicy"],
+            "approvalsReviewer": p["approvalsReviewer"],
+        }}}})
+    elif m == "turn/start":
+        send({{"jsonrpc": "2.0", "id": i, "result": {{"turn": {{"id": "turn-1"}}}}}})
+        send({{"jsonrpc": "2.0", "method": "item/started", "params": {{"threadId": "thr-1", "turnId": "turn-1", "item": {{"type": "reasoning", "id": "r1"}}}}}})
+        send({{"jsonrpc": "2.0", "method": "item/agentMessage/delta", "params": {{"threadId": "thr-1", "turnId": "turn-1", "delta": "{{\"ask\": \"Confirm?\"}}"}}}})
+        send({{"jsonrpc": "2.0", "method": "item/completed", "params": {{"threadId": "thr-1", "turnId": "turn-1", "item": {{"type": "agentMessage", "id": "m1", "phase": "final_answer", "text": "{{\"ask\": \"Confirm?\"}}"}}}}}})
+        send({{"jsonrpc": "2.0", "method": "turn/completed", "params": {{"threadId": "thr-1", "turn": {{"id": "turn-1", "status": "completed"}}}}}})
+        break
+with open({capture:?}, "w") as f:
+    json.dump({{
+        "argv": sys.argv[1:],
+        "cwd": os.getcwd(),
+        "env": dict(os.environ),
+        "codex_home_files": sorted(os.listdir(os.environ["CODEX_HOME"])),
+        "messages": seen,
+    }}, f)
+"#
+        );
+        write_fake_bin(&bin, "codex", &script);
+        let env = env_with_path_and_ambient(&bin);
+        let job = sample_job_for(
+            "job-codex-1",
+            "gpt-6.2-sol",
+            codex_sub("sub-codex-1", "synthetic-codex-access", "acct-synthetic"),
+        );
+
+        let out = execute_job(&state, &job, &env, Duration::from_secs(5))
+            .await
+            .expect("codex rewrite succeeded");
+        assert_eq!(out, r#"{"ask": "Confirm?"}"#);
+
+        let seen: Value =
+            serde_json::from_str(&std::fs::read_to_string(&capture).unwrap()).unwrap();
+        let argv: Vec<String> = seen["argv"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(&argv[..3], ["app-server", "--listen", "stdio://"]);
+        for flag in [
+            r#"forced_login_method="chatgpt""#,
+            r#"cli_auth_credentials_store="ephemeral""#,
+            r#"web_search="disabled""#,
+            "mcp_servers={}",
+            "features.shell_tool=false",
+            "features.unified_exec=false",
+            "features.apps=false",
+            "features.plugins=false",
+            "features.multi_agent=false",
+        ] {
+            assert!(argv.iter().any(|a| a == flag), "missing {flag} in {argv:?}");
+        }
+        assert!(!argv.iter().any(|a| a.contains("Do not put in argv")));
+        assert!(!argv.iter().any(|a| a.contains("Rewrite inbox item")));
+
+        let seen_env = seen["env"].as_object().unwrap();
+        for forbidden in [
+            "OPENAI_API_KEY",
+            "OPENAI_BASE_URL",
+            "ANTHROPIC_API_KEY",
+            "GEMINI_API_KEY",
+            "HUB_TOKEN",
+        ] {
+            assert!(!seen_env.contains_key(forbidden), "leaked {forbidden}");
+        }
+        let codex_home = PathBuf::from(seen_env["CODEX_HOME"].as_str().unwrap());
+        let home_dir = PathBuf::from(seen_env["HOME"].as_str().unwrap());
+        let cwd = PathBuf::from(seen["cwd"].as_str().unwrap());
+        assert_ne!(codex_home, Path::new("/tmp/ambient-codex-home"));
+        assert_ne!(home_dir, Path::new("/tmp/ambient-home"));
+        assert_eq!(seen["codex_home_files"], json!([]));
+
+        let msgs = seen["messages"].as_array().unwrap();
+        let login = msgs
+            .iter()
+            .find(|m| m["method"] == "account/login/start")
+            .unwrap();
+        assert_eq!(
+            login["params"],
+            json!({"type": "chatgptAuthTokens", "accessToken": "synthetic-codex-access", "chatgptAccountId": "acct-synthetic"})
+        );
+        let thread = msgs.iter().find(|m| m["method"] == "thread/start").unwrap();
+        assert_eq!(thread["params"]["ephemeral"], json!(true));
+        assert_eq!(thread["params"]["sandbox"], json!("read-only"));
+        assert_eq!(thread["params"]["approvalPolicy"], json!("untrusted"));
+        assert_eq!(thread["params"]["approvalsReviewer"], json!("user"));
+        assert_eq!(thread["params"]["model"], json!("gpt-6.2-sol"));
+        assert_eq!(
+            thread["params"]["developerInstructions"],
+            json!("Rewrite inbox item into strict JSON.")
+        );
+        let turn = msgs.iter().find(|m| m["method"] == "turn/start").unwrap();
+        assert_eq!(
+            turn["params"]["input"],
+            json!([{"type": "text", "text": job["source"]}])
+        );
+        assert_eq!(
+            turn["params"]["sandboxPolicy"],
+            json!({"type": "readOnly", "networkAccess": false})
+        );
+
+        assert!(!codex_home.exists());
+        assert!(!home_dir.exists());
+        assert!(!cwd.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn codex_fails_closed_on_bad_subs_agency_mismatch_oversize_and_timeout() {
+        let dir = temp_dir("codex-fail");
+        let state = dir.join("state");
+        let bin = dir.join("bin");
+        let marker = dir.join("should-not-run");
+        write_fake_bin(
+            &bin,
+            "codex",
+            &format!("#!/bin/sh\necho ran > {}\n", marker.display()),
+        );
+        let env = env_with_path_and_ambient(&bin);
+
+        // API key, refresh_token, and cross-runtime mismatches must never spawn codex.
+        let openai_key = json!({
+            "id": "sub-oai",
+            "runtime": "codex",
+            "kind": "openai_key",
+            "billing": "api",
+            "file": "auth.json",
+            "value": "{\"OPENAI_API_KEY\":\"synthetic-key\"}",
+        });
+        let with_refresh = json!({
+            "id": "sub-codex-r",
+            "runtime": "codex",
+            "kind": "codex_login",
+            "billing": "subscription",
+            "file": "auth.json",
+            "value": json!({"auth_mode": "chatgptAuthTokens", "tokens": {"access_token": "a", "account_id": "acc", "refresh_token": "r"}}).to_string(),
+        });
+        for bad in [
+            sample_job_for("c1", "gpt-6.2-sol", openai_key),
+            sample_job_for("c2", "gpt-6.2-sol", with_refresh),
+            sample_job_for("c3", "claude-haiku-5-5", codex_sub("s", "a", "acc")),
+            sample_job_for("c4", "gpt-6.2-sol", token_sub("s", "tok")),
+        ] {
+            assert!(execute_job(&state, &bad, &env, Duration::from_secs(5))
+                .await
+                .is_none());
+        }
+        assert!(!marker.exists(), "codex must not spawn on invalid jobs");
+
+        let valid_job = sample_job_for("c5", "gpt-6.2-sol", codex_sub("s5", "acc-tok", "acct-1"));
+
+        // Direct refusal payload verification (never approves any server request).
+        assert_eq!(
+            codex_refusal_reply(json!("r1"), "item/commandExecution/requestApproval")["result"]
+                ["decision"],
+            json!("decline")
+        );
+        assert_eq!(
+            codex_refusal_reply(json!("r2"), "mcpServer/elicitation/request")["result"]["action"],
+            json!("cancel")
+        );
+        assert_eq!(
+            codex_refusal_reply(json!("r3"), "account/chatgptAuthTokens/refresh")["error"]["code"],
+            json!(-32601)
+        );
+
+        // 1. Server approval request -> immediately fails closed and terminates process.
+        let approval_script = r#"#!/usr/bin/env python3
+import json, sys
+def send(m): sys.stdout.write(json.dumps(m) + "\n"); sys.stdout.flush()
+for raw in sys.stdin:
+    msg = json.loads(raw)
+    m, i = msg.get("method"), msg.get("id")
+    if m == "initialize":
+        send({"jsonrpc":"2.0","id":i,"result":{"userAgent":"tico-keeper/0.177.1"}})
+    elif m == "account/login/start":
+        send({"jsonrpc":"2.0","id":i,"result":{"type":"chatgptAuthTokens"}})
+    elif m == "thread/start":
+        send({"jsonrpc":"2.0","id":i,"result":{"thread":{"id":"thr-1"},"model":"gpt-6.2-sol","modelProvider":"openai","sandbox":{"type":"readOnly","networkAccess":False},"approvalPolicy":"untrusted","approvalsReviewer":"user"}})
+    elif m == "turn/start":
+        send({"jsonrpc":"2.0","id":i,"result":{"turn":{"id":"t1"}}})
+        send({"jsonrpc":"2.0","id":"req-1","method":"item/commandExecution/requestApproval","params":{"threadId":"thr-1","turnId":"t1"}})
+    elif i == "req-1":
+        send({"jsonrpc":"2.0","method":"item/completed","params":{"threadId":"thr-1","turnId":"t1","item":{"type":"agentMessage","id":"m1","text":"{\"ask\":\"Should fail\"}"}}})
+        send({"jsonrpc":"2.0","method":"turn/completed","params":{"threadId":"thr-1","turn":{"id":"t1","status":"completed"}}})
+        break
+"#;
+        write_fake_bin(&bin, "codex", approval_script);
+        assert!(
+            execute_job(&state, &valid_job, &env, Duration::from_secs(5))
+                .await
+                .is_none()
+        );
+
+        // 2. Any tool item (webSearch / commandExecution) fails closed even if turn completes.
+        let tool_script = r#"#!/usr/bin/env python3
+import json, sys
+def send(m): sys.stdout.write(json.dumps(m) + "\n"); sys.stdout.flush()
+for raw in sys.stdin:
+    msg = json.loads(raw)
+    m, i = msg.get("method"), msg.get("id")
+    if m == "initialize":
+        send({"jsonrpc":"2.0","id":i,"result":{"userAgent":"tico-keeper/0.177.1"}})
+    elif m == "account/login/start":
+        send({"jsonrpc":"2.0","id":i,"result":{"type":"chatgptAuthTokens"}})
+    elif m == "thread/start":
+        send({"jsonrpc":"2.0","id":i,"result":{"thread":{"id":"thr-1"},"model":"gpt-6.2-sol","modelProvider":"openai","sandbox":{"type":"readOnly","networkAccess":False},"approvalPolicy":"untrusted","approvalsReviewer":"user"}})
+    elif m == "turn/start":
+        send({"jsonrpc":"2.0","id":i,"result":{"turn":{"id":"t1"}}})
+        send({"jsonrpc":"2.0","method":"item/started","params":{"threadId":"thr-1","turnId":"t1","item":{"type":"webSearch","id":"w1"}}})
+        send({"jsonrpc":"2.0","method":"item/completed","params":{"threadId":"thr-1","turnId":"t1","item":{"type":"agentMessage","id":"m1","text":"{\"ask\":\"Nope\"}"}}})
+        send({"jsonrpc":"2.0","method":"turn/completed","params":{"threadId":"thr-1","turn":{"id":"t1","status":"completed"}}})
+        break
+"#;
+        write_fake_bin(&bin, "codex", tool_script);
+        assert!(
+            execute_job(&state, &valid_job, &env, Duration::from_secs(5))
+                .await
+                .is_none()
+        );
+
+        // 3. Model mismatch or non-readOnly sandbox in thread/start fails closed.
+        let mismatch_script = r#"#!/usr/bin/env python3
+import json, sys
+def send(m): sys.stdout.write(json.dumps(m) + "\n"); sys.stdout.flush()
+for raw in sys.stdin:
+    msg = json.loads(raw)
+    m, i = msg.get("method"), msg.get("id")
+    if m == "initialize":
+        send({"jsonrpc":"2.0","id":i,"result":{"userAgent":"tico-keeper/0.177.1"}})
+    elif m == "account/login/start":
+        send({"jsonrpc":"2.0","id":i,"result":{"type":"chatgptAuthTokens"}})
+    elif m == "thread/start":
+        send({"jsonrpc":"2.0","id":i,"result":{"thread":{"id":"thr-1"},"model":"gpt-6-luna","modelProvider":"openai","sandbox":{"type":"readOnly","networkAccess":False},"approvalPolicy":"untrusted","approvalsReviewer":"user"}})
+        break
+"#;
+        write_fake_bin(&bin, "codex", mismatch_script);
+        assert!(
+            execute_job(&state, &valid_job, &env, Duration::from_secs(5))
+                .await
+                .is_none()
+        );
+
+        // 4. Oversized line fails closed cleanly.
+        write_fake_bin(
+            &bin,
+            "codex",
+            "#!/usr/bin/env python3\nimport sys\nsys.stdout.write('x' * (300 * 1024) + '\\n')\nsys.stdout.flush()\n",
+        );
+        assert!(
+            execute_job(&state, &valid_job, &env, Duration::from_secs(5))
+                .await
+                .is_none()
+        );
+
+        // 5. Hung codex process times out and cleans up workspace.
+        write_fake_bin(&bin, "codex", "#!/bin/sh\nsleep 30\n");
+        let t0 = std::time::Instant::now();
+        assert!(
+            execute_job(&state, &valid_job, &env, Duration::from_millis(200))
+                .await
+                .is_none()
+        );
+        assert!(t0.elapsed() < Duration::from_secs(3));
+        assert!(!state.join("inbox-rewrites").exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn antigravity_acp_isolates_selects_model_and_cleans_up_legacy_and_unified() {
+        let dir = temp_dir("agy-ok");
+        let state = dir.join("state");
+        let bin = dir.join("bin");
+        let capture = dir.join("captured.json");
+        let script = format!(
+            r#"#!/usr/bin/env python3
+import json, os, sys
+seen = []
+def send(msg):
+    sys.stdout.write(json.dumps(msg) + "\n")
+    sys.stdout.flush()
+for raw in sys.stdin:
+    msg = json.loads(raw)
+    seen.append(msg)
+    m, i = msg.get("method"), msg.get("id")
+    if m == "initialize":
+        send({{"jsonrpc":"2.0","id":i,"result":{{"protocolVersion":1,"agentInfo":{{"name":"Antigravity ACP Server","version":"1.6.1"}}}}}})
+    elif m == "authenticate":
+        send({{"jsonrpc":"2.0","id":i,"result":{{}}}})
+    elif m == "session/new":
+        send({{"jsonrpc":"2.0","id":i,"result":{{"sessionId":"sess-agy-1","configOptions":[{{"id":"model","type":"select","currentValue":"gemini-helium","options":[{{"value":"gemini-helium"}},{{"value":"gemini-4-neon"}}]}}]}}}})
+    elif m == "session/set_config_option":
+        send({{"jsonrpc":"2.0","id":i,"result":{{"configOptions":[{{"id":"model","type":"select","currentValue":msg["params"]["value"],"options":[{{"value":"gemini-helium"}},{{"value":"gemini-4-neon"}}]}}]}}}})
+    elif m == "session/prompt":
+        send({{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"sess-agy-1","update":{{"sessionUpdate":"agent_thought_chunk","content":{{"type":"text","text":"thinking..."}}}}}}}})
+        send({{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"sess-agy-1","update":{{"sessionUpdate":"agent_message_chunk","messageId":"m1","content":{{"type":"text","text":"{{\"ask\": \"Ship now?\"}}"}}}}}}}})
+        send({{"jsonrpc":"2.0","id":i,"result":{{"stopReason":"end_turn"}}}})
+        break
+gdir = os.environ["GEMINI_HOME"]
+agy_dir = os.path.join(gdir, "antigravity-cli")
+with open({capture:?}, "w") as f:
+    json.dump({{
+        "argv": sys.argv[1:],
+        "cwd": os.getcwd(),
+        "env": dict(os.environ),
+        "agy_files": sorted(os.listdir(agy_dir)),
+        "messages": seen,
+    }}, f)
+"#
+        );
+        write_fake_bin(&bin, "agy", &script);
+        let env = env_with_path_and_ambient(&bin);
+
+        for unified in [false, true] {
+            let job = sample_job_for(
+                if unified { "job-agy-u" } else { "job-agy-l" },
+                "gemini-4-neon",
+                agy_sub("sub-agy-1", "synthetic-agy-access", unified),
+            );
+            let out = execute_job(&state, &job, &env, Duration::from_secs(5))
+                .await
+                .expect("antigravity rewrite succeeded");
+            assert_eq!(out, r#"{"ask": "Ship now?"}"#);
+
+            let seen: Value =
+                serde_json::from_str(&std::fs::read_to_string(&capture).unwrap()).unwrap();
+            let argv: Vec<String> = seen["argv"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| v.as_str().unwrap().to_string())
+                .collect();
+            let seen_env = seen["env"].as_object().unwrap();
+            let plan_home = seen_env["GEMINI_HOME"].as_str().unwrap();
+            assert_eq!(
+                argv,
+                vec![
+                    "acp",
+                    "--gemini-dir",
+                    plan_home,
+                    "--app-data-dir",
+                    "antigravity-cli"
+                ]
+            );
+            assert!(!argv.iter().any(|a| a.contains("Do not put in argv")));
+            for forbidden in [
+                "GEMINI_API_KEY",
+                "GOOGLE_API_KEY",
+                "GOOGLE_APPLICATION_CREDENTIALS",
+                "GOOGLE_GENAI_USE_VERTEXAI",
+                "AGY_ADC_AUTH",
+                "OPENAI_API_KEY",
+                "ANTHROPIC_API_KEY",
+                "HUB_TOKEN",
+            ] {
+                assert!(!seen_env.contains_key(forbidden), "leaked {forbidden}");
+            }
+            assert_eq!(
+                seen_env
+                    .get("AGY_CLI_FORCE_FILE_TOKEN_STORAGE")
+                    .and_then(Value::as_str),
+                Some("1")
+            );
+            assert_eq!(
+                seen_env
+                    .get("AGY_ACP_FORCE_FILE_STORAGE")
+                    .and_then(Value::as_str),
+                Some("1")
+            );
+            let agy_files: Vec<String> = seen["agy_files"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| v.as_str().unwrap().to_string())
+                .collect();
+            if unified {
+                assert!(agy_files.contains(&"antigravity-oauth-token-unified".to_string()));
+                assert!(agy_files.contains(&"antigravity-oauth-token-unified-session".to_string()));
+                assert!(!agy_files.contains(&"antigravity-oauth-token".to_string()));
+            } else {
+                assert!(agy_files.contains(&"antigravity-oauth-token".to_string()));
+                assert!(!agy_files.contains(&"antigravity-oauth-token-unified".to_string()));
+            }
+
+            let msgs = seen["messages"].as_array().unwrap();
+            let init = msgs.iter().find(|m| m["method"] == "initialize").unwrap();
+            assert_eq!(
+                init["params"]["clientCapabilities"],
+                json!({"fs": {"readTextFile": false, "writeTextFile": false}, "terminal": false})
+            );
+            let auth = msgs.iter().find(|m| m["method"] == "authenticate").unwrap();
+            assert_eq!(auth["params"], json!({"methodId": "oauth-personal"}));
+            let sess = msgs.iter().find(|m| m["method"] == "session/new").unwrap();
+            assert_eq!(sess["params"]["mcpServers"], json!([]));
+            let set_opt = msgs
+                .iter()
+                .find(|m| m["method"] == "session/set_config_option")
+                .unwrap();
+            assert_eq!(
+                set_opt["params"],
+                json!({"sessionId": "sess-agy-1", "configId": "model", "value": "gemini-4-neon"})
+            );
+            let prompt = msgs
+                .iter()
+                .find(|m| m["method"] == "session/prompt")
+                .unwrap();
+            let prompt_text = prompt["params"]["prompt"][0]["text"].as_str().unwrap();
+            assert!(prompt_text.contains("Rewrite inbox item into strict JSON."));
+            assert!(prompt_text.contains("Do not put in argv"));
+
+            // Turn home and ephemeral workspace are completely removed after execution.
+            assert!(!Path::new(plan_home).exists(), "plan home left behind");
+            assert!(
+                !Path::new(seen["cwd"].as_str().unwrap()).exists(),
+                "ephemeral cwd left behind"
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn antigravity_fails_closed_on_bad_models_permissions_tools_quota_and_timeout() {
+        let dir = temp_dir("agy-fail");
+        let state = dir.join("state");
+        let bin = dir.join("bin");
+        let marker = dir.join("should-not-run");
+        write_fake_bin(
+            &bin,
+            "agy",
+            &format!("#!/bin/sh\necho ran > {}\n", marker.display()),
+        );
+        let env = env_with_path_and_ambient(&bin);
+
+        // Cross-runtime mismatch, orchestrator model, and invalid sub never spawn agy.
+        for bad in [
+            sample_job_for("a1", "claude-haiku-5-5", agy_sub("s1", "tok", false)),
+            sample_job_for("a2", "gemini-4-neon", codex_sub("s2", "tok", "acct")),
+            sample_job_for("a3", "gemini-orchestrator", agy_sub("s3", "tok", false)),
+            sample_job_for(
+                "a4",
+                "gemini-4-neon",
+                json!({"id":"s4","runtime":"antigravity","kind":"antigravity_login","billing":"subscription","file":crate::model_subscriptions::AGY_TOKEN,"value":"{}"}),
+            ),
+        ] {
+            assert!(execute_job(&state, &bad, &env, Duration::from_secs(5))
+                .await
+                .is_none());
+        }
+        assert!(!marker.exists(), "agy must not spawn on invalid jobs");
+
+        let valid_job = sample_job_for("a5", "gemini-4-neon", agy_sub("s5", "agy-tok", false));
+
+        // 1. Permission request -> immediately fails closed and terminates process.
+        let perm_script = r#"#!/usr/bin/env python3
+import json, sys
+def send(m): sys.stdout.write(json.dumps(m) + "\n"); sys.stdout.flush()
+for raw in sys.stdin:
+    msg = json.loads(raw)
+    m, i = msg.get("method"), msg.get("id")
+    if m == "initialize":
+        send({"jsonrpc":"2.0","id":i,"result":{"protocolVersion":1,"agentInfo":{"version":"1.6.1"}}})
+    elif m == "authenticate":
+        send({"jsonrpc":"2.0","id":i,"result":{}})
+    elif m == "session/new":
+        send({"jsonrpc":"2.0","id":i,"result":{"sessionId":"s-1","configOptions":[{"id":"model","type":"select","currentValue":"gemini-4-neon","options":[{"value":"gemini-4-neon"}]}]}})
+    elif m == "session/prompt":
+        send({"jsonrpc":"2.0","id":"perm-1","method":"session/request_permission","params":{"sessionId":"s-1","toolCall":{"toolCallId":"c1","title":"Run shell"},"options":[{"kind":"allow_once","optionId":"ok"}]}})
+    elif i == "perm-1":
+        send({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"{\"ask\":\"Nope\"}"}}}})
+        send({"jsonrpc":"2.0","id":5,"result":{"stopReason":"end_turn"}})
+        break
+"#;
+        write_fake_bin(&bin, "agy", perm_script);
+        assert!(
+            execute_job(&state, &valid_job, &env, Duration::from_secs(5))
+                .await
+                .is_none()
+        );
+
+        // 1b. Native session log error step (step_type=17) fails closed even on end_turn.
+        let step_err_script = r#"#!/usr/bin/env python3
+import json, os, sqlite3, sys
+def send(m): sys.stdout.write(json.dumps(m) + "\n"); sys.stdout.flush()
+for raw in sys.stdin:
+    msg = json.loads(raw)
+    m, i = msg.get("method"), msg.get("id")
+    if m == "initialize":
+        send({"jsonrpc":"2.0","id":i,"result":{"protocolVersion":1}})
+    elif m == "authenticate":
+        send({"jsonrpc":"2.0","id":i,"result":{}})
+    elif m == "session/new":
+        send({"jsonrpc":"2.0","id":i,"result":{"sessionId":"s-err","configOptions":[{"id":"model","type":"select","currentValue":"gemini-4-neon","options":[{"value":"gemini-4-neon"}]}]}})
+    elif m == "session/prompt":
+        db_dir = os.path.join(os.environ["GEMINI_HOME"], "antigravity-cli", "conversations")
+        os.makedirs(db_dir, exist_ok=True)
+        conn = sqlite3.connect(os.path.join(db_dir, "s-err.db"))
+        conn.execute("CREATE TABLE steps (idx INTEGER, step_type INTEGER, step_payload TEXT)")
+        conn.execute("INSERT INTO steps VALUES (0, 17, 'Error 429, Message: quota, Status: RESOURCE_EXHAUSTED')")
+        conn.commit()
+        conn.close()
+        send({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s-err","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"{\"ask\":\"Error text\"}"}}}})
+        send({"jsonrpc":"2.0","id":i,"result":{"stopReason":"end_turn"}})
+        break
+"#;
+        write_fake_bin(&bin, "agy", step_err_script);
+        assert!(
+            execute_job(&state, &valid_job, &env, Duration::from_secs(5))
+                .await
+                .is_none()
+        );
+
+        // 2. tool_call update fails closed even if stopReason is end_turn.
+        let tool_script = r#"#!/usr/bin/env python3
+import json, sys
+def send(m): sys.stdout.write(json.dumps(m) + "\n"); sys.stdout.flush()
+for raw in sys.stdin:
+    msg = json.loads(raw)
+    m, i = msg.get("method"), msg.get("id")
+    if m == "initialize":
+        send({"jsonrpc":"2.0","id":i,"result":{"protocolVersion":1,"agentInfo":{"version":"1.6.1"}}})
+    elif m == "authenticate":
+        send({"jsonrpc":"2.0","id":i,"result":{}})
+    elif m == "session/new":
+        send({"jsonrpc":"2.0","id":i,"result":{"sessionId":"s-1","configOptions":[{"id":"model","type":"select","currentValue":"gemini-4-neon","options":[{"value":"gemini-4-neon"}]}]}})
+    elif m == "session/prompt":
+        send({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s-1","update":{"sessionUpdate":"tool_call","toolCallId":"t1","kind":"read"}}})
+        send({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"{\"ask\":\"Nope\"}"}}}})
+        send({"jsonrpc":"2.0","id":i,"result":{"stopReason":"end_turn"}})
+        break
+"#;
+        write_fake_bin(&bin, "agy", tool_script);
+        assert!(
+            execute_job(&state, &valid_job, &env, Duration::from_secs(5))
+                .await
+                .is_none()
+        );
+
+        // 3. Unavailable model in session/new fails closed.
+        let nomodel_script = r#"#!/usr/bin/env python3
+import json, sys
+def send(m): sys.stdout.write(json.dumps(m) + "\n"); sys.stdout.flush()
+for raw in sys.stdin:
+    msg = json.loads(raw)
+    m, i = msg.get("method"), msg.get("id")
+    if m == "initialize":
+        send({"jsonrpc":"2.0","id":i,"result":{"protocolVersion":1}})
+    elif m == "authenticate":
+        send({"jsonrpc":"2.0","id":i,"result":{}})
+    elif m == "session/new":
+        send({"jsonrpc":"2.0","id":i,"result":{"sessionId":"s-1","configOptions":[{"id":"model","type":"select","currentValue":"gemini-helium","options":[{"value":"gemini-helium"}]}]}})
+        break
+"#;
+        write_fake_bin(&bin, "agy", nomodel_script);
+        assert!(
+            execute_job(&state, &valid_job, &env, Duration::from_secs(5))
+                .await
+                .is_none()
+        );
+
+        // 4. Quota notice or non-end_turn stopReason fails closed.
+        let quota_script = r#"#!/usr/bin/env python3
+import json, sys
+def send(m): sys.stdout.write(json.dumps(m) + "\n"); sys.stdout.flush()
+for raw in sys.stdin:
+    msg = json.loads(raw)
+    m, i = msg.get("method"), msg.get("id")
+    if m == "initialize":
+        send({"jsonrpc":"2.0","id":i,"result":{"protocolVersion":1}})
+    elif m == "authenticate":
+        send({"jsonrpc":"2.0","id":i,"result":{}})
+    elif m == "session/new":
+        send({"jsonrpc":"2.0","id":i,"result":{"sessionId":"s-1","configOptions":[{"id":"model","type":"select","currentValue":"gemini-4-neon","options":[{"value":"gemini-4-neon"}]}]}})
+    elif m == "session/prompt":
+        send({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"\u26a0 Individual quota reached. Resets in 1h."}}}})
+        send({"jsonrpc":"2.0","id":i,"result":{"stopReason":"end_turn"}})
+        break
+"#;
+        write_fake_bin(&bin, "agy", quota_script);
+        assert!(
+            execute_job(&state, &valid_job, &env, Duration::from_secs(5))
+                .await
+                .is_none()
+        );
+
+        // 5. Hung agy process times out and cleans up workspace + plan home.
+        write_fake_bin(&bin, "agy", "#!/bin/sh\nsleep 30\n");
+        let t0 = std::time::Instant::now();
+        assert!(
+            execute_job(&state, &valid_job, &env, Duration::from_millis(200))
+                .await
+                .is_none()
+        );
+        assert!(t0.elapsed() < Duration::from_secs(3));
+        assert!(!state.join("inbox-rewrites").exists());
+        assert_eq!(
+            std::fs::read_dir(state.join("subscriptions/s5/turns"))
+                .unwrap()
+                .count(),
+            0
+        );
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

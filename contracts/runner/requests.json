@@ -1040,7 +1040,8 @@
        "relay_hints_v1",
        "antigravity_plan_v1",
        "antigravity_acp_v1",
-       "inbox_rewrites_v1"
+       "inbox_rewrites_v1",
+       "inbox_rewrites_v2"
       ],
       "type": "string"
      },

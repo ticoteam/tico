@@ -1,10 +1,10 @@
-"""Personal Claude subscription Inbox rewrite dispatch, pool-first choices, and runner broker tests.
+"""Personal subscription pool Inbox rewrite dispatch, pool-first choices, and runner broker tests.
 
 Guards:
-- Pool-first choices: `'Your Claude subscription'` (`claude-plan`) offered iff `has_plan`, `'Tico AI Gateway'`
-  (`default`), `'Your API keys'` (`human:<id>`), `'Company API keys'` (`company`), and separated `'Server API keys'`
-  (`server-env`) with Claude Haiku first; legacy saved `default` settings (Gateway and direct env) preserved without
-  silent routing changes.
+- Pool-first choices: `"<viewer name>'s pool"` (`claude-plan` historical id) offered iff `has_plan` across connected
+  Claude/Codex/Antigravity plans, `'Tico AI Gateway'` (`default`), `'Your API keys'` (`human:<id>`), `'Company API
+  keys'` (`company`), and separated `'Server API keys'` (`server-env`) with Claude Haiku first when connected; legacy
+  saved `default` settings (Gateway and direct env) preserved without silent routing changes.
 - End-to-end subscription dispatch via real `backend/inbox_plans.py`, `claude_login._tell`, `runner-claude-logins`
   optional `inbox_rewrites` flag (omitted on idle polls / ineligible runners), `/runner-inbox-rewrites/claim`, and
   `/runner-inbox-rewrites/complete` (runner-only auth, zero request receipts, zero DB secrets/prompts).
@@ -36,6 +36,7 @@ from backend.tests.helpers.api import get, post, put, runner
 from backend.tests.helpers.claude_login import access, full, refresh
 from backend.tests.helpers.credentials import setup as setup_vault
 from backend.tests.helpers.inbox_cache import FakeDecide
+from backend.tests.helpers.model_subscriptions import codex_file
 from backend.tests.helpers.thread_seed import members_thread, say
 from backend.tests.slug_ids import bot_ids_are_their_slugs  # noqa: F401 - autouse pytest fixture
 
@@ -43,6 +44,9 @@ ANA, BEN, CARA = "human:ana", "human:ben", "human:cara"
 SYNTHETIC_GATEWAY_KEY = "tgw_synthetic_test_key_000000000000"
 SYNTHETIC_TYPESAFE_KEY = "ts_synthetic_test_key_000000000000"
 SYNTHETIC_ANTHROPIC_KEY = "sk-ant-api03-synthetic-test-key-000000000000"
+AGY_VALUE = json.dumps(
+    {"token": {"access_token": "ya29.synthetic-access-token-0123456789", "expiry": "2099-01-01T00:00:00Z"}}
+)
 FULL_CAPS = [
     "model_subscriptions_v1",
     "model_sign_out_v1",
@@ -51,6 +55,7 @@ FULL_CAPS = [
     "attempt_credentials_v1",
     "inbox_rewrites_v1",
 ]
+V2_CAPS = [*FULL_CAPS, "inbox_rewrites_v2", "antigravity_acp_v1", "model_exit_codex_v1"]
 
 
 class ClarityDecide(FakeDecide):
@@ -98,26 +103,41 @@ def _connect_typesafe(api, monkeypatch):
     monkeypatch.setattr(api.app.state.store.settings, "typesafe_api_key", SYNTHETIC_TYPESAFE_KEY)
 
 
-def _online_personal_runner(api, *, operator: str, label: str = "Laptop", caps=FULL_CAPS):
+def _online_personal_runner(
+    api,
+    *,
+    operator: str,
+    label: str = "Laptop",
+    caps=FULL_CAPS,
+    runtimes=None,
+    harnesses=None,
+):
     m = runner(api, operator=operator, label=label)
+    readiness = {
+        "schema_version": 1,
+        "runtimes": runtimes if runtimes is not None else {"claude": {"installed": True, "authenticated": "missing"}},
+        "bots": {},
+    }
+    if harnesses is not None:
+        readiness["harnesses"] = harnesses
     post(
         api,
         "runners/heartbeat",
-        {
-            "version": "test",
-            "platform": "linux",
-            "capabilities": list(caps),
-            "readiness": {
-                "schema_version": 1,
-                "runtimes": {
-                    "claude": {"installed": True, "authenticated": "missing"},
-                },
-                "bots": {},
-            },
-        },
+        {"version": "test", "platform": "linux", "capabilities": list(caps), "readiness": readiness},
         token=m["token"],
     )
     return m
+
+
+def _connect_antigravity_plan(api, runner_info, *, token: str):
+    login = post(api, "model-subscriptions/connect", {"kind": "antigravity_login"}, token=token)
+    done = post(api, f"runner-logins/{login['id']}/subscription", {"value": AGY_VALUE}, runner_info["token"])
+    assert done["state"] == "done"
+    with api.app.state.store.read() as c:
+        row = c.execute(
+            "SELECT id FROM model_subscriptions WHERE kind='antigravity_login' ORDER BY rowid DESC LIMIT 1"
+        ).fetchone()
+    return str(row["id"])
 
 
 def _add_personal_claude_plan(api, *, token: str, email: str, n: int = 1, name: str = "Claude plan"):
@@ -179,11 +199,11 @@ def test_pool_first_choices_server_env_separation_and_legacy_default_preserved(a
     # Add Ben's personal Claude subscription (even with no runner online yet, has_plan is True).
     _add_personal_claude_plan(api, token="ben-test", email="ben@acme.example", n=1)
     ben_plan_only = get(api, "inbox/rules", token="ben-test")
-    assert ben_plan_only["rewrite_pools"] == [{"id": IP.PLAN_POOL, "name": "Your Claude subscription"}]
+    assert ben_plan_only["rewrite_pools"] == [{"id": IP.PLAN_POOL, "name": "Ben's pool"}]
     assert ben_plan_only["rewrite_models"][0]["id"] == "claude-haiku-5-5"
-    assert all(m["pools"] == [IP.PLAN_POOL] for m in ben_plan_only["rewrite_models"])
+    assert all(m["pools"] == [IP.PLAN_POOL] and m.get("runtime") == "claude" for m in ben_plan_only["rewrite_models"])
 
-    # Ana does not see Ben's personal Claude subscription and cannot select it.
+    # Ana does not see Ben's personal subscription pool and cannot select it.
     ana_empty = get(api, "inbox/rules", token="ana-test")
     assert ana_empty["rewrite_pools"] == []
     put(
@@ -210,7 +230,7 @@ def test_pool_first_choices_server_env_separation_and_legacy_default_preserved(a
 
     ben_all = get(api, "inbox/rules", token="ben-test")
     assert ben_all["rewrite_pools"] == [
-        {"id": IP.PLAN_POOL, "name": "Your Claude subscription"},
+        {"id": IP.PLAN_POOL, "name": "Ben's pool"},
         {"id": RW.DEFAULT_POOL, "name": "Tico AI Gateway"},
         {"id": BEN, "name": "Your API keys"},
         {"id": RW.COMPANY_POOL, "name": "Company API keys"},
@@ -218,8 +238,11 @@ def test_pool_first_choices_server_env_separation_and_legacy_default_preserved(a
     ]
     by_id = {m["id"]: m for m in ben_all["rewrite_models"]}
     assert by_id["tico-low-1.0"]["pools"] == [RW.DEFAULT_POOL]
+    assert "runtime" not in by_id["tico-low-1.0"]
     assert by_id["claude-haiku-5-5"]["pools"] == [IP.PLAN_POOL, BEN, RW.ENV_POOL]
+    assert by_id["claude-haiku-5-5"]["runtime"] == "claude"
     assert RW.DEFAULT_POOL not in by_id["claude-haiku-5-5"]["pools"]
+    assert "runtime" not in by_id["gpt-6-luna"]
 
     ana_all = get(api, "inbox/rules", token="ana-test")
     assert ana_all["rewrite_pools"] == [
@@ -227,12 +250,14 @@ def test_pool_first_choices_server_env_separation_and_legacy_default_preserved(a
         {"id": RW.COMPANY_POOL, "name": "Company API keys"},
         {"id": RW.ENV_POOL, "name": "Server API keys"},
     ]
+    assert all("runtime" not in m for m in ana_all["rewrite_models"])
     # Non-admin Cara sees Gateway and Server API keys only (no Ben plan, no Ben personal keys, no company keys).
     cara_all = get(api, "inbox/rules", token="cara-test")
     assert cara_all["rewrite_pools"] == [
         {"id": RW.DEFAULT_POOL, "name": "Tico AI Gateway"},
         {"id": RW.ENV_POOL, "name": "Server API keys"},
     ]
+    assert all("runtime" not in m for m in cara_all["rewrite_models"])
 
     # Validation enforces pool-specific model compatibility.
     put(
@@ -1366,3 +1391,160 @@ def test_cleanup_release_failure_does_not_strand_flights_and_parse_recursion_err
     nested = "[" * 2000 + "]" * 2000
     assert len(nested.encode("utf-8")) <= JOBS.MAX_RESULT_BYTES
     assert JOBS.parse_result_text(nested) is None
+
+
+def test_multiruntime_codex_antigravity_and_v1_runner_dispatch_no_substitution(api, env, monkeypatch):
+    """End-to-end queued dispatch across Claude (v1), Codex (v2), and Antigravity (v2-only notification route),
+    verifying single named personal pool, runtime tags, exact native leases, and zero cross-runtime substitution."""
+    setup_vault(api)
+    _connect_typesafe(api, monkeypatch)
+    for env_var in J.LLM_KEYS.values():
+        monkeypatch.delenv(env_var, raising=False)
+    monkeypatch.setattr(RW, "writer_for_choice", lambda *a, **k: pytest.fail("HTTP writer called for personal pool"))
+    store = api.app.state.store
+
+    # 1. Mixed runners for Ben:
+    # - v1_box: personal, has inbox_rewrites_v1 (no v2), Claude + Codex installed -> Claude only.
+    # - v2_codex: cloud, has inbox_rewrites_v2 + Codex installed -> Codex only.
+    # - v2_agy: Antigravity-only box (no claude_login_v1, no model_exit_codex_v1) -> proves notification route works.
+    v1_box = _online_personal_runner(
+        api,
+        operator="ben",
+        label="Ben V1",
+        caps=FULL_CAPS,
+        runtimes={
+            "claude": {"installed": True, "authenticated": "missing"},
+            "codex": {"installed": True, "authenticated": "missing"},
+        },
+    )
+    v2_codex = _online_personal_runner(
+        api,
+        operator="ben",
+        label="Ben V2 Codex",
+        caps=V2_CAPS,
+        runtimes={"codex": {"installed": True, "authenticated": "missing"}},
+        harnesses={"codex": {"installed": True, "version": "0.170.0"}},
+    )
+    v2_agy = _online_personal_runner(
+        api,
+        operator="ben",
+        label="Ben V2 Agy",
+        caps=[
+            "model_subscriptions_v1",
+            "attempt_credentials_v1",
+            "antigravity_acp_v1",
+            "inbox_rewrites_v1",
+            "inbox_rewrites_v2",
+        ],
+        runtimes={"antigravity": {"installed": True, "authenticated": "missing"}},
+        harnesses={"antigravity": {"installed": True, "version": "1.5.15"}},
+    )
+
+    # 2. Connect all three personal plan runtimes under Ben's single named pool (`claude-plan`).
+    _add_personal_claude_plan(api, token="ben-test", email="ben@acme.example", n=101, name="Ben Claude")
+    codex_sub = post(
+        api,
+        "model-subscriptions",
+        {
+            "name": "Ben Codex",
+            "kind": "codex_login",
+            "secret": codex_file(account="acct-ben", refresh="r-ben", email="ben@acme.example"),
+        },
+        token="ben-test",
+    )
+    agy_id = _connect_antigravity_plan(api, v2_agy, token="ben-test")
+
+    rules = get(api, "inbox/rules", token="ben-test")
+    assert rules["rewrite_pools"] == [{"id": IP.PLAN_POOL, "name": "Ben's pool"}]
+    assert rules["rewrite_models"][0]["id"] == "claude-haiku-5-5"
+    by_id = {m["id"]: m for m in rules["rewrite_models"]}
+    assert by_id["claude-haiku-5-5"]["runtime"] == "claude"
+    assert by_id["gpt-6-luna"]["runtime"] == "codex"
+    assert by_id["gemini-4-neon"]["runtime"] == "antigravity"
+    assert all(m["pools"] == [IP.PLAN_POOL] for m in rules["rewrite_models"])
+
+    def _run_roundtrip(model: str, title: str, expected_box, denied_boxes, ask: str):
+        put(api, "inbox/rules", {"rewrite": {"enabled": True, "pool": IP.PLAN_POOL, "model": model}}, token="ben-test")
+        C.CACHE.clear()
+        env.clarity_map.clear()
+        with store.transaction() as c:
+            c.execute("DELETE FROM inbox_answers WHERE person_id=?", (BEN,))
+        say(api, members_thread(api, members=(ANA, BEN), title=title), "@ben can we ship this?", actor=ANA)
+        env.clarity_map[title] = ("buried", 0.9)
+        before_wake = _wake_count(api, expected_box["runner_id"])
+        denied_before = {b["runner_id"]: _wake_count(api, b["runner_id"]) for b in denied_boxes}
+
+        get(api, "inbox", token="ben-test")
+        assert C.idle(10) and RW.idle(10)
+
+        assert _wake_count(api, expected_box["runner_id"]) == before_wake + 1
+        assert _poll(api, expected_box).get("inbox_rewrites") is True
+        for box in denied_boxes:
+            assert _wake_count(api, box["runner_id"]) == denied_before[box["runner_id"]]
+            assert "inbox_rewrites" not in _poll(api, box)
+            assert _claim(api, box) == {}
+
+        claimed = _claim(api, expected_box)
+        assert "job" in claimed
+        job = claimed["job"]
+        assert job["model"] == model
+        assert json.loads(job["source"])["title"] == title
+        assert _complete(api, expected_box, job["id"], json.dumps({"ask": ask})) == {}
+        after = get(api, "inbox", token="ben-test")
+        card = next(it for it in after["items"] if it["title"] == title)
+        assert card.get("rewrite") == {"ask": ask}
+        return job
+
+    # 3. Claude dispatches to v1 runner (backwards compatible); v2 Codex/Agy boxes without Claude never receive it.
+    claude_job = _run_roundtrip("claude-haiku-5-5", "V1 Claude Ask", v1_box, [v2_codex, v2_agy], "Ship Claude?")
+    assert claude_job["subscription"]["runtime"] == "claude"
+    assert claude_job["subscription"]["kind"] == "claude_login"
+
+    # 4. Codex dispatches ONLY to v2_codex (v1_box with codex installed is strictly excluded!).
+    codex_job = _run_roundtrip("gpt-6-luna", "V2 Codex Ask", v2_codex, [v1_box, v2_agy], "Ship Codex?")
+    assert codex_job["subscription"]["id"] == codex_sub["id"]
+    assert codex_job["subscription"]["runtime"] == "codex"
+    assert codex_job["subscription"]["kind"] == "codex_login"
+    assert codex_job["subscription"]["file"] == "auth.json"
+    codex_val = json.loads(codex_job["subscription"]["value"])
+    assert codex_val == {
+        "tokens": {"access_token": "a-r-ben", "account_id": "acct-ben"},
+        "auth_mode": "chatgptAuthTokens",
+    }
+
+    # 5. Antigravity dispatches to Antigravity-only v2_agy (even with zero Claude/Codex poll capabilities).
+    agy_job = _run_roundtrip("gemini-4-neon", "V2 Agy Ask", v2_agy, [v1_box, v2_codex], "Ship Agy?")
+    assert agy_job["subscription"]["id"] == agy_id
+    assert agy_job["subscription"]["runtime"] == "antigravity"
+    assert agy_job["subscription"]["kind"] == "antigravity_login"
+    assert agy_job["subscription"]["file"] == "antigravity-cli/antigravity-oauth-token"
+    assert json.loads(agy_job["subscription"]["value"]) == json.loads(AGY_VALUE)
+
+    # 6. Disconnecting Codex while Claude + Antigravity stay connected: no substitution, Codex refused, others stand.
+    put(
+        api,
+        "inbox/rules",
+        {"rewrite": {"enabled": True, "pool": IP.PLAN_POOL, "model": "gpt-6-luna"}},
+        token="ben-test",
+    )
+    with store.transaction() as c:
+        c.execute("UPDATE model_subscriptions SET status='needs_reconnect' WHERE id=?", (codex_sub["id"],))
+    rules_after = get(api, "inbox/rules", token="ben-test")
+    assert rules_after["rewrite_pools"] == [{"id": IP.PLAN_POOL, "name": "Ben's pool"}]
+    assert "gpt-6-luna" not in {m["id"] for m in rules_after["rewrite_models"]}
+    assert {"claude-haiku-5-5", "gemini-4-neon"} <= {m["id"] for m in rules_after["rewrite_models"]}
+    put(
+        api,
+        "inbox/rules",
+        {"rewrite": {"enabled": True, "pool": IP.PLAN_POOL, "model": "gpt-6-luna"}},
+        token="ben-test",
+        expected=422,
+    )
+    say(api, members_thread(api, members=(ANA, BEN), title="Disconnected Codex Ask"), "@ben review?", actor=ANA)
+    env.clarity_map["Disconnected Codex Ask"] = ("buried", 0.9)
+    get(api, "inbox", token="ben-test")
+    assert C.idle(10) and RW.idle(10)
+    assert JOBS.pending_for(store, BEN) == 0
+    for box in (v1_box, v2_codex, v2_agy):
+        assert "inbox_rewrites" not in _poll(api, box)
+        assert _claim(api, box) == {}

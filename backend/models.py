@@ -902,6 +902,7 @@ class Heartbeat(Contract):
             "antigravity_plan_v1",  # Antigravity plans on a runner that ran agy headless (0.6.250 to 0.6.253)
             "antigravity_acp_v1",  # Antigravity plans: Connect, install and turns over ACP (backend/model_subscriptions.py)
             "inbox_rewrites_v1",  # inbox ask rewrites on a person's Claude plan (backend/inbox_plans.py)
+            "inbox_rewrites_v2",  # inbox ask rewrites on a person's Codex or Antigravity plan (backend/inbox_plans.py)
         ]
     ] = Field(default_factory=list, max_length=40)
     # The bool map remains accepted during runner rollout. The server normalizes both
