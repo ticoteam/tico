@@ -124,6 +124,11 @@
 /* ---------- Week and Day: one scroller, the day heads and the hours stay in reach ---------- */
 .cv{--gut:62px;flex:1;min-height:0;overflow:auto;scrollbar-width:none;position:relative}
 .cv-heads,.cv-grid{display:grid;grid-template-columns:var(--gut) repeat(var(--days),minmax(0,1fr));min-width:var(--wide,0);padding-right:var(--s-4)}
+/* Fit three complete days on a phone, even at the far end of the week. */
+@container page (width <= 480px){
+  .cv.is-week{--wide:calc(var(--gut) + (100% - var(--gut)) * var(--days) / 3)}
+  .cv.is-week :is(.cv-heads,.cv-grid){padding-right:0}
+}
 .cv.is-day:not(.is-split){--wide:0}
 .cv.is-split{--wide:calc(var(--gut) + var(--days) * 118px)}
 .cv-heads{position:sticky;top:0;z-index:var(--z-pop);background:var(--sheet)}

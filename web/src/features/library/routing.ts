@@ -22,6 +22,7 @@ import {
   skillsQuery,
   skillUsageQuery,
   sourcesQuery,
+  toolGuidesQuery,
   toolsQuery,
   typesQuery,
 } from './queries';
@@ -102,6 +103,7 @@ export const loadSkills = (qc: QueryClient, s: Pick<SkillsSearch, 'skill' | 'pro
 // An open API tool's page starts with the list, unless the list shows it by name alone (`requestable`): that page is
 // not the reader's, and reading it would only answer 404.
 export const loadTools = (qc: QueryClient, s: Pick<ToolsSearch, 'tool'>) => {
+  void qc.prefetchQuery(toolGuidesQuery);
   const tool = s.tool?.startsWith('api:') ? s.tool : undefined;
   const cached = tool && qc.getQueryData(toolsQuery.queryKey)?.rows.find((r) => r.id === tool);
   if (tool && !cached) {

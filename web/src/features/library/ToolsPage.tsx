@@ -173,7 +173,8 @@ export function ToolsPage({ search }: { search: ToolsSearch }) {
   const same = (x: string) => known?.[x]?.id ?? x;
   const who = search.who;
   const all = tools.rows;
-  const guides = useQuery(toolGuidesQuery).data ?? [];
+  // Guides add rows in sort order. Avoid moving links under the pointer on the first load.
+  const { data: guides = [], isPending: loadingGuides } = useQuery(toolGuidesQuery);
   const summaryOf = new Map(guides.map((g) => [g.slug, g.summary]));
   const rows = narrow(all, search).filter(
     (r) =>
@@ -316,7 +317,7 @@ export function ToolsPage({ search }: { search: ToolsSearch }) {
           </PageMore>
         }
         open={!!open}
-        state={!all.length && !loose.length && !guides.length && !requests.length ? 'empty' : 'ready'}
+        state={loadingGuides ? 'loading' : !all.length && !loose.length && !guides.length && !requests.length ? 'empty' : 'ready'}
         empty={{
           title: 'No tools yet',
           action: (

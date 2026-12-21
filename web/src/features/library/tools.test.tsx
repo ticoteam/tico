@@ -324,7 +324,7 @@ describe('a stored key', () => {
     at('/library/tools?tool=key%3Ac1', <ToolsPage search={{ tool: 'key:c1' }} />);
     const key = await page('Sample token');
     expect(within(key).getByText('SAMPLE_TOKEN')).toBeTruthy();
-    expect(screen.getByRole('link', { name: /Sample token/ }).getAttribute('href')).toBe('/library/tools?tool=key%3Ac1');
+    expect((await screen.findByRole('link', { name: /Sample token/ })).getAttribute('href')).toBe('/library/tools?tool=key%3Ac1');
     await pick('More', 'Rotate', key);
     const dialog = await screen.findByRole('dialog', { name: 'Rotate Sample token' });
     fireEvent.change(within(dialog).getByLabelText('New value'), { target: { value: FAKE } });

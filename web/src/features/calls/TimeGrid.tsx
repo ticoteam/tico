@@ -1,5 +1,5 @@
 import { Link } from '@tanstack/react-router';
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent } from 'react';
+import { useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent } from 'react';
 import { Icon } from '@/kit/Icon';
 import { clock, dayKey, dl, DOW, hourWord, isLive, isPast, joinOf, LEAST, markOf, minutes, offShift, onDay, onShift, place, tip, type At, type Block, type CalView, type Placed, type Rest } from './model';
 import { joinNow, LiveMark } from './parts';
@@ -82,11 +82,15 @@ export function TimeGrid({
   useLayoutEffect(() => {
     if (box.current) box.current.scrollTop = (goal.m / 60) * HOUR;
   }, [goal, view]);
-  // A week wider than the window opens with today in it.
-  useEffect(() => {
+  // Keep today visible without leaving part of the first day behind the sticky hours.
+  useLayoutEffect(() => {
     const el = box.current;
-    if (!el || todayAt < 1 || el.scrollWidth <= el.clientWidth) return;
-    el.scrollLeft = Math.max(0, ((el.scrollWidth - 78) / days.length) * todayAt - 60);
+    if (!el || view === 'day' || todayAt < 0 || el.scrollWidth <= el.clientWidth) return;
+    const day = el.querySelector('.cv-dh')?.getBoundingClientRect().width;
+    const gutter = el.querySelector('.cv-corner')?.getBoundingClientRect().width;
+    if (!day || !gutter) return;
+    const visible = Math.max(1, Math.floor((el.clientWidth - gutter + 0.5) / day));
+    el.scrollLeft = Math.max(0, todayAt + 1 - visible) * day;
   }, [todayAt, days.length, view]);
 
   return (
