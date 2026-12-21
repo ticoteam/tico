@@ -20,12 +20,15 @@ use std::time::Duration;
 
 use base64::Engine;
 use regex::Regex;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::AsyncWriteExt;
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::{Semaphore, SemaphorePermit};
+
+use crate::gateway_relay::{read_head, read_some, reserve, write, Head};
 
 /// The server's tool proxy path (backend/tool_proxy.py PREFIX): the only calls the relay passes on.
 pub const PREFIX: &str = "/api/v2/tool-proxy/";
-const MAX_HEAD: usize = 64 * 1024;
+use crate::gateway_relay::MAX_HEAD;
 /// The tool proxy's own body limit (backend/tool_proxy.py MAX_BODY).
 const MAX_BODY: usize = 25 * 1024 * 1024;
 /// Request headers never passed on: what belongs to the turn's connection to the relay alone.
@@ -234,6 +237,7 @@ fn start() -> Result<Arc<Relay>, String> {
         .build()
         .map_err(|e| e.to_string())?;
     let serving = relay.clone();
+    let room = Arc::new(Semaphore::new(crate::gateway_relay::CALLS));
     std::thread::Builder::new()
         .name("tico-tool-relay".into())
         .spawn(move || {
@@ -244,9 +248,14 @@ fn start() -> Result<Arc<Relay>, String> {
                 loop {
                     match listener.accept().await {
                         Ok((socket, _)) => {
+                            // Past CALLS open calls, the connection is closed unanswered.
+                            let Ok(permit) = room.clone().try_acquire_owned() else {
+                                continue;
+                            };
                             let (relay, client) = (serving.clone(), client.clone());
                             tokio::spawn(async move {
                                 let _ = serve(socket, &relay, &client).await;
+                                drop(permit);
                             });
                         }
                         Err(_) => tokio::time::sleep(Duration::from_millis(50)).await,
@@ -269,8 +278,8 @@ async fn answer(socket: &mut TcpStream, status: u16, message: &str) -> std::io::
         "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         body.len()
     );
-    socket.write_all(head.as_bytes()).await?;
-    socket.write_all(body.as_bytes()).await?;
+    write(socket, head.as_bytes()).await?;
+    write(socket, body.as_bytes()).await?;
     socket.shutdown().await
 }
 
@@ -306,18 +315,43 @@ fn basic(value: &str) -> Option<String> {
 
 /// More bytes from `socket` onto `buf`: false at its end.
 async fn fill(socket: &mut TcpStream, buf: &mut Vec<u8>) -> std::io::Result<bool> {
-    let mut chunk = [0u8; 8192];
-    let n = socket.read(&mut chunk).await?;
-    buf.extend_from_slice(&chunk[..n]);
-    Ok(n > 0)
+    Ok(read_some(socket, buf).await? > 0)
 }
 
-/// The request body after its head (`rest`): by Content-Length, or chunked. Err with the status to answer.
+const BUSY: (u16, &str) = (503, "This computer is relaying too much at once");
+
+/// Room for `bytes` more of a body, added to what `room` holds already.
+async fn grow(
+    room: &mut Option<SemaphorePermit<'static>>,
+    bytes: usize,
+) -> Result<(), (u16, &'static str)> {
+    let more = reserve(bytes).await.ok_or(BUSY)?;
+    match room {
+        Some(held) => held.merge(more),
+        None => *room = Some(more),
+    }
+    Ok(())
+}
+
+/// The request body after its head (`rest`): by Content-Length, or chunked, with the room it holds in the relays'
+/// shared body budget. Err with the status to answer.
 async fn body(
+    socket: &mut TcpStream,
+    rest: Vec<u8>,
+    chunked: bool,
+    length: Option<&str>,
+) -> Result<(Vec<u8>, Option<SemaphorePermit<'static>>), (u16, &'static str)> {
+    let mut room = None;
+    let body = read_body(socket, rest, chunked, length, &mut room).await?;
+    Ok((body, room))
+}
+
+async fn read_body(
     socket: &mut TcpStream,
     mut rest: Vec<u8>,
     chunked: bool,
     length: Option<&str>,
+    room: &mut Option<SemaphorePermit<'static>>,
 ) -> Result<Vec<u8>, (u16, &'static str)> {
     let short = (400, "The request ended early");
     if !chunked {
@@ -330,6 +364,7 @@ async fn body(
         if length > MAX_BODY {
             return Err((413, "Request too large"));
         }
+        grow(room, length).await?;
         while rest.len() < length {
             if !fill(socket, &mut rest).await.map_err(|_| short)? {
                 return Err(short);
@@ -366,6 +401,7 @@ async fn body(
         if size > MAX_BODY.saturating_sub(out.len()) {
             return Err((413, "Request too large"));
         }
+        grow(room, size).await?;
         while rest.len() < size + 2 {
             if !fill(socket, &mut rest).await.map_err(|_| short)? {
                 return Err(short);
@@ -418,16 +454,10 @@ async fn serve(
     client: &reqwest::Client,
 ) -> std::io::Result<()> {
     let mut buf: Vec<u8> = Vec::with_capacity(8192);
-    let end = loop {
-        if let Some(i) = crate::gateway_relay::find(&buf, b"\r\n\r\n") {
-            break i;
-        }
-        if buf.len() > MAX_HEAD {
-            return answer(&mut socket, 431, "Request head too large").await;
-        }
-        if !fill(&mut socket, &mut buf).await? {
-            return Ok(());
-        }
+    let end = match read_head(&mut socket, &mut buf).await? {
+        Head::Ends(i) => i,
+        Head::Closed => return Ok(()),
+        Head::TooLarge => return answer(&mut socket, 431, "Request head too large").await,
     };
     let head = String::from_utf8_lossy(&buf[..end]).to_string();
     let mut lines = head.split("\r\n");
@@ -477,13 +507,14 @@ async fn serve(
         return answer(&mut socket, 405, "Unknown method").await;
     };
     if header("expect").is_some_and(|e| e.eq_ignore_ascii_case("100-continue")) {
-        socket.write_all(b"HTTP/1.1 100 Continue\r\n\r\n").await?;
+        write(&mut socket, b"HTTP/1.1 100 Continue\r\n\r\n").await?;
     }
     let chunked =
         header("transfer-encoding").is_some_and(|t| t.to_ascii_lowercase().contains("chunked"));
     let rest = buf[end + 4..].to_vec();
-    let body = match body(&mut socket, rest, chunked, header("content-length")).await {
-        Ok(body) => body,
+    drop(buf);
+    let (body, room) = match body(&mut socket, rest, chunked, header("content-length")).await {
+        Ok(read) => read,
         Err((status, why)) => return answer(&mut socket, status, why).await,
     };
     let mut request = client.request(method.clone(), url).body(body);
@@ -492,7 +523,10 @@ async fn serve(
             request = request.header(k.as_str(), swapped(k, v, &stand_in, &token));
         }
     }
-    let mut response = match request.send().await {
+    let sent = request.send().await;
+    // The body is sent: the room it held is free while the answer streams.
+    drop(room);
+    let mut response = match sent {
         Ok(r) => r,
         Err(_) => return answer(&mut socket, 502, "Tico's tool proxy did not answer").await,
     };
@@ -510,10 +544,10 @@ async fn serve(
         }
     }
     out.push_str("Connection: close\r\n\r\n");
-    socket.write_all(out.as_bytes()).await?;
+    write(&mut socket, out.as_bytes()).await?;
     if method != reqwest::Method::HEAD {
         while let Ok(Some(bytes)) = response.chunk().await {
-            socket.write_all(&bytes).await?;
+            write(&mut socket, &bytes).await?;
             socket.flush().await?;
         }
     }
@@ -523,6 +557,7 @@ async fn serve(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use tokio::io::AsyncReadExt;
 
     /// A proxy token bound to `attempt`, as the server mints one (the mac is not checked here).
     pub(crate) fn attempt_token_for(attempt: &str) -> String {
