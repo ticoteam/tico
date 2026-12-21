@@ -154,6 +154,10 @@ class Mail(Protocol):
         """The mailbox ids every intake reader of `who` may read."""
         ...
 
+    def may_show_setup(self, c: Any, auth: Any, who: Any, setup_id: str) -> bool:
+        """Whether `who` may put a mail setup's Confirm card in a message (`refs.shows`, backend/connect_cards.py)."""
+        ...
+
     def action_refusal(
         self, c: Any, owner: Any, mailbox: str, action: str, args: Any = None, *, queued: bool = False
     ) -> str | None:

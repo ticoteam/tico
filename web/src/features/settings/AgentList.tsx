@@ -23,6 +23,7 @@ import { toast } from '@/kit/Toast';
 import { ValueButton } from '@/kit/ValueButton';
 import { Section } from '@/pagekinds';
 import { ComputerPanel, computerState } from './ComputerPanel';
+import { CurrentSetup } from './MailSetup';
 import { Foot, Line, SwitchLine, Verb, Word, act, agentsWord, useAgentFaces, useFaces, usd, type Face } from './parts';
 import {
   SAFE_RETRY,
@@ -428,6 +429,7 @@ function AgentOpen({ slug, name, listed }: { slug: string; name: string; listed?
           </Line>
         )}
       </Facts>
+      {row && <CurrentSetup bot={bot} />}
       <Foot open>
         <To href={`/team/${encodeURIComponent(slug)}?tab=settings`} className="verb">
           Open page

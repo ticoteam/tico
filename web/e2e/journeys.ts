@@ -1366,3 +1366,63 @@ test('short phone: a full tray of 25 pictures scrolls inside, Send stays on scre
   await page.screenshot({ path: test.info().outputPath('tray-full-390x667.png') });
   clean(page);
 });
+
+test('mail setup: Agent Ops prepares one for Dana, she confirms it on its card, then sees it on the bot and the inbox and revokes it', async ({ browser, hub }) => {
+  const setupOf = async (id: string) => (await sql<{ state: string }>(hub, `SELECT state FROM mail_setups WHERE id='${id}'`))[0]?.state;
+  const access = async () =>
+    (await sql<{ level: string }>(hub, `SELECT a.level FROM mailbox_accesses a JOIN mailboxes m ON m.id=a.mailbox_id WHERE m.address='dana@acme.example' AND a.grantee_type='bot' AND a.grantee_id='builder-claude'`))[0]?.level ?? 'none';
+  const r = await fetch(`${hub.url}/_e2e/mail-setup`, { method: 'POST', headers: { Authorization: `Bearer ${hub.tokens.dana}` } });
+  expect(r.ok, await r.clone().text()).toBe(true);
+  const { setup } = (await r.json()) as { setup: string };
+  // Preparing changed nothing: Builder Claude has no access to Dana's inbox yet.
+  expect(await access()).toBe('none');
+
+  // The card in Dana's chat with Agent Ops: each setting before → after, what it keeps, the end date.
+  const page = await open(browser, hub, '/team/botops');
+  const card = target(page, `mail-setup:${setup}`);
+  await expect(card.getByRole('button', { name: 'Confirm setup' })).toBeVisible();
+  await expect(card).toContainText('Mailbox access');
+  await expect(card).toContainText('None → Read and write');
+  await expect(card).toContainText('Ends 31 Jan 2027');
+  await card.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: test.info().outputPath('mail-setup-card-1440.png') });
+  await card.getByRole('button', { name: 'Confirm setup' }).click();
+  await expect(card).toContainText('Set up: it applies now.');
+  expect(await setupOf(setup)).toBe('active');
+  expect(await access()).toBe('read_write');
+  await page.screenshot({ path: test.info().outputPath('mail-setup-confirmed-1440.png') });
+
+  // Current setup on the inbox's page.
+  await page.goto(`${hub.url}/library/tools`);
+  await page.locator('[data-target^="tool:mailbox"]').filter({ hasText: 'dana@acme.example' }).first().click();
+  const onInbox = target(page, `mail-setup:${setup}`);
+  await expect(onInbox).toContainText("builder-claude's setup");
+  await onInbox.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: test.info().outputPath('mail-setup-inbox-1440.png') });
+
+  // And on Settings > Agents > Builder Claude, with its History; Revoke puts back what was there.
+  await page.goto(`${hub.url}/settings/agents?open=builder-claude`);
+  const line = target(page, `mail-setup:${setup}`);
+  await expect(line).toContainText('Confirmed by Dana');
+  await line.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: test.info().outputPath('mail-setup-bot-1440.png') });
+  await line.getByRole('button', { name: 'History' }).click();
+  const history = page.getByRole('dialog', { name: 'History' });
+  await expect(history).toContainText('Applied');
+  await page.screenshot({ path: test.info().outputPath('mail-setup-history-1440.png') });
+  await page.keyboard.press('Escape');
+  await expect(history).toHaveCount(0);
+  await line.getByRole('button', { name: 'Revoke' }).click();
+  const revoke = page.getByRole('dialog', { name: /^Revoke/ });
+  await revoke.getByRole('button', { name: 'Revoke' }).click();
+  await expect(revoke.getByRole('status')).toContainText('Put back: Mailbox access');
+  // The setup leaves Current setup; what Revoke did stays readable until Done.
+  await expect(line).toHaveCount(0);
+  await expect(revoke.getByRole('status')).toContainText('Put back: Mailbox access');
+  await page.screenshot({ path: test.info().outputPath('mail-setup-revoked-1440.png') });
+  expect(await setupOf(setup)).toBe('revoked');
+  expect(await access()).toBe('none');
+  await revoke.getByRole('button', { name: 'Done' }).click();
+  await expect(revoke).toHaveCount(0);
+  clean(page);
+});

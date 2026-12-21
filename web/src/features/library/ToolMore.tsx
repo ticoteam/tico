@@ -1,5 +1,5 @@
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
-import { useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import { refusal, run } from '@/actions';
 import type { Group, ToolIndexRow } from '@/api/schema';
 import { useDirectory } from '@/data';
@@ -307,6 +307,10 @@ const SEND_STATE: Record<string, string> = {
   canceled: 'Canceled',
 };
 
+// Settings' "Current setup" for each agent on this mailbox, loaded when the page shows one: the library never imports
+// the settings feature up front.
+const CurrentSetup = lazy(() => import('@/features/settings/exports').then((m) => ({ default: m.CurrentSetup })));
+
 export function MailboxView({ id, row }: { id: string; row: ToolIndexRow }) {
   const q = useQuery(mailboxQuery(id));
   const d = q.data;
@@ -384,6 +388,13 @@ export function MailboxView({ id, row }: { id: string; row: ToolIndexRow }) {
         <>
           <MayFacts may={d?.may} />
           {sending.facts}
+          {m && agents.length > 0 && (
+            <Suspense fallback={null}>
+              {agents.map((a) => (
+                <CurrentSetup key={a.id} bot={a.id} mailbox={m.address} />
+              ))}
+            </Suspense>
+          )}
         </>
       }
       canActions={sending.actions}

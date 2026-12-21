@@ -11,7 +11,7 @@ operation), an edit as `threads_edit`. Every list is paged and byte-capped by th
 from . import views
 from . import bot_home_merge
 from . import recipients as recipient_gate
-from . import connect_cards, holds
+from . import channel_hooks, connect_cards, holds
 from . import topic_change, usage_limits, bot_to_bot, visuals
 from . import task_privacy as privacy
 from . import models as M
@@ -1828,7 +1828,8 @@ def message_sender(app, auth, may_reference, routed_message, visual_view):
                     raise Problem("reference", "automations_filter is a small object", 422)
             elif kind == "shows":
                 # A Connect card the reader acts on in place (backend/connect_cards.py): only the cards it names.
-                connect_cards.check(values)
+                # A mail setup's card too, for a setup its sender may read (Mail's mail_setup.may_show).
+                connect_cards.check(values, lambda sid: channel_hooks.mail().may_show_setup(c, auth, who, sid))
             elif kind != "turn_id":
                 raise Problem("reference", f"Unsupported reference kind: {kind}", 422)
 

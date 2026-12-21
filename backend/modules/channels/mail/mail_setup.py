@@ -844,6 +844,18 @@ def audit_page(c, auth, who, mailbox, before="", limit=audit_log.LIMIT):
     return {"rows": rows, "next": last and last["created_at"] + "|" + last["id"]}
 
 
+def may_show(c, auth, who, sid):
+    """Whether `who` may put this setup's Confirm card in a message (refs.shows, backend/connect_cards.py): the setup
+    exists and they read it in full (a person who may confirm or revoke it), or they are a bot that reads it (Agent Ops
+    in its turn for that person). A person who only reads the bot does not hand a setup to someone else. Each reader's
+    card then reads it with their own rights."""
+    try:
+        _, full = readable(c, auth, who, _row(c, sid))
+    except Problem:
+        return False
+    return full or who.role == "bot"
+
+
 # ----------------------------------------------------------------------------------------------------- routes
 router = api_routing.router()
 

@@ -7466,6 +7466,26 @@
       }
     },
     {
+      "id": "settings.revokeMailSetup",
+      "title": "Revoke a bot's mail setup",
+      "kind": "change",
+      "input": {
+        "type": "object",
+        "properties": {
+          "setup": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200,
+            "description": "a mail setup id"
+          }
+        },
+        "required": [
+          "setup"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
       "id": "settings.setDetector",
       "title": "Turn a screening detector on or off",
       "kind": "change",
