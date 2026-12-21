@@ -1,4 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
+import { useNavigate } from '@tanstack/react-router';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useAction, run, refusal } from '@/actions';
 import { directoryQuery, meQuery } from '@/data';
@@ -17,6 +18,7 @@ import { toast } from '@/kit/Toast';
 import { Board } from './Board';
 import { HomeChat, trackHomeKeyboard } from './HomeChat';
 import { labels, type Person, type Objective } from './model';
+import type { FleetSearch } from './routing';
 
 function Sheet({ title, close, children }: { title: string; close: () => void; children: ReactNode }) {
   const ref = useRef<HTMLDialogElement>(null);
@@ -192,7 +194,8 @@ function Detail({
   );
 }
 
-export function FleetPage() {
+export function FleetPage({ search = {} }: { search?: FleetSearch } = {}) {
+  const navigate = useNavigate();
   const directory = useQuery(directoryQuery);
   const read = useQuery(goalsTreeQuery);
   const feed = useQuery(latestUpdatesQuery);
@@ -243,6 +246,19 @@ export function FleetPage() {
   const byId = new Map(people.map((a) => [a.id, a]));
   const selected = conversation && byId.get(conversation.id);
   const chat = (a: Person) => whoHref({ id: a.id, kind: a.human ? 'person' : 'agent', slug: a.slug });
+  const updateSearch = (patch: Partial<FleetSearch>, opts?: { push?: boolean }) => {
+    void navigate({
+      to: '/fleet',
+      search: (prev) => {
+        const next: Record<string, unknown> = { ...prev, ...patch };
+        for (const key of ['by', 'view', 'focus', 'scope', 'status', 'q'] as const) {
+          if (next[key] === undefined) delete next[key];
+        }
+        return next as FleetSearch;
+      },
+      replace: !opts?.push,
+    });
+  };
   return (
     <>
       <Board
@@ -250,6 +266,8 @@ export function FleetPage() {
         viewer={me?.id}
         goals={goals}
         chat={chat}
+        search={search}
+        onSearchChange={updateSearch}
         mobile={phone ? { message, goal: (a) => setAdding({ owner: a.id }), allowed: new Set(allowed.map((a) => a.id)) } : undefined}
         addBot={add.disabled ? undefined : () => void add.run()}
         addGoal={allowed.length || me?.role === 'owner' ? () => setAdding({}) : undefined}

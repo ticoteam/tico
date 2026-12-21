@@ -1113,6 +1113,8 @@ test('Home assigns work to the chosen agent and opens its chat', async ({ browse
   await expect(page.getByRole('dialog', { name: 'Teammate' })).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(fleet).toBeVisible();
+  await expect(fleet.getByRole('button', { name: 'Table', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect(fleet.getByRole('searchbox')).toHaveValue('builder-openai');
   clean(page);
 });
 

@@ -1,6 +1,7 @@
 import { createRouter } from '@tanstack/react-router';
 import { queryClient } from '@/data/query-client';
 import { takeHelperCode } from '@/features/library/routing';
+import { validateFleetSearch } from '@/features/fleet/routing';
 import { validateListeningSearch } from '@/features/routines/routing';
 import { newAddressFor, opensTask } from '@/oldAddress/map';
 import { hearListClicks, openTasksOver } from '@/lib';
@@ -38,12 +39,19 @@ export function appHref(href: string): string {
 const start = startAddress(location.pathname, location.search, location.hash);
 if (start !== null) history.replaceState(history.state, '', start);
 
-/** A page's place in the scroll cache: its path, and on Listening one watch open has its own (`?watch=`), so a watch
-    opened from far down the list starts at its top. */
+/** A page's place in the scroll cache: its path, on Listening each open watch (`?watch=`), and on Home each view or
+    drilled-down branch (`by`, `view`, `focus`, `scope`) so returning from a teammate modal keeps its scroll place. */
 export function scrollKey(l: { pathname: string; search: unknown }): string {
-  if (l.pathname !== '/company/listening') return l.pathname;
-  const { watch } = validateListeningSearch((l.search ?? {}) as Record<string, unknown>);
-  return watch ? `${l.pathname}?watch=${watch}` : l.pathname;
+  if (l.pathname === '/company/listening') {
+    const { watch } = validateListeningSearch((l.search ?? {}) as Record<string, unknown>);
+    return watch ? `${l.pathname}?watch=${watch}` : l.pathname;
+  }
+  if (l.pathname === '/fleet') {
+    const { by, view, focus, scope } = validateFleetSearch((l.search ?? {}) as Record<string, unknown>);
+    const parts = [by && `by=${by}`, view && `view=${view}`, focus && `focus=${focus}`, scope && `scope=${scope}`].filter(Boolean);
+    return parts.length ? `${l.pathname}?${parts.join('&')}` : l.pathname;
+  }
+  return l.pathname;
 }
 
 export const router = createRouter({
@@ -56,7 +64,11 @@ export const router = createRouter({
   /* Places are kept per page, not per history step: opening a panel, a chat or a filter (the search) never moves the
      page, a page opens where it was left (Back included), and a page body never takes over the last page's place. */
   getScrollRestorationKey: scrollKey,
-  scrollToTopSelectors: ['[data-scroll-restoration-id="page-body"]'],
+  scrollToTopSelectors: [
+    '[data-scroll-restoration-id="page-body"]',
+    '[data-scroll-restoration-id="mission-graph"]',
+    '[data-scroll-restoration-id="mission-table"]',
+  ],
   // a page that breaks while drawing shows its fault in its own place; the menu and Tico stay
   defaultErrorComponent: PageFault,
   // a page not in the cache: the old one stays 150 ms, then the page kind's bars, held at least 250 ms so they never flash

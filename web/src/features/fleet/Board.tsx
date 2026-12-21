@@ -2,7 +2,27 @@ import { useMemo, useState, type CSSProperties, type ReactNode } from 'react';
 import { Icon } from '@/kit/Icon';
 import { Link } from '@/kit/Link';
 import { filtered, forest, labels, type Branch, type Health, type Objective, type Person } from './model';
+import type { FleetSearch } from './routing';
 import './fleet.css';
+
+const savedFolds: Record<'org' | 'goals', Set<string>> = { org: new Set(), goals: new Set() };
+
+function readFleetFolds(mode: 'org' | 'goals'): Set<string> {
+  return new Set(savedFolds[mode]);
+}
+
+function writeFleetFolds(mode: 'org' | 'goals', next: Set<string>): void {
+  savedFolds[mode] = new Set(next);
+}
+
+function clearFleetFolds(mode: 'org' | 'goals'): void {
+  savedFolds[mode].clear();
+}
+
+export function resetFleetFolds() {
+  savedFolds.org.clear();
+  savedFolds.goals.clear();
+}
 
 type Controls = {
   people: Person[];
@@ -20,7 +40,8 @@ type Controls = {
   };
   detail: (g: Objective, close: () => void) => ReactNode;
   notice?: ReactNode;
-  initial?: { graph: boolean; goals: boolean };
+  search: FleetSearch;
+  onSearchChange: (patch: Partial<FleetSearch>, opts?: { push?: boolean }) => void;
 };
 
 export function Face({ a }: { a: Person }) {
@@ -73,14 +94,33 @@ function ancestors(node?: Branch): Branch[] {
   return path;
 }
 
-export function Board({ people, viewer, goals, chat, mobile, addBot, addGoal, plan, detail, assign, notice, initial }: Controls) {
-  const [byGoal, setGroup] = useState(initial?.goals ?? false);
-  const [graph, setGraph] = useState(initial?.graph ?? true);
-  const [q, search] = useState('');
-  const [attention, setAttention] = useState(false);
+export function Board({ people, viewer, goals, chat, mobile, addBot, addGoal, plan, detail, assign, notice, search: url, onSearchChange }: Controls) {
+  const byGoal = url.by === 'goals';
+  const graph = url.view !== 'table';
+  const attention = url.status === 'at_risk';
+  const focus = url.focus ?? (url.scope === 'all' ? '' : undefined);
+  const externalQ = url.q ?? '';
+  const [q, setLocalQ] = useState(externalQ);
+  const [seenQ, setSeenQ] = useState(externalQ);
+  const [sentQ, setSentQ] = useState<string[]>([]);
+  if (seenQ !== externalQ) {
+    setSeenQ(externalQ);
+    const at = sentQ.indexOf(externalQ);
+    if (at >= 0) {
+      setSentQ(sentQ.slice(at + 1));
+    } else {
+      if (sentQ.length) setSentQ([]);
+      setLocalQ(externalQ);
+    }
+  }
   const [goal, open] = useState<Objective>();
-  const [focus, zoom] = useState<string>();
-  const [folds, setFolds] = useState<Set<string>>(new Set());
+  const mode: 'org' | 'goals' = byGoal ? 'goals' : 'org';
+  const [folds, setFolds] = useState<Set<string>>(() => readFleetFolds(mode));
+  const [seenMode, setSeenMode] = useState(mode);
+  if (seenMode !== mode) {
+    setSeenMode(mode);
+    setFolds(readFleetFolds(mode));
+  }
   const tree = useMemo(() => forest(people, goals, byGoal), [people, goals, byGoal]);
   const roots = useMemo(() => filtered(tree.roots, q, attention, graph), [tree, q, attention, graph]);
   const filtering = !!q.trim() || attention;
@@ -88,17 +128,53 @@ export function Board({ people, viewer, goals, chat, mobile, addBot, addGoal, pl
   const openBranch = me && me.children.length ? ancestors(me) : [];
   const first = openBranch[0];
   const ordered = !filtering && first ? [first, ...roots.filter((n) => n !== first)] : roots;
+  const company = byGoal ? roots.filter((n) => n.objectives[0]?.owner === 'company') : [];
+  const start = openBranch.at(-1) ?? (company.length === 1 && company[0]?.children.length ? company[0] : roots.length === 1 ? roots[0] : undefined);
+  const root = filtering || focus === '' ? undefined : focus ? tree.nodes.get(focus) : start;
+  const layer = root ? root.children : roots;
+  const path = ancestors(root?.parent);
   const add = byGoal ? addGoal : addBot;
+  function setGraph(next: boolean) {
+    if (next === graph) return;
+    onSearchChange({ view: next ? undefined : 'table' });
+  }
+  function setAttention(next: boolean) {
+    if (next === attention) return;
+    onSearchChange({ status: next ? 'at_risk' : undefined });
+  }
+  function search(next: string) {
+    setLocalQ(next);
+    const normalized = next.trim() ? next.slice(0, 120) : '';
+    if (normalized === externalQ && !sentQ.length) return;
+    if (sentQ.at(-1) === normalized) return;
+    setSentQ((prev) => [...prev, normalized]);
+    onSearchChange({ q: normalized || undefined });
+  }
+  function zoom(next: string | undefined) {
+    const resolved = next && start && next === start.id ? undefined : next;
+    if (resolved === focus) return;
+    onSearchChange(
+      resolved === '' ? { focus: undefined, scope: 'all' } : { focus: resolved, scope: undefined },
+      { push: true },
+    );
+  }
+  function explore(id: string) {
+    setLocalQ('');
+    if (externalQ !== '' || sentQ.length) setSentQ((prev) => [...prev, '']);
+    onSearchChange({ focus: id, scope: undefined, q: undefined, status: undefined }, { push: true });
+  }
   function group(next: boolean) {
     if (next === byGoal) return;
-    setGroup(next);
-    zoom(undefined);
+    const nextMode: 'org' | 'goals' = next ? 'goals' : 'org';
+    clearFleetFolds(nextMode);
     setFolds(new Set());
+    onSearchChange({ by: next ? 'goals' : undefined, focus: undefined, scope: undefined });
   }
   function toggle(id: string) {
     const next = new Set(folds);
     if (next.has(id)) next.delete(id);
     else next.add(id);
+    writeFleetFolds(mode, next);
     setFolds(next);
   }
   function expandedRow(n: Branch, depth: number) {
@@ -269,11 +345,6 @@ export function Board({ people, viewer, goals, chat, mobile, addBot, addGoal, pl
       </div>
     );
   }
-  const company = byGoal ? roots.filter((n) => n.objectives[0]?.owner === 'company') : [];
-  const start = openBranch.at(-1) ?? (company.length === 1 && company[0]?.children.length ? company[0] : roots.length === 1 ? roots[0] : undefined);
-  const root = filtering || focus === '' ? undefined : focus ? tree.nodes.get(focus) : start;
-  const layer = root ? root.children : roots;
-  const path = ancestors(root?.parent);
   function card(n: Branch, main = false) {
     const size = n.children.length;
     return (
@@ -293,11 +364,7 @@ export function Board({ people, viewer, goals, chat, mobile, addBot, addGoal, pl
           <div className="mc-card-bottom">
             <button
               className="mc-more"
-              onClick={() => {
-                zoom(n.id);
-                search('');
-                setAttention(false);
-              }}
+              onClick={() => explore(n.id)}
               disabled={main}
               aria-label={'Explore ' + n.title}
             >
