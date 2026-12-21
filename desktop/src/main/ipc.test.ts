@@ -107,10 +107,10 @@ describe('app:log-tail isolation', () => {
   it('keeps only the caller origin, case-insensitively, and leaves trailing punctuation', () => {
     expect(
       redactLogLines(
-        ['added HTTPS://Acme.example.', 'page of http://localhost:3000 stopped', 'could not load https://acme.example:8443 (error -106)'],
+        ['added HTTPS://Acme.example.', 'page of http://localhost:3000 stopped', 'could not load https://acme.example:8443 (error -106)', 'removed https://foo_bar.example'],
         'https://acme.example',
       ),
-    ).toEqual(['added HTTPS://Acme.example.', 'page of [redacted] stopped', 'could not load [redacted] (error -106)']);
+    ).toEqual(['added HTTPS://Acme.example.', 'page of [redacted] stopped', 'could not load [redacted] (error -106)', 'removed [redacted]']);
   });
 
   it('enforces Find Bar sender and argument validation on find:* IPC channels', () => {

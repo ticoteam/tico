@@ -34,7 +34,7 @@ const MAIN: readonly Kind[] = ['main'];
 export function redactLogLines(lines: readonly string[], ownOrigin: string): string[] {
   const own = ownOrigin.toLowerCase();
   return lines.map((line) =>
-    line.replace(/https?:\/\/[A-Za-z0-9.\-[\]:]+/gi, (match) => {
+    line.replace(/https?:\/\/[\w.\-[\]:@%]+/gi, (match) => {
       const origin = match.replace(/[.:]+$/, '');
       return origin.toLowerCase() === own ? match : '[redacted]' + match.slice(origin.length);
     }),
