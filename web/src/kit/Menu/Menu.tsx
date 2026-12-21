@@ -23,20 +23,21 @@ export type MenuProps = {
 };
 
 /** Whether a menu has anything to show: items left out with `cond && <MenuItem />` (in fragments too) leave nothing. */
-function hasItems(children: ReactNode): boolean {
-  return Children.toArray(children).some((c) => !(isValidElement<{ children?: ReactNode }>(c) && c.type === Fragment) || hasItems(c.props.children));
+function menuRows(children: ReactNode): ReactNode[] {
+  return Children.toArray(children).flatMap((c) => (isValidElement<{ children?: ReactNode }>(c) && c.type === Fragment ? menuRows(c.props.children) : [c]));
 }
 
 // Keep short action menus compact. Lists supplied by a component (such as ActorItems)
 // can grow independently of the trigger, so give those a filter too.
-function needsSearch(children: ReactNode): boolean {
-  const items = Children.toArray(children);
-  return items.length > 6 || items.some((child) => {
-    if (!isValidElement<{ on?: boolean; children?: ReactNode }>(child)) return false;
-    if (child.type === Fragment) return needsSearch(child.props.children);
-    if (child.type === MenuItem) return child.props.on !== undefined;
-    return child.type !== MenuRule && child.type !== MenuSub;
-  });
+function needsSearch(items: ReactNode[]): boolean {
+  return (
+    items.length > 6 ||
+    items.some((child) => {
+      if (!isValidElement<{ on?: boolean }>(child) || typeof child.type === 'string') return false;
+      if (child.type === MenuItem) return child.props.on !== undefined;
+      return child.type !== MenuRule && child.type !== MenuSub;
+    })
+  );
 }
 
 function Searchable({ enabled, children }: { enabled: boolean; children: ReactNode }) {
@@ -60,8 +61,9 @@ function Choices({ children, label }: { children: ReactNode; label: string }) {
     With no items it draws nothing, not even its button. */
 export function Menu({ trigger, children, side = 'bottom', align = 'end', className = '', open, onOpenChange, finalFocus }: MenuProps) {
   const at = usePlacement();
-  if (!hasItems(children)) return null;
-  const searchable = needsSearch(children);
+  const rows = menuRows(children);
+  if (!rows.length) return null;
+  const searchable = needsSearch(rows);
   return (
     <Searchable enabled={searchable}>
       <BaseMenu.Root open={open} onOpenChange={onOpenChange ? (next) => onOpenChange(next) : undefined}>
@@ -106,7 +108,7 @@ export function ContextMenu({ children, items }: ContextMenuProps) {
     document.addEventListener('touchend', lift, { signal: done.signal });
     document.addEventListener('touchcancel', lift, { signal: done.signal });
   };
-  const searchable = needsSearch(items);
+  const searchable = needsSearch(menuRows(items));
   return (
     <Searchable enabled={searchable}>
       <BaseContextMenu.Root
