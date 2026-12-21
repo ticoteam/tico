@@ -57,7 +57,7 @@ The four choices:
   Providers**. As with subscriptions only, the gateway key is spent only for a bot you put on a Tico model.
 
 The installer's recommended setup (`install.sh --recommended`, [Recommended setup](install.md#recommended-setup))
-writes the recommended choice, subscriptions only (`TICO_MODELS_PRESET=subscriptions`, read on the server's first start),
+writes subscriptions only (`TICO_MODELS_PRESET=subscriptions`, read on the server's first start),
 and connects the Gateway too when the install was given an invite ([Connected automatically](#connected-automatically)).
 Any other install starts with no choice, which keeps the rules from before the choices existed. The web app has no
 picker for it: the owner changes it with `PUT /api/v2/providers` and `preset` set to one of the four ids, or

@@ -39,7 +39,7 @@ curl -fsSL https://tico.dev/install.sh -o install.sh && sh install.sh --local --
 
 *(Redirects to the latest GitHub release and verifies checksums; pin a version with `https://github.com/ticoteam/tico/releases/download/vX.Y.Z/install.sh`.)*
 
-Open the sign-in link the installer prints (`http://127.0.0.1:8765`) and follow the setup chat to connect your AI provider and create your team. See [docs/install.md](docs/install.md) for adding a computer, a domain, and sign-in later.
+This starts the server and a computer that runs your bots (`--no-runner` leaves that out). Open the sign-in link the installer prints (`http://127.0.0.1:8765`) and follow the setup chat to connect Claude, ChatGPT, Gemini or an API key; no Tico account is needed. `--offline` turns off Tico Support and the anonymous install count. See [docs/install.md](docs/install.md) for adding a domain, sign-in and more computers later.
 
 ### Just looking?
 

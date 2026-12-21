@@ -6,10 +6,12 @@ import { meQuery } from '@/data';
 import { desktop } from '@/desktop';
 import { googleQuery, myGoogleQuery } from '@/features/library/routing';
 import { desktopDownloadQuery, downloadHref, systemOf } from '@/features/notices/exports';
-import { providerReady, subscriptionsQuery, type SignInKind } from '@/features/settings/routing';
+import { cloudMachinesQuery, providerReady, subscriptionsQuery, type SignInKind } from '@/features/settings/routing';
+import { computersQuery } from '@/features/team/routing';
 import { Button } from '@/kit/Button';
 import { Field } from '@/kit/Field';
 import { Icon } from '@/kit/Icon';
+import { Link } from '@/kit/Link';
 import { Select } from '@/kit/Select';
 import { ReadFault } from '@/pagekinds';
 import { setupQuery, type KeyKind, type SetupRecord } from './queries';
@@ -32,7 +34,7 @@ const ConnectGoogle = lazy(() => import('@/features/library/exports').then((m) =
 const TICO = 'bot:tico';
 const WELCOME = "Hi, I'm Tico. I help companies win, with a team of AI agents.";
 const FAILED = 'That did not go through. Try again.';
-const PLANQ = "Connect your own Claude or ChatGPT subscription (or an API key) so your agents' model calls run on your subscription.";
+const PLANQ = "Connect your own Claude, ChatGPT or Gemini subscription (or an API key) so your agents' model calls run on your subscription.";
 const EMAILQ = 'Connect Gmail so agents can read and draft your mail.';
 const TOOLSQ = 'What tools do you use?';
 const BRIEFQ = 'Your team is ready. Connect your AI so it can start.';
@@ -41,10 +43,13 @@ const TOUCHQ = ['I’ll reach you in the ', 'desktop app', ' when you’re neede
 const PLANS = [
   { kind: 'claude_token', runtime: 'claude', name: 'Claude' },
   { kind: 'codex_login', runtime: 'codex', name: 'ChatGPT' },
-] as const;
-/** A brief's company: Gemini too (an Antigravity sign-in). */
-const BRIEF_PLANS = [...PLANS, { kind: 'antigravity_login', runtime: 'antigravity', name: 'Gemini' }] as const;
+  // Google's plan signs in through Antigravity.
+  { kind: 'antigravity_login', runtime: 'antigravity', name: 'Gemini' },
+] as const satisfies readonly { kind: SignInKind; runtime: string; name: string }[];
+/** How often a card waiting for a computer looks for one. */
+const COMPUTER_POLL_MS = 3000;
 
+/** The keys this server can hold (backend/model_subscriptions.py KINDS): Gemini has a plan and no key. */
 const KEYS: readonly { value: KeyKind; label: string }[] = [
   { value: 'anthropic_key', label: 'Anthropic' },
   { value: 'openai_key', label: 'OpenAI' },
@@ -118,7 +123,7 @@ function Chat({ me, record }: { me: Me; record: SetupRecord }) {
   const planLine: Line = {
     id: 'plan',
     text: briefed ? BRIEFQ : PLANQ,
-    card: plan ? <Done title={planName(plan)} sub={me.email || plan.name} /> : <PlanCard plans={briefed ? BRIEF_PLANS : PLANS} />,
+    card: plan ? <Done title={planName(plan)} sub={me.email || plan.name} /> : <PlanCard />,
   };
   const lines: Line[] = briefed ? [planLine] : [{ id: 'welcome', text: WELCOME }, planLine];
   let next = !!plan;
@@ -198,7 +203,7 @@ function Chat({ me, record }: { me: Me; record: SetupRecord }) {
   );
 }
 
-const planName = (s: { runtime?: string | null; name: string }) => BRIEF_PLANS.find((p) => p.runtime === s.runtime)?.name ?? s.name;
+const planName = (s: { runtime?: string | null; name: string }) => PLANS.find((p) => p.runtime === s.runtime)?.name ?? s.name;
 
 /** The chat's lines as messages, a second apart and ending now, so they sort before whatever Tico says next. */
 function asMessages(lines: Line[]): ChatMessage[] {
@@ -213,21 +218,38 @@ function asMessages(lines: Line[]): ChatMessage[] {
 
 /* ---------------------------------------------------------------- the cards */
 
-/** Claude or ChatGPT (and Gemini, for a brief's company), signed in on a computer (ConnectPlan: retry, or paste its token, when that fails); another
-    provider at any time; or an API key. Done once the server says a plan is ready. */
-function PlanCard({ plans }: { plans: readonly { kind: SignInKind; name: string }[] }) {
+/** Whether a sign-in has nothing to run on: no computer is online, and this is not a Tico Cloud company, whose machine
+    a Connect starts. Looks again until one is (nothing live says a computer came online). While either answer is
+    unknown the sign-ins stay open, as a refused one says why. */
+function useNoComputer(): boolean {
+  const cloud = useQuery({ ...cloudMachinesQuery, retry: false });
+  const selfHosted = cloud.isSuccess && !cloud.data.offered;
+  const online = useQuery({
+    ...computersQuery,
+    select: (all) => all.some((c) => c.online),
+    refetchInterval: ({ state }) =>
+      selfHosted && state.status === 'success' && !state.data?.some((c) => c.online) ? COMPUTER_POLL_MS : false,
+  });
+  return selfHosted && online.isSuccess && !online.data;
+}
+
+/** Claude, ChatGPT or Gemini, signed in on a computer (ConnectPlan: retry, or paste its token, when that fails); another
+    provider at any time; or an API key, which needs no computer. Done once the server says a plan is ready. */
+function PlanCard() {
   const { data } = useQuery(subscriptionsQuery);
+  const noComputer = useNoComputer();
   const [kind, setKind] = useState<SignInKind | null>(null);
   const [pasting, setPasting] = useState(false);
   // A plan that is there but not ready says why, so the person knows to reconnect or switch.
   const broken = (data?.subscriptions ?? []).find((s) => !providerReady(s));
   return (
     <div className="setup-card kcard">
-      {plans.map((plan) => (
+      {PLANS.map((plan) => (
         <div className="setup-row" key={plan.kind}>
           <b>{plan.name}</b>
           <Button
             variant={kind === plan.kind ? 'quiet' : undefined}
+            disabled={noComputer}
             onClick={() => {
               setPasting(false);
               setKind(plan.kind);
@@ -237,6 +259,12 @@ function PlanCard({ plans }: { plans: readonly { kind: SignInKind; name: string 
           </Button>
         </div>
       ))}
+      {noComputer && !kind && (
+        <span className="setup-hint" role="status">
+          Starting your local computer… Subscription sign-in unlocks as soon as it connects, or paste an API key now. Installed without one?{' '}
+          <Link href="/settings/computers">Add a computer</Link>
+        </span>
+      )}
       {broken && !kind && (
         <span className="f-err" role="status">
           {`${broken.name}: ${broken.problem || 'reconnect it'}`}
@@ -316,11 +344,8 @@ function Done({ title, sub, skipped = false }: { title: string; sub?: string; sk
   );
 }
 
-const SkipButton = ({ onSkip }: { onSkip: () => void }) => <Button onClick={onSkip}>Skip</Button>;
-
 /** The person's own Gmail (Tools › Settings › Email's Connect Google), or Skip: never a dead end. */
 function EmailCard({ onSkip }: { onSkip: () => void }) {
-  const skip = <SkipButton onSkip={onSkip} />;
   return (
     <div className="setup-card kcard">
       <div className="setup-row">
@@ -332,8 +357,14 @@ function EmailCard({ onSkip }: { onSkip: () => void }) {
           <span className="setup-sub">Your inbox</span>
         </span>
       </div>
-      <Suspense fallback={<div className="setup-acts">{skip}</div>}>
-        <ConnectGoogle skip={skip} />
+      <Suspense
+        fallback={
+          <div className="setup-acts">
+            <Button onClick={onSkip}>Skip</Button>
+          </div>
+        }
+      >
+        <ConnectGoogle onSkip={onSkip} />
       </Suspense>
     </div>
   );
