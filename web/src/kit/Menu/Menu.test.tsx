@@ -37,6 +37,26 @@ describe('Menu', () => {
     await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
   });
 
+  it('keeps an open action usable when more choices arrive, then offers search next time', async () => {
+    const pick = vi.fn();
+    const actions = (count: number) => (
+      <Menu trigger={<button>More</button>}>
+        <MenuItem label="Reopen" onSelect={pick} />
+        {Array.from({ length: count }, (_, i) => <MenuItem key={i} label={`Move to ${i}`} onSelect={() => {}} />)}
+      </Menu>
+    );
+    const { rerender } = render(actions(0));
+    fireEvent.click(screen.getByRole('button', { name: 'More' }));
+    const item = await screen.findByRole('menuitem', { name: 'Reopen' });
+    rerender(actions(8));
+    expect(item.isConnected).toBe(true);
+    fireEvent.click(item);
+    expect(pick).toHaveBeenCalledOnce();
+    await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
+    fireEvent.click(screen.getByRole('button', { name: 'More' }));
+    expect(await screen.findByLabelText('Search menu')).toBeTruthy();
+  });
+
   it('closes with Escape and gives focus back to its button', async () => {
     render(<TaskMenu />);
     const more = screen.getByRole('button', { name: 'More' });

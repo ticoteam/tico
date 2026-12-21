@@ -1,4 +1,4 @@
-import { Children, Fragment, isValidElement, useRef, type ComponentProps, type ReactElement, type ReactNode } from 'react';
+import { Children, Fragment, isValidElement, useRef, useState, type ComponentProps, type ReactElement, type ReactNode } from 'react';
 import { ContextMenu as BaseContextMenu } from '@base-ui/react/context-menu';
 import { Menu as BaseMenu } from '@base-ui/react/menu';
 import { Icon } from '@/kit/Icon';
@@ -22,7 +22,7 @@ export type MenuProps = {
   finalFocus?: () => boolean;
 };
 
-/** Whether a menu has anything to show: items left out with `cond && <MenuItem />` (in fragments too) leave nothing. */
+/** Count rows across fragments, ignoring conditional items that were left out. */
 function menuRows(children: ReactNode): ReactNode[] {
   return Children.toArray(children).flatMap((c) => (isValidElement<{ children?: ReactNode }>(c) && c.type === Fragment ? menuRows(c.props.children) : [c]));
 }
@@ -38,6 +38,15 @@ function needsSearch(items: ReactNode[]): boolean {
       return child.type !== MenuRule && child.type !== MenuSub;
     })
   );
+}
+
+// Adding the filter provider remounts the menu. If choices arrive while it's open,
+// keep the current layout so the row under the pointer stays mounted until selection.
+function useMenuSearch(rows: ReactNode[], open?: boolean) {
+  const [held, setHeld] = useState<boolean | null>(null);
+  const searchable = held ?? needsSearch(rows);
+  if (open !== undefined && open !== (held !== null)) setHeld(open ? searchable : null);
+  return { searchable, hold: (next: boolean) => setHeld(next ? searchable : null) };
 }
 
 function Searchable({ enabled, children }: { enabled: boolean; children: ReactNode }) {
@@ -62,11 +71,17 @@ function Choices({ children, label }: { children: ReactNode; label: string }) {
 export function Menu({ trigger, children, side = 'bottom', align = 'end', className = '', open, onOpenChange, finalFocus }: MenuProps) {
   const at = usePlacement();
   const rows = menuRows(children);
+  const { searchable, hold } = useMenuSearch(rows, open);
   if (!rows.length) return null;
-  const searchable = needsSearch(rows);
   return (
     <Searchable enabled={searchable}>
-      <BaseMenu.Root open={open} onOpenChange={onOpenChange ? (next) => onOpenChange(next) : undefined}>
+      <BaseMenu.Root
+        open={open}
+        onOpenChange={(next) => {
+          if (open === undefined) hold(next);
+          onOpenChange?.(next);
+        }}
+      >
         <BaseMenu.Trigger render={trigger} />
         <BaseMenu.Portal>
           {at.sheet && <BaseMenu.Backdrop className={sheetScrim} />}
@@ -108,12 +123,13 @@ export function ContextMenu({ children, items }: ContextMenuProps) {
     document.addEventListener('touchend', lift, { signal: done.signal });
     document.addEventListener('touchcancel', lift, { signal: done.signal });
   };
-  const searchable = needsSearch(menuRows(items));
+  const { searchable, hold } = useMenuSearch(menuRows(items));
   return (
     <Searchable enabled={searchable}>
       <BaseContextMenu.Root
         onOpenChange={(open, details) => {
-          if (!open && pressing.current && !KEEPS.has(details.reason)) details.cancel();
+          if (!open && pressing.current && !KEEPS.has(details.reason)) return details.cancel();
+          hold(open);
         }}
       >
         <BaseContextMenu.Trigger render={children} data-long-press="" onTouchStart={press} />
