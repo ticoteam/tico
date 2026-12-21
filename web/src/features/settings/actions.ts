@@ -45,6 +45,9 @@ import {
   restoreAgent,
   setBotAccess,
   setBotMail,
+  confirmMailSetup,
+  declineMailSetup,
+  revokeMailSetup,
   setCoOwners,
   setDefaults,
   setCloudCluster,
@@ -930,6 +933,41 @@ export const mail = defineAction({
   run: (_ctx, { agent: bot, on }) => setBotMail(bot, on),
   did: ({ on }) => (on ? 'Saved' : 'Sending without asking is off'),
   target: ({ agent: bot }) => agent(bot),
+});
+
+/* A bot's owner-confirmed mail setup (backend/modules/channels/mail/mail_setup.py). Confirm and Decline are the
+   person's own click, signed in: never Tico's, and the server refuses anyone else. Revoke only ever tightens. */
+
+export const confirmMailSetupAction = defineAction({
+  id: 'settings.confirmMailSetup',
+  title: "Confirm a bot's mail setup",
+  kind: 'change',
+  tico: false,
+  input: z.strictObject({ setup: id('a mail setup id'), sha: id('the content_sha256 the card showed') }),
+  run: (_ctx, { setup, sha }) => confirmMailSetup(setup, sha),
+  did: (_i, out) => (out?.state === 'active' ? 'Set up' : out?.state === 'failed' ? 'Not applied' : 'Confirmed your part'),
+  target: ({ setup }) => ({ kind: 'mail-setup', id: setup }),
+});
+
+export const declineMailSetupAction = defineAction({
+  id: 'settings.declineMailSetup',
+  title: "Decline a bot's mail setup",
+  kind: 'change',
+  tico: false,
+  input: z.strictObject({ setup: id('a mail setup id') }),
+  run: (_ctx, { setup }) => declineMailSetup(setup),
+  did: () => 'Declined',
+  target: ({ setup }) => ({ kind: 'mail-setup', id: setup }),
+});
+
+export const revokeMailSetupAction = defineAction({
+  id: 'settings.revokeMailSetup',
+  title: "Revoke a bot's mail setup",
+  kind: 'change',
+  input: z.strictObject({ setup: id('a mail setup id') }),
+  run: (_ctx, { setup }) => revokeMailSetup(setup),
+  did: () => 'Revoked',
+  target: ({ setup }) => ({ kind: 'mail-setup', id: setup }),
 });
 
 export const settleRun = defineAction({

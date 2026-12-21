@@ -1701,3 +1701,107 @@ export const renameCompany = (name: string) =>
       return api.put('/api/v2/setup', { names, answers: r.answers, selected: r.selected }, { idempotencyKey });
     },
   });
+
+/* ---------------------------------------------------------------- a bot's owner-confirmed mail setup
+   (backend/modules/channels/mail/mail_setup.py): one bot's access to one mailbox and its own sending policy values,
+   prepared by Agent Ops for a person, applied only by the person's own Confirm, revoked as one step. */
+
+/** One setting's before and after: `access` (none, read, read_write) or a bot-layer policy key, as it applies. */
+export interface MailSetupLine {
+  setting: string;
+  before: unknown;
+  after: unknown;
+}
+
+export interface MailSetupPart {
+  part: 'access' | 'policy' | string;
+  /** Who may confirm it, in words ("Ana", "an admin who manages Outreach"). */
+  who_can: string;
+  confirmed_by: string | null;
+}
+
+export interface MailSetupEvent {
+  id: string;
+  actor: string;
+  created_at: string;
+  via?: string | null;
+  after?: { event?: string; why?: string; value?: string; restored?: string[]; kept_looser?: string[]; changed_since?: string[] } | null;
+}
+
+export interface MailSetup {
+  id: string;
+  state: 'proposed' | 'active' | 'declined' | 'voided' | 'failed' | 'revoked' | 'expired' | string;
+  /** The bot's id. */
+  bot: string;
+  mailbox: string;
+  mailbox_kind: 'personal' | 'shared' | string;
+  content_sha256: string;
+  /** Each line as it applies, after anything above the bot (a company or inbox Never, a lower cap). */
+  lines: MailSetupLine[];
+  /** The values it saves on the bot's own layer, before and after; a line whose saved value differs is kept by a
+      setting above the bot. */
+  policy?: Record<string, { before: unknown; after: unknown }>;
+  loosens: string[];
+  /** The setup sets the bot to send, but a Never above the bot (company or inbox) still wins. */
+  never_stays: boolean;
+  ends_at: string | null;
+  prepared_by: string;
+  requested_by: string;
+  parts: MailSetupPart[];
+  /** What it never touches: sends waiting on this mailbox, its blocked recipients, a Never above the bot (its scope). */
+  kept: { waiting_sends: number; blocked_recipients: number; never: string | null };
+  expires_at: string;
+  applied_at: string | null;
+  ended_at: string | null;
+  ended_by: string | null;
+  /** failed: {value, why}; voided: {why}; revoked or expired: {restored, kept_looser, changed_since}. */
+  result: { value?: string; why?: string; restored?: string[]; kept_looser?: string[]; changed_since?: string[] } | null;
+  created_at: string;
+  /** Oldest first; only for the people who may confirm or revoke it. */
+  history?: MailSetupEvent[];
+}
+
+export const mailSetupQuery = (id: string) =>
+  queryOptions({
+    queryKey: ['settings', 'mail-setup', id],
+    queryFn: ({ signal }) => api.get<MailSetup>(`/api/v2/mail-setups/${enc(id)}`, { signal }),
+  });
+
+/** A bot's active and proposed setups, newest first. */
+export const botMailSetupsQuery = (bot: string) =>
+  queryOptions({
+    queryKey: ['settings', 'mail-setups', bot],
+    queryFn: ({ signal }) => api.get<{ setups: MailSetup[] }>(`/api/v2/bots/${enc(bot)}/mail-setups`, { signal }).then((r) => r.setups),
+  });
+
+/** A mailbox's active and proposed setups the reader may read, a setup that grants the bot no access included. */
+export const mailboxMailSetupsQuery = (mailbox: string) =>
+  queryOptions({
+    queryKey: ['settings', 'mail-setups', 'mailbox', mailbox],
+    queryFn: ({ signal }) => api.get<{ setups: MailSetup[] }>(`/api/v2/mailboxes/${enc(mailbox)}/mail-setups`, { signal }).then((r) => r.setups),
+  });
+
+/** Confirm, decline or revoke: the server's answer is the setup as it now stands, shown in place once it is taken. */
+const decideMailSetup = (id: string, verb: 'confirm' | 'decline' | 'revoke', body: object) =>
+  write({
+    key: mailSetupQuery(id).queryKey,
+    wait: true,
+    optimistic: (v: MailSetup | undefined) => v,
+    settle: (v: MailSetup | undefined, answer: MailSetup) => ({ ...v, ...answer }),
+    send: (idempotencyKey) => api.post<MailSetup>(`/api/v2/mail-setups/${enc(id)}/${verb}`, body, { idempotencyKey }),
+  }).then((answer) => {
+    // Its history gained an event; the bot's and the mailbox's lists show its new state.
+    void queryClient.invalidateQueries({ queryKey: mailSetupQuery(id).queryKey });
+    void queryClient.invalidateQueries({ queryKey: ['settings', 'mail-setups'] });
+    if (answer.state === 'active' || verb === 'revoke') {
+      // What it set, or put back: the bot's mail line and the mailbox's page read again.
+      void queryClient.invalidateQueries({ queryKey: botMailQuery(answer.bot).queryKey });
+      void queryClient.invalidateQueries({ queryKey: ['tools'] });
+    }
+    return answer;
+  });
+
+/** Bound to what the person was shown: the server refuses a setup that changed since. */
+export const confirmMailSetup = (id: string, sha: string) => decideMailSetup(id, 'confirm', { content_sha256: sha });
+export const declineMailSetup = (id: string) => decideMailSetup(id, 'decline', {});
+export const revokeMailSetup = (id: string) => decideMailSetup(id, 'revoke', {});

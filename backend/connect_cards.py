@@ -9,6 +9,7 @@ asked again. One wake per card, never one without a card."""
 
 import logging
 import sqlite3
+from collections.abc import Callable
 from typing import Any
 
 from .store import H, Problem
@@ -17,20 +18,28 @@ GOOGLE = "connect:google"
 # What a client may put in a message's refs.shows. A live browser's (`browser:<tool>/<account>`) is the server's own
 # (backend/browser_commands.py), never a client's.
 SHOWS = frozenset({GOOGLE})
+# A mail setup's Confirm card (`mail_setup:<id>`, backend/modules/channels/mail/mail_setup.py): the reader's own rights
+# decide what it offers them, and the server takes it only for a setup its sender may read.
+MAIL_SETUP = "mail_setup:"
 WINDOW_MINUTES = 60  # a card older than this is not what the person just finished
 DONE = "connect_done"  # the wake's ref: the card it answers, which makes it once per card
 
 log = logging.getLogger("tico.connect_cards")
 
 
-def check(values: object) -> None:
-    """A client's refs.shows: a short list of the cards in SHOWS. Anything else is refused."""
-    if (
-        not isinstance(values, list)
-        or not values
-        or any(not isinstance(value, str) or value not in SHOWS for value in values)
-    ):
-        raise Problem("reference", "shows takes " + ", ".join(sorted(SHOWS)), 422)
+def check(values: object, may_show_setup: Callable[[str], bool] = lambda _sid: False) -> None:
+    """A client's refs.shows: a short list of the cards in SHOWS, or a mail setup's card that `may_show_setup(id)`
+    allows. Anything else is refused."""
+
+    def known(value: object) -> bool:
+        if not isinstance(value, str):
+            return False
+        if value.startswith(MAIL_SETUP):
+            return bool(value[len(MAIL_SETUP) :]) and may_show_setup(value[len(MAIL_SETUP) :])
+        return value in SHOWS
+
+    if not isinstance(values, list) or not values or len(values) > 4 or not all(known(value) for value in values):
+        raise Problem("reference", "shows takes " + ", ".join(sorted(SHOWS)) + " or mail_setup:<id>", 422)
 
 
 def connected(c: sqlite3.Connection, person: str, what: str) -> str | None:

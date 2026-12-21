@@ -13,3 +13,5 @@ export { DestinationDialog, useDestination } from './Destination';
 // Tico support signed in to the company: the shell's line on every screen.
 export { supportAccessQuery, type SupportAccessView } from './queries';
 export { withDestination, destinationChange, type DestinationChange, type DestinationChoice } from './queries';
+// A bot's owner-confirmed mail setup: the Confirm card a chat message shows, and Current setup on the mailbox's page.
+export { CurrentSetup, MailSetupCard } from './MailSetup';

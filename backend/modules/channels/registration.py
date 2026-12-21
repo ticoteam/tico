@@ -42,7 +42,7 @@ from .calls import (
     meetings,
 )
 from .mail import email_sending, inbox_mail, letters, mail, mail_actions, mail_facts, mail_settings, mailbox_access
-from .mail import mailboxes
+from .mail import mail_setup, mailboxes
 from .mail import postal_mail
 from .mail.mail_lib import compose, gmail, labels
 from .slack import slack_app, slack_bots, slack_channels
@@ -60,6 +60,7 @@ _inbox_mail: Any = inbox_mail
 _labels: Any = labels
 _letters: Any = letters
 _mail: Any = mail
+_mail_setup: Any = mail_setup
 _mail_actions: Any = mail_actions
 _mail_facts: Any = mail_facts
 _mail_settings: Any = mail_settings
@@ -185,6 +186,9 @@ class Mail:
 
     def readable_intake_inboxes(self, c: Any, who: Any) -> set[str]:
         return set(_mailbox_access.readable_intake_inboxes(c, who))
+
+    def may_show_setup(self, c: Any, auth: Any, who: Any, setup_id: str) -> bool:
+        return bool(_mail_setup.may_show(c, auth, who, setup_id))
 
     def action_refusal(
         self, c: Any, owner: Any, mailbox: str, action: str, args: Any = None, *, queued: bool = False

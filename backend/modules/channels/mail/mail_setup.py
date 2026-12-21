@@ -844,6 +844,23 @@ def audit_page(c, auth, who, mailbox, before="", limit=audit_log.LIMIT):
     return {"rows": rows, "next": last and last["created_at"] + "|" + last["id"]}
 
 
+def may_show(c, auth, who, sid):
+    """Whether `who` may put this setup's Confirm card in a message (refs.shows, backend/connect_cards.py): the setup
+    exists and they read it in full (a person who may confirm or revoke it), or they are a bot that reads it (Agent Ops
+    in its turn for that person). A person who only reads the bot does not hand a setup to someone else. Each reader's
+    card then reads it with their own rights."""
+    try:
+        row = _row(c, sid)
+        if _readers(auth, c, who, row):
+            return True
+        if who.role != "bot":
+            return False
+        auth.require_read(c, who, row["bot_id"])
+    except Problem:
+        return False
+    return True
+
+
 # ----------------------------------------------------------------------------------------------------- routes
 router = api_routing.router()
 
@@ -873,6 +890,24 @@ def list_route(request: Request, bot: str, deps: Injected, state: str = ""):
         ).fetchall()
         setups = (shown(c, deps.auth, who, found) for found in rows)
         return {"setups": [setup for setup in setups if setup is not None]}
+
+
+@router.get("/api/v2/mailboxes/{mid}/mail-setups")
+def mailbox_list_route(request: Request, mid: str, deps: Injected):
+    """A mailbox's active and proposed setups that the reader may read in full, newest first: what its page shows with
+    History and Revoke, a setup that only sets a bot's sending policy (no access, so no agent of the mailbox)
+    included."""
+    who = request.state.identity
+    with deps.store.read() as c:
+        box = MA.row_by_id(c, mid)
+        if not box:
+            raise Problem("not_found", "Mailbox not found", 404)
+        rows = c.execute(
+            "SELECT * FROM mail_setups WHERE mailbox_id=? AND state IN ('active','proposed') "
+            "ORDER BY created_at DESC LIMIT 50",
+            (box["id"],),
+        ).fetchall()
+        return {"setups": [view(c, deps.auth, dict(r)) for r in rows if _readers(deps.auth, c, who, dict(r))]}
 
 
 @router.get("/api/v2/mail-setups/{sid}")
