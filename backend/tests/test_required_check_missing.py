@@ -204,6 +204,43 @@ def test_the_app_reads_required_checks_from_rulesets_and_branch_protection():
     G._required_read.clear()
 
 
+def test_required_checks_cache_evicts_expired_and_caps_size(monkeypatch):
+    from backend.github import AppGitHub
+
+    class Answer:
+        def __init__(self, body):
+            self.body, self.status_code = body, 200
+
+        def json(self):
+            return self.body
+
+    class Service:
+        def mint(self, repos, permissions):
+            return "token", None
+
+        def _call(self, method, path, headers=None, params=None):
+            return Answer([]) if "/rules/branches/" in path else Answer({})
+
+    clock = {"t": 100.0}
+    monkeypatch.setattr(G, "_monotonic", lambda: clock["t"])
+    monkeypatch.setattr(G, "REQUIRED_READ_MAX", 2)
+    G._required_read.clear()
+    try:
+        gh = AppGitHub(Service())
+        gh.required_checks("acme/r1", "main")
+        clock["t"] += 1
+        gh.required_checks("acme/r2", "main")
+        clock["t"] += 1
+        gh.required_checks("acme/r3", "main")
+        assert list(G._required_read) == [("acme/r2", "main"), ("acme/r3", "main")]
+        # Advance past TTL so reading an expired entry drops it and refills cleanly.
+        clock["t"] += G.REQUIRED_READ_S + 10
+        gh.required_checks("acme/r4", "main")
+        assert list(G._required_read) == [("acme/r4", "main")]
+    finally:
+        G._required_read.clear()
+
+
 def _engine_required(api, names):
     """The engine's re-read of ticoteam/tico#412 saw its base branch, main, require `names`."""
     read = {"state": "open", "head_sha": "a" * 40, "base_ref": "main", "required_checks": names}

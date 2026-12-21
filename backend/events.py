@@ -668,6 +668,9 @@ def bell(store):
     return existing
 
 
+RUNNER_SUBJECT_CAP = 2048  # max idle runner subjects kept in RunnerDoorbell._subjects
+
+
 class RunnerDoorbell(Doorbell):
     """The doorbell for `runner` rows only, rung per computer: a write that logged rows for some computers wakes only
     their streams (`ring_for`), so one computer's work never sends every other computer's stream to the database. A
@@ -679,18 +682,43 @@ class RunnerDoorbell(Doorbell):
     cursor (`due`). Its generation (`mark`) counts the rings for everyone and for its computer, so a ring between its
     read and its wait is never lost."""
 
-    def __init__(self):
+    def __init__(self, subject_cap=RUNNER_SUBJECT_CAP):
         super().__init__(self._news, RUNNER_FALLBACK_SECONDS)
         self._everyone = 0  # the newest row of a ring that named no computer
-        self._subjects = {}  # computer -> (newest row rung for it, its rings)
+        self._subjects = {}  # computer -> (newest row rung for it, monotonic ring counter)
         self._by_subject = {}  # computer -> its streams' waiters
         self._looked = 0  # the newest row the shared reader has seen: it asks only past it
+        self._subject_cap = subject_cap
+        self._ring_seq = 0  # monotonic across evictions so mark() never repeats after evict + re-ring
+        self._evict_seq = 0  # monotonic across evictions so absent -> ring -> evict still invalidates mark()
 
     def _news(self, c):
         found = dict(c.execute(RUNNER_NEWS, (self._looked,)).fetchall())
         if found:
             self._looked = max(self._looked, *found.values())
         return found
+
+    def _prune_subjects(self):
+        """Evict oldest idle subjects past `_subject_cap`, lifting `_everyone` to the highest evicted seq so an
+        evicted runner that reconnects or polls never misses a wake."""
+        if len(self._subjects) <= self._subject_cap:
+            return
+        idle = sorted(
+            ((seq, subject) for subject, (seq, _) in self._subjects.items() if subject not in self._by_subject),
+            key=lambda item: item[0],
+        )
+        drop = len(self._subjects) - (self._subject_cap * 3 // 4)
+        evicted_max = 0
+        evicted = False
+        for seq, subject in idle[:drop]:
+            del self._subjects[subject]
+            evicted = True
+            if seq > evicted_max:
+                evicted_max = seq
+        if evicted_max > self._everyone:
+            self._everyone = evicted_max
+        if evicted:
+            self._evict_seq += 1
 
     def ring(self, seq=None):
         with self._lock:
@@ -706,9 +734,12 @@ class RunnerDoorbell(Doorbell):
         with self._lock:
             news = [s for s, seq in newest.items() if seq > self._subjects.get(s, (0, 0))[0]]
             for subject in news:
-                self._subjects[subject] = (newest[subject], self._subjects.get(subject, (0, 0))[1] + 1)
+                self._ring_seq += 1
+                self._subjects[subject] = (newest[subject], self._ring_seq)
             if newest:
                 self.latest = max(self.latest, *newest.values())
+            if len(self._subjects) > self._subject_cap:
+                self._prune_subjects()
             waiters = [entry for subject in news for entry in self._by_subject.get(subject, ())]
         for loop, event in waiters:
             try:
@@ -721,11 +752,13 @@ class RunnerDoorbell(Doorbell):
 
     def due(self, subject, cursor):
         """Whether a ring for this computer, or for everyone, is past its stream's cursor."""
-        return max(self._everyone, self._subjects.get(subject, (0, 0))[0]) > cursor
+        with self._lock:
+            return max(self._everyone, self._subjects.get(subject, (0, 0))[0]) > cursor
 
     def mark(self, subject):
         """This computer's generation, which `wait` takes."""
-        return (subject, self.generation, self._subjects.get(subject, (0, 0))[1])
+        with self._lock:
+            return (subject, self.generation, self._evict_seq, self._subjects.get(subject, (0, 0))[1])
 
     async def wait(self, generation, seconds):
         """Until the next ring for everyone or for this computer after `generation` (its `mark`), or `seconds`. True
@@ -1433,6 +1466,57 @@ def _viewed_roots(c, threads_scope):
     return roots
 
 
+def _capped_counts(c, root_ids):
+    """{root id: count of capped deliveries} for these thread roots, batched."""
+    out = {}
+    for part in H.chunks(list(dict.fromkeys(str(tid) for tid in root_ids if tid))):
+        found = dict.fromkeys(part, 0)
+        found.update(
+            (str(r[0]), int(r[1]))
+            for r in c.execute(
+                "SELECT root_id, COUNT(*) FROM message_deliveries WHERE root_id IN (%s) "
+                "AND state='capped' GROUP BY root_id" % ",".join("?" * len(part)),
+                part,
+            )
+        )
+        out.update(found)
+    return out
+
+
+def _latest_job_rows(c, message_ids):
+    """{message id: newest jobs row (id, message_id, state, attempt_id)} for messages that still exist, batched."""
+    out = {}
+    for part in H.chunks(list(dict.fromkeys(str(mid) for mid in message_ids if mid))):
+        found = dict.fromkeys(part)
+        for row in c.execute(
+            "SELECT j.id, j.message_id, j.state, j.attempt_id FROM jobs j "
+            "JOIN messages m ON m.id=j.message_id "
+            "WHERE j.message_id IN (%s) ORDER BY j.created_at DESC" % ",".join("?" * len(part)),
+            part,
+        ):
+            mid = str(row["message_id"])
+            if found.get(mid) is None:
+                found[mid] = row
+        out.update(found)
+    return out
+
+
+def _attempt_rows(c, attempt_ids):
+    """{attempt id: attempts row (id, state, job_id, started_at)}, batched."""
+    out = {}
+    for part in H.chunks(list(dict.fromkeys(str(aid) for aid in attempt_ids if aid))):
+        found = dict.fromkeys(part)
+        found.update(
+            (str(r["id"]), r)
+            for r in c.execute(
+                "SELECT id, state, job_id, started_at FROM attempts WHERE id IN (%s)" % ",".join("?" * len(part)),
+                part,
+            )
+        )
+        out.update(found)
+    return out
+
+
 def _threads(view, rows, threads_scope=()):
     """The `threads` topic (contract §9): one event per thread and kind, as it stands now. A `read` row goes only to
     the reader it names; a thread the viewer cannot read sends nothing, and an `activity` row only for a message the
@@ -1461,7 +1545,37 @@ def _threads(view, rows, threads_scope=()):
             # Every message one thread's activity rows name, in order: the event stands for all of them.
             activity.setdefault(row["subject_id"], {})[row["ref"]] = None
     view.prime(subject for subject, _, _ in last)
-    H.prime_messages(view.c, [ref for refs in activity.values() for ref in refs])
+    H.prime_messages(
+        view.c,
+        [
+            *(ref for refs in activity.values() for ref in refs),
+            *(ref for (_, kind, ref) in last if kind in ("reactions", "routed") and ref),
+        ],
+    )
+    read_tids = [tid for (tid, kind, _) in last if kind == "read"]
+    read_marks = {}
+    for part in H.chunks(list(dict.fromkeys(read_tids))):
+        read_marks.update(
+            (r[0], r[1])
+            for r in view.c.execute(
+                "SELECT thread_id, last_read_seq FROM thread_followers WHERE actor=? AND thread_id IN (%s)"
+                % ",".join("?" * len(part)),
+                (view.who.actor, *part),
+            )
+        )
+    pinned_tids = [tid for (tid, kind, _) in last if kind == "pinned"]
+    pin_marks = threads.pin_rows(view.c, view.who.actor, pinned_tids) if pinned_tids else {}
+    reaction_refs = [ref for (_, kind, ref) in last if kind == "reactions" and ref]
+    reactions_by_msg = threads.reactions(view.c, reaction_refs) if reaction_refs else {}
+    routed_refs = [ref for (_, kind, ref) in last if kind == "routed" and ref]
+    routed_by_msg = threads.routed(view.c, routed_refs) if routed_refs else {}
+    capped_tids = [tid for (tid, kind, _) in last if kind == "capped"]
+    if not capped_tids:
+        capped_by_root = {}
+    elif view.snapshot is not None:
+        capped_by_root = view.snapshot.capped_counts(capped_tids)
+    else:
+        capped_by_root = _capped_counts(view.c, capped_tids)
     # The threads whose members lost the viewer: once they can no longer read one, its id alone, so its row leaves.
     dropped = {row["subject_id"] for row in rows if row["kind"] == "members" and row["ref"] == view.who.actor}
     # Should-fix 2: `tainted` eviction rows name ONLY the actors who held chain/Owner/Admin authority AT TAINT TIME,
@@ -1479,16 +1593,13 @@ def _threads(view, rows, threads_scope=()):
             continue
         entry = {"thread_id": tid, "root_id": found.get("root_id") or tid, "kind": kind}
         if kind == "read":
-            mark = view.c.execute(
-                "SELECT last_read_seq FROM thread_followers WHERE thread_id=? AND actor=?", (tid, view.who.actor)
-            ).fetchone()
-            entry["read"] = {"last_read_seq": mark[0] if mark else 0}
+            entry["read"] = {"last_read_seq": read_marks.get(tid, 0)}
         elif kind == "reactions":
             message = H.message(view.c, ref) if ref else None
             if not message or not threads.message_readable(view.c, view.reader, message, thread_checked=True):
                 continue
             entry["message_id"] = ref
-            entry["reactions"] = view.known.reactions(threads.reactions(view.c, [ref]).get(ref, []), tid)
+            entry["reactions"] = view.known.reactions(reactions_by_msg.get(ref, []), tid)
         elif kind == "activity":
             # The newest message the viewer reads names the event; `unread_count` is how many of them are unread for
             # the viewer (one check each), so a list adds that many without a re-read.
@@ -1512,7 +1623,7 @@ def _threads(view, rows, threads_scope=()):
                 "last_unread_seq": found.get("last_unread_seq") or 0,
             }
         elif kind == "pinned":
-            own = threads.pin_rows(view.c, view.who.actor, [tid]).get(tid)
+            own = pin_marks.get(tid)
             entry.update(
                 actor=view.who.actor,
                 pinned_for_everyone=bool(found.get("pinned_for_everyone_at")),
@@ -1543,11 +1654,9 @@ def _threads(view, rows, threads_scope=()):
             if not message or not threads.message_readable(view.c, view.reader, message, thread_checked=True):
                 continue
             entry["message_id"] = ref
-            entry["routed"] = threads.routed(view.c, [ref]).get(ref)
+            entry["routed"] = routed_by_msg.get(ref)
         elif kind == "capped":
-            entry["capped"] = view.c.execute(
-                "SELECT COUNT(*) FROM message_deliveries WHERE root_id=? AND state='capped'", (tid,)
-            ).fetchone()[0]
+            entry["capped"] = capped_by_root.get(str(tid), 0)
         else:
             entry["thread"] = threads.view(view.c, view.reader, found)
         out.append((row, entry))
@@ -1753,6 +1862,22 @@ def _runs(view, rows, compact=False):
             str(e["id"]): e
             for e in c.execute("SELECT * FROM attempt_events WHERE id IN (" + ",".join("?" * len(refs)) + ")", refs)
         }
+    job_refs = [row["ref"] for row in picked if row["kind"] == "job" and row["ref"]]
+    if not job_refs:
+        jobs = {}
+    elif view.snapshot is not None:
+        jobs = view.snapshot.latest_job_rows(job_refs)
+    else:
+        jobs = _latest_job_rows(c, job_refs)
+    if jobs:
+        H.prime_messages(c, [job["message_id"] for job in jobs.values() if job is not None])
+    attempt_ids = [row["subject_id"] for row in picked if row["kind"] not in ("output", "job") and row["subject_id"]]
+    if not attempt_ids:
+        attempts = {}
+    elif view.snapshot is not None:
+        attempts = view.snapshot.attempt_rows(attempt_ids)
+    else:
+        attempts = _attempt_rows(c, attempt_ids)
     for row in picked:
         cid, bot, aid = row["conversation_id"], row["bot"], row["subject_id"]
         if cid and not view.conversation(cid):
@@ -1779,16 +1904,12 @@ def _runs(view, rows, compact=False):
                     event, compact, shown, view.snapshot.step_sizes if view.snapshot is not None else None
                 )
         elif row["kind"] == "job":
-            job = c.execute(
-                "SELECT j.*, m.conversation_id FROM jobs j JOIN messages m ON m.id=j.message_id "
-                "WHERE j.message_id=? ORDER BY j.created_at DESC LIMIT 1",
-                (row["ref"],),
-            ).fetchone()
+            job = jobs.get(str(row["ref"])) if row["ref"] else None
             if job is None or not privacy.message_readable(c, view.principal, H.message(c, job["message_id"])):
                 continue
             entry.update(job_id=job["id"], message_id=job["message_id"], state=job["state"], run_id=job["attempt_id"])
         else:
-            attempt = c.execute("SELECT state, job_id, started_at FROM attempts WHERE id=?", (aid,)).fetchone()
+            attempt = attempts.get(str(aid)) if aid else None
             if attempt is None:
                 continue
             entry.update(job_id=attempt["job_id"], state=runs.state(attempt["state"]))
@@ -2116,6 +2237,7 @@ class _Snapshot:
         # Run steps (attempt_events rows by id), their stored sizes and decoded payloads, read once for every stream of
         # the round that is sent them: stored rows, never anyone's answer. Shared: never change one.
         self.steps, self.step_sizes, self.decoded = {}, {}, {}
+        self.jobs, self.attempts, self.capped = {}, {}, {}
         self.approvals = {}  # message id: its approval line as every reader sees it (approval_asks.judged), or None
         near = [poll.cursor for poll in polls if self.newest - TAIL_SPAN <= poll.cursor <= self.newest]
         if not near:
@@ -2156,6 +2278,27 @@ class _Snapshot:
             )
             self.steps.update(found)  # only once read whole: a failed read leaves nothing half-known
         return {str(ref): self.steps.get(str(ref)) for ref in refs}
+
+    def latest_job_rows(self, message_ids):
+        """{message id: newest jobs row} for messages that still exist, each read once in this snapshot."""
+        wanted = [mid for mid in dict.fromkeys(str(mid) for mid in message_ids if mid) if mid not in self.jobs]
+        if wanted:
+            self.jobs.update(_latest_job_rows(self.c, wanted))
+        return {str(mid): self.jobs.get(str(mid)) for mid in message_ids if mid}
+
+    def attempt_rows(self, attempt_ids):
+        """{attempt id: attempts row}, each read once in this snapshot."""
+        wanted = [aid for aid in dict.fromkeys(str(aid) for aid in attempt_ids if aid) if aid not in self.attempts]
+        if wanted:
+            self.attempts.update(_attempt_rows(self.c, wanted))
+        return {str(aid): self.attempts.get(str(aid)) for aid in attempt_ids if aid}
+
+    def capped_counts(self, root_ids):
+        """{root id: count of capped deliveries}, each read once in this snapshot."""
+        wanted = [tid for tid in dict.fromkeys(str(tid) for tid in root_ids if tid) if tid not in self.capped]
+        if wanted:
+            self.capped.update(_capped_counts(self.c, wanted))
+        return {str(tid): self.capped.get(str(tid), 0) for tid in root_ids if tid}
 
     def approval_rows(self, ids):
         """{message id: approval_asks.judged line} of those of these messages that are judged replies, each read once in
@@ -2686,8 +2829,8 @@ class Beat:
     for the lock, and a keepalive held behind it outlasts the runner's read timeout,
     so the stream drops on a busy server. A check that refuses ends the stream on the loop's next pass."""
 
-    def __init__(self, check):
-        self.check, self.pending = check, None
+    def __init__(self, check, executor=None):
+        self.check, self.pending, self._executor = check, None, executor
 
     def refused(self):
         """True once the last check ended in Problem; any other failure is retried at the next beat."""
@@ -2699,7 +2842,14 @@ class Beat:
 
     def start(self):
         if self.pending is None:
-            self.pending = asyncio.ensure_future(asyncio.to_thread(self.check))
+            pool = self._executor() if callable(self._executor) else self._executor
+            if pool is not None:
+                try:
+                    self.pending = asyncio.ensure_future(asyncio.get_running_loop().run_in_executor(pool, self.check))
+                except RuntimeError:  # executor shut down during app teardown
+                    self.pending = asyncio.ensure_future(asyncio.to_thread(self.check))
+            else:
+                self.pending = asyncio.ensure_future(asyncio.to_thread(self.check))
             # Retrieved here so a check still running when the stream ends never logs as unhandled.
             self.pending.add_done_callback(lambda task: task.cancelled() or task.exception())
 
@@ -3104,7 +3254,10 @@ async def events(
         leave = doorbell.reader(store)
         # The person's app is open while a stream of theirs follows `screen` (backend/screen_actions.py).
         unfollow = on_screen.follow(who.actor) if "screen" in wanted and not agent else None
-        every, beat = keepalive_seconds(store), Beat(check)
+        every, beat = (
+            keepalive_seconds(store),
+            Beat(check, executor=lambda: getattr(request.app.state, "auth_pool", None)),
+        )
         try:
             yield _frame(
                 None,

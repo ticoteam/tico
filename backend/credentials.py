@@ -1776,6 +1776,50 @@ def runtime(
     who = request.state.identity
     if who.role != 'bot':
         raise Problem('forbidden', 'An active bot run is required', 403)
+    relationship = who.actor == relationship_runs.ACTOR
+    # Read-first fast path: skip the write lock on turn start when no payer return or credential delivery will write.
+    with cast("AbstractContextManager[sqlite3.Connection]", store.read_transaction()) as c:
+        validate_identity(c, who)
+        payer_wait = bool(
+            who.attempt_id
+            and c.execute(
+                "SELECT 1 FROM attempt_subscriptions s JOIN attempts a ON a.id=s.attempt_id "
+                "WHERE s.attempt_id=? AND s.runtime=a.handed_runtime AND s.delivery IN ('','agent','legacy') "
+                "AND (? IS NULL OR s.runtime=?)",
+                (who.attempt_id, subscription_runtime, subscription_runtime),
+            ).fetchone()
+        )
+        if not payer_wait:
+            explicit = explicitly_granted(c, who.actor)
+            held = explicit if relationship else granted(c, who.actor)
+            needs_write = False
+            if held:
+                proxied = {} if relationship else tool_proxy.proxied_tools(c)
+                for row in c.execute(RUN_ROWS):
+                    if row['ciphertext'] is None or row['id'] not in held:
+                        continue
+                    if (
+                        not relationship
+                        and model_env(row['name'], row['kind'], row['env']) in MODEL_KEY_NAMES
+                        and row['tool_id'] is None
+                    ):
+                        continue
+                    if relationship and not relationship_model_key(row):
+                        continue
+                    _, way = held_at_read(c, proxied, row, who.actor, vault.cipher)
+                    if way != 'skip':
+                        needs_write = True
+                        break
+            if not needs_write:
+                if relationship:
+                    return {'credentials': []}
+                from . import tool_settings
+
+                values = tool_settings.runtime_items(c, held, set()) if held else []
+                return {
+                    'credentials': values,
+                    **({'subscription_activated': False} if subscription_runtime else {}),
+                }
     with cast("AbstractContextManager[sqlite3.Connection]", store.transaction()) as c:
         validate_identity(c, who)
         from . import model_subscriptions
@@ -1796,7 +1840,6 @@ def runtime(
                 {"error": "payer_wait", "detail": model_subscriptions.PAYER_UNAVAILABLE}, status_code=409
             )
         values = []
-        relationship = who.actor == relationship_runs.ACTOR
         explicit = explicitly_granted(c, who.actor)
         held = explicit if relationship else granted(c, who.actor)
         # A proxied tool's key stays here: the run gets a token for the proxy instead (backend/tool_proxy.py).
@@ -1879,6 +1922,19 @@ def gateway_credentials(request: Request, attempt: str, deps: Injected):
     who = request.state.identity
     if who.role != 'runner':
         raise Problem('forbidden', 'Only a registered computer may ask for this', 403)
+    from .gateway_connection import handed, has_run_key, run_credentials_for, wanted
+
+    # Read-first fast path: turns not handed a Tico model (or with no gateway key configured) need no write lock.
+    with cast("AbstractContextManager[sqlite3.Connection]", store.read_transaction()) as c:
+        if not c.execute('SELECT 1 FROM runners WHERE id=? AND revoked_at IS NULL', (who.runner_id,)).fetchone():
+            raise Problem('forbidden', 'Only a registered computer may ask for this', 403)
+        row = c.execute('SELECT runner_id,state FROM attempts WHERE id=?', (attempt,)).fetchone()
+        if not row or row['runner_id'] != who.runner_id:
+            raise Problem('forbidden', 'That run is not on this Computer', 403)
+        if row['state'] not in ('leased', 'running'):
+            raise Problem('stale_lease', 'That run has ended', 409)
+        if not wanted(handed(c, attempt)) or not has_run_key(c, store.settings):
+            return {'credentials': []}
     with cast("AbstractContextManager[sqlite3.Connection]", store.transaction()) as c:
         if not c.execute('SELECT 1 FROM runners WHERE id=? AND revoked_at IS NULL', (who.runner_id,)).fetchone():
             raise Problem('forbidden', 'Only a registered computer may ask for this', 403)
@@ -1887,8 +1943,6 @@ def gateway_credentials(request: Request, attempt: str, deps: Injected):
             raise Problem('forbidden', 'That run is not on this Computer', 403)
         if row['state'] not in ('leased', 'running'):
             raise Problem('stale_lease', 'That run has ended', 409)
-        from .gateway_connection import run_credentials_for
-
         return {'credentials': run_credentials_for(c, vault, store.settings, who, attempt)}
 
 

@@ -188,6 +188,7 @@ class _Failure:
 
 # ---------------------------------------------------------------- fallback cache
 
+_FALLBACK_MAX = 512
 _lock = threading.Lock()
 _fallbacks: dict[tuple[str, str], float] = {}
 
@@ -203,8 +204,16 @@ def clear_cache() -> None:
 
 
 def _record_fallback(service: str, identity: str) -> None:
+    now = _monotonic()
+    key = (service, identity)
     with _lock:
-        _fallbacks[(service, identity)] = _monotonic() + _FALLBACK_TTL
+        expired = [k for k, exp in _fallbacks.items() if exp <= now]
+        for k in expired:
+            del _fallbacks[k]
+        _fallbacks.pop(key, None)
+        _fallbacks[key] = now + _FALLBACK_TTL
+        while len(_fallbacks) > _FALLBACK_MAX:
+            _fallbacks.pop(next(iter(_fallbacks)))
 
 
 def _cached_fallback(service: str, identity: str) -> bool:

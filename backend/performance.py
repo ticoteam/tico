@@ -24,7 +24,7 @@ from . import api_routing
 from . import models as M
 from .deps import Injected
 from .runs import state as run_state
-from .store import H, Problem
+from .store import H, Problem, SWEEP_BATCH
 
 if TYPE_CHECKING:
     from .execution import Execution
@@ -983,10 +983,30 @@ def earlier(c, runner_id):
         out.append(runner_id)
 
 
+def _drain_pk_batches(store, select_sql, delete_sql, params, batch):
+    """Delete WITHOUT ROWID rows by primary-key tuple in short transactions so retention sweeps never hold the writer."""
+    while True:
+        with store.transaction() as c:
+            keys = [tuple(row) for row in c.execute(select_sql, (*params, batch)).fetchall()]
+            if keys:
+                c.executemany(delete_sql, keys)
+        if len(keys) < batch:
+            return
+
+
+def _drain_rowid_batches(store, delete_sql, params, batch):
+    """Delete rowid-table rows in short transactions until fewer than `batch` match."""
+    while True:
+        with store.transaction() as c:
+            took = c.execute(delete_sql, (*params, batch)).rowcount
+        if took < batch:
+            return
+
+
 # ------------------------------------------------------------------------------------------------ retention
-def sweep(store, now=None):
+def sweep(store, now=None, batch=SWEEP_BATCH):
     """Minutes older than 48 hours become ten-minute points; everything older than 14 days goes. Each hour of
-    minutes is its own short transaction."""
+    minutes and each retention batch is its own short transaction."""
     now = int(now or time.time())
     cutoff = now - MINUTE_HOURS * 3600
     while True:
@@ -1009,25 +1029,103 @@ def sweep(store, now=None):
             c.execute("DELETE FROM perf_points WHERE span=? AND created_at>=? AND created_at<?", (MINUTE, hour, end))
             c.execute("DELETE FROM perf_usage WHERE span=? AND created_at>=? AND created_at<?", (MINUTE, hour, end))
     old = now - KEEP_DAYS * 86400
+    _drain_pk_batches(
+        store,
+        "SELECT runner_id, created_at FROM runner_load_samples WHERE created_at<? LIMIT ?",
+        "DELETE FROM runner_load_samples WHERE runner_id=? AND created_at=?",
+        (cutoff,),
+        batch,
+    )
+    for span in (MINUTE, TEN):
+        _drain_pk_batches(
+            store,
+            "SELECT runner_id, span, created_at FROM perf_points WHERE span=? AND created_at<? LIMIT ?",
+            "DELETE FROM perf_points WHERE runner_id=? AND span=? AND created_at=?",
+            (span, old),
+            batch,
+        )
+        _drain_pk_batches(
+            store,
+            "SELECT runner_id, span, created_at, kind, key FROM perf_usage WHERE span=? AND created_at<? LIMIT ?",
+            "DELETE FROM perf_usage WHERE runner_id=? AND span=? AND created_at=? AND kind=? AND key=?",
+            (span, old),
+            batch,
+        )
+    _drain_rowid_batches(
+        store,
+        "DELETE FROM perf_overloads WHERE id IN (SELECT id FROM perf_overloads "
+        "WHERE coalesce(ended_at,last_seen_at)<? LIMIT ?)",
+        (old,),
+        batch,
+    )
+    from .cloud_machines import REPLACES_KEY
+
     with store.transaction() as c:
-        c.execute("DELETE FROM runner_load_samples WHERE created_at<?", (cutoff,))
-        c.execute("DELETE FROM perf_points WHERE created_at<?", (old,))
-        c.execute("DELETE FROM perf_usage WHERE created_at<?", (old,))
-        c.execute("DELETE FROM perf_overloads WHERE coalesce(ended_at,last_seen_at)<?", (old,))
         # A computer that stopped reporting mid-overload: it ends where its samples did.
         c.execute(
             "UPDATE perf_overloads SET ended_at=last_seen_at+? WHERE ended_at IS NULL AND last_seen_at<?",
             (MINUTE, now - STALE_S),
         )
-        from .cloud_machines import REPLACES_KEY
-
         # A cloud machine made again keeps its old computer's history until the new one signs in (`carry_over`).
-        gone = (
-            "SELECT id FROM runners WHERE revoked_at IS NOT NULL AND id NOT IN (SELECT j.value FROM registry_metadata "
-            "m, json_each(CASE WHEN json_valid(m.value) THEN m.value ELSE '[]' END) j WHERE m.key>=? AND m.key<?)"
+        # Filter per table so already-cleaned revoked runners open zero write transactions on later hourly sweeps.
+        gone_sql = (
+            "SELECT r.id FROM runners r WHERE r.revoked_at IS NOT NULL AND r.id NOT IN "
+            "(SELECT j.value FROM registry_metadata m, "
+            "json_each(CASE WHEN json_valid(m.value) THEN m.value ELSE '[]' END) j "
+            "WHERE m.key>=? AND m.key<?)"
         )
-        for table in ("perf_points", "perf_usage", "perf_overloads", "runner_load_samples"):
-            c.execute(f"DELETE FROM {table} WHERE runner_id IN ({gone})", (REPLACES_KEY, REPLACES_KEY + "\uffff"))
+        gone_args = (REPLACES_KEY, REPLACES_KEY + "\uffff")
+        gone_points = [
+            r[0]
+            for r in c.execute(gone_sql + " AND EXISTS(SELECT 1 FROM perf_points t WHERE t.runner_id=r.id)", gone_args)
+        ]
+        gone_usage = [
+            r[0]
+            for r in c.execute(gone_sql + " AND EXISTS(SELECT 1 FROM perf_usage t WHERE t.runner_id=r.id)", gone_args)
+        ]
+        gone_overloads = [
+            r[0]
+            for r in c.execute(
+                gone_sql + " AND EXISTS(SELECT 1 FROM perf_overloads t WHERE t.runner_id=r.id)", gone_args
+            )
+        ]
+        gone_samples = [
+            r[0]
+            for r in c.execute(
+                gone_sql + " AND EXISTS(SELECT 1 FROM runner_load_samples t WHERE t.runner_id=r.id)", gone_args
+            )
+        ]
+    for runner_id in gone_points:
+        _drain_pk_batches(
+            store,
+            "SELECT runner_id, span, created_at FROM perf_points WHERE runner_id=? LIMIT ?",
+            "DELETE FROM perf_points WHERE runner_id=? AND span=? AND created_at=?",
+            (runner_id,),
+            batch,
+        )
+    for runner_id in gone_usage:
+        _drain_pk_batches(
+            store,
+            "SELECT runner_id, span, created_at, kind, key FROM perf_usage WHERE runner_id=? LIMIT ?",
+            "DELETE FROM perf_usage WHERE runner_id=? AND span=? AND created_at=? AND kind=? AND key=?",
+            (runner_id,),
+            batch,
+        )
+    for runner_id in gone_overloads:
+        _drain_rowid_batches(
+            store,
+            "DELETE FROM perf_overloads WHERE id IN (SELECT id FROM perf_overloads WHERE runner_id=? LIMIT ?)",
+            (runner_id,),
+            batch,
+        )
+    for runner_id in gone_samples:
+        _drain_pk_batches(
+            store,
+            "SELECT runner_id, created_at FROM runner_load_samples WHERE runner_id=? LIMIT ?",
+            "DELETE FROM runner_load_samples WHERE runner_id=? AND created_at=?",
+            (runner_id,),
+            batch,
+        )
 
 
 def _roll(c, runner_id, start, end):

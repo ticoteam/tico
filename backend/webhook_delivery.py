@@ -436,23 +436,52 @@ def exhausted(c, send, attempts, status, shown, now):
 
 
 # --------------------------------------------------------------------------------------------------------- retention
-def prune(c, now=None):
+def _drain_batches(target, sql, params, batch):
+    """Run a bounded `LIMIT ?` delete until fewer than `batch` rows go, yielding the writer between batches when
+    `target` is a Store."""
+    while True:
+        if hasattr(target, "transaction"):
+            with target.transaction() as tx:
+                took = tx.execute(sql, (*params, batch)).rowcount
+        else:
+            took = target.execute(sql, (*params, batch)).rowcount
+        if took < batch:
+            return
+
+
+def prune(target, now=None, batch=None):
     """The hourly cleanup: events and finished sends after KEEP_DAYS, attempts to KEEP_ATTEMPTS an endpoint, and a
-    deleted endpoint once nothing of it is left."""
+    deleted endpoint once nothing of it is left, in short batches."""
+    from .store import SWEEP_BATCH
+
+    step = SWEEP_BATCH if batch is None else batch
     cutoff = H.shift(now or H.now(), days=-KEEP_DAYS)
-    c.execute("DELETE FROM webhook_events WHERE created_at<?", (cutoff,))
-    c.execute(
-        f"DELETE FROM webhook_sends WHERE state IN ({','.join('?' * len(TERMINAL))}) AND next_attempt_at<?",
-        (*TERMINAL, cutoff),
-    )
-    c.execute("DELETE FROM webhook_attempts WHERE send_id NOT IN (SELECT id FROM webhook_sends)")
-    c.execute(
-        "DELETE FROM webhook_attempts WHERE rowid IN (SELECT rowid FROM (SELECT rowid, row_number() OVER "
-        "(PARTITION BY webhook_id ORDER BY created_at DESC, n DESC) AS rank FROM webhook_attempts) WHERE rank>?)",
-        (KEEP_ATTEMPTS,),
-    )
-    c.execute(
-        "DELETE FROM webhooks WHERE deleted_at IS NOT NULL AND deleted_at<? "
-        "AND NOT EXISTS(SELECT 1 FROM webhook_sends s WHERE s.webhook_id=webhooks.id)",
-        (cutoff,),
-    )
+    for sql, params in (
+        (
+            "DELETE FROM webhook_events WHERE rowid IN (SELECT rowid FROM webhook_events WHERE created_at<? LIMIT ?)",
+            (cutoff,),
+        ),
+        (
+            f"DELETE FROM webhook_sends WHERE rowid IN (SELECT rowid FROM webhook_sends "
+            f"WHERE state IN ({','.join('?' * len(TERMINAL))}) AND next_attempt_at<? LIMIT ?)",
+            (*TERMINAL, cutoff),
+        ),
+        (
+            "DELETE FROM webhook_attempts WHERE rowid IN (SELECT rowid FROM webhook_attempts a "
+            "WHERE NOT EXISTS (SELECT 1 FROM webhook_sends s WHERE s.id=a.send_id) LIMIT ?)",
+            (),
+        ),
+        (
+            "DELETE FROM webhook_attempts WHERE rowid IN (SELECT rowid FROM (SELECT rowid, row_number() OVER "
+            "(PARTITION BY webhook_id ORDER BY created_at DESC, n DESC) AS rank FROM webhook_attempts) "
+            "WHERE rank>? LIMIT ?)",
+            (KEEP_ATTEMPTS,),
+        ),
+        (
+            "DELETE FROM webhooks WHERE rowid IN (SELECT rowid FROM webhooks "
+            "WHERE deleted_at IS NOT NULL AND deleted_at<? "
+            "AND NOT EXISTS(SELECT 1 FROM webhook_sends s WHERE s.webhook_id=webhooks.id) LIMIT ?)",
+            (cutoff,),
+        ),
+    ):
+        _drain_batches(target, sql, params, step)

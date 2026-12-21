@@ -1120,3 +1120,220 @@ def test_closing_personal_chat_emits_threads_closed_change(api):
             )
         ]
     assert rows == [{"topic": "threads", "kind": "closed", "subject_id": closed["archived"]}]
+
+
+def test_beat_uses_auth_pool_executor_and_falls_back_on_shutdown():
+    import asyncio
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    async def run():
+        seen = []
+        pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="test-auth-pool")
+        try:
+            beat = E.Beat(lambda: seen.append(threading.current_thread().name), executor=lambda: pool)
+            beat.start()
+            assert beat.pending is not None
+            await beat.pending
+            assert not beat.refused()
+            assert seen == ["test-auth-pool_0"]
+        finally:
+            pool.shutdown(wait=True)
+
+        # A shut-down executor falls back cleanly to asyncio.to_thread without dropping the check.
+        fallback_seen = []
+        beat_after = E.Beat(lambda: fallback_seen.append(threading.current_thread().name), executor=lambda: pool)
+        beat_after.start()
+        assert beat_after.pending is not None
+        await beat_after.pending
+        assert len(fallback_seen) == 1 and not fallback_seen[0].startswith("test-auth-pool")
+
+    asyncio.run(run())
+
+
+def test_runs_and_threads_batch_and_cache_snapshot_lookups(api):
+    from backend import threads
+
+    store = api.app.state.store
+    auth = api.app.state.auth
+    ana = store.settings.test_identities["ana-test"]
+    ben = store.settings.test_identities["ben-test"]
+    from backend.tests.helpers.api import runner
+
+    rid = runner(api, label="Batch")["runner_id"]
+
+    with store.transaction() as c:
+        t1 = threads.create(c, "human:ana", title="Alpha", audience="company")
+        t2 = threads.create(c, "human:ana", title="Beta", audience="company")
+        m1 = threads.post(c, "human:ana", t1["id"], "First message")
+        m2 = threads.post(c, "human:ana", t2["id"], "Second message")
+        threads.react(c, "human:ana", m1["id"], "+1")
+        threads.react(c, "human:ana", m2["id"], "heart")
+        now = H.now()
+        c.execute(
+            "INSERT OR REPLACE INTO thread_followers(id, thread_id, actor, reason, last_read_seq, created_at, updated_at) "
+            "VALUES('tf-1', ?, 'human:ana', 'read', 5, ?, ?), ('tf-2', ?, 'human:ana', 'read', 9, ?, ?)",
+            (t1["id"], now, now, t2["id"], now, now),
+        )
+        c.execute(
+            "INSERT INTO message_routes(message_id, thread_id, bot_ids, created_at, updated_at) "
+            "VALUES(?, ?, ?, ?, ?), (?, ?, ?, ?, ?)",
+            (m1["id"], t1["id"], '["bot:ops"]', now, now, m2["id"], t2["id"], '["bot:ops"]', now, now),
+        )
+        c.execute(
+            "INSERT INTO message_deliveries(id, message_id, recipient, thread_id, root_id, mode, reason, state, created_at, updated_at) "
+            "VALUES('md-1', ?, 'bot:ops', ?, ?, 'queue', 'mention', 'capped', ?, ?), "
+            "('md-2', ?, 'bot:ops', ?, ?, 'queue', 'mention', 'capped', ?, ?)",
+            (m1["id"], t1["id"], t1["id"], now, now, m2["id"], t2["id"], t2["id"], now, now),
+        )
+        j1 = "job-batch-1"
+        j2 = "job-batch-2"
+        a1 = "att-batch-1"
+        a2 = "att-batch-2"
+        c.execute(
+            "INSERT INTO jobs(id, message_id, bot_id, state, created_at, attempt_id) "
+            "VALUES(?, ?, 'ops', 'running', ?, ?), (?, ?, 'ops', 'queued', ?, ?)",
+            (j1, m1["id"], now, a1, j2, m2["id"], now, a2),
+        )
+        c.execute(
+            "INSERT INTO attempts(id, job_id, bot_id, runner_id, generation, token_hash, state, lease_until, lane, created_at, started_at) "
+            "VALUES(?, ?, 'ops', ?, 1, 'ath-1', 'running', ?, 'l1', ?, ?), "
+            "(?, ?, 'ops', ?, 1, 'ath-2', 'leased', ?, 'l2', ?, NULL)",
+            (a1, j1, rid, now, now, now, a2, j2, rid, now, now),
+        )
+
+    thread_rows = [
+        {
+            "seq": 1,
+            "topic": "threads",
+            "kind": "read",
+            "subject_id": t1["id"],
+            "ref": "human:ana",
+            "conversation_id": t1["id"],
+        },
+        {
+            "seq": 2,
+            "topic": "threads",
+            "kind": "read",
+            "subject_id": t2["id"],
+            "ref": "human:ana",
+            "conversation_id": t2["id"],
+        },
+        {
+            "seq": 3,
+            "topic": "threads",
+            "kind": "reactions",
+            "subject_id": t1["id"],
+            "ref": m1["id"],
+            "conversation_id": t1["id"],
+        },
+        {
+            "seq": 4,
+            "topic": "threads",
+            "kind": "reactions",
+            "subject_id": t2["id"],
+            "ref": m2["id"],
+            "conversation_id": t2["id"],
+        },
+        {
+            "seq": 5,
+            "topic": "threads",
+            "kind": "routed",
+            "subject_id": t1["id"],
+            "ref": m1["id"],
+            "conversation_id": t1["id"],
+        },
+        {
+            "seq": 6,
+            "topic": "threads",
+            "kind": "routed",
+            "subject_id": t2["id"],
+            "ref": m2["id"],
+            "conversation_id": t2["id"],
+        },
+        {
+            "seq": 7,
+            "topic": "threads",
+            "kind": "capped",
+            "subject_id": t1["id"],
+            "ref": None,
+            "conversation_id": t1["id"],
+        },
+        {
+            "seq": 8,
+            "topic": "threads",
+            "kind": "capped",
+            "subject_id": t2["id"],
+            "ref": None,
+            "conversation_id": t2["id"],
+        },
+        {
+            "seq": 9,
+            "topic": "threads",
+            "kind": "pinned",
+            "subject_id": t1["id"],
+            "ref": "human:ana",
+            "conversation_id": t1["id"],
+        },
+    ]
+    run_rows = [
+        {
+            "seq": 10,
+            "topic": "runs",
+            "kind": "job",
+            "subject_id": "",
+            "ref": m1["id"],
+            "conversation_id": t1["id"],
+            "bot": "ops",
+        },
+        {
+            "seq": 11,
+            "topic": "runs",
+            "kind": "job",
+            "subject_id": "",
+            "ref": m2["id"],
+            "conversation_id": t2["id"],
+            "bot": "ops",
+        },
+        {
+            "seq": 12,
+            "topic": "runs",
+            "kind": "state",
+            "subject_id": a1,
+            "ref": None,
+            "conversation_id": t1["id"],
+            "bot": "ops",
+        },
+        {
+            "seq": 13,
+            "topic": "runs",
+            "kind": "state",
+            "subject_id": a2,
+            "ref": None,
+            "conversation_id": t2["id"],
+            "bot": "ops",
+        },
+    ]
+
+    with store.read() as c:
+        snap = E._Snapshot(c)
+        v_ana = E._Viewer(c, auth, ana, snapshot=snap)
+        v_ben = E._Viewer(c, auth, ben, snapshot=snap)
+        t_out = E._threads(v_ana, thread_rows)
+        by_kind = {}
+        for _, entry in t_out:
+            by_kind.setdefault(entry["kind"], []).append(entry)
+        assert {e["thread_id"]: e["read"]["last_read_seq"] for e in by_kind["read"]} == {t1["id"]: 5, t2["id"]: 9}
+        assert {e["thread_id"]: e["capped"] for e in by_kind["capped"]} == {t1["id"]: 1, t2["id"]: 1}
+        assert len(by_kind["reactions"]) == 2 and len(by_kind["routed"]) == 2 and len(by_kind["pinned"]) == 1
+        assert snap.capped == {t1["id"]: 1, t2["id"]: 1}
+
+        r_ana = E._runs(v_ana, run_rows)
+        r_ben = E._runs(v_ben, run_rows)
+        assert len(r_ana) == 4 and len(r_ben) == 4
+        assert set(snap.jobs) == {m1["id"], m2["id"]}
+        assert set(snap.attempts) == {a1, a2}
+        # Also verify the non-snapshot fallback path returns the exact same payloads.
+        v_solo = E._Viewer(c, auth, ana, snapshot=None)
+        assert [e for _, e in E._runs(v_solo, run_rows)] == [e for _, e in r_ana]
+        assert [e for _, e in E._threads(v_solo, thread_rows)] == [e for _, e in t_out]

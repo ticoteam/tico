@@ -632,3 +632,36 @@ def test_the_credential_routes_keep_the_vault_they_were_set_up_with(api, monkeyp
     assert [r['id'] for r in get(api, 'credentials')['credentials']] == [row['id']]
     assert post(api, f"credentials/{row['id']}/reveal", {})['value'] == 'phx-synthetic-private-987654'
     post(api, 'credential-imports', {'env': 'JIRA_BASIC_AUTH', 'bot': 'doc-updater'}, expected=409)  # on no computer
+
+
+def test_runtime_and_gateway_credentials_skip_write_transaction_when_nothing_is_due(api, monkeypatch):
+    setup(api)
+    explicit_only(api)
+    machine = runner(api)
+    assign(api, machine, 'finance')
+    ready(api, machine, ['finance'])
+    post(api, 'chat/finance', {'text': 'Quick check with no credentials'})
+    attempt = claim(api, machine)
+    store = api.app.state.store
+    real_tx = store.transaction
+    tx_calls = 0
+
+    def counting_tx(*a, **kw):
+        nonlocal tx_calls
+        tx_calls += 1
+        return real_tx(*a, **kw)
+
+    monkeypatch.setattr(store, 'transaction', counting_tx)
+    # Bot holds zero credentials: credential-runtime answers from read_transaction with 0 write transactions.
+    assert get(api, 'credential-runtime', attempt['token']) == {'credentials': []}
+    assert tx_calls == 0
+    # Turn was not handed a Tico Gateway model: runner-gateway-credentials answers with 0 write transactions.
+    assert get(api, f"runner-gateway-credentials?attempt={attempt['id']}", machine['token']) == {'credentials': []}
+    assert tx_calls == 0
+    # Once a real credential is granted, credential-runtime takes the write transaction to record its use.
+    monkeypatch.setattr(store, 'transaction', real_tx)
+    cid = create(api)['id']
+    post(api, f'credentials/{cid}/grants', {'subject': 'bot:finance'})
+    monkeypatch.setattr(store, 'transaction', counting_tx)
+    delivered = get(api, 'credential-runtime', attempt['token'])['credentials']
+    assert len(delivered) == 1 and tx_calls == 1
