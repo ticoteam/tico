@@ -27,16 +27,18 @@ function callerOf(shell: Shell, event: AnyEvent, kinds: readonly Kind[]): Caller
 const BOTH: readonly Kind[] = ['main', 'call'];
 const MAIN: readonly Kind[] = ['main'];
 
-function escapeRegExp(s: string): string {
-  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
-/** Replaces origins of other configured companies so a company view cannot learn them from the shared app log. */
-export function redactLogLines(lines: readonly string[], otherOrigins: readonly string[]): string[] {
-  const unique = [...new Set(otherOrigins.filter(Boolean))].sort((a, b) => b.length - a.length);
-  if (!unique.length) return [...lines];
-  const pattern = new RegExp(`(?:${unique.map(escapeRegExp).join('|')})(?![A-Za-z0-9._-]|:\\d)`, 'gi');
-  return lines.map((line) => line.replace(pattern, '[redacted]'));
+/**
+ * Replaces every origin but the caller's own so a company view cannot learn other companies from the shared app log,
+ * including ones removed since (or in an earlier run) that are no longer configured.
+ */
+export function redactLogLines(lines: readonly string[], ownOrigin: string): string[] {
+  const own = ownOrigin.toLowerCase();
+  return lines.map((line) =>
+    line.replace(/https?:\/\/[A-Za-z0-9.\-[\]:]+/gi, (match) => {
+      const origin = match.replace(/[.:]+$/, '');
+      return origin.toLowerCase() === own ? match : '[redacted]' + match.slice(origin.length);
+    }),
+  );
 }
 
 export function registerIpc(shell: Shell, updater: Updater, version: string): void {
@@ -89,10 +91,7 @@ export function registerIpc(shell: Shell, updater: Updater, version: string): vo
   });
   handle('app:log-tail', MAIN, (c) => ({
     version,
-    lines: redactLogLines(
-      logTail(),
-      shell.companies.filter((co) => co.id !== c.company.id).map((co) => co.url),
-    ),
+    lines: redactLogLines(logTail(), c.company.url),
   }));
   handle('app:login-item', MAIN, (_c, on) => {
     const flag = V.optionalBoolArg(on);
