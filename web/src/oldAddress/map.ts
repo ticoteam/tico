@@ -4,6 +4,8 @@
    points at the nearest page holding its content and says so; a row with no such page returns null (the caller opens
    the home page). Plain functions: no router, no React. */
 
+import { decodePart } from '@/lib/decode';
+
 /** One old address. `path` is tried on the address without its query; `when` narrows it by the query. */
 export interface Row {
   /** The old page, as the old app called it. */
@@ -16,13 +18,7 @@ export interface Row {
 
 /* ---------------------------------------------------------------- building addresses */
 
-const dec = (s: string | undefined): string => {
-  try {
-    return decodeURIComponent(s ?? '');
-  } catch {
-    return s ?? ''; // typed by hand: used as it is
-  }
-};
+const dec = (s: string | undefined): string => decodePart(s ?? '');
 /** A path segment from an old one: decoded, then encoded once. */
 const seg = (s: string | undefined): string => encodeURIComponent(dec(s));
 

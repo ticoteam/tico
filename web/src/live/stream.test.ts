@@ -692,6 +692,18 @@ describe('formal verification regressions', () => {
     expect(liveStatus()).toBe('live');
   });
 
+  it('drops a pending reconnect when the browser goes offline, so no stream opens until the network is back', () => {
+    startLive();
+    FakeEventSource.last.feed(opening(900));
+    FakeEventSource.last.fail(); // a retry is now waiting
+    window.dispatchEvent(new Event('offline'));
+    expect(liveStatus()).toBe('offline');
+    vi.advanceTimersByTime(60_000);
+    expect(FakeEventSource.all).toHaveLength(1);
+    window.dispatchEvent(new Event('online'));
+    expect(FakeEventSource.all).toHaveLength(2);
+  });
+
   it('closes the stream on offline and heals via focus, tico:wake, or any successful HTTP response', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => Response.json({ actor: 'human:a', email: '', role: 'human' })));
     queryClient.setQueryData(['me'], { id: 'human:a', email: '', role: 'person', slug: null });

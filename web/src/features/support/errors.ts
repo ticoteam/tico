@@ -12,7 +12,7 @@ import { inIosApp } from '@/desktop';
 import { observabilityConfig } from './queries';
 
 // The window's own errors and rejections come through the SDK's handlers, tagged `error` by scrub.
-export type ErrorSource = 'page_fault';
+export type ErrorSource = 'page_fault' | 'tico_sheet';
 
 interface Labels {
   source: ErrorSource;

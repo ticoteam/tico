@@ -1,4 +1,5 @@
 import { usePref } from '@/prefs';
+import { decodePart as decode } from '@/lib/decode';
 
 /* Which page an address is (master plan P5): its key and name for `from_page` on every message written there
    (backend/page_owners.py check_from), and who answers in the shell's Agent bar:
@@ -16,14 +17,6 @@ export interface PageAt {
   /** What is open there (a doc, a pipeline, a task), as a pointer. */
   item?: { kind: string; id: string };
 }
-
-const decode = (s: string) => {
-  try {
-    return decodeURIComponent(s);
-  } catch {
-    return s;
-  }
-};
 
 const page = (key: string, label: string, item?: PageAt['item']): PageAt => ({ page: key, label, owner: 'page', ...(item && { item }) });
 const tico = (key: string, label: string): PageAt => ({ page: key, label, owner: 'tico' });

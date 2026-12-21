@@ -1,6 +1,6 @@
 import { createPortal } from 'react-dom';
 import { useQuery } from '@tanstack/react-query';
-import { useLocation } from '@tanstack/react-router';
+import { CatchBoundary, useLocation, type ErrorComponentProps } from '@tanstack/react-router';
 import { Suspense, lazy, useEffect, useRef, useState } from 'react';
 // the folded parts alone: the chat's code (its messages, Markdown and composer) loads with TicoChat
 import { MessageBones } from '@/conversation/Bones';
@@ -10,6 +10,7 @@ import { CHAIN_VISIBLE_TEXT, TAINTED_PRIVATE_TEXT, VisibilityChip } from '@/conv
 import { meQuery } from '@/data';
 import { flowQuery } from '@/features/tasks/routing';
 import { AssistantCall } from '@/features/calls/exports';
+import { reportError } from '@/features/support/routing';
 import { useSetupOwed, useSetupTranscript, wentLive } from '@/features/start/routing';
 import { Button } from '@/kit/Button';
 import { Fault } from '@/kit/Fault';
@@ -52,6 +53,38 @@ let loadedChatModule: TicoChatModule | null = null;
    (TicoDock); on a phone a sheet of them comes up from the head's title or Tico's mark on the bar, and the faces of who
    the thread pings sit under the title (ThreadFaces). */
 export function TicoSheet() {
+  return (
+    <CatchBoundary getResetKey={() => 0} errorComponent={SheetFailed}>
+      <TicoSheetBody />
+    </CatchBoundary>
+  );
+}
+
+/** Tico's sheet that broke while drawing (one bad message, say) fails alone: the page and the menu stay, and Try
+    again draws it afresh. */
+function SheetFailed({ error, reset }: ErrorComponentProps) {
+  useEffect(() => reportError(error, { source: 'tico_sheet' }), [error]);
+  return (
+    <Sheet kind="tico" label="Tico">
+      <div className="th-col">
+        <SheetHead kind="tico" title="Tico" />
+        <div className="chat-body">
+          <div className="empty">
+            <span aria-hidden="true">
+              <Fault label="Could not load Tico" size={16} />
+            </span>
+            <p>Could not load Tico</p>
+            <div className="q-row">
+              <Button onClick={reset}>Try again</Button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </Sheet>
+  );
+}
+
+function TicoSheetBody() {
   const power = useTicoPower();
   const room = useQuery(ticoRoomQuery);
   // the power's own read state: one GET answers both, so one that failed fails both

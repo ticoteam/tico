@@ -1,6 +1,7 @@
 // The desktop's desk: what the address puts where. Pure: the desk (Desk.tsx) and the Team page (Team.tsx) draw from these.
 import type { IconName } from '@/kit/Icon';
 import type { MenuMate, MenuNode } from '@/shell/Menu';
+import { decodePart } from '@/lib/decode';
 
 /** `tico-next:desk.team.sort.v1`: Team (the rail's, a phone's ≡) as the org chart, or the teammates you were last with
     first. */
@@ -170,13 +171,7 @@ export function flatOrg(org: readonly MenuNode[], shut?: (key: string) => boolea
 }
 
 /** A teammate's view address as a key, whether the address came encoded or not. */
-export const viewKey = (to: string): string => {
-  try {
-    return decodeURIComponent(to);
-  } catch {
-    return to;
-  }
-};
+export const viewKey = (to: string): string => decodePart(to);
 
 /** The rail's Recent order: every teammate once, the latest you wrote with (`dms`, by actor id) or opened (`seen`, by
     view address) first, then the rest in the org chart's order. */

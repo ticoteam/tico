@@ -49,10 +49,15 @@ class ReadQueryClient extends QueryClient {
   }) as QueryClient['setQueryData'];
 }
 
+/** Failures api/client.ts already sent again for RETRY_FOR_MS before giving up (a read is a GET there). */
+function resentByClient(e: ApiError): boolean {
+  return e.status === 503 || e.status === 0 || ((e.status === 502 || e.status === 504) && e.retryable);
+}
+
 // staleTime Infinity on purpose: the live stream keeps the cache current, so nothing refetches on a timer or on focus.
 // gcTime an hour: a page seen before draws from the cache with no spinner, not only for the ten minutes after.
-// One retry, and only when trying again could help: a server error, never a refusal (4xx). A restart's 503 and a drop
-// are not tried again here: the client already sent them again for a minute (api/client.ts).
+// One retry, and only when trying again could help: a server error, never a refusal (4xx). A restart's 503, a drop, and
+// a retryable 502/504 are not tried again here: the client already sent them again for a minute (api/client.ts).
 // Offline, writes pause (networkMode 'online') and resume on reconnect. Reads try once anyway ('offlineFirst'): a page
 // whose loader waits on its read then shows its fault with Try again, not loading bars until the network returns.
 // Under vitest the retry comes at once: the same retries, without the library's second between them in every test.
@@ -63,7 +68,7 @@ export const queryClient = new ReadQueryClient({
       staleTime: Infinity,
       gcTime: 60 * 60_000,
       refetchOnWindowFocus: false,
-      retry: (n, e) => n < 1 && (!(e instanceof ApiError) || ((e.retryable || e.status >= 500) && e.status !== 503 && e.status !== 0)),
+      retry: (n, e) => n < 1 && (!(e instanceof ApiError) || ((e.retryable || e.status >= 500) && !resentByClient(e))),
       ...(import.meta.env.MODE === 'test' && { retryDelay: 0 }),
       networkMode: 'offlineFirst',
     },
