@@ -334,6 +334,9 @@ def cascade_archive(c, actor, source):
         BS.write(c, slug, config)
         c.execute("UPDATE bot_config SET revision=revision+1 WHERE bot=?", (slug,))
         H.event(c, actor, "bot.branch_archived", slug, {"source": source, "previous": state})
+        from . import channel_hooks
+
+        channel_hooks.mail().bot_archived(c, slug)  # its mail setups end as a bot archived itself would
         H.setup_finished(c, slug, archived=True)
 
 

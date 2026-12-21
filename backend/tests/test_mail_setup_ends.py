@@ -132,3 +132,45 @@ def test_a_person_revoking_by_hand_is_unchanged(api, agent_ops):
     done = api.post(f"/api/v2/mail-setups/{setup['id']}/revoke", headers=headers()).json()
     assert (done["state"], done["ended_by"]) == ("revoked", "human:ana")
     assert "why" not in done["result"]
+
+
+def test_archiving_a_shared_bot_ends_its_branchs_setups_and_restoring_it_brings_none_back(api, agent_ops):
+    from backend import bot_settings as BS
+    from backend import shared_bots
+
+    mailbox(api)
+    mailbox(api, BEN, person="ben")
+    setup = active(api, agent_ops)  # on the branch, `ops`
+    waiting = prepared(api, agent_ops, {"mailbox": BEN, "access": "read"}, person="ben-test")
+    with api.app.state.store.transaction() as c:
+        BS.write(c, "ops", {**shared_bots.declared(c, "ops"), "shared_from": "lead"})  # ops is a branch of lead
+        shared_bots.cascade_archive(c, "human:ana", "lead")
+    ended_by_itself(api, setup, "the bot was archived")
+    assert row(api, waiting)["state"] == "voided"
+    with api.app.state.store.transaction() as c:
+        shared_bots.cascade_restore(c, "human:ana", "lead")
+    assert row(api, setup)["state"] == "revoked"
+    assert state(api) == ("none", {"daily_cap": 10})  # the branch comes back without the mailbox access
+
+
+def test_the_sweep_leaves_the_servers_credential_admins_to_the_request_that_changes_roles(api, agent_ops):
+    from backend import access as Access
+
+    store, settings = api.app.state.store, api.app.state.store.settings
+    assert settings.credential_admins_follow_owner
+    not_an_admin(api)
+    assert settings.credential_admins == ("ana@acme.example",)  # the owner alone holds the credentials
+    with store.transaction() as c:  # Cara made an admin, stored before any request adopts it
+        lists = Access.load_access(c, settings)
+        admins = [*lists["admins"], "cara@acme.example"]
+        Access.save_access(
+            c,
+            "human:ana",
+            {"expected_revision": lists["revision"]},
+            "2026-12-21T00:00:00Z",
+            bot_admins=admins,
+            settings=settings,
+        )
+    MS.sweep(store)
+    post(api, "access/humans/cara", {"role": "member"})  # and a member again
+    assert "cara@acme.example" not in settings.credential_admins

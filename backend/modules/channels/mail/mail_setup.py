@@ -27,6 +27,7 @@ confirmer who no longer holds the right they used is said once to the admins (`s
 Every event is one append-only `audit_log` row on `mail_setup:<id>` (backend/audit_log.py), no mail content.
 """
 
+import copy
 import hashlib
 import json
 
@@ -799,7 +800,10 @@ def sweep(store, at=None):
         for row in c.execute("SELECT * FROM mail_setups WHERE state='proposed' AND expires_at<=?", (now,)).fetchall():
             _lapse(c, dict(row))
         auth = Auth(store)
-        auth.sync_access(c)  # the owner and admins stored now, as a request sees them
+        # Its own copy of the settings: adopting the owner and admins stored now must not move the server's credential
+        # administrators ahead of the request Auth that owns them (Auth.sync_access writes the settings it holds).
+        auth.settings = copy.copy(store.settings)
+        auth.sync_access(c)
         _flag_lost_rights(c, auth)
 
 
