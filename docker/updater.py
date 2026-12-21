@@ -992,7 +992,7 @@ def snapshot_seconds(size):
 
 
 SNAPSHOT_REFUSALS = (
-    "exceeded",
+    "snapshot check exceeded",
     "integrity check",
     "no space left",
     "not enough space",
