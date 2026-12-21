@@ -495,7 +495,7 @@ pub(crate) const CLAUDE_PROVIDER_SWITCHES: [&str; 7] = [
     "CLAUDE_CODE_USE_GATEWAY",
 ];
 
-fn competing_claude_env(key: &str) -> bool {
+pub(crate) fn competing_claude_env(key: &str) -> bool {
     key.starts_with("ANTHROPIC_")
         || key.starts_with("CLAUDE_CODE_USE_")
         || matches!(

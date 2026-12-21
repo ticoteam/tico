@@ -1282,6 +1282,25 @@ def _vault(request: Request) -> "Vault":
     return vault
 
 
+class InboxRewriteClaim(M.Contract):
+    """Empty body sent by a runner claiming one pending personal-plan Inbox rewrite job."""
+
+
+class InboxRewriteComplete(M.Contract):
+    """Raw model-generated JSON text (or null on error) returned by the claiming runner."""
+
+    id: M.ID
+    result: str | None = Field(default=None, max_length=4096)
+
+
+def _with_inbox_rewrites(store: Any, runner_id: str, result: Row) -> Row:
+    from . import inbox_rewrite_jobs
+
+    if inbox_rewrite_jobs.has_pending_for(store, runner_id):
+        result["inbox_rewrites"] = True
+    return result
+
+
 # Runner routes. Not through `mutate`: a login or token is kept in no request receipt.
 router = api_routing.router()
 
@@ -1294,13 +1313,15 @@ def runner_poll(request: Request, body: Poll, deps: Injected) -> Row:
     # write lock. One that comes to a write (a turn's revision to move, a lease to take or keep, a usage read to
     # ask) is decided again whole under the write lock, as before, so no two computers take the same lease.
     vault = _vault(request)
+    ready: Row | None = None
     for first in (True, False):
         with cast("AbstractContextManager[sqlite3.Connection]", store.read_transaction()) as c:
             _runner_only(c, who)
             try:
                 result = poll(c, vault, who.runner_id, body, write=False)
                 if store.plan_exit_current(c):  # pyright: ignore[reportUnknownMemberType] - Store.plan_exit_current is untyped
-                    return result
+                    ready = result
+                    break
                 break  # cutover committed while this read was open; decide again under the writer lock
             except _Write as why:
                 key = why.key
@@ -1316,9 +1337,35 @@ def runner_poll(request: Request, body: Poll, deps: Injected) -> Row:
             break  # the write path loads it, and refuses as it always has
         if not key:
             break  # a write is due anyway: under the lock, with the key now in memory
+    if ready is not None:
+        return _with_inbox_rewrites(store, who.runner_id, ready)
     with store.transaction() as c:
         _runner_only(c, who)
-        return poll(c, vault, who.runner_id, body)
+        ready = poll(c, vault, who.runner_id, body)
+    return _with_inbox_rewrites(store, who.runner_id, ready)
+
+
+@router.post("/api/v2/runner-inbox-rewrites/claim")
+def runner_inbox_rewrite_claim(request: Request, body: InboxRewriteClaim, deps: Injected) -> Row:
+    from . import inbox_rewrite_jobs
+
+    del body
+    store = deps.store
+    who = request.state.identity
+    with cast("AbstractContextManager[sqlite3.Connection]", store.read_transaction()) as c:
+        _runner_only(c, who)
+    return inbox_rewrite_jobs.claim(store, _vault(request), who.runner_id)
+
+
+@router.post("/api/v2/runner-inbox-rewrites/complete")
+def runner_inbox_rewrite_complete(request: Request, body: InboxRewriteComplete, deps: Injected) -> Row:
+    from . import inbox_rewrite_jobs
+
+    store = deps.store
+    who = request.state.identity
+    with cast("AbstractContextManager[sqlite3.Connection]", store.read_transaction()) as c:
+        _runner_only(c, who)
+    return inbox_rewrite_jobs.complete(store, who.runner_id, body.id, body.result)
 
 
 @router.post("/api/v2/runner-claude-logins/{sid}/refreshed")

@@ -88,10 +88,10 @@ def _add_api_key(api, *, token="ben-test", kind="anthropic_key", secret=SYNTHETI
 
 
 def test_rules_rewrite_settings_defaults_partial_updates_and_dynamic_pool_permissions(api, monkeypatch):
-    # Fresh state: off, Haiku via tico-low-1.0 on Default pool; no backend connected so rewrite_models is empty.
+    # Fresh state: off, Haiku via tico-low-1.0 on default pool; no backend connected so pools & models are empty.
     initial = get(api, "inbox/rules", token="ben-test")
     assert initial["rewrite"] == {"enabled": False, "model": "tico-low-1.0", "pool": "default"}
-    assert initial["rewrite_pools"] == [{"id": "default", "name": "Default"}]
+    assert initial["rewrite_pools"] == []
     assert initial["rewrite_models"] == []
 
     # Enabling without any connected backend is refused (no silent substitution).
@@ -101,6 +101,7 @@ def test_rules_rewrite_settings_defaults_partial_updates_and_dynamic_pool_permis
     # Connect Gateway: tico-low-1.0 appears first in dynamic rewrite_models with compatible pool `default`.
     _connect_gateway(api, monkeypatch)
     connected = get(api, "inbox/rules", token="ben-test")
+    assert connected["rewrite_pools"] == [{"id": "default", "name": "Tico AI Gateway"}]
     assert connected["rewrite_models"][0]["id"] == "tico-low-1.0"
     assert "Haiku" in connected["rewrite_models"][0]["name"]
     assert connected["rewrite_models"][0]["pools"] == ["default"]
@@ -124,7 +125,7 @@ def test_rules_rewrite_settings_defaults_partial_updates_and_dynamic_pool_permis
     # Add a portable Anthropic API key to Ben's own provider pool: dynamic pools & models include it for Ben only.
     _add_api_key(api, token="ben-test")
     ben_choices = get(api, "inbox/rules", token="ben-test")
-    assert {"id": BEN, "name": "Your pool"} in ben_choices["rewrite_pools"]
+    assert {"id": BEN, "name": "Your API keys"} in ben_choices["rewrite_pools"]
     haiku_direct = next(m for m in ben_choices["rewrite_models"] if m["id"] == "claude-haiku-5-5")
     assert haiku_direct["pools"] == [BEN]
 

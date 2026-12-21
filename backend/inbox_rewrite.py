@@ -35,14 +35,17 @@ from clients import judge as J
 from clients import openrouter
 
 from . import decide_groups as DG
-from . import gateway_connection, gateway_tiers, judge, limits, providers, redaction, secret_drop
+from . import gateway_connection, gateway_tiers, inbox_plans, judge, limits, providers, redaction, secret_drop
 from .store import H, Problem
 
 LOG = logging.getLogger("tico.inbox_rewrite")
 
 DEFAULT_MODEL = "tico-low-1.0"
 DEFAULT_POOL = "default"
+ENV_POOL = "server-env"
+PLAN_POOL = inbox_plans.PLAN_POOL
 COMPANY_POOL = "company"
+HAIKU_MODEL = "claude-haiku-5-5"
 PROMPT_VERSION = "v1"
 REWRITE_LABEL = "inbox-rewrite"
 REWRITE_LIMIT_ACTION = "inbox.rewrite"
@@ -148,10 +151,7 @@ def contains_secret(text: str) -> bool:
     return bool(redaction.SECRET_FIELD.search(text))
 
 
-def _allowed_pool_owner(c: Any, auth: Any, who: Any, owner: str) -> bool:
-    """Only the actual viewer's own personal keys or (for owners/admins) unowned company keys. Never another person's."""
-    from . import model_subscriptions as MS
-
+def _fresh_viewer(c: Any, auth: Any, who: Any) -> Any | None:
     actor = str(getattr(who, "actor", "") or "")
     if (
         getattr(who, "role", "") not in ("human", "owner")
@@ -159,25 +159,43 @@ def _allowed_pool_owner(c: Any, auth: Any, who: Any, owner: str) -> bool:
         or getattr(who, "support", "")
         or getattr(who, "view", "")
     ):
-        return False
+        return None
     fresh_fn = getattr(auth, "fresh_identity", None)
     if callable(fresh_fn):
         try:
-            who = fresh_fn(c, who)
+            return fresh_fn(c, who)
         except Problem:
-            return False
-    else:
-        auth.sync_access(c)
-    if owner == actor:
+            return None
+    auth.sync_access(c)
+    return who
+
+
+def _has_plan(c: Any, auth: Any, who: Any) -> bool:
+    live = _fresh_viewer(c, auth, who)
+    if live is None:
+        return False
+    return bool(inbox_plans.has_plan(c, live))
+
+
+def _allowed_pool_owner(c: Any, auth: Any, who: Any, owner: str) -> bool:
+    """Only the actual viewer's own personal keys or (for owners/admins) unowned company keys. Never another person's."""
+    from . import model_subscriptions as MS
+
+    live = _fresh_viewer(c, auth, who)
+    if live is None:
+        return False
+    if owner == str(live.actor):
         return True
     if owner == "":
-        return bool(MS._may_manage(auth, who))
+        return bool(MS._may_manage(auth, live))
     return False
 
 
 def _pool_allowed(c: Any, auth: Any, who: Any, pool: str) -> bool:
-    if pool == DEFAULT_POOL:
+    if pool in (DEFAULT_POOL, ENV_POOL):
         return True
+    if pool == PLAN_POOL:
+        return _has_plan(c, auth, who)
     if pool == COMPANY_POOL:
         return _allowed_pool_owner(c, auth, who, "")
     if pool.startswith("human:"):
@@ -212,17 +230,26 @@ def _pool_id_for_owner(owner_id: str) -> str:
     return owner_id if owner_id else COMPANY_POOL
 
 
-def pools_for(c: Any, auth: Any, who: Any) -> list[dict[str, str]]:
-    """Dynamic valid pools `{id, name}` usable by `who`: Default, own personal pool, and (for admins) company keys."""
+def pools_for(
+    c: Any, auth: Any, who: Any, settings: Any = None, *, env: dict[str, str] | None = None
+) -> list[dict[str, str]]:
+    """Dynamic valid pools `{id, name}` usable by `who`: personal Claude subscription, Tico AI Gateway, personal API
+    keys, (for admins) company API keys, and (when configured) server env API keys."""
     me = str(who.actor)
-    out: list[dict[str, str]] = [{"id": DEFAULT_POOL, "name": "Default"}]
+    out: list[dict[str, str]] = []
+    if _has_plan(c, auth, who):
+        out.append({"id": PLAN_POOL, "name": "Your Claude subscription"})
+    if settings is None or gateway_connection.connected(c, settings):
+        out.append({"id": DEFAULT_POOL, "name": "Tico AI Gateway"})
     owners_seen: set[str] = set()
     for sub in _vault_api_keys(c, auth, who):
         owners_seen.add(str(sub.get("owner_id") or ""))
     if me in owners_seen:
-        out.append({"id": me, "name": "Your pool"})
+        out.append({"id": me, "name": "Your API keys"})
     if "" in owners_seen:
         out.append({"id": COMPANY_POOL, "name": "Company API keys"})
+    if settings is not None and _direct_model_choices(_env_transports(c, settings, env)):
+        out.append({"id": ENV_POOL, "name": "Server API keys"})
     return out
 
 
@@ -267,6 +294,7 @@ def _direct_model_choices(allowed_transports: set[str]) -> list[dict[str, str]]:
         via = _direct_transport(row)
         if via in allowed_transports:
             out.append({"id": str(row["id"]), "name": str(row.get("label") or row["id"])})
+    out.sort(key=lambda item: 0 if item["id"] == HAIKU_MODEL else 1)
     return out
 
 
@@ -289,12 +317,12 @@ def models_for_pool(
     c: Any, auth: Any, who: Any, settings: Any, pool: str, *, env: dict[str, str] | None = None
 ) -> list[dict[str, str]]:
     """Dynamic valid models `{id, name}` that can genuinely route through `pool`."""
+    if pool == PLAN_POOL:
+        return list(inbox_plans.model_choices()) if _has_plan(c, auth, who) else []
     if pool == DEFAULT_POOL:
-        out: list[dict[str, str]] = []
-        if gateway_connection.connected(c, settings):
-            out.extend(_gateway_model_choices())
-        out.extend(_direct_model_choices(_env_transports(c, settings, env)))
-        return out
+        return _gateway_model_choices() if gateway_connection.connected(c, settings) else []
+    if pool == ENV_POOL:
+        return _direct_model_choices(_env_transports(c, settings, env))
     keys = [sub for sub in _vault_api_keys(c, auth, who) if _pool_id_for_owner(str(sub.get("owner_id") or "")) == pool]
     transports = {VAULT_KEY_TO_PROVIDER[sub["kind"]] for sub in keys if sub["kind"] in VAULT_KEY_TO_PROVIDER}
     return _direct_model_choices(transports)
@@ -306,7 +334,7 @@ def models_for(
     """Dynamic deduplicated union of valid models `{id, name, pools}` across all pools authorized for `who`."""
     by_id: dict[str, dict[str, Any]] = {}
     out: list[dict[str, Any]] = []
-    for pool in pools_for(c, auth, who):
+    for pool in pools_for(c, auth, who, settings, env=env):
         pool_id = pool["id"]
         for item in models_for_pool(c, auth, who, settings, pool_id, env=env):
             existing = by_id.get(item["id"])
@@ -325,7 +353,10 @@ def validate_choice(
     """Validate `(pool, model)` against real authorized pools and routable models. Raises 403/422."""
     pool = str(pool or "").strip() or DEFAULT_POOL
     model = str(gateway_tiers.new_id(str(model or "").strip()))
-    if pool != DEFAULT_POOL:
+    if pool == PLAN_POOL:
+        if _fresh_viewer(c, auth, who) is None:
+            raise Problem("forbidden", "You may not use a personal Claude subscription for Inbox rewrites", 403)
+    elif pool not in (DEFAULT_POOL, ENV_POOL):
         if pool != COMPANY_POOL and not pool.startswith("human:"):
             raise Problem("rewrite_pool", f"Unknown rewrite pool: {pool}", 422)
         owner = "" if pool == COMPANY_POOL else pool
@@ -336,15 +367,38 @@ def validate_choice(
                 else "You may not use another person's provider pool for Inbox rewrites"
             )
             raise Problem("forbidden", detail, 403)
-    valid_pools = {p["id"] for p in pools_for(c, auth, who)}
+    valid_pools = {p["id"] for p in pools_for(c, auth, who, settings, env=env)}
     if pool not in valid_pools:
+        if pool == PLAN_POOL:
+            raise Problem("rewrite_pool", "No personal Claude subscription is connected for Inbox rewrites", 422)
+        if pool == DEFAULT_POOL:
+            raise Problem("rewrite_pool", "Tico AI Gateway is not connected", 422)
+        if pool == ENV_POOL:
+            raise Problem("rewrite_pool", "No server API keys are configured for Inbox rewrites", 422)
         raise Problem("rewrite_pool", f"Rewrite pool '{pool}' has no active portable API key", 422)
     valid_models = {m["id"] for m in models_for_pool(c, auth, who, settings, pool, env=env)}
     if not model or model not in valid_models:
         if pool != DEFAULT_POOL and gateway_connection.is_tico(model):
-            raise Problem("rewrite_model", f"Model '{model}' requires the Default pool (Tico AI Gateway)", 422)
+            raise Problem("rewrite_model", f"Model '{model}' requires the Tico AI Gateway pool", 422)
         raise Problem("rewrite_model", f"Model '{model or '(empty)'}' is not available on pool '{pool}'", 422)
     return pool, model
+
+
+def _env_writer(
+    c: Any, settings: Any, model: str, *, env: dict[str, str] | None = None
+) -> Callable[[str, str], Any] | None:
+    row = providers.MODEL_BY_ID.get(model)
+    if not row or row.get("deprecated") or row.get("held") or row.get("meeting") or row.get("provider") == "tico":
+        return None
+    via = _direct_transport(row)
+    if not via or via not in _env_transports(c, settings, env):
+        return None
+    source = os.environ if env is None else env
+    key = (source.get(J.LLM_KEYS[via]) or "").strip()
+    if not key:
+        return None
+    api_model = openrouter.model_id(model) if via == "openrouter" else model
+    return cast(Callable[[str, str], Any], J.llm_writer(via, key, api_model, timeout=REWRITE_TIMEOUT))
 
 
 def writer_for_choice(
@@ -362,9 +416,11 @@ def writer_for_choice(
     settings = store.settings
     if settings.demo or settings.rehearsal:
         return None
+    pool = str(pool or "").strip() or DEFAULT_POOL
+    if pool == PLAN_POOL:
+        return None
     if judge.over_spend_cap(c, settings) is not None:
         return None
-    pool = str(pool or "").strip() or DEFAULT_POOL
     model = str(gateway_tiers.new_id(str(model or "").strip()))
     if not model:
         return None
@@ -388,18 +444,12 @@ def writer_for_choice(
                 return secret if G.chat_base(now_base) == base else ""
 
             return cast(Callable[[str, str], Any], J.gateway_writer(key_of, base, model, timeout=REWRITE_TIMEOUT))
-        row = providers.MODEL_BY_ID.get(model)
-        if not row or row.get("deprecated") or row.get("held") or row.get("meeting") or row.get("provider") == "tico":
+        # Preserve legacy saved `default` + direct server-env model settings without silently changing routing.
+        return _env_writer(c, settings, model, env=env)
+    if pool == ENV_POOL:
+        if gateway_connection.is_tico(model):
             return None
-        via = _direct_transport(row)
-        if not via or via not in _env_transports(c, settings, env):
-            return None
-        source = os.environ if env is None else env
-        key = (source.get(J.LLM_KEYS[via]) or "").strip()
-        if not key:
-            return None
-        api_model = openrouter.model_id(model) if via == "openrouter" else model
-        return cast(Callable[[str, str], Any], J.llm_writer(via, key, api_model, timeout=REWRITE_TIMEOUT))
+        return _env_writer(c, settings, model, env=env)
     # Vault API-key provider pool (strictly direct HTTP via llm_writer; never Gateway models or others' keys).
     if gateway_connection.is_tico(model) or not _pool_allowed(c, auth, who, pool):
         return None
@@ -753,9 +803,22 @@ _PENDING_BY_PERSON: dict[str, int] = {}
 _RUNNING = [0]
 
 
-def _pending_for(person: str) -> int:
+def _pending_for(person: str, store: Any = None) -> int:
     with _POOL:
-        return _PENDING_BY_PERSON.get(person, 0)
+        count = _PENDING_BY_PERSON.get(person, 0)
+    if store is not None:
+        from . import inbox_rewrite_jobs
+
+        count += inbox_rewrite_jobs.pending_for(store, person)
+    return count
+
+
+def forget_viewer(store: Any, person: str, *, c: Any = None) -> None:
+    """Drop cached wanted markers and any pending/claimed subscription rewrite jobs for `person`."""
+    from . import inbox_rewrite_jobs
+
+    CACHE.forget_viewer(_workspace_id(store, c), person)
+    inbox_rewrite_jobs.forget_viewer(store, person, c=c)
 
 
 def _work() -> None:
@@ -858,6 +921,9 @@ def _job(
                 settled = True
                 return
             # 1. Pre-inference permission, config, version, source, secret, and route recheck.
+            is_plan = cfg["pool"] == PLAN_POOL
+            runner_ids: list[str] = []
+            writer: Callable[[str, str], Any] | None = None
             with store.read() as c:
                 live_who = _live_authorized(c, auth, who, person, cfg)
                 if live_who is None:
@@ -874,17 +940,41 @@ def _job(
                     CACHE.land(key, None)
                     settled = True
                     return
-                writer = writer_for_choice(store, c, auth, live_who, cfg["pool"], cfg["model"], vault=vault)
-                if writer is None:
-                    CACHE.cancel(key)
-                    settled = True
-                    return
+                if is_plan:
+                    valid_models = {m["id"] for m in inbox_plans.model_choices()}
+                    if cfg["model"] not in valid_models:
+                        CACHE.cancel(key)
+                        settled = True
+                        return
+                    runner_ids = [str(r) for r in inbox_plans.eligible_runner_ids(c, person, cfg["model"]) if r]
+                    if not runner_ids:
+                        CACHE.cancel(key)
+                        settled = True
+                        return
+                else:
+                    writer = writer_for_choice(store, c, auth, live_who, cfg["pool"], cfg["model"], vault=vault)
+                    if writer is None:
+                        CACHE.cancel(key)
+                        settled = True
+                        return
             # 2. Per-viewer rate limit reservation (`inbox.rewrite`).
             taken = judge.reserve_call(store, f"inbox:{person}", REWRITE_LIMIT_ACTION)
             if isinstance(taken, limits.Limited):
                 CACHE.cancel(key)
                 settled = True
                 return
+            if is_plan:
+                # Non-blocking handoff to the per-store runner queue: never charge Gateway, never invoke HTTP writers,
+                # and never hold a worker thread waiting on a runner.
+                from . import inbox_rewrite_jobs
+
+                enqueued = inbox_rewrite_jobs.enqueue(store, auth, who, person, cfg, cand, key, runner_ids, taken)
+                if not enqueued:
+                    judge.release_call(store, taken)
+                    CACHE.cancel(key)
+                settled = True
+                return
+            assert writer is not None
             # 3. One-shot inference outside DB transaction, under team monthly spend cap (`judge.metered`).
             user_text = json.dumps(source, ensure_ascii=False, sort_keys=True)
             model = str(getattr(writer, "model", "") or cfg["model"])
@@ -994,7 +1084,7 @@ def attach_and_schedule(
         if cached is not None:
             out[cand.item_ref] = cached.to_dict()
             continue
-        allow_ask = can_ask and active_budget.has_room() and _pending_for(person) < MAX_ITEMS_PER_READ
+        allow_ask = can_ask and active_budget.has_room() and _pending_for(person, store) < MAX_ITEMS_PER_READ
         if allow_ask and contains_secret(_source_text_blob(source)):
             CACHE.land(key, None)
             continue
@@ -1027,7 +1117,7 @@ def trigger_one(
     norm = normalize_config(cfg)
     if not norm["enabled"]:
         return
-    if _pending_for(person) >= MAX_ITEMS_PER_READ:
+    if _pending_for(person, store) >= MAX_ITEMS_PER_READ:
         return
     if budget is not None and not budget.has_room():
         return

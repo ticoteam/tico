@@ -1940,7 +1940,7 @@ def get_inbox_rules(request: Request, deps: Injected) -> dict[str, Any]:
         found = rules_of(c, me)
         hiding = _hiding(store, c, me, found["rules"])
         rewrite_models = inbox_rewrite.models_for(c, auth, who, store.settings)
-        rewrite_pools = inbox_rewrite.pools_for(c, auth, who)
+        rewrite_pools = inbox_rewrite.pools_for(c, auth, who, store.settings)
     return {
         "rules": found["rules"],
         "previous_rules": found["previous_rules"],
@@ -2085,7 +2085,7 @@ def put_inbox_rules(request: Request, body: InboxRulesBody, deps: Injected) -> d
                         "pool": next_rewrite["pool"],
                     },
                 )
-                inbox_rewrite.CACHE.forget_viewer(inbox_rewrite._workspace_id(deps.store, c), me)
+                inbox_rewrite.forget_viewer(deps.store, me, c=c)
         return {
             "rules": next_text,
             "previous_rules": next_prev,
@@ -2094,7 +2094,7 @@ def put_inbox_rules(request: Request, body: InboxRulesBody, deps: Injected) -> d
             **hiding,
             "rewrite": next_rewrite,
             "rewrite_models": inbox_rewrite.models_for(c, auth, who, deps.store.settings),
-            "rewrite_pools": inbox_rewrite.pools_for(c, auth, who),
+            "rewrite_pools": inbox_rewrite.pools_for(c, auth, who, deps.store.settings),
         }
 
     return deps.mutate(request, body, run)

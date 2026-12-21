@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '@/api/client';
 import type { InboxRewriteChoice, InboxRewriteConfig, InboxRewriteModelChoice } from './queries';
-import { composeRules, parseRules, RulesSheet } from './RulesSheet';
+import { CLAUDE_PLAN_NOTE, CLAUDE_PLAN_POOL_ID, composeRules, parseRules, RulesSheet } from './RulesSheet';
 
 /* The Inbox Rules sheet: a box each for Prioritize, Deprioritize and Hide, read from and saved as one text with those
    headings; older rules written under no heading are shown in their own box and saved back as they are, so nothing the
@@ -285,7 +285,11 @@ describe('RulesSheet, the newest rules', () => {
 
 describe('RulesSheet, LLM rewrites setting', () => {
   const MODELS: InboxRewriteModelChoice[] = [{ id: 'tico-low-1.0', name: 'Haiku' }, { id: 'claude-sonnet-4-5', name: 'Sonnet' }];
-  const POOLS: InboxRewriteChoice[] = [{ id: 'default', name: 'Default' }, { id: 'human:u1', name: 'Your pool' }];
+  const POOLS: InboxRewriteChoice[] = [
+    { id: 'default', name: 'Default' },
+    { id: CLAUDE_PLAN_POOL_ID, name: 'Your Claude subscription' },
+    { id: 'human:u1', name: 'Your pool' },
+  ];
   const OFF: InboxRewriteConfig = { enabled: false, model: 'tico-low-1.0', pool: 'default' };
   const props = (more: Partial<Parameters<typeof RulesSheet>[0]> = {}) => ({
     open: true, onOpenChange: () => {}, rules: 'Hide:\nSpam', readSeq: 1, rewrite: OFF, rewriteModels: MODELS, rewritePools: POOLS, rewriteReadSeq: 1, ...more,
@@ -312,8 +316,8 @@ describe('RulesSheet, LLM rewrites setting', () => {
     expect(screen.getByRole('button', { name: 'Save' }).hasAttribute('disabled')).toBe(true);
     fireEvent.click(sw());
     expect(screen.getByRole('button', { name: 'Re-sort' }).hasAttribute('disabled')).toBe(true);
-    await pick('Model', 'Sonnet');
     await pick('Pool', 'Your pool');
+    await pick('Model', 'Sonnet');
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     const savedOn = { enabled: true, model: 'claude-sonnet-4-5', pool: 'human:u1' };
     await waitFor(() => expect(saveRules).toHaveBeenCalledWith(undefined, { rewrite: savedOn, expected_rewrite: OFF }));
@@ -338,110 +342,196 @@ describe('RulesSheet, LLM rewrites setting', () => {
     expect(onSaved).toHaveBeenCalledTimes(1);
   });
 
-  it('enforces routable model/pool pairs, preserves compatible pools, and requires an explicit pool switch otherwise', async () => {
+  it('presents Pool before Model, allows selecting Claude subscription independently of model, filters models to selected pool, and keeps compatible models or picks first supported', async () => {
     const models: InboxRewriteModelChoice[] = [
-      { id: 'tico-low-1.0', name: 'Haiku', pools: ['default'] },
-      { id: 'claude-sonnet-4-5', name: 'Sonnet', pools: ['human:u1'] },
+      { id: 'claude-haiku-4-5', name: 'Haiku', pools: [CLAUDE_PLAN_POOL_ID, 'default'] },
+      { id: 'claude-sonnet-4-5', name: 'Sonnet', pools: [CLAUDE_PLAN_POOL_ID, 'default'] },
+      { id: 'gpt-5-mini', name: 'GPT-5 mini', pools: ['default', 'human:u1'] },
       { id: 'any-pool-model', name: 'AnyModel' },
     ];
     saveRules.mockResolvedValueOnce({
       rules: 'Hide:\nSpam', previous_rules: '', can_revert: true, after_read: 2,
-      rewrite: { enabled: true, model: 'claude-sonnet-4-5', pool: 'human:u1' },
+      rewrite: { enabled: true, model: 'claude-haiku-4-5', pool: CLAUDE_PLAN_POOL_ID },
     });
     render(
       <RulesSheet
         {...props({
-          rewrite: { enabled: true, model: 'tico-low-1.0', pool: 'default' },
+          rewrite: { enabled: true, model: 'gpt-5-mini', pool: 'default' },
           rewriteModels: models,
           rewritePools: POOLS,
         })}
       />,
     );
 
-    // Model without pools list assumes any pool and preserves current pool.
-    await pick('Model', 'AnyModel');
-    expect(screen.getByRole('combobox', { name: /Model/ }).textContent).toBe('AnyModel');
-    expect(screen.getByRole('combobox', { name: /Pool/ }).textContent).toBe('Default');
-    expect(screen.getByRole('button', { name: 'Save' }).hasAttribute('disabled')).toBe(false);
+    // Pool is rendered before Model in DOM order (desktop side-by-side and mobile stacked).
+    const combos = screen.getAllByRole('combobox');
+    expect(combos.map((el) => el.textContent)).toEqual(['Default', 'GPT-5 mini']);
+    expect(screen.queryByText(CLAUDE_PLAN_NOTE)).toBeNull();
 
-    // Switching to Sonnet requires a pool switch: keep Sonnet selected, block Save, only offer compatible pools.
-    await pick('Model', 'Sonnet');
+    // Selecting Claude subscription works even while an incompatible model is selected, and switches to first supported (Haiku).
+    await pick('Pool', 'Your Claude subscription');
+    expect(screen.getByRole('combobox', { name: /Pool/ }).textContent).toBe('Your Claude subscription');
+    expect(screen.getByRole('combobox', { name: /Model/ }).textContent).toBe('Haiku');
+    expect(screen.getByText(CLAUDE_PLAN_NOTE)).toBeTruthy();
+
+    // Model dropdown is filtered to models compatible with Claude subscription (plus models omitting `pools`).
+    fireEvent.click(screen.getByRole('combobox', { name: /Model/ }));
+    expect(screen.queryByRole('option', { name: 'GPT-5 mini' })).toBeNull();
+    expect(await screen.findByRole('option', { name: 'AnyModel' })).toBeTruthy();
+    const sonnet = await screen.findByRole('option', { name: 'Sonnet' });
+    fireEvent.pointerDown(sonnet, { pointerType: 'mouse' });
+    fireEvent.click(sonnet);
     expect(screen.getByRole('combobox', { name: /Model/ }).textContent).toBe('Sonnet');
-    expect(screen.getByRole('alert').textContent).toMatch(/Default.*Sonnet.*compatible pool/i);
-    expect(screen.getByRole('button', { name: 'Save' }).hasAttribute('disabled')).toBe(true);
 
-    fireEvent.click(screen.getByRole('combobox', { name: /Pool/ }));
-    expect(screen.queryByRole('option', { name: 'Default' })).toBeNull();
-    const yourPool = await screen.findByRole('option', { name: 'Your pool' });
-    fireEvent.pointerDown(yourPool, { pointerType: 'mouse' });
-    fireEvent.click(yourPool);
+    // Switching back to Default keeps compatible Sonnet and hides the Claude note.
+    await pick('Pool', 'Default');
+    expect(screen.getByRole('combobox', { name: /Model/ }).textContent).toBe('Sonnet');
+    expect(screen.queryByText(CLAUDE_PLAN_NOTE)).toBeNull();
 
-    expect(screen.queryByRole('alert')).toBeNull();
+    // Switching to API key pool without Sonnet falls back to its first supported model (GPT-5 mini).
+    await pick('Pool', 'Your pool');
+    expect(screen.getByRole('combobox', { name: /Model/ }).textContent).toBe('GPT-5 mini');
+
+    // Switching back to Claude subscription picks Haiku (first supported) and saves cleanly.
+    await pick('Pool', 'Your Claude subscription');
+    expect(screen.getByRole('combobox', { name: /Model/ }).textContent).toBe('Haiku');
     expect(screen.getByRole('button', { name: 'Save' }).hasAttribute('disabled')).toBe(false);
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() =>
       expect(saveRules).toHaveBeenCalledWith(undefined, {
-        rewrite: { enabled: true, model: 'claude-sonnet-4-5', pool: 'human:u1' },
-        expected_rewrite: { enabled: true, model: 'tico-low-1.0', pool: 'default' },
+        rewrite: { enabled: true, model: 'claude-haiku-4-5', pool: CLAUDE_PLAN_POOL_ID },
+        expected_rewrite: { enabled: true, model: 'gpt-5-mini', pool: 'default' },
       }),
     );
   });
 
-  it('never silently substitutes disconnected saved rewrite choices, allows independent text edits and turning off', async () => {
-    const broken: InboxRewriteConfig = { enabled: true, model: 'removed-model', pool: 'removed-pool' };
-    saveRules.mockImplementation(async (rules: string, opts?: { rewrite?: InboxRewriteConfig }) => ({
-      rules, previous_rules: '', can_revert: true, after_read: 2, rewrite: opts?.rewrite ?? broken,
+  it('never auto-changes unavailable pools including Claude subscription, avoids implicit paid fallback, allows text edits and turning off, and restores when available again', async () => {
+    const savedClaude: InboxRewriteConfig = { enabled: true, model: 'claude-haiku-4-5', pool: CLAUDE_PLAN_POOL_ID };
+    const withoutClaude: InboxRewriteChoice[] = [{ id: 'default', name: 'Default' }];
+    const claudeModels: InboxRewriteModelChoice[] = [
+      { id: 'claude-haiku-4-5', name: 'Haiku', pools: [CLAUDE_PLAN_POOL_ID, 'default'] },
+      { id: 'gpt-5-mini', name: 'GPT-5 mini', pools: ['default'] },
+    ];
+    saveRules.mockImplementation(async (rules: string | undefined, opts?: { rewrite?: InboxRewriteConfig }) => ({
+      rules: rules ?? 'Hide:\nSpam', previous_rules: '', can_revert: true, after_read: 2, rewrite: opts?.rewrite ?? savedClaude,
     }));
-    const { rerender } = render(<RulesSheet {...props({ rewrite: broken })} />);
-    expect(screen.getByRole('alert').textContent).toMatch(/removed-model/i);
+    const { rerender } = render(
+      <RulesSheet {...props({ rewrite: savedClaude, rewriteModels: claudeModels, rewritePools: withoutClaude })} />,
+    );
 
-    // Independent rules text edit is allowed and omits rewrite.
+    // Unavailable Claude subscription is never auto-changed to Default; Model waits for a valid pool.
+    expect(screen.getByRole('combobox', { name: /Pool/ }).textContent).toBe('Choose a pool');
+    const modelSelect = screen.getByRole('combobox', { name: /Model/ });
+    expect(modelSelect.textContent).toBe('Choose a pool first');
+    expect(modelSelect.hasAttribute('disabled')).toBe(true);
+    expect(screen.getByText(CLAUDE_PLAN_NOTE)).toBeTruthy();
+    expect(screen.getByRole('alert').textContent).toMatch(/Claude subscription.*available/i);
+
+    // Independent rules text edit is allowed and omits rewrite so stored Claude preference stays intact.
     fireEvent.change(box('Hide'), { target: { value: 'Spam\nPromo' } });
     expect(screen.getByRole('button', { name: 'Save' }).hasAttribute('disabled')).toBe(false);
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(saveRules).toHaveBeenCalledWith('Hide:\nSpam\nPromo'));
 
-    // Turning off is always allowed and preserves the stored model/pool verbatim.
-    reopen(rerender, { readSeq: 3, rewrite: broken, rewriteReadSeq: 3 });
+    // Turning off is allowed and preserves the unavailable Claude pool/model verbatim.
+    reopen(rerender, { readSeq: 3, rewrite: savedClaude, rewriteModels: claudeModels, rewritePools: withoutClaude, rewriteReadSeq: 3 });
     fireEvent.click(sw());
     expect(screen.getByRole('button', { name: 'Save' }).hasAttribute('disabled')).toBe(false);
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() =>
       expect(saveRules).toHaveBeenLastCalledWith(undefined, {
-        rewrite: { ...broken, enabled: false },
-        expected_rewrite: broken,
+        rewrite: { ...savedClaude, enabled: false },
+        expected_rewrite: savedClaude,
       }),
     );
 
-    // Re-enabling from disconnected saved choices blocks Save until valid choices are selected.
-    reopen(rerender, { readSeq: 4, rewrite: { ...broken, enabled: false }, rewriteReadSeq: 4 });
+    // Re-enabling while still unavailable keeps Claude pool (no paid fallback) and blocks Save.
+    reopen(rerender, { readSeq: 4, rewrite: { ...savedClaude, enabled: false }, rewriteModels: claudeModels, rewritePools: withoutClaude, rewriteReadSeq: 4 });
+    fireEvent.click(sw());
+    expect(screen.getByRole('alert').textContent).toMatch(/Claude subscription.*available/i);
+    expect(screen.getByRole('button', { name: 'Save' }).hasAttribute('disabled')).toBe(true);
+
+    // Once Claude subscription returns, reopening and re-enabling restores pool + model with no alert.
+    reopen(rerender, { readSeq: 5, rewrite: { ...savedClaude, enabled: false }, rewriteModels: claudeModels, rewritePools: POOLS, rewriteReadSeq: 5 });
+    fireEvent.click(sw());
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getByRole('combobox', { name: /Pool/ }).textContent).toBe('Your Claude subscription');
+    expect(screen.getByRole('combobox', { name: /Model/ }).textContent).toBe('Haiku');
+    expect(screen.getByRole('button', { name: 'Save' }).hasAttribute('disabled')).toBe(false);
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() =>
+      expect(saveRules).toHaveBeenLastCalledWith(undefined, {
+        rewrite: savedClaude,
+        expected_rewrite: { ...savedClaude, enabled: false },
+      }),
+    );
+
+    // Disconnected saved model on a valid pool also never silently substitutes and blocks re-enabling.
+    reopen(rerender, {
+      readSeq: 6,
+      rewrite: { enabled: false, model: 'removed-model', pool: 'default' },
+      rewriteModels: claudeModels,
+      rewritePools: POOLS,
+      rewriteReadSeq: 6,
+    });
     fireEvent.click(sw());
     expect(screen.getByRole('alert').textContent).toMatch(/removed-model/i);
     expect(screen.getByRole('button', { name: 'Save' }).hasAttribute('disabled')).toBe(true);
   });
 
-  it('shows no hardcoded fake choices when backend provides none and blocks saving enabled rewrites', () => {
-    render(
+  it('shows no hardcoded fake choices when backend provides none, handles pools with no compatible models, and retries load errors', () => {
+    const onRetryRewrite = vi.fn();
+    const { rerender } = render(
+      <RulesSheet
+        {...props({
+          rewrite: undefined,
+          rewriteReadSeq: 0,
+          rewriteError: true,
+          onRetryRewrite,
+        })}
+      />,
+    );
+    expect(sw().getAttribute('aria-disabled')).toBe('true');
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(onRetryRewrite).toHaveBeenCalledTimes(1);
+
+    rerender(
       <RulesSheet
         {...props({
           rewrite: { enabled: false, model: '', pool: '' },
           rewriteModels: [],
           rewritePools: [],
+          rewriteReadSeq: 1,
         })}
       />,
     );
     fireEvent.click(sw());
-    const modelSelect = screen.getByRole('combobox', { name: /Model/ });
     const poolSelect = screen.getByRole('combobox', { name: /Pool/ });
-    expect(modelSelect.textContent).toBe('No models available');
+    const modelSelect = screen.getByRole('combobox', { name: /Model/ });
     expect(poolSelect.textContent).toBe('No pools available');
-    expect(modelSelect.hasAttribute('disabled')).toBe(true);
+    expect(modelSelect.textContent).toBe('No models available');
     expect(poolSelect.hasAttribute('disabled')).toBe(true);
-    expect(screen.getByRole('alert').textContent).toMatch(/No models or pools available/i);
+    expect(modelSelect.hasAttribute('disabled')).toBe(true);
+    expect(screen.getByRole('alert').textContent).toMatch(/No pools or models available/i);
+    expect(screen.getByRole('button', { name: 'Save' }).hasAttribute('disabled')).toBe(true);
+
+    // A pool with zero compatible models disables Model and blocks Save.
+    reopen(rerender, {
+      readSeq: 2,
+      rewrite: { enabled: false, model: '', pool: '' },
+      rewriteModels: [{ id: 'other-only', name: 'Other', pools: ['other'] }],
+      rewritePools: [{ id: CLAUDE_PLAN_POOL_ID, name: 'Your Claude subscription' }],
+      rewriteReadSeq: 2,
+    });
+    fireEvent.click(sw());
+    expect(screen.getByRole('combobox', { name: /Pool/ }).textContent).toBe('Your Claude subscription');
+    expect(screen.getByRole('combobox', { name: /Model/ }).textContent).toBe('No compatible models');
+    expect(screen.getByRole('combobox', { name: /Model/ }).hasAttribute('disabled')).toBe(true);
+    expect(screen.getByRole('alert').textContent).toMatch(/No compatible models/i);
     expect(screen.getByRole('button', { name: 'Save' }).hasAttribute('disabled')).toBe(true);
   });
 
-  it('protects dirty rewrite drafts and ignores stale rewrite reads until a read after the save arrives', async () => {
+  it('protects dirty rewrite drafts, ignores stale rewrite reads, and never flips a disabled draft on stale save', async () => {
     saveRules.mockResolvedValueOnce({
       rules: 'Hide:\nSpam', previous_rules: '', can_revert: true, after_read: 2,
       rewrite: { enabled: true, model: 'claude-sonnet-4-5', pool: 'default' },
@@ -463,6 +553,20 @@ describe('RulesSheet, LLM rewrites setting', () => {
 
     reopen(rerender, { readSeq: 4, rewriteReadSeq: 4 });
     expect(sw().getAttribute('aria-checked')).toBe('false');
+
+    // A stale save resolving after a newer disabled read must never flip the disabled draft back on.
+    let resolveStale!: (value: unknown) => void;
+    saveRules.mockImplementationOnce(() => new Promise((r) => { resolveStale = r; }));
+    fireEvent.change(box('Hide'), { target: { value: 'Spam\nCold' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    rerender(<RulesSheet {...props({ readSeq: 5, rewrite: OFF, rewriteReadSeq: 5 })} />);
+    await act(async () => {
+      resolveStale({
+        rules: 'Hide:\nSpam\nCold', previous_rules: '', can_revert: true, after_read: 4,
+        rewrite: { enabled: true, model: 'tico-low-1.0', pool: CLAUDE_PLAN_POOL_ID },
+      });
+    });
+    expect(sw().getAttribute('aria-checked')).toBe('false');
   });
 
   it('binds expected_rewrite to filledRewrite even after background updates and resolves 409 conflicts on reopen', async () => {
@@ -475,14 +579,14 @@ describe('RulesSheet, LLM rewrites setting', () => {
     const { rerender } = render(<RulesSheet {...props({ open: true, onOpenChange, rewrite: startOn, rewriteReadSeq: 1 })} />);
 
     // User begins editing from startOn; meanwhile another tab disables rewrites and a background read lands.
-    await pick('Model', 'Sonnet');
+    await pick('Pool', 'Your Claude subscription');
     rerender(<RulesSheet {...props({ open: true, onOpenChange, rewrite: disabledElsewhere, rewriteReadSeq: 2 })} />);
 
     // Save sends expected_rewrite bound to filledRewrite (startOn), never the newer server update (disabledElsewhere).
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() =>
       expect(saveRules).toHaveBeenCalledWith(undefined, {
-        rewrite: { enabled: true, model: 'claude-sonnet-4-5', pool: 'default' },
+        rewrite: { enabled: true, model: 'tico-low-1.0', pool: CLAUDE_PLAN_POOL_ID },
         expected_rewrite: startOn,
       }),
     );
@@ -498,10 +602,10 @@ describe('RulesSheet, LLM rewrites setting', () => {
     // Closing and reopening adopts the latest server state and lets a fresh intentional save succeed.
     reopen(rerender, { onOpenChange, rewrite: disabledElsewhere, rewriteReadSeq: 2 });
     expect(sw().getAttribute('aria-checked')).toBe('false');
-    const nextOn: InboxRewriteConfig = { enabled: true, model: 'claude-sonnet-4-5', pool: 'default' };
+    const nextOn: InboxRewriteConfig = { enabled: true, model: 'tico-low-1.0', pool: CLAUDE_PLAN_POOL_ID };
     saveRules.mockResolvedValueOnce({ rules: 'Hide:\nSpam', previous_rules: '', can_revert: true, after_read: 3, rewrite: nextOn });
     fireEvent.click(sw());
-    await pick('Model', 'Sonnet');
+    await pick('Pool', 'Your Claude subscription');
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() =>
       expect(saveRules).toHaveBeenLastCalledWith(undefined, {

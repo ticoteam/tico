@@ -24,45 +24,51 @@ interface RewriteSnapshot {
   order: number;
 }
 
+interface RewriteState {
+  newest: RewriteSnapshot | null;
+  filled: InboxRewriteConfig;
+  draft: InboxRewriteConfig;
+}
+
 /** What hiding does not reach: pull hiding changes this list alone. */
 export const PUSH_NOTE = 'Pull hiding does not silence mobile or Slack push notifications — use Mute or a Push rule for that.';
 
 /** Minimal explanation for the personal LLM rewrites setting. */
 export const REWRITE_NOTE = 'Simplify unclear requests. Originals stay in Details.';
 
+/** Pool id for the person's Claude Code subscription route. */
+export const CLAUDE_PLAN_POOL_ID = 'claude-plan';
+
+/** Note shown when the personal Claude subscription pool is selected for LLM rewrites. */
+export const CLAUDE_PLAN_NOTE =
+  'Runs via Claude Code on your Tico computer (which may be shared). Pauses if unavailable — never switches to Tico Gateway.';
+
 const DEFAULT_REWRITE: InboxRewriteConfig = { enabled: false, model: '', pool: '' };
 
-function compatiblePoolsFor(
-  model: InboxRewriteModelChoice | undefined,
-  pools: readonly InboxRewriteChoice[],
-): readonly InboxRewriteChoice[] {
-  if (!model) return [];
-  if (model.pools === undefined) return pools;
-  const allowed = new Set(model.pools);
-  return pools.filter((p) => allowed.has(p.id));
-}
-
-function pickDefaultModel(
+function compatibleModelsFor(
+  poolId: string,
   models: readonly InboxRewriteModelChoice[],
-  pools: readonly InboxRewriteChoice[],
-  preferredPool = '',
-): string {
-  const pick = (list: readonly InboxRewriteModelChoice[]) => {
-    const haiku = list.find((m) => m.id === 'tico-low-1.0' || /haiku/i.test(m.id) || /haiku/i.test(m.name));
-    return haiku?.id ?? list[0]?.id ?? '';
-  };
-  if (preferredPool !== '') {
-    const forPool = models.filter((m) => compatiblePoolsFor(m, pools).some((p) => p.id === preferredPool));
-    if (forPool.length > 0) return pick(forPool);
-  }
-  const routable = models.filter((m) => compatiblePoolsFor(m, pools).length > 0);
-  if (routable.length > 0) return pick(routable);
-  return pick(models);
+): readonly InboxRewriteModelChoice[] {
+  if (poolId === '') return [];
+  return models.filter((m) => m.pools === undefined || m.pools.includes(poolId));
 }
 
-function pickDefaultPool(pools: readonly InboxRewriteChoice[]): string {
-  const def = pools.find((p) => p.id === 'default' || p.id === '' || p.name.toLowerCase() === 'default');
-  return def?.id ?? pools[0]?.id ?? '';
+function pickDefaultPool(
+  pools: readonly InboxRewriteChoice[],
+  models: readonly InboxRewriteModelChoice[],
+  preferredModel = '',
+): string {
+  if (preferredModel !== '') {
+    const forModel = pools.filter((p) => compatibleModelsFor(p.id, models).some((m) => m.id === preferredModel));
+    if (forModel.length > 0) return forModel[0]?.id ?? '';
+  }
+  const routable = pools.filter((p) => compatibleModelsFor(p.id, models).length > 0);
+  if (routable.length > 0) return routable[0]?.id ?? '';
+  return pools[0]?.id ?? '';
+}
+
+function poolLabel(poolId: string): string {
+  return poolId === CLAUDE_PLAN_POOL_ID ? 'Your Claude subscription' : `Pool ${poolId}`;
 }
 
 function rewriteEqual(a: InboxRewriteConfig, b: InboxRewriteConfig): boolean {
@@ -85,27 +91,28 @@ function rewriteValidationError(
   pools: readonly InboxRewriteChoice[],
 ): string | null {
   if (!draft.enabled) return null;
+  if (pools.length === 0) {
+    return models.length === 0 ? 'No pools or models available for rewrites.' : 'No pools available for rewrites.';
+  }
+  const selectedPool = pools.find((p) => p.id === draft.pool);
+  if (!selectedPool) {
+    return draft.pool !== ''
+      ? `${poolLabel(draft.pool)} isn’t available. Choose another pool.`
+      : 'Choose a pool to enable rewrites.';
+  }
   if (models.length === 0) {
-    return pools.length === 0 ? 'No models or pools available for rewrites.' : 'No models available for rewrites.';
+    return 'No models available for rewrites.';
   }
-  const selectedModel = models.find((m) => m.id === draft.model);
-  if (!selectedModel) {
-    return draft.model !== ''
-      ? `Model ${draft.model} isn’t available. Choose another model.`
-      : 'Choose a model to enable rewrites.';
-  }
-  const compat = compatiblePoolsFor(selectedModel, pools);
+  const compat = compatibleModelsFor(selectedPool.id, models);
   if (compat.length === 0) {
-    return pools.length === 0
-      ? 'No pools available for rewrites.'
-      : `No compatible pool is available for ${selectedModel.name}.`;
+    return `No compatible models are available for ${selectedPool.name}.`;
   }
-  if (!compat.some((p) => p.id === draft.pool)) {
-    if (draft.pool === '') return `Choose a pool for ${selectedModel.name}.`;
-    const currentPool = pools.find((p) => p.id === draft.pool);
-    return currentPool
-      ? `${currentPool.name} isn’t available for ${selectedModel.name}. Choose a compatible pool.`
-      : `Pool ${draft.pool} isn’t available. Choose a compatible pool.`;
+  if (!compat.some((m) => m.id === draft.model)) {
+    if (draft.model === '') return `Choose a model for ${selectedPool.name}.`;
+    const currentModel = models.find((m) => m.id === draft.model);
+    return currentModel
+      ? `${currentModel.name} isn’t available for ${selectedPool.name}. Choose a compatible model.`
+      : `Model ${draft.model} isn’t available. Choose a compatible model.`;
   }
   return null;
 }
@@ -225,18 +232,27 @@ export function RulesSheet({
   const rules = known ? known.answer.rules : read;
 
   const effectiveRewriteSeq = rewriteReadSeq ?? (readRewrite !== undefined ? readSeq : 0);
-  const [newestRewrite, setNewestRewrite] = useState<RewriteSnapshot | null>(null);
+  const [rewriteState, setRewriteState] = useState<RewriteState>(() => {
+    const initial = readRewrite ?? DEFAULT_REWRITE;
+    return {
+      newest:
+        readRewrite !== undefined && effectiveRewriteSeq > 0
+          ? { rewrite: readRewrite, models: rewriteModels, pools: rewritePools, order: effectiveRewriteSeq }
+          : null,
+      filled: initial,
+      draft: initial,
+    };
+  });
   const fromRewriteRead =
-    readRewrite !== undefined && effectiveRewriteSeq > (newestRewrite?.order ?? 0)
+    readRewrite !== undefined && effectiveRewriteSeq > (rewriteState.newest?.order ?? 0)
       ? {
           rewrite: readRewrite,
-          models: rewriteModels ?? newestRewrite?.models,
-          pools: rewritePools ?? newestRewrite?.pools,
+          models: rewriteModels ?? rewriteState.newest?.models,
+          pools: rewritePools ?? rewriteState.newest?.pools,
           order: effectiveRewriteSeq,
         }
       : null;
-  if (fromRewriteRead) setNewestRewrite(fromRewriteRead);
-  const knownRewrite = fromRewriteRead ?? newestRewrite;
+  const knownRewrite = fromRewriteRead ?? rewriteState.newest;
   const activeModels = knownRewrite?.models ?? rewriteModels;
   const activePools = knownRewrite?.pools ?? rewritePools;
   const availableModels = activeModels ?? [];
@@ -245,8 +261,6 @@ export function RulesSheet({
 
   const [filled, setFilled] = useState(rules);
   const [draft, setDraft] = useState(() => parseRules(rules));
-  const [filledRewrite, setFilledRewrite] = useState<InboxRewriteConfig>(storedRewrite);
-  const [rewriteDraft, setRewriteDraft] = useState<InboxRewriteConfig>(storedRewrite);
   const [wasOpen, setWasOpen] = useState(open);
   const reopened = open && !wasOpen;
   if (wasOpen !== open) setWasOpen(open);
@@ -255,11 +269,17 @@ export function RulesSheet({
     setFilled(rules);
     setDraft(parseRules(rules));
   }
-  const rewriteUntouched = rewriteEqual(rewriteDraft, filledRewrite);
-  if (reopened || (rewriteUntouched && !rewriteIdentical(filledRewrite, storedRewrite))) {
-    setFilledRewrite(storedRewrite);
-    setRewriteDraft(storedRewrite);
+  const rewriteUntouched = rewriteEqual(rewriteState.draft, rewriteState.filled);
+  const syncRewrite = reopened || (rewriteUntouched && !rewriteIdentical(rewriteState.filled, storedRewrite));
+  if (fromRewriteRead || syncRewrite) {
+    setRewriteState({
+      newest: knownRewrite,
+      filled: syncRewrite ? storedRewrite : rewriteState.filled,
+      draft: syncRewrite ? storedRewrite : rewriteState.draft,
+    });
   }
+  const filledRewrite = syncRewrite ? storedRewrite : rewriteState.filled;
+  const rewriteDraft = syncRewrite ? storedRewrite : rewriteState.draft;
 
   const [busy, setBusy] = useState(false);
 
@@ -302,13 +322,14 @@ export function RulesSheet({
       if (savedRewrite) {
         const nextModels = saved.rewrite_models ?? activeModels;
         const nextPools = saved.rewrite_pools ?? activePools;
-        setNewestRewrite((had) =>
-          had && had.order > order
-            ? had
-            : { rewrite: savedRewrite, models: nextModels, pools: nextPools, order },
-        );
-        setFilledRewrite(savedRewrite);
-        setRewriteDraft(savedRewrite);
+        setRewriteState((prev) => {
+          if (prev.newest && prev.newest.order > order) return prev;
+          return {
+            newest: { rewrite: savedRewrite, models: nextModels, pools: nextPools, order },
+            filled: savedRewrite,
+            draft: savedRewrite,
+          };
+        });
       }
       onOpenChange(false);
       if (onSaved && textChanged) onSaved();
@@ -324,22 +345,47 @@ export function RulesSheet({
     setDraft((d) => ({ ...d, [part]: value }));
   };
 
+  const updateRewriteDraft = (updater: (prev: InboxRewriteConfig) => InboxRewriteConfig) => {
+    setRewriteState((state) => ({ ...state, draft: updater(state.draft) }));
+  };
+
   const toggleRewrite = (enabled: boolean) => {
-    setRewriteDraft((prev) => {
+    updateRewriteDraft((prev) => {
       if (!enabled) return { ...prev, enabled: false };
-      const model = prev.model !== '' ? prev.model : pickDefaultModel(availableModels, availablePools, prev.pool);
-      const modelObj = availableModels.find((m) => m.id === model);
-      const compat = modelObj ? compatiblePoolsFor(modelObj, availablePools) : availablePools;
-      const pool = prev.pool !== '' ? prev.pool : pickDefaultPool(compat);
-      return { enabled: true, model, pool };
+      const pool = prev.pool !== '' ? prev.pool : pickDefaultPool(availablePools, availableModels, prev.model);
+      const selectedPoolObj = availablePools.find((p) => p.id === pool);
+      const model =
+        prev.model !== ''
+          ? prev.model
+          : selectedPoolObj
+            ? (compatibleModelsFor(selectedPoolObj.id, availableModels)[0]?.id ?? '')
+            : '';
+      return { enabled: true, pool, model };
     });
   };
 
+  const handlePoolChange = (pool: string) => {
+    updateRewriteDraft((prev) => {
+      if (!prev.enabled) return prev;
+      const compat = compatibleModelsFor(pool, availableModels);
+      const keepModel = compat.some((m) => m.id === prev.model);
+      return {
+        ...prev,
+        pool,
+        model: keepModel ? prev.model : (compat[0]?.id ?? ''),
+      };
+    });
+  };
+
+  const handleModelChange = (model: string) => {
+    updateRewriteDraft((prev) => (prev.enabled ? { ...prev, model } : prev));
+  };
+
   const rewriteUnavailable = !knownRewrite && readRewrite === undefined && (rewriteLoading || rewriteError);
-  const selectedModel = availableModels.find((m) => m.id === rewriteDraft.model);
-  const visiblePools = selectedModel ? compatiblePoolsFor(selectedModel, availablePools) : availablePools;
-  const modelOptions = toSelectOptions(availableModels);
-  const poolOptions = toSelectOptions(visiblePools);
+  const selectedPool = availablePools.find((p) => p.id === rewriteDraft.pool);
+  const visibleModels = selectedPool ? compatibleModelsFor(selectedPool.id, availableModels) : [];
+  const poolOptions = toSelectOptions(availablePools);
+  const modelOptions = toSelectOptions(visibleModels);
 
   return (
     <Dialog
@@ -400,28 +446,33 @@ export function RulesSheet({
             <>
               <div className="ibx-rewrite-fields">
                 <Select
-                  label="Model"
-                  options={modelOptions}
-                  value={modelOptions.some((o) => o.value === rewriteDraft.model) ? rewriteDraft.model : null}
-                  placeholder={modelOptions.length === 0 ? 'No models available' : 'Choose a model'}
-                  disabled={busy || modelOptions.length === 0}
-                  onValueChange={(model) => setRewriteDraft((prev) => ({ ...prev, model }))}
-                />
-                <Select
                   label="Pool"
                   options={poolOptions}
                   value={poolOptions.some((o) => o.value === rewriteDraft.pool) ? rewriteDraft.pool : null}
-                  placeholder={
-                    poolOptions.length === 0
-                      ? availablePools.length === 0
-                        ? 'No pools available'
-                        : 'No compatible pools'
-                      : 'Choose a pool'
-                  }
+                  placeholder={poolOptions.length === 0 ? 'No pools available' : 'Choose a pool'}
                   disabled={busy || poolOptions.length === 0}
-                  onValueChange={(pool) => setRewriteDraft((prev) => ({ ...prev, pool }))}
+                  onValueChange={handlePoolChange}
+                />
+                <Select
+                  label="Model"
+                  options={modelOptions}
+                  value={modelOptions.some((o) => o.value === rewriteDraft.model) ? rewriteDraft.model : null}
+                  placeholder={
+                    modelOptions.length === 0
+                      ? availableModels.length === 0
+                        ? 'No models available'
+                        : !selectedPool
+                          ? 'Choose a pool first'
+                          : 'No compatible models'
+                      : 'Choose a model'
+                  }
+                  disabled={busy || modelOptions.length === 0}
+                  onValueChange={handleModelChange}
                 />
               </div>
+              {rewriteDraft.pool === CLAUDE_PLAN_POOL_ID && (
+                <p className="ibx-rewrite-note">{CLAUDE_PLAN_NOTE}</p>
+              )}
               {rewriteIssue && (
                 <p className="ibx-rewrite-err" role="alert">
                   {rewriteIssue}
