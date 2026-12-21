@@ -127,11 +127,29 @@ describe('a timeline', () => {
     grow(120);
     expect(top).toBe(end - 340);
 
+    // rows above grow and the browser tells the scroll before the resize: nobody left the end, so it still follows
+    end += 600;
+    act(() => void log.dispatchEvent(new Event('scroll')));
+    grow(200);
+    expect(top).toBe(end - 340);
+
     // scrolled up to read: what comes in leaves the place alone
     top = 900;
     act(() => void log.dispatchEvent(new Event('scroll')));
     grow(300);
     expect(top).toBe(900);
+
+    // back at the end, then scrolled up by hand just as rows grow: the hand wins
+    top = end - 340;
+    act(() => void log.dispatchEvent(new Event('scroll')));
+    end += 100;
+    top = 700;
+    act(() => {
+      log.dispatchEvent(new Event('wheel'));
+      log.dispatchEvent(new Event('scroll'));
+    });
+    grow(50);
+    expect(top).toBe(700);
     // back at the end, it follows again
     top = end - 340;
     act(() => void log.dispatchEvent(new Event('scroll')));
@@ -216,6 +234,37 @@ describe('a timeline', () => {
       scrolled();
       grow(80, false);
       expect(s.top).toBe(s.end - 340);
+    });
+
+    it('a jump to a row already in view at the end still follows the end; one further up does not', () => {
+      const { ref, s, grow } = setup();
+      act(() => void ref.current!.scrollToKey('t49'));
+      expect(s.top).toBe(s.end - 340);
+      grow(120, false);
+      expect(s.top).toBe(s.end - 340);
+      act(() => void ref.current!.scrollToKey('t10'));
+      const there = s.top;
+      expect(there).toBeLessThan(s.end - 1000);
+      grow(120, false);
+      expect(s.top).toBe(there);
+    });
+
+    it('PageUp pressed on the page as rows grow leaves the end; the same key in a text box does not', () => {
+      const { s, grow, scrolled } = setup();
+      const box = document.body.appendChild(document.createElement('textarea'));
+      const key = (on: Element) => on.dispatchEvent(new KeyboardEvent('keydown', { key: 'PageUp', bubbles: true }));
+      key(box);
+      s.end += 100;
+      scrolled();
+      grow(50, false);
+      expect(s.top).toBe(s.end - 340);
+      key(document.body);
+      s.end += 100;
+      s.top = 700;
+      scrolled();
+      grow(50, false);
+      expect(s.top).toBe(700);
+      box.remove();
     });
 
     it('going to the end (a send) after opening goes there and follows again', () => {
