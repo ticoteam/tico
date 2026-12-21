@@ -40,7 +40,7 @@ export function ConnectGoogle({ onSkip }: { onSkip: () => void }) {
         )}
         {missing && app && app.source !== 'env' && (
           <Button variant="quiet" onClick={() => setSetting(true)}>
-            Set up Google OAuth
+            Google OAuth
           </Button>
         )}
         <Button variant={missing ? 'primary' : undefined} onClick={onSkip}>

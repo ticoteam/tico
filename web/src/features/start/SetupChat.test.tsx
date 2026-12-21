@@ -237,7 +237,7 @@ describe('Setup in Tico’s chat, for a company started here', () => {
     show();
     await screen.findByRole('log', { name: 'Setup with Tico' });
     const gmail = await waitFor(() => cardUnder(/Connect Gmail/));
-    const setUp = await within(gmail).findByRole('button', { name: 'Set up Google OAuth' });
+    const setUp = await within(gmail).findByRole('button', { name: 'Google OAuth' });
     const skip = within(gmail).getByRole('button', { name: 'Skip' });
     expect(skip.className).toContain('btn-fill');
     expect(setUp.className).not.toContain('btn-fill');
