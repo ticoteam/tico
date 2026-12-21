@@ -486,6 +486,8 @@ const onPageShow = (e: PageTransitionEvent) => {
 };
 const onOffline = () => {
   if (!started || status === 'signed-out') return;
+  // A retry already waiting would open a stream while offline; online, focus or a read that lands reconnects instead.
+  clearTimeout(retryTimer);
   clearConnect();
   es?.close();
   es = null;

@@ -3,6 +3,7 @@ import { Fragment, createContext, use, useEffect, type MouseEvent } from 'react'
 import { Icon } from '@/kit/Icon';
 import { stepBackIs, watchSteps } from '@/lib';
 import { RecentViews } from './Recent';
+import { decodePart as decode } from '@/lib/decode';
 
 /* The trail over every page: the company, the section, any page in between, then the open page. Read from the address
    alone, plus the names it needs; the open page's own name (its h1, tico/pageName) ends it when the address does not
@@ -27,14 +28,6 @@ export interface TrailNames {
 const words = (slug: string) => {
   const s = slug.replace(/-/g, ' ');
   return s.charAt(0).toUpperCase() + s.slice(1);
-};
-
-const decode = (s: string) => {
-  try {
-    return decodeURIComponent(s);
-  } catch {
-    return s;
-  }
 };
 
 /* the fixed pages under a section; anything else there is one thing by its id (a doc, a thread) */

@@ -1,4 +1,5 @@
 import type { ChatMessage } from '@/conversation';
+import { decodePart } from '@/lib/decode';
 
 /* Each page's first-visit intro (plan: setup walkthrough v4, Part 3): one plain message from Tico in its chat, and up to
    three spotlights on the page's own elements. It plays once per person per page (preference intros.seen) and again on
@@ -114,12 +115,7 @@ export function introKey(path: string): string | null {
 /** Whose page `/team/<who>` is: the address's part, decoded. */
 export function teamWho(path: string): string | undefined {
   const m = /^(?:\/next)?\/team\/([^/]+)\/?$/.exec(path);
-  if (!m) return undefined;
-  try {
-    return decodeURIComponent(m[1]!);
-  } catch {
-    return m[1];
-  }
+  return m ? decodePart(m[1]!) : undefined;
 }
 
 /* ---------------------------------------------------------------- what is playing */
