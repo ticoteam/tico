@@ -1,7 +1,7 @@
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { refusalFor } from '@/actions';
-import { threadLost } from '@/data';
+import { meQuery, threadLost } from '@/data';
 import { askOf, decisionShownQuery, emailOf, moveTask as moveTaskApi, stepsOf, taskDetailQuery } from '@/features/task/exports';
 import { pipelinesQuery } from '@/features/tasks/routing';
 import { MenuThreads } from '@/features/threads/exports';
@@ -20,7 +20,7 @@ import { readPref, writePref } from '@/prefs';
 import { useCommits } from './commits';
 import { HiddenDrawer } from './HiddenDrawer';
 import { isDocumentApproval } from './InboxCard';
-import { InboxDeck } from './InboxDeck';
+import { InboxDeck, SnoozeButton } from './InboxDeck';
 import { InboxList } from './InboxList';
 import { appendRuleLine, ruleCueForItem, RULES_MAX } from './mailFormat';
 import { MobileCloseTaskDialog, MobileDetailsDialog, mobileUsesReplyBar } from './MobileInboxItem';
@@ -568,6 +568,28 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
   const cards = useCards();
   const mobileSimple = cards && section === 'main' && !everyThread && !isSendBatchAnchor;
   const mobileReply = mobileSimple ? mobileUsesReplyBar(current, activeSegment) : true;
+  const mobileThreadReply =
+    mobileSimple &&
+    mobileReply &&
+    activeSegment === 'source' &&
+    !!pages &&
+    current?.lane === 'threads' &&
+    !!current.thread_id;
+  const me = useQuery({ ...meQuery, enabled: mobileThreadReply }).data?.id;
+  const showMobileThreadActions = mobileThreadReply && !!me;
+  const passedBackThread = showMobileThreadActions && !!current.passed_from?.waiting;
+  const isLiveMobileThread = (target: InboxItem) => {
+    const k = keys.current;
+    return (
+      !k.everyThread &&
+      !k.isSendBatchAnchor &&
+      k.section === 'main' &&
+      k.activeSegment === 'source' &&
+      !!k.current &&
+      k.current.item_ref === target.item_ref &&
+      k.current.item_version === target.item_version
+    );
+  };
   const detailsOpen = !!current && detailsFor === current.item_ref;
   const setDetailsOpen = (open: boolean) => setDetailsFor(open && current ? current.item_ref : null);
   const closeTaskOpen = !!current && closeTaskFor === current.item_ref;
@@ -918,7 +940,33 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
       </div>
       {cards && (
         <div className="ibx-touch" onPointerDown={touch} onFocus={touch}>
-          {mobileSimple && !mobileReply ? <div ref={mobileDockRef} className="ibx-mob-dock-host" /> : reply}
+          {mobileSimple && !mobileReply ? (
+            <div ref={mobileDockRef} className="ibx-mob-dock-host" />
+          ) : (
+            <>
+              {showMobileThreadActions && current && (
+                <div className="ibx-mob-thread-acts" role="group" aria-label="Thread actions">
+                  <SnoozeButton
+                    key={`mob-snz:${current.item_ref}:${current.item_version}`}
+                    t={triage}
+                    item={current}
+                    isCurrent={isLiveMobileThread}
+                  />
+                  <Button
+                    variant={passedBackThread ? 'plain' : 'primary'}
+                    icon="check"
+                    onClick={() => {
+                      if (!isLiveMobileThread(current)) return;
+                      markRead(triage, current, false);
+                    }}
+                  >
+                    Mark read
+                  </Button>
+                </div>
+              )}
+              {reply}
+            </>
+          )}
         </div>
       )}
       {mobileSimple && current && (

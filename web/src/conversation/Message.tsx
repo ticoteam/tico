@@ -124,12 +124,18 @@ const LONG = 1500;
 /** Past this many lines, as drawn, a message folds at that height, with "Read all ›" opening it full screen (R1). */
 export const FOLD_LINES = 40;
 
-/** How tall FOLD_LINES lines of the element's own text are, in px (its line height; 1.5 × its size when it says
-    "normal"). */
+/** How many lines the element folds at: `--msg-fold-lines` when set to a positive number, else FOLD_LINES. */
+function foldLines(style: CSSStyleDeclaration): number {
+  const raw = style.getPropertyValue('--msg-fold-lines').trim();
+  const custom = raw ? Number(raw) : NaN;
+  return Number.isFinite(custom) && custom > 0 ? custom : FOLD_LINES;
+}
+
+/** How tall the element's fold limit is, in px (its line height; 1.5 × its size when it says "normal"). */
 function foldHeight(el: HTMLElement): number {
   const style = getComputedStyle(el);
   const line = parseFloat(style.lineHeight);
-  return FOLD_LINES * (Number.isFinite(line) ? line : (parseFloat(style.fontSize) || 16) * 1.5);
+  return foldLines(style) * (Number.isFinite(line) ? line : (parseFloat(style.fontSize) || 16) * 1.5);
 }
 
 /** The fewest characters a drawn line holds, in the narrowest column (a phone's bubble). */

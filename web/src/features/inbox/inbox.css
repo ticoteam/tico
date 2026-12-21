@@ -1269,7 +1269,7 @@
 .phone>.pg .bar-box{padding:var(--s-1) calc(var(--s-12) + var(--s-3h)) calc(var(--sab) + var(--s-1))}
 .phone>.pg .bar-box.is-none{min-height:calc(var(--sab) + 56px)}
 .phone[data-typing] .pg .bar-box{padding-left:var(--s-2h);padding-right:var(--s-2h)}
-.phone[data-typing="page"] .ibx-act{display:none}
+.phone[data-typing="page"] :is(.ibx-act, .ibx-mob-thread-acts){display:none}
 
 /* bundled outbound email approval card */
 .ibx-batch { display: flex; flex-direction: column; gap: var(--s-4); padding: var(--s-5); max-width: 720px; margin: 0 auto; }
@@ -1540,6 +1540,24 @@
 }
 
 /* pinned bottom dock for mobile approvals & requests */
+.ibx-mob-thread-acts {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-2);
+  width: 100%;
+  max-width: 720px;
+  margin: 0 auto;
+  padding: var(--s-2) var(--s-4) 0;
+  border-top: 1px solid var(--line);
+  background: var(--surface);
+  box-sizing: border-box;
+}
+.ibx-mob-thread-acts > .btn {
+  min-width: 0;
+}
 .ibx-mob-dock-host {
   flex: none;
   border-top: 1px solid var(--line);

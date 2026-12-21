@@ -9,7 +9,7 @@ import { toast } from '@/kit/Toast';
 import type * as Live from '@/live';
 import type * as ToastModule from '@/kit/Toast';
 import { Conversation } from './Conversation';
-import { connectsGoogle } from './Message';
+import { connectsGoogle, FOLD_LINES, Message } from './Message';
 import { timelineKey } from './queries';
 import type { ChatMessage, Variant } from './types';
 
@@ -800,5 +800,101 @@ describe('Withdraw @ on a message of yours', () => {
     serve();
     show([msg(1, ANA, 'Is the deploy done @me?', { withdrawn_at: at(3) })]);
     expect(await within(await rowOf(/Is the deploy done/)).findByText('Withdrawn')).toBeTruthy();
+  });
+});
+
+describe('Message fold height', () => {
+  const LONG_BODY = Array.from({ length: 30 }, (_, i) => `Line ${i + 1} of a long message`).join('\n');
+  const savedScrollHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollHeight');
+  const savedRO = globalThis.ResizeObserver;
+  let measuredHeight = 0;
+  let roCallback: ResizeObserverCallback | null = null;
+
+  beforeEach(() => {
+    measuredHeight = 0;
+    roCallback = null;
+    Object.defineProperty(HTMLElement.prototype, 'scrollHeight', {
+      configurable: true,
+      get() {
+        return this.classList?.contains('msg-body') ? measuredHeight : 0;
+      },
+    });
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        constructor(cb: ResizeObserverCallback) {
+          roCallback = cb;
+        }
+        observe() {}
+        disconnect() {}
+      },
+    );
+  });
+
+  afterEach(() => {
+    if (savedScrollHeight) Object.defineProperty(HTMLElement.prototype, 'scrollHeight', savedScrollHeight);
+    else delete (HTMLElement.prototype as { scrollHeight?: unknown }).scrollHeight;
+    if (savedRO) globalThis.ResizeObserver = savedRO;
+  });
+
+  const renderMessage = (wrapperClass: string, style?: Record<string, string>) => {
+    queryClient.setQueryData(['me'], { id: ME, email: '', role: 'person', slug: null });
+    return render(
+      <QueryClientProvider client={queryClient}>
+        <article className={wrapperClass} style={{ lineHeight: '20px', ...style }}>
+          <Message m={msg(1, 'bot:qa', LONG_BODY)} variant="side" me={ME} />
+        </article>
+      </QueryClientProvider>,
+    );
+  };
+
+  it('folds at 40 lines by default and falls back safely when --msg-fold-lines is invalid', () => {
+    measuredHeight = (FOLD_LINES + 5) * 20;
+    const { container, unmount } = renderMessage('ibx-card');
+    expect(container.querySelector('.msg-body.is-folded')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Read all ›' })).toBeTruthy();
+    unmount();
+
+    const bad = renderMessage('ibx-card', { '--msg-fold-lines': 'auto' });
+    expect(bad.container.querySelector('.msg-body.is-folded')).toBeTruthy();
+  });
+
+  it('uses 120 lines inside .ibx-mob-card (3x default), preserves remeasure and Read all expand', async () => {
+    const fs = (await import(/* @vite-ignore */ 'node:' + 'fs')) as { readFileSync(file: URL, encoding: 'utf8'): string };
+    const here = import.meta.url; // not inline: Vite rewrites `new URL(..., import.meta.url)` to an asset URL
+    const css = fs.readFileSync(new URL('./conversation.css', here), 'utf8');
+    const rule = /\.ibx-mob-card\s*\{[^}]*--msg-fold-lines\s*:\s*120[^}]*\}/.exec(css)?.[0];
+    expect(rule).toBeTruthy();
+    expect(css).toContain('.msg-body.is-folded{max-height:calc(var(--msg-fold-lines,40) * 1lh);');
+
+    const styleEl = document.createElement('style');
+    styleEl.textContent = rule!;
+    document.head.appendChild(styleEl);
+    try {
+      // 80 lines (2x normal limit) stays unfolded inside simplified mobile Inbox
+      measuredHeight = 80 * 20;
+      const { container } = renderMessage('ibx-card ibx-mob-card');
+      expect(container.querySelector('.msg-body.is-folded')).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Read all ›' })).toBeNull();
+
+      // Exactly 120 lines stays unfolded; growing past 120 lines folds on remeasure
+      measuredHeight = 120 * 20;
+      act(() => roCallback?.([], {} as ResizeObserver));
+      expect(container.querySelector('.msg-body.is-folded')).toBeNull();
+
+      measuredHeight = 121 * 20;
+      act(() => roCallback?.([], {} as ResizeObserver));
+      expect(container.querySelector('.msg-body.is-folded')).toBeTruthy();
+      const readAll = screen.getByRole('button', { name: 'Read all ›' });
+      fireEvent.click(readAll);
+      expect(await screen.findByRole('dialog', { name: 'Qa' })).toBeTruthy();
+
+      // Shrinking back below 120 lines unfolds again
+      measuredHeight = 90 * 20;
+      act(() => roCallback?.([], {} as ResizeObserver));
+      expect(container.querySelector('.msg-body.is-folded')).toBeNull();
+    } finally {
+      styleEl.remove();
+    }
   });
 });
