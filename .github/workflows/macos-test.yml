@@ -1,0 +1,46 @@
+# Runs runner-rs tests on a GitHub-hosted Mac, by hand: the runner's macOS-only code (turn_sweep's process tracking,
+# KERN_PROCARGS2, `ps`/`lsof` paths) never runs in the Linux PR checks or on RunsOn. Dispatch it from the Actions tab or
+# `gh workflow run macos-test.yml -f ref=<branch or SHA> -f tests='<filters>'`. A GitHub-hosted macOS runner can take
+# 5-15 minutes to start.
+name: macOS runner tests
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Branch, tag or commit SHA to test (empty for the default branch)
+        type: string
+        default: ''
+      tests:
+        description: cargo test name filters, space-separated (empty runs every runner-rs test, which is not known to pass on a Mac)
+        type: string
+        default: 'turn_sweep:: hosts::claude::warm_tests::a_claude_that_dies_with_its_output_held_open_ends_the_turn_and_its_job_is_stopped'
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - name: Install Rust
+        run: rustup toolchain install 1.99 --profile minimal && rustup default 1.99
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          workspaces: runner-rs -> target
+          key: macos-test
+          # Only a run of main saves the cache: a dispatch for another ref never writes what the next run restores.
+          save-if: ${{ inputs.ref == '' && github.ref == 'refs/heads/main' }}
+      - name: cargo test
+        working-directory: runner-rs
+        env:
+          TESTS: ${{ inputs.tests }}
+        run: |
+          # Each word is a name filter, never shell: the input reaches the command only as separate arguments.
+          read -r -a filters <<< "$TESTS"
+          cargo test --locked -- "${filters[@]}"
