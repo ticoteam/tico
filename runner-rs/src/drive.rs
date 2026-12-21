@@ -249,6 +249,9 @@ impl Runner {
         // always heard out before the drive ends: the hub hands an input to this attempt when it is read.
         let mut step: Option<StepFuture<'_>> = None;
         let mut step_asks = false;
+        // Inputs steered into a turn whose host has not recorded them yet (Codex): acknowledged once it does, carried
+        // if the turn ends first (`settle_steers`).
+        let mut steered: BTreeMap<String, Value> = BTreeMap::new();
         // A busy-model failure waiting for its retry (`OVERLOAD_TRIES`): when it is due, and the failure, which stands if
         // the retry cannot start.
         let mut overloads = 0;
@@ -284,7 +287,11 @@ impl Runner {
                 let done: Result<Asked, Fail> = $done;
                 let done = match done {
                     Ok(heard) if !heard.messages.is_empty() => self
-                        .steer_inputs(aid, host, thread, &turn, carried, &heard.messages)
+                        .steer_inputs(aid, host, thread, &turn, carried, &mut steered, &heard.messages)
+                        .await
+                        .map(|()| heard),
+                    Ok(heard) => self
+                        .settle_steers(aid, host, &mut steered, carried, false)
                         .await
                         .map(|()| heard),
                     done => done,
@@ -344,6 +351,7 @@ impl Runner {
                                         thread,
                                         &turn,
                                         carried,
+                                        &mut steered,
                                         &heard.messages,
                                     )
                                     .await;
@@ -369,6 +377,10 @@ impl Runner {
                     // A turn waiting for its overload retry has already ended: nothing to interrupt.
                     self.interrupt_turn(d, &turn).await;
                 }
+                // A steer Codex had not recorded by the Stop was dropped with the turn.
+                let _ = self
+                    .settle_steers(aid, host, &mut steered, carried, true)
+                    .await;
                 return Ok(Drove {
                     outcome: "interrupted".into(),
                     reply: answer(&earlier, &reply),
@@ -395,6 +407,10 @@ impl Runner {
                     // A turn waiting for its overload retry has already ended: nothing to interrupt.
                     self.interrupt_turn(d, &turn).await;
                 }
+                // A steer Codex had not recorded by the drain was dropped with the turn.
+                let _ = self
+                    .settle_steers(aid, host, &mut steered, carried, true)
+                    .await;
                 return Ok(Drove {
                     outcome: "interrupted".into(),
                     reply: answer(&earlier, &reply),
@@ -514,6 +530,11 @@ impl Runner {
                     let fresh = event_turn != turn;
                     turn = event_turn.clone();
                     if fresh {
+                        // The turn before it has ended: a steer it never recorded is carried. An acknowledgement the
+                        // hub refuses (a lost lease) does not end the drive; the attempt's result settles it.
+                        let _ = self
+                            .settle_steers(aid, host, &mut steered, carried, true)
+                            .await;
                         // Codex starts a new turn for each continuation of an unmet goal.
                         let last = reply
                             .trim()
@@ -794,6 +815,10 @@ impl Runner {
                 // An input the step read is steered, or carried into the next turn as it would have been a step
                 // earlier.
                 settle_step!();
+                // The turn has ended: a steer it never recorded was dropped with it, and is carried like a refused one.
+                let _ = self
+                    .settle_steers(aid, host, &mut steered, carried, true)
+                    .await;
             }
             if complete
                 && outcome == "completed"
@@ -943,6 +968,10 @@ impl Runner {
                 },
             }
         }
+        // A steer the last step sent as the turn ended, which it can no longer record.
+        let _ = self
+            .settle_steers(aid, host, &mut steered, carried, true)
+            .await;
         let mut text = answer(&earlier, &reply);
         if let Some(p) = &goal.paused {
             text = if text.is_empty() {
@@ -2583,7 +2612,15 @@ mod tests {
         ];
         let mut carried = BTreeMap::new();
         runner
-            .steer_inputs("acme-late", &host, &th, &turn, &mut carried, &messages)
+            .steer_inputs(
+                "acme-late",
+                &host,
+                &th,
+                &turn,
+                &mut carried,
+                &mut BTreeMap::new(),
+                &messages,
+            )
             .await
             .unwrap_or_else(|e| panic!("refused: {}", e.text));
         assert_eq!(carried.keys().collect::<Vec<_>>(), ["m-1", "m-2"]);
@@ -2606,6 +2643,146 @@ mod tests {
         codex.finish_turn().await;
         std::fs::remove_dir_all(dir).ok();
         std::fs::remove_dir_all(fake).ok();
+    }
+
+    /// A person's message steered into a running Codex turn, then Stop: it counts as delivered only once Codex records
+    /// it (a userMessage item with the id sent as clientUserMessageId), so one the Stop dropped (`unread`) is not
+    /// acknowledged and stays carried, which the result reports undelivered (T3 Code 7ad756c5ca). `ends`: the turn
+    /// ends on its own right after the steer, and no one presses Stop.
+    async fn steered_into_codex(
+        unread: bool,
+        ends: bool,
+    ) -> (Drove, BTreeMap<String, Value>, Vec<String>, Vec<Value>) {
+        let message = json!({"id": "m-9", "body": "Also add Q3.", "from_actor": "human:ana"});
+        let (url, seen) = hub_answering(move |path, body| {
+            if path.ends_with("/inputs") {
+                ("200 OK", json!({"messages": [message.clone()]}))
+            } else {
+                events_taken(body)
+            }
+        })
+        .await;
+        let (runner, dir) = runner_at(&url);
+        let (fake, mut env) = crate::hosts::codex::tests::kept_rig("codex-steer-read");
+        if unread {
+            env.insert("FAKE_STEER_UNREAD".into(), "1".into());
+        }
+        if ends {
+            env.insert("FAKE_STEER_ENDS".into(), "1".into());
+        }
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let codex = crate::hosts::codex::CodexHost::on_home(env, tx, None);
+        codex.start().await.unwrap();
+        let th = codex
+            .start_thread("acme", &crate::hosts::Settings::default())
+            .await
+            .unwrap();
+        let turn = codex.start_turn(&th, "LONG", None).await.unwrap();
+        let host = Host::Codex(codex.clone());
+        assert!(host.supports_steer());
+        let f = Arc::new(flags(false));
+        let stopper = f.clone();
+        let calls = fake.clone();
+        let feed = tokio::spawn(async move {
+            while !crate::hosts::codex::tests::calls(&calls)
+                .iter()
+                .any(|c| c["method"] == "turn/steer")
+            {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            // The steer's answer (and a record before it) is read before the Stop.
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            stopper.stopped.store(!ends, Ordering::SeqCst);
+        });
+        let (drove, left, _) = drive_turn_within(
+            &runner,
+            &host,
+            &mut rx,
+            &f,
+            &th,
+            &turn,
+            "codex",
+            None,
+            BTreeMap::new(),
+            Duration::from_secs(20),
+        )
+        .await;
+        feed.await.unwrap();
+        let drove = drove.unwrap_or_else(|e| panic!("refused: {}", e.text));
+        let steers = crate::hosts::codex::tests::calls(&fake)
+            .into_iter()
+            .filter(|c| c["method"] == "turn/steer" || c["method"] == "turn/start")
+            .skip(1) // the LONG turn
+            .collect();
+        let seen = seen.lock().unwrap().clone();
+        codex.finish_turn().await;
+        std::fs::remove_dir_all(dir).ok();
+        std::fs::remove_dir_all(fake).ok();
+        (drove, left, seen, steers)
+    }
+
+    #[tokio::test]
+    async fn a_follow_up_a_stop_drops_before_codex_records_it_is_not_counted_delivered() {
+        let (drove, left, seen, steers) = steered_into_codex(true, false).await;
+        assert_eq!(drove.outcome, "interrupted");
+        assert_eq!(steers.len(), 1, "steered once: {steers:?}");
+        assert!(
+            !seen.iter().any(|p| p.contains("/ack")),
+            "not acknowledged: Codex never read it: {seen:?}"
+        );
+        assert_eq!(
+            left.keys().collect::<Vec<_>>(),
+            ["m-9"],
+            "still carried, so the result reports it undelivered"
+        );
+        assert_eq!(steers[0]["params"]["clientUserMessageId"], "m-9");
+    }
+
+    #[tokio::test]
+    async fn a_follow_up_codex_records_is_acknowledged_once() {
+        let (drove, left, seen, steers) = steered_into_codex(false, false).await;
+        assert_eq!(drove.outcome, "interrupted");
+        assert_eq!(
+            steers.len(),
+            1,
+            "steered once, never again while it waits: {steers:?}"
+        );
+        assert_eq!(
+            seen.iter()
+                .filter(|p| p.contains("/inputs/m-9/ack"))
+                .count(),
+            1,
+            "{seen:?}"
+        );
+        assert!(left.is_empty(), "nothing carried: {left:?}");
+    }
+
+    #[tokio::test]
+    async fn a_follow_up_codex_dropped_as_its_turn_ended_is_carried_into_the_next_turn() {
+        let (drove, left, seen, calls) = steered_into_codex(true, true).await;
+        assert_eq!(
+            calls
+                .iter()
+                .map(|c| c["method"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["turn/steer", "turn/start"],
+            "{calls:?}"
+        );
+        assert!(
+            calls[1]["params"]["input"][0]["text"]
+                .as_str()
+                .is_some_and(|t| t.contains("Also add Q3.")),
+            "the next turn carries it: {calls:?}"
+        );
+        assert_eq!(drove.outcome, "completed");
+        assert_eq!(
+            seen.iter()
+                .filter(|p| p.contains("/inputs/m-9/ack"))
+                .count(),
+            1,
+            "acknowledged once the carried turn took it: {seen:?}"
+        );
+        assert!(left.is_empty(), "nothing left carried: {left:?}");
     }
 
     /// The outbox rows of `aid` in seq order, as (seq, kind, payload).

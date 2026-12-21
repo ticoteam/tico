@@ -289,7 +289,9 @@ impl Runner {
     }
 
     /// Steer inputs `fetch_inputs` read into the running turn, each acknowledged once applied; one the turn refused as
-    /// it ended is carried.
+    /// it ended is carried. A host that says which steers it read (Codex) applies one only when it records it: until
+    /// then it waits in `steered`, steered once, and `settle_steers` acknowledges or carries it.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn steer_inputs(
         &self,
         aid: &str,
@@ -297,6 +299,7 @@ impl Runner {
         thread: &str,
         turn: &str,
         carried: &mut BTreeMap<String, Value>,
+        steered: &mut BTreeMap<String, Value>,
         messages: &[Value],
     ) -> Result<(), Fail> {
         for message in messages {
@@ -306,6 +309,11 @@ impl Runner {
                 return Err(Fail::runtime(
                     "Input delivery is uncertain; stop before dispatching it twice",
                 ));
+            }
+            // Handed over again while the host has not read it yet: it was steered, so it is not sent twice.
+            if phase.as_deref() == Some("steered") {
+                steered.entry(mid).or_insert_with(|| message.clone());
+                continue;
             }
             // Carried once is carried for good: the hub hands it over again until it is acknowledged, and a turn that
             // takes steers by then (a busy-model retry, drive.rs) must not get it before the carried turn does too. An
@@ -325,7 +333,10 @@ impl Runner {
                 self.state
                     .input_phase_off(aid, &mid, Some("dispatching"))
                     .await?;
-                match host.steer(thread, turn, &input_text(message, false)).await {
+                match host
+                    .steer(thread, turn, &input_text(message, false), &mid)
+                    .await
+                {
                     Ok(()) => {}
                     Err(HostError::SteerRefused(_)) => {
                         self.state
@@ -336,13 +347,52 @@ impl Runner {
                     }
                     Err(e) => return Err(e.into()),
                 }
+                if host.steer_read(&mid).is_some() {
+                    self.state
+                        .input_phase_off(aid, &mid, Some("steered"))
+                        .await?;
+                    steered.insert(mid, message.clone());
+                    continue;
+                }
                 self.state
                     .input_phase_off(aid, &mid, Some("applied"))
                     .await?;
             }
             self.ack_input(aid, &mid).await?;
         }
-        Ok(())
+        self.settle_steers(aid, host, steered, carried, false).await
+    }
+
+    /// Acknowledge each input in `steered` the host has since read. Once its turn has ended (`ended`), one still unread
+    /// was dropped with it (a Stop, a drain, a deadline): it is carried, so the next turn takes it or the result reports
+    /// it undelivered, never acknowledged. Every input is settled before the first refused acknowledgement is returned.
+    pub(crate) async fn settle_steers(
+        &self,
+        aid: &str,
+        host: &Host,
+        steered: &mut BTreeMap<String, Value>,
+        carried: &mut BTreeMap<String, Value>,
+        ended: bool,
+    ) -> Result<(), Fail> {
+        let mut refused = None;
+        for (mid, message) in std::mem::take(steered) {
+            if host.steer_read(&mid) != Some(false) {
+                self.state
+                    .input_phase_off(aid, &mid, Some("applied"))
+                    .await?;
+                if let Err(e) = self.ack_input(aid, &mid).await {
+                    refused.get_or_insert(e);
+                }
+            } else if ended {
+                self.state
+                    .input_phase_off(aid, &mid, Some("carried"))
+                    .await?;
+                carried.insert(mid, message);
+            } else {
+                steered.insert(mid, message);
+            }
+        }
+        refused.map_or(Ok(()), |e| Err(e.into()))
     }
 
     pub(crate) async fn carry_inputs(
