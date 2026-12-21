@@ -219,7 +219,10 @@ fn entries(dir: &File, budget: &mut usize) -> io::Result<Vec<CString>> {
     }
 }
 
-fn sweep(dir: &Dir<'_>, purge: bool, depth: u32, budget: &mut usize) -> io::Result<()> {
+/// Returns whether a folder in `dir` was removed. An ordinary folder goes only when that is what emptied it: one
+/// that was already empty stays.
+fn sweep(dir: &Dir<'_>, purge: bool, depth: u32, budget: &mut usize) -> io::Result<bool> {
+    let mut removed = false;
     dir.verify()?;
     for name in entries(dir.file, budget)? {
         dir.verify()?;
@@ -240,11 +243,10 @@ fn sweep(dir: &Dir<'_>, purge: bool, depth: u32, budget: &mut usize) -> io::Resu
                 return Err(replaced());
             }
             let purge_child = purge || rebuildable(&name, &file);
-            if purge_child || depth < 6 {
-                sweep(&child, purge_child, depth + 1, budget)?;
-            }
-            if purge_child {
-                child.remove_empty()?;
+            let emptied =
+                (purge_child || depth < 6) && sweep(&child, purge_child, depth + 1, budget)?;
+            if purge_child || emptied {
+                removed |= child.remove_empty()?;
             }
         } else if purge {
             if !same_inode(&entry, &stat_at(dir.file, &name)?) {
@@ -254,7 +256,7 @@ fn sweep(dir: &Dir<'_>, purge: bool, depth: u32, budget: &mut usize) -> io::Resu
             unlink(dir.file, &name, 0)?;
         }
     }
-    Ok(())
+    Ok(removed)
 }
 
 fn marker(dir: &File, name: &CStr) -> Option<File> {
@@ -340,5 +342,111 @@ mod tests {
         );
         assert!(source.join("node_modules").is_dir());
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    const MOUNT_PROBE: &str = "TICO_KEPT_MOUNT_PROBE";
+
+    /// Mounting needs a private mount namespace, so this test runs itself again inside one.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn clearing_stops_at_a_mount_inside_a_cache() {
+        if let Some(root) = std::env::var_os(MOUNT_PROBE) {
+            return mounts_survive_clearing(Path::new(&root));
+        }
+        const NAME: &str =
+            "worktrees::kept_cleanup::tests::clearing_stops_at_a_mount_inside_a_cache";
+        let user_namespace: &[&str] = &["unshare", "--user", "--map-root-user", "--mount"];
+        let as_root: &[&str] = &["sudo", "-n", "unshare", "--mount"];
+        let ci = std::env::var_os("CI").is_some();
+        // Hosted CI blocks mounts in a user namespace but has sudo without a password.
+        let launchers = if ci {
+            &[user_namespace, as_root][..]
+        } else {
+            &[user_namespace][..]
+        };
+        let launcher = launchers.iter().find(|l| {
+            std::process::Command::new(l[0])
+                .args(&l[1..])
+                .args(["mount", "-t", "tmpfs", "tmpfs", "/mnt"])
+                .output()
+                .is_ok_and(|o| o.status.success())
+        });
+        let Some(launcher) = launcher else {
+            assert!(!ci, "CI must be able to run the mount boundary test");
+            // The test harness hides `eprintln!` from a passing test, but not a direct write to stderr.
+            io::Write::write_all(
+                &mut io::stderr(),
+                format!("SKIPPED {NAME}: this computer allows no private mount namespace\n")
+                    .as_bytes(),
+            )
+            .unwrap();
+            return;
+        };
+        let root = std::env::temp_dir().join(format!("tico-kept-copy-{}", uuid::Uuid::new_v4()));
+        for case in ["bind", "tmpfs"] {
+            let cache = root.join(case).join("repo/web/node_modules");
+            fs::create_dir_all(cache.join("mounted")).unwrap();
+            fs::create_dir(root.join(case).join(LEFT_BEHIND)).unwrap();
+        }
+        fs::create_dir(root.join("outside")).unwrap();
+        fs::write(root.join("outside/keep"), b"outside").unwrap();
+        let root = root.canonicalize().unwrap();
+        let mut probe = std::ffi::OsString::from(format!("{MOUNT_PROBE}="));
+        probe.push(&root);
+        let output = std::process::Command::new(launcher[0])
+            .args(&launcher[1..])
+            .arg("env")
+            .arg(probe)
+            .arg(std::env::current_exe().unwrap())
+            .args([NAME, "--exact", "--nocapture"])
+            .output()
+            .unwrap();
+        let said = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let kept = fs::read(root.join("outside/keep"));
+        fs::remove_dir_all(&root).unwrap();
+        assert!(output.status.success(), "{said}");
+        // A renamed test would match no filter and still exit successfully.
+        assert!(said.contains("1 passed"), "{said}");
+        assert_eq!(kept.unwrap(), b"outside");
+    }
+
+    #[cfg(target_os = "linux")]
+    fn mounts_survive_clearing(root: &Path) {
+        for case in ["bind", "tmpfs"] {
+            let source = root.join(case).join("repo");
+            let target = root.join(case).join(LEFT_BEHIND).join("repo-moved");
+            let mounted = source.join("web/node_modules/mounted");
+            let mut mount = std::process::Command::new("mount");
+            if case == "bind" {
+                mount.arg("--bind").arg(root.join("outside"));
+            } else {
+                mount.args(["-t", "tmpfs", "tmpfs"]);
+            }
+            assert!(mount.arg(&mounted).status().unwrap().success(), "{case}");
+            if case == "tmpfs" {
+                fs::write(mounted.join("keep"), b"outside").unwrap();
+            }
+            // Only the bind mount shares the device, so a device check alone would miss it.
+            assert_eq!(
+                mounted.metadata().unwrap().dev() == source.metadata().unwrap().dev(),
+                case == "bind"
+            );
+
+            let pinned =
+                KeptCopy::pin(&source, &target, &source.symlink_metadata().unwrap()).unwrap();
+            fs::rename(&source, &target).unwrap();
+            let error = pinned.clear().unwrap_err();
+            assert_eq!(error.raw_os_error(), Some(libc::EXDEV), "{case}: {error}");
+            assert_eq!(
+                fs::read(target.join("web/node_modules/mounted/keep")).unwrap(),
+                b"outside",
+                "{case}"
+            );
+        }
     }
 }
