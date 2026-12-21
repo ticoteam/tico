@@ -41,6 +41,8 @@ EMPTY = (
     "approvals",
     # Decide's kept answers about Inbox items (backend/inbox_cache.py): a copy asks again, under its own rules.
     "inbox_answers",
+    # Persisted grounded Inbox ask rewrites (backend/inbox_rewrite.py): strip generated text from dev copies.
+    "inbox_rewrites",
     # Provider jobs and send grants never become actionable in a rehearsal copy.
     "letter_sources",
     "letter_proofs",

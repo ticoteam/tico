@@ -12,9 +12,11 @@ Safety and cost boundaries:
   `shows`, `page`, `for_action`, private OKs) are never rewritten.
 - Permission, source version, and viewer config are rechecked both before and after inference; stale, revoked, secret-
   bearing, abstained, or failed results are discarded.
-- In-memory LRU cache is strictly isolated by `(workspace, viewer, item_ref, source_version, source_digest,
-  prompt_version, model, config_digest)` with in-flight deduplication, negative caching, per-read cap, per-viewer
-  rate limit (`inbox.rewrite`), and the team monthly decision spend cap (`judge.metered`).
+- Validated successful rewrites (`ask` and optional `context`) are persisted in SQLite (`inbox_rewrites`) keyed by the
+  SHA-256 digest of the full durable `RewriteKey` `(durable workspace, viewer, item_ref, source_version, source_digest,
+  prompt_version, model, config_digest)` with a non-sliding 7-day TTL and bounded indexed pruning. Negative caching,
+  in-flight deduplication, and wanted markers remain ephemeral in memory, alongside the per-read cap, per-viewer rate
+  limit (`inbox.rewrite`), and team monthly decision spend cap (`judge.metered`).
 """
 
 from __future__ import annotations
@@ -24,10 +26,11 @@ import json
 import logging
 import os
 import re
+import sqlite3
 import threading
 import time
 from collections import OrderedDict, deque
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any, Literal, cast
 
@@ -66,6 +69,8 @@ REWRITE_TIMEOUT = 15
 CACHE_SIZE = 10_000
 TTL_SECONDS = 7 * 86400
 NEGATIVE_SECONDS = 600
+KEPT_CHUNK = 500
+PRUNE_BATCH = 500
 WORKERS = 2
 THREAD_NAME = "inbox-rewrite"
 
@@ -266,6 +271,7 @@ def config_digest(cfg: dict[str, Any]) -> str:
 
 
 def _workspace_id(store: Any, c: Any = None) -> str:
+    """Ephemeral per-`Store` scope for in-memory flights, negative cache, wanted markers, and recent status."""
     token = getattr(c, "store_token", None) if c is not None else None
     if token:
         return str(token)
@@ -274,6 +280,26 @@ def _workspace_id(store: Any, c: Any = None) -> str:
         return str(token)
     path = getattr(store, "path", None) or getattr(store, "db_path", None)
     return str(path) if path else str(id(store))
+
+
+def _durable_workspace_id(store: Any) -> str | None:
+    """Durable workspace scope for persisted `inbox_rewrites` rows (never ephemeral `store.token`)."""
+    settings = getattr(store, "settings", None)
+    env_id = str(getattr(settings, "environment_id", "") or "").strip()
+    if env_id:
+        return f"env:{env_id}"
+    raw_path = getattr(settings, "db_path", None) or getattr(store, "db_path", None) or getattr(store, "path", None)
+    if raw_path is None:
+        return None
+    text = str(raw_path).strip()
+    if not text or text == ":memory:" or text.startswith("file::memory:"):
+        return None
+    return f"db:{os.path.realpath(text)}"
+
+
+def _key_digest(durable_ws: str, key: RewriteKey) -> str:
+    """SHA-256 digest of the full durable `RewriteKey` (replacing ephemeral workspace token with `durable_ws`)."""
+    return _digest((durable_ws, key[1], key[2], key[3], key[4], key[5], key[6], key[7]))
 
 
 def key_of(
@@ -942,18 +968,16 @@ def parse_rewrite(answer: Any) -> Rewrite | None:
 
 
 class RewriteCache:
-    """Viewer/workspace/version/prompt/model/config-isolated LRU with in-flight deduplication and negative cache."""
+    """Ephemeral in-flight deduplication, negative cache, and wanted-key tracking (no positive cache in memory)."""
 
     def __init__(
         self,
         size: int = CACHE_SIZE,
-        ttl: float = TTL_SECONDS,
         negative: float = NEGATIVE_SECONDS,
         clock: Callable[[], float] = time.monotonic,
     ):
-        self.size, self.ttl, self.negative, self.clock = size, ttl, negative, clock
+        self.size, self.negative, self.clock = size, negative, clock
         self._lock = threading.Lock()
-        self._found: OrderedDict[RewriteKey, tuple[float, Rewrite]] = OrderedDict()
         self._failed: OrderedDict[RewriteKey, float] = OrderedDict()
         self._flights: dict[RewriteKey, threading.Event] = {}
         self._wanted: OrderedDict[tuple[str, str, str], RewriteKey] = OrderedDict()
@@ -965,16 +989,6 @@ class RewriteCache:
         while len(table) > size:
             table.popitem(last=False)
 
-    def _answer(self, key: RewriteKey) -> Rewrite | None:
-        found = self._found.get(key)
-        if found is None:
-            return None
-        if found[0] <= self.clock():
-            del self._found[key]
-            return None
-        self._found.move_to_end(key)
-        return found[1]
-
     def _refused(self, key: RewriteKey) -> bool:
         until = self._failed.get(key)
         if until is None:
@@ -984,38 +998,36 @@ class RewriteCache:
             return False
         return True
 
-    def get(self, key: RewriteKey) -> Rewrite | None:
+    def mark_wanted(self, key: RewriteKey) -> None:
+        """Mark `key` as the newest wanted key for `(workspace, viewer, item_ref)`."""
+        slot = (key[0], key[1], key[2])
         with self._lock:
-            return self._answer(key)
+            self._keep(self._wanted, slot, key, self.size)
 
-    def lookup(self, key: RewriteKey, *, ask: bool = True) -> tuple[Rewrite | None, bool]:
-        """Return `(cached_rewrite, started_flight)`. Marks `key` as wanted for `(workspace, viewer, item_ref)`."""
+    def is_wanted(self, key: RewriteKey) -> bool:
+        """True iff `key` is still the newest wanted key for `(workspace, viewer, item_ref)`."""
+        slot = (key[0], key[1], key[2])
+        with self._lock:
+            return self._wanted.get(slot) == key
+
+    def start_flight(self, key: RewriteKey, *, ask: bool = True) -> bool:
+        """Start an in-flight rewrite for `key` if allowed, not negatively cached, and not already in flight."""
         slot = (key[0], key[1], key[2])
         with self._lock:
             if ask:
                 self._keep(self._wanted, slot, key, self.size)
-            found = self._answer(key)
-            if found is not None or not ask or self._refused(key):
-                return found, False
-            if key in self._flights:
-                return None, False
+            if not ask or self._refused(key) or key in self._flights:
+                return False
             self._flights[key] = threading.Event()
-            return None, True
+            return True
 
-    def land(self, key: RewriteKey, value: Rewrite | None) -> bool:
-        """Keep `value` (or record failure/abstain) and end the flight. Drops stale keys no longer wanted."""
-        slot = (key[0], key[1], key[2])
+    def mark_failed(self, key: RewriteKey) -> None:
+        """Record an ephemeral negative-cache entry and end any flight for `key`."""
         with self._lock:
-            kept = False
-            if value is None:
-                self._keep(self._failed, key, self.clock() + self.negative, self.size)
-            elif self._wanted.get(slot) == key:
-                self._keep(self._found, key, (self.clock() + self.ttl, value), self.size)
-                kept = True
+            self._keep(self._failed, key, self.clock() + self.negative, self.size)
             flight = self._flights.pop(key, None)
         if flight is not None:
             flight.set()
-        return kept
 
     def land_negative(self, key: RewriteKey) -> bool:
         """Record a negative cache entry and end the flight; return True iff `key` was still wanted."""
@@ -1029,11 +1041,15 @@ class RewriteCache:
             flight.set()
         return wanted
 
-    def cancel(self, key: RewriteKey) -> None:
+    def finish_flight(self, key: RewriteKey) -> None:
+        """End an in-flight rewrite (after durable commit or cancellation) without adding a negative entry."""
         with self._lock:
             flight = self._flights.pop(key, None)
         if flight is not None:
             flight.set()
+
+    def cancel(self, key: RewriteKey) -> None:
+        self.finish_flight(key)
 
     def forget_viewer(self, workspace_id: str, viewer: str) -> None:
         """Drop wanted markers for `(workspace_id, viewer)` when config changes or disables rewrites."""
@@ -1044,7 +1060,6 @@ class RewriteCache:
 
     def clear(self) -> None:
         with self._lock:
-            self._found.clear()
             self._failed.clear()
             self._wanted.clear()
             flights, self._flights = list(self._flights.values()), {}
@@ -1053,6 +1068,100 @@ class RewriteCache:
 
 
 CACHE = RewriteCache()
+
+
+def _wall() -> float:
+    return time.time()
+
+
+def _load_rewrites(
+    c: Any,
+    durable_ws: str | None,
+    person: str,
+    keys_by_ref: Mapping[str, RewriteKey],
+) -> dict[str, Rewrite]:
+    """Batch-load validated persisted rewrites matching full durable `RewriteKey` and non-sliding 7-day TTL."""
+    if not durable_ws or not keys_by_ref:
+        return {}
+    refs = list(keys_by_ref)
+    expected = {ref: _key_digest(durable_ws, key) for ref, key in keys_by_ref.items()}
+    now = _wall()
+    out: dict[str, Rewrite] = {}
+    try:
+        for start in range(0, len(refs), KEPT_CHUNK):
+            part = refs[start : start + KEPT_CHUNK]
+            rows = c.execute(
+                "SELECT item_ref, key_digest, ask, context, rewritten_at "
+                f"FROM inbox_rewrites WHERE person_id=? AND item_ref IN ({','.join('?' * len(part))})",
+                (person, *part),
+            ).fetchall()
+            for row in rows:
+                ref = str(row[0])
+                if str(row[1]) != expected.get(ref):
+                    continue
+                if now - float(row[4]) >= TTL_SECONDS:
+                    continue
+                payload: dict[str, Any] = {"ask": row[2]}
+                if row[3] is not None:
+                    payload["context"] = row[3]
+                parsed = parse_rewrite(payload)
+                if parsed is not None:
+                    out[ref] = parsed
+    except sqlite3.Error as exc:
+        LOG.warning("Inbox kept rewrites unread: %s", type(exc).__name__)
+        return {}
+    return out
+
+
+def _keep_rewrite(c: Any, store: Any, key: RewriteKey, value: Rewrite) -> bool:
+    """Persist a validated rewrite for `key` if `key` is still wanted and `store` has a durable workspace scope."""
+    durable_ws = _durable_workspace_id(store)
+    if not durable_ws or not CACHE.is_wanted(key):
+        return False
+    validated = parse_rewrite(value.to_dict())
+    if validated is None:
+        return False
+    now = _wall()
+    c.execute(
+        "INSERT INTO inbox_rewrites(person_id, item_ref, key_digest, ask, context, rewritten_at) "
+        "VALUES (?,?,?,?,?,?) "
+        "ON CONFLICT(person_id, item_ref) DO UPDATE SET "
+        "key_digest=excluded.key_digest, ask=excluded.ask, context=excluded.context, "
+        "rewritten_at=excluded.rewritten_at",
+        (key[1], key[2], _key_digest(durable_ws, key), validated.ask, validated.context, now),
+    )
+    return True
+
+
+def prune_kept(store: Any, now: float | None = None, *, batch: int | None = None) -> int:
+    """Drain expired `inbox_rewrites` rows past the 7-day non-sliding TTL in bounded indexed batches."""
+    cutoff = (_wall() if now is None else float(now)) - TTL_SECONDS
+    limit = max(1, int(PRUNE_BATCH if batch is None else batch))
+    with store.read() as c:
+        if not H._has_table(c, "inbox_rewrites"):
+            return 0
+        if c.execute("SELECT 1 FROM inbox_rewrites WHERE rewritten_at<=? LIMIT 1", (cutoff,)).fetchone() is None:
+            return 0
+    total = 0
+    while True:
+        with store.transaction() as c:
+            cur = c.execute(
+                "DELETE FROM inbox_rewrites WHERE rowid IN ("
+                "SELECT rowid FROM inbox_rewrites WHERE rewritten_at<=? ORDER BY rewritten_at LIMIT ?"
+                ")",
+                (cutoff, limit),
+            )
+            removed = int(cur.rowcount or 0)
+        if removed <= 0:
+            return total
+        total += removed
+        if removed < limit:
+            return total
+
+
+def _forget_viewer_rows(c: Any, person: str) -> None:
+    """Delete persisted rewrites for `person` when their rewrite settings change or turn off."""
+    c.execute("DELETE FROM inbox_rewrites WHERE person_id=?", (person,))
 
 
 class ReadBudget:
@@ -1091,9 +1200,14 @@ def _pending_for(person: str, store: Any = None) -> int:
 
 
 def forget_viewer(store: Any, person: str, *, c: Any = None) -> None:
-    """Drop cached wanted markers and any pending/claimed subscription rewrite jobs for `person`."""
+    """Drop persisted rewrites, wanted markers, and any pending/claimed subscription rewrite jobs for `person`."""
     from . import inbox_rewrite_jobs
 
+    if c is not None:
+        _forget_viewer_rows(c, person)
+    else:
+        with store.transaction() as conn:
+            _forget_viewer_rows(conn, person)
     CACHE.forget_viewer(_workspace_id(store, c), person)
     inbox_rewrite_jobs.forget_viewer(store, person, c=c)
 
@@ -1213,7 +1327,7 @@ def _job(
                 CACHE.cancel(key)
                 settled = True
                 return
-            # 1. Pre-inference permission, config, version, source, secret, and route recheck.
+            # 1. Pre-inference permission, config, version, source, secret, persisted-row, and route recheck.
             is_plan = cfg["pool"] == PLAN_POOL
             runner_ids: list[str] = []
             writer: Callable[[str, str], Any] | None = None
@@ -1230,7 +1344,12 @@ def _job(
                     return
                 source, _ = extracted
                 if contains_secret(_source_text_blob(source)):
-                    CACHE.land(key, None)
+                    CACHE.mark_failed(key)
+                    settled = True
+                    return
+                durable_ws = _durable_workspace_id(store)
+                if _load_rewrites(c, durable_ws, person, {cand.item_ref: key}).get(cand.item_ref) is not None:
+                    CACHE.finish_flight(key)
                     settled = True
                     return
                 if is_plan:
@@ -1295,31 +1414,32 @@ def _job(
                 if unsent:
                     CACHE.cancel(key)
                 else:
-                    CACHE.land(key, None)
+                    CACHE.mark_failed(key)
                 settled = True
                 return
             except Exception as exc:  # noqa: BLE001 - provider/parse error discards without breaking Inbox
                 LOG.warning("Inbox rewrite call failed: %s", type(exc).__name__)
-                CACHE.land(key, None)
+                CACHE.mark_failed(key)
                 settled = True
                 return
             if parsed is None:
-                CACHE.land(key, None)
+                CACHE.mark_failed(key)
                 settled = True
                 return
-            # 4. Post-inference recheck: discard if revoked, demoted, stale, or config changed while in flight.
-            with store.read() as c:
-                live_who = _live_authorized(c, auth, who, person, cfg)
-                if live_who is None:
-                    CACHE.cancel(key)
-                    settled = True
-                    return
-                after = read_source(c, auth, live_who, cand)
-                if after is None or after[1] != key[4]:
-                    CACHE.cancel(key)
-                    settled = True
-                    return
-            kept = CACHE.land(key, parsed)
+            # 4. Post-inference recheck and durable commit: discard if revoked, demoted, stale, unwanted, or config
+            #    changed while in flight.
+            kept = False
+            try:
+                with store.transaction() as c:
+                    live_who = _live_authorized(c, auth, who, person, cfg)
+                    if live_who is not None:
+                        after = read_source(c, auth, live_who, cand)
+                        if after is not None and after[1] == key[4]:
+                            kept = _keep_rewrite(c, store, key, parsed)
+            except sqlite3.Error as exc:
+                LOG.warning("Inbox rewrite save failed: %s", type(exc).__name__)
+                kept = False
+            CACHE.finish_flight(key)
             settled = True
             if kept:
                 _tell(store, person)
@@ -1344,9 +1464,10 @@ def attach_and_schedule(
     vault: Any = None,
     budget: ReadBudget | None = None,
 ) -> dict[str, dict[str, str]]:
-    """Return cached `{item_ref: {ask, context?}}` for eligible unclear candidates and asynchronously enqueue missing
-    ones (never waiting). Scheduling shares `budget` with async `on_verdict` hooks; attachment separately reads at most
-    MAX_ITEMS_PER_READ sources for current digests so valid cache hits remain usable when new work budget runs out."""
+    """Return persisted `{item_ref: {ask, context?}}` for eligible unclear candidates and asynchronously enqueue
+    missing ones (never waiting). Scheduling shares `budget` with async `on_verdict` hooks; attachment separately reads
+    at most MAX_ITEMS_PER_READ sources for current digests so valid durable hits remain usable when new work budget
+    runs out."""
     norm = normalize_config(cfg)
     if (
         not norm["enabled"]
@@ -1356,10 +1477,11 @@ def attach_and_schedule(
     ):
         return {}
     ws = _workspace_id(store, c)
+    durable_ws = _durable_workspace_id(store)
     cfg_sig = config_digest(norm)
     active_budget = budget or ReadBudget(MAX_ITEMS_PER_READ)
     can_ask = ask and not store.settings.demo and not store.settings.rehearsal
-    out: dict[str, dict[str, str]] = {}
+    prepared: list[tuple[Candidate, dict[str, Any], RewriteKey]] = []
     reads = 0
     for cand in candidates:
         if clarity_by_ref.get(cand.item_ref) not in CLARITY_ELIGIBLE:
@@ -1372,18 +1494,26 @@ def attach_and_schedule(
             continue
         source, src_digest = extracted
         key = key_of(ws, person, cand.item_ref, cand.item_version, src_digest, norm["model"], cfg_sig)
-        cached = CACHE.get(key)
-        if cached is not None:
-            out[cand.item_ref] = cached.to_dict()
+        prepared.append((cand, source, key))
+    if not prepared:
+        return {}
+    persisted = _load_rewrites(c, durable_ws, person, {cand.item_ref: key for cand, _, key in prepared})
+    out: dict[str, dict[str, str]] = {}
+    for cand, source, key in prepared:
+        if contains_secret(_source_text_blob(source)):
+            if can_ask:
+                CACHE.mark_failed(key)
+            continue
+        hit = persisted.get(cand.item_ref)
+        if hit is not None:
+            if can_ask:
+                CACHE.mark_wanted(key)
+            out[cand.item_ref] = hit.to_dict()
             continue
         allow_ask = can_ask and active_budget.has_room() and _pending_for(person, store) < MAX_ITEMS_PER_READ
-        if allow_ask and contains_secret(_source_text_blob(source)):
-            CACHE.land(key, None)
+        if not allow_ask:
             continue
-        found, mine = CACHE.lookup(key, ask=allow_ask)
-        if found is not None:
-            out[cand.item_ref] = found.to_dict()
-        elif mine:
+        if CACHE.start_flight(key, ask=True):
             if active_budget.take() and _submit(person, _job(store, auth, who, person, norm, cand, key, vault=vault)):
                 continue
             CACHE.cancel(key)
@@ -1413,22 +1543,26 @@ def trigger_one(
         return
     if budget is not None and not budget.has_room():
         return
+    durable_ws = _durable_workspace_id(store)
     with store.read() as c:
         live_who = _live_authorized(c, auth, who, person, norm)
         if live_who is None:
-            return
-        if budget is not None and not budget.take():
             return
         extracted = read_source(c, auth, live_who, cand)
         if extracted is None:
             return
         source, src_digest = extracted
         ws = _workspace_id(store, c)
-    key = key_of(ws, person, cand.item_ref, cand.item_version, src_digest, norm["model"], config_digest(norm))
-    if contains_secret(_source_text_blob(source)):
-        CACHE.land(key, None)
-        return
-    _found, mine = CACHE.lookup(key, ask=True)
-    if mine:
-        if not _submit(person, _job(store, auth, live_who, person, norm, cand, key, vault=vault)):
-            CACHE.cancel(key)
+        key = key_of(ws, person, cand.item_ref, cand.item_version, src_digest, norm["model"], config_digest(norm))
+        if contains_secret(_source_text_blob(source)):
+            CACHE.mark_failed(key)
+            return
+        if _load_rewrites(c, durable_ws, person, {cand.item_ref: key}).get(cand.item_ref) is not None:
+            CACHE.mark_wanted(key)
+            return
+    if CACHE.start_flight(key, ask=True):
+        if (budget is None or budget.take()) and _submit(
+            person, _job(store, auth, live_who, person, norm, cand, key, vault=vault)
+        ):
+            return
+        CACHE.cancel(key)

@@ -25,6 +25,7 @@ from __future__ import annotations
 import json
 import logging
 import secrets
+import sqlite3
 import threading
 import time
 import weakref
@@ -544,7 +545,7 @@ def _cancel_job(store: Any, q: RewriteJobQueue, job: PendingJob, *, negative: bo
     if dropped is None:
         return
     if negative:
-        inbox_rewrite.CACHE.land(dropped.key, None)
+        inbox_rewrite.CACHE.mark_failed(dropped.key)
     else:
         inbox_rewrite.CACHE.cancel(dropped.key)
     if dropped.taken:
@@ -722,38 +723,52 @@ def complete(store: Any, runner_id: str, job_id: str, result: str | None) -> dic
             return {}
         outcome, parsed = classify_result_text(result)
         _prepare_vault(store, getattr(store, "credential_vault", None))
-        with store.transaction() as c:
-            model_runtime = inbox_plans.model_runtime(c, job.cfg["model"])
-            live_who = (
-                inbox_rewrite._live_authorized(c, job.auth, job.who, job.person, job.cfg)
-                if model_runtime is not None
-                else None
-            )
-            if (
-                live_who is None
-                or model_runtime is None
-                or not store.plan_exit_current(c)
-                or not inbox_plans.complete_binding_valid(c, job.person, runner_id, job.binding, runtime=model_runtime)
-            ):
-                fresh = False
-            else:
-                after = inbox_rewrite.read_source(c, job.auth, live_who, job.cand)
-                fresh = after is not None and after[1] == job.key[4]
-            if not fresh:
-                inbox_rewrite.CACHE.cancel(job.key)
-                settled = True
-            elif parsed is None:
-                recorded = inbox_rewrite.CACHE.land_negative(job.key)
-                settled = True
-                if recorded:
-                    q.record_outcome(_status_scope_of(job.key), outcome)
-            else:
-                notify_person = inbox_rewrite.CACHE.land(job.key, parsed)
-                settled = True
-                if notify_person:
-                    q.record_outcome(_status_scope_of(job.key), "kept")
+        recorded_outcome: inbox_rewrite.RewriteOutcome | None = None
+        try:
+            with store.transaction() as c:
+                model_runtime = inbox_plans.model_runtime(c, job.cfg["model"])
+                live_who = (
+                    inbox_rewrite._live_authorized(c, job.auth, job.who, job.person, job.cfg)
+                    if model_runtime is not None
+                    else None
+                )
+                if (
+                    live_who is None
+                    or model_runtime is None
+                    or not store.plan_exit_current(c)
+                    or not inbox_plans.complete_binding_valid(
+                        c, job.person, runner_id, job.binding, runtime=model_runtime
+                    )
+                ):
+                    fresh = False
+                else:
+                    after = inbox_rewrite.read_source(c, job.auth, live_who, job.cand)
+                    fresh = after is not None and after[1] == job.key[4]
+                if not fresh:
+                    inbox_rewrite.CACHE.cancel(job.key)
+                    settled = True
+                elif parsed is None:
+                    if inbox_rewrite.CACHE.land_negative(job.key):
+                        recorded_outcome = outcome
+                    settled = True
+                else:
+                    if inbox_rewrite._keep_rewrite(c, store, job.key, parsed):
+                        notify_person = True
+                        recorded_outcome = "kept"
+        except sqlite3.Error as exc:
+            LOG.warning("Inbox rewrite completion DB error: %s", type(exc).__name__)
+            notify_person = False
+            recorded_outcome = None
+        if not settled:
+            inbox_rewrite.CACHE.finish_flight(job.key)
+            settled = True
+        if recorded_outcome is not None:
+            q.record_outcome(_status_scope_of(job.key), recorded_outcome)
         if notify_person:
-            inbox_rewrite._tell(store, job.person)
+            try:
+                inbox_rewrite._tell(store, job.person)
+            except sqlite3.Error as exc:
+                LOG.warning("Inbox rewrite notify failed: %s", type(exc).__name__)
         return {}
     finally:
         agent_subscriptions.release_live_turn(token, job.id, runner_id=runner_id)
