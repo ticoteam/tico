@@ -1170,6 +1170,18 @@ impl Runner {
                     &mut subscription_unavailable,
                 );
                 unavailable = false;
+            } else if let Some((f, why)) = crate::hosts::failure::codex_requirement(&e.text) {
+                // Codex's managed requirements refuse the approval policy or sandbox every start asks for: the turn
+                // fails once with the reason, and neither a retry nor a fallback asks again (backend/run_failures.py
+                // terminal).
+                let _ = self.state.append(&aid, "error", &json!({"error": why}));
+                drove.outcome = "failed".into();
+                drove.reply = why;
+                drove.retryable = false;
+                drove.failure = Some(
+                    json!({"kind": f.class, "code": f.code, "retryable": f.retryable, "capacity": false}),
+                );
+                unavailable = false;
             } else {
                 self.report_failure(
                     &aid,

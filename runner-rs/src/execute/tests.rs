@@ -4441,6 +4441,9 @@ for line in sys.stdin:
     elif method == "turn/start":
         if m.get("turn") == "die":
             os._exit(1)
+        if m.get("turn") == "policy":
+            say({"id": i, "error": {"code": -32600, "message": "invalid thread settings override: invalid value for `approval_policy`: `Granular(GranularApprovalConfig { sandbox_approval: false, rules: false, skill_approval: false, request_permissions: false, mcp_elicitations: true })` is not in the allowed set [Never, OnRequest, UnlessTrusted]"}})
+            continue
         if m.get("refresh"):
             with open(os.path.join(os.environ["CODEX_HOME"], "auth.json"), "w") as f:
                 f.write(m["refresh"])
@@ -5119,6 +5122,25 @@ async fn a_replacement_session_that_never_comes_up_leaves_the_old_one_saved() {
     assert_eq!(
         session_of(&done),
         ("resumed".to_string(), Value::Null, Value::Null)
+    );
+}
+
+#[tokio::test]
+async fn a_codex_managed_requirement_refusing_the_start_fails_the_turn_once_with_its_reason() {
+    let rig = CodexRig::new().await;
+    let done = rig.turn(0, json!({"turn": "policy"}), json!({})).await;
+    // Failed, not interrupted: the server neither retries it for its silence nor holds it as uncertain.
+    assert_eq!(done["outcome"], "failed", "{done}");
+    let text = text_of(&done["text"]);
+    assert!(
+        text.contains("approval policy `Granular`") && text.contains("requirements.toml"),
+        "{text}"
+    );
+    assert!(done.get("retryable").is_none(), "{done}");
+    assert!(done.get("fallback").is_none(), "{done}");
+    assert_eq!(
+        rig.methods().iter().filter(|m| *m == "turn/start").count(),
+        1
     );
 }
 
