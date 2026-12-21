@@ -12,7 +12,7 @@ from backend.modules.channels.mail import mail_setup as MS
 from backend.modules.channels.mail import mailbox_access as MA
 from backend.tests.helpers.api import headers, post
 from backend.tests.helpers.member_bots import agent_ops  # noqa: F401  (fixture)
-from backend.tests.test_mail_setup import ANA, bot_owner, confirm, mailbox, prepared, state
+from backend.tests.helpers.mail_setup import ANA, bot_owner, confirm, mailbox, prepared, state
 
 BEN = "ben@acme.example"
 TIGHTEN = {"mailbox": ANA, "access": "read", "policy": {"daily_cap": 10}}
