@@ -197,7 +197,7 @@ pub async fn doctor(config: &Config, client: &Client) -> Result<(Value, bool), R
         crate::readiness::runtime_report(config, &sign, &candidates, computer_logins, &rows);
     let mut checks =
         crate::readiness::preflight(config, &sign, &candidates, &runtimes, computer_logins).await;
-    crate::perbot::PerBot::default().decorate(config, &mut checks, &candidates);
+    crate::perbot::PerBot::default().decorate(config, &mut checks, &candidates, &runtimes);
     let ready = checks.iter().all(|row| row["ready"] == true);
     let mut readiness = crate::readiness::document(&runtimes, &checks, &config.state_dir());
     if let Some(h) = crate::harness_tools::report(&runtimes).await {
