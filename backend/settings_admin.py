@@ -2343,6 +2343,9 @@ def archive_bot(c, actor, bot, successor="", revoke_agent=True):
             "private_manager", "A Private bot cannot have direct reports; choose a non-Private successor", 422
         )
     shared_bots.cascade_archive(c, actor, bot)
+    from . import channel_hooks
+
+    channel_hooks.mail().bot_archived(c, bot)  # its mail setups end: what they set goes back, never looser
     ts, parent = H.now(), config["reports_to"]
     previous = H.bot(c, bot)["state"]
     declared = _json(config["config"], {}) or {}

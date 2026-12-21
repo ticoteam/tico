@@ -20,6 +20,9 @@ hold, blocked recipient or Never.
 Revoke (any confirmer, the mailbox's person, a bot manager, an admin, or Agent Ops for one of them) never leaves a
 value looser than it is at revoke time: each value still as the setup set it goes back to its prior value unless that
 is looser; a value changed by hand since is kept and named. A passed end date revokes the same way (`expired`).
+A setup also ends by itself when what it was given for goes away (`end_for`): the bot is archived, the mailbox is
+stopped, or a personal mailbox's person leaves. Each revokes an active setup the same way and voids a proposal. A
+confirmer who no longer holds the right they used is said once to the admins (`sweep`); the setup stays until one acts.
 
 Every event is one append-only `audit_log` row on `mail_setup:<id>` (backend/audit_log.py), no mail content.
 """
@@ -684,10 +687,20 @@ def _undo(c, content):
     return out
 
 
-def revoke(c, auth, who, sid, *, expired=False):
+EXPIRED = "expired"
+BOT_ARCHIVED = "the bot was archived"
+MAILBOX_STOPPED = "the mailbox was stopped"
+PERSON_LEFT = "the mailbox's person left"
+LOST_RIGHT = "confirmer_lost_right"
+
+
+def revoke(c, auth, who, sid, *, why=""):
+    """Revoke an active setup: a person's (`who`), or Tico's own when `why` names what ended it (EXPIRED, or what
+    `end_for` was told)."""
     row = _row(c, sid)
     content = _content(row)
-    if not expired and not _may_revoke(auth, c, who, content, row):
+    expired = why == EXPIRED
+    if not why and not _may_revoke(auth, c, who, content, row):
         raise Problem(
             "forbidden",
             "Only a person who confirmed it, the mailbox's person, a person who manages the bot or an admin revokes it",
@@ -697,7 +710,9 @@ def revoke(c, auth, who, sid, *, expired=False):
         raise Problem("not_active", "This setup is " + row["state"], 409)
     kept = _keep_waiting(c, row, content)
     result = _undo(c, content)
-    actor = "system" if expired else who.actor
+    if why and not expired:
+        result["why"] = why
+    actor = "system" if why else who.actor
     row = _set(
         c,
         sid,
@@ -707,21 +722,85 @@ def revoke(c, auth, who, sid, *, expired=False):
         result=S.dump(result),
     )
     event = "expired" if expired else "revoked"
-    _audit(c, row, event, actor, {**result, "kept_sends": len(kept)}, via=None if expired else (who.via or None))
-    return view(c, auth, row)
+    _audit(c, row, event, actor, {**result, "kept_sends": len(kept)}, via=None if why else (who.via or None))
+    return view(c, auth, row) if auth else None
+
+
+def end_for(c, why, *, bot="", mailbox_id="", person_id=""):
+    """What a setup was given for went away: revoke each active setup of `bot`, on `mailbox_id`, or on `person_id`'s
+    personal mailboxes, and void each proposal there. In the caller's transaction; returns how many ended."""
+    if bot:
+        sql, args = "bot_id=?", (bot,)
+    elif mailbox_id:
+        sql, args = "mailbox_id=?", (mailbox_id,)
+    elif person_id:
+        sql = "mailbox_id IN (SELECT id FROM mailboxes WHERE kind='personal' AND person_id=?)"
+        args = (person_id,)
+    else:
+        return 0
+    rows = c.execute(f"SELECT * FROM mail_setups WHERE state IN ('active','proposed') AND {sql}", args).fetchall()
+    for found in rows:
+        if found["state"] == "active":
+            revoke(c, None, None, found["id"], why=why)
+        else:
+            _audit(
+                c, _set(c, found["id"], state="voided", result=S.dump({"why": why})), "voided", "system", {"why": why}
+            )
+    return len(rows)
+
+
+def _flagged(c, sid, part, actor):
+    """Whether admins were already told that `actor` lost the right `part` of this setup needs."""
+    return bool(
+        c.execute(
+            "SELECT 1 FROM audit_log WHERE object=? AND json_extract(after,'$.event')=? "
+            "AND json_extract(after,'$.part')=? AND json_extract(after,'$.by')=? LIMIT 1",
+            ("mail_setup:" + sid, LOST_RIGHT, part, actor),
+        ).fetchone()
+    )
+
+
+def _flag_lost_rights(c, auth):
+    """Each confirmer of an active setup who no longer holds the right their part needs is said once to the admins.
+    Nothing is revoked: an admin, the mailbox's person or a bot manager decides."""
+    facts = MA._Facts(c)
+    admins = [pid for pid in facts.people if facts.is_admin(pid)]
+    for found in c.execute("SELECT * FROM mail_setups WHERE state='active'").fetchall():
+        row = dict(found)
+        content = _content(row)
+        for part, confirm in json.loads(row["confirms"] or "{}").items():
+            actor = confirm["by"]
+            if holds(auth, c, content, part, actor) or _flagged(c, row["id"], part, actor):
+                continue
+            name = (facts.people.get(H.actor_id(actor)) or {}).get("name") or actor
+            text = (
+                f"{name} confirmed {content['bot']}'s mail setup on {content['mailbox']['address']} and no longer "
+                f"holds the right that part needed ({who_can(c, content, part)}). It is still in force: revoke it "
+                "or keep it."
+            )
+            for pid in admins:
+                refs = {"notice": "mail_setup", "setup": row["id"]}
+                H.say(c, H.TICO_ACTOR, H.human_actor(pid), text, kind="notice", refs=refs)
+            _audit(c, row, LOST_RIGHT, "system", {"part": part, "by": actor})
 
 
 def sweep(store, at=None):
-    """Hourly: an active setup whose end date passed is revoked as expired, a proposal past its expiry voided."""
+    """Hourly: an active setup whose end date passed is revoked as expired, a proposal past its expiry voided, and a
+    confirmer who lost their right said to the admins."""
     del at
+    from backend.auth import Auth
+
     with store.transaction() as c:
         now = H.now()
         for row in c.execute(
             "SELECT * FROM mail_setups WHERE state='active' AND ends_at IS NOT NULL AND ends_at<=?", (now,)
         ).fetchall():
-            revoke(c, None, None, row["id"], expired=True)
+            revoke(c, None, None, row["id"], why=EXPIRED)
         for row in c.execute("SELECT * FROM mail_setups WHERE state='proposed' AND expires_at<=?", (now,)).fetchall():
             _lapse(c, dict(row))
+        auth = Auth(store)
+        auth.sync_access(c)  # the owner and admins stored now, as a request sees them
+        _flag_lost_rights(c, auth)
 
 
 # ------------------------------------------------------------------------------------------------------- view

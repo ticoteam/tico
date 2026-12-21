@@ -42,7 +42,7 @@ from .calls import (
     meetings,
 )
 from .mail import email_sending, inbox_mail, letters, mail, mail_actions, mail_facts, mail_settings, mailbox_access
-from .mail import mailboxes
+from .mail import mail_setup, mailboxes
 from .mail import postal_mail
 from .mail.mail_lib import compose, gmail, labels
 from .slack import slack_app, slack_bots, slack_channels
@@ -63,6 +63,7 @@ _mail: Any = mail
 _mail_actions: Any = mail_actions
 _mail_facts: Any = mail_facts
 _mail_settings: Any = mail_settings
+_mail_setup: Any = mail_setup
 _mailbox_access: Any = mailbox_access
 _mailboxes: Any = mailboxes
 _postal_mail: Any = postal_mail
@@ -208,6 +209,12 @@ class Mail:
 
     def message_bot_changed(self, c: Any, person: Any, old_bot: Any, old_address: str, bot: Any) -> None:
         _mailbox_access.message_bot_changed(c, person, old_bot, old_address, bot)
+
+    def bot_archived(self, c: Any, bot: str) -> None:
+        _mail_setup.end_for(c, _mail_setup.BOT_ARCHIVED, bot=bot)
+
+    def person_left(self, c: Any, person_id: str) -> None:
+        _mail_setup.end_for(c, _mail_setup.PERSON_LEFT, person_id=person_id)
 
     def person_mailboxes(self, c: Any, roster: Any = None) -> list[dict[str, Any]]:
         return list(_mailbox_access.person_mailboxes(c, roster))

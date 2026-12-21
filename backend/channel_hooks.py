@@ -180,6 +180,14 @@ class Mail(Protocol):
         """The address `bot` reads for `person` as their message bot."""
         ...
 
+    def bot_archived(self, c: Any, bot: str) -> None:
+        """The bot's mail setups end: an active one is revoked as one step, a proposal voided (mail_setup.end_for)."""
+        ...
+
+    def person_left(self, c: Any, person_id: str) -> None:
+        """The mail setups on the person's own mailboxes end, as `bot_archived`'s do."""
+        ...
+
     def message_bot_changed(self, c: Any, person: Any, old_bot: Any, old_address: str, bot: Any) -> None:
         """A person's message bot was set: the new bot gets its grant, a bot that stopped loses the one it had."""
         ...

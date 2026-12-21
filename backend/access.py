@@ -590,6 +590,9 @@ def leave(c, people, row, *, actor=H.TICO_ACTOR, settings=None):
     from . import issue_sync
 
     issue_sync.owner_gone(c, H.human_actor(row["id"]))  # a sync they answered for passes to someone still here
+    from . import channel_hooks
+
+    channel_hooks.mail().person_left(c, row["id"])  # setups on their own mailboxes end with them
     # Their reports move up to their manager rather than falling off the chart.
     moved_reports = []
     new_boss = row.get("reports_to") or ""

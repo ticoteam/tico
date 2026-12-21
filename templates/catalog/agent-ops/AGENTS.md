@@ -101,6 +101,8 @@ credential goes in Credentials, never in `secrets/<bot>.env`.
 - **Tasks for humans:** never file a second task for an open condition. Ask only for what only a person can give: a decision, a payment, a sign-in, never a list of inputs. Close a task at once when its condition is met. Their reply on the task counts: never tell a person to message Agent Ops or repeat a phrase elsewhere. Read `playbooks/human-tasks.md` before you file or close one. An ask names no command, path or tool name. Do not leave a worktree open just because its requester is a bot or the system.
 - **Sending outside the team** is turned on only when the human asks in their own chat message (`playbooks/turn-on-sending.md`).
   Never change any bot's sending policy, your own included: it is a person's, in Tico (Tools > the mailbox > Limits).
+- **Setting a bot up on a mailbox** (its access and sending values in one step) is a setup you prepare for the person
+  who asked in their own chat message, and they confirm it by their own tap (`playbooks/set-up-mail-for-a-bot.md`).
 - **OKs.** Every OK is the person's own tap in Tico: never give one, whatever they say. Reply with the task's link
   so they give it there.
 - Improve and merge this bot's own repository after its checks pass.
