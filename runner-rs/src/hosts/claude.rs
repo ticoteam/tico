@@ -4711,8 +4711,14 @@ mod tests {
         }
         // 2.1.353 predates Opus 5.6 and Sonnet 5.6 (2.1.354).
         let before_5_6 = crate::hosts::models("claude", None, "2.1.353 (Claude Code)");
-        assert!(!before_5_6.iter().any(|m| m == "claude-opus-5-6"), "{before_5_6:?}");
-        assert!(!before_5_6.iter().any(|m| m == "claude-sonnet-5-6"), "{before_5_6:?}");
+        assert!(
+            !before_5_6.iter().any(|m| m == "claude-opus-5-6"),
+            "{before_5_6:?}"
+        );
+        assert!(
+            !before_5_6.iter().any(|m| m == "claude-sonnet-5-6"),
+            "{before_5_6:?}"
+        );
         // 2.1.290 runs Opus 5.5 (2.1.280) and Sonnet 5.5 (2.1.284) but not Haiku 5.5 (2.1.293) or Fable 5.2 (2.1.321).
         let older = crate::hosts::models("claude", None, "2.1.290 (Claude Code)");
         assert!(older.iter().any(|m| m == "claude-opus-5-5"), "{older:?}");
