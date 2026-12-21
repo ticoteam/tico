@@ -880,7 +880,8 @@ export function Conversation({ id, variant, title, actor, session, visibility, t
           followPlace();
         }}
         onReachStart={() => {
-          if (timeline.hasNextPage && !timeline.isFetchingNextPage) void timeline.fetchNextPage();
+          // a blank page's next one is read by the effect above: a second ask would cancel it and start it again
+          if (!blank && timeline.hasNextPage && !timeline.isFetchingNextPage) void timeline.fetchNextPage();
         }}
         renderItem={(it) => {
           if (it.k === 'day')

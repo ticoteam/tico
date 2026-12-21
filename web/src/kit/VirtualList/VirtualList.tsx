@@ -5,6 +5,12 @@ import './VirtualList.css';
 /** Within this many px of its end, a timeline counts as at it: a change in its window's height keeps it there. */
 const END_PX = 24;
 
+/** Rows drawn past each edge of the window. */
+const OVERSCAN = 6;
+
+/** How long after a wheel, touch, press or key a scroll still counts as the person's own (a flick glides on). */
+const HAND_MS = 1000;
+
 /** What a list's owner may do to it: a chat goes to its end when the person sends. */
 export type VirtualListHandle = {
   /** `smooth`: glide there (Jump to latest), landing on the true end as rows are measured on the way. */
@@ -116,7 +122,7 @@ export function VirtualList<T>({
     estimateSize: () => estimateSize,
     scrollMargin,
     getItemKey: (i) => getKey(items[i]!),
-    overscan: 6,
+    overscan: OVERSCAN,
     anchorTo: anchor,
     followOnAppend: anchor === 'end',
     // unpinned, no distance from the end counts as at it: neither an append nor a row's growth follows the end
@@ -138,8 +144,11 @@ export function VirtualList<T>({
     },
     scrollToKey: (key) => {
       const i = items.findIndex((it) => getKey(it) === key);
-      if (i >= 0) v.scrollToIndex(i, { align: 'center' });
-      return i >= 0;
+      if (i < 0) return false;
+      // sent to a row, the list no longer follows its end (being at it again sets that back)
+      if (anchor === 'end') pin(false);
+      v.scrollToIndex(i, { align: 'center' });
+      return true;
     },
     fromEnd: () => {
       const el = scroller();
@@ -194,10 +203,23 @@ export function VirtualList<T>({
     const space = el?.firstElementChild;
     if (anchor !== 'end' || scrollParent || !el || typeof ResizeObserver === 'undefined') return;
     let was = el.clientHeight;
+    /* Rows measured (or an older page loaded) under a pinned list move it off its end for a moment, and that scroll is
+       told before the resize below puts it back. Only the person leaves the end: a scroll with the rows' height as it
+       was, or one that follows their hand. */
+    let tall = el.scrollHeight;
+    let hand = -Infinity;
+    const onHand = () => {
+      hand = performance.now();
+    };
     const onScroll = () => {
       const now = el.scrollHeight - el.scrollTop - el.clientHeight <= END_PX;
-      if (now !== atEnd.current) pin(now);
+      const grew = el.scrollHeight !== tall;
+      tall = el.scrollHeight;
+      if (now === atEnd.current) return;
+      if (now || !grew || performance.now() - hand < HAND_MS) pin(now);
     };
+    const hands = ['wheel', 'touchmove', 'pointerdown', 'keydown'] as const;
+    for (const type of hands) el.addEventListener(type, onHand, { passive: true });
     const resize = new ResizeObserver(() => {
       const h = el.clientHeight;
       if (h !== was) {
@@ -206,19 +228,26 @@ export function VirtualList<T>({
         was = h;
       }
       if (atEnd.current && el.scrollHeight - el.scrollTop - h > 0) el.scrollTop = el.scrollHeight;
+      tall = el.scrollHeight;
     });
     el.addEventListener('scroll', onScroll, { passive: true });
     resize.observe(el);
     if (space) resize.observe(space);
     return () => {
       el.removeEventListener('scroll', onScroll);
+      for (const type of hands) el.removeEventListener(type, onHand);
       resize.disconnect();
     };
   }, [anchor, scrollParent]);
 
   useEffect(() => {
-    if (first === 0 && items.length > 0) onReachStart?.();
-  }, [first, items.length, onReachStart]);
+    if (first !== 0 || items.length === 0) return;
+    // A timeline is first drawn from its top, then taken to its end: the row it stands at now says whether its start
+    // is really in reach, else opening a chat would load every older page.
+    const at = anchor === 'end' && !scrollParent ? v.getVirtualItemForOffset(scrollRef.current?.scrollTop ?? 0) : undefined;
+    if (at && at.index > OVERSCAN) return;
+    onReachStart?.();
+  }, [first, items.length, onReachStart, anchor, scrollParent, v]);
   useEffect(() => {
     if (last !== undefined && last === items.length - 1) onReachEnd?.();
   }, [last, items.length, onReachEnd]);

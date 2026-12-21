@@ -127,11 +127,29 @@ describe('a timeline', () => {
     grow(120);
     expect(top).toBe(end - 340);
 
+    // rows above grow and the browser tells the scroll before the resize: nobody left the end, so it still follows
+    end += 600;
+    act(() => void log.dispatchEvent(new Event('scroll')));
+    grow(200);
+    expect(top).toBe(end - 340);
+
     // scrolled up to read: what comes in leaves the place alone
     top = 900;
     act(() => void log.dispatchEvent(new Event('scroll')));
     grow(300);
     expect(top).toBe(900);
+
+    // back at the end, then scrolled up by hand just as rows grow: the hand wins
+    top = end - 340;
+    act(() => void log.dispatchEvent(new Event('scroll')));
+    end += 100;
+    top = 700;
+    act(() => {
+      log.dispatchEvent(new Event('wheel'));
+      log.dispatchEvent(new Event('scroll'));
+    });
+    grow(50);
+    expect(top).toBe(700);
     // back at the end, it follows again
     top = end - 340;
     act(() => void log.dispatchEvent(new Event('scroll')));
