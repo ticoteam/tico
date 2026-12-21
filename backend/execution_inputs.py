@@ -21,6 +21,7 @@ __all__ = [
     "input_reply",
     "idle_inputs",
     "inputs",
+    "release_filed",
     "release_undelivered",
     "acknowledge_input",
     "events",
@@ -430,6 +431,22 @@ def release_undelivered(self: Any, c: Any, aid: Any, ids: Any):
             continue
         c.execute("UPDATE jobs SET state='queued',attempt_id=NULL WHERE message_id=? AND attempt_id=?", (mid, aid))
         E.H.event(c, E.H.TICO_ACTOR, "job.input_returned", aid, {"message_id": mid})
+
+
+def release_filed(self: Any, c: Any, aid: Any, ids: Any):
+    """`release_undelivered` for a late result that is only filed: its runner may no longer speak for the bot (moved to
+    another computer meanwhile), but nobody else can say the message was never read. Only an input the lapse left
+    uncertain on this run and nobody has decided: one a later run took, or a review settled, stays as it is."""
+    held = [
+        mid
+        for mid in dict.fromkeys(ids or ())
+        if c.execute(
+            "SELECT 1 FROM jobs j WHERE j.message_id=? AND j.attempt_id=? AND j.state='uncertain' AND NOT EXISTS"
+            "(SELECT 1 FROM job_recovery r WHERE r.job_id=j.id AND r.attempt_id=j.attempt_id)",
+            (mid, aid),
+        ).fetchone()
+    ]
+    self.release_undelivered(c, aid, held)
 
 
 def acknowledge_input(self: Any, c: Any, who: Any, aid: Any, mid: Any):

@@ -4734,7 +4734,7 @@ for line in sys.stdin:
         assert_eq!(failed[0]["error"], "The model `gpt-9` does not exist");
     }
 
-    /// An app server whose `LONG` turn runs until `turn/interrupt`, which it answers and then ends the turn; any other
+    /// An app server whose `LONG` turn (every turn with `FAKE_LONG`) runs until `turn/interrupt`, which it answers and then ends the turn; any other
     /// turn ends at once. A turn's `ERR:` text goes to its stderr first; `CLOSE` closes its output and `DIE` ends it,
     /// with no answer. `BUSY<n>` and the n-1 turns after it end on a busy model, as Codex does when it will not retry,
     /// and `QUOTA` on a quota Codex labels an overload too; a turn with no input says "Went on". Each call goes to
@@ -4745,7 +4745,7 @@ import json, os, sys, threading, time
 def say(m): print(json.dumps(m), flush=True)
 def applied(p): open(os.environ["FAKE_CALLS"] + ".goals", "a").write(p["status"] + "\n")
 n = busy = 0
-live = set()
+live, late = set(), []
 for line in sys.stdin:
     msg = json.loads(line)
     method, p = msg.get("method"), msg.get("params") or {}
@@ -4786,7 +4786,7 @@ for line in sys.stdin:
             err = {"message": "Quota exceeded. Check your plan and billing details." if text == "QUOTA" else "Server busy", "codexErrorInfo": "serverOverloaded"}
             say({"method": "error", "params": {"threadId": th, "turnId": t, "willRetry": False, "error": err}})
             say({"method": "turn/completed", "params": {"threadId": th, "turn": {"id": t, "status": "failed", "error": err}}})
-        elif text != "LONG":
+        elif text != "LONG" and not os.environ.get("FAKE_LONG"):
             if not p["input"]:
                 say({"method": "item/completed", "params": {"threadId": th, "turnId": t, "item": {"type": "agentMessage", "id": "m-" + t, "text": "Went on", "phase": "final_answer"}}})
             say({"method": "turn/completed", "params": {"threadId": th, "turn": {"id": t, "status": "completed"}}})
@@ -4803,16 +4803,22 @@ for line in sys.stdin:
         applied(p)
         say(answer)
     elif method == "turn/steer":
-        # Recorded before the answer, as Codex can; `FAKE_STEER_UNREAD`: answered, never recorded (a Stop drops it).
-        if not os.environ.get("FAKE_STEER_UNREAD"):
-            um = {"type": "userMessage", "id": "um-%d" % i, "clientId": p.get("clientUserMessageId"), "content": p["input"]}
-            for m in ("item/started", "item/completed"):
-                say({"method": m, "params": {"threadId": p["threadId"], "turnId": p["expectedTurnId"], "item": um}})
+        # Recorded before the answer, as Codex can; `FAKE_STEER_UNREAD`: answered, never recorded (a Stop drops it), or
+        # with "late" recorded only as the turn is interrupted.
+        unread = os.environ.get("FAKE_STEER_UNREAD")
+        um = {"type": "userMessage", "id": "um-%d" % i, "clientId": p.get("clientUserMessageId"), "content": p["input"]}
+        late = [{"method": m, "params": {"threadId": p["threadId"], "turnId": p["expectedTurnId"], "item": um}} for m in ("item/started", "item/completed")]
+        if not unread:
+            for m in late:
+                say(m)
         say({"id": i, "result": {"turnId": p["expectedTurnId"]}})
         if os.environ.get("FAKE_STEER_ENDS"):  # and the turn ends on its own
             say({"method": "turn/completed", "params": {"threadId": p["threadId"], "turn": {"id": p["expectedTurnId"], "status": "completed"}}})
     elif method == "turn/interrupt":
         say({"id": i, "result": {}})
+        if os.environ.get("FAKE_STEER_UNREAD") == "late":
+            for m in late:
+                say(m)
         done = {"method": "turn/completed", "params": {"threadId": p["threadId"], "turn": {"id": p["turnId"], "status": "interrupted"}}}
         if os.environ.get("FAKE_INTERRUPT_KEEPS"):  # answered, and the turn never ends
             continue

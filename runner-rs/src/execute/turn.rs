@@ -129,6 +129,8 @@ impl Runner {
         let mut memory_before = String::new();
         let mut segments: Vec<Segment> = vec![];
         let mut carried: BTreeMap<String, Value> = BTreeMap::new();
+        // Steers their host has not recorded yet, kept here so no way a drive ends loses them (`settle_steers`).
+        let mut steered: BTreeMap<String, Value> = BTreeMap::new();
         let mut auth_rejected: Option<(String, String)> = None;
         let mut selected: Option<Profile> = None;
         let mut subscription_unavailable: Option<Value> = None;
@@ -1006,7 +1008,7 @@ impl Runner {
             }
             turn = Some(t.clone());
             let d = Drive { limit_name: &limit_name, aid: &aid, host: h, thread: &th, effort: effort.as_deref(), limit, flags: &flags, wake: &wake, redactor: redactor.as_ref(), runtime: &runtime, bot: &bot, session: &key, fresh: fresh.as_ref() };
-            drove = self.during_drain(&aid, self.drive(&d, rx, t, segments.last_mut().unwrap(), &mut carried, &mut auth_rejected, &mut goal)).await?;
+            drove = self.during_drain(&aid, self.drive(&d, rx, t, segments.last_mut().unwrap(), &mut carried, &mut steered, &mut auth_rejected, &mut goal)).await?;
             turn = Some(drove.turn.clone());
             h.compaction_refresh(&th, None);
             if resumed && drove.outcome == "failed" && !drove.acted
@@ -1286,6 +1288,10 @@ impl Runner {
             // checkpoint or what the prompt replays, and the next turn on the primary resumes its own.
             if let Some(h) = &host {
                 self.stop_host(h, &aid).await;
+                // One the primary never read goes to the fallback.
+                let _ = self
+                    .settle_steers(&aid, h, &mut steered, &mut carried, true)
+                    .await;
             }
             fallback = Some(hop.harness.clone());
             // What the turn came to before this hop: it stands again when the hop never started (below).
@@ -1561,7 +1567,7 @@ impl Runner {
                     // Its confirmed thread belongs to the job, never to the primary conversation.
                     fresh: fallback_fresh.as_ref(),
                 };
-                drove = self.during_drain(&aid, self.drive(&d, rx, t, segments.last_mut().unwrap(), &mut carried, &mut auth_rejected, &mut goal)).await?;
+                drove = self.during_drain(&aid, self.drive(&d, rx, t, segments.last_mut().unwrap(), &mut carried, &mut steered, &mut auth_rejected, &mut goal)).await?;
                 if side_refresh && drove.outcome == "completed" {
                     h.history_told(&th);
                 }
@@ -1898,6 +1904,11 @@ impl Runner {
                 vault.turn_user = vault.turn_user.take().or(back.user);
                 vault.relay = vault.relay.take().or(back.relay);
             }
+            // The host has said all it will: a steer it never recorded is reported undelivered with the result, whether
+            // the turn ended, was stopped, ran out of time or was cut off by a drain.
+            let _ = self
+                .settle_steers(&aid, h, &mut steered, &mut carried, true)
+                .await;
         }
         // A barrier settles final stderr before last_seq is frozen; cleanup's process exits are discarded.
         for (tx, rx) in &mut receivers {

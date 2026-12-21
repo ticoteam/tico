@@ -166,6 +166,9 @@ impl Runner {
         }
     }
 
+    /// `steered`: inputs steered into a turn whose host has not recorded them yet (Codex), acknowledged once it does and
+    /// carried if the turn ends first (`settle_steers`). The caller settles what is left however the drive ends: a
+    /// deadline fails it and a drain cancels it.
     #[allow(clippy::too_many_arguments)]
     // `settle!` applies a step the same way wherever it ends; before the last `break` some of what it sets is not read.
     #[allow(unused_assignments)]
@@ -176,6 +179,7 @@ impl Runner {
         mut turn: String,
         segment: &mut Segment,
         carried: &mut BTreeMap<String, Value>,
+        steered: &mut BTreeMap<String, Value>,
         auth_rejected: &mut Option<(String, String)>,
         goal: &mut GoalRun,
     ) -> Result<Drove, Fail> {
@@ -249,9 +253,6 @@ impl Runner {
         // always heard out before the drive ends: the hub hands an input to this attempt when it is read.
         let mut step: Option<StepFuture<'_>> = None;
         let mut step_asks = false;
-        // Inputs steered into a turn whose host has not recorded them yet (Codex): acknowledged once it does, carried
-        // if the turn ends first (`settle_steers`).
-        let mut steered: BTreeMap<String, Value> = BTreeMap::new();
         // A busy-model failure waiting for its retry (`OVERLOAD_TRIES`): when it is due, and the failure, which stands if
         // the retry cannot start.
         let mut overloads = 0;
@@ -287,11 +288,11 @@ impl Runner {
                 let done: Result<Asked, Fail> = $done;
                 let done = match done {
                     Ok(heard) if !heard.messages.is_empty() => self
-                        .steer_inputs(aid, host, thread, &turn, carried, &mut steered, &heard.messages)
+                        .steer_inputs(aid, host, thread, &turn, carried, steered, &heard.messages)
                         .await
                         .map(|()| heard),
                     Ok(heard) => self
-                        .settle_steers(aid, host, &mut steered, carried, false)
+                        .settle_steers(aid, host, steered, carried, false)
                         .await
                         .map(|()| heard),
                     done => done,
@@ -351,7 +352,7 @@ impl Runner {
                                         thread,
                                         &turn,
                                         carried,
-                                        &mut steered,
+                                        steered,
                                         &heard.messages,
                                     )
                                     .await;
@@ -377,10 +378,6 @@ impl Runner {
                     // A turn waiting for its overload retry has already ended: nothing to interrupt.
                     self.interrupt_turn(d, &turn).await;
                 }
-                // A steer Codex had not recorded by the Stop was dropped with the turn.
-                let _ = self
-                    .settle_steers(aid, host, &mut steered, carried, true)
-                    .await;
                 return Ok(Drove {
                     outcome: "interrupted".into(),
                     reply: answer(&earlier, &reply),
@@ -407,10 +404,6 @@ impl Runner {
                     // A turn waiting for its overload retry has already ended: nothing to interrupt.
                     self.interrupt_turn(d, &turn).await;
                 }
-                // A steer Codex had not recorded by the drain was dropped with the turn.
-                let _ = self
-                    .settle_steers(aid, host, &mut steered, carried, true)
-                    .await;
                 return Ok(Drove {
                     outcome: "interrupted".into(),
                     reply: answer(&earlier, &reply),
@@ -532,9 +525,7 @@ impl Runner {
                     if fresh {
                         // The turn before it has ended: a steer it never recorded is carried. An acknowledgement the
                         // hub refuses (a lost lease) does not end the drive; the attempt's result settles it.
-                        let _ = self
-                            .settle_steers(aid, host, &mut steered, carried, true)
-                            .await;
+                        let _ = self.settle_steers(aid, host, steered, carried, true).await;
                         // Codex starts a new turn for each continuation of an unmet goal.
                         let last = reply
                             .trim()
@@ -816,9 +807,7 @@ impl Runner {
                 // earlier.
                 settle_step!();
                 // The turn has ended: a steer it never recorded was dropped with it, and is carried like a refused one.
-                let _ = self
-                    .settle_steers(aid, host, &mut steered, carried, true)
-                    .await;
+                let _ = self.settle_steers(aid, host, steered, carried, true).await;
             }
             if complete
                 && outcome == "completed"
@@ -968,10 +957,6 @@ impl Runner {
                 },
             }
         }
-        // A steer the last step sent as the turn ended, which it can no longer record.
-        let _ = self
-            .settle_steers(aid, host, &mut steered, carried, true)
-            .await;
         let mut text = answer(&earlier, &reply);
         if let Some(p) = &goal.paused {
             text = if text.is_empty() {
@@ -1072,7 +1057,7 @@ pub(crate) fn model_requests(event: &Value) -> Option<usize> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::hosts::claude::ClaudeHost;
     use std::sync::atomic::AtomicBool;
@@ -1119,7 +1104,7 @@ mod tests {
     }
 
     /// The hub's answer to an events upload: all of them taken.
-    fn events_taken(body: &Value) -> (&'static str, Value) {
+    pub(crate) fn events_taken(body: &Value) -> (&'static str, Value) {
         (
             "200 OK",
             json!({"ack_seq": body["events"].as_array().and_then(|e| e.last()).map_or(json!(0), |l| l["seq"].clone())}),
@@ -1127,7 +1112,7 @@ mod tests {
     }
 
     /// A hub that keeps each request as "<path> <JSON body>" and answers it with `answer(path, body)`.
-    async fn hub_answering(
+    pub(crate) async fn hub_answering(
         answer: impl Fn(&str, &Value) -> (&'static str, Value) + Send + Sync + 'static,
     ) -> (String, Arc<Mutex<Vec<String>>>) {
         hub_answering_after(|_| Duration::ZERO, answer).await
@@ -1362,6 +1347,7 @@ mod tests {
             paused: None,
             tries_key: ("acme".into(), thread.into()),
         };
+        let mut steered = BTreeMap::new();
         let mut rejected = None;
         let drove = tokio::time::timeout(
             within,
@@ -1371,12 +1357,17 @@ mod tests {
                 turn.into(),
                 &mut segment,
                 &mut carried,
+                &mut steered,
                 &mut rejected,
                 &mut goal,
             ),
         )
         .await
         .expect("the drive ends");
+        // As the turn does once its host has ended (execute/turn.rs).
+        let _ = runner
+            .settle_steers("acme-late", host, &mut steered, &mut carried, true)
+            .await;
         (drove, carried, goal, rejected)
     }
 
@@ -1733,6 +1724,7 @@ mod tests {
                 &mut rx,
                 "turn".into(),
                 &mut segment,
+                &mut BTreeMap::new(),
                 &mut BTreeMap::new(),
                 &mut None,
                 &mut goal,
@@ -3119,6 +3111,7 @@ mod tests {
                     "turn-1".into(),
                     &mut segment,
                     &mut BTreeMap::new(),
+                    &mut BTreeMap::new(),
                     &mut None,
                     &mut goal,
                 )
@@ -3236,6 +3229,7 @@ mod tests {
                 &mut rx,
                 "turn-1".into(),
                 &mut segment,
+                &mut BTreeMap::new(),
                 &mut BTreeMap::new(),
                 &mut None,
                 &mut goal,

@@ -330,6 +330,12 @@ impl Runner {
                 continue;
             }
             if phase.as_deref() != Some("applied") {
+                // Kept from before it is sent, so an end that cuts this short (a deadline, a drain) still asks the host
+                // whether it was read.
+                let records = host.steer_read(&mid).is_some();
+                if records {
+                    steered.insert(mid.clone(), message.clone());
+                }
                 self.state
                     .input_phase_off(aid, &mid, Some("dispatching"))
                     .await?;
@@ -342,16 +348,16 @@ impl Runner {
                         self.state
                             .input_phase_off(aid, &mid, Some("carried"))
                             .await?;
+                        steered.remove(&mid);
                         carried.insert(mid, message.clone());
                         continue;
                     }
                     Err(e) => return Err(e.into()),
                 }
-                if host.steer_read(&mid).is_some() {
+                if records {
                     self.state
                         .input_phase_off(aid, &mid, Some("steered"))
                         .await?;
-                    steered.insert(mid, message.clone());
                     continue;
                 }
                 self.state
@@ -366,6 +372,8 @@ impl Runner {
     /// Acknowledge each input in `steered` the host has since read. Once its turn has ended (`ended`), one still unread
     /// was dropped with it (a Stop, a drain, a deadline): it is carried, so the next turn takes it or the result reports
     /// it undelivered, never acknowledged. Every input is settled before the first refused acknowledgement is returned.
+    /// One leaves `steered` only once it is settled: a drain can cancel this at any await, and the turn's end settles
+    /// what is left (execute/turn.rs).
     pub(crate) async fn settle_steers(
         &self,
         aid: &str,
@@ -375,7 +383,7 @@ impl Runner {
         ended: bool,
     ) -> Result<(), Fail> {
         let mut refused = None;
-        for (mid, message) in std::mem::take(steered) {
+        for mid in steered.keys().cloned().collect::<Vec<_>>() {
             if host.steer_read(&mid) != Some(false) {
                 self.state
                     .input_phase_off(aid, &mid, Some("applied"))
@@ -383,13 +391,14 @@ impl Runner {
                 if let Err(e) = self.ack_input(aid, &mid).await {
                     refused.get_or_insert(e);
                 }
+                steered.remove(&mid);
             } else if ended {
                 self.state
                     .input_phase_off(aid, &mid, Some("carried"))
                     .await?;
-                carried.insert(mid, message);
-            } else {
-                steered.insert(mid, message);
+                if let Some(message) = steered.remove(&mid) {
+                    carried.insert(mid, message);
+                }
             }
         }
         refused.map_or(Ok(()), |e| Err(e.into()))
