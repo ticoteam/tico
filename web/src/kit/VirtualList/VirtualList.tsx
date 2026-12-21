@@ -234,7 +234,10 @@ export function VirtualList<T>({
     const resize = new ResizeObserver(() => {
       const h = el.clientHeight;
       if (h !== was) {
-        const now = el.scrollHeight - el.scrollTop - was <= END_PX;
+        const near = (height: number, view: number) => height - el.scrollTop - view <= END_PX;
+        // A window that grew is moved to its new end by the browser. And rows can grow in the same frame (a chat's first
+        // messages, as the box under it is drawn): a list at its end leaves it only if it was away from their old end too.
+        const now = near(el.scrollHeight, was) || near(el.scrollHeight, h) || (atEnd.current && near(tall, was));
         if (now !== atEnd.current) pin(now);
         was = h;
       }

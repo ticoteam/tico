@@ -61,28 +61,36 @@ describe('a timeline', () => {
     );
     render(<VirtualList items={items.slice(0, 50)} getKey={(t) => t.id} estimateSize={34} anchor="end" role="log" label="Chat" renderItem={(t) => <span>{t.title}</span>} />);
     const log = screen.getByRole('log', { name: 'Chat' });
-    const END = 1700;
+    let end = 1700;
     let h = 340;
     let top = 0;
     Object.defineProperty(log, 'clientHeight', { configurable: true, get: () => h });
-    Object.defineProperty(log, 'scrollHeight', { configurable: true, get: () => END });
-    Object.defineProperty(log, 'scrollTop', { configurable: true, get: () => top, set: (v: number) => (top = Math.max(0, Math.min(v, END - h))) });
+    Object.defineProperty(log, 'scrollHeight', { configurable: true, get: () => end });
+    Object.defineProperty(log, 'scrollTop', { configurable: true, get: () => top, set: (v: number) => (top = Math.max(0, Math.min(v, end - h))) });
     const resize = (to: number) => {
       h = to;
-      top = Math.min(top, END - h);
+      top = Math.min(top, end - h);
       act(() => {
         for (const o of watching) if (o.els.includes(log)) o.cb([], o as unknown as ResizeObserver);
       });
     };
 
-    top = END - 340;
+    top = end - 340;
     resize(300); // the asks over the box come back
-    expect(top).toBe(END - 300);
+    expect(top).toBe(end - 300);
     resize(340); // and go
-    expect(top).toBe(END - 340);
+    expect(top).toBe(end - 340);
+
+    // its rows grow in the same frame as its window, told once: nobody scrolled, so it still follows its end
+    end += 600;
+    resize(380);
+    expect(top).toBe(end - 380);
 
     top = 1000;
     resize(260);
+    expect(top).toBe(1000);
+    end += 600;
+    resize(300);
     expect(top).toBe(1000);
   });
 
