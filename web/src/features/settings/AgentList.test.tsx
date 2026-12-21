@@ -754,6 +754,20 @@ describe('Settings › Providers', () => {
     expect(screen.getByText('20')).toBeTruthy();
   });
 
+  it('names the provider that answers Decide, and leaves the line out when an older server sends none', async () => {
+    const catalog = plansList({ subscriptions: [], kinds: [] });
+    let decide: unknown = { mode: 'byo_env', label: 'Local endpoint (llama3.3)' };
+    serve((url) => url === '/api/v2/model-subscriptions' ? ok(catalog)
+      : url === '/api/v2/providers' ? ok({ enabled: [], default: {}, revision: 1, ...(decide ? { decide } : {}) }) : undefined);
+    show(<SettingsPage section="providers" />, '/settings/providers');
+    const line = (await screen.findByText('Local endpoint (llama3.3)')).closest('.fact')!;
+    expect(line.textContent).toBe('DecideLocal endpoint (llama3.3)');
+    decide = undefined;
+    await act(() => queryClient.invalidateQueries({ queryKey: providersQuery.queryKey }));
+    await waitFor(() => expect(screen.queryByText('Decide')).toBeNull());
+    expect(screen.getByText('Gateway limit')).toBeTruthy();
+  });
+
   it('shows the empty state inside Your pool and holds Add while the key is saving', async () => {
     const catalog = plansList({ subscriptions: [], kinds: [{ kind: 'anthropic_key' as const, runtime: 'claude' as const, label: 'Anthropic API key', secret_label: 'API key', connect: false, help: '', owned: false, paste: true }] });
     let finish!: (reply: Reply) => void;

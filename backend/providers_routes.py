@@ -5,6 +5,7 @@ from .store import H
 from fastapi.responses import JSONResponse
 from . import models as M
 from .store import Problem
+from . import judge as decide
 from . import providers as Providers
 from fastapi import Request, Response
 from . import cloud_access
@@ -73,6 +74,12 @@ def system_update(request: Request, body: M.SystemUpdate, deps: Injected):
     return result
 
 
+def _providers_answer(request, c, record, settings):
+    """The company's providers, and which provider answers Decide now (`decide`: its mode and a label, never a key)."""
+    view = Providers.view(record, Providers.accepted(c))
+    return {**view, "decide": decide.summary(request.app.state.judge, c, settings)}
+
+
 @router.get("/api/v2/providers")
 def providers_view(request: Request, deps: Injected):
     """Which AI providers this company uses and its default model; every signed-in
@@ -82,7 +89,7 @@ def providers_view(request: Request, deps: Injected):
     settings = deps.settings
     auth.domain(request.state.identity)
     with store.read() as c:
-        return Providers.view(Providers.load(c, settings), Providers.accepted(c))
+        return _providers_answer(request, c, Providers.load(c, settings), settings)
 
 
 def _require_owner_live(auth, c, who, detail="Only the owner may choose the company's AI providers"):
@@ -139,7 +146,7 @@ def providers_save(request: Request, body: M.ProvidersUpdate, deps: Injected):
                 },
             },
         )
-        return Providers.view(after, Providers.accepted(c))
+        return _providers_answer(request, c, after, settings)
 
     return mutate(request, body, work, check=lambda c: _require_owner_live(auth, c, who))
 

@@ -2067,7 +2067,7 @@ def put_inbox_rules(request: Request, body: InboxRulesBody, deps: Injected) -> d
                     raise Problem(
                         "rewrite",
                         "Inbox ask rewrites require Decide to be configured "
-                        "(connect Tico AI Gateway or set a TypeSafe key)",
+                        "(connect Tico AI Gateway, or set a TypeSafe key or TICO_DECIDE_PROVIDER)",
                         422,
                     )
             next_rewrite = {"enabled": next_enabled, "model": norm_model, "pool": norm_pool}

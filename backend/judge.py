@@ -7,7 +7,10 @@ The server asks its decision providers in this order:
    `TICO_GATEWAY_URL`, Tico HQ's decisions endpoint by default), else the key and URL saved in Settings > Computers
    (backend/gateway_connection.py), read at each call;
 2. a customer's own TypeSafe key (`TYPESAFE_API_KEY` or `TICO_TYPESAFE_SECRET_ARN`) for Jev direct, never set by default;
-3. off: with neither it is unconfigured, and callers carry on without it. When the configured providers fail or time out the call fails
+3. only when neither of those is set up, one language model of the team's own (backend/decide_own.py): the one the
+   environment names (`TICO_DECIDE_PROVIDER` / `TICO_DECIDE_BASE_URL`), else the company's API key saved in Settings >
+   Providers. It never answers in place of a Gateway or TypeSafe that failed;
+4. off: with none of them it is unconfigured, and callers carry on without it. When the configured providers fail or time out the call fails
    (`J.JudgeError`), and each caller treats that as no answer: a person decides, or the item waits. A bot or a person
    sends a JSON state and typed questions with their own credential and gets calibrated answers back; no bot ever
    carries the key, and nothing here decides anything with the answers. The contract and the validation are
@@ -48,7 +51,7 @@ from pydantic import Field
 
 from clients import gateway as G
 from clients import judge as J
-from . import api_routing, gateway_connection, limits, providers
+from . import api_routing, decide_own, gateway_connection, limits, providers
 
 # Who the Gateway's ledger counts the server's own decisions under (gateway_connection.bot_header): no bot has this slug.
 DECIDE_BOT = "tico:decide"
@@ -125,7 +128,8 @@ def tokens(usage):
     return (
         first("input_tokens", "promptTokenCount"),
         cached,
-        first("output_tokens", "completion_tokens", "candidatesTokenCount"),
+        # Gemini counts its thinking apart from its answer and bills both as output.
+        first("output_tokens", "completion_tokens", "candidatesTokenCount") + first("thoughtsTokenCount"),
     )
 
 
@@ -304,7 +308,7 @@ def reservation(settings, models, state, questions):
     return sum(cost_usd(settings, model, usage) for model in models or [""])
 
 
-def metered(store, models, state, questions, label, call, *, gate: bool = False):
+def metered(store, models, state, questions, label, call, *, gate: bool = False, free: bool = False):
     """One paid decision call under the team's monthly cap, for every caller (server and Slack gateway alike).
 
     Non-gate callers (`gate=False`) stop at `NON_GATE_SPEND_SHARE` (80%) of the monthly cap, reserving 20% headroom
@@ -318,11 +322,12 @@ def metered(store, models, state, questions, label, call, *, gate: bool = False)
     admits its own only if they fit too; so the cap can be passed by at most one process's calls in flight, each at
     most its reservation. That bound is for the two processes that ask today, the server and the Slack gateway: each
     further process with its own meter can add its own calls in flight on top. A call stays within its reservation
-    because every transport caps the answer at MAX_OUTPUT_TOKENS; a provider's own reported cost can still be higher."""
+    because every transport caps the answer at MAX_OUTPUT_TOKENS; a provider's own reported cost can still be higher.
+    `free`: a model server on the team's own network (`free_steps`), so nothing is held for the call."""
     settings = store.settings
     with store.read() as c:
         cap = spend_limit(c, settings, gate=gate)
-    reserved = reservation(settings, models, state, questions) if cap > 0 else 0.0
+    reserved = reservation(settings, models, state, questions) if cap > 0 and not free else 0.0
     with _METER:
         if cap > 0:
             with store.read() as c:
@@ -493,10 +498,13 @@ def strict_engine(store, c, level=STRICT_LEVEL, timeout=STRICT_SECONDS, vault=No
 
 
 def live(primary, c, settings):
-    """`primary`'s steps that can ask now: the saved-key Gateway step only while a key is saved in Settings."""
+    """`primary`'s steps that can ask now: the saved-key Gateway step only while a key is saved in Settings, and the
+    team's own model (`own`) only when no Gateway or TypeSafe step can ask."""
     steps = list(getattr(primary, "steps", None) or [primary]) if primary else []
     saved = gateway_connection.source(c, settings) == "settings"
-    return [step for step in steps if saved or not getattr(step, "saved", False)]
+    own = [step for step in steps if getattr(step, "own", "")]
+    jevs = [step for step in steps if step not in own and (saved or not getattr(step, "saved", False))]
+    return jevs or decide_own.live(own, c)
 
 
 def jev(settings):
@@ -547,16 +555,41 @@ def step_models(steps, default=J.MODEL):
     return [getattr(step, "model", "") or default for step in steps]
 
 
+def free_steps(steps):
+    """Whether asking `steps` costs nothing: every one is a model server on the team's own network."""
+    return bool(steps) and all(getattr(step, "free", False) for step in steps)
+
+
 def primary_engine(settings, store=None, vault=None):
-    """Jev, the only decision model: the Gateway (the environment's key, else with a `store` the one saved in
-    Settings), then a customer's own TypeSafe key."""
-    return ordered([gateway(settings, store, vault), jev(settings)])
+    """Every provider this server could ask, in order: Jev on the Gateway (the environment's key, else with a `store`
+    the one saved in Settings), Jev on a customer's own TypeSafe key, then the team's own model (backend/decide_own.py),
+    left out when a key in the environment already settles that Jev answers. `live` picks the ones that can ask now."""
+    jevs = [step for step in (gateway(settings, store, vault), jev(settings)) if step is not None]
+    if any(not getattr(step, "saved", False) for step in jevs):
+        return ordered(jevs)
+    return ordered(jevs + decide_own.steps(settings, store, vault, CHAIN_SECONDS))
+
+
+def summary(primary, c, settings):
+    """Which provider answers Decide now, for Settings (`GET /api/v2/providers`): `mode` and a `label` that names no
+    key and no address."""
+    steps = [] if settings.rehearsal else live(primary, c, settings)
+    if not steps:
+        label = "Off (rehearsal)" if settings.rehearsal else decide_own.off_label(settings)
+        return {"mode": "off", "label": label}
+    first = steps[0]
+    own = getattr(first, "own", "")
+    if own:
+        return {"mode": "byo_env" if own == decide_own.ENV else "byo_key", "label": decide_own.label(first)}
+    if getattr(first, "provider", "") == J.TYPESAFE_PROVIDER:
+        return {"mode": "typesafe", "label": f"Own TypeSafe key ({first.model})"}
+    return {"mode": "gateway", "label": J.GATEWAY_PROVIDER}
 
 
 def server_engine(store, c, primary=None, first_only=False, *, gate: bool = False):
     """The decision model every server-side caller uses, or None for "carry on as if Decide were off": rehearsal, no
-    model at all, a demo, or the month's spend at the cap. `primary` is Jev (`primary_engine(settings)`, or the test's
-    fake). If all configured decision providers fail, the call raises `J.JudgeError` and the caller
+    model at all, a demo, or the month's spend at the cap. `primary` is `primary_engine(settings, store)`, or the test's
+    fake. If all configured decision providers fail, the call raises `J.JudgeError` and the caller
     treats it as no answer. Each call goes through `metered`, so a batch that reuses one engine (listening, learnings)
     stops at the cap call by call; each result carries `cost_usd`. `first_only`: ask only the first provider, never
     another after it fails (a link check's one call, backend/rule_links.py: a failure is unchecked). `gate`: True only
@@ -573,8 +606,12 @@ def server_engine(store, c, primary=None, first_only=False, *, gate: bool = Fals
         return None
     asks_as = step_models(steps)
 
+    free = free_steps(steps)
+
     def engine(state, questions, label=None):
-        return metered(store, asks_as, state, questions, label, lambda: chain(state, questions, label), gate=gate)
+        return metered(
+            store, asks_as, state, questions, label, lambda: chain(state, questions, label), gate=gate, free=free
+        )
 
     engine.model, engine.provider = asks_as[0], getattr(chain, "provider", "")
     return engine
@@ -724,7 +761,8 @@ def ask(request: Request, body: Ask, deps: Injected):
     if engine is None:
         raise Problem(
             "judge_unconfigured",
-            "No decision model is configured on this server: set a Tico AI Gateway key or your own TypeSafe key",
+            "No decision model is configured on this server: connect the Tico AI Gateway, set your own TypeSafe key, or "
+            "name your own model with TICO_DECIDE_PROVIDER or TICO_DECIDE_BASE_URL",
             503,
         )
     try:

@@ -159,6 +159,11 @@ def test_the_server_and_the_slack_gateway_get_the_decision_model_keys_but_not_ot
     keys = {
         "TYPESAFE_API_KEY",
         "TICO_TYPESAFE_SECRET_ARN",
+        "TICO_DECIDE_PROVIDER",
+        "TICO_DECIDE_MODEL",
+        "TICO_DECIDE_BASE_URL",
+        "TICO_DECIDE_API_KEY",
+        "TICO_DECIDE_SECRET_ARN",
         "ANTHROPIC_API_KEY",
         "OPENAI_API_KEY",
         "GEMINI_API_KEY",

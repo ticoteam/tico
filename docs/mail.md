@@ -762,10 +762,9 @@ carries `questions/mail-triage.json` in its own repository, so its decision ques
 
 **The decision model.** A Message automation's decide step and the spam and injection check (`tico classify`) ask the
 server's decision model. It asks the Tico AI Gateway first, with the gateway key in the server's `.env`
-(`TICO_GATEWAY_KEY`); then your own `TYPESAFE_API_KEY`, if you set one (it is optional); then one of the team's model keys
-(`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, `XAI_API_KEY`, `OPENROUTER_API_KEY`). `compose.yaml` hands them
-to the server. A provider that fails hands the question to the next, and without any of them the check answers
-"unchecked" and the bot works the mail as it always did.
+(`TICO_GATEWAY_KEY`); then your own `TYPESAFE_API_KEY`, if you set one (it is optional). With neither, it asks your own
+model (`TICO_DECIDE_PROVIDER` or `TICO_DECIDE_BASE_URL`, [configuration.md](configuration.md)). Without any of them, or
+when they fail, the check answers "unchecked" and the bot works the mail as it always did.
 
 ## Unsubscribe before model triage
 

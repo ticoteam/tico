@@ -20,7 +20,7 @@ import { ConnectPlan } from './ConnectPlan';
 import { GatewayLines } from './Gateway';
 import { Line, Meter, act, agentsWord, usd, useAdmin } from './parts';
 import { limitReset, atUsageLimit, needsReconnect, providerBadge } from './providerStatus';
-import { accessQuery, planExitQuery, SIGN_IN_KINDS, subscriptionsQuery, type SignInKind, type Subscription } from './queries';
+import { accessQuery, planExitQuery, providersQuery, SIGN_IN_KINDS, subscriptionsQuery, type SignInKind, type Subscription } from './queries';
 
 const isPlan = (kind: string): kind is SignInKind => (SIGN_IN_KINDS as readonly string[]).includes(kind);
 const DEFAULT_PLAN_NAME = /^(?:.+?'s )?(?:Claude|ChatGPT|Antigravity) plan(?: \d+)?$/i;
@@ -479,6 +479,7 @@ function Pool({
 export function Providers({ open }: { open?: string }) {
   const { data } = useQuery(subscriptionsQuery);
   const { data: me } = useQuery(meQuery);
+  const decide = useQuery(providersQuery).data?.decide;
   const admin = useAdmin();
   const { data: access } = useQuery({ ...accessQuery, retry: false, enabled: admin });
   const [adding, setAdding] = useState<Adding | null>(null);
@@ -534,6 +535,7 @@ export function Providers({ open }: { open?: string }) {
       <Section name="Tico Gateway" target="setting:fallback">
         <Facts label="Tico Gateway">
           <GatewayLines />
+          {decide && <Line label="Decide">{decide.label}</Line>}
           <Line label="Gateway limit"><Link className="verb" to="/permissions" search={{ tab: 'caps' }}>Access & Budgets</Link></Line>
         </Facts>
       </Section>
