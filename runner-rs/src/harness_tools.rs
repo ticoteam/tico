@@ -2723,7 +2723,8 @@ mod tests {
                 // A plan signs in per turn (model_subscriptions.rs TURN_HOMES); no profile has a home of its own.
                 && !agy.capabilities.subscription_profiles
                 && agy.capabilities.profile_home.is_empty()
-                && agy.capabilities.mcp_transports.is_empty()
+                && agy.capabilities.mcp_transports == ["http"]
+                && agy.capabilities.mcp_unsupported.is_empty()
         );
         let login = agy.login.as_ref().unwrap();
         assert!(login.terminal && login.connect.contains(&"{home}".to_string()));

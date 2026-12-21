@@ -1062,7 +1062,12 @@ mod tests {
             codex[0].1,
             "Codex cannot use it: it takes http servers, not sse"
         );
-        assert_eq!(supported(&servers, "antigravity").len(), 0);
+        // Antigravity takes http (agy 1.5.22 and later, hosts/antigravity.rs `servers`), not sse.
+        assert_eq!(supported(&servers, "antigravity").len(), 1);
+        assert_eq!(
+            unsupported(&servers, "antigravity")[0].1,
+            "Antigravity cannot use it: it takes http servers, not sse"
+        );
         // Pi takes streamable HTTP only: the SSE server is named, the HTTP one passes.
         assert_eq!(supported(&servers, "pi").len(), 1);
         assert!(unsupported(&servers, "pi")[0]

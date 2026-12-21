@@ -564,16 +564,22 @@ fn effort_option(options: &Value, effort: &str) -> Option<String> {
 /// The `mcpServers` a session of agy's is opened with, as T3 Code passes them (AcpSessionRuntime's sessionMcpServers,
 /// adapter.ts's acpMcpContext): Tico's own tools as a stdio server (`clients/hubmcp.py`, the hub's tools over the
 /// turn's credential), which every ACP agent takes and agy 1.5.16 advertises nothing beyond, then the bot's servers
-/// (ACP's names) of the transports agy says it takes (`mcpCapabilities`) only. The hub
+/// (ACP's names) of the transports agy says it takes (`mcpCapabilities`) only, and http ones from agy 1.5.22 on,
+/// which takes them without saying so (T3 Code's acceptsUnadvertisedHttpMcp); an older agy fails the whole session
+/// over one it does not take. The hub
 /// server reads HUB_TOKEN from the token file agy itself reads (`token`, crate::warm), so a kept session's server
 /// follows each turn's lease and the token itself is never in the request. Nothing in the operator's own agy
 /// configuration is read or written.
 fn servers(settings: &Settings, init: &Value, token: Option<&Path>) -> Value {
     let caps = &init["agentCapabilities"]["mcpCapabilities"];
+    let unadvertised_http = agy_at_least(init, (1, 5, 22));
     let taken: Vec<Value> = settings
         .mcp_servers
         .iter()
-        .filter(|s| caps[text_of(&s["transport"]).as_str()] == true)
+        .filter(|s| {
+            let transport = text_of(&s["transport"]);
+            caps[transport.as_str()] == true || (transport == "http" && unadvertised_http)
+        })
         .cloned()
         .collect();
     let mut env = super::bot_env(settings);
@@ -1550,6 +1556,12 @@ fn children_at_work(home: &Path, root: &str, launches: Option<&[String]>) -> usi
 /// `end_turn` and the turn carries on under the new one, its tools and subagents left alone (T3 Code's
 /// antigravitySteersWithPrompt, by `initialize`'s agentInfo.version); the 1.4 harness queues it.
 fn steers_with_prompt(init: &Value) -> bool {
+    agy_at_least(init, (1, 5, 0))
+}
+
+/// Whether the agy that answered `initialize` says (agentInfo.version) it is `least` or later; one that names no
+/// version is not.
+fn agy_at_least(init: &Value, least: (u64, u64, u64)) -> bool {
     use std::sync::OnceLock;
     static RE: OnceLock<regex::Regex> = OnceLock::new();
     let re = RE
@@ -1560,7 +1572,7 @@ fn steers_with_prompt(init: &Value) -> bool {
         .trim();
     re.captures(version).is_some_and(|c| {
         let n = |i: usize| c[i].parse::<u64>().unwrap_or(0);
-        (n(1), n(2), n(3)) >= (1, 5, 0)
+        (n(1), n(2), n(3)) >= least
     })
 }
 
@@ -6117,19 +6129,33 @@ for line in sys.stdin:
             ],
             ..Default::default()
         };
-        // agy 1.5.16 says none.
+        let docs = json!([{"type": "http", "name": "docs", "url": "https://docs.acme.example/mcp", "headers": []}]);
+        let init = |version: &str, caps: Value| json!({"agentCapabilities": {"mcpCapabilities": caps}, "agentInfo": {"version": version}});
+        // agy 1.5.16 says none and takes none: one http entry would fail its whole session.
+        assert_eq!(
+            servers(&settings, &init("1.5.16", json!({})), None),
+            json!([])
+        );
         assert_eq!(
             servers(&settings, &json!({"agentCapabilities": {}}), None),
             json!([])
         );
-        let http = servers(
-            &settings,
-            &json!({"agentCapabilities": {"mcpCapabilities": {"http": true}}}),
-            None,
-        );
+        // One that says http gets the http server, never the sse one.
         assert_eq!(
-            http,
-            json!([{"type": "http", "name": "docs", "url": "https://docs.acme.example/mcp", "headers": []}])
+            servers(&settings, &init("1.6.1", json!({"http": true})), None),
+            docs
+        );
+        // agy 1.5.22 and later take http servers without saying so (T3 Code's acceptsUnadvertisedHttpMcp).
+        for version in ["1.5.22", "1.5.30", "agy_acp_server_1.6.0"] {
+            assert_eq!(
+                servers(&settings, &init(version, json!({})), None),
+                docs,
+                "{version}"
+            );
+        }
+        assert_eq!(
+            servers(&settings, &init("1.5.21", json!({})), None),
+            json!([])
         );
     }
 

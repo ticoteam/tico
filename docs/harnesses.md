@@ -13,7 +13,7 @@ and holds no harness.
 |---|---|---|---|---|
 | Codex | `runner-rs/harnesses/codex.toml` | OpenAI | npm `@openai/codex` | ChatGPT subscription (device code, from Settings) or `OPENAI_API_KEY` |
 | Claude Code | `claude-code.toml` | Anthropic | npm `@anthropic-ai/claude-code` | Claude subscription (link and pasted code, from Settings), `CLAUDE_CODE_OAUTH_TOKEN` or `ANTHROPIC_API_KEY` |
-| Antigravity | `antigravity.toml` | Google | Its script from Google's updater manifest (sha512 checked) | The computer's Google account in `agy`, or an Antigravity plan through Connect, signed in per turn ([Antigravity](antigravity-runner.md)). Readiness checks the computer's sign-in with `agy models`; turns and Connect's check run `agy acp`. Tico's own tools as a stdio MCP server; the bot's own MCP servers only in a transport `agy` offers (none so far) |
+| Antigravity | `antigravity.toml` | Google | Its script from Google's updater manifest (sha512 checked) | The computer's Google account in `agy`, or an Antigravity plan through Connect, signed in per turn ([Antigravity](antigravity-runner.md)). Readiness checks the computer's sign-in with `agy models`; turns and Connect's check run `agy acp`. Tico's own tools as a stdio MCP server; the bot's own HTTP MCP servers from `agy` 1.5.22 on |
 | pi (catch-all) | `pi.toml` | DeepSeek, Kimi (Moonshot), Meta, Mistral, OpenRouter | npm `@earendil-works/pi-coding-agent` | `OPENROUTER_API_KEY` |
 
 Meta's Llama models run on pi through OpenRouter (`llama-4-maverick`). Muse Code (`musecode`), the Gemini CLI
