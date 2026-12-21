@@ -1,4 +1,5 @@
 import { useMemo, useState, type CSSProperties, type ReactNode } from 'react';
+import { Avatar } from '@/kit/Avatar';
 import { Icon } from '@/kit/Icon';
 import { Link } from '@/kit/Link';
 import { filtered, forest, labels, type Branch, type Health, type Objective, type Person } from './model';
@@ -44,32 +45,8 @@ type Controls = {
   onSearchChange: (patch: Partial<FleetSearch>, opts?: { push?: boolean }) => void;
 };
 
-export function Face({ a }: { a: Person }) {
-  const hash = [...a.name].reduce((n, c) => (31 * n + c.charCodeAt(0)) >>> 0, 0);
-  const i = a.portrait ?? (a.human ? hash % 4 : 4 + (hash % 12));
-  const initials = a.name
-    .split(/[\s-]+/)
-    .slice(0, 2)
-    .map((s) => s.charAt(0))
-    .join('')
-    .toUpperCase();
-  return (
-    <span
-      className={'mc-face av ' + (a.human ? 'is-person human' : 'is-agent') + (a.working ? ' is-live' : '')}
-      aria-hidden="true"
-      style={
-        {
-          '--h': hash % 360,
-          '--px': ((i % 4) * 100) / 3 + '%',
-          '--py': (Math.floor(i / 4) * 100) / 3 + '%',
-          '--cat': i % 2 ? '99%' : '1%',
-          '--cat-y': i % 2 ? '63%' : '18%',
-        } as CSSProperties
-      }
-    >
-      <span>{initials}</span>
-    </span>
-  );
+function Face({ a }: { a: Person }) {
+  return <Avatar kind={a.human ? 'person' : 'agent'} name={a.name} hue={a.hue} size={36} live={a.working} decorative className="mc-face" />;
 }
 
 export function Mark({ status }: { status: Health }) {
@@ -386,7 +363,7 @@ export function Board({ people, viewer, goals, chat, mobile, addBot, addGoal, pl
           <h1>Home</h1>
           <button className="mc-add" onClick={add} disabled={!add}>
             <Icon name="plus" />
-            {byGoal ? 'Add goal' : 'Add bot'}
+            {byGoal ? 'Add goal' : 'Add agent'}
           </button>
         </div>
         <div className="mc-controls mc-filters">
@@ -421,7 +398,7 @@ export function Board({ people, viewer, goals, chat, mobile, addBot, addGoal, pl
             <input
               type="search"
               aria-label="Search"
-              placeholder={byGoal ? 'Find goals or owners' : 'Find people or bots'}
+              placeholder={byGoal ? 'Find goals or owners' : 'Find people or agents'}
               value={q}
               onChange={(e) => search(e.target.value)}
             />

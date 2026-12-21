@@ -65,7 +65,7 @@
 .rr .hook .row-title{color:inherit;text-decoration:none}
 .rr .hook .row-title::before{content:"";position:absolute;inset:0;border-radius:inherit}
 .rr .hook .ib{position:relative;z-index:var(--z-page)}
-.rr .watch{grid-template-columns:minmax(0,1fr) calc(var(--s-18) + var(--s-1h)) calc(var(--s-18) - var(--s-0)) var(--av-sm) var(--av-lg);column-gap:var(--s-3);padding-left:var(--s-8)}
+.rr .watch{grid-template-columns:minmax(0,1fr) calc(var(--s-18) + var(--s-4)) calc(var(--s-18) - var(--s-0)) var(--av-sm) var(--av-lg);column-gap:var(--s-3);padding-left:var(--s-8)}
 .rr .watch .ib{margin:0 calc(-1 * var(--s-1h))}
 .rr .match{height:calc(var(--row) - var(--s-1));grid-template-columns:calc(var(--s-18) * 2 - var(--s-1)) minmax(0,1fr) auto var(--av-lg);column-gap:var(--s-3);padding-left:var(--s-8)}
 .rr .match .pill{margin-left:var(--s-1)}
@@ -110,8 +110,10 @@
 .rr .brow{grid-template-columns:minmax(0,1fr) minmax(0,1.2fr);column-gap:var(--s-3);margin:0 calc(-1 * var(--s-2))}
 .rr .rr-head{display:flex;align-items:center;justify-content:space-between;gap:var(--s-2)}
 .rr .rr-more{display:flex;justify-content:center;padding:var(--s-2) 0 var(--s-3)}
+/* the first section's name keeps clear of the line under the tabs */
+.rr>.pk-tabs+.pk-body{padding-top:var(--s-2)}
 /* a section past 100 rows scrolls on its own and draws only what shows */
-.rr .rr-long{max-height:calc(var(--row) * 12);overflow:auto;scrollbar-width:thin}
+.rr .rr-long{max-height:calc(var(--row) * 12);overflow:hidden auto;scrollbar-width:thin}
 /* a head control kept on a phone */
 .rr .rr-phone{display:contents}
 /* dialogs sit outside .rr: these are unscoped */

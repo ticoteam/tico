@@ -207,7 +207,8 @@ function ThreadLine({ t, ask, gone }: { t: Thread; ask: boolean; gone?: boolean 
         data-target={`thread:${t.id}`}
       >
         <ThreadFace t={t} />
-        <Tail title={title} ask={ask} at={at} />
+        {/* the thread's mark is a # already: a channel's own is not drawn twice */}
+        <Tail title={teamOf(t) || isDm(t) ? title : title.replace(/^#(?=\S)/, '')} ask={ask} at={at} />
       </Link>
     </Line>
   );

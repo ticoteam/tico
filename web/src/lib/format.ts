@@ -74,6 +74,19 @@ export function fmtAge(value: When, now: Date = new Date()): string {
   return dayWords(d, now, false);
 }
 
+/** A count: "14,808". */
+export const fmtCount = (n: number) => n.toLocaleString(LOCALE);
+
+/** A count where there is room for only four characters (a folded board column): "980", "1.2K", "15K", "2.1M". */
+export function fmtShortCount(n: number): string {
+  if (n < 1000) return String(n);
+  const [v, unit] = n < 999_500 ? [n / 1000, 'K'] : [n / 1_000_000, 'M'];
+  return `${v < 9.95 ? String(+v.toFixed(1)) : Math.round(v)}${unit}`;
+}
+
+/** A length of time given in hours: "4 h", "15 min". */
+export const fmtHours = (hours: number) => (hours > 0 && hours < 1 ? `${Math.max(1, Math.round(hours * 60))} min` : `${hours} h`);
+
 /**
  * Dollars: "$8,940", "−$12". With `cents`, cents show when there are any ("$5.70", "$80"); without, whole dollars.
  * A minus is the true minus sign; an amount that rounds to nothing has none.

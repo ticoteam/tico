@@ -1,4 +1,4 @@
-import { fmtDate } from '@/lib';
+import { fmtDate, fmtHours } from '@/lib';
 import type { ExactCheck, Hook, OnlyIf, OrgRule, Routine, Run, StageRule, Trigger } from './types';
 
 /* Plain words for what the server stores: a schedule, a trigger, a stage rule's When / If / Then. Ported from the old
@@ -32,6 +32,7 @@ export function runLink(run: Pick<Run, 'steps'>): string | undefined {
 }
 
 const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const LONG_DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 
 export const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
@@ -50,7 +51,8 @@ export function cronWords(expr: string): string {
     if (/^\d+$/.test(mi) && hr === '*') return +mi ? `every hour at :${mi.padStart(2, '0')}` : 'every hour';
     if (/^\d+$/.test(mi) && /^\*\/\d+$/.test(hr)) return `every ${hr.slice(2)} hours` + (+mi ? ` at :${mi.padStart(2, '0')}` : '');
   }
-  if (!/^\d+$/.test(mi) || mon !== '*') return expr;
+  const month = /^\d{1,2}$/.test(mon) ? MONTHS[+mon - 1] : undefined;
+  if (!/^\d+$/.test(mi) || (mon !== '*' && !month)) return expr;
   // "7:00 AM"; several read "1:30 AM, 9:30 AM and 5:30 PM" (rules.md: times like 10:15 AM)
   const clock = (h: number) => `${h % 12 || 12}:${mi.padStart(2, '0')} ${h < 12 ? 'AM' : 'PM'}`;
   const all = hr.split(',').every((h) => /^\d+$/.test(h)) ? hr.split(',').map((h) => clock(+h)) : null;
@@ -69,6 +71,7 @@ export function cronWords(expr: string): string {
     return out;
   };
   let when: string;
+  if (month) return dow === '*' && /^\d+$/.test(dom) ? `every ${month} ${+dom} at ${times}` : expr;
   if (dom === '*' && dow === '*') when = 'every day';
   else if (dom === '*' && dow === '1-5') when = 'weekdays';
   else if (dom === '*' && /^[0-7]$/.test(dow)) when = `every ${LONG_DAYS[+dow % 7]}`;
@@ -197,6 +200,7 @@ const EVENTS: Record<string, string> = {
   'meeting.ready': 'a meeting is ready',
   'inbound.received': 'a message comes in',
   'webhook.received': 'a webhook is called',
+  'tico.wake': 'a message reaches an agent',
   'tico.builtin.wakes': 'anything happens',
 };
 
@@ -388,8 +392,8 @@ export const doWords = (d: string, action?: string) => DO_WORDS[d] ?? (action ? 
 function stageWhen(r: Pick<StageRule, 'event' | 'timer'>, where: string): string {
   if (r.event === 'timer' && r.timer?.hours) {
     const kind = r.timer.kind ?? 'in_stage';
-    if (kind === 'in_stage' && where) return `${r.timer.hours} h in ${where}`;
-    return `${r.timer.hours} h ${STAGE_TIMERS.find((t) => t.value === kind)?.label ?? 'in the stage'}`;
+    if (kind === 'in_stage' && where) return `${fmtHours(r.timer.hours)} in ${where}`;
+    return `${fmtHours(r.timer.hours)} ${STAGE_TIMERS.find((t) => t.value === kind)?.label ?? 'in the stage'}`;
   }
   const said = r.event
     .split(',')

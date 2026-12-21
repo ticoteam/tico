@@ -10,6 +10,7 @@ import { IconButton } from '@/kit/IconButton';
 import { Popover } from '@/kit/Popover';
 import { Segmented } from '@/kit/Segmented';
 import { Select } from '@/kit/Select';
+import { fmtCount } from '@/lib';
 import { Dashboard, FiguresStrip, Section } from '@/pagekinds';
 import { agentsQuery, modelName } from '@/features/team/routing';
 import { Meter, NO_ACCESS, Verb, dollars, isForbidden, useFaces, usd } from './parts';
@@ -82,7 +83,7 @@ function DayChart({ where }: { where: UsageWhere }) {
           width={width}
           max={max}
           ticks={[0, max / 2, max]}
-          fmt={(v) => `$${Math.round(v)}`}
+          fmt={dollars}
           xLabels={rows.flatMap((r, i) => (i % every === 0 && r.day ? [[i, new Date(`${r.day}T00:00:00Z`).toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' })] as const] : []))}
         />
       )}
@@ -112,10 +113,10 @@ function AgentOpen({ where, bot }: { where: UsageWhere; bot: string }) {
           <b>{usd(spent(t))}</b> API-equivalent
         </span>
         <span>
-          <b>{t.runs}</b> runs
+          <b>{fmtCount(t.runs)}</b> runs
         </span>
         <span title="Runs that made no write: they looked and nothing had moved. A reviewer’s approval with no write counts here too.">
-          <b>{t.empty_runs}</b> changed nothing
+          <b>{fmtCount(t.empty_runs)}</b> changed nothing
           {t.empty_runs > 0 && (
             <>
               {' · '}
@@ -124,7 +125,7 @@ function AgentOpen({ where, bot }: { where: UsageWhere; bot: string }) {
           )}
         </span>
         <span title="Runs that resumed a session more than an hour after this agent’s last run on the task ended. Past an hour the provider’s cache has likely expired, so the prompt may be written to it again; the tokens shown are what the runs reported writing. The cost is the whole run.">
-          <b>{t.cold_runs}</b> cold {t.cold_runs === 1 ? 'start' : 'starts'}
+          <b>{fmtCount(t.cold_runs)}</b> cold {t.cold_runs === 1 ? 'start' : 'starts'}
           {t.cold_runs > 0 && (
             <>
               {' · '}
@@ -166,7 +167,7 @@ function AgentOpen({ where, bot }: { where: UsageWhere; bot: string }) {
           {u.tasks.map((r, i) => (
             <div key={r.value ?? i} className="row g-utask" title={r.name ?? ''}>
               <span className="row-title">{r.name ?? r.value}</span>
-              <span className="row-fig">{r.runs}</span>
+              <span className="row-fig">{fmtCount(r.runs)}</span>
               <span className="row-fig">{fmtTok(tokens(r))}</span>
               <span className="row-fig">{r.share != null ? `${Math.round(r.share * 100)}%` : ''}</span>
               <span className="row-fig">{fmtTok(r.output_tokens)}</span>
@@ -220,7 +221,7 @@ function ByAgent({ search, where }: { search: UsageSearch; where: UsageWhere }) 
             <Avatar kind="agent" name={name} hue={who?.hue} decorative />
             <span className="row-title">{name}</span>
             <span className="row-cell">{modelOf(slug)}</span>
-            <span className="row-fig">{r.runs}</span>
+            <span className="row-fig">{fmtCount(r.runs)}</span>
             <span className="row-fig u-tok">{fmtTok(tokens(r))}</span>
             <Meter pct={(spent(r) / top) * 100} />
             <span className="row-fig is-strong">{dollars(spent(r))}</span>
@@ -240,7 +241,7 @@ function ByAgent({ search, where }: { search: UsageSearch; where: UsageWhere }) 
           <span />
           <span className="row-title">Total</span>
           <span className="row-cell" />
-          <span className="row-fig">{totals.runs}</span>
+          <span className="row-fig">{fmtCount(totals.runs)}</span>
           <span className="row-fig u-tok">{fmtTok(tokens(totals))}</span>
           <span />
           <span className="row-fig is-strong">{dollars(spent(totals))}</span>
@@ -266,10 +267,10 @@ function ByModel({ where }: { where: UsageWhere }) {
         <span className="is-num">Spent</span>
       </div>
       {rows.map((r, i) => (
-        <div key={r.value ?? i} className="row g-mod" title={r.name ?? r.value ?? ''}>
-          <span className="row-title">{r.name ?? r.value ?? 'Unknown'}</span>
+        <div key={r.value ?? i} className="row g-mod" title={modelName(r.name ?? r.value)}>
+          <span className="row-title">{modelName(r.name ?? r.value) || 'Unknown'}</span>
           <span className="row-cell" />
-          <span className="row-fig">{r.runs}</span>
+          <span className="row-fig">{fmtCount(r.runs)}</span>
           <span className="row-fig u-tok">{fmtTok(tokens(r))}</span>
           <Meter pct={(spent(r) / top) * 100} />
           <span className="row-fig is-strong">{dollars(spent(r))}</span>
@@ -301,7 +302,7 @@ function UsageFilter({
     const got = k === 'department' ? (c?.departments ?? []) : (c?.dimensions[k] ?? []);
     return [...new Set([...got, ...(filter[k] ? [filter[k]] : [])])].filter(Boolean).sort();
   };
-  const label = (k: string, v: string) => c?.labels[k]?.[v] ?? (v === '__unknown__' ? 'Not recorded' : v);
+  const label = (k: string, v: string) => c?.labels[k]?.[v] ?? (v === '__unknown__' ? 'Not recorded' : k === 'model' ? modelName(v) : v);
   return (
     <Popover
       trigger={<IconButton icon="filter" label={on ? `Filter, ${on} on` : 'Filter'} on={on > 0 || undefined} quiet />}

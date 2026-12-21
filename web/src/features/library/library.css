@@ -229,6 +229,8 @@ html:not([data-layout="cards"]) .modal.sk-edit{width:var(--measure)}
 .lib .kind .ico{width:14px;height:14px;stroke-width:1.8}
 .lib .kind.is-28{width:var(--av-md);height:var(--av-md);border-radius:var(--r-row)}
 .lib .kind.is-28 .ico{width:16px;height:16px;stroke-width:1.7}
+/* the search box clears the panel's top edge */
+:where(html:not([data-layout="cards"])) .tools .search-wide{margin-top:var(--s-3)}
 .tools .tools-list{display:grid}
 .tools .trow{grid-template-columns:var(--av-sm) minmax(0,1fr) auto;padding:0 var(--s-2) 0 var(--s-3);color:var(--ink)}
 /* the list column is too narrow for a tile to hang in its margin: section names and tiles share the title's edge

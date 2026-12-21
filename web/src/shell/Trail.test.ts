@@ -29,13 +29,13 @@ describe('the trail over every page', () => {
     ['/settings/people', 'Settings', ['TIDY → /', 'Settings → /settings', 'People']],
     ['/company', 'Company', ['TIDY → /', 'Company']],
     ['/company/finance', 'Finance', ['TIDY → /', 'Company → /company', 'Finance']],
-    ['/company/routines', 'Routines', ['TIDY → /', 'Automations → /company/routines', 'Routines']],
+    ['/company/routines', 'Routines', ['TIDY → /', 'Automations', 'Routines']],
     ['/company/listening', 'Listening', ['TIDY → /', 'Automations → /company/routines', 'Listening']],
     ['/company/listening', 'Mentions of us', ['TIDY → /', 'Automations → /company/routines', 'Listening → /company/listening', 'Mentions of us']],
     ['/company/risk/disputes', 'Disputes', ['TIDY → /', 'Company → /company', 'Risk → /company/risk', 'Disputes']],
     ['/alignment', 'Alignment', ['TIDY → /', 'Alignment']],
-    ['/alignment', 'Goals & Plans', ['TIDY → /', 'Alignment → /alignment', 'Goals & Plans']],
-    ['/company', 'Overview', ['TIDY → /', 'Company → /company', 'Overview']],
+    ['/alignment', 'Goals & Plans', ['TIDY → /', 'Alignment', 'Goals & Plans']],
+    ['/company', 'Overview', ['TIDY → /', 'Company', 'Overview']],
     ['/threads/messaging', 'Messaging', ['TIDY → /', 'Inbox → /inbox', 'Messaging']],
     ['/permissions', 'Access & Budgets', ['TIDY → /', 'Alignment → /alignment', 'Access & Budgets']],
     ['/improve', 'Changes', ['TIDY → /', 'Alignment → /alignment', 'Changes']],
@@ -75,6 +75,11 @@ describe("a phone's Back", () => {
   });
   it('goes up to Tasks from a pipeline’s board: Tasks is a page now (Needs you on top)', () => {
     expect(up('/tasks/legal', 'Tasks')).toEqual({ label: 'Tasks', to: '/tasks' });
+  });
+
+  it('is not there when the step up is the open page itself', () => {
+    expect(up('/company', 'Overview')).toBeUndefined();
+    expect(up('/company/routines', 'Routines')).toBeUndefined();
   });
 
   it('is not there when the step up only passes on (the company, Library) or has no page (Team)', () => {

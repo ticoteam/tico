@@ -78,12 +78,12 @@
 
 /* ---------- a phone: each pipeline on one line, a bubble a stage, no stage names ---------- */
 .co .pl{display:flex;align-items:center;gap:var(--s-2h);height:48px;border-top:1px solid var(--line)}
-.co .pl-name{width:140px;flex:none;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;color:var(--ink);font-weight:var(--w-strong)}
+.co .pl-name{width:124px;flex:none;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;color:var(--ink);font-weight:var(--w-strong)}
 .co .pl-track{flex:1;min-width:0;align-self:stretch;position:relative;display:flex;padding-right:var(--s-2)}
 .co .pl-track::before{content:"";position:absolute;left:0;right:2px;top:50%;height:1px;background:var(--line-strong)}
 .co .pl-track::after{content:"";position:absolute;right:1px;top:calc(50% - 3px);width:6px;height:6px;border-top:1px solid var(--faint);border-right:1px solid var(--faint);transform:rotate(45deg)}
-.co .pl-st{flex:1 1 0;min-width:0;display:grid;place-items:center;position:relative}
-.co .pl-n{min-width:20px;height:20px;padding:0 var(--s-1h);border-radius:var(--r-pill);background:var(--well-2);box-shadow:inset 0 0 0 1px var(--line-strong);color:var(--ink);font-size:var(--t-micro);font-weight:var(--w-strong);line-height:20px;text-align:center;font-variant-numeric:tabular-nums}
+.co .pl-st{flex:1 1 auto;min-width:0;display:grid;place-items:center;position:relative}
+.co .pl-n{min-width:20px;height:20px;padding:0 var(--s-1);border-radius:var(--r-pill);background:var(--well-2);box-shadow:inset 0 0 0 1px var(--line-strong);color:var(--ink);font-size:var(--t-micro);font-weight:var(--w-strong);line-height:20px;text-align:center;font-variant-numeric:tabular-nums}
 .co .pl-st.is-zero .pl-n{min-width:0;width:8px;height:8px;padding:0;background:var(--surface);box-shadow:inset 0 0 0 1.5px var(--line-strong)}
 .co .pl-st.needs .pl-n{box-shadow:0 0 0 1.5px var(--surface),0 0 0 3px var(--st-ask)}
 .co .pl-st.is-open .pl-n{box-shadow:inset 0 0 0 1px var(--ink-2)}

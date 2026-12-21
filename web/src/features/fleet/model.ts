@@ -8,7 +8,8 @@ export type Person = {
   slug?: string;
   update?: string;
   working?: boolean;
-  portrait?: number;
+  /** The teammate's own colour, as everywhere else in the app. */
+  hue?: number;
 };
 export type Objective = {
   id: string;
