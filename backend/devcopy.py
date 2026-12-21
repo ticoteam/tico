@@ -225,6 +225,7 @@ EMPTY = (
     # mail, Slack, GitHub, Granola, meeting bots, support
     "mailboxes",
     "mailbox_accesses",
+    "mail_setups",  # owner-confirmed setups of a bot on a mailbox: they name the mailboxes dropped above
     "google_connects",
     "slack_credentials",
     "slack_posts",

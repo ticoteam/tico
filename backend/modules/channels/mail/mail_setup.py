@@ -1,0 +1,792 @@
+"""One owner-confirmed setup of a bot's mailbox access and sending policy (Product task "Owner-confirmed mailbox and
+sending setup for one bot", spec of 21 Dec 2026, with the Security Owner's authorization review of the same day).
+
+Agent Ops, asked by a person (or the person themselves), prepares one setup for one bot and one mailbox: the bot's
+access level on that mailbox and values for the bot's own sending policy layer (`bot:<id>`), with an optional end
+date. Preparing changes nothing. The setup is applied only when every part of it has been confirmed by a person who
+holds that right today, by their own click while signed in to Tico:
+
+- the access part: the mailbox's own person for a personal mailbox, an admin for a shared inbox
+  (`mailbox_access._manager`, the right a grant by hand needs);
+- the policy part: a manager of the bot when nothing loosens, an admin who manages the bot when anything does
+  (`mail_settings.update` and `email_sending.write_bot`, the rights a change by hand needs).
+
+One person holding both rights confirms once. A confirm binds the content hash (every before and after value, the
+scope, who prepared it), is used once, and a proposal lapses after PROPOSAL_DAYS. When the last part is confirmed the
+server re-checks every confirmer's right and every before value, then writes the access row and the bot's policy layer
+in one transaction: all or nothing. Nothing else is written: never the company or inbox layer, never a waiting send,
+hold, blocked recipient or Never.
+
+Revoke (any confirmer, the mailbox's person, a bot manager, an admin, or Agent Ops for one of them) never leaves a
+value looser than it is at revoke time: each value still as the setup set it goes back to its prior value unless that
+is looser; a value changed by hand since is kept and named. A passed end date revokes the same way (`expired`).
+
+Every event is one append-only `audit_log` row on `mail_setup:<id>` (backend/audit_log.py), no mail content.
+"""
+
+import hashlib
+import json
+
+from fastapi import Request
+from pydantic import Field
+
+from backend import api_routing
+from backend import audit_log
+from backend.deps import Injected
+from backend.models import Contract, Empty
+from backend.store import H, Problem
+
+from . import email_sending as S
+from . import mailbox_access as MA
+
+AGENT_OPS = H.FLEET_MAINTAINER
+PROPOSAL_DAYS = 7
+OPEN = ("proposed",)
+LIVE = ("active",)
+ENDED = ("declined", "voided", "failed", "revoked", "expired")
+# Bot-layer keys a setup may set: every policy key but the caps counted at company or inbox scope.
+KEYS = tuple(key for key in S.DEFAULTS if key not in S.CAP_SCOPES)
+ORDER = {
+    "mode": ("never", "ask_first", "on_their_own"),
+    "what": ("replies_only", "replies_and_new"),
+    "to": ("internal", "known_addresses", "anyone"),
+}
+HIGHER_LOOSER = ("daily_cap", "max_outside_recipients")
+LOWER_LOOSER = ("pacing_seconds", "undo_seconds")
+# Who may approve, and who handles a recipient themselves, have no order: any change counts as loosening.
+UNORDERED = ("who_can_ok", "approvers", "owner_handles")
+REFUSED = "refused"
+
+
+class Refusal(Problem):
+    """A confirm or decline refused: kept on the setup's record by the route once the write is undone. `lapse`: the
+    proposal no longer stands, and is voided then too."""
+
+    def __init__(self, problem, sid, actor="", via=None, lapse=False):
+        super().__init__(problem.code, problem.detail, problem.status, extra=problem.extra)
+        self.sid, self.actor, self.via, self.lapse = sid, actor, via, lapse
+
+
+class PartFailed(Exception):
+    """One part of a setup could not be written: `part` names it."""
+
+    def __init__(self, part, problem):
+        super().__init__(problem.detail)
+        self.part, self.problem = part, problem
+
+
+# ------------------------------------------------------------------------------------------- what counts as looser
+def looser(key, before, after):
+    """Whether `after` lets the bot do more than `before`, for one effective policy key or `access`."""
+    if before == after:
+        return False
+    if key == "access":
+        return MA.RANK[after] > MA.RANK[before]
+    if key in ORDER:
+        return ORDER[key].index(after) > ORDER[key].index(before)
+    if key in HIGHER_LOOSER:
+        return after > before
+    if key in LOWER_LOOSER:
+        return after < before
+    if key.startswith("ask_") or key == "second_review":
+        return bool(before) and not after
+    if key == "blocked_recipients":
+        return bool(set(before) - set(after))
+    return key in UNORDERED
+
+
+# --------------------------------------------------------------------------------------------------- reading
+def _row(c, sid):
+    found = c.execute("SELECT * FROM mail_setups WHERE id=?", (str(sid or ""),)).fetchone()
+    if not found:
+        raise Problem("not_found", "Setup not found", 404)
+    return dict(found)
+
+
+def _content(row):
+    return json.loads(row["content"])
+
+
+def _hash(content):
+    return hashlib.sha256(S.dump(content).encode()).hexdigest()
+
+
+def _bot_id(c, bot):
+    row = H.resolve_bot(c, str(bot or ""))
+    if not row or row.get("state") == "archived":
+        raise Problem("not_found", "Bot not found", 404)
+    return row["id"]
+
+
+def _mailbox(c, address):
+    row = MA._row(c, address)
+    if not row:
+        raise Problem("not_found", "Mailbox not found", 404)
+    if row["status"] != "active":
+        raise Problem("stopped", f"{row['address']} is not used in Tico", 409)
+    return row
+
+
+def _access_level(c, mailbox_id, bot):
+    found = c.execute(
+        "SELECT level FROM mailbox_accesses WHERE mailbox_id=? AND grantee_type='bot' AND grantee_id=?",
+        (mailbox_id, bot),
+    ).fetchone()
+    return found["level"] if found else "none"
+
+
+def _layer(c, bot):
+    return {k: v for k, v in S.saved(c, "bot:" + bot).items() if k in S.DEFAULTS}
+
+
+def _effective(c, address, bot, layer=None):
+    """The bot's effective policy on this mailbox, with `layer` in place of its saved bot layer when given."""
+    if layer is None:
+        return S.effective(c, address, bot)
+    return S.effective(c, address, bot, read=lambda scope: layer if scope == "bot:" + bot else S.saved(c, scope))
+
+
+def _now_values(c, content):
+    """What the setup's before values are now: the bot's access level and its bot-layer values (None: not set)."""
+    bot, box = content["bot"], content["mailbox"]
+    layer = _layer(c, bot)
+    return {
+        "access": _access_level(c, box["id"], bot),
+        "policy": {key: layer.get(key) for key in content["policy"]},
+    }
+
+
+def _stale(c, content):
+    """The first value that no longer matches what was prepared, or ''."""
+    now = _now_values(c, content)
+    if content["access"] and now["access"] != content["access"]["before"]:
+        return "access"
+    for key, change in content["policy"].items():
+        if now["policy"][key] != change["before"]:
+            return key
+    return ""
+
+
+# ------------------------------------------------------------------------------------------------- who may do it
+def _who_prepares(who):
+    """(preparer, requester) for a prepare: a person signed in, or Agent Ops acting for one. Nobody else."""
+    if who.support or getattr(who, "view", ""):
+        raise Problem("forbidden", "Tico support does not prepare a mail setup", 403)
+    if who.role in ("owner", "human") and str(who.actor).startswith("human:"):
+        if who.via == "botops":
+            return "bot:" + AGENT_OPS, who.actor
+        if not who.via and not who.task_actor:
+            return who.actor, who.actor
+    raise Problem("forbidden", "Only a person, or Agent Ops asked by a person, prepares a mail setup", 403)
+
+
+def signed_in(who):
+    """A person's own click, signed in to Tico: no token, no Agent Ops or Assistant, no support, no view-as."""
+    from backend.assistant import signed_in_person
+
+    return (
+        who.role in ("owner", "human")
+        and str(who.actor).startswith("human:")
+        and signed_in_person(who)
+        and not who.via_token
+    )
+
+
+def _person(auth, c, actor):
+    try:
+        return auth.identity_for_actor(c, actor)
+    except Problem:
+        return None
+
+
+def holds(auth, c, content, part, actor):
+    """Whether the person `actor` holds the right `part` of this setup needs, today."""
+    who = _person(auth, c, actor)
+    if who is None:
+        return False
+    if part == "access":
+        try:
+            MA._manager(c, actor, MA._require_row(c, content["mailbox"]["id"]), "confirm this access")
+        except Problem:
+            return False
+        return True
+    bot = content["bot"]
+    if not auth.bot_manager(c, who, bot):
+        return False
+    return not _policy_loosens(content) or auth.bot_admin(who)
+
+
+def _policy_loosens(content):
+    return [key for key in content["loosens"] if key != "access"]
+
+
+def who_can(c, content, part):
+    """Who may confirm a part, in words."""
+    box = content["mailbox"]
+    if part == "access":
+        if box["kind"] == "shared":
+            return "an admin"
+        person = MA._Facts(c).person(box.get("person_id")) or {}
+        return person.get("name") or box["address"] + "'s own person"
+    if _policy_loosens(content):
+        return "an admin who manages " + content["bot"]
+    return "a person who manages " + content["bot"]
+
+
+def _readers(auth, c, who, row):
+    """Who reads a setup and its history: anyone who may confirm or revoke it, and each confirmer."""
+    if who.role not in ("owner", "human") or not str(who.actor).startswith("human:"):
+        return False
+    content = _content(row)
+    confirms = json.loads(row["confirms"] or "{}")
+    if who.actor in (row["requested_by"], *(v["by"] for v in confirms.values())):
+        return True
+    return _may_revoke(auth, c, who, content)
+
+
+def _may_revoke(auth, c, who, content):
+    """A confirmer, the mailbox's person, a manager of the bot or an admin, as themselves or through Agent Ops."""
+    if who.role not in ("owner", "human") or not str(who.actor).startswith("human:"):
+        return False
+    if who.support or getattr(who, "view", "") or who.via not in ("", "botops"):
+        return False
+    if auth.bot_admin(who) or auth.bot_manager(c, who, content["bot"]):
+        return True
+    box = content["mailbox"]
+    return box["kind"] == "personal" and box.get("person_id") == H.actor_id(who.actor)
+
+
+# ------------------------------------------------------------------------------------------------------ audit
+def _audit(c, row, event, actor, extra=None, via=None):
+    content = _content(row)
+    after = {
+        "event": event,
+        "setup": row["id"],
+        "content_sha256": row["content_hash"],
+        "state": row["state"],
+        "bot": content["bot"],
+        "mailbox": content["mailbox"]["address"],
+        "mailbox_kind": content["mailbox"]["kind"],
+        "prepared_by": row["prepared_by"],
+        "requested_by": row["requested_by"],
+        "access": content["access"],
+        "policy": content["policy"],
+        "ends_at": content["ends_at"],
+        **(extra or {}),
+    }
+    audit_log.write(c, actor, "mail_setup:" + row["id"], None, after, via=via)
+
+
+def _set(c, sid, **values):
+    values["updated_at"] = H.now()
+    sets = ",".join(f"{key}=?" for key in values)
+    c.execute(f"UPDATE mail_setups SET {sets} WHERE id=?", (*values.values(), sid))
+    return _row(c, sid)
+
+
+def refuse(c, row, who, why):
+    """A refused confirm or decline: the route records it (who tried, which rule) once the write is rolled back."""
+    del c
+    return Refusal(why, row["id"], who.actor, who.via or None)
+
+
+def _audited(deps, call):
+    """Run a confirm or decline; a refusal it marked gets its own audit row, kept although the write was undone."""
+    try:
+        return call()
+    except Refusal as e:
+        with deps.store.transaction() as c:
+            if e.lapse:
+                _lapse(c, _row(c, e.sid))
+            else:
+                _audit(c, _row(c, e.sid), REFUSED, e.actor, {"why": e.detail, "rule": e.code}, via=e.via)
+        raise
+
+
+# ---------------------------------------------------------------------------------------------------- prepare
+class SetupRequest(Contract):
+    mailbox: str = Field(min_length=3, max_length=320)
+    access: str | None = None
+    policy: S.PolicyUpdate = Field(default_factory=S.PolicyUpdate)
+    ends_at: str | None = Field(default=None, max_length=40)
+
+
+def _normal_policy(c, bot, address, body):
+    """{key: after} for the bot layer, refused for a key a setup does not set. Recipient lists are merged into what is
+    in force already, so a setup never drops a blocked recipient or an owner handle."""
+    values = body.model_dump(exclude_none=True)
+    values.pop("inherit", None)
+    if body.inherit:
+        raise Problem("policy", "A setup sets values; it does not clear the bot's layer", 422)
+    for key in values:
+        if key not in KEYS:
+            raise Problem("policy", "Set " + key + " at its company or inbox scope", 422)
+    for key, allowed in (
+        ("mode", S.MODES),
+        ("what", ORDER["what"]),
+        ("to", ORDER["to"]),
+        ("who_can_ok", ("bot_managers", "inbox_admins", "named_people")),
+    ):
+        if key in values and values[key] not in allowed:
+            raise Problem("policy", "Invalid " + key, 422)
+    if values.get("approvers") and any(not MA._Facts(c).person(pid) for pid in values["approvers"]):
+        raise Problem("policy", "Approvers must be people on the team", 422)
+    current = _effective(c, address, bot)
+    for key in S.LISTS:
+        if key in values:
+            values[key] = S.entries([*current[key], *values[key]])
+    if not values:
+        return {}
+    return values
+
+
+def prepare(c, auth, who, bot, body):
+    """Prepare one setup: nothing changes. Returns its view."""
+    preparer, requester = _who_prepares(who)
+    bot = _bot_id(c, bot)
+    if preparer == "bot:" + bot or requester == "bot:" + bot:
+        raise Problem("self_grant", "A bot never prepares a setup for itself", 403)
+    requester_who = _person(auth, c, requester)
+    if requester_who is None:
+        raise Problem("forbidden", "Only a person on the team asks for a mail setup", 403)
+    auth.require_read(c, requester_who, bot)
+    box = _mailbox(c, body.mailbox)
+    if body.access is not None and body.access not in MA.GRANT_LEVELS:
+        raise Problem("invalid", "access is read or read_write", 422)
+    values = _normal_policy(c, bot, box["address"], body.policy)
+    if body.access is None and not values:
+        raise Problem("invalid", "A setup names an access level or at least one sending policy value", 422)
+    ends_at = None
+    if body.ends_at:
+        parsed = H.parse_ts(body.ends_at)
+        if parsed is None or parsed.tzinfo is None:
+            raise Problem("invalid", "ends_at is a date and time with its zone, e.g. 2027-01-31T00:00:00Z", 422)
+        ends_at = H.shift(body.ends_at)
+        if ends_at <= H.now():
+            raise Problem("invalid", "The end date has passed", 422)
+    layer = _layer(c, bot)
+    before_level = _access_level(c, box["id"], bot)
+    after_layer = {**layer, **values}
+    eff_before = _effective(c, box["address"], bot)
+    eff_after = _effective(c, box["address"], bot, after_layer)
+    loosens = sorted(key for key in values if looser(key, eff_before[key], eff_after[key]))
+    access = None
+    if body.access is not None and body.access != before_level:
+        access = {"before": before_level, "after": body.access}
+        if looser("access", before_level, body.access):
+            loosens.append("access")
+    content = {
+        "bot": bot,
+        "mailbox": {
+            "id": box["id"],
+            "address": box["address"],
+            "kind": box["kind"],
+            "person_id": box.get("person_id"),
+        },
+        "access": access,
+        "policy": {key: {"before": layer.get(key), "after": values[key]} for key in sorted(values)},
+        "effective": {key: {"before": eff_before[key], "after": eff_after[key]} for key in sorted({*values, "mode"})},
+        "ends_at": ends_at,
+        "prepared_by": preparer,
+        "requested_by": requester,
+        "loosens": loosens,
+        "parts": [part for part, needed in (("access", access), ("policy", values)) if needed],
+    }
+    now = H.now()
+    # A new proposal for the same bot and mailbox replaces one still waiting.
+    for old in c.execute(
+        "SELECT * FROM mail_setups WHERE bot_id=? AND mailbox_id=? AND state='proposed'", (bot, box["id"])
+    ).fetchall():
+        _audit(c, _set(c, old["id"], state="voided", result=S.dump({"why": "replaced"})), "voided", preparer)
+    sid = H.new_id()
+    c.execute(
+        "INSERT INTO mail_setups(id, bot_id, mailbox_id, state, content, content_hash, prepared_by, requested_by, "
+        "confirms, expires_at, ends_at, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (
+            sid,
+            bot,
+            box["id"],
+            "proposed",
+            S.dump(content),
+            _hash(content),
+            preparer,
+            requester,
+            "{}",
+            H.shift(now, days=PROPOSAL_DAYS),
+            ends_at,
+            now,
+            now,
+        ),
+    )
+    row = _row(c, sid)
+    _audit(c, row, "proposed", preparer, via="botops" if preparer != requester else None)
+    return view(c, auth, row)
+
+
+# ---------------------------------------------------------------------------------------------------- confirm
+class Confirm(Contract):
+    content_sha256: str = Field(min_length=64, max_length=64)
+
+
+def _lapsed(c, row):
+    """Why a proposal no longer stands (past its expiry, or a before value changed underneath), or ''."""
+    if row["state"] != "proposed":
+        return ""
+    if row["expires_at"] <= H.now():
+        return "expired"
+    stale = _stale(c, _content(row))
+    return "changed since it was prepared: " + stale if stale else ""
+
+
+def _lapse(c, row):
+    """Void a proposal that no longer stands. Returns the row."""
+    why = _lapsed(c, row)
+    if not why:
+        return row
+    row = _set(c, row["id"], state="voided", result=S.dump({"why": why}))
+    _audit(c, row, "voided", "system", {"why": why})
+    return row
+
+
+def _standing(c, row):
+    """Refuse a confirm or decline of a proposal that lapsed; the route voids it once this write is undone."""
+    why = _lapsed(c, row)
+    if why:
+        raise Refusal(
+            Problem("voided", "This setup was voided (" + why + "); Agent Ops prepares it again", 409),
+            row["id"],
+            lapse=True,
+        )
+    if row["state"] != "proposed":
+        raise Problem("not_open", "This setup is " + row["state"] + "; Agent Ops prepares it again", 409)
+
+
+def confirm(c, auth, who, sid, body):
+    """The person's own click confirms every part of the setup they hold the right for. The last part applies it."""
+    row = _row(c, sid)
+    if not signed_in(who):
+        raise refuse(
+            c,
+            row,
+            who,
+            Problem(
+                "own_click",
+                "Only a person signed in to Tico confirms a mail setup, by their own click: not a bot, Agent Ops, "
+                "the Assistant, a token or Tico support",
+                403,
+            ),
+        )
+    _standing(c, row)
+    if body.content_sha256 != row["content_hash"]:
+        raise refuse(c, row, who, Problem("changed", "This setup is not the one you were shown", 409))
+    content = _content(row)
+    confirms = json.loads(row["confirms"] or "{}")
+    mine = [p for p in content["parts"] if p not in confirms and holds(auth, c, content, p, who.actor)]
+    if not mine:
+        left = [p for p in content["parts"] if p not in confirms]
+        names = " and ".join(who_can(c, content, p) for p in left)
+        raise refuse(c, row, who, Problem("forbidden", "Only " + names + " may confirm this setup", 403))
+    now = H.now()
+    for part in mine:
+        confirms[part] = {"by": who.actor, "at": now}
+    row = _set(c, sid, confirms=S.dump(confirms))
+    _audit(c, row, "confirmed", who.actor, {"parts": mine})
+    if all(p in confirms for p in content["parts"]):
+        row = _apply(c, auth, row)
+    return view(c, auth, row)
+
+
+def _apply(c, auth, row):
+    """Re-check every confirmer's right and every before value, then write it all, or record which one failed."""
+    content = _content(row)
+    confirms = json.loads(row["confirms"])
+    failed = _stale(c, content)
+    failed = failed and {"value": failed, "why": "changed since it was prepared"}
+    for part in content["parts"]:
+        if failed:
+            break
+        if not holds(auth, c, content, part, confirms[part]["by"]):
+            failed = {"value": part, "why": "the person who confirmed it no longer holds that right"}
+    if not failed:
+        c.execute("SAVEPOINT mail_setup_apply")
+        try:
+            _write(c, content, confirms)
+        except PartFailed as e:
+            c.execute("ROLLBACK TO mail_setup_apply")
+            failed = {"value": e.part, "why": e.problem.detail}
+        finally:
+            c.execute("RELEASE mail_setup_apply")
+    if failed:
+        row = _set(c, row["id"], state="failed", result=S.dump(failed))
+        _audit(c, row, "failed", "system", failed)
+        return row
+    row = _set(c, row["id"], state="active", applied_at=H.now())
+    _audit(c, row, "applied", "system", {"confirms": confirms})
+    return row
+
+
+class _Who:
+    """The actor a write is recorded under: the person who confirmed that part."""
+
+    def __init__(self, actor):
+        self.actor = actor
+        self.via = ""
+
+
+def _write(c, content, confirms):
+    """The bot's policy layer, then its access row: a failure in either undoes both (the caller's savepoint)."""
+    bot, box = content["bot"], content["mailbox"]
+    if content["policy"]:
+        values = {key: change["after"] for key, change in content["policy"].items()}
+        try:
+            S.update_policy(c, _Who(confirms["policy"]["by"]), "bot:" + bot, S.PolicyUpdate(**values))
+        except Problem as e:
+            raise PartFailed("policy", e) from e
+    if content["access"]:
+        try:
+            MA.grant(c, confirms["access"]["by"], box["id"], "bot", bot, content["access"]["after"])
+        except Problem as e:
+            raise PartFailed("access", e) from e
+
+
+def decline(c, auth, who, sid):
+    row = _row(c, sid)
+    if not signed_in(who):
+        raise refuse(c, row, who, Problem("own_click", "Only a person signed in to Tico declines a setup", 403))
+    _standing(c, row)
+    content = _content(row)
+    if not any(holds(auth, c, content, p, who.actor) for p in content["parts"]):
+        raise refuse(c, row, who, Problem("forbidden", "Only a person who may confirm it declines it", 403))
+    row = _set(c, sid, state="declined", ended_at=H.now(), ended_by=who.actor)
+    _audit(c, row, "declined", who.actor)
+    return view(c, auth, row)
+
+
+# ----------------------------------------------------------------------------------------------------- revoke
+def _undo(c, content):
+    """Put back what the setup changed, never looser than now. Returns {restored, kept, changed_since}."""
+    bot, box = content["bot"], content["mailbox"]
+    now = _now_values(c, content)
+    out = {"restored": [], "kept_looser": [], "changed_since": []}
+    access = content["access"]
+    if access:
+        if now["access"] != access["after"]:
+            out["changed_since"].append("access")
+        elif looser("access", access["after"], access["before"]):
+            out["kept_looser"].append("access")
+        else:
+            if access["before"] == "none":
+                c.execute(
+                    "DELETE FROM mailbox_accesses WHERE mailbox_id=? AND grantee_type='bot' AND grantee_id=?",
+                    (box["id"], bot),
+                )
+            else:
+                c.execute(
+                    "UPDATE mailbox_accesses SET level=?, updated_at=? WHERE mailbox_id=? AND grantee_type='bot' "
+                    "AND grantee_id=?",
+                    (access["before"], H.now(), box["id"], bot),
+                )
+            MA.sync_directory_visibility(c, box["id"])
+            out["restored"].append("access")
+    layer = _layer(c, bot)
+    eff_now = _effective(c, box["address"], bot)
+    restore = {}
+    for key, change in content["policy"].items():
+        if now["policy"][key] != change["after"]:
+            out["changed_since"].append(key)
+            continue
+        candidate = {**layer, **restore}
+        if change["before"] is None:
+            candidate.pop(key, None)
+        else:
+            candidate[key] = change["before"]
+        if looser(key, eff_now[key], _effective(c, box["address"], bot, candidate)[key]):
+            out["kept_looser"].append(key)
+            continue
+        restore[key] = change["before"]
+    if restore:
+        current = {**layer}
+        for key, value in restore.items():
+            if value is None:
+                current.pop(key, None)
+            else:
+                current[key] = value
+        c.execute(
+            "INSERT INTO email_sending_policies VALUES(?,?,?,?) ON CONFLICT(scope) DO UPDATE SET "
+            "settings=excluded.settings,updated_at=excluded.updated_at,updated_by=excluded.updated_by",
+            ("bot:" + bot, S.dump(current), H.now(), "mail_setup"),
+        )
+        out["restored"] += sorted(restore)
+    return out
+
+
+def revoke(c, auth, who, sid, *, expired=False):
+    row = _row(c, sid)
+    content = _content(row)
+    if not expired and not _may_revoke(auth, c, who, content):
+        raise Problem(
+            "forbidden",
+            "Only a person who confirmed it, the mailbox's person, a person who manages the bot or an admin revokes it",
+            403,
+        )
+    if row["state"] != "active":
+        raise Problem("not_active", "This setup is " + row["state"], 409)
+    result = _undo(c, content)
+    actor = "system" if expired else who.actor
+    row = _set(
+        c,
+        sid,
+        state="expired" if expired else "revoked",
+        ended_at=H.now(),
+        ended_by=actor,
+        result=S.dump(result),
+    )
+    _audit(c, row, "expired" if expired else "revoked", actor, result, via=None if expired else (who.via or None))
+    return view(c, auth, row)
+
+
+def sweep(store, at=None):
+    """Hourly: an active setup whose end date passed is revoked as expired, a proposal past its expiry voided."""
+    del at
+    with store.transaction() as c:
+        now = H.now()
+        for row in c.execute(
+            "SELECT * FROM mail_setups WHERE state='active' AND ends_at IS NOT NULL AND ends_at<=?", (now,)
+        ).fetchall():
+            revoke(c, None, None, row["id"], expired=True)
+        for row in c.execute("SELECT * FROM mail_setups WHERE state='proposed' AND expires_at<=?", (now,)).fetchall():
+            _lapse(c, dict(row))
+
+
+# ------------------------------------------------------------------------------------------------------- view
+def view(c, auth, row, *, history=False):
+    content = _content(row)
+    confirms = json.loads(row["confirms"] or "{}")
+    lines = []
+    if content["access"]:
+        lines.append({"setting": "access", **content["access"]})
+    for key in content["policy"]:
+        change = content["effective"].get(key) or {}
+        lines.append({"setting": key, "before": change.get("before"), "after": change.get("after")})
+    eff_mode = content["effective"]["mode"]
+    out = {
+        "id": row["id"],
+        "state": row["state"],
+        "bot": content["bot"],
+        "mailbox": content["mailbox"]["address"],
+        "mailbox_kind": content["mailbox"]["kind"],
+        "content_sha256": row["content_hash"],
+        "lines": lines,
+        "policy": content["policy"],
+        "access": content["access"],
+        "loosens": content["loosens"],
+        "never_stays": eff_mode["after"] == "never"
+        and "mode" in content["policy"]
+        and content["policy"]["mode"]["after"] != "never",
+        "ends_at": content["ends_at"],
+        "prepared_by": row["prepared_by"],
+        "requested_by": row["requested_by"],
+        "parts": [
+            {"part": p, "who_can": who_can(c, content, p), "confirmed_by": (confirms.get(p) or {}).get("by")}
+            for p in content["parts"]
+        ],
+        "kept": _kept(c, content),
+        "expires_at": row["expires_at"],
+        "applied_at": row["applied_at"],
+        "ended_at": row["ended_at"],
+        "ended_by": row["ended_by"],
+        "result": json.loads(row["result"]) if row["result"] else None,
+        "created_at": row["created_at"],
+    }
+    if history:
+        out["history"] = list(reversed(audit_log.rows(c, obj="mail_setup:" + row["id"], limit=200)["rows"]))
+    return out
+
+
+def _kept(c, content):
+    """What a setup never touches, said on its card: waiting sends, blocked recipients, a Never above the bot."""
+    box = content["mailbox"]["address"]
+    waiting = c.execute(
+        "SELECT count(*) FROM outbound_email WHERE mailbox=? AND state IN ('waiting_approval','pending')", (box,)
+    ).fetchone()[0]
+    eff = S.effective(c, box)
+    return {
+        "waiting_sends": waiting,
+        "blocked_recipients": len(eff["blocked_recipients"]),
+        "never": eff["sources"]["mode"] if eff["mode"] == "never" else None,
+    }
+
+
+def readable(c, auth, who, row):
+    """A person who may read the record with its history; the bot itself, or a bot or person who reads that bot,
+    the record without its history. Others: 404."""
+    if _readers(auth, c, who, row):
+        return True, True
+    bot = row["bot_id"]
+    if who.role == "bot" and who.actor == "bot:" + bot and not who.via:
+        return True, False
+    try:
+        auth.require_read(c, who, bot)
+    except Problem:
+        raise Problem("not_found", "Setup not found", 404) from None
+    return True, False
+
+
+# ----------------------------------------------------------------------------------------------------- routes
+router = api_routing.router()
+
+
+@router.post("/api/v2/bots/{bot}/mail-setups")
+def prepare_route(request: Request, bot: str, body: SetupRequest, deps: Injected):
+    """Prepare one setup of a bot's access to a mailbox and its sending policy: a person, or Agent Ops for one.
+    Nothing changes until each part is confirmed by its person's own click."""
+    who = request.state.identity
+    _who_prepares(who)
+    return deps.mutate(request, body, lambda c: prepare(c, deps.auth, who, bot, body))
+
+
+@router.get("/api/v2/bots/{bot}/mail-setups")
+def list_route(request: Request, bot: str, deps: Injected, state: str = ""):
+    """A bot's setups, newest first: active and proposed ones, or `state`."""
+    who = request.state.identity
+    with deps.store.read() as c:
+        bot = _bot_id(c, bot)
+        if not (who.role == "bot" and who.actor == "bot:" + bot):
+            deps.auth.require_read(c, who, bot)
+        states = (state,) if state else ("active", "proposed")
+        rows = c.execute(
+            f"SELECT * FROM mail_setups WHERE bot_id=? AND state IN ({','.join('?' * len(states))}) "
+            "ORDER BY created_at DESC LIMIT 50",
+            (bot, *states),
+        ).fetchall()
+        return {"setups": [view(c, deps.auth, dict(found)) for found in rows]}
+
+
+@router.get("/api/v2/mail-setups/{sid}")
+def read_route(request: Request, sid: str, deps: Injected):
+    """One setup, with its history for the people who may confirm or revoke it."""
+    who = request.state.identity
+    with deps.store.read() as c:
+        row = _row(c, sid)
+        _, history = readable(c, deps.auth, who, row)
+        return view(c, deps.auth, row, history=history)
+
+
+@router.post("/api/v2/mail-setups/{sid}/confirm")
+def confirm_route(request: Request, sid: str, body: Confirm, deps: Injected):
+    """Confirm the parts of a setup you hold the right for, by your own click; the last confirm applies it."""
+    who = request.state.identity
+    return _audited(deps, lambda: deps.mutate(request, body, lambda c: confirm(c, deps.auth, who, sid, body)))
+
+
+@router.post("/api/v2/mail-setups/{sid}/decline")
+def decline_route(request: Request, sid: str, deps: Injected):
+    who = request.state.identity
+    return _audited(deps, lambda: deps.mutate(request, Empty(), lambda c: decline(c, deps.auth, who, sid)))
+
+
+@router.post("/api/v2/mail-setups/{sid}/revoke")
+def revoke_route(request: Request, sid: str, deps: Injected):
+    """Revoke a setup as one step: what it set goes back, never looser than now; values changed since are named."""
+    who = request.state.identity
+    return deps.mutate(request, Empty(), lambda c: revoke(c, deps.auth, who, sid))
