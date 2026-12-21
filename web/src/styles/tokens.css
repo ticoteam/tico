@@ -10,7 +10,8 @@
   --font-code:"JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,monospace;
   --t-xs:12px;      /* counts, pills, time */
   --t-sm:13px;      /* secondary text, section names */
-  --t-base:14px;    /* every row, button, field and message */
+  --t-base:14px;    /* interface rows, buttons and fields */
+  --t-chat:15px;    /* conversation text and desktop message input */
   --t-md:16px;      /* a pane's own title */
   --t-fig:20px;     /* figures and the verdict in a report */
   --t-lg:22px;      /* figures in a strip */
