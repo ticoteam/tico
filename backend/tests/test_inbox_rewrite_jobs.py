@@ -1548,3 +1548,184 @@ def test_multiruntime_codex_antigravity_and_v1_runner_dispatch_no_substitution(a
     for box in (v1_box, v2_codex, v2_agy):
         assert "inbox_rewrites" not in _poll(api, box)
         assert _claim(api, box) == {}
+
+
+def test_personal_plan_rewrite_status_outcomes_scope_invalidation_and_window(api, env, monkeypatch):
+    two_option_ask = (
+        "Should we launch Option A (monthly billing at $29/seat with a 14-day pilot) "
+        "or Option B (annual billing at $24/seat with a 60-day onboarding window) before Friday?"
+    )
+    assert 140 < len(two_option_ask) <= RW.ASK_MAX_CHARS
+
+    # Unit checks for runner completion result classification.
+    assert JOBS.classify_result_text(None) == ("no_result", None)
+    assert JOBS.classify_result_text('{"abstain": true}') == ("abstain", None)
+    assert JOBS.classify_result_text('```json\n{"abstain": true}\n```') == ("abstain", None)
+    for bad in (
+        "",
+        "not json",
+        '{"ask": "Pick Option A or Option B..."}',
+        json.dumps({"ask": ("word " * 56) + "too long?"}),
+        json.dumps({"ask": f"Check {SYNTHETIC_ANTHROPIC_KEY}?"}),
+    ):
+        assert JOBS.classify_result_text(bad) == ("rejected", None), bad
+    assert JOBS.classify_result_text(json.dumps({"ask": two_option_ask})) == ("kept", RW.Rewrite(ask=two_option_ask))
+    assert JOBS.classify_result_text(json.dumps({"ask": two_option_ask, "context": "Background notes..."})) == (
+        "kept",
+        RW.Rewrite(ask=two_option_ask),
+    )
+
+    store = api.app.state.store
+    setup_vault(api)
+    _connect_typesafe(api, monkeypatch)
+    _connect_gateway(api, monkeypatch)
+    _add_personal_claude_plan(api, token="ben-test", email="ben@acme.example", n=61)
+    _add_personal_claude_plan(api, token="ana-test", email="ana@acme.example", n=62)
+    ben_box = _online_personal_runner(api, operator="ben", label="Ben Status Box")
+    ana_box = _online_personal_runner(api, operator="ana", label="Ana Status Box")
+
+    now = [1000.0]
+    monkeypatch.setattr(JOBS, "_CLOCK", lambda: now[0])
+
+    put(
+        api,
+        "inbox/rules",
+        {"rewrite": {"enabled": True, "pool": IP.PLAN_POOL, "model": "claude-haiku-5-5"}},
+        token="ben-test",
+    )
+    put(
+        api,
+        "inbox/rules",
+        {"rewrite": {"enabled": True, "pool": IP.PLAN_POOL, "model": "claude-haiku-5-5"}},
+        token="ana-test",
+    )
+
+    # Empty before any fresh personal-plan completions.
+    assert "rewrite_status" not in get(api, "inbox/rules", token="ben-test")
+
+    # 1. All four fresh completion outcomes are distinguished and the >140-char two-option rewrite survives intact.
+    outcomes = {
+        "Plan null": (None, "no_result"),
+        "Plan abstain": ('{"abstain": true}', "abstain"),
+        "Plan rejected": ('{"ask": "Pick Option A or Option B\u2026"}', "rejected"),
+        "Plan kept": (
+            json.dumps({"ask": two_option_ask, "context": "Finance approved both tiers."}),
+            "kept",
+        ),
+    }
+    for title in outcomes:
+        say(api, members_thread(api, members=(ANA, BEN), title=title), f"@ben review {title}?", actor=ANA)
+        env.clarity_map[title] = ("buried", 0.9)
+
+    get(api, "inbox", token="ben-test")
+    assert C.idle(10) and RW.idle(10)
+
+    last_outcome = None
+    for _ in outcomes:
+        job = _claim(api, ben_box)["job"]
+        title = json.loads(job["source"])["title"]
+        reply, kind = outcomes[title]
+        assert _complete(api, ben_box, job["id"], reply) == {}
+        last_outcome = kind
+
+    ben_rules = get(api, "inbox/rules", token="ben-test")
+    status = ben_rules["rewrite_status"]
+    assert status == {
+        "window_seconds": 600,
+        "last": last_outcome,
+        "kept": 1,
+        "abstain": 1,
+        "rejected": 1,
+        "no_result": 1,
+    }
+    kept_card = next(it for it in get(api, "inbox", token="ben-test")["items"] if it["title"] == "Plan kept")
+    assert kept_card["rewrite"] == {"ask": two_option_ask, "context": "Finance approved both tiers."}
+
+    # 2. Strict scope isolation: other viewer, other workspace, other model, and non-plan pool never see Ben's counts.
+    assert "rewrite_status" not in get(api, "inbox/rules", token="ana-test")
+    ws = RW._workspace_id(store)
+    assert (
+        JOBS.recent_status(
+            store, "other-workspace", BEN, {"enabled": True, "pool": IP.PLAN_POOL, "model": "claude-haiku-5-5"}
+        )
+        is None
+    )
+    assert (
+        JOBS.recent_status(store, ws, BEN, {"enabled": True, "pool": IP.PLAN_POOL, "model": "claude-sonnet-5-5"})
+        is None
+    )
+    assert (
+        JOBS.recent_status(store, ws, BEN, {"enabled": True, "pool": RW.DEFAULT_POOL, "model": "tico-low-1.0"}) is None
+    )
+
+    def _enqueue_only(title: str) -> str:
+        C.CACHE.clear()
+        env.clarity_map.clear()
+        with store.transaction() as c:
+            c.execute("DELETE FROM inbox_answers WHERE person_id=?", (BEN,))
+        tid = members_thread(api, members=(ANA, BEN), title=title)
+        say(api, tid, f"@ben confirm {title}?", actor=ANA)
+        env.clarity_map[title] = ("buried", 0.9)
+        get(api, "inbox", token="ben-test")
+        assert C.idle(10) and RW.idle(10)
+        return tid
+
+    # 3. Unauthorized, stale, expired, and cache-dropped results are never counted.
+    assert _complete(api, ana_box, "unknown-job", '{"ask": "Spoofed?"}') == {}
+
+    stale_tid = _enqueue_only("Plan stale")
+    stale_job = _claim(api, ben_box)["job"]
+    say(api, stale_tid, "Updated terms after claim.", actor=ANA)
+    assert _complete(api, ben_box, stale_job["id"], '{"ask": "Confirm old terms?"}') == {}
+
+    _enqueue_only("Plan expired")
+    expired_job = _claim(api, ben_box)["job"]
+    now[0] += JOBS.CLAIMED_TTL_SECONDS + 1.0
+    assert _complete(api, ben_box, expired_job["id"], '{"ask": "Too late?"}') == {}
+
+    _enqueue_only("Plan unwanted kept")
+    unwanted_kept = _claim(api, ben_box)["job"]
+    RW.CACHE.forget_viewer(ws, BEN)
+    assert _complete(api, ben_box, unwanted_kept["id"], '{"ask": "Dropped kept?"}') == {}
+
+    _enqueue_only("Plan unwanted null")
+    unwanted_null = _claim(api, ben_box)["job"]
+    RW.CACHE.forget_viewer(ws, BEN)
+    assert _complete(api, ben_box, unwanted_null["id"], None) == {}
+
+    assert get(api, "inbox/rules", token="ben-test")["rewrite_status"] == status
+
+    # 4. Rules-text-only save preserves status; changing rewrite settings clears it (even when switching back).
+    put(api, "inbox/rules", {"rules": "Hide promos."}, token="ben-test")
+    assert get(api, "inbox/rules", token="ben-test")["rewrite_status"] == status
+
+    put(
+        api,
+        "inbox/rules",
+        {"rewrite": {"enabled": True, "pool": RW.DEFAULT_POOL, "model": "tico-low-1.0"}},
+        token="ben-test",
+    )
+    assert "rewrite_status" not in get(api, "inbox/rules", token="ben-test")
+
+    put(
+        api,
+        "inbox/rules",
+        {"rewrite": {"enabled": True, "pool": IP.PLAN_POOL, "model": "claude-haiku-5-5"}},
+        token="ben-test",
+    )
+    assert "rewrite_status" not in get(api, "inbox/rules", token="ben-test")
+
+    # 5. Window expiry drops status after 10 minutes without new fresh completions.
+    _enqueue_only("Plan window")
+    window_job = _claim(api, ben_box)["job"]
+    assert _complete(api, ben_box, window_job["id"], None) == {}
+    assert get(api, "inbox/rules", token="ben-test")["rewrite_status"] == {
+        "window_seconds": 600,
+        "last": "no_result",
+        "kept": 0,
+        "abstain": 0,
+        "rejected": 0,
+        "no_result": 1,
+    }
+    now[0] += JOBS.STATUS_WINDOW_SECONDS + 1.0
+    assert "rewrite_status" not in get(api, "inbox/rules", token="ben-test")

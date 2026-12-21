@@ -1868,6 +1868,79 @@ def test_addressed_to_other_handle_deterministic_skip_is_conservative(api, env, 
     assert _read_for_focus(restricted_tid, restricted_first["id"], "Restricted follow-up") is None
 
 
+def test_parse_rewrite_preserves_complete_two_option_asks_and_rejects_oversized_or_ellipsis():
+    assert RW.PROMPT_VERSION == "v3"
+    assert RW.ASK_TARGET_CHARS == 140
+    assert RW.ASK_MAX_CHARS == 280
+    assert RW.CONTEXT_MAX_CHARS == 200
+    assert "<=140" in RW.SYSTEM_PROMPT and "<=200" in RW.SYSTEM_PROMPT
+
+    raw_ask = (
+        "  Should we launch Option A (monthly billing at $29/seat with a 14-day pilot)\n"
+        "  or Option B (annual billing at $24/seat with a 60-day onboarding window) before Friday's freeze?  "
+    )
+    expected_ask = " ".join(raw_ask.split())
+    assert 140 < len(expected_ask) <= RW.ASK_MAX_CHARS
+    raw_ctx = "  Finance approved both tiers\n  in yesterday's review.  "
+    expected_ctx = "Finance approved both tiers in yesterday's review."
+    assert RW.classify_rewrite({"ask": raw_ask, "context": raw_ctx}) == (
+        "kept",
+        RW.Rewrite(ask=expected_ask, context=expected_ctx),
+    )
+    assert RW.parse_rewrite({"ask": raw_ask, "context": raw_ctx}) == RW.Rewrite(ask=expected_ask, context=expected_ctx)
+
+    # Exact normalized boundaries are kept (even when unnormalized whitespace exceeds the limit); one char over rejects.
+    ask_280 = ("word " * 55) + "done?"
+    assert len(ask_280) == RW.ASK_MAX_CHARS
+    assert RW.classify_rewrite({"ask": f"  {ask_280}  "}) == ("kept", RW.Rewrite(ask=ask_280))
+    assert RW.classify_rewrite({"ask": f"{ask_280}!"}) == ("rejected", None)
+    assert RW.parse_rewrite({"ask": f"{ask_280}!"}) is None
+
+    ctx_200 = ("fact " * 39) + "done."
+    assert len(ctx_200) == RW.CONTEXT_MAX_CHARS
+    assert RW.classify_rewrite({"ask": "Pick Option A or Option B?", "context": f"  {ctx_200}\n"}) == (
+        "kept",
+        RW.Rewrite(ask="Pick Option A or Option B?", context=ctx_200),
+    )
+
+    # Non-string, overly long (>200), or trailing-ellipsis context is dropped while keeping a complete ask.
+    for dropped_ctx in (123, f"{ctx_200}!", "Procurement finished review\u2026", "Procurement finished review..."):
+        assert RW.classify_rewrite({"ask": "Approve Option A or Option B?", "context": dropped_ctx}) == (
+            "kept",
+            RW.Rewrite(ask="Approve Option A or Option B?"),
+        ), dropped_ctx
+
+    # Unfinished ellipsis asks are rejected, while internal version dots remain allowed.
+    for unfinished in (
+        {"ask": "Approve Option A or Option B\u2026"},
+        {"ask": "Approve Option A or Option B..."},
+        {"ask": "Approve Option A or Option B\u2026?"},
+        {"ask": "Approve Option A or Option B...?"},
+        {"ask": 'Approve Option A or Option B..."'},
+    ):
+        assert RW.classify_rewrite(unfinished) == ("rejected", None), unfinished
+    assert RW.classify_rewrite({"ask": "Ship v1.2.3 or v2.0.0?"}) == (
+        "kept",
+        RW.Rewrite(ask="Ship v1.2.3 or v2.0.0?"),
+    )
+
+    # Explicit abstain vs malformed output and whole-output secret checks (even on dropped context).
+    assert RW.classify_rewrite({"abstain": True}) == ("abstain", None)
+    assert RW.parse_rewrite({"abstain": True}) is None
+    for rejected in (
+        "not a dict",
+        {"abstain": "yes"},
+        {"abstain": True, "ask": f"Check {SYNTHETIC_ANTHROPIC_KEY}"},
+        {"ask": "Approve Option A or Option B?", "extra": SYNTHETIC_ANTHROPIC_KEY},
+        {"ask": f"Check {SYNTHETIC_ANTHROPIC_KEY}?"},
+        {"ask": "Approve?", "context": f"Key is {SYNTHETIC_ANTHROPIC_KEY}"},
+        {"ask": "Approve?", "context": f"{ctx_200} {SYNTHETIC_ANTHROPIC_KEY}"},
+        {"ask": "Approve?", "context": f"Key is {SYNTHETIC_ANTHROPIC_KEY}..."},
+        {"ask": "Approve?", "context": [SYNTHETIC_ANTHROPIC_KEY]},
+    ):
+        assert RW.classify_rewrite(rejected) == ("rejected", None), rejected
+
+
 def test_inbox_rewrite_choice_openapi_declares_optional_runtime():
     from backend import openapi_v2
 
@@ -1875,3 +1948,9 @@ def test_inbox_rewrite_choice_openapi_declares_optional_runtime():
     schema = doc["components"]["schemas"]["InboxRewriteChoice"]
     assert schema["properties"]["runtime"]["type"] == "string"
     assert "runtime" not in schema.get("required", [])
+
+    rules_schema = doc["components"]["schemas"]["InboxRules"]
+    assert "rewrite_status" in rules_schema["properties"]
+    assert "rewrite_status" not in rules_schema.get("required", [])
+    status_schema = doc["components"]["schemas"]["InboxRewriteStatus"]
+    assert set(status_schema["properties"]) == {"window_seconds", "last", "kept", "abstain", "rejected", "no_result"}

@@ -29,7 +29,7 @@ import time
 from collections import OrderedDict, deque
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 from clients import gateway as G
 from clients import judge as J
@@ -47,7 +47,7 @@ ENV_POOL = "server-env"
 PLAN_POOL = inbox_plans.PLAN_POOL
 COMPANY_POOL = "company"
 HAIKU_MODEL = "claude-haiku-5-5"
-PROMPT_VERSION = "v2"
+PROMPT_VERSION = "v3"
 REWRITE_LABEL = "inbox-rewrite"
 REWRITE_LIMIT_ACTION = "inbox.rewrite"
 CLARITY_ELIGIBLE = frozenset({"buried", "needs context"})
@@ -56,7 +56,8 @@ MAX_ITEMS_PER_READ = 20
 MAX_SOURCE_CHARS = 1800
 MAX_MESSAGE_CHARS = 500
 MAX_MESSAGES = 4
-ASK_MAX_CHARS = 140
+ASK_TARGET_CHARS = 140
+ASK_MAX_CHARS = 280
 CONTEXT_MAX_CHARS = 200
 EXCERPT_SEP = " … "
 SECRET_SCAN_MARGIN = 512
@@ -81,6 +82,7 @@ _LEADING_HANDLES_RE = re.compile(
 )
 _PASSIVE_BEFORE_RE = re.compile(r"\b(?:instead\s+of|prior\s+contact\s+(?:was|is))\s+$", re.IGNORECASE)
 _PASSIVE_AFTER_RE = re.compile(r"^['’]s\b", re.IGNORECASE)
+_TRAILING_ELLIPSIS_RE = re.compile(r"(?:\u2026|\.{3,})\s*[?!\"'”’)\]]*$")
 
 SYSTEM_PROMPT = (
     "You clarify an unclear free-text ask from a workplace Inbox item for one specific reader. "
@@ -93,17 +95,20 @@ SYSTEM_PROMPT = (
     "Include ONLY decisions or questions actually directed to this reader. Explicitly abstain if the request is "
     "addressed to someone else (even if the reader is mentioned in passing or as prior contact), if the ask is already "
     "answered or explained, or if the message is only an FYI, status report, or metric update. "
-    "Preserve ALL material decisions or open questions for the reader: write `ask` as a concise direct question "
-    "covering every open decision (do not collapse multiple decisions into only one part as if it were everything), "
-    "and use optional `context` for one short factual sentence from the source when needed. "
+    "Preserve ALL material decisions or open questions for the reader: write `ask` as a concise complete direct "
+    "question aiming for <=140 characters (never exceeding 280 characters or trailing off with an ellipsis) covering "
+    "every open decision (do not collapse multiple decisions into only one part as if it were everything), "
+    "and use optional `context` for a single short factual sentence from the source (<=200 characters) when needed. "
     "When text is truncated (`truncated: true` or `…`), never guess omitted details—if truncation or missing context "
     "prevents stating all material decisions accurately, abstain. "
-    'Respond with strict JSON: {"ask": "<concise direct question covering all open decisions for the reader>", '
-    '"context": "<optional one short factual sentence from the source, or empty string>"} '
+    'Respond with strict JSON: {"ask": "<concise complete direct question covering all open decisions for the reader>", '
+    '"context": "<optional single short factual sentence from the source (<=200 characters), or empty string>"} '
     'or, when abstaining, {"abstain": true}.'
 )
 
 RewriteKey = tuple[str, str, str, str, str, str, str, str]
+RewriteParseOutcome = Literal["kept", "abstain", "rejected"]
+RewriteOutcome = Literal["kept", "abstain", "rejected", "no_result"]
 
 
 @dataclass(frozen=True)
@@ -262,6 +267,9 @@ def config_digest(cfg: dict[str, Any]) -> str:
 
 def _workspace_id(store: Any, c: Any = None) -> str:
     token = getattr(c, "store_token", None) if c is not None else None
+    if token:
+        return str(token)
+    token = getattr(store, "token", None)
     if token:
         return str(token)
     path = getattr(store, "path", None) or getattr(store, "db_path", None)
@@ -869,28 +877,68 @@ def _source_text_blob(source: dict[str, Any]) -> str:
     return "\n".join(p for p in parts if p)
 
 
-def parse_rewrite(answer: Any) -> Rewrite | None:
-    """Validate strict JSON rewrite reply. Returns Rewrite or None on abstain/malformed/secret."""
+def _normalize_text(text: str) -> str:
+    return " ".join(text.split())
+
+
+def _has_trailing_ellipsis(text: str) -> bool:
+    return bool(_TRAILING_ELLIPSIS_RE.search(text))
+
+
+def _contains_secret_in_obj(obj: Any) -> bool:
+    stack: list[Any] = [obj]
+    while stack:
+        cur: Any = stack.pop()
+        if isinstance(cur, str):
+            if contains_secret(cur):
+                return True
+        elif isinstance(cur, dict):
+            for k, v in cast(dict[Any, Any], cur).items():
+                stack.append(k)
+                stack.append(v)
+        elif isinstance(cur, list):
+            stack.extend(cast(list[Any], cur))
+    return False
+
+
+def classify_rewrite(answer: Any) -> tuple[RewriteParseOutcome, Rewrite | None]:
+    """Validate strict JSON rewrite reply without clipping material text. Returns `(outcome, Rewrite | None)`."""
     if not isinstance(answer, dict):
-        return None
-    if answer.get("abstain"):
-        return None
-    raw_ask = answer.get("ask")
+        return "rejected", None
+    data = cast(dict[str, Any], answer)
+    if _contains_secret_in_obj(data):
+        return "rejected", None
+    abstain = data.get("abstain")
+    if abstain is True:
+        return "abstain", None
+    if abstain:
+        return "rejected", None
+    raw_ask = data.get("ask")
     if not isinstance(raw_ask, str):
-        return None
-    ask = _clip(raw_ask, ASK_MAX_CHARS)
-    if not ask or contains_secret(ask):
-        return None
-    raw_ctx = answer.get("context")
+        return "rejected", None
+    ask = _normalize_text(raw_ask)
+    if not ask or len(ask) > ASK_MAX_CHARS or _has_trailing_ellipsis(ask) or contains_secret(ask):
+        return "rejected", None
+    raw_ctx = data.get("context")
     context: str | None = None
     if isinstance(raw_ctx, str):
-        cleaned = _clip(raw_ctx, CONTEXT_MAX_CHARS)
+        cleaned = _normalize_text(raw_ctx)
         if cleaned:
-            if contains_secret(cleaned):
-                return None
-            if cleaned.casefold() != ask.casefold():
+            if contains_secret(cleaned) or contains_secret(f"{ask}\n{cleaned}"):
+                return "rejected", None
+            if (
+                len(cleaned) <= CONTEXT_MAX_CHARS
+                and not _has_trailing_ellipsis(cleaned)
+                and cleaned.casefold() != ask.casefold()
+            ):
                 context = cleaned
-    return Rewrite(ask=ask, context=context)
+    return "kept", Rewrite(ask=ask, context=context)
+
+
+def parse_rewrite(answer: Any) -> Rewrite | None:
+    """Validate strict JSON rewrite reply. Returns Rewrite or None on abstain/malformed/oversized/ellipsis/secret."""
+    _, parsed = classify_rewrite(answer)
+    return parsed
 
 
 class RewriteCache:
@@ -969,6 +1017,18 @@ class RewriteCache:
             flight.set()
         return kept
 
+    def land_negative(self, key: RewriteKey) -> bool:
+        """Record a negative cache entry and end the flight; return True iff `key` was still wanted."""
+        slot = (key[0], key[1], key[2])
+        with self._lock:
+            wanted = self._wanted.get(slot) == key
+            if wanted:
+                self._keep(self._failed, key, self.clock() + self.negative, self.size)
+            flight = self._flights.pop(key, None)
+        if flight is not None:
+            flight.set()
+        return wanted
+
     def cancel(self, key: RewriteKey) -> None:
         with self._lock:
             flight = self._flights.pop(key, None)
@@ -1036,6 +1096,18 @@ def forget_viewer(store: Any, person: str, *, c: Any = None) -> None:
 
     CACHE.forget_viewer(_workspace_id(store, c), person)
     inbox_rewrite_jobs.forget_viewer(store, person, c=c)
+
+
+def recent_plan_status(store: Any, c: Any, person: str, cfg: dict[str, Any]) -> dict[str, Any] | None:
+    """Return bounded recent personal-plan rewrite completion counts for `person`'s current config, or None."""
+    norm = normalize_config(cfg)
+    if not norm["enabled"] or norm["pool"] != PLAN_POOL:
+        return None
+    if store.settings.demo or store.settings.rehearsal:
+        return None
+    from . import inbox_rewrite_jobs
+
+    return inbox_rewrite_jobs.recent_status(store, _workspace_id(store, c), person, norm)
 
 
 def _work() -> None:

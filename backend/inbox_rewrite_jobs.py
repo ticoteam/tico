@@ -28,7 +28,7 @@ import secrets
 import threading
 import time
 import weakref
-from collections import OrderedDict
+from collections import OrderedDict, deque
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import Any, Literal
@@ -42,14 +42,22 @@ MAX_JOBS_PER_STORE = 128
 PENDING_TTL_SECONDS = 90.0
 CLAIMED_TTL_SECONDS = 60.0
 MAX_RESULT_BYTES = 4096
+STATUS_WINDOW_SECONDS = 600.0
+MAX_STATUS_SCOPES = 256
+MAX_STATUS_EVENTS_PER_SCOPE = 128
 
 JobState = Literal["pending", "claiming", "claimed"]
+StatusScope = tuple[str, str, str, str]
 
 _CLOCK: Callable[[], float] = time.monotonic
 
 
 def _now() -> float:
     return _CLOCK()
+
+
+def _status_scope_of(key: inbox_rewrite.RewriteKey) -> StatusScope:
+    return (key[0], key[1], key[6], key[7])
 
 
 @dataclass
@@ -85,6 +93,53 @@ class RewriteJobQueue:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._jobs: OrderedDict[str, PendingJob] = OrderedDict()
+        self._status: OrderedDict[StatusScope, deque[tuple[float, inbox_rewrite.RewriteOutcome]]] = OrderedDict()
+
+    def record_outcome(self, scope: StatusScope, outcome: inbox_rewrite.RewriteOutcome) -> None:
+        now = _now()
+        cutoff = now - STATUS_WINDOW_SECONDS
+        with self._lock:
+            events = self._status.get(scope)
+            if events is None:
+                events = deque(maxlen=MAX_STATUS_EVENTS_PER_SCOPE)
+                self._status[scope] = events
+            else:
+                self._status.move_to_end(scope)
+            while events and events[0][0] <= cutoff:
+                events.popleft()
+            events.append((now, outcome))
+            while len(self._status) > MAX_STATUS_SCOPES:
+                self._status.popitem(last=False)
+
+    def recent_status(self, scope: StatusScope) -> dict[str, Any] | None:
+        now = _now()
+        cutoff = now - STATUS_WINDOW_SECONDS
+        with self._lock:
+            events = self._status.get(scope)
+            if not events:
+                return None
+            while events and events[0][0] <= cutoff:
+                events.popleft()
+            if not events:
+                self._status.pop(scope, None)
+                return None
+            counts: dict[inbox_rewrite.RewriteOutcome, int] = {
+                "kept": 0,
+                "abstain": 0,
+                "rejected": 0,
+                "no_result": 0,
+            }
+            for _, outcome in events:
+                counts[outcome] += 1
+            last = events[-1][1]
+        return {
+            "window_seconds": int(STATUS_WINDOW_SECONDS),
+            "last": last,
+            "kept": counts["kept"],
+            "abstain": counts["abstain"],
+            "rejected": counts["rejected"],
+            "no_result": counts["no_result"],
+        }
 
     def _rearm_locked(self, runner_ids: Iterable[str]) -> None:
         rids = frozenset(runner_ids)
@@ -272,6 +327,8 @@ class RewriteJobQueue:
                 if job.person == person:
                     self._jobs.pop(jid, None)
                     expired.append(_ExpiredCleanup(job.key, job.taken))
+            for scope in [s for s in self._status if s[1] == person]:
+                self._status.pop(scope, None)
             return expired
 
     def prune(self) -> list[_ExpiredCleanup]:
@@ -283,6 +340,7 @@ class RewriteJobQueue:
         with self._lock:
             items = [_ExpiredCleanup(job.key, job.taken) for job in self._jobs.values()]
             self._jobs.clear()
+            self._status.clear()
             return items
 
 
@@ -397,13 +455,27 @@ def pending_for(store: Any, person: str) -> int:
 
 
 def forget_viewer(store: Any, person: str, *, c: Any = None) -> None:
-    """Drop all pending/claimed jobs for `person` when config changes or rewrites are disabled."""
+    """Drop all pending/claimed jobs and recent status for `person` when config changes or rewrites are disabled."""
     q = _queue_for(store, create=False)
     if q is None:
         return
     dropped = q.drop_person(person)
     if dropped:
         _cleanup(store, dropped, c=c)
+
+
+def recent_status(store: Any, workspace_id: str, person: str, cfg: dict[str, Any]) -> dict[str, Any] | None:
+    """Return bounded recent personal-plan completion counts for `(workspace, person, model, config)`, or None."""
+    norm = inbox_rewrite.normalize_config(cfg)
+    if not norm["enabled"] or norm["pool"] != inbox_plans.PLAN_POOL:
+        return None
+    if store.settings.demo or store.settings.rehearsal:
+        return None
+    q = _queue_for(store, create=False)
+    if q is None:
+        return None
+    scope: StatusScope = (workspace_id, person, norm["model"], inbox_rewrite.config_digest(norm))
+    return q.recent_status(scope)
 
 
 def prune(store: Any) -> int:
@@ -435,17 +507,19 @@ def clear(store: Any = None) -> None:
             inbox_rewrite.CACHE.cancel(item.key)
 
 
-def parse_result_text(result: str | None) -> inbox_rewrite.Rewrite | None:
-    """Parse raw model-generated JSON text (<=4096 UTF-8 bytes) from a runner completion."""
+def classify_result_text(result: str | None) -> tuple[inbox_rewrite.RewriteOutcome, inbox_rewrite.Rewrite | None]:
+    """Classify and parse raw model-generated JSON text (<=4096 UTF-8 bytes) from a runner completion."""
+    if result is None:
+        return "no_result", None
     if not isinstance(result, str):
-        return None
+        return "rejected", None
     if len(result.encode("utf-8")) > MAX_RESULT_BYTES:
-        return None
+        return "rejected", None
     if inbox_rewrite.contains_secret(result):
-        return None
+        return "rejected", None
     text = result.strip()
     if not text:
-        return None
+        return "rejected", None
     if text.startswith("```"):
         text = text.strip("`").strip()
         if text.lower().startswith("json"):
@@ -455,8 +529,14 @@ def parse_result_text(result: str | None) -> inbox_rewrite.Rewrite | None:
     try:
         obj = json.loads(text)
     except (ValueError, RecursionError):
-        return None
-    return inbox_rewrite.parse_rewrite(obj)
+        return "rejected", None
+    return inbox_rewrite.classify_rewrite(obj)
+
+
+def parse_result_text(result: str | None) -> inbox_rewrite.Rewrite | None:
+    """Parse raw model-generated JSON text (<=4096 UTF-8 bytes) from a runner completion."""
+    _, parsed = classify_result_text(result)
+    return parsed
 
 
 def _cancel_job(store: Any, q: RewriteJobQueue, job: PendingJob, *, negative: bool = False) -> None:
@@ -640,7 +720,7 @@ def complete(store: Any, runner_id: str, job_id: str, result: str | None) -> dic
             inbox_rewrite.CACHE.cancel(job.key)
             settled = True
             return {}
-        parsed = parse_result_text(result)
+        outcome, parsed = classify_result_text(result)
         _prepare_vault(store, getattr(store, "credential_vault", None))
         with store.transaction() as c:
             model_runtime = inbox_plans.model_runtime(c, job.cfg["model"])
@@ -663,11 +743,15 @@ def complete(store: Any, runner_id: str, job_id: str, result: str | None) -> dic
                 inbox_rewrite.CACHE.cancel(job.key)
                 settled = True
             elif parsed is None:
-                inbox_rewrite.CACHE.land(job.key, None)
+                recorded = inbox_rewrite.CACHE.land_negative(job.key)
                 settled = True
+                if recorded:
+                    q.record_outcome(_status_scope_of(job.key), outcome)
             else:
                 notify_person = inbox_rewrite.CACHE.land(job.key, parsed)
                 settled = True
+                if notify_person:
+                    q.record_outcome(_status_scope_of(job.key), "kept")
         if notify_person:
             inbox_rewrite._tell(store, job.person)
         return {}
