@@ -4,6 +4,7 @@ secret's value back are theirs alone. Ana owns the team, Ben is an admin, Cara i
 
 import json
 
+from backend import auth as hub_auth
 from backend.store import H
 from backend.tests.helpers.api import assign, claim, get, headers, post, put, ready, runner, setup_attempt  # noqa: F401  (fixture)
 from backend.tests.helpers.agent_ops_parity import act
@@ -634,3 +635,28 @@ def test_a_private_assistant_card_is_listed_to_its_owner_only(api, agent_ops):
     assert card["id"] not in ids(get(api, "assistant/proposals", token="ben-test"))
     _, _, other = setup_attempt(api, "ops")
     assert card["id"] not in ids(act(api, other, "GET", "assistant/proposals", None, ref=None).json())
+
+
+def test_agent_ops_requires_confirm_for_bot_access_owners_archive_and_delegated_unconfirmed_covers_tools_owner(
+    api, agent_ops
+):
+    """Agent Ops REST writes match settings_entries.py confirm gates, and delegated_unconfirmed covers tools-owner."""
+    assert hub_auth.delegated_unconfirmed(hub_auth.Identity("human:ana", "owner", via="tools-owner")) is True
+    assert (
+        hub_auth.delegated_unconfirmed(hub_auth.Identity("human:ana", "owner", via="tools-owner", confirmed=True))
+        is False
+    )
+
+    ana = turn(api, agent_ops, person="ana-test", text="Change ops access, owners, and archive it")
+    rev = get(api, "bots/ops/access")["revision"]
+    for method, path, body in (
+        (
+            "PUT",
+            "bots/ops/access",
+            {"see": {"everyone": True}, "read": {"people": ["ana"]}, "write": {"everyone": True}, "revision": rev},
+        ),
+        ("POST", "bots/ops/co-owners", {"add": ["ana"]}),
+        ("POST", "bots/ops/archive", {"expected_revision": rev}),
+    ):
+        res = act(api, ana, method, path, body)
+        assert res.status_code == 200 and res.json().get("needs_confirm"), (method, path, res.text)
