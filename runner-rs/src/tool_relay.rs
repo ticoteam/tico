@@ -24,7 +24,7 @@ use tokio::io::AsyncWriteExt;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Semaphore, SemaphorePermit};
 
-use crate::gateway_relay::{read_head, read_some, reserve, write, Head};
+use crate::gateway_relay::{read_head, read_some, reserve, write, Head, BODY_TIME};
 
 /// The server's tool proxy path (backend/tool_proxy.py PREFIX): the only calls the relay passes on.
 pub const PREFIX: &str = "/api/v2/tool-proxy/";
@@ -248,8 +248,12 @@ fn start() -> Result<Arc<Relay>, String> {
                 loop {
                     match listener.accept().await {
                         Ok((socket, _)) => {
-                            // Past CALLS open calls, the connection is closed unanswered.
+                            // Past CALLS open calls, a call is answered busy at once.
                             let Ok(permit) = room.clone().try_acquire_owned() else {
+                                let mut socket = socket;
+                                tokio::spawn(async move {
+                                    let _ = answer(&mut socket, BUSY.0, BUSY.1).await;
+                                });
                                 continue;
                             };
                             let (relay, client) = (serving.clone(), client.clone());
@@ -321,11 +325,16 @@ async fn fill(socket: &mut TcpStream, buf: &mut Vec<u8>) -> std::io::Result<bool
 const BUSY: (u16, &str) = (503, "This computer is relaying too much at once");
 
 /// Room for `bytes` more of a body, added to what `room` holds already.
+/// `room` grown to hold a body of `total` bytes so far.
 async fn grow(
     room: &mut Option<SemaphorePermit<'static>>,
-    bytes: usize,
+    total: usize,
 ) -> Result<(), (u16, &'static str)> {
-    let more = reserve(bytes).await.ok_or(BUSY)?;
+    let held = room.as_ref().map_or(0, |r| r.num_permits() * 1024);
+    if total <= held {
+        return Ok(());
+    }
+    let more = reserve(total - held).await.ok_or(BUSY)?;
     match room {
         Some(held) => held.merge(more),
         None => *room = Some(more),
@@ -401,7 +410,7 @@ async fn read_body(
         if size > MAX_BODY.saturating_sub(out.len()) {
             return Err((413, "Request too large"));
         }
-        grow(room, size).await?;
+        grow(room, out.len() + size).await?;
         while rest.len() < size + 2 {
             if !fill(socket, &mut rest).await.map_err(|_| short)? {
                 return Err(short);
@@ -513,9 +522,11 @@ async fn serve(
         header("transfer-encoding").is_some_and(|t| t.to_ascii_lowercase().contains("chunked"));
     let rest = buf[end + 4..].to_vec();
     drop(buf);
-    let (body, room) = match body(&mut socket, rest, chunked, header("content-length")).await {
-        Ok(read) => read,
-        Err((status, why)) => return answer(&mut socket, status, why).await,
+    let reading = body(&mut socket, rest, chunked, header("content-length"));
+    let (body, room) = match tokio::time::timeout(BODY_TIME, reading).await {
+        Ok(Ok(read)) => read,
+        Ok(Err((status, why))) => return answer(&mut socket, status, why).await,
+        Err(_) => return answer(&mut socket, 408, "The request body took too long").await,
     };
     let mut request = client.request(method.clone(), url).body(body);
     for (k, v) in &headers {

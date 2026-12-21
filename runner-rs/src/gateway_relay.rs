@@ -49,7 +49,9 @@ const MAX_BODY: usize = 32 * 1024 * 1024;
 /// How long a relay waits on a quiet socket, reading or writing, and for a whole request head: a stalled caller is
 /// dropped rather than held open for the life of the turn (or of the runner, for crate::tool_relay).
 pub(crate) const IDLE: Duration = Duration::from_secs(30);
-/// Calls one relay serves at once; a connection past it is closed unanswered.
+/// The longest a request body may take to arrive, however steadily it trickles in.
+pub(crate) const BODY_TIME: Duration = Duration::from_secs(120);
+/// Calls one relay serves at once; a call past it is answered 503 at once.
 pub(crate) const CALLS: usize = 64;
 /// Request bodies this runner's relays (this one and crate::tool_relay) hold at once, in KiB, as in crate::model_exit.
 static BODY_BUDGET: Semaphore = Semaphore::const_new(256 * 1024);
@@ -508,7 +510,11 @@ async fn start_for_user(
                 }
                 accepted = listener.accept() => match accepted {
                     Ok((socket, _)) => {
-                        if calls.len() >= CALLS { continue; }
+                        if calls.len() >= CALLS {
+                            let mut socket = socket;
+                            tokio::spawn(async move { let _ = answer(&mut socket, 503, "This relay is serving too many calls").await; });
+                            continue;
+                        }
                         if let Some(uid) = uid {
                             if !peer_is(&socket, uid) { continue; }
                         }
@@ -723,10 +729,20 @@ async fn serve(mut socket: TcpStream, s: &Shared) -> std::io::Result<()> {
     };
     let mut body = buf[end + 4..].to_vec();
     drop(buf);
-    while body.len() < length {
-        if read_some(&mut socket, &mut body).await? == 0 {
-            return Ok(());
+    let read = tokio::time::timeout(BODY_TIME, async {
+        while body.len() < length {
+            if read_some(&mut socket, &mut body).await? == 0 {
+                return Ok(false);
+            }
         }
+        Ok::<_, std::io::Error>(true)
+    })
+    .await;
+    match read {
+        Ok(Ok(true)) => {}
+        Ok(Ok(false)) => return Ok(()),
+        Ok(Err(e)) => return Err(e),
+        Err(_) => return answer(&mut socket, 408, "The request body took too long").await,
     }
     body.truncate(length);
     let (key, bot) = s.key.lock().unwrap_or_else(|p| p.into_inner()).clone();
