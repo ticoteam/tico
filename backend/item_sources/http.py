@@ -115,8 +115,10 @@ def request(
     import httpx
 
     from .. import egress as _egress
+    from .. import outbound_tls as _outbound_tls
 
     egress: Any = _egress
+    outbound_tls: Any = _outbound_tls
     late = TimeoutError(f"{label} took too long to answer")
     parts = egress.check(url)
     address = egress.address_for(parts, budget=max(ends - time.monotonic(), 0.001))
@@ -127,7 +129,13 @@ def request(
     if body is not None:
         content = json.dumps(body).encode()
         sent["Content-Type"] = "application/json"
-    with httpx.Client(timeout=TIMEOUT_S, follow_redirects=False, trust_env=False, transport=transport) as client:
+    with httpx.Client(
+        timeout=TIMEOUT_S,
+        follow_redirects=False,
+        trust_env=False,
+        transport=transport,
+        verify=outbound_tls.context(trust_env=False),
+    ) as client:
         timer = threading.Timer(max(ends - time.monotonic(), 0.001), client.close)
         timer.daemon = True
         timer.start()
