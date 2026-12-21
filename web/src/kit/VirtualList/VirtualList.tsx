@@ -10,6 +10,8 @@ const OVERSCAN = 6;
 
 /** How long after a wheel, touch, press or key a scroll still counts as the person's own (a flick glides on). */
 const HAND_MS = 1000;
+/** The keys that scroll up, away from the end; Space does with Shift. */
+const UP_KEYS = new Set(['PageUp', 'ArrowUp', 'Home']);
 
 /** What a list's owner may do to it: a chat goes to its end when the person sends. */
 export type VirtualListHandle = {
@@ -148,6 +150,9 @@ export function VirtualList<T>({
       // sent to a row, the list no longer follows its end (being at it again sets that back)
       if (anchor === 'end') pin(false);
       v.scrollToIndex(i, { align: 'center' });
+      // a row in the last window leaves the list at its end, where it already was: no scroll says so
+      const el = scroller();
+      if (anchor === 'end' && !scrollParent && el && el.scrollHeight - el.scrollTop - el.clientHeight <= END_PX) pin(true);
       return true;
     },
     fromEnd: () => {
@@ -218,8 +223,14 @@ export function VirtualList<T>({
       if (now === atEnd.current) return;
       if (now || !grew || performance.now() - hand < HAND_MS) pin(now);
     };
-    const hands = ['wheel', 'touchmove', 'pointerdown', 'keydown'] as const;
+    const hands = ['wheel', 'touchmove', 'pointerdown'] as const;
     for (const type of hands) el.addEventListener(type, onHand, { passive: true });
+    // Focus is mostly on the page, not in the list, so its keys are heard there; typing in a box scrolls nothing.
+    const onKey = (e: KeyboardEvent) => {
+      const up = UP_KEYS.has(e.key) || (e.key === ' ' && e.shiftKey);
+      if (up && !(e.target as HTMLElement | null)?.closest?.('input, textarea, select, [contenteditable]')) onHand();
+    };
+    document.addEventListener('keydown', onKey, { passive: true });
     const resize = new ResizeObserver(() => {
       const h = el.clientHeight;
       if (h !== was) {
@@ -236,6 +247,7 @@ export function VirtualList<T>({
     return () => {
       el.removeEventListener('scroll', onScroll);
       for (const type of hands) el.removeEventListener(type, onHand);
+      document.removeEventListener('keydown', onKey);
       resize.disconnect();
     };
   }, [anchor, scrollParent]);

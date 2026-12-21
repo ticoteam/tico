@@ -1467,6 +1467,41 @@ describe("a task's Comments (R1 to R4)", () => {
     expect(reads).toBe(asked);
   });
 
+  it.each([
+    ['words', { id: 'm6', seq: 6, author: 'bot:qa', text: 'Loaded words' }],
+    ['nothing to see', { id: 'h1', seq: 6, hidden: true }],
+  ])('a failed read above a page of %s is asked for again only when the person scrolls at the start', async (_, oldest) => {
+    let reads = 0;
+    let broken = true;
+    serve((url) => {
+      if (!url.includes('cursor=5')) return { status: 200, body: {} };
+      reads++;
+      return broken ? { status: 500, body: { error: { code: 'internal', detail: 'Broken' } } } : { status: 200, body: { messages: [msg(1, 'bot:qa', 'Older words')], next_cursor: null } };
+    });
+    queryClient.setQueryData(key, {
+      pages: [
+        { messages: [msg(8, 'bot:qa', 'Newest words')], next_cursor: 7, read_marks: { [T]: 9 } },
+        { messages: [oldest], next_cursor: 5, read_marks: { [T]: 9 } },
+      ],
+      pageParams: [null, 7],
+    });
+    render(
+      <>
+        <Toasts />
+        <Conversation id={T} variant="task" title="Builder" task={{ id: 'task1' }} pageReads />
+      </>,
+      { wrapper },
+    );
+    expect(await screen.findByText("Older messages didn't load")).toBeTruthy();
+    const asked = reads;
+    await act(() => new Promise<void>((r) => setTimeout(r, 100)));
+    expect(reads).toBe(asked);
+    broken = false;
+    fireEvent.scroll(screen.getByRole('log'));
+    expect(await screen.findByText('Older words')).toBeTruthy();
+    expect(reads).toBe(asked + 1);
+  });
+
   it('stops paging back to a linked message once the link’s target goes, saying nothing', async () => {
     let answer: (v: { status: number; body: unknown }) => void = () => {};
     serve((url) => (url.includes('cursor=7') ? new Promise((r) => (answer = r)) : { status: 200, body: {} }));

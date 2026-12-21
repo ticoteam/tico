@@ -734,6 +734,12 @@ export function Conversation({ id, variant, title, actor, session, visibility, t
     if (isFetchNextPageError && !hide) toast({ text: "Older messages didn't load", kind: 'failed' });
   }, [isFetchNextPageError, hide]);
 
+  // A failed read of older messages is tried again as the person scrolls at the start, never by itself.
+  const retryOlder = () => {
+    const top = items[0]?.key;
+    if (isFetchNextPageError && hasNextPage && !isFetchingNextPage && top && scroller.current?.inView(top)) void fetchNextPage();
+  };
+
   /* ---- where the person is: scrolled up past UP_PX, the asks over the box fade; up more than a window, Jump to latest
      shows, counting what came in since. Set only when that changes, so scrolling draws nothing. */
   const [place, setPlace] = useState({ id, up: false, far: false, seen: '' });
@@ -878,10 +884,12 @@ export function Conversation({ id, variant, title, actor, session, visibility, t
         onScroll={() => {
           readAtEnd();
           followPlace();
+          retryOlder();
         }}
         onReachStart={() => {
-          // a blank page's next one is read by the effect above: a second ask would cancel it and start it again
-          if (!blank && timeline.hasNextPage && !timeline.isFetchingNextPage) void timeline.fetchNextPage();
+          // told again on every draw at the start: a read that failed waits for a scroll (retryOlder), and a blank page's
+          // next one is read by the effect above, which a second ask would cancel and start again
+          if (!blank && !isFetchNextPageError && timeline.hasNextPage && !timeline.isFetchingNextPage) void timeline.fetchNextPage();
         }}
         renderItem={(it) => {
           if (it.k === 'day')
