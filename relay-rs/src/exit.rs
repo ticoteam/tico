@@ -607,7 +607,8 @@ impl Exits {
             .as_ref()
             .is_none_or(|p| p.generation < g.policy.generation)
         {
-            self.policies[exit_no] = Some(g.policy.clone());
+            // A newer policy arriving with a grant closes what it no longer allows, as a pushed one does.
+            let _ = self.set_policy(&g.exit, g.policy.clone());
         }
         let policy = self.policies[exit_no].as_ref().unwrap_or(&g.policy);
         if !policy.allows(&g.bot) {
@@ -1385,6 +1386,32 @@ mod tests {
         let mut off = policy(3, &["sales"], 1000);
         off.sharing = false;
         exits.set_policy("laptop", off).unwrap();
+        assert!(!exits.links.contains_key("laptop"));
+    }
+
+    #[test]
+    fn a_newer_policy_on_a_grant_closes_tunnels_it_no_longer_allows() {
+        let mut exits = exits();
+        let _opens = exits.connect_link("laptop");
+        exits.admit(&grant("t1", "ops", 1, 0)).unwrap();
+        let mut cancel = exits.tunnels["t1"].cancel.subscribe();
+        let mut newer = grant("t2", "sales", 2, 0);
+        newer.policy = policy(2, &["sales"], 1000);
+        assert_eq!(code(exits.admit(&newer)), "ok");
+        assert!(!exits.tunnels.contains_key("t1"));
+        assert_eq!(
+            cancel
+                .borrow_and_update()
+                .as_ref()
+                .map(|c| c.reason.clone()),
+            Some("exit_not_shared".into())
+        );
+        // Sharing turned off on a grant drops the link too.
+        let mut off = grant("t3", "sales", 3, 0);
+        off.policy = policy(3, &["sales"], 1000);
+        off.policy.sharing = false;
+        assert_eq!(code(exits.admit(&off)), "exit_not_shared");
+        assert!(exits.tunnels.is_empty());
         assert!(!exits.links.contains_key("laptop"));
     }
 

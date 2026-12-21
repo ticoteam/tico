@@ -33,7 +33,7 @@ vi.mock('electron', () => ({
 }));
 
 import { log, openLog } from './log';
-import { registerIpc } from './ipc';
+import { redactLogLines, registerIpc } from './ipc';
 import type { Shell } from './shell';
 import type { Updater } from './updater';
 
@@ -77,6 +77,8 @@ describe('app:log-tail isolation', () => {
     log('warn', 'could not load https://secret-beta.example (error -106)');
     log('error', 'page of https://acme.example:8443 stopped: crashed');
     log('info', 'removed https://secret-beta.example');
+    // A company removed earlier is no longer configured, but its origin is still in the log.
+    log('info', 'removed https://gone-company.example');
 
     const logTailHandler = mocks.handlers.get('app:log-tail');
     expect(logTailHandler).toBeDefined();
@@ -91,6 +93,8 @@ describe('app:log-tail isolation', () => {
     expect(acmeJoined).toContain('added https://acme.example');
     expect(acmeJoined).not.toContain('https://secret-beta.example');
     expect(acmeJoined).not.toContain('https://acme.example:8443');
+    expect(acmeJoined).not.toContain('gone-company');
+    expect(acmeJoined).toContain('removed [redacted]');
 
     // Caller whose origin starts with another company's origin must not have its own origin corrupted.
     const acmeStagingResult = logTailHandler!(makeEvent(3, 'https://acme.example:8443')) as { version: string; lines: string[] };
@@ -98,6 +102,15 @@ describe('app:log-tail isolation', () => {
     expect(stagingJoined).toContain('page of https://acme.example:8443 stopped: crashed');
     expect(stagingJoined).not.toContain('added https://acme.example');
     expect(stagingJoined).not.toContain('https://secret-beta.example');
+  });
+
+  it('keeps only the caller origin, case-insensitively, and leaves trailing punctuation', () => {
+    expect(
+      redactLogLines(
+        ['added HTTPS://Acme.example.', 'page of http://localhost:3000 stopped', 'could not load https://acme.example:8443 (error -106)', 'removed https://foo_bar.example'],
+        'https://acme.example',
+      ),
+    ).toEqual(['added HTTPS://Acme.example.', 'page of [redacted] stopped', 'could not load [redacted] (error -106)', 'removed [redacted]']);
   });
 
   it('enforces Find Bar sender and argument validation on find:* IPC channels', () => {
