@@ -12,6 +12,8 @@ pub struct Lines<R> {
     reader: BufReader<R>,
     line: Vec<u8>,
     limit: usize,
+    /// A line ran past the limit: the stream is out of step, so every later read fails too.
+    failed: bool,
 }
 
 /// `inner`'s output, a line at a time, at most LIMIT bytes a line.
@@ -20,6 +22,7 @@ pub fn lines<R: AsyncRead>(inner: R) -> Lines<R> {
         reader: BufReader::new(inner),
         line: Vec::new(),
         limit: LIMIT,
+        failed: false,
     }
 }
 
@@ -34,6 +37,9 @@ impl<R: AsyncRead + Unpin> Lines<R> {
     /// The next record ending at LF, without it (as read: a CR before it stays). Ok(None) at the end. Cancel-safe: what
     /// was read of a record is kept for the next call.
     pub async fn next_bytes(&mut self) -> std::io::Result<Option<Vec<u8>>> {
+        if self.failed {
+            return Err(too_long());
+        }
         loop {
             let buf = self.reader.fill_buf().await?;
             if buf.is_empty() {
@@ -48,6 +54,7 @@ impl<R: AsyncRead + Unpin> Lines<R> {
             };
             if self.line.len() + take > self.limit + 1 {
                 self.line = Vec::new();
+                self.failed = true;
                 return Err(too_long());
             }
             self.line.extend_from_slice(&buf[..take]);
@@ -101,6 +108,8 @@ mod tests {
         let err = l.next_bytes().await.unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
         assert_eq!(l.line.capacity(), 0);
+        // The rest of that line is never read as a line of its own.
+        assert!(l.next_bytes().await.is_err());
         writer.abort();
     }
 }
