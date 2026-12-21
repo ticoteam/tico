@@ -1067,6 +1067,9 @@ def test_retarget_and_wake_dedup_rearm_failure_safety(api, env, monkeypatch):
 
     # 2. Parallel burst dedups to at most RW.WORKERS wakes (never 20 write transactions).
     RW.CACHE.clear()
+    # Clear persisted rewrites too so the burst starts with a genuinely cold cache.
+    with api.app.state.store.transaction() as c:
+        c.execute("DELETE FROM inbox_rewrites WHERE person_id=?", (BEN,))
     for i in range(RW.MAX_ITEMS_PER_READ):
         title = f"Burst {i:02d}"
         say(api, members_thread(api, members=(ANA, BEN), title=title), f"@ben confirm {i}?", actor=ANA)
