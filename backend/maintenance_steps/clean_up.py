@@ -56,6 +56,7 @@ def run(c, ctx):
     store, now = ctx["store"], ctx["now"]
     from .. import api_tools, automations, events, flight, limits, performance, presence, rules, triggers
     from .. import channel_hooks
+    from .. import inbox_rewrite
     from .. import webhook_delivery
     from .. import system_routines as SR
 
@@ -81,10 +82,11 @@ def run(c, ctx):
     sweep_credential_uses(store, now)  # old credential use rows to one per USE_WINDOW a pass
     api_tools.sweep(store, now)  # tool calls and checks keep 90 days
     automations.prune(store, now)  # automation runs: step detail keeps 30 days, in short batches
+    at = H.parse_ts(now).timestamp()
+    inbox_rewrite.prune_kept(store, at)  # kept inbox rewrites expire after 7 days, in short batches
     reclaim_free_pages(store)  # the pages those sweeps freed go back to the disk
     events.sweep(store, now)  # live events keep a day
     triggers.sweep(store, now)  # webhook bodies keep their trigger's days, delivery ids 30
-    at = H.parse_ts(now).timestamp()
     performance.sweep(store, at)  # computers' minutes become ten-minute points
     details = {}
     try:

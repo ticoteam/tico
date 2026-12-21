@@ -44,6 +44,22 @@ class InboxRewriteConfig(TypedDict):
     pool: str
 
 
+InboxRewriteOutcome = Literal["kept", "abstain", "rejected", "no_result"]
+
+
+@answer
+class InboxRewriteStatus(TypedDict):
+    """Recent personal-plan Inbox rewrite completion counts for the viewer's current model and config."""
+
+    window_seconds: int
+    last: InboxRewriteOutcome
+    kept: int
+    abstain: int
+    rejected: int
+    no_result: int
+    """Completions where the runner returned no usable output."""
+
+
 @answer
 class InboxRewriteChoice(TypedDict):
     id: str
@@ -216,6 +232,9 @@ class InboxRules(TypedDict):
     rewrite: InboxRewriteConfig
     rewrite_models: list[InboxRewriteChoice]
     rewrite_pools: list[InboxRewriteChoice]
+    rewrite_status: NotRequired[InboxRewriteStatus]
+    """On GET /api/v2/inbox/rules only: recent personal-plan rewrite completion counts for your current model/config;
+    omitted on PUT or when inactive or empty."""
 
 
 class InboxRulesSaved(InboxRules):

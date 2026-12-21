@@ -805,6 +805,8 @@ def test_bounded_source_reads_and_async_trigger_one_scoped_to_page(api, env, mon
     # total scheduled jobs and initial source reads stay bounded at <= MAX_ITEMS_PER_READ (20).
     C.CACHE.clear()
     RW.CACHE.clear()
+    with api.app.state.store.transaction() as c:
+        c.execute("DELETE FROM inbox_rewrites WHERE person_id=?", (BEN,))
     source_reads.clear()
     writer_calls.clear()
     env.gate = threading.Event()
@@ -816,6 +818,8 @@ def test_bounded_source_reads_and_async_trigger_one_scoped_to_page(api, env, mon
 
     # 4. Direct trigger_one spam (> MAX_ITEMS_PER_READ without a ReadBudget) is still bounded by per-person cap.
     RW.CACHE.clear()
+    with api.app.state.store.transaction() as c:
+        c.execute("DELETE FROM inbox_rewrites WHERE person_id=?", (BEN,))
     source_reads.clear()
     block = threading.Event()
 
@@ -1020,11 +1024,11 @@ def test_thread_source_fail_closed_focus_and_live_role_recheck(api, monkeypatch)
             "INSERT INTO registry_metadata VALUES(?, ?)",
             (access.OWNER, json.dumps({"email": "ben@acme.example", "revision": 2, "source": "owner"})),
         )
-    _, started = RW.CACHE.lookup(key, ask=True)
-    assert started is True
+    assert RW.CACHE.start_flight(key, ask=True) is True
     RW._job(store, auth, stale_ana_who, ANA, cfg, cand_ana, key, vault=api.app.state.vault)()
     assert llm_calls == 0
-    assert RW.CACHE.get(key) is None
+    with store.read() as c:
+        assert c.execute("SELECT 1 FROM inbox_rewrites WHERE person_id=?", (ANA,)).fetchall() == []
     RW.CACHE.clear()
 
 
@@ -1195,8 +1199,7 @@ def test_post_inference_pool_recheck_discards_demoted_owner_rewrite(api, monkeyp
         return write
 
     monkeypatch.setattr(J, "llm_writer", blocking_llm_writer)
-    _, mine = RW.CACHE.lookup(key, ask=True)
-    assert mine is True
+    assert RW.CACHE.start_flight(key, ask=True) is True
     worker = threading.Thread(
         target=RW._job(store, auth, ana_who, ANA, cfg, cand, key, vault=api.app.state.vault), daemon=True
     )
@@ -1213,7 +1216,8 @@ def test_post_inference_pool_recheck_discards_demoted_owner_rewrite(api, monkeyp
     release.set()
     worker.join(timeout=5)
     assert not worker.is_alive()
-    assert RW.CACHE.get(key) is None
+    with store.read() as c:
+        assert c.execute("SELECT 1 FROM inbox_rewrites WHERE person_id=?", (ANA,)).fetchall() == []
     RW.CACHE.clear()
 
 
@@ -1868,6 +1872,79 @@ def test_addressed_to_other_handle_deterministic_skip_is_conservative(api, env, 
     assert _read_for_focus(restricted_tid, restricted_first["id"], "Restricted follow-up") is None
 
 
+def test_parse_rewrite_preserves_complete_two_option_asks_and_rejects_oversized_or_ellipsis():
+    assert RW.PROMPT_VERSION == "v3"
+    assert RW.ASK_TARGET_CHARS == 140
+    assert RW.ASK_MAX_CHARS == 280
+    assert RW.CONTEXT_MAX_CHARS == 200
+    assert "<=140" in RW.SYSTEM_PROMPT and "<=200" in RW.SYSTEM_PROMPT
+
+    raw_ask = (
+        "  Should we launch Option A (monthly billing at $29/seat with a 14-day pilot)\n"
+        "  or Option B (annual billing at $24/seat with a 60-day onboarding window) before Friday's freeze?  "
+    )
+    expected_ask = " ".join(raw_ask.split())
+    assert 140 < len(expected_ask) <= RW.ASK_MAX_CHARS
+    raw_ctx = "  Finance approved both tiers\n  in yesterday's review.  "
+    expected_ctx = "Finance approved both tiers in yesterday's review."
+    assert RW.classify_rewrite({"ask": raw_ask, "context": raw_ctx}) == (
+        "kept",
+        RW.Rewrite(ask=expected_ask, context=expected_ctx),
+    )
+    assert RW.parse_rewrite({"ask": raw_ask, "context": raw_ctx}) == RW.Rewrite(ask=expected_ask, context=expected_ctx)
+
+    # Exact normalized boundaries are kept (even when unnormalized whitespace exceeds the limit); one char over rejects.
+    ask_280 = ("word " * 55) + "done?"
+    assert len(ask_280) == RW.ASK_MAX_CHARS
+    assert RW.classify_rewrite({"ask": f"  {ask_280}  "}) == ("kept", RW.Rewrite(ask=ask_280))
+    assert RW.classify_rewrite({"ask": f"{ask_280}!"}) == ("rejected", None)
+    assert RW.parse_rewrite({"ask": f"{ask_280}!"}) is None
+
+    ctx_200 = ("fact " * 39) + "done."
+    assert len(ctx_200) == RW.CONTEXT_MAX_CHARS
+    assert RW.classify_rewrite({"ask": "Pick Option A or Option B?", "context": f"  {ctx_200}\n"}) == (
+        "kept",
+        RW.Rewrite(ask="Pick Option A or Option B?", context=ctx_200),
+    )
+
+    # Non-string, overly long (>200), or trailing-ellipsis context is dropped while keeping a complete ask.
+    for dropped_ctx in (123, f"{ctx_200}!", "Procurement finished review\u2026", "Procurement finished review..."):
+        assert RW.classify_rewrite({"ask": "Approve Option A or Option B?", "context": dropped_ctx}) == (
+            "kept",
+            RW.Rewrite(ask="Approve Option A or Option B?"),
+        ), dropped_ctx
+
+    # Unfinished ellipsis asks are rejected, while internal version dots remain allowed.
+    for unfinished in (
+        {"ask": "Approve Option A or Option B\u2026"},
+        {"ask": "Approve Option A or Option B..."},
+        {"ask": "Approve Option A or Option B\u2026?"},
+        {"ask": "Approve Option A or Option B...?"},
+        {"ask": 'Approve Option A or Option B..."'},
+    ):
+        assert RW.classify_rewrite(unfinished) == ("rejected", None), unfinished
+    assert RW.classify_rewrite({"ask": "Ship v1.2.3 or v2.0.0?"}) == (
+        "kept",
+        RW.Rewrite(ask="Ship v1.2.3 or v2.0.0?"),
+    )
+
+    # Explicit abstain vs malformed output and whole-output secret checks (even on dropped context).
+    assert RW.classify_rewrite({"abstain": True}) == ("abstain", None)
+    assert RW.parse_rewrite({"abstain": True}) is None
+    for rejected in (
+        "not a dict",
+        {"abstain": "yes"},
+        {"abstain": True, "ask": f"Check {SYNTHETIC_ANTHROPIC_KEY}"},
+        {"ask": "Approve Option A or Option B?", "extra": SYNTHETIC_ANTHROPIC_KEY},
+        {"ask": f"Check {SYNTHETIC_ANTHROPIC_KEY}?"},
+        {"ask": "Approve?", "context": f"Key is {SYNTHETIC_ANTHROPIC_KEY}"},
+        {"ask": "Approve?", "context": f"{ctx_200} {SYNTHETIC_ANTHROPIC_KEY}"},
+        {"ask": "Approve?", "context": f"Key is {SYNTHETIC_ANTHROPIC_KEY}..."},
+        {"ask": "Approve?", "context": [SYNTHETIC_ANTHROPIC_KEY]},
+    ):
+        assert RW.classify_rewrite(rejected) == ("rejected", None), rejected
+
+
 def test_inbox_rewrite_choice_openapi_declares_optional_runtime():
     from backend import openapi_v2
 
@@ -1875,3 +1952,252 @@ def test_inbox_rewrite_choice_openapi_declares_optional_runtime():
     schema = doc["components"]["schemas"]["InboxRewriteChoice"]
     assert schema["properties"]["runtime"]["type"] == "string"
     assert "runtime" not in schema.get("required", [])
+
+    rules_schema = doc["components"]["schemas"]["InboxRules"]
+    assert "rewrite_status" in rules_schema["properties"]
+    assert "rewrite_status" not in rules_schema.get("required", [])
+    status_schema = doc["components"]["schemas"]["InboxRewriteStatus"]
+    assert set(status_schema["properties"]) == {"window_seconds", "last", "kept", "abstain", "rejected", "no_result"}
+
+
+def test_durable_direct_rewrites_survive_restart_and_enforce_isolation_expiry_and_db_errors(api, env, monkeypatch):
+    import sqlite3
+
+    from backend import inbox_rewrite_jobs as JOBS
+
+    _connect_gateway(api, monkeypatch)
+    store = api.app.state.store
+    put(api, "inbox/rules", {"rules": "Hide spam.", "rewrite": {"enabled": True}}, token="ben-test")
+
+    t1 = members_thread(api, members=(ANA, BEN), title="Durable alpha")
+    say(api, t1, "@ben should we pick plan A or plan B by Friday?", actor=ANA)
+    t2 = members_thread(api, members=(ANA, BEN), title="Durable beta")
+    say(api, t2, "@ben approve vendor invoice?", actor=ANA)
+    t_shared = members_thread(api, members=(ANA, BEN, CARA), title="Shared ask")
+    say(api, t_shared, "@ana @ben confirm launch checklist?", actor=CARA)
+
+    env.clarity_map["Durable alpha"] = ("buried", 0.9)
+    env.clarity_map["Durable beta"] = ("needs context", 0.85)
+    env.clarity_map["Shared ask"] = ("buried", 0.9)
+
+    writer_calls: list[str] = []
+
+    def fake_writer(st, c, auth, who, pool, model, **kw):
+        def write(system, user):
+            title = json.loads(user)["title"]
+            writer_calls.append(title)
+            if title == "Durable alpha":
+                return J.Written({"ask": "Pick plan A or plan B?", "context": "Due Friday."}, {})
+            return J.Written({"ask": f"Confirm {title}?"}, {})
+
+        setattr(write, "model", model)
+        return write
+
+    monkeypatch.setattr(RW, "writer_for_choice", fake_writer)
+
+    def _restart(*, clear_answers: bool = False) -> None:
+        assert C.idle(10) and RW.idle(10)
+        C.CACHE.clear()
+        RW.CACHE.clear()
+        JOBS.clear(store)
+        store.token = object()
+        if clear_answers:
+            with store.transaction() as c:
+                c.execute("DELETE FROM inbox_answers")
+
+    # 1. Populate persisted rows (no in-memory positive cache copy).
+    get(api, "inbox", token="ben-test")
+    assert C.idle(10) and RW.idle(10)
+    assert len(writer_calls) == 3
+    assert not hasattr(RW.CACHE, "_found")
+    alpha_ref = f"thread:{t1}"
+
+    # 2. Restart (clear process state + rotate ephemeral store.token): attach_and_schedule and trigger_one reuse DB.
+    _restart()
+    after = {it["title"]: it for it in get(api, "inbox", token="ben-test")["items"]}
+    assert after["Durable alpha"]["rewrite"] == {"ask": "Pick plan A or plan B?", "context": "Due Friday."}
+    assert after["Durable beta"]["rewrite"] == {"ask": "Confirm Durable beta?"}
+    assert after["Shared ask"]["rewrite"] == {"ask": "Confirm Shared ask?"}
+    assert C.idle(10) and RW.idle(10)
+    assert len(writer_calls) == 3
+
+    _restart(clear_answers=True)
+    env.gate = threading.Event()
+    get(api, "inbox", token="ben-test")
+    env.gate.set()
+    assert C.idle(10) and RW.idle(10)
+    env.gate = None
+    assert len(writer_calls) == 3
+
+    # 3. Cross-workspace isolation: changing durable workspace scope prevents reuse in both directions.
+    _restart()
+    monkeypatch.setattr(store.settings, "environment_id", "other-workspace")
+    other_ws = {it["title"]: it for it in get(api, "inbox", token="ben-test")["items"]}
+    assert "rewrite" not in other_ws["Durable alpha"]
+    assert C.idle(10) and RW.idle(10)
+    assert len(writer_calls) == 6
+    monkeypatch.setattr(store.settings, "environment_id", "")
+    _restart()
+    back = {it["title"]: it for it in get(api, "inbox", token="ben-test")["items"]}
+    assert "rewrite" not in back["Durable alpha"]
+    assert C.idle(10) and RW.idle(10)
+    assert len(writer_calls) == 9
+
+    # 4. Viewer isolation: Ana does not reuse Ben's persisted row for the same thread.
+    put(api, "inbox/rules", {"rules": "Hide spam.", "rewrite": {"enabled": True}}, token="ana-test")
+    ana_first = {it["title"]: it for it in get(api, "inbox", token="ana-test")["items"]}
+    assert "rewrite" not in ana_first["Shared ask"]
+    assert C.idle(10) and RW.idle(10)
+    assert len(writer_calls) == 10
+    ana_second = {it["title"]: it for it in get(api, "inbox", token="ana-test")["items"]}
+    assert ana_second["Shared ask"]["rewrite"] == {"ask": "Confirm Shared ask?"}
+
+    # 5. Version / source-digest isolation: editing thread invalidates old row and overwrites in place.
+    say(api, t1, "Update: deadline moved to Monday.", actor=ANA)
+    _restart()
+    changed = {it["title"]: it for it in get(api, "inbox", token="ben-test")["items"]}
+    assert "rewrite" not in changed["Durable alpha"]
+    assert C.idle(10) and RW.idle(10)
+    assert len(writer_calls) == 11
+    with store.read() as c:
+        alpha_rows = c.execute(
+            "SELECT rewritten_at FROM inbox_rewrites WHERE person_id=? AND item_ref=?", (BEN, alpha_ref)
+        ).fetchall()
+    assert len(alpha_rows) == 1
+    alpha_ts = float(alpha_rows[0][0])
+
+    # 6. Non-sliding 7-day TTL and bounded indexed pruning.
+    monkeypatch.setattr(RW, "_wall", lambda: alpha_ts + RW.TTL_SECONDS - 60)
+    _restart()
+    near_end = {it["title"]: it for it in get(api, "inbox", token="ben-test")["items"]}
+    assert near_end["Durable alpha"]["rewrite"] == {"ask": "Pick plan A or plan B?", "context": "Due Friday."}
+    assert C.idle(10) and RW.idle(10)
+    assert len(writer_calls) == 11
+    with store.read() as c:
+        still_ts = float(
+            c.execute(
+                "SELECT rewritten_at FROM inbox_rewrites WHERE person_id=? AND item_ref=?", (BEN, alpha_ref)
+            ).fetchone()[0]
+        )
+    assert still_ts == alpha_ts
+
+    with store.transaction() as c:
+        for idx in range(3):
+            c.execute(
+                "INSERT INTO inbox_rewrites(person_id, item_ref, key_digest, ask, context, rewritten_at) "
+                "VALUES (?, ?, 'deadbeef', 'Old?', NULL, ?)",
+                (BEN, f"thread:expired-{idx}", alpha_ts - 10),
+            )
+    assert not hasattr(RW, "_PRUNED_AT")
+    expired_at = alpha_ts + RW.TTL_SECONDS + 60
+    monkeypatch.setattr(RW, "_wall", lambda: expired_at)
+    _restart()
+    calls_before_expiry = len(writer_calls)
+    expired = {it["title"]: it for it in get(api, "inbox", token="ben-test")["items"]}
+    assert "rewrite" not in expired["Durable alpha"]
+    assert C.idle(10) and RW.idle(10)
+    assert len(writer_calls) > calls_before_expiry
+    with store.read() as c:
+        assert len(c.execute("SELECT 1 FROM inbox_rewrites WHERE item_ref LIKE 'thread:expired-%'").fetchall()) == 3
+
+    from datetime import datetime, timezone
+
+    from backend.maintenance_steps import clean_up
+
+    calls_before_prune = len(writer_calls)
+    monkeypatch.setattr(RW, "PRUNE_BATCH", 2)
+    expired_iso = datetime.fromtimestamp(expired_at, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    clean_up.run(None, {"store": store, "now": expired_iso})
+    assert len(writer_calls) == calls_before_prune
+    with store.read() as c:
+        assert c.execute("SELECT 1 FROM inbox_rewrites WHERE item_ref LIKE 'thread:expired-%'").fetchall() == []
+        assert c.execute("SELECT 1 FROM inbox_rewrites WHERE person_id=? AND item_ref=?", (BEN, alpha_ref)).fetchall()
+    assert RW.prune_kept(store, expired_at) == 0
+
+    # 7. Disabling/changing rewrite settings clears only that viewer's persisted rows.
+    get(api, "inbox", token="ana-test")
+    assert C.idle(10) and RW.idle(10)
+    with store.read() as c:
+        assert c.execute("SELECT 1 FROM inbox_rewrites WHERE person_id=?", (BEN,)).fetchall()
+        assert len(c.execute("SELECT 1 FROM inbox_rewrites WHERE person_id=?", (ANA,)).fetchall()) == 1
+    put(api, "inbox/rules", {"rewrite": {"enabled": False}}, token="ben-test")
+    with store.read() as c:
+        assert c.execute("SELECT 1 FROM inbox_rewrites WHERE person_id=?", (BEN,)).fetchall() == []
+        assert len(c.execute("SELECT 1 FROM inbox_rewrites WHERE person_id=?", (ANA,)).fetchall()) == 1
+
+    # 8. DB write error discards result cleanly, does not show stale data, and cleans flights.
+    put(api, "inbox/rules", {"rewrite": {"enabled": True}}, token="ben-test")
+    real_keep = RW._keep_rewrite
+
+    def boom_keep(c, st, key, val):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(RW, "_keep_rewrite", boom_keep)
+    _restart()
+    get(api, "inbox", token="ben-test")
+    assert C.idle(10) and RW.idle(10)
+    assert RW.CACHE._flights == {}
+    with store.read() as c:
+        assert c.execute("SELECT 1 FROM inbox_rewrites WHERE person_id=?", (BEN,)).fetchall() == []
+    monkeypatch.setattr(RW, "_keep_rewrite", real_keep)
+    after_err = {it["title"]: it for it in get(api, "inbox", token="ben-test")["items"]}
+    assert "rewrite" not in after_err["Durable alpha"]
+    assert C.idle(10) and RW.idle(10)
+
+
+def test_rewrite_job_skips_provider_when_persisted_row_lands_after_read_miss(api, env, monkeypatch):
+    _connect_gateway(api, monkeypatch)
+    put(api, "inbox/rules", {"rules": "Hide spam.", "rewrite": {"enabled": True}}, token="ben-test")
+
+    t1 = members_thread(api, members=(ANA, BEN), title="Race ask")
+    say(api, t1, "@ben should we pick plan A or plan B?", actor=ANA)
+    env.clarity_map["Race ask"] = ("buried", 0.9)
+
+    writer_calls: list[str] = []
+
+    def fake_writer(st, c, auth, who, pool, model, **kw):
+        def write(system, user):
+            writer_calls.append(json.loads(user)["title"])
+            return J.Written({"ask": "Pick plan A or plan B?"}, {})
+
+        setattr(write, "model", model)
+        return write
+
+    captured: list = []
+    monkeypatch.setattr(RW, "writer_for_choice", fake_writer)
+    monkeypatch.setattr(RW, "_submit", lambda person, job: (captured.append(job), True)[1])
+
+    # First flight is scheduled by the clarity verdict, then commits and clears its flight marker.
+    get(api, "inbox", token="ben-test")
+    assert C.idle(10)
+    assert len(captured) == 1
+    captured[0]()
+    assert len(writer_calls) == 1
+    assert RW.CACHE._flights == {}
+
+    # Simulate a page read whose snapshot missed the just-committed row and starts a second flight.
+    real_load = RW._load_rewrites
+    monkeypatch.setattr(RW, "_load_rewrites", lambda *a, **kw: {})
+    missed = {it["title"]: it for it in get(api, "inbox", token="ben-test")["items"]}
+    monkeypatch.setattr(RW, "_load_rewrites", real_load)
+    assert "rewrite" not in missed["Race ask"]
+    assert len(captured) == 2
+    assert len(RW.CACHE._flights) == 1
+
+    reserve_calls = 0
+    real_reserve = judge.reserve_call
+
+    def spy_reserve(*a, **kw):
+        nonlocal reserve_calls
+        reserve_calls += 1
+        return real_reserve(*a, **kw)
+
+    monkeypatch.setattr(judge, "reserve_call", spy_reserve)
+    captured[1]()
+    assert len(writer_calls) == 1
+    assert reserve_calls == 0
+    assert RW.CACHE._flights == {}
+    assert RW.CACHE._failed == {}
+
+    after = {it["title"]: it for it in get(api, "inbox", token="ben-test")["items"]}
+    assert after["Race ask"]["rewrite"] == {"ask": "Pick plan A or plan B?"}

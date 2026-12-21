@@ -159,6 +159,20 @@ def _poll(api, m):
     return post(api, "runner-claude-logins", {"live": []}, m["token"])
 
 
+def _persisted_rewrites(api, person: str | None = None) -> list[tuple]:
+    with api.app.state.store.read() as c:
+        if person is None:
+            return [
+                tuple(r) for r in c.execute("SELECT person_id, item_ref, ask, context FROM inbox_rewrites").fetchall()
+            ]
+        return [
+            tuple(r)
+            for r in c.execute(
+                "SELECT person_id, item_ref, ask, context FROM inbox_rewrites WHERE person_id=?", (person,)
+            ).fetchall()
+        ]
+
+
 def _claim(api, m, expected: int = 200):
     return post(api, "runner-inbox-rewrites/claim", {}, m["token"], expected=expected)
 
@@ -627,6 +641,7 @@ def test_stale_version_opt_out_permission_and_eligibility_rechecks(api, env, mon
         env.clarity_map.clear()
         with api.app.state.store.transaction() as c:
             c.execute("DELETE FROM inbox_answers WHERE person_id=?", (BEN,))
+            c.execute("DELETE FROM inbox_rewrites WHERE person_id=?", (BEN,))
 
     # 3. Source version changes AFTER claim -> complete discards with NO cache write.
     _reset_subtest()
@@ -645,7 +660,7 @@ def test_stale_version_opt_out_permission_and_eligibility_rechecks(api, env, mon
     assert json.loads(claimed3["source"])["title"] == "Post-claim stale"
     say(api, tid3, "Updated to v2.", actor=ANA)
     assert _complete(api, ben_box_1, claimed3["id"], '{"ask": "Approve v1?"}') == {}
-    assert RW.CACHE._found == {}
+    assert _persisted_rewrites(api) == []
 
     # 4. Opt-out AFTER claim -> complete discards with NO cache write.
     _reset_subtest()
@@ -658,7 +673,7 @@ def test_stale_version_opt_out_permission_and_eligibility_rechecks(api, env, mon
     assert json.loads(claimed4["source"])["title"] == "Post-claim opt-out"
     put(api, "inbox/rules", {"rewrite": {"enabled": False}}, token="ben-test")
     assert _complete(api, ben_box_1, claimed4["id"], '{"ask": "Sign off on pricing?"}') == {}
-    assert RW.CACHE._found == {}
+    assert _persisted_rewrites(api) == []
 
     # 5. Runner loses eligibility before claim -> retargets to ben_box_2 and explicitly wakes ben_box_2;
     #    after claim, transferring runner ownership away from Ben still discards on complete with NO cache write.
@@ -694,7 +709,7 @@ def test_stale_version_opt_out_permission_and_eligibility_rechecks(api, env, mon
     with api.app.state.store.transaction() as c:
         c.execute("UPDATE runners SET owner_id='ana' WHERE id=?", (ben_box_2["runner_id"],))
     assert _complete(api, ben_box_2, claimed5["id"], '{"ask": "Approve release window?"}') == {}
-    assert RW.CACHE._found == {}
+    assert _persisted_rewrites(api) == []
     with api.app.state.store.transaction() as c:
         c.execute("UPDATE runners SET owner_id='ben' WHERE id=?", (ben_box_2["runner_id"],))
 
@@ -711,7 +726,7 @@ def test_stale_version_opt_out_permission_and_eligibility_rechecks(api, env, mon
         priv = H.task_create(c, ANA, "Ana Private", "Secret", ANA, private=True, lint=False)
         c.execute("UPDATE conversations SET task_id=? WHERE id=?", (priv["id"], tid6))
     assert _complete(api, ben_box_1, claimed6["id"], '{"ask": "Review Q2 plan?"}') == {}
-    assert RW.CACHE._found == {}
+    assert _persisted_rewrites(api) == []
 
 
 def test_failures_abstain_secrets_oversized_rate_limits_bounds_and_timeouts(api, env, monkeypatch):
@@ -805,7 +820,7 @@ def test_failures_abstain_secrets_oversized_rate_limits_bounds_and_timeouts(api,
     now[0] += JOBS.CLAIMED_TTL_SECONDS + 1.0
     assert JOBS.prune(api.app.state.store) == 1
     assert _complete(api, ben_box, claimed_timeout["id"], '{"ask": "Too late?"}') == {}
-    assert RW.CACHE._found == {}
+    assert _persisted_rewrites(api) == []
 
     # 3. Bounded queue cap (`MAX_JOBS_PER_STORE`) refuses overflow cleanly without unbounded growth.
     monkeypatch.setattr(JOBS, "MAX_JOBS_PER_STORE", 2)
@@ -934,6 +949,7 @@ def test_complete_authorization_boundaries(api, env, monkeypatch):
         C.CACHE.clear()
         env.clarity_map.clear()
         _sql("DELETE FROM inbox_answers WHERE person_id=?", (BEN,))
+        _sql("DELETE FROM inbox_rewrites WHERE person_id=?", (BEN,))
         say(api, members_thread(api, members=(ANA, BEN), title=title), f"@ben approve {title}?", actor=ANA)
         env.clarity_map[title] = ("buried", 0.9)
         get(api, "inbox", token="ben-test")
@@ -992,7 +1008,7 @@ def test_complete_authorization_boundaries(api, env, monkeypatch):
     put(api, "model-subscriptions/plan-exits/ben", {"runner_id": priv["runner_id"]}, token="ben-test")
     job = _claim_new("Repin", priv)
     put(api, "model-subscriptions/plan-exits/ben", {"runner_id": shared["runner_id"]}, token="ben-test")
-    assert _complete(api, priv, job["id"], '{"ask": "No?"}') == {} and RW.CACHE._found == {}
+    assert _complete(api, priv, job["id"], '{"ask": "No?"}') == {} and _persisted_rewrites(api) == []
 
     job = _claim_new("Pinned offline", shared)
     _sql("UPDATE runner_states SET last_seen_at=? WHERE runner_id=?", (stale, shared["runner_id"]))
@@ -1002,25 +1018,25 @@ def test_complete_authorization_boundaries(api, env, monkeypatch):
     job = _claim_new("Cleared exit", shared)
     with api.app.state.store.transaction() as c:
         plan_exits.clear(c, "ben")
-    assert _complete(api, shared, job["id"], '{"ask": "No?"}') == {} and RW.CACHE._found == {}
+    assert _complete(api, shared, job["id"], '{"ask": "No?"}') == {} and _persisted_rewrites(api) == []
     put(api, "settings/plan-exit-routing", {"enabled": False})
 
     # 4. Plan needs_reconnect, model drift, and direct runner revoke all reject with no cache write.
     job = _claim_new("Plan reconnect", priv)
     _sql("UPDATE model_subscriptions SET status='needs_reconnect' WHERE id=?", (sub["id"],))
-    assert _complete(api, priv, job["id"], '{"ask": "No?"}') == {} and RW.CACHE._found == {}
+    assert _complete(api, priv, job["id"], '{"ask": "No?"}') == {} and _persisted_rewrites(api) == []
     _sql("UPDATE model_subscriptions SET status=? WHERE id=?", (sub["status"], sub["id"]))
 
     other = next(m["id"] for m in IP.model_choices() if m["id"] != "claude-haiku-5-5")
     job = _claim_new("Model drift", priv)
     pref = json.dumps({"text": "", "previous": None, "rewrite": {**cfg, "model": other}})
     _sql("UPDATE preferences SET value=? WHERE actor=? AND key='inbox.rules'", (pref, BEN))
-    assert _complete(api, priv, job["id"], '{"ask": "No?"}') == {} and RW.CACHE._found == {}
+    assert _complete(api, priv, job["id"], '{"ask": "No?"}') == {} and _persisted_rewrites(api) == []
 
     job = _claim_new("Direct revoke", priv)
     _sql("UPDATE runners SET revoked_at=? WHERE id=?", (H.now(), priv["runner_id"]))
     assert JOBS.complete(api.app.state.store, priv["runner_id"], job["id"], '{"ask": "No?"}') == {}
-    assert RW.CACHE._found == {}
+    assert _persisted_rewrites(api) == []
 
 
 def test_retarget_and_wake_dedup_rearm_failure_safety(api, env, monkeypatch):
@@ -1051,6 +1067,9 @@ def test_retarget_and_wake_dedup_rearm_failure_safety(api, env, monkeypatch):
 
     # 2. Parallel burst dedups to at most RW.WORKERS wakes (never 20 write transactions).
     RW.CACHE.clear()
+    # Clear persisted rewrites too so the burst starts with a genuinely cold cache.
+    with api.app.state.store.transaction() as c:
+        c.execute("DELETE FROM inbox_rewrites WHERE person_id=?", (BEN,))
     for i in range(RW.MAX_ITEMS_PER_READ):
         title = f"Burst {i:02d}"
         say(api, members_thread(api, members=(ANA, BEN), title=title), f"@ben confirm {i}?", actor=ANA)
@@ -1262,6 +1281,7 @@ def test_plan_exit_cutover_binding_away_back_subscription_ownership_and_temp_hol
         env.clarity_map.clear()
         with store.transaction() as c:
             c.execute("DELETE FROM inbox_answers WHERE person_id=?", (BEN,))
+            c.execute("DELETE FROM inbox_rewrites WHERE person_id=?", (BEN,))
         say(api, members_thread(api, members=(ANA, BEN), title=title), f"@ben approve {title}?", actor=ANA)
         env.clarity_map[title] = ("buried", 0.9)
         get(api, "inbox", token="ben-test")
@@ -1275,19 +1295,19 @@ def test_plan_exit_cutover_binding_away_back_subscription_ownership_and_temp_hol
     put(api, "model-subscriptions/plan-exits/ben", {"runner_id": shared["runner_id"]}, token="ben-test")
     put(api, "model-subscriptions/plan-exits/ben", {"runner_id": priv["runner_id"]}, token="ben-test")
     assert _complete(api, priv, job_ab["id"], '{"ask": "Away back?"}') == {}
-    assert RW.CACHE._found == {}
+    assert _persisted_rewrites(api) == []
 
     # 2. Policy toggle ON -> OFF rejects, ON -> OFF -> ON rejects, and OFF -> ON -> OFF rejects.
     job_on_off = _enqueue_and_claim("Toggle on off", priv)
     put(api, "settings/plan-exit-routing", {"enabled": False})
     assert _complete(api, priv, job_on_off["id"], '{"ask": "On off?"}') == {}
-    assert RW.CACHE._found == {}
+    assert _persisted_rewrites(api) == []
 
     job_off_on_off = _enqueue_and_claim("Toggle off on off", priv)
     put(api, "settings/plan-exit-routing", {"enabled": True})
     put(api, "settings/plan-exit-routing", {"enabled": False})
     assert _complete(api, priv, job_off_on_off["id"], '{"ask": "Off on off?"}') == {}
-    assert RW.CACHE._found == {}
+    assert _persisted_rewrites(api) == []
 
     put(api, "settings/plan-exit-routing", {"enabled": True})
     put(api, "model-subscriptions/plan-exits/ben", {"runner_id": priv["runner_id"]}, token="ben-test")
@@ -1295,7 +1315,7 @@ def test_plan_exit_cutover_binding_away_back_subscription_ownership_and_temp_hol
     put(api, "settings/plan-exit-routing", {"enabled": False})
     put(api, "settings/plan-exit-routing", {"enabled": True})
     assert _complete(api, priv, job_on_off_on["id"], '{"ask": "On off on?"}') == {}
-    assert RW.CACHE._found == {}
+    assert _persisted_rewrites(api) == []
     put(api, "settings/plan-exit-routing", {"enabled": False})
 
     # 3. Stale cutover (`store.plan_exit_current(c) == False`) refuses both claim handoff and completion.
@@ -1305,6 +1325,7 @@ def test_plan_exit_cutover_binding_away_back_subscription_ownership_and_temp_hol
     env.clarity_map.clear()
     with store.transaction() as c:
         c.execute("DELETE FROM inbox_answers WHERE person_id=?", (BEN,))
+        c.execute("DELETE FROM inbox_rewrites WHERE person_id=?", (BEN,))
     say(api, members_thread(api, members=(ANA, BEN), title="Stale policy claim"), "@ben check policy?", actor=ANA)
     env.clarity_map["Stale policy claim"] = ("buried", 0.9)
     get(api, "inbox", token="ben-test")
@@ -1317,7 +1338,7 @@ def test_plan_exit_cutover_binding_away_back_subscription_ownership_and_temp_hol
     job_stale_complete = _enqueue_and_claim("Stale policy complete", priv)
     monkeypatch.setattr(store, "plan_exit_current", lambda c: False)
     assert _complete(api, priv, job_stale_complete["id"], '{"ask": "Stale?"}') == {}
-    assert RW.CACHE._found == {}
+    assert _persisted_rewrites(api) == []
     monkeypatch.setattr(store, "plan_exit_current", real_current)
 
     # 4. Temporarily held subscription on return STILL lands paid result; transferred/deleted subscription rejects
@@ -1348,7 +1369,7 @@ def test_plan_exit_cutover_binding_away_back_subscription_ownership_and_temp_hol
     with store.transaction() as c:
         c.execute("UPDATE model_subscriptions SET owner_id=? WHERE id=?", (ANA, leased_t))
     assert _complete(api, priv, job_transfer["id"], '{"ask": "Transferred?"}') == {}
-    assert RW.CACHE._found == {}
+    assert _persisted_rewrites(api) == []
 
     # Restore transferred plan, claim again, then delete that exact plan while the other plan still stands.
     with store.transaction() as c:
@@ -1359,15 +1380,15 @@ def test_plan_exit_cutover_binding_away_back_subscription_ownership_and_temp_hol
         c.execute("DELETE FROM claude_logins WHERE subscription_id=?", (leased_d,))
         c.execute("DELETE FROM model_subscriptions WHERE id=?", (leased_d,))
     assert _complete(api, priv, job_deleted["id"], '{"ask": "Deleted?"}') == {}
-    assert RW.CACHE._found == {}
+    assert _persisted_rewrites(api) == []
 
 
 def test_cleanup_release_failure_does_not_strand_flights_and_parse_recursion_error(api, monkeypatch, caplog):
     store = api.app.state.store
     k1 = RW.key_of("ws", BEN, "thread:c1", "1", "d1", "claude-haiku-5-5", "cfg")
     k2 = RW.key_of("ws", BEN, "thread:c2", "1", "d2", "claude-haiku-5-5", "cfg")
-    assert RW.CACHE.lookup(k1, ask=True) == (None, True)
-    assert RW.CACHE.lookup(k2, ask=True) == (None, True)
+    assert RW.CACHE.start_flight(k1, ask=True) is True
+    assert RW.CACHE.start_flight(k2, ask=True) is True
 
     attempted: list[str] = []
 
@@ -1381,8 +1402,8 @@ def test_cleanup_release_failure_does_not_strand_flights_and_parse_recursion_err
         JOBS._cleanup(store, [JOBS._ExpiredCleanup(k1, "tok-1"), JOBS._ExpiredCleanup(k2, "tok-2")])
 
     assert attempted == ["tok-1", "tok-2"]
-    assert RW.CACHE.lookup(k1, ask=True) == (None, True)
-    assert RW.CACHE.lookup(k2, ask=True) == (None, True)
+    assert RW.CACHE.start_flight(k1, ask=True) is True
+    assert RW.CACHE.start_flight(k2, ask=True) is True
     assert any("RuntimeError" in rec.message for rec in caplog.records)
     RW.CACHE.cancel(k1)
     RW.CACHE.cancel(k2)
@@ -1548,3 +1569,265 @@ def test_multiruntime_codex_antigravity_and_v1_runner_dispatch_no_substitution(a
     for box in (v1_box, v2_codex, v2_agy):
         assert "inbox_rewrites" not in _poll(api, box)
         assert _claim(api, box) == {}
+
+
+def test_personal_plan_rewrite_status_outcomes_scope_invalidation_and_window(api, env, monkeypatch):
+    two_option_ask = (
+        "Should we launch Option A (monthly billing at $29/seat with a 14-day pilot) "
+        "or Option B (annual billing at $24/seat with a 60-day onboarding window) before Friday?"
+    )
+    assert 140 < len(two_option_ask) <= RW.ASK_MAX_CHARS
+
+    # Unit checks for runner completion result classification.
+    assert JOBS.classify_result_text(None) == ("no_result", None)
+    assert JOBS.classify_result_text('{"abstain": true}') == ("abstain", None)
+    assert JOBS.classify_result_text('```json\n{"abstain": true}\n```') == ("abstain", None)
+    for bad in (
+        "",
+        "not json",
+        '{"ask": "Pick Option A or Option B..."}',
+        json.dumps({"ask": ("word " * 56) + "too long?"}),
+        json.dumps({"ask": f"Check {SYNTHETIC_ANTHROPIC_KEY}?"}),
+    ):
+        assert JOBS.classify_result_text(bad) == ("rejected", None), bad
+    assert JOBS.classify_result_text(json.dumps({"ask": two_option_ask})) == ("kept", RW.Rewrite(ask=two_option_ask))
+    assert JOBS.classify_result_text(json.dumps({"ask": two_option_ask, "context": "Background notes..."})) == (
+        "kept",
+        RW.Rewrite(ask=two_option_ask),
+    )
+
+    store = api.app.state.store
+    setup_vault(api)
+    _connect_typesafe(api, monkeypatch)
+    _connect_gateway(api, monkeypatch)
+    _add_personal_claude_plan(api, token="ben-test", email="ben@acme.example", n=61)
+    _add_personal_claude_plan(api, token="ana-test", email="ana@acme.example", n=62)
+    ben_box = _online_personal_runner(api, operator="ben", label="Ben Status Box")
+    ana_box = _online_personal_runner(api, operator="ana", label="Ana Status Box")
+
+    now = [1000.0]
+    monkeypatch.setattr(JOBS, "_CLOCK", lambda: now[0])
+
+    put(
+        api,
+        "inbox/rules",
+        {"rewrite": {"enabled": True, "pool": IP.PLAN_POOL, "model": "claude-haiku-5-5"}},
+        token="ben-test",
+    )
+    put(
+        api,
+        "inbox/rules",
+        {"rewrite": {"enabled": True, "pool": IP.PLAN_POOL, "model": "claude-haiku-5-5"}},
+        token="ana-test",
+    )
+
+    # Empty before any fresh personal-plan completions.
+    assert "rewrite_status" not in get(api, "inbox/rules", token="ben-test")
+
+    # 1. All four fresh completion outcomes are distinguished and the >140-char two-option rewrite survives intact.
+    outcomes = {
+        "Plan null": (None, "no_result"),
+        "Plan abstain": ('{"abstain": true}', "abstain"),
+        "Plan rejected": ('{"ask": "Pick Option A or Option B\u2026"}', "rejected"),
+        "Plan kept": (
+            json.dumps({"ask": two_option_ask, "context": "Finance approved both tiers."}),
+            "kept",
+        ),
+    }
+    for title in outcomes:
+        say(api, members_thread(api, members=(ANA, BEN), title=title), f"@ben review {title}?", actor=ANA)
+        env.clarity_map[title] = ("buried", 0.9)
+
+    get(api, "inbox", token="ben-test")
+    assert C.idle(10) and RW.idle(10)
+
+    last_outcome = None
+    for _ in outcomes:
+        job = _claim(api, ben_box)["job"]
+        title = json.loads(job["source"])["title"]
+        reply, kind = outcomes[title]
+        assert _complete(api, ben_box, job["id"], reply) == {}
+        last_outcome = kind
+
+    ben_rules = get(api, "inbox/rules", token="ben-test")
+    status = ben_rules["rewrite_status"]
+    assert status == {
+        "window_seconds": 600,
+        "last": last_outcome,
+        "kept": 1,
+        "abstain": 1,
+        "rejected": 1,
+        "no_result": 1,
+    }
+    kept_card = next(it for it in get(api, "inbox", token="ben-test")["items"] if it["title"] == "Plan kept")
+    assert kept_card["rewrite"] == {"ask": two_option_ask, "context": "Finance approved both tiers."}
+
+    # 2. Strict scope isolation: other viewer, other workspace, other model, and non-plan pool never see Ben's counts.
+    assert "rewrite_status" not in get(api, "inbox/rules", token="ana-test")
+    ws = RW._workspace_id(store)
+    assert (
+        JOBS.recent_status(
+            store, "other-workspace", BEN, {"enabled": True, "pool": IP.PLAN_POOL, "model": "claude-haiku-5-5"}
+        )
+        is None
+    )
+    assert (
+        JOBS.recent_status(store, ws, BEN, {"enabled": True, "pool": IP.PLAN_POOL, "model": "claude-sonnet-5-5"})
+        is None
+    )
+    assert (
+        JOBS.recent_status(store, ws, BEN, {"enabled": True, "pool": RW.DEFAULT_POOL, "model": "tico-low-1.0"}) is None
+    )
+
+    def _enqueue_only(title: str) -> str:
+        C.CACHE.clear()
+        env.clarity_map.clear()
+        with store.transaction() as c:
+            c.execute("DELETE FROM inbox_answers WHERE person_id=?", (BEN,))
+        tid = members_thread(api, members=(ANA, BEN), title=title)
+        say(api, tid, f"@ben confirm {title}?", actor=ANA)
+        env.clarity_map[title] = ("buried", 0.9)
+        get(api, "inbox", token="ben-test")
+        assert C.idle(10) and RW.idle(10)
+        return tid
+
+    # 3. Unauthorized, stale, expired, and cache-dropped results are never counted.
+    assert _complete(api, ana_box, "unknown-job", '{"ask": "Spoofed?"}') == {}
+
+    stale_tid = _enqueue_only("Plan stale")
+    stale_job = _claim(api, ben_box)["job"]
+    say(api, stale_tid, "Updated terms after claim.", actor=ANA)
+    assert _complete(api, ben_box, stale_job["id"], '{"ask": "Confirm old terms?"}') == {}
+
+    _enqueue_only("Plan expired")
+    expired_job = _claim(api, ben_box)["job"]
+    now[0] += JOBS.CLAIMED_TTL_SECONDS + 1.0
+    assert _complete(api, ben_box, expired_job["id"], '{"ask": "Too late?"}') == {}
+
+    _enqueue_only("Plan unwanted kept")
+    unwanted_kept = _claim(api, ben_box)["job"]
+    RW.CACHE.forget_viewer(ws, BEN)
+    assert _complete(api, ben_box, unwanted_kept["id"], '{"ask": "Dropped kept?"}') == {}
+
+    _enqueue_only("Plan unwanted null")
+    unwanted_null = _claim(api, ben_box)["job"]
+    RW.CACHE.forget_viewer(ws, BEN)
+    assert _complete(api, ben_box, unwanted_null["id"], None) == {}
+
+    assert get(api, "inbox/rules", token="ben-test")["rewrite_status"] == status
+
+    # 4. Rules-text-only save preserves status; changing rewrite settings clears it (even when switching back).
+    put(api, "inbox/rules", {"rules": "Hide promos."}, token="ben-test")
+    assert get(api, "inbox/rules", token="ben-test")["rewrite_status"] == status
+
+    put(
+        api,
+        "inbox/rules",
+        {"rewrite": {"enabled": True, "pool": RW.DEFAULT_POOL, "model": "tico-low-1.0"}},
+        token="ben-test",
+    )
+    assert "rewrite_status" not in get(api, "inbox/rules", token="ben-test")
+
+    put(
+        api,
+        "inbox/rules",
+        {"rewrite": {"enabled": True, "pool": IP.PLAN_POOL, "model": "claude-haiku-5-5"}},
+        token="ben-test",
+    )
+    assert "rewrite_status" not in get(api, "inbox/rules", token="ben-test")
+
+    # 5. Window expiry drops status after 10 minutes without new fresh completions.
+    _enqueue_only("Plan window")
+    window_job = _claim(api, ben_box)["job"]
+    assert _complete(api, ben_box, window_job["id"], None) == {}
+    assert get(api, "inbox/rules", token="ben-test")["rewrite_status"] == {
+        "window_seconds": 600,
+        "last": "no_result",
+        "kept": 0,
+        "abstain": 0,
+        "rejected": 0,
+        "no_result": 1,
+    }
+    now[0] += JOBS.STATUS_WINDOW_SECONDS + 1.0
+    assert "rewrite_status" not in get(api, "inbox/rules", token="ben-test")
+
+
+def test_runner_plan_rewrites_survive_restart_and_handle_db_errors(api, env, monkeypatch):
+    from backend import agent_subscriptions as AS
+
+    setup_vault(api)
+    _connect_typesafe(api, monkeypatch)
+    sub = _add_personal_claude_plan(api, token="ben-test", email="ben@acme.example", n=101)
+    ben_box = _online_personal_runner(api, operator="ben", label="Ben Box")
+    store = api.app.state.store
+
+    cfg = {"enabled": True, "pool": IP.PLAN_POOL, "model": "claude-haiku-5-5"}
+    put(api, "inbox/rules", {"rules": "Hide promos.", "rewrite": cfg}, token="ben-test")
+
+    tid = members_thread(api, members=(ANA, BEN), title="Runner durable")
+    say(api, tid, "@ben approve Q4 budget by Friday?", actor=ANA)
+    env.clarity_map["Runner durable"] = ("buried", 0.9)
+
+    # 1. Complete via actual runner claim + complete endpoints -> persisted in DB + ephemeral status recorded.
+    get(api, "inbox", token="ben-test")
+    assert C.idle(10) and RW.idle(10)
+    assert _poll(api, ben_box).get("inbox_rewrites") is True
+    job = _claim(api, ben_box)["job"]
+    assert _complete(api, ben_box, job["id"], '{"ask": "Approve Q4 budget?", "context": "Due Friday."}') == {}
+    assert _persisted_rewrites(api, BEN) == [(BEN, f"thread:{tid}", "Approve Q4 budget?", "Due Friday.")]
+    assert get(api, "inbox/rules", token="ben-test")["rewrite_status"]["kept"] == 1
+
+    # 2. Restart (clear process state + rotate ephemeral store.token): ephemeral status clears, durable rewrite
+    #    attaches on read and trigger_one reuses DB without enqueueing any new runner job.
+    JOBS.clear(store)
+    RW.CACHE.clear()
+    C.CACHE.clear()
+    store.token = object()
+    assert "rewrite_status" not in get(api, "inbox/rules", token="ben-test")
+
+    after = next(it for it in get(api, "inbox", token="ben-test")["items"] if it["title"] == "Runner durable")
+    assert after["rewrite"] == {"ask": "Approve Q4 budget?", "context": "Due Friday."}
+    assert C.idle(10) and RW.idle(10)
+    assert JOBS.pending_for(store, BEN) == 0
+    assert "inbox_rewrites" not in _poll(api, ben_box)
+
+    JOBS.clear(store)
+    RW.CACHE.clear()
+    C.CACHE.clear()
+    store.token = object()
+    with store.transaction() as c:
+        c.execute("DELETE FROM inbox_answers WHERE person_id=?", (BEN,))
+    env.gate = threading.Event()
+    get(api, "inbox", token="ben-test")
+    env.gate.set()
+    assert C.idle(10) and RW.idle(10)
+    env.gate = None
+    assert JOBS.pending_for(store, BEN) == 0
+
+    # 3. Settings change clears Ben's persisted rows.
+    put(api, "inbox/rules", {"rewrite": {"enabled": False}}, token="ben-test")
+    assert _persisted_rewrites(api, BEN) == []
+
+    # 4. DB write failure in runner complete cleans flight, releases live turn, persists nothing, and does not count.
+    put(api, "inbox/rules", {"rewrite": cfg}, token="ben-test")
+    tid2 = members_thread(api, members=(ANA, BEN), title="Runner db err")
+    say(api, tid2, "@ben confirm rollout?", actor=ANA)
+    env.clarity_map.clear()
+    env.clarity_map["Runner db err"] = ("buried", 0.9)
+    C.CACHE.clear()
+    with store.transaction() as c:
+        c.execute("DELETE FROM inbox_answers WHERE person_id=?", (BEN,))
+    get(api, "inbox", token="ben-test")
+    assert C.idle(10) and RW.idle(10)
+    job2 = _claim(api, ben_box)["job"]
+
+    def boom_keep(c, st, key, val):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(RW, "_keep_rewrite", boom_keep)
+    assert _complete(api, ben_box, job2["id"], '{"ask": "Confirm rollout?"}') == {}
+    assert _persisted_rewrites(api, BEN) == []
+    assert RW.CACHE._flights == {}
+    with store.read() as c:
+        assert AS.live_turns(c, [sub["id"]]) == {}
+    assert "rewrite_status" not in get(api, "inbox/rules", token="ben-test")

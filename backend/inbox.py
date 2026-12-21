@@ -1942,7 +1942,8 @@ def get_inbox_rules(request: Request, deps: Injected) -> dict[str, Any]:
         hiding = _hiding(store, c, me, found["rules"])
         rewrite_models = inbox_rewrite.models_for(c, auth, who, store.settings)
         rewrite_pools = inbox_rewrite.pools_for(c, auth, who, store.settings)
-    return {
+        rewrite_status = inbox_rewrite.recent_plan_status(store, c, me, found["rewrite"])
+    out: dict[str, Any] = {
         "rules": found["rules"],
         "previous_rules": found["previous_rules"],
         "can_revert": found["previous_rules"] is not None,
@@ -1951,6 +1952,9 @@ def get_inbox_rules(request: Request, deps: Injected) -> dict[str, Any]:
         "rewrite_models": rewrite_models,
         "rewrite_pools": rewrite_pools,
     }
+    if rewrite_status is not None:
+        out["rewrite_status"] = rewrite_status
+    return out
 
 
 class InboxRewritePatch(Contract):
