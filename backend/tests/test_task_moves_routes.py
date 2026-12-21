@@ -1431,9 +1431,11 @@ def test_a_bot_a_person_put_on_a_company_task_in_a_role_moves_it_between_stages_
 
     task_roles.set_roles(c, BEN, row["id"], {"developer": []})
     task_roles.set_roles(c, BEN, row["id"], {"developer": ["bot:builder"]})
-    assert H.task_move(c, "bot:builder", row["id"], "Check")["stage"]["name"] == "Check"
-    assert H.task_move(c, "bot:builder", row["id"], "Build")["stage"]["name"] == "Build"
+    moved = H.task_move(c, "bot:builder", row["id"], "Check", seen_version=E.task(c, row["id"])["version"])
+    assert moved["stage"]["name"] == "Check"
+    back = H.task_move(c, "bot:builder", row["id"], "Build", seen_version=moved["version"])
+    assert back["stage"]["name"] == "Build"
     for to in (E.DONE, E.CLOSED):
         with _refused("identity"):
-            H.task_move(c, "bot:builder", row["id"], to)
+            H.task_move(c, "bot:builder", row["id"], to, seen_version=back["version"])
     assert E.task(c, row["id"])["status"] == "open"
