@@ -31,6 +31,18 @@ describe('Select', () => {
     await waitFor(() => expect(screen.queryByRole('listbox')).toBeNull());
   });
 
+  it('filters choices without changing the selected value until an option is picked', async () => {
+    const pick = vi.fn();
+    render(<Select label="Team" options={TEAMS} value="engineering" onValueChange={pick} />);
+    fireEvent.click(screen.getByRole('combobox', { name: /Team/ }));
+    const search = await screen.findByPlaceholderText('Search');
+    fireEvent.input(search, { target: { value: 'rodu' }, inputType: 'insertText' });
+    await waitFor(() => expect(screen.queryByRole('option', { name: /Engineering/ })).toBeNull());
+    expect(pick).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('option', { name: 'Product' }));
+    expect(pick).toHaveBeenCalledWith('product');
+  });
+
   it('does not open while disabled', () => {
     render(<Select label="Team" look="quiet" labelHidden options={TEAMS} value="product" disabled onValueChange={() => {}} />);
     fireEvent.click(screen.getByRole('combobox', { name: 'Team' }));
@@ -48,7 +60,7 @@ describe('Select on a phone', () => {
     render(<Select label="Team" options={TEAMS} value="engineering" onValueChange={() => {}} />);
     fireEvent.click(screen.getByRole('combobox', { name: /Team/ }));
     const list = await screen.findByRole('listbox');
-    expect(list.className).toContain('is-sheet');
+    expect(list.closest('.menu.is-sheet')).not.toBeNull();
     const scrim = document.querySelector<HTMLElement>('.scrim');
     expect(scrim).not.toBeNull();
     fireEvent.pointerDown(scrim!);
@@ -60,13 +72,7 @@ describe('Select on a phone', () => {
   it("keeps its scrim hidden while closed, so a dialog's buttons stay pressable", async () => {
     document.documentElement.dataset.layout = 'cards';
     render(<Select label="Hand its work to" options={TEAMS} value="product" onValueChange={() => {}} />);
-    // a dialog focuses its first field: the select mounts its closed list and scrim
     fireEvent.focus(screen.getByRole('combobox', { name: /Hand its work to/ }));
-    const scrim = await waitFor(() => {
-      const s = document.querySelector<HTMLElement>('.kit-dim');
-      expect(s).not.toBeNull();
-      return s!;
-    });
-    expect(scrim.hidden).toBe(true);
+    expect(document.querySelector('.kit-dim:not([hidden])')).toBeNull();
   });
 });

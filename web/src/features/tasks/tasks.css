@@ -186,8 +186,8 @@ html[data-layout="cards"] .sp-pp-facts>:is(.sp-s2,.sp-s3,.sp-s4){grid-column:spa
 .sp-ml-edit>.sp-ml-acts{grid-column:1/-1}
 .sp-ml-row{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s-1h)}
 .sp-ml-lab{font-size:var(--t-sm);color:var(--muted)}
-.sp-inl-input,.sp-inl-select,.sp-inl-area{height:28px;padding:0 var(--s-2);border:0;border-radius:var(--r-ctl);background:var(--surface);box-shadow:inset 0 0 0 1px var(--line-strong);font:inherit;font-size:var(--t-sm);color:inherit;outline:0}
-.sp-inl-input:focus,.sp-inl-select:focus,.sp-inl-area:focus{box-shadow:inset 0 0 0 1.5px var(--ink)}
+.sp-inl-input,.sp-inl-area{height:28px;padding:0 var(--s-2);border:0;border-radius:var(--r-ctl);background:var(--surface);box-shadow:inset 0 0 0 1px var(--line-strong);font:inherit;font-size:var(--t-sm);color:inherit;outline:0}
+.sp-inl-input:focus,.sp-inl-area:focus{box-shadow:inset 0 0 0 1.5px var(--ink)}
 .sp-inl-area{height:auto;flex:1;min-width:0;padding:var(--s-1h) var(--s-2);resize:vertical;line-height:1.45}
 .sp-hrs{width:58px}
 .sp-tagin{width:96px}

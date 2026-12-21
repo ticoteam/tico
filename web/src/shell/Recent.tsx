@@ -3,7 +3,7 @@ import { useRouter } from '@tanstack/react-router';
 import { Fragment, useEffect, useRef, useState, type MouseEvent } from 'react';
 import { useRecentViews, type RecentView } from '@/data';
 import { Icon } from '@/kit/Icon';
-import { usePlacement } from '@/kit/Popover';
+import { Menu } from '@/kit/Menu';
 import { openSearch } from '@/search';
 
 /* Recent views (spec of 2026-11-26): a clock left of the trail's first part. It opens the last views before this one,
@@ -26,7 +26,6 @@ export const trailText = (v: RecentView) => v.trail.join(' › ');
 
 export function RecentViews() {
   const rows = useRecentViews();
-  const at = usePlacement();
   const router = useRouter();
   const [open, setOpen] = useState(false);
   const button = useRef<HTMLButtonElement>(null);
@@ -52,37 +51,33 @@ export function RecentViews() {
   };
 
   return (
-    <BaseMenu.Root open={open} onOpenChange={setOpen}>
-      <BaseMenu.Trigger
-        render={<button ref={button} type="button" className="shell-recent" aria-label={RECENT_LABEL} title={RECENT_LABEL} data-target="shell:recent" />}
-      >
-        <Icon name="clock" />
-      </BaseMenu.Trigger>
-      <BaseMenu.Portal>
-        <BaseMenu.Positioner className={at.layer} style={at.style} side="bottom" align="start" sideOffset={6}>
-          <BaseMenu.Popup className={`menu shell-recent-list ${at.look}`} aria-label={RECENT_LABEL}>
-            <div className="menu-group-label" aria-hidden="true">
-              {RECENT_LABEL}
-            </div>
-            {rows.length ? (
-              rows.map((v) => (
-                <BaseMenu.Item key={v.key} render={<a href={v.to} title={trailText(v)} />} label={trailText(v)} onClick={(e) => go(e, v)}>
-                  <span className="shell-recent-trail">
-                    {v.trail.map((part, i) => (
-                      <Fragment key={i}>
-                        {i > 0 && <Icon name="chevron" />}
-                        <span>{part}</span>
-                      </Fragment>
-                    ))}
-                  </span>
-                </BaseMenu.Item>
-              ))
-            ) : (
-              <p className="shell-recent-none">{RECENT_NONE}</p>
-            )}
-          </BaseMenu.Popup>
-        </BaseMenu.Positioner>
-      </BaseMenu.Portal>
-    </BaseMenu.Root>
+    <Menu
+      open={open}
+      onOpenChange={setOpen}
+      align="start"
+      className="shell-recent-list"
+      trigger={
+        <button ref={button} type="button" className="shell-recent" aria-label={RECENT_LABEL} title={RECENT_LABEL} data-target="shell:recent">
+          <Icon name="clock" />
+        </button>
+      }
+    >
+      {rows.length ? (
+        rows.map((v) => (
+          <BaseMenu.Item key={v.key} render={<a href={v.to} title={trailText(v)} />} label={trailText(v)} onClick={(e) => go(e, v)}>
+            <span className="shell-recent-trail">
+              {v.trail.map((part, i) => (
+                <Fragment key={i}>
+                  {i > 0 && <Icon name="chevron" />}
+                  <span>{part}</span>
+                </Fragment>
+              ))}
+            </span>
+          </BaseMenu.Item>
+        ))
+      ) : (
+        <p className="shell-recent-none">{RECENT_NONE}</p>
+      )}
+    </Menu>
   );
 }

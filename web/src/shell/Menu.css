@@ -4,7 +4,7 @@
 .co-pick[data-popup-open]{background:var(--hover)}
 
 .menu:has(a>.co-mark){width:228px}
-.menu:has(>.acct-me){width:288px}
+.menu:has(.acct-me){width:288px}
 .menu a>.co-mark{width:22px;height:22px;font-size:var(--t-xs);border-radius:var(--r-chip);background:var(--well-2);color:var(--ink);flex:none}
 .menu a.is-on>.co-mark{background:var(--ink);color:var(--raised)}
 

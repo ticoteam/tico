@@ -37,6 +37,26 @@ describe('Menu', () => {
     await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
   });
 
+  it('keeps an open action usable when more choices arrive, then offers search next time', async () => {
+    const pick = vi.fn();
+    const actions = (count: number) => (
+      <Menu trigger={<button>More</button>}>
+        <MenuItem label="Reopen" onSelect={pick} />
+        {Array.from({ length: count }, (_, i) => <MenuItem key={i} label={`Move to ${i}`} onSelect={() => {}} />)}
+      </Menu>
+    );
+    const { rerender } = render(actions(0));
+    fireEvent.click(screen.getByRole('button', { name: 'More' }));
+    const item = await screen.findByRole('menuitem', { name: 'Reopen' });
+    rerender(actions(8));
+    expect(item.isConnected).toBe(true);
+    fireEvent.click(item);
+    expect(pick).toHaveBeenCalledOnce();
+    await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
+    fireEvent.click(screen.getByRole('button', { name: 'More' }));
+    expect(await screen.findByLabelText('Search menu')).toBeTruthy();
+  });
+
   it('closes with Escape and gives focus back to its button', async () => {
     render(<TaskMenu />);
     const more = screen.getByRole('button', { name: 'More' });
@@ -45,6 +65,31 @@ describe('Menu', () => {
     fireEvent.keyDown(menu, { key: 'Escape' });
     await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
     expect(document.activeElement).toBe(more);
+  });
+
+  it('filters a nested owner list and picks the matching owner with Enter', async () => {
+    const pick = vi.fn();
+    render(
+      <Menu trigger={<IconButton icon="filter" label="Filter" />}>
+        <MenuItem label="For you" on={false} onSelect={() => {}} />
+        <MenuSub label="Owner">
+          {['Dana', 'Omar', 'Priya'].map((name) => (
+            <MenuItem key={name} label={name} onSelect={() => pick(name)} />
+          ))}
+        </MenuSub>
+      </Menu>,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Filter' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Owner' }));
+    const search = await screen.findByLabelText('Search Owner');
+    fireEvent.input(search, { target: { value: 'xyz' }, inputType: 'insertText' });
+    expect(await screen.findByText('No matches')).toBeTruthy();
+    fireEvent.input(search, { target: { value: 'RIY' }, inputType: 'insertText' });
+    expect(await screen.findByRole('menuitem', { name: 'Priya' })).toBeTruthy();
+    expect(screen.queryByRole('menuitem', { name: 'Dana' })).toBeNull();
+    fireEvent.keyDown(search, { key: 'Enter' });
+    expect(pick).toHaveBeenCalledWith('Priya');
+    await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
   });
 
   it('does not pick a disabled item', async () => {
