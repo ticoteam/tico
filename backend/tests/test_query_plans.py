@@ -1330,6 +1330,17 @@ class TestOriginAndFleetSeeks:
         [plan] = [plan for sql, plan in ran.items() if "FROM messages" in sql]
         assert "INDEX messages_refs_automation" in plan and "SCAN" not in plan, plan
 
+    def test_why_here_still_counts_a_rules_messages(self, c):
+        from backend import why_here
+
+        for i, (rule, task) in enumerate([("r1", "t1"), ("r2", "t2")]):
+            c.execute(
+                "INSERT INTO messages(id,conversation_id,sender_id,body,refs,created_at) VALUES(?,?,?,?,?,?)",
+                (f"m{i}", "conv", "human:ana", "made", json.dumps({"rule": rule, "task": task}), H.now()),
+            )
+        siblings, _ = why_here.siblings_and_stops(c, {}, {"type": "rule", "id": "r1"})
+        assert siblings["made"] == 1
+
     def test_the_fleets_live_attempts_seek_the_live_ones(self, c):
         from backend import views
 
