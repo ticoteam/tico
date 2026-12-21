@@ -142,7 +142,9 @@ def _linked(c, channel_id):
 
 def _seen(c, channel_id, ts):
     return (
-        c.execute("SELECT 1 FROM slack_message_links WHERE channel_id=? AND ts=?", (channel_id, ts)).fetchone()
+        c.execute(
+            "SELECT 1 FROM slack_message_links WHERE channel_id=? AND ts=? AND ts<>''", (channel_id, ts)
+        ).fetchone()
         is not None
     )
 
@@ -178,6 +180,7 @@ def _due(c, channel_id, limit=SEND_BATCH):
         for r in c.execute(
             "SELECT d.*, m.body, m.sender_id, m.origin_id, m.deleted_at, m.conversation_id FROM message_deliveries d "
             "JOIN messages m ON m.id=d.message_id WHERE d.recipient=? AND d.state='pending' "
+            "AND d.state IN ('pending','delivered','capped','held') "
             "AND (d.next_attempt_at IS NULL OR d.next_attempt_at<=?) ORDER BY d.created_at LIMIT ?",
             (outside_recipient(channel_id), H.now(), max(1, min(int(limit), 500))),
         )
@@ -988,7 +991,7 @@ class Bridge:
             found = c.execute(
                 "SELECT m.slack_user_id FROM slack_message_links l JOIN slack_link_members m "
                 "ON m.link_id=? AND 'human:' || m.person_id=l.actor "
-                "WHERE l.channel_id=? AND l.ts=? AND l.direction='in' LIMIT 1",
+                "WHERE l.channel_id=? AND l.ts=? AND l.ts<>'' AND l.direction='in' LIMIT 1",
                 (link["id"], event.get("channel"), event.get("ts")),
             ).fetchone()
             user = str(found[0]) if found else ""
@@ -1300,7 +1303,7 @@ class Bridge:
         return _one(
             c,
             "SELECT m.id AS message_id, m.conversation_id AS conversation_id FROM slack_message_links l "
-            "JOIN messages m ON m.id = l.message_id WHERE l.channel_id=? AND l.ts=? AND l.state='sent'",
+            "JOIN messages m ON m.id = l.message_id WHERE l.channel_id=? AND l.ts=? AND l.ts<>'' AND l.state='sent'",
             (event["channel"], thread_ts),
         )
 
@@ -1310,7 +1313,7 @@ class Bridge:
         with self.store.read() as c:
             row = _one(
                 c,
-                "SELECT * FROM slack_message_links WHERE channel_id=? AND ts=? AND direction='in'",
+                "SELECT * FROM slack_message_links WHERE channel_id=? AND ts=? AND ts<>'' AND direction='in'",
                 (event["channel"], event["ts"]),
             )
             msg = (
@@ -2078,7 +2081,7 @@ def replay_held(c, bot, hold, replay, ingest, gate=None):
     text = OR.warned_text(gate, replay.get("text") or "")
     row = _one(
         c,
-        "SELECT * FROM slack_message_links WHERE channel_id=? AND ts=? AND direction='in'",
+        "SELECT * FROM slack_message_links WHERE channel_id=? AND ts=? AND ts<>'' AND direction='in'",
         (event.get("channel"), event.get("ts")),
     )
     core = _core()

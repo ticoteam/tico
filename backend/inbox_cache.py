@@ -601,11 +601,13 @@ def _keep(c: Any, person: str, answers: list[tuple[Key, Verdict]]) -> None:
             ),
         )
     if now - _PRUNED_AT[0] >= PRUNE_SECONDS:
+        first = _PRUNED_AT[0] == 0.0
         _PRUNED_AT[0] = now
-        c.execute(
-            "DELETE FROM inbox_answers WHERE answered_at<? OR label NOT IN (?, ?)",
-            (now - TTL_SECONDS, LABEL, CLARITY_LABEL),
-        )
+        # Separate deletes let SQLite seek inbox_answers_answered for the hot TTL prune; stale-label rows only come
+        # from older releases, so sweeping them once per process start avoids an unindexed scan on every prune.
+        c.execute("DELETE FROM inbox_answers WHERE answered_at<?", (now - TTL_SECONDS,))
+        if first:
+            c.execute("DELETE FROM inbox_answers WHERE label NOT IN (?, ?)", (LABEL, CLARITY_LABEL))
 
 
 def forget_rules(c: Any, person: str, rules: str) -> None:

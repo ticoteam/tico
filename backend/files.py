@@ -3124,6 +3124,29 @@ class Files:
                 found.add(r["id"])
         return found
 
+    @staticmethod
+    def _view_ahead(c, rows):
+        """Batch-load current version and latest activity rows for `rows` so `view` avoids per-file queries."""
+        ids = list(dict.fromkeys(r["id"] for r in rows))
+        if not ids:
+            return {}, {}
+        versions, last = {}, {}
+        for part in H.chunks(ids):
+            marks = ",".join("?" * len(part))
+            for v in c.execute(
+                "SELECT v.* FROM bot_file_versions v JOIN bot_files f ON f.id=v.file_id "
+                f"AND v.version=f.current_version WHERE f.id IN ({marks})",
+                part,
+            ):
+                versions[v["file_id"]] = v
+            for a in c.execute(
+                "SELECT file_id,actor,action,created_at FROM bot_file_activity WHERE id IN (SELECT MAX(id) "
+                f"FROM bot_file_activity WHERE file_id IN ({marks}) GROUP BY file_id)",
+                part,
+            ):
+                last[a["file_id"]] = a
+        return versions, last
+
     def made_recently(self, who, bot, limit):
         """The agent page's Made recently: the bot's newest `limit` stored pictures and videos on tasks the caller may
         read (MEDIA_SQL), through the same checks as its whole list. It reads newest first in chunks and stops as soon
@@ -3136,24 +3159,7 @@ class Files:
             caches, out = {"task": {}, "repo": {}}, []
             rows = visible_rows(c, self.auth, who, MEDIA_SQL + " LIMIT ?", (bot, MEDIA_SCAN))
             while len(out) < limit and (batch := list(islice(rows, limit - len(out)))):
-                ids = [r["id"] for r in batch]
-                marks = ",".join("?" * len(ids))
-                versions = {
-                    v["file_id"]: v
-                    for v in c.execute(
-                        "SELECT v.* FROM bot_file_versions v JOIN bot_files f ON f.id=v.file_id "
-                        f"AND v.version=f.current_version WHERE f.id IN ({marks})",
-                        ids,
-                    )
-                }
-                last = {
-                    a["file_id"]: a
-                    for a in c.execute(
-                        "SELECT file_id,actor,action,created_at FROM bot_file_activity WHERE id IN (SELECT MAX(id) "
-                        f"FROM bot_file_activity WHERE file_id IN ({marks}) GROUP BY file_id)",
-                        ids,
-                    )
-                }
+                versions, last = self._view_ahead(c, batch)
                 for row in batch:
                     item = self.view(c, who, row, caches, False, (versions.get(row["id"]), last.get(row["id"])))
                     if item["task_id"]:  # its task, which the caller may read, is a click away
@@ -3172,7 +3178,7 @@ class Files:
         (file_library.KINDS); `q` keeps the files whose name, text (Library search, file_library) or path in the bot's
         checkout holds every word. Each narrows the same list, so the order, the cursor and the total stay its own."""
         kind_sql, kind_args = file_library.kind_filter(kind)
-        with self.store.read() as c:
+        with self.store.read_transaction() as c:
             bot = (H.resolve_bot(c, bot) or {}).get("id", bot)
             self.bot_row(c, who, bot)
             cache, caches = {}, {"task": {}, "repo": {}}
@@ -3207,9 +3213,10 @@ class Files:
                 if more and page
                 else None
             )
+            versions, last = self._view_ahead(c, page)
             return {
                 "bot_id": bot,
-                "files": [self.view(c, who, r, caches) for r in page],
+                "files": [self.view(c, who, r, caches, ahead=(versions.get(r["id"]), last.get(r["id"]))) for r in page],
                 "total": len(rows),
                 "next_cursor": nxt,
                 "has_more": more,
@@ -3228,14 +3235,15 @@ class Files:
             name = path.rsplit("/", 1)[-1]
             if name and len(path) <= 300:
                 wanted[text] = (path, name)
-        with self.store.read() as c:
+        with self.store.read_transaction() as c:
             bot = (H.resolve_bot(c, bot) or {}).get("id", bot)
             self.bot_row(c, who, bot)
             out = {}
             if not wanted:
                 return {"bot": bot, "files": out}
             rows = c.execute(
-                "SELECT f.*,v.repo_path AS repo_path,v.name AS version_name FROM bot_files f "
+                "SELECT f.*,v.repo_path AS repo_path,v.name AS version_name,p.file_id IS NOT NULL AS is_page "
+                "FROM bot_files f LEFT JOIN pages p ON p.file_id=f.id "
                 "JOIN bot_file_versions v ON v.file_id=f.id AND v.version=f.current_version "
                 "WHERE f.bot_id=? AND f.archived=0 AND f.locator='tico_blob' "
                 "AND v.name IN (SELECT value FROM json_each(?))",
@@ -3244,6 +3252,7 @@ class Files:
             prime_visible(c, rows)
             cache, caches = {}, {"task": {}, "repo": {}}
             rows = [r for r in rows if self.visible(c, who, r, cache)]
+            matched = []
             for text, (path, name) in wanted.items():
                 named = [r for r in rows if r["version_name"] == name]
                 if "/" in path:
@@ -3255,7 +3264,10 @@ class Files:
                         and (r["repo_path"].endswith("/" + path) or path.endswith("/" + r["repo_path"]))
                     ]
                 if len(named) == 1:
-                    out[text] = self.view(c, who, named[0], caches)
+                    matched.append((text, named[0]))
+            versions, last = self._view_ahead(c, [row for _, row in matched])
+            for text, row in matched:
+                out[text] = self.view(c, who, row, caches, ahead=(versions.get(row["id"]), last.get(row["id"])))
             return {"bot": bot, "files": out}
 
     def visible_file(self, c, who, fid):
@@ -3326,7 +3338,7 @@ class Files:
             return {"file": fid, "versions": out}
 
     def activity_log(self, who, fid):
-        with self.store.read() as c:
+        with self.store.read_transaction() as c:
             file_row = self.visible_file(c, who, fid)
             from . import pages as pages_mod
 

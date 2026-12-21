@@ -154,8 +154,11 @@ def retire(c: Any, message: str) -> None:
     words. The edit's own breaks are linked after this, by the edit's route."""
     if not message:
         return
-    c.execute("DELETE FROM org_rule_breaks WHERE message_id=? AND answer IS NULL AND retired=0", (message,))
-    c.execute("UPDATE org_rule_breaks SET retired=1 WHERE message_id=? AND retired=0", (message,))
+    c.execute(
+        "DELETE FROM org_rule_breaks WHERE message_id=? AND message_id<>'' AND answer IS NULL AND retired=0",
+        (message,),
+    )
+    c.execute("UPDATE org_rule_breaks SET retired=1 WHERE message_id=? AND message_id<>'' AND retired=0", (message,))
 
 
 def readable(c: Any, auth: Any, who: Any, row: Row) -> bool:

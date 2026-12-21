@@ -458,17 +458,26 @@ def bump_bot_session_epoch(c, bot):
 def reset_bot_sessions(c, bot):
     """Keep durable history while fencing local provider sessions for one bot."""
     bump_bot_session_epoch(c, bot)
-    reset = 0
-    for conversation in c.execute("SELECT id,participants FROM conversations").fetchall():
-        if "bot:" + bot not in json.loads(conversation["participants"]):
-            continue
-        c.execute(
-            "INSERT INTO session_epochs VALUES(?,1,?) ON CONFLICT(conversation_id) DO UPDATE SET "
-            "epoch=epoch+1,updated_at=excluded.updated_at",
-            (conversation["id"], H.now()),
-        )
-        reset += 1
-    return reset
+    actor = "bot:" + bot
+    escaped = actor.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    ids = [
+        row["id"]
+        for row in c.execute(
+            "SELECT id FROM conversations WHERE participants LIKE ? ESCAPE '\\' "
+            "AND EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(participants) THEN participants END) "
+            "WHERE value=?)",
+            (f'%"{escaped}"%', actor),
+        ).fetchall()
+    ]
+    if not ids:
+        return 0
+    now = H.now()
+    c.executemany(
+        "INSERT INTO session_epochs VALUES(?,1,?) ON CONFLICT(conversation_id) DO UPDATE SET "
+        "epoch=epoch+1,updated_at=excluded.updated_at",
+        [(cid, now) for cid in ids],
+    )
+    return len(ids)
 
 
 # The room messages a claim hands its turn (the runner forwards only what arrived since the session last answered).

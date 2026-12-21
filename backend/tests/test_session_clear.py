@@ -82,3 +82,27 @@ def test_a_runner_with_threads_keys_each_chat_on_its_own_thread_not_the_bots_sha
     assert "session" not in turn["config"], "native threads: the server sends no session override"
     assert turn["conversation"]["root_id"], "the chat's own thread root keys its session"
     finish(api, machine, turn)
+
+
+def test_reset_bot_sessions_fences_only_the_target_bots_conversations(api):
+    """reset_bot_sessions bumps session epochs for conversations holding the target bot and leaves other bots alone."""
+    import json
+    from backend import execution
+    from backend.store import H
+
+    with api.app.state.store.transaction() as c:
+        H.sync_registry(c, {"ops_2": {"name": "ops_2", "runtime": "fake", "status": "active"}}, {"people": []})
+        now = H.now()
+        ops_cid, ops2_cid = H.new_id(), H.new_id()
+        c.execute(
+            "INSERT INTO conversations(id, kind, participants, created_at, updated_at) VALUES(?, 'chat', ?, ?, ?)",
+            (ops_cid, json.dumps(["human:ana", "bot:ops"]), now, now),
+        )
+        c.execute(
+            "INSERT INTO conversations(id, kind, participants, created_at, updated_at) VALUES(?, 'chat', ?, ?, ?)",
+            (ops2_cid, json.dumps(["human:ana", "bot:ops_2"]), now, now),
+        )
+        assert execution.reset_bot_sessions(c, "ops_2") == 1
+        assert c.execute("SELECT epoch FROM session_epochs WHERE conversation_id=?", (ops2_cid,)).fetchone()[0] == 1
+        assert c.execute("SELECT epoch FROM session_epochs WHERE conversation_id=?", (ops_cid,)).fetchone() is None
+        assert execution.reset_bot_sessions(c, "finance") == 0

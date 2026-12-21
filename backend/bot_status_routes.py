@@ -192,7 +192,7 @@ def messages(request: Request, deps: Injected, unread: bool = True):
         raise Problem("unread_only", "Only unread messages are listed: pass unread=1", 422)
     who = request.state.identity
     auth.domain(who)
-    with store.read() as c:
+    with store.read_transaction() as c:
         privacy.snapshot(c)
         rooms = {}
 

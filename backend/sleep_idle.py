@@ -295,7 +295,10 @@ def busy(c, at):
     if c.execute("SELECT 1 FROM jobs WHERE state='queued' LIMIT 1").fetchone():
         return "run_queued"
     if (
-        c.execute("SELECT 1 FROM jobs WHERE state IN ('leased','running') LIMIT 1").fetchone()
+        c.execute(
+            "SELECT 1 FROM jobs WHERE state IN ('leased','running') AND state IN ('queued','leased','running','input') "
+            "ORDER BY created_at LIMIT 1"
+        ).fetchone()
         or c.execute("SELECT 1 FROM attempts WHERE state IN ('leased','running') LIMIT 1").fetchone()
     ):
         return "run_in_progress"

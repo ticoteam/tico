@@ -1686,3 +1686,16 @@ def test_private_connected_channel_defaults_to_two_way_members_thread_and_blocks
     world.bridge.check_links()
     assert link_row(world, link_id)["state"] == "suspended"
     assert "outside the workspace" in link_row(world, link_id)["reason"]
+
+
+def test_outside_due_returns_pending_slack_deliveries(world):
+    """threads.outside_due returns pending Slack deliveries using the partial outside-deliveries index."""
+    with world.hub.transaction() as c:
+        entry = SC.add(c, world.hub.settings, OWNER, "#marketing")
+    link_id = entry["link"]["id"]
+    assert gate(world, link_id) == "active"
+    thread = link_row(world, link_id)["thread_id"]
+    with world.hub.transaction() as c:
+        posted = TH.post(c, OWNER, thread, "Queued for Slack", kind="say", refs={}, via="assistant")
+        due = TH.outside_due(c, "slack")
+    assert [d["message_id"] for d in due] == [posted["id"]]

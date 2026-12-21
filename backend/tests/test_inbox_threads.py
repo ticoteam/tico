@@ -1157,3 +1157,21 @@ def test_a_slack_at_the_person_answered_in_its_own_slack_thread_is_hidden_and_ch
     say(api, other, "Approved.", actor="human:ana")
     assert ch not in lane(api)[0]
     assert hidden_threads(api)[ch]["item_version"] == str(again["seq"])
+
+
+def test_unread_dm_surfaces_older_readable_message_behind_hidden_newest_message(api):
+    """When a DM's newest unread message is restricted to a private task the viewer cannot read, _unread_dms falls back
+    through older unread messages in batches and still surfaces the DM if an earlier unread message is readable."""
+    private_task = post(
+        api,
+        "tasks",
+        {"owner": "ops", "title": "Private audit", "body": "Ben only", "private": True},
+        token="ben-test",
+    )
+    dm = post(api, "threads/dm", {"members": ["human:ben"]}, token="cara-test")["id"]
+    say(api, dm, "Plain unread note for Cara", actor="human:ben")
+    with api.app.state.store.transaction() as c:
+        threads.post(c, "human:ben", dm, "Private task update", refs={"task": private_task["id"]})
+    with api.app.state.store.read_transaction() as c:
+        v = threads.viewer(api.app.state.auth, api.app.state.auth.identity_for_actor(c, "human:cara"))
+        assert dm in IT._unread_dms(c, v)
