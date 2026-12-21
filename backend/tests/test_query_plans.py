@@ -1289,7 +1289,6 @@ class TestHotAndSweepIndexes:
 
 ORIGIN_FLEET_STATS = [
     *HOT_SWEEP_STATS,
-    ("messages", "messages_refs_rule", "5000 50 1"),
     ("attempts", None, "600000"),
     ("attempts", "attempts_created", "600000 1"),
     ("attempts", "attempts_live_lease", "40 1 1"),
@@ -1313,24 +1312,23 @@ class TestOriginAndFleetSeeks:
             conn.row_factory = sqlite3.Row
             yield conn
 
-    @pytest.mark.parametrize("kind", ["automation", "rule"])
-    def test_why_here_seeks_the_causes_messages(self, c, kind):
+    def test_why_here_seeks_the_automations_messages(self, c):
         from backend import why_here
 
         for i, (cause, task) in enumerate([("c1", "t1"), ("c1", "t2"), ("c2", "t3"), ("c1", None)]):
-            refs = json.dumps({kind: cause, "task": task} if task else {kind: cause})
+            refs = json.dumps({"automation": cause, "task": task} if task else {"automation": cause})
             c.execute(
                 "INSERT INTO messages(id,conversation_id,sender_id,body,refs,created_at) VALUES(?,?,?,?,?,?)",
                 (f"m{i}", "conv", "bot:ops", "made", refs, H.now()),
             )
         found = {}
         ran = retention_plans(
-            c, lambda: found.update(made=why_here.siblings_and_stops(c, {}, {"type": kind, "id": "c1"}))
+            c, lambda: found.update(made=why_here.siblings_and_stops(c, {}, {"type": "automation", "id": "c1"}))
         )
         siblings = found["made"][0]
         assert siblings["made"] == 2  # t1 and t2: c2's and the one naming no task are not counted
         [plan] = [plan for sql, plan in ran.items() if "FROM messages" in sql]
-        assert f"INDEX messages_refs_{kind}" in plan and "SCAN" not in plan, plan
+        assert "INDEX messages_refs_automation" in plan and "SCAN" not in plan, plan
 
     def test_the_fleets_live_attempts_seek_the_live_ones(self, c):
         from backend import views
