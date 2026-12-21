@@ -5,7 +5,7 @@
 #   curl -fsSL https://github.com/ticoteam/tico/releases/download/vX.Y.Z/install.sh -o install.sh && sh install.sh
 #   sh install.sh --local [--owner-email you@example.com] [--team-name Acme]   # quick start: no domain, no sign-in setup
 #   sh install.sh --local --no-runner   # the server alone; add its computers later
-#   sh install.sh --local --offline     # Tico Support and the anonymous install count off
+#   sh install.sh --local --offline     # Tico Support, the anonymous install count and the update check off
 #   sh install.sh [--version vX.Y.Z] [--dir /opt/tico] [--yes] [--tunnel] [--docker-only] [-- wizard flags]
 #   sh install.sh --runner --url https://tico.example.com --code <code> --label "Build box" [--version vX.Y.Z]
 #   sh install.sh --runner --name mail --url http://server:8765 --code <code> --server-network tico_default
@@ -121,8 +121,8 @@ Usage: install.sh [options] [-- tico-setup flags]
   --no-runner        with --local or --recommended: the server alone, without the computer that runs the bots
   --support on|off   with --local or --recommended: Tico Support, where the ? chat sends tickets to Tico, tied to
                      this install (default on). off writes TICO_SUPPORT=off, which removes it (PRIVACY.md, Support tickets)
-  --offline          with --local or --recommended: Tico Support off and the anonymous install count off
-                     (TICO_SUPPORT=off and TICO_TELEMETRY=off); the check for new releases then asks GitHub
+  --offline          with --local or --recommended: Tico Support, the anonymous install count and the check for new
+                     releases off (TICO_SUPPORT=off, TICO_TELEMETRY=off and TICO_UPDATE_CHECK=off)
   --owner-email E    with --local: the owner's email (asked when omitted)
   --owner-name NAME  with --local: prefill your name in Finish setup
   --team-name NAME   with --local: prefill the team name (default: My Team); --company is an alias
@@ -239,19 +239,26 @@ esac
 if [ -n "$OFFLINE" ]; then
   [ -n "$LOCAL" ] || die 2 "--offline goes with --local or --recommended."
   [ "$SUPPORT" != on ] || die 2 "--offline turns Tico Support off, so it cannot be combined with --support on."
-  [ -z "$RECOMMENDED" ] || [ -z "${TICO_GATEWAY_INVITE:-}" ] || die 2 "--offline cannot be combined with a TICO_GATEWAY_INVITE: the Gateway connects to Tico."
+  [ -z "${TICO_GATEWAY_INVITE:-}" ] || die 2 "--offline cannot be combined with a TICO_GATEWAY_INVITE: the Gateway connects to Tico."
   SUPPORT=off
   # Compose reads the environment before .env, so a value already exported here must not win over the one saved.
-  TICO_TELEMETRY=off; export TICO_TELEMETRY
+  TICO_TELEMETRY=off; TICO_UPDATE_CHECK=off; export TICO_TELEMETRY TICO_UPDATE_CHECK
 fi
+# Only --recommended takes the invite, so on a plain quick start Compose must not hand an exported one to the server.
+# The team install keeps it: the wizard reads it for a server Tico hosts (setup/hosted.py).
+[ -z "$LOCAL" ] || [ -n "$RECOMMENDED" ] || unset TICO_GATEWAY_INVITE
 # Given on the command line, the switch is also saved on an existing install; the default is for new ones, and a
 # TICO_SUPPORT=off in the environment outranks it.
 SUPPORT_GIVEN=$SUPPORT
 if [ -z "$SUPPORT" ] && [ -n "$LOCAL" ]; then
   case ${TICO_SUPPORT:-} in off|0|false|no|disabled) SUPPORT=off ;; *) SUPPORT=on ;; esac
 fi
-# Support off also keeps this script and the wizard from offering to send an install error.
-[ "$SUPPORT" != off ] || { TICO_SUPPORT=off; export TICO_SUPPORT; }
+# Support off also keeps this script and the wizard from offering to send an install error. On is exported when it was
+# asked for or is a new install's default, so an exported value does not win over the one saved; a rerun without the
+# switch exports nothing, so the default does not win over a saved off.
+if [ "$SUPPORT" = off ] || [ -n "$SUPPORT_GIVEN" ] || { [ -n "$SUPPORT" ] && [ ! -f "$DIR/.env" ]; }; then
+  TICO_SUPPORT=$SUPPORT; export TICO_SUPPORT
+fi
 # The Gateway invite is the operator's, so it is read from the environment and never shown: not here, not in an error.
 GATEWAY_INVITE=
 if [ -n "$RECOMMENDED" ]; then
@@ -639,7 +646,7 @@ run_local() {
       [ -z "$RUNNER_URL" ] || printf 'TICO_PUBLIC_URL=%s\n' "$RUNNER_URL"
       printf 'COMPOSE_PROFILES=updater\nTICO_UPDATER_URL=http://updater:8080\nTICO_TAG=%s\n' "$VERSION"
       printf 'TICO_SUPPORT=%s\n' "$SUPPORT"
-      [ -z "$OFFLINE" ] || printf 'TICO_TELEMETRY=off\n'
+      [ -z "$OFFLINE" ] || printf 'TICO_TELEMETRY=off\nTICO_UPDATE_CHECK=off\n'
       if [ -n "$RECOMMENDED" ]; then
         # The recommended choices, read by the server on its first start (models preset, Gateway enrollment).
         printf 'TICO_INSTALL_PRESET=recommended\n'
@@ -658,7 +665,7 @@ run_local() {
   if [ -n "$token" ]; then say "Keep this reusable owner sign-in link private. Sign in as $OWNER_EMAIL: ${RUNNER_URL:-http://127.0.0.1:${PORT:-8765}}/api/v2/local-signin?token=$token"
   else say "Sign in as $OWNER_EMAIL with the token from: cd \"$DIR\" && $DC_HINT exec server cat /data/local-owner.token"; fi
   say "Recover the sign-in token: cd \"$DIR\" && $DC_HINT exec server cat /data/local-owner.token"
-  say "Tico Support is $SUPPORT.${OFFLINE:+ The anonymous install count is off.}"
+  say "Tico Support is $SUPPORT.${OFFLINE:+ The anonymous install count and the update check are off.}"
   [ -z "$GATEWAY_INVITE" ] || say "Tico Gateway: it connects on the first start, from the invite this install was given."
   # The preset runs bots on Claude and ChatGPT plans only.
   if [ -n "$RECOMMENDED" ]; then plans="Claude or ChatGPT"; else plans="Claude, ChatGPT or Gemini, or paste an API key"; fi
@@ -886,17 +893,17 @@ if [ -f "$DIR/.env" ]; then
   # --port, --support and --offline given again are saved; every other line of .env stays as it is.
   if [ -n "$PORT$SUPPORT_GIVEN" ]; then
     drop=; [ -z "$PORT" ] || drop=PORT; [ -z "$SUPPORT_GIVEN" ] || drop=${drop:+$drop|}SUPPORT
-    [ -z "$OFFLINE" ] || drop="$drop|TELEMETRY"
+    [ -z "$OFFLINE" ] || drop="$drop|TELEMETRY|UPDATE_CHECK"
     env_tmp=$(mktemp)
     ( umask 077
       { as_root cat "$DIR/.env" | sed -E "/^TICO_($drop)=/d"
         [ -z "$PORT" ] || printf 'TICO_PORT=%s\n' "$PORT"
         [ -z "$SUPPORT_GIVEN" ] || printf 'TICO_SUPPORT=%s\n' "$SUPPORT_GIVEN"
-        [ -z "$OFFLINE" ] || printf 'TICO_TELEMETRY=off\n'; } > "$env_tmp" )
+        [ -z "$OFFLINE" ] || printf 'TICO_TELEMETRY=off\nTICO_UPDATE_CHECK=off\n'; } > "$env_tmp" )
     as_root install -m 0600 "$env_tmp" "$DIR/.env"
     rm -f "$env_tmp"
     [ -z "$SUPPORT_GIVEN" ] || say "Tico Support is now $SUPPORT_GIVEN (saved in $DIR/.env)."
-    [ -z "$OFFLINE" ] || say "The anonymous install count is now off (saved in $DIR/.env)."
+    [ -z "$OFFLINE" ] || say "The anonymous install count and the update check are now off (saved in $DIR/.env)."
   fi
   start_stack
   say ""

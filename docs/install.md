@@ -50,8 +50,10 @@ Open the link in your browser: Tico's setup chat opens.
 - `--no-runner` installs the server alone. Bots run once you add a computer in **Settings > Computers > Add computer**.
 - Tico Support is on: the **?** chat reaches Tico's free setup and configuration help, and sends only what you submit
   ([PRIVACY.md](../PRIVACY.md)). `--support off` turns it off (`TICO_SUPPORT=off`).
-- `--offline` turns off Tico Support and the anonymous install count (`TICO_SUPPORT=off`, `TICO_TELEMETRY=off`). The
-  check for new releases then asks GitHub instead of Tico; `TICO_UPDATE_CHECK=off` in `.env` turns that off too.
+- `--offline` turns off Tico Support, the anonymous install count and the check for new releases (`TICO_SUPPORT=off`,
+  `TICO_TELEMETRY=off`, `TICO_UPDATE_CHECK=off`). The app then never says a release is out, security fixes included:
+  update by running a newer release's installer. To turn one back on, remove its line from `.env` and
+  run `docker compose up -d` in the install directory.
 - On an installed Tico, `sh install.sh --local --support off` (or `on`, or `--offline`) saves the switch and restarts;
   every other setting stays as it is. Running it again never adds a computer.
 - If the computer cannot start, Tico keeps running and the installer says how to add it from **Settings > Computers >

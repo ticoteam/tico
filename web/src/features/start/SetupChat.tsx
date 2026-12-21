@@ -219,15 +219,18 @@ function asMessages(lines: Line[]): ChatMessage[] {
 /* ---------------------------------------------------------------- the cards */
 
 /** Whether a sign-in has nothing to run on: no computer is online, and this is not a Tico Cloud company, whose machine
-    a Connect starts. Looks again until one is (nothing live says a computer came online). */
+    a Connect starts. Looks again until one is (nothing live says a computer came online). While either answer is
+    unknown the sign-ins stay open, as a refused one says why. */
 function useNoComputer(): boolean {
-  const { data: online } = useQuery({
+  const cloud = useQuery({ ...cloudMachinesQuery, retry: false });
+  const selfHosted = cloud.isSuccess && !cloud.data.offered;
+  const online = useQuery({
     ...computersQuery,
     select: (all) => all.some((c) => c.online),
-    refetchInterval: ({ state }) => (state.data?.some((c) => c.online) ? false : COMPUTER_POLL_MS),
+    refetchInterval: ({ state }) =>
+      selfHosted && state.status === 'success' && !state.data?.some((c) => c.online) ? COMPUTER_POLL_MS : false,
   });
-  const cloud = useQuery({ ...cloudMachinesQuery, enabled: online === false });
-  return online === false && !cloud.isPending && !cloud.data?.offered;
+  return selfHosted && online.isSuccess && !online.data;
 }
 
 /** Claude, ChatGPT or Gemini, signed in on a computer (ConnectPlan: retry, or paste its token, when that fails); another

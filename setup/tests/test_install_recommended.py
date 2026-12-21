@@ -64,6 +64,16 @@ def run(box, *args, **env):
     return install(box, *args, **box["env"], **env)
 
 
+OFFLINE = {"TICO_SUPPORT": "off", "TICO_TELEMETRY": "off", "TICO_UPDATE_CHECK": "off"}
+
+
+def show_exported(box, *names):
+    """Each docker line in the log ends with what these variables were in its environment, which Compose reads before
+    .env."""
+    values = " ".join(f"${{{name}-unset}}" for name in names)
+    (box["stubs"] / "docker").write_text(DOCKER.replace('"docker $*"', f'"docker $* [{values}]"'))
+
+
 def env_of(path):
     return dict(line.split("=", 1) for line in path.read_text().splitlines() if line and not line.startswith("#"))
 
@@ -209,12 +219,15 @@ def test_an_invite_is_checked_whole_so_another_line_never_reaches_the_env_file(s
 
 
 def test_local_has_support_on_and_takes_no_preset_and_no_invite(server):
-    r = run(server, "--local", "--owner-email", "ana@example.com", TICO_GATEWAY_INVITE=INVITE)
+    show_exported(server, "TICO_SUPPORT", "TICO_GATEWAY_INVITE")
+    r = run(server, "--local", "--owner-email", "ana@example.com", TICO_GATEWAY_INVITE=INVITE, TICO_SUPPORT="")
     assert r.returncode == 0, r.stdout + r.stderr
     env = env_of(server["dir"] / ".env")
     assert env["TICO_SUPPORT"] == "on" and "Tico Support is on" in r.stdout
+    assert "docker compose up -d [on unset]" in server["log"].read_text()
     assert not {
         "TICO_TELEMETRY",
+        "TICO_UPDATE_CHECK",
         "TICO_INSTALL_PRESET",
         "TICO_MODELS_PRESET",
         "TICO_GATEWAY_INVITE",
@@ -241,29 +254,46 @@ def test_no_runner_installs_the_server_alone_and_says_how_to_add_a_computer(serv
 
 
 @pytest.mark.parametrize("mode", ["--local", "--recommended"])
-def test_offline_turns_support_and_the_install_count_off_and_keeps_the_computer(server, mode):
-    # Compose reads the environment before .env, so what the caller exported must not reach it either.
-    (server["stubs"] / "docker").write_text(
-        DOCKER.replace("echo \"docker $*\"", 'echo "docker $* [$TICO_SUPPORT $TICO_TELEMETRY]"')
-    )
-    r = run(server, mode, "--offline", "--owner-email", "ana@example.com", TICO_SUPPORT="on", TICO_TELEMETRY="on")
+def test_offline_turns_support_the_install_count_and_the_update_check_off_and_keeps_the_computer(server, mode):
+    show_exported(server, *OFFLINE)
+    r = run(server, mode, "--offline", "--owner-email", "ana@example.com", **dict.fromkeys(OFFLINE, "on"))
     assert r.returncode == 0, r.stdout + r.stderr
-    env = env_of(server["dir"] / ".env")
-    assert (env["TICO_SUPPORT"], env["TICO_TELEMETRY"]) == ("off", "off")
-    assert "docker compose up -d [off off]" in server["log"].read_text()
+    assert OFFLINE.items() <= env_of(server["dir"] / ".env").items()
+    assert "docker compose up -d [off off off]" in server["log"].read_text()
     assert "Tico counts installs" not in r.stdout
     assert env_of(server["computer"] / ".env")["TICO_URL"] == "http://server:8765"
 
 
 def test_offline_given_again_on_an_installed_tico_is_saved_and_nothing_else_changes(server):
+    show_exported(server, *OFFLINE)
     r = run(server, "--local", "--owner-email", "ana@example.com")
     assert r.returncode == 0, r.stdout + r.stderr
     before = env_of(server["dir"] / ".env")
     for _ in range(2):
-        r = run(server, "--local", "--offline")
+        server["log"].write_text("")
+        r = run(server, "--local", "--offline", **dict.fromkeys(OFFLINE, "on"))
         assert r.returncode == 0, r.stdout + r.stderr
-        assert env_of(server["dir"] / ".env") == {**before, "TICO_SUPPORT": "off", "TICO_TELEMETRY": "off"}
-    assert (server["dir"] / ".env").read_text().count("TICO_TELEMETRY=") == 1
+        assert env_of(server["dir"] / ".env") == {**before, **OFFLINE}
+        assert "docker compose up -d [off off off]" in server["log"].read_text()
+    saved = (server["dir"] / ".env").read_text()
+    assert [saved.count(name + "=") for name in OFFLINE] == [1, 1, 1]
+
+
+def test_support_given_wins_over_an_exported_value_and_the_default_never_over_a_saved_off(server):
+    show_exported(server, "TICO_SUPPORT")
+
+    def started_with(*args, **env):
+        server["log"].write_text("")
+        r = run(server, "--local", *args, **env)
+        assert r.returncode == 0, r.stdout + r.stderr
+        return re.search(r"docker compose up -d \[(.*)\]", server["log"].read_text()).group(1)
+
+    assert started_with("--support", "on", "--owner-email", "ana@example.com", TICO_SUPPORT="off") == "on"
+    assert started_with("--support", "off", TICO_SUPPORT="on") == "off"
+    assert started_with("--support", "on", TICO_SUPPORT="off") == "on"
+    assert started_with("--support", "off") == "off"
+    # Nothing given or exported: Compose reads the saved off, so nothing may be exported over it.
+    assert started_with() == "unset" and env_of(server["dir"] / ".env")["TICO_SUPPORT"] == "off"
 
 
 def test_support_given_again_on_an_installed_tico_is_saved_and_nothing_else_changes(server):
@@ -301,8 +331,9 @@ def test_quick_start_flags_refuse_what_does_not_go_together(server, args, wanted
     assert r.returncode == 2 and wanted in r.stderr, r.stderr
 
 
-def test_offline_refuses_a_gateway_invite_which_would_connect_to_tico(server):
-    r = run(server, "--recommended", "--offline", "--owner-email", "ana@example.com", TICO_GATEWAY_INVITE=INVITE)
+@pytest.mark.parametrize("mode", ["--local", "--recommended"])
+def test_offline_refuses_a_gateway_invite_which_would_connect_to_tico(server, mode):
+    r = run(server, mode, "--offline", "--owner-email", "ana@example.com", TICO_GATEWAY_INVITE=INVITE)
     assert r.returncode == 2 and "--offline cannot be combined" in r.stderr and INVITE not in r.stdout + r.stderr
     assert not (server["dir"] / ".env").exists()
 

@@ -19,7 +19,9 @@ on:
       - setup/**
       - backend/onboarding.py
       - backend/judge.py
+      - backend/tests/test_self_host.py
       - web/src/features/start/**
+      - web/src/features/library/SetupConnect.tsx
       - .github/workflows/self-host-ci.yml
 
 permissions:
@@ -81,8 +83,6 @@ jobs:
           TICO_SUPPORT: 'off'
         run: '"$RUNNER_TEMP/venv/bin/python" -m pytest -q backend/tests/test_onboarding.py backend/tests/test_judge.py backend/tests/test_self_host.py'
       - name: Support on, against a mock Tico HQ
-        env:
-          TICO_SUPPORT: 'on'
         run: '"$RUNNER_TEMP/venv/bin/python" -m pytest -q backend/tests/test_support.py'
 
   web:

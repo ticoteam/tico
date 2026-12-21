@@ -1,6 +1,6 @@
 import { QueryClientProvider } from '@tanstack/react-query';
 import { createMemoryHistory, createRootRoute, createRoute, createRouter, RouterProvider } from '@tanstack/react-router';
-import { fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ActionsRoot } from '@/actions';
 import { configQuery, queryClient } from '@/data';
@@ -204,6 +204,30 @@ describe('Setup in Tico’s chat, for a company started here', () => {
     fireEvent.click(within(row).getByRole('button', { name: 'Connect' }));
     expect(await screen.findByText('Starting your computer')).toBeTruthy();
     expect(screen.queryByRole('link', { name: 'Add a computer' })).toBeNull();
+  });
+
+  it.each([
+    ['waits for a computer on a self-hosted install', true, { body: { offered: false, shared: null, cluster: null } }, { body: { computers: [] } }],
+    ['waits for none on Tico Cloud', false, { body: { offered: true, shared: null, cluster: null } }, { body: { computers: [] } }],
+    ['waits for none when Tico Cloud cannot be read', false, refusal(500, 'internal', 'Try again'), { body: { computers: [] } }],
+    ['waits for none when the computers cannot be read', false, { body: { offered: false, shared: null, cluster: null } }, refusal(500, 'internal', 'Try again')],
+  ])('%s, and closes the sign-ins only while it waits', async (_, waits, cloud, computers) => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      serve(FRESH, NONE);
+      answers['GET /api/v2/cloud-machines'] = cloud;
+      answers['GET /api/v2/operations'] = computers;
+      show();
+      const card = (await screen.findByText('Gemini')).closest('.setup-card') as HTMLElement;
+      await waitFor(() => expect(sent('GET', '/api/v2/operations')).toHaveLength(1));
+      await act(() => vi.advanceTimersByTimeAsync(10_000));
+      expect(sent('GET', '/api/v2/cloud-machines')).toHaveLength(1);
+      expect(sent('GET', '/api/v2/operations').length > 1).toBe(waits);
+      expect(within(card).getAllByRole<HTMLButtonElement>('button', { name: 'Connect' }).map((b) => b.disabled)).toEqual([waits, waits, waits]);
+      expect(!!within(card).queryByRole('link', { name: 'Add a computer' })).toBe(waits);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('with no Google OAuth app, Skip leads and setting the app up is the quieter choice', async () => {
