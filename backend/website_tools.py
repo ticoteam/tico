@@ -594,7 +594,7 @@ def spend(account_id: str, now: float | None = None) -> float:
             if not times:
                 del _spent[account_id]
                 times = None
-        if times is not None and len(times) >= SECRET_RATE:
+        if (len(times) if times is not None else 0) >= SECRET_RATE:
             raise Problem(
                 "slow_down",
                 f"This account reached its limit of {SECRET_RATE} secret reads this hour; wait an hour and try again.",
