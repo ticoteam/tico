@@ -344,6 +344,41 @@ database access), so a few runs may be missing.
   writing nothing (small, under 0.5M each). PR-check wakes 2.3% of spend; no repeated fallbacks.
 - Guard, open-to-merge time of bot-authored PRs: median 1.2 h, p90 26.9 h vs 1.5 h and 46.9 h. Better.
 
+## Week 6 read: Dec 14–21 (Monday 00:00Z to Monday 00:00Z)
+
+Same source and scripts. A very quiet week: 17 bot-authored PRs merged (of 132), and the engineering bots ran about 20
+times a day from Dec 13 against about 140 before. Week 5 is re-read with the full collector data (112 bot PRs).
+
+| | Dec 7–14 | Dec 14–21 |
+|---|---|---|
+| All-bot tokens per bot-authored merged PR | 5.06M (112 PRs) | 7.34M (17 PRs), too few PRs to compare |
+| Engineering-bot tokens per bot-authored merged PR | 3.96M | 3.51M, too few PRs to compare |
+| Input-equivalent tokens per hour / per run | 3.4M / 329k | 0.74M / 217k |
+| Est. cost per hour | $6.4 | $1.2 |
+| Runs (with usage) | 1,773 (1,723) | 1,241 (576) |
+| Cost split: cache reads / writes / output / fresh | 59% / 19% / 12% / 10% | 45% / 31% / 16% / 9% |
+| Context per call, median / p90 | 73k / 168k | 64k / 80k |
+| Builder context median / p90 / max | 131k / 233k / 267k | 102k / 206k / 249k |
+| New sessions | 61% of runs | 85% |
+| Did nothing | 3.5% of runs, 1.5% of spend | 1.0%, 0.3% |
+| Fallback runs | 0 | 0 |
+| Runs over compact limit +10% | 0 | 0 |
+| Model mix | Opus 44%, ChatGPT 46%, Haiku 8.8% | Opus 36%, ChatGPT 33%, Haiku 31% |
+
+- **Release Owner has failed every run since Dec 19 17:00Z**: OpenAI refuses its ChatGPT plan as signed out
+  ("workspace routing discovery unauthorized (401)"). 1,180 failed runs by Dec 21 15:00Z, about 48 an hour across 11
+  release tasks, each ending before a model call, so no tokens are spent, but no release work is done. That is why only
+  576 of 1,241 runs have usage. Agent Ops asked the owner to sign the plan back in (task 8020, Dec 19).
+- **Mix, not cost:** Haiku is 31% of spend because Bug Triage (Haiku, 168 runs, as many as the week before) became the
+  costliest bot while the rest of the team went quiet. New sessions 85% and the low context p90 come from the same mix.
+- **Holding:** compaction (max 249k), warm resumes within the hour (median write 0k, n=64), reviews from the diff
+  (Reviewer context median 88k, 189k per run), did nothing 1.0%, no fallbacks, keep warm off (0 pings). "Tool list"
+  still reads bad on sample mix and improved again (p25 66.6k vs 72.3k).
+- **Costliest tasks** are small this week: bot daily updates that never start 4.2M/15 (Engineering Manager and
+  Reviewer 1), person-only assistant actions 4.0M/10, tap a picked picture 3.4M/6, dim task windows 3.1M/5. Apart from
+  the Release Owner failures, 3 tasks ran more than 8 times (41 the week before); no repeated fallbacks or PR-check wakes.
+- Guard, open-to-merge time of bot-authored PRs: median 0.7 h, p90 167 h (17 PRs, too few for the p90 to mean much).
+
 ## Weekly review (Performance Owner)
 
 Once a week:
