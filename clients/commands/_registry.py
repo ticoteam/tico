@@ -49,6 +49,7 @@ CLI_TOOL_ALIASES = {
     "tico_repo_tick": ("tico_repo_update",),
     "tico_repo_untick": ("tico_repo_update",),
     "tico_bot_repos": ("tico_bot_repos_get", "tico_bot_repos_set"),
+    "tico_bot_mail": ("tico_bot_mail", "tico_bot_mail_setup"),  # `tico bot mail --setup` reads the active setup
     "tico_general_manager_status": ("tico_general_manager",),
     "tico_general_manager_bot": ("tico_general_manager_set",),
     "tico_maintenance_status": ("tico_maintenance",),

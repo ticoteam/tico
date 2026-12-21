@@ -64,6 +64,7 @@ _mail_setup: Any = mail_setup
 _mail_actions: Any = mail_actions
 _mail_facts: Any = mail_facts
 _mail_settings: Any = mail_settings
+_mail_setup: Any = mail_setup
 _mailbox_access: Any = mailbox_access
 _mailboxes: Any = mailboxes
 _postal_mail: Any = postal_mail
@@ -212,6 +213,12 @@ class Mail:
 
     def message_bot_changed(self, c: Any, person: Any, old_bot: Any, old_address: str, bot: Any) -> None:
         _mailbox_access.message_bot_changed(c, person, old_bot, old_address, bot)
+
+    def bot_archived(self, c: Any, bot: str) -> None:
+        _mail_setup.end_for(c, _mail_setup.BOT_ARCHIVED, bot=bot)
+
+    def person_left(self, c: Any, person_id: str) -> None:
+        _mail_setup.end_for(c, _mail_setup.PERSON_LEFT, person_id=person_id)
 
     def person_mailboxes(self, c: Any, roster: Any = None) -> list[dict[str, Any]]:
         return list(_mailbox_access.person_mailboxes(c, roster))

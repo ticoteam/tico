@@ -13,6 +13,7 @@ Done when: the matching playbook has been read and its own Done when line is met
   the Tools Owner hands you its bot.yaml entry or you build the bot. A request only about a tool or a key is the Tools Owner's.
 - `share-a-credential.md`: give another bot a credential one bot has, when the Tools Owner hands it to you with a person's request.
 - `turn-on-sending.md`: let a message bot's mail go out, to the recipients the human names.
+- `set-up-mail-for-a-bot.md`: prepare one setup of a bot's mailbox access and sending values; the person confirms it.
 - `connect-a-hermes-profile.md`: connect a Hermes or OpenClaw profile with a pairing code, ask how often it syncs, and fix one
   that is not reporting in or was archived.
 - `copy-a-bot.md`: copy a bot. A copy is an ordinary bot the requester owns; nothing stays linked.

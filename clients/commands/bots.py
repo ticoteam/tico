@@ -202,6 +202,18 @@ def bot_mail(api, args):
 
 
 @tool(
+    "tico_bot_mail_setup",
+    "Read a bot's active owner-confirmed mail setup: the mailbox, its access and the sending policy values the setup "
+    "set, with its end date. Read only: a setup is prepared by Agent Ops and confirmed by a person's own click, never "
+    "changed here. The bot itself reads its own resulting settings.",
+    {"slug": _s("The bot"), "setup": {"type": "boolean", "description": "Read the active setup"}},
+    required=("slug",),
+)
+def bot_mail_setup(api, args):
+    return api.get(f"bots/{args['slug']}/mail-setups?state=active")
+
+
+@tool(
     "tico_bot_owners",
     "Add or remove people who own a bot, as the person who asked you (any owner may). The creator "
     "is the first; whoever it reports up to and the admins are owners without being listed.",
@@ -1253,8 +1265,14 @@ BOT = (
     ),
     Command(
         "bot mail",
-        "show or set whether a bot sends mail on its own (a person only)",
-        args=(Arg("outbound_send", "--send", action=argparse.BooleanOptionalAction),),
+        "show or set whether a bot sends mail on its own (a person only), or read its active mail setup",
+        tools=("tico_bot_mail_setup",),
+        args=(
+            Arg("outbound_send", "--send", action=argparse.BooleanOptionalAction),
+            Arg("setup", "--setup", action="store_true"),
+        ),
+        exclusive=(("setup", "outbound_send"),),
+        tool_for=lambda f: "tico_bot_mail_setup" if f.get("setup") else "tico_bot_mail",
         example="tico bot mail builder --no-send",
     ),
     Command(
