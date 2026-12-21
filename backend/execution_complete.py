@@ -1014,9 +1014,23 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
         requeue = False  # a yield or limit flag cannot turn unknown fallback effects into a safe retry
     if repeated_capacity:
         requeue = False
+    # A request the harness said fails the same way again (a Codex start its managed requirements refuse, an HTTP 413)
+    # that did nothing ends here: an uncertain job would be resumed by the recovery sweep and fail again. Its text is the
+    # reason it failed, not work, so only the rest of positive_effect counts.
+    terminal = (
+        body.outcome == "failed"
+        and not stopped
+        and not continuing
+        and E.run_failures.terminal(body)  # pyright: ignore[reportUnknownMemberType] - untyped run_failures.terminal
+        and {r[0] for r in c.execute("SELECT DISTINCT kind FROM attempt_events WHERE attempt_id=?", (aid,))}
+        <= E.SILENT_KINDS
+        and not E.positive_effect(c, aid, body.model_copy(update={"text": ""}))
+    )
     job_state = (
         "completed"
         if body.outcome == "completed"
+        else "failed"
+        if terminal and not (held_back or recovery or requeue)
         else "uncertain"
         if held_back or recovery
         else "queued"

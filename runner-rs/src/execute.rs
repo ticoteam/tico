@@ -923,6 +923,11 @@ impl Runner {
                     goals::task_goal_set(&self.state, th, &task_goal);
                     return Ok(t);
                 }
+                // Codex's managed requirements refuse every start the same way: asking again without the goal
+                // would only send the refused request twice.
+                Err(e) if hosts::failure::codex_requirement(&e.to_string()).is_some() => {
+                    return Err(e.into())
+                }
                 Err(e) => log(&format!(
                     "Tico runner: {bot}: task goal not set natively ({e}); the prompt carries it"
                 )),

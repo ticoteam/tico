@@ -4426,6 +4426,8 @@ for line in sys.stdin:
     i = msg["id"]
     if method == "initialize":
         say({"id": i, "result": {"userAgent": m["ua"]} if m.get("ua") else {}})
+    elif method == "thread/start" and m.get("thread") == "policy":
+        say({"id": i, "error": {"code": -32600, "message": "invalid value for `sandbox_mode`: `DangerFullAccess` is not in the allowed set [ReadOnly, WorkspaceWrite]"}})
     elif method == "thread/start":
         say({"id": i, "result": {"thread": {"id": "th-%d" % count("threads")}}})
     elif method == "thread/resume":
@@ -4441,6 +4443,9 @@ for line in sys.stdin:
     elif method == "turn/start":
         if m.get("turn") == "die":
             os._exit(1)
+        if m.get("turn") == "policy":
+            say({"id": i, "error": {"code": -32600, "message": "invalid thread settings override: invalid value for `approval_policy`: `Granular(GranularApprovalConfig { sandbox_approval: false, rules: false, skill_approval: false, request_permissions: false, mcp_elicitations: true })` is not in the allowed set [Never, OnRequest, UnlessTrusted]"}})
+            continue
         if m.get("refresh"):
             with open(os.path.join(os.environ["CODEX_HOME"], "auth.json"), "w") as f:
                 f.write(m["refresh"])
@@ -5119,6 +5124,133 @@ async fn a_replacement_session_that_never_comes_up_leaves_the_old_one_saved() {
     assert_eq!(
         session_of(&done),
         ("resumed".to_string(), Value::Null, Value::Null)
+    );
+}
+
+#[tokio::test]
+async fn a_codex_managed_requirement_refusing_the_start_fails_the_turn_once_with_its_reason() {
+    let rig = CodexRig::new().await;
+    let done = rig.turn(0, json!({"turn": "policy"}), json!({})).await;
+    // Failed, not interrupted: the server neither retries it for its silence nor holds it as uncertain.
+    assert_eq!(done["outcome"], "failed", "{done}");
+    let text = text_of(&done["text"]);
+    assert!(
+        text.contains("approval policy `Granular`") && text.contains("requirements.toml"),
+        "{text}"
+    );
+    assert!(done.get("retryable").is_none(), "{done}");
+    assert!(done.get("fallback").is_none(), "{done}");
+    assert_eq!(
+        rig.methods().iter().filter(|m| *m == "turn/start").count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn a_codex_managed_requirement_refusing_the_thread_fails_the_turn_with_its_reason() {
+    let rig = CodexRig::new().await;
+    let done = rig.turn(0, json!({"thread": "policy"}), json!({})).await;
+    assert_eq!(done["outcome"], "failed", "{done}");
+    let text = text_of(&done["text"]);
+    assert!(text.contains("sandbox mode `DangerFullAccess`"), "{text}");
+    assert!(done.get("retryable").is_none(), "{done}");
+    assert_eq!(rig.methods(), ["thread/start"]);
+}
+
+#[tokio::test]
+async fn a_codex_managed_requirement_refusing_a_task_goal_turn_is_not_sent_again_as_a_plain_turn() {
+    let rig = CodexRig::new().await;
+    let goal = json!({"id": "g-1", "status": "active", "objective": "Ship the release", "updated_at": "2026-12-21T00:00:00Z"});
+    let own = json!({"chat_goal": goal, "task": {"id": "t-watch", "title": "Watch the Acme release",
+                     "requester": "human:ana@acme.example", "goal": {"goal_id": "g-1"}}});
+    let done = rig
+        .turn(0, json!({"turn": "policy"}), json!({"attempt": own}))
+        .await;
+    assert_eq!(done["outcome"], "failed", "{done}");
+    let methods: Vec<String> = rig.calls().iter().map(|c| text_of(&c["method"])).collect();
+    assert!(
+        methods.iter().any(|m| m == "thread/goal/set"),
+        "{methods:?}"
+    );
+    assert_eq!(
+        methods.iter().filter(|m| *m == "turn/start").count(),
+        1,
+        "{methods:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_codex_fallback_its_managed_requirements_refuse_keeps_the_reason_and_the_primarys_limit()
+{
+    // pi's login is out of quota; its named fallback, Codex, refuses to start under its managed requirements.
+    let rig = CodexRig::new().await;
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    std::fs::copy(fixtures.join("pi/error.jsonl"), rig.dir.join("fixture-0")).unwrap();
+    let pi = crate::hosts::pi::testing::fake(&rig.dir, &fixtures.join("pi/turn.jsonl"));
+    HOST_COMMANDS.with(|commands| commands.borrow_mut().insert("pi".into(), pi));
+    rig.runner.runtime_rows.lock().unwrap().insert(
+        "codex".into(),
+        json!({"installed": true, "authenticated": "ready"}),
+    );
+    let config = json!({"runtime": "pi", "harness": "pi", "model": "kimi-k3",
+                        "fallback": {"harness": "codex", "model": "gpt-5.5"}});
+    let done = rig.turn(0, json!({"turn": "policy"}), config).await;
+    assert_eq!(
+        rig.methods().iter().filter(|m| *m == "turn/start").count(),
+        1
+    );
+    // The primary's limit decides when the turn runs again; the fallback's reason is said in plain words.
+    assert_eq!(done["limited"], true, "{done}");
+    let errors: Vec<String> = rig
+        .seen
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(_, p, _)| p.ends_with("/attempts/a-codex-0/events"))
+        .flat_map(|(_, _, b)| b["events"].as_array().cloned().unwrap_or_default())
+        .filter(|e| e["kind"] == "error")
+        .map(|e| text_of(&e["payload"]["error"]))
+        .collect();
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.contains("approval policy `Granular`")),
+        "{errors:?}"
+    );
+    assert!(
+        !rig.diagnostics(0)
+            .iter()
+            .any(|d| d.contains("fallback harness interrupted")),
+        "{:?}",
+        rig.diagnostics(0)
+    );
+}
+
+#[tokio::test]
+async fn a_held_logins_codex_fallback_its_managed_requirements_refuse_waits_out_the_hold_and_says_why(
+) {
+    let rig = CodexRig::new().await;
+    let config = json!({"runtime": "pi", "harness": "pi", "model": "kimi-k3",
+                        "primary_held": "2026-12-22T00:00:00Z",
+                        "fallback": {"harness": "codex", "model": "gpt-5.5"}});
+    rig.runner.runtime_rows.lock().unwrap().insert(
+        "codex".into(),
+        json!({"installed": true, "authenticated": "ready"}),
+    );
+    let done = rig.turn(0, json!({"turn": "policy"}), config).await;
+    assert_eq!(
+        rig.methods().iter().filter(|m| *m == "turn/start").count(),
+        1
+    );
+    assert_eq!(
+        (&done["outcome"], &done["limited"]),
+        (&json!("failed"), &json!(true)),
+        "{done}"
+    );
+    let text = text_of(&done["text"]);
+    assert!(
+        text.contains("login held") && text.contains("approval policy `Granular`"),
+        "{text}"
     );
 }
 
