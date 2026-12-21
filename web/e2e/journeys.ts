@@ -1367,7 +1367,7 @@ test('short phone: a full tray of 25 pictures scrolls inside, Send stays on scre
   clean(page);
 });
 
-test('mail setup: Agent Ops prepares one for Dana, she confirms it on its card, then sees it on the bot and the inbox and revokes it', async ({ browser, hub }) => {
+test('mail setup: Agent Ops prepares one for Dana, she confirms it on its card, sees it on the bot and the inbox, revokes it there, and the inbox lists a setup that grants no access', async ({ browser, hub }) => {
   const setupOf = async (id: string) => (await sql<{ state: string }>(hub, `SELECT state FROM mail_setups WHERE id='${id}'`))[0]?.state;
   const access = async () =>
     (await sql<{ level: string }>(hub, `SELECT a.level FROM mailbox_accesses a JOIN mailboxes m ON m.id=a.mailbox_id WHERE m.address='dana@acme.example' AND a.grantee_type='bot' AND a.grantee_id='builder-claude'`))[0]?.level ?? 'none';
@@ -1392,15 +1392,7 @@ test('mail setup: Agent Ops prepares one for Dana, she confirms it on its card, 
   expect(await access()).toBe('read_write');
   await page.screenshot({ path: test.info().outputPath('mail-setup-confirmed-1440.png') });
 
-  // Current setup on the inbox's page.
-  await page.goto(`${hub.url}/library/tools`);
-  await page.locator('[data-target^="tool:mailbox"]').filter({ hasText: 'dana@acme.example' }).first().click();
-  const onInbox = target(page, `mail-setup:${setup}`);
-  await expect(onInbox).toContainText("builder-claude's setup");
-  await onInbox.scrollIntoViewIfNeeded();
-  await page.screenshot({ path: test.info().outputPath('mail-setup-inbox-1440.png') });
-
-  // And on Settings > Agents > Builder Claude, with its History; Revoke puts back what was there.
+  // On Settings > Agents > Builder Claude, with its History.
   await page.goto(`${hub.url}/settings/agents?open=builder-claude`);
   const line = target(page, `mail-setup:${setup}`);
   await expect(line).toContainText('Confirmed by Dana');
@@ -1412,17 +1404,41 @@ test('mail setup: Agent Ops prepares one for Dana, she confirms it on its card, 
   await page.screenshot({ path: test.info().outputPath('mail-setup-history-1440.png') });
   await page.keyboard.press('Escape');
   await expect(history).toHaveCount(0);
-  await line.getByRole('button', { name: 'Revoke' }).click();
+
+  // Current setup on the inbox's page. Revoke there takes away the access it granted, so Builder Claude leaves the
+  // inbox's people; what Revoke did stays readable until Done.
+  const inbox = async () => {
+    await page.goto(`${hub.url}/library/tools`);
+    await page.locator('[data-target^="tool:mailbox"]').filter({ hasText: 'dana@acme.example' }).first().click();
+  };
+  await inbox();
+  const onInbox = target(page, `mail-setup:${setup}`);
+  await expect(onInbox).toContainText("builder-claude's setup");
+  await onInbox.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: test.info().outputPath('mail-setup-inbox-1440.png') });
+  await onInbox.getByRole('button', { name: 'Revoke' }).click();
   const revoke = page.getByRole('dialog', { name: /^Revoke/ });
   await revoke.getByRole('button', { name: 'Revoke' }).click();
   await expect(revoke.getByRole('status')).toContainText('Put back: Mailbox access');
-  // The setup leaves Current setup; what Revoke did stays readable until Done.
-  await expect(line).toHaveCount(0);
+  await expect(onInbox).toHaveCount(0);
+  expect(await access()).toBe('none');
   await expect(revoke.getByRole('status')).toContainText('Put back: Mailbox access');
   await page.screenshot({ path: test.info().outputPath('mail-setup-revoked-1440.png') });
   expect(await setupOf(setup)).toBe('revoked');
-  expect(await access()).toBe('none');
   await revoke.getByRole('button', { name: 'Done' }).click();
   await expect(revoke).toHaveCount(0);
+
+  // A setup that only sets Builder Claude's daily cap grants it no access, and the inbox's page still lists it.
+  const r2 = await fetch(`${hub.url}/_e2e/mail-setup?policy_only=1`, { method: 'POST', headers: { Authorization: `Bearer ${hub.tokens.dana}` } });
+  expect(r2.ok, await r2.clone().text()).toBe(true);
+  const { setup: capOnly } = (await r2.json()) as { setup: string };
+  expect(await access()).toBe('none');
+  await inbox();
+  const waiting = target(page, `mail-setup:${capOnly}`);
+  await expect(waiting).toContainText("builder-claude's setup");
+  await expect(waiting).toContainText('Waiting for confirm');
+  await expect(waiting).toContainText('10 a day');
+  await waiting.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: test.info().outputPath('mail-setup-inbox-policy-only-1440.png') });
   clean(page);
 });

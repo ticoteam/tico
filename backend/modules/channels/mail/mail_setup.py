@@ -887,6 +887,31 @@ def list_route(request: Request, bot: str, deps: Injected, state: str = ""):
         return {"setups": [setup for setup in setups if setup is not None]}
 
 
+@router.get("/api/v2/mailboxes/{mid}/mail-setups")
+def mailbox_list_route(request: Request, mid: str, deps: Injected):
+    """A mailbox's active and proposed setups that the reader may read, newest first: what its page shows with
+    History and Revoke, a setup that only sets a bot's sending policy (no access, so no agent of the mailbox)
+    included."""
+    who = request.state.identity
+    with deps.store.read() as c:
+        box = MA.row_by_id(c, mid)
+        if not box:
+            raise Problem("not_found", "Mailbox not found", 404)
+        rows = c.execute(
+            "SELECT * FROM mail_setups WHERE mailbox_id=? AND state IN ('active','proposed') "
+            "ORDER BY created_at DESC LIMIT 50",
+            (box["id"],),
+        ).fetchall()
+        out = []
+        for found in rows:
+            try:
+                readable(c, deps.auth, who, dict(found))
+            except Problem:
+                continue
+            out.append(view(c, deps.auth, dict(found)))
+        return {"setups": out}
+
+
 @router.get("/api/v2/mail-setups/{sid}")
 def read_route(request: Request, sid: str, deps: Injected):
     """One setup with its history, for the people who may confirm, revoke or asked for it; its resulting settings for

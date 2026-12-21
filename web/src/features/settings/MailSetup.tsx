@@ -17,7 +17,7 @@ import { Facts } from '@/kit/LabelValue';
 import { Dot } from '@/tico/dot';
 import { Verb } from './parts';
 import './mail-setup.css';
-import { botMailSetupsQuery, mailSetupQuery, type MailSetup, type MailSetupEvent, type MailSetupLine } from './queries';
+import { botMailSetupsQuery, mailboxMailSetupsQuery, mailSetupQuery, type MailSetup, type MailSetupEvent, type MailSetupLine } from './queries';
 
 /* ---------------------------------------------------------------- words */
 
@@ -163,11 +163,17 @@ function useNamer(s: MailSetup | undefined) {
   return (actor: string) => known.get(actor) ?? known.get(`bot:${actor}`) ?? actor.replace(/^(bot|human):/, '');
 }
 
-const lineStep = (l: MailSetupLine): ConfirmStep => ({
-  icon: l.setting === 'access' ? 'lock' : 'send',
-  title: settingWord(l.setting),
-  detail: `${valueWord(l.setting, l.before)} → ${valueWord(l.setting, l.after)}`,
-});
+/** One line of the card: the setting as it applies, before → after. When a setting above the bot keeps it (a company
+    Never, a lower cap), what it saves on the bot's own layer is said beside it, so the person confirms what is saved. */
+const lineStep =
+  (s: Pick<MailSetup, 'policy'>) =>
+  (l: MailSetupLine): ConfirmStep => {
+    const saved = l.setting === 'access' ? undefined : s.policy?.[l.setting];
+    const applies = `${valueWord(l.setting, l.before)} → ${valueWord(l.setting, l.after)}`;
+    const differs = saved && (saved.after !== l.after || (saved.before ?? l.before) !== l.before);
+    const said = differs ? `. Saved for this bot: ${saved.before == null ? 'Not set' : valueWord(l.setting, saved.before)} → ${valueWord(l.setting, saved.after)}; a setting above the bot decides.` : '';
+    return { icon: l.setting === 'access' ? 'lock' : 'send', title: settingWord(l.setting), detail: applies + said };
+  };
 
 /* ---------------------------------------------------------------- the Confirm card */
 
@@ -194,7 +200,7 @@ export function MailSetupCard({ id }: { id: string }) {
   }
   const answer = (r: { ok: boolean; why?: string; error?: string }) => setSaid(r.ok ? null : (r.why ?? r.error ?? 'Not done'));
   const steps: ConfirmStep[] = [
-    ...s.lines.map(lineStep),
+    ...s.lines.map(lineStep(s)),
     ...(s.never_stays ? [{ icon: 'alert' as const, title: 'Sending stays Never', detail: `A Never set by ${neverWord(s.kept.never ?? 'company')} wins over this setup.` }] : []),
     { icon: 'check', title: keptWords(s) },
     { icon: 'calendar', title: endsWords(s) },
@@ -258,13 +264,14 @@ function OneSetup({ s, onMailbox, onOpen }: { s: MailSetup; onMailbox: boolean; 
   );
 }
 
-/** A bot's current setups (one per mailbox, active or waiting for confirm), or only the one for `mailbox`. Shows
-    nothing when it has none, or when the reader may not read them. A dialog it opened stays open after its setup
-    leaves the list (a revoke): what Revoke did is read until Done. */
-export function CurrentSetup({ bot, mailbox }: { bot: string; mailbox?: string }) {
-  const q = useQuery({ ...botMailSetupsQuery(bot), retry: false });
+/** A bot's current setups (one per mailbox, active or waiting for confirm), or a mailbox's (`mailbox`: its id; its
+    page names the bot on each line, and lists a setup that grants the bot no access as well). Shows nothing when there
+    are none, or when the reader may not read them. A dialog it opened stays open after its setup leaves the list (a
+    revoke): what Revoke did is read until Done. */
+export function CurrentSetup({ bot, mailbox }: { bot?: string; mailbox?: string }) {
+  const q = useQuery({ ...(mailbox ? mailboxMailSetupsQuery(mailbox) : botMailSetupsQuery(bot ?? '')), retry: false, enabled: !!(mailbox || bot) });
   const [open, setOpen] = useState<Open>(null);
-  const setups = (q.data ?? []).filter((s) => !mailbox || s.mailbox === mailbox);
+  const setups = q.data ?? [];
   const close = () => setOpen(null);
   return (
     <>

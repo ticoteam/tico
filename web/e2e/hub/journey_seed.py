@@ -338,8 +338,8 @@ def thread(world):
 def mail_setup(world):
     """POST /_e2e/mail-setup: Agent Ops, asked by Dana, prepares one setup of Builder Claude on her inbox (read and
     write, replies and new, known addresses, 20 a day, ending 31 Jan 2027) and shows Dana its Confirm card in its
-    chat with her (`refs.shows`, backend/connect_cards.py). Only the mail setup journey calls it; it answers the
-    setup's id."""
+    chat with her (`refs.shows`, backend/connect_cards.py). With `?policy_only=1` the setup only sets its daily cap
+    to 10 and grants no access. Only the mail setup journey calls it; it answers the setup's id."""
     from backend.auth import Identity
     from backend.store import H
 
@@ -350,15 +350,15 @@ def mail_setup(world):
         "bot:" + H.FLEET_MAINTAINER, "bot", agent="test"
     )
 
-    def prepare():
+    def prepare(policy_only: bool = False):
         from backend.store import Problem
 
         try:
-            return _prepare()
+            return _prepare(policy_only)
         except (RuntimeError, Problem, sqlite3.Error) as e:  # said to the journey, which prints it with its failure
             return JSONResponse({"error": repr(e)}, status_code=500)
 
-    def _prepare():
+    def _prepare(policy_only):
         with world.store.transaction() as c:
             if not c.execute("SELECT 1 FROM bots WHERE id=?", (H.FLEET_MAINTAINER,)).fetchone():
                 c.execute(
@@ -377,6 +377,8 @@ def mail_setup(world):
             "policy": {"what": "replies_and_new", "to": "known_addresses", "daily_cap": 20},
             "ends_at": "2027-01-31T00:00:00Z",
         }
+        if policy_only:
+            body = {"mailbox": BOX, "policy": {"daily_cap": 10}}
         # Agent Ops acting for Dana, as its turn's own token is (part 1's tests cover that route's way in).
         with world.store.transaction() as c:
             setup = MS.prepare(c, world.app.state.auth, agent_ops, CLAUDE_ID, MS.SetupRequest(**body))

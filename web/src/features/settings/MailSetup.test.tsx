@@ -173,6 +173,21 @@ describe('the Confirm card', () => {
     expect(step.textContent).toContain('A Never set by the company wins over this setup.');
   });
 
+  it('shows the value it saves for the bot beside one a setting above the bot keeps', async () => {
+    const masked = {
+      ...PROPOSED,
+      never_stays: true,
+      kept: { ...PROPOSED.kept, never: 'company' },
+      lines: [{ setting: 'mode', before: 'never', after: 'never' }],
+      policy: { mode: { before: 'ask_first', after: 'on_their_own' } },
+    };
+    serve((url) => (url === '/api/v2/mail-setups/s1' ? ok(masked) : undefined));
+    show(<MailSetupCard id="s1" />);
+    const step = (await screen.findByText('Sending')).closest('li')!;
+    expect(step.textContent).toContain('Never → Never');
+    expect(step.textContent).toContain('Saved for this bot: Ask first → On its own');
+  });
+
   it('is never pressed by Tico: Confirm and Decline are the person’s own click', async () => {
     serve(() => undefined);
     show(<p>Chat</p>);
@@ -237,14 +252,25 @@ describe('Current setup', () => {
     expect(sent.map((s) => s.url)).toEqual(['/api/v2/mail-setups/s1/revoke']);
   });
 
-  it('on a mailbox page shows only that mailbox’s setup, and nothing when the bot has none there', async () => {
-    serve((url) => (url === '/api/v2/bots/outreach/mail-setups' ? ok({ setups: [ACTIVE] }) : undefined));
-    show(
-      <>
-        <CurrentSetup bot="outreach" mailbox="other@acme.example" />
-      </>,
-    );
-    await waitFor(() => expect(queryClient.getQueryData(['settings', 'mail-setups', 'outreach'])).toBeTruthy());
-    expect(screen.queryByText(/setup$/)).toBeNull();
+  it('on a mailbox page finds a setup that grants no access, and keeps what Revoke did on screen until Done', async () => {
+    const policyOnly: MailSetup = { ...ACTIVE, lines: [{ setting: 'daily_cap', before: 50, after: 20 }], parts: [{ part: 'policy', who_can: 'an admin', confirmed_by: 'human:ana' }] };
+    let list = [policyOnly];
+    serve((url, method) => {
+      if (url === '/api/v2/mailboxes/mb1/mail-setups') return ok({ setups: list });
+      if (url === '/api/v2/mail-setups/s1/revoke' && method === 'POST') {
+        list = [];
+        return ok({ ...policyOnly, state: 'revoked', ended_by: 'human:ana', result: { restored: ['daily_cap'], kept_looser: [], changed_since: [] } });
+      }
+      return undefined;
+    });
+    show(<CurrentSetup mailbox="mb1" />);
+    const line = (await screen.findByText("Outreach's setup")).closest('.fact')!;
+    expect(line.textContent).toContain('20 a day');
+    fireEvent.click(within(line as HTMLElement).getByRole('button', { name: 'Revoke' }));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Revoke' }));
+    await within(dialog).findByRole('status');
+    await waitFor(() => expect(screen.queryByText("Outreach's setup")).toBeNull());
+    expect(screen.getByRole('status').textContent).toBe('Revoked. Put back: Daily cap (bot).');
   });
 });

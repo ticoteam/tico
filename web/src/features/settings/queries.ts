@@ -1736,7 +1736,11 @@ export interface MailSetup {
   mailbox: string;
   mailbox_kind: 'personal' | 'shared' | string;
   content_sha256: string;
+  /** Each line as it applies, after anything above the bot (a company or inbox Never, a lower cap). */
   lines: MailSetupLine[];
+  /** The values it saves on the bot's own layer, before and after; a line whose saved value differs is kept by a
+      setting above the bot. */
+  policy?: Record<string, { before: unknown; after: unknown }>;
   loosens: string[];
   /** The setup sets the bot to send, but a Never above the bot (company or inbox) still wins. */
   never_stays: boolean;
@@ -1770,6 +1774,13 @@ export const botMailSetupsQuery = (bot: string) =>
     queryFn: ({ signal }) => api.get<{ setups: MailSetup[] }>(`/api/v2/bots/${enc(bot)}/mail-setups`, { signal }).then((r) => r.setups),
   });
 
+/** A mailbox's active and proposed setups the reader may read, a setup that grants the bot no access included. */
+export const mailboxMailSetupsQuery = (mailbox: string) =>
+  queryOptions({
+    queryKey: ['settings', 'mail-setups', 'mailbox', mailbox],
+    queryFn: ({ signal }) => api.get<{ setups: MailSetup[] }>(`/api/v2/mailboxes/${enc(mailbox)}/mail-setups`, { signal }).then((r) => r.setups),
+  });
+
 /** Confirm, decline or revoke: the server's answer is the setup as it now stands, shown in place once it is taken. */
 const decideMailSetup = (id: string, verb: 'confirm' | 'decline' | 'revoke', body: object) =>
   write({
@@ -1779,9 +1790,9 @@ const decideMailSetup = (id: string, verb: 'confirm' | 'decline' | 'revoke', bod
     settle: (v: MailSetup | undefined, answer: MailSetup) => ({ ...v, ...answer }),
     send: (idempotencyKey) => api.post<MailSetup>(`/api/v2/mail-setups/${enc(id)}/${verb}`, body, { idempotencyKey }),
   }).then((answer) => {
-    // Its history gained an event; the bot's list shows its new state.
+    // Its history gained an event; the bot's and the mailbox's lists show its new state.
     void queryClient.invalidateQueries({ queryKey: mailSetupQuery(id).queryKey });
-    void queryClient.invalidateQueries({ queryKey: ['settings', 'mail-setups', answer.bot] });
+    void queryClient.invalidateQueries({ queryKey: ['settings', 'mail-setups'] });
     if (answer.state === 'active' || verb === 'revoke') {
       // What it set, or put back: the bot's mail line and the mailbox's page read again.
       void queryClient.invalidateQueries({ queryKey: botMailQuery(answer.bot).queryKey });
