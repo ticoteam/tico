@@ -796,7 +796,8 @@ fn step_error(log: &Path, before: i64) -> Option<(String, bool)> {
 
 /// The reset an error step names (T3 Code's resetAtFrom), as `2026-11-09T01:05:00Z`: its quotaResetTimeStamp when that
 /// is a real time, else the first delay of quotaResetDelay, retryDelay (a plain rate limit's google.rpc.RetryInfo) and
-/// Antigravity 1.5's "Resets in 4m42s" in the message, from `now` (epoch seconds). None when it names none.
+/// Antigravity 1.5's "Resets in 4m42s" in the message, from `now` (epoch seconds). None when it names none. Each field
+/// is read in the Go-map form (`quotaResetDelay:3600s`) and the HTTP JSON body's (`"quotaResetDelay": "3600s"`).
 fn reset_at(text: &str, now: f64) -> Option<String> {
     use regex::Regex;
     use std::sync::OnceLock;
@@ -804,13 +805,13 @@ fn reset_at(text: &str, now: f64) -> Option<String> {
     let [stamp, quota_delay, retry_delay, resets_in, part] = R.get_or_init(|| {
         let duration = r"((?:\d{1,9}(?:\.\d{1,9})?(?:ns|us|µs|μs|ms|h|m|s)){1,6})";
         [
-            Regex::new(
-                r"\bquotaResetTimeStamp:(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z)",
-            )
+            Regex::new(&format!(
+                r"\bquotaResetTimeStamp{FIELD}(\d{{4}}-\d{{2}}-\d{{2}}T\d{{2}}:\d{{2}}:\d{{2}}(?:\.\d{{1,9}})?Z)"
+            ))
             .unwrap(),
             // regex has no look-ahead: the duration's end is checked below.
-            Regex::new(&format!(r"\bquotaResetDelay:{duration}")).unwrap(),
-            Regex::new(&format!(r"\bretryDelay:{duration}")).unwrap(),
+            Regex::new(&format!(r"\bquotaResetDelay{FIELD}{duration}")).unwrap(),
+            Regex::new(&format!(r"\bretryDelay{FIELD}{duration}")).unwrap(),
             Regex::new(&format!(r"\bResets in {duration}")).unwrap(),
             Regex::new(r"(\d{1,9}(?:\.\d{1,9})?)(ns|us|µs|μs|ms|h|m|s)").unwrap(),
         ]
@@ -901,11 +902,15 @@ fn lost_answer(text: &str, answered: bool) -> bool {
     answered && api_error(text).is_some_and(|(code, _, _)| code == "404")
 }
 
+/// A Google API error detail's field separator, in the Go-map form (`reason:QUOTA_EXHAUSTED`) or the HTTP JSON body's
+/// (`"reason": "QUOTA_EXHAUSTED"`, pretty-printed or compact), as T3 Code reads both.
+const FIELD: &str = r#""?\s{0,8}:\s{0,8}"?"#;
+
 /// Google Cloud Code API's structured quota exhaustion marker in Antigravity session error steps / ACP error payloads.
 fn quota_exhausted_re() -> &'static regex::Regex {
     use std::sync::OnceLock;
     static R: OnceLock<regex::Regex> = OnceLock::new();
-    R.get_or_init(|| regex::Regex::new(r"\breason:QUOTA_EXHAUSTED\b").unwrap())
+    R.get_or_init(|| regex::Regex::new(&format!(r"\breason{FIELD}QUOTA_EXHAUSTED\b")).unwrap())
 }
 
 /// A reply chunk that is wholly agy's own notice that the account or model ran out of quota, which agy may send as the
@@ -7235,6 +7240,70 @@ while True:
         });
         assert!(!is_acp_network_error(&mcp_err));
         assert!(said(&mcp_err, &scrub).contains("MCP server failed"));
+    }
+
+    #[test]
+    fn a_quota_error_sent_as_json_keeps_its_reset() {
+        // Antigravity 1.5 can attach the quota details only as the HTTP JSON body, pretty-printed or compact (T3 Code
+        // b4b9059c0f): it is the same quota, with the same reset, as the Go-map form.
+        let now = 1_797_459_500.0; // 2026-12-16T22:18:20Z
+        let scrub = crate::redact::Redactor::new(&[]);
+        let json_quota = |metadata: Value, compact: bool| {
+            let body = json!({"error": {
+                "code": 429,
+                "details": [
+                    {"@type": "type.googleapis.com/google.rpc.ErrorInfo", "domain": "cloudcode-pa.googleapis.com",
+                     "metadata": metadata, "reason": "QUOTA_EXHAUSTED"},
+                    {"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": "42s"},
+                ],
+                "message": "Quota exhausted for test model.",
+                "status": "RESOURCE_EXHAUSTED",
+            }});
+            let body = if compact {
+                serde_json::to_string(&body).unwrap()
+            } else {
+                serde_json::to_string_pretty(&body).unwrap()
+            };
+            format!("RESOURCE_EXHAUSTED (code 429): Quota exhausted for test model.\u{1a}HTTP 429 Too Many Requests\n\n{body}\n")
+        };
+        for compact in [false, true] {
+            // The stamp wins over the delays.
+            let text = json_quota(
+                json!({"quotaResetDelay": "3600s", "quotaResetTimeStamp": "2026-12-17T00:00:00Z"}),
+                compact,
+            );
+            let f = step_failure(&text, false, false, now, &scrub);
+            assert_eq!(f.code, Some("api_error_429"), "{text}");
+            assert_eq!(
+                f.resets_at.as_deref(),
+                Some("2026-12-17T00:00:00Z"),
+                "{text}"
+            );
+            assert_eq!(
+                f.text,
+                format!("{QUOTA}; it resets at 2026-12-17T00:00:00Z")
+            );
+            // The quota's delay outranks the retry's.
+            let text = json_quota(json!({"quotaResetDelay": "3600s"}), compact);
+            let f = step_failure(&text, false, false, now, &scrub);
+            assert_eq!(
+                f.resets_at.as_deref(),
+                Some("2026-12-16T23:18:20Z"),
+                "{text}"
+            );
+            // With no quota reset, the retry's delay.
+            let text = json_quota(json!({}), compact);
+            let f = step_failure(&text, false, false, now, &scrub);
+            assert_eq!(
+                f.resets_at.as_deref(),
+                Some("2026-12-16T22:19:02Z"),
+                "{text}"
+            );
+            assert_eq!(
+                f.text,
+                format!("{QUOTA}; it resets at 2026-12-16T22:19:02Z")
+            );
+        }
     }
 
     #[tokio::test]

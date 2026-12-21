@@ -58,6 +58,34 @@ def test_a_reset_in_words_is_honored_and_a_past_or_unreadable_one_falls_back_to_
         2026, 10, 19, 1, 47, 17, tzinfo=timezone.utc
     )
     assert login_holds.reset_from_text("Error 503, Status: UNAVAILABLE, Details: [map[retryDelay:30s]]", hit) is None
+    # Antigravity 1.5 can send the same details as the HTTP JSON body instead, pretty-printed or compact.
+    for spacing in ({"indent": 2}, {"separators": (",", ":")}):
+        body = {
+            "error": {
+                "code": 429,
+                "details": [
+                    {
+                        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+                        "metadata": {"quotaResetDelay": "3600s", "quotaResetTimeStamp": "2026-10-19T03:05:00Z"},
+                        "reason": "QUOTA_EXHAUSTED",
+                    },
+                    {"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": "42s"},
+                ],
+                "message": "Quota exhausted for test model.",
+                "status": "RESOURCE_EXHAUSTED",
+            }
+        }
+        json_quota = "RESOURCE_EXHAUSTED (code 429): Quota exhausted.\x1aHTTP 429 Too Many Requests\n\n{}\n"
+        stamped = json_quota.format(json.dumps(body, **spacing))
+        assert login_holds.reset_from_text(stamped, hit) == datetime(2026, 10, 19, 3, 5, tzinfo=timezone.utc)
+        del body["error"]["details"][0]["metadata"]["quotaResetTimeStamp"]
+        assert login_holds.reset_from_text(json_quota.format(json.dumps(body, **spacing)), hit) == datetime(
+            2026, 10, 19, 2, 46, 47, tzinfo=timezone.utc
+        )
+        body["error"]["details"][0]["metadata"] = {}
+        assert login_holds.reset_from_text(json_quota.format(json.dumps(body, **spacing)), hit) == datetime(
+            2026, 10, 19, 1, 47, 29, tzinfo=timezone.utc
+        )
     # The reset the runner worked out and wrote into the quota failure (runner-rs hosts/antigravity.rs); the same words
     # with no quota or rate limit beside them name none.
     runner_said = "Antigravity usage limit: you have reached your Antigravity quota for this period (QUOTA_EXHAUSTED)"
