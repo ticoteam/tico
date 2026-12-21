@@ -1477,19 +1477,23 @@ fn children_at_work(home: &Path, root: &str, launches: Option<&[String]>) -> usi
             p.iter().map(String::as_str).collect()
         }
         let kids = records(home, &rel(&brain(root, "subagents")), CHILDREN_MAX)?;
-        let reported: Vec<String> = records(home, &rel(&brain(root, "messages")), MESSAGES_MAX)?
-            .into_iter()
-            .filter_map(|(_, m)| {
-                // A child that ends its turn without send_message is reported by agy's "has gone idle" notice, sent by
-                // `system` and naming the child only in its metadata (T3 Code 1068d8a6c6).
-                let reporter = if m["sender"] == "system" {
-                    &m["sourceMetadata"]["conversationId"]
-                } else {
-                    &m["sender"]
-                };
-                reporter.as_str().map(String::from)
-            })
-            .collect();
+        // The root's inbox past its bound or unreadable proves no report, so it is None here and only a child outside
+        // the roster depends on it: a swarm worker's board notices filling the inbox must not hide the worker.
+        let reported: Option<Vec<String>> =
+            records(home, &rel(&brain(root, "messages")), MESSAGES_MAX).map(|ms| {
+                ms.into_iter()
+                    .filter_map(|(_, m)| {
+                        // A child that ends its turn without send_message is reported by agy's "has gone idle" notice, sent by
+                        // `system` and naming the child only in its metadata (T3 Code 1068d8a6c6).
+                        let reporter = if m["sender"] == "system" {
+                            &m["sourceMetadata"]["conversationId"]
+                        } else {
+                            &m["sender"]
+                        };
+                        reporter.as_str().map(String::from)
+                    })
+                    .collect()
+            });
         let members = managed(
             home,
             &[rel(&brain(root, "swarm")), vec!["members.json"]].concat(),
@@ -1516,10 +1520,10 @@ fn children_at_work(home: &Path, root: &str, launches: Option<&[String]>) -> usi
         let mut n = 0;
         for (child, record) in kids {
             // A swarm member posts board notices to the root's inbox while it works on, so the live roster decides for
-            // one; only a child outside it is done once it has reported.
+            // one; only a child outside it is done once it has reported, and is not counted when the inbox is unread.
             let done = match member(&child) {
                 Some(m) => idle(m),
-                None => reported.contains(&child),
+                None => reported.as_ref().is_none_or(|r| r.contains(&child)),
             };
             if conversation(&child).as_deref() != Some(child.as_str())
                 || done
@@ -1534,7 +1538,9 @@ fn children_at_work(home: &Path, root: &str, launches: Option<&[String]>) -> usi
                 None => true,
                 Some(launches) => {
                     launches.contains(&format!("swarm:{child}"))
-                        || records(home, &rel(&brain(&child, "messages")), MESSAGES_MAX)?
+                        // A child's own inbox that cannot be read proves no launch of ours for it alone.
+                        || records(home, &rel(&brain(&child, "messages")), MESSAGES_MAX)
+                            .unwrap_or_default()
                             .iter()
                             .any(|(_, m)| {
                                 let call = &m["sourceMetadata"]["tool"]["toolCall"];
@@ -5332,6 +5338,76 @@ for line in sys.stdin:
         assert_eq!(children_at_work(&home, root, None), 1);
         // Parked until mentioned, the last worker is no longer at work either.
         roster("anything");
+        assert_eq!(children_at_work(&home, root, Some(&launches)), 0);
+        std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn a_swarm_worker_is_at_work_when_the_roots_inbox_is_full_or_unreadable() {
+        let home =
+            std::env::temp_dir().join(format!("agy-inbox-{}", uuid::Uuid::new_v4().simple()));
+        let root = "4f1e2d3c-0b9a-4876-9543-210fedcba987";
+        let worker = "44444444-4444-4000-8000-444444444444";
+        let classic = "55555555-5555-4000-8000-555555555555";
+        let write = |id: &str, folder: &str, name: &str, v: &str| {
+            let dir = home.join(format!(
+                "{APP_DATA_DIR}/brain/{id}/.system_generated/{folder}"
+            ));
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join(name), v).unwrap();
+        };
+        for kid in [worker, classic] {
+            let record = json!({"conversationId": kid, "state": "SUBAGENT_STATE_ALIVE"});
+            write(
+                root,
+                "subagents",
+                &format!("{kid}.json"),
+                &record.to_string(),
+            );
+        }
+        let launch = json!({"sender": root, "content": "Classic task", "sourceMetadata": {"tool": {"conversationId": root, "toolCall": {"id": "call_classic", "name": "invoke_subagent"}}}});
+        write(classic, "messages", "launch.json", &launch.to_string());
+        let roster = json!({"members": {
+            "coordinator": {"conversation_id": root, "role": "coordinator", "wake_mode": "mentions"},
+            "working": {"conversation_id": worker, "role": "worker", "wake_mode": "working"},
+        }});
+        write(root, "swarm", "members.json", &roster.to_string());
+        let launches = [format!("swarm:{worker}"), "call_classic".to_string()];
+        // A long-running worker's board notices fill the coordinator's inbox past what is read of it: the roster still
+        // says the worker is at work, while the classic child's report cannot be read and so proves nothing.
+        for i in 0..=MESSAGES_MAX {
+            let notice =
+                json!({"sender": worker, "content": format!("[swarm] new board message #{i}")});
+            write(
+                root,
+                "messages",
+                &format!("board-{i:03}.json"),
+                &notice.to_string(),
+            );
+        }
+        assert_eq!(children_at_work(&home, root, Some(&launches)), 1);
+        assert_eq!(children_at_work(&home, root, None), 1);
+        // The same with an inbox that holds a message agy has not finished writing.
+        std::fs::remove_dir_all(home.join(format!(
+            "{APP_DATA_DIR}/brain/{root}/.system_generated/messages"
+        )))
+        .unwrap();
+        write(root, "messages", "partial.json", "{\"sender\": ");
+        assert_eq!(children_at_work(&home, root, Some(&launches)), 1);
+        assert_eq!(children_at_work(&home, root, None), 1);
+        // With the root's inbox read, a classic child whose own inbox cannot be read is not proven ours, and the
+        // worker still counts.
+        std::fs::remove_dir_all(home.join(format!(
+            "{APP_DATA_DIR}/brain/{root}/.system_generated/messages"
+        )))
+        .unwrap();
+        write(classic, "messages", "partial.json", "{\"sender\": ");
+        assert_eq!(children_at_work(&home, root, Some(&launches)), 1);
+        // The roster stopping the worker still ends it.
+        let roster = json!({"members": {
+            "working": {"conversation_id": worker, "role": "worker", "desired_state": "STOPPED"},
+        }});
+        write(root, "swarm", "members.json", &roster.to_string());
         assert_eq!(children_at_work(&home, root, Some(&launches)), 0);
         std::fs::remove_dir_all(&home).unwrap();
     }
