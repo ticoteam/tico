@@ -1,7 +1,7 @@
 import type { RefObject } from 'react';
 import { Combobox as BaseCombobox } from '@base-ui/react/combobox';
 import { Icon } from '@/kit/Icon';
-import { holdMenuSize, MenuItemBody } from '@/kit/Menu';
+import { measureMenu, MenuItemBody } from '@/kit/Menu';
 import { sheetScrim, usePlacement } from '@/kit/Popover';
 // The quiet look is the value button's `.dd`: one rule set for both.
 import '@/kit/ValueButton/ValueButton.css';
@@ -89,7 +89,7 @@ export function Select<V extends string>({
           <BaseCombobox.Popup className={`menu is-select has-search ${at.look}`}>
             <label className="search menu-search">
               <Icon name="search" />
-              <BaseCombobox.Input aria-label={`Search ${label}`} placeholder="Search" onInputCapture={holdMenuSize} />
+              <BaseCombobox.Input ref={measureMenu} aria-label={`Search ${label}`} placeholder="Search" />
             </label>
             <BaseCombobox.Empty className="menu-empty">No matches</BaseCombobox.Empty>
             <BaseCombobox.List className="menu-options">

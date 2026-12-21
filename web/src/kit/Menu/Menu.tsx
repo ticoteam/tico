@@ -55,19 +55,20 @@ function Searchable({ enabled, children }: { enabled: boolean; children: ReactNo
   return enabled ? <BaseMenu.FilterProvider autoHighlight>{children}</BaseMenu.FilterProvider> : children;
 }
 
-// Capture the unfiltered size before Base UI removes rows. Otherwise a popup above
-// its trigger, against a viewport edge or in a bottom sheet moves with every edit.
-export function holdMenuSize({ currentTarget: input }: { currentTarget: HTMLInputElement }) {
-  const popup = input.closest<HTMLElement>('.menu');
-  if (!popup) return;
-  if (!input.value) {
-    popup.style.height = '';
-    popup.style.width = '';
-  } else if (!popup.style.height) {
+// Observe the full list, including late arrivals and separators. By the first input
+// event, :placeholder-shown has already changed and the separators have gone.
+export function measureMenu(input: HTMLInputElement | null) {
+  const popup = input?.closest<HTMLElement>('.menu');
+  if (!input || !popup || typeof ResizeObserver === 'undefined') return;
+  const observer = new ResizeObserver(() => {
+    if (input.value) return;
     const { offsetHeight, offsetWidth } = popup;
-    popup.style.height = `${offsetHeight}px`;
-    if (!popup.classList.contains('is-sheet')) popup.style.width = `${offsetWidth}px`;
-  }
+    if (!offsetHeight) return;
+    popup.style.setProperty('--menu-height', `${offsetHeight}px`);
+    popup.style.setProperty('--menu-width', `${offsetWidth}px`);
+  });
+  observer.observe(popup, { box: 'border-box' });
+  return () => observer.disconnect();
 }
 
 function Choices({ children, label }: { children: ReactNode; label: string }) {
@@ -75,7 +76,7 @@ function Choices({ children, label }: { children: ReactNode; label: string }) {
     <>
       <label className="search menu-search">
         <Icon name="search" />
-        <BaseMenu.Input aria-label={label} placeholder="Search" onInputCapture={holdMenuSize} />
+        <BaseMenu.Input ref={measureMenu} aria-label={label} placeholder="Search" />
       </label>
       <BaseMenu.Empty className="menu-empty">No matches</BaseMenu.Empty>
       <BaseMenu.List className="menu-options">{children}</BaseMenu.List>
