@@ -924,20 +924,21 @@ def test_mutate_defers_hashing_for_runner_polls_and_reuses_replay_auth(api, monk
     assert encode_calls == [], "attempt renew miss should not hash request body"
     monkeypatch.setattr(store_mod, "encode", real_encode)
 
-    # Idempotency replay reuses cached Auth and never constructs Auth inside WriterGate.
-    in_writer_auth_inits = []
+    # Non-replay writes never construct Auth; idempotency replays build it lazily once and reuse it.
+    auth_inits = []
     real_auth_init = auth_mod.Auth.__init__
 
     def tracked_auth_init(self, *args, **kwargs):
-        in_writer_auth_inits.append(bool(s.writer.queue))
+        auth_inits.append(True)
         return real_auth_init(self, *args, **kwargs)
 
     monkeypatch.setattr(auth_mod.Auth, "__init__", tracked_auth_init)
     s._replay_auth = None
     first = s.mutate(human, "/api/v2/test-replay", "replay-key-1", {"n": 1}, lambda c: {"ok": 1})
+    assert auth_inits == [], "Non-replay writes should not construct Auth"
     second = s.mutate(human, "/api/v2/test-replay", "replay-key-1", {"n": 1}, lambda c: {"ok": 2})
     third = s.mutate(human, "/api/v2/test-replay", "replay-key-1", {"n": 1}, lambda c: {"ok": 3})
     assert first == second == third == {"ok": 1}
-    assert in_writer_auth_inits == [False], "Auth should be created once outside WriterGate and reused on replays"
+    assert len(auth_inits) == 1, "Auth should be created once on first replay and reused on later replays"
     # Keep a regular route call working after cached Auth reuse.
     assert post(api, "tasks", {"title": "Replay smoke", "body": "ok", "owner": "bot:ops"})["id"]

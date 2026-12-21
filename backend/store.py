@@ -1726,12 +1726,14 @@ class Store:
         )
 
     def _replay_authenticator(self):
-        """Cached Auth for idempotency replays, initialized outside WriterGate so replays never re-parse YAML under the write lock."""
-        if self._replay_auth is None:
+        """Cached Auth for idempotency replays so repeated replays do not re-parse YAML from disk."""
+        auth = self._replay_auth
+        if auth is None:
             from .auth import Auth
 
-            self._replay_auth = Auth(self)
-        return self._replay_auth
+            auth = Auth(self)
+            self._replay_auth = auth
+        return auth
 
     def mutate(self, identity, operation, key, body, fn, check=None, durable=False, retry_body=None, receipt=None):
         """`receipt(result)`: who a saved answer is read back as on a retry, when not `identity` (the person a turn of
@@ -1744,7 +1746,6 @@ class Store:
             or (operation.startswith("/api/v2/attempts/") and operation.endswith(("/renew", "/events")))
         ) and is_poll(operation, None)
         hashed = None if defer_hash else digest(encode(body))
-        replay_auth = self._replay_authenticator()
         principal = self._principal(identity)
         refusal = logged = None
         # Only a money write asks for the durable commit; every other keyed write keeps the plain call.
@@ -1769,6 +1770,7 @@ class Store:
                         raise Problem("idempotency_conflict", "This key was used for different content", 409)
                 from . import task_privacy as privacy
 
+                replay_auth = self._replay_authenticator()
                 replay_auth.sync_access(c)
                 aid = saved = None
                 if identity.role == "runner" and isinstance(result, dict):

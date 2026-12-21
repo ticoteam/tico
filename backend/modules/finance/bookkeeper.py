@@ -688,17 +688,22 @@ def _commit_watch(c, items: list[dict[str, str]], at: str) -> dict[str, Any]:
 
 def _watch_store(store, auth, at: str) -> dict[str, Any]:
     from .finance import reads as FR
+    from .finance.store import access as fin_access
 
     # Run the heavy watch analytics on a read snapshot so WriterGate stays free while scanning the ledger.
     with store.read_transaction() as c:
         if not FR.is_set_up(c) or not active(c):
             return {"items": 0, "words": "The Finance Owner is off", "task": None, "state": ""}
+        version = fin_access.view_version(c)
         items = _watch_items(c, at)
     if not items:
         return {"items": 0, "words": "Nothing new to watch", "task": None, "state": ""}
     with store.transaction() as c:
         if not FR.is_set_up(c) or not active(c):
             return {"items": 0, "words": "The Finance Owner is off", "task": None, "state": ""}
+        # Re-read under the write lock only if Finance view grants or private lines changed after the read snapshot.
+        if fin_access.view_version(c) != version:
+            items = _watch_items(c, at)
         return _commit_watch(c, items, at)
 
 
@@ -795,12 +800,15 @@ def _check_prep_needed(c, auth) -> bool:
 def _check_store(store, auth, at):
     from . import bills_address
     from .finance import reads as FR
+    from .finance.store import access as fin_access
 
     prune_cutoff = H.shift(at, days=-KEEP_DAYS)
 
     def read_queue(c):
+        version = fin_access.view_version(c)
         items, counts = collect(c)
         return (
+            version,
             items,
             counts,
             _fresh(c, items, at),
@@ -813,7 +821,7 @@ def _check_store(store, auth, at):
             return {"items": 0, "words": "The Finance Owner is off", "task": None}
         prep = _check_prep_needed(c, auth)
         if not prep:
-            items, counts, fresh, stale_seen = read_queue(c)
+            version, items, counts, fresh, stale_seen = read_queue(c)
     if prep:
         with store.transaction() as c:
             if not FR.is_set_up(c) or not active(c):
@@ -824,14 +832,20 @@ def _check_store(store, auth, at):
         with store.read_transaction() as c:
             if not FR.is_set_up(c) or not active(c):
                 return {"items": 0, "words": "The Finance Owner is off", "task": None}
-            items, counts, fresh, stale_seen = read_queue(c)
+            version, items, counts, fresh, stale_seen = read_queue(c)
     if not fresh and not stale_seen:
         return {"items": 0, "words": "Nothing new", "task": None, "state": ""}
     body, shown = render_shown(items, counts) if fresh else ("", [])
     with store.transaction() as c:
         if not FR.is_set_up(c) or not active(c):
             return {"items": 0, "words": "The Finance Owner is off", "task": None}
-        fresh = _fresh(c, items, at) if fresh else []
+        # Re-read under the write lock only if Finance view grants or private lines changed after the read snapshot.
+        if fin_access.view_version(c) != version:
+            items, counts = collect(c)
+            fresh = _fresh(c, items, at)
+            body, shown = render_shown(items, counts) if fresh else ("", [])
+        else:
+            fresh = _fresh(c, items, at) if fresh else []
         task_id, state = None, ""
         if fresh:
             task_id, state = deliver(c, body, sum(counts.values()))
