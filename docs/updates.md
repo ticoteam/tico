@@ -366,8 +366,9 @@ the old image. Changes made between the snapshot and the rollback are not in it.
 completed after the snapshot can lose its receipt and be sent again if the restored queue still has it pending.
 Email sends share this rollback behavior across the move to the outbound queue.
 The update status says which snapshot was taken and whether it was restored (`snapshot`, `restored`, and the message).
-If the snapshot cannot be taken the
-update does not go ahead. The restore runs in a one-off container (`docker compose run`); if it runs over its time limit,
+If the copy in the running server fails (with a memory limit on the server, it can be OOM-killed), the updater stops
+the server and takes it again in a one-off container of the old image, so that update has a little more downtime. If
+the snapshot runs out of time or disk, or cannot be taken either way, the update does not go ahead. The restore runs in a one-off container (`docker compose run`); if it runs over its time limit,
 stopping the command does not stop that container, so the updater says `uncertain` and starts the old server only once
 no one-off container of the server is still running (one that was created but never started is removed). Until then the
 server stays stopped and the status message says it is waiting for the one-off. Any running one-off server container

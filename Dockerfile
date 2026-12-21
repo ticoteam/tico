@@ -202,8 +202,9 @@ ARG TICO_COMMIT
 ARG TICO_REPOSITORY
 WORKDIR /opt/tico
 # dist/ holds only Release validation's prebuilt binaries (runner-bin-prebuilt reads them), never source: left out,
-# this stage does not wait for them.
-COPY --exclude=dist . /opt/tico
+# this stage does not wait for them. web/ is the web app's source, built by web-build into build/web (copied below);
+# without it backend/web_build.py serves that build as it is.
+COPY --exclude=dist --exclude=web . /opt/tico
 COPY --from=web-build /src/build/web /opt/tico/build/web
 # Deployed task completion needs the source commit, not just the version label.
 RUN python - <<'PY'
@@ -229,6 +230,7 @@ RUN chmod -R go-w,go+rX /opt/tico
 RUN --mount=type=bind,from=venv,source=/opt/tico/.venv,target=/opt/tico/.venv \
     .venv/bin/python -c 'import backend.app, runner_support.close_calls, runner_support.importers.service, runner_support.engine, clients.environments, yaml; yaml.CSafeLoader' \
     && test -f build/web/index.html && test -f build/web/sw.js \
+    && test ! -e web && test ! -e backend/tests && test ! -e desktop \
     && .venv/bin/python -m compileall -q backend runner_support clients
 
 # The Rust runner (runner-rs/), built on the same Debian release as the runner image so it

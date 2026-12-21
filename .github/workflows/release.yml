@@ -41,6 +41,13 @@ on:
 permissions:
   contents: read
 
+# One run per tag (or branch) at a time, never cancelled: two runs for one tag would both rewrite its checksum files and
+# update feeds with --clobber. A second waits for the first; queue: max keeps a third from cancelling the waiting one.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+  queue: max
+
 jobs:
   # Between the tag and the published release, two GitHub-hosted jobs (they start in seconds where a RunsOn VM boots for
   # ~25 s, and are never interrupted). The checks run read-only in validated; only after they pass does release, the
