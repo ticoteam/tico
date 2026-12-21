@@ -412,7 +412,7 @@ html[data-layout="cards"] .rec.is-col .task>.av-gap{width:0}
 html:not([data-layout="cards"]) .rec.is-col .pk-head{padding-left:calc(var(--s-6) + var(--s-1))}
 html:not([data-layout="cards"]) .rec.is-col .widgets{padding-left:calc(var(--s-6) + var(--s-1))}
 html:not([data-layout="cards"]) .rec.is-col .stage-head{padding-left:calc(var(--s-6) + var(--s-1))}
-html:not([data-layout="cards"]) .rec.is-col .pk-sec>div{padding-left:var(--s-3)}
+html:not([data-layout="cards"]) .rec.is-col .pk-sec>div:not(.pcard){padding-left:var(--s-3)}
 html:not([data-layout="cards"]) .rec.is-col .pk-sec .facts{padding-left:var(--s-2)}
 html:not([data-layout="cards"]) .rec.is-col .pk-sec .facts .fact{grid-template-columns:132px minmax(0,1fr)}
 /* a task on its owner's column: one line, no face; the title is cut, its pills and age stay (mates.css .task.is-own) */

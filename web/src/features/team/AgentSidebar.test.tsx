@@ -183,6 +183,12 @@ describe("An agent's own sidebar", () => {
     // a new version: the pin's next read carries its address, and the widget runs it
     queryClient.setQueryData(['team', 'pins', 'ana'], live(3));
     await waitFor(() => expect(within(card).getByTitle('Videos by stage').getAttribute('src')).toBe('https://visuals.acme.example/visuals/tok3#tico-view=card&tico-size=small'));
+    const opener = within(card).getByRole('button', { name: 'Videos by stage' });
+    expect(opener.classList.contains('pcard-hit')).toBe(true);
+    expect(within(card).getByTitle('Videos by stage').closest('[inert]')).toBeTruthy();
+    fireEvent.click(opener);
+    const viewer = await screen.findByRole('dialog', { name: 'Videos by stage' });
+    expect(viewer.querySelector('iframe')?.getAttribute('src')).toBe('https://visuals.acme.example/visuals/tok3');
   });
 
   it('opens a pinned page past the live ones from its row over the page, never in Files or as its download', async () => {

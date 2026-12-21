@@ -10,7 +10,7 @@ import { Tooltip } from '@/kit/Tooltip';
 import { Viewer } from '@/kit/Viewer';
 import { besideThread, decodePart, fileKind } from '@/lib';
 import { FileCard, isCardKind } from './FileCard';
-import { LivePage } from './LivePage';
+import { LivePage, PageCardFooter } from './LivePage';
 import { isRawWords, pointerOf, withFileRefs, type Pointer } from './links';
 import { fileFactsQuery, officePreviewQuery, pageTextQuery } from './queries';
 import type { Attachment, ChatMessage } from './types';
@@ -154,12 +154,7 @@ export function PageCard({ src, title, onOpen }: { src: `/api/${string}`; title:
           </span>
         )}
       </span>
-      <span className="pcard-foot">
-        <Icon name="tobar" />
-        <span>{title}</span>
-        <Icon name="expand" className="end" />
-      </span>
-      <button type="button" className="pcard-hit" aria-label={title} onClick={onOpen} />
+      <PageCardFooter title={title} onOpen={onOpen} />
     </div>
   );
 }

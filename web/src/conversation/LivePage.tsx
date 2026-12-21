@@ -104,8 +104,23 @@ export function LivePage({
   return <LiveFrame key={app ? `${id}@${app.version}` : id} src={live} title={title} id={id} fallback={fallback} size={size} app={app ?? null} />;
 }
 
+/** Still previews and sidebar widgets open anywhere. In chat the live frame handles its own clicks. */
+export function PageCardFooter({ title, onOpen, interactive = false }: { title: string; onOpen: () => void; interactive?: boolean }) {
+  return (
+    <>
+      <span className={interactive ? 'pcard-foot is-interactive' : 'pcard-foot'}>
+        <Icon name="tobar" />
+        <span>{title}</span>
+        {interactive ? <IconButton icon="expand" label="Expand" size="sm" quiet onClick={onOpen} /> : <Icon name="expand" className="end" />}
+      </span>
+      {!interactive && <button type="button" className="pcard-hit" aria-label={title} onClick={onOpen} />}
+    </>
+  );
+}
+
 function LiveFrame({ src, title, id, fallback, size, app }: { src: string; title: string; id: string; fallback: ReactNode; size: 'small' | 'medium'; app: AppPage | null }) {
-  const max = size === 'small' ? SMALL_HEIGHT : MAX_HEIGHT;
+  const sidebar = size === 'small';
+  const max = sidebar ? SMALL_HEIGHT : MAX_HEIGHT;
   // The first address stays while the card is drawn: a renewed token in a later read never reloads the page.
   const [first] = useState(src);
   const [height, setHeight] = useState<number | null>(() => heights.get(id) ?? null);
@@ -183,15 +198,11 @@ function LiveFrame({ src, title, id, fallback, size, app }: { src: string; title
         fallback
       ) : (
         <div ref={box} className={heard ? 'pcard lpage' : 'pcard lpage is-loading'}>
-          <div className="lpage-view" style={{ height: height === null ? Math.min(LOADING_HEIGHT, max) : clampHeight(height, max) }}>
+          <div className="lpage-view" inert={sidebar} style={{ height: height === null ? Math.min(LOADING_HEIGHT, max) : clampHeight(height, max) }}>
             <iframe ref={cardRef} src={`${first}#tico-view=card&tico-size=${size}`} title={title} sandbox={sandbox} allow={ALLOW} loading="lazy" referrerPolicy="no-referrer" />
             {cut && <span className="lpage-fade" aria-hidden="true" />}
           </div>
-          <span className="pcard-foot">
-            <Icon name="tobar" />
-            <span>{title}</span>
-            <IconButton icon="expand" label="Expand" size="sm" quiet onClick={() => setOpen(src)} />
-          </span>
+          <PageCardFooter title={title} onOpen={() => setOpen(src)} interactive={!sidebar} />
         </div>
       )}
       {open && (
