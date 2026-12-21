@@ -1377,7 +1377,7 @@ def check_soon(store, settings=None, vault=None):
     if getattr(settings, "demo", False):
         return None
     with store.read() as c:
-        if not c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='tools'").fetchone():
+        if not H._has_table(c, "tools"):
             return None
         ids = due(c)
     if not ids or not _checking.acquire(blocking=False):
@@ -1417,7 +1417,7 @@ def sweep(store, now=None, batch=SWEEP_BATCH):
     """The storage trim: tool calls and checks older than RETENTION_DAYS, in short write batches."""
     cutoff = H.shift(now or H.now(), days=-RETENTION_DAYS)
     with store.read() as c:
-        if not c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='tools'").fetchone():
+        if not H._has_table(c, "tools"):
             return {"tool_calls": 0, "tool_checks": 0}
     calls = _delete_batches(
         store,

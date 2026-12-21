@@ -25,6 +25,8 @@ pruning runs never loses it."""
 import json
 import logging
 import re
+import sqlite3
+import threading
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, time as clock, timedelta, timezone
@@ -1242,18 +1244,84 @@ def directory_minutes(c):
     return int(cfg["interval_minutes"])
 
 
+# Per-(db path, month) incremental sum of `judge.spend` costs by label: ({label: usd}, last rowid, last row id).
+# Mirrors `judge._SPEND` so `spent_this_month` sums only rows written since the last read instead of rescanning the
+# whole month once per Decide job.
+_SPEND_BY_LABEL: dict[tuple[str, str], tuple[dict[str, float], int, str | None]] = {}
+_SPEND_LOCK = threading.Lock()
+_MONTH_LABEL_SPEND_INDEXED_SQL = (
+    "SELECT json_extract(detail,'$.label'), json_extract(detail,'$.cost_usd'), rowid "
+    "FROM events INDEXED BY events_spend_label_cost "
+    "WHERE action='judge.spend' AND created_at>=?"
+)
+_MONTH_LABEL_SPEND_FALLBACK_SQL = (
+    "SELECT json_extract(detail,'$.label'), json_extract(detail,'$.cost_usd'), rowid "
+    "FROM events WHERE action='judge.spend' AND created_at>=?"
+)
+_NEW_LABEL_SPEND_SQL = (
+    "SELECT json_extract(detail,'$.label'), json_extract(detail,'$.cost_usd'), rowid "
+    "FROM events WHERE rowid>? AND +created_at>=? AND +action='judge.spend'"
+)
+
+
+def _accumulate_label_spend(rows, totals, newest):
+    for row in rows:
+        if row[0] is not None:
+            key = str(row[0])
+            totals[key] = totals.get(key, 0.0) + float(row[1] or 0)
+        if row[2] is not None and row[2] > newest:
+            newest = int(row[2])
+    return totals, newest
+
+
+def _month_label_totals_full(c, month):
+    try:
+        rows = c.execute(_MONTH_LABEL_SPEND_INDEXED_SQL, (month,))
+    except sqlite3.OperationalError as exc:
+        if "no such index" not in str(exc):
+            raise
+        rows = c.execute(_MONTH_LABEL_SPEND_FALLBACK_SQL, (month,))
+    return _accumulate_label_spend(rows, {}, 0)
+
+
+def _month_label_totals(c, month):
+    path = next((r[2] for r in c.execute("PRAGMA database_list") if r[1] == "main"), "")
+    writable = getattr(c, "write_transaction", False) or c.total_changes != getattr(c, "provenance_changes", None)
+    if not path or writable:
+        totals, _ = _month_label_totals_full(c, month)
+        return totals
+    with _SPEND_LOCK:
+        cached = _SPEND_BY_LABEL.get((path, month))
+        if cached is not None:
+            totals, last, last_id = cached
+            if last:
+                held = c.execute("SELECT id FROM events WHERE rowid=?", (last,)).fetchone()
+                if held is None or held[0] != last_id:
+                    totals, last, last_id = {}, 0, None
+        else:
+            totals, last, last_id = {}, 0, None
+        if last:
+            rows = c.execute(_NEW_LABEL_SPEND_SQL, (last, month))
+            totals, newest = _accumulate_label_spend(rows, dict(totals), last)
+        else:
+            totals, newest = _month_label_totals_full(c, month)
+        if newest and newest != last:
+            last = newest
+            row = c.execute("SELECT id FROM events WHERE rowid=?", (last,)).fetchone()
+            last_id = row[0] if row else None
+        _SPEND_BY_LABEL[(path, month)] = (totals, last, last_id)
+        return dict(totals)
+
+
 def spent_this_month(c, labels, at=None):
     """USD this month's `judge.spend` rows of these question sets cost (label `<set>@<version>`)."""
     if not labels:
         return None
     at = at or datetime.now(timezone.utc)
     month = at.astimezone(timezone.utc).strftime("%Y-%m-01T00:00:00")
-    where = " OR ".join("json_extract(detail,'$.label') LIKE ?" for _ in labels)
-    total = c.execute(
-        "SELECT coalesce(sum(json_extract(detail,'$.cost_usd')),0) FROM events "
-        f"WHERE action='judge.spend' AND created_at>=? AND ({where})",
-        (month, *[f"{label}@%" for label in labels]),
-    ).fetchone()[0]
+    prefixes = tuple(f"{str(label).lower()}@" for label in labels)
+    totals = _month_label_totals(c, month)
+    total = sum(cost for lbl, cost in totals.items() if lbl.lower().startswith(prefixes))
     return round(float(total or 0), 4)
 
 

@@ -22,10 +22,15 @@ person on its people OKs from `resolve`, and `ensure_presets` fills a still-empt
 Reads only; never writes.
 """
 
-from typing import TYPE_CHECKING, Any
+from threading import Lock
+from typing import TYPE_CHECKING, Any, cast
+
+from .store import H
 
 if TYPE_CHECKING:
     import sqlite3
+
+_SEATS_TEMPLATE_LOCK = Lock()
 
 PRODUCT_MANAGER = "product_manager"
 PRODUCT_OWNER = "product_owner"
@@ -69,11 +74,31 @@ _BY_TEMPLATE = (
 )
 
 
+def _seats_template_cache(conn: "sqlite3.Connection") -> dict[Any, bool] | None:
+    if getattr(conn, "pool_file", None) is None or getattr(conn, "tables_seen", None) is None:
+        return None
+    cls = type(conn)
+    cache: dict[Any, bool] | None = getattr(cls, "seats_template_seen", None)
+    if cache is None:
+        with _SEATS_TEMPLATE_LOCK:
+            cache = getattr(cls, "seats_template_seen", None)
+            if cache is None:
+                cache = {}
+                cast(Any, cls).seats_template_seen = cache
+    return cache
+
+
 def _has_seats(conn: "sqlite3.Connection") -> bool:
-    found = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='seats'").fetchone()
-    if not found:
+    cache = _seats_template_cache(conn)
+    pool_file = getattr(conn, "pool_file", None) if cache is not None else None
+    if cache is not None and cache.get(pool_file):
+        return True
+    if not H._has_table(conn, "seats"):
         return False
-    return any(row[1] == "template" for row in conn.execute("PRAGMA table_info(seats)").fetchall())
+    present = any(row[1] == "template" for row in conn.execute("PRAGMA table_info(seats)").fetchall())
+    if present and cache is not None:
+        cache[pool_file] = True
+    return present
 
 
 def _bots(conn: "sqlite3.Connection", template: str, seats: bool) -> list[str]:

@@ -632,9 +632,7 @@ class ReadIndex:
     def trashed_blobs(self):
         """Lazily indexed set of blob_ids owned by trashed tasks (one query per ReadIndex)."""
         if self._trashed_blobs is None:
-            has_trash = self.c.execute(
-                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='task_trash_assets'"
-            ).fetchone()
+            has_trash = H._has_table(self.c, "task_trash_assets")
             self._trashed_blobs = (
                 frozenset(
                     r[0] for r in self.c.execute("SELECT blob_id FROM task_trash_assets WHERE blob_id IS NOT NULL")
@@ -647,7 +645,7 @@ class ReadIndex:
     def scan_blobs(self):
         """Lazily indexed set of blob_ids backing postal mail scans (one query per ReadIndex)."""
         if self._scan_blobs is None:
-            has_mail = self.c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='mail_items'").fetchone()
+            has_mail = H._has_table(self.c, "mail_items")
             self._scan_blobs = (
                 frozenset(r[0] for r in self.c.execute("SELECT blob_id FROM mail_items WHERE blob_id IS NOT NULL"))
                 if has_mail
