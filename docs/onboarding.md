@@ -5,12 +5,15 @@ computer, Tico's card on a phone (`web/src/features/start/SetupChat.tsx`). Nothi
 in the chat:
 
 1. **Welcome.** "Hi, I'm Tico. I help companies win, with a team of AI agents."
-2. **Connect your plan.** **Connect** beside Claude or ChatGPT starts a sign-in to that subscription, or **API key**
-   takes an Anthropic or OpenAI key. This step has no Skip: setup goes on once the server says a plan or key is ready.
+2. **Connect your plan.** **Connect** beside Claude, ChatGPT or Gemini starts a sign-in to that subscription, or **API
+   key** takes an Anthropic or OpenAI key. This step has no Skip: setup goes on once the server says a plan or key is ready.
+   While no computer is online to sign in on, the card says it is waiting for one, links to **Settings > Computers** and
+   still takes a key (on Tico Cloud, Connect starts the company's own machine instead).
    A sign-in that fails offers Try again or its token pasted instead, and the other provider and the key stay offered.
    Your own subscription runs your agents' model calls, which leaves your credit for cloud compute and optional Tico
    services.
-3. **Email.** Connect Gmail so agents can read and draft the owner's mail, or Skip.
+3. **Email.** Connect Gmail so agents can read and draft the owner's mail, or Skip. An install with no Google OAuth app
+   leads with Skip, and an admin may set one up there.
 4. **What tools do you use?** One card, names only, no sign-in or key: Team chat (Slack, Microsoft Teams, None), Tasks
    (Tico, Linear, Jira, Asana), CRM (HubSpot, Pipedrive, Attio, None), Also (Google Calendar, Google Drive, Notion) and
    an Other name, then Done or Skip ([What tools do you use?](#what-tools-do-you-use)).

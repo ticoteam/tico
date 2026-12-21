@@ -3,8 +3,9 @@
 # setup wizard (python3 -m setup). Safe to run again: it upgrades or repairs and never rewrites an existing .env.
 #
 #   curl -fsSL https://github.com/ticoteam/tico/releases/download/vX.Y.Z/install.sh -o install.sh && sh install.sh
-#   sh install.sh --recommended [--owner-email you@example.com]   # the recommended setup (below)
 #   sh install.sh --local [--owner-email you@example.com] [--team-name Acme]   # quick start: no domain, no sign-in setup
+#   sh install.sh --local --no-runner   # the server alone; add its computers later
+#   sh install.sh --local --offline     # Tico Support and the anonymous install count off
 #   sh install.sh [--version vX.Y.Z] [--dir /opt/tico] [--yes] [--tunnel] [--docker-only] [-- wizard flags]
 #   sh install.sh --runner --url https://tico.example.com --code <code> --label "Build box" [--version vX.Y.Z]
 #   sh install.sh --runner --name mail --url http://server:8765 --code <code> --server-network tico_default
@@ -13,14 +14,15 @@
 # running; nothing needs sudo). The team install is Linux only.
 #
 # --local runs Tico on this computer only (http://127.0.0.1:8765, the owner signs in with a token): no domain, no DNS, no
-# OIDC client. The domain and sign-in are added later in .env (docs/install.md, "Add a domain and sign-in later").
+# OIDC client, no Tico account. It starts the server and a computer that runs the bots (a runner on the server's Docker
+# network; --no-runner leaves it out). What is left for the person is connecting Claude, ChatGPT or Gemini, or pasting an
+# API key, in the app. Tico Support is on unless --support off or --offline. The domain and sign-in are added later in
+# .env (docs/install.md, "Add a domain and sign-in later"). On a terminal with no other choice made, the install asks
+# which setup to use and offers this one first.
 #
-# --recommended is the quick start with the recommended choices made: models on your
-# Claude and ChatGPT subscriptions plus Tico Gateway, Tico Support on, and a computer on this server that runs the bots
-# (a runner on the server's Docker network). What is left for the person is signing in to Claude and ChatGPT from
-# Settings > Computers. The Gateway invite comes from the environment (TICO_GATEWAY_INVITE, set by whoever runs the
-# install) and is never printed; without one the Gateway is simply not set up. On a terminal with no other choice made,
-# the install asks which setup to use and offers this one first.
+# --recommended is an older name for the quick start that also saves the "subscriptions" models preset (Claude and
+# ChatGPT plans) and, when whoever runs the install set TICO_GATEWAY_INVITE in the environment, that Tico Gateway invite,
+# which is never printed.
 #
 # --runner sets up a computer that runs bots for a Tico server instead: Docker, that release's runner.compose.yaml (the
 # runner and its updater sidecar, both pinned to the release) in /opt/tico-runner, a .env with the join settings, and
@@ -62,6 +64,8 @@ YES=
 TUNNEL=
 LOCAL=
 RECOMMENDED=
+NO_RUNNER=
+OFFLINE=
 SUPPORT=
 COMPANY=
 OWNER_EMAIL=
@@ -109,12 +113,16 @@ Usage: install.sh [options] [-- tico-setup flags]
   --version vX.Y.Z   install this release (default: the release this script came from)
   --dir PATH         install directory (default /opt/tico; ~/tico on a Mac)
   --yes, -y          do not ask for confirmation
-  --recommended      the recommended setup on this computer: the quick start plus your
-                     Claude and ChatGPT subscriptions plus Tico Gateway, Tico Support on and a computer on this server
-                     (the Gateway invite comes from TICO_GATEWAY_INVITE in the environment, never a flag)
-  --local            quick start on this computer only: no domain and no sign-in setup (add them later in .env)
+  --local            quick start on this computer only: the server and a computer that runs the bots, on
+                     http://127.0.0.1:8765. Bring your own Claude, ChatGPT or Gemini subscription or an API key.
+                     No Tico account, no domain and no sign-in setup (add them later in .env)
+  --recommended      the same as --local, starting on your Claude and ChatGPT subscriptions; it also uses the
+                     Tico Gateway invite in TICO_GATEWAY_INVITE when the environment has one (never a flag)
+  --no-runner        with --local or --recommended: the server alone, without the computer that runs the bots
   --support on|off   with --local or --recommended: Tico Support, where the ? chat sends tickets to Tico, tied to
-                     this install. off writes TICO_SUPPORT=off, which removes it (PRIVACY.md, Support tickets)
+                     this install (default on). off writes TICO_SUPPORT=off, which removes it (PRIVACY.md, Support tickets)
+  --offline          with --local or --recommended: Tico Support off and the anonymous install count off
+                     (TICO_SUPPORT=off and TICO_TELEMETRY=off); the check for new releases then asks GitHub
   --owner-email E    with --local: the owner's email (asked when omitted)
   --owner-name NAME  with --local: prefill your name in Finish setup
   --team-name NAME   with --local: prefill the team name (default: My Team); --company is an alias
@@ -184,6 +192,8 @@ while [ $# -gt 0 ]; do
     --tunnel) TUNNEL=1; shift ;;
     --local) LOCAL=1; shift ;;
     --recommended) RECOMMENDED=1; LOCAL=1; shift ;;
+    --no-runner) NO_RUNNER=1; shift ;;
+    --offline) OFFLINE=1; shift ;;
     --support) [ $# -ge 2 ] || { usage >&2; die 2 "--support needs on or off"; }; SUPPORT=$2; shift 2 ;;
     --support=*) SUPPORT=${1#--support=}; shift ;;
     --owner-email) [ $# -ge 2 ] || { usage >&2; die 2 "--owner-email needs a value"; }; OWNER_EMAIL=$2; shift 2 ;;
@@ -204,21 +214,20 @@ done
 # The wizard's --no-support also keeps this script from offering.
 case " $* " in *" --no-support "*) TICO_SUPPORT=off; export TICO_SUPPORT ;; esac
 
-# Nothing chosen on a terminal (no arguments at all, nothing installed yet): ask, with the recommended setup first.
+# Nothing chosen on a terminal (no arguments at all, nothing installed yet): ask, with the quick start first.
 # Without a terminal nothing is asked and the install does what it always did.
 if [ "$ARGC" -eq 0 ] && [ -z "$LOCAL$RUNNER$DOCKER_ONLY$TUNNEL$YES" ] && [ ! -f "$DIR/.env" ] && ( : </dev/tty ) 2>/dev/null; then
   say "How should Tico be set up?"
-  say "  1) Recommended: Tico on this computer with your Claude and ChatGPT subscriptions plus"
-  say "     Tico Gateway, and Tico Support on. No domain or sign-in setup; you sign in to Claude and ChatGPT afterwards."
-  say "  2) Quick start: Tico on this computer only; you choose the team and the models yourself."
-  say "  3) Team install: your own domain and sign-in (Google, Microsoft or Cloudflare Access)."
+  say "  1) Quick start on this computer: the server and a computer that runs your bots, on 127.0.0.1:8765."
+  say "     Bring your own Claude, ChatGPT or Gemini subscription or an API key. Tico's free setup help is on;"
+  say "     no Tico account is needed."
+  say "  2) Team install: your own domain and sign-in (Google, Microsoft or Cloudflare Access)."
   printf 'Choose [1]: '
   read -r choice </dev/tty || choice=
   case ${choice:-1} in
-    1) RECOMMENDED=1; LOCAL=1 ;;
-    2) LOCAL=1 ;;
-    3) ;;
-    *) die 2 "Choose 1, 2 or 3." ;;
+    1) LOCAL=1 ;;
+    2) ;;
+    *) die 2 "Choose 1 or 2." ;;
   esac
 fi
 case $SUPPORT in
@@ -226,9 +235,21 @@ case $SUPPORT in
   *) die 2 "--support is on or off." ;;
 esac
 [ -z "$SUPPORT" ] || [ -n "$LOCAL" ] || die 2 "--support goes with --local or --recommended (the team install's wizard takes --no-support)."
-# Given on the command line, the switch is also saved on an existing install; the preset's default is for new ones.
+[ -z "$NO_RUNNER" ] || [ -n "$LOCAL" ] || die 2 "--no-runner goes with --local or --recommended."
+if [ -n "$OFFLINE" ]; then
+  [ -n "$LOCAL" ] || die 2 "--offline goes with --local or --recommended."
+  [ "$SUPPORT" != on ] || die 2 "--offline turns Tico Support off, so it cannot be combined with --support on."
+  [ -z "$RECOMMENDED" ] || [ -z "${TICO_GATEWAY_INVITE:-}" ] || die 2 "--offline cannot be combined with a TICO_GATEWAY_INVITE: the Gateway connects to Tico."
+  SUPPORT=off
+  # Compose reads the environment before .env, so a value already exported here must not win over the one saved.
+  TICO_TELEMETRY=off; export TICO_TELEMETRY
+fi
+# Given on the command line, the switch is also saved on an existing install; the default is for new ones, and a
+# TICO_SUPPORT=off in the environment outranks it.
 SUPPORT_GIVEN=$SUPPORT
-[ -n "$SUPPORT" ] || [ -z "$RECOMMENDED" ] || SUPPORT=on
+if [ -z "$SUPPORT" ] && [ -n "$LOCAL" ]; then
+  case ${TICO_SUPPORT:-} in off|0|false|no|disabled) SUPPORT=off ;; *) SUPPORT=on ;; esac
+fi
 # Support off also keeps this script and the wizard from offering to send an install error.
 [ "$SUPPORT" != off ] || { TICO_SUPPORT=off; export TICO_SUPPORT; }
 # The Gateway invite is the operator's, so it is read from the environment and never shown: not here, not in an error.
@@ -617,7 +638,8 @@ run_local() {
       printf 'TICO_PORT=%s\n' "${PORT:-8765}"
       [ -z "$RUNNER_URL" ] || printf 'TICO_PUBLIC_URL=%s\n' "$RUNNER_URL"
       printf 'COMPOSE_PROFILES=updater\nTICO_UPDATER_URL=http://updater:8080\nTICO_TAG=%s\n' "$VERSION"
-      [ -z "$SUPPORT" ] || printf 'TICO_SUPPORT=%s\n' "$SUPPORT"
+      printf 'TICO_SUPPORT=%s\n' "$SUPPORT"
+      [ -z "$OFFLINE" ] || printf 'TICO_TELEMETRY=off\n'
       if [ -n "$RECOMMENDED" ]; then
         # The recommended choices, read by the server on its first start (models preset, Gateway enrollment).
         printf 'TICO_INSTALL_PRESET=recommended\n'
@@ -629,20 +651,22 @@ run_local() {
   rm -f "$env_tmp"
   start_stack
   token=$(cd "$DIR" && as_root docker compose exec -T server cat /data/local-owner.token 2>/dev/null) || token=
-  [ -z "$RECOMMENDED" ] || add_server_computer
+  COMPUTER=
+  [ -n "$NO_RUNNER" ] || add_server_computer
   say ""
   say "Tico is running on this computer only."
   if [ -n "$token" ]; then say "Keep this reusable owner sign-in link private. Sign in as $OWNER_EMAIL: ${RUNNER_URL:-http://127.0.0.1:${PORT:-8765}}/api/v2/local-signin?token=$token"
   else say "Sign in as $OWNER_EMAIL with the token from: cd \"$DIR\" && $DC_HINT exec server cat /data/local-owner.token"; fi
   say "Recover the sign-in token: cd \"$DIR\" && $DC_HINT exec server cat /data/local-owner.token"
-  if [ -n "$RECOMMENDED" ]; then
-    say "Tico Support is ${SUPPORT}. Set up your team in the app."
-    if [ -n "$GATEWAY_INVITE" ]; then say "Tico Gateway: it connects on the first start, from the invite this install was given."
-    else say "Tico Gateway: not set up (this install was given no invite). Bots use your Claude and ChatGPT subscriptions."; fi
-    say "One step is left: in the app, Settings > Computers > Server computer > Sign in, to Claude and to ChatGPT."
+  say "Tico Support is $SUPPORT.${OFFLINE:+ The anonymous install count is off.}"
+  [ -z "$GATEWAY_INVITE" ] || say "Tico Gateway: it connects on the first start, from the invite this install was given."
+  # The preset runs bots on Claude and ChatGPT plans only.
+  if [ -n "$RECOMMENDED" ]; then plans="Claude or ChatGPT"; else plans="Claude, ChatGPT or Gemini, or paste an API key"; fi
+  if [ -n "$COMPUTER" ]; then
+    say "One step is left: sign in to the app and connect $plans."
   else
-    say "In the app, follow Finish setup and use Add computer to join this computer."
-    say "Bots need an AI provider to run: Settings > Computers > Models, any time."
+    say "This install has no computer to run bots on yet: in the app, Settings > Computers > Add computer."
+    say "Then connect $plans."
   fi
   say "Add a domain and sign-in for your humans later: docs/install.md, \"Add a domain and sign-in later\"."
 }
@@ -654,12 +678,29 @@ idempotency_key() {
   else printf 'tico-install-%s-%s-%s\n' "$(date +%s)" "$$" "$(od -An -N8 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n')"; fi
 }
 
-# The recommended setup's computer: a runner on the server's own Docker network (docs/install.md, "A computer on the
+# The address of another Tico server the default runner on this computer already serves, or nothing. The runner this
+# install adds has the same directory, project and container, so it would take that one away from its server.
+runner_elsewhere() {
+  saved=
+  [ ! -f "$DIR-runner/.env" ] || saved=$(as_root sed -n 's/^TICO_URL=//p' "$DIR-runner/.env" | head -n 1 | tr -d '\"\047')
+  running=$(as_root docker container inspect -f '{{range .Config.Cmd}}{{println .}}{{end}}' tico-runner 2>/dev/null \
+    | awk 'next_is_url {print; exit} $0 == "--url" {next_is_url = 1}')
+  for joined in "$saved" "$running"; do
+    case $joined in ''|http://server:8765) ;; *) printf '%s' "$joined"; return 0 ;; esac
+  done
+}
+
+# The quick start's computer: a runner on the server's own Docker network (docs/install.md, "A computer on the
 # server"), joined with a one-time code the owner token asks the server for. The token goes to curl on stdin, never on a
 # command line. A failure here leaves the server running and says how to add the computer by hand.
 add_server_computer() {
   step "Adding a computer on this server"
   later="Add it later: Settings > Computers > Add computer, then the --runner command it shows with --server-network tico_default."
+  other=$(runner_elsewhere)
+  if [ -n "$other" ]; then
+    warn "This computer already runs bots for $other, and that runner is left as it is. To add one for this server too: Settings > Computers > Add computer, then the --runner command it shows with --server-network tico_default --name local."
+    return 0
+  fi
   if [ -z "$token" ]; then warn "No owner token to ask for a computer code. $later"; return 0; fi
   # No -f: an error answer's body holds the short reason the warning repeats. The server refuses a write without an Idempotency-Key.
   reply=$(printf 'header = "Authorization: Bearer %s"\n' "$token" \
@@ -673,7 +714,7 @@ add_server_computer() {
   fi
   rm -rf "$work"
   # A subshell: the runner install sets its own directory and options, and its failure must not stop this one.
-  ( server_computer_runner "$code" ) || warn "The server computer did not start. $later"
+  if ( server_computer_runner "$code" ); then COMPUTER=1; else warn "The server computer did not start. $later"; fi
 }
 
 # The runner install's own settings for the server's computer; add_server_computer runs it in a subshell, so they stay there.
@@ -821,8 +862,10 @@ if [ -n "$DOCKER_ONLY" ]; then ensure_docker; say "Docker is ready."; exit 0; fi
 resolve_version
 ensure_docker
 say "Installing Tico $VERSION into $DIR"
-say "Tico counts installs anonymously (no names, no content). Turn off in Settings > General > Privacy or with TICO_TELEMETRY=off."
-say "Details: PRIVACY.md in the Tico repository."
+if [ -z "$OFFLINE" ]; then
+  say "Tico counts installs anonymously (no names, no content). Turn off in Settings > General > Privacy or with TICO_TELEMETRY=off."
+  say "Details: PRIVACY.md in the Tico repository."
+fi
 
 if [ -f "$DIR/.env" ]; then
   have=$(installed_version)
@@ -840,17 +883,20 @@ if [ -f "$DIR/.env" ]; then
       say "Already at $VERSION: repairing and restarting; your .env is kept."
     fi
   fi
-  # --port and --support given again are saved; every other line of .env stays as it is.
+  # --port, --support and --offline given again are saved; every other line of .env stays as it is.
   if [ -n "$PORT$SUPPORT_GIVEN" ]; then
     drop=; [ -z "$PORT" ] || drop=PORT; [ -z "$SUPPORT_GIVEN" ] || drop=${drop:+$drop|}SUPPORT
+    [ -z "$OFFLINE" ] || drop="$drop|TELEMETRY"
     env_tmp=$(mktemp)
     ( umask 077
       { as_root cat "$DIR/.env" | sed -E "/^TICO_($drop)=/d"
         [ -z "$PORT" ] || printf 'TICO_PORT=%s\n' "$PORT"
-        [ -z "$SUPPORT_GIVEN" ] || printf 'TICO_SUPPORT=%s\n' "$SUPPORT_GIVEN"; } > "$env_tmp" )
+        [ -z "$SUPPORT_GIVEN" ] || printf 'TICO_SUPPORT=%s\n' "$SUPPORT_GIVEN"
+        [ -z "$OFFLINE" ] || printf 'TICO_TELEMETRY=off\n'; } > "$env_tmp" )
     as_root install -m 0600 "$env_tmp" "$DIR/.env"
     rm -f "$env_tmp"
     [ -z "$SUPPORT_GIVEN" ] || say "Tico Support is now $SUPPORT_GIVEN (saved in $DIR/.env)."
+    [ -z "$OFFLINE" ] || say "The anonymous install count is now off (saved in $DIR/.env)."
   fi
   start_stack
   say ""

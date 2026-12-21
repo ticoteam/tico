@@ -1,4 +1,4 @@
-"""scripts/install.sh --recommended: the quick start with the recommended choices made, run for real against a local
+"""scripts/install.sh --local and --recommended: the quick start, its computer and its switches, run for real against a local
 release with docker, curl and the host checks stubbed (the `box` of test_install_runner.py)."""
 
 import os
@@ -25,6 +25,7 @@ echo "docker $*" >> "$STUB_LOG"
 case "$*" in
   "compose version --short") echo 2.29.7 ;;
   "version --format"*) echo 27.0.0 ;;
+  "container inspect -f {{range .Config.Cmd}}"*) [ -n "${STUB_RUNNER_URL:-}" ] || exit 1; printf 'join\\n--url\\n%s\\n--label\\nbox\\n' "$STUB_RUNNER_URL" ;;
   "volume inspect tico-runner"|"container inspect"*) exit 1 ;;
   "compose exec -T server cat /data/local-owner.token") echo "$STUB_TOKEN" ;;
   "network inspect tico_default") [ -z "${STUB_NO_NETWORK:-}" ] || exit 1 ;;
@@ -96,17 +97,15 @@ def test_recommended_writes_the_choices_and_the_invite_and_never_shows_the_invit
     assert INVITE not in r.stdout + r.stderr and INVITE not in server["log"].read_text()
     # Dev 210 enrolls on the first start, so the install says it will connect, not that it has.
     assert "Tico Gateway: it connects on the first start, from the invite this install was given." in r.stdout
-    # The link is the only sign-in, and the one step left is the two subscription sign-ins.
     assert f"/api/v2/local-signin?token={TOKEN}" in r.stdout
-    assert (
-        "One step is left: in the app, Settings > Computers > Server computer > Sign in, to Claude and to ChatGPT."
-        in r.stdout
-    )
-    assert "Finish setup" not in r.stdout and "Bots need an AI provider" not in r.stdout
+    assert "One step is left:" in r.stdout and "no computer to run bots" not in r.stdout
 
 
-def test_recommended_adds_a_docker_computer_on_the_server_network_without_the_owner_token_on_a_command_line(server):
-    r = run(server, "--recommended", "--owner-email", "ana@example.com")
+@pytest.mark.parametrize("mode", ["--local", "--recommended"])
+def test_the_quick_start_adds_a_docker_computer_on_the_server_network_without_the_owner_token_on_a_command_line(
+    server, mode
+):
+    r = run(server, mode, "--owner-email", "ana@example.com")
     assert r.returncode == 0, r.stdout + r.stderr
     computer = server["computer"]
     assert env_of(computer / ".env") == {
@@ -137,6 +136,35 @@ def test_a_server_computer_that_cannot_start_leaves_the_install_running_and_says
     assert "Add it later: Settings > Computers > Add computer" in r.stderr, trouble
     assert env_of(server["dir"] / ".env")["TICO_INSTALL_PRESET"] == "recommended"
     assert "Tico is running on this computer only." in r.stdout
+    assert "This install has no computer to run bots on yet" in r.stdout and "One step is left" not in r.stdout
+
+
+@pytest.mark.parametrize("found_in", ["its .env", "its container"])
+def test_a_runner_that_already_serves_another_tico_server_is_never_taken_over(server, found_in):
+    """The server's own computer shares the default runner's directory, project and container."""
+    other, env, saved = "https://tico.acme.example", {}, ""
+    if found_in == "its .env":
+        saved = f"TICO_URL={other}\nTICO_CODE=spent\n"
+        server["computer"].mkdir(parents=True)
+        (server["computer"] / ".env").write_text(saved)
+    else:
+        env = {"STUB_RUNNER_URL": other}
+    r = run(server, "--local", "--owner-email", "ana@example.com", **env)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert f"already runs bots for {other}" in r.stderr and "--name local" in r.stderr
+    kept = server["computer"] / ".env"
+    assert (kept.read_text() if kept.exists() else "") == saved
+    log = server["log"].read_text()
+    assert "enrollments" not in log and "runner.compose.yaml" not in log and "docker rm" not in log
+
+
+def test_a_runner_left_from_this_server_joins_the_new_install_again(server):
+    server["computer"].mkdir(parents=True)
+    (server["computer"] / ".env").write_text("TICO_URL=http://server:8765\nTICO_CODE=spent\nTICO_SCREEN=0\n")
+    r = run(server, "--local", "--owner-email", "ana@example.com", STUB_RUNNER_URL="http://server:8765")
+    assert r.returncode == 0, r.stdout + r.stderr
+    env = env_of(server["computer"] / ".env")
+    assert env["TICO_CODE"] == CODE and env["TICO_SCREEN"] == "0" and "One step is left" in r.stdout
 
 
 def test_a_refused_enrollment_puts_the_servers_short_reason_in_the_warning_and_never_the_token(server):
@@ -147,11 +175,11 @@ def test_a_refused_enrollment_puts_the_servers_short_reason_in_the_warning_and_n
     assert TOKEN not in r.stderr and CODE not in r.stderr and "Add it later" in warning[0]
 
 
-def test_recommended_without_an_invite_still_installs_and_says_in_one_line_that_the_gateway_is_not_set_up(server):
+def test_recommended_without_an_invite_installs_and_promises_no_gateway(server):
     r = run(server, "--recommended", "--owner-email", "ana@example.com")
     assert r.returncode == 0, r.stdout + r.stderr
     assert "TICO_GATEWAY_INVITE" not in (server["dir"] / ".env").read_text()
-    assert "Tico Gateway: not set up (this install was given no invite)." in r.stdout
+    assert "Gateway" not in r.stdout
 
 
 def test_an_invite_that_is_not_one_stops_before_anything_is_installed_and_is_not_shown(server):
@@ -180,30 +208,62 @@ def test_an_invite_is_checked_whole_so_another_line_never_reaches_the_env_file(s
     assert all(part not in shown for part in bad.split() if part)
 
 
-def test_support_off_is_written_for_the_server_and_the_quick_start_and_byo_choices_are_unchanged(server):
-    r = run(server, "--recommended", "--support", "off", "--owner-email", "ana@example.com", TICO_GATEWAY_INVITE=INVITE)
-    assert r.returncode == 0, r.stdout + r.stderr
-    assert env_of(server["dir"] / ".env")["TICO_SUPPORT"] == "off" and "Tico Support is off" in r.stdout
-    for d in (server["dir"], server["computer"]):
-        for p in d.iterdir():
-            p.unlink() if p.is_file() else None
-    server["log"].write_text("")
-    # The quick start with its own choices: no preset, no invite (even when the environment has one), no server computer.
+def test_local_has_support_on_and_takes_no_preset_and_no_invite(server):
     r = run(server, "--local", "--owner-email", "ana@example.com", TICO_GATEWAY_INVITE=INVITE)
     assert r.returncode == 0, r.stdout + r.stderr
     env = env_of(server["dir"] / ".env")
+    assert env["TICO_SUPPORT"] == "on" and "Tico Support is on" in r.stdout
     assert not {
-        "TICO_SUPPORT",
+        "TICO_TELEMETRY",
         "TICO_INSTALL_PRESET",
         "TICO_MODELS_PRESET",
         "TICO_GATEWAY_INVITE",
         "TICO_HOSTED",
     } & set(env)
-    assert env["TICO_TEAM_NAME"] == '"My Team"' and "Finish setup" in r.stdout
-    assert not (server["computer"] / ".env").exists() and "enrollments" not in server["log"].read_text()
-    (server["dir"] / ".env").unlink()
-    r = run(server, "--local", "--support", "off", "--owner-email", "ana@example.com")
-    assert r.returncode == 0 and env_of(server["dir"] / ".env")["TICO_SUPPORT"] == "off"
+
+
+@pytest.mark.parametrize("mode", ["--local", "--recommended"])
+@pytest.mark.parametrize("args, env", [(("--support", "off"), {}), ((), {"TICO_SUPPORT": "off"})])
+def test_support_off_as_an_option_or_in_the_environment_is_written_for_the_server(server, mode, args, env):
+    r = run(server, mode, *args, "--owner-email", "ana@example.com", **env)
+    assert r.returncode == 0, r.stdout + r.stderr
+    written = env_of(server["dir"] / ".env")
+    assert written["TICO_SUPPORT"] == "off" and "TICO_TELEMETRY" not in written
+
+
+@pytest.mark.parametrize("mode", ["--local", "--recommended"])
+def test_no_runner_installs_the_server_alone_and_says_how_to_add_a_computer(server, mode):
+    r = run(server, mode, "--no-runner", "--owner-email", "ana@example.com")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert not server["computer"].exists() and "enrollments" not in server["log"].read_text()
+    assert env_of(server["dir"] / ".env")["TICO_SUPPORT"] == "on"
+    assert "Settings > Computers > Add computer" in r.stdout and "One step is left" not in r.stdout
+
+
+@pytest.mark.parametrize("mode", ["--local", "--recommended"])
+def test_offline_turns_support_and_the_install_count_off_and_keeps_the_computer(server, mode):
+    # Compose reads the environment before .env, so what the caller exported must not reach it either.
+    (server["stubs"] / "docker").write_text(
+        DOCKER.replace("echo \"docker $*\"", 'echo "docker $* [$TICO_SUPPORT $TICO_TELEMETRY]"')
+    )
+    r = run(server, mode, "--offline", "--owner-email", "ana@example.com", TICO_SUPPORT="on", TICO_TELEMETRY="on")
+    assert r.returncode == 0, r.stdout + r.stderr
+    env = env_of(server["dir"] / ".env")
+    assert (env["TICO_SUPPORT"], env["TICO_TELEMETRY"]) == ("off", "off")
+    assert "docker compose up -d [off off]" in server["log"].read_text()
+    assert "Tico counts installs" not in r.stdout
+    assert env_of(server["computer"] / ".env")["TICO_URL"] == "http://server:8765"
+
+
+def test_offline_given_again_on_an_installed_tico_is_saved_and_nothing_else_changes(server):
+    r = run(server, "--local", "--owner-email", "ana@example.com")
+    assert r.returncode == 0, r.stdout + r.stderr
+    before = env_of(server["dir"] / ".env")
+    for _ in range(2):
+        r = run(server, "--local", "--offline")
+        assert r.returncode == 0, r.stdout + r.stderr
+        assert env_of(server["dir"] / ".env") == {**before, "TICO_SUPPORT": "off", "TICO_TELEMETRY": "off"}
+    assert (server["dir"] / ".env").read_text().count("TICO_TELEMETRY=") == 1
 
 
 def test_support_given_again_on_an_installed_tico_is_saved_and_nothing_else_changes(server):
@@ -218,7 +278,7 @@ def test_support_given_again_on_an_installed_tico_is_saved_and_nothing_else_chan
         assert "repairing and restarting; your .env is kept" in r.stdout and f"Tico Support is now {switch}" in r.stdout
         assert env_of(env_file) == {**before, "TICO_SUPPORT": switch}
         assert env_file.read_text().count("TICO_SUPPORT=") == 1 and stat.S_IMODE(env_file.stat().st_mode) == 0o600
-    # Not given, the saved switch stays, even under --recommended, whose own default is on.
+    # Not given, the saved switch stays, though a new install's default is on.
     for args in (("--local",), ("--recommended",)):
         r = run(server, *args)
         assert r.returncode == 0 and env_of(env_file)["TICO_SUPPORT"] == "off" and "Tico Support is now" not in r.stdout
@@ -231,11 +291,20 @@ def test_support_given_again_on_an_installed_tico_is_saved_and_nothing_else_chan
         (("--recommended", "--support", "maybe"), "--support is on or off"),
         (("--support", "off"), "--support goes with --local or --recommended"),
         (("--recommended", "--tunnel"), "--local cannot be combined"),
+        (("--no-runner",), "--no-runner goes with --local or --recommended"),
+        (("--offline", "--tunnel"), "--offline goes with --local or --recommended"),
+        (("--local", "--offline", "--support", "on"), "cannot be combined with --support on"),
     ],
 )
-def test_preset_flags_refuse_what_does_not_go_together(server, args, wanted):
+def test_quick_start_flags_refuse_what_does_not_go_together(server, args, wanted):
     r = run(server, *args)
     assert r.returncode == 2 and wanted in r.stderr, r.stderr
+
+
+def test_offline_refuses_a_gateway_invite_which_would_connect_to_tico(server):
+    r = run(server, "--recommended", "--offline", "--owner-email", "ana@example.com", TICO_GATEWAY_INVITE=INVITE)
+    assert r.returncode == 2 and "--offline cannot be combined" in r.stderr and INVITE not in r.stdout + r.stderr
+    assert not (server["dir"] / ".env").exists()
 
 
 def on_a_terminal(box, answer: str, *args, stop_at: bytes = b"") -> tuple[int, str]:
@@ -278,14 +347,19 @@ def on_a_terminal(box, answer: str, *args, stop_at: bytes = b"") -> tuple[int, s
     return os.waitstatus_to_exitcode(status), out.decode(errors="replace")
 
 
-@pytest.mark.parametrize("answer, preset", [("", "recommended"), ("1", "recommended"), ("2", None)])
-def test_on_a_terminal_with_nothing_chosen_the_install_asks_and_the_recommended_setup_is_the_default(
-    server, answer, preset
-):
+@pytest.mark.parametrize("answer", ["", "1"])
+def test_on_a_terminal_with_nothing_chosen_the_install_asks_and_the_quick_start_is_the_default(server, answer):
     code, out = on_a_terminal(server, answer)
     assert code == 0, out
-    assert "1) Recommended:" in out and "3) Team install:" in out
-    assert env_of(server["dir"] / ".env").get("TICO_INSTALL_PRESET") == preset
+    env = env_of(server["dir"] / ".env")
+    assert env["TICO_SUPPORT"] == "on" and "TICO_INSTALL_PRESET" not in env
+    assert (server["computer"] / ".env").exists()
+
+
+def test_the_second_choice_on_a_terminal_is_the_team_install(server):
+    _, out = on_a_terminal(server, "2", stop_at=b"Setting up your team")
+    assert "Setting up your team" in out
+    assert not (server["dir"] / ".env").exists() and "enrollments" not in server["log"].read_text()
 
 
 def test_with_nothing_chosen_and_no_terminal_nothing_is_asked_and_the_wizard_runs_on_flags_as_before(server):

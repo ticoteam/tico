@@ -13,17 +13,15 @@ import { OAuthAppDialog, SetupDialog } from './ToolSettings';
    Google, and a tool a setup file named. A key is added in place; a sign-in leaves for the provider's page and comes
    back to the app, where setup is still open. */
 
-/** Connect Google with the install's OAuth app, or set that app up first (an admin's, as Tools › Settings › Email). */
-export function ConnectGoogle({ skip }: { skip: ReactNode }) {
+/** Connect Google with the install's OAuth app. Without one there is nothing to sign in to yet, and making one takes a
+    Google Cloud project, so Skip leads and an admin may set the app up (as Tools › Settings › Email). */
+export function ConnectGoogle({ onSkip }: { onSkip: () => void }) {
   const mine = useQuery(myGoogleQuery);
   const google = useQuery(googleQuery);
   const [setting, setSetting] = useState(false);
   const app = google.data?.can_admin ? google.data.oauth : undefined;
-  const connect = mine.data?.configured
-    ? () => press('tools.connectMyGoogle', {}, 'Not connected')
-    : app && app.source !== 'env'
-      ? () => setSetting(true)
-      : null;
+  const configured = !!mine.data?.configured;
+  const missing = !configured && !mine.isPending;
   // a sign-in that came back refused says why here, as Tools › Settings › Email does
   const failed = mine.data?.status === 'failed';
   return (
@@ -33,13 +31,21 @@ export function ConnectGoogle({ skip }: { skip: ReactNode }) {
           {mine.data?.message || 'Not connected'}
         </span>
       )}
+      {missing && <span className="setup-hint">Optional — you can connect Gmail later in Library › Tools.</span>}
       <div className="setup-acts">
-        {connect && (
-          <Button variant="primary" onClick={connect}>
+        {configured && (
+          <Button variant="primary" onClick={() => press('tools.connectMyGoogle', {}, 'Not connected')}>
             {failed ? 'Try again' : 'Connect Google'}
           </Button>
         )}
-        {skip}
+        {missing && app && app.source !== 'env' && (
+          <Button variant="quiet" onClick={() => setSetting(true)}>
+            Set up Google OAuth
+          </Button>
+        )}
+        <Button variant={missing ? 'primary' : undefined} onClick={onSkip}>
+          Skip
+        </Button>
         {setting && app && <OAuthAppDialog app={app} onClose={() => setSetting(false)} />}
       </div>
     </>

@@ -32,6 +32,8 @@ const NONE = { kinds: [], subscriptions: [] };
 const NO_GOOGLE = { configured: true, mailbox: '', status: 'none', message: null };
 const GOOGLE = { can_admin: true, workspace: null, pending: null, me: null, permissions: {}, oauth: { configured: true, source: 'env', redirect_uri: '', client_id: null } };
 
+const COMPUTER = { id: 'r1', label: 'Server computer', online: true, revoked_at: null };
+
 /** The record as the server holds it: an answer to the tools question is kept on it, so a read after it says so. */
 let held: SetupRecord;
 
@@ -51,6 +53,8 @@ function serve(record: SetupRecord, subs: unknown = READY) {
     'PUT /api/v2/setup': { body: record },
     'GET /api/v2/assistant/info': { body: { available: true, bot: 'assistant', can_turn_on: false, state: 'active', room_id: 'room-1' } },
     'POST /api/v2/assistant/messages': { body: { id: 'm1' } },
+    'GET /api/v2/operations': { body: { computers: [COMPUTER] } },
+    'GET /api/v2/cloud-machines': { body: { offered: false, shared: null, cluster: null } },
   };
 }
 
@@ -119,7 +123,7 @@ describe('Setup in Tico’s chat, for a company started here', () => {
     await screen.findByRole('log', { name: 'Setup with Tico' });
     expect(await log().findByText(/^Hi, I'm Tico\./)).toBeTruthy();
     const card = () => log().getByText('Claude').closest('.setup-card') as HTMLElement;
-    await waitFor(() => expect(within(card()).getAllByRole('button', { name: 'Connect' })).toHaveLength(2));
+    await waitFor(() => expect(within(card()).getAllByRole('button', { name: 'Connect' })).toHaveLength(3));
     // Claude's sign-in cannot start: said in the card, and nothing goes on
     fireEvent.click(within(card()).getAllByRole('button', { name: 'Connect' })[0]!);
     expect(await within(card()).findByText('No computer can sign in')).toBeTruthy();
@@ -146,6 +150,76 @@ describe('Setup in Tico’s chat, for a company started here', () => {
     // no seat starts on a guess: Tico asks what winning looks like, then hires
     expect(sent('PUT', '/api/v2/setup')[0]!.body).toMatchObject({ selected: {} });
     expect(wentLive(renderHook(() => useSetupTranscript()).result.current)).toBe(false);
+  });
+
+  it('offers Gemini, signed in through Antigravity', async () => {
+    serve(FRESH, NONE);
+    answers['POST /api/v2/model-subscriptions/connect'] = refusal(409, 'runner_version', 'Update the computer');
+    show();
+    const row = (await screen.findByText('Gemini')).closest('.setup-row') as HTMLElement;
+    fireEvent.click(within(row).getByRole('button', { name: 'Connect' }));
+    await waitFor(() => expect(sent('POST', '/api/v2/model-subscriptions/connect')[0]?.body).toMatchObject({ kind: 'antigravity_login' }));
+  });
+
+  it('with no computer online, waits for one instead of failing a sign-in, takes a key meanwhile, and opens when it connects', async () => {
+    let online = false;
+    let saved = false;
+    serve(FRESH, NONE);
+    answers['GET /api/v2/operations'] = () => ({ body: { computers: online ? [COMPUTER] : [{ ...COMPUTER, online: false }] } });
+    answers['GET /api/v2/model-subscriptions'] = () => ({ body: saved ? READY : NONE });
+    answers['POST /api/v2/model-subscriptions'] = () => {
+      saved = true;
+      return { body: { id: 's1', name: 'Anthropic key' } };
+    };
+    show();
+    const card = (await screen.findByText('Gemini')).closest('.setup-card') as HTMLElement;
+    const link = await within(card).findByRole('link', { name: 'Add a computer' });
+    expect(link.getAttribute('href')).toBe('/settings/computers');
+    const connects = () => within(card).getAllByRole<HTMLButtonElement>('button', { name: 'Connect' });
+    expect(connects().every((b) => b.disabled)).toBe(true);
+    // it came online: the next look opens the sign-ins
+    online = true;
+    await queryClient.refetchQueries({ queryKey: ['team', 'computers'] });
+    await waitFor(() => expect(connects().some((b) => b.disabled)).toBe(false));
+    expect(within(card).queryByRole('link', { name: 'Add a computer' })).toBeNull();
+    // and gone again, a key still connects
+    online = false;
+    await queryClient.refetchQueries({ queryKey: ['team', 'computers'] });
+    await within(card).findByRole('link', { name: 'Add a computer' });
+    fireEvent.click(within(card).getByRole('button', { name: 'API key' }));
+    fireEvent.change(within(card).getByLabelText('Key'), { target: { value: 'sk-ant-made-up' } });
+    fireEvent.click(connects().at(-1)!);
+    await log().findByText(/Connect Gmail/);
+    expect(sent('POST', '/api/v2/model-subscriptions/connect')).toHaveLength(0);
+  });
+
+  it('on Tico Cloud a sign-in with no computer online still starts, as it starts the company’s machine', async () => {
+    serve(FRESH, NONE);
+    answers['GET /api/v2/operations'] = { body: { computers: [] } };
+    answers['GET /api/v2/cloud-machines'] = { body: { offered: true, shared: null, cluster: null } };
+    answers['POST /api/v2/model-subscriptions/connect'] = { body: { id: '', runner_id: '', state: 'requested', waking: true, message: 'Starting your computer' } };
+    show();
+    const row = (await screen.findByText('Claude')).closest('.setup-row') as HTMLElement;
+    await waitFor(() => expect(sent('GET', '/api/v2/cloud-machines')).toHaveLength(1));
+    fireEvent.click(within(row).getByRole('button', { name: 'Connect' }));
+    expect(await screen.findByText('Starting your computer')).toBeTruthy();
+    expect(screen.queryByRole('link', { name: 'Add a computer' })).toBeNull();
+  });
+
+  it('with no Google OAuth app, Skip leads and setting the app up is the quieter choice', async () => {
+    serve({ ...FRESH, tools: { named: [], answered: 'skipped' } });
+    answers['GET /api/v2/mail/google'] = { body: { ...NO_GOOGLE, configured: false } };
+    answers['GET /api/v2/google'] = { body: { ...GOOGLE, oauth: { configured: false, source: '', redirect_uri: '', client_id: null } } };
+    show();
+    await screen.findByRole('log', { name: 'Setup with Tico' });
+    const gmail = await waitFor(() => cardUnder(/Connect Gmail/));
+    const setUp = await within(gmail).findByRole('button', { name: 'Set up Google OAuth' });
+    const skip = within(gmail).getByRole('button', { name: 'Skip' });
+    expect(skip.className).toContain('btn-fill');
+    expect(setUp.className).not.toContain('btn-fill');
+    expect(within(gmail).queryByRole('button', { name: 'Connect Google' })).toBeNull();
+    fireEvent.click(skip);
+    await waitFor(() => expect(sent('POST', '/api/v2/setup/complete')).toHaveLength(1));
   });
 
   it('a Google sign-in that came back refused says why on the Gmail card', async () => {
@@ -175,7 +249,7 @@ describe('Setup in Tico’s chat, for a company started here', () => {
 });
 
 describe('Setup for a company given a brief', () => {
-  it('opens on connecting its AI (Gemini too), never asks for tools, and goes live after Gmail', async () => {
+  it('opens on connecting its AI, never asks for tools, and goes live after Gmail', async () => {
     let saved = false;
     serve({ ...FRESH, brief: { given: true, applied: false } }, NONE);
     answers['GET /api/v2/model-subscriptions'] = () => ({ body: saved ? READY : NONE });

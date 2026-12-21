@@ -16,58 +16,13 @@ browser -> caddy (HTTPS) or cloudflared --> server :8765 (data volume)
                     Mac (native) and Linux runners join from anywhere over https://<your domain>
 ```
 
-## Recommended setup
-
-The quick start below with the recommended choices already made: bots run on **your Claude and ChatGPT
-subscriptions**, with **Tico Gateway** connected for Tico's own services when the install has an invite; **Tico Support
-on**; and a computer on this server that runs the bots (a Docker runner on the server's network, named *Server
-computer*). There is no domain, DNS or sign-in provider to set up:
-
-```
-curl -fsSL https://tico.dev/install.sh -o install.sh && sh install.sh --recommended --owner-email you@example.com
-```
-
-`https://tico.dev/install.sh` redirects to the newest release's installer
-(`https://github.com/ticoteam/tico/releases/latest/download/install.sh`); to pin a release, download
-`https://github.com/ticoteam/tico/releases/download/vX.Y.Z/install.sh` instead.
-
-Run on a terminal with no options, the installer asks which setup you want and offers this one first (press Enter); with
-any option, or piped without a terminal, it asks nothing. It prints the owner sign-in link, as the quick start does.
-Open the link: Tico's [setup chat](#the-setup-chat) opens, and its **Connect** beside Claude and ChatGPT signs the
-Server computer in to them (the same as **Settings > Computers > Server computer > Sign in**).
-
-The models choice it writes is **Your Claude and ChatGPT subscriptions only** (`TICO_MODELS_PRESET=subscriptions`):
-bots wait for a Claude or ChatGPT sign-in on their computer and never spend the Gateway unless you pick a Tico model for
-one. The Gateway still runs Tico's own services, such as decide and search. [Choose how bots get their
-models](ai-gateway.md#choose-how-bots-get-their-models) has the four choices.
-
-A local install has no public address, and it can still link to your Tico company (**Settings > General > Tico company**,
-with a server code from app.tico.dev Hosting > **Connect your own server**) for Tico models and billing. It shows there as
-a local server, with no Open link.
-
-- `--support off` turns Tico Support off (`TICO_SUPPORT=off`: the **?** chat sends nothing; [PRIVACY.md](../PRIVACY.md)).
-  With Support on, its tickets are tied to this install. On an installed Tico, `sh install.sh --local --support off`
-  (or `on`) saves the switch and restarts; every other setting stays as it is.
-- The Gateway is enrolled from an invite whoever runs the install puts in the environment, `TICO_GATEWAY_INVITE`; you
-  never type it, and the installer never prints it. With one, the Gateway connects on Tico's first start; without one
-  the install still runs, on your subscriptions, and says the Gateway is not set up.
-- A server Tico hosts can be finished by the owner's own coding agent with no one signed in. Whoever runs the install
-  puts a one-time setup secret in the environment, `TICO_SETUP_HANDOFF` (32 to 128 letters, digits, `-` and `_`); like
-  the Gateway invite it is never typed, never printed and never saved: the server gets only its sha256 as
-  `TICO_SETUP_HANDOFF_HASH`, and it needs the https domain and `TICO_OWNER_EMAIL`. Tico's team, which runs these installs,
-  passes the secret to the customer's agent, which trades it once for a personal token of the owner
-  ([Handed over from setup](connect-an-agent.md#handed-over-from-setup)). Without the variable, nothing changes.
-- If the server computer cannot start, Tico keeps running and the installer says how to add it from **Settings >
-  Computers > Add computer**.
-- It writes `TICO_INSTALL_PRESET=recommended`, `TICO_MODELS_PRESET=subscriptions` and
-  `TICO_SUPPORT` into `.env`; the server reads them on its first start only. Every other choice below (the quick start, your own
-  domain with Google, Microsoft or Cloudflare Access, your own API keys) installs as before.
-
 ## Quick start on your own computer
 
-Nothing to set up first: no domain, no DNS, no sign-in provider. Tico runs on this computer only, at
-`http://127.0.0.1:8765`, and you sign in as the owner with a token kept on this computer. Add a domain and sign-in
-later, when other people need in. It takes about two minutes and needs Docker: on a Mac or a Windows PC, open Docker Desktop
+Nothing to set up first: no domain, no DNS, no sign-in provider, no Tico account. Tico runs on this computer only, at
+`http://127.0.0.1:8765`, and you sign in as the owner with a token kept on this computer. The installer starts both parts:
+the server, and a computer that runs your bots (a Docker runner on the server's network, named *Server computer*). You
+bring your own Claude, ChatGPT or Gemini subscription, or an API key. Add a domain and sign-in later, when other people
+need in. It takes a few minutes and needs Docker: on a Mac or a Windows PC, open Docker Desktop
 first; on Linux the installer installs Docker for you.
 
 Run the installer with `--local` (a Mac or Linux; it asks for your email when you leave `--owner-email` out):
@@ -84,20 +39,57 @@ Files go to `/opt/tico` on Linux (it uses `sudo`) and to `~/tico` on a Mac (no `
 The public, runner and MCP addresses follow this port. `TICO_PUBLIC_URL` and `TICO_RUNNER_URL` override their defaults.
 To prefill your name and the team's, add `--owner-name "Ana" --team-name "Acme"` to the local installer command; `--company` remains an alias.
 
+Run on a terminal with no options, the installer asks which setup you want and offers this one first (press Enter); the
+other choice is [the team install](#install-the-server-for-your-team). With any option, or piped without a terminal, it
+asks nothing.
+
 It prints a reusable private owner sign-in link. Keep it private: anyone with the link on this computer can sign in as you.
 Recover the token any time with `docker compose exec server cat /data/local-owner.token` in the install directory.
 Open the link in your browser: Tico's setup chat opens.
+
+- `--no-runner` installs the server alone. Bots run once you add a computer in **Settings > Computers > Add computer**.
+- Tico Support is on: the **?** chat reaches Tico's free setup and configuration help, and sends only what you submit
+  ([PRIVACY.md](../PRIVACY.md)). `--support off` turns it off (`TICO_SUPPORT=off`).
+- `--offline` turns off Tico Support and the anonymous install count (`TICO_SUPPORT=off`, `TICO_TELEMETRY=off`). The
+  check for new releases then asks GitHub instead of Tico; `TICO_UPDATE_CHECK=off` in `.env` turns that off too.
+- On an installed Tico, `sh install.sh --local --support off` (or `on`, or `--offline`) saves the switch and restarts;
+  every other setting stays as it is. Running it again never adds a computer.
+- If the computer cannot start, Tico keeps running and the installer says how to add it from **Settings > Computers >
+  Add computer**. A default runner that already serves another Tico server on this computer is left as it is.
+
+A local install has no public address, and it can still link to your Tico company (**Settings > General > Tico company**,
+with a server code from app.tico.dev Hosting > **Connect your own server**) for Tico models and billing. It shows there as
+a local server, with no Open link.
+
+### Recommended setup
+
+`--recommended` is the quick start with two more choices saved, and takes the same options. Bots run on **your Claude
+and ChatGPT subscriptions only** (`TICO_MODELS_PRESET=subscriptions`): they wait for a sign-in on their computer and
+never spend the Gateway unless you pick a Tico model for one. [Choose how bots get their
+models](ai-gateway.md#choose-how-bots-get-their-models) has the four choices. It also takes a Tico Gateway invite:
+
+- The Gateway is enrolled from an invite whoever runs the install puts in the environment, `TICO_GATEWAY_INVITE`; you
+  never type it, and the installer never prints it. With one, the Gateway connects on Tico's first start and runs Tico's
+  own services, such as decide and search; without one there is no Gateway. `--offline` refuses an invite.
+- A server Tico hosts can be finished by the owner's own coding agent with no one signed in. Whoever runs the install
+  puts a one-time setup secret in the environment, `TICO_SETUP_HANDOFF` (32 to 128 letters, digits, `-` and `_`); like
+  the Gateway invite it is never typed, never printed and never saved: the server gets only its sha256 as
+  `TICO_SETUP_HANDOFF_HASH`, and it needs the https domain and `TICO_OWNER_EMAIL`. Tico's team, which runs these installs,
+  passes the secret to the customer's agent, which trades it once for a personal token of the owner
+  ([Handed over from setup](connect-an-agent.md#handed-over-from-setup)). Without the variable, nothing changes.
+- It writes `TICO_INSTALL_PRESET=recommended` and `TICO_MODELS_PRESET=subscriptions` into `.env`; the server reads them
+  on its first start only.
 
 ### The setup chat
 
 The first run is a short chat with Tico, the same on every install ([First-run setup](onboarding.md)):
 
 1. **Welcome.** "Hi, I'm Tico. I help companies win, with a team of AI agents."
-2. **Connect your plan.** **Connect** beside Claude or ChatGPT signs a computer in to that subscription; **API key**
-   takes an Anthropic or OpenAI key instead. This step has no Skip. A sign-in needs an online computer: the recommended
-   setup has one (*Server computer*); on a plain `--local` install, add one first under **Settings > Computers > Add
-   computer** (choose *A Linux or cloud server (Docker)* and run the line it shows on this computer; it joins the
-   server's own Docker network, so it needs no domain), or paste an API key.
+2. **Connect your plan.** **Connect** beside Claude, ChatGPT or Gemini signs a computer in to that subscription; **API
+   key** takes an Anthropic or OpenAI key instead. This step has no Skip. A sign-in needs an online computer: the quick
+   start has one (*Server computer*), and the card waits for it while it starts. After `--no-runner`, add one first under
+   **Settings > Computers > Add computer** (choose *A Linux or cloud server (Docker)* and run the line it shows on this
+   computer; it joins the server's own Docker network, so it needs no domain), or paste an API key.
 3. **Gmail.** Connect Gmail so agents can read and draft your mail, or **Skip**.
 4. **What tools do you use?** Names only (team chat, tasks, CRM and others), then **Done** or **Skip**. Each named tool
    that is not connected gets a Connect task.
