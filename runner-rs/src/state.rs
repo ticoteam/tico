@@ -154,6 +154,28 @@ impl State {
         crate::util::off_worker(move || f(&state)).await
     }
 
+    /// `append` from async code, on the blocking pool (`off`).
+    pub async fn append_off(
+        &self,
+        aid: &str,
+        kind: &'static str,
+        payload: Value,
+    ) -> Result<i64, String> {
+        let aid = aid.to_string();
+        self.off(move |s| s.append(&aid, kind, &payload)).await
+    }
+
+    /// `input_phase` from async code, on the blocking pool (`off`).
+    pub async fn input_phase_off(
+        &self,
+        aid: &str,
+        mid: &str,
+        phase: Option<&'static str>,
+    ) -> Result<Option<String>, String> {
+        let (aid, mid) = (aid.to_string(), mid.to_string());
+        self.off(move |s| s.input_phase(&aid, &mid, phase)).await
+    }
+
     /// One use of the shared connection (the files outbox and memory reports keep their own tables in it).
     pub(crate) fn with<T>(
         &self,

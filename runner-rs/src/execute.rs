@@ -478,7 +478,10 @@ impl Runner {
     async fn stop_host(&self, host: &Host, aid: &str) {
         if let Host::Codex(codex) = host {
             for report in codex.finish_turn().await {
-                let _ = self.state.append(aid, "diagnostic", &report);
+                let _ = self
+                    .state
+                    .append_off(aid, "diagnostic", report.clone())
+                    .await;
             }
         } else {
             host.stop().await;
@@ -818,7 +821,7 @@ impl Runner {
         if !crate::harness_tools::caps(runtime).compaction || !h.can_compact() {
             return Err("this harness cannot compact a session".into());
         }
-        let _ = self.state.append(aid, "diagnostic", &json!({"text": "Compacting the saved session before this turn (the last turn ran out of room)."}));
+        let _ = self.state.append_off(aid, "diagnostic", json!({"text": "Compacting the saved session before this turn (the last turn ran out of room)."})).await;
         h.compact(thread, effort).await.map_err(|e| e.to_string())?;
         let end = Instant::now() + compact_timeout();
         loop {

@@ -2666,7 +2666,7 @@ impl ClaudeHost {
                             if gone_at.is_some_and(|at| at <= Instant::now()) {
                                 break;
                             }
-                            if self.end_waiting() {
+                            if self.end_waiting().await {
                                 continue;
                             }
                             let mut inner = self.inner();
@@ -3106,7 +3106,7 @@ impl ClaudeHost {
 
     /// The turn has waited its bound on nothing but its shells: it ends as completed and its shells run on. Claude is
     /// killed outright, since a stop lets it end them first.
-    fn end_waiting(&self) -> bool {
+    async fn end_waiting(&self) -> bool {
         let (pid, held, waited) = {
             let mut inner = self.inner();
             let inner = &mut *inner;
@@ -3145,19 +3145,26 @@ impl ClaudeHost {
         };
         #[cfg(test)]
         tests::before_discovery(self);
-        let kept = pid.map(|pid| shells_of(pid, &held)).unwrap_or_default();
-        let kept_pids: Vec<u32> = kept
-            .iter()
-            .filter_map(|k| k["pid"].as_u64())
-            .map(|p| p as u32)
-            .collect();
-        let strays = pid
-            .map(|pid| strays_of(pid, &kept_pids))
-            .unwrap_or_default();
-        for stray in &strays {
-            // SAFETY: a process under the Claude this turn started, found a moment ago; Claude has not exited.
-            unsafe { libc::kill(*stray as i32, libc::SIGKILL) };
-        }
+        // `ps` and `lsof` (per shell, on a Mac) run on the blocking pool, not on one of the runtime's async workers, and
+        // the strays they find are stopped there too, with no await between finding and signalling them.
+        let tasks = held.clone();
+        let (kept, strays) = crate::util::off_worker(move || {
+            let kept = pid.map(|pid| shells_of(pid, &tasks)).unwrap_or_default();
+            let kept_pids: Vec<u32> = kept
+                .iter()
+                .filter_map(|k| k["pid"].as_u64())
+                .map(|p| p as u32)
+                .collect();
+            let strays = pid
+                .map(|pid| strays_of(pid, &kept_pids))
+                .unwrap_or_default();
+            for stray in &strays {
+                // SAFETY: a process under the Claude this turn started, found a moment ago; Claude has not exited.
+                unsafe { libc::kill(*stray as i32, libc::SIGKILL) };
+            }
+            (kept, strays)
+        })
+        .await;
         let ((tid, turn), reaping) = {
             let mut inner = self.inner();
             let ids = inner.turn.clone().unwrap_or_default();

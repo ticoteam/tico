@@ -248,7 +248,9 @@ fn report(turn: &Value, redactor: Option<&Arc<Redactor>>) -> Value {
 async fn tick(runner: &Runner) {
     let dir = runner.state.directory.clone();
     let now = epoch_s();
-    let (done, redactors) = {
+    // Polling runs `lsof` and `ps` on a Mac, and saving writes a file: on the blocking pool, not an async worker.
+    let saving = dir.clone();
+    let (done, redactors) = crate::util::off_worker(move || {
         let mut w = watched().lock().unwrap();
         let before = w.turns.clone();
         let mut done = vec![];
@@ -258,10 +260,11 @@ async fn tick(runner: &Runner) {
             }
         }
         if w.turns != before {
-            save(&dir, &w.turns);
+            save(&saving, &w.turns);
         }
         (done, w.redactors.clone())
-    };
+    })
+    .await;
     for turn in done {
         let aid = text_of(&turn["aid"]);
         let body = report(&turn, redactors.get(&aid));

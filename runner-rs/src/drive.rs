@@ -266,7 +266,7 @@ impl Runner {
                     let shown = if last.chars().count() <= 300 { last.clone() } else { last.chars().take(299).collect::<String>() + "…" };
                     let note = format!("Goal paused after {n} tries without progress{}", if last.is_empty() { String::new() } else { format!(": {shown}") });
                     if goal_running {
-                        self.state.append(aid, "goal", &json!({"goal_id": goal_id, "revision": revision, "status": "paused", "note": note}))?;
+                        self.state.append_off(aid, "goal", json!({"goal_id": goal_id, "revision": revision, "status": "paused", "note": note})).await?;
                     }
                     goal.paused = Some(note);
                     goal_running = false;
@@ -386,7 +386,10 @@ impl Runner {
                 });
             }
             if let Some(line) = self.drain.due(aid, Instant::now()) {
-                let _ = self.state.append(aid, "status", &json!({"yielded": line}));
+                let _ = self
+                    .state
+                    .append_off(aid, "status", json!({"yielded": line}))
+                    .await;
                 end_step!();
                 if retry.is_none() {
                     // A turn waiting for its overload retry has already ended: nothing to interrupt.
@@ -470,11 +473,11 @@ impl Runner {
                             "Tico runner: {}: {aid}: {text}",
                             crate::turn_limits::CATEGORY
                         ));
-                        let _ = self.state.append(
+                        let _ = self.state.append_off(
                             aid,
                             "diagnostic",
-                            &json!({"category": crate::turn_limits::CATEGORY, "end_reason": text}),
-                        );
+                            json!({"category": crate::turn_limits::CATEGORY, "end_reason": text}),
+                        ).await;
                         event["error"] = json!(text);
                         event["limit"] = json!(false);
                         event["class"] = if crate::follow::feature("turn_memory_limit") {
@@ -501,7 +504,7 @@ impl Runner {
                         // A local save error must not discard a completed answer queued behind this event.
                         // Settlement retries the save outside the cancellable drive and retains completed work.
                         if self.confirm_thread(f, &session).await.is_err() {
-                            let _ = self.state.append(aid, "diagnostic", &json!({"text": "Session is running; local session state could not be saved. Settlement will retry the save."}));
+                            let _ = self.state.append_off(aid, "diagnostic", json!({"text": "Session is running; local session state could not be saved. Settlement will retry the save."})).await;
                         }
                     }
                     continue;
@@ -577,7 +580,7 @@ impl Runner {
                         let mut row = scrubbed(d.redactor, &event).into_owned();
                         row["goal_id"] = g["id"].clone();
                         row["revision"] = revision.clone();
-                        self.state.append(aid, "goal", &row)?;
+                        self.state.append_off(aid, "goal", row.clone()).await?;
                         goal_running = event["status"] == "active" && pausing.is_none();
                         goal_run |= goal_running;
                     }
@@ -698,11 +701,9 @@ impl Runner {
                     };
                     if outcome == "interrupted" {
                         // This is a host's acknowledged end, unlike losing its connection or timing out.
-                        self.state.append(
-                            aid,
-                            "diagnostic",
-                            &json!({"interruption_complete": true}),
-                        )?;
+                        self.state
+                            .append_off(aid, "diagnostic", json!({"interruption_complete": true}))
+                            .await?;
                     }
                     // A goal that runs across turns is not continued once the lease is lost.
                     complete = salvage.is_some()
@@ -776,11 +777,13 @@ impl Runner {
                             outcome = "interrupted".into();
                         }
                         Err(e) => {
-                            self.state.append(
-                                aid,
-                                "diagnostic",
-                                &json!({"text": format!("The goal could not be cleared: {e}")}),
-                            )?;
+                            self.state
+                                .append_off(
+                                    aid,
+                                    "diagnostic",
+                                    json!({"text": format!("The goal could not be cleared: {e}")}),
+                                )
+                                .await?;
                             outcome = "completed".into();
                             complete = true;
                         }
