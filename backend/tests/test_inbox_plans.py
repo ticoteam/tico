@@ -601,7 +601,7 @@ def test_codex_and_antigravity_eligibility_v2_cap_lease_catalog_and_plan_exits(a
     }
     good_harnesses = {
         "codex": {"installed": True, "version": "0.170.0"},
-        "antigravity": {"installed": True, "version": "1.5.15"},
+        "antigravity": {"installed": True, "version": "1.6.1"},
     }
     # v1-only runner (has inbox_rewrites_v1 + antigravity_acp_v1, lacks inbox_rewrites_v2).
     m_v1 = _enroll_personal(
@@ -611,20 +611,20 @@ def test_codex_and_antigravity_eligibility_v2_cap_lease_catalog_and_plan_exits(a
         runtimes=all_runtimes,
         harnesses=good_harnesses,
     )
-    # Old Antigravity runners: headless-only cap or agy < 1.5.15.
+    # Old Antigravity runners: headless-only cap or agy < 1.5.30.
     m_agy_old_cap = _enroll_personal(
         api,
         label="Agy Old Cap",
         caps=[*FULL_CAPS, inbox_plans.V2_CAPABILITY, "antigravity_plan_v1"],
         runtimes={"antigravity": {"installed": True, "authenticated": "missing"}},
-        harnesses={"antigravity": {"installed": True, "version": "1.5.15"}},
+        harnesses={"antigravity": {"installed": True, "version": "1.6.1"}},
     )
     m_agy_old_cli = _enroll_personal(
         api,
         label="Agy Old CLI",
         caps=V2_CAPS,
         runtimes={"antigravity": {"installed": True, "authenticated": "missing"}},
-        harnesses={"antigravity": {"installed": True, "version": "1.5.14"}},
+        harnesses={"antigravity": {"installed": True, "version": "1.5.29"}},
     )
     # Upgraded v2 cloud runner (less preferred than personal for Claude, but the ONLY eligible box for Codex/Agy).
     m_v2 = _enroll_personal(api, label="V2 Cloud", caps=V2_CAPS, runtimes=all_runtimes, harnesses=good_harnesses)
@@ -673,7 +673,8 @@ def test_codex_and_antigravity_eligibility_v2_cap_lease_catalog_and_plan_exits(a
         assert inbox_plans.plan_exit_binding(c, ANA, claude_id, m_v1["runner_id"], runtime="codex") is None
         assert inbox_plans.plan_exit_binding(c, ANA, codex_id, m_v2["runner_id"], runtime="antigravity") is None
 
-    # Canonical listed active bot catalog: harness-reported Codex model is offered and accepted.
+    # Canonical listed active bot catalog: valid harness-reported Codex models are offered, while IDs the Rust runner
+    # rejects (bad prefix or syntax) are filtered out of both choices and runtime acceptance.
     with store.transaction() as c:
         c.execute(
             "INSERT OR REPLACE INTO registry_metadata(key,value) VALUES(?,?)",
@@ -684,6 +685,8 @@ def test_codex_and_antigravity_eligibility_v2_cap_lease_catalog_and_plan_exits(a
                         "codex_models": [
                             {"slug": CODEX_MODEL, "display_name": "gpt 6 luna", "efforts": ["low", "high"]},
                             {"slug": "gpt-9-custom", "display_name": "gpt 9 custom", "efforts": ["low", "high"]},
+                            {"slug": "custom-bad-prefix", "display_name": "bad prefix", "efforts": ["low"]},
+                            {"slug": "gpt-9/bad", "display_name": "bad chars", "efforts": ["low"]},
                         ]
                     }
                 ),
@@ -691,8 +694,12 @@ def test_codex_and_antigravity_eligibility_v2_cap_lease_catalog_and_plan_exits(a
         )
     with store.read() as c:
         offered_codex = inbox_plans.model_choices(c, runtimes=("codex",))
+        offered_ids = {m["id"] for m in offered_codex}
         assert {"id": "gpt-9-custom", "name": "GPT 9 Custom", "runtime": "codex"} in offered_codex
+        assert "custom-bad-prefix" not in offered_ids and "gpt-9/bad" not in offered_ids
         assert inbox_plans.model_runtime(c, "gpt-9-custom") == "codex"
+        assert inbox_plans.model_runtime(c, "custom-bad-prefix") is None
+        assert inbox_plans.model_runtime(c, "gpt-9/bad") is None
         assert inbox_plans.eligible_runner_ids(c, ANA, "gpt-9-custom") == [m_v2["runner_id"]]
 
     # Plan-exit routing enforces Codex exit + model_exit_codex_v1 + Codex >= 0.170.0, while Antigravity is unpinned.
@@ -739,3 +746,87 @@ def test_codex_and_antigravity_eligibility_v2_cap_lease_catalog_and_plan_exits(a
         codex_bind = inbox_plans.plan_exit_binding(c, ANA, codex_id, m_exit["runner_id"], runtime="codex")
         assert codex_bind is not None and codex_bind.enabled is True
         assert inbox_plans.complete_binding_valid(c, ANA, m_exit["runner_id"], codex_bind, runtime="codex")
+
+
+def test_codex_min_version_native_format_and_antigravity_minimum(api):
+    setup(api)
+    company(api, enabled=("openai", "google"))
+    store, vault = api.app.state.store, api.app.state.vault
+
+    # Codex readiness uses native `codex-cli X.Y.Z` format in runtimes (and/or harnesses); unknown fails closed.
+    m_codex_new = _enroll_personal(
+        api,
+        label="Codex 0.179",
+        caps=V2_CAPS,
+        runtimes={"codex": {"installed": True, "authenticated": "missing", "version": "codex-cli 0.179.0"}},
+    )
+    m_codex_old = _enroll_personal(
+        api,
+        label="Codex 0.176",
+        caps=V2_CAPS,
+        runtimes={"codex": {"installed": True, "authenticated": "missing", "version": "codex-cli 0.176.0"}},
+    )
+    m_codex_pre = _enroll_personal(
+        api,
+        label="Codex 0.177-pre",
+        caps=V2_CAPS,
+        runtimes={"codex": {"installed": True, "authenticated": "missing", "version": "codex-cli 0.177.0-alpha.1"}},
+    )
+    m_codex_unknown = _enroll_personal(
+        api,
+        label="Codex Unknown",
+        caps=V2_CAPS,
+        runtimes={"codex": {"installed": True, "authenticated": "missing", "version": ""}},
+    )
+    # Antigravity requires >= 1.5.30 (1.5.30 pinned floor and locally exercised 1.6.1 pass; 1.5.15/1.5.29/unknown fail).
+    m_agy_161 = _enroll_personal(
+        api,
+        label="Agy 1.6.1",
+        caps=V2_CAPS,
+        runtimes={"antigravity": {"installed": True, "authenticated": "missing", "version": "1.6.1"}},
+        harnesses={"antigravity": {"installed": True, "version": "1.6.1"}},
+    )
+    _connect_antigravity(api, m_agy_161, token="ana-test")
+    m_agy_1530 = _enroll_personal(
+        api,
+        label="Agy 1.5.30",
+        caps=V2_CAPS,
+        runtimes={"antigravity": {"installed": True, "authenticated": "missing", "version": "1.5.30"}},
+        harnesses={"antigravity": {"installed": True, "version": "1.5.30"}},
+    )
+    m_agy_1515 = _enroll_personal(
+        api,
+        label="Agy 1.5.15",
+        caps=V2_CAPS,
+        runtimes={"antigravity": {"installed": True, "authenticated": "missing", "version": "1.5.15"}},
+        harnesses={"antigravity": {"installed": True, "version": "1.5.15"}},
+    )
+    m_agy_unknown = _enroll_personal(
+        api,
+        label="Agy Unknown",
+        caps=V2_CAPS,
+        runtimes={"antigravity": {"installed": True, "authenticated": "missing"}},
+        harnesses={"antigravity": {"installed": True, "version": ""}},
+    )
+
+    add(api, "codex_login", codex_file(account="acct-9", refresh="r-9"), name="Ana Codex")
+
+    with store.read() as c:
+        # gpt-6.3-astra has codex_min_version 0.177.0 -> only codex-cli 0.179.0 qualifies.
+        assert inbox_plans.eligible_runner_ids(c, ANA, "gpt-6.3-astra") == [m_codex_new["runner_id"]]
+        for denied in (m_codex_old, m_codex_pre, m_codex_unknown):
+            assert inbox_plans.turn_subscription(c, vault, ANA, "gpt-6.3-astra", denied["runner_id"]) is None
+        # gpt-6-luna has codex_min_version 0.155.0 -> 0.176, 0.177-alpha.1, 0.179 qualify; unknown still fails closed.
+        assert set(inbox_plans.eligible_runner_ids(c, ANA, CODEX_MODEL)) == {
+            m_codex_new["runner_id"],
+            m_codex_old["runner_id"],
+            m_codex_pre["runner_id"],
+        }
+        assert inbox_plans.turn_subscription(c, vault, ANA, CODEX_MODEL, m_codex_unknown["runner_id"]) is None
+        # Antigravity: 1.5.30 and 1.6.1 qualify; 1.5.15 and unknown fail closed.
+        assert set(inbox_plans.eligible_runner_ids(c, ANA, AGY_MODEL)) == {
+            m_agy_1530["runner_id"],
+            m_agy_161["runner_id"],
+        }
+        for denied in (m_agy_1515, m_agy_unknown):
+            assert inbox_plans.turn_subscription(c, vault, ANA, AGY_MODEL, denied["runner_id"]) is None

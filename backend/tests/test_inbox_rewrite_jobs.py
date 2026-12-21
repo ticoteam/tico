@@ -1437,7 +1437,7 @@ def test_multiruntime_codex_antigravity_and_v1_runner_dispatch_no_substitution(a
             "inbox_rewrites_v2",
         ],
         runtimes={"antigravity": {"installed": True, "authenticated": "missing"}},
-        harnesses={"antigravity": {"installed": True, "version": "1.5.15"}},
+        harnesses={"antigravity": {"installed": True, "version": "1.6.1"}},
     )
 
     # 2. Connect all three personal plan runtimes under Ben's single named pool (`claude-plan`).

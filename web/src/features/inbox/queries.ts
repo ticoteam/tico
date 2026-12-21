@@ -61,9 +61,6 @@ export type Section = 'main' | 'hidden' | 'snoozed' | 'passed';
    read again after the person's own writes, on reconnect and when the page opens stale. Nothing polls. */
 quietRoot('inbox');
 
-/** Subscription runtime grouping a personal-pool rewrite model. */
-export type InboxRewriteRuntime = 'claude' | 'codex' | 'antigravity';
-
 /** A rewrite model choice with optional compatible pool ids (absent means any pool) and optional plan runtime. */
 export type InboxRewriteModelChoice = InboxRewriteChoice & {
   pools?: string[];

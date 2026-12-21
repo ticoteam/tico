@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '@/api/client';
 import type { InboxRewriteChoice, InboxRewriteConfig, InboxRewriteModelChoice } from './queries';
-import { CLAUDE_PLAN_NOTE, CLAUDE_PLAN_POOL_ID, composeRules, parseRules, RulesSheet } from './RulesSheet';
+import { CLAUDE_PLAN_POOL_ID, composeRules, parseRules, PERSONAL_PLAN_NOTE, RulesSheet } from './RulesSheet';
 
 /* The Inbox Rules sheet: a box each for Prioritize, Deprioritize and Hide, read from and saved as one text with those
    headings; older rules written under no heading are shown in their own box and saved back as they are, so nothing the
@@ -369,14 +369,14 @@ describe('RulesSheet, LLM rewrites setting', () => {
     // Gateway keeps existing Pool + Model selects; personal pool note is hidden.
     const combos = screen.getAllByRole('combobox');
     expect(combos.map((el) => el.textContent)).toEqual(['Tico AI Gateway', 'GPT-5 mini']);
-    expect(screen.queryByText(CLAUDE_PLAN_NOTE)).toBeNull();
+    expect(screen.queryByText(PERSONAL_PLAN_NOTE)).toBeNull();
 
     // Selecting named personal pool picks first compatible Claude model (Haiku) and keeps picker collapsed until clicked.
     await pick('Pool', "Ada's pool");
     expect(screen.getByRole('combobox', { name: /Pool/ }).textContent).toBe("Ada's pool");
     expect(planModelButton().textContent).toBe('Claude Haiku 5.5');
     expect(screen.queryByRole('radiogroup', { name: 'Model' })).toBeNull();
-    expect(screen.getByText(CLAUDE_PLAN_NOTE)).toBeTruthy();
+    expect(screen.getByText(PERSONAL_PLAN_NOTE)).toBeTruthy();
 
     // Clicking Model opens the compact picker with connected harnesses ordered Claude / Codex / Antigravity and no Effort control.
     fireEvent.click(planModelButton());
@@ -410,7 +410,7 @@ describe('RulesSheet, LLM rewrites setting', () => {
     // Switching away to Gateway and API keys still uses standard selects; returning to personal pool restores Haiku default.
     await pick('Pool', 'Tico AI Gateway');
     expect(screen.getByRole('combobox', { name: /Model/ }).textContent).toBe('Claude Haiku 5.5');
-    expect(screen.queryByText(CLAUDE_PLAN_NOTE)).toBeNull();
+    expect(screen.queryByText(PERSONAL_PLAN_NOTE)).toBeNull();
     await pick('Pool', 'Your API keys');
     expect(screen.getByRole('combobox', { name: /Model/ }).textContent).toBe('GPT-5 mini');
     await pick('Pool', "Ada's pool");
@@ -485,7 +485,7 @@ describe('RulesSheet, LLM rewrites setting', () => {
     const modelSelect = screen.getByRole('combobox', { name: /Model/ });
     expect(modelSelect.textContent).toBe('Choose a pool first');
     expect(modelSelect.hasAttribute('disabled')).toBe(true);
-    expect(screen.getByText(CLAUDE_PLAN_NOTE)).toBeTruthy();
+    expect(screen.getByText(PERSONAL_PLAN_NOTE)).toBeTruthy();
     expect(screen.getByRole('alert').textContent).toMatch(/Personal pool.*available/i);
 
     // Independent rules text edit is allowed and omits rewrite so stored personal pool preference stays intact.
@@ -700,5 +700,41 @@ describe('RulesSheet, LLM rewrites setting', () => {
       }),
     );
     await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+  });
+
+  it('closes PlanModelField popup state when disabled on mobile so it does not reopen once re-enabled', async () => {
+    const planModels: InboxRewriteModelChoice[] = [
+      { id: 'claude-haiku-5-5', name: 'Claude Haiku 5.5', pools: [CLAUDE_PLAN_POOL_ID], runtime: 'claude' },
+      { id: 'gpt-6-luna', name: 'GPT 6 Luna', pools: [CLAUDE_PLAN_POOL_ID], runtime: 'codex' },
+    ];
+    const savedPlan: InboxRewriteConfig = { enabled: true, model: 'claude-haiku-5-5', pool: CLAUDE_PLAN_POOL_ID };
+    document.documentElement.dataset.layout = 'cards';
+    try {
+      const { rerender } = render(
+        <RulesSheet {...props({ rewrite: savedPlan, rewriteModels: planModels, rewritePools: POOLS })} />,
+      );
+      fireEvent.click(planModelButton());
+      expect(await screen.findByRole('radiogroup', { name: 'Model' })).toBeTruthy();
+
+      // Models temporarily drop out, disabling the field while the sheet stays open -> popup closes.
+      rerender(
+        <RulesSheet
+          {...props({ rewrite: savedPlan, rewriteModels: [], rewritePools: POOLS, rewriteReadSeq: 2 })}
+        />,
+      );
+      expect(planModelButton().hasAttribute('disabled')).toBe(true);
+      expect(screen.queryByRole('radiogroup', { name: 'Model' })).toBeNull();
+
+      // Models return -> popup stays closed rather than reopening spontaneously.
+      rerender(
+        <RulesSheet
+          {...props({ rewrite: savedPlan, rewriteModels: planModels, rewritePools: POOLS, rewriteReadSeq: 3 })}
+        />,
+      );
+      expect(planModelButton().hasAttribute('disabled')).toBe(false);
+      expect(screen.queryByRole('radiogroup', { name: 'Model' })).toBeNull();
+    } finally {
+      delete document.documentElement.dataset.layout;
+    }
   });
 });

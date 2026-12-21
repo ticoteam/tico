@@ -79,10 +79,8 @@ _LEADING_HANDLES_RE = re.compile(
     rf"(?:(?:[ \t]*[,/&+][ \t]*|[ \t]+)(?:[^\W\d_]{{1,3}}[ \t]+)?@{_HANDLE_BODY})*)(?=\s|[:,;—]|$)",
     re.IGNORECASE,
 )
-_DIRECT_ADDR_BEFORE_RE = re.compile(r"(?:^|[\r\n.!?;])\s*(?:[-*•>]\s*)?$")
-_DIRECT_ADDR_AFTER_RE = re.compile(r"^\s*[:,]")
-_TRAILING_VOCATIVE_BEFORE_RE = re.compile(r",\s*$")
-_TRAILING_VOCATIVE_AFTER_RE = re.compile(r"^\s*[?!]")
+_PASSIVE_BEFORE_RE = re.compile(r"\b(?:instead\s+of|prior\s+contact\s+(?:was|is))\s+$", re.IGNORECASE)
+_PASSIVE_AFTER_RE = re.compile(r"^['’]s\b", re.IGNORECASE)
 
 SYSTEM_PROMPT = (
     "You clarify an unclear free-text ask from a workplace Inbox item for one specific reader. "
@@ -204,24 +202,32 @@ def _leading_handles(text: str) -> list[str]:
     return [handle.casefold() for handle in _HANDLE_RE.findall(match.group(1))]
 
 
+def _is_passive_reference(text: str, match: re.Match[str]) -> bool:
+    return bool(_PASSIVE_BEFORE_RE.search(text[: match.start()]) or _PASSIVE_AFTER_RE.search(text[match.end() :]))
+
+
 def _addressed_to_other(text: str, reader_id: str, matches: list[re.Match[str]]) -> bool:
-    """True when `text` starts with other `@handle`(s) and every `@reader_id` match is strictly passive."""
+    """True only when `text` starts with other `@handle`(s) and every `@reader_id` match is explicitly passive."""
     leading = _leading_handles(text)
     if not leading or reader_id in leading:
         return False
-    for match in matches:
-        before = text[: match.start()]
-        after = text[match.end() :]
-        if _DIRECT_ADDR_BEFORE_RE.search(before) or _DIRECT_ADDR_AFTER_RE.search(after):
-            return False
-        if _TRAILING_VOCATIVE_BEFORE_RE.search(before) and _TRAILING_VOCATIVE_AFTER_RE.search(after):
-            return False
-    return True
+    return all(_is_passive_reference(text, match) for match in matches)
+
+
+def _later_readdresses_reader(text: str, reader_id: str) -> bool:
+    """True when a later message may directly re-address `reader_id` (or is too long to scan safely)."""
+    if not text:
+        return False
+    if len(text) > _DIRECT_ADDR_MAX_SCAN:
+        return True
+    matches = [m for m in _HANDLE_RE.finditer(text) if m.group(1).casefold() == reader_id]
+    return bool(matches) and not _addressed_to_other(text, reader_id, matches)
 
 
 def _focus_addressed_to_other(focus_text: str, reader_handle: str, later_texts: Iterable[str] = ()) -> bool:
     """Conservative structural skip: True when `focus_text` starts with other `@handle`(s), mentions
-    `reader_handle` only passively, and no later message re-addresses `reader_handle`."""
+    `reader_handle` only via a narrow explicitly passive reference, and no later message re-addresses
+    `reader_handle`."""
     if not focus_text or len(focus_text) > _DIRECT_ADDR_MAX_SCAN:
         return False
     reader_id = reader_handle.lstrip("@").casefold()
@@ -230,15 +236,7 @@ def _focus_addressed_to_other(focus_text: str, reader_handle: str, later_texts: 
     focus_matches = [m for m in _HANDLE_RE.finditer(focus_text) if m.group(1).casefold() == reader_id]
     if not focus_matches or not _addressed_to_other(focus_text, reader_id, focus_matches):
         return False
-    for later in later_texts:
-        if not later:
-            continue
-        if len(later) > _DIRECT_ADDR_MAX_SCAN:
-            return False
-        later_matches = [m for m in _HANDLE_RE.finditer(later) if m.group(1).casefold() == reader_id]
-        if later_matches and not _addressed_to_other(later, reader_id, later_matches):
-            return False
-    return True
+    return not any(_later_readdresses_reader(later, reader_id) for later in later_texts)
 
 
 def default_config() -> dict[str, Any]:
@@ -751,7 +749,37 @@ def _read_thread_source(c: Any, auth: Any, who: Any, cand: Candidate) -> tuple[d
         others = [entry for entry in entries if str(entry[0]["id"]) != focus_id]
     else:
         others = entries
+    reader_handle = _reader_handle(who)
+    reader_id = reader_handle.lstrip("@").casefold() if reader_handle else ""
+    readdressed: list[tuple[dict[str, Any], str, bool, str]] = []
+    if focus_entry is not None and reader_handle and reader_id:
+        focus_msg = focus_entry[0]
+        if str(focus_msg.get("sender_id") or "") != str(who.actor) and _focus_addressed_to_other(
+            str(focus_msg.get("body") or ""), reader_handle
+        ):
+            focus_seq = (int(focus_msg.get("seq") or 0), str(focus_msg.get("id") or ""))
+            readdressed = [
+                entry
+                for entry in entries
+                if (int(entry[0].get("seq") or 0), str(entry[0].get("id") or "")) > focus_seq
+                and _later_readdresses_reader(str(entry[0].get("body") or ""), reader_id)
+            ]
+            if not readdressed:
+                return None
+    prioritized_ids: set[str] = set()
+    for entry in reversed(readdressed):
+        if len(str(entry[0].get("body") or "")) > _DIRECT_ADDR_MAX_SCAN:
+            return None
+        if len(chosen) >= MAX_MESSAGES or (total + len(entry[1]) > MAX_SOURCE_CHARS and chosen):
+            return None
+        if not _later_readdresses_reader(entry[1], reader_id):
+            return None
+        chosen.append(entry)
+        total += len(entry[1])
+        prioritized_ids.add(str(entry[0].get("id") or ""))
     for entry in reversed(others):
+        if str(entry[0].get("id") or "") in prioritized_ids:
+            continue
         if len(chosen) >= MAX_MESSAGES:
             break
         if total + len(entry[1]) > MAX_SOURCE_CHARS and chosen:
@@ -759,18 +787,6 @@ def _read_thread_source(c: Any, auth: Any, who: Any, cand: Candidate) -> tuple[d
         chosen.append(entry)
         total += len(entry[1])
     chosen.sort(key=lambda item: (int(item[0].get("seq") or 0), str(item[0].get("id") or "")))
-    reader_handle = _reader_handle(who)
-    if focus_entry is not None and reader_handle:
-        focus_msg = focus_entry[0]
-        if str(focus_msg.get("sender_id") or "") != str(who.actor):
-            focus_seq = (int(focus_msg.get("seq") or 0), str(focus_msg.get("id") or ""))
-            later_raw = [
-                str(msg.get("body") or "")
-                for msg, _, _, _ in chosen
-                if (int(msg.get("seq") or 0), str(msg.get("id") or "")) > focus_seq
-            ]
-            if _focus_addressed_to_other(str(focus_msg.get("body") or ""), reader_handle, later_raw):
-                return None
     title_raw = " ".join(str(cand.title or "").split())
     title = _clip(title_raw, 200)
     if contains_secret(title_raw[: 200 + SECRET_SCAN_MARGIN]):

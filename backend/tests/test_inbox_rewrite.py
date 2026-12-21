@@ -1761,11 +1761,16 @@ def test_addressed_to_other_handle_deterministic_skip_is_conservative(api, env, 
     say(api, task_tid, replay_focus, actor=ANA)
     for note in later_status:
         say(api, task_tid, note, actor=ANA)
-    # Co-addressed thread (`@ana @ben`) -> NOT skipped, calls LLM.
-    co_tid = members_thread(api, members=(ANA, BEN), title="Joint signoff")
-    say(api, co_tid, "@ana @ben can you confirm the vendor cap by Friday?", actor=CARA)
+    # Co-addressed and multi-ask threads mentioning @ben non-passively -> NOT skipped, reach LLM.
+    for title, body in (
+        ("Joint signoff", "@ana @ben can you confirm the vendor cap by Friday?"),
+        ("Fee approval and", "@shipping-owner please ship, and @ben please approve the fee"),
+        ("Fee approval ask", "@shipping-owner please ship. Can @ben approve the fee?"),
+    ):
+        tid = members_thread(api, members=(ANA, BEN), title=title)
+        say(api, tid, body, actor=CARA)
 
-    for title in ("Order #42 freight", "Joint signoff"):
+    for title in ("Order #42 freight", "Joint signoff", "Fee approval and", "Fee approval ask"):
         env.clarity_map[title] = ("buried", 0.92)
 
     called_titles: list[str] = []
@@ -1773,7 +1778,7 @@ def test_addressed_to_other_handle_deterministic_skip_is_conservative(api, env, 
     def fake_writer(store, c, auth, who, pool, model, **kw):
         def write(system, user):
             called_titles.append(json.loads(user)["title"])
-            return J.Written({"ask": "Confirm the vendor cap by Friday?"}, {"input_tokens": 70, "output_tokens": 10})
+            return J.Written({"ask": "Confirm the request?"}, {"input_tokens": 70, "output_tokens": 10})
 
         setattr(write, "model", model)
         return write
@@ -1782,52 +1787,85 @@ def test_addressed_to_other_handle_deterministic_skip_is_conservative(api, env, 
 
     get(api, "inbox", token="ben-test")
     assert C.idle(10) and RW.idle(10)
-    assert called_titles == ["Joint signoff"]
+    assert set(called_titles) == {"Joint signoff", "Fee approval and", "Fee approval ask"}
 
-    # Unit checks: later status messages without leading @handle still skip; direct/non-passive later @ben keeps.
+    # Unit checks: skip only narrow explicitly passive references; uncertain/multiple asks default to no-skip.
     assert RW._focus_addressed_to_other(replay_focus, "@ben", later_status)
-    assert RW._focus_addressed_to_other(replay_focus, "@ben", ["", "@shipping-owner synced with @ben earlier"])
+    assert RW._focus_addressed_to_other(replay_focus, "@ben", ["", "@shipping-owner waiting on @ben\u2019s PR"])
+    assert RW._focus_addressed_to_other("@shipping-owner take over; prior contact was @ben.", "@ben")
     assert RW._focus_addressed_to_other("@release-owner cut v2.4 once @ben's PR merges?", "@ben")
     for keep_later in (
         ["First run started", "@ben can you confirm the customs code?"],
-        ["Update posted. @ben, can you confirm?"],
-        ["Can you confirm, @ben?"],
         ["Can @ben confirm the customs code?"],
-        ["@ana @ben please confirm"],
+        ["@shipping-owner synced with @ben earlier"],
         ["x" * (RW._DIRECT_ADDR_MAX_SCAN + 1)],
     ):
         assert not RW._focus_addressed_to_other(replay_focus, "@ben", keep_later), f"unexpected skip: {keep_later}"
 
     for keep in (
         "@ana @ben can you sign off on clause 3?",
-        "@shipping-owner, @ben: please review the manifest.",
-        "@shipping-owner and @ben please review the manifest.",
-        "@shipping-owner's shipment needs @ben to approve the fee.",
-        "@shipping-owner please ship.\n@ben can you approve the customs fee?",
-        "@shipping-owner please ship. @ben, can you confirm billing?",
-        "@shipping-owner please ship. Can you confirm billing, @ben?",
-        "@shipping-owner please ship; @ben: confirm billing?",
+        "@shipping-owner please ship, and @ben please approve the fee",
+        "@shipping-owner please ship. Can @ben approve the fee?",
+        "@shipping-owner synced with @ben earlier",
+        "@shipping-owner's shipment needs @ben's approval.",
     ):
         assert not RW._focus_addressed_to_other(keep, "@ben"), f"unexpected skip: {keep}"
 
-    # A later message directly addressing @ben prevents skipping the thread in read_source.
-    later_tid = members_thread(api, members=(ANA, BEN), title="Follow-up ask")
-    first = say(api, later_tid, replay_focus, actor=ANA)
-    say(api, later_tid, "@ben can you confirm the customs code?", actor=ANA)
-    with store.read() as c:
-        ben_who = auth.identity_for_actor(c, BEN)
-        ver = inbox_threads.readable_version(c, auth, ben_who, later_tid)
-        assert ver is not None
-        cand = RW.Candidate(
-            item_ref=f"thread:{later_tid}",
-            lane="threads",
-            item_version=str(ver),
-            title="Follow-up ask",
-            focus_message_id=first["id"],
+    def _read_for_focus(tid: str, focus_id: str, title: str):
+        with store.read() as c:
+            ben_who = auth.identity_for_actor(c, BEN)
+            ver = inbox_threads.readable_version(c, auth, ben_who, tid)
+            assert ver is not None
+            cand = RW.Candidate(
+                item_ref=f"thread:{tid}",
+                lane="threads",
+                item_version=str(ver),
+                title=title,
+                focus_message_id=focus_id,
+            )
+            return RW.read_source(c, auth, ben_who, cand)
+
+    # Intervening direct @ben buried behind 3 later status lines in the same window is included, not skipped.
+    buried_tid = members_thread(api, members=(ANA, BEN), title="Follow-up ask")
+    first = say(api, buried_tid, replay_focus, actor=ANA)
+    say(api, buried_tid, "@ben can you confirm the customs code?", actor=ANA)
+    for note in later_status:
+        say(api, buried_tid, note, actor=ANA)
+    extracted = _read_for_focus(buried_tid, first["id"], "Follow-up ask")
+    assert extracted is not None
+    msgs = extracted[0]["messages"]
+    assert len(msgs) <= RW.MAX_MESSAGES
+    assert sum(len(m["text"]) for m in msgs) <= RW.MAX_SOURCE_CHARS
+    assert any("customs code?" in m["text"] for m in msgs)
+
+    # Intervening direct question not visible in bounded source abstains rather than rewriting someone else's ask.
+    clipped_tid = members_thread(api, members=(ANA, BEN), title="Clipped ask")
+    clipped_first = say(api, clipped_tid, replay_focus, actor=ANA)
+    say(api, clipped_tid, ("background " * 40) + "@ben confirm customs code? " + ("trailing " * 45), actor=ANA)
+    assert _read_for_focus(clipped_tid, clipped_first["id"], "Clipped ask") is None
+
+    overflow_tid = members_thread(api, members=(ANA, BEN), title="Overflow asks")
+    overflow_first = say(api, overflow_tid, replay_focus, actor=ANA)
+    for i in range(RW.MAX_MESSAGES):
+        say(api, overflow_tid, f"@ben confirm step {i}?", actor=ANA)
+    assert _read_for_focus(overflow_tid, overflow_first["id"], "Overflow asks") is None
+
+    oversized_tid = members_thread(api, members=(ANA, BEN), title="Oversized later")
+    oversized_first = say(api, oversized_tid, replay_focus, actor=ANA)
+    say(api, oversized_tid, "x" * (RW._DIRECT_ADDR_MAX_SCAN + 1), actor=ANA)
+    assert _read_for_focus(oversized_tid, oversized_first["id"], "Oversized later") is None
+
+    # Unreadable/restricted intervening message mentioning @ben never expands access or disables skip.
+    restricted_tid = members_thread(api, members=(ANA, BEN), title="Restricted follow-up")
+    restricted_first = say(api, restricted_tid, replay_focus, actor=ANA)
+    hidden_ask = say(api, restricted_tid, "@ben confirm private customs code?", actor=ANA)
+    with store.transaction() as c:
+        priv_task = H.task_create(c, ANA, "Private", "Ana only", ANA, private=True, lint=False)
+        c.execute(
+            "UPDATE messages SET restricted=1, refs=? WHERE id=?",
+            (json.dumps({"task": priv_task["id"]}), hidden_ask["id"]),
         )
-        extracted = RW.read_source(c, auth, ben_who, cand)
-        assert extracted is not None
-        assert any("customs code?" in m["text"] for m in extracted[0]["messages"])
+    assert _read_for_focus(restricted_tid, restricted_first["id"], "Restricted follow-up") is None
 
 
 def test_inbox_rewrite_choice_openapi_declares_optional_runtime():

@@ -565,7 +565,7 @@ pub(crate) fn model_value(
 
 /// The id of the session's thinking level option (`thought_level`, offered for the current model only) to set to
 /// `effort`: None when there is none, it does not offer `effort`, or that is current.
-fn effort_option(options: &Value, effort: &str) -> Option<String> {
+pub(crate) fn effort_option(options: &Value, effort: &str) -> Option<String> {
     let o = option(options, |o| o["category"] == "thought_level")?;
     (values(o).iter().any(|v| v == effort) && o["currentValue"].as_str() != Some(effort))
         .then(|| text_of(&o["id"]))

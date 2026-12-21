@@ -41,6 +41,7 @@ const MAX_PROTOCOL_BYTES: usize = 2 * 1024 * 1024;
 const MAX_PROTOCOL_MESSAGES: usize = 4096;
 const MAX_SKIPPED_LINES: usize = 100;
 const CLEAN_EXIT_WAIT: Duration = Duration::from_millis(150);
+const REWRITE_EFFORT: &str = "low";
 const AGY_AUTH_LINK: &str = "Open the following link to authenticate the ACP server: ";
 
 /// Process environment keys safe to pass into an isolated rewrite invocation (plus `LC_*`).
@@ -1081,32 +1082,31 @@ async fn codex_call(
 }
 
 fn codex_thread_response_valid(res: &Value, expected_model: &str) -> bool {
-    if let Some(model) = res.get("model").and_then(Value::as_str) {
-        if model != expected_model {
-            return false;
-        }
+    if res.get("model").and_then(Value::as_str) != Some(expected_model) {
+        return false;
     }
-    if let Some(provider) = res.get("modelProvider").and_then(Value::as_str) {
-        if provider != "openai" {
-            return false;
-        }
+    if res.get("modelProvider").and_then(Value::as_str) != Some("openai") {
+        return false;
     }
-    if let Some(sandbox) = res.get("sandbox").filter(|v| !v.is_null()) {
-        if sandbox.get("type").and_then(Value::as_str) != Some("readOnly")
-            || sandbox.get("networkAccess") == Some(&Value::Bool(true))
-        {
-            return false;
-        }
+    let Some(sandbox) = res.get("sandbox").and_then(Value::as_object) else {
+        return false;
+    };
+    if sandbox.get("type").and_then(Value::as_str) != Some("readOnly")
+        || !matches!(
+            sandbox.get("networkAccess"),
+            None | Some(Value::Bool(false))
+        )
+    {
+        return false;
     }
-    if let Some(policy) = res.get("approvalPolicy").filter(|v| !v.is_null()) {
-        if policy.as_str() != Some("untrusted") {
-            return false;
-        }
+    if res.get("approvalPolicy").and_then(Value::as_str) != Some("untrusted") {
+        return false;
     }
-    if let Some(reviewer) = res.get("approvalsReviewer").and_then(Value::as_str) {
-        if reviewer != "user" {
-            return false;
-        }
+    if !res
+        .get("approvalsReviewer")
+        .is_none_or(|v| v.as_str() == Some("user"))
+    {
+        return false;
     }
     true
 }
@@ -1220,6 +1220,7 @@ async fn run_codex(
                 "threadId": &thread_id,
                 "input": [{"type": "text", "text": &job.source}],
                 "model": &job.model,
+                "effort": REWRITE_EFFORT,
                 "cwd": &work_str,
                 "approvalPolicy": "untrusted",
                 "approvalsReviewer": "user",
@@ -1418,6 +1419,68 @@ async fn acp_call(
     }
 }
 
+fn antigravity_settings() -> Value {
+    json!({
+        "permissions": {
+            "deny": [
+                "read_file(*)",
+                "write_file(*)",
+                "command(*)",
+                "read_url(*)",
+                "execute_url(*)",
+                "mcp(*)",
+            ]
+        },
+        "agentMode": "plan",
+    })
+}
+
+fn write_antigravity_settings(plan_home: &str) -> Result<(), ()> {
+    use std::io::Write;
+    use std::os::fd::{AsRawFd, FromRawFd};
+
+    if plan_home.is_empty() {
+        return Err(());
+    }
+    let app_dir = Path::new(plan_home).join(crate::hosts::antigravity::APP_DATA_DIR);
+    let dir = crate::isolation::open_unfollowed(&app_dir, libc::O_DIRECTORY).map_err(|_| ())?;
+    let name = c"settings.json";
+    // SAFETY: openat on a held directory descriptor with a static NUL-terminated name; O_CREAT|O_EXCL|O_NOFOLLOW
+    // refuses any pre-existing file or symlink.
+    let fd = unsafe {
+        libc::openat(
+            dir.as_raw_fd(),
+            name.as_ptr(),
+            libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            0o600 as libc::c_uint,
+        )
+    };
+    if fd < 0 {
+        return Err(());
+    }
+    // SAFETY: fd is a freshly created descriptor owned solely by this File.
+    let mut file = unsafe { std::fs::File::from_raw_fd(fd) };
+    let payload = antigravity_settings().to_string();
+    let written = crate::isolation::chown_file(&file)
+        .and_then(|_| file.write_all(payload.as_bytes()))
+        .and_then(|_| file.flush());
+    drop(file);
+    if written.is_err() {
+        // SAFETY: unlinkat removes the partial file we created in the held directory descriptor.
+        unsafe { libc::unlinkat(dir.as_raw_fd(), name.as_ptr(), 0) };
+        return Err(());
+    }
+    Ok(())
+}
+
+fn acp_select_current<'a>(options: &'a Value, id: &str) -> Option<&'a str> {
+    options
+        .as_array()?
+        .iter()
+        .find(|o| o["type"] == "select" && o["id"] == id)
+        .and_then(|o| o["currentValue"].as_str())
+}
+
 async fn run_antigravity(
     exe: &Path,
     work: &Path,
@@ -1428,6 +1491,7 @@ async fn run_antigravity(
 ) -> Option<String> {
     let canonical_work = work.canonicalize().ok()?;
     let work_str = canonical_work.display().to_string();
+    write_antigravity_settings(plan_home).ok()?;
     let argv = crate::hosts::antigravity::acp_argv(&[], plan_home);
     let mut cmd = crate::isolation::command(exe);
     cmd.args(&argv)
@@ -1447,15 +1511,17 @@ async fn run_antigravity(
     let mut state = AgyTurnState::default();
 
     let session = async {
+        let mut next_id = 1i64;
         let init = acp_call(
             &mut stdin,
             &mut lines,
             &mut state,
-            1,
+            next_id,
             "initialize",
             crate::hosts::antigravity::initialize_params(),
         )
         .await?;
+        next_id += 1;
         if agy_version_broken(&init) {
             return Err(());
         }
@@ -1464,21 +1530,23 @@ async fn run_antigravity(
             &mut stdin,
             &mut lines,
             &mut state,
-            2,
+            next_id,
             "authenticate",
             json!({"methodId": crate::hosts::antigravity::AUTH_METHOD}),
         )
         .await?;
+        next_id += 1;
 
         let session_resp = acp_call(
             &mut stdin,
             &mut lines,
             &mut state,
-            3,
+            next_id,
             "session/new",
             acp::new_session(&work_str, json!([])),
         )
         .await?;
+        next_id += 1;
         let session_id = session_resp["sessionId"]
             .as_str()
             .filter(|id| crate::hosts::antigravity::conversation(id).is_some())
@@ -1487,7 +1555,7 @@ async fn run_antigravity(
         state.session_id = Some(session_id.clone());
 
         // Enforce strict model selection: the session must advertise a selectable model option matching job.model.
-        let options = &session_resp["configOptions"];
+        let mut options = session_resp["configOptions"].clone();
         let has_model_option = options.as_array().is_some_and(|all| {
             all.iter()
                 .any(|o| o["type"] == "select" && o["id"] == "model")
@@ -1495,30 +1563,63 @@ async fn run_antigravity(
         if !has_model_option || crate::hosts::antigravity::models(&session_resp) == 0 {
             return Err(());
         }
-        let want_model = crate::hosts::antigravity::model_value(
-            options,
-            &job.model,
-            crate::hosts::antigravity::DEFAULT_EFFORT,
-        )
-        .map_err(|_| ())?;
-        if let Some(want) = want_model {
+        let want_model =
+            crate::hosts::antigravity::model_value(&options, &job.model, REWRITE_EFFORT)
+                .or_else(|_| {
+                    crate::hosts::antigravity::model_value(
+                        &options,
+                        &job.model,
+                        crate::hosts::antigravity::DEFAULT_EFFORT,
+                    )
+                })
+                .map_err(|_| ())?;
+        let expected_model = match want_model {
+            Some(want) => {
+                let set_resp = acp_call(
+                    &mut stdin,
+                    &mut lines,
+                    &mut state,
+                    next_id,
+                    "session/set_config_option",
+                    json!({"sessionId": &session_id, "configId": "model", "value": &want}),
+                )
+                .await?;
+                next_id += 1;
+                let updated = set_resp
+                    .get("configOptions")
+                    .filter(|v| v.is_array())
+                    .ok_or(())?;
+                if acp_select_current(updated, "model") != Some(want.as_str()) {
+                    return Err(());
+                }
+                options = updated.clone();
+                want
+            }
+            None => acp_select_current(&options, "model").ok_or(())?.to_string(),
+        };
+
+        // Prefer low thinking effort when the selected model offers it; confirm both effort and model remain set.
+        if let Some(effort_id) = crate::hosts::antigravity::effort_option(&options, REWRITE_EFFORT)
+            .filter(|id| !id.is_empty())
+        {
             let set_resp = acp_call(
                 &mut stdin,
                 &mut lines,
                 &mut state,
-                4,
+                next_id,
                 "session/set_config_option",
-                json!({"sessionId": &session_id, "configId": "model", "value": &want}),
+                json!({"sessionId": &session_id, "configId": &effort_id, "value": REWRITE_EFFORT}),
             )
             .await?;
-            if let Some(updated) = set_resp.get("configOptions").and_then(Value::as_array) {
-                let current = updated
-                    .iter()
-                    .find(|o| o["type"] == "select" && o["id"] == "model")
-                    .and_then(|o| o["currentValue"].as_str());
-                if current != Some(want.as_str()) {
-                    return Err(());
-                }
+            next_id += 1;
+            let updated = set_resp
+                .get("configOptions")
+                .filter(|v| v.is_array())
+                .ok_or(())?;
+            if acp_select_current(updated, &effort_id) != Some(REWRITE_EFFORT)
+                || acp_select_current(updated, "model") != Some(expected_model.as_str())
+            {
+                return Err(());
             }
         }
 
@@ -1536,7 +1637,7 @@ async fn run_antigravity(
             &mut stdin,
             &mut lines,
             &mut state,
-            5,
+            next_id,
             "session/prompt",
             acp::prompt(&session_id, &agy_prompt(&job.system, &job.source)),
         )
@@ -2767,6 +2868,7 @@ with open({capture:?}, "w") as f:
             turn["params"]["input"],
             json!([{"type": "text", "text": job["source"]}])
         );
+        assert_eq!(turn["params"]["effort"], json!("low"));
         assert_eq!(
             turn["params"]["sandboxPolicy"],
             json!({"type": "readOnly", "networkAccess": false})
@@ -2837,6 +2939,44 @@ with open({capture:?}, "w") as f:
             json!(-32601)
         );
 
+        // Strict thread/start confirmation: omitted or mismatched fields fail closed.
+        let valid_thread_res = json!({
+            "thread": {"id": "thr-1"},
+            "model": "gpt-6.2-sol",
+            "modelProvider": "openai",
+            "sandbox": {"type": "readOnly", "networkAccess": false},
+            "approvalPolicy": "untrusted",
+            "approvalsReviewer": "user",
+        });
+        assert!(codex_thread_response_valid(
+            &valid_thread_res,
+            "gpt-6.2-sol"
+        ));
+        let mut readonly_implicit_no_net = valid_thread_res.clone();
+        readonly_implicit_no_net["sandbox"] = json!({"type": "readOnly"});
+        assert!(codex_thread_response_valid(
+            &readonly_implicit_no_net,
+            "gpt-6.2-sol"
+        ));
+        for key in ["model", "modelProvider", "sandbox", "approvalPolicy"] {
+            let mut omitted = valid_thread_res.clone();
+            omitted.as_object_mut().unwrap().remove(key);
+            assert!(
+                !codex_thread_response_valid(&omitted, "gpt-6.2-sol"),
+                "omitted {key} must fail closed"
+            );
+        }
+        for bad in [
+            json!({"model": "gpt-6-luna", "modelProvider": "openai", "sandbox": {"type": "readOnly", "networkAccess": false}, "approvalPolicy": "untrusted"}),
+            json!({"model": "gpt-6.2-sol", "modelProvider": "azure", "sandbox": {"type": "readOnly", "networkAccess": false}, "approvalPolicy": "untrusted"}),
+            json!({"model": "gpt-6.2-sol", "modelProvider": "openai", "sandbox": {"type": "readOnly", "networkAccess": true}, "approvalPolicy": "untrusted"}),
+            json!({"model": "gpt-6.2-sol", "modelProvider": "openai", "sandbox": {"type": "dangerFullAccess"}, "approvalPolicy": "untrusted"}),
+            json!({"model": "gpt-6.2-sol", "modelProvider": "openai", "sandbox": {"type": "readOnly", "networkAccess": false}, "approvalPolicy": "never"}),
+            json!({"model": "gpt-6.2-sol", "modelProvider": "openai", "sandbox": {"type": "readOnly", "networkAccess": false}, "approvalPolicy": "untrusted", "approvalsReviewer": "guardian"}),
+        ] {
+            assert!(!codex_thread_response_valid(&bad, "gpt-6.2-sol"));
+        }
+
         // 1. Server approval request -> immediately fails closed and terminates process.
         let approval_script = r#"#!/usr/bin/env python3
 import json, sys
@@ -2892,8 +3032,8 @@ for raw in sys.stdin:
                 .is_none()
         );
 
-        // 3. Model mismatch or non-readOnly sandbox in thread/start fails closed.
-        let mismatch_script = r#"#!/usr/bin/env python3
+        // 3. Omitted sandbox/approvalPolicy or mismatched model in thread/start fails closed.
+        let omitted_script = r#"#!/usr/bin/env python3
 import json, sys
 def send(m): sys.stdout.write(json.dumps(m) + "\n"); sys.stdout.flush()
 for raw in sys.stdin:
@@ -2904,10 +3044,10 @@ for raw in sys.stdin:
     elif m == "account/login/start":
         send({"jsonrpc":"2.0","id":i,"result":{"type":"chatgptAuthTokens"}})
     elif m == "thread/start":
-        send({"jsonrpc":"2.0","id":i,"result":{"thread":{"id":"thr-1"},"model":"gpt-6-luna","modelProvider":"openai","sandbox":{"type":"readOnly","networkAccess":False},"approvalPolicy":"untrusted","approvalsReviewer":"user"}})
+        send({"jsonrpc":"2.0","id":i,"result":{"thread":{"id":"thr-1"},"model":"gpt-6.2-sol","modelProvider":"openai"}})
         break
 "#;
-        write_fake_bin(&bin, "codex", mismatch_script);
+        write_fake_bin(&bin, "codex", omitted_script);
         assert!(
             execute_job(&state, &valid_job, &env, Duration::from_secs(5))
                 .await
@@ -2950,6 +3090,17 @@ for raw in sys.stdin:
             r#"#!/usr/bin/env python3
 import json, os, sys
 seen = []
+gdir = os.environ["GEMINI_HOME"]
+agy_dir = os.path.join(gdir, "antigravity-cli")
+settings_path = os.path.join(agy_dir, "settings.json")
+settings_before_prompt = None
+settings_is_symlink = os.path.islink(settings_path)
+model, level = "gemini-helium", "high"
+def opts():
+    return [
+        {{"id":"model","type":"select","currentValue":model,"options":[{{"value":"gemini-helium"}},{{"value":"gemini-4-neon"}}]}},
+        {{"id":"thinking_level","category":"thought_level","type":"select","currentValue":level,"options":[{{"value":"low"}},{{"value":"medium"}},{{"value":"high"}}]}},
+    ]
 def send(msg):
     sys.stdout.write(json.dumps(msg) + "\n")
     sys.stdout.flush()
@@ -2962,22 +3113,28 @@ for raw in sys.stdin:
     elif m == "authenticate":
         send({{"jsonrpc":"2.0","id":i,"result":{{}}}})
     elif m == "session/new":
-        send({{"jsonrpc":"2.0","id":i,"result":{{"sessionId":"sess-agy-1","configOptions":[{{"id":"model","type":"select","currentValue":"gemini-helium","options":[{{"value":"gemini-helium"}},{{"value":"gemini-4-neon"}}]}}]}}}})
+        send({{"jsonrpc":"2.0","id":i,"result":{{"sessionId":"sess-agy-1","configOptions":opts()}}}})
     elif m == "session/set_config_option":
-        send({{"jsonrpc":"2.0","id":i,"result":{{"configOptions":[{{"id":"model","type":"select","currentValue":msg["params"]["value"],"options":[{{"value":"gemini-helium"}},{{"value":"gemini-4-neon"}}]}}]}}}})
+        if msg["params"]["configId"] == "model":
+            model = msg["params"]["value"]
+        elif msg["params"]["configId"] == "thinking_level":
+            level = msg["params"]["value"]
+        send({{"jsonrpc":"2.0","id":i,"result":{{"configOptions":opts()}}}})
     elif m == "session/prompt":
+        with open(settings_path) as sf:
+            settings_before_prompt = json.load(sf)
         send({{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"sess-agy-1","update":{{"sessionUpdate":"agent_thought_chunk","content":{{"type":"text","text":"thinking..."}}}}}}}})
         send({{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"sess-agy-1","update":{{"sessionUpdate":"agent_message_chunk","messageId":"m1","content":{{"type":"text","text":"{{\"ask\": \"Ship now?\"}}"}}}}}}}})
         send({{"jsonrpc":"2.0","id":i,"result":{{"stopReason":"end_turn"}}}})
         break
-gdir = os.environ["GEMINI_HOME"]
-agy_dir = os.path.join(gdir, "antigravity-cli")
 with open({capture:?}, "w") as f:
     json.dump({{
         "argv": sys.argv[1:],
         "cwd": os.getcwd(),
         "env": dict(os.environ),
         "agy_files": sorted(os.listdir(agy_dir)),
+        "settings_before_prompt": settings_before_prompt,
+        "settings_is_symlink": settings_is_symlink,
         "messages": seen,
     }}, f)
 "#
@@ -3048,13 +3205,29 @@ with open({capture:?}, "w") as f:
                 .map(|v| v.as_str().unwrap().to_string())
                 .collect();
             if unified {
-                assert!(agy_files.contains(&"antigravity-oauth-token-unified".to_string()));
-                assert!(agy_files.contains(&"antigravity-oauth-token-unified-session".to_string()));
-                assert!(!agy_files.contains(&"antigravity-oauth-token".to_string()));
+                assert_eq!(
+                    agy_files,
+                    vec![
+                        "antigravity-oauth-token-unified",
+                        "antigravity-oauth-token-unified-session",
+                        "brain",
+                        "conversations",
+                        "settings.json",
+                    ]
+                );
             } else {
-                assert!(agy_files.contains(&"antigravity-oauth-token".to_string()));
-                assert!(!agy_files.contains(&"antigravity-oauth-token-unified".to_string()));
+                assert_eq!(
+                    agy_files,
+                    vec![
+                        "antigravity-oauth-token",
+                        "brain",
+                        "conversations",
+                        "settings.json",
+                    ]
+                );
             }
+            assert_eq!(seen["settings_is_symlink"], json!(false));
+            assert_eq!(seen["settings_before_prompt"], antigravity_settings());
 
             let msgs = seen["messages"].as_array().unwrap();
             let init = msgs.iter().find(|m| m["method"] == "initialize").unwrap();
@@ -3066,13 +3239,17 @@ with open({capture:?}, "w") as f:
             assert_eq!(auth["params"], json!({"methodId": "oauth-personal"}));
             let sess = msgs.iter().find(|m| m["method"] == "session/new").unwrap();
             assert_eq!(sess["params"]["mcpServers"], json!([]));
-            let set_opt = msgs
+            let set_opts: Vec<&Value> = msgs
                 .iter()
-                .find(|m| m["method"] == "session/set_config_option")
-                .unwrap();
+                .filter(|m| m["method"] == "session/set_config_option")
+                .map(|m| &m["params"])
+                .collect();
             assert_eq!(
-                set_opt["params"],
-                json!({"sessionId": "sess-agy-1", "configId": "model", "value": "gemini-4-neon"})
+                set_opts,
+                vec![
+                    &json!({"sessionId": "sess-agy-1", "configId": "model", "value": "gemini-4-neon"}),
+                    &json!({"sessionId": "sess-agy-1", "configId": "thinking_level", "value": "low"}),
+                ]
             );
             let prompt = msgs
                 .iter()
@@ -3082,7 +3259,7 @@ with open({capture:?}, "w") as f:
             assert!(prompt_text.contains("Rewrite inbox item into strict JSON."));
             assert!(prompt_text.contains("Do not put in argv"));
 
-            // Turn home and ephemeral workspace are completely removed after execution.
+            // Turn home (including settings.json) and ephemeral workspace are completely removed after execution.
             assert!(!Path::new(plan_home).exists(), "plan home left behind");
             assert!(
                 !Path::new(seen["cwd"].as_str().unwrap()).exists(),
@@ -3125,10 +3302,33 @@ with open({capture:?}, "w") as f:
 
         let valid_job = sample_job_for("a5", "gemini-4-neon", agy_sub("s5", "agy-tok", false));
 
+        // 0. Strict settings writer refuses symlinked app dir or pre-existing symlinked settings.json.
+        let outside = dir.join("outside.json");
+        std::fs::write(&outside, "untouched").unwrap();
+        let sym_dir_home = dir.join("sym-dir-home");
+        std::fs::create_dir_all(&sym_dir_home).unwrap();
+        let real_app = dir.join("real-app");
+        std::fs::create_dir_all(&real_app).unwrap();
+        std::os::unix::fs::symlink(
+            &real_app,
+            sym_dir_home.join(crate::hosts::antigravity::APP_DATA_DIR),
+        )
+        .unwrap();
+        assert!(write_antigravity_settings(&sym_dir_home.display().to_string()).is_err());
+        assert!(!real_app.join("settings.json").exists());
+
+        let sym_file_home = dir.join("sym-file-home");
+        let sym_app = sym_file_home.join(crate::hosts::antigravity::APP_DATA_DIR);
+        std::fs::create_dir_all(&sym_app).unwrap();
+        std::os::unix::fs::symlink(&outside, sym_app.join("settings.json")).unwrap();
+        assert!(write_antigravity_settings(&sym_file_home.display().to_string()).is_err());
+        assert_eq!(std::fs::read_to_string(&outside).unwrap(), "untouched");
+
         // 1. Permission request -> immediately fails closed and terminates process.
         let perm_script = r#"#!/usr/bin/env python3
 import json, sys
 def send(m): sys.stdout.write(json.dumps(m) + "\n"); sys.stdout.flush()
+prompt_id = None
 for raw in sys.stdin:
     msg = json.loads(raw)
     m, i = msg.get("method"), msg.get("id")
@@ -3139,10 +3339,11 @@ for raw in sys.stdin:
     elif m == "session/new":
         send({"jsonrpc":"2.0","id":i,"result":{"sessionId":"s-1","configOptions":[{"id":"model","type":"select","currentValue":"gemini-4-neon","options":[{"value":"gemini-4-neon"}]}]}})
     elif m == "session/prompt":
+        prompt_id = i
         send({"jsonrpc":"2.0","id":"perm-1","method":"session/request_permission","params":{"sessionId":"s-1","toolCall":{"toolCallId":"c1","title":"Run shell"},"options":[{"kind":"allow_once","optionId":"ok"}]}})
     elif i == "perm-1":
         send({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"{\"ask\":\"Nope\"}"}}}})
-        send({"jsonrpc":"2.0","id":5,"result":{"stopReason":"end_turn"}})
+        send({"jsonrpc":"2.0","id":prompt_id,"result":{"stopReason":"end_turn"}})
         break
 "#;
         write_fake_bin(&bin, "agy", perm_script);
@@ -3231,6 +3432,60 @@ for raw in sys.stdin:
                 .await
                 .is_none()
         );
+
+        // 3b. Omitted configOptions on model/effort set_config_option or model drift on effort change fails closed;
+        // a model whose thinking_level does not offer "low" still succeeds without changing effort.
+        for (mode, expect_ok) in [
+            ("omit_model_opts", false),
+            ("omit_effort_opts", false),
+            ("effort_unconfirmed", false),
+            ("effort_model_drift", false),
+            ("no_low_effort", true),
+        ] {
+            let script = format!(
+                r#"#!/usr/bin/env python3
+import json, sys
+MODE = {mode:?}
+def send(m): sys.stdout.write(json.dumps(m) + "\n"); sys.stdout.flush()
+for raw in sys.stdin:
+    msg = json.loads(raw)
+    m, i = msg.get("method"), msg.get("id")
+    if m == "initialize":
+        send({{"jsonrpc":"2.0","id":i,"result":{{"protocolVersion":1,"agentInfo":{{"version":"1.6.1"}}}}}})
+    elif m == "authenticate":
+        send({{"jsonrpc":"2.0","id":i,"result":{{}}}})
+    elif m == "session/new":
+        cur_m = "gemini-helium" if MODE == "omit_model_opts" else "gemini-4-neon"
+        levels = [{{"value":"medium"}},{{"value":"high"}}] if MODE == "no_low_effort" else [{{"value":"low"}},{{"value":"high"}}]
+        send({{"jsonrpc":"2.0","id":i,"result":{{"sessionId":"s-1","configOptions":[
+            {{"id":"model","type":"select","currentValue":cur_m,"options":[{{"value":"gemini-helium"}},{{"value":"gemini-4-neon"}}]}},
+            {{"id":"thinking_level","category":"thought_level","type":"select","currentValue":"high","options":levels}},
+        ]}}}})
+    elif m == "session/set_config_option":
+        if MODE in ("omit_model_opts", "omit_effort_opts"):
+            send({{"jsonrpc":"2.0","id":i,"result":{{}}}})
+        elif MODE == "effort_unconfirmed":
+            send({{"jsonrpc":"2.0","id":i,"result":{{"configOptions":[
+                {{"id":"model","type":"select","currentValue":"gemini-4-neon","options":[{{"value":"gemini-4-neon"}}]}},
+                {{"id":"thinking_level","category":"thought_level","type":"select","currentValue":"high","options":[{{"value":"low"}},{{"value":"high"}}]}},
+            ]}}}})
+        elif MODE == "effort_model_drift":
+            send({{"jsonrpc":"2.0","id":i,"result":{{"configOptions":[
+                {{"id":"model","type":"select","currentValue":"gemini-helium","options":[{{"value":"gemini-helium"}},{{"value":"gemini-4-neon"}}]}},
+                {{"id":"thinking_level","category":"thought_level","type":"select","currentValue":"low","options":[{{"value":"low"}},{{"value":"high"}}]}},
+            ]}}}})
+        else:
+            send({{"jsonrpc":"2.0","id":i,"error":{{"code":-32602,"message":"unexpected set"}}}})
+    elif m == "session/prompt":
+        send({{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"s-1","update":{{"sessionUpdate":"agent_message_chunk","content":{{"type":"text","text":"{{\"ask\":\"Exact model\"}}"}}}}}}}})
+        send({{"jsonrpc":"2.0","id":i,"result":{{"stopReason":"end_turn"}}}})
+        break
+"#
+            );
+            write_fake_bin(&bin, "agy", &script);
+            let res = execute_job(&state, &valid_job, &env, Duration::from_secs(5)).await;
+            assert_eq!(res.is_some(), expect_ok, "mode {mode}");
+        }
 
         // 4. Quota notice or non-end_turn stopReason fails closed.
         let quota_script = r#"#!/usr/bin/env python3

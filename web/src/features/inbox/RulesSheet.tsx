@@ -50,8 +50,8 @@ export const CLAUDE_PLAN_POOL_ID = 'claude-plan';
 export const PERSONAL_POOL_FALLBACK = 'Personal pool';
 
 /** Note shown when the personal subscription pool is selected for LLM rewrites. */
-export const CLAUDE_PLAN_NOTE =
-  'Runs on your Tico computer (may be shared). Pauses if unavailable — no fallback.';
+export const PERSONAL_PLAN_NOTE =
+  'Uses your personal plan on your Tico computer (may be shared). Pauses if unavailable — no fallback.';
 
 const DEFAULT_REWRITE: InboxRewriteConfig = { enabled: false, model: '', pool: '' };
 const PLAN_RUNTIME_ORDER = ['claude', 'codex', 'antigravity'] as const;
@@ -186,6 +186,10 @@ function PlanModelField({ models, value, placeholder, disabled, sheetOpen, onVal
   const at = usePlacement();
   const [pickerOpen, setPickerOpen] = useState(false);
   const [viewedRuntime, setViewedRuntime] = useState<string | null>(null);
+  if (pickerOpen && (!sheetOpen || disabled)) {
+    setPickerOpen(false);
+    setViewedRuntime(null);
+  }
   const isOpen = pickerOpen && sheetOpen && !disabled;
 
   const runtimes = planRuntimesFor(models);
@@ -647,7 +651,7 @@ export function RulesSheet({
                 )}
               </div>
               {rewriteDraft.pool === CLAUDE_PLAN_POOL_ID && (
-                <p className="ibx-rewrite-note">{CLAUDE_PLAN_NOTE}</p>
+                <p className="ibx-rewrite-note">{PERSONAL_PLAN_NOTE}</p>
               )}
               {rewriteIssue && (
                 <p className="ibx-rewrite-err" role="alert">

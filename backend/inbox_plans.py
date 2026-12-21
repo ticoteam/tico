@@ -3,10 +3,13 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable
 from dataclasses import dataclass
 from sqlite3 import Connection
 from typing import Any
+
+from clients import harness_manifests
 
 from . import (
     agent_subscriptions,
@@ -18,6 +21,7 @@ from . import (
     plan_exits,
     providers,
     read_cache,
+    releases,
     runner_online,
 )
 from .store import Problem
@@ -37,11 +41,18 @@ _ALL_KINDS: tuple[str, ...] = tuple(kind for kinds in _KINDS_BY_RUNTIME.values()
 _RUNTIME_ORDER: dict[str, int] = {runtime: index for index, runtime in enumerate(RUNTIMES)}
 _PREFERRED_MODEL = "claude-haiku-5-5"
 _POOL_BOT = "__inbox_plan__"
+_MODEL_ID_RE = re.compile(r"[A-Za-z0-9._-]{1,128}")
+_CODEX_MODEL_PREFIXES = ("gpt-", "codex-", "o1-", "o3-", "o4-")
+_SEMVER_RE = re.compile(r"(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)")
+# Antigravity inbox rewrites require ACP permission handling and unified file-storage isolation (1.5.30+).
+_ANTIGRAVITY_MIN_VERSION = "1.5.30"
 
 CM: Any = cloud_machines
 H: Any = hubdb
+HM: Any = harness_manifests
 MS: Any = model_subscriptions
 P: Any = providers
+R: Any = releases
 Row = dict[str, Any]
 
 _RUNNERS_SQL = (
@@ -145,6 +156,61 @@ def _offered_rows(c: Connection | None) -> Any:
     return P.offered(c).values() if c is not None and MS._present(c) else P.MODEL_CATALOG
 
 
+def _runner_accepts_model(runtime: str, model: str) -> bool:
+    """Mirror `runner-rs/src/inbox_rewrites.rs::valid_model` so personal-plan saves match runner validation."""
+    if not _MODEL_ID_RE.fullmatch(model):
+        return False
+    if runtime == "claude":
+        return model.startswith("claude-")
+    if runtime == "codex":
+        return model.startswith(_CODEX_MODEL_PREFIXES)
+    if runtime == "antigravity":
+        return model.startswith("gemini-") and "orchestrator" not in model
+    return False
+
+
+def _parse_version(text: Any) -> tuple[Any, ...] | None:
+    if not isinstance(text, str) or not text:
+        return None
+    match = _SEMVER_RE.search(text)
+    if not match:
+        return None
+    parsed: tuple[Any, ...] | None = R.parse(match.group(1))
+    return parsed
+
+
+def _readiness_version(ready: Row, runtime: str) -> tuple[Any, ...] | None:
+    runtimes = ready.get("runtimes")
+    rt_row: Row = (
+        runtimes.get(runtime) if isinstance(runtimes, dict) and isinstance(runtimes.get(runtime), dict) else {}
+    )
+    harnesses = ready.get("harnesses")
+    h_row: Row = (
+        harnesses.get(runtime) if isinstance(harnesses, dict) and isinstance(harnesses.get(runtime), dict) else {}
+    )
+    return _parse_version(rt_row.get("version")) or _parse_version(h_row.get("version"))
+
+
+def _min_version_for(c: Connection, runtime: str, model: str) -> tuple[Any, ...] | None:
+    floors: list[tuple[Any, ...]] = []
+    if runtime == "codex":
+        catalog = P.accepted(c) if MS._present(c) else P.MODEL_BY_ID
+        row: Any = catalog.get(model)
+        if isinstance(row, dict):
+            parsed = _parse_version(row.get("codex_min_version"))
+            if parsed is not None:
+                floors.append(parsed)
+        manifest_min = _parse_version((HM.get("codex") or {}).get("minimum"))
+        if manifest_min is not None:
+            floors.append(manifest_min)
+    elif runtime == "antigravity":
+        for text in (_ANTIGRAVITY_MIN_VERSION, (HM.get("antigravity") or {}).get("minimum")):
+            parsed = _parse_version(text)
+            if parsed is not None:
+                floors.append(parsed)
+    return max(floors) if floors else None
+
+
 def model_choices(c: Connection | None = None, *, runtimes: Iterable[str] | None = None) -> list[dict[str, str]]:
     """Active bot-catalog models for personal subscription runtimes, Haiku first when Claude is included."""
     allowed = set(RUNTIMES) if runtimes is None else (set(runtimes) & set(RUNTIMES))
@@ -153,14 +219,16 @@ def model_choices(c: Connection | None = None, *, runtimes: Iterable[str] | None
     choices: list[dict[str, str]] = []
     for row in _offered_rows(c):
         runtime = str(row.get("runtime") or "")
+        model_id = str(row.get("id") or "")
         if (
             runtime in allowed
             and row.get("provider") == P.runtime_provider(runtime)
             and not row.get("deprecated")
             and not row.get("held")
             and not row.get("meeting")
+            and _runner_accepts_model(runtime, model_id)
         ):
-            choices.append({"id": str(row["id"]), "name": _model_label(row), "runtime": runtime})
+            choices.append({"id": model_id, "name": _model_label(row), "runtime": runtime})
     choices.sort(key=lambda item: (0 if item["id"] == _PREFERRED_MODEL else 1, _RUNTIME_ORDER.get(item["runtime"], 99)))
     return choices
 
@@ -180,6 +248,7 @@ def model_runtime(c: Connection | None, model: str) -> str | None:
         or row.get("deprecated")
         or row.get("held")
         or row.get("meeting")
+        or not _runner_accepts_model(runtime, model)
     ):
         return None
     return runtime
@@ -204,7 +273,7 @@ def _owned_runners(c: Connection, person_id: str, runner_id: str | None = None) 
     return c.execute(_RUNNERS_SQL + " AND r.id=?", (person_id, runner_online.cutoff(), runner_id)).fetchall()
 
 
-def _runner_ready(c: Connection, runner: Any, runtime: str) -> bool:
+def _runner_ready(c: Connection, runner: Any, runtime: str, model: str) -> bool:
     if runner["is_cloud"] and CM.held(c, runner["id"]):
         return False
     caps: list[str] = H._json(runner["capabilities"], []) or []
@@ -214,13 +283,21 @@ def _runner_ready(c: Connection, runner: Any, runtime: str) -> bool:
         return False
     ready = read_cache.readiness(c, runner["id"], runner["readiness"])
     runtime_ready: Row = (ready.get("runtimes") or {}).get(runtime) or {}
-    return bool(runtime_ready.get("installed"))
+    if not runtime_ready.get("installed"):
+        return False
+    min_ver = _min_version_for(c, runtime, model)
+    if min_ver is not None:
+        have = _readiness_version(ready, runtime)
+        # Fail closed on missing or older CLI versions, matching `model_subscriptions.cli_current`.
+        if have is None or have < min_ver:
+            return False
+    return True
 
 
 def _resolve_for_runner(
     c: Connection, person: str, runtime: str, model: str, runner: Any, subs: list[Row]
 ) -> Row | None:
-    if not _runner_ready(c, runner, runtime):
+    if not _runner_ready(c, runner, runtime, model):
         return None
     kinds = _KINDS_BY_RUNTIME[runtime]
     candidates = [
