@@ -114,7 +114,7 @@ export function PermissionsPage({ search }: { search: PermissionsSearch }) {
       after={<Segmented label="View" className="perm-views" options={views} value={view} onValueChange={show} />}
       search={
         view === 'access' ? (
-          <SettledSearch label="Search people and agents" placeholder="Filter people and agents" value={search.q ?? ''} onSettle={filter} />
+          <SettledSearch label="Search people and agents" placeholder="Search" value={search.q ?? ''} onSettle={filter} />
         ) : undefined
       }
       actions={

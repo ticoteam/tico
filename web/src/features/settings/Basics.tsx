@@ -375,6 +375,7 @@ function RemoveDialog({ p, onClose }: { p: AccessPerson; onClose: () => void }) 
 }
 
 export function People({ open }: { open?: string }) {
+  const faces = useFaces();
   const access = useQuery(accessQuery);
   const v = access.data as AccessFull | undefined;
   if (!v || !Array.isArray(v.people)) return null;
@@ -408,7 +409,7 @@ export function People({ open }: { open?: string }) {
                 aria-expanded={open === p.id}
                 title={p.name}
               >
-                <Avatar kind="person" name={p.name} decorative />
+                <Avatar kind="person" name={p.name} hue={faces[`human:${p.id}`]?.hue} decorative />
                 <span className="row-title">{p.name}</span>
                 <span className="row-sub">{p.email}</span>
                 <span className="row-cell">{ROLE[p.owner ? 'owner' : p.role] ?? p.role}</span>
