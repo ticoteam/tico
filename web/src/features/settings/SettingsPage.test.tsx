@@ -179,6 +179,16 @@ describe('Settings', () => {
     expect(router.state.location.pathname).toBe('/settings/people');
   });
 
+  it('draws a person in the colour the rest of the app gives them', async () => {
+    serve();
+    queryClient.setQueryData(accessQuery.queryKey, ACCESS);
+    const ana = { id: 'human:p1', kind: 'person', name: 'Ana Test', hue: 210 };
+    queryClient.setQueryData(['directory'], { actors: [ana], byId: { 'human:p1': ana } });
+    show(<SettingsPage section="people" />, '/settings/people');
+    const row = await screen.findByTitle('Ana Test');
+    expect(row.querySelector<HTMLElement>('.av')?.style.getPropertyValue('--h')).toBe('210');
+  });
+
   it('a person row opens that person in the address, with their role to change @s1073', async () => {
     serve();
     queryClient.setQueryData(accessQuery.queryKey, ACCESS);

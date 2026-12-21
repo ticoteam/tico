@@ -370,6 +370,11 @@ time{font-size:var(--t-xs);color:var(--muted);white-space:nowrap;font-variant-nu
   .task .row-age{grid-area:age}
   .task .row-pills{grid-area:pills;padding:0;flex-wrap:wrap;row-gap:var(--s-1)}
   .task .row-pills:empty{display:none}
+  /* its loading bars stand where the row's own parts will */
+  .task.is-skeleton .sk{grid-area:title}
+  .task.is-skeleton .sk-av{grid-area:av}
+  .task.is-skeleton .sk-age{grid-area:age}
+  .task.is-skeleton>span:empty:not(.sk,.row-mark){display:none}
   .stage-fold{padding-left:8px}
 
   .tl{display:none}
