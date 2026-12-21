@@ -198,10 +198,27 @@ def claude():
 
 
 def antigravity():
-    # `agy acp` speaks ACP (JSON-RPC 2.0, one message per line), as runner-rs/src/hosts/antigravity.rs drives it:
-    # `initialize`, `authenticate`, `session/resume` of the saved conversation (after a restart) or `session/new`,
-    # then `session/prompt`, answered with a message chunk and its stopReason. A resumed conversation keeps its id.
+    # `agy acp` speaks ACP (JSON-RPC 2.0, one message per line). A Google-account session can resume without options.
+    # Setting an option returns the current options so the runner can confirm both the model and effort before prompting.
     session = None
+    options = {
+        "model": {
+            "id": "model",
+            "name": "Model",
+            "category": "model",
+            "type": "select",
+            "currentValue": "gemini-4-neon",
+            "options": [{"value": "gemini-4-neon", "name": "Gemini 4 Neon"}],
+        },
+        "thinking_level": {
+            "id": "thinking_level",
+            "name": "Thinking",
+            "category": "thought_level",
+            "type": "select",
+            "currentValue": "low",
+            "options": [{"value": effort, "name": effort} for effort in ("low", "medium", "high", "xhigh")],
+        },
+    }
     for msg in lines():
         method, rid, params = msg.get("method"), msg.get("id"), msg.get("params") or {}
         if method is None:
@@ -213,7 +230,19 @@ def antigravity():
             result = {}
         elif method == "session/new":
             session = str(uuid.uuid4())
-            result = {"sessionId": session}
+            result = {"sessionId": session, "configOptions": list(options.values())}
+        elif method == "session/set_config_option":
+            option = options.get(params["configId"])
+            value = params["value"]
+            if (
+                params["sessionId"] != session
+                or option is None
+                or value not in [item["value"] for item in option["options"]]
+            ):
+                say({"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": "Invalid config option"}})
+                continue
+            option["currentValue"] = value
+            result = {"configOptions": list(options.values())}
         elif method == "session/prompt":
             text = probe(None)
             update = {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}}
