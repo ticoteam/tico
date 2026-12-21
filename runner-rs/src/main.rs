@@ -68,6 +68,7 @@ mod goals;
 mod harness_tools;
 mod hosts;
 mod idle_load;
+mod inbox_rewrites;
 mod instructions;
 mod isolation;
 mod keeper;

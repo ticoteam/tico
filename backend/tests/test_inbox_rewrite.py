@@ -88,10 +88,10 @@ def _add_api_key(api, *, token="ben-test", kind="anthropic_key", secret=SYNTHETI
 
 
 def test_rules_rewrite_settings_defaults_partial_updates_and_dynamic_pool_permissions(api, monkeypatch):
-    # Fresh state: off, Haiku via tico-low-1.0 on Default pool; no backend connected so rewrite_models is empty.
+    # Fresh state: off, Haiku via tico-low-1.0 on default pool; no backend connected so pools & models are empty.
     initial = get(api, "inbox/rules", token="ben-test")
     assert initial["rewrite"] == {"enabled": False, "model": "tico-low-1.0", "pool": "default"}
-    assert initial["rewrite_pools"] == [{"id": "default", "name": "Default"}]
+    assert initial["rewrite_pools"] == []
     assert initial["rewrite_models"] == []
 
     # Enabling without any connected backend is refused (no silent substitution).
@@ -101,6 +101,7 @@ def test_rules_rewrite_settings_defaults_partial_updates_and_dynamic_pool_permis
     # Connect Gateway: tico-low-1.0 appears first in dynamic rewrite_models with compatible pool `default`.
     _connect_gateway(api, monkeypatch)
     connected = get(api, "inbox/rules", token="ben-test")
+    assert connected["rewrite_pools"] == [{"id": "default", "name": "Tico AI Gateway"}]
     assert connected["rewrite_models"][0]["id"] == "tico-low-1.0"
     assert "Haiku" in connected["rewrite_models"][0]["name"]
     assert connected["rewrite_models"][0]["pools"] == ["default"]
@@ -124,7 +125,7 @@ def test_rules_rewrite_settings_defaults_partial_updates_and_dynamic_pool_permis
     # Add a portable Anthropic API key to Ben's own provider pool: dynamic pools & models include it for Ben only.
     _add_api_key(api, token="ben-test")
     ben_choices = get(api, "inbox/rules", token="ben-test")
-    assert {"id": BEN, "name": "Your pool"} in ben_choices["rewrite_pools"]
+    assert {"id": BEN, "name": "Your API keys"} in ben_choices["rewrite_pools"]
     haiku_direct = next(m for m in ben_choices["rewrite_models"] if m["id"] == "claude-haiku-5-5")
     assert haiku_direct["pools"] == [BEN]
 
@@ -1477,3 +1478,114 @@ def test_metered_callback_rechecks_consent_after_reservations_and_cancels_cleanl
     assert writer_calls == 1
     after = get(api, "inbox", token="ben-test")
     assert after["items"][0]["rewrite"] == {"ask": "Lock Q4 slides by noon?"}
+
+
+def test_legacy_default_direct_model_normalizes_to_server_env_and_forbids_mismatches(api, env, monkeypatch):
+    env_key = "sk-ant-api03-synthetic-env-key-000000000000"
+    env_cfg = {"enabled": True, "model": "claude-haiku-5-5", "pool": RW.ENV_POOL}
+    assert RW.normalize_config({"enabled": True, "model": "tico-cheap-1.0", "pool": "default"})["pool"] == "default"
+    assert RW.normalize_config({"enabled": True, "model": "claude-haiku-5-5", "pool": "default"}) == env_cfg
+    assert RW.normalize_config({"enabled": False, "model": "mercury-3", "pool": ""})["pool"] == RW.ENV_POOL
+    assert RW.normalize_config({"enabled": True, "model": "claude-haiku-5-5", "pool": BEN})["pool"] == BEN
+
+    store, auth, vault = api.app.state.store, api.app.state.auth, api.app.state.vault
+    _connect_gateway(api, monkeypatch)
+    _add_api_key(api, token="ben-test", kind="anthropic_key", secret=SYNTHETIC_ANTHROPIC_KEY)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", env_key)
+
+    llm_calls, gw_calls = [], []
+    monkeypatch.setattr(
+        J,
+        "llm_writer",
+        lambda p, k, m, **_: lambda s, u: (llm_calls.append((p, k, m)), J.Written({"ask": "Ok?"}, {}))[1],
+    )
+    monkeypatch.setattr(
+        J, "gateway_writer", lambda _k, _b, m, **_: lambda s, u: (gw_calls.append(m), J.Written({"ask": "Gw?"}, {}))[1]
+    )
+
+    def writer(pool, model):
+        with store.read() as c:
+            return RW.writer_for_choice(store, c, auth, auth.identity_for_actor(c, BEN), pool, model, vault=vault)
+
+    assert writer("default", "claude-haiku-5-5") is None and writer(RW.ENV_POOL, "tico-low-1.0") is None
+    writer(RW.ENV_POOL, "claude-haiku-5-5")("sys", "usr")
+    assert llm_calls == [("anthropic", env_key, "claude-haiku-5-5")] and gw_calls == []
+
+    # Legacy persisted `default` + direct model normalizes to `server-env` and routes via server env, not Gateway.
+    llm_calls.clear()
+    legacy = json.dumps({"text": "Hide.", "previous": None, "rewrite": {**env_cfg, "pool": "default"}})
+    with store.transaction() as c:
+        c.execute("INSERT OR REPLACE INTO preferences VALUES(?,?,?,?)", (CARA, "inbox.rules", legacy, H.now()))
+    cara = get(api, "inbox/rules", token="cara-test")
+    assert cara["rewrite"] == env_cfg and {"id": RW.ENV_POOL, "name": "Server API keys"} in cara["rewrite_pools"]
+    tid = members_thread(api, members=(ANA, CARA), title="Legacy payer")
+    say(api, tid, "@cara can you confirm renewal terms?", actor=ANA)
+    env.clarity_map["Legacy payer"] = ("buried", 0.92)
+    get(api, "inbox", token="cara-test")
+    assert C.idle(10) and RW.idle(10)
+    assert llm_calls == [("anthropic", env_key, "claude-haiku-5-5")] and gw_calls == []
+
+    # Mismatched pool/model rejected; valid ENV_POOL accepted; removing env key never falls back to Gateway/vault.
+    for bad in (
+        {**env_cfg, "pool": "default"},
+        {**env_cfg, "enabled": False, "pool": "default"},
+        {**env_cfg, "model": "tico-low-1.0"},
+    ):
+        put(api, "inbox/rules", {"rewrite": bad}, token="ben-test", expected=422)
+    assert put(api, "inbox/rules", {"rewrite": env_cfg}, token="ben-test")["rewrite"] == env_cfg
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    assert writer(RW.ENV_POOL, "claude-haiku-5-5") is None
+    put(api, "inbox/rules", {"rewrite": {"enabled": True}}, token="cara-test", expected=422)
+    assert put(api, "inbox/rules", {"rewrite": {"enabled": False}}, token="cara-test")["rewrite"]["enabled"] is False
+
+
+def test_server_env_persists_as_default_for_rollback_and_preserves_invalid_tico_model(api, monkeypatch):
+    store, auth, vault = api.app.state.store, api.app.state.auth, api.app.state.vault
+    _connect_gateway(api, monkeypatch)
+    monkeypatch.setattr(store.settings, "enabled_providers", ("anthropic",))
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-api03-synthetic-env-key-000000000000")
+
+    def stored_rewrite(actor):
+        with store.read() as c:
+            row = c.execute("SELECT value FROM preferences WHERE actor=? AND key='inbox.rules'", (actor,)).fetchone()
+        return json.loads(row[0])["rewrite"]
+
+    # Disabled and enabled `server-env` + direct model return `server-env` via GET/PUT, but persist `default`
+    # so a rollback to an older Tico build still sees and routes server API keys.
+    env_off = {"enabled": False, "model": "claude-haiku-5-5", "pool": RW.ENV_POOL}
+    env_on = {**env_off, "enabled": True}
+    assert put(api, "inbox/rules", {"rewrite": env_off}, token="ben-test")["rewrite"] == env_off
+    assert get(api, "inbox/rules", token="ben-test")["rewrite"] == env_off
+    assert stored_rewrite(BEN) == {"enabled": False, "model": "claude-haiku-5-5", "pool": RW.DEFAULT_POOL}
+
+    assert put(api, "inbox/rules", {"rewrite": {"enabled": True}}, token="ben-test")["rewrite"] == env_on
+    assert get(api, "inbox/rules", token="ben-test")["rewrite"] == env_on
+    saved_on = stored_rewrite(BEN)
+    assert saved_on == {"enabled": True, "model": "claude-haiku-5-5", "pool": RW.DEFAULT_POOL}
+    assert RW.normalize_config(saved_on) == env_on
+
+    # Disabling (even without the server key) and text-only saves keep the rollback-safe `default` format.
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    assert put(api, "inbox/rules", {"rewrite": {"enabled": False}}, token="ben-test")["rewrite"] == env_off
+    assert stored_rewrite(BEN) == {"enabled": False, "model": "claude-haiku-5-5", "pool": RW.DEFAULT_POOL}
+    assert put(api, "inbox/rules", {"rules": "Hide promos."}, token="ben-test")["rewrite"] == env_off
+    assert get(api, "inbox/rules", token="ben-test")["rewrite"] == env_off
+    assert stored_rewrite(BEN) == {"enabled": False, "model": "claude-haiku-5-5", "pool": RW.DEFAULT_POOL}
+
+    # Stored invalid `server-env` + Tico model is never rewritten to `default` (must not become Gateway enabled).
+    invalid = {"enabled": True, "model": "tico-low-1.0", "pool": RW.ENV_POOL}
+    with store.transaction() as c:
+        c.execute(
+            "INSERT OR REPLACE INTO preferences VALUES(?,?,?,?)",
+            (CARA, "inbox.rules", json.dumps({"text": "Hide.", "previous": None, "rewrite": invalid}), H.now()),
+        )
+    assert put(api, "inbox/rules", {"rules": "Hide digests."}, token="cara-test")["rewrite"] == invalid
+    assert stored_rewrite(CARA) == invalid
+    assert get(api, "inbox/rules", token="cara-test")["rewrite"] == invalid
+    with store.read() as c:
+        who = auth.identity_for_actor(c, CARA)
+        assert RW.writer_for_choice(store, c, auth, who, invalid["pool"], invalid["model"], vault=vault) is None
+    invalid_off = {**invalid, "enabled": False}
+    assert put(api, "inbox/rules", {"rewrite": {"enabled": False}}, token="cara-test")["rewrite"] == invalid_off
+    assert stored_rewrite(CARA) == invalid_off
+    assert get(api, "inbox/rules", token="cara-test")["rewrite"] == invalid_off

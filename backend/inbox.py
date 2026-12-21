@@ -46,6 +46,7 @@ from fastapi import Request
 from pydantic import Field
 
 from . import api_routing
+from . import gateway_connection
 from . import gateway_tiers
 from . import inbox_marks
 from . import inbox_cache
@@ -1940,7 +1941,7 @@ def get_inbox_rules(request: Request, deps: Injected) -> dict[str, Any]:
         found = rules_of(c, me)
         hiding = _hiding(store, c, me, found["rules"])
         rewrite_models = inbox_rewrite.models_for(c, auth, who, store.settings)
-        rewrite_pools = inbox_rewrite.pools_for(c, auth, who)
+        rewrite_pools = inbox_rewrite.pools_for(c, auth, who, store.settings)
     return {
         "rules": found["rules"],
         "previous_rules": found["previous_rules"],
@@ -1977,6 +1978,15 @@ class InboxRulesBody(Contract):
 
 def rules_revision(text: str) -> str:
     return digest(text or "")
+
+
+def _stored_rewrite(cfg: dict[str, Any]) -> dict[str, Any]:
+    """Persist `server-env` with a direct (non-Tico) model under legacy `default` so a rollback to an older build still
+    routes server API keys while `inbox_rewrite.normalize_config` restores `server-env`. Never rewrites Tico models."""
+    model = str(cfg.get("model") or "").strip()
+    if cfg.get("pool") == inbox_rewrite.ENV_POOL and model and not gateway_connection.is_tico(model):
+        return {**cfg, "pool": inbox_rewrite.DEFAULT_POOL}
+    return cfg
 
 
 @router.put(
@@ -2062,7 +2072,7 @@ def put_inbox_rules(request: Request, body: InboxRulesBody, deps: Injected) -> d
         next_prev = before_text if text_changed else before_prev
         hiding = _hiding(deps.store, c, me, next_text)
         if changed:
-            value = json.dumps({"text": next_text, "previous": next_prev, "rewrite": next_rewrite})
+            value = json.dumps({"text": next_text, "previous": next_prev, "rewrite": _stored_rewrite(next_rewrite)})
             c.execute(
                 "INSERT INTO preferences(actor,key,value,updated_at) VALUES(?,?,?,?) "
                 "ON CONFLICT(actor,key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
@@ -2085,7 +2095,7 @@ def put_inbox_rules(request: Request, body: InboxRulesBody, deps: Injected) -> d
                         "pool": next_rewrite["pool"],
                     },
                 )
-                inbox_rewrite.CACHE.forget_viewer(inbox_rewrite._workspace_id(deps.store, c), me)
+                inbox_rewrite.forget_viewer(deps.store, me, c=c)
         return {
             "rules": next_text,
             "previous_rules": next_prev,
@@ -2094,7 +2104,7 @@ def put_inbox_rules(request: Request, body: InboxRulesBody, deps: Injected) -> d
             **hiding,
             "rewrite": next_rewrite,
             "rewrite_models": inbox_rewrite.models_for(c, auth, who, deps.store.settings),
-            "rewrite_pools": inbox_rewrite.pools_for(c, auth, who),
+            "rewrite_pools": inbox_rewrite.pools_for(c, auth, who, deps.store.settings),
         }
 
     return deps.mutate(request, body, run)

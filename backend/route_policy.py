@@ -398,6 +398,7 @@ ROUTE_POLICIES: tuple[RoutePolicy, ...] = (
     ),
     _p("POST", rf"computers/{_S}/revoke", agent_ops="confirm", proposable=("botops",)),
     _p(None, rf"attempts/{_S}/capture", support_read_refused=True),
+    _p(None, r"runner-inbox-rewrites/(?:claim|complete)", support_cap="none", assistant="person"),
     _p(None, rf"runner-logins/{_S}/(?:report|subscription)", assistant="person"),
     _p("POST", r"cloud-machines/shared", assistant="card", proposable=("botops",)),
     _p("DELETE", r"cloud-machines/shared", assistant="card", proposable=("botops",)),

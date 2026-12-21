@@ -544,6 +544,8 @@ POST /api/v2/runner-claude-logins/{sid}/usage
 POST /api/v2/runner-credential-imports/{iid}/report
 POST /api/v2/runner-credential-migration
 POST /api/v2/runner-harness-actions/{aid}/report
+POST /api/v2/runner-inbox-rewrites/claim
+POST /api/v2/runner-inbox-rewrites/complete
 POST /api/v2/runner-logins/{lid}/report
 POST /api/v2/runner-logins/{lid}/subscription
 POST /api/v2/runner-model-subscription-refresh
