@@ -1285,3 +1285,56 @@ class TestHotAndSweepIndexes:
         steps = [r[3] for r in c.execute("EXPLAIN QUERY PLAN " + sql, args)]
         assert any(f"INDEX {index}" in step for step in steps), (index, steps)
         assert not any(step.startswith("SCAN ") for step in steps), (index, steps)
+
+
+ORIGIN_FLEET_STATS = [
+    *HOT_SWEEP_STATS,
+    ("messages", "messages_refs_rule", "5000 50 1"),
+    ("attempts", None, "600000"),
+    ("attempts", "attempts_created", "600000 1"),
+    ("attempts", "attempts_live_lease", "40 1 1"),
+]
+
+
+class TestOriginAndFleetSeeks:
+    """ "Why is this here?" counts an automation's or a rule's tasks by seeking its refs index (a LIKE on refs read every
+    message in the window), and the fleet snapshot's live attempts read attempts_live_lease even before ANALYZE (ordered
+    by attempts_created it walked every attempt ever made)."""
+
+    @pytest.fixture(params=[None, ORIGIN_FLEET_STATS], ids=["no-stats", "large-stats"])
+    def c(self, booted, tmp_path, request):
+        with closing(sqlite3.connect(copy_of(booted, tmp_path / "hub.sqlite"))) as conn:
+            conn.execute("ANALYZE sqlite_schema")
+            conn.execute("DELETE FROM sqlite_stat1")
+            if request.param:
+                conn.executemany("INSERT INTO sqlite_stat1(tbl,idx,stat) VALUES(?,?,?)", request.param)
+            conn.commit()
+        with closing(sqlite3.connect(tmp_path / "hub.sqlite")) as conn:
+            conn.row_factory = sqlite3.Row
+            yield conn
+
+    @pytest.mark.parametrize("kind", ["automation", "rule"])
+    def test_why_here_seeks_the_causes_messages(self, c, kind):
+        from backend import why_here
+
+        for i, (cause, task) in enumerate([("c1", "t1"), ("c1", "t2"), ("c2", "t3"), ("c1", None)]):
+            refs = json.dumps({kind: cause, "task": task} if task else {kind: cause})
+            c.execute(
+                "INSERT INTO messages(id,conversation_id,sender_id,body,refs,created_at) VALUES(?,?,?,?,?,?)",
+                (f"m{i}", "conv", "bot:ops", "made", refs, H.now()),
+            )
+        found = {}
+        ran = retention_plans(
+            c, lambda: found.update(made=why_here.siblings_and_stops(c, {}, {"type": kind, "id": "c1"}))
+        )
+        siblings = found["made"][0]
+        assert siblings["made"] == 2  # t1 and t2: c2's and the one naming no task are not counted
+        [plan] = [plan for sql, plan in ran.items() if "FROM messages" in sql]
+        assert f"INDEX messages_refs_{kind}" in plan and "SCAN" not in plan, plan
+
+    def test_the_fleets_live_attempts_seek_the_live_ones(self, c):
+        from backend import views
+
+        plan = seek_plan(c, views.LIVE_ATTEMPTS_SQL, (AT,))
+        assert any("INDEX attempts_live_lease" in step for step in plan), plan
+        assert not any(step.startswith("SCAN") for step in plan), plan

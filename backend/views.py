@@ -581,6 +581,14 @@ def person_origin(c, row, visible_sql, me=None):
     return None
 
 
+# Every live attempt, newest first. `+created_at` keeps it on attempts_live_lease, the few live ones, even before
+# ANALYZE: ordered by attempts_created it walked every attempt ever made.
+LIVE_ATTEMPTS_SQL = (
+    "SELECT id,bot_id,state,started_at,lease_until,created_at FROM attempts "
+    "WHERE state IN ('leased','running') AND lease_until>? ORDER BY +created_at DESC"
+)
+
+
 def fleet_snapshot(c, auth, identity, task_view):
     """One live, actor-scoped control-plane snapshot for Tico's private room."""
     privacy.snapshot(c)
@@ -613,11 +621,7 @@ def fleet_snapshot(c, auth, identity, task_view):
     # One pass for every live attempt: the per-bot SELECT below used to pay once per writable bot.
     now = H.now()
     live_by_bot = {}
-    for row in c.execute(
-        "SELECT id,bot_id,state,started_at,lease_until,created_at FROM attempts "
-        "WHERE state IN ('leased','running') AND lease_until>? ORDER BY created_at DESC",
-        (now,),
-    ):
+    for row in c.execute(LIVE_ATTEMPTS_SQL, (now,)):
         live_by_bot.setdefault(row["bot_id"], []).append(row)
     # machine() / presence used to re-SELECT assignment+agent rows once per readable bot; Health already primes.
     shown = [row["id"] for row in bot_list if row["id"] in allowed and access.get(row["id"], auth.FULL)["read"]]

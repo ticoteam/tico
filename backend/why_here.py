@@ -169,9 +169,11 @@ def siblings_and_stops(c, task, cause):
         key = "automation" if cause["type"] == "automation" else "rule"
         if not cause.get("id"):
             return {"days": WINDOW_DAYS, "made": 0, "open": 0}, []
+        # Seeks messages_refs_automation / messages_refs_rule: a LIKE on refs read every message in the window.
+        made_by = "json_extract(refs,'$.automation')=?" if key == "automation" else "json_extract(refs,'$.rule')=?"
         for row in c.execute(
-            "SELECT refs FROM messages WHERE created_at>=? AND refs LIKE ? ORDER BY created_at LIMIT 5000",
-            (since, f'%"{key}": "{cause["id"]}"%'),
+            "SELECT refs FROM messages WHERE " + made_by + " AND created_at>=? ORDER BY created_at LIMIT 5000",
+            (cause["id"], since),
         ):
             refs = json.loads(row["refs"] or "{}") if row["refs"] else {}
             # A list task ref (sent by a bot, or copied from one) names its first task, as in hubdb._task_ref.
