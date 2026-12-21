@@ -185,7 +185,7 @@ def _collaborator_only(conn: "sqlite3.Connection", by: str, row: Row) -> bool:
     from . import task_calls
 
     H = _h()
-    return bool(H.company_task_collaborator(by, row) and not task_calls.can_work(conn, by, row))
+    return bool(H.company_task_stage_mover(conn, by, row) and not task_calls.can_work(conn, by, row))
 
 
 def _needs_person_signoff(conn: "sqlite3.Connection", by: str, row: Row) -> bool:

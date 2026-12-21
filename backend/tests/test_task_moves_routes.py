@@ -1408,3 +1408,34 @@ def test_ok_synonyms_cannot_bypass_token_authz_and_work_on_bound_ok_own_click(ap
         token="ana-test",
     )
     assert ok_res.get("answer_id")
+
+
+TWO_STEPS = ({"name": "Build", "owner": "assignee"}, {"name": "Check", "owner": "assignee"})
+
+
+def test_a_bot_a_person_put_on_a_company_task_in_a_role_moves_it_between_stages_only(c):
+    from backend import task_roles
+
+    X.pipeline(c, "dev", "Dev", TWO_STEPS, manager="bot:manager")
+    row = X.new_task(c, BEN, "Fix the header", "dev", assignee=BEN)
+    c.execute("UPDATE tasks SET lane='company', private=0 WHERE id=?", (row["id"],))
+    with _refused("identity"):
+        H.task_move(c, "bot:builder", row["id"], "Check")
+
+    c.execute(
+        "INSERT INTO task_roles(task_id,role,actor,added_by,created_at) VALUES(?,?,?,?,?)",
+        (row["id"], "developer", "bot:builder", "bot:manager", H.now()),
+    )
+    with _refused("identity"):
+        H.task_move(c, "bot:builder", row["id"], "Check")
+
+    task_roles.set_roles(c, BEN, row["id"], {"developer": []})
+    task_roles.set_roles(c, BEN, row["id"], {"developer": ["bot:builder"]})
+    moved = H.task_move(c, "bot:builder", row["id"], "Check", seen_version=E.task(c, row["id"])["version"])
+    assert moved["stage"]["name"] == "Check"
+    back = H.task_move(c, "bot:builder", row["id"], "Build", "Needs another pass", seen_version=moved["version"])
+    assert back["stage"]["name"] == "Build"
+    for to in (E.DONE, E.CLOSED):
+        with _refused("identity"):
+            H.task_move(c, "bot:builder", row["id"], to, seen_version=back["version"])
+    assert E.task(c, row["id"])["status"] == "open"

@@ -30,6 +30,8 @@ __all__ = [
     "direct_task_human",
     "company_task_collaborator",
     "company_task_bot_collaborator",
+    "company_task_role_bot",
+    "company_task_stage_mover",
     "assigned_tasks",
     "stage_read_held",
     "STAGE_READ_FILED",
@@ -129,6 +131,22 @@ def company_task_bot_collaborator(conn: Any, actor: Any, row: Any) -> bool:
     if not bot or bot.get("state") != "active" or H._onboarding(conn, slug):
         return False
     return H.task_taking_refusal(conn, H.TICO_ACTOR, actor) is None
+
+
+def company_task_role_bot(conn: Any, actor: Any, row: Any) -> bool:
+    """A bot a person put on a company task in a role (its developer, its QA) and that may collaborate on it."""
+    if not company_task_bot_collaborator(conn, actor, row):
+        return False
+    held = conn.execute(
+        "SELECT 1 FROM task_roles WHERE task_id=? AND actor=? AND added_by LIKE 'human:%' LIMIT 1", (row["id"], actor)
+    ).fetchone()
+    return held is not None
+
+
+def company_task_stage_mover(conn: Any, actor: Any, row: Any) -> bool:
+    """Who moves a company task between its stages without being able to work it: a direct teammate, or a bot a
+    person put on it in a role. Neither finishes, closes or reopens it."""
+    return company_task_collaborator(actor, row) or company_task_role_bot(conn, actor, row)
 
 
 def task_private(conn: Any, row: Any):

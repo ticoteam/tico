@@ -380,6 +380,8 @@ from .hubdb_task_access import (
     direct_task_human as direct_task_human,
     company_task_collaborator as company_task_collaborator,
     company_task_bot_collaborator as company_task_bot_collaborator,
+    company_task_role_bot as company_task_role_bot,
+    company_task_stage_mover as company_task_stage_mover,
     assigned_tasks as assigned_tasks,
     stage_read_held as stage_read_held,
     STAGE_READ_FILED as STAGE_READ_FILED,
