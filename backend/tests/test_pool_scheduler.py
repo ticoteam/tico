@@ -390,3 +390,26 @@ def test_pool_defers_new_work_on_every_low_machine_and_recovers(api):
     assert not answer["attempt"] and "disk" in answer["paused"]
     free(15)
     assert claim(api, src, "ops") is not None
+
+
+def test_hybrid_placement_prefers_capacity_then_byo(cloud):
+    api = cloud.api
+    pid = pool(api)
+    local = add(api, pid, 90)
+    paid = add(api, pid, 75, base_computer(cloud, CM.SHARED, 75))
+    saturate_base(api, cloud.store, local)
+    report(api, local, 90, "finance")
+    with cloud.store.read() as c:
+        assert scheduler.options(c, pid, "ops")[0]["id"] == paid["runner_id"]
+    away(api, paid, 900)
+    with cloud.store.transaction() as c:
+        CM.save(c, CM.SHARED, state="stopped")
+        assert scheduler.options(c, pid, "ops")[0]["id"] == local["runner_id"]
+        CM.save(c, CM.SHARED, state="running")
+    report(api, paid, 75)
+    spare = add(api, pid, 40)
+    assert post(api, "bots/ops/place", {"pool": pid})["computer"] == "BYO"
+    assert where(api) == spare["runner_id"]
+    with cloud.store.transaction() as c:
+        c.execute("UPDATE runners SET turns_at_once=2 WHERE id=?", (local["runner_id"],))
+        assert scheduler.options(c, pid, "cpo")[0]["id"] == local["runner_id"]

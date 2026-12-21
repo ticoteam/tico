@@ -109,8 +109,14 @@ def ranked(c, bot, members, at):
         if available(c, m) and not CM.low_disk(m["disk"]) and (not m["online"] or compatible(m, bot, config))
     ]
 
+    online = [m["id"] for m in eligible if m["online"]]
+    loads = performance.load_statuses(c, online) if len(online) > 1 else {}
+
     def rank(m):
-        return not m["online"], m["tier"]
+        # A busy home can still queue work. Prefer an open place on an already
+        # running machine, without waking a paid machine for a transient spike.
+        busy = m["id"] in loads and not has_capacity(c, m, loads[m["id"]])
+        return not m["online"], busy, m["tier"]
 
     # A placement runs inside a write transaction. Only tied candidates need the
     # expensive turn history, and each bot contributes to just one computer.
@@ -248,6 +254,16 @@ def elapsed(c, key, at, gap):
     return last is None or at - last >= gap
 
 
+def has_capacity(c, m, status=None):
+    rid = m["id"]
+    return (
+        not start_places.computer_hold(c, rid, row=m, status=status)
+        and not start_places.ready_waiting(c, rid)
+        and sum(start_places.held(c, rid).values()) < start_places.turn_limit(m)
+        and sum(start_places.live(c, rid).values()) < start_places.live_limit(m)
+    )
+
+
 def reclaimable(c, m, at):
     disk = m["disk"]
     rid = m["id"]
@@ -257,10 +273,7 @@ def reclaimable(c, m, at):
         and disk["free_bytes"] >= 25 * 1024**3
         and bases._pct(disk) > 30
         and elapsed(c, RECLAIM_KEY + rid, at, RECLAIM_GAP)
-        and not start_places.computer_hold(c, rid)
-        and not start_places.ready_waiting(c, rid)
-        and sum(start_places.held(c, rid).values()) < start_places.turn_limit(m)
-        and sum(start_places.live(c, rid).values()) < start_places.live_limit(m)
+        and has_capacity(c, m)
     )
 
 
