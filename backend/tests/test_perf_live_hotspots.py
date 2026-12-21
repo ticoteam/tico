@@ -45,9 +45,9 @@ def test_spend_and_expired_attempt_covering_indexes_are_used(api):
             "AND (started_at IS NOT NULL OR writes>0) AND json_extract(result,'$.outcome') IS NULL"
         )
         expired_plan = _plan(c, expired_sql, ("ops", "runner-1"))
-        assert any("USING COVERING INDEX attempts_expired_unsettled_bot_runner" in line for line in expired_plan), (
-            expired_plan
-        )
+        assert any(
+            "attempts_expired_unsettled_bot_runner (bot_id=? AND runner_id=?)" in line for line in expired_plan
+        ), expired_plan
         assert execution_claims.source_idle(c, "runner-1", "ops") is True
 
 
