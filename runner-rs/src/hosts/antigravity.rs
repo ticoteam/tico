@@ -1498,27 +1498,35 @@ fn children_at_work(home: &Path, root: &str, launches: Option<&[String]>) -> usi
         .filter(|p| std::fs::metadata(p).is_ok_and(|m| m.len() <= CHILD_FILE_BYTES))
         .and_then(|p| serde_json::from_str::<Value>(&std::fs::read_to_string(p).ok()?).ok())
         .unwrap_or(Value::Null);
-        // A swarm member killed, or parked until it is mentioned, is not at work.
-        let idle = |child: &str| {
-            members["members"].as_object().is_some_and(|all| {
-                all.values().any(|m| {
-                    m["conversation_id"] == child
-                        && (m["desired_state"] == "KILLED"
-                            || m["phase"] == "KILLED"
-                            || m["wake_mode"] == "mentions"
-                            || m["wake_mode"] == "anything")
-                })
-            })
+        let member = |child: &str| {
+            members["members"]
+                .as_object()?
+                .values()
+                .find(|m| m["conversation_id"] == child)
+        };
+        // A swarm member killed, stopped, or parked until it is mentioned, is not at work (T3 Code c1cb1f6b63).
+        let idle = |m: &Value| {
+            m["killed"] == true
+                || ["KILLED", "STOPPED"]
+                    .iter()
+                    .any(|s| m["desired_state"] == *s || m["phase"] == *s)
+                || m["wake_mode"] == "mentions"
+                || m["wake_mode"] == "anything"
         };
         let mut n = 0;
         for (child, record) in kids {
+            // A swarm member posts board notices to the root's inbox while it works on, so the live roster decides for
+            // one; only a child outside it is done once it has reported.
+            let done = match member(&child) {
+                Some(m) => idle(m),
+                None => reported.contains(&child),
+            };
             if conversation(&child).as_deref() != Some(child.as_str())
-                || reported.contains(&child)
+                || done
                 || record["state"] == "SUBAGENT_STATE_KILLED"
                 || record["conversationId"]
                     .as_str()
                     .is_some_and(|c| c != child)
-                || idle(&child)
             {
                 continue;
             }
@@ -5251,6 +5259,80 @@ for line in sys.stdin:
         );
         assert_eq!(children_at_work(&home, root, Some(&launches)), 0);
         assert_eq!(children_at_work(&home, root, None), 0);
+        std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn a_swarm_worker_is_at_work_by_the_live_roster_not_by_its_board_notices() {
+        let home =
+            std::env::temp_dir().join(format!("agy-roster-{}", uuid::Uuid::new_v4().simple()));
+        let root = "4f1e2d3c-0b9a-4876-9543-210fedcba987";
+        let write = |id: &str, folder: &str, name: &str, v: Value| {
+            let dir = home.join(format!(
+                "{APP_DATA_DIR}/brain/{id}/.system_generated/{folder}"
+            ));
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join(name), v.to_string()).unwrap();
+        };
+        let workers = [
+            ("killed", "11111111-1111-4000-8000-111111111111"),
+            ("stopping", "22222222-2222-4000-8000-222222222222"),
+            ("stopped", "33333333-3333-4000-8000-333333333333"),
+            ("working", "44444444-4444-4000-8000-444444444444"),
+        ];
+        let classic = "55555555-5555-4000-8000-555555555555";
+        for (_, kid) in workers.iter().chain([&("classic", classic)]) {
+            write(
+                root,
+                "subagents",
+                &format!("{kid}.json"),
+                json!({"conversationId": kid, "state": "SUBAGENT_STATE_ALIVE"}),
+            );
+        }
+        write(
+            classic,
+            "messages",
+            "launch.json",
+            json!({"sender": root, "content": "Classic task", "sourceMetadata": {"tool": {"conversationId": root, "toolCall": {"id": "call_classic", "name": "invoke_subagent"}}}}),
+        );
+        // The roster as agy writes it once the swarm has stopped three workers (T3 Code c1cb1f6b63): `killed`, or a
+        // STOPPED desired state or phase, while their subagent records stay ALIVE.
+        let roster = |last: &str| {
+            write(
+                root,
+                "swarm",
+                "members.json",
+                json!({"title": "Shards", "members": {
+                    "coordinator": {"conversation_id": root, "role": "coordinator", "wake_mode": "mentions"},
+                    "killed": {"conversation_id": workers[0].1, "role": "worker", "killed": true, "wake_mode": "working"},
+                    "stopping": {"conversation_id": workers[1].1, "role": "worker", "desired_state": "STOPPED", "wake_mode": "working"},
+                    "stopped": {"conversation_id": workers[2].1, "role": "worker", "phase": "STOPPED", "wake_mode": "working"},
+                    "working": {"conversation_id": workers[3].1, "role": "worker", "wake_mode": last},
+                }}),
+            )
+        };
+        roster("working");
+        // A working member posts a board notice to the coordinator's inbox and works on; a classic child's message
+        // to the root is still its report.
+        write(
+            root,
+            "messages",
+            "board-1.json",
+            json!({"sender": workers[3].1, "content": "[swarm] new board message #1"}),
+        );
+        write(
+            root,
+            "messages",
+            "classic-report.json",
+            json!({"sender": classic, "content": "Finished classic task"}),
+        );
+        let mut launches: Vec<String> = workers.iter().map(|(_, k)| format!("swarm:{k}")).collect();
+        launches.push("call_classic".into());
+        assert_eq!(children_at_work(&home, root, Some(&launches)), 1);
+        assert_eq!(children_at_work(&home, root, None), 1);
+        // Parked until mentioned, the last worker is no longer at work either.
+        roster("anything");
+        assert_eq!(children_at_work(&home, root, Some(&launches)), 0);
         std::fs::remove_dir_all(&home).unwrap();
     }
 
