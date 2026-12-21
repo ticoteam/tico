@@ -571,8 +571,14 @@ def test_a_large_open_body_sent_too_slowly_is_dropped_and_gives_its_share_back(a
     monkeypatch.setattr(request_guard, "LARGE_OPEN_READ_SECONDS", 0.05)
     status = []
 
+    pieces = 0
+
     async def receive():
-        await asyncio.sleep(0.2)  # a trickle: never done within the deadline
+        nonlocal pieces
+        pieces += 1
+        if pieces > 1:
+            assert request_guard._large_open_held == 25 * 1024 * 1024  # held while it trickles
+            await asyncio.Event().wait()  # the rest never comes
         return {"type": "http.request", "body": b"x", "more_body": True}
 
     async def send(message):
