@@ -8,7 +8,7 @@ import time
 import httpx
 import pytest
 
-from backend import egress
+from backend import egress, outbound_tls
 from backend import hubdb as H
 from backend import webhook_delivery as D
 from backend import webhooks as W
@@ -210,6 +210,7 @@ def test_the_guard_refuses_private_addresses_proxies_and_follows_no_redirect(mon
     answer = egress.post("https://hooks.acme.example/x", b"{}", {}, transport=transport)
     assert answer.status == 307
     assert seen["trust_env"] is False and seen["follow_redirects"] is False and seen["timeout"] == 30.0
+    assert seen["verify"] is outbound_tls.context(trust_env=False)
     for url in ("https://user@hooks.acme.example/", "http://hooks.acme.example/", "https://hooks.acme.example:bad/"):
         with pytest.raises(egress.Blocked):
             egress.check(url)

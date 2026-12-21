@@ -1145,3 +1145,143 @@ class TestAuditPage:
         found = retention_plans(c, lambda: audit_log.rows(c, actor="human:ana", who=Identity("human:ana", "human")))
         page = [plan for sql, plan in found.items() if sql.startswith("SELECT * FROM audit_log")]
         assert len(page) == 1 and page[0].startswith("SEARCH audit_log USING INDEX audit_log_actor (actor=?)"), found
+
+
+HOT_SWEEP_STATS = [
+    ("messages", None, "500000"),
+    ("messages", "messages_refs_automation", "5000 50 1"),
+    ("messages", "messages_conversation", "500000 20 1"),
+    ("notes", None, "200000"),
+    ("notes", "notes_message", "150000 1"),
+    ("task_delegations", None, "100000"),
+    ("task_delegations", "task_delegations_task", "100000 3 2 1"),
+    ("task_delegations", "task_delegations_delegate", "100000 500 50 1"),
+    ("perf_points", None, "200000"),
+    ("perf_points", "perf_points_span_created", "200000 100000 10"),
+    ("perf_usage", None, "500000"),
+    ("perf_usage", "perf_usage_span_created", "500000 250000 25"),
+    ("runner_load_samples", None, "200000"),
+    ("runner_load_samples", "runner_load_samples_created", "200000 10"),
+    ("tool_calls", None, "500000"),
+    ("tool_calls", "tool_calls_created", "500000 1"),
+    ("tool_calls", "tool_calls_by_tool", "500000 25000 1 1 1"),
+    ("tool_checks", None, "200000"),
+    ("tool_checks", "tool_checks_checked", "200000 1"),
+    ("tool_checks", "tool_checks_by_tool", "200000 10000 1"),
+    ("automation_runs", None, "200000"),
+    ("automation_runs", "automation_runs_finished", "50000 1"),
+    ("automation_runs", "automation_runs_trigger_ref", "200000 2"),
+    ("automation_runs", "automation_runs_started", "200000 1"),
+    ("automation_runs", "automation_runs_trigger", "200000 1000 2"),
+    ("automation_effects", None, "300000"),
+    ("automation_effects", "automation_effects_created", "300000 1"),
+    ("automation_turn_answers", None, "300000"),
+    ("automation_turn_answers", "automation_turn_answers_created", "300000 1"),
+    ("screening_verdicts", None, "300000"),
+    ("screening_verdicts", "screening_verdicts_created", "300000 1"),
+    ("refusals", None, "200000"),
+    ("refusals", "refusals_created", "200000 1"),
+    ("refusals", "refusals_actor_ts", "200000 10000 1"),
+    ("automations", None, "200"),
+]
+
+
+HOT_SWEEP_CASES = [
+    (
+        "messages_refs_automation",
+        "SELECT ref_task_id AS task FROM message_refs "
+        "WHERE json_extract(refs,'$.automation')=? ORDER BY created_at DESC LIMIT 1",
+        ("a1",),
+    ),
+    ("notes_message", "UPDATE notes SET body=? WHERE message_id=?", ("x", "m1")),
+    (
+        "task_delegations_task",
+        "SELECT 1 FROM task_delegations WHERE task_id=? AND delegate=? AND expires_at>?",
+        ("t1", "bot:ops", AT),
+    ),
+    (
+        "task_delegations_delegate",
+        "SELECT DISTINCT task_id FROM task_delegations WHERE delegate=? AND expires_at>?",
+        ("bot:ops", AT),
+    ),
+    (
+        "perf_points_span_created",
+        "SELECT min(created_at) FROM perf_points WHERE span=? AND created_at<?",
+        (60, 1000),
+    ),
+    (
+        "perf_usage_span_created",
+        "DELETE FROM perf_usage WHERE span=? AND created_at>=? AND created_at<?",
+        (60, 0, 1000),
+    ),
+    ("runner_load_samples_created", "DELETE FROM runner_load_samples WHERE created_at<?", (1000,)),
+    (
+        "tool_calls_created",
+        "DELETE FROM tool_calls WHERE rowid IN (SELECT rowid FROM tool_calls WHERE created_at<? LIMIT ?)",
+        (AT, 500),
+    ),
+    (
+        "tool_checks_checked",
+        "DELETE FROM tool_checks WHERE rowid IN (SELECT rowid FROM tool_checks WHERE checked_at<? LIMIT ?)",
+        (AT, 500),
+    ),
+    (
+        "automation_runs_finished",
+        "UPDATE automation_runs SET saved_state=NULL WHERE rowid IN "
+        "(SELECT rowid FROM automation_runs WHERE saved_state IS NOT NULL AND finished_at IS NOT NULL "
+        "AND finished_at<? AND wake_at IS NULL LIMIT ?)",
+        (AT, 500),
+    ),
+    (
+        "automation_runs_trigger_ref",
+        "SELECT r.trigger_ref, a.name FROM automation_runs r JOIN automations a ON a.id=r.automation_id "
+        "WHERE r.trigger_ref IN (?, ?) ORDER BY r.started_at",
+        ("mail:1", "mail:2"),
+    ),
+    (
+        "automation_effects_created",
+        "DELETE FROM automation_effects WHERE rowid IN "
+        "(SELECT rowid FROM automation_effects WHERE created_at<? LIMIT ?)",
+        (AT, 500),
+    ),
+    (
+        "automation_turn_answers_created",
+        "DELETE FROM automation_turn_answers WHERE rowid IN "
+        "(SELECT rowid FROM automation_turn_answers WHERE created_at<? LIMIT ?)",
+        (AT, 500),
+    ),
+    (
+        "screening_verdicts_created",
+        "DELETE FROM screening_verdicts WHERE rowid IN "
+        "(SELECT rowid FROM screening_verdicts WHERE created_at<? LIMIT ?)",
+        (AT, 500),
+    ),
+    (
+        "refusals_created",
+        "SELECT actor, detail FROM refusals WHERE severity IN ('sensitive','escape') "
+        "AND created_at>=? AND created_at<=?",
+        (AT, AT),
+    ),
+]
+
+
+class TestHotAndSweepIndexes:
+    """Hot read paths and retention sweeps seek their indexes whether sqlite_stat1 is absent or large."""
+
+    @pytest.fixture(params=[None, HOT_SWEEP_STATS], ids=["no-stats", "large-stats"])
+    def c(self, booted, tmp_path, request):
+        with closing(sqlite3.connect(copy_of(booted, tmp_path / "hub.sqlite"))) as conn:
+            conn.execute("ANALYZE sqlite_schema")
+            conn.execute("DELETE FROM sqlite_stat1")
+            if request.param:
+                conn.executemany("INSERT INTO sqlite_stat1(tbl,idx,stat) VALUES(?,?,?)", request.param)
+            conn.commit()
+        with closing(sqlite3.connect(tmp_path / "hub.sqlite")) as conn:
+            conn.row_factory = sqlite3.Row
+            yield conn
+
+    @pytest.mark.parametrize("index,sql,args", HOT_SWEEP_CASES, ids=[c[0] for c in HOT_SWEEP_CASES])
+    def test_hot_and_sweep_queries_seek_their_index(self, c, index, sql, args):
+        steps = [r[3] for r in c.execute("EXPLAIN QUERY PLAN " + sql, args)]
+        assert any(f"INDEX {index}" in step for step in steps), (index, steps)
+        assert not any(step.startswith("SCAN ") for step in steps), (index, steps)

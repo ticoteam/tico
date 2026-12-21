@@ -66,7 +66,6 @@ def run(c, ctx):
         lambda tx, now: SR.prune(tx),  # each system job keeps its last runs
         lambda tx, now: rules.prune_events(tx),  # the webhook rules' repeat ledger keeps 30 days
         webhook_delivery.prune,  # outgoing webhooks: events and finished sends keep a month
-        automations.prune,  # automation runs: step detail keeps 30 days
         _prune_history,
         _prune_plan_exits,
         lambda tx, now: limits.prune(tx, limits.ms(now)),  # rate limit hits keep 31 days, past the longest window
@@ -81,6 +80,7 @@ def run(c, ctx):
     sweep_events(store, now)  # bookkeeping events keep 7 or 30 days
     sweep_credential_uses(store, now)  # old credential use rows to one per USE_WINDOW a pass
     api_tools.sweep(store, now)  # tool calls and checks keep 90 days
+    automations.prune(store, now)  # automation runs: step detail keeps 30 days, in short batches
     reclaim_free_pages(store)  # the pages those sweeps freed go back to the disk
     events.sweep(store, now)  # live events keep a day
     triggers.sweep(store, now)  # webhook bodies keep their trigger's days, delivery ids 30

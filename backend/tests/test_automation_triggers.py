@@ -266,6 +266,75 @@ def test_step_detail_is_pruned_after_30_days_and_the_run_row_stays(api):
     assert kept["id"] == run["id"] and kept["status"] == "ok" and kept["steps"] is None
 
 
+def test_prune_batches_old_run_detail_effects_and_answers_over_store(api):
+    """When given a Store (as clean_up calls it), prune clears old finished runs, effects and answers across short
+    write batches while leaving recent and wake-scheduled runs alone."""
+    aid = make(api, {"type": "schedule", "cron": "0 9 * * *", "tz": "UTC"})
+    store = api.app.state.store
+    from backend.store import H
+
+    now = H.now()
+    old = H.shift(now, days=-(automations.KEEP_DAYS + 2))
+    fresh = H.shift(now, days=-1)
+    with store.transaction() as c:
+        for i in range(5):
+            c.execute(
+                "INSERT INTO automation_runs(id,automation_id,version,trigger_ref,started_at,finished_at,status,"
+                "saved_state,chain) VALUES(?,?,1,'manual',?,?,'ok','{\"steps\":[]}','[]')",
+                (f"run-old-{i}", aid, old, old),
+            )
+            c.execute(
+                "INSERT INTO automation_effects(key,run_id,created_at,result) VALUES(?,?,?,'{}')",
+                (f"eff-old-{i}", f"run-old-{i}", old),
+            )
+            c.execute(
+                "INSERT INTO automation_turn_answers(run_id,ref,text,cost,ok,created_at) VALUES(?,?,'ok',0,1,?)",
+                (f"run-old-{i}", f"ref-{i}", old),
+            )
+        c.execute(
+            "INSERT INTO automation_runs(id,automation_id,version,trigger_ref,started_at,finished_at,status,"
+            "saved_state,wake_at,chain) VALUES('run-wake',?,1,'manual',?,?,'ok','{\"steps\":[]}',?,'[]')",
+            (aid, old, old, fresh),
+        )
+        c.execute(
+            "INSERT INTO automation_runs(id,automation_id,version,trigger_ref,started_at,finished_at,status,"
+            "saved_state,chain) VALUES('run-fresh',?,1,'manual',?,?,'ok','{\"steps\":[]}','[]')",
+            (aid, fresh, fresh),
+        )
+        c.execute(
+            "INSERT INTO automation_effects(key,run_id,created_at,result) VALUES('eff-fresh','run-fresh',?,'{}')",
+            (fresh,),
+        )
+        c.execute(
+            "INSERT INTO automation_turn_answers(run_id,ref,text,cost,ok,created_at) "
+            "VALUES('run-fresh','ref-fresh','ok',0,1,?)",
+            (fresh,),
+        )
+
+    writes = 0
+    orig_tx = store.transaction
+
+    def counted_tx():
+        nonlocal writes
+        writes += 1
+        return orig_tx()
+
+    store.transaction = counted_tx
+    try:
+        automations.prune(store, now, batch=2)
+    finally:
+        store.transaction = orig_tx
+
+    assert writes == 10  # 3 batches each for runs, effects, answers + 1 for listening.prune
+    with store.read() as c:
+        kept_state = {
+            r[0] for r in c.execute("SELECT id FROM automation_runs WHERE saved_state IS NOT NULL").fetchall()
+        }
+        assert kept_state == {"run-wake", "run-fresh"}
+        assert [r[0] for r in c.execute("SELECT key FROM automation_effects")] == ["eff-fresh"]
+        assert [r[0] for r in c.execute("SELECT run_id FROM automation_turn_answers")] == ["run-fresh"]
+
+
 # ---------------------------------------------------------------------------------------------- mail fields
 NOOP = {
     "id": "sort",

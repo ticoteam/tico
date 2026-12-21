@@ -523,3 +523,39 @@ def test_a_failing_model_check_still_applies_a_watchers_event(api, quiet, monkey
     event = WatcherEvent(op="task", key="gh:10", title="Issue 10", body=PLAIN)
     with api.app.state.store.transaction() as c:
         assert S.watcher_check(c, "ops", event) is event
+
+
+def test_sweep_deletes_old_verdicts_in_batches(api):
+    """screening.sweep trims old screening_verdicts across short write batches and leaves recent ones."""
+    store = api.app.state.store
+    now = H.now()
+    old = H.shift(now, days=-(S.KEEP_DAYS + 2))
+    fresh = H.shift(now, days=-1)
+    with store.transaction() as c:
+        for i in range(5):
+            c.execute(
+                "INSERT INTO screening_verdicts(source,key,score,kind,label,created_at) VALUES('mail',?,0.1,'','ok',?)",
+                (f"old-{i}", old),
+            )
+        c.execute(
+            "INSERT INTO screening_verdicts(source,key,score,kind,label,created_at) VALUES('mail','fresh',0.1,'','ok',?)",
+            (fresh,),
+        )
+
+    writes = 0
+    orig_tx = store.transaction
+
+    def counted_tx():
+        nonlocal writes
+        writes += 1
+        return orig_tx()
+
+    store.transaction = counted_tx
+    try:
+        S.sweep(store, now, batch=2)
+    finally:
+        store.transaction = orig_tx
+
+    assert writes == 3  # 2 + 2 + 1
+    with store.read() as c:
+        assert [r[0] for r in c.execute("SELECT key FROM screening_verdicts")] == ["fresh"]

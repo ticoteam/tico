@@ -70,7 +70,7 @@ from . import task_run_models as task_run_models
 from .migrations import renames as renames
 from .models import Contract
 from . import audit_log, cloud_access, holds as holds, listening, outbox
-from .store import H, Problem
+from .store import H, Problem, SWEEP_BATCH
 from . import sources as SRC
 from . import api_routing
 from .deps import Deps, Injected
@@ -2167,17 +2167,37 @@ def _iso(at):
     return at.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f") + "Z"
 
 
-def prune(c, now):
+def _drain_batches(target, sql, params, batch):
+    """Run a bounded `LIMIT ?` write until fewer than `batch` rows change, yielding the writer between batches when
+    `target` is a Store."""
+    while True:
+        if hasattr(target, "transaction"):
+            with target.transaction() as tx:
+                took = tx.execute(sql, (*params, batch)).rowcount
+        else:
+            took = target.execute(sql, (*params, batch)).rowcount
+        if took < batch:
+            return
+
+
+def prune(c, now, batch=SWEEP_BATCH):
     """Step detail keeps KEEP_DAYS: older finished runs keep their status, cost and times."""
     old = H.shift(now, days=-KEEP_DAYS)
-    c.execute(
-        "UPDATE automation_runs SET saved_state=NULL WHERE saved_state IS NOT NULL AND finished_at IS NOT NULL "
-        "AND finished_at<? AND wake_at IS NULL",
-        (old,),
-    )
-    c.execute("DELETE FROM automation_effects WHERE created_at<?", (old,))
-    c.execute("DELETE FROM automation_turn_answers WHERE created_at<?", (old,))
-    listening.prune(c, now)  # a listening's items: sent ones keep 90 days, the rest 30
+    for sql in (
+        "UPDATE automation_runs SET saved_state=NULL WHERE rowid IN "
+        "(SELECT rowid FROM automation_runs WHERE saved_state IS NOT NULL AND finished_at IS NOT NULL "
+        "AND finished_at<? AND wake_at IS NULL LIMIT ?)",
+        "DELETE FROM automation_effects WHERE rowid IN "
+        "(SELECT rowid FROM automation_effects WHERE created_at<? LIMIT ?)",
+        "DELETE FROM automation_turn_answers WHERE rowid IN "
+        "(SELECT rowid FROM automation_turn_answers WHERE created_at<? LIMIT ?)",
+    ):
+        _drain_batches(c, sql, (old,), batch)
+    if hasattr(c, "transaction"):
+        with c.transaction() as tx:
+            listening.prune(tx, now)  # a listening's items: sent ones keep 90 days, the rest 30
+    else:
+        listening.prune(c, now)  # a listening's items: sent ones keep 90 days, the rest 30
 
 
 # ---------------------------------------------------------------------------------------------------- routes

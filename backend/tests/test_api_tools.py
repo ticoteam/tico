@@ -335,3 +335,69 @@ def test_an_agent_never_brings_a_tools_first_key(api):
     assert refused.value.code == "secret_in_request" and SECRET_RW not in str(refused.value.detail)
     assert agent_ops_act.secret_in_request("POST", "api-tools", {"name": "Stripe", "key": "x"}) == "key"
     assert agent_ops_act.secret_in_request("POST", "api-tools", {"name": "Stripe", "service": "stripe"}) is None
+
+
+def test_sweep_deletes_old_calls_and_checks_in_batches(api):
+    """api_tools.sweep trims old tool_calls and tool_checks across short write batches and leaves recent rows."""
+    from backend import hubdb as H
+
+    setup(api)
+    tid = tool(api, "Close", service="close")["id"]
+    store = api.app.state.store
+    now = H.now()
+    old = H.shift(now, days=-(api_tools.RETENTION_DAYS + 2))
+    fresh = H.shift(now, days=-1)
+    with store.transaction() as c:
+        for i in range(5):
+            c.execute(
+                "INSERT INTO tool_calls(id,tool_id,actor,access_level,method,path,result,created_at) "
+                "VALUES(?,?, 'human:ana', 'read', 'GET', '/v1', 'sent', ?)",
+                (f"tc-old-{i}", tid, old),
+            )
+            c.execute(
+                "INSERT INTO tool_checks(id,tool_id,ok,checked_at) VALUES(?,?,1,?)",
+                (f"tk-old-{i}", tid, old),
+            )
+        c.execute(
+            "INSERT INTO tool_calls(id,tool_id,actor,access_level,method,path,result,created_at) "
+            "VALUES('tc-fresh',?, 'human:ana', 'read', 'GET', '/v1', 'sent', ?)",
+            (tid, fresh),
+        )
+        c.execute("INSERT INTO tool_checks(id,tool_id,ok,checked_at) VALUES('tk-fresh',?,1,?)", (tid, fresh))
+
+    writes = 0
+    orig_tx = store.transaction
+
+    def counted_tx():
+        nonlocal writes
+        writes += 1
+        return orig_tx()
+
+    store.transaction = counted_tx
+    try:
+        removed = api_tools.sweep(store, now=now, batch=2)
+    finally:
+        store.transaction = orig_tx
+
+    assert removed == {"tool_calls": 5, "tool_checks": 5}
+    assert writes == 6  # 3 batches for tool_calls (2+2+1) and 3 for tool_checks (2+2+1)
+    with store.read() as c:
+        assert [r[0] for r in c.execute("SELECT id FROM tool_calls")] == ["tc-fresh"]
+        assert [r[0] for r in c.execute("SELECT id FROM tool_checks")] == ["tk-fresh"]
+
+
+def test_send_check_reuses_shared_tls_context(close, monkeypatch):
+    from backend import outbound_tls
+
+    seen = {}
+    real = httpx.Client
+
+    def spy(*args, **kw):
+        seen.update(kw)
+        return real(*args, **kw)
+
+    monkeypatch.setattr(httpx, "Client", spy)
+    reply = api_tools.send_check("https://api.close.com/api/v1/me/", {}, {})
+    assert reply.status_code == 200
+    assert seen["trust_env"] is False
+    assert seen["verify"] is outbound_tls.context(trust_env=False)

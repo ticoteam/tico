@@ -426,3 +426,30 @@ def test_an_outside_record_is_unique_per_connection(tmp_path):
         named = dict(conn.execute("SELECT name, sql FROM sqlite_master WHERE type='index'").fetchall())
         assert "connection_id" in named["item_metadata_item"] and "connection_id" in named["task_links_item"]
         assert "is_primary = 1" in named["task_links_primary_item"]
+
+
+def test_item_sources_http_reuses_shared_tls_context(monkeypatch):
+    import ipaddress
+    import time
+
+    import httpx
+
+    from backend import egress, outbound_tls
+    from backend.item_sources import http as source_http
+
+    seen = {}
+    real = httpx.Client
+
+    def spy(*args, **kw):
+        seen.update(kw)
+        return real(*args, **kw)
+
+    monkeypatch.setattr(httpx, "Client", spy)
+    monkeypatch.setattr(egress, "resolve", lambda host: [ipaddress.ip_address("93.184.215.14")])
+    transport = httpx.MockTransport(lambda req: httpx.Response(200, json={"ok": True}))
+    reply = source_http.request(
+        "Linear", "GET", "https://api.linear.app/graphql", {}, {}, time.monotonic() + 5.0, transport=transport
+    )
+    assert reply.status == 200 and reply.body == {"ok": True}
+    assert seen["trust_env"] is False
+    assert seen["verify"] is outbound_tls.context(trust_env=False)

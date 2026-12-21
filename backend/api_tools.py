@@ -98,7 +98,7 @@ from .credentials import (
     set_grant_level,
 )
 from .models import AccessAudience, Contract
-from .store import H, Problem, encode
+from .store import H, Problem, SWEEP_BATCH, encode
 from .api_contract import api_v2
 from .deps import Injected
 
@@ -1116,13 +1116,19 @@ def send_check(url, headers, params, read_body=False):
     redirects followed, no proxy from the environment, at most CHECK_TIMEOUT seconds. With `read_body`, a 2xx reply's
     first ENDS_BODY bytes come back too, for its end date (`vendor_end_date`)."""
     import httpx
-    from . import egress
+    from . import egress, outbound_tls
 
     parts = egress.check(url)
     address = egress.address_for(parts, budget=CHECK_TIMEOUT)
     pinned = httpx.URL(url, params=params or None).copy_with(host=address)
     host = parts.hostname + (f":{parts.port}" if parts.port else "")
-    with httpx.Client(timeout=CHECK_TIMEOUT, follow_redirects=False, trust_env=False, transport=TRANSPORT) as client:
+    with httpx.Client(
+        timeout=CHECK_TIMEOUT,
+        follow_redirects=False,
+        trust_env=False,
+        transport=TRANSPORT,
+        verify=outbound_tls.context(trust_env=False),
+    ) as client:
         with client.stream(
             "GET", pinned, headers={**headers, "Host": host}, extensions={"sni_hostname": parts.hostname}
         ) as response:
@@ -1396,14 +1402,35 @@ def check_soon(store, settings=None, vault=None):
     return thread
 
 
-def sweep(store, now=None):
-    """The storage trim: tool calls and checks older than RETENTION_DAYS."""
+def _delete_batches(store, sql, args, batch):
+    """Run a bounded `LIMIT ?` delete in short write transactions so a backlog never holds the writer."""
+    deleted = 0
+    while True:
+        with store.transaction() as c:
+            took = c.execute(sql, (*args, batch)).rowcount
+        deleted += took
+        if took < batch:
+            return deleted
+
+
+def sweep(store, now=None, batch=SWEEP_BATCH):
+    """The storage trim: tool calls and checks older than RETENTION_DAYS, in short write batches."""
     cutoff = H.shift(now or H.now(), days=-RETENTION_DAYS)
-    with store.transaction() as c:
+    with store.read() as c:
         if not c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='tools'").fetchone():
             return {"tool_calls": 0, "tool_checks": 0}
-        calls = c.execute("DELETE FROM tool_calls WHERE created_at<?", (cutoff,)).rowcount
-        checks = c.execute("DELETE FROM tool_checks WHERE checked_at<?", (cutoff,)).rowcount
+    calls = _delete_batches(
+        store,
+        "DELETE FROM tool_calls WHERE rowid IN (SELECT rowid FROM tool_calls WHERE created_at<? LIMIT ?)",
+        (cutoff,),
+        batch,
+    )
+    checks = _delete_batches(
+        store,
+        "DELETE FROM tool_checks WHERE rowid IN (SELECT rowid FROM tool_checks WHERE checked_at<? LIMIT ?)",
+        (cutoff,),
+        batch,
+    )
     return {"tool_calls": calls, "tool_checks": checks}
 
 
