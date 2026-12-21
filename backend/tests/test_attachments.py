@@ -204,6 +204,7 @@ def test_a_shared_chat_file_records_what_an_upload_does(api, monkeypatch):
 def test_a_tasks_file_list_reads_its_attachments_together_however_many_it_has(api, monkeypatch):
     """Each attachment on a task's file list is checked (its links and the pages it may hold) from reads made for all
     of them together: a task with ten times the attachments takes the same statements."""
+    from backend import task_privacy
     from backend.store import H
     from backend.tests.helpers.status_reads import page
 
@@ -218,6 +219,11 @@ def test_a_tasks_file_list_reads_its_attachments_together_however_many_it_has(ap
                     (f"photo-{k}", hashlib.sha256(str(k).encode()).hexdigest(), f"photo-{k}.jpg", H.now()),
                 )
                 c.execute("INSERT INTO task_assets(task_id,blob_id) VALUES(?,?)", (task["id"], f"photo-{k}"))
+
+    # The store remembers the letters table after the first lookup. Give both sizes
+    # the same schema cache without warming any attachment or task data.
+    with api.app.state.store.read() as c:
+        assert task_privacy.has_letters(c)
 
     counts, added = {}, 0
     for n in (5, 45):
