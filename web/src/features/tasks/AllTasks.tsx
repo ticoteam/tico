@@ -42,7 +42,7 @@ export function AllTasksPage({ search }: { search: TasksSearch }) {
     crumb: <PipelinePick pipelines={pipes} current={ALL_TASKS} />,
     search: finding || search.q ? <TaskFind search={search} focus={finding || cards} /> : undefined,
     more: (
-      <Menu trigger={<IconButton icon="more" label="More" data-target="tasks:more" />}>
+      <Menu searchable={false} trigger={<IconButton icon="more" label="More" data-target="tasks:more" />}>
         <FilterItems filters={filters} />
       </Menu>
     ),

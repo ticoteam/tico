@@ -18,6 +18,7 @@ type Who = 'owner' | 'waiting' | 'asked';
 export function FilterMenu({ phone, filters }: { filters: Filters; phone?: boolean }) {
   return (
     <Menu
+      searchable={false}
       trigger={
         <IconButton icon="filter" label="Filter" on={isFiltered({ ...filters, q: undefined })} data-target="tasks:filter" data-phone={phone || undefined} />
       }

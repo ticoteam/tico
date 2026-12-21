@@ -264,7 +264,7 @@ function PipelineList({ pipeline, open, stage, end }: { pipeline: string; open: 
           </>
         }
         tools={
-          <DropMenu trigger={<IconButton icon="sliders" label="Search, filter, sort" quiet on={using} data-target="list:tools" />}>
+          <DropMenu searchable={false} trigger={<IconButton icon="sliders" label="Search, filter, sort" quiet on={using} data-target="list:tools" />}>
             <Suspense fallback={null}>
               <ListToolItems search={filters} finding={finding} onFind={setFinding} />
             </Suspense>
