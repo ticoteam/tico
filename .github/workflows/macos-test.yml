@@ -12,7 +12,7 @@ on:
         type: string
         default: ''
       tests:
-        description: cargo test name filters, space-separated (empty runs every runner-rs test)
+        description: cargo test name filters, space-separated (empty runs every runner-rs test, which is not known to pass on a Mac)
         type: string
         default: 'turn_sweep:: hosts::claude::warm_tests::a_claude_that_dies_with_its_output_held_open_ends_the_turn_and_its_job_is_stopped'
 
@@ -34,6 +34,8 @@ jobs:
         with:
           workspaces: runner-rs -> target
           key: macos-test
+          # Only a run of main saves the cache: a dispatch for another ref never writes what the next run restores.
+          save-if: ${{ inputs.ref == '' && github.ref == 'refs/heads/main' }}
       - name: cargo test
         working-directory: runner-rs
         env:
