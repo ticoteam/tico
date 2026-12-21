@@ -195,6 +195,7 @@ def _endpoint_flags(parser, creating):
     parser.add_argument("--buffer", type=int, help="free minutes kept on both sides; default 0")
     parser.add_argument("--notice", type=int, metavar="MINUTES", help="the shortest notice; default 60")
     parser.add_argument("--days-ahead", type=int, help="how far ahead one may book; default 14")
+    parser.add_argument("--per-person", type=int, metavar="N", help="upcoming bookings one email may hold; default 1")
     parser.add_argument("--meet", action=argparse.BooleanOptionalAction, help="make a Google Meet link; the default")
     parser.add_argument(
         "--questions-file", metavar="FILE", help="JSON: [{id, label, required, choices, max}], asked of the booker"
@@ -252,6 +253,7 @@ def _endpoint_body(args):
         "buffer": args.buffer,
         "min_notice_minutes": args.notice,
         "days_ahead": args.days_ahead,
+        "per_person": args.per_person,
         "add_meet": args.meet,
         "questions": json.loads(Path(args.questions_file).read_text()) if args.questions_file else None,
     }

@@ -527,6 +527,44 @@ def test_the_same_request_is_one_booking_and_one_event(site, google):
     assert refused["booking"] == {"id": first["booking"]["id"], "start": z(at(10))}
 
 
+def test_a_person_holds_as_many_bookings_as_the_endpoint_allows_and_never_two_at_once(site):
+    for wrong in (0, 11):
+        site.endpoint("wrong", policy={"per_person": wrong}, expected=422)
+    # An endpoint saved before the setting existed allows one.
+    with site.store.transaction() as c:
+        c.execute("UPDATE availability_endpoints SET policy=json_remove(policy,'$.per_person') WHERE slug='demo'")
+    later = site.book(at(14))["booking"]
+    assert site.book(at(10), expected=409)["error"]["code"] == "already_booked"
+    site.change(policy={"per_person": 2})
+    clash = site.book(at(14, 15), expected=409)
+    assert clash["error"]["code"] == "already_booked" and clash["booking"]["id"] == later["id"]
+
+    line = threading.Barrier(2)
+
+    def race(start):
+        body = {
+            "request_id": str(uuid.uuid4()),
+            "start": z(start),
+            "booker": {"email": "sam@shop.example", "name": "S"},
+        }
+        line.wait(10)
+        auth = {"Authorization": "Bearer " + site.secret}
+        r = site.api.post("/api/v2/availability/demo/book", json=body, headers=auth)
+        return r.status_code, r.json()
+
+    with ThreadPoolExecutor(2) as pool:
+        (won, booked), (lost, refused) = sorted(pool.map(race, (at(10), at(11))), key=lambda answer: answer[0])
+    assert (won, lost) == (200, 409) and refused["error"]["code"] == "already_booked"
+    sooner = booked["booking"]
+    assert refused["booking"] == {"id": sooner["id"], "start": sooner["start"]}
+    # At the limit a booking still moves, though not onto the other one while another host is free then.
+    path = f"demo/bookings/{later['id']}"
+    onto = site.call("PATCH", path, {"start": sooner["start"], "manage_token": later["manage_token"]}, expected=409)
+    assert onto["error"]["code"] == "already_booked" and onto["booking"]["id"] == sooner["id"]
+    moved = site.call("PATCH", path, {"start": z(at(14, 15)), "manage_token": later["manage_token"]})
+    assert moved["booking"]["status"] == "confirmed"
+
+
 def test_two_people_racing_for_one_hosts_time_get_one_booking(site, google):
     site.endpoint("solo")
     site.slots("solo")

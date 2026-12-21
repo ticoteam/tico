@@ -53,6 +53,7 @@ def test_an_update_sends_only_what_it_changes_and_every_switch_turns_back(run):
     assert run("update", "demo", "--restore")[2] == {"archived": False}
     assert run("update", "demo", "--no-meet")[2] == {"policy": {"add_meet": False}}
     assert run("update", "demo", "--meet")[2] == {"policy": {"add_meet": True}}
+    assert run("update", "demo", "--per-person", "3")[2] == {"policy": {"per_person": 3}}
     assert run("update", "demo", "--caller", "", "--rules", "")[2] == {"callers": [], "rules": ""}
 
 

@@ -163,6 +163,7 @@ ask the rules again.
 | `buffer` | `--buffer` | 0 | Free minutes kept before and after |
 | `min_notice_minutes` | `--notice` | 60 | The shortest notice |
 | `days_ahead` | `--days-ahead` | 14 | How far ahead one may book, up to 60 |
+| `per_person` | `--per-person` | 1 | How many upcoming bookings one email address may hold here at a time, up to 10. Two of them never overlap |
 | `add_meet` | `--no-meet`, `--meet` | true | A Google Meet link on the event |
 | `questions` | `--questions-file` | none | What the form asks: `id`, `label`, `required`, `choices`, `max` (longest answer) |
 
@@ -192,7 +193,7 @@ calendar again before it is made.
 | `202`, `held` or `writing` | Waits for a person, or for Google to answer. `booking.created`, `confirmed` or `declined` tells you the rest | We will confirm by email |
 | `200`, `declined` | Turned away | A neutral message |
 | `409 slot_taken` | Somebody got there first; the next open times are in `slots`, beside `error` | Pick another time |
-| `409 already_booked` | This address already has an upcoming booking here; `booking` has its id and start | Offer to move it |
+| `409 already_booked` | This address holds as many upcoming bookings here as `per_person` allows, or one that overlaps this time; `booking` has the id and start of the soonest, or of the one that overlaps | Offer to move it |
 | `422 validation` | A missing answer, an address that is not one, or a time that is not a slot | The message |
 | `429 limited` | Too many bookings; `retry_after` is in seconds | Try later |
 | `503` | `retryable` says whether to send the same request again | Try again |
@@ -225,8 +226,8 @@ tico availability decline acme-demo <booking id> --reason "Not a fit"
 tico availability update acme-demo --archive     # --restore brings it back
 ```
 
-In the web app, **Calendar > More > Booking link rules** shows the same settings: the length, the week, the hosts, the
-questions, the rules, and whether it takes bookings. The owner and the admins change them there.
+In the web app, **Calendar > More > Booking link rules** shows the same settings: the length, the week, bookings per
+person, the hosts, the questions, the rules, and whether it takes bookings. The owner and the admins change them there.
 
 ### The link your team sends
 
