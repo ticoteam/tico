@@ -219,7 +219,9 @@ describe('modelName', () => {
     ['opus 5.5', 'Claude Opus 5.5'],
     ['claude-opus-5-5', 'Claude Opus 5.5'],
     ['claude-haiku-4-5-20251001', 'Claude Haiku 4.5'],
+    ['claude-opus-5-5[1m]', 'Claude Opus 5.5 1M'],
     ['gpt-6.2-sol', 'GPT 6.2 Sol'],
+    ['gpt-5.4-2026-03-05', 'GPT 5.4'],
     ['gemini-4-neon', 'Gemini 4 Neon'],
     ['Not recorded', 'Not recorded'],
   ])('reads %s as %s', (id, name) => expect(modelName(id)).toBe(name));

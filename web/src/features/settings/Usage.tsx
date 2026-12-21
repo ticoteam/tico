@@ -267,7 +267,7 @@ function ByModel({ where }: { where: UsageWhere }) {
         <span className="is-num">Spent</span>
       </div>
       {rows.map((r, i) => (
-        <div key={r.value ?? i} className="row g-mod" title={modelName(r.name ?? r.value)}>
+        <div key={r.value ?? i} className="row g-mod" title={r.value ?? r.name ?? undefined}>
           <span className="row-title">{modelName(r.name ?? r.value) || 'Unknown'}</span>
           <span className="row-cell" />
           <span className="row-fig">{fmtCount(r.runs)}</span>

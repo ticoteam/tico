@@ -171,9 +171,11 @@ const CLAUDE = new Set(['opus', 'sonnet', 'haiku', 'fable']);
     already in capitals is left as it is. */
 export function modelName(label: string | null | undefined): string {
   if (!label) return '';
-  if (/^(claude|gpt|gemini|tico)-[a-z0-9.-]+$/i.test(label)) {
-    const words = label.toLowerCase().replace(/-\d{8}$/, '').replace(/(\d)-(?=\d)/g, '$1.').split('-');
-    return words.map((w) => (w === 'gpt' ? 'GPT' : cap(w))).join(' ');
+  // The id's own variant ("[1m]", a 1M window) is said after the name; its release date is not.
+  const id = /^((?:claude|gpt|gemini|tico)-[a-z0-9.-]+)(?:\[(\w+)\])?$/i.exec(label);
+  if (id) {
+    const words = id[1]!.toLowerCase().replace(/-(\d{8}|\d{4}-\d\d-\d\d)$/, '').replace(/(\d)-(?=\d)/g, '$1.').split('-');
+    return [...words.map((w) => (w === 'gpt' ? 'GPT' : cap(w))), ...(id[2] ? [id[2].toUpperCase()] : [])].join(' ');
   }
   if (/[A-Z]/.test(label)) return label;
   const words = label.split(' ').map((w) => (w === 'gpt' ? 'GPT' : cap(w)));
