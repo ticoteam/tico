@@ -21,6 +21,7 @@ from . import app_view
 from . import bot_access as A
 from . import identity_proxy
 from . import people as P
+from . import personal_tokens
 from . import rooms
 from . import routine_principal
 from . import service_keys
@@ -541,6 +542,7 @@ class Auth:
         self._access_lock = threading.Lock()
         self._credential_followed = None
         self._local_sessions: dict[str, tuple[str, float]] = {}
+        self._local_token_cache: tuple[str, int, int, int, int, int, int, str] | None = None
         self.proxy = identity_proxy.build(self.settings, store)
 
     @classmethod
@@ -667,14 +669,25 @@ class Auth:
         if not path:
             return ""
         try:
-            mode = stat.S_IMODE(path.stat().st_mode)
-            token = path.read_text().strip()
+            st = path.stat()
         except OSError:
+            self._local_token_cache = None
             raise Problem("identity", "The local sign-in token file is missing or unreadable", 500) from None
-        if mode & 0o077:
+        if stat.S_IMODE(st.st_mode) & 0o077:
+            self._local_token_cache = None
             raise Problem(
                 "identity", "The local sign-in token file must be readable only by its owner (chmod 600)", 500
             )
+        key = (str(path), st.st_mtime_ns, st.st_size, st.st_ino, st.st_mode, st.st_ctime_ns, st.st_dev)
+        cached = self._local_token_cache
+        if cached is not None and cached[:7] == key:
+            return cached[7]
+        try:
+            token = path.read_text().strip()
+        except OSError:
+            self._local_token_cache = None
+            raise Problem("identity", "The local sign-in token file is missing or unreadable", 500) from None
+        self._local_token_cache = (*key, token)
         return token
 
     def local_owner(self, token):
@@ -986,6 +999,10 @@ class Auth:
                     app_view.gate(path, method)
             elif token.startswith("tico_sa_"):
                 who = _support_sessions.identity(c, token, self.settings)
+            elif token.startswith(personal_tokens.PREFIX):
+                who = self.identity_from_personal_token(c, token)
+                if not who:
+                    raise Problem("identity", "Invalid credential", 401)
             elif token:
                 row = c.execute(
                     "SELECT id FROM runners WHERE token_hash=? AND revoked_at IS NULL", (digest(token),)

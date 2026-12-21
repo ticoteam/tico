@@ -498,13 +498,35 @@ class Library:
         ]
         return [p for p in places if p in readable_places] if readable_places is not None else places
 
-    def row_view(self, c, who, r, caches, known, tags):
+    @staticmethod
+    def _pins_map(c, fids, readable_places=None):
+        """{file_id: readable agent sidebar places} in one query per chunk (backend/pins.py)."""
+        if not fids or not has_pins(c) or (readable_places is not None and not readable_places):
+            return {}
+        out: dict[str, list[str]] = {}
+        for part in H.chunks(list(dict.fromkeys(fids))):
+            items = ["page:" + fid for fid in part]
+            marks = ",".join("?" * len(items))
+            for r in c.execute(
+                f"SELECT DISTINCT item, place FROM pins WHERE item IN ({marks}) AND place LIKE 'bot:%' "
+                "ORDER BY item, place",
+                items,
+            ):
+                place = str(r["place"])
+                if readable_places is not None and place not in readable_places:
+                    continue
+                out.setdefault(str(r["item"])[5:], []).append(place)
+        return out
+
+    def row_view(self, c, who, r, caches, known, tags, *, ahead=None, pins=None):
         page = r["page_cadence"] is not None
-        value = self.files.view(c, who, r, caches, page=page)
-        pin_places = caches.get("pin_places")
-        if pin_places is None:
-            pin_places = self._readable_pin_places(c, who)
-            caches["pin_places"] = pin_places
+        value = self.files.view(c, who, r, caches, page=page, ahead=ahead)
+        if pins is None:
+            pin_places = caches.get("pin_places")
+            if pin_places is None:
+                pin_places = self._readable_pin_places(c, who)
+                caches["pin_places"] = pin_places
+            pins = self._pins(c, r["id"], pin_places)
         value.update(
             kind_label=KINDS[library_kind(r["kind"], page)],
             library_kind=library_kind(r["kind"], page),
@@ -512,7 +534,7 @@ class Library:
             actor_name=known.get(value.get("actor") or "", ""),
             page={"cadence": r["page_cadence"], "archived": bool(r["page_archived"])} if page else None,
             archived=bool(r["archived"] or (page and r["page_archived"])),
-            pins=self._pins(c, r["id"], pin_places),
+            pins=pins,
             tags=tags,
         )
         value.update(self.page_info(c, who, r))
@@ -562,11 +584,6 @@ class Library:
             sql, args = kind_filter(kind)
             where.append(sql)
             params += args
-        if bot:
-            with self.store.read() as c:
-                bot = (H.resolve_bot(c, bot) or {}).get("id", H.actor_id(bot))
-            where.append("f.bot_id=?")
-            params.append(bot)
         if task:
             where.append("f.task_id=?")
             params.append(task)
@@ -577,6 +594,10 @@ class Library:
             where.append("f.last_activity_at<?")
             params.append(until)
         with self.store.read_transaction() as c:
+            if bot:
+                bot = (H.resolve_bot(c, bot) or {}).get("id", H.actor_id(bot))
+                where.append("f.bot_id=?")
+                params.append(bot)
             if tag:
                 where.append(TAG_SQL)
                 params.append(file_details.tag_id(c, who, tag) or "")
@@ -627,7 +648,24 @@ class Library:
                     break
             page_links.prime(c, rows)
             known = names.lookup(c, {"bot:" + r["bot_id"] for r in rows})
-            files = [self.row_view(c, who, r, caches, known, tags=tags_by_file.get(r["id"], [])) for r in rows]
+            if rows and pin_places is None:
+                pin_places = self._readable_pin_places(c, who)
+                caches["pin_places"] = pin_places
+            versions, last = self.files._view_ahead(c, rows)
+            pins_by_file = self._pins_map(c, [r["id"] for r in rows], pin_places)
+            files = [
+                self.row_view(
+                    c,
+                    who,
+                    r,
+                    caches,
+                    known,
+                    tags=tags_by_file.get(r["id"], []),
+                    ahead=(versions.get(r["id"]), last.get(r["id"])),
+                    pins=pins_by_file.get(r["id"], []),
+                )
+                for r in rows
+            ]
             known.update(names.lookup(c, {f["actor"] for f in files if f.get("actor")}))
             for f in files:
                 f["actor_name"] = known.get(f.get("actor") or "", "")

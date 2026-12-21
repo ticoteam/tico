@@ -494,32 +494,34 @@ def browse(c, v, *, q=None, cursor=None, limit=BROWSE_LIMIT):
         where.append("lower(COALESCE(r.subject,'')) LIKE :q ESCAPE '\\'")
     rows, position, fetch = [], after, limit + 20
     more = False
-    while True:
-        cond, at = "", {}
-        if position:
-            cond = " WHERE activity<:at_seq OR (activity=:at_seq AND id<:at_id)"
-            at = {"at_seq": int(position[0]), "at_id": str(position[1])}
-        found = [
-            T.thread_row(c, dict(r))
-            for r in c.execute(
+    v._members = {}
+    try:
+        while True:
+            cond, at = "", {}
+            if position:
+                cond = " WHERE activity<:at_seq OR (activity=:at_seq AND id<:at_id)"
+                at = {"at_seq": int(position[0]), "at_id": str(position[1])}
+            page = c.execute(
                 f"SELECT * FROM (SELECT r.*, {ACTIVITY} AS activity FROM {source} WHERE "
                 f"{' AND '.join(where)}){cond} ORDER BY activity DESC, id DESC LIMIT :fetch",
                 {**args, **at, "fetch": fetch},
             )
-        ]
-        for r in found:
-            position = [r["activity"], r["id"]]
-            if not T.thread_readable(c, v, r):
-                continue
-            if len(rows) >= limit:
-                more = True
+            found = [row for r in page if (row := T.thread_row(c, dict(r))) is not None]
+            if found:
+                ids = [r["id"] for r in found]
+                T.prime_members(c, v, ids, roots=ids)
+                task_privacy.prime_rooms(c, ids)
+            for r in found:
+                position = [r["activity"], r["id"]]
+                if not T.thread_readable(c, v, r):
+                    continue
+                if len(rows) >= limit:
+                    more = True
+                    break
+                rows.append(r)
+            if more or len(found) < fetch:
                 break
-            rows.append(r)
-        if more or len(found) < fetch:
-            break
-    counts = _member_counts(c, [r["id"] for r in rows])
-    v._members = {}
-    try:
+        counts = _member_counts(c, [r["id"] for r in rows])
         shown = _views(c, v, rows)
     finally:
         v._members = None
@@ -553,33 +555,35 @@ def archived(c, v, *, cursor=None, limit=None):
     ]
     rows, position, fetch = [], after, limit + 20
     more = False
-    while True:
-        cond, at = "", {}
-        if position:
-            cond = " WHERE activity<:at_seq OR (activity=:at_seq AND id<:at_id)"
-            at = {"at_seq": int(position[0]), "at_id": str(position[1])}
-        found = [
-            T.thread_row(c, dict(r))
-            for r in c.execute(
+    v._members = {}
+    try:
+        while True:
+            cond, at = "", {}
+            if position:
+                cond = " WHERE activity<:at_seq OR (activity=:at_seq AND id<:at_id)"
+                at = {"at_seq": int(position[0]), "at_id": str(position[1])}
+            page = c.execute(
                 f"SELECT * FROM (SELECT r.*, {ACTIVITY} AS activity FROM conversations r WHERE {' AND '.join(where)})"
                 f"{cond} ORDER BY activity DESC, id DESC LIMIT :fetch",
                 {**args, **at, "fetch": fetch},
             )
-        ]
-        for r in found:
-            if not r:
-                continue
-            position = [r["activity"], r["id"]]
-            if not (T.thread_readable(c, v, r) and T.can_manage(c, v, r)):
-                continue
-            if len(rows) >= limit:
-                more = True
+            found = [row for r in page if (row := T.thread_row(c, dict(r))) is not None]
+            if found:
+                ids = [r["id"] for r in found]
+                T.prime_members(c, v, ids, roots=ids)
+                task_privacy.prime_rooms(c, ids)
+                if not (v.is_person and v.admin(c)):
+                    T.prime_owners(c, v, found)
+            for r in found:
+                position = [r["activity"], r["id"]]
+                if not (T.thread_readable(c, v, r) and T.can_manage(c, v, r)):
+                    continue
+                if len(rows) >= limit:
+                    more = True
+                    break
+                rows.append(r)
+            if more or len(found) < fetch:
                 break
-            rows.append(r)
-        if more or len(found) < fetch:
-            break
-    v._members = {}
-    try:
         shown = _views(c, v, rows)
     finally:
         v._members = None
@@ -1272,6 +1276,9 @@ def _cards(c, v, found, limit, count):
         shown = _views(c, v, [it["row"] for it in page])
     finally:
         v._members = None
+    attention_all = [mid for it in page for mid in it["attention"]]
+    if attention_all:
+        H.prime_messages(c, attention_all)
     items, budget, tail = [], T.MAX_PAGE_BYTES, None
     for it in page:
         head = {
@@ -1335,25 +1342,42 @@ def _new_messages(c, v, root, attention_ids, unread, budget, *, force=False):
         )
     }
     extras, total = [], int(unread or 0)
-    for mid in attention_ids:
-        found = H.message(c, mid)
-        place = T.thread_row(c, found["conversation_id"]) if found else None
-        if not place or (place.get("root_id") or place["id"]) != root["id"]:
-            continue
-        new = (
-            c.execute(
-                f"SELECT 1 FROM {subtree}JOIN messages m ON m.conversation_id=s.id AND m.seq>{mark} "
-                f"WHERE s.id=? AND m.id=? AND {unread_sql}",
-                (v.actor, place["id"], mid, v.actor, v.actor),
-            ).fetchone()
-            is not None
-        )
-        total += not new  # an unread one is in `unread` already
-        if new and place["id"] in places:
-            continue  # its thread's candidates hold it
-        places.setdefault(place["id"], {"id": place["id"], "path": place.get("path")})
-        extras.append({"id": mid, "conversation_id": place["id"], "seq": int(found.get("seq") or 0)})
-    rows, _ = T.read_threads(c, v, [t for t in places if t != root["id"]])
+    att_threads = {}
+    if attention_ids:
+        H.prime_messages(c, attention_ids)
+        att_messages = [(mid, found) for mid in attention_ids if (found := H.message(c, mid))]
+        att_cids = list(dict.fromkeys(m["conversation_id"] for _, m in att_messages if m.get("conversation_id")))
+        if att_cids:
+            att_threads, _ = T.read_threads(c, v, att_cids)
+        matching = []
+        for mid, found in att_messages:
+            place = att_threads.get(found["conversation_id"])
+            if not place or (place.get("root_id") or place["id"]) != root["id"]:
+                continue
+            matching.append((mid, found, place))
+        unread_mids = set()
+        if matching:
+            for part in H.chunks(list(dict.fromkeys(mid for mid, _, _ in matching))):
+                unread_mids.update(
+                    r[0]
+                    for r in c.execute(
+                        f"SELECT m.id FROM {subtree}JOIN messages m ON m.conversation_id=s.id AND m.seq>{mark} "
+                        f"WHERE m.id IN ({','.join('?' * len(part))}) AND {unread_sql}",
+                        (v.actor, *part, v.actor, v.actor),
+                    )
+                )
+        for mid, found, place in matching:
+            new = mid in unread_mids
+            total += not new  # an unread one is in `unread` already
+            if new and place["id"] in places:
+                continue  # its thread's candidates hold it
+            places.setdefault(place["id"], {"id": place["id"], "path": place.get("path")})
+            extras.append({"id": mid, "conversation_id": place["id"], "seq": int(found.get("seq") or 0)})
+    missing_places = [t for t in places if t != root["id"] and t not in att_threads]
+    rows = {t: att_threads[t] for t in places if t != root["id"] and t in att_threads}
+    if missing_places:
+        fetched, _ = T.read_threads(c, v, missing_places)
+        rows.update(fetched)
     places = {t: p for t, p in places.items() if t == root["id"] or (rows.get(t) and T.thread_readable(c, v, rows[t]))}
     # A message's place in tree order: the seqs of the messages its thread hangs from, then its own.
     paths = {tid: [p for p in str(t.get("path") or f"/{tid}/").split("/") if p] for tid, t in places.items()}

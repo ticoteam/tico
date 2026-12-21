@@ -20,16 +20,18 @@ at its own path and methods alone, and a request to no route signs in and may se
 import asyncio
 import logging
 import time
-from dataclasses import replace
+from dataclasses import dataclass, replace
 import re
 import sqlite3
 from urllib.parse import urlencode
 
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, RedirectResponse, Response
+from fastapi.routing import APIRoute
+from starlette.convertors import FloatConvertor, IntegerConvertor, StringConvertor, UUIDConvertor
 from starlette.datastructures import MutableHeaders
 from starlette.requests import ClientDisconnect, Request
-from starlette.routing import Match
+from starlette.routing import Match, Mount, Route as StarletteRoute, get_route_path
 
 from . import (
     agents,
@@ -87,26 +89,186 @@ def on_visual_host(settings, request):
     return bool(settings.visual_origin) and host == visuals.hostname(settings.visual_origin)
 
 
-def _guarded_routes(app):
-    """The app's routes whose handlers declare `api_routing.guarded`, in the app's order. Kept on the app and made
-    again when its route list changes length (routes are added while the app is built)."""
+_SINGLE_SEGMENT_CONVERTORS = (StringConvertor, IntegerConvertor, FloatConvertor, UUIDConvertor)
+_STANDARD_ROUTE_MATCHES = (StarletteRoute.matches, APIRoute.matches)
+
+
+@dataclass(frozen=True)
+class _GuardedEntry:
+    index: int
+    route: object
+    earlier: tuple[object, ...]
+    static_checks: tuple[tuple[int, str], ...] = ()
+
+
+@dataclass(frozen=True)
+class _GuardedRouteIndex:
+    routes_ref: object
+    route_count: int
+    guarded: tuple[object, ...]
+    static_by_method: dict[tuple[str, str], _GuardedEntry]
+    param_by_method_len: dict[tuple[str, int], tuple[_GuardedEntry, ...]]
+    fallback_by_method: dict[str | None, tuple[_GuardedEntry, ...]]
+    min_non_static_idx: dict[str, int]
+    any_method_min_idx: int
+
+
+def _is_standard_route(route):
+    return isinstance(route, StarletteRoute) and type(route).matches in _STANDARD_ROUTE_MATCHES
+
+
+def _is_pure_static_route(route):
+    return (
+        _is_standard_route(route)
+        and not route.param_convertors
+        and route.path_regex.pattern == f"^{re.escape(route.path)}$"
+    )
+
+
+def _route_prefix_segments(route):
+    """(segments before any multi-segment `:path` parameter, whether the route has one)."""
+    segments = route.path_format.split("/")
+    wide = {name for name, conv in route.param_convertors.items() if not isinstance(conv, _SINGLE_SEGMENT_CONVERTORS)}
+    if not wide:
+        return segments, False
+    for idx, seg in enumerate(segments):
+        if any(f"{{{name}}}" in seg for name in wide):
+            return segments[:idx], True
+    return segments, True
+
+
+def _routes_can_overlap(earlier, guarded):
+    """True when `earlier` and `guarded` could both return Match.FULL for the same HTTP scope."""
+    if _is_standard_route(earlier) and _is_standard_route(guarded):
+        if earlier.methods and guarded.methods and earlier.methods.isdisjoint(guarded.methods):
+            return False
+    if _is_pure_static_route(guarded) and (
+        _is_standard_route(earlier) or (isinstance(earlier, Mount) and type(earlier).matches is Mount.matches)
+    ):
+        return earlier.path_regex.match(guarded.path) is not None
+    if _is_standard_route(earlier) and _is_standard_route(guarded):
+        e_prefix, e_has_path = _route_prefix_segments(earlier)
+        g_prefix, g_has_path = _route_prefix_segments(guarded)
+        if not e_has_path and not g_has_path and len(e_prefix) != len(g_prefix):
+            return False
+        if e_has_path and not g_has_path and len(g_prefix) < len(e_prefix):
+            return False
+        if g_has_path and not e_has_path and len(e_prefix) < len(g_prefix):
+            return False
+        for a, b in zip(e_prefix, g_prefix, strict=False):
+            if "{" not in a and "}" not in a and "{" not in b and "}" not in b and a != b:
+                return False
+        return True
+    return True
+
+
+def _build_guarded_index(routes):
+    """Build an exact lookup index over `routes` so every HTTP request checks O(1) buckets instead of scanning every
+    guarded route and every route before it."""
+    guarded = []
+    static_by_method = {}
+    param_buckets = {}
+    fallback_buckets = {}
+    min_non_static_idx = {}
+    any_method_min_idx = len(routes)
+    for idx, route in enumerate(routes):
+        if getattr(route, "guard", None) is None:
+            continue
+        guarded.append(route)
+        earlier = tuple(e for e in routes[:idx] if _routes_can_overlap(e, route))
+        if _is_pure_static_route(route) and route.methods:
+            entry = _GuardedEntry(idx, route, earlier)
+            for method in route.methods:
+                static_by_method.setdefault((method, route.path), entry)
+            continue
+        if _is_standard_route(route) and route.methods:
+            segs, has_path = _route_prefix_segments(route)
+            if not has_path:
+                checks = tuple((j, seg) for j, seg in enumerate(segs) if "{" not in seg and "}" not in seg)
+                entry = _GuardedEntry(idx, route, earlier, checks)
+                seg_count = len(segs)
+                for method in route.methods:
+                    param_buckets.setdefault((method, seg_count), []).append(entry)
+                    if idx < min_non_static_idx.get(method, len(routes)):
+                        min_non_static_idx[method] = idx
+                continue
+        entry = _GuardedEntry(idx, route, earlier)
+        methods = getattr(route, "methods", None) if _is_standard_route(route) else None
+        if methods:
+            for method in methods:
+                fallback_buckets.setdefault(method, []).append(entry)
+                if idx < min_non_static_idx.get(method, len(routes)):
+                    min_non_static_idx[method] = idx
+        else:
+            fallback_buckets.setdefault(None, []).append(entry)
+            if idx < any_method_min_idx:
+                any_method_min_idx = idx
+    return _GuardedRouteIndex(
+        routes_ref=routes,
+        route_count=len(routes),
+        guarded=tuple(guarded),
+        static_by_method=static_by_method,
+        param_by_method_len={k: tuple(v) for k, v in param_buckets.items()},
+        fallback_by_method={k: tuple(v) for k, v in fallback_buckets.items()},
+        min_non_static_idx=min_non_static_idx,
+        any_method_min_idx=any_method_min_idx,
+    )
+
+
+def _guarded_index(app):
+    """The app's guarded-route index, kept on the app and rebuilt when its route list changes."""
     routes = app.router.routes
-    kept = getattr(app.state, "guarded_routes", None)
-    if kept is None or kept[0] != len(routes):
-        kept = (len(routes), tuple(r for r in routes if getattr(r, "guard", None) is not None))
-        app.state.guarded_routes = kept
-    return kept[1]
+    kept = getattr(app.state, "guarded_route_index", None)
+    if kept is None or kept.routes_ref is not routes or kept.route_count != len(routes):
+        kept = _build_guarded_index(routes)
+        app.state.guarded_route_index = kept
+    return kept
+
+
+def _guarded_routes(app):
+    """The app's routes whose handlers declare `api_routing.guarded`, in the app's order."""
+    return _guarded_index(app).guarded
 
 
 def matched_route(app, request):
     """The guarded route the router answers this request with (the first route matching its path and one of its
     methods), or None: an unguarded route, a route with another method, or no route at all. A guarded route that
     matches decides only when no route before it in the app matches too: the router takes the first."""
-    for route in _guarded_routes(app):
-        if route.matches(request.scope)[0] is Match.FULL:
-            first = _first_full_match(app.router.routes, route, request.scope)
-            return first if getattr(first, "guard", None) is not None else None
-    return None
+    index = _guarded_index(app)
+    scope = request.scope
+    # Python regex `$` matches before a trailing newline and non-HTTP scopes are outside the HTTP index.
+    if scope.get("type") != "http" or (route_path := get_route_path(scope)).endswith("\n"):
+        for route in index.guarded:
+            if route.matches(scope)[0] is Match.FULL:
+                first = _first_full_match(app.router.routes, route, scope)
+                return first if getattr(first, "guard", None) is not None else None
+        return None
+    method = scope["method"]
+    best = index.static_by_method.get((method, route_path))
+    limit_idx = best.index if best is not None else index.route_count
+    if min(index.min_non_static_idx.get(method, index.route_count), index.any_method_min_idx) < limit_idx:
+        parts = route_path.split("/")
+        for entry in index.param_by_method_len.get((method, len(parts)), ()):
+            if entry.index >= limit_idx:
+                break
+            if all(parts[j] == seg for j, seg in entry.static_checks) and entry.route.matches(scope)[0] is Match.FULL:
+                best = entry
+                limit_idx = entry.index
+                break
+        for bucket in (index.fallback_by_method.get(method, ()), index.fallback_by_method.get(None, ())):
+            for entry in bucket:
+                if entry.index >= limit_idx:
+                    break
+                if entry.route.matches(scope)[0] is Match.FULL:
+                    best = entry
+                    limit_idx = entry.index
+                    break
+    if best is None:
+        return None
+    for earlier in best.earlier:
+        if earlier.matches(scope)[0] is Match.FULL:
+            return earlier if getattr(earlier, "guard", None) is not None else None
+    return best.route
 
 
 def _first_full_match(routes, candidate, scope):
