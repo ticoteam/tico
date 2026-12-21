@@ -613,6 +613,40 @@ fn servers(settings: &Settings, init: &Value, token: Option<&Path>) -> Value {
     json!(out)
 }
 
+/// A turn diagnostic for each of the bot's http MCP servers `servers` leaves out because this agy is older than
+/// 1.5.22 and does not advertise http: the manifest lets http through, so nothing else tells the owner.
+fn left_out(settings: &Settings, init: &Value) -> Vec<String> {
+    if init["agentCapabilities"]["mcpCapabilities"]["http"] == true
+        || agy_at_least(init, (1, 5, 22))
+    {
+        return vec![];
+    }
+    let version = init["agentInfo"]["version"]
+        .as_str()
+        .unwrap_or_default()
+        .trim();
+    let agy = if version.is_empty() {
+        "Antigravity".to_string()
+    } else {
+        format!("Antigravity {version}")
+    };
+    settings
+        .mcp_servers
+        .iter()
+        .filter(|s| text_of(&s["transport"]) == "http")
+        .map(|s| {
+            let service = match text_of(&s["service"]) {
+                service if !service.is_empty() => service,
+                _ => text_of(&s["name"]),
+            };
+            format!(
+                "{service}: MCP server not passed. {agy} takes http MCP servers from agy 1.5.22 on: update agy on \
+                 this computer"
+            )
+        })
+        .collect()
+}
+
 /// Shared network-transport failure markers for OAuth / Google endpoints (Orca #69067).
 pub(crate) fn is_network_transport_error(message: &str) -> bool {
     let lower = message.to_ascii_lowercase();
@@ -2896,6 +2930,14 @@ impl AntigravityHost {
             Err(why) => return Err(End::Closed(why)),
         }
         let servers = servers(settings, &init, Some(c.agent.proc.lease.path()));
+        for text in left_out(settings, &init) {
+            self.emit(event(
+                "diagnostic",
+                Some(c.tid),
+                Some(c.turn),
+                json!({"text": text}),
+            ));
+        }
         let saved = self.inner().provider.clone();
         let mut resumed = None;
         if let Some(saved) = saved {
@@ -6157,6 +6199,28 @@ for line in sys.stdin:
             servers(&settings, &init("1.5.21", json!({})), None),
             json!([])
         );
+    }
+
+    #[test]
+    fn an_agy_too_old_for_http_mcp_says_which_server_it_left_out() {
+        let settings = Settings {
+            mcp_servers: vec![
+                json!({"name": "docs", "service": "docs", "transport": "http", "url": "https://docs.acme.example/mcp"}),
+            ],
+            ..Default::default()
+        };
+        let init =
+            |version: &str| json!({"agentCapabilities": {}, "agentInfo": {"version": version}});
+        assert_eq!(
+            left_out(&settings, &init("1.5.21")),
+            ["docs: MCP server not passed. Antigravity 1.5.21 takes http MCP servers from agy 1.5.22 on: update agy on this computer"]
+        );
+        assert_eq!(
+            left_out(&settings, &json!({"agentCapabilities": {}})),
+            ["docs: MCP server not passed. Antigravity takes http MCP servers from agy 1.5.22 on: update agy on this computer"]
+        );
+        assert!(left_out(&settings, &init("1.5.22")).is_empty());
+        assert!(left_out(&Settings::default(), &init("1.5.16")).is_empty());
     }
 
     #[test]
