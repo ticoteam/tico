@@ -3143,7 +3143,8 @@ impl ClaudeHost {
         };
         #[cfg(test)]
         tests::before_discovery(self);
-        // `ps` and `lsof` (per shell, on a Mac) run on the blocking pool, not on one of the runtime's async workers.
+        // `ps` and `lsof` (per shell, on a Mac) run on the blocking pool, not on one of the runtime's async workers, and
+        // the strays they find are stopped there too, with no await between finding and signalling them.
         let tasks = held.clone();
         let (kept, strays) = crate::util::off_worker(move || {
             let kept = pid.map(|pid| shells_of(pid, &tasks)).unwrap_or_default();
@@ -3155,13 +3156,13 @@ impl ClaudeHost {
             let strays = pid
                 .map(|pid| strays_of(pid, &kept_pids))
                 .unwrap_or_default();
+            for stray in &strays {
+                // SAFETY: a process under the Claude this turn started, found a moment ago; Claude has not exited.
+                unsafe { libc::kill(*stray as i32, libc::SIGKILL) };
+            }
             (kept, strays)
         })
         .await;
-        for stray in &strays {
-            // SAFETY: a process under the Claude this turn started, found a moment ago; Claude has not exited.
-            unsafe { libc::kill(*stray as i32, libc::SIGKILL) };
-        }
         let ((tid, turn), reaping) = {
             let mut inner = self.inner();
             let ids = inner.turn.clone().unwrap_or_default();
