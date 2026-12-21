@@ -833,8 +833,8 @@ def start_tunnel_service(name, tag, settling):
         raise Unsettled("%s recreate did not confirm one fresh running container" % name)
 
 
-# Runs in the live server's container (`compose exec`), or, when that fails, in a one-off of the old image with the
-# server stopped (`compose run`). It opens the database read-only, so it never checkpoints or writes the live file.
+# Runs in the live server's container (`compose exec`), or, when that fails, in a one-off container with the server
+# stopped (`compose run`). It opens the database read-only, so it never checkpoints or writes the live file.
 SNAPSHOT_SCRIPT = """
 import glob, os, sqlite3, sys, threading, time, urllib.parse
 folder, name, keep, seconds = sys.argv[1], sys.argv[2], int(sys.argv[3]), float(sys.argv[4])
@@ -863,17 +863,19 @@ def copy_and_check():
         # that needs longer sets TICO_UPDATER_SNAPSHOT_SECONDS.
         result.append(target.execute("PRAGMA quick_check").fetchone()[0])
         target.close(); source.close()
-        # The copy is synced and closed: let the kernel drop its pages, which count against the server's memory limit.
-        if hasattr(os, "posix_fadvise"):
-            fd = os.open(part, os.O_RDONLY)
-            try:
-                os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED)
-            except OSError:
-                pass
-            finally:
-                os.close(fd)
     except (sqlite3.Error, OSError) as exc:
         result.append("the snapshot copy failed: %s" % exc)
+        return
+    # The copy is written and closed: its cached pages count against the server's memory limit until reclaimed, so
+    # the kernel is told to drop them now rather than leave them to the server's next allocation.
+    try:
+        fd = os.open(part, os.O_RDONLY)
+        try:
+            os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED)
+        finally:
+            os.close(fd)
+    except (AttributeError, OSError):
+        pass
 # Neither backup() nor a check that has not started yet can be interrupted, so the copy and check run on a worker
 # and this thread keeps the one deadline: past it, the process ends, worker included, inside the updater's own
 # timeout. The worker may still create the partial copy after it is removed here; the next attempt sweeps it above.
@@ -989,14 +991,24 @@ def snapshot_seconds(size):
     return max(SNAPSHOT_FLOOR_SECONDS, math.ceil(size / 1024**3 * SNAPSHOT_SECONDS_PER_GB))
 
 
-SNAPSHOT_REFUSALS = ("exceeded", "no space left", "not enough space", "disk full", "disk is full", "enospc")
+SNAPSHOT_REFUSALS = (
+    "exceeded",
+    "integrity check",
+    "no space left",
+    "not enough space",
+    "disk full",
+    "disk is full",
+    "enospc",
+)
 
 
-def take_snapshot(previous, seconds):
+def take_snapshot(previous, seconds, version):
     """A consistent copy of the database, made by the running server's own container. Returns its file name. When
     that copy fails some other way than running out of time or disk (in a server with a memory limit, an OOM kill is
-    exit 137), the server is stopped and a one-off of the old image takes the copy instead: more downtime, but the
-    update goes on. Out of time or disk, the stopped copy would fail the same way, so the update is refused."""
+    exit 137), the server is stopped and a one-off container takes the copy instead: more downtime, but the
+    update goes on. Out of time or disk, or a copy that fails its check, the stopped copy would fail the same way, so the
+    update is refused. The one-off runs the new release's image, just pulled (only its Python runs: the script reads
+    the database and migrates nothing); the old one's tag may name no local image (a server run from `latest`)."""
     name = "pre-update-%s-%s.sqlite" % (
         re.sub(r"[^0-9A-Za-z.-]", "", previous) or "unknown",
         time.strftime("%Y%m%d%H%M%S"),
@@ -1012,6 +1024,7 @@ def take_snapshot(previous, seconds):
             raise
         print("tico-updater: the online snapshot failed (%s); taking it with the server stopped" % exc, flush=True)
         # A failure from here on is the update's: it starts the previous server again (or settles a killed one-off).
+        set_status(message="snapshotting with the server stopped (the online copy failed)")
         with step("Stopping the server for the snapshot"):
             compose("stop", SERVICE)
         with step("Snapshotting the stopped database"):
@@ -1019,12 +1032,14 @@ def take_snapshot(previous, seconds):
                 "run",
                 "--rm",
                 "--no-deps",
+                "--pull",
+                "never",
                 "-T",
                 "--entrypoint",
                 "python",
                 SERVICE,
                 *script,
-                tag=previous,
+                tag=version,
                 timeout=seconds,
             )
     return name
@@ -1135,7 +1150,7 @@ def one_offs_done(outcome):
     if waiting:
         set_status(
             message="Not settled: %s. Holding new work until the one-off %s container (%s) ends: it may "
-            "still be restoring the database snapshot." % (outcome, SERVICE, ", ".join(waiting))
+            "still be taking or restoring the database snapshot." % (outcome, SERVICE, ", ".join(waiting))
         )
     return not waiting
 
@@ -1478,7 +1493,7 @@ def update(version, running=""):
                         message="snapshotting, %s"
                         % ("%.1f GB" % (size / 1024**3) if size is not None else "the database"),
                     )
-                    snapshot = take_snapshot(previous, snapshot_seconds(size))
+                    snapshot = take_snapshot(previous, snapshot_seconds(size), version)
                 except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
                     # A stop or stopped-server copy that did not report back stays Unsettled, so it is settled.
                     failure = Unsettled if isinstance(exc, Unsettled) else RuntimeError
