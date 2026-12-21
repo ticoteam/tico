@@ -127,12 +127,37 @@ async fn run_as(argv: &[String], env: &Env, cwd: Option<&Path>, timeout_s: u64, 
     ran
 }
 
+/// The most of git's output kept: stdout past it fails the call (`Fault::Io`), stderr past it is cut. Either way git is
+/// read to its end, so it never blocks on a full pipe, and the runner never holds more than this of one call.
+const MAX_STDOUT: usize = 256 * 1024 * 1024;
+const MAX_STDERR: usize = 1024 * 1024;
+
+/// The pipe's bytes, at most `cap`: past it, the rest is read and dropped, and Err when `fail_past` (else the first
+/// `cap` bytes).
 async fn read_pipe<R: tokio::io::AsyncRead + Unpin>(
     pipe: Option<&mut R>,
+    cap: usize,
+    fail_past: bool,
 ) -> std::io::Result<Vec<u8>> {
     let mut buf = Vec::new();
     if let Some(reader) = pipe {
-        reader.read_to_end(&mut buf).await?;
+        let kept = (&mut *reader)
+            .take(cap as u64)
+            .read_to_end(&mut buf)
+            .await?;
+        if kept == cap {
+            let mut rest = vec![0u8; 8192];
+            let mut past = false;
+            while reader.read(&mut rest).await? > 0 {
+                past = true;
+            }
+            if past && fail_past {
+                return Err(std::io::Error::other(format!(
+                    "git wrote more than {} MiB",
+                    cap >> 20
+                )));
+            }
+        }
     }
     Ok(buf)
 }
@@ -188,8 +213,8 @@ async fn run_once(
     let waited = tokio::time::timeout(Duration::from_secs(timeout_s), async {
         let (status, out, err) = tokio::join!(
             child.wait(),
-            read_pipe(stdout.as_mut()),
-            read_pipe(stderr.as_mut()),
+            read_pipe(stdout.as_mut(), MAX_STDOUT, true),
+            read_pipe(stderr.as_mut(), MAX_STDERR, false),
         );
         Ok::<_, std::io::Error>((status?, out?, err?))
     })
@@ -392,6 +417,27 @@ pub fn compact_sorted(v: &serde_json::Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn output_past_its_cap_is_cut_or_fails_and_is_read_to_its_end() {
+        let mut fits: &[u8] = b"0123456789";
+        assert_eq!(
+            read_pipe(Some(&mut fits), 10, true).await.unwrap(),
+            b"0123456789"
+        );
+        let mut cut: &[u8] = b"0123456789abc";
+        assert_eq!(
+            read_pipe(Some(&mut cut), 10, false).await.unwrap(),
+            b"0123456789"
+        );
+        assert!(
+            cut.is_empty(),
+            "the rest is read, so the writer never blocks"
+        );
+        let mut over: &[u8] = b"0123456789abc";
+        assert!(read_pipe(Some(&mut over), 10, true).await.is_err());
+        assert!(over.is_empty());
+    }
 
     #[tokio::test]
     async fn a_timed_out_command_takes_its_whole_group_with_it() {

@@ -15,6 +15,8 @@ use tokio::sync::{mpsc, oneshot, watch};
 pub(super) const CALL_TIMEOUT: Duration = Duration::from_secs(120);
 /// A single CDP message larger than this (a full-page screenshot is a few MB) ends the connection.
 const MESSAGE_LIMIT: usize = 256 * 1024 * 1024;
+/// The read buffer is shrunk back once a message past this has gone through it.
+const KEPT_CAPACITY: usize = 1024 * 1024;
 
 /// The calls waiting for Chrome's reply, by wire id.
 #[derive(Default)]
@@ -96,13 +98,24 @@ impl Browser {
                     Ok(0) | Err(_) => break,
                     Ok(n) => n,
                 };
+                // Only the bytes just read can hold a NUL not seen yet: a message in many reads is scanned once.
+                let mut from = buf.len();
                 buf.extend_from_slice(&chunk[..n]);
-                while let Some(end) = buf.iter().position(|b| *b == 0) {
-                    let message: Vec<u8> = buf.drain(..=end).collect();
+                let mut start = 0;
+                while let Some(i) = buf[from..].iter().position(|b| *b == 0) {
+                    let end = from + i;
                     let Some(b) = weak.upgrade() else {
                         break 'read;
                     };
-                    b.incoming(&message[..message.len() - 1]);
+                    b.incoming(&buf[start..end]);
+                    (start, from) = (end + 1, end + 1);
+                }
+                if start > 0 {
+                    buf.drain(..start);
+                    // A large message (a screenshot) leaves no buffer its size behind for the session's life.
+                    if buf.capacity() > KEPT_CAPACITY {
+                        buf.shrink_to(1 << 16);
+                    }
                 }
                 if buf.len() > MESSAGE_LIMIT {
                     break;
@@ -260,6 +273,32 @@ mod tests {
             .unwrap();
         assert_eq!(rx.try_recv().unwrap(), reply);
         assert!(mux.pending.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_reply_in_many_reads_and_the_one_after_it_in_the_same_read_both_arrive() {
+        let (to_chrome, _chrome_reads) = tokio::net::unix::pipe::pipe().unwrap();
+        let (mut chrome_writes, from_chrome) = tokio::net::unix::pipe::pipe().unwrap();
+        let browser = Browser::start(to_chrome, from_chrome);
+        let big = "x".repeat(3 << 20);
+        let mut wire = format!(r#"{{"id":1,"result":{{"data":"{big}"}}}}"#).into_bytes();
+        wire.push(0);
+        wire.extend_from_slice(br#"{"id":2,"result":{"ok":true}}"#);
+        wire.push(0);
+        let writer = tokio::spawn(async move {
+            for piece in wire.chunks(40_000) {
+                chrome_writes.write_all(piece).await.unwrap();
+            }
+            chrome_writes
+        });
+        let wait = Duration::from_secs(10);
+        let (first, second) = tokio::join!(
+            browser.call_within("Page.captureScreenshot", json!({}), None, wait),
+            browser.call_within("Browser.getVersion", json!({}), None, wait),
+        );
+        assert_eq!(first.unwrap()["data"].as_str().unwrap().len(), 3 << 20);
+        assert_eq!(second.unwrap(), json!({"ok": true}));
+        let _chrome = writer.await.unwrap();
     }
 
     #[tokio::test]

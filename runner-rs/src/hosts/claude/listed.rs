@@ -10,7 +10,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::AsyncWriteExt;
 
 use crate::env::Env;
 
@@ -237,7 +237,7 @@ async fn ask(exe: &Path, env: Option<&Env>, dir: &Path, as_runner: bool) -> Opti
         // The input ends here: Claude Code answers the request, then exits.
         drop(stdin);
         // Read to the end, so nothing it writes after the answer meets a closed pipe.
-        let mut lines = BufReader::new(stdout).lines();
+        let mut lines = crate::lines::lines(stdout);
         let mut answer = None;
         while let Ok(Some(line)) = lines.next_line().await {
             let Ok(msg) = serde_json::from_str::<Value>(&line) else {

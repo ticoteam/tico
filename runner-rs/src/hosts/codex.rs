@@ -22,7 +22,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::{json, Map, Value};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::AsyncWriteExt;
 use tokio::process::ChildStdin;
 use tokio::sync::oneshot;
 
@@ -1023,7 +1023,7 @@ impl CodexHost {
         self.0.alive.store(true, Ordering::SeqCst);
         let host = self.clone();
         let mut reader = tokio::spawn(async move {
-            let mut lines = BufReader::new(stdout).lines();
+            let mut lines = crate::lines::lines(stdout);
             while let Ok(Some(line)) = lines.next_line().await {
                 let line = line.trim();
                 if line.is_empty() {

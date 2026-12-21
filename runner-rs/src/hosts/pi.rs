@@ -27,7 +27,7 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::AsyncWriteExt;
 use tokio::sync::{mpsc, oneshot, watch};
 
 use super::{event, failed, hub_mcp_server_by_name, int_of, is_limit, Events, HostError, Settings};
@@ -1243,14 +1243,12 @@ impl Proc {
     ) {
         if let Some(stdout) = stdout {
             // Records end at LF only: pi's JSON strings may hold other line separators.
-            let mut lines = BufReader::new(stdout);
-            let mut buf = Vec::new();
-            while matches!(lines.read_until(b'\n', &mut buf).await, Ok(n) if n > 0) {
+            let mut lines = crate::lines::lines(stdout);
+            while let Ok(Some(buf)) = lines.next_bytes().await {
                 let Some(proc) = me.upgrade() else { break };
                 if let Ok(msg) = serde_json::from_slice::<Value>(buf.trim_ascii()) {
                     proc.on_line(&msg);
                 }
-                buf.clear();
             }
         }
         let rc = match exited.await {

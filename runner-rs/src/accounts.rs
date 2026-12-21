@@ -9,7 +9,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Map, Value};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::AsyncWriteExt;
 
 use crate::env::Env;
 use crate::util::text_of;
@@ -345,11 +345,11 @@ async fn opened(
 ) -> Option<(
     tokio::process::Child,
     tokio::process::ChildStdin,
-    tokio::io::Lines<BufReader<tokio::process::ChildStdout>>,
+    crate::lines::Lines<tokio::process::ChildStdout>,
 )> {
     let mut child = app_server(exe, env).spawn().ok()?;
     let (mut stdin, stdout) = (child.stdin.take()?, child.stdout.take()?);
-    let mut lines = BufReader::new(stdout).lines();
+    let mut lines = crate::lines::lines(stdout);
     crate::subscription_refresh::rpc(
         &mut stdin,
         &mut lines,
