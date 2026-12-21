@@ -954,7 +954,10 @@ def _usage_jobs(c: Any, vault: Any, runner_id: str, write: bool, exits: Row, kin
         else:
             # `scoped_model`: the computer also names the first model-scoped limit the read lists, before it drops one
             # that is inactive or has no reset: a turn's model-scoped week is that model's (model_subscriptions._plan_usage).
-            auth = {"token": json.loads(secret)["claudeAiOauth"]["accessToken"], "scoped_model": True}
+            # `models`: it also lists the plan's Claude Code models (its `initialize` answer, signed in with this token),
+            # kept by `usage_result`, so a computer with no Claude login of its own still learns of a new model
+            # (harness_models).
+            auth = {"token": json.loads(secret)["claudeAiOauth"]["accessToken"], "scoped_model": True, "models": True}
         out.append(
             {
                 "id": request["id"],
@@ -1097,6 +1100,8 @@ def usage_result(c: Any, runner_id: str, sid: str, body: "UsageResult") -> Any:
             value["reset_credits"] = {**credits.model_dump(), "reported_at": now} if credits else None
             if body.codex_models is not None and sub["kind"] == "codex_login":
                 value["codex_models"] = [m.model_dump() for m in body.codex_models]
+            if body.claude_models and sub["kind"] == "claude_login":
+                value["claude_models"] = [m.model_dump() for m in body.claude_models]
             value["near"] = top >= NEAR or (bool(value.get("near")) and top >= CLEAR)
         schedule.update(
             failures=0, read_at=now, next_at=H.shift(now, seconds=USAGE_EVERY + random.randint(0, USAGE_JITTER))
@@ -1201,6 +1206,9 @@ class UsageResult(M.Contract):
     scoped_model: str | None = Field(default=None, max_length=80)
     # A codex read's model list, sent only when its job asked (`models`); None from a computer that did not list.
     codex_models: list[CodexModel] | None = Field(default=None, max_length=100)
+    # A Claude plan's model list, as its Claude Code's `initialize` answers it, sent only when its job asked (`models`)
+    # and never empty (the computer sends none then, as readiness does: none would take every model off the pickers).
+    claude_models: list[M.ListedModel] | None = Field(default=None, max_length=100)
     retry_after: int | None = Field(default=None, ge=0, le=10 * RETRY_AFTER_CAP)
 
 

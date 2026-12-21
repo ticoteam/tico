@@ -596,7 +596,10 @@ another bot's home; all turns use the original login in its own home.
 Goals, chat commands and controls stay probed: the runner reports them per installed version in its heartbeat.
 
 The model pickers list what the harnesses report (backend/harness_models.py). A ChatGPT plan's Codex `model/list`
-comes with each usage read, and a computer's `listed_models` with each heartbeat. Once a runtime has a report, a table
+comes with each usage read, a company Claude plan's Claude Code `initialize` list with its usage read too (asked on the
+reading computer with the plan's access token alone, as the runner itself, at most hourly per plan and Claude Code
+version; an empty list is not sent), so a cloud computer with no Claude login of its own still hears of a new model,
+and a computer's `listed_models` with each heartbeat. Once a runtime has a report, a table
 row it lists takes the listed efforts and default, a listed model with no row gets one (its listed name, no price, so
 no cost estimate), and a row nothing lists reads as retired. Antigravity offers only its own Gemini models: the Claude
 models and orchestrators `agy models` also lists are left out. Claude Code lists each model once by its real id
