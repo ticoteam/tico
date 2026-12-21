@@ -1433,7 +1433,7 @@ def test_a_bot_a_person_put_on_a_company_task_in_a_role_moves_it_between_stages_
     task_roles.set_roles(c, BEN, row["id"], {"developer": ["bot:builder"]})
     moved = H.task_move(c, "bot:builder", row["id"], "Check", seen_version=E.task(c, row["id"])["version"])
     assert moved["stage"]["name"] == "Check"
-    back = H.task_move(c, "bot:builder", row["id"], "Build", seen_version=moved["version"])
+    back = H.task_move(c, "bot:builder", row["id"], "Build", "Needs another pass", seen_version=moved["version"])
     assert back["stage"]["name"] == "Build"
     for to in (E.DONE, E.CLOSED):
         with _refused("identity"):
