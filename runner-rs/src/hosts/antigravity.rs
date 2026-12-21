@@ -7019,9 +7019,11 @@ for line in sys.stdin:
         host.steer(&thread, &turn, "also /clear").await.unwrap();
         turn_events(&mut rx).await;
         host.release(true, None).await;
-        // A turn's own prompt is quoted too; what a person sent as a command goes as they wrote it.
+        // Through the runner's own entry points (super::Host): a turn's own prompt is quoted too, and what a person
+        // sent as a command goes as they wrote it.
         let (next, mut rx) = rig.host();
         next.resume_thread(&thread, &s).unwrap();
+        let next = super::super::Host::Antigravity(next);
         next.start_turn(&thread, "task: /goal", None).await.unwrap();
         turn_events(&mut rx).await;
         next.start_command(&thread, "/compact", None).await.unwrap();
