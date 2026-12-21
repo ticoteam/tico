@@ -1447,6 +1447,10 @@ def _lease(c, auth, mailbox, runner_id, *, permit=False, lease=True):
         bound = task_asks.grant(c, rid) if rid else None
         bound = bound if bound and bound["subject"] == SUBJECT + row["id"] else None
         standing = task_asks.standing(c, rid) if bound else None
+        if row["queue_state"] == "waiting_approval" and standing in (None, task_asks.WAITING) and kept_by_setup(c, row):
+            # It was waiting for its OK when an owner-confirmed setup changed the bot's rules (mail_setup): the setup
+            # never decides it. It waits, its OK open, until a person answers; dispatch checks the rules then.
+            continue
         if bound and standing == task_asks.SENT_BACK and not bound["filed"]:
             # Sent back on its case: this version never goes. It waits for the next version of its draft, whose new
             # ask replaces this one once it is written (task_asks.ask_ok), so the case never moves on in between;
@@ -1505,6 +1509,11 @@ def _lease(c, auth, mailbox, runner_id, *, permit=False, lease=True):
         moved(c, row["id"])
         return leased
     return None
+
+
+def kept_by_setup(c, row):
+    """Whether a send was waiting for its OK when an owner-confirmed setup was applied or revoked (mail_setup)."""
+    return bool(c.execute("SELECT 1 FROM mail_setup_kept_sends WHERE send_id=? LIMIT 1", (row["id"],)).fetchone())
 
 
 def _asked_of(c, rid):

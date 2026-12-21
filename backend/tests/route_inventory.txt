@@ -194,6 +194,7 @@ POST /api/v2/bots/{bot}/goals
 POST /api/v2/bots/{bot}/limit/retry
 POST /api/v2/bots/{bot}/mail-check
 POST /api/v2/bots/{bot}/mail-settings
+POST /api/v2/bots/{bot}/mail-setups
 POST /api/v2/bots/{bot}/manages-reports
 POST /api/v2/bots/{bot}/memory/report
 POST /api/v2/bots/{bot}/model
@@ -419,6 +420,9 @@ POST /api/v2/live-meetings/{rid}/control
 POST /api/v2/live-meetings/{rid}/finalize
 POST /api/v2/live-meetings/{rid}/join
 POST /api/v2/live-meetings/{rid}/turns/{turn_id}/claim
+POST /api/v2/mail-setups/{sid}/confirm
+POST /api/v2/mail-setups/{sid}/decline
+POST /api/v2/mail-setups/{sid}/revoke
 POST /api/v2/mail/drafts
 POST /api/v2/mail/google/connect
 POST /api/v2/mail/google/disconnect

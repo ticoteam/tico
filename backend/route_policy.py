@@ -341,6 +341,11 @@ ROUTE_POLICIES: tuple[RoutePolicy, ...] = (
     _p(None, r"runner-model-subscription-refresh", assistant="person"),
     _p("POST", r"bots", agent_ops="do", proposable=("assistant", "botops"), lifecycle=True),
     _p("POST", r"bots/register", agent_ops="do"),
+    # A bot's owner-confirmed mail setup (backend/modules/channels/mail/mail_setup.py): Agent Ops prepares or revokes one
+    # for a person; only the person's own signed-in click confirms or declines it. Tico support does none of them.
+    _p("POST", rf"bots/{_S}/mail-setups", support_cap="none", agent_ops="do", assistant="person"),
+    _p("POST", rf"mail-setups/{_S}/(?:confirm|decline)", support_cap="none", assistant="person"),
+    _p("POST", rf"mail-setups/{_S}/revoke", support_cap="none", agent_ops="do", assistant="person"),
     _p("POST", rf"bots/{_S}/model", support_cap="app", agent_ops="do"),
     _p("POST", rf"bots/{_S}/fallback", support_cap="app", agent_ops="do"),
     _p("POST", rf"bots/{_S}/task-model", support_cap="app"),

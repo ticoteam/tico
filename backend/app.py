@@ -1911,6 +1911,12 @@ def _configure_features(
 
     email_sending.wire(app)
     api_routing.include(app, email_sending.router)
+    from .modules.channels.mail import mail_setup
+
+    api_routing.include(app, mail_setup.router)
+    from . import scheduler as _scheduler
+
+    _scheduler.register_hourly_sweep(mail_setup.sweep)  # a setup past its end date is revoked as expired
     from . import personal_alerts
 
     personal_alerts.wire(app, store=store, settings=settings, auth=auth)
