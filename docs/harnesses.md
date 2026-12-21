@@ -281,6 +281,8 @@ The current OpenAI and Claude choices, reviewed 2026-11-17, are:
 
 | Harness | Model | Model ID | Released |
 |---|---|---|---|
+| Claude Code (Anthropic) | Opus 5.6 | `claude-opus-5-6` | 2026-12-21 |
+| Claude Code (Anthropic) | Sonnet 5.6 | `claude-sonnet-5-6` | 2026-12-21 |
 | Claude Code (Anthropic) | Opus 5.5 | `claude-opus-5-5` | 2026-09-22 |
 | Claude Code (Anthropic) | Sonnet 5.5 | `claude-sonnet-5-5` | 2026-09-28 |
 | Claude Code (Anthropic) | Fable 5.2 | `claude-fable-5-2` | 2026-11-09 |

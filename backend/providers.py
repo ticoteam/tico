@@ -272,6 +272,15 @@ MODEL_CATALOG = tuple(
             "default_effort": "high",
         },
         {
+            "id": "claude-opus-5-6",
+            "context_tokens": 1_000_000,
+            "label": "opus 5.6",
+            "runtime": "claude",
+            "provider": "anthropic",
+            "efforts": ("low", "medium", "high", "xhigh", "max"),
+            "default_effort": "high",
+        },
+        {
             "id": "claude-opus-5-5",
             "context_tokens": 1_000_000,
             "label": "opus 5.5",
@@ -288,6 +297,15 @@ MODEL_CATALOG = tuple(
             "runtime": "claude",
             "provider": "anthropic",
             "deprecated": True,
+            "efforts": ("low", "medium", "high", "xhigh", "max"),
+            "default_effort": "high",
+        },
+        {
+            "id": "claude-sonnet-5-6",
+            "context_tokens": 1_000_000,
+            "label": "sonnet 5.6",
+            "runtime": "claude",
+            "provider": "anthropic",
             "efforts": ("low", "medium", "high", "xhigh", "max"),
             "default_effort": "high",
         },
@@ -653,7 +671,8 @@ def with_compact_default(config):
 # names a model by another id than these gets no estimate.
 # Sources, read 2026-09-29 (Anthropic re-read 2026-10-17):
 #   Anthropic  platform.claude.com/docs/en/about-claude/pricing (cache hit = "cache hits and refreshes";
-#              0.025x input on Fable 5.2 and 5.1, 0.05x on Opus 5.5 and Sonnet 5.5, 0.1x on the rest)
+#              0.025x input on Fable 5.2 and 5.1, 0.05x on Opus 5.6/5.5 and Sonnet 5.6/5.5, 0.1x on the rest)
+#              claude-opus-5-6 ($4 / $0.20 / $20) and claude-sonnet-5-6 ($2 / $0.10 / $10) read 2026-12-21
 #              claude-fable-5-2 read 2026-11-17 (pricing page: $8 in, $0.20 cache hit, $40 out per 1M)
 #              claude-haiku-5-5 read 2026-10-17: the rate for prompts up to 100,000 tokens (LONG_PROMPT below).
 #   OpenAI     developers.openai.com/api/docs/pricing (standard, short context)
@@ -703,9 +722,11 @@ PRICES = _Priced(
         "claude-fable-5-2": (8.0, 0.20, 40.0),
         "claude-fable-5-1": (10.0, 0.25, 50.0),
         "claude-fable-5": (10.0, 1.0, 50.0),
+        "claude-opus-5-6": (4.0, 0.20, 20.0),
         "claude-opus-5-5": (4.0, 0.20, 20.0),
         "claude-opus-5": (5.0, 0.50, 25.0),
         "claude-opus-4-8": (5.0, 0.50, 25.0),
+        "claude-sonnet-5-6": (2.0, 0.10, 10.0),
         "claude-sonnet-5-5": (2.0, 0.10, 10.0),
         "claude-sonnet-5": (2.0, 0.20, 10.0),
         "claude-haiku-5-5": (0.10, 0.01, 0.50),

@@ -144,8 +144,10 @@ pub fn own_version(text: &str) -> Option<(u64, u64, u64)> {
 /// The Claude models a turn may name, each with the oldest Claude Code that runs it (none: any release at the manifest's
 /// `[version] minimum`). Taken from T3 Code's model manifest, `providers.claudeAgent.models` in
 /// apps/server/src/provider/model-manifest.json at pingdotgg/t3code b3b67b31860d (2026-11-28; MIT, Copyright (c) 2026
-/// T3 Tools Inc.), in its order; its current models are Opus 5.5, Sonnet 5.5, Fable 5.2 and Haiku 5.5.
+/// T3 Tools Inc.), plus Opus 5.6 and Sonnet 5.6 (2026-12-21, Claude Code 2.1.354).
 pub const MODELS: &[(&str, Option<(u64, u64, u64)>)] = &[
+    ("claude-opus-5-6", Some((2, 1, 354))),
+    ("claude-sonnet-5-6", Some((2, 1, 354))),
     ("claude-opus-5-5", Some((2, 1, 280))),
     ("claude-sonnet-5-5", Some((2, 1, 284))),
     ("claude-fable-5-2", Some((2, 1, 321))),
@@ -4696,15 +4698,21 @@ mod tests {
     #[test]
     fn a_computer_reports_the_claude_models_its_claude_code_can_run() {
         let current = [
+            "claude-opus-5-6",
+            "claude-sonnet-5-6",
             "claude-opus-5-5",
             "claude-sonnet-5-5",
             "claude-fable-5-2",
             "claude-haiku-5-5",
         ];
-        let new = crate::hosts::models("claude", None, "2.1.326 (Claude Code)");
+        let new = crate::hosts::models("claude", None, "2.1.354 (Claude Code)");
         for m in current {
             assert!(new.iter().any(|n| n == m), "{m} missing from {new:?}");
         }
+        // 2.1.353 predates Opus 5.6 and Sonnet 5.6 (2.1.354).
+        let before_5_6 = crate::hosts::models("claude", None, "2.1.353 (Claude Code)");
+        assert!(!before_5_6.iter().any(|m| m == "claude-opus-5-6"), "{before_5_6:?}");
+        assert!(!before_5_6.iter().any(|m| m == "claude-sonnet-5-6"), "{before_5_6:?}");
         // 2.1.290 runs Opus 5.5 (2.1.280) and Sonnet 5.5 (2.1.284) but not Haiku 5.5 (2.1.293) or Fable 5.2 (2.1.321).
         let older = crate::hosts::models("claude", None, "2.1.290 (Claude Code)");
         assert!(older.iter().any(|m| m == "claude-opus-5-5"), "{older:?}");
@@ -5479,6 +5487,8 @@ mod tests {
         let update = "Reading the runner's Claude host.";
         let turn = [thinking(""), thinking(update), tool.clone()];
         for model in [
+            "claude-opus-5-6",
+            "claude-sonnet-5-6",
             "claude-opus-5-5",
             "claude-sonnet-5-5",
             "claude-fable-5-1",
