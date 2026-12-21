@@ -2576,7 +2576,7 @@ pub async fn reported_models(
     env: Option<&crate::env::Env>,
 ) -> Vec<Value> {
     match runtime {
-        "claude" => claude::listed::listed(exe, login, version, env).await,
+        "claude" => claude::listed::listed(exe, login, version, env, false).await,
         _ => vec![],
     }
 }
