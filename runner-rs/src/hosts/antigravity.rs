@@ -1942,10 +1942,19 @@ async fn between(mut agent: Agent, mut wanted: oneshot::Receiver<()>) -> Agent {
 }
 
 /// What a process for this turn would be started with, the turn's own token and memory scope aside: its command line
-/// (its home among it, a plan's named by the plan), environment, folder, records and MCP servers. The model and effort
-/// are set in the session.
-fn fingerprint(argv: &[String], env: &Env, settings: &Settings, records: &Path) -> Inputs {
+/// (its home among it, a plan's named by the plan), environment, folder, records and MCP servers, and the model and
+/// effort its session was set to: a turn on another one goes on in a new process, which resumes the conversation and
+/// sets them (T3 Code re-opens the session rather than trust a kept one's settings).
+fn fingerprint(
+    argv: &[String],
+    env: &Env,
+    settings: &Settings,
+    records: &Path,
+    (model, effort): (&str, &str),
+) -> Inputs {
     let mut inputs = Inputs::default();
+    inputs.add("model", model);
+    inputs.add("effort", effort);
     inputs.add("argv", &json!(argv).to_string());
     inputs.env(env, &["GEMINI_HOME"]);
     inputs.add("folder", &settings.cwd);
@@ -2544,7 +2553,12 @@ impl AntigravityHost {
     /// holds when it was started as this turn would start it and holds the thread's saved conversation open, else a
     /// new one. A plan's is named by the plan and the sign-in this turn was handed, so a turn no longer handed it
     /// never goes on in its process.
-    async fn agent(&self, thread: &str, settings: &Settings) -> Result<(Agent, bool), HostError> {
+    async fn agent(
+        &self,
+        thread: &str,
+        settings: &Settings,
+        chosen: (&str, &str),
+    ) -> Result<(Agent, bool), HostError> {
         let home = home_for(settings)?;
         let named = match &settings.plan_home {
             Some(plan) => {
@@ -2558,6 +2572,7 @@ impl AntigravityHost {
                 &super::bot_env(settings),
                 settings,
                 &self.0.home,
+                chosen,
             )
         });
         let env = super::bot_env(settings);
@@ -2629,7 +2644,7 @@ impl AntigravityHost {
             inner.settings.clone().unwrap_or_default()
         };
         let (model, effort) = model_effort(&settings, effort)?;
-        let (agent, warm) = self.agent(thread_id, &settings).await?;
+        let (agent, warm) = self.agent(thread_id, &settings, (&model, &effort)).await?;
         let unused = {
             let mut inner = self.inner();
             if !inner.up || inner.turn.is_some() {
@@ -4870,11 +4885,11 @@ for line in sys.stdin:
             ]
         );
         host.release(true, None).await;
-        // The next turn goes on in the kept process, and a new effort is set there: its options were kept.
+        // The next turn on the same model and effort goes on in the kept process, which needs nothing set again.
         let before = rig.read(".calls").lines().count();
         let (next, mut rx) = rig.host();
         next.resume_thread(&thread, &s).unwrap();
-        next.start_turn(&thread, "two", Some("xhigh"))
+        next.start_turn(&thread, "two", Some("medium"))
             .await
             .unwrap();
         let events = turn_events(&mut rx).await;
@@ -4884,10 +4899,7 @@ for line in sys.stdin:
         );
         assert!(next.warm());
         assert_eq!(rig.runs().len(), 1, "one process");
-        assert_eq!(
-            after_auth(&rig, before),
-            [set_call("thinking_level", "xhigh")]
-        );
+        assert!(after_auth(&rig, before).is_empty());
         next.stop().await;
     }
 
@@ -6433,15 +6445,15 @@ for line in sys.stdin:
         let file = file.strip_prefix("tico-file:").unwrap();
         assert_eq!(std::fs::read_to_string(file).unwrap(), "");
         let pid = rig.pid();
-        // The next attempt's host on the thread: the same process and conversation, with no handshake again; only
-        // the new effort is set, in the live session.
+        // The next attempt's host on the thread, on the same model and effort: the same process and conversation,
+        // with no handshake again and nothing to set.
         s.env.insert("HUB_TOKEN".into(), "attempt-two".into());
         s.env
             .insert(scope.into(), crate::turn_limits::scope_key("attempt-two"));
         let (next, mut rx) = rig.host();
         next.resume_thread(&thread, &s).unwrap();
         let before = methods(&rig.read(".calls")).len();
-        next.start_turn(&thread, "two", Some("xhigh"))
+        next.start_turn(&thread, "two", Some("medium"))
             .await
             .unwrap();
         assert!(turn_events(&mut rx)
@@ -6449,11 +6461,7 @@ for line in sys.stdin:
             .contains(&json!({"kind": "message", "text": "two", "final": true})));
         assert!(next.warm());
         assert_eq!(rig.runs().len(), 1, "one process");
-        assert_eq!(
-            methods(&rig.read(".calls"))[before..],
-            ["session/set_config_option", "session/prompt"]
-        );
-        assert!(rig.read(".calls").contains(r#""value": "xhigh""#));
+        assert_eq!(methods(&rig.read(".calls"))[before..], ["session/prompt"]);
         assert_eq!(rig.read(".prompts"), "one\ntwo\n", "each prompt once");
         assert_eq!(rig.read(".tokens"), "attempt-one\nattempt-two\n");
         // It is still in the first attempt's scope: a memory kill now is this attempt's (turn_limits::oom_failure).
@@ -6461,6 +6469,62 @@ for line in sys.stdin:
         next.release(true, None).await;
         rig.pool.prune(true).await;
         assert!(gone(pid).await, "the runner stopping stops it");
+    }
+
+    #[tokio::test]
+    async fn a_new_model_or_effort_is_never_run_in_a_process_kept_on_another() {
+        // The model and effort are among what a kept agy was started for: a turn on another one goes on in a new agy,
+        // which resumes the conversation and sets them, never in a process whose settings may not have been taken.
+        let rig = Rig::new();
+        let mut s = rig.settings(&[]);
+        let (host, mut rx) = rig.host();
+        let thread = host.start_thread(&s);
+        host.start_turn(&thread, "one", Some("medium"))
+            .await
+            .unwrap();
+        turn_events(&mut rx).await;
+        host.release(true, None).await;
+        let first = rig.pid();
+        // Another effort.
+        let (next, mut rx) = rig.host();
+        next.resume_thread(&thread, &s).unwrap();
+        next.start_turn(&thread, "two", Some("xhigh"))
+            .await
+            .unwrap();
+        let events = turn_events(&mut rx).await;
+        assert!(
+            events.iter().any(|e| e["kind"] == "turn_completed"),
+            "{events:?}"
+        );
+        assert!(!next.warm());
+        assert_eq!(rig.runs().len(), 2, "a new process for the new effort");
+        assert!(gone(first).await, "the old one went");
+        let calls = rig.read(".calls");
+        assert!(calls.contains(r#""configId": "thinking_level", "sessionId": "6f9619ff-8b86-d011-b42d-00c04fc964ff", "value": "xhigh""#), "{calls}");
+        next.release(true, None).await;
+        // Another model, the effort as before.
+        let second = rig.pid();
+        s.model = Some("gemini-4-neon".into());
+        let (last, mut rx) = rig.host();
+        last.resume_thread(&thread, &s).unwrap();
+        last.start_turn(&thread, "three", Some("xhigh"))
+            .await
+            .unwrap();
+        let events = turn_events(&mut rx).await;
+        assert!(
+            events.iter().any(|e| e["kind"] == "turn_completed"),
+            "{events:?}"
+        );
+        assert!(!last.warm());
+        assert_eq!(rig.runs().len(), 3, "a new process for the new model");
+        assert!(gone(second).await, "the old one went");
+        assert_eq!(
+            rig.read(".prompts"),
+            "one\ntwo\nthree\n",
+            "each prompt once"
+        );
+        last.stop().await;
+        rig.pool.prune(true).await;
     }
 
     /// A late-reply wake that records what it was given and answers `woke`.
