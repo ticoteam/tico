@@ -301,7 +301,7 @@ impl Runner {
     ) -> Result<(), Fail> {
         for message in messages {
             let mid = text_of(&message["id"]);
-            let phase = self.state.input_phase(aid, &mid, None)?;
+            let phase = self.state.input_phase_off(aid, &mid, None).await?;
             if phase.as_deref() == Some("dispatching") {
                 return Err(Fail::runtime(
                     "Input delivery is uncertain; stop before dispatching it twice",
@@ -314,23 +314,31 @@ impl Runner {
                 || (!carried.is_empty() && phase.as_deref() != Some("applied"))
             {
                 if phase.as_deref() != Some("carried") {
-                    self.state.input_phase(aid, &mid, Some("carried"))?;
+                    self.state
+                        .input_phase_off(aid, &mid, Some("carried"))
+                        .await?;
                 }
                 carried.insert(mid, message.clone());
                 continue;
             }
             if phase.as_deref() != Some("applied") {
-                self.state.input_phase(aid, &mid, Some("dispatching"))?;
+                self.state
+                    .input_phase_off(aid, &mid, Some("dispatching"))
+                    .await?;
                 match host.steer(thread, turn, &input_text(message, false)).await {
                     Ok(()) => {}
                     Err(HostError::SteerRefused(_)) => {
-                        self.state.input_phase(aid, &mid, Some("carried"))?;
+                        self.state
+                            .input_phase_off(aid, &mid, Some("carried"))
+                            .await?;
                         carried.insert(mid, message.clone());
                         continue;
                     }
                     Err(e) => return Err(e.into()),
                 }
-                self.state.input_phase(aid, &mid, Some("applied"))?;
+                self.state
+                    .input_phase_off(aid, &mid, Some("applied"))
+                    .await?;
             }
             self.ack_input(aid, &mid).await?;
         }
@@ -346,7 +354,9 @@ impl Runner {
         effort: Option<&str>,
     ) -> Result<String, Fail> {
         for mid in carried.keys() {
-            self.state.input_phase(aid, mid, Some("dispatching"))?;
+            self.state
+                .input_phase_off(aid, mid, Some("dispatching"))
+                .await?;
         }
         let text = carried
             .values()
@@ -355,7 +365,9 @@ impl Runner {
             .join("\n\n");
         let turn = host.start_turn(thread, &text, effort).await?;
         for mid in carried.keys() {
-            self.state.input_phase(aid, mid, Some("applied"))?;
+            self.state
+                .input_phase_off(aid, mid, Some("applied"))
+                .await?;
             self.ack_input(aid, mid).await?;
         }
         carried.clear();

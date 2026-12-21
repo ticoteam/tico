@@ -608,14 +608,17 @@ impl Runner {
             }
         }
         // A turn that finished since the listing may have saved its own result. Read the row again under the lock.
-        self.state.recovery(&row.id, reason, burst_unpublished)
+        let (id, reason) = (row.id.clone(), reason.to_string());
+        self.state
+            .off(move |s| s.recovery(&id, &reason, burst_unpublished))
+            .await
     }
 
     /// Results a restart or an outage left on this computer, sent before anything new.
     pub async fn recover_output(&self) {
         self.upload_stderr(None).await;
         crate::files_publish::drain(&self.state, &self.client).await; // files a restart or an outage left queued
-        let rows = match self.state.unfinished() {
+        let rows = match self.state.off(|s| s.unfinished()).await {
             Ok(rows) => rows,
             Err(e) => {
                 return log(&format!(
@@ -637,8 +640,10 @@ impl Runner {
                 };
                 self.flush(&row.id).await?;
                 self.complete(&row.id, &completion).await?;
+                let id = row.id.clone();
                 self.state
-                    .phase(&row.id, "synced")
+                    .off(move |s| s.phase(&id, "synced"))
+                    .await
                     .map_err(|e| ApiError::new("state", e, 0, false))?;
                 Ok(())
             }
@@ -661,7 +666,8 @@ impl Runner {
                         row.id,
                         describe(&e)
                     ));
-                    let _ = self.state.phase(&row.id, "historical");
+                    let id = row.id.clone();
+                    let _ = self.state.off(move |s| s.phase(&id, "historical")).await;
                 }
             }
         }
@@ -1789,7 +1795,8 @@ impl Runner {
                 log(&format!(
                     "Tico runner: worker {aid} failed ({why}); recovering saved attempt"
                 ));
-                if let Ok(Some(row)) = self.state.unfinished_attempt(&aid) {
+                let id = aid.clone();
+                if let Ok(Some(row)) = self.state.off(move |s| s.unfinished_attempt(&id)).await {
                     let reason = format!("The runner stopped this turn on an error ({why}); see this computer's runner log");
                     let _ = self.save_recovery(&row, &reason).await;
                 }
@@ -1925,7 +1932,8 @@ impl Runner {
                     .lock()
                     .unwrap()
                     .insert(aid.clone(), crate::sessions::LiveTurn::of(&attempt));
-                if let Err(e) = self.state.record(&attempt) {
+                let saved = attempt.clone();
+                if let Err(e) = self.state.off(move |s| s.record(&saved)).await {
                     log(&format!("Tico runner: could not save attempt {aid} ({e})"));
                 }
                 let me = self.clone();
