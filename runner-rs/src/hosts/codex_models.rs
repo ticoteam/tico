@@ -8,7 +8,6 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
-use tokio::io::BufReader;
 
 /// The client name every Tico app-server sends in `initialize`.
 pub const CLIENT_NAME: &str = "tico-keeper";
@@ -75,7 +74,7 @@ pub fn fetched_at_ms(home: &Path) -> Option<i64> {
     (at > 0.0).then(|| (at * 1000.0).round() as i64)
 }
 
-type Lines = tokio::io::Lines<BufReader<tokio::process::ChildStdout>>;
+type Lines = crate::lines::Lines<tokio::process::ChildStdout>;
 
 /// Every page of `model/list`, each request numbered from `id` on; Err when a page fails or the pages never end.
 pub async fn list_all(

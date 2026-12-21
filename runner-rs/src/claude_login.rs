@@ -580,7 +580,7 @@ async fn codex_session(
 ) -> Result<(Value, Option<Vec<Value>>), ()> {
     use crate::subscription_refresh::rpc;
     use std::process::Stdio;
-    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::io::AsyncWriteExt;
 
     let exe = crate::env::which("codex", &std::env::var("PATH").unwrap_or_default()).ok_or(())?;
     let spawned_ms = (crate::util::epoch_s() * 1000.0) as i64;
@@ -625,7 +625,7 @@ async fn codex_session(
         .spawn()
         .map_err(|_| ())?;
     let mut stdin = child.stdin.take().ok_or(())?;
-    let mut lines = BufReader::new(child.stdout.take().ok_or(())?).lines();
+    let mut lines = crate::lines::lines(child.stdout.take().ok_or(())?);
     let result = async {
         rpc(&mut stdin, &mut lines, 1, "initialize", json!({
             "clientInfo": {"name": crate::hosts::codex_models::CLIENT_NAME, "version": "0.1"}, "capabilities": {"experimentalApi": true}

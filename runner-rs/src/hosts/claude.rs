@@ -42,7 +42,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use serde_json::{json, Value};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
+use tokio::io::AsyncWriteExt;
 use tokio::process::{Child, ChildStdin, ChildStdout};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
@@ -468,7 +468,7 @@ const CLOSE_WAIT: Duration = Duration::from_secs(5);
 /// A running Claude: its stream, its stderr, and what a later turn of its thread needs to go on in it.
 struct Live {
     stdin: Stdin,
-    stdout: Lines<BufReader<ChildStdout>>,
+    stdout: crate::lines::Lines<ChildStdout>,
     stopper: super::Stopper,
     exited: watch::Receiver<Option<i32>>,
     stderr: crate::run_diagnostics::Stderr,
@@ -2255,7 +2255,7 @@ impl ClaudeHost {
         let exited = super::exit_code(status);
         Ok(Live {
             stdin: Arc::new(tokio::sync::Mutex::new(stdin)),
-            stdout: BufReader::new(stdout).lines(),
+            stdout: crate::lines::lines(stdout),
             stopper,
             exited,
             stderr,

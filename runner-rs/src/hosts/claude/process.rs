@@ -7,7 +7,7 @@
 use std::time::Duration;
 
 use serde_json::Value;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::AsyncWriteExt;
 use tokio::sync::oneshot;
 
 use super::{
@@ -41,7 +41,7 @@ pub(crate) struct ClaudeProcess {
     /// What the process is, in its errors ("voice session").
     label: &'static str,
     stdin: tokio::process::ChildStdin,
-    stdout: tokio::io::Lines<BufReader<tokio::process::ChildStdout>>,
+    stdout: crate::lines::Lines<tokio::process::ChildStdout>,
     stopper: super::super::Stopper,
     exited: oneshot::Receiver<Exit>,
     /// The process has exited and `exited` has given its status.
@@ -52,7 +52,7 @@ pub(crate) struct ClaudeProcess {
 /// A started process's own parts, which `restart` swaps for a new one's.
 struct Parts {
     stdin: tokio::process::ChildStdin,
-    stdout: tokio::io::Lines<BufReader<tokio::process::ChildStdout>>,
+    stdout: crate::lines::Lines<tokio::process::ChildStdout>,
     stopper: super::super::Stopper,
     exited: oneshot::Receiver<Exit>,
 }
@@ -236,7 +236,7 @@ fn open(
         .launch(session_id, &thread, effort, mark)
         .map_err(|e| failed(format!("Could not open Claude {label}: {e}")))?;
     let stdin = child.stdin.take().expect("Claude stdin is piped");
-    let stdout = BufReader::new(child.stdout.take().expect("Claude stdout is piped")).lines();
+    let stdout = crate::lines::lines(child.stdout.take().expect("Claude stdout is piped"));
     let (stopper, exited) = super::super::own(child);
     Ok(Parts {
         stdin,
