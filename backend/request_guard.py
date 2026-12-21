@@ -74,9 +74,11 @@ from .triggers import PATH as TRIGGER_HOOK_PATH
 DEFAULT_BODY_LIMIT = 2_000_000
 # Open writes allowed past DEFAULT_BODY_LIMIT (a GitHub delivery, 25 MB) share this many bytes held at once, each counted
 # at its Content-Length (or its whole limit when it has none) until its request ends; past it the caller is told to
-# come back (429, Retry-After). Forty 25 MB deliveries at once would otherwise hold 1 GB of a 2 GB server.
+# come back (429, Retry-After). Forty 25 MB deliveries at once would otherwise hold 1 GB of a 2 GB server. GitHub does
+# not resend a refused delivery by itself; the budget is sized so real ones are not refused.
 LARGE_OPEN_BODY_BUDGET = 100 * 1024 * 1024
 LARGE_OPEN_RETRY_AFTER = 30
+LARGE_OPEN_READ_SECONDS = 20  # the most one may take to arrive (GitHub gives up on a delivery after 10)
 _large_open_held = 0  # bytes counted against the budget now (one event loop, so a plain count)
 # The relay's authorization (backend/screen_relay.py), read here whole.
 RELAY_AUTHORIZE_PATH = "/_tico/screen/v1/authorize"
@@ -373,9 +375,17 @@ async def _read_public_body(request, settings, route):
     limit, _ = body_limit(request, settings, route)
     if int(size) > limit:
         raise Problem("too_large", "Request exceeds the upload limit", 413)
-    if limit > DEFAULT_BODY_LIMIT:
-        _hold_large_open_body(request, int(size) or limit)
-    await _read_bounded(request, limit, "Request exceeds the upload limit")
+    if limit <= DEFAULT_BODY_LIMIT:
+        await _read_bounded(request, limit, "Request exceeds the upload limit")
+        return
+    # A chunked body is counted at its whole limit, whatever Content-Length also says.
+    _hold_large_open_body(request, limit if "transfer-encoding" in request.headers else int(size) or limit)
+    # One sent slowly would hold its share of the budget for as long as it liked, shutting out real deliveries.
+    try:
+        async with asyncio.timeout(LARGE_OPEN_READ_SECONDS):
+            await _read_bounded(request, limit, "Request exceeds the upload limit")
+    except TimeoutError:
+        raise Problem("timeout", "The request body arrived too slowly", 408) from None
 
 
 def _hold_large_open_body(request, size):

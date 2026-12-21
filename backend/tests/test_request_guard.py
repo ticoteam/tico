@@ -565,3 +565,20 @@ def test_an_open_write_at_the_default_limit_does_not_touch_the_budget(api, monke
     assert api.post("/api/v2/setup/handoff", content=b"{}").status_code != 429
     status, _ = _endless_write(api, "POST", "/api/v2/github/webhook", 25 * 1024 * 1024)
     assert status == 429  # the budget full, a large one is not read at all
+
+
+def test_a_large_open_body_sent_too_slowly_is_dropped_and_gives_its_share_back(api, monkeypatch):
+    monkeypatch.setattr(request_guard, "LARGE_OPEN_READ_SECONDS", 0.05)
+    status = []
+
+    async def receive():
+        await asyncio.sleep(0.2)  # a trickle: never done within the deadline
+        return {"type": "http.request", "body": b"x", "more_body": True}
+
+    async def send(message):
+        if message["type"] == "http.response.start":
+            status.append(message["status"])
+
+    api.portal.call(api.app, _chunked_scope("/api/v2/github/webhook"), receive, send)
+    assert status == [408]
+    assert request_guard._large_open_held == 0
