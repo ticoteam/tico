@@ -174,7 +174,8 @@ def finding(c, settings, value):
     running = []
     for row in c.execute(
         "SELECT a.id,a.bot_id,a.runner_id,a.started_at,d.heartbeat_at,d.last_event_at FROM attempts a "
-        "LEFT JOIN attempt_diagnostics d ON d.attempt_id=a.id WHERE a.state='running'"
+        "LEFT JOIN attempt_diagnostics d ON d.attempt_id=a.id "
+        "WHERE a.state='running' AND a.state IN ('leased','running')"
     ):
         progress = max(x for x in (row['last_event_at'], row['heartbeat_at'], row['started_at'], '') if x is not None)
         running.append({'turn': row['id'], 'bot': row['bot_id'], 'last_progress': progress or None})

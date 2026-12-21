@@ -167,6 +167,20 @@ def task_of_message(c: "sqlite3.Connection", message_id: str) -> str | None:
     return task_of_thread(c, str(row[0])) if row and row[0] else None
 
 
+_SQLITE_INT64_MAX = (1 << 63) - 1
+
+
+def _task_id(c: "sqlite3.Connection", key: str) -> str | None:
+    """Resolve a task id or canonical integer number using indexes instead of scanning with CAST(number AS TEXT)."""
+    if key.isascii() and key.isdigit() and (key == "0" or not key.startswith("0")):
+        num = int(key)
+        if num <= _SQLITE_INT64_MAX:
+            row = c.execute("SELECT id FROM tasks WHERE id=? OR number=? LIMIT 1", (key, num)).fetchone()
+            return str(row[0]) if row else None
+    row = c.execute("SELECT id FROM tasks WHERE id=? LIMIT 1", (key,)).fetchone()
+    return str(row[0]) if row else None
+
+
 def _send_target(c: "sqlite3.Connection", body: Any) -> str | None:
     """The task a sent message (POST /api/v2/messages) is task text on: the task whose conversation its
     `conversation_id` is, or whose conversation holds the message it answers (`in_reply_to`), or the task its refs
@@ -185,8 +199,7 @@ def _send_target(c: "sqlite3.Connection", body: Any) -> str | None:
     named = H.refs_task_id(sent.get("refs"))  # pyright: ignore[reportUnknownMemberType]
     if not named:
         return None
-    row = c.execute("SELECT id FROM tasks WHERE id=? OR CAST(number AS TEXT)=? LIMIT 1", (named, named)).fetchone()
-    return str(row[0]) if row else None
+    return _task_id(c, str(named))
 
 
 def target(c: "sqlite3.Connection", kind: str, path: str, body: Any = None) -> str | None:
@@ -204,8 +217,7 @@ def target(c: "sqlite3.Connection", kind: str, path: str, body: Any = None) -> s
     if not m or m.group(1) in ("move", "owner", "snooze", "dry-run"):
         return ""  # a create, a dry run or a many-task write: no one task yet
     tid = m.group(1)
-    row = c.execute("SELECT id FROM tasks WHERE id=? OR CAST(number AS TEXT)=? LIMIT 1", (tid, tid)).fetchone()
-    return str(row[0]) if row else tid
+    return _task_id(c, tid) or tid
 
 
 def audit(c: "sqlite3.Connection", author: str, task: str, rules: list[str], outcome: str) -> None:

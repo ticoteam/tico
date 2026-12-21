@@ -1587,9 +1587,13 @@ def outside_due(c: Any, prefix: Any, limit: Any = 50):
     if prefix not in T.DELIVERY_PREFIXES and prefix + ":" not in T.DELIVERY_PREFIXES:
         raise Problem("recipient", "slack:", 422)
     prefix = prefix if prefix.endswith(":") else prefix + ":"
+    # Repeat the partial index predicate (message_deliveries_outside) when the prefix is covered by it.
+    outside_filter = (
+        "AND (d.recipient LIKE 'slack:%' OR d.recipient LIKE 'peer:%') " if prefix in ("slack:", "peer:") else ""
+    )
     rows = c.execute(
         "SELECT d.*, m.body, m.sender_id, m.origin_id, m.deleted_at, m.conversation_id "
-        "FROM message_deliveries d JOIN messages m ON m.id=d.message_id WHERE d.recipient LIKE ? "
+        f"FROM message_deliveries d JOIN messages m ON m.id=d.message_id WHERE d.recipient LIKE ? {outside_filter}"
         "AND d.state='pending' AND (d.next_attempt_at IS NULL OR d.next_attempt_at<=?) "
         "ORDER BY d.created_at LIMIT ?",
         (prefix + "%", T._now(), max(1, min(int(limit), 500))),

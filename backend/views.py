@@ -730,6 +730,13 @@ def _visible_turns(c, auth, who, bot=None, limit=200, failed_since=None):
     else:
         failed = {r["id"] for r in runs.failed(c, failed_since, limit=limit)[1]}
         turns = [turn for turn in (H.turn(c, aid) for aid in failed) if turn and bot in (None, turn["bot"])]
+    if turns:
+        stored = H.prime_messages(c, [turn["message_id"] for turn in turns])
+        privacy.prime_messages(c, list(stored.values()))
+        from . import threads
+
+        threads.prime_members(c, who, [row["conversation_id"] for row in stored.values()])
+        privacy.prime_attempts(c, [turn["id"] for turn in turns])
     for turn in turns:
         if readable is not None and turn["bot"] not in readable:
             continue
@@ -1472,10 +1479,11 @@ def runs_list(request: Request, deps: Injected, bot: str | None = None, failed: 
     auth = deps.auth
     human_only(request.state.identity)
     since = H.shift(H.now(), hours=-runs.FAILED_HOURS) if failed else None
-    with store.read() as c:
+    with store.read_transaction() as c:
         if bot:
             bot = (H.resolve_bot(c, bot) or {}).get("id", bot)
         rows = [turn for turn, _ in _visible_turns(c, auth, request.state.identity, bot, failed_since=since)]
+        prime_attempt_details(c, [turn["id"] for turn in rows])
         made = ran_on(c, [turn["id"] for turn in rows])
         return [_run_view(turn, c, made[turn["id"]]) for turn in rows]
 
@@ -1486,7 +1494,7 @@ def run_log(request: Request, run_id: str, deps: Injected):
     auth = deps.auth
     who = request.state.identity
     human_only(who)
-    with store.read() as c:
+    with store.read_transaction() as c:
         turn = H.turn(c, run_id)
         if not turn:
             turn = next((r for r in failed_attempts(c, who, auth) if r["id"] == run_id), None)
@@ -1735,7 +1743,7 @@ def bot_session(request: Request, bot: str, deps: Injected):
     auth = deps.auth
     who = request.state.identity
     human_only(who)
-    with store.read() as c:
+    with store.read_transaction() as c:
         bot = (H.resolve_bot(c, bot) or {}).get("id", bot)
         rows = list(reversed(_visible_turns(c, auth, who, bot, limit=100)))
         turns = []
@@ -1794,7 +1802,7 @@ def my_recent(request: Request, deps: Injected, days: int = 7, limit: int = 10):
     human_only(who)
     days, limit = max(1, min(int(days), 90)), max(1, min(int(limit), 30))
     since = H.shift(H.now(), days=-days)
-    with store.read() as c:
+    with store.read_transaction() as c:
         return {
             "actor": who.actor,
             "since": since,

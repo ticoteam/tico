@@ -49,19 +49,18 @@ def state(attempt_state):
 # about 310 of them retries of one job).
 # "The last day" of failed runs: Health counts over it and Runs lists over it, so the two never differ.
 FAILED_HOURS = 24
-FAILED = "(state='failed' OR (state='expired' AND started_at IS NOT NULL))"
+FAILED = "state IN ('failed','expired') AND (state='failed' OR started_at IS NOT NULL)"
 
 
 def failed(c, since, limit=200):
     """(how many jobs failed since `since`, the newest failed try of each of them, newest first, up to `limit`).
     A run with no job (an older run record) counts as its own."""
-    total = c.execute(
-        f"SELECT count(DISTINCT coalesce(job_id,id)) FROM attempts WHERE {FAILED} AND finished_at>?", (since,)
-    ).fetchone()[0]
+    where = f"{FAILED} AND finished_at>?"
+    total = c.execute(f"SELECT count(DISTINCT coalesce(job_id,id)) FROM attempts WHERE {where}", (since,)).fetchone()[0]
     # SQLite takes the bare columns from the row that holds max(finished_at): each job's newest failed try.
     rows = c.execute(
         "SELECT id,bot_id,state,max(finished_at) AS finished_at FROM attempts "
-        f"WHERE {FAILED} AND finished_at>? GROUP BY coalesce(job_id,id) ORDER BY finished_at DESC LIMIT ?",
+        f"WHERE {where} GROUP BY coalesce(job_id,id) ORDER BY finished_at DESC LIMIT ?",
         (since, limit),
     ).fetchall()
     return total, rows

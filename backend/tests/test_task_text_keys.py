@@ -416,3 +416,14 @@ def test_task_text_allows_hashes_and_uuids_even_after_explicit_context():
     for value in ("a7cf7af", "b01abd209fac", "9f86d081-884c-4d63-a0d1-7f0e1e1f2b3c"):
         text = f"API_KEY={value}\npassword: {value}.\nToken: {value}."
         assert K.masked(text) == (text, [])
+
+
+def test_task_number_lookup_resolves_canonical_digits_and_rejects_leading_zeros_or_overflow(api):
+    task = _task(api)
+    with api.app.state.store.read() as c:
+        num = str(c.execute("SELECT number FROM tasks WHERE id=?", (task["id"],)).fetchone()[0])
+        assert K.target(c, "task", f"/api/v2/tasks/{num}/comments") == task["id"]
+        assert K.target(c, "send", "/api/v2/messages", {"refs": {"task": num}}) == task["id"]
+        assert K.target(c, "send", "/api/v2/messages", {"refs": {"task": "0" + num}}) is None
+        assert K.target(c, "send", "/api/v2/messages", {"refs": {"task": "9" * 30}}) is None
+        assert K.target(c, "send", "/api/v2/messages", {"refs": {"task": "\u00b2"}}) is None

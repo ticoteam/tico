@@ -1218,22 +1218,42 @@ def _unread_dms(c, v):
 
     rows, members = T.read_threads(c, v, [cv["id"] for cv in found])
     task_privacy.prime_rooms(c, list(rows))
-    out, seen = [], {}
+    eligible = []
     for cv in found:
         if not T.readable(c, v, rows[cv["id"]]):
             continue
         others = [a for a in T._dm_members(c, rows[cv["id"]], rows=members[cv["id"]]) if a != me]
         if len(others) == 1 and others[0].startswith("bot:"):
             continue
-        for m in c.execute(
-            f"SELECT m.id, m.conversation_id, {R.PLAIN} AS plain FROM messages m WHERE m.conversation_id=? AND m.seq>? "
-            f"AND {T.unread_message_sql()} ORDER BY m.seq DESC",
+        eligible.append(cv)
+    if not eligible:
+        return []
+    unread_sql = T.unread_message_sql()
+    first_by_dm = {}
+    for cv in eligible:
+        m = c.execute(
+            f"SELECT m.id, m.conversation_id, m.seq, {R.PLAIN} AS plain FROM messages m WHERE m.conversation_id=? "
+            f"AND m.seq>? AND {unread_sql} ORDER BY m.seq DESC LIMIT 1",
             (cv["id"], cv["last_read_seq"], me, me),
-        ):
-            if R._readable_rows(c, v, [dict(m)], seen):
-                out.append(cv["id"])
+        ).fetchone()
+        if m is not None:
+            first_by_dm[cv["id"]] = dict(m)
+    seen = {}
+    readable_dms = {m["conversation_id"] for m in R._readable_rows(c, v, list(first_by_dm.values()), seen)}
+    for cv in eligible:
+        first = first_by_dm.get(cv["id"])
+        if first is None or cv["id"] in readable_dms:
+            continue
+        cursor = c.execute(
+            f"SELECT m.id, m.conversation_id, {R.PLAIN} AS plain FROM messages m WHERE m.conversation_id=? "
+            f"AND m.seq>? AND m.seq<=? AND m.id<>? AND {unread_sql} ORDER BY m.seq DESC",
+            (cv["id"], cv["last_read_seq"], first["seq"], first["id"], me, me),
+        )
+        while batch := cursor.fetchmany(50):
+            if R._readable_rows(c, v, [dict(m) for m in batch], seen):
+                readable_dms.add(cv["id"])
                 break
-    return out
+    return [cv["id"] for cv in eligible if cv["id"] in readable_dms]
 
 
 def readable_version(c, auth, who, root_id):
@@ -1247,12 +1267,3 @@ def readable_version(c, auth, who, root_id):
         if found is not None:
             return found
     return versions(c, [root_id]).get(root_id)
-
-
-def gone_since(c, item_ref):
-    """When a thread's root closed or was archived, or '' while it is open (an unknown root: the epoch)."""
-    root = item_ref.partition(":")[2]
-    row = c.execute("SELECT closed_at, archived_at FROM conversations WHERE id=?", (root,)).fetchone()
-    if row is None:
-        return "1970-01-01T00:00:00.000000Z"
-    return str(row["closed_at"] or row["archived_at"] or "")

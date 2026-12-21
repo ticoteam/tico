@@ -285,6 +285,17 @@ def inputs(self: Any, c: Any, who: Any, aid: Any, *, if_idle: Any = False, voice
         "AND m.sender_id LIKE 'bot:%')) ORDER BY m.rowid",
         (attempt["bot_id"], E.H.now(), aid, task_room),
     ).fetchall()
+    maintainer_origin: tuple[Any, Any, Any, Any, Any] | None = None
+    if candidates and attempt["bot_id"] == E.H.FLEET_MAINTAINER:
+        maintainer_task_id = E.work_task_id(origin)
+        maintainer_task = E.H.task(c, maintainer_task_id) if maintainer_task_id else None
+        maintainer_origin = (
+            origin["id"],
+            origin["conversation_id"],
+            maintainer_task_id,
+            maintainer_task,
+            maintainer_task["requester_id"] if maintainer_task else origin["sender_id"],
+        )
     read_at = c.total_changes
     for i, row in enumerate(candidates):
         # Ten at a time, counted after the filters below: older work queued for other lanes must
@@ -299,7 +310,8 @@ def inputs(self: Any, c: Any, who: Any, aid: Any, *, if_idle: Any = False, voice
         if not E.privacy.message_readable(c, "bot:" + attempt["bot_id"], row):
             continue
         incoming_conversation = E.H.conversation(c, row["conversation_id"])
-        incoming_task = E.work_task_id(E.H.message(c, row["id"]), incoming_conversation)
+        incoming_message = E.H.message(c, row["id"])
+        incoming_task = E.work_task_id(incoming_message, incoming_conversation)
         if incoming_task and incoming_task != origin_task and row["kind"] == "notice":
             continue  # a new task gets its own run, even in the same bot room
         if E.stage_wake(json.loads(row["refs"] or "{}")) and not E.stage_wake(origin.get("refs")):
@@ -307,40 +319,27 @@ def inputs(self: Any, c: Any, who: Any, aid: Any, *, if_idle: Any = False, voice
             # there as news, it was answered and the run ended with the stage's work not begun (Nov 20: a
             # storyboard OK'd while the bot's machine woke, then a question). It starts its own run after this one.
             continue
-        if (
-            E.job_lane(c, attempt["bot_id"], followed, E.H.message(c, row["id"]), incoming_conversation)
-            != attempt["lane"]
-        ):
+        if E.job_lane(c, attempt["bot_id"], followed, incoming_message, incoming_conversation) != attempt["lane"]:
             continue  # another lane's work is that lane's turn, never folded into this one
         if E.privacy.private_tasks(c, set(E.privacy.message_tasks(c, row, include_run=False)) - {origin_task}):
             # Folding another task's private message into this run would make the run private
             # too, shutting out whoever started it. It waits queued and gets its own run.
             continue
         # After the checks above: this reads the thread and its root, and a poll passes over a whole backlog.
-        if not cast(Any, threads).still_addressed(c, E.H.message(c, row["id"]), "bot:" + attempt["bot_id"]):
+        if not cast(Any, threads).still_addressed(c, incoming_message, "bot:" + attempt["bot_id"]):
             continue  # left queued: its own claim settles it
-        if attempt["bot_id"] == E.H.FLEET_MAINTAINER:
+        if maintainer_origin is not None:
             refs = json.loads(row["refs"] or "{}")
-            origin = c.execute(
-                "SELECT j.message_id,m.sender_id FROM jobs j JOIN messages m ON m.id=j.message_id WHERE j.id=?",
-                (attempt["job_id"],),
-            ).fetchone()
-            origin_message = E.H.message(c, origin["message_id"], include_deleted=True)
-            task_id = E.work_task_id(origin_message)
-            task = E.H.task(c, task_id) if task_id else None
-            requester = task["requester_id"] if task else origin["sender_id"]
+            origin_id, origin_conv_id, task_id, task, requester = maintainer_origin
             canceled = bool(task and task["status"] == "closed" and refs.get("task") == task_id)
             # The person's next message in the chat this run answers is the same ask, carried on ("add it to
             # engineering"): it joins the run rather than queueing behind it.
             same_chat = (
-                not task
-                and row["conversation_id"] == origin_message["conversation_id"]
-                and row["kind"] == "say"
-                and not refs.get("task")
+                not task and row["conversation_id"] == origin_conv_id and row["kind"] == "say" and not refs.get("task")
             )
             related = (
                 same_chat
-                or row["in_reply_to"] == origin["message_id"]
+                or row["in_reply_to"] == origin_id
                 or refs.get("turn_id") == aid
                 or (task and task.get("request_id") and row["in_reply_to"] == task["request_id"])
                 or row["kind"] in ("answer", "steer")

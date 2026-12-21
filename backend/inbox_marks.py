@@ -450,10 +450,16 @@ def collect(c, person=None):
     root_ids = {str(r["item_ref"]).partition(":")[2] for r in rows}
     current = inbox_threads.versions(c, root_ids)
     sourced = inbox_threads._source_roots(c, root_ids)
+    closed_by_root: dict[str, str] = {}
+    for part in H.chunks(sorted(root_ids)):
+        marks = ",".join("?" * len(part))
+        for row in c.execute(f"SELECT id, closed_at, archived_at FROM conversations WHERE id IN ({marks})", part):
+            closed_by_root[str(row["id"])] = str(row["closed_at"] or row["archived_at"] or "")
     modes_by_person: dict[str, dict[str, str]] = {}
+    to_delete: dict[str, list[str]] = {}
     for r in rows:
         root = str(r["item_ref"]).partition(":")[2]
-        closed = inbox_threads.gone_since(c, r["item_ref"])
+        closed = closed_by_root.get(root, "1970-01-01T00:00:00.000000Z")
         moved = current.get(root) is not None and current[root] != r["at_version"]
         # Keep Done and snooze marks on mentions-mode external sources (e.g. mirrored Slack channels) even when unrelated
         # messages advance channel activity: their card's version is its newest @ (inbox_threads.mention_versions), and
@@ -466,8 +472,13 @@ def collect(c, person=None):
             if modes_by_person[pid].get(sid, default_mode) == "mentions":
                 moved = False
         if moved or (closed and closed <= old):
+            to_delete.setdefault(str(r["person_id"]), []).append(str(r["item_ref"]))
+    for pid, refs in to_delete.items():
+        for part in H.chunks(refs):
+            marks = ",".join("?" * len(part))
             gone += c.execute(
-                "DELETE FROM inbox_marks WHERE person_id=? AND item_ref=? AND pinned=0", (r["person_id"], r["item_ref"])
+                f"DELETE FROM inbox_marks WHERE person_id=? AND pinned=0 AND item_ref IN ({marks})",
+                (pid, *part),
             ).rowcount
     return gone
 
