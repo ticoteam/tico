@@ -23,6 +23,7 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::{Semaphore, SemaphorePermit};
 
 use crate::client::Client;
 use crate::env::{Env, Vault};
@@ -43,8 +44,19 @@ pub const NOT_ISOLATED: &str =
 computer can't, so pick another model or move the bot (not_isolated)";
 /// A turn on a Tico model whose Gateway key the server did not hand this runner: it cannot start here either.
 pub const NO_KEY: &str = "This computer has no Tico AI Gateway key for this turn (not_isolated)";
-const MAX_HEAD: usize = 64 * 1024;
+pub(crate) const MAX_HEAD: usize = 64 * 1024;
 const MAX_BODY: usize = 32 * 1024 * 1024;
+/// How long a relay waits on a quiet socket, reading or writing, and for a whole request head: a stalled caller is
+/// dropped rather than held open for the life of the turn (or of the runner, for crate::tool_relay).
+pub(crate) const IDLE: Duration = Duration::from_secs(30);
+/// The longest a request body may take to arrive, however steadily it trickles in.
+pub(crate) const BODY_TIME: Duration = Duration::from_secs(120);
+/// Calls one relay serves at once; a call past it is answered 503 at once.
+pub(crate) const CALLS: usize = 64;
+/// Request bodies this runner's relays (this one and crate::tool_relay) hold at once, in KiB, as in crate::model_exit.
+static BODY_BUDGET: Semaphore = Semaphore::const_new(256 * 1024);
+/// How long a body waits for room in BODY_BUDGET before its call is answered 503.
+const BUDGET_WAIT: Duration = Duration::from_secs(5);
 /// HQ keeps a rotated key for 24 hours. End this attempt before then, leaving one model call's 90-second budget.
 const MAX_RUN_SECONDS: u64 = 24 * 60 * 60 - 90;
 /// The bot's opaque id for the Gateway's ledger (clients/gateway.py BOT_HEADER): the relay's, never the turn's.
@@ -498,6 +510,11 @@ async fn start_for_user(
                 }
                 accepted = listener.accept() => match accepted {
                     Ok((socket, _)) => {
+                        if calls.len() >= CALLS {
+                            let mut socket = socket;
+                            tokio::spawn(async move { let _ = answer(&mut socket, 503, "This relay is serving too many calls").await; });
+                            continue;
+                        }
                         if let Some(uid) = uid {
                             if !peer_is(&socket, uid) { continue; }
                         }
@@ -565,6 +582,65 @@ pub(crate) fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     haystack.windows(needle.len()).position(|w| w == needle)
 }
 
+/// Room for a `bytes`-long body in the relays' shared budget, held until the permit drops; None when there is none
+/// within BUDGET_WAIT.
+pub(crate) async fn reserve(bytes: usize) -> Option<SemaphorePermit<'static>> {
+    let kib = u32::try_from(bytes.div_ceil(1024)).ok()?;
+    tokio::time::timeout(BUDGET_WAIT, BODY_BUDGET.acquire_many(kib))
+        .await
+        .ok()?
+        .ok()
+}
+
+fn timed_out() -> std::io::Error {
+    std::io::ErrorKind::TimedOut.into()
+}
+
+/// More bytes from `socket` onto `buf`, waiting at most IDLE: 0 at its end.
+pub(crate) async fn read_some(socket: &mut TcpStream, buf: &mut Vec<u8>) -> std::io::Result<usize> {
+    let mut chunk = [0u8; 8192];
+    let n = tokio::time::timeout(IDLE, socket.read(&mut chunk))
+        .await
+        .map_err(|_| timed_out())??;
+    buf.extend_from_slice(&chunk[..n]);
+    Ok(n)
+}
+
+/// `bytes` written to `socket`, waiting at most IDLE for a caller that stopped reading.
+pub(crate) async fn write(socket: &mut TcpStream, bytes: &[u8]) -> std::io::Result<()> {
+    tokio::time::timeout(IDLE, socket.write_all(bytes))
+        .await
+        .map_err(|_| timed_out())?
+}
+
+pub(crate) enum Head {
+    /// The head ends at this index of the buffer (its blank line follows).
+    Ends(usize),
+    Closed,
+    TooLarge,
+}
+
+/// A request head read onto `buf` within IDLE, each read scanned only where the blank line could newly end.
+pub(crate) async fn read_head(socket: &mut TcpStream, buf: &mut Vec<u8>) -> std::io::Result<Head> {
+    tokio::time::timeout(IDLE, async {
+        let mut from = 0;
+        loop {
+            if let Some(i) = find(&buf[from..], b"\r\n\r\n") {
+                return Ok(Head::Ends(from + i));
+            }
+            if buf.len() > MAX_HEAD {
+                return Ok(Head::TooLarge);
+            }
+            from = buf.len().saturating_sub(3);
+            if read_some(socket, buf).await? == 0 {
+                return Ok(Head::Closed);
+            }
+        }
+    })
+    .await
+    .map_err(|_| timed_out())?
+}
+
 /// The same answer however much of `given` matches `expected`.
 pub(crate) fn same(given: &str, expected: &str) -> bool {
     let (a, b) = (given.as_bytes(), expected.as_bytes());
@@ -589,27 +665,18 @@ async fn answer(socket: &mut TcpStream, status: u16, message: &str) -> std::io::
         "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         body.len()
     );
-    socket.write_all(head.as_bytes()).await?;
-    socket.write_all(body.as_bytes()).await?;
+    write(socket, head.as_bytes()).await?;
+    write(socket, body.as_bytes()).await?;
     socket.shutdown().await
 }
 
 /// One call: read the turn's request, check its token, send it on with the key, and stream the answer back.
 async fn serve(mut socket: TcpStream, s: &Shared) -> std::io::Result<()> {
     let mut buf: Vec<u8> = Vec::with_capacity(8192);
-    let mut chunk = [0u8; 8192];
-    let end = loop {
-        if let Some(i) = find(&buf, b"\r\n\r\n") {
-            break i;
-        }
-        if buf.len() > MAX_HEAD {
-            return answer(&mut socket, 431, "Request head too large").await;
-        }
-        let n = socket.read(&mut chunk).await?;
-        if n == 0 {
-            return Ok(());
-        }
-        buf.extend_from_slice(&chunk[..n]);
+    let end = match read_head(&mut socket, &mut buf).await? {
+        Head::Ends(i) => i,
+        Head::Closed => return Ok(()),
+        Head::TooLarge => return answer(&mut socket, 431, "Request head too large").await,
     };
     let head = String::from_utf8_lossy(&buf[..end]).to_string();
     let mut lines = head.split("\r\n");
@@ -652,13 +719,30 @@ async fn serve(mut socket: TcpStream, s: &Shared) -> std::io::Result<()> {
     if length > MAX_BODY {
         return answer(&mut socket, 413, "Request too large").await;
     }
+    let Some(room) = reserve(length).await else {
+        return answer(
+            &mut socket,
+            503,
+            "This computer is relaying too much at once",
+        )
+        .await;
+    };
     let mut body = buf[end + 4..].to_vec();
-    while body.len() < length {
-        let n = socket.read(&mut chunk).await?;
-        if n == 0 {
-            return Ok(());
+    drop(buf);
+    let read = tokio::time::timeout(BODY_TIME, async {
+        while body.len() < length {
+            if read_some(&mut socket, &mut body).await? == 0 {
+                return Ok(false);
+            }
         }
-        body.extend_from_slice(&chunk[..n]);
+        Ok::<_, std::io::Error>(true)
+    })
+    .await;
+    match read {
+        Ok(Ok(true)) => {}
+        Ok(Ok(false)) => return Ok(()),
+        Ok(Err(e)) => return Err(e),
+        Err(_) => return answer(&mut socket, 408, "The request body took too long").await,
     }
     body.truncate(length);
     let (key, bot) = s.key.lock().unwrap_or_else(|p| p.into_inner()).clone();
@@ -675,7 +759,10 @@ async fn serve(mut socket: TcpStream, s: &Shared) -> std::io::Result<()> {
     if let Some(bot) = &bot {
         request = request.header(BOT_HEADER, bot.as_str());
     }
-    let mut response = match request.send().await {
+    let sent = request.send().await;
+    // The body is sent: the room it held is free while the answer streams.
+    drop(room);
+    let mut response = match sent {
         Ok(r) => r,
         Err(_) => return answer(&mut socket, 502, "The Tico AI Gateway did not answer").await,
     };
@@ -715,9 +802,9 @@ async fn serve(mut socket: TcpStream, s: &Shared) -> std::io::Result<()> {
         }
     }
     head.push_str("Connection: close\r\n\r\n");
-    socket.write_all(head.as_bytes()).await?;
+    write(&mut socket, head.as_bytes()).await?;
     while let Ok(Some(bytes)) = response.chunk().await {
-        socket.write_all(&bytes).await?;
+        write(&mut socket, &bytes).await?;
         socket.flush().await?;
     }
     socket.shutdown().await
@@ -741,6 +828,59 @@ mod tests {
 
     use super::*;
     use std::sync::Mutex;
+
+    /// A caller and the relay's end of its connection.
+    async fn connected() -> (TcpStream, TcpStream) {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let caller = TcpStream::connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        let (socket, _) = listener.accept().await.unwrap();
+        (caller, socket)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_head_split_across_reads_is_found_and_a_stalled_one_times_out() {
+        let (mut caller, mut socket) = connected().await;
+        let writer = tokio::spawn(async move {
+            caller
+                .write_all(b"POST /gateway/chat/completions HTTP/1.1\r\nA: b\r\n\r")
+                .await
+                .unwrap();
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            caller.write_all(b"\nbody").await.unwrap();
+            caller
+        });
+        let mut buf = vec![];
+        let Head::Ends(end) = read_head(&mut socket, &mut buf).await.unwrap() else {
+            panic!("no head");
+        };
+        assert_eq!(&buf[end..end + 4], b"\r\n\r\n");
+        let _caller = writer.await.unwrap();
+        // A caller that sends part of a head and then nothing is dropped once IDLE passes, not held open.
+        let (mut caller, mut socket) = connected().await;
+        caller
+            .write_all(b"POST /gateway/chat/completions HTTP/1.1\r\n")
+            .await
+            .unwrap();
+        let mut buf = vec![];
+        let err = read_head(&mut socket, &mut buf).await.err().unwrap();
+        assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
+        // So is one that stops reading the answer.
+        let big = vec![b'x'; 1 << 20];
+        let err = loop {
+            if let Err(e) = write(&mut socket, &big).await {
+                break e;
+            }
+        };
+        assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_body_past_the_shared_budget_is_refused() {
+        assert!(reserve(1024).await.is_some());
+        assert!(reserve(257 * 1024 * 1024).await.is_none());
+    }
 
     #[tokio::test]
     async fn primary_and_fallback_share_one_deadline_inside_the_rotation_grace() {
