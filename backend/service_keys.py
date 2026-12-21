@@ -16,6 +16,8 @@ The route is an upsert of the work as the other system sees it now. The pair (se
 system's own `key` for the work) names one task, so a call never depends on an earlier one: the
 first call for a pair files the task, a later call changes what differs, `close` closes it, a call
 without `close` reopens a closed one, and a close for work that never had a task files nothing.
+A `create_only` call is for a caller that only reports the work once, however often it retries: it
+files the task or leaves the one there is as people have it.
 Tasks are filed by Tico itself, as routines file theirs, with every rule a create
 has, and their description ends with a line naming the key's label, which is what a person sees.
 """
@@ -178,6 +180,8 @@ def upsert(c, auth, who, body):
     key_id, footer = H.actor_id(who.actor), "\n\n_Filed by " + who.token_label + " (service key)._"
     if body.due and (not H.parse_ts(body.due) or H.parse_ts(body.due).tzinfo is None):
         raise Problem("date", "due must be an ISO-8601 date/time with a timezone", 422)
+    if body.create_only and body.close:
+        raise Problem("validation", "create_only files a task and close ends one: send one of them", 422)
     pair = c.execute(
         "SELECT task_id FROM service_key_tasks WHERE key_id=? AND external_key=?", (key_id, body.key)
     ).fetchone()
@@ -209,7 +213,8 @@ def upsert(c, auth, who, body):
         for url in dict.fromkeys(body.links):
             H.task_link(c, H.TICO_ACTOR, row["id"], url)
         created = changed = True
-    elif row and not (body.close and row["status"] == "closed"):  # closed, and to stay closed: as it is
+    # `create_only` leaves the task as it is, and so does a close of a closed one.
+    elif row and not body.create_only and not (body.close and row["status"] == "closed"):
         changed = _apply(c, body, row, footer, who.token_label)
     H.event(
         c,

@@ -1,5 +1,8 @@
 """Service keys: another system files, updates, closes and reopens its tasks with one, and reaches nothing else."""
 
+import threading
+from concurrent.futures import ThreadPoolExecutor
+
 from backend.store import H
 from backend.tests.helpers.api import get, headers, post  # noqa: F401  (the api fixture)
 
@@ -50,6 +53,50 @@ def test_one_task_per_piece_of_work_whatever_order_the_calls_come_in(api):
     assert used == 8  # every call that was answered, including the ones that changed nothing
 
 
+def test_create_only_files_once_and_never_touches_what_people_did_since(api):
+    secret = post(api, "service-keys", {"label": "Billing backend"})["key"]
+    work = {"owner": "human:ben", "title": "Review the weekly report for Acme", "body": "The report is ready."}
+    inbound(api, secret, 422, key="report-50", create_only=True, close=True)
+    inbound(api, secret, 422, key="report-50", create_only=True)  # nothing to file it from
+
+    line = threading.Barrier(2)
+
+    def send(_):
+        line.wait(10)
+        return inbound(api, secret, key="report-50", create_only=True, **work)
+
+    with ThreadPoolExecutor(2) as pool:
+        lost, won = sorted(pool.map(send, range(2)), key=lambda answer: answer["created"])
+    task_id = won["task"]["id"]
+    untouched = {"task": {"id": task_id}, "created": False, "changed": False}
+    assert won == {"task": {"id": task_id}, "created": True, "changed": True} and lost == untouched
+
+    def saved():
+        with api.app.state.store.read() as c:
+            history = c.execute("SELECT COUNT(*) FROM history_events WHERE subject_id=?", (task_id,)).fetchone()[0]
+            return dict(H.task(c, task_id)), H.task_words(c, task_id), H.task_links(c, task_id), history
+
+    other = {
+        **work,
+        "title": "Another title",
+        "body": "Other words.",
+        "labels": ["late"],
+        "due": "2027-01-01T00:00:00Z",
+    }
+    other["links"] = ["https://app.acme.example/reports/50"]
+    for change, *to in ((H.task_reassign, "human:cara"), (H.task_close,)):  # given to someone else, then closed too
+        with api.app.state.store.transaction() as c:
+            change(c, H.TICO_ACTOR, task_id, *to, "Handled.")
+        before = saved()
+        assert inbound(api, secret, key="report-50", create_only=True, **other) == untouched
+        assert saved() == before
+    assert (before[0]["owner_id"], before[0]["status"]) == ("human:cara", "closed")
+    # Without it a call still makes the task match, as ever.
+    assert inbound(api, secret, key="report-50", **work)["changed"]
+    after = saved()[0]
+    assert (after["owner_id"], after["status"]) == ("human:ben", "open")
+
+
 def test_a_service_key_reaches_nothing_else_and_a_revoked_one_nothing_at_all(api):
     post(api, "service-keys", {"label": "Mine"}, token="cara-test", expected=403)  # a member
     made = post(api, "service-keys", {"label": "Billing backend"}, token="ben-test")  # an admin
@@ -81,7 +128,8 @@ def test_private_work_is_neither_returned_nor_changed_by_its_service_key(api):
             c.execute("ALTER TABLE tasks ADD COLUMN private INTEGER NOT NULL DEFAULT 0")
         c.execute("UPDATE tasks SET private=1 WHERE id=?", (task["id"],))
         before = dict(c.execute("SELECT * FROM tasks WHERE id=?", (task["id"],)).fetchone())
-    for body in ({}, {"body": "Overwrite", "owner": "human:cara"}, {"close": True}, {"due": "2027-01-01T00:00:00Z"}):
+    changes = ({"body": "Overwrite", "owner": "human:cara"}, {"close": True}, {"due": "2027-01-01T00:00:00Z"})
+    for body in ({}, *changes, {"create_only": True}):
         refused = inbound(api, secret, 403, key="report", **body)
         assert "Please review" not in str(refused)
     with api.app.state.store.read() as c:
