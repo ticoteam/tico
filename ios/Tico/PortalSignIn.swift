@@ -223,9 +223,10 @@ final class PortalSignIn: NSObject, ASWebAuthenticationPresentationContextProvid
 
     /// Waits for ASWebAuthenticationSession's Safari modal to finish dismissing before presenting a SwiftUI sheet,
     /// so UIKit never drops `.signInError` or `.cloudPicks` while a presentation is still winding down.
-    /// Only the newest waits, and it never covers a sheet the person opened meanwhile.
+    /// Only the newest waits, and it never covers a sheet opened or closed while it waited.
     private func presentSheetAfterAuth(_ next: AppSheet) {
         pendingSheet?.task.cancel()
+        let shown = AppModel.shared.sheet
         let task = Task { @MainActor [weak self] in
             guard let self else { return }
             await self.waitForDismissalIfNeeded()
@@ -234,7 +235,7 @@ final class PortalSignIn: NSObject, ASWebAuthenticationPresentationContextProvid
             guard !Task.isCancelled else { return }
             self.pendingSheet = nil
             let app = AppModel.shared
-            guard app.sheet == nil else { return }
+            guard app.sheet == shown else { return }
             if case let .signInError(companyId, _, _) = next, app.store.company(companyId) == nil { return }
             app.sheet = next
         }

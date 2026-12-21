@@ -90,7 +90,7 @@ final class NavigationTests: XCTestCase {
         }
     }
 
-    func testRefusesAnHttpsLinkWithNoHostAsABrowserDoes() {
+    func testRefusesAnHttpLinkFoundationReadsWithNoHost() {
         for raw in ["https:example.com", "https:/x", "https://", "https:", "http:x", "HTTPS:evil.example/a"] {
             XCTAssertNil(WebURL(raw), raw)
             XCTAssertEqual(decideNavigation(raw, ctx), .block, raw)

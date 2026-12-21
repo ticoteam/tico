@@ -4,6 +4,7 @@ name: iOS
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - 'ios/**'
       - '.github/workflows/ios.yml'
@@ -26,13 +27,8 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Select newest installed Xcode
-        run: |
-          newest="$(find /Applications -maxdepth 1 -name 'Xcode*.app' 2>/dev/null | sort -V | tail -n 1 || true)"
-          if [ -n "$newest" ]; then
-            sudo xcode-select -s "$newest/Contents/Developer"
-          fi
-          xcodebuild -version
+      # The image's default Xcode, whose iOS Simulator platform is installed.
+      - run: xcodebuild -version
 
       - name: TicoCore tests
         run: swift test --package-path ios/TicoCore
