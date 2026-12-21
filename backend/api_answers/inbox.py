@@ -50,6 +50,8 @@ class InboxRewriteChoice(TypedDict):
     name: str
     pools: NotRequired[list[str]]
     """On `rewrite_models`: compatible pool ids (`rewrite_pools[*].id`) that can route this model."""
+    runtime: NotRequired[str]
+    """On `rewrite_models` for personal subscription pools: subscription runtime (`claude`, `codex`, `antigravity`)."""
 
 
 @answer

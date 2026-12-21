@@ -1,4 +1,4 @@
-"""Behavioral tests for personal Claude plan eligibility and turn handoff (backend/inbox_plans.py)."""
+"""Behavioral tests for personal subscription pool eligibility and turn handoff (backend/inbox_plans.py)."""
 
 import json
 from datetime import datetime, timedelta, timezone
@@ -14,29 +14,57 @@ from backend.tests.helpers.model_subscriptions import OTHER, TOKEN, add, codex_f
 
 ANA, BEN = "human:ana", "human:ben"
 MODEL = "claude-haiku-5-5"
+CODEX_MODEL = "gpt-6-luna"
+AGY_MODEL = "gemini-4-neon"
 SYNTHETIC_API_KEY = "sk-ant-api03-synthetic-test-key-000000000000"
+SYNTHETIC_OPENAI_KEY = "sk-proj-synthetic-openai-key-000000000000"
+AGY_VALUE = json.dumps(
+    {"token": {"access_token": "ya29.synthetic-access-token-0123456789", "expiry": "2099-01-01T00:00:00Z"}}
+)
 FULL_CAPS = ["attempt_credentials_v1", "claude_login_v1", "model_subscriptions_v1", inbox_plans.CAPABILITY]
+V2_CAPS = [*FULL_CAPS, inbox_plans.V2_CAPABILITY, "antigravity_acp_v1", "model_exit_codex_v1"]
 TOKEN_ONLY_CAPS = ["attempt_credentials_v1", "model_subscriptions_v1", inbox_plans.CAPABILITY]
 
 
-def _enroll_personal(api, operator="ana", label="Mac", platform="linux", caps=FULL_CAPS, installed=True):
+def _enroll_personal(
+    api,
+    operator="ana",
+    label="Mac",
+    platform="linux",
+    caps=FULL_CAPS,
+    installed=True,
+    *,
+    runtimes=None,
+    harnesses=None,
+):
     code = post(api, "enrollments", {"operator": operator})["code"]
     m = post(api, "runners/enroll", {"code": code, "label": label, "platform": platform})
+    readiness = {
+        "schema_version": 1,
+        "runtimes": runtimes
+        if runtimes is not None
+        else {"claude": {"installed": installed, "authenticated": "missing"}},
+    }
+    if harnesses is not None:
+        readiness["harnesses"] = harnesses
     post(
         api,
         "runners/heartbeat",
-        {
-            "version": "test",
-            "platform": platform,
-            "capabilities": list(caps),
-            "readiness": {
-                "schema_version": 1,
-                "runtimes": {"claude": {"installed": installed, "authenticated": "missing"}},
-            },
-        },
+        {"version": "test", "platform": platform, "capabilities": list(caps), "readiness": readiness},
         token=m["token"],
     )
     return m
+
+
+def _connect_antigravity(api, runner_info, *, token="ana-test"):
+    login = post(api, "model-subscriptions/connect", {"kind": "antigravity_login"}, token=token)
+    done = post(api, f"runner-logins/{login['id']}/subscription", {"value": AGY_VALUE}, runner_info["token"])
+    assert done["state"] == "done"
+    with api.app.state.store.read() as c:
+        row = c.execute(
+            "SELECT id FROM model_subscriptions WHERE kind='antigravity_login' ORDER BY rowid DESC LIMIT 1"
+        ).fetchone()
+    return str(row["id"])
 
 
 def _hold_plan(c, sid, until_iso, *, error="rate limit"):
@@ -59,39 +87,71 @@ def _set_usage(c, sid, used, reset, *, window="reading"):
     c.execute("INSERT OR REPLACE INTO registry_metadata(key,value) VALUES(?,?)", (key, encode(payload)))
 
 
-def test_model_choices_stable_direct_claude_haiku_first_titled():
+def test_model_choices_stable_direct_all_subscription_runtimes_haiku_first():
     assert inbox_plans.PLAN_POOL == "claude-plan"
+    assert inbox_plans.CAPABILITY == "inbox_rewrites_v1"
+    assert inbox_plans.V2_CAPABILITY == "inbox_rewrites_v2"
     choices = inbox_plans.model_choices()
     assert choices
-    assert choices[0] == {"id": "claude-haiku-5-5", "name": "Claude Haiku 5.5"}
+    assert choices[0] == {"id": "claude-haiku-5-5", "name": "Claude Haiku 5.5", "runtime": "claude"}
     ids = [c["id"] for c in choices]
-    assert all(c["name"].startswith("Claude ") and c["name"] != c["name"].lower() for c in choices)
+    runtimes = {c["runtime"] for c in choices}
+    assert runtimes == {"claude", "codex", "antigravity"}
     assert "claude-haiku-4-5" not in ids
+    assert "gpt-6-astra" not in ids
     assert "tico-low-1.0" not in ids
-    assert "gpt-6.2-sol" not in ids
+    assert CODEX_MODEL in ids and AGY_MODEL in ids
 
-    for mid in ids:
-        row = providers.MODEL_BY_ID[mid]
-        assert row["runtime"] == "claude"
-        assert row["provider"] == "anthropic"
+    for item in choices:
+        row = providers.MODEL_BY_ID[item["id"]]
+        assert row["runtime"] == item["runtime"]
+        assert row["provider"] == providers.runtime_provider(item["runtime"])
         assert not row.get("deprecated") and not row.get("held") and not row.get("meeting")
+        if item["runtime"] == "claude":
+            assert item["name"].startswith("Claude ")
+        elif item["runtime"] == "codex":
+            assert item["name"].startswith("GPT ")
+        else:
+            assert item["name"].startswith("Gemini ")
+
+    codex_only = inbox_plans.model_choices(runtimes=("codex",))
+    assert codex_only and all(c["runtime"] == "codex" for c in codex_only)
+    agy_only = inbox_plans.model_choices(runtimes=("antigravity",))
+    assert agy_only and all(c["runtime"] == "antigravity" for c in agy_only)
 
 
-def test_has_plan_personal_claude_only_and_identity_boundaries(api):
+def test_has_plan_personal_subscription_runtimes_pool_name_and_identity_boundaries(api):
     setup(api)
     company(api)
     store = api.app.state.store
     ana = Identity(ANA, "owner", email="ana@acme.example")
     ben = Identity(BEN, "human", email="ben@acme.example")
 
-    # Non-plan / other-provider / company / teammate providers never count.
+    # Non-plan API keys, company plans, and teammate plans never count.
     add(api, "anthropic_key", SYNTHETIC_API_KEY, name="Ben Key", token="ben-test")
-    add(api, "codex_login", codex_file(email="ben@acme.example"), name="Ben Codex", token="ben-test")
+    add(api, "openai_key", SYNTHETIC_OPENAI_KEY, name="Ben OpenAI Key", token="ben-test")
     company_sub = add(api, "claude_token", OTHER, name="Company Plan", token="ana-test")["id"]
     with store.transaction() as c:
         c.execute("UPDATE model_subscriptions SET owner_id='' WHERE id=?", (company_sub,))
         assert not inbox_plans.has_plan(c, ben)
         assert not inbox_plans.has_plan(c, ana)
+        assert inbox_plans.connected_runtimes(c, ben) == frozenset()
+
+    # Personal codex_login counts for codex only (not claude or antigravity).
+    codex_sub = add(api, "codex_login", codex_file(email="ben@acme.example"), name="Ben Codex", token="ben-test")["id"]
+    with store.transaction() as c:
+        assert inbox_plans.has_plan(c, ben)
+        assert inbox_plans.has_plan(c, ben, runtime="codex")
+        assert not inbox_plans.has_plan(c, ben, runtime="claude")
+        assert not inbox_plans.has_plan(c, ben, runtime="antigravity")
+        assert inbox_plans.connected_runtimes(c, ben) == frozenset({"codex"})
+        assert inbox_plans.pool_name(c, ana) == "Ana's pool"
+        assert inbox_plans.pool_name(c, ben) == "Ben's pool"
+        # Email stored as name never leaks into the pool display name.
+        c.execute("UPDATE humans SET name='ben@acme.example' WHERE id='ben'")
+        assert inbox_plans.pool_name(c, ben) == "A teammate's pool"
+        c.execute("UPDATE humans SET name='Ben' WHERE id='ben'")
+        c.execute("DELETE FROM model_subscriptions WHERE id=?", (codex_sub,))
 
     # Teammate's personal plan does not count for Ben, even if Ben is an admin.
     ana_plan = add(api, "claude_token", TOKEN, name="Ana Plan", token="ana-test")["id"]
@@ -174,8 +234,8 @@ def test_claude_token_and_claude_login_eligibility_and_lease_handoff(api):
         assert parsed["claudeAiOauth"]["accessToken"] == access(7)
         assert "refreshToken" not in parsed["claudeAiOauth"]
         assert refresh(7) not in leased["value"]
-        # Gateway / non-Claude / deprecated models are always refused (no substitution).
-        for bad_model in ("tico-low-1.0", "gpt-6.2-sol", "claude-haiku-4-5", "", "bogus"):
+        # Gateway / non-Claude / deprecated / unconnected-runtime models are always refused (no substitution).
+        for bad_model in ("tico-low-1.0", CODEX_MODEL, AGY_MODEL, "claude-haiku-4-5", "", "bogus"):
             assert inbox_plans.eligible_runner_ids(c, ANA, bad_model) == []
             assert inbox_plans.turn_subscription(c, vault, ANA, bad_model, m_full["runner_id"]) is None
 
@@ -528,3 +588,245 @@ def test_rollout_older_runners_without_rewrite_or_subscription_cap_do_not_preemp
         assert inbox_plans.eligible_runner_ids(c, ANA, MODEL) == []
         assert inbox_plans.turn_subscription(c, vault, ANA, MODEL, old["runner_id"]) is None
         assert inbox_plans.turn_subscription(c, vault, ANA, MODEL, upgraded["runner_id"]) is None
+
+
+def test_codex_and_antigravity_eligibility_v2_cap_lease_catalog_and_plan_exits(api, monkeypatch):
+    setup(api)
+    company(api, enabled=("anthropic", "openai", "google"))
+    store, vault = api.app.state.store, api.app.state.vault
+    all_runtimes = {
+        "claude": {"installed": True, "authenticated": "missing"},
+        "codex": {"installed": True, "authenticated": "missing"},
+        "antigravity": {"installed": True, "authenticated": "missing"},
+    }
+    good_harnesses = {
+        "codex": {"installed": True, "version": "0.170.0"},
+        "antigravity": {"installed": True, "version": "1.6.1"},
+    }
+    # v1-only runner (has inbox_rewrites_v1 + antigravity_acp_v1, lacks inbox_rewrites_v2).
+    m_v1 = _enroll_personal(
+        api,
+        label="V1 Personal",
+        caps=[*FULL_CAPS, "antigravity_acp_v1", "model_exit_codex_v1"],
+        runtimes=all_runtimes,
+        harnesses=good_harnesses,
+    )
+    # Old Antigravity runners: headless-only cap or agy < 1.5.30.
+    m_agy_old_cap = _enroll_personal(
+        api,
+        label="Agy Old Cap",
+        caps=[*FULL_CAPS, inbox_plans.V2_CAPABILITY, "antigravity_plan_v1"],
+        runtimes={"antigravity": {"installed": True, "authenticated": "missing"}},
+        harnesses={"antigravity": {"installed": True, "version": "1.6.1"}},
+    )
+    m_agy_old_cli = _enroll_personal(
+        api,
+        label="Agy Old CLI",
+        caps=V2_CAPS,
+        runtimes={"antigravity": {"installed": True, "authenticated": "missing"}},
+        harnesses={"antigravity": {"installed": True, "version": "1.5.29"}},
+    )
+    # Upgraded v2 cloud runner (less preferred than personal for Claude, but the ONLY eligible box for Codex/Agy).
+    m_v2 = _enroll_personal(api, label="V2 Cloud", caps=V2_CAPS, runtimes=all_runtimes, harnesses=good_harnesses)
+    with store.transaction() as c:
+        c.execute("UPDATE runners SET accepts_member_bots=0 WHERE id=?", (m_v2["runner_id"],))
+        c.execute("INSERT INTO cloud_machines(bot,runner_id,state) VALUES('ops',?,'running')", (m_v2["runner_id"],))
+
+    codex_id = add(api, "codex_login", codex_file(account="acct-7", refresh="r-7"), name="Ana Codex")["id"]
+    agy_id = _connect_antigravity(api, m_v2, token="ana-test")
+    claude_id = add(api, "claude_token", TOKEN, name="Ana Claude")["id"]
+
+    with store.read() as c:
+        # Claude still prefers personal v1 runner; Codex and Antigravity strictly skip v1 and incompatible boxes.
+        assert inbox_plans.eligible_runner_ids(c, ANA, MODEL) == [m_v1["runner_id"]]
+        assert inbox_plans.eligible_runner_ids(c, ANA, CODEX_MODEL) == [m_v2["runner_id"]]
+        assert inbox_plans.eligible_runner_ids(c, ANA, AGY_MODEL) == [m_v2["runner_id"]]
+        for bad_box in (m_v1, m_agy_old_cap, m_agy_old_cli):
+            assert inbox_plans.turn_subscription(c, vault, ANA, AGY_MODEL, bad_box["runner_id"]) is None
+        assert inbox_plans.turn_subscription(c, vault, ANA, CODEX_MODEL, m_v1["runner_id"]) is None
+
+        # Codex lease matches stock `_lease_value(..., 'claim')`: chatgptAuthTokens, no refresh_token.
+        codex_leased = inbox_plans.turn_subscription(c, vault, ANA, CODEX_MODEL, m_v2["runner_id"])
+        assert codex_leased is not None
+        assert codex_leased["id"] == codex_id
+        assert codex_leased["runtime"] == "codex"
+        assert codex_leased["kind"] == "codex_login"
+        assert codex_leased["billing"] == "subscription"
+        assert codex_leased["file"] == "auth.json"
+        parsed_codex = json.loads(codex_leased["value"])
+        assert parsed_codex["auth_mode"] == "chatgptAuthTokens"
+        assert parsed_codex["tokens"] == {"access_token": "a-r-7", "account_id": "acct-7"}
+        assert "r-7" not in parsed_codex["tokens"].get("refresh_token", "")
+        assert "refresh_token" not in parsed_codex["tokens"]
+
+        # Antigravity lease matches stock `_lease_value(..., 'claim')` for ACP.
+        agy_leased = inbox_plans.turn_subscription(c, vault, ANA, AGY_MODEL, m_v2["runner_id"])
+        assert agy_leased is not None
+        assert agy_leased["id"] == agy_id
+        assert agy_leased["runtime"] == "antigravity"
+        assert agy_leased["kind"] == "antigravity_login"
+        assert agy_leased["billing"] == "subscription"
+        assert agy_leased["file"] == "antigravity-cli/antigravity-oauth-token"
+        assert json.loads(agy_leased["value"]) == json.loads(AGY_VALUE)
+
+        # Cross-runtime binding rejection.
+        assert inbox_plans.plan_exit_binding(c, ANA, claude_id, m_v1["runner_id"], runtime="codex") is None
+        assert inbox_plans.plan_exit_binding(c, ANA, codex_id, m_v2["runner_id"], runtime="antigravity") is None
+
+    # Canonical listed active bot catalog: valid harness-reported Codex models are offered, while IDs the Rust runner
+    # rejects (bad prefix or syntax) are filtered out of both choices and runtime acceptance.
+    with store.transaction() as c:
+        c.execute(
+            "INSERT OR REPLACE INTO registry_metadata(key,value) VALUES(?,?)",
+            (
+                SR.plan_key(codex_id),
+                encode(
+                    {
+                        "codex_models": [
+                            {"slug": CODEX_MODEL, "display_name": "gpt 6 luna", "efforts": ["low", "high"]},
+                            {"slug": "gpt-9-custom", "display_name": "gpt 9 custom", "efforts": ["low", "high"]},
+                            {"slug": "custom-bad-prefix", "display_name": "bad prefix", "efforts": ["low"]},
+                            {"slug": "gpt-9/bad", "display_name": "bad chars", "efforts": ["low"]},
+                        ]
+                    }
+                ),
+            ),
+        )
+    with store.read() as c:
+        offered_codex = inbox_plans.model_choices(c, runtimes=("codex",))
+        offered_ids = {m["id"] for m in offered_codex}
+        assert {"id": "gpt-9-custom", "name": "GPT 9 Custom", "runtime": "codex"} in offered_codex
+        assert "custom-bad-prefix" not in offered_ids and "gpt-9/bad" not in offered_ids
+        assert inbox_plans.model_runtime(c, "gpt-9-custom") == "codex"
+        assert inbox_plans.model_runtime(c, "custom-bad-prefix") is None
+        assert inbox_plans.model_runtime(c, "gpt-9/bad") is None
+        assert inbox_plans.eligible_runner_ids(c, ANA, "gpt-9-custom") == [m_v2["runner_id"]]
+
+    # Plan-exit routing enforces Codex exit + model_exit_codex_v1 + Codex >= 0.170.0, while Antigravity is unpinned.
+    m_exit = _enroll_personal(
+        api,
+        label="Codex Exit",
+        caps=[*FULL_CAPS, inbox_plans.V2_CAPABILITY, "model_exit_codex_v1"],
+        runtimes={"codex": {"installed": True, "authenticated": "missing"}},
+        harnesses={"codex": {"installed": True, "version": "0.169.0"}},
+    )
+    monkeypatch.setattr(store.screen_sessions, "healthy", True)
+    monkeypatch.setattr(store.screen_sessions, "model_online", lambda _: True)
+    put(api, "settings/plan-exit-routing", {"enabled": True})
+    put(api, "model-subscriptions/plan-exits/ana", {"runner_id": m_exit["runner_id"]})
+    with store.read() as c:
+        # Codex 0.169.0 fails plan_exits.carries; cloud m_v2 cannot bypass the pinned exit.
+        assert inbox_plans.eligible_runner_ids(c, ANA, CODEX_MODEL) == []
+        # Antigravity is not in plan_exits.PLAN_KINDS, so m_v2 remains eligible for Antigravity.
+        assert inbox_plans.eligible_runner_ids(c, ANA, AGY_MODEL) == [m_v2["runner_id"]]
+        agy_bind = inbox_plans.plan_exit_binding(c, ANA, agy_id, m_v2["runner_id"], runtime="antigravity")
+        assert agy_bind is not None
+        assert inbox_plans.complete_binding_valid(c, ANA, m_v2["runner_id"], agy_bind, runtime="antigravity")
+
+    # Upgrade exit Codex to 0.170.0 -> now eligible and bound.
+    post(
+        api,
+        "runners/heartbeat",
+        {
+            "version": "test",
+            "platform": "linux",
+            "capabilities": [*FULL_CAPS, inbox_plans.V2_CAPABILITY, "model_exit_codex_v1"],
+            "readiness": {
+                "schema_version": 1,
+                "runtimes": {"codex": {"installed": True, "authenticated": "missing"}},
+                "harnesses": {"codex": {"installed": True, "version": "0.170.0"}},
+            },
+        },
+        token=m_exit["token"],
+    )
+    with store.read() as c:
+        assert inbox_plans.eligible_runner_ids(c, ANA, CODEX_MODEL) == [m_exit["runner_id"]]
+        leased_exit = inbox_plans.turn_subscription(c, vault, ANA, CODEX_MODEL, m_exit["runner_id"])
+        assert leased_exit is not None and leased_exit["id"] == codex_id
+        codex_bind = inbox_plans.plan_exit_binding(c, ANA, codex_id, m_exit["runner_id"], runtime="codex")
+        assert codex_bind is not None and codex_bind.enabled is True
+        assert inbox_plans.complete_binding_valid(c, ANA, m_exit["runner_id"], codex_bind, runtime="codex")
+
+
+def test_codex_min_version_native_format_and_antigravity_minimum(api):
+    setup(api)
+    company(api, enabled=("openai", "google"))
+    store, vault = api.app.state.store, api.app.state.vault
+
+    # Codex readiness uses native `codex-cli X.Y.Z` format in runtimes (and/or harnesses); unknown fails closed.
+    m_codex_new = _enroll_personal(
+        api,
+        label="Codex 0.179",
+        caps=V2_CAPS,
+        runtimes={"codex": {"installed": True, "authenticated": "missing", "version": "codex-cli 0.179.0"}},
+    )
+    m_codex_old = _enroll_personal(
+        api,
+        label="Codex 0.176",
+        caps=V2_CAPS,
+        runtimes={"codex": {"installed": True, "authenticated": "missing", "version": "codex-cli 0.176.0"}},
+    )
+    m_codex_pre = _enroll_personal(
+        api,
+        label="Codex 0.177-pre",
+        caps=V2_CAPS,
+        runtimes={"codex": {"installed": True, "authenticated": "missing", "version": "codex-cli 0.177.0-alpha.1"}},
+    )
+    m_codex_unknown = _enroll_personal(
+        api,
+        label="Codex Unknown",
+        caps=V2_CAPS,
+        runtimes={"codex": {"installed": True, "authenticated": "missing", "version": ""}},
+    )
+    # Antigravity requires >= 1.5.30 (1.5.30 pinned floor and locally exercised 1.6.1 pass; 1.5.15/1.5.29/unknown fail).
+    m_agy_161 = _enroll_personal(
+        api,
+        label="Agy 1.6.1",
+        caps=V2_CAPS,
+        runtimes={"antigravity": {"installed": True, "authenticated": "missing", "version": "1.6.1"}},
+        harnesses={"antigravity": {"installed": True, "version": "1.6.1"}},
+    )
+    _connect_antigravity(api, m_agy_161, token="ana-test")
+    m_agy_1530 = _enroll_personal(
+        api,
+        label="Agy 1.5.30",
+        caps=V2_CAPS,
+        runtimes={"antigravity": {"installed": True, "authenticated": "missing", "version": "1.5.30"}},
+        harnesses={"antigravity": {"installed": True, "version": "1.5.30"}},
+    )
+    m_agy_1515 = _enroll_personal(
+        api,
+        label="Agy 1.5.15",
+        caps=V2_CAPS,
+        runtimes={"antigravity": {"installed": True, "authenticated": "missing", "version": "1.5.15"}},
+        harnesses={"antigravity": {"installed": True, "version": "1.5.15"}},
+    )
+    m_agy_unknown = _enroll_personal(
+        api,
+        label="Agy Unknown",
+        caps=V2_CAPS,
+        runtimes={"antigravity": {"installed": True, "authenticated": "missing"}},
+        harnesses={"antigravity": {"installed": True, "version": ""}},
+    )
+
+    add(api, "codex_login", codex_file(account="acct-9", refresh="r-9"), name="Ana Codex")
+
+    with store.read() as c:
+        # gpt-6.3-astra has codex_min_version 0.177.0 -> only codex-cli 0.179.0 qualifies.
+        assert inbox_plans.eligible_runner_ids(c, ANA, "gpt-6.3-astra") == [m_codex_new["runner_id"]]
+        for denied in (m_codex_old, m_codex_pre, m_codex_unknown):
+            assert inbox_plans.turn_subscription(c, vault, ANA, "gpt-6.3-astra", denied["runner_id"]) is None
+        # gpt-6-luna has codex_min_version 0.155.0 -> 0.176, 0.177-alpha.1, 0.179 qualify; unknown still fails closed.
+        assert set(inbox_plans.eligible_runner_ids(c, ANA, CODEX_MODEL)) == {
+            m_codex_new["runner_id"],
+            m_codex_old["runner_id"],
+            m_codex_pre["runner_id"],
+        }
+        assert inbox_plans.turn_subscription(c, vault, ANA, CODEX_MODEL, m_codex_unknown["runner_id"]) is None
+        # Antigravity: 1.5.30 and 1.6.1 qualify; 1.5.15 and unknown fail closed.
+        assert set(inbox_plans.eligible_runner_ids(c, ANA, AGY_MODEL)) == {
+            m_agy_1530["runner_id"],
+            m_agy_161["runner_id"],
+        }
+        for denied in (m_agy_1515, m_agy_unknown):
+            assert inbox_plans.turn_subscription(c, vault, ANA, AGY_MODEL, denied["runner_id"]) is None

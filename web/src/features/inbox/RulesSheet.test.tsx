@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '@/api/client';
 import type { InboxRewriteChoice, InboxRewriteConfig, InboxRewriteModelChoice } from './queries';
-import { CLAUDE_PLAN_NOTE, CLAUDE_PLAN_POOL_ID, composeRules, parseRules, RulesSheet } from './RulesSheet';
+import { CLAUDE_PLAN_POOL_ID, composeRules, parseRules, PERSONAL_PLAN_NOTE, RulesSheet } from './RulesSheet';
 
 /* The Inbox Rules sheet: a box each for Prioritize, Deprioritize and Hide, read from and saved as one text with those
    headings; older rules written under no heading are shown in their own box and saved back as they are, so nothing the
@@ -286,9 +286,9 @@ describe('RulesSheet, the newest rules', () => {
 describe('RulesSheet, LLM rewrites setting', () => {
   const MODELS: InboxRewriteModelChoice[] = [{ id: 'tico-low-1.0', name: 'Haiku' }, { id: 'claude-sonnet-4-5', name: 'Sonnet' }];
   const POOLS: InboxRewriteChoice[] = [
-    { id: 'default', name: 'Default' },
-    { id: CLAUDE_PLAN_POOL_ID, name: 'Your Claude subscription' },
-    { id: 'human:u1', name: 'Your pool' },
+    { id: 'default', name: 'Tico AI Gateway' },
+    { id: CLAUDE_PLAN_POOL_ID, name: "Ada's pool" },
+    { id: 'human:u1', name: 'Your API keys' },
   ];
   const OFF: InboxRewriteConfig = { enabled: false, model: 'tico-low-1.0', pool: 'default' };
   const props = (more: Partial<Parameters<typeof RulesSheet>[0]> = {}) => ({
@@ -300,6 +300,7 @@ describe('RulesSheet, LLM rewrites setting', () => {
     fireEvent.pointerDown(opt, { pointerType: 'mouse' });
     fireEvent.click(opt);
   };
+  const planModelButton = () => screen.getByRole('button', { name: 'Model' });
   const sw = () => screen.getByRole('switch', { name: /LLM rewrites/i });
 
   const reopen = (rerender: (ui: React.ReactElement) => void, more: Partial<Parameters<typeof RulesSheet>[0]>) => {
@@ -316,7 +317,7 @@ describe('RulesSheet, LLM rewrites setting', () => {
     expect(screen.getByRole('button', { name: 'Save' }).hasAttribute('disabled')).toBe(true);
     fireEvent.click(sw());
     expect(screen.getByRole('button', { name: 'Re-sort' }).hasAttribute('disabled')).toBe(true);
-    await pick('Pool', 'Your pool');
+    await pick('Pool', 'Your API keys');
     await pick('Model', 'Sonnet');
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     const savedOn = { enabled: true, model: 'claude-sonnet-4-5', pool: 'human:u1' };
@@ -342,16 +343,18 @@ describe('RulesSheet, LLM rewrites setting', () => {
     expect(onSaved).toHaveBeenCalledTimes(1);
   });
 
-  it('presents Pool before Model, allows selecting Claude subscription independently of model, filters models to selected pool, and keeps compatible models or picks first supported', async () => {
+  it('presents Pool first, opens compact grouped Harness/Model picker for personal pool, switches payer and runtime, preserves Haiku default, and saves historical claude-plan id', async () => {
+    // Intentionally supply runtimes out of order to verify Claude / Codex / Antigravity ordering.
     const models: InboxRewriteModelChoice[] = [
-      { id: 'claude-haiku-4-5', name: 'Haiku', pools: [CLAUDE_PLAN_POOL_ID, 'default'] },
-      { id: 'claude-sonnet-4-5', name: 'Sonnet', pools: [CLAUDE_PLAN_POOL_ID, 'default'] },
+      { id: 'gemini-3-flash', name: 'Gemini 3 Flash', pools: [CLAUDE_PLAN_POOL_ID], runtime: 'antigravity' },
+      { id: 'gpt-5-4', name: 'GPT 5.4', pools: [CLAUDE_PLAN_POOL_ID], runtime: 'codex' },
+      { id: 'claude-haiku-5-5', name: 'Claude Haiku 5.5', pools: [CLAUDE_PLAN_POOL_ID, 'default'], runtime: 'claude' },
+      { id: 'claude-sonnet-5-5', name: 'Claude Sonnet 5.5', pools: [CLAUDE_PLAN_POOL_ID, 'default'], runtime: 'claude' },
       { id: 'gpt-5-mini', name: 'GPT-5 mini', pools: ['default', 'human:u1'] },
-      { id: 'any-pool-model', name: 'AnyModel' },
     ];
     saveRules.mockResolvedValueOnce({
       rules: 'Hide:\nSpam', previous_rules: '', can_revert: true, after_read: 2,
-      rewrite: { enabled: true, model: 'claude-haiku-4-5', pool: CLAUDE_PLAN_POOL_ID },
+      rewrite: { enabled: true, model: 'gpt-5-4', pool: CLAUDE_PLAN_POOL_ID },
     });
     render(
       <RulesSheet
@@ -363,120 +366,203 @@ describe('RulesSheet, LLM rewrites setting', () => {
       />,
     );
 
-    // Pool is rendered before Model in DOM order (desktop side-by-side and mobile stacked).
+    // Gateway keeps existing Pool + Model selects; personal pool note is hidden.
     const combos = screen.getAllByRole('combobox');
-    expect(combos.map((el) => el.textContent)).toEqual(['Default', 'GPT-5 mini']);
-    expect(screen.queryByText(CLAUDE_PLAN_NOTE)).toBeNull();
+    expect(combos.map((el) => el.textContent)).toEqual(['Tico AI Gateway', 'GPT-5 mini']);
+    expect(screen.queryByText(PERSONAL_PLAN_NOTE)).toBeNull();
 
-    // Selecting Claude subscription works even while an incompatible model is selected, and switches to first supported (Haiku).
-    await pick('Pool', 'Your Claude subscription');
-    expect(screen.getByRole('combobox', { name: /Pool/ }).textContent).toBe('Your Claude subscription');
-    expect(screen.getByRole('combobox', { name: /Model/ }).textContent).toBe('Haiku');
-    expect(screen.getByText(CLAUDE_PLAN_NOTE)).toBeTruthy();
+    // Selecting named personal pool picks first compatible Claude model (Haiku) and keeps picker collapsed until clicked.
+    await pick('Pool', "Ada's pool");
+    expect(screen.getByRole('combobox', { name: /Pool/ }).textContent).toBe("Ada's pool");
+    expect(planModelButton().textContent).toBe('Claude Haiku 5.5');
+    expect(screen.queryByRole('radiogroup', { name: 'Model' })).toBeNull();
+    expect(screen.getByText(PERSONAL_PLAN_NOTE)).toBeTruthy();
 
-    // Model dropdown is filtered to models compatible with Claude subscription (plus models omitting `pools`).
-    fireEvent.click(screen.getByRole('combobox', { name: /Model/ }));
-    expect(screen.queryByRole('option', { name: 'GPT-5 mini' })).toBeNull();
-    expect(await screen.findByRole('option', { name: 'AnyModel' })).toBeTruthy();
-    const sonnet = await screen.findByRole('option', { name: 'Sonnet' });
-    fireEvent.pointerDown(sonnet, { pointerType: 'mouse' });
-    fireEvent.click(sonnet);
-    expect(screen.getByRole('combobox', { name: /Model/ }).textContent).toBe('Sonnet');
+    // Clicking Model opens the compact picker with connected harnesses ordered Claude / Codex / Antigravity and no Effort control.
+    fireEvent.click(planModelButton());
+    const harnessGroup = await screen.findByRole('group', { name: 'Harness' });
+    const harnessButtons = Array.from(harnessGroup.querySelectorAll('button'));
+    expect(harnessButtons.map((b) => b.textContent)).toEqual(['Claude', 'Codex', 'Antigravity']);
+    expect(screen.queryByText('Effort')).toBeNull();
+    expect(screen.getByRole('radio', { name: 'Claude Haiku 5.5' }).getAttribute('aria-checked')).toBe('true');
+    expect(screen.queryByRole('radio', { name: 'GPT-5 mini' })).toBeNull();
 
-    // Switching back to Default keeps compatible Sonnet and hides the Claude note.
-    await pick('Pool', 'Default');
-    expect(screen.getByRole('combobox', { name: /Model/ }).textContent).toBe('Sonnet');
-    expect(screen.queryByText(CLAUDE_PLAN_NOTE)).toBeNull();
+    // Switching Harness to Antigravity then dismissing via Escape does not mutate the selected model.
+    fireEvent.click(screen.getByRole('button', { name: 'Antigravity' }));
+    expect(screen.getByRole('radio', { name: 'Gemini 3 Flash' })).toBeTruthy();
+    fireEvent.keyDown(screen.getByRole('dialog', { name: 'Choose model' }), { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('radiogroup', { name: 'Model' })).toBeNull());
+    expect(planModelButton().textContent).toBe('Claude Haiku 5.5');
 
-    // Switching to API key pool without Sonnet falls back to its first supported model (GPT-5 mini).
-    await pick('Pool', 'Your pool');
+    // Picking a Codex model selects it immediately and closes the picker with no extra Apply tap.
+    fireEvent.click(planModelButton());
+    fireEvent.click(await screen.findByRole('button', { name: 'Codex' }));
+    fireEvent.click(screen.getByRole('radio', { name: 'GPT 5.4' }));
+    await waitFor(() => expect(screen.queryByRole('radiogroup', { name: 'Model' })).toBeNull());
+    expect(planModelButton().textContent).toBe('GPT 5.4');
+
+    // Reopening the picker lands on Codex with GPT 5.4 checked.
+    fireEvent.click(planModelButton());
+    expect((await screen.findByRole('radio', { name: 'GPT 5.4' })).getAttribute('aria-checked')).toBe('true');
+    fireEvent.click(screen.getByRole('radio', { name: 'GPT 5.4' }));
+    await waitFor(() => expect(screen.queryByRole('radiogroup', { name: 'Model' })).toBeNull());
+
+    // Switching away to Gateway and API keys still uses standard selects; returning to personal pool restores Haiku default.
+    await pick('Pool', 'Tico AI Gateway');
+    expect(screen.getByRole('combobox', { name: /Model/ }).textContent).toBe('Claude Haiku 5.5');
+    expect(screen.queryByText(PERSONAL_PLAN_NOTE)).toBeNull();
+    await pick('Pool', 'Your API keys');
     expect(screen.getByRole('combobox', { name: /Model/ }).textContent).toBe('GPT-5 mini');
+    await pick('Pool', "Ada's pool");
+    expect(planModelButton().textContent).toBe('Claude Haiku 5.5');
 
-    // Switching back to Claude subscription picks Haiku (first supported) and saves cleanly.
-    await pick('Pool', 'Your Claude subscription');
-    expect(screen.getByRole('combobox', { name: /Model/ }).textContent).toBe('Haiku');
-    expect(screen.getByRole('button', { name: 'Save' }).hasAttribute('disabled')).toBe(false);
+    // Switch back to Codex GPT 5.4 and save: sends historical `claude-plan` pool id + actual catalog model id.
+    fireEvent.click(planModelButton());
+    fireEvent.click(await screen.findByRole('button', { name: 'Codex' }));
+    fireEvent.click(screen.getByRole('radio', { name: 'GPT 5.4' }));
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() =>
       expect(saveRules).toHaveBeenCalledWith(undefined, {
-        rewrite: { enabled: true, model: 'claude-haiku-4-5', pool: CLAUDE_PLAN_POOL_ID },
+        rewrite: { enabled: true, model: 'gpt-5-4', pool: CLAUDE_PLAN_POOL_ID },
         expected_rewrite: { enabled: true, model: 'gpt-5-mini', pool: 'default' },
       }),
     );
   });
 
-  it('never auto-changes unavailable pools including Claude subscription, avoids implicit paid fallback, allows text edits and turning off, and restores when available again', async () => {
-    const savedClaude: InboxRewriteConfig = { enabled: true, model: 'claude-haiku-4-5', pool: CLAUDE_PLAN_POOL_ID };
-    const withoutClaude: InboxRewriteChoice[] = [{ id: 'default', name: 'Default' }];
+  it('shows only connected harnesses, treats missing runtime metadata as Claude-only, and falls back to Personal pool when server omits name', async () => {
+    const partialModels: InboxRewriteModelChoice[] = [
+      { id: 'gemini-3-flash', name: 'Gemini 3 Flash', pools: [CLAUDE_PLAN_POOL_ID], runtime: 'antigravity' },
+      { id: 'gpt-5-4', name: 'GPT 5.4', pools: [CLAUDE_PLAN_POOL_ID], runtime: 'codex' },
+    ];
+    const { rerender } = render(
+      <RulesSheet
+        {...props({
+          rewrite: { enabled: true, model: 'gpt-5-4', pool: CLAUDE_PLAN_POOL_ID },
+          rewriteModels: partialModels,
+          rewritePools: [{ id: CLAUDE_PLAN_POOL_ID, name: '' }],
+        })}
+      />,
+    );
+    expect(screen.getByRole('combobox', { name: /Pool/ }).textContent).toBe('Personal pool');
+    fireEvent.click(planModelButton());
+    const harnessGroup = await screen.findByRole('group', { name: 'Harness' });
+    expect(Array.from(harnessGroup.querySelectorAll('button')).map((b) => b.textContent)).toEqual(['Codex', 'Antigravity']);
+    fireEvent.click(screen.getByRole('radio', { name: 'GPT 5.4' }));
+
+    // Old server without `runtime` metadata on personal models: Claude-only, no Harness segmented control.
+    reopen(rerender, {
+      readSeq: 2,
+      rewriteReadSeq: 2,
+      rewrite: { enabled: true, model: 'claude-haiku-4-5', pool: CLAUDE_PLAN_POOL_ID },
+      rewriteModels: [
+        { id: 'claude-haiku-4-5', name: 'Haiku', pools: [CLAUDE_PLAN_POOL_ID] },
+        { id: 'claude-sonnet-4-5', name: 'Sonnet', pools: [CLAUDE_PLAN_POOL_ID] },
+      ],
+      rewritePools: [{ id: CLAUDE_PLAN_POOL_ID, name: "Ada's pool" }],
+    });
+    fireEvent.click(planModelButton());
+    expect(screen.queryByRole('group', { name: 'Harness' })).toBeNull();
+    fireEvent.click(await screen.findByRole('radio', { name: 'Sonnet' }));
+    expect(planModelButton().textContent).toBe('Sonnet');
+  });
+
+  it('never auto-changes unavailable personal pool or disconnected runtime models, allows text edits and turning off, and restores when available again', async () => {
+    const savedPlan: InboxRewriteConfig = { enabled: true, model: 'claude-haiku-4-5', pool: CLAUDE_PLAN_POOL_ID };
+    const withoutPlan: InboxRewriteChoice[] = [{ id: 'default', name: 'Tico AI Gateway' }];
     const claudeModels: InboxRewriteModelChoice[] = [
-      { id: 'claude-haiku-4-5', name: 'Haiku', pools: [CLAUDE_PLAN_POOL_ID, 'default'] },
+      { id: 'claude-haiku-4-5', name: 'Haiku', pools: [CLAUDE_PLAN_POOL_ID, 'default'], runtime: 'claude' },
       { id: 'gpt-5-mini', name: 'GPT-5 mini', pools: ['default'] },
     ];
     saveRules.mockImplementation(async (rules: string | undefined, opts?: { rewrite?: InboxRewriteConfig }) => ({
-      rules: rules ?? 'Hide:\nSpam', previous_rules: '', can_revert: true, after_read: 2, rewrite: opts?.rewrite ?? savedClaude,
+      rules: rules ?? 'Hide:\nSpam', previous_rules: '', can_revert: true, after_read: 2, rewrite: opts?.rewrite ?? savedPlan,
     }));
     const { rerender } = render(
-      <RulesSheet {...props({ rewrite: savedClaude, rewriteModels: claudeModels, rewritePools: withoutClaude })} />,
+      <RulesSheet {...props({ rewrite: savedPlan, rewriteModels: claudeModels, rewritePools: withoutPlan })} />,
     );
 
-    // Unavailable Claude subscription is never auto-changed to Default; Model waits for a valid pool.
+    // Unavailable personal pool is never auto-changed to Gateway; Model waits for a valid pool.
     expect(screen.getByRole('combobox', { name: /Pool/ }).textContent).toBe('Choose a pool');
     const modelSelect = screen.getByRole('combobox', { name: /Model/ });
     expect(modelSelect.textContent).toBe('Choose a pool first');
     expect(modelSelect.hasAttribute('disabled')).toBe(true);
-    expect(screen.getByText(CLAUDE_PLAN_NOTE)).toBeTruthy();
-    expect(screen.getByRole('alert').textContent).toMatch(/Claude subscription.*available/i);
+    expect(screen.getByText(PERSONAL_PLAN_NOTE)).toBeTruthy();
+    expect(screen.getByRole('alert').textContent).toMatch(/Personal pool.*available/i);
 
-    // Independent rules text edit is allowed and omits rewrite so stored Claude preference stays intact.
+    // Independent rules text edit is allowed and omits rewrite so stored personal pool preference stays intact.
     fireEvent.change(box('Hide'), { target: { value: 'Spam\nPromo' } });
     expect(screen.getByRole('button', { name: 'Save' }).hasAttribute('disabled')).toBe(false);
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(saveRules).toHaveBeenCalledWith('Hide:\nSpam\nPromo'));
 
-    // Turning off is allowed and preserves the unavailable Claude pool/model verbatim.
-    reopen(rerender, { readSeq: 3, rewrite: savedClaude, rewriteModels: claudeModels, rewritePools: withoutClaude, rewriteReadSeq: 3 });
+    // Turning off is allowed and preserves the unavailable pool/model verbatim.
+    reopen(rerender, { readSeq: 3, rewrite: savedPlan, rewriteModels: claudeModels, rewritePools: withoutPlan, rewriteReadSeq: 3 });
     fireEvent.click(sw());
     expect(screen.getByRole('button', { name: 'Save' }).hasAttribute('disabled')).toBe(false);
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() =>
       expect(saveRules).toHaveBeenLastCalledWith(undefined, {
-        rewrite: { ...savedClaude, enabled: false },
-        expected_rewrite: savedClaude,
+        rewrite: { ...savedPlan, enabled: false },
+        expected_rewrite: savedPlan,
       }),
     );
 
-    // Re-enabling while still unavailable keeps Claude pool (no paid fallback) and blocks Save.
-    reopen(rerender, { readSeq: 4, rewrite: { ...savedClaude, enabled: false }, rewriteModels: claudeModels, rewritePools: withoutClaude, rewriteReadSeq: 4 });
+    // Re-enabling while still unavailable keeps personal pool (no paid fallback) and blocks Save.
+    reopen(rerender, { readSeq: 4, rewrite: { ...savedPlan, enabled: false }, rewriteModels: claudeModels, rewritePools: withoutPlan, rewriteReadSeq: 4 });
     fireEvent.click(sw());
-    expect(screen.getByRole('alert').textContent).toMatch(/Claude subscription.*available/i);
+    expect(screen.getByRole('alert').textContent).toMatch(/Personal pool.*available/i);
     expect(screen.getByRole('button', { name: 'Save' }).hasAttribute('disabled')).toBe(true);
 
-    // Once Claude subscription returns, reopening and re-enabling restores pool + model with no alert.
-    reopen(rerender, { readSeq: 5, rewrite: { ...savedClaude, enabled: false }, rewriteModels: claudeModels, rewritePools: POOLS, rewriteReadSeq: 5 });
+    // Once personal pool returns, reopening and re-enabling restores pool + model with no alert.
+    reopen(rerender, { readSeq: 5, rewrite: { ...savedPlan, enabled: false }, rewriteModels: claudeModels, rewritePools: POOLS, rewriteReadSeq: 5 });
     fireEvent.click(sw());
     expect(screen.queryByRole('alert')).toBeNull();
-    expect(screen.getByRole('combobox', { name: /Pool/ }).textContent).toBe('Your Claude subscription');
-    expect(screen.getByRole('combobox', { name: /Model/ }).textContent).toBe('Haiku');
+    expect(screen.getByRole('combobox', { name: /Pool/ }).textContent).toBe("Ada's pool");
+    expect(planModelButton().textContent).toBe('Haiku');
     expect(screen.getByRole('button', { name: 'Save' }).hasAttribute('disabled')).toBe(false);
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() =>
       expect(saveRules).toHaveBeenLastCalledWith(undefined, {
-        rewrite: savedClaude,
-        expected_rewrite: { ...savedClaude, enabled: false },
+        rewrite: savedPlan,
+        expected_rewrite: { ...savedPlan, enabled: false },
       }),
     );
 
-    // Disconnected saved model on a valid pool also never silently substitutes and blocks re-enabling.
+    // Partial runtime disconnect: saved Codex model on active personal pool is never silently replaced, allows turning off, and blocks re-enable until user picks a connected model.
+    const savedCodex: InboxRewriteConfig = { enabled: true, model: 'gpt-5-4', pool: CLAUDE_PLAN_POOL_ID };
     reopen(rerender, {
       readSeq: 6,
-      rewrite: { enabled: false, model: 'removed-model', pool: 'default' },
+      rewrite: savedCodex,
       rewriteModels: claudeModels,
       rewritePools: POOLS,
       rewriteReadSeq: 6,
     });
+    expect(screen.getByRole('combobox', { name: /Pool/ }).textContent).toBe("Ada's pool");
+    expect(planModelButton().textContent).toBe('Choose a model');
+    expect(screen.getByRole('alert').textContent).toMatch(/gpt-5-4/i);
     fireEvent.click(sw());
-    expect(screen.getByRole('alert').textContent).toMatch(/removed-model/i);
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() =>
+      expect(saveRules).toHaveBeenLastCalledWith(undefined, {
+        rewrite: { ...savedCodex, enabled: false },
+        expected_rewrite: savedCodex,
+      }),
+    );
+
+    // Re-enabling preserves disconnected Codex model and blocks Save until user picks a connected Claude model.
+    reopen(rerender, {
+      readSeq: 7,
+      rewrite: { ...savedCodex, enabled: false },
+      rewriteModels: claudeModels,
+      rewritePools: POOLS,
+      rewriteReadSeq: 7,
+    });
+    fireEvent.click(sw());
+    expect(screen.getByRole('alert').textContent).toMatch(/gpt-5-4/i);
     expect(screen.getByRole('button', { name: 'Save' }).hasAttribute('disabled')).toBe(true);
+    fireEvent.click(planModelButton());
+    fireEvent.click(await screen.findByRole('radio', { name: 'Haiku' }));
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Save' }).hasAttribute('disabled')).toBe(false);
   });
 
   it('shows no hardcoded fake choices when backend provides none, handles pools with no compatible models, and retries load errors', () => {
@@ -520,13 +606,13 @@ describe('RulesSheet, LLM rewrites setting', () => {
       readSeq: 2,
       rewrite: { enabled: false, model: '', pool: '' },
       rewriteModels: [{ id: 'other-only', name: 'Other', pools: ['other'] }],
-      rewritePools: [{ id: CLAUDE_PLAN_POOL_ID, name: 'Your Claude subscription' }],
+      rewritePools: [{ id: CLAUDE_PLAN_POOL_ID, name: "Ada's pool" }],
       rewriteReadSeq: 2,
     });
     fireEvent.click(sw());
-    expect(screen.getByRole('combobox', { name: /Pool/ }).textContent).toBe('Your Claude subscription');
-    expect(screen.getByRole('combobox', { name: /Model/ }).textContent).toBe('No compatible models');
-    expect(screen.getByRole('combobox', { name: /Model/ }).hasAttribute('disabled')).toBe(true);
+    expect(screen.getByRole('combobox', { name: /Pool/ }).textContent).toBe("Ada's pool");
+    expect(planModelButton().textContent).toBe('No compatible models');
+    expect(planModelButton().hasAttribute('disabled')).toBe(true);
     expect(screen.getByRole('alert').textContent).toMatch(/No compatible models/i);
     expect(screen.getByRole('button', { name: 'Save' }).hasAttribute('disabled')).toBe(true);
   });
@@ -579,7 +665,7 @@ describe('RulesSheet, LLM rewrites setting', () => {
     const { rerender } = render(<RulesSheet {...props({ open: true, onOpenChange, rewrite: startOn, rewriteReadSeq: 1 })} />);
 
     // User begins editing from startOn; meanwhile another tab disables rewrites and a background read lands.
-    await pick('Pool', 'Your Claude subscription');
+    await pick('Pool', "Ada's pool");
     rerender(<RulesSheet {...props({ open: true, onOpenChange, rewrite: disabledElsewhere, rewriteReadSeq: 2 })} />);
 
     // Save sends expected_rewrite bound to filledRewrite (startOn), never the newer server update (disabledElsewhere).
@@ -605,7 +691,7 @@ describe('RulesSheet, LLM rewrites setting', () => {
     const nextOn: InboxRewriteConfig = { enabled: true, model: 'tico-low-1.0', pool: CLAUDE_PLAN_POOL_ID };
     saveRules.mockResolvedValueOnce({ rules: 'Hide:\nSpam', previous_rules: '', can_revert: true, after_read: 3, rewrite: nextOn });
     fireEvent.click(sw());
-    await pick('Pool', 'Your Claude subscription');
+    await pick('Pool', "Ada's pool");
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() =>
       expect(saveRules).toHaveBeenLastCalledWith(undefined, {
@@ -614,5 +700,41 @@ describe('RulesSheet, LLM rewrites setting', () => {
       }),
     );
     await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+  });
+
+  it('closes PlanModelField popup state when disabled on mobile so it does not reopen once re-enabled', async () => {
+    const planModels: InboxRewriteModelChoice[] = [
+      { id: 'claude-haiku-5-5', name: 'Claude Haiku 5.5', pools: [CLAUDE_PLAN_POOL_ID], runtime: 'claude' },
+      { id: 'gpt-6-luna', name: 'GPT 6 Luna', pools: [CLAUDE_PLAN_POOL_ID], runtime: 'codex' },
+    ];
+    const savedPlan: InboxRewriteConfig = { enabled: true, model: 'claude-haiku-5-5', pool: CLAUDE_PLAN_POOL_ID };
+    document.documentElement.dataset.layout = 'cards';
+    try {
+      const { rerender } = render(
+        <RulesSheet {...props({ rewrite: savedPlan, rewriteModels: planModels, rewritePools: POOLS })} />,
+      );
+      fireEvent.click(planModelButton());
+      expect(await screen.findByRole('radiogroup', { name: 'Model' })).toBeTruthy();
+
+      // Models temporarily drop out, disabling the field while the sheet stays open -> popup closes.
+      rerender(
+        <RulesSheet
+          {...props({ rewrite: savedPlan, rewriteModels: [], rewritePools: POOLS, rewriteReadSeq: 2 })}
+        />,
+      );
+      expect(planModelButton().hasAttribute('disabled')).toBe(true);
+      expect(screen.queryByRole('radiogroup', { name: 'Model' })).toBeNull();
+
+      // Models return -> popup stays closed rather than reopening spontaneously.
+      rerender(
+        <RulesSheet
+          {...props({ rewrite: savedPlan, rewriteModels: planModels, rewritePools: POOLS, rewriteReadSeq: 3 })}
+        />,
+      );
+      expect(planModelButton().hasAttribute('disabled')).toBe(false);
+      expect(screen.queryByRole('radiogroup', { name: 'Model' })).toBeNull();
+    } finally {
+      delete document.documentElement.dataset.layout;
+    }
   });
 });

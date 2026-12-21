@@ -40,6 +40,12 @@ use tokio::process::{ChildStdin, ChildStdout};
 use tokio::sync::{oneshot, watch};
 
 use super::acp::{self, Line, Message};
+pub(crate) mod acp_wire {
+    pub(crate) use super::super::acp::{
+        answer, cancel, chunk, classify, new_message, new_session, prompt, request, Message,
+        Permission,
+    };
+}
 use super::{event, failed, is_limit, Events, HostError, Settings};
 use crate::env::Env;
 use crate::keeper::{Held, Inputs, Keeper, Session};
@@ -49,7 +55,7 @@ pub const DEFAULT_MODEL: &str = "gemini-4-neon";
 /// The thinking levels agy's model ids end in (`gemini-4-neon-low`), in order. An id ending in any other word is a model
 /// of its own to `listed_models` (`gemini-4-neon-ultra`) until that word is added here.
 const EFFORTS: &[&str] = &["minimal", "low", "medium", "high", "xhigh", "max"];
-const DEFAULT_EFFORT: &str = "high";
+pub(crate) const DEFAULT_EFFORT: &str = "high";
 /// The most models a readiness row lists (backend/models.py RuntimeReadiness.listed_models); more sends none.
 const MAX_LISTED: usize = 100;
 /// Where agy keeps its sign-in, settings and conversations under its `--gemini-dir` (model_subscriptions::AGY_TOKEN).
@@ -537,7 +543,11 @@ pub fn listed_models(text: &str) -> Vec<Value> {
 /// The value to set the session's `model` option to for `model` at `effort` (T3 Code's
 /// applyAntigravityAcpModelSelection): the model when listed, else its id with the effort when that is (an older agy
 /// lists them so); None when it is current or the session offers no choice. Err when the account does not have it.
-fn model_value(options: &Value, model: &str, effort: &str) -> Result<Option<String>, String> {
+pub(crate) fn model_value(
+    options: &Value,
+    model: &str,
+    effort: &str,
+) -> Result<Option<String>, String> {
     let Some(o) = option(options, |o| o["id"] == "model") else {
         return Ok(None);
     };
@@ -555,7 +565,7 @@ fn model_value(options: &Value, model: &str, effort: &str) -> Result<Option<Stri
 
 /// The id of the session's thinking level option (`thought_level`, offered for the current model only) to set to
 /// `effort`: None when there is none, it does not offer `effort`, or that is current.
-fn effort_option(options: &Value, effort: &str) -> Option<String> {
+pub(crate) fn effort_option(options: &Value, effort: &str) -> Option<String> {
     let o = option(options, |o| o["category"] == "thought_level")?;
     (values(o).iter().any(|v| v == effort) && o["currentValue"].as_str() != Some(effort))
         .then(|| text_of(&o["id"]))
@@ -715,7 +725,7 @@ fn said(error: &Value, scrub: &crate::redact::Redactor) -> String {
 
 /// The turn's native session log (T3 Code's AntigravityTurnOutcome): agy records each step of `session`'s conversation
 /// in it, an error it streams as chat text and ends with `end_turn` among them.
-fn session_log(home: &str, session: &str) -> PathBuf {
+pub(crate) fn session_log(home: &str, session: &str) -> PathBuf {
     Path::new(home)
         .join(APP_DATA_DIR)
         .join("conversations")
@@ -753,7 +763,7 @@ fn steps<T>(
 
 /// The log's last step before the prompt: -1 when there is no log yet (a conversation agy begins with this turn); None
 /// when it cannot be read, and only the prompt's typed answer counts, so no earlier step is taken for this turn's.
-fn last_step(log: &Path) -> Option<i64> {
+pub(crate) fn last_step(log: &Path) -> Option<i64> {
     match std::fs::symlink_metadata(log) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(-1),
         Err(_) => return None,
@@ -767,7 +777,7 @@ fn last_step(log: &Path) -> Option<i64> {
 
 /// What the prompt's last step says when it records an error, and whether the model answered in a step before it:
 /// steps after `before` only, so never an earlier turn's.
-fn step_error(log: &Path, before: i64) -> Option<(String, bool)> {
+pub(crate) fn step_error(log: &Path, before: i64) -> Option<(String, bool)> {
     use rusqlite::types::Value as Sql;
     let (kind, payload, answered) = steps(log, |db| {
         // One snapshot for both reads, so a model step agy writes meanwhile is never taken for one before the error.
@@ -912,7 +922,7 @@ fn quota_exhausted_re() -> &'static regex::Regex {
 /// answer's text and end the prompt as if it succeeded: "⚠ Individual quota reached. Please upgrade your subscription to
 /// increase your limits. Resets in 2h30m0s." (Orca's isAntigravityQuotaNotice). Only these leads are agy's, on one line
 /// of at most 2048 characters: other warning prose naming a quota is the model's.
-fn quota_notice(text: &str) -> bool {
+pub(crate) fn quota_notice(text: &str) -> bool {
     use std::sync::OnceLock;
     static R: OnceLock<regex::Regex> = OnceLock::new();
     let lead = R.get_or_init(|| {
@@ -1277,7 +1287,7 @@ fn canonical(text: &str) -> Option<String> {
 }
 
 /// A conversation id agy names: a uuid in its canonical form, else a plain token as it is.
-fn conversation(text: &str) -> Option<String> {
+pub(crate) fn conversation(text: &str) -> Option<String> {
     canonical(text).or_else(|| {
         let t = text.trim();
         (!t.is_empty()

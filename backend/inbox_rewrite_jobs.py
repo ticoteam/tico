@@ -1,5 +1,5 @@
 # pyright: strict
-"""Short-lived, bounded in-memory broker for personal Claude subscription Inbox rewrite jobs.
+"""Short-lived, bounded in-memory broker for personal subscription pool Inbox rewrite jobs.
 
 Each store owns an isolated in-memory queue (never persisted to SQLite, never storing prompts or credentials).
 Workers in `backend/inbox_rewrite.py` enqueue eligible jobs non-blockingly and wake eligible runners through
@@ -351,7 +351,7 @@ def enqueue(
     runner_ids: Iterable[str],
     taken: str | None,
 ) -> bool:
-    """Enqueue a personal Claude subscription rewrite job and wake eligible runners via `claude_login._tell`."""
+    """Enqueue a personal subscription rewrite job and wake eligible runners via `claude_login._tell`."""
     q = _queue_for(store, create=True)
     assert q is not None
     job, expired = q.try_add(
@@ -490,24 +490,22 @@ def claim(store: Any, vault: Any, runner_id: str) -> dict[str, Any]:
                 _cancel_job(store, q, job)
                 handled = True
                 continue
-            valid_models = {m["id"] for m in inbox_plans.model_choices()}
-            if job.cfg["model"] not in valid_models:
-                _cancel_job(store, q, job)
-                handled = True
-                continue
             _prepare_vault(store, vault)
             # Pre-read authorization, source freshness, and secret scan off the write lock.
             pre_status = "ok"
             with store.read() as c:
-                live_who = inbox_rewrite._live_authorized(c, job.auth, job.who, job.person, job.cfg)
-                if live_who is None:
+                if not inbox_plans.valid_model(c, job.cfg["model"]):
                     pre_status = "stale"
                 else:
-                    extracted = inbox_rewrite.read_source(c, job.auth, live_who, job.cand)
-                    if extracted is None or extracted[1] != job.key[4]:
+                    live_who = inbox_rewrite._live_authorized(c, job.auth, job.who, job.person, job.cfg)
+                    if live_who is None:
                         pre_status = "stale"
-                    elif inbox_rewrite.contains_secret(inbox_rewrite._source_text_blob(extracted[0])):
-                        pre_status = "secret"
+                    else:
+                        extracted = inbox_rewrite.read_source(c, job.auth, live_who, job.cand)
+                        if extracted is None or extracted[1] != job.key[4]:
+                            pre_status = "stale"
+                        elif inbox_rewrite.contains_secret(inbox_rewrite._source_text_blob(extracted[0])):
+                            pre_status = "secret"
             if pre_status == "secret":
                 _cancel_job(store, q, job, negative=True)
                 handled = True
@@ -524,8 +522,13 @@ def claim(store: Any, vault: Any, runner_id: str) -> dict[str, Any]:
             # Serialize final eligibility, plan-exit binding, and live-turn reservation with ordinary admission and
             # policy cutovers. Vault key was prepared outside so no external IO runs under the transaction.
             with store.transaction() as c:
-                live_who = inbox_rewrite._live_authorized(c, job.auth, job.who, job.person, job.cfg)
-                if live_who is None:
+                model_runtime = inbox_plans.model_runtime(c, job.cfg["model"])
+                live_who = (
+                    inbox_rewrite._live_authorized(c, job.auth, job.who, job.person, job.cfg)
+                    if model_runtime is not None
+                    else None
+                )
+                if live_who is None or model_runtime is None:
                     status = "stale"
                 else:
                     extracted = inbox_rewrite.read_source(c, job.auth, live_who, job.cand)
@@ -549,8 +552,11 @@ def claim(store: Any, vault: Any, runner_id: str) -> dict[str, Any]:
                                 status = "retarget" if other_runners else "stale"
                             else:
                                 sub_id = str(sub_payload.get("id") or "")
-                                binding = inbox_plans.plan_exit_binding(c, job.person, sub_id, runner_id)
-                                if binding is None or not store.plan_exit_current(c):
+                                sub_runtime = str(sub_payload.get("runtime") or "")
+                                binding = inbox_plans.plan_exit_binding(
+                                    c, job.person, sub_id, runner_id, runtime=model_runtime
+                                )
+                                if binding is None or sub_runtime != model_runtime or not store.plan_exit_current(c):
                                     status = "stale"
                                 elif not agent_subscriptions.hold_live_turn(
                                     store,
@@ -630,23 +636,24 @@ def complete(store: Any, runner_id: str, job_id: str, result: str | None) -> dic
             inbox_rewrite.CACHE.cancel(job.key)
             settled = True
             return {}
-        if job.cfg.get("pool") != inbox_plans.PLAN_POOL:
-            inbox_rewrite.CACHE.cancel(job.key)
-            settled = True
-            return {}
-        valid_models = {m["id"] for m in inbox_plans.model_choices()}
-        if job.cfg["model"] not in valid_models or job.binding is None:
+        if job.cfg.get("pool") != inbox_plans.PLAN_POOL or job.binding is None:
             inbox_rewrite.CACHE.cancel(job.key)
             settled = True
             return {}
         parsed = parse_result_text(result)
         _prepare_vault(store, getattr(store, "credential_vault", None))
         with store.transaction() as c:
-            live_who = inbox_rewrite._live_authorized(c, job.auth, job.who, job.person, job.cfg)
+            model_runtime = inbox_plans.model_runtime(c, job.cfg["model"])
+            live_who = (
+                inbox_rewrite._live_authorized(c, job.auth, job.who, job.person, job.cfg)
+                if model_runtime is not None
+                else None
+            )
             if (
                 live_who is None
+                or model_runtime is None
                 or not store.plan_exit_current(c)
-                or not inbox_plans.complete_binding_valid(c, job.person, runner_id, job.binding)
+                or not inbox_plans.complete_binding_valid(c, job.person, runner_id, job.binding, runtime=model_runtime)
             ):
                 fresh = False
             else:

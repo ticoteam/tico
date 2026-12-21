@@ -1589,3 +1589,289 @@ def test_server_env_persists_as_default_for_rollback_and_preserves_invalid_tico_
     assert put(api, "inbox/rules", {"rewrite": {"enabled": False}}, token="cara-test")["rewrite"] == invalid_off
     assert stored_rewrite(CARA) == invalid_off
     assert get(api, "inbox/rules", token="cara-test")["rewrite"] == invalid_off
+
+
+def test_long_message_head_tail_excerpt_focus_marking_and_multi_decision_preservation(api, env, monkeypatch):
+    _connect_gateway(api, monkeypatch)
+    put(api, "inbox/rules", {"rewrite": {"enabled": True}}, token="ben-test")
+
+    tid_a = members_thread(api, members=(ANA, BEN), title="Support SLA report")
+    say(api, tid_a, "Earlier context: volume steady.", actor=ANA)
+    long_report = (
+        "@ben Weekly metrics: 412 resolved, 98.4% SLA; "
+        + ("median reply 14m; backlog cleared with zero escalations; " * 10)
+        + "Decision needed: pick weekend coverage or change the promise."
+    )
+    assert len(long_report) > RW.MAX_MESSAGE_CHARS
+    say(api, tid_a, long_report, actor=ANA)
+
+    tid_b = members_thread(api, members=(ANA, BEN), title="Launch rollout")
+    long_multi = (
+        "@ben Rollout checklist: "
+        + ("QA verified staging builds and docs updates are queued; " * 10)
+        + "1) Which launch channel? 2) Ops vs support owners? 3) Customer wording approved?"
+    )
+    assert len(long_multi) > RW.MAX_MESSAGE_CHARS
+    say(api, tid_b, long_multi, actor=ANA)
+
+    env.clarity_map["Support SLA report"] = ("buried", 0.92)
+    env.clarity_map["Launch rollout"] = ("buried", 0.92)
+
+    seen_payloads: dict[str, dict[str, object]] = {}
+
+    def fake_writer(store, c, auth, who, pool, model, **kw):
+        def write(system, user):
+            payload = json.loads(user)
+            seen_payloads[payload["title"]] = payload
+            return J.Written({"ask": "Confirmed?"}, {"input_tokens": 90, "output_tokens": 10})
+
+        setattr(write, "model", model)
+        return write
+
+    monkeypatch.setattr(RW, "writer_for_choice", fake_writer)
+
+    get(api, "inbox", token="ben-test")
+    assert C.idle(10) and RW.idle(10)
+    assert set(seen_payloads) == {"Support SLA report", "Launch rollout"}
+
+    payload_a = seen_payloads["Support SLA report"]
+    assert payload_a["reader"] == "@ben"
+    assert "ben@acme.example" not in json.dumps(payload_a)
+    msgs_a = payload_a["messages"]
+    assert isinstance(msgs_a, list) and len(msgs_a) == 2
+    assert "focus" not in msgs_a[0]
+    focus_a = msgs_a[1]
+    assert focus_a["focus"] is True and focus_a["truncated"] is True
+    assert len(focus_a["text"]) <= RW.MAX_MESSAGE_CHARS
+    head_a, tail_a = focus_a["text"].split(RW.EXCERPT_SEP, 1)
+    assert len(head_a) < len(tail_a)
+    assert head_a.startswith("@ben Weekly metrics")
+    assert "Decision needed: pick weekend coverage or change the promise." in tail_a
+
+    focus_b = seen_payloads["Launch rollout"]["messages"][0]
+    assert focus_b["focus"] is True and focus_b["truncated"] is True
+    assert len(focus_b["text"]) <= RW.MAX_MESSAGE_CHARS
+    for q in ("Which launch channel?", "Ops vs support owners?", "Customer wording approved?"):
+        assert q in focus_b["text"]
+
+
+def test_excerpt_redaction_guard_blocks_straddling_and_pem_secrets_with_bounded_scan(api, monkeypatch):
+    from backend import inbox_threads
+
+    store, auth = api.app.state.store, api.app.state.auth
+
+    # 1. Secret straddling the head cut boundary (~149 chars) must fail closed, never leaking a prefix.
+    tid_head = members_thread(api, members=(ANA, BEN), title="Head boundary secret")
+    prefix = "@ben " + ("notes " * 23)  # ~143 chars so token straddles head_budget (~149)
+    msg_head = say(api, tid_head, f"{prefix}{SYNTHETIC_ANTHROPIC_KEY} " + ("filler " * 80), actor=ANA)
+
+    # 2. Secret field (`api_key=value`) straddling the tail cut boundary so only value would fall into tail.
+    tid_tail = members_thread(api, members=(ANA, BEN), title="Tail boundary secret")
+    tail_pad = "please review this deployment rollout checklist and confirm the timeline before Friday " * 3
+    msg_tail = say(
+        api,
+        tid_tail,
+        "@ben " + ("background " * 80) + "api_key=synthetic_secret_val_998877 " + tail_pad,
+        actor=ANA,
+    )
+
+    # 3. Truncated PEM private key header at head of a long message must fail closed.
+    tid_pem = members_thread(api, members=(ANA, BEN), title="PEM header secret")
+    msg_pem = say(
+        api,
+        tid_pem,
+        "@ben -----BEGIN RSA PRIVATE KEY----- " + ("AAAA " * 300) + " please rotate?",
+        actor=ANA,
+    )
+
+    with store.read() as c:
+        ben_who = auth.identity_for_actor(c, BEN)
+        for tid, title, msg in (
+            (tid_head, "Head boundary secret", msg_head),
+            (tid_tail, "Tail boundary secret", msg_tail),
+            (tid_pem, "PEM header secret", msg_pem),
+        ):
+            ver = inbox_threads.readable_version(c, auth, ben_who, tid)
+            assert ver is not None
+            cand = RW.Candidate(
+                item_ref=f"thread:{tid}",
+                lane="threads",
+                item_version=str(ver),
+                title=title,
+                focus_message_id=msg["id"],
+            )
+            assert RW.read_source(c, auth, ben_who, cand) is None
+
+    # 4. Very large message (>20KB) with a secret far in the unselected middle stays strictly scan-bounded.
+    tid_huge = members_thread(api, members=(ANA, BEN), title="Huge report")
+    huge_body = (
+        "@ben Quarterly summary header for review. "
+        + ("alpha beta gamma delta " * 500)
+        + f" {SYNTHETIC_ANTHROPIC_KEY} "
+        + ("epsilon zeta eta theta " * 500)
+        + "Decision needed: approve the Q4 rollout?"
+    )
+    assert len(huge_body) > 20_000
+    msg_huge = say(api, tid_huge, huge_body, actor=ANA)
+
+    scanned_lengths: list[int] = []
+    real_contains_secret = RW.contains_secret
+
+    def spy_contains_secret(text: str) -> bool:
+        scanned_lengths.append(len(text))
+        return real_contains_secret(text)
+
+    monkeypatch.setattr(RW, "contains_secret", spy_contains_secret)
+
+    with store.read() as c:
+        ben_who = auth.identity_for_actor(c, BEN)
+        ver = inbox_threads.readable_version(c, auth, ben_who, tid_huge)
+        assert ver is not None
+        cand_huge = RW.Candidate(
+            item_ref=f"thread:{tid_huge}",
+            lane="threads",
+            item_version=str(ver),
+            title="Huge report",
+            focus_message_id=msg_huge["id"],
+        )
+        extracted = RW.read_source(c, auth, ben_who, cand_huge)
+        assert extracted is not None
+        text = extracted[0]["messages"][0]["text"]
+        assert len(text) <= RW.MAX_MESSAGE_CHARS
+        assert "Decision needed: approve the Q4 rollout?" in text
+        assert SYNTHETIC_ANTHROPIC_KEY not in text and "sk-ant" not in text
+        max_allowed_scan = RW.MAX_MESSAGE_CHARS + 2 * RW.SECRET_SCAN_MARGIN + 1
+        assert scanned_lengths and max(scanned_lengths) <= max_allowed_scan
+
+
+def test_addressed_to_other_handle_deterministic_skip_is_conservative(api, env, monkeypatch):
+    from backend import inbox_threads
+
+    _connect_gateway(api, monkeypatch)
+    put(api, "inbox/rules", {"rewrite": {"enabled": True}}, token="ben-test")
+    store, auth = api.app.state.store, api.app.state.auth
+
+    replay_focus = "@shipping-owner run status and ship if approved. Next time ping @coordinator instead of @ben."
+    later_status = ["First run started", "@shipping-owner check tomorrow", "Deployment update posted"]
+
+    # Task thread addressed to @shipping-owner with passive @ben + later status chatter -> skipped, zero LLM calls.
+    with store.transaction() as c:
+        task = H.task_create(c, ANA, "Order #42 freight", "Freight handoff notes.", ANA, lint=False)
+        task_tid = task["conversation_id"]
+    say(api, task_tid, replay_focus, actor=ANA)
+    for note in later_status:
+        say(api, task_tid, note, actor=ANA)
+    # Co-addressed and multi-ask threads mentioning @ben non-passively -> NOT skipped, reach LLM.
+    for title, body in (
+        ("Joint signoff", "@ana @ben can you confirm the vendor cap by Friday?"),
+        ("Fee approval and", "@shipping-owner please ship, and @ben please approve the fee"),
+        ("Fee approval ask", "@shipping-owner please ship. Can @ben approve the fee?"),
+    ):
+        tid = members_thread(api, members=(ANA, BEN), title=title)
+        say(api, tid, body, actor=CARA)
+
+    for title in ("Order #42 freight", "Joint signoff", "Fee approval and", "Fee approval ask"):
+        env.clarity_map[title] = ("buried", 0.92)
+
+    called_titles: list[str] = []
+
+    def fake_writer(store, c, auth, who, pool, model, **kw):
+        def write(system, user):
+            called_titles.append(json.loads(user)["title"])
+            return J.Written({"ask": "Confirm the request?"}, {"input_tokens": 70, "output_tokens": 10})
+
+        setattr(write, "model", model)
+        return write
+
+    monkeypatch.setattr(RW, "writer_for_choice", fake_writer)
+
+    get(api, "inbox", token="ben-test")
+    assert C.idle(10) and RW.idle(10)
+    assert set(called_titles) == {"Joint signoff", "Fee approval and", "Fee approval ask"}
+
+    # Unit checks: skip only narrow explicitly passive references; uncertain/multiple asks default to no-skip.
+    assert RW._focus_addressed_to_other(replay_focus, "@ben", later_status)
+    assert RW._focus_addressed_to_other(replay_focus, "@ben", ["", "@shipping-owner waiting on @ben\u2019s PR"])
+    assert RW._focus_addressed_to_other("@shipping-owner take over; prior contact was @ben.", "@ben")
+    assert RW._focus_addressed_to_other("@release-owner cut v2.4 once @ben's PR merges?", "@ben")
+    for keep_later in (
+        ["First run started", "@ben can you confirm the customs code?"],
+        ["Can @ben confirm the customs code?"],
+        ["@shipping-owner synced with @ben earlier"],
+        ["x" * (RW._DIRECT_ADDR_MAX_SCAN + 1)],
+    ):
+        assert not RW._focus_addressed_to_other(replay_focus, "@ben", keep_later), f"unexpected skip: {keep_later}"
+
+    for keep in (
+        "@ana @ben can you sign off on clause 3?",
+        "@shipping-owner please ship, and @ben please approve the fee",
+        "@shipping-owner please ship. Can @ben approve the fee?",
+        "@shipping-owner synced with @ben earlier",
+        "@shipping-owner's shipment needs @ben's approval.",
+    ):
+        assert not RW._focus_addressed_to_other(keep, "@ben"), f"unexpected skip: {keep}"
+
+    def _read_for_focus(tid: str, focus_id: str, title: str):
+        with store.read() as c:
+            ben_who = auth.identity_for_actor(c, BEN)
+            ver = inbox_threads.readable_version(c, auth, ben_who, tid)
+            assert ver is not None
+            cand = RW.Candidate(
+                item_ref=f"thread:{tid}",
+                lane="threads",
+                item_version=str(ver),
+                title=title,
+                focus_message_id=focus_id,
+            )
+            return RW.read_source(c, auth, ben_who, cand)
+
+    # Intervening direct @ben buried behind 3 later status lines in the same window is included, not skipped.
+    buried_tid = members_thread(api, members=(ANA, BEN), title="Follow-up ask")
+    first = say(api, buried_tid, replay_focus, actor=ANA)
+    say(api, buried_tid, "@ben can you confirm the customs code?", actor=ANA)
+    for note in later_status:
+        say(api, buried_tid, note, actor=ANA)
+    extracted = _read_for_focus(buried_tid, first["id"], "Follow-up ask")
+    assert extracted is not None
+    msgs = extracted[0]["messages"]
+    assert len(msgs) <= RW.MAX_MESSAGES
+    assert sum(len(m["text"]) for m in msgs) <= RW.MAX_SOURCE_CHARS
+    assert any("customs code?" in m["text"] for m in msgs)
+
+    # Intervening direct question not visible in bounded source abstains rather than rewriting someone else's ask.
+    clipped_tid = members_thread(api, members=(ANA, BEN), title="Clipped ask")
+    clipped_first = say(api, clipped_tid, replay_focus, actor=ANA)
+    say(api, clipped_tid, ("background " * 40) + "@ben confirm customs code? " + ("trailing " * 45), actor=ANA)
+    assert _read_for_focus(clipped_tid, clipped_first["id"], "Clipped ask") is None
+
+    overflow_tid = members_thread(api, members=(ANA, BEN), title="Overflow asks")
+    overflow_first = say(api, overflow_tid, replay_focus, actor=ANA)
+    for i in range(RW.MAX_MESSAGES):
+        say(api, overflow_tid, f"@ben confirm step {i}?", actor=ANA)
+    assert _read_for_focus(overflow_tid, overflow_first["id"], "Overflow asks") is None
+
+    oversized_tid = members_thread(api, members=(ANA, BEN), title="Oversized later")
+    oversized_first = say(api, oversized_tid, replay_focus, actor=ANA)
+    say(api, oversized_tid, "x" * (RW._DIRECT_ADDR_MAX_SCAN + 1), actor=ANA)
+    assert _read_for_focus(oversized_tid, oversized_first["id"], "Oversized later") is None
+
+    # Unreadable/restricted intervening message mentioning @ben never expands access or disables skip.
+    restricted_tid = members_thread(api, members=(ANA, BEN), title="Restricted follow-up")
+    restricted_first = say(api, restricted_tid, replay_focus, actor=ANA)
+    hidden_ask = say(api, restricted_tid, "@ben confirm private customs code?", actor=ANA)
+    with store.transaction() as c:
+        priv_task = H.task_create(c, ANA, "Private", "Ana only", ANA, private=True, lint=False)
+        c.execute(
+            "UPDATE messages SET restricted=1, refs=? WHERE id=?",
+            (json.dumps({"task": priv_task["id"]}), hidden_ask["id"]),
+        )
+    assert _read_for_focus(restricted_tid, restricted_first["id"], "Restricted follow-up") is None
+
+
+def test_inbox_rewrite_choice_openapi_declares_optional_runtime():
+    from backend import openapi_v2
+
+    doc = openapi_v2.generate()
+    schema = doc["components"]["schemas"]["InboxRewriteChoice"]
+    assert schema["properties"]["runtime"]["type"] == "string"
+    assert "runtime" not in schema.get("required", [])
