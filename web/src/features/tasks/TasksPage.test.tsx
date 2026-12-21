@@ -425,6 +425,18 @@ describe('Tasks board and list @s0 @s9 @s10', () => {
     expect(screen.getByRole('button', { name: 'Clear' })).toBeTruthy();
   });
 
+  it('offers one search field for owners and none for the filter categories', async () => {
+    serve(() => ({ status: 200, body: { tasks: [], cursor: 'c1' } }));
+    seed([]);
+    show(<TasksPage pipeline="eng" search={{}} />, '/tasks/eng');
+    fireEvent.click(await screen.findByRole('button', { name: 'Filter' }));
+    const owner = await screen.findByRole('menuitem', { name: 'Owner' });
+    expect(screen.queryByLabelText('Search menu')).toBeNull();
+    fireEvent.click(owner);
+    expect(await screen.findByLabelText('Search Owner')).toBeTruthy();
+    expect(document.querySelectorAll('.menu-search input')).toHaveLength(1);
+  });
+
   it('Filter › Due puts the filter in the address @s17', async () => {
     serve(() => ({ status: 200, body: { tasks: [], cursor: 'c1' } }));
     seed([]);

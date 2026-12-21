@@ -26,4 +26,10 @@
 .menu .menu-search{width:100%;flex:none;margin-bottom:var(--s-1h)}
 .menu-options{min-height:0;overflow-x:hidden;overflow-y:auto;overscroll-behavior:contain}
 .menu-empty{padding:var(--s-2);color:var(--muted);font-size:var(--t-sm)}
-.menu-empty:empty,.menu.has-search:has(.menu-search input:not(:placeholder-shown)) hr{display:none}
+.menu-empty:empty{display:none}
+/* Only a nonempty query holds the full list's box. A phone sheet always follows the viewport width. */
+.has-search:has(input:not(:placeholder-shown)){
+  height:var(--menu-height);
+  &.kit-pop{width:var(--menu-width)}
+  hr{display:none}
+}

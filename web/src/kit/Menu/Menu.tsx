@@ -15,6 +15,8 @@ export type MenuProps = {
   side?: 'top' | 'bottom' | 'left' | 'right';
   align?: 'start' | 'center' | 'end';
   className?: string;
+  /** Category menus can leave search to the choices in their submenus. */
+  searchable?: boolean;
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
   /** Where focus goes once it closes: by default back to its button. `false` leaves it where an item put it (Rename's
@@ -42,9 +44,9 @@ function needsSearch(items: ReactNode[]): boolean {
 
 // Adding the filter provider remounts the menu. If choices arrive while it's open,
 // keep the current layout so the row under the pointer stays mounted until selection.
-function useMenuSearch(rows: ReactNode[], open?: boolean) {
+function useMenuSearch(rows: ReactNode[], open?: boolean, search?: boolean) {
   const [held, setHeld] = useState<boolean | null>(null);
-  const searchable = held ?? needsSearch(rows);
+  const searchable = held ?? search ?? needsSearch(rows);
   if (open !== undefined && open !== (held !== null)) setHeld(open ? searchable : null);
   return { searchable, hold: (next: boolean) => setHeld(next ? searchable : null) };
 }
@@ -53,12 +55,28 @@ function Searchable({ enabled, children }: { enabled: boolean; children: ReactNo
   return enabled ? <BaseMenu.FilterProvider autoHighlight>{children}</BaseMenu.FilterProvider> : children;
 }
 
+// Observe the full list, including late arrivals and separators. By the first input
+// event, :placeholder-shown has already changed and the separators have gone.
+export function measureMenu(input: HTMLInputElement | null) {
+  const popup = input?.closest<HTMLElement>('.menu');
+  if (!input || !popup || typeof ResizeObserver === 'undefined') return;
+  const observer = new ResizeObserver(() => {
+    if (input.value) return;
+    const { offsetHeight, offsetWidth } = popup;
+    if (!offsetHeight) return;
+    popup.style.setProperty('--menu-height', `${offsetHeight}px`);
+    popup.style.setProperty('--menu-width', `${offsetWidth}px`);
+  });
+  observer.observe(popup, { box: 'border-box' });
+  return () => observer.disconnect();
+}
+
 function Choices({ children, label }: { children: ReactNode; label: string }) {
   return (
     <>
       <label className="search menu-search">
         <Icon name="search" />
-        <BaseMenu.Input aria-label={label} placeholder="Search" />
+        <BaseMenu.Input ref={measureMenu} aria-label={label} placeholder="Search" />
       </label>
       <BaseMenu.Empty className="menu-empty">No matches</BaseMenu.Empty>
       <BaseMenu.List className="menu-options">{children}</BaseMenu.List>
@@ -68,10 +86,10 @@ function Choices({ children, label }: { children: ReactNode; label: string }) {
 
 /** The "⋯" menu: a short list that opens from a button. On a phone it is a sheet from the bottom edge, over a scrim.
     With no items it draws nothing, not even its button. */
-export function Menu({ trigger, children, side = 'bottom', align = 'end', className = '', open, onOpenChange, finalFocus }: MenuProps) {
+export function Menu({ trigger, children, side = 'bottom', align = 'end', className = '', searchable: search, open, onOpenChange, finalFocus }: MenuProps) {
   const at = usePlacement();
   const rows = menuRows(children);
-  const { searchable, hold } = useMenuSearch(rows, open);
+  const { searchable, hold } = useMenuSearch(rows, open, search);
   if (!rows.length) return null;
   return (
     <Searchable enabled={searchable}>
@@ -217,16 +235,17 @@ export function MenuGroup({ label, children }: { label: string; children: ReactN
 export type MenuSubProps = {
   label: string;
   icon?: IconName;
+  searchable?: boolean;
   /** `MenuItem`s: the second level. */
   children: ReactNode;
 };
 
 /** A row that opens a second level beside the menu, on the side with room (list.css `.menu a>.ico.is-next`). On a
     phone the second level is a sheet over the first, under the same scrim. */
-export function MenuSub({ label, icon, children }: MenuSubProps) {
+export function MenuSub({ label, icon, children, searchable = true }: MenuSubProps) {
   const at = usePlacement();
   return (
-    <BaseMenu.FilterProvider autoHighlight>
+    <Searchable enabled={searchable}>
       <BaseMenu.SubmenuRoot>
         {/* On a phone both levels are sheets in the same place: a second level opened by the mouse passing over its row
             would cover the first's other rows, so there it opens on a press. */}
@@ -237,12 +256,12 @@ export function MenuSub({ label, icon, children }: MenuSubProps) {
         </BaseMenu.SubmenuTrigger>
         <BaseMenu.Portal>
           <BaseMenu.Positioner className={at.layer} style={at.style} side="left" align="start" sideOffset={6}>
-            <BaseMenu.Popup className={`menu is-select has-search ${at.look}`}>
-              <Choices label={`Search ${label}`}>{children}</Choices>
+            <BaseMenu.Popup className={`menu is-select ${at.look}${searchable ? ' has-search' : ''}`}>
+              {searchable ? <Choices label={`Search ${label}`}>{children}</Choices> : children}
             </BaseMenu.Popup>
           </BaseMenu.Positioner>
         </BaseMenu.Portal>
       </BaseMenu.SubmenuRoot>
-    </BaseMenu.FilterProvider>
+    </Searchable>
   );
 }

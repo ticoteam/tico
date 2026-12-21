@@ -23,7 +23,7 @@ export function ListToolItems({ search, finding, onFind }: { search: Filters; fi
           if (open && search.q) void filter.run({ q: null });
         }}
       />
-      <MenuSub icon="filter" label="Filter">
+      <MenuSub icon="filter" label="Filter" searchable={false}>
         <FilterItems filters={search} />
       </MenuSub>
       <MenuSub icon="sort" label="Sort">
