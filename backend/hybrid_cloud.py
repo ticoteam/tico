@@ -15,11 +15,10 @@ first offer of each link leaves every Pool's Tico machines and Burst overflow of
 them off again (`ended`)."""
 
 from typing import Any
-from urllib.parse import urlparse
 
 from . import cloud_access
 
-KEY = "hybrid-cloud"  # {reason, billing_url, at (epoch seconds), link (the connected_at of the link `seed` ran for)}
+KEY = "hybrid-cloud"  # {reason, billing_url, at (epoch seconds), link (the workspace_id of the link `seed` ran for)}
 OFF = ("not_configured", "not_cloud")
 UNOFFERED = ("needs_public_url", "payment_method_required", *OFF)
 # A readable list says nothing of these: HQ still lists for a company out of credit, and only a create or a start sends
@@ -37,13 +36,19 @@ def _CM() -> Any:
     return cloud_machines
 
 
-def linked(c: Any, settings: Any = None) -> bool:
-    """Whether this is a self-hosted server linked to its company: not a cell, not hosted, no company access word."""
+def self_hosted(c: Any, settings: Any = None) -> bool:
+    """Whether this server is linked to its company and is neither a cell nor hosted. `cloud_access` keeps no company
+    access word for one, whatever HQ answers its Gateway key."""
     from . import company_server
 
     if cloud_access.strict_cell() or getattr(settings, "hosted", ""):
         return False
-    return cloud_access.state(c) is None and company_server.linked(c, settings)
+    return company_server.linked(c, settings)
+
+
+def linked(c: Any, settings: Any = None) -> bool:
+    """Whether this server may borrow machines: `self_hosted`, with no company access word."""
+    return cloud_access.state(c) is None and self_hosted(c, settings)
 
 
 def address(settings: Any) -> str | None:
@@ -69,7 +74,8 @@ def _record(c: Any) -> dict[str, Any]:
 def _link(c: Any) -> str:
     from . import company_server
 
-    return str(company_server.view(c).get("connected_at") or "")
+    # The workspace, not the time: verifying the same link again keeps what people turned on.
+    return str(company_server.view(c).get("workspace_id") or "")
 
 
 def reason(c: Any) -> str:
@@ -99,6 +105,16 @@ def stranded(c: Any) -> bool:
     return not enabled(c) or paused(c)
 
 
+def billing_page(url: Any) -> str | None:
+    """`url` when it is an https page with a host, else None."""
+    from . import company_server
+
+    try:
+        return company_server._portal_url(url)
+    except ValueError:
+        return None
+
+
 def refused(c: Any, code: str, status: int, billing_url: str | None, at: float) -> bool:
     """Keep a refusal HQ gave about this server's machines. Whether `code` is one of the reasons."""
     code = "frozen" if status == 402 and code not in REASONS else code
@@ -106,7 +122,11 @@ def refused(c: Any, code: str, status: int, billing_url: str | None, at: float) 
         return False
     CM = _CM()
     found = _record(c)
-    CM._put(c, KEY, {**found, "reason": code, "billing_url": billing_url or found.get("billing_url"), "at": at})
+    CM._put(
+        c,
+        KEY,
+        {**found, "reason": code, "billing_url": billing_page(billing_url) or found.get("billing_url"), "at": at},
+    )
     if code in UNOFFERED:
         unoffer(c)
     return True
@@ -117,10 +137,28 @@ def unoffer(c: Any) -> None:
 
 
 def clear(c: Any, *codes: str) -> None:
-    """Forget the refusal, when it is one of `codes`."""
+    """`codes` are over: forget the refusal when it is one of them, and what they left on machine rows, whichever
+    refusal came last. A shared Base with a problem takes no bot (`base_open`), so nothing would ask HQ for it again."""
     found = _record(c)
     if found.get("reason") in codes:
         _CM()._put(c, KEY, {**found, "reason": "", "billing_url": None, "at": 0})
+    if "frozen" in codes:
+        c.execute(
+            "UPDATE cloud_machines SET problem='', problem_at=NULL, next_try_at=NULL WHERE problem='out_of_credit'"
+        )
+    for code in codes:
+        c.execute(
+            "UPDATE cloud_machines SET problem='', problem_at=NULL, next_try_at=NULL, failures=0 WHERE problem=?",
+            ("hq:" + code,),
+        )
+
+
+def awaiting_credit(c: Any) -> bool:
+    """Whether HQ's page about the company is worth reading for a top-up. A machine it refused counts after the reason
+    has lapsed: `available` passes over a shared Base out of credit, so no new refusal renews the reason."""
+    if reason(c) == "frozen":
+        return True
+    return bool(c.execute("SELECT 1 FROM cloud_machines WHERE problem='out_of_credit' LIMIT 1").fetchone())
 
 
 def seeded(c: Any) -> bool:
@@ -150,6 +188,7 @@ def ended(c: Any) -> None:
     CM = _CM()
     if cloud_access.state(c) is not None or not (_record(c) or CM.sizes(c)):
         return
+    clear(c, *REASONS)
     c.execute("DELETE FROM registry_metadata WHERE key=?", (KEY,))
     unoffer(c)
     opt_out(c)
@@ -171,6 +210,5 @@ def status(c: Any, settings: Any) -> dict[str, Any]:
         why = "needs_public_url"
     elif not why and not _CM().sizes(c) and company["has_payment_method"] is False:
         why = "payment_method_required"
-    url = (_record(c).get("billing_url") or company["billing_url"]) if why else None
-    safe = isinstance(url, str) and urlparse(url).scheme == "https"
-    return {"mode": "hybrid", "reason": why, "billing_url": url if safe else None, "linked": True}
+    url = billing_page(_record(c).get("billing_url") or company["billing_url"]) if why else None
+    return {"mode": "hybrid", "reason": why, "billing_url": url, "linked": True}

@@ -380,6 +380,8 @@ def connect(store, vault, settings, who, body, install_id):
             raise ValueError("server_key")
     except (ValueError, KeyError, TypeError):
         raise Problem("company_connection_unavailable", UNAVAILABLE, 503, retryable=True) from None
+    from . import hybrid_cloud
+
     with store.transaction() as c:
         at = H.now()
         _write(
@@ -406,6 +408,8 @@ def connect(store, vault, settings, who, body, install_id):
                 "connected_by": who.actor,
             },
         )
+        if address:  # HQ proved this address, so what it refused about the last one is over
+            hybrid_cloud.clear(c, "hub_url_mismatch", "needs_public_url")
         H.event(
             c, who.actor, "company_server.connected", workspace, {"company_id": company["id"], "name": company["name"]}
         )

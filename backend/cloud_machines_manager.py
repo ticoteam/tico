@@ -114,8 +114,8 @@ class Manager:
             hosted = CM.cloud_company(c, self.settings)
             hq = self.hq(c) if CM.cloud_compute_enabled(c, self.settings) else None
             pools = bool(c.execute("SELECT 1 FROM compute_pools").fetchone())
-            # A self-hosted server whose address or key is gone can borrow nothing, whatever HQ last listed.
-            stale = not hosted and hq is None and bool(CM.sizes(c)) and CM.hybrid_cloud.linked(c, self.settings)
+            # A self-hosted server whose link, address or key is gone can borrow nothing, whatever HQ last listed.
+            stale = not hosted and hq is None and bool(CM.sizes(c))
         if stale:
             with self.store.transaction() as c:
                 CM.hybrid_cloud.unoffer(c)
@@ -658,8 +658,10 @@ class Manager:
             # What a create waiting on the list said: an hq: problem with no refusal of its own (a refused create or
             # start counts a failure), whatever the code and across restarts.
             c.execute("UPDATE cloud_machines SET problem='',problem_at=NULL WHERE problem LIKE 'hq:%' AND failures=0")
-            learned = bool(listed["sizes"]) and (first or not CM.sizes(c))
-            if listed["sizes"]:
+            # The link can end while HQ answers: its list then offers nothing.
+            listing = bool(listed["sizes"]) and CM.cloud_compute_enabled(c, self.settings)
+            learned = listing and (first or not CM.sizes(c))
+            if listing:
                 c.execute(
                     "INSERT INTO registry_metadata VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                     (
@@ -830,7 +832,7 @@ class Manager:
                     if sizes:
                         hybrid.seed(c)
         with self.store.read() as c:
-            waiting = hybrid.reason(c) == "frozen"
+            waiting = hybrid.awaiting_credit(c)
         vault = self.vault or (self.vault_of() if self.vault_of else None)
         if waiting and vault is not None:
             from . import company_server

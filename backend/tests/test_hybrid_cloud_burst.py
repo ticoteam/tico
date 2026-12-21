@@ -255,36 +255,142 @@ def test_without_a_public_https_address_hq_is_not_asked_and_nothing_is_offered(s
         assert CM.sizes(c) == [] and not CM.cloud_compute_enabled(c)
 
 
-def test_out_of_credit_holds_new_machines_until_the_companys_page_says_it_may_burst(server):
+def pool_base(server):
+    """A Pool's Tico machine, chosen for Finance, with work waiting: the shared Base HQ is asked to make."""
+    with server.store.transaction() as c:
+        pools.update(
+            c,
+            pools.find(c, "early")["id"],
+            {"tico_machines_mode": "fixed", "tico_machines_count": 1, "burst_enabled": 1},
+        )
+        pool_scheduler.reserve(c, "finance", CM.SHARED, "human:ana")
+        CM.ensure_shared(c)
+    post(server.api, "chat/finance", {"text": "Match the receipts."})
+
+
+def takes_bots(server):
+    """Whether the Pool may put a bot on its shared Base as the row stands."""
+    with server.store.read() as c:
+        base = CM.rows(c)[CM.SHARED]
+        member = dict(revoked_at=None, draining=0, tier=1, online=False, cloud=base)
+        return CM.base_open(base) and pool_scheduler.available(c, member)
+
+
+@pytest.mark.parametrize("wait", [60, CM.CREDIT_FRESH + 1], ids=["at once", "after the reason lapsed"])
+def test_a_pools_machine_out_of_credit_takes_bots_again_once_the_company_may_burst(server, wait):
     server.tick()
     server.portal.update(has_payment_method=True, cloud_burst_eligible=False, billing_url=BILLING)
-    assert server.refresh()["cloud_burst_eligible"] is False
-    own_machine(server)
+    server.refresh()
+    pool_base(server)
     server.hq.fail["create"] = refusal("frozen", 402, BILLING)
     server.tick(1)
     server.tick(60)  # HQ still lists: that alone does not say there is credit
     assert server.shown()["hybrid"]["reason"] == "frozen"
-    with server.store.read() as c:
-        assert hybrid_cloud.paused(c)
-        sleeping = dict(
-            revoked_at=None, draining=0, tier=1, online=False, cloud={**CM.row(c, "ops"), "problem": "", "deleting": 0}
-        )
-        assert not pool_scheduler.available(c, sleeping)
+    assert server.rows()[CM.SHARED]["problem"] == "out_of_credit" and not takes_bots(server)
+    # Nothing asks for the machine any more, so no new refusal renews the reason.
+    with server.store.transaction() as c:
+        c.execute("DELETE FROM cloud_machines WHERE bot='finance'")
+    server.clock[0] += wait
+    server.hq.fail.clear()
     server.portal["cloud_burst_eligible"] = True
-    server.refresh()
+    with server.store.transaction() as c:
+        CS._write(c, {**CS._row(c), "checked": ""})
+    server.tick(60)
     assert server.shown()["hybrid"]["reason"] == ""
-    with server.store.read() as c:
-        assert not hybrid_cloud.paused(c) and pool_scheduler.available(c, sleeping)
+    assert server.rows()[CM.SHARED]["problem"] == "" and takes_bots(server)
 
 
-def test_an_eligible_company_does_not_hide_that_hq_proved_another_address(server):
+def test_verifying_the_link_again_ends_an_address_mismatch_and_keeps_what_people_chose(server):
     server.tick()
     server.portal.update(has_payment_method=True, cloud_burst_eligible=True, billing_url=BILLING)
-    own_machine(server)
+    pool_base(server)
     server.hq.fail["create"] = refusal("hub_url_mismatch", 403)
     server.tick(1)
-    server.refresh()
+    server.refresh()  # eligible says HQ proved an address, not that it is this one
     assert server.shown()["hybrid"]["reason"] == "hub_url_mismatch"
+    base = server.rows()[CM.SHARED]
+    assert base["problem"] == "hq:hub_url_mismatch" and base["failures"] and not CM.base_open(base)
+    server.hq.fail.clear()
+    server.connect()
+    assert server.shown()["hybrid"]["reason"] == ""
+    base = server.rows()[CM.SHARED]
+    assert (base["problem"], base["problem_at"], base["next_try_at"], base["failures"]) == ("", None, None, 0)
+    assert CM.base_open(base)
+    server.hq.calls.clear()
+    server.tick(60)
+    assert server.hq.actions() == ["create"]
+    early = server.pool("early")
+    assert (early["tico_machines_mode"], early["burst_enabled"]) == ("fixed", True)
+
+
+def test_the_end_of_the_link_forgets_what_hq_refused_its_machines(server):
+    server.tick()
+    pool_base(server)
+    server.hq.fail["create"] = refusal("hub_url_mismatch", 403)
+    server.tick(1)
+    assert server.rows()[CM.SHARED]["problem"] == "hq:hub_url_mismatch"
+    assert server.api.delete(PATH, headers=headers()).status_code == 200
+    assert CM.base_open(server.rows()[CM.SHARED])
+
+
+@pytest.mark.parametrize("access", ["locked", "frozen"])
+def test_a_cloud_companys_gateway_key_never_locks_a_linked_self_hosted_server(server, monkeypatch, access):
+    from backend import company_billing
+
+    cloud = {"access": access, "reason": "out_of_credit", "balance_micros": 0, "billing_url": BILLING}
+    monkeypatch.setattr(company_billing, "cloud", lambda key, base: (200, cloud))
+    monkeypatch.setattr(company_billing, "read", lambda *args: {"cloud": cloud_access.parse(cloud)})
+    get(server.api, "billing")
+    unlocked(server)
+    assert cloud_access.sync(server.store, server.api.app.state.vault, server.store.settings) is None
+    unlocked(server, "Review the supplier list")
+    # A word kept from before the link goes with the next check, even when HQ does not answer.
+    with server.store.transaction() as c:
+        CM._put(c, cloud_access.KEY, cloud_access.parse(cloud))
+    monkeypatch.setattr(company_billing, "cloud", lambda key, base: (503, None))
+    cloud_access.sync(server.store, server.api.app.state.vault, server.store.settings)
+    unlocked(server, "Order the new chairs")
+
+
+def test_a_refused_machine_puts_no_banner_on_a_linked_server_someone_else_updates(server, monkeypatch):
+    monkeypatch.setenv("TICO_UPDATES", "tico")
+    server.tick()
+    own_machine(server)
+    server.hq.fail["create"] = refusal("frozen", 402, BILLING)
+    server.tick(1)
+    with server.store.read() as c:
+        assert cloud_access.cell() and CM.credit_refused(c)
+    assert server.api.get("/api/status", headers=headers()).json()["cloud_access"] is None
+    unlocked(server)
+
+
+@pytest.mark.parametrize("page", ["https:billing", "https://", "https://[", "http://app.tico.dev/billing"])
+def test_a_billing_page_with_no_https_host_is_neither_kept_nor_shown(server, page):
+    server.tick()
+    with server.store.transaction() as c:
+        assert hybrid_cloud.refused(c, "frozen", 402, page, CM.now())
+        assert not CM._stored_json(c, hybrid_cloud.KEY)["billing_url"]
+        CM._put(c, hybrid_cloud.KEY, {**CM._stored_json(c, hybrid_cloud.KEY), "billing_url": page})
+    hybrid = server.shown()["hybrid"]
+    assert hybrid["reason"] == "frozen" and hybrid["billing_url"] is None
+
+
+def test_a_link_that_ends_while_hq_lists_leaves_nothing_offered(server, monkeypatch):
+    def ends(listed=server.hq.list):
+        answer = listed()
+        assert server.api.delete(PATH, headers=headers()).status_code == 200
+        return answer
+
+    monkeypatch.setattr(server.hq, "list", ends)
+    server.tick()
+    with server.store.read() as c:
+        assert CM.sizes(c) == []
+    # Sizes left by an ended link go at the next look.
+    with server.store.transaction() as c:
+        CM._put(c, CM.SIZES_KEY, {"sizes": [{"name": "large"}], "caps": {}, "at": H.now()})
+    server.tick(60)
+    with server.store.read() as c:
+        assert CM.sizes(c) == []
 
 
 def test_an_older_answer_of_hq_never_stands_and_an_odd_one_is_refused_whole(server):
