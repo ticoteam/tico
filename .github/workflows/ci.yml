@@ -50,9 +50,12 @@ on:
 permissions:
   contents: read
 
+# queue: max keeps every dispatch waiting its turn: the default keeps one pending run, so a third dispatch would cancel a
+# queued one (a hotfix's validation, which hotfix.yml then waits on and fails).
 concurrency:
   group: manual-release-validation
   cancel-in-progress: false
+  queue: max
 
 jobs:
   # The ceiling on full validations: at most 20 a UTC day, manual dispatches included, counted from GitHub before any

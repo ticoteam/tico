@@ -81,9 +81,9 @@ def test_the_status_names_the_database_size_while_the_snapshot_runs(monkeypatch,
     monkeypatch.setattr(updater, "database_bytes", lambda: int(3.6 * 1024**3))
     seen, taken = [], updater.take_snapshot
 
-    def watched(previous, seconds):
+    def watched(previous, seconds, version):
         seen.append((updater.status["state"], updater.status["message"], seconds))
-        return taken(previous, seconds)
+        return taken(previous, seconds, version)
 
     monkeypatch.setattr(updater, "take_snapshot", watched)
     updater.update("v0.2.0")
@@ -261,12 +261,137 @@ def test_settling_removes_a_restore_that_never_started_and_leaves_an_ended_one(m
     assert set(docker.containers) == {"r2", next(c for c in docker.containers if c.startswith("c"))}
 
 
-def test_a_pull_failure_or_snapshot_failure_does_not_touch_the_database(monkeypatch, tmp_path):
+def answering(updater, docker, monkeypatch, failures):
+    """docker_run whose compose `verb` exits 1 with `failures[verb]` as stderr; every other call goes to `docker`."""
+    run = docker.run
+
+    def fake(argv, env=None, **kw):
+        if argv[:2] == ["docker", "compose"]:
+            verb = next(x for x in argv[argv.index("--project-directory") + 2 :] if not x.startswith("-"))
+            if verb in failures:
+                docker.calls.append((argv, env))
+                return type("R", (), {"returncode": 1, "stdout": "", "stderr": failures[verb]})()
+        return run(argv, env=env, **kw)
+
+    monkeypatch.setattr(updater, "docker_run", fake)
+
+
+@pytest.mark.parametrize(
+    "stderr",
+    [
+        "the snapshot copy failed: database or disk is full",
+        "the database snapshot check exceeded 960 seconds on a 1.0 GB database",  # the script's own deadline
+        "the snapshot fails its integrity check",
+    ],
+)
+def test_a_snapshot_that_would_fail_again_stopped_is_refused_without_stopping_the_server(monkeypatch, tmp_path, stderr):
+    """Out of disk or time, or a damaged database: the stopped copy would fail the same way, so no downtime for it."""
     updater = load(monkeypatch, "", tmp_path)
-    docker = Fake(updater, monkeypatch, [True], fail=["exec"])
+    docker = Fake(updater, monkeypatch, [True])
+    answering(updater, docker, monkeypatch, {"exec": stderr})
     updater.update("v0.2.0")
-    assert updater.status["state"] == "rolled_back" and "could not snapshot" in updater.status["message"]
-    assert "stop" not in docker.verbs() and updater.status["restored"] is False
+    assert updater.status["state"] == "rolled_back" and stderr in updater.status["message"]
+    assert "stop" not in docker.verbs() and "run" not in docker.verbs() and updater.status["restored"] is False
+
+
+def test_an_oom_killed_online_snapshot_is_taken_again_with_the_server_stopped(monkeypatch, tmp_path):
+    """In a server with a memory limit the online copy can be OOM-killed (exit 137, no message): the update stops the
+    server, has a one-off of the image it just pulled (never pulling another) copy the stopped database, and goes on."""
+    updater = load(monkeypatch, "", tmp_path)
+    docker = Fake(updater, monkeypatch, [True])
+    answering(updater, docker, monkeypatch, {"exec": ""})
+    updater.update("v0.2.0")
+    assert updater.status["state"] == "healthy" and updater.status["snapshot"].startswith("pre-update-v0.1.0-")
+    verbs = docker.verbs()
+    assert verbs.index("exec") < verbs.index("stop") < verbs.index("run") < verbs.index("up")
+    run_call, env = next((a, e) for a, e in docker.calls if a[:2] == ["docker", "compose"] and "run" in a)
+    assert env["TICO_TAG"] == "v0.2.0" and "never" == run_call[run_call.index("--pull") + 1]
+    assert run_call[run_call.index("--entrypoint") :][:4] == [
+        "--entrypoint",
+        "python",
+        "server",
+        "-c",
+    ]
+    assert updater.SNAPSHOT_SCRIPT in run_call and updater.status["snapshot"] in run_call
+
+
+def test_a_stopped_snapshot_that_also_fails_starts_the_previous_server_again(monkeypatch, tmp_path):
+    updater = load(monkeypatch, "", tmp_path)
+    docker = Fake(updater, monkeypatch, [True])
+    answering(updater, docker, monkeypatch, {"exec": "", "run": "the snapshot fails its integrity check"})
+    updater.update("v0.2.0")
+    status = updater.status
+    assert status["state"] == "rolled_back" and "could not snapshot" in status["message"]
+    assert "Went back to v0.1.0" in status["message"] and status["restored"] is False
+    verbs = docker.verbs()
+    assert verbs.count("run") == 1 and verbs[-1] == "up"  # no restore: the new version never started
+    assert next(e for a, e in reversed(docker.calls) if a[:2] == ["docker", "compose"])["TICO_TAG"] == "v0.1.0"
+
+
+def test_a_stopped_snapshot_that_does_not_report_back_is_settled(monkeypatch, tmp_path):
+    """A killed `compose run` leaves its container to the daemon: the update settles (waits for it) instead of failing."""
+    updater = load(monkeypatch, "", tmp_path)
+    docker = Fake(updater, monkeypatch, [True])
+    answering(updater, docker, monkeypatch, {"exec": ""})
+    answered = updater.docker_run
+
+    def hang(argv, env=None, **kw):
+        if argv[:2] == ["docker", "compose"] and "run" in argv:
+            raise updater.Stalled(argv, kw.get("timeout"))
+        return answered(argv, env=env, **kw)
+
+    monkeypatch.setattr(updater, "docker_run", hang)
+    settled = []
+    monkeypatch.setattr(updater, "settle", lambda tag, outcome: settled.append((tag, outcome)))
+    updater.update("v0.2.0")
+    assert settled and settled[0][0] == "v0.1.0" and "could not snapshot the database first" in settled[0][1]
+    assert updater.status["state"] not in ("rolled_back", "failed", "healthy")
+
+
+def test_the_snapshot_script_reads_a_wal_database_without_writing_it(monkeypatch, tmp_path):
+    """The copy holds the commits still in the WAL, and the live files are left exactly as they were: read-only, it
+    never checkpoints them (with the server stopped, it would be the last connection to close)."""
+    import sqlite3, subprocess, sys
+
+    updater = load(monkeypatch, "", tmp_path)
+    db, folder = tmp_path / "hub.sqlite", tmp_path / "snapshots"
+    live = sqlite3.connect(db)
+    live.execute("pragma journal_mode=wal")
+    live.execute("create table t(x)")
+    live.commit()
+    live.setconfig(sqlite3.SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, True)  # the server leaves its WAL on close
+    live.execute("pragma wal_autocheckpoint=0")
+    live.executemany("insert into t values (?)", [(i,) for i in range(500)])
+    live.commit()
+    live.close()
+    before = {p.name: p.read_bytes() for p in tmp_path.iterdir() if p.is_file()}
+    assert "hub.sqlite-wal" in before
+    script = updater.SNAPSHOT_SCRIPT.replace("/data/hub.sqlite", str(db))
+    done = subprocess.run(
+        [sys.executable, "-c", script, str(folder), "pre-update-v0.1.0-1.sqlite", "3", "60"],
+        capture_output=True,
+        text=True,
+    )
+    assert done.returncode == 0, done.stderr
+    copy = sqlite3.connect(folder / "pre-update-v0.1.0-1.sqlite")
+    assert copy.execute("select count(*) from t").fetchone()[0] == 500
+    copy.close()
+    after = {p.name: p.read_bytes() for p in tmp_path.iterdir() if p.is_file()}
+    assert after["hub.sqlite"] == before["hub.sqlite"] and after["hub.sqlite-wal"] == before["hub.sqlite-wal"]
+    # A server that folded its WAL in on close leaves a WAL-mode database with no -wal or -shm: still read.
+    folded = sqlite3.connect(db)
+    folded.execute("select count(*) from t").fetchone()
+    folded.close()
+    assert not (tmp_path / "hub.sqlite-wal").exists() and not (tmp_path / "hub.sqlite-shm").exists()
+    done = subprocess.run(
+        [sys.executable, "-c", script, str(folder), "pre-update-v0.1.0-2.sqlite", "3", "60"],
+        capture_output=True,
+        text=True,
+    )
+    assert done.returncode == 0, done.stderr
+    copy = sqlite3.connect(folder / "pre-update-v0.1.0-2.sqlite")
+    assert copy.execute("select count(*) from t").fetchone()[0] == 500
+    copy.close()
 
 
 def rendered(updater, server, slack=None):

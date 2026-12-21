@@ -389,7 +389,11 @@ def test_validation_is_dispatch_only_and_keeps_the_title_release_yml_finds():
         "${{ inputs.omit_previous_page_assets && ' (no previous page files)' || '' }}"
     )
     assert release_train.title("s", "v", "p") == "Validate s as v from p"
-    assert ci["concurrency"] == {"group": "manual-release-validation", "cancel-in-progress": False}
+    # queue: max: a third dispatch waits instead of cancelling a queued one (a hotfix's validation hotfix.yml waits on).
+    assert ci["concurrency"] == {"group": "manual-release-validation", "cancel-in-progress": False, "queue": "max"}
+    # One release run per tag at a time, never cancelled: two would both rewrite its checksum files and update feeds.
+    release, _ = _workflow("release.yml")
+    assert release["concurrency"] == {"group": "release-${{ github.ref }}", "cancel-in-progress": False, "queue": "max"}
 
 
 def test_an_incremental_validation_is_a_plan_on_an_anchor_and_the_gate_runs_only_what_it_lists():
