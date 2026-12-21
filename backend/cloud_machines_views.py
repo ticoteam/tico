@@ -278,7 +278,9 @@ def view(c: Any, bot: Any, settings: Any = None):
 
     if cast(Any, agents).external_harness(c, bot):
         return None
-    assigned = bool(c.execute("SELECT 1 FROM assignments WHERE bot=?", (bot,)).fetchone())
+    assigned = bool(
+        not CM.hosted_offered(c, settings) or c.execute("SELECT 1 FROM assignments WHERE bot=?", (bot,)).fetchone()
+    )
     found = CM.visible_rows(c)
     current = found.get(bot)
     shared = found.get((current or {}).get("base") or CM.SHARED)
@@ -340,7 +342,8 @@ def machine_view(current: Any, shared: Any = None):
 def shown(bot: Any, current: Any, assigned: Any, shared: Any = None):
     """`view` from rows already read. `mode` is where the bot runs: a cloud machine (`cloud`) or another computer;
     `placement` which cloud machine, shared or its own, and the rest is that machine's (machine_view). A bot with no row
-    yet runs where it was put, or on a cloud machine once it has work."""
+    yet runs where it was put (`assigned`), or on a cloud machine once it has work; a self-hosted server's never does
+    unless chosen, so its callers pass `assigned` for every bot."""
     CM = _CM()
     if current is None:
         return {"mode": "computer" if assigned else "cloud", "placement": "shared", **CM.machine_view(shared, shared)}
@@ -385,7 +388,10 @@ def change(
         "INSERT OR IGNORE INTO cloud_machines(bot,mode,placement,changed_by,updated_at) VALUES(?,?,?,?,?)",
         (
             bot,
-            "computer" if c.execute("SELECT 1 FROM assignments WHERE bot=?", (bot,)).fetchone() else "cloud",
+            "computer"
+            if not CM.hosted_offered(c, execution.store.settings)
+            or c.execute("SELECT 1 FROM assignments WHERE bot=?", (bot,)).fetchone()
+            else "cloud",
             placement or CM.default_placement(c, bot),
             who.actor,
             CM.H.now(),

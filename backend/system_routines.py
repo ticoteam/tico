@@ -330,10 +330,10 @@ def _skills_proposed(c, settings):
     return _row_exists(c, "SELECT 1 FROM skill_proposals LIMIT 1")
 
 
-def _cloud_company(c, settings):
+def _cloud_machines(c, settings):
     from . import cloud_machines
 
-    return cloud_machines.cloud_company(c, settings)
+    return cloud_machines.cloud_compute_enabled(c, settings)
 
 
 def _sleep_set(c, settings):
@@ -710,7 +710,7 @@ JOBS = [
         "Every 10 seconds",
         10,
         then=("manage_machines",),
-        applies=_cloud_company,
+        applies=_cloud_machines,
     ),
 ]
 BY_KEY = {job.key: job for job in JOBS}

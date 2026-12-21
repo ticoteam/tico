@@ -220,7 +220,7 @@ def drain(c: Any, execution: Any, at: Any):
     from . import pool_scheduler
 
     if pool_scheduler.configured(c):
-        return pool_scheduler.balance(c, execution, at, (), CM.cloud_company(c), drain_only=True)
+        return pool_scheduler.balance(c, execution, at, (), CM.cloud_compute_enabled(c), drain_only=True)
     kept = CM.base_keys(CM.bases(c))
     for key in sorted(extra(c), key=lambda k: -int(k.removeprefix(CM.SHARED_PREFIX))):
         current = CM.row(c, key)

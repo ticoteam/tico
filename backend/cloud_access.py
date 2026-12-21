@@ -243,9 +243,14 @@ def recovered(before, kept):
 
 def apply(store, cloud, at=None):
     """Keep HQ's word (`parse`d, or None for not a cloud company), with the spend read from its balances (`spend`).
-    `at`: when HQ answered (ISO), now by default. Returns the state."""
+    `at`: when HQ answered (ISO), now by default. Returns the state. A self-hosted server linked to its company keeps
+    none: its Gateway key can belong to a cloud company, whose lock must never reach it."""
+    from . import hybrid_cloud
+
     at = at or H.now()
     with store.transaction() as c:
+        if hybrid_cloud.self_hosted(c, store.settings):
+            cloud = None
         before, held = state(c), _kept(c)
         kept = None
         if cloud is None:
@@ -308,11 +313,14 @@ def from_billing(store, answer):
 
 def sync(store, vault, settings):
     """Ask HQ and keep its answer. 404 (`not_cloud`, or an HQ without the route) is not a cloud company; HQ refusing
-    the key or not answering keeps the last word."""
-    from . import company_billing, gateway_connection
+    the key or not answering keeps the last word. A self-hosted server linked to its company is not asked about."""
+    from . import company_billing, gateway_connection, hybrid_cloud
 
     with store.read() as c:
+        self_hosted = hybrid_cloud.self_hosted(c, settings)
         key, base = gateway_connection.target(c, vault, settings)[:2]
+    if self_hosted:
+        return apply(store, None)
     status, payload = company_billing.cloud(key, base)
     if status == 404:
         return apply(store, None)
@@ -371,9 +379,11 @@ def view(found):
 def shown(c, found):
     """`view`, out of credit as well while HQ has refused one of the company's machines for credit (its 402), even
     when its company-wide word is still open: the machines are stopped, so every page says so, with Add credit."""
-    from . import cloud_machines
+    from . import cloud_machines, hybrid_cloud
 
     out = view(found)
+    if out is None and (not cell() or hybrid_cloud.linked(c)):
+        return None  # a self-hosted server's refused cloud machine stops nothing but that machine (hybrid_cloud)
     if (out is None or out["access"] == "open") and cloud_machines.credit_refused(c):
         base = out or {"plan": "", "billing_url": None}
         return {**base, "access": "frozen", "reason": "out_of_credit", "days_left": None}

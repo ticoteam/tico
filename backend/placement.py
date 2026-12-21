@@ -73,7 +73,7 @@ def auto_place(c, execution, bot, requester=None):
     from . import pool_scheduler
 
     pool = c.execute("SELECT pool_id FROM bot_pools WHERE bot=?", (bot,)).fetchone()
-    if not pool and cloud_machines.offered(c, execution.store.settings) and cloud_machines.adopt(c, bot, actor):
+    if not pool and cloud_machines.hosted_offered(c, execution.store.settings) and cloud_machines.adopt(c, bot, actor):
         return None  # its cloud machine is made when it has work (backend/cloud_machines.py)
     try:
         who = requester if requester and requester.role in ("owner", "human") else execution.auth.owner_identity(c)

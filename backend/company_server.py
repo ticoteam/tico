@@ -89,6 +89,8 @@ SLUG = re.compile(r"[a-z0-9][a-z0-9-]{0,62}")
 WORKSPACE = re.compile(r"[A-Za-z0-9_-]{1,100}")
 SERVER_KEY = re.compile(r"tsk_[A-Za-z0-9_-]{16,200}")
 GATEWAY_ANSWER = {"key", "key_id", "rotate_after"}
+STATUS = {"company", "workspace_id", "portal_url", "credit"}
+BURST = ("has_payment_method", "cloud_burst_eligible", "billing_url")  # sent only while HQ has Tico Cloud on
 ERROR_CODE = re.compile(r"[a-z][a-z_]{0,39}")
 
 _pending = {"digest": "", "until": 0.0}
@@ -143,9 +145,10 @@ def _forget(c, actor, action, sealed):
     c.execute("DELETE FROM registry_metadata WHERE key=?", (KEY,))
     drop_service(c, VAULT_ROW)
     H.event(c, actor, action, record.get("workspace_id", ""), {"company_id": record.get("company", {}).get("id", "")})
-    from . import gateway_connection
+    from . import gateway_connection, hybrid_cloud
 
     gateway_connection.company_ended(c)  # HQ revoked the Gateway key the link gave
+    hybrid_cloud.ended(c)
 
 
 def linked(c, settings=None):
@@ -160,7 +163,19 @@ def view(c):
         return {"company": None}
     return {
         k: record.get(k)
-        for k in ("company", "workspace_id", "portal_url", "credit", "checked", "heartbeat", "connected_at")
+        for k in ("company", "workspace_id", "portal_url", "credit", "checked", "heartbeat", "connected_at", *BURST)
+    }
+
+
+def hybrid_burst_status(c, settings):
+    """What HQ last said of bursting onto Tico Cloud from this server, and whether HQ could reach it: `linked`,
+    `public_url` (an https address is set), and HQ's `has_payment_method`, `cloud_burst_eligible` and `billing_url`,
+    each None until HQ says (it leaves them out while Tico Cloud is off)."""
+    record = _row(c) if linked(c, settings) else {}
+    return {
+        "linked": bool(record),
+        "public_url": public_url(settings) is not None,
+        **{k: record.get(k) for k in BURST},
     }
 
 
@@ -288,6 +303,16 @@ def _credit(value):
     return {"balance_cents": cents}
 
 
+def _burst(result):
+    """HQ's optional word on Tico Cloud machines, None for each field it left out: an earlier answer's never stands."""
+    found = {k: result.get(k) for k in BURST}
+    if any(found[k] is not None and type(found[k]) is not bool for k in BURST[:2]):
+        raise ValueError("cloud_burst")
+    if found["billing_url"] is not None:
+        _portal_url(found["billing_url"])  # https and no sign-in details in it, or the whole answer is refused
+    return found
+
+
 def _refusal(status, result):
     code = result.get("error") if isinstance(result, dict) else None
     if isinstance(code, str) and code in ERRORS and ERRORS[code][0] == status:
@@ -355,6 +380,8 @@ def connect(store, vault, settings, who, body, install_id):
             raise ValueError("server_key")
     except (ValueError, KeyError, TypeError):
         raise Problem("company_connection_unavailable", UNAVAILABLE, 503, retryable=True) from None
+    from . import hybrid_cloud
+
     with store.transaction() as c:
         at = H.now()
         _write(
@@ -381,6 +408,8 @@ def connect(store, vault, settings, who, body, install_id):
                 "connected_by": who.actor,
             },
         )
+        if address:  # HQ proved this address, so what it refused about the last one is over
+            hybrid_cloud.clear(c, "hub_url_mismatch", "needs_public_url")
         H.event(
             c, who.actor, "company_server.connected", workspace, {"company_id": company["id"], "name": company["name"]}
         )
@@ -408,17 +437,22 @@ def status(store, vault, now=None):
                 with store.transaction() as c:
                     _forget(c, SYSTEM, "company_server.revoked", record["key"])
             elif code == 200:
-                if not isinstance(result, dict) or set(result) != {"company", "workspace_id", "portal_url", "credit"}:
+                if not isinstance(result, dict) or not STATUS <= set(result) <= STATUS | set(BURST):
                     raise ValueError("answer")
                 fresh = {
                     "company": _company(result["company"]),
                     "workspace_id": _workspace(result["workspace_id"]),
                     "portal_url": _portal_url(result["portal_url"]),
                     "credit": _credit(result["credit"]),
+                    **_burst(result),
                 }
+                from . import hybrid_cloud
+
                 with store.transaction() as c:
                     if _row(c).get("key") == record["key"]:
                         _write(c, {**_row(c), **fresh, "checked": H.now()})
+                        if fresh["cloud_burst_eligible"]:
+                            hybrid_cloud.clear(c, *hybrid_cloud.ELIGIBLE_ENDS)
         except (ValueError, KeyError, TypeError):
             pass
     with store.read() as c:

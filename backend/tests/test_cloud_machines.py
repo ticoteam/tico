@@ -241,7 +241,14 @@ def test_off_cloud_nothing_changes(api):  # noqa: F811
         assert CM.row(c, "ops") is None
     manager.tick()
     assert fake.calls == []
-    assert get(api, "cloud-machines") == {"offered": False, "sizes": [], "caps": {}, "shared": None, "cluster": None}
+    assert get(api, "cloud-machines") == {
+        "offered": False,
+        "sizes": [],
+        "caps": {},
+        "shared": None,
+        "cluster": None,
+        "hybrid": {"mode": "standalone", "reason": "", "billing_url": None, "linked": False},
+    }
     assert employee(api)["cloud_machine"] is None
     post(api, "bots/ops/cloud-machine", {"size": "large"}, expected=409)
 

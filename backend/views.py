@@ -807,8 +807,9 @@ def _employee_rows(c, store, auth, who):
     company = providers.load(c, store.settings)
     from . import cloud_machines
 
-    # Each bot's cloud machine, own or shared, Tico Cloud only (backend/cloud_machines.py): one read for every bot.
+    # Each bot's cloud machine, own or shared, where HQ offers them (backend/cloud_machines.py): one read for every bot.
     cloud_rows = cloud_machines.visible_rows(c) if cloud_machines.offered(c, store.settings) else None
+    local_first = not cloud_machines.hosted_offered(c, store.settings)
     # Each bot's last finished run, one attempts_bot_settled seek per bot rather than a sort of every run there is.
     latest_run = {
         slug: tid
@@ -992,7 +993,10 @@ def _employee_rows(c, store, auth, who):
                 "cloud_machine": None
                 if cloud_rows is None or location.get("agent")
                 else cloud_machines.shown(
-                    slug, cloud_rows.get(slug), bool(location.get("machine")), cloud_rows.get(cloud_machines.SHARED)
+                    slug,
+                    cloud_rows.get(slug),
+                    local_first or bool(location.get("machine")),
+                    cloud_rows.get(cloud_machines.SHARED),
                 ),
             }
         )

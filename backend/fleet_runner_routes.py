@@ -186,7 +186,7 @@ def placement(
             options = [wanted] if wanted else [built] if built else placing.candidates(c, auth, bot)
         if not options and (first := cloud_machines.first_home(c, bot)):
             options = [first]  # a cloud-mode bot whose own machine is not made yet: the shared one first
-        if not options and cloud_machines.offered(c, settings) and cloud_machines.adopt(c, bot, who.actor):
+        if not options and cloud_machines.hosted_offered(c, settings) and cloud_machines.adopt(c, bot, who.actor):
             # A Tico Cloud bot whose cloud machine has not enrolled yet: it is assigned there when it does
             # (cloud_machines.enrolled), so nothing is refused while the machine is on its way.
             machine = cloud_machines.coming(c, bot)

@@ -125,6 +125,7 @@ from . import (
     cloud_machines_cluster as cluster,
     compute_pool,
     go_live,
+    hybrid_cloud,
     outbound_tls,
     releases,
     runner_online,
@@ -300,13 +301,14 @@ now_ns = time.time_ns  # support writes' ordering clock
 
 class Refused(Exception):
     """HQ refused or did not answer. `status` 0 is no answer; `code` is stable and holds no HQ text. `retry_after` is
-    a 429's Retry-After in whole seconds, or None."""
+    a 429's Retry-After in whole seconds, or None. `billing_url` is the https page a 402 sends people to, or None."""
 
-    def __init__(self, code, status=0, on=None, retry_after=None):
+    def __init__(self, code, status=0, on=None, retry_after=None, billing_url=None):
         super().__init__(code)
         self.code, self.status = code, status
         self.on = on
         self.retry_after = retry_after
+        self.billing_url = billing_url
 
 
 def retry_after(value):
@@ -470,7 +472,12 @@ class HQ:
                     raise Refused("bad_answer")
                 raise Refused("stale_revision", 409, on=answer["on"])
             ok = isinstance(error, str) and 0 < len(error) <= 40 and error.replace("_", "").isalnum()
-            raise Refused(error.lower() if ok else f"http_{status}", status, retry_after=wait)
+            raise Refused(
+                error.lower() if ok else f"http_{status}",
+                status,
+                retry_after=wait,
+                billing_url=cloud_access._url(answer.get("billing_url")),
+            )
         return answer
 
     def machine(self, answer):
@@ -562,15 +569,28 @@ def client_of(c, vault, settings):
 
 # ----------------------------------------------------------------------------- rows
 def cloud_company(c, settings=None):
-    """A Tico Cloud company, outside a demo or rehearsal: the manager asks HQ about machines."""
+    """A Tico Cloud company, outside a demo or rehearsal: its bots run on cloud machines unless someone moves them. A
+    self-hosted server that only borrows machines is not one (`cloud_compute_enabled`)."""
     if settings is not None and (getattr(settings, "demo", False) or getattr(settings, "rehearsal", False)):
         return False
     return cloud_access.state(c) is not None
 
 
+def cloud_compute_enabled(c, settings=None):
+    """Whether the manager asks HQ about machines: a Tico Cloud company, or a self-hosted server linked to its company
+    that may borrow them (hybrid_cloud.py)."""
+    return cloud_company(c, settings) or hybrid_cloud.enabled(c, settings)
+
+
 def offered(c, settings=None):
-    """Whether bots here may run on cloud machines: a Tico Cloud company whose HQ has listed machine sizes.
+    """Whether bots here may run on cloud machines: HQ makes them for this server and has listed machine sizes.
     Until HQ answers GET machines, nothing defaults to a machine HQ cannot make, and the option stays hidden."""
+    return cloud_compute_enabled(c, settings) and bool(sizes(c))
+
+
+def hosted_offered(c, settings=None):
+    """Whether a bot nobody placed goes on a cloud machine: only a Tico Cloud company's. A self-hosted server's waits
+    for its own computers, and borrows a cloud machine only for a Pool or a bot someone chose it for."""
     return cloud_company(c, settings) and bool(sizes(c))
 
 
@@ -2140,7 +2160,7 @@ def signin_wake(c, settings):
     for as long as the page keeps asking. Returns whether it is on its way: never out of credit, off a cloud company,
     after machines that never enrolled, once it is up (it is online and still cannot run the sign-in), or SIGNIN_START
     after the first ask."""
-    if not offered(c, settings) or cloud_access.frozen(c):
+    if not hosted_offered(c, settings) or cloud_access.frozen(c):
         return False
     ensure_shared(c)
     current = row(c, SHARED)
@@ -2171,7 +2191,7 @@ def _ask_signin(c, at):
 def keep_signin_asked(c, settings):
     """A Connect waits while the shared machine, already up, installs the sign-in's CLI: it stays wanted for as long as
     the page keeps asking, as for a sign-in (`signin_wake`), however long the install takes."""
-    if offered(c, settings) and not cloud_access.frozen(c):
+    if hosted_offered(c, settings) and not cloud_access.frozen(c):
         _ask_signin(c, now())
 
 
@@ -2842,15 +2862,18 @@ def cloud_machine_sizes(request: Request, deps: Injected):
     per hour and one start's price), and the shared machine (`shared`: its size, Always on, Pause after,
     `grow_storage` (on unless turned off; every own machine's too until its bot chooses), state and the bots set to
     run there). `cluster`: the compute providers (Boat, Agent37, AWS), which are enabled, and the default. `offered`
-    false off Tico Cloud."""
+    false until HQ offers machines here. `hybrid`: whether this server is on Tico Cloud, self-hosted and linked, or
+    standalone, and what a linked one still needs (hybrid_cloud.status)."""
     store, auth, settings = deps.store, deps.auth, deps.settings
     who = request.state.identity
     auth.domain(who)
     with store.read() as c:
+        hybrid = hybrid_cloud.status(c, settings)
         if not offered(c, settings):
-            return {"offered": False, "sizes": [], "caps": {}, "shared": None, "cluster": None}
+            return {"offered": False, "sizes": [], "caps": {}, "shared": None, "cluster": None, "hybrid": hybrid}
         return {
             "offered": True,
+            "hybrid": hybrid,
             "sizes": with_advice(sizes(c) or [{"name": n} for n in SIZES]),
             "caps": listed_caps(c),
             "shared": shared_view(c),
