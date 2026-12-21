@@ -3,6 +3,7 @@
    card) and pages/4-teammates/mates.css (an agent's page chat), spacing on the scale (1px and 3px became 0 and 2px).
    Plus the message box as a real field. */
 
+.msg-body,.msg-read,.st-text{font-size:var(--t-chat)}
 .msg p+p,.msg :is(ul,ol)+p{margin-top:var(--s-2)}
 .msg p+:is(ul,ol){margin-top:var(--s-1h)}
 .msg p b,.msg li b{font-weight:var(--w-strong)}
@@ -54,7 +55,7 @@
 .composer.is-typing .composer-text{white-space:normal;overflow:visible;line-height:1.4;padding:var(--s-1h) 0;align-self:center}
 
 /* the message box is a textarea that grows with what is typed (the mock draws it as text) */
-textarea.composer-text{border:0;outline:0;background:none;padding:0;font-family:inherit;font-size:inherit;font-weight:inherit;font-feature-settings:inherit;line-height:inherit;color:var(--ink);resize:none;field-sizing:content;max-height:40dvh;overflow-y:auto;scrollbar-width:none}
+textarea.composer-text{border:0;outline:0;background:none;padding:0;font-family:inherit;font-size:var(--t-chat);font-weight:inherit;font-feature-settings:inherit;line-height:inherit;color:var(--ink);resize:none;field-sizing:content;max-height:40dvh;overflow-y:auto;scrollbar-width:none}
 textarea.composer-text::placeholder{color:var(--muted)}
 .composer.is-typing textarea.composer-text{overflow-y:auto}
 /* iPhone Safari zooms into a field under 16px (platforms.md 2) */
@@ -272,6 +273,7 @@ button.head-name:focus-visible{outline:var(--focus-ring);outline-offset:var(--fo
 .reply-err{margin:var(--s-1) 0 0 calc(22px + 10px);color:var(--ink);font-size:var(--t-sm)}
 /* A live reply's quiet extras: its clock in the doing line, a newer message queued for its next turn, Steps and Stop,
    and the steps drawer a press opens. */
+.live-status{font-size:var(--t-sm)}
 .live-clock{font-variant-numeric:tabular-nums;color:var(--muted)}
 .live-queued{margin:var(--s-1) 0 0;color:var(--muted);font-size:var(--t-sm)}
 .live-acts{display:flex;flex-wrap:wrap;align-items:baseline;gap:var(--s-3);margin-top:var(--s-1);color:var(--muted);font-size:var(--t-sm)}

@@ -841,7 +841,7 @@ function Live({ r, variant, text, queued, stoppable }: { r: LiveRun; variant: Va
             <Face who={who} size={metaFace(who)} live={r} decorative />
             <b>{who.name}</b>
           </div>
-          <div aria-hidden="true">
+          <div className={text ? 'msg-body' : 'live-status'} aria-hidden="true">
             {text ? (
               <Markdown text={text} compact streaming tail={r.ended ? null : dots} />
             ) : (
