@@ -1738,18 +1738,13 @@ class Store:
         their own Assistant filed a private handoff for, task_privacy.as_the_person); `identity` is still validated."""
         if not key or len(key) > 200:
             raise Problem("idempotency_key", "Provide an Idempotency-Key of 1–200 characters", 422)
-        # Runner-level polls never store idempotency receipts; attempt renew/events defer body hashing because they
-        # only ever read legacy stored receipts and never insert new ones.
-        skip_lookup = operation in ("/api/v2/runners/heartbeat", "/api/v2/runners/performance") and is_poll(
-            operation, None
-        )
-        defer_hash = skip_lookup or (
-            operation.startswith("/api/v2/attempts/")
-            and operation.endswith(("/renew", "/events"))
-            and is_poll(operation, None)
-        )
+        # Unconditional polls never store new receipts, so defer body hashing until a legacy stored receipt matches.
+        defer_hash = (
+            operation in ("/api/v2/runners/heartbeat", "/api/v2/runners/performance")
+            or (operation.startswith("/api/v2/attempts/") and operation.endswith(("/renew", "/events")))
+        ) and is_poll(operation, None)
         hashed = None if defer_hash else digest(encode(body))
-        replay_auth = None if skip_lookup else self._replay_authenticator()
+        replay_auth = self._replay_authenticator()
         principal = self._principal(identity)
         refusal = logged = None
         # Only a money write asks for the durable commit; every other keyed write keeps the plain call.
@@ -1760,16 +1755,11 @@ class Store:
             validate_identity(c, identity)
             if check:
                 check(c)
-            row = (
-                None
-                if skip_lookup
-                else c.execute(
-                    "SELECT * FROM idempotency WHERE binding IS NULL AND actor=? AND operation=? AND key=?",
-                    (principal, operation, key),
-                ).fetchone()
-            )
+            row = c.execute(
+                "SELECT * FROM idempotency WHERE binding IS NULL AND actor=? AND operation=? AND key=?",
+                (principal, operation, key),
+            ).fetchone()
             if row:
-                assert replay_auth is not None
                 result = json.loads(row["response"])
                 if hashed is None:
                     hashed = digest(encode(body))

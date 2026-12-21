@@ -881,9 +881,9 @@ def test_take_calls_file_stat_outside_pool_lock(tmp_path, monkeypatch):
     assert lock_states and all(locked is False for locked in lock_states), lock_states
 
 
-def test_mutate_skips_idempotency_for_runner_polls_and_reuses_replay_auth(api, monkeypatch):
-    """Runner-level unconditional polls skip hashing and idempotency SELECT; replays reuse cached Auth without
-    constructing a fresh Auth inside WriterGate."""
+def test_mutate_defers_hashing_for_runner_polls_and_reuses_replay_auth(api, monkeypatch):
+    """Unconditional runner polls defer body hashing on normal misses while still replaying legacy receipts;
+    replays reuse cached Auth without constructing a fresh Auth inside WriterGate."""
     from backend import auth as auth_mod
     from backend import store as store_mod
     from backend.auth import Identity
