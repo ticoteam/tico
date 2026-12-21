@@ -534,6 +534,9 @@ pub fn listed_models(text: &str) -> Vec<Value> {
         .collect()
 }
 
+/// A resumed conversation whose options agy did not name, even once its model was set: its effort cannot be set.
+const UNLISTED: &str = "Antigravity resumed the conversation without its model list, so the bot's model and effort could not be set. The next turn opens the conversation again.";
+
 /// The value to set the session's `model` option to for `model` at `effort` (T3 Code's
 /// applyAntigravityAcpModelSelection): the model when listed, else its id with the effort when that is (an older agy
 /// lists them so); None when it is current or the session offers no choice. Err when the account does not have it.
@@ -2810,16 +2813,29 @@ impl AntigravityHost {
     ) -> End {
         let settings = self.inner().settings.clone().unwrap_or_default();
         let opened = match (warm, c.agent.session.clone()) {
-            (true, Some(session)) => Ok((session, c.agent.options.clone())),
-            _ => self.open(c, &settings).await,
+            (true, Some(session)) => Ok((session, c.agent.options.clone(), false)),
+            _ => self
+                .open(c, &settings)
+                .await
+                .map(|(session, options)| (session, options, c.stream.staged.is_none())),
         };
-        let (session, mut options) = match opened {
+        let (session, mut options, resumed) = match opened {
             Ok(opened) => opened,
             Err(end) => return end,
         };
         c.stream.session = session.clone();
         c.agent.session = Some(session.clone());
         c.agent.options = options.clone();
+        // agy can resume a conversation without naming its config options (T3 Code 2325ccf6ae: a Google account's,
+        // after a restart). The model is set all the same and the options agy answers with are the session's from
+        // then on; a refusal fails the turn and ends its process, so the next turn opens the conversation again.
+        if resumed && option(&options, |o| o["id"] == "model").is_none() {
+            match self.set(c, &session, &options, "model", model).await {
+                Ok(now) if option(&now, |o| o["id"] == "model").is_some() => options = now,
+                Ok(_) => return End::Failed(UNLISTED.into()),
+                Err(end) => return end,
+            }
+        }
         match model_value(&options, model, effort) {
             Err(e) => return End::Failed(e.into()),
             Ok(Some(value)) => match self.set(c, &session, &options, "model", &value).await {
@@ -3944,7 +3960,9 @@ mod tests {
     /// pid, every request after `initialize` (`.calls`), its client's answers (`.replies`) and the prompt (`.prompts`).
     /// A prompt is answered with the fixture (`$FIXTURE`: its lines, `@ID@` the prompt's id and `@SID@` the session's;
     /// a permission request in it waits for its answer; with its `.stderr` beside it, that on stderr and exit 1 in place of an answer), or with the prompt as the reply.
-    /// `session/new` begins `$NEW` (else SAVED). A resume is refused with `$LOSE`, never answered with `$NOINIT`. With
+    /// `session/new` begins `$NEW` (else SAVED). A resume is refused with `$LOSE`, never answered with `$NOINIT`, and
+    /// answered without config options with `$BARE_RESUME`. `session/set_config_option` is refused once with
+    /// `$REFUSE_SET`, and answered without config options with `$BARE_SET`. With
     /// `$REFUSE_FRESH` a prompt in a conversation it began is refused; with `$SIGNED_OUT` it has no sign-in; with `$LINK`
     /// it prints a sign-in link on `authenticate` and has no Google sign-in. A prompt adds a `$STEP` step (`$STEP_TEXT`)
     /// to the conversation's session log, and logs the token its HUB_TOKEN file holds (`.tokens`). A prompt `hang` is
@@ -4069,13 +4087,20 @@ for line in sys.stdin:
             refuse(i, -32603, "Conversation not found")
         elif not env("NOINIT"):
             sid = p["sessionId"]
-            answer(i, {"configOptions": options()})
+            # Like a Google-account agy after a restart: the conversation resumed without its config options.
+            answer(i, {} if env("BARE_RESUME") else {"configOptions": options()})
     elif method == "session/new":
         if env("SIGNED_OUT"):
             refuse(i, -32000, "Authentication required")
         else:
             sid, fresh = env("NEW") or "@SAVED@", True
             answer(i, {"sessionId": sid, "configOptions": options()})
+    elif method == "session/set_config_option" and env("REFUSE_SET") and not os.path.exists(log + ".refused"):
+        # Refused once per test: the next process takes it.
+        open(log + ".refused", "w").close()
+        refuse(i, -32602, "Invalid config option")
+    elif method == "session/set_config_option" and env("BARE_SET"):
+        answer(i, {})
     elif method == "session/set_config_option":
         if p["configId"] == "model":
             model = p["value"]
@@ -4798,6 +4823,118 @@ for line in sys.stdin:
                 set("thinking_level", "xhigh"),
             ]
         );
+    }
+
+    /// The requests after `authenticate` from the line `from` of `.calls` on, the prompt's own left out.
+    fn after_auth(rig: &Rig, from: usize) -> Vec<String> {
+        rig.read(".calls")
+            .lines()
+            .skip(from)
+            .filter(|l| !l.starts_with("authenticate") && !l.starts_with("session/prompt"))
+            .map(String::from)
+            .collect()
+    }
+
+    fn set_call(id: &str, value: &str) -> String {
+        format!(
+            r#"session/set_config_option {{"configId": "{id}", "sessionId": "{SAVED}", "value": "{value}"}}"#
+        )
+    }
+
+    #[tokio::test]
+    async fn a_conversation_resumed_without_its_options_still_runs_on_the_bots_model_and_effort() {
+        // agy (a Google account's, after a runner restart) resumes the saved conversation and names no config options.
+        // The model and effort are set all the same, and the options agy then names are the kept process's.
+        let rig = Rig::new();
+        let s = rig.settings(&[("BARE_RESUME", "1".into())]);
+        let (host, mut rx) = rig.host();
+        let thread = host.start_thread(&s);
+        host.save(&mut host.inner(), SAVED, false).unwrap();
+        host.start_turn(&thread, "one", Some("medium"))
+            .await
+            .unwrap();
+        let events = turn_events(&mut rx).await;
+        assert!(
+            events.iter().any(|e| e["kind"] == "turn_completed"),
+            "{events:?}"
+        );
+        let cwd = rig.dir.display().to_string();
+        assert_eq!(
+            after_auth(&rig, 0),
+            [
+                format!(
+                    r#"session/resume {{"cwd": "{cwd}", "mcpServers": [], "sessionId": "{SAVED}"}}"#
+                ),
+                set_call("model", "gemini-4-hydrogen"),
+                set_call("thinking_level", "medium"),
+            ]
+        );
+        host.release(true, None).await;
+        // The next turn goes on in the kept process, and a new effort is set there: its options were kept.
+        let before = rig.read(".calls").lines().count();
+        let (next, mut rx) = rig.host();
+        next.resume_thread(&thread, &s).unwrap();
+        next.start_turn(&thread, "two", Some("xhigh"))
+            .await
+            .unwrap();
+        let events = turn_events(&mut rx).await;
+        assert!(
+            events.iter().any(|e| e["kind"] == "turn_completed"),
+            "{events:?}"
+        );
+        assert!(next.warm());
+        assert_eq!(rig.runs().len(), 1, "one process");
+        assert_eq!(
+            after_auth(&rig, before),
+            [set_call("thinking_level", "xhigh")]
+        );
+        next.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_refused_model_on_a_conversation_resumed_without_options_ends_its_process() {
+        // As T3 Code does (2325ccf6ae): the turn fails, and the next one opens the conversation again in a new agy.
+        let rig = Rig::new();
+        let s = rig.settings(&[("BARE_RESUME", "1".into()), ("REFUSE_SET", "1".into())]);
+        let (host, mut rx) = rig.host();
+        let thread = host.start_thread(&s);
+        host.save(&mut host.inner(), SAVED, false).unwrap();
+        host.start_turn(&thread, "one", None).await.unwrap();
+        let events = turn_events(&mut rx).await;
+        assert!(
+            events.iter().any(|e| e["kind"] == "turn_failed"),
+            "{events:?}"
+        );
+        assert!(!rig.dir.join("args.log.prompts").exists(), "never prompted");
+        host.start_turn(&thread, "two", None).await.unwrap();
+        let events = turn_events(&mut rx).await;
+        assert!(
+            events.iter().any(|e| e["kind"] == "turn_completed"),
+            "{events:?}"
+        );
+        assert_eq!(rig.runs().len(), 2, "a new process");
+        assert_eq!(rig.read(".prompts"), "two\n");
+        let resumes = rig.read(".calls").matches("session/resume").count();
+        assert_eq!(resumes, 2, "resumed again");
+        host.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_model_agy_takes_without_naming_its_options_does_not_run_on_a_guessed_effort() {
+        // agy took the model but named no options, so its thinking level option is unknown: the turn fails, its
+        // process with it, rather than run on agy's default effort.
+        let rig = Rig::new();
+        let s = rig.settings(&[("BARE_RESUME", "1".into()), ("BARE_SET", "1".into())]);
+        let (host, mut rx) = rig.host();
+        let thread = host.start_thread(&s);
+        host.save(&mut host.inner(), SAVED, false).unwrap();
+        host.start_turn(&thread, "one", None).await.unwrap();
+        let events = turn_events(&mut rx).await;
+        let failed = events.iter().find(|e| e["kind"] == "turn_failed").unwrap();
+        assert!(text_of(&failed["error"]).contains("model list"), "{failed}");
+        assert!(!rig.dir.join("args.log.prompts").exists(), "never prompted");
+        assert!(gone(rig.pid()).await, "not kept");
+        host.stop().await;
     }
 
     #[tokio::test]
