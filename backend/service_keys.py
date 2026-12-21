@@ -186,7 +186,8 @@ def upsert(c, auth, who, body):
         "SELECT task_id FROM service_key_tasks WHERE key_id=? AND external_key=?", (key_id, body.key)
     ).fetchone()
     row = H.task(c, pair["task_id"]) if pair else None
-    if row and H.task_private(c, row):
+    # A `create_only` call changes nothing and is told only the id it was given when it filed the task.
+    if row and not body.create_only and H.task_private(c, row):
         raise Problem("forbidden", "This work is unavailable to a service key", 403)
     created = changed = False
     if not row and not body.close:

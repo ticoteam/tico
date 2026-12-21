@@ -129,9 +129,12 @@ def test_private_work_is_neither_returned_nor_changed_by_its_service_key(api):
         c.execute("UPDATE tasks SET private=1 WHERE id=?", (task["id"],))
         before = dict(c.execute("SELECT * FROM tasks WHERE id=?", (task["id"],)).fetchone())
     changes = ({"body": "Overwrite", "owner": "human:cara"}, {"close": True}, {"due": "2027-01-01T00:00:00Z"})
-    for body in ({}, *changes, {"create_only": True}):
+    for body in ({}, *changes):
         refused = inbound(api, secret, 403, key="report", **body)
         assert "Please review" not in str(refused)
+    # A retry that changes nothing is told the id it already has, and no more.
+    retried = inbound(api, secret, key="report", create_only=True, owner="human:cara", body="Overwrite")
+    assert retried == {"task": {"id": task["id"]}, "created": False, "changed": False}
     with api.app.state.store.read() as c:
         assert dict(c.execute("SELECT * FROM tasks WHERE id=?", (task["id"],)).fetchone()) == before
 
