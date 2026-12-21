@@ -111,9 +111,17 @@ class Manager:
 
         at = CM.now()
         with self.store.read() as c:
-            hq = self.hq(c) if CM.cloud_company(c, self.settings) else None
+            hosted = CM.cloud_company(c, self.settings)
+            hq = self.hq(c) if CM.cloud_compute_enabled(c, self.settings) else None
             pools = bool(c.execute("SELECT 1 FROM compute_pools").fetchone())
+            # A self-hosted server whose address or key is gone can borrow nothing, whatever HQ last listed.
+            stale = not hosted and hq is None and bool(CM.sizes(c)) and CM.hybrid_cloud.linked(c, self.settings)
+        if stale:
+            with self.store.transaction() as c:
+                CM.hybrid_cloud.unoffer(c)
         if hq is None:
+            if not hosted:
+                self.burst_guests(at)
             if pools:
                 self.local_pools(at)
             return
@@ -129,6 +137,8 @@ class Manager:
         with self.store.read() as c:
             offered = CM.offered(c, self.settings)
         if not offered:
+            if not hosted:
+                self.burst_guests(at)  # a bot out on an overflow computer HQ no longer keeps up goes home
             if pools:
                 self.local_pools(at)
             return
@@ -393,6 +403,7 @@ class Manager:
                 not CM.compute_pool.autoscale(c)
                 or CM.cloud_access.locked(c)
                 or CM.cloud_access.frozen(c)
+                or CM.hybrid_cloud.paused(c)
                 or cast(Any, org_turns).admission(c)["at_stop"]
             ):
                 return
@@ -619,6 +630,10 @@ class Manager:
         try:
             listed = hq.list()
         except CM.Refused as refused:
+            if self.hybrid_refused(refused, at):  # what this server needs first, said in Settings: not a failure
+                self.list_refused = refused.code
+                self.cleanup_deletions(hq, at)
+                return None
             if refused.code not in (self.list_refused, "not_configured"):
                 # Once per change: with no list the cloud option is hidden and nothing else says why. Cloud machines
                 # being off is not a failure.
@@ -638,6 +653,7 @@ class Manager:
             return None
         self.relist_until = 0
         self.list_refused = None
+        self.hybrid_listed(bool(listed["sizes"]))
         with self.store.transaction() as c:
             # What a create waiting on the list said: an hq: problem with no refusal of its own (a refused create or
             # start counts a failure), whatever the code and across restarts.
@@ -773,7 +789,7 @@ class Manager:
                 "UPDATE cloud_machines SET create_asked_at=NULL WHERE create_asked_at IS NOT NULL "
                 "AND NOT EXISTS (SELECT 1 FROM burst_launches l WHERE l.bot=cloud_machines.bot AND l.managed=1)"
             )
-            if learned and self.on_offered is not None and CM.offered(c, self.settings):
+            if learned and self.on_offered is not None and CM.hosted_offered(c, self.settings):
                 c.execute("SAVEPOINT cloud_offered")
                 try:
                     self.on_offered(c)
@@ -784,6 +800,42 @@ class Manager:
         self.cleanup_deletions(hq, at)
         self.inventory = latest
         return listed
+
+    def hybrid_refused(self, refused: Any, at: Any) -> bool:
+        """Keep a refusal that is about a self-hosted server's own link, address or credit (hybrid_cloud.REASONS).
+        False for a Tico Cloud company and for every other refusal."""
+        CM = _CM()
+        with self.store.read() as c:
+            if not CM.hybrid_cloud.linked(c, self.settings):
+                return False
+        with self.store.transaction() as c:
+            return CM.hybrid_cloud.linked(c, self.settings) and CM.hybrid_cloud.refused(
+                c, refused.code, refused.status, refused.billing_url, at
+            )
+
+    def hybrid_listed(self, sizes: bool):
+        """HQ read its list to a self-hosted server: what kept it from listing is over, and the first sizes of a link
+        find every Pool opted out (hybrid_cloud.seed). While the company is out of credit, HQ's page about the company
+        is read again (at most once a minute), so a top-up shows before the next machine is asked for."""
+        CM = _CM()
+        hybrid = CM.hybrid_cloud
+        with self.store.read() as c:
+            if not hybrid.linked(c, self.settings):
+                return
+            due = hybrid.reason(c) in hybrid.UNOFFERED or sizes and not hybrid.seeded(c)
+        if due:
+            with self.store.transaction() as c:
+                if hybrid.linked(c, self.settings):
+                    hybrid.clear(c, *hybrid.UNOFFERED)
+                    if sizes:
+                        hybrid.seed(c)
+        with self.store.read() as c:
+            waiting = hybrid.reason(c) == "frozen"
+        vault = self.vault or (self.vault_of() if self.vault_of else None)
+        if waiting and vault is not None:
+            from . import company_server
+
+            company_server.status(self.store, vault)
 
     def settle_delete(self, c: Any, intent: Any, machine: Any):
         """Only a report about this exact id can end its intent; a newer machine and its codes stay intact."""
@@ -1302,9 +1354,18 @@ class Manager:
         # keeps its checkout and updates through runners/desired, the transitional release first when it must.
         if (action == "create" or action == "start" and not current["runner_id"]) and (release := CM.runner_release()):
             options["runner_release"] = release
+        hub_url = self.settings.runner_url
+        if action in ("create", "start"):
+            with self.store.read() as c:
+                hybrid = CM.hybrid_cloud.linked(c, self.settings)
+            if hybrid:
+                # HQ makes and starts a self-hosted server's machine only for the address it proved.
+                hub_url = CM.hybrid_cloud.address(self.settings) or ""
+                if action == "start":
+                    options["hub_url"] = hub_url
         try:
             if action == "create":
-                machine = hq.create(key, current["size"], code, self.settings.runner_url, **provider, **options)
+                machine = hq.create(key, current["size"], code, hub_url, **provider, **options)
             elif action == "start":
                 machine = hq.start(current["machine_id"], resize, **options)
             elif action == "stop":
@@ -1365,6 +1426,7 @@ class Manager:
                 ttl = hq.heartbeat(current["machine_id"])
                 if burst and (ttl is None or ttl < 0 or not managed and not ttl):
                     raise CM.Refused("bad_answer")
+                self.hybrid_answered("frozen")
                 with self.store.transaction(notify=managed) as c:
                     live = CM.row(c, key)
                     if live and live["machine_id"] == current["machine_id"]:
@@ -1383,6 +1445,8 @@ class Manager:
         except CM.Refused as refused:
             self.refused(current, action, refused, at, restarting=restarting)
             return
+        if action in ("create", "start"):
+            self.hybrid_answered("frozen", "hub_url_mismatch")
         if action == "start" and (
             machine.get("pending") == "start"
             and (managed or machine["state"] == "starting")
@@ -1535,13 +1599,24 @@ class Manager:
         # Part of the replacement it was made for: the next attempt still takes the old computer's place.
         CM.deleted(c, live, CM.H.TICO_ACTOR, details={"reason": "never_enrolled", "tries": fails}, replacing=True)
 
+    def hybrid_answered(self, *codes: str):
+        """HQ kept or made a machine: a self-hosted server's refusal it disproves is over."""
+        CM = _CM()
+        with self.store.read() as c:
+            if CM.hybrid_cloud.reason(c) not in codes:
+                return
+        with self.store.transaction() as c:
+            CM.hybrid_cloud.clear(c, *codes)
+
     def refused(self, current: Any, action: Any, refused: Any, at: Any, *, restarting: Any = False):
         CM = _CM()
+        # A 404 `not_cloud` is about the whole server, not this machine.
+        everywhere = action in ("create", "start", "heartbeat") and self.hybrid_refused(refused, CM.now())
         key = current["bot"]
         burst = CM.burst_key(key)
         managed = current["burst_managed"]
         fields: dict[str, Any] = {}
-        if refused.status == 402:
+        if refused.status == 402 and refused.code != "payment_method_required":
             fields = {"problem": "out_of_credit", "problem_at": CM.H.now(), "next_try_at": at + CM.FROZEN_RETRY}
         elif action == "heartbeat" and refused.status == 429:
             # Rate limited, not refused: a missed renewal can stop a machine under live work, so it is asked again
@@ -1550,7 +1625,7 @@ class Manager:
             fields = {"failures": current["failures"] + 1, "next_try_at": at + min(wait, CM.HEARTBEAT_RETRY_MAX)}
         elif refused.status == 409 and refused.code == "sandbox_stopping":
             fields = {"next_try_at": at + CM.STOPPING_RETRY}
-        elif refused.status == 404 and action != "create":
+        elif refused.status == 404 and action != "create" and not everywhere:
             # Keep the old id so its runner and codes cannot become the next attempt's initial enrollment.
             with self.store.transaction() as c:
                 live = CM.row(c, key)

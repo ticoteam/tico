@@ -13,7 +13,7 @@ import { Facts } from '@/kit/LabelValue';
 import { Segmented } from '@/kit/Segmented';
 import { Select } from '@/kit/Select';
 import { Line, SwitchLine, Word, act, useAdmin } from './parts';
-import { cloudMachinesQuery, pooledIds, poolsQuery, type CloudCluster, type CloudPool, type CloudPoolBase } from './queries';
+import { cloudMachinesQuery, pooledIds, poolsQuery, type CloudCluster, type CloudPool, type CloudPoolBase, type HybridCloud } from './queries';
 
 const STATES: Record<string, string> = {
   running: 'Running',
@@ -275,6 +275,41 @@ function NewPool() {
   );
 }
 
+/** What a self-hosted company's cloud machines wait for, and the word on its billing link when paying clears it. */
+const WAITS: Record<string, { text: string; pay?: string }> = {
+  needs_public_url: { text: 'Linked as a local server — add a public HTTPS address to enable Cloud Burst.' },
+  payment_method_required: {
+    text: 'Add a payment method in Tico Cloud to turn on Cloud Burst (not needed to run Tico on your own computers).',
+    pay: 'Add payment method',
+  },
+  frozen: { text: 'Cloud burst paused (out of Tico Cloud credit) — your own computers keep running.', pay: 'Add credit' },
+  hub_url_mismatch: {
+    text: 'Cloud burst paused: Tico Cloud has a different public address for this server. Check its public URL and verify it again.',
+  },
+};
+
+/** One quiet line under Pools: cloud machines are an extra here, and never a condition for the company's own computers. */
+function HybridNote({ hybrid }: { hybrid: HybridCloud }) {
+  if (hybrid.mode === 'standalone') {
+    return (
+      <p className="set-cmd-note">
+        Optional: link a Tico Cloud company in{' '}
+        <Link to="/settings/$section" params={{ section: 'general' }}>Settings › General</Link>
+        {' '}to burst busy queues onto Tico Cloud machines — never required to run Tico on your own computers.
+      </p>
+    );
+  }
+  const wait = hybrid.mode === 'hybrid' ? WAITS[hybrid.reason] : undefined;
+  if (!wait) return null;
+  const pay = wait.pay && hybrid.billing_url?.startsWith('https://') ? hybrid.billing_url : null;
+  return (
+    <p className="set-cmd-note" role="status" aria-label="Cloud Burst">
+      {wait.text}
+      {pay && <>{' '}<a className="verb" href={pay} target="_blank" rel="noreferrer">{wait.pay}</a></>}
+    </p>
+  );
+}
+
 export function CloudPoolSummary({ open }: { open?: string }) {
   const admin = useAdmin();
   const { data: pools, isError } = useQuery(poolsQuery);
@@ -294,6 +329,7 @@ export function CloudPoolSummary({ open }: { open?: string }) {
   return (
     <>
       <div className="cpool-head"><h3 className="cpool-subhead">Pools</h3>{admin && <NewPool />}</div>
+      {admin && data?.hybrid && <HybridNote hybrid={data.hybrid} />}
       {standaloneCluster && (
         <section className="cpool-card" aria-label="Tico machines" data-target="setting:cloud-pool">
           {sandboxes && <SandboxRow sandboxes={sandboxes} />}

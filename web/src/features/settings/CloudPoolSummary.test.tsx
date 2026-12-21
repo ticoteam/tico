@@ -1,6 +1,6 @@
 import { QueryClientProvider } from '@tanstack/react-query';
 import { createMemoryHistory, createRootRoute, createRouter, RouterProvider } from '@tanstack/react-router';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ActionsRoot } from '@/actions';
 import { queryClient } from '@/data';
@@ -149,6 +149,51 @@ describe('CloudPoolSummary', () => {
     expect(within(card).getByRole('link', { name: /Studio.*Draining/ })).toBeTruthy();
     fireEvent.click(within(card).getByRole('button', { name: /Settings/ }));
     expect(within(card).queryByRole('button', { name: 'Delete pool' })).toBeNull();
+  });
+
+  const billing = 'https://cloud.acme.example/hosting/cloud/self-run/w1/billing';
+  const selfHosted = (hybrid: Partial<NonNullable<CloudMachines['hybrid']>>): CloudMachines => ({
+    offered: false, shared: null, hybrid: { mode: 'hybrid', reason: '', billing_url: null, linked: true, ...hybrid },
+  });
+
+  it('offers a standalone server Tico Cloud as an extra and keeps its Pools in reach', async () => {
+    const { container } = show(selfHosted({ mode: 'standalone', linked: false }));
+    const link = await screen.findByRole('link', { name: 'Settings › General' });
+    expect(link.getAttribute('href')).toBe('/settings/general');
+    expect(container.textContent).toContain(
+      'Optional: link a Tico Cloud company in Settings › General to burst busy queues onto Tico Cloud machines — never required to run Tico on your own computers.',
+    );
+    expect(screen.getByRole('region', { name: 'Default' })).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it.each([
+    ['payment_method_required', 'Add a payment method in Tico Cloud to turn on Cloud Burst (not needed to run Tico on your own computers).'],
+    ['frozen', 'Cloud burst paused (out of Tico Cloud credit) — your own computers keep running.'],
+  ])('links a linked server waiting on %s to its billing page and leaves Pools usable', async (reason, text) => {
+    show(selfHosted({ reason, billing_url: billing }));
+    const note = await screen.findByRole('status', { name: 'Cloud Burst' });
+    expect(note.textContent).toContain(text);
+    expect(within(note).getByRole('link').getAttribute('href')).toBe(billing);
+    fireEvent.click(screen.getByRole('button', { name: /Settings/ }));
+    fireEvent.click(screen.getByRole('switch', { name: /Burst overflow/ }));
+    await waitFor(() => expect(sent).toEqual([{ url: '/api/v2/pools/default', body: { burst_enabled: false } }]));
+  });
+
+  it('never links a billing address that is not https', async () => {
+    show(selfHosted({ reason: 'frozen', billing_url: 'javascript:alert(1)' }));
+    const note = await screen.findByRole('status', { name: 'Cloud Burst' });
+    expect(within(note).queryByRole('link')).toBeNull();
+  });
+
+  it('says nothing about Cloud Burst when machines are ready or the company is on Tico Cloud', async () => {
+    show({ ...cloud(POOL), hybrid: { mode: 'hosted', reason: 'frozen', billing_url: billing, linked: false } });
+    await screen.findByRole('region', { name: 'Default' });
+    expect(screen.queryByRole('status', { name: 'Cloud Burst' })).toBeNull();
+    act(() => {
+      queryClient.setQueryData(cloudMachinesQuery.queryKey, { ...cloud(POOL), hybrid: selfHosted({}).hybrid });
+    });
+    expect(screen.queryByRole('status', { name: 'Cloud Burst' })).toBeNull();
   });
 
   it('switches scaling modes and Always on for just the chosen Pool', async () => {

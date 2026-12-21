@@ -35,9 +35,13 @@ def create(c, name, slug):
         raise Problem("conflict", "Pool slug already taken", 409)
     default = slug == "default"
     now = H.now()
+    from . import hybrid_cloud
+
+    # A self-hosted server's Pool borrows cloud machines only once someone turns that on.
+    burst = not hybrid_cloud.linked(c)
     c.execute(
-        "INSERT INTO compute_pools(id,slug,name,is_default,created_at,updated_at) VALUES(?,?,?,?,?,?)",
-        (slug if default else str(uuid4()), slug, name, default, now, now),
+        "INSERT INTO compute_pools(id,slug,name,is_default,burst_enabled,created_at,updated_at) VALUES(?,?,?,?,?,?,?)",
+        (slug if default else str(uuid4()), slug, name, default, burst, now, now),
     )
     return find(c, slug)
 

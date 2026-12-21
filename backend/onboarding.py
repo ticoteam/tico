@@ -758,7 +758,11 @@ class Onboarding:
             )
         ]
         # A Tico Cloud company's bots get a cloud computer each, so setup asks for none.
-        return {"runners": runners, "enrolled": bool(runners), "cloud": bool(cloud_machines.offered(c, settings))}
+        return {
+            "runners": runners,
+            "enrolled": bool(runners),
+            "cloud": bool(cloud_machines.hosted_offered(c, settings)),
+        }
 
     # ------------------------------------------------------------------ writes
     def save(self, c, who, body):
@@ -1628,7 +1632,7 @@ class Onboarding:
         and the bootstrap bots are activated on them. Nothing until HQ has listed its sizes (`on_cloud_offered`)."""
         from . import cloud_machines
 
-        if not cloud_machines.offered(c, self.settings):
+        if not cloud_machines.hosted_offered(c, self.settings):
             return False
         for found in c.execute(
             "SELECT bc.bot FROM bot_config bc JOIN bots b ON b.id=bc.bot LEFT JOIN "

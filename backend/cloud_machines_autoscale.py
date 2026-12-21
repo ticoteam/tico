@@ -113,7 +113,12 @@ def _closed(c: Any):
     CM = _CM()
     from . import org_turns
 
-    return bool(CM.cloud_access.locked(c) or CM.cloud_access.frozen(c) or org_turns.admission(c)["at_stop"])
+    return bool(
+        CM.cloud_access.locked(c)
+        or CM.cloud_access.frozen(c)
+        or CM.hybrid_cloud.paused(c)
+        or org_turns.admission(c)["at_stop"]
+    )
 
 
 def _slots(c: Any, runner_id: Any):

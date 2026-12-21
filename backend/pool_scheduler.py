@@ -3,7 +3,7 @@
 from types import SimpleNamespace
 
 from . import bot_settings, cloud_machines as CM, cloud_machines_autoscale as scale
-from . import cloud_machines_bases as bases, compute_pool, gateway_connection, models_preset, performance
+from . import cloud_machines_bases as bases, compute_pool, gateway_connection, hybrid_cloud, models_preset, performance
 from . import runner_online, start_places
 from .store import H, Problem, readiness_document, bot_readiness
 
@@ -82,11 +82,11 @@ def available(c, m):
             not CM.base_open(machine)
             or machine["problem"] == "out_of_credit"
             or CM.cloud_access.frozen(c)
-            or not CM.cloud_company(c)
+            or not CM.cloud_compute_enabled(c)
         ):
             return False
         if not m["online"] and machine["state"] in ("none", "stopped", "stopping"):
-            return True
+            return not hybrid_cloud.paused(c)  # HQ would refuse the start: the Pool's own computers take the bot
     return m["online"]
 
 
@@ -326,7 +326,7 @@ def balance(c, execution, at, looks, cloud, drain_only=False):
                 changed |= drain(c, execution, m, others, at, cloud)
             elif drain_only or not m["id"] or m["revoked_at"]:
                 continue
-            elif not m["tier"] and not m["online"]:
+            elif not m["online"] and (not m["tier"] or hybrid_cloud.stranded(c)):
                 seen = CM.epoch(m["last_seen_at"])
                 if seen and at - seen >= OFFLINE_EVICT_DELAY:
                     changed |= transfer(c, execution, m, others, "offline", at)

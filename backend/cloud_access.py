@@ -374,6 +374,8 @@ def shown(c, found):
     from . import cloud_machines
 
     out = view(found)
+    if out is None and not cell():
+        return None  # a self-hosted server's refused cloud machine stops nothing but that machine (hybrid_cloud)
     if (out is None or out["access"] == "open") and cloud_machines.credit_refused(c):
         base = out or {"plan": "", "billing_url": None}
         return {**base, "access": "frozen", "reason": "out_of_credit", "days_left": None}

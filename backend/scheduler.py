@@ -232,7 +232,7 @@ def _placement_due(c, execution):
     ).fetchall()
     if not rows:
         return False
-    offered = cloud_machines.offered(c, execution.store.settings)
+    offered = cloud_machines.hosted_offered(c, execution.store.settings)
     for row in rows:
         bot = row["id"]
         if external_harness(c, bot):

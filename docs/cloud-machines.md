@@ -17,6 +17,20 @@ Tico machines scale down while your machines remain in the Pool. For example,
 **Always on** keeps provisioned machines awake when idle. **Burst overflow** controls temporary capacity
 separately. The default Pool shows active overflow machines and their visiting agents.
 
+## Your own server with Cloud Burst
+
+A server you host yourself never needs Tico Cloud. Link it to a Tico Cloud company in **Settings → General** to add
+cloud machines to your own. Linking starts nothing: agents stay on your computers, and every Pool keeps
+**Tico machines** and **Burst overflow** off, until an admin turns one on or places an agent on a cloud machine.
+**Automatic** with a minimum of 0 suits most Pools.
+
+Cloud machines need three things: a public `https://` address for the server (`TICO_PUBLIC_URL`), a payment method on
+the Tico Cloud company, and credit above $0. **Settings → Computers** says which one is missing. When credit runs out,
+cloud machines pause and your own computers keep working.
+
+Overflow machines also follow two company settings, off by default: `tico settings burst-rehome on` and
+`tico settings burst-autoscale on`. The Pool's **Burst overflow** switch alone does not turn them on.
+
 ## Machine status
 
 Machine status follows live runner contact: a runner seen within the normal online window shows **Running** when
@@ -94,7 +108,8 @@ this.
   - **What people see.** Settings → Computers lists all named Pools from `GET /api/v2/pools`.
     Each Pool shows working and assigned agents, machine status and free disk where reported.
     The default Pool also uses `shared.pool` from `GET /api/v2/cloud-machines` for machine state,
-    disk warnings, overflow and the last scaling change. Self-hosted companies can use Pools without this data.
+    disk warnings, overflow and the last scaling change. Self-hosted companies can use Pools without this data;
+    `hybrid` there says whether the server is linked to Tico Cloud and what its cloud machines wait for (`reason`, `billing_url`).
   - **Auto adds a Base**, one at a time, when no Base is being made or emptied, 6 hours after the last change, and the
     company is open: when no Base has room to take another bot and one has been under 15% or 10 GB free for 6 hours
     (disk) or under 8% or 8 GB free for 2 hours (disk_critical). It can also add capacity

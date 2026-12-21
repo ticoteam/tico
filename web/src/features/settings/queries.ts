@@ -710,11 +710,21 @@ export interface CloudCluster {
   sandboxes?: { provider: CloudProviderId; runtime: string; awake: number; asleep: number; total: number };
 }
 
-/** GET /api/v2/cloud-machines: `shared` and `cluster` are null off Tico Cloud (a self-hosted company). */
+/** Whether this server can add Tico Cloud machines to its own (backend/hybrid_cloud.py status): `reason` is why they
+    wait, '' when nothing does. */
+export interface HybridCloud {
+  mode: 'hosted' | 'hybrid' | 'standalone';
+  reason: string;
+  billing_url: string | null;
+  linked: boolean;
+}
+
+/** GET /api/v2/cloud-machines: `shared` and `cluster` are null where Tico Cloud offers no machines. */
 export interface CloudMachines {
   offered: boolean;
   shared: { pool?: CloudPool | null } | null;
   cluster?: CloudCluster | null;
+  hybrid?: HybridCloud;
 }
 
 export const cloudMachinesQuery = queryOptions({
