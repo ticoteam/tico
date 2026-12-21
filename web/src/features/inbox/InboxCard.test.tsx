@@ -3,7 +3,7 @@ import { createMemoryHistory, createRootRoute, createRouter, RouterProvider } fr
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react';
 import { useContext, useState, type ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { timelineKey } from '@/conversation';
+import { timelineKey, timelineQuery } from '@/conversation';
 import { keys, queryClient } from '@/data';
 import { Toasts } from '@/kit/Toast';
 import { Commits, UNDO_MS, useCommits } from './commits';
@@ -11,7 +11,7 @@ import { CardHead, InboxCard } from './InboxCard';
 import { InboxDeck, PUSH_BACK } from './InboxDeck';
 import type { InboxItem } from './queries';
 import type * as TaskExports from '@/features/task/exports';
-import { leftCount, markRead, pendingKey, readAfterReply, visible, type Pending, type Triage } from './triage';
+import { leftCount, markRead, pendingKey, readAfterReply, shownReads, visible, type Pending, type Triage } from './triage';
 
 /* The Inbox's cards: a thread is read in place without being marked read by it (only Mark read does that, after its
    Undo window, as one write up to what the card showed), and a task's ask is answered, never marked Done. The chat
@@ -642,6 +642,86 @@ describe('Mark read', () => {
     t.commits.flush();
     await vi.waitFor(() => expect(t.release).toHaveBeenCalledWith(THREAD));
     expect(sent).toHaveLength(1);
+  });
+
+  it('fails closed when a thread timeline failed or came back empty, retries prefetch without auto-marking, snapshots on retry, and preserves mention-only Done', async () => {
+    const unreadThread: InboxItem = { ...THREAD, item_ref: 'thread:th2', thread_id: 'th2', mention: false };
+    let timelineGets = 0;
+    let timelineReply: () => unknown = () =>
+      new Response(JSON.stringify({ error: { code: 'server_error', detail: 'Down' } }), { status: 500, headers: { 'Content-Type': 'application/json' } });
+    reads = (url) => {
+      if (url.includes('/api/v2/threads/th2/timeline')) {
+        timelineGets += 1;
+        return timelineReply();
+      }
+      return {};
+    };
+
+    render(<Toasts />);
+    await queryClient.prefetchInfiniteQuery(timelineQuery('th2'));
+    expect(shownReads('th2')).toEqual([]);
+
+    // Failed prefetch: fail closed, toast, and re-trigger prefetch without holding or scheduling.
+    const t = triage();
+    const beforeFailedTap = timelineGets;
+    timelineReply = () => ({ messages: [], next_cursor: null });
+    markRead(t, unreadThread);
+    expect(t.held).toEqual([]);
+    expect(t.commits.size).toBe(0);
+    expect(await screen.findByText("Messages haven't loaded. Try again.")).toBeTruthy();
+    await vi.waitFor(() => expect(timelineGets).toBeGreaterThan(beforeFailedTap));
+    await vi.waitFor(() => expect(queryClient.getQueryState(timelineKey('th2'))?.status).toBe('success'));
+    expect(shownReads('th2')).toEqual([]);
+
+    // Empty cached timeline: still fails closed and triggers a fresh prefetch; newly loaded messages are never auto-marked.
+    const beforeEmptyTap = timelineGets;
+    timelineReply = () => ({ messages: [{ id: 'm7', seq: 7, conversation_id: 'th2' }], next_cursor: null });
+    markRead(t, unreadThread);
+    expect(t.held).toEqual([]);
+    expect(t.commits.size).toBe(0);
+    await vi.waitFor(() => expect(timelineGets).toBeGreaterThan(beforeEmptyTap));
+    await vi.waitFor(() => expect(shownReads('th2')).toEqual([{ thread_id: 'th2', seq: 7 }]));
+    expect(t.held).toEqual([]);
+    expect(t.commits.size).toBe(0);
+    expect(sent).toEqual([]);
+
+    // Retry with loaded timeline: Undo cancels cleanly, and commit uses the tap-time snapshot even if seq 8 arrives during Undo.
+    markRead(t, unreadThread);
+    expect(t.held).toEqual(['thread:th2']);
+    expect(t.commits.size).toBe(1);
+    expect(t.commits.undoLast()).toBe(true);
+    expect(t.release).toHaveBeenCalledWith(unreadThread, true);
+    expect(sent).toEqual([]);
+
+    markRead(t, unreadThread);
+    shown('th2', [7, 8]);
+    t.commits.flush();
+    await vi.waitFor(() => expect(t.release).toHaveBeenCalledTimes(2));
+    expect(sent).toEqual([
+      {
+        method: 'PUT',
+        url: expect.stringMatching(/\/api\/v2\/inbox\/marks$/),
+        body: { item_ref: 'thread:th2', read_marks: [{ thread_id: 'th2', seq: 7 }] },
+        keepalive: false,
+      },
+    ]);
+
+    // Open @ mention Done still works with no timeline loaded.
+    sent.length = 0;
+    const mentionOnly: InboxItem = { ...THREAD, item_ref: 'thread:th3', thread_id: 'th3', mention: true };
+    const t2 = triage();
+    markRead(t2, mentionOnly);
+    expect(t2.held).toEqual(['thread:th3']);
+    t2.commits.flush();
+    await vi.waitFor(() => expect(t2.release).toHaveBeenCalledWith(mentionOnly));
+    expect(sent).toEqual([
+      {
+        method: 'PUT',
+        url: expect.stringMatching(/\/api\/v2\/inbox\/marks$/),
+        body: { item_ref: 'thread:th3', state: 'done', expected_version: '41' },
+        keepalive: false,
+      },
+    ]);
   });
 });
 
