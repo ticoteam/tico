@@ -1429,6 +1429,7 @@ def test_a_bot_a_person_put_on_a_company_task_in_a_role_moves_it_between_stages_
     with _refused("identity"):
         H.task_move(c, "bot:builder", row["id"], "Check")
 
+    task_roles.set_roles(c, BEN, row["id"], {"developer": []})
     task_roles.set_roles(c, BEN, row["id"], {"developer": ["bot:builder"]})
     assert H.task_move(c, "bot:builder", row["id"], "Check")["stage"]["name"] == "Check"
     assert H.task_move(c, "bot:builder", row["id"], "Build")["stage"]["name"] == "Build"
