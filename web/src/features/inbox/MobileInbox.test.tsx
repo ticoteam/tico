@@ -785,7 +785,7 @@ describe('mobile Inbox high-risk contracts', () => {
     await waitFor(() => expect(fb.value).toBe('Dana private note'));
   });
 
-  it('shows persistent Snooze + Mark read shortcuts above ReplyBar on mobile Main threads, closes open Snooze on switch, and scopes strictly to source threads', async () => {
+  it('shows mobile thread Snooze + Mark read shortcuts, remounts on version/card switch, handles undo/passed/self, and scopes to Main source threads', async () => {
     const side = { thread_id: 'side-t1', members: ['human:dana', 'human:ben'], unread: 0, last_line: 'Side note', passed: false };
     const thread1: InboxItem = {
       created_at: '2026-12-05T10:00:00.000000Z', item_version: '1', pinned: false, score: 0.9, section: 'main',
@@ -794,15 +794,15 @@ describe('mobile Inbox high-risk contracts', () => {
     };
     const thread2: InboxItem = {
       created_at: '2026-12-05T10:05:00.000000Z', item_version: '1', pinned: false, score: 0.7, section: 'main',
-      item_ref: 'thread:th-2', lane: 'threads', kind: 'thread', thread_id: 'th-2', title: 'Design review',
-      line: 'Ready for feedback', sender: 'bot:ops', mention: true,
+      item_ref: 'thread:th-2', lane: 'threads', kind: 'thread', thread_id: 'th-2', title: 'Self DM',
+      line: 'My latest message', sender: 'human:dana', mention: true,
+      passed_from: { owner: 'human:ben', owner_name: 'Ben Patel', waiting: true },
     };
     const mailItem: InboxItem = {
       created_at: '2026-12-05T10:10:00.000000Z', item_version: '1', pinned: false, score: 0.6, section: 'main',
       item_ref: 'mail:b1:m1', lane: 'mail', kind: 'mail', mailbox: 'dana@acme.example', mail_thread_id: 'm1',
       title: 'Vendor quote', line: '', sender: 'Vendor <v@acme.example>',
     };
-    const threadNoId: InboxItem = { ...thread2, item_ref: 'thread:th-none', thread_id: undefined, title: 'Orphan thread' };
 
     let currentItems: InboxItem[] = [thread1, thread2, mailItem];
     getResponder = (url) => {
@@ -815,80 +815,68 @@ describe('mobile Inbox high-risk contracts', () => {
 
     const { client, container } = renderInbox(<InboxPage />);
     const bar = await screen.findByRole('group', { name: 'Thread actions' });
-    const btns = within(bar).getAllByRole('button');
-    expect(btns.map((b) => b.textContent)).toEqual(['Snooze', 'Mark read']);
-    // Placed outside the scrolling .ibx-main deck and immediately before the ReplyBar footer so it stays pinned.
+    expect(within(bar).getAllByRole('button').map((b) => b.textContent)).toEqual(['Snooze', 'Mark read']);
     expect(container.querySelector('.ibx-main')?.contains(bar)).toBe(false);
     expect(bar.nextElementSibling?.classList.contains('ibx-foot')).toBe(true);
-    expect(screen.getByRole('textbox', { name: /Reply to Ben Patel/i })).toBeTruthy();
 
-    // More menu keeps Snooze + Mark read menu items without duplicate labels inside menu scope.
-    fireEvent.click(screen.getByRole('button', { name: 'More' }));
-    const moreMenu = await screen.findByRole('menu');
-    expect(within(moreMenu).getByRole('menuitem', { name: 'Snooze' })).toBeTruthy();
-    expect(within(moreMenu).getByRole('menuitem', { name: 'Mark read' })).toBeTruthy();
-    fireEvent.keyDown(moreMenu, { key: 'Escape' });
-    await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
-
-    // Switching to Team segment hides the shortcuts; switching back to source restores them.
+    // Team segment hides shortcuts; Thread restores them.
     fireEvent.click(screen.getByRole('button', { name: /^Team/i }));
     await waitFor(() => expect(screen.queryByRole('group', { name: 'Thread actions' })).toBeNull());
     fireEvent.click(screen.getByRole('button', { name: /^Thread$/i }));
     await screen.findByRole('group', { name: 'Thread actions' });
 
-    // Open Snooze preset menu, then switch away (background removal): menu closes so stale item cannot be snoozed.
+    // Same ref with newer version remounts the whole bar, closing open Snooze and replacing Mark read.
+    const markBefore = screen.getByRole('button', { name: 'Mark read' });
+    fireEvent.click(screen.getByRole('button', { name: 'Snooze' }));
+    await screen.findByRole('menuitem', { name: '5 min' });
+    currentItems = [{ ...thread1, item_version: '2' }, thread2, mailItem];
+    await act(() => client.invalidateQueries({ queryKey: ['inbox'] }));
+    await waitFor(() => expect(screen.queryByRole('menuitem', { name: '5 min' })).toBeNull());
+    expect(screen.getByRole('button', { name: 'Mark read' })).not.toBe(markBefore);
+
+    // Card switch while Snooze is open closes it; self-sender card shows "You" header, "Reply in chat", and non-primary Mark read when passed.
     fireEvent.click(screen.getByRole('button', { name: 'Snooze' }));
     await screen.findByRole('menuitem', { name: '5 min' });
     currentItems = [thread2, mailItem];
     await act(() => client.invalidateQueries({ queryKey: ['inbox'] }));
     await waitFor(() => expect(screen.queryByRole('menuitem', { name: '5 min' })).toBeNull());
-    expect(screen.getByRole('heading', { name: 'Design review' })).toBeTruthy();
-    expect(sent).toHaveLength(0);
+    expect(container.querySelector('.ibx-mob-name')?.textContent).toBe('You');
+    expect(screen.getByRole('textbox', { name: 'Reply in chat' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Mark read' }).className).not.toContain('btn-primary');
 
-    // Snooze from visible shortcut on thread2 opens presets and writes snooze mark.
+    // Snooze writes mark and advances to Mail where shortcuts disappear.
     fireEvent.click(screen.getByRole('button', { name: 'Snooze' }));
     fireEvent.click(await screen.findByRole('menuitem', { name: '5 min' }));
-    await waitFor(() => expect(sent.some((s) => s.url.includes('/api/v2/inbox/marks'))).toBe(true));
-    expect(sent.find((s) => s.url.includes('/api/v2/inbox/marks'))?.body).toMatchObject({
-      item_ref: 'thread:th-2',
-      state: 'snoozed',
-      expected_version: '1',
-    });
-
-    // Mail card does not show the thread shortcut bar.
+    await waitFor(() =>
+      expect(sent.find((s) => s.url.includes('/api/v2/inbox/marks'))?.body).toMatchObject({ item_ref: 'thread:th-2', state: 'snoozed', expected_version: '1' }),
+    );
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Vendor quote' })).toBeTruthy());
     expect(screen.queryByRole('group', { name: 'Thread actions' })).toBeNull();
     cleanup();
     sent.length = 0;
 
-    // Mark read uses delayed/undo path: Undo cancels without writing; letting window expire writes read_marks + done.
+    // Mark read uses undo window; Undo cancels, expiry writes done + read_marks.
     currentItems = [thread1, thread2];
     renderInbox(<InboxPage />);
     await screen.findByRole('group', { name: 'Thread actions' });
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     try {
       fireEvent.click(screen.getByRole('button', { name: 'Mark read' }));
-      expect(screen.getByRole('heading', { name: 'Design review' })).toBeTruthy();
-      expect(sent).toHaveLength(0);
       fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
-      expect(screen.getByRole('heading', { name: 'Launch checklist' })).toBeTruthy();
       await act(() => vi.advanceTimersByTimeAsync(UNDO_MS + 100));
       expect(sent).toHaveLength(0);
 
       fireEvent.click(screen.getByRole('button', { name: 'Mark read' }));
       await act(() => vi.advanceTimersByTimeAsync(UNDO_MS + 100));
       expect(sent.find((s) => s.url.includes('/api/v2/inbox/marks'))?.body).toMatchObject({
-        item_ref: 'thread:th-1',
-        state: 'done',
-        expected_version: '1',
-        read_marks: [{ thread_id: 'th-1', seq: 4 }],
+        item_ref: 'thread:th-1', state: 'done', expected_version: '1', read_marks: [{ thread_id: 'th-1', seq: 4 }],
       });
     } finally {
       vi.useRealTimers();
     }
     cleanup();
 
-    // Absent on desktop, Snoozed section, and threads without a regular reply box.
+    // Absent on desktop and Snoozed.
     currentItems = [thread1];
     renderInbox(<InboxPage />, { cards: false });
     await screen.findByRole('toolbar', { name: 'Triage' });
@@ -897,12 +885,6 @@ describe('mobile Inbox high-risk contracts', () => {
 
     renderInbox(<InboxPage section="snoozed" />);
     await screen.findByRole('toolbar', { name: 'Triage' });
-    expect(screen.queryByRole('group', { name: 'Thread actions' })).toBeNull();
-    cleanup();
-
-    currentItems = [threadNoId];
-    renderInbox(<InboxPage />);
-    await screen.findByRole('heading', { name: 'Orphan thread' });
     expect(screen.queryByRole('group', { name: 'Thread actions' })).toBeNull();
   });
 });

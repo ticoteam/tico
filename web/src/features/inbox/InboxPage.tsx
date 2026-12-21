@@ -578,18 +578,24 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
   const me = useQuery({ ...meQuery, enabled: mobileThreadReply }).data?.id;
   const showMobileThreadActions = mobileThreadReply && !!me;
   const passedBackThread = showMobileThreadActions && !!current.passed_from?.waiting;
-  const isLiveMobileThread = (target: InboxItem) => {
-    const k = keys.current;
-    return (
-      !k.everyThread &&
-      !k.isSendBatchAnchor &&
-      k.section === 'main' &&
-      k.activeSegment === 'source' &&
-      !!k.current &&
-      k.current.item_ref === target.item_ref &&
-      k.current.item_version === target.item_version
-    );
-  };
+  const threadActsRef = useRef<HTMLDivElement>(null);
+  const threadActsKey = showMobileThreadActions && current ? pendingKey(current) : null;
+  useLayoutEffect(() => {
+    const el = threadActsKey ? threadActsRef.current : null;
+    if (!el) return;
+    const root = document.documentElement;
+    const sync = () => {
+      const h = Math.ceil(el.getBoundingClientRect().height);
+      if (h > 0) root.style.setProperty('--ibx-mob-acts-h', `${h}px`);
+    };
+    sync();
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(sync) : null;
+    ro?.observe(el);
+    return () => {
+      ro?.disconnect();
+      root.style.removeProperty('--ibx-mob-acts-h');
+    };
+  }, [threadActsKey]);
   const detailsOpen = !!current && detailsFor === current.item_ref;
   const setDetailsOpen = (open: boolean) => setDetailsFor(open && current ? current.item_ref : null);
   const closeTaskOpen = !!current && closeTaskFor === current.item_ref;
@@ -945,20 +951,18 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
           ) : (
             <>
               {showMobileThreadActions && current && (
-                <div className="ibx-mob-thread-acts" role="group" aria-label="Thread actions">
-                  <SnoozeButton
-                    key={`mob-snz:${current.item_ref}:${current.item_version}`}
-                    t={triage}
-                    item={current}
-                    isCurrent={isLiveMobileThread}
-                  />
+                <div
+                  key={pendingKey(current)}
+                  ref={threadActsRef}
+                  className="ibx-mob-thread-acts"
+                  role="group"
+                  aria-label="Thread actions"
+                >
+                  <SnoozeButton t={triage} item={current} />
                   <Button
                     variant={passedBackThread ? 'plain' : 'primary'}
                     icon="check"
-                    onClick={() => {
-                      if (!isLiveMobileThread(current)) return;
-                      markRead(triage, current, false);
-                    }}
+                    onClick={() => markRead(triage, current, false)}
                   >
                     Mark read
                   </Button>

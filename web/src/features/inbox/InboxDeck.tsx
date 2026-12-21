@@ -48,56 +48,13 @@ export interface DeckProps {
   onSwipeCommit?: () => void;
 }
 
-/** Snooze's choices, 5 min first; rendered as a button or clean icon in the action bar. */
-export function SnoozeButton({
-  t,
-  item,
-  icon = false,
-  className,
-  isCurrent,
-}: {
-  t: Triage;
-  item: InboxItem;
-  icon?: boolean;
-  className?: string;
-  isCurrent?: (item: InboxItem) => boolean;
-}) {
-  const itemKey = `${item.item_ref}\u0000${item.item_version}`;
-  const liveKey = useRef<string | null>(itemKey);
-  useEffect(() => {
-    liveKey.current = itemKey;
-    return () => {
-      liveKey.current = null;
-    };
-  }, [itemKey]);
-  const [openFor, setOpenFor] = useState<string | null>(null);
-  if (openFor !== null && openFor !== itemKey) setOpenFor(null);
+/** Snooze's choices, 5 min first; rendered as a clean icon in the action bar. */
+export function SnoozeButton({ t, item, icon = false }: { t: Triage; item: InboxItem; icon?: boolean }) {
   return (
-    <Drop
-      open={openFor === itemKey}
-      onOpenChange={(next) => setOpenFor(next ? itemKey : null)}
-      trigger={
-        icon ? (
-          <IconButton icon="clock" label="Snooze" className={['ibx-icon', className].filter(Boolean).join(' ')} />
-        ) : (
-          <Button icon="clock" className={className}>
-            Snooze
-          </Button>
-        )
-      }
-      side="top"
-      align="start"
-    >
+    <Drop trigger={icon ? <IconButton icon="clock" label="Snooze" className="ibx-icon" /> : <Button icon="clock">Snooze</Button>} side="top" align="start">
       {snoozeChoices().map((s, i) => (
         // the time is worked out on the tap: a menu drawn minutes ago would send 5 min as a time already past
-        <MenuItem
-          key={s.label}
-          label={s.label}
-          onSelect={() => {
-            if (liveKey.current !== itemKey || (isCurrent && !isCurrent(item))) return;
-            void snooze(t, item, snoozeChoices()[i]!.until);
-          }}
-        />
+        <MenuItem key={s.label} label={s.label} onSelect={() => void snooze(t, item, snoozeChoices()[i]!.until)} />
       ))}
     </Drop>
   );

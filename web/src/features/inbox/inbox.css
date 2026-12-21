@@ -1322,6 +1322,7 @@
 }
 
 .ibx-mob-card {
+  --msg-fold-lines: 120;
   gap: var(--s-4);
   padding: var(--s-2) 0 var(--s-6);
 }
@@ -1557,6 +1558,10 @@
 }
 .ibx-mob-thread-acts > .btn {
   min-width: 0;
+}
+/* keep toasts above the mobile thread shortcut bar only while it is visible (never while typing, under overlays, or in viewers) */
+:where(html[data-layout="cards"]) body:has(.phone[data-card="none"]:not([data-typing="page"]) .ibx-mob-thread-acts) :not(.vw-toasts) > .toasts {
+  bottom: calc(var(--ibx-mob-acts-h, calc(var(--ctl) + var(--s-2) + 1px)) + 72px + max(env(safe-area-inset-bottom, 0px), 8px));
 }
 .ibx-mob-dock-host {
   flex: none;
