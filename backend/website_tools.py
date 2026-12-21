@@ -567,8 +567,19 @@ def _asked(conn: Any, person: str, tool_id: str, account_id: str) -> bool:
     return bool(found and found(conn, f"browser:{tool_id}/{account_id}", person))
 
 
+_SPENT_MAX = 2048  # cap tracked website accounts in the in-memory secret rate limiter
 _spent: dict[str, deque[float]] = {}
 _spent_lock = threading.Lock()
+
+
+def _prune_expired_spent_locked(at: float) -> None:
+    """Drop accounts whose hourly secret-read windows have all expired; active windows are never evicted."""
+    for aid in list(_spent):
+        q = _spent[aid]
+        while q and at - q[0] >= SECRET_WINDOW:
+            q.popleft()
+        if not q:
+            del _spent[aid]
 
 
 def spend(account_id: str, now: float | None = None) -> float:
@@ -576,16 +587,32 @@ def spend(account_id: str, now: float | None = None) -> float:
     forgets, which only ever allows more."""
     at = time.monotonic() if now is None else now
     with _spent_lock:
-        times = _spent.setdefault(account_id, deque())
-        while times and at - times[0] >= SECRET_WINDOW:
-            times.popleft()
-        if len(times) >= SECRET_RATE:
+        times = _spent.get(account_id)
+        if times is not None:
+            while times and at - times[0] >= SECRET_WINDOW:
+                times.popleft()
+            if not times:
+                del _spent[account_id]
+                times = None
+        if (len(times) if times is not None else 0) >= SECRET_RATE:
             raise Problem(
                 "slow_down",
                 f"This account reached its limit of {SECRET_RATE} secret reads this hour; wait an hour and try again.",
                 429,
                 retryable=True,
             )
+        if times is None:
+            if len(_spent) >= _SPENT_MAX:
+                _prune_expired_spent_locked(at)
+            if len(_spent) >= _SPENT_MAX:
+                raise Problem(
+                    "slow_down",
+                    "Too many accounts read secrets this hour; wait and try again.",
+                    429,
+                    retryable=True,
+                )
+            times = deque()
+            _spent[account_id] = times
         times.append(at)
     return at
 
@@ -598,6 +625,8 @@ def finish_spend(account_id: str, reserved: float, success: bool) -> None:
             times.remove(reserved)
             if success:
                 times.append(time.monotonic())
+            elif not times:
+                del _spent[account_id]
 
 
 def _login_row(c: Any, account_id: str) -> Any:

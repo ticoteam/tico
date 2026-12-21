@@ -455,6 +455,28 @@ def test_a_patch_of_execution_claimed_busy_reaches_the_readers(monkeypatch):
     assert execution.claimed_busy("runner-y")[0] == frozenset({"cmo"})
 
 
+def test_claimed_busy_prunes_stale_entries_and_caps_size(monkeypatch):
+    from backend import execution_claims
+
+    clock = {"t": 100.0}
+    monkeypatch.setattr(execution, "CLAIMED_BUSY", {})
+    monkeypatch.setattr(execution, "time", SimpleNamespace(monotonic=lambda: clock["t"]))
+    monkeypatch.setattr(execution_claims, "CLAIMED_BUSY_MAX", 2)
+    body = SimpleNamespace(busy_bots=["ops"], busy_lanes=[])
+    execution.note_claim("r-1", body)
+    clock["t"] += 1
+    execution.note_claim("r-2", body)
+    clock["t"] += 1
+    execution.note_claim("r-3", body)
+    assert list(execution.CLAIMED_BUSY) == ["r-2", "r-3"]
+    # Past CLAIMED_WAITING_FRESH, reading or noting a claim drops stale entries.
+    clock["t"] += execution.CLAIMED_WAITING_FRESH + 10
+    assert not execution.claiming("r-2")
+    assert "r-2" not in execution.CLAIMED_BUSY
+    assert execution.claimed_busy("r-3") == (frozenset(), frozenset())
+    assert "r-3" not in execution.CLAIMED_BUSY
+
+
 def test_a_patch_of_execution_reaches_a_caller_in_another_domain(monkeypatch):
     # outage_only (limits) and only_a_notice (retry facts) read limit_errors through execution, not their own module.
     monkeypatch.setattr(execution, "limit_errors", lambda c, attempt_id: ["<title>502 Bad Gateway</title>"])

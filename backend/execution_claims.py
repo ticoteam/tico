@@ -7,6 +7,7 @@ bot_claimable, CLAIMED_BUSY, time) still reaches it.
 """
 
 import json
+import threading
 from typing import Any, cast
 
 
@@ -109,6 +110,12 @@ def turns_here(c: Any, runner_id: Any):
 CLAIMED_BUSY = {}
 
 
+CLAIMED_BUSY_MAX = 1024  # cap tracked runner claim entries in memory
+_CLAIMED_BUSY_LOCK = threading.Lock()
+_claimed_last_prune: float = 0.0
+_CLAIMED_PRUNE_INTERVAL = 60.0  # seconds between periodic stale sweeps when under CLAIMED_BUSY_MAX
+
+
 CLAIMED_FRESH = 120  # seconds a runner's busy lists are believed; a runner claims several times a second
 
 
@@ -118,38 +125,73 @@ CLAIMED_FRESH = 120  # seconds a runner's busy lists are believed; a runner clai
 CLAIMED_WAITING_FRESH = 360
 
 
+def _prune_claimed_busy_locked(busy: dict[Any, Any], now: float) -> None:
+    """Drop stale runner busy entries past CLAIMED_WAITING_FRESH and cap total size. Caller holds _CLAIMED_BUSY_LOCK."""
+    global _claimed_last_prune
+    if len(busy) <= CLAIMED_BUSY_MAX and 0 <= now - _claimed_last_prune < _CLAIMED_PRUNE_INTERVAL:
+        return
+    _claimed_last_prune = now
+    stale = [rid for rid, entry in list(busy.items()) if now - entry[2] > CLAIMED_WAITING_FRESH]
+    for rid in stale:
+        busy.pop(rid, None)
+    while len(busy) > CLAIMED_BUSY_MAX:
+        busy.pop(next(iter(busy)), None)
+
+
 def note_claim(runner_id: Any, body: Any):
     """Keep the busy lists of every claim, before any early answer: Health and the company's stop-level waiter
     order read them, and a claim answered early (at the stop level, say) still says what the runner is running."""
     E = _E()
-    E.CLAIMED_BUSY[runner_id] = (
+    now = E.time.monotonic()
+    entry = (
         frozenset(body.busy_bots or ()),
         frozenset(body.busy_lanes or ()),
-        E.time.monotonic(),
+        now,
         E.H.now(),
     )
+    with _CLAIMED_BUSY_LOCK:
+        busy = E.CLAIMED_BUSY
+        busy.pop(runner_id, None)
+        busy[runner_id] = entry
+        _prune_claimed_busy_locked(busy, now)
 
 
 def claiming(runner_id: Any, fresh: Any = CLAIMED_FRESH):
     """Whether the runner has claimed lately, so its busy lists are known. One that has stopped claiming (its own
     places are full, perhaps with a worker whose lease lapsed) takes nothing, however free the server thinks it is."""
     E = _E()
-    seen = E.CLAIMED_BUSY.get(runner_id)
-    return bool(seen) and E.time.monotonic() - seen[2] <= fresh
+    now = E.time.monotonic()
+    with _CLAIMED_BUSY_LOCK:
+        seen = E.CLAIMED_BUSY.get(runner_id)
+        if not seen:
+            return False
+        age = now - seen[2]
+        if age > max(fresh, CLAIMED_WAITING_FRESH):
+            E.CLAIMED_BUSY.pop(runner_id, None)
+            return False
+        return age <= fresh
 
 
 def claimed_busy(runner_id: Any, fresh: Any = CLAIMED_FRESH) -> Any:
     """(bots, {(bot, lane)}) the runner said were busy on its latest claim; empty when it has not claimed lately."""
     E = _E()
-    seen = E.CLAIMED_BUSY.get(runner_id)
-    if not seen or E.time.monotonic() - seen[2] > fresh:
-        return frozenset(), frozenset()
+    now = E.time.monotonic()
+    with _CLAIMED_BUSY_LOCK:
+        seen = E.CLAIMED_BUSY.get(runner_id)
+        if not seen:
+            return frozenset(), frozenset()
+        age = now - seen[2]
+        if age > fresh:
+            if age > CLAIMED_WAITING_FRESH:
+                E.CLAIMED_BUSY.pop(runner_id, None)
+            return frozenset(), frozenset()
     return seen[0], frozenset(tuple(entry.split("|", 1)) for entry in seen[1] if "|" in entry)
 
 
 def source_idle(c: Any, runner_id: Any, bot: Any):
     E = _E()
-    seen = E.CLAIMED_BUSY.get(runner_id)
+    with _CLAIMED_BUSY_LOCK:
+        seen = E.CLAIMED_BUSY.get(runner_id)
     expired = c.execute(
         "SELECT max(finished_at) FROM attempts WHERE bot_id=? AND runner_id=? AND state='expired' "
         "AND (started_at IS NOT NULL OR writes>0) AND json_extract(result,'$.outcome') IS NULL",

@@ -821,7 +821,7 @@ def test_refused_fills_do_not_burn_the_successful_secret_limit(computers, monkey
         [cmd] = poll(s, s.host, wait=3)
         post(s.api, f"runner-browser-commands/{cmd['id']}/report", {"ok": False, "error": error}, s.host["token"])
         end(thread, box, 422 if error != "stale_ref" else 409, error)
-        assert not W._spent[s.aid]
+        assert not W._spent.get(s.aid)
     thread, box = fill()
     [cmd] = poll(s, s.host, wait=3)
     report(s, s.host, cmd)

@@ -239,3 +239,38 @@ def test_the_runner_bell_wakes_the_named_computer_everyone_on_an_unnamed_ring_an
     assert asyncio.run(waits(lambda: bell._noticed(bell._news(c)))) == {"a": False, "b": True}
     assert bell.due("b", 9) and not bell.due("a", 9)
     assert bell._news(c) == {}, "the next look starts past what it has seen"
+
+
+def test_runner_doorbell_bounds_idle_subjects_without_missing_wakes():
+    import asyncio
+
+    bell = E.RunnerDoorbell(subject_cap=4)
+
+    async def run():
+        mark_active = bell.mark("active")
+        waiter = asyncio.ensure_future(bell.wait(mark_active, 2.0))
+        await asyncio.sleep(0)
+        bell.ring_for({"active": 1, "old-1": 2, "old-2": 3, "old-3": 4, "old-4": 5})
+        assert await waiter is True
+        # Cap exceeded: oldest idle subjects were evicted while the active waiter stayed, and _everyone lifted so
+        # evicted subjects with older cursors never miss a wake.
+        assert "active" in bell._subjects
+        assert len(bell._subjects) <= 4
+        assert bell.due("old-1", 1)
+        # ABA guard: mark -> evict -> ring_for must produce a strictly newer mark so wait() returns immediately.
+        bell.ring_for({"r-aba": 10})
+        before = bell.mark("r-aba")
+        bell.ring_for({"fill-1": 11, "fill-2": 12, "fill-3": 13, "fill-4": 14})
+        assert "r-aba" not in bell._subjects
+        bell.ring_for({"r-aba": 15})
+        assert bell.mark("r-aba") != before
+        assert await bell.wait(before, 0.05) is True
+        # Dual ABA guard: absent -> mark -> ring_for -> evict must also invalidate mark so wait() returns immediately.
+        before_new = bell.mark("r-new")
+        bell.ring_for({"r-new": 16})
+        bell.ring_for({"fill-5": 17, "fill-6": 18, "fill-7": 19, "fill-8": 20})
+        assert "r-new" not in bell._subjects
+        assert bell.mark("r-new") != before_new
+        assert await bell.wait(before_new, 0.05) is True
+
+    asyncio.run(run())

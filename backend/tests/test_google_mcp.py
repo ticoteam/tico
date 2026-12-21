@@ -2406,3 +2406,22 @@ class TestToolErrorCallFallback:
         with pytest.raises(Problem) as exc:
             G.organize(None, BOX, ["m1"], remove=("INBOX",))
         assert exc.value.code == "google_mcp_error" and gmail_http["writes"] == []
+
+
+def test_fallback_cache_prunes_expired_and_caps_size(monkeypatch):
+    clock = {"t": 500.0}
+    monkeypatch.setattr(google_mcp, "_monotonic", lambda: clock["t"])
+    monkeypatch.setattr(google_mcp, "_FALLBACK_MAX", 2)
+    google_mcp.clear_cache()
+    try:
+        google_mcp._record_fallback("gmail", "a@acme.example")
+        clock["t"] += 1
+        google_mcp._record_fallback("gmail", "b@acme.example")
+        clock["t"] += 1
+        google_mcp._record_fallback("gmail", "c@acme.example")
+        assert list(google_mcp._fallbacks) == [("gmail", "b@acme.example"), ("gmail", "c@acme.example")]
+        clock["t"] += google_mcp._FALLBACK_TTL + 5
+        google_mcp._record_fallback("gmail", "d@acme.example")
+        assert list(google_mcp._fallbacks) == [("gmail", "d@acme.example")]
+    finally:
+        google_mcp.clear_cache()

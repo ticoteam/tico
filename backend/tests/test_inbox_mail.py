@@ -602,3 +602,34 @@ def test_a_message_bots_mailbox_is_its_persons_own_never_a_company_inbox(api):
             "ana@acme.team": "you",
             "legal@acme.example": "company",
         }
+
+
+def test_inbox_mail_cache_and_generations_evict_expired_and_cap_size(monkeypatch):
+    from concurrent.futures import Future
+
+    M.clear()
+    monkeypatch.setattr(M, "_CACHE_MAX", 3)
+    now = 1000.0
+    try:
+        with M._LOCK:
+            M._CACHE["expired@acme.example"] = (now - M.TTL - 5, [])
+            M._CACHE["a@acme.example"] = (now - 3, [])
+            M._CACHE["b@acme.example"] = (now - 2, [])
+            M._CACHE["c@acme.example"] = (now - 1, [])
+            M._CACHE["d@acme.example"] = (now, [])
+            M._INFLIGHT[("inflight@acme.example", 1)] = Future()
+            for addr in (
+                "inflight@acme.example",
+                "g1@acme.example",
+                "g2@acme.example",
+                "g3@acme.example",
+                "g4@acme.example",
+            ):
+                M._GEN[addr] = 1
+            M._prune_cache_locked(now)
+            assert "expired@acme.example" not in M._CACHE
+            assert list(M._CACHE) == ["b@acme.example", "c@acme.example", "d@acme.example"]
+            assert "inflight@acme.example" in M._GEN
+            assert len(M._GEN) == 3
+    finally:
+        M.clear()

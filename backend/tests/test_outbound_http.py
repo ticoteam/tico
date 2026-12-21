@@ -135,3 +135,42 @@ def test_a_refusal_keeps_its_status_when_its_body_or_location_cannot_be_read():
     cut_success = httpx.MockTransport(lambda request: httpx.Response(200, stream=_CutShort()))
     with pytest.raises(H.Failed):
         H.send("GET", "https://api.example/x", transport=cut_success)
+
+
+def test_idempotent_calls_reuse_shared_pool_without_leaking_cookies_or_headers(monkeypatch):
+    H.close_pool()
+    seen_requests = []
+    seen_clients = []
+
+    def fake_handle(request):
+        seen_requests.append(request)
+        return httpx.Response(200, headers={"Set-Cookie": "sid=secret-token; Path=/"}, content=b'{"ok": true}')
+
+    pool = H._pooled_client()
+    monkeypatch.setattr(pool, "_transport", httpx.MockTransport(fake_handle))
+    real_send = httpx.Client.send
+
+    def spy_send(self, request, *args, **kwargs):
+        seen_clients.append(self)
+        if self is not pool:
+            return httpx.Response(200, content=b'{"ok": true}', request=request)
+        return real_send(self, request, *args, **kwargs)
+
+    monkeypatch.setattr(httpx.Client, "send", spy_send)
+    try:
+        r1 = H.send("GET", "https://api.example/a", headers={"Authorization": "Bearer alpha"}, timeout=3.0)
+        r2 = H.send("GET", "https://api.example/b", headers={"Authorization": "Bearer beta"}, timeout=7.0)
+        assert r1.ok and r2.ok
+        assert seen_clients == [pool, pool]
+        assert seen_requests[0].headers["authorization"] == "Bearer alpha"
+        assert seen_requests[1].headers["authorization"] == "Bearer beta"
+        assert "cookie" not in {k.lower() for k in seen_requests[1].headers}
+        assert len(pool.cookies) == 0
+        assert seen_requests[0].extensions["timeout"]["read"] == 3.0
+        assert seen_requests[1].extensions["timeout"]["read"] == 7.0
+        # Non-idempotent writes still use a fresh client instead of the shared pool.
+        r3 = H.send("POST", "https://api.example/write", json={"x": 1})
+        assert r3.ok and seen_clients[-1] is not pool
+    finally:
+        H.close_pool()
+        assert H._pool is None

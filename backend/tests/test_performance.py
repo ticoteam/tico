@@ -215,3 +215,87 @@ def test_rolling_and_reading_weight_each_point_by_how_many_samples_it_holds():
     assert (rolled["n"], rolled["cpu"], rolled["cpu_max"], rolled["load1"], rolled["active"]) == (4, 35.0, 60.0, 2.0, 2)
     [read] = P._window(c, "r1", 0, P.TEN)
     assert read["n"] == 6 and read["cpu"] == (35.0 * 4 + 10.0 + 30.0) / 6
+
+
+def test_performance_sweep_batches_retention_and_revoked_runner_deletes(api, monkeypatch):
+    store = api.app.state.store
+    live_runner = runner(api, label="Live")
+    gone_runner = runner(api, label="Gone")
+    live_id, gone_id = live_runner["runner_id"], gone_runner["runner_id"]
+    now = 1_800_000_000
+    old = now - (P.KEEP_DAYS + 2) * 86400
+    stale_load = now - (P.MINUTE_HOURS + 2) * 3600
+    recent = now - 600
+    with store.transaction() as c:
+        c.execute("UPDATE runners SET revoked_at=? WHERE id=?", (P._iso(now), gone_id))
+        for i in range(7):
+            c.execute(
+                "INSERT INTO runner_load_samples VALUES(?,?,?,10.0,100,400,0,0,0)",
+                (live_id, stale_load - i * 60, stale_load - i * 60),
+            )
+            c.execute(
+                "INSERT INTO perf_points VALUES(?,?,?,1,'host',10.0,10.0,1.0,100,100,400,0,0,100,200,0)",
+                (live_id, P.TEN, old - i * 600),
+            )
+            c.execute(
+                "INSERT INTO perf_usage VALUES(?,?,?,'proc',?,'','',1,5.0,5.0,50,50)",
+                (live_id, P.TEN, old - i * 600, f"p{i}"),
+            )
+            c.execute(
+                "INSERT INTO perf_overloads(runner_id, started_at, last_seen_at, ended_at, reasons, cpu_max, mem_max, runs_max) "
+                "VALUES(?,?,?,?,'[\"cpu\"]',95.0,50.0,1)",
+                (live_id, old - i * 600 - 60, old - i * 600, old - i * 600),
+            )
+        # Recent live rows and a stale open overload on the live runner must stay (the open overload gets ended_at).
+        c.execute("INSERT INTO runner_load_samples VALUES(?,?,?,10.0,100,400,0,0,0)", (live_id, recent, recent))
+        c.execute(
+            "INSERT INTO perf_points VALUES(?,?,?,1,'host',10.0,10.0,1.0,100,100,400,0,0,100,200,0)",
+            (live_id, P.MINUTE, recent),
+        )
+        c.execute(
+            "INSERT INTO perf_usage VALUES(?,?,?,'proc','keep','','',1,5.0,5.0,50,50)",
+            (live_id, P.MINUTE, recent),
+        )
+        c.execute(
+            "INSERT INTO perf_overloads(runner_id, started_at, last_seen_at, ended_at, reasons, cpu_max, mem_max, runs_max) "
+            "VALUES(?,?,?,NULL,'[\"cpu\"]',95.0,50.0,1)",
+            (live_id, now - P.STALE_S - 120, now - P.STALE_S - 60),
+        )
+        # Revoked runner rows across all four tables must be cleaned in batches too.
+        for i in range(5):
+            c.execute(
+                "INSERT INTO runner_load_samples VALUES(?,?,?,10.0,100,400,0,0,0)",
+                (gone_id, recent - i * 60, recent - i * 60),
+            )
+            c.execute(
+                "INSERT INTO perf_points VALUES(?,?,?,1,'host',10.0,10.0,1.0,100,100,400,0,0,100,200,0)",
+                (gone_id, P.MINUTE, recent - i * 60),
+            )
+            c.execute(
+                "INSERT INTO perf_usage VALUES(?,?,?,'proc',?,'','',1,5.0,5.0,50,50)",
+                (gone_id, P.MINUTE, recent - i * 60, f"g{i}"),
+            )
+            c.execute(
+                "INSERT INTO perf_overloads(runner_id, started_at, last_seen_at, ended_at, reasons, cpu_max, mem_max, runs_max) "
+                "VALUES(?,?,?,?,'[\"cpu\"]',95.0,50.0,1)",
+                (gone_id, recent - i * 60, recent - i * 60, recent - i * 60),
+            )
+    real_tx = store.transaction
+    tx_count = 0
+
+    def counting_tx(*a, **kw):
+        nonlocal tx_count
+        tx_count += 1
+        return real_tx(*a, **kw)
+
+    monkeypatch.setattr(store, "transaction", counting_tx)
+    P.sweep(store, now=now, batch=3)
+    assert tx_count >= 14
+    with store.read() as c:
+        assert c.execute("SELECT count(*) FROM runner_load_samples WHERE runner_id=?", (live_id,)).fetchone()[0] == 1
+        assert c.execute("SELECT count(*) FROM perf_points WHERE runner_id=?", (live_id,)).fetchone()[0] == 1
+        assert c.execute("SELECT count(*) FROM perf_usage WHERE runner_id=?", (live_id,)).fetchone()[0] == 1
+        overloads = c.execute("SELECT ended_at FROM perf_overloads WHERE runner_id=?", (live_id,)).fetchall()
+        assert len(overloads) == 1 and overloads[0]["ended_at"] == now - P.STALE_S - 60 + P.MINUTE
+        for tbl in ("runner_load_samples", "perf_points", "perf_usage", "perf_overloads"):
+            assert c.execute(f"SELECT count(*) FROM {tbl} WHERE runner_id=?", (gone_id,)).fetchone()[0] == 0

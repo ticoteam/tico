@@ -426,10 +426,25 @@ def release_action(conn: Any, action_id: str, *, only: Iterable[str] | None = No
     return int(conn.execute(sql, (action_id, json.dumps(list(only)))).rowcount or 0)
 
 
-def prune(conn: Any, now_ms: int | None = None) -> int:
-    """Delete the hits older than KEEP_DAYS (Maintenance's clean up)."""
+def prune(target: Any, now_ms: int | None = None, batch: int | None = None) -> int:
+    """Delete hits older than KEEP_DAYS in short batches (Maintenance's clean up). Yields the writer between batches
+    when given a Store, and runs directly when given a connection."""
+    from .store import SWEEP_BATCH
+
+    step = SWEEP_BATCH if batch is None else batch
     at = clock_ms() if now_ms is None else now_ms
-    return int(conn.execute("DELETE FROM limit_hits WHERE at<?", (at - KEEP_DAYS * 86_400_000,)).rowcount or 0)
+    cutoff = at - KEEP_DAYS * 86_400_000
+    sql = "DELETE FROM limit_hits WHERE rowid IN (SELECT rowid FROM limit_hits WHERE at<? LIMIT ?)"
+    total = 0
+    while True:
+        if hasattr(target, "transaction"):
+            with target.transaction() as tx:
+                took = int(tx.execute(sql, (cutoff, step)).rowcount or 0)
+        else:
+            took = int(target.execute(sql, (cutoff, step)).rowcount or 0)
+        total += took
+        if took < step:
+            return total
 
 
 # ---------------------------------------------------------------------------------------------- deferred runs

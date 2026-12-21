@@ -655,3 +655,60 @@ def test_endpoint_addresses_plain_http_and_refused_senders_story(api, net, subte
     ):
         with subtests.test(check.__name__):
             check(api, net)
+
+
+def test_webhook_delivery_prune_batches_across_short_transactions(api, net, monkeypatch):
+    store = api.app.state.store
+    live = make(api)
+    gone = make(api)
+    now = H.now()
+    old = H.shift(now, days=-(D.KEEP_DAYS + 2))
+    with store.transaction() as c:
+        c.execute("UPDATE webhooks SET deleted_at=? WHERE id=?", (old, gone["id"]))
+        for i in range(7):
+            c.execute(
+                "INSERT INTO webhook_events(id, type, subject, payload, actor, created_at) VALUES(?,?,?,?,?,?)",
+                (f"ev-old-{i}", "custom.x", "s", "{}", "human:ana", old),
+            )
+            c.execute(
+                "INSERT INTO webhook_sends(id, event_id, webhook_id, type, body, state, next_attempt_at, created_at) "
+                "VALUES(?,?,?,?,?,'delivered',?,?)",
+                (f"send-old-{i}", f"ev-old-{i}", gone["id"], "custom.x", "{}", old, old),
+            )
+            c.execute(
+                "INSERT INTO webhook_attempts(send_id, webhook_id, n, created_at, timestamp_sent) VALUES(?,?,1,?,1)",
+                (f"send-old-{i}", gone["id"], old),
+            )
+        # Keep one fresh event and send on the live webhook, plus excess attempts on it to verify KEEP_ATTEMPTS cap.
+        c.execute(
+            "INSERT INTO webhook_events(id, type, subject, payload, actor, created_at) VALUES(?,?,?,?,?,?)",
+            ("ev-fresh", "custom.x", "s", "{}", "human:ana", now),
+        )
+        c.execute(
+            "INSERT INTO webhook_sends(id, event_id, webhook_id, type, body, state, next_attempt_at, created_at) "
+            "VALUES(?,?,?,?,?,'delivered',?,?)",
+            ("send-fresh", "ev-fresh", live["id"], "custom.x", "{}", now, now),
+        )
+        for n in range(1, 6):
+            c.execute(
+                "INSERT INTO webhook_attempts(send_id, webhook_id, n, created_at, timestamp_sent) VALUES(?,?,?,?,1)",
+                ("send-fresh", live["id"], n, H.shift(now, seconds=n)),
+            )
+    monkeypatch.setattr(D, "KEEP_ATTEMPTS", 2)
+    real_tx = store.transaction
+    tx_count = 0
+
+    def counting_tx(*a, **kw):
+        nonlocal tx_count
+        tx_count += 1
+        return real_tx(*a, **kw)
+
+    monkeypatch.setattr(store, "transaction", counting_tx)
+    D.prune(store, now, batch=3)
+    assert tx_count >= 9  # multiple short batches across events, sends, orphan/excess attempts, and deleted webhooks
+    with store.read() as c:
+        assert [r[0] for r in c.execute("SELECT id FROM webhook_events")] == ["ev-fresh"]
+        assert [r[0] for r in c.execute("SELECT id FROM webhook_sends")] == ["send-fresh"]
+        assert c.execute("SELECT count(*) FROM webhook_attempts WHERE webhook_id=?", (live["id"],)).fetchone()[0] == 2
+        assert c.execute("SELECT 1 FROM webhooks WHERE id=?", (gone["id"],)).fetchone() is None
+        assert c.execute("SELECT 1 FROM webhooks WHERE id=?", (live["id"],)).fetchone() is not None

@@ -2852,8 +2852,13 @@ WRITE_PERMISSIONS = {"contents": "write", "pull_requests": "write", "metadata": 
 # The checks a base branch requires, read at most once per REQUIRED_READ_S per (repo, branch): every open PR a task
 # waits on is read every few minutes (item_sources.github.refresh), and most share one base branch.
 REQUIRED_READ_S = 600
+REQUIRED_READ_MAX = 512
 _required_read: dict[tuple[str, str], tuple[float, list[str]]] = {}
 _required_lock = threading.Lock()
+
+
+def _monotonic() -> float:
+    return time.monotonic()
 
 
 class GitHubRefused(RuntimeError):
@@ -2966,9 +2971,13 @@ class AppGitHub:
         with Metadata: read) and its branch protection's (shown on the branch with Contents: read), sorted. Raises when
         GitHub refuses either read."""
         key = (repo.lower(), branch)
+        now = _monotonic()
         with _required_lock:
             cached = _required_read.get(key)
-        if cached and cached[0] > time.monotonic():
+            if cached is not None and cached[0] <= now:
+                _required_read.pop(key, None)
+                cached = None
+        if cached is not None:
             return list(cached[1])
         ref = quote(branch, safe="")
         rules: list = []
@@ -2994,8 +3003,15 @@ class AppGitHub:
             names.update(str(n) for n in protection.get("contexts") or [] if n)
             names.update(str(c.get("context")) for c in protection.get("checks") or [] if c.get("context"))
         out = sorted(names)
+        now = _monotonic()
         with _required_lock:
-            _required_read[key] = (time.monotonic() + REQUIRED_READ_S, out)
+            expired = [k for k, (exp, _) in _required_read.items() if exp <= now]
+            for k in expired:
+                _required_read.pop(k, None)
+            _required_read.pop(key, None)
+            _required_read[key] = (now + REQUIRED_READ_S, out)
+            while len(_required_read) > REQUIRED_READ_MAX:
+                _required_read.pop(next(iter(_required_read)))
         return list(out)
 
     def _queue_failure(self, repo, number, before):

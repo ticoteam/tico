@@ -34,12 +34,32 @@ DEMO_MAILBOX = "demo"
 SYSTEM_LABEL = re.compile(r"[A-Z][A-Z_]{1,40}")
 
 _LOCK = threading.Lock()
+_CACHE_MAX = 512  # cap cached mailboxes and idle generation counters in memory
 _CACHE: dict[str, tuple[float, list[dict]]] = {}  # mailbox address -> (read at, monotonic; its threads)
 # Mailbox address -> how many times its kept read was dropped. A read of Gmail keeps its answer only when no drop came
 # while it was out: Gmail is read outside the lock, and an organize that lands meanwhile must not be undone by it.
 _GEN: dict[str, int] = {}
 # (mailbox address, gen) -> Future resolving to grouped threads; coalesces concurrent cold fetches for one generation.
 _INFLIGHT: dict[tuple[str, int], Future] = {}
+
+
+def _prune_cache_locked(now: float) -> None:
+    """Evict expired `_CACHE` entries, bound `_CACHE` to `_CACHE_MAX` oldest-first, and drop idle `_GEN` entries
+    past `_CACHE_MAX` that have no cached read or in-flight fetch."""
+    expired = [k for k, (at, _) in _CACHE.items() if now - at >= TTL]
+    for k in expired:
+        _CACHE.pop(k, None)
+    while len(_CACHE) > _CACHE_MAX:
+        _CACHE.pop(next(iter(_CACHE)))
+    if len(_GEN) > _CACHE_MAX:
+        inflight = {addr for addr, _ in _INFLIGHT}
+        drop = len(_GEN) - _CACHE_MAX
+        for k in list(_GEN):
+            if drop <= 0:
+                break
+            if k not in _CACHE and k not in inflight:
+                _GEN.pop(k, None)
+                drop -= 1
 
 
 def _key(address):
@@ -51,7 +71,8 @@ def invalidate(address):
     key = _key(address)
     with _LOCK:
         _CACHE.pop(key, None)
-        _GEN[key] = _GEN.get(key, 0) + 1
+        _GEN[key] = _GEN.pop(key, 0) + 1
+        _prune_cache_locked(time.monotonic())
 
 
 def clear():
@@ -456,7 +477,10 @@ def _fetch_singleflight(box_id, address, gen, token):
         threads = group(box_id, address, messages, owner_lbl)
         with _LOCK:
             if _GEN.get(address, 0) == gen:
-                _CACHE[address] = (time.monotonic(), threads)
+                now = time.monotonic()
+                _CACHE.pop(address, None)
+                _CACHE[address] = (now, threads)
+                _prune_cache_locked(now)
     except BaseException as exc:
         exc_to_set = exc
         raise

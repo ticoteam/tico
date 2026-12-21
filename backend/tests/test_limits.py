@@ -114,6 +114,28 @@ def test_an_unstarted_runs_hits_go_back_and_old_hits_are_pruned(c):
     assert limits.prune(c, T0) == 1 and _hits(c, "s:1") == []
 
 
+def test_limits_prune_batches_deletes_across_short_store_transactions(api, monkeypatch):
+    store = api.app.state.store
+    old_ms = T0 - (limits.KEEP_DAYS * 86_400_000) - 1000
+    with store.transaction() as c:
+        for i in range(12):
+            limits.take(c, f"old-{i}", {"s:batch": ACT}, now_ms=old_ms + i)
+        limits.take(c, "keep-1", {"s:batch": ACT}, now_ms=T0)
+    real_tx = store.transaction
+    tx_count = 0
+
+    def counting_tx(*a, **kw):
+        nonlocal tx_count
+        tx_count += 1
+        return real_tx(*a, **kw)
+
+    monkeypatch.setattr(store, "transaction", counting_tx)
+    removed = limits.prune(store, T0, batch=5)
+    assert removed == 12 and tx_count == 3
+    with store.read() as c:
+        assert _hits(c, "s:batch") == [T0]
+
+
 def _start_job(c, task_id):
     return dict(
         c.execute(

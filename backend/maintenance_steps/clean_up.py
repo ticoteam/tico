@@ -65,15 +65,15 @@ def run(c, ctx):
         _prune_service_health,
         lambda tx, now: SR.prune(tx),  # each system job keeps its last runs
         lambda tx, now: rules.prune_events(tx),  # the webhook rules' repeat ledger keeps 30 days
-        webhook_delivery.prune,  # outgoing webhooks: events and finished sends keep a month
         _prune_history,
         _prune_plan_exits,
-        lambda tx, now: limits.prune(tx, limits.ms(now)),  # rate limit hits keep 31 days, past the longest window
         presence.sweep,
         lambda tx, now: channel_hooks.calendar().purge_cancelled(tx, now),  # cancelled calendar events keep 90 days
     ):
         with store.transaction() as tx:
             prune(tx, now)
+    webhook_delivery.prune(store, now)  # outgoing webhooks: events and finished sends keep a month, in short batches
+    limits.prune(store, limits.ms(now))  # rate limit hits keep 31 days, past the longest window, in short batches
     sweep_idempotency(store, now)
     sweep_deltas(store, now)  # finished runs' streamed text pieces keep a day
     sweep_tokens(store, now)  # finished runs' token rows keep a week
