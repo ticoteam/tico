@@ -1135,9 +1135,15 @@ test('phone: Home opens plans, creates a goal for the selected bot and switches 
   await expect(find).toHaveValue('builder-openai');
   await home.getByRole('button', { name: 'Add goal for builder-openai' }).tap();
   const goal = page.getByRole('dialog', { name: 'Add goal' });
-  await expect(goal.getByRole('combobox', { name: 'Owner' })).toHaveValue('bot:builder-openai');
+  const owner = goal.getByRole('combobox', { name: 'Owner' });
+  await expect(owner).toHaveText('builder-openai');
+  await owner.tap();
+  await goal.getByLabel('Search Owner').fill('openai');
+  await goal.getByRole('option', { name: 'builder-openai' }).tap();
   await goal.getByRole('textbox').fill('Improve launch reliability');
+  const creating = page.waitForRequest((req) => req.method() === 'POST' && new URL(req.url()).pathname === '/api/v2/goals');
   await goal.getByRole('button', { name: 'Add goal' }).tap();
+  expect((await creating).postDataJSON().owner).toBe('bot:builder-openai');
   await expect(goal).toBeHidden();
   await expect(home.getByRole('button', { name: /Improve launch reliability/ })).toBeVisible();
   await home.getByRole('button', { name: 'Message builder-openai' }).tap();
