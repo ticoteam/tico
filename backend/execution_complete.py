@@ -397,11 +397,11 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
         if held_late:
             body = body.model_copy(update={"text": held_late})
         filed = self.file_result(c, row, body, held=bool(held_late))
+        # Inputs the runtime never received go back in the queue, as they do for a turn that settles.
+        self.release_filed(c, aid, body.undelivered)
         if row["stop_requested_at"] and not benched and self.holds(c, who, row):  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType] - untyped attempt row from Execution.attempt
             # The Stop stands over the answer, and over a second run of the request too: the job ends as a
-            # stopped one would, rather than waiting uncertain for `auto_reconcile` to resume it. Inputs the runtime
-            # never received go back in the queue, as they do for a Stop the runner heard.
-            self.release_undelivered(c, aid, body.undelivered)
+            # stopped one would, rather than waiting uncertain for `auto_reconcile` to resume it.
             c.execute("UPDATE jobs SET state='canceled' WHERE id=?", (row["job_id"],))
             msg = E.H.message(
                 c,

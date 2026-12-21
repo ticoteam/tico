@@ -217,6 +217,15 @@ def main():
             if not slow or params.get("expectedTurnId") != slow[1]:
                 send({"id": rid, "error": {"code": -32600, "message": "no active turn to steer"}})
                 continue
+            # Codex records a steer it takes as a userMessage item carrying the client's id, before it answers.
+            item = {
+                "type": "userMessage",
+                "id": "acme-user-%d" % rid,
+                "clientId": params.get("clientUserMessageId"),
+                "content": params.get("input", []),
+            }
+            for note in ("item/started", "item/completed"):
+                send({"method": note, "params": {"threadId": slow[0], "turnId": slow[1], "item": item}})
             send({"id": rid, "result": {"turnId": slow[1]}})
             finish(slow[0], slow[1], slow[2], "Acme reply. Steered: " + text.strip().splitlines()[-1])
             slow = None

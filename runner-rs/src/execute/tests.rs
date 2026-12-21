@@ -5591,6 +5591,7 @@ async fn drain_caps_a_midturn_worker_and_keeps_its_session_for_the_queued_contin
         tries_key: ("ops".into(), "c-cap".into()),
     };
     let mut carried = BTreeMap::new();
+    let mut steered = BTreeMap::new();
     let mut rejected = None;
     let work = runner.drive(
         &d,
@@ -5598,6 +5599,7 @@ async fn drain_caps_a_midturn_worker_and_keeps_its_session_for_the_queued_contin
         t,
         &mut segment,
         &mut carried,
+        &mut steered,
         &mut rejected,
         &mut goal,
     );
@@ -5637,6 +5639,115 @@ async fn drain_caps_a_midturn_worker_and_keeps_its_session_for_the_queued_contin
             .as_str()
             .is_some_and(|line| line.contains("drain time limit"))));
     std::fs::remove_dir_all(dir).ok();
+}
+
+/// How a turn that took a follow-up is cut off: the runner stopping at once (the end a run time limit takes too,
+/// drive.rs) fails its drive, a drain's cap cancels it.
+#[derive(Clone, Copy, Debug)]
+enum CutOff {
+    Stopping,
+    Drained,
+}
+
+/// A person's follow-up steered into a running Codex turn, which is then cut off as `cut` says: the result the turn
+/// saved, and whether the follow-up was acknowledged. `unread` is the fake's FAKE_STEER_UNREAD.
+async fn cut_off_after_a_steer(cut: CutOff, unread: &str) -> (Value, bool) {
+    let _controls = RunControls;
+    let follow =
+        json!({"id": "m-late", "body": "Also add Q3.", "from_actor": "human:ana@acme.example"});
+    let (url, seen) = crate::drive::tests::hub_answering(move |path, body| {
+        if path.ends_with("/inputs") {
+            ("200 OK", json!({"messages": [follow.clone()]}))
+        } else if path.ends_with("/start-place") {
+            ("200 OK", json!({"reserved": true}))
+        } else {
+            crate::drive::tests::events_taken(body)
+        }
+    })
+    .await;
+    let (runner, dir) = drain_runner_on(&url, 1).await;
+    std::fs::create_dir_all(dir.join("projects/bot-ops")).unwrap();
+    let (fake, mut env) = crate::hosts::codex::tests::kept_rig("codex-cut-off");
+    env.insert("FAKE_LONG".into(), "1".into());
+    env.insert("FAKE_STEER_UNREAD".into(), unread.into());
+    HOST_CODEX.with(|e| *e.borrow_mut() = Some(env));
+    let attempt = json!({"id": "a-cut", "job_id": "j-cut", "bot": "ops", "token": "synthetic", "lease_seconds": 120,
+        "conversation": {"id": "c-cut", "kind": "task"}, "history": [],
+        "message": {"id": "m-first", "from_actor": "human:ana@acme.example", "body": "Sum up the quarter.", "refs": {}},
+        "config": {"runtime": "codex", "harness": "codex", "model": "gpt-5.5"}});
+    let work = Box::pin(runner.clone().execute(attempt)); // too big a future for a test thread's stack
+    let cutting = async {
+        // Accepted by Codex, which has not recorded it.
+        while runner
+            .state
+            .input_phase("a-cut", "m-late", None)
+            .unwrap()
+            .as_deref()
+            != Some("steered")
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        match cut {
+            CutOff::Stopping => {
+                runner.shut_down();
+                runner.shut_down(); // a second stop does not wait for the turn
+            }
+            CutOff::Drained => runner.drain.begin(Instant::now() - Duration::from_secs(5)),
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(60), async {
+        tokio::join!(work, cutting)
+    })
+    .await
+    .expect("the cut-off turn did not end")
+    .0
+    .unwrap();
+    let completion: String = runner
+        .state
+        .with(|c| {
+            c.query_row(
+                "SELECT completion FROM attempts WHERE id='a-cut'",
+                [],
+                |r| r.get(0),
+            )
+        })
+        .unwrap();
+    let acked = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|r| r.contains("/inputs/m-late/ack"));
+    std::fs::remove_dir_all(dir).ok();
+    std::fs::remove_dir_all(fake).ok();
+    (serde_json::from_str(&completion).unwrap(), acked)
+}
+
+#[tokio::test]
+async fn a_follow_up_codex_never_read_is_reported_undelivered_however_its_turn_is_cut_off() {
+    for cut in [CutOff::Stopping, CutOff::Drained] {
+        let (completion, acked) = cut_off_after_a_steer(cut, "1").await;
+        assert_eq!(completion["outcome"], "interrupted", "{cut:?}");
+        assert_eq!(
+            completion["undelivered"],
+            json!(["m-late"]),
+            "{cut:?}: {completion}"
+        );
+        assert!(!acked, "{cut:?}: acknowledged, though Codex never read it");
+    }
+}
+
+/// Codex can record a steer as it answers the interrupt: it read that one, so it is not queued to be read again.
+#[tokio::test]
+async fn a_follow_up_codex_records_as_its_turn_is_cut_off_is_acknowledged_not_sent_again() {
+    for cut in [CutOff::Stopping, CutOff::Drained] {
+        let (completion, acked) = cut_off_after_a_steer(cut, "late").await;
+        assert_eq!(
+            completion["undelivered"],
+            Value::Null,
+            "{cut:?}: {completion}"
+        );
+        assert!(acked, "{cut:?}: read, but never acknowledged");
+    }
 }
 
 fn assert_drain_settled(runner: &Runner, aid: &str) {

@@ -1376,6 +1376,85 @@ def test_a_stop_on_a_lapsed_turn_ends_only_its_request_not_a_message_folded_into
         assert job_state(api, attempt['job_id']) == 'canceled' and job_state(api, follow['id']) == 'queued'
 
 
+def lapsed_and_moved(api):
+    """A turn that took a follow-up, whose lease then lapsed and whose bot moved to another computer: both computers,
+    the attempt and the follow-up, which is held uncertain on that attempt."""
+    old, _, attempt = setup_attempt(api)
+    post(api, f"attempts/{attempt['id']}/started", {'thread_id': 'moved'}, old['token'])
+    follow = post(api, 'chat/ops', {'text': 'Also include the weekly numbers'})
+    taken = post(api, f"attempts/{attempt['id']}/inputs", {}, old['token'])['messages']
+    assert [m['id'] for m in taken] == [follow['id']]
+    expire(api, attempt['id'])
+    assert claim(api, old) is None and job_state(api, follow['id']) == 'uncertain'
+    new = runner(api, 'ana')
+    with api.app.state.store.read() as c:
+        generation = c.execute("SELECT generation FROM assignments WHERE bot='ops'").fetchone()[0]
+    assign(api, new, 'ops', generation)
+    return old, new, attempt, follow
+
+
+def reported_unread(api, machine, attempt, follow):
+    body = {'outcome': 'interrupted', 'last_seq': 0, 'text': '', 'undelivered': [follow['id']]}
+    # Filed, and its answer (the run's words) is not read back by a computer the bot has left.
+    refused = post(api, f"attempts/{attempt['id']}/complete", body, machine['token'], expected=403)
+    assert refused['error']['code'] == 'privacy'
+    with api.app.state.store.read() as c:
+        result = c.execute('SELECT result FROM attempts WHERE id=?', (attempt['id'],)).fetchone()[0]
+    assert json.loads(result)['undelivered'] == [follow['id']]
+
+
+def held_on(api, message_id):
+    with api.app.state.store.read() as c:
+        job = c.execute('SELECT state,attempt_id FROM jobs WHERE message_id=?', (message_id,)).fetchone()
+        given = c.execute('SELECT attempt_id FROM attempt_inputs WHERE message_id=?', (message_id,)).fetchone()
+        return tuple(job), given and given[0]
+
+
+def test_a_follow_up_never_read_goes_to_the_bots_new_computer_when_the_old_one_says_so_late(api):
+    """The bot moved after the lease lapsed, so the old computer's result is only filed: its word that the runtime never
+    read the follow-up still puts it back in the queue, and the request itself stays as the lapse left it."""
+    old, new, attempt, follow = lapsed_and_moved(api)
+    reported_unread(api, old, attempt, follow)
+    assert held_on(api, follow['id']) == (('queued', None), None)
+    assert settled(api, attempt) == ('expired', 'uncertain')
+    ready(api, new, ['ops'])
+    assert claim(api, new)['job_id'] == follow['id']
+
+
+def test_a_late_unread_report_never_takes_a_follow_up_from_the_run_that_has_it_now(api):
+    """The review resumed the follow-up and the bot's new computer runs it: the old one's report changes nothing."""
+    old, new, attempt, follow = lapsed_and_moved(api)
+    aged(api, attempt['id'])
+    decide(api, attempt, follow, 'resume')
+    ready(api, new, ['ops'])
+    second = claim(api, new)
+    assert second['job_id'] == follow['id']
+    before = held_on(api, follow['id'])
+    assert before[0] == ('leased', second['id'])
+    reported_unread(api, old, attempt, follow)
+    assert held_on(api, follow['id']) == before
+
+
+def test_a_late_unread_report_never_undoes_a_dismissed_follow_up(api):
+    old, _, attempt, follow = lapsed_and_moved(api)
+    aged(api, attempt['id'])
+    decide(api, attempt, follow, 'dismiss')
+    before = held_on(api, follow['id'])
+    assert before[0][0] == 'canceled'
+    reported_unread(api, old, attempt, follow)
+    assert held_on(api, follow['id']) == before
+
+
+def decide(api, attempt, follow, decision):
+    body = {
+        'run_id': attempt['id'],
+        'decision': decision,
+        'note': 'Checked the lapsed run.',
+        'acknowledge_uncertain_effects': True,
+    }
+    post(api, f"jobs/{follow['id']}/reconcile", body)
+
+
 @pytest.mark.parametrize('decision,expected', [('resume', 'queued'), ('dismiss', 'canceled')])
 def test_review_choice_survives_a_busy_lane_and_applies_once_idle(api, decision, expected):
     """The operator's explicit choice is durable, fences late output and waits only for its own lane."""

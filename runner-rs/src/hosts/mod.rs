@@ -1435,6 +1435,16 @@ impl Host {
             }
     }
 
+    /// Whether the steer sent as `client_id` has been read, for a host that says so; None for one that does not, where
+    /// an accepted steer counts as read. Codex says so (`CodexHost::steer_read`): it answers a steer a Stop can still
+    /// drop.
+    pub fn steer_read(&self, client_id: &str) -> Option<bool> {
+        match self {
+            Host::Codex(h) => Some(h.steer_read(client_id)),
+            _ => None,
+        }
+    }
+
     pub async fn start_thread(&self, bot: &str, settings: &Settings) -> Result<String, HostError> {
         match self {
             Host::Claude(h) => Ok(h.start_thread(settings)),
@@ -1488,10 +1498,18 @@ impl Host {
         }
     }
 
-    pub async fn steer(&self, thread_id: &str, turn_id: &str, text: &str) -> Result<(), HostError> {
+    /// Write `text` into the running turn; `client_id` names it to a host that reports which steers it read
+    /// (`steer_read`).
+    pub async fn steer(
+        &self,
+        thread_id: &str,
+        turn_id: &str,
+        text: &str,
+        client_id: &str,
+    ) -> Result<(), HostError> {
         match self {
             Host::Claude(h) => h.steer(thread_id, turn_id, text),
-            Host::Codex(h) => h.steer(thread_id, turn_id, text).await,
+            Host::Codex(h) => h.steer(thread_id, turn_id, text, client_id).await,
             Host::Antigravity(h) => h.steer(thread_id, turn_id, text).await,
             Host::Pi(h) => h.steer(thread_id, turn_id, text).await,
         }
