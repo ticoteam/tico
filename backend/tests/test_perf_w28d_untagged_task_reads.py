@@ -134,8 +134,8 @@ def test_a_walk_up_a_tasks_parents_reads_no_tags(store, tasks):
 
 
 def test_queued_messages_prime_their_tasks_tags_in_one_read(store, tasks):
-    """The claim asks verify_waits of each queued job's task, which reads the whole task: primed without tags, the
-    claim would read them one task at a time."""
+    """The claim asks verify_waits of each queued job's task, which reads the whole task and none of its tags, so
+    neither priming the queue nor the checks after it read any."""
     pair = [tasks["open"], tasks["private"]]
     with store.transaction() as c:
         for row, failed_at in zip(pair, (LONG_AGO, FAR_OFF), strict=True):
@@ -152,7 +152,7 @@ def test_queued_messages_prime_their_tasks_tags_in_one_read(store, tasks):
         assert [reconnects.verify_waits(c, row["id"]) for row in pair] == [False, True]
         for reader, reads in ((BEN, [True, True]), (CARA, [True, False])):
             assert [privacy.message_readable(c, reader.actor, m) for m in queued] == reads
-        assert len(tag_reads(seen)) <= 1
+        assert seen and not tag_reads(seen)
 
 
 def test_a_bot_adds_readers_to_its_own_task_only_and_no_tag_is_read(api, store, tasks):

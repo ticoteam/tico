@@ -154,7 +154,7 @@ def open(c, task_id, bot, key, service, label, person, fix, message_id=None, own
     Returns the row, or None."""
     H = _H()
     owner = owner or H.bot_actor(bot)
-    row = H.task(c, task_id) if task_id else None
+    row = H.task_untagged(c, task_id) if task_id else None
     if (
         not row
         or row["owner_id"] != owner
@@ -249,7 +249,7 @@ def access_changed(c, task_id):
     if not _present(c):
         return
     H = _H()
-    row = H.task(c, task_id)
+    row = H.task_untagged(c, task_id)
     if not row:
         return
     live, args = _live()
@@ -336,7 +336,7 @@ def _standing(c, wait):
     """Whether a fix can go to this card's task now: "live", "gone" (retire it) or "unreachable" (its owner cannot
     take the wake now: the card stays open for a later fix or the task's next move)."""
     H = _H()
-    row = H.task(c, wait["task_id"])
+    row = H.task_untagged(c, wait["task_id"])
     if (
         not row
         or row["status"] not in H.ACTIVE_STATUSES
@@ -471,7 +471,7 @@ def deliver(c, task_id, why=""):
     """The task's owed reconnect wake, once no other card stands on it: ONE wake with every owed line. Another open
     card keeps it owed: the last to be fixed delivers it. Answers whether it woke the task."""
     H = _H()
-    row = H.task(c, task_id)
+    row = H.task_untagged(c, task_id)
     if not row or row["status"] not in H.ACTIVE_STATUSES or pending(c, task_id):
         return False
     if not c.execute(
@@ -794,7 +794,7 @@ def _subscription_card(c, settings, bot, runtime, task_id, subscription, key, li
     """The verify card for a company subscription: for its owner when they can read the task (their Google account),
     else for whoever fixes the bot's accounts."""
     H = _H()
-    task = H.task(c, task_id) if task_id else None
+    task = H.task_untagged(c, task_id) if task_id else None
     if not task or not runtime:
         return None
     owner = subscription.get("owner_id") or ""
