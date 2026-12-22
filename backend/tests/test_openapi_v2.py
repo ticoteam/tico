@@ -11,7 +11,7 @@ from jsonschema import Draft202012Validator
 from jsonschema.exceptions import SchemaError
 from typing_extensions import TypeAliasType
 
-from backend import goals, openapi_v2
+from backend import fast_json, goals, names, openapi_v2, runs
 from backend.api_answers._base import ONE_OF, DateTime, answer, hand_written
 from backend.modules.finance.finance import actions as FA
 from backend.tests.helpers.api import headers  # noqa: F401  (the api fixture)
@@ -54,6 +54,17 @@ def test_served_to_the_signed_in_only_and_limited_to_the_stable_resources(api):
         for method in openapi_v2.WRITE_METHODS:
             if path.startswith("/api/v2/") and method in ops:
                 assert "Idempotency-Key" in [p["name"] for p in ops[method]["parameters"]], (method, path)
+
+
+def test_the_document_is_built_once_for_every_caller(api, monkeypatch):
+    """Two readers get the same bytes, the generated document's, from one build and no pass for display names."""
+    built, real = [], openapi_v2.spec
+    monkeypatch.setattr(openapi_v2, "spec", lambda app: built.append(app) or real(app))
+    monkeypatch.setattr(names, "annotate_json", lambda *a, **kw: pytest.fail("the document names nobody"))
+    first = api.get("/api/v2/openapi.json", headers=headers())
+    second = api.get("/api/v2/openapi.json", headers=headers("ben-test"))
+    assert first.content == second.content and first.content == runs.public_json(fast_json.dumps(real(api.app)))
+    assert len(built) == 1
 
 
 def test_a_route_declares_its_place_in_the_contract_once():
