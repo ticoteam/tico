@@ -550,7 +550,7 @@ const PausedMark = ({ why }: { why: string | null | undefined }) => (
 );
 
 /**
- * A board card: one line when its title fits (title, face, date), the title wrapping when it is long. Its state is a
+ * A board card: one line when its title fits (title, face, date); under a longer title, the face and date. Its state is a
  * mark, never words: the amber Dot before the title where it waits on you, the pause sign where it is paused or stopped,
  * a ring on the owner's face while an agent works on it now; queued shows nothing. Pills (Blocks, shots to reconcile, an
  * email's send) take a second line only when there are any. Select's box stands in the mark's place.
