@@ -24,13 +24,17 @@ use tokio::io::AsyncWriteExt;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Semaphore, SemaphorePermit};
 
-use crate::gateway_relay::{read_head, read_some, reserve, write, Head, BODY_TIME};
+use crate::gateway_relay::{read_head, read_some, reserve, write, write_piece, Head, BODY_TIME};
 
 /// The server's tool proxy path (backend/tool_proxy.py PREFIX): the only calls the relay passes on.
 pub const PREFIX: &str = "/api/v2/tool-proxy/";
 use crate::gateway_relay::MAX_HEAD;
 /// The tool proxy's own body limit (backend/tool_proxy.py MAX_BODY).
 const MAX_BODY: usize = 25 * 1024 * 1024;
+/// Calls the relay serves at once; a call past it is answered 503 at once. Every turn on the computer shares this one
+/// relay, and a proxied MCP server's session holds a call open for its event stream, so it is well past
+/// crate::gateway_relay::CALLS, which is one turn's.
+const CALLS: usize = 256;
 /// Request headers never passed on: what belongs to the turn's connection to the relay alone.
 const DROP_REQUEST: &[&str] = &[
     "host",
@@ -237,7 +241,7 @@ fn start() -> Result<Arc<Relay>, String> {
         .build()
         .map_err(|e| e.to_string())?;
     let serving = relay.clone();
-    let room = Arc::new(Semaphore::new(crate::gateway_relay::CALLS));
+    let room = Arc::new(Semaphore::new(CALLS));
     std::thread::Builder::new()
         .name("tico-tool-relay".into())
         .spawn(move || {
@@ -557,12 +561,22 @@ async fn serve(
     out.push_str("Connection: close\r\n\r\n");
     write(&mut socket, out.as_bytes()).await?;
     if method != reqwest::Method::HEAD {
-        while let Ok(Some(bytes)) = response.chunk().await {
-            write(&mut socket, &bytes).await?;
-            socket.flush().await?;
+        if let Err(e) = pass_on(&mut socket, &mut response).await {
+            // An answer with no length ends where the connection closes, so a cut one must not close cleanly: the caller
+            // would take what it got (half an export) as the whole.
+            let _ = socket.set_zero_linger();
+            return Err(e);
         }
     }
     socket.shutdown().await
+}
+
+/// The answer's body to the caller as it comes; Err when either side ends it early.
+async fn pass_on(socket: &mut TcpStream, response: &mut reqwest::Response) -> std::io::Result<()> {
+    while let Some(bytes) = response.chunk().await.map_err(std::io::Error::other)? {
+        write_piece(socket, &bytes).await?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -734,6 +748,58 @@ pub(crate) mod tests {
         let answer = call(relay.base(), &get(path, &format!("Bearer {stand_in}"))).await;
         assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
         assert!(seen.lock().unwrap()[4].contains("Bearer tpx1.second.mac"));
+    }
+
+    /// The proxy's answer breaks off part way: the caller's read fails, never ends as if that were all of it.
+    #[tokio::test]
+    async fn an_answer_cut_short_is_an_error_to_the_caller_not_a_short_answer() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let server = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut head = vec![];
+            while !head.ends_with(b"\r\n\r\n") {
+                assert!(fill(&mut socket, &mut head).await.unwrap());
+            }
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n")
+                .await
+                .unwrap();
+        });
+        let relay = shared().unwrap();
+        let lease = relay.lend("ops\ncut", "K", "tpx1.cut.mac", &server);
+        let mut socket = TcpStream::connect(relay.base().trim_start_matches("http://"))
+            .await
+            .unwrap();
+        let request = get(
+            "/api/v2/tool-proxy/close-crm/export",
+            &format!("Bearer {}", lease.stand_in()),
+        );
+        socket.write_all(request.as_bytes()).await.unwrap();
+        let read = socket.read_to_end(&mut vec![]).await;
+        assert!(read.is_err(), "{read:?}");
+    }
+
+    /// Calls other turns hold open (an MCP server's event stream) do not turn this one's away.
+    #[tokio::test]
+    async fn more_open_calls_than_one_turn_may_have_leave_room_for_another() {
+        let relay = shared().unwrap();
+        let (server, _seen) = upstream().await;
+        let lease = relay.lend("ops\nbusy", "K", "tpx1.busy.mac", &server);
+        let mut open = vec![];
+        for _ in 0..crate::gateway_relay::CALLS + 8 {
+            let mut socket = TcpStream::connect(relay.base().trim_start_matches("http://"))
+                .await
+                .unwrap();
+            socket.write_all(b"GET ").await.unwrap();
+            open.push(socket);
+        }
+        let request = get(
+            "/api/v2/tool-proxy/close-crm/v1/leads",
+            &format!("Bearer {}", lease.stand_in()),
+        );
+        let answer = call(relay.base(), &request).await;
+        assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
     }
 
     #[tokio::test]

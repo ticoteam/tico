@@ -1841,7 +1841,12 @@ impl ClaudeHost {
         let _ = reader.await;
         let (mark, tracking) = {
             let mut inner = self.inner();
-            let kept = inner.pipe.as_ref().is_some_and(|p| p.kept.is_some());
+            // An empty `kept` names no shell to leave: a wait cut short while it looked for them (`end_waiting`), say.
+            let kept = inner
+                .pipe
+                .as_ref()
+                .and_then(|p| p.kept.as_ref())
+                .is_some_and(|kept| !kept.is_empty());
             (inner.mark.clone().filter(|_| !kept), inner.tracking.take())
         };
         if let Some(mark) = mark {
@@ -3143,12 +3148,14 @@ impl ClaudeHost {
             };
             (claude, held, p.wait.unwrap_or_default())
         };
-        #[cfg(test)]
-        tests::before_discovery(self);
         // `ps` and `lsof` (per shell, on a Mac) run on the blocking pool, not on one of the runtime's async workers, and
         // the strays they find are stopped there too, with no await between finding and signalling them.
         let tasks = held.clone();
+        #[cfg(test)]
+        let host = self.clone();
         let (kept, strays) = crate::util::off_worker(move || {
+            #[cfg(test)]
+            tests::before_discovery(&host);
             let kept = pid.map(|pid| shells_of(pid, &tasks)).unwrap_or_default();
             let kept_pids: Vec<u32> = kept
                 .iter()
@@ -6877,7 +6884,7 @@ case "$line" in *Second*) printf '%s\n' '{"type":"result","result":"Again."}';; 
         );
     }
 
-    type Hook = Box<dyn Fn(&ClaudeHost) + Send + Sync>;
+    type Hook = Arc<dyn Fn(&ClaudeHost) + Send + Sync>;
 
     /// Per bot, what a test runs in `end_waiting` once it has decided to end the turn and before it looks for shells.
     fn hooks() -> &'static Mutex<HashMap<String, Hook>> {
@@ -6886,9 +6893,66 @@ case "$line" in *Second*) printf '%s\n' '{"type":"result","result":"Again."}';; 
     }
 
     pub(super) fn before_discovery(host: &ClaudeHost) {
-        if let Some(hook) = hooks().lock().unwrap().get(&host.0.bot) {
+        let hook = hooks().lock().unwrap().get(&host.0.bot).cloned();
+        if let Some(hook) = hook {
             hook(host);
         }
+    }
+
+    /// A turn's reader ended while its wait still looks for the shells to keep has none on record, so what the turn
+    /// started is stopped as any other cut-short turn's is, not left running with nothing watching it.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_turn_cut_short_while_its_wait_looks_for_shells_leaves_nothing_running() {
+        let dir =
+            std::env::temp_dir().join(format!("claude-cut-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let first = format!("{SHELL_STARTED}\n{}\n", result_line("Suite running."));
+        std::fs::write(dir.join("first.jsonl"), first).unwrap();
+        let path = dir.join("claude");
+        // Out of Claude's group and session, as Claude Code starts a command: only the sweep finds it.
+        crate::util::write_script(
+            &path,
+            "#!/bin/sh\ncase \"$1\" in --version) echo '2.1.296 (Claude Code)'; exit 0;; --help) echo '  --autocompact <tokens>'; exit 0;; esac\nIFS= read -r line\nsetsid sh -c 'echo $$ > shell.pid; exec sleep 900' </dev/null >/dev/null 2>&1 &\nwhile [ ! -s shell.pid ]; do sleep 0.05; done\ncat first.jsonl\nwhile :; do sleep 1 >/dev/null; done\n",
+        );
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let host = ClaudeHost::new("acme-cut", vec![path.display().to_string()], tx);
+        host.start().await.unwrap();
+        let mut settings = Settings {
+            cwd: dir.display().to_string(),
+            background_wait: Some(Duration::from_millis(100)),
+            ..Default::default()
+        };
+        settings.env.insert("PATH".into(), "/usr/bin:/bin".into());
+        let (looking, mut looks) = mpsc::unbounded_channel();
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        let wait = Mutex::new(wait);
+        hooks().lock().unwrap().insert(
+            "acme-cut".into(),
+            Arc::new(move |_: &ClaudeHost| {
+                let _ = looking.send(());
+                let _ = wait.lock().unwrap().recv_timeout(Duration::from_secs(20));
+            }),
+        );
+        let thread = host.start_thread(&settings);
+        host.start_turn(&thread, "hello", None).unwrap();
+        tokio::time::timeout(Duration::from_secs(10), looks.recv())
+            .await
+            .expect("the wait never ended the turn");
+        let shell: i32 = std::fs::read_to_string(dir.join("shell.pid"))
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        let reader = host.inner().reader.take().unwrap();
+        host.end_reader(reader, Duration::ZERO).await;
+        let left = alive(shell);
+        let _ = go.send(());
+        hooks().lock().unwrap().remove("acme-cut");
+        // SAFETY: the shell this test's fake started.
+        unsafe { libc::kill(shell, libc::SIGKILL) };
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(!left, "the turn's shell outlived it, with no record of it");
     }
 
     #[tokio::test]
@@ -6897,7 +6961,7 @@ case "$line" in *Second*) printf '%s\n' '{"type":"result","result":"Again."}';; 
         let seen = refused.clone();
         hooks().lock().unwrap().insert(
             "acme-steer".into(),
-            Box::new(move |host: &ClaudeHost| {
+            Arc::new(move |host: &ClaudeHost| {
                 let (thread, turn) = host.inner().turn.clone().unwrap();
                 let sent = host.steer(&thread, &turn, "Also check the docs.");
                 *seen.lock().unwrap() = Some(matches!(sent, Err(HostError::SteerRefused(_))));
