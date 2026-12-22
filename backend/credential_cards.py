@@ -129,6 +129,23 @@ def scrub_attempt(attempt_id, body):
     return type(body).model_validate(json.loads(scrub(json.dumps(body.model_dump(mode="json")), entry[1])))
 
 
+def scrub_answer(attempt_id, answer):
+    """`answer`, about to be kept for retries, with any value set in this attempt taken out of its text; the same object
+    when none. Text by text, never the JSON as a whole: a short value could be part of a field's name."""
+    entry = _recent.get(attempt_id)
+    if not entry or entry[0] < time.monotonic():
+        return answer
+
+    def clean(value):
+        if isinstance(value, str):
+            return scrub(value, entry[1])
+        if isinstance(value, dict):
+            return {name: clean(item) for name, item in value.items()}
+        return [clean(item) for item in value] if isinstance(value, (list, tuple)) else value
+
+    return clean(answer)
+
+
 def check_format(hint, value):
     """The value as it will be stored, or a refusal that says what it should look like and never repeats it."""
     value = str(value or "").strip()

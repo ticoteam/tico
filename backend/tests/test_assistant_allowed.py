@@ -174,6 +174,40 @@ def test_a_key_given_for_a_bot_is_stored_granted_and_taken_out_of_the_chat(api):
     assert SECRET not in said
 
 
+def test_what_a_run_writes_after_it_saved_a_key_is_kept_for_retries_without_the_key(api):
+    """Saving a key cleans the answers kept so far. The run still knows the key, and an answer kept after that was never
+    cleaned."""
+    odd = 'plum"river-0042-lantern'  # made up: a password matches no key format, and its quote is escaped in JSON
+    cited, _ = turn_headers(api, f"Ops needs our Acme password: {odd}")
+    saved = api.post(
+        "/api/v2/credential-set", json={"env": "ACME_PASSWORD", "for_bot": "ops", "value": odd}, headers=cited
+    )
+    assert saved.status_code == 200, saved.text
+    sent = {"owner": "ops", "title": "Sign in to Acme", "body": f"Use {odd}{odd} there"}
+    keyed = {**cited, "Idempotency-Key": "after-the-key"}
+    first = api.post("/api/v2/tasks", json=sent, headers=keyed)
+    assert first.status_code == 200, first.text.replace("lantern", "")
+    with api.app.state.store.read() as c:
+        kept = [r[0] for r in c.execute("SELECT response FROM idempotency WHERE binding IS NULL")]
+    left = sum("river-0042-lantern" in text for text in kept)
+    assert left == 0
+    again = api.post("/api/v2/tasks", json=sent, headers=keyed)
+    replayed = "river-0042-lantern" in again.text
+    assert again.status_code == 200 and not replayed
+    assert again.json()["task"]["id"] == first.json()["task"]["id"]
+
+
+def test_a_short_saved_value_never_changes_the_names_in_a_kept_answer():
+    from backend import credential_cards
+
+    credential_cards.remember("run-short", "id")
+    kept = credential_cards.scrub_answer("run-short", {"id": "t1", "ok": True, "n": None, "rows": [{"text": "id id"}]})
+    mask = credential_cards.MASK
+    assert kept == {"id": "t1", "ok": True, "n": None, "rows": [{"text": f"{mask} {mask}"}]}
+    untouched = {"id": "id"}
+    assert credential_cards.scrub_answer("another-run", untouched) is untouched
+
+
 def test_a_key_card_is_saved_on_the_turn_with_the_key_the_person_gave(api):
     from backend.tests.helpers.api import claim
     from backend.tests.helpers.chat_goals import setup

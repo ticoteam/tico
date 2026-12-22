@@ -1878,6 +1878,11 @@ class Store:
                     if isinstance(result, dict)
                     else result
                 )
+                if identity.attempt_id:
+                    from .credential_cards import scrub_answer
+
+                    # Saving a key cleans the answers kept before it, so a later one is never kept with the key in it.
+                    cached = scrub_answer(identity.attempt_id, cached)
                 c.execute(
                     "INSERT INTO idempotency(actor,operation,key,request_hash,response,created_at) VALUES(?,?,?,?,?,?)",
                     (principal, operation, key, hashed, encode(cached), H.now()),
