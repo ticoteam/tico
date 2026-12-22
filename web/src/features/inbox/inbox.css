@@ -644,6 +644,10 @@
 .ibx-chat > .chat-body {
   padding: var(--s-1) 0;
 }
+/* its loading bars take the room its messages will, so the buttons under them stay where they are */
+.ibx-chat > .chat-body:is([aria-busy], [aria-hidden]) {
+  height: min(52dvh, 460px);
+}
 .ibx-chat > .chat-body > :first-child {
   margin-top: 0;
 }

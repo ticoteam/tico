@@ -87,7 +87,7 @@ export function Segmented<V extends string>({ label, options, value, onValueChan
           aria-label={icons ? o.label : undefined}
           title={icons ? o.label : undefined}
         >
-          {icons && o.icon ? <Icon name={o.icon} /> : o.label}
+          {icons && o.icon ? <Icon name={o.icon} /> : <span data-t={o.label}>{o.label}</span>}
         </Toggle>
       ))}
     </ToggleGroup>
