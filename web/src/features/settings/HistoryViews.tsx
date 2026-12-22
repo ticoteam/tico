@@ -77,7 +77,7 @@ export function History({ who }: { who?: HistoryWho }) {
         {all.length > 0 && <span className="u-since">Since {fmtDate(all.at(-1)!.at)}</span>}
       </div>
       {items.length > 0 ? (
-        <VirtualList className="set-vl" label="History" items={items} getKey={(it) => it.id} estimateSize={34} renderItem={row} onReachEnd={more} />
+        <VirtualList className="set-vl" label="History" items={items} getKey={(it) => it.id} estimateSize={34} measure renderItem={row} onReachEnd={more} />
       ) : pages[0]?.data && !next && !paging && !retry ? <Empty title="Nothing yet" /> : null}
       {(retry || (items.length === 0 && (next || paging))) && (
         <div className="u-tools">

@@ -35,6 +35,16 @@ describe('VirtualList', () => {
     expect(screen.queryByText('Task 999')).toBeNull();
     expect(onReachStart).toHaveBeenCalled();
   });
+
+  it('names its scroller, a timeline too: a chat left scrolled does not scroll the next page\'s list', () => {
+    const list = (label: string, anchor: 'start' | 'end') => (
+      <VirtualList items={items} getKey={(t) => t.id} estimateSize={34} anchor={anchor} label={label} renderItem={(t) => <span>{t.title}</span>} />
+    );
+    render(<>{list('Chat with Acme', 'end')}{list('Mail', 'start')}</>);
+    const place = (name: string) => screen.getByRole('list', { name }).dataset['scrollRestorationId'];
+    expect(place('Chat with Acme')).toBe('vl:Chat with Acme');
+    expect(place('Mail')).toBe('vl:Mail');
+  });
 });
 
 describe('a timeline', () => {
