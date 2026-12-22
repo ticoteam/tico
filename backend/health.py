@@ -1095,6 +1095,8 @@ def _prime_claims(c, settings=None):
     if cache(c) is not None:
         prime_bot_rows(c, slugs)
         prime(c, RUNNER_SQL, {(rid,): row for rid, row in runners.items()})
+        versions = {row["runner_id"]: row for row in c.execute(runner_versions.VERSION_ROWS)}
+        prime(c, runner_versions.VERSION_SQL, {(rid,): versions.get(rid) for rid in runners})
     return claim_loads.read(c, settings, runners, slugs)
 
 

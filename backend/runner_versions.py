@@ -298,10 +298,10 @@ def update_since(row, state, now):
 
 
 # Each row carries `entry` (runner_entries), how the runner last said it starts, for `held`.
-VERSION_SQL = (
+VERSION_ROWS = (
     "SELECT v.*, e.entry AS entry FROM runner_versions v LEFT JOIN runner_entries e ON e.runner_id=v.runner_id "
-    "WHERE v.runner_id=?"
 )
+VERSION_SQL = VERSION_ROWS + "WHERE v.runner_id=?"
 
 
 def _version(c, runner_id):
