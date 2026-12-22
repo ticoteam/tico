@@ -94,8 +94,6 @@
 .grp>.ico{width:13px;height:13px;color:var(--faint)}
 
 /* a team's thread: the team's mark and faces in its head */
-.head-ic{width:22px;display:grid;place-items:center;color:var(--muted);flex:none}
-.head-ic .ico{width:16px;height:16px}
 
 /* Tico's chips, over its box: what to ask about the open page. */
 .qchips{display:flex;flex-wrap:wrap;gap:var(--s-2);transition:opacity var(--dur-enter) var(--ease),display var(--dur-enter) allow-discrete}

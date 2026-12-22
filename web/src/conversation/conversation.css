@@ -332,13 +332,8 @@ button.stream-ev:hover .stream-ev-text{color:var(--ink)}
 .stream-ev-items{display:grid;gap:var(--s-1);margin:var(--s-1) 0 0 calc(22px + var(--s-2h));padding-left:var(--s-2h);border-left:2px solid var(--line);color:var(--muted);font-size:var(--t-sm);list-style:none}
 .stream-ev-items li{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .stream-ev-items a{color:inherit;text-decoration:underline;text-underline-offset:2px}
-/* R2: its answers under the asking message, a row of its own, and the foot's way to one out of view */
-.ask-choices{display:flex;flex-wrap:wrap;gap:var(--s-1h);margin-top:var(--s-2)}
-.ask-held{margin-top:var(--s-1h);color:var(--muted);font-size:var(--t-sm)}
-.ask-held>p{margin:0}
-.ask-held>.an-err{margin-top:var(--s-1)}
+/* R2: the foot's way to an ask out of view */
 .chat-ask{padding-top:var(--s-3)}
-.ask-under .ask-choices{margin-top:var(--s-1h)}
 /* the row a jump or a deep link landed on, lit for a moment */
 .vl-item.is-lit{border-radius:var(--r-ctl);animation:lit 2.4s var(--ease)}
 @keyframes lit{from{background:var(--well-2)}to{background:transparent}}

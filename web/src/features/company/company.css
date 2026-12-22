@@ -109,7 +109,6 @@
 .pnl .pnl-fig>span:not(.pill){color:var(--muted)}
 .pnl .pnl-fig .pill{margin-left:auto;align-self:center}
 .pnl .fact{min-height:30px;height:auto;padding:var(--s-0) 0}
-.pnl .side-head .pnl-back{margin:0 calc(-1 * var(--s-1)) 0 calc(-1 * var(--s-2));transform:scaleX(-1)}
 
 
 /* the goal forms: label, control */

@@ -25,7 +25,6 @@ button.th-title:focus-visible{outline:var(--focus-ring);outline-offset:1px}
 .th-ic{width:16px;height:16px;flex:none;display:grid;place-items:center;position:relative;color:var(--muted)}
 .th-ic>.ico{width:16px;height:16px}
 .th-lb{flex:1;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
-.th-k{flex:none;font:inherit;font-size:var(--t-xs);color:var(--faint)}
 .th-n{flex:none;min-width:18px;height:18px;border-radius:var(--r-pill);background:var(--st-ask);color:var(--on-ask);font-size:var(--t-xs);font-weight:var(--w-title);line-height:18px;text-align:center;padding:0 var(--s-1)}
 .th-row.is-on{background:var(--raised);box-shadow:var(--lift-1)}
 .th-row.is-on .th-go,.th-row.is-unseen .th-go{color:var(--ink)}

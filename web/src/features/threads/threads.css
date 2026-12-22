@@ -29,7 +29,6 @@
 
 /* ---------- the list of threads ---------- */
 .tl-row{grid-template-columns:var(--av-sm) minmax(0,1fr) auto minmax(24px,auto)}      /* room for "99+" */
-.tl-row.is-selected .count-pill{background:var(--sheet)}
 .tl-catch{margin-bottom:calc(var(--s-1) + 1px);position:relative}
 .tl-catch::after{content:"";position:absolute;left:12px;right:6px;bottom:-3px;height:1px;background:var(--line)}
 .tl-more{height:var(--row);display:flex;align-items:center;padding:0 var(--s-3) 0 calc(var(--s-10) + var(--s-1));color:var(--muted);font-size:var(--t-sm);border-radius:var(--r-row)}

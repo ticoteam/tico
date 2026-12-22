@@ -67,7 +67,7 @@ html[data-layout="cards"] .pk .page-tabs:not(.has-after) .docs{margin-right:calc
 .chip-clear{height:24px;flex:none;padding:0 var(--s-2);border:0;border-radius:var(--r-chip);background:none;color:var(--muted);font-size:var(--t-xs);white-space:nowrap}
 .chip-clear:hover{background:var(--hover);color:var(--ink)}
 
-/* ---------- body: rows hang their marks in the margin, so titles land on --page-x (parts.css .tasks-body) ---------- */
+/* ---------- body: rows hang their marks in the margin, so titles land on --page-x ---------- */
 .pk-body{padding:0 var(--s-3) var(--s-5) calc(var(--page-x) - var(--s-8))}
 .pk-body.is-empty{display:flex;flex-direction:column;-webkit-mask-image:none;mask-image:none}
 /* What stands under a Section's name starts where the name does, on --page-x. The mock puts the body on the page margin
@@ -212,9 +212,6 @@ button.widget:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus
 .q-col h1.is-fault .ico{display:inline-block;vertical-align:-0.1em;margin-right:calc(var(--s-2) + var(--s-0));width:22px;height:22px;stroke-width:2}
 .q-sub{margin-top:var(--s-2);color:var(--muted);line-height:var(--lh-read);text-wrap:pretty}
 .q-sub b{color:var(--ink);font-weight:var(--w-strong)}
-.q-form{width:100%;margin-top:calc(var(--s-6) + var(--s-1));display:grid;grid-template-columns:minmax(0,1fr);gap:calc(var(--s-2) + var(--s-0))}
-.q-form .field{width:100%;height:var(--ctl-lg);padding:0 var(--s-3)}
-.q-form .btn{height:var(--ctl-lg);display:flex;align-items:center;gap:calc(var(--s-2) + var(--s-0))}
 .q-row{width:100%;margin-top:calc(var(--s-5) + var(--s-0));display:flex;justify-content:center;gap:var(--s-2)}
 .q-row .btn{height:var(--ctl-lg);padding:0 var(--s-4)}
 .q-foot{position:absolute;left:0;right:0;bottom:20px;text-align:center;font-size:var(--t-sm);color:var(--muted)}
@@ -274,7 +271,6 @@ html[data-layout="cards"] .pk-panel>.side{display:flex}
 :where(html[data-layout="cards"]){
   .pnl>.side-head{height:calc(var(--head-h) + var(--page-top));padding-top:var(--page-top);padding-left:var(--page-x)}
   /* a panel with its own way back (a sub-panel back to its parent) keeps that one */
-  .pnl>.side-head>.pk-back:has(+.pnl-back){display:none}
   .pnl .rail-sec>:is(a,button){min-height:var(--row);align-content:center}
   .pnl>.pnl-foot{padding-bottom:var(--s-3)}
   .pnl>.rail-body:last-child{padding-bottom:var(--s-5)}
