@@ -87,7 +87,7 @@ function MachineRow({ b, selected, draining }: { b: CloudPoolBase; selected: boo
         <span className="cpool-disk-text">{diskText}</span>
         {b.low_disk && <span className="cpool-badge">Low disk</span>}
       </span>
-      <span className="row-fig">{plural(b.bots, 'bot')}</span>
+      <span className="row-fig">{plural(b.bots, 'agent')}</span>
       {b.runner_id ? <Icon name="panel" /> : <span />}
     </>
   );
@@ -121,7 +121,7 @@ function SandboxRow({ sandboxes: s }: { sandboxes: NonNullable<CloudCluster['san
       <span className="cpool-disk">
         <span className="cpool-disk-text">{`${s.awake} awake / ${s.asleep} asleep`}</span>
       </span>
-      <span className="row-fig">{plural(s.total, 'bot')}</span>
+      <span className="row-fig">{plural(s.total, 'agent')}</span>
       <span />
     </div>
   );

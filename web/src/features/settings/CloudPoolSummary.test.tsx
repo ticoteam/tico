@@ -282,7 +282,7 @@ describe('CloudPoolSummary', () => {
     expect(within(card).getByText('AWS · EC2')).toBeTruthy();
     expect(within(card).getAllByText('Agent37 · gVisor')).toHaveLength(1);
     expect(within(card).getByText('4 awake / 82 asleep')).toBeTruthy();
-    expect(within(card).getByText('86 bots')).toBeTruthy();
+    expect(within(card).getByText('86 agents')).toBeTruthy();
   });
 
   it('lets an admin enable a provider, make it the default, and not disable the one in use', async () => {
@@ -324,7 +324,7 @@ describe('CloudPoolSummary', () => {
     vi.stubGlobal('fetch', async () => Response.json({ pools: [], next_offset: null }));
     show({ ...cloud(null), cluster: { ...MULTI, default_provider: 'agent37' } });
     const card = await screen.findByRole('region', { name: 'Tico machines' });
-    expect(within(card).getByText('86 bots')).toBeTruthy();
+    expect(within(card).getByText('86 agents')).toBeTruthy();
     fireEvent.click(within(card).getByRole('button', { name: /Settings/ }));
     expect(screen.getByRole('combobox', { name: 'Default provider' })).toBeTruthy();
     expect(screen.queryByRole('switch', { name: 'Always on' })).toBeNull();

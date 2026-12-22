@@ -359,7 +359,7 @@ function RemoveDialog({ p, onClose }: { p: AccessPerson; onClose: () => void }) 
               {plan.bots.length > 0 && (
                 <>
                   {' '}
-                  {plan.bots.length === 1 ? '1 bot loses its model: ' : `${plan.bots.length} bots lose their model: `}
+                  {plan.bots.length === 1 ? '1 agent loses its model: ' : `${plan.bots.length} agents lose their model: `}
                   {plan.bots.map((b, i) => (
                     <span key={b.id}>
                       {i > 0 && ', '}

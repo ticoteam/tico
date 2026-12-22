@@ -702,7 +702,7 @@ test('settings: Remove lists the plan, its bot and the report that move; Restore
   await expect(list).toContainText("Priya's Claude");
   await expect(list.getByRole('link')).toHaveCount(1);
   await expect(list).toContainText('1 report moves to Dana: Omar.');
-  const press = dialog.getByRole('button', { name: "Remove, and stop 1 bot's model" });
+  const press = dialog.getByRole('button', { name: "Remove, and stop 1 agent's model" });
   await expect(press).toBeEnabled();
   // the dialog alone changed nothing: the plan is still there
   expect(await sql<{ n: number }>(hub, `SELECT COUNT(*) AS n FROM model_subscriptions WHERE id='${id}'`)).toEqual([{ n: 1 }]);

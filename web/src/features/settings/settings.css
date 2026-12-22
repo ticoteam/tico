@@ -192,7 +192,7 @@ div.row{cursor:default}
 .fl-by{margin-left:auto;display:flex;align-items:center;gap:var(--s-2);flex:none;font-size:var(--t-sm);color:var(--muted);white-space:nowrap}
 .g-fleet .row-cell{color:var(--ink-2)}
 /* a limit you change where it stands: a figure that is a button */
-.fl-lim{justify-self:end;height:var(--ctl-sm);margin:0 calc(var(--s-1h) * -1);padding:0 var(--s-1h);border:0;border-radius:var(--r-chip);background:none;color:var(--ink-2);font:inherit;font-size:var(--t-sm);font-variant-numeric:tabular-nums;white-space:nowrap;cursor:text;transition:background var(--dur-fast) var(--ease)}
+.fl-lim{display:flex;align-items:center;justify-self:end;height:var(--ctl-sm);margin:0 calc(var(--s-1h) * -1);padding:0 var(--s-1h);border:0;border-radius:var(--r-chip);background:none;color:var(--ink-2);font:inherit;font-size:var(--t-sm);font-variant-numeric:tabular-nums;white-space:nowrap;cursor:text;transition:background var(--dur-fast) var(--ease)}
 .fl-lim:hover{background:var(--well-2);color:var(--ink)}
 .fl-lim:disabled{cursor:default;background:none}
 .fl-none{height:var(--row);display:flex;align-items:center;gap:var(--s-4);padding:0 var(--s-2) 0 calc(var(--s-8) + var(--s-1));color:var(--muted);font-size:var(--t-sm)}

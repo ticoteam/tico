@@ -24,7 +24,7 @@ beforeAll(() => {
 });
 
 const DAY = '2026-11-18';
-const FIND = 'Search events, people, bots or booking links';
+const FIND = 'Search events, people, agents or booking links';
 const at = (h: number) => new Date((parseDay(DAY) as Date).getTime() + h * 3_600_000).toISOString();
 const occ = (who: string, p: Partial<CalendarOccurrence>): CalendarOccurrence => ({
   all_day: false,
@@ -151,7 +151,7 @@ describe('whose calendars show', () => {
   it('Bots and Everyone stay words in the address, so who joins later is in them', async () => {
     const router = show(WEEK);
     fireEvent.click(await screen.findByRole('button', { name: 'Filter calendars' }));
-    fireEvent.click(await screen.findByRole('button', { name: 'Bots' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Agents' }));
     await waitFor(() => expect(router.state.location.search).toMatchObject({ who: 'bots' }));
     await waitFor(() => expect(drawn()).toEqual(['Lead check']));
     fireEvent.click(screen.getByRole('button', { name: 'Everyone' }));

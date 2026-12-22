@@ -99,7 +99,7 @@ beforeEach(() => {
 });
 afterEach(() => vi.unstubAllGlobals());
 
-const FIND = 'Search events, people, bots or booking links';
+const FIND = 'Search events, people, agents or booking links';
 const block = (title: string) =>
   screen.getAllByTitle(new RegExp(`^${title},`)).find((el) => el.classList.contains('ev') || el.classList.contains('mi')) as HTMLElement;
 

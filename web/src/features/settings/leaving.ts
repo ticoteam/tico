@@ -41,7 +41,7 @@ export function andList(names: string[]): string {
 /** The Remove button: it names how many bots lose their model, else plain Remove. */
 export function removeLabel(v: Leaving | undefined): string {
   const n = v?.bots.length ?? 0;
-  return n ? `Remove, and stop ${n === 1 ? "1 bot's" : `${n} bots'`} model` : 'Remove';
+  return n ? `Remove, and stop ${n === 1 ? "1 agent's" : `${n} agents'`} model` : 'Remove';
 }
 
 /** The lines after the plans, each left out when it has nothing in it. */
