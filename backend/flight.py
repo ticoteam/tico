@@ -66,6 +66,7 @@ SLOW_MS = 1000  # a request this slow is logged on its own
 SLOW_PER_MINUTE = 50
 SLOW_KEEP = 5000
 TOP_STATEMENTS = 5  # a slow request names its costliest statement shapes, this many
+ERROR_KEYS = 200  # distinct (route, caller, client, status) error answers counted a minute; later new ones as "(other)"
 STATEMENT_KEYS = 400  # distinct statement texts kept per request; later new ones are only counted
 STALL_S = 2.0  # the event loop late by this much is a stall
 STACK_GAP = 60  # every thread's stack with a stall, at most this often
@@ -353,16 +354,40 @@ def caller_kind(who):
     )
 
 
-def client_of(who):
-    """How a signed-in caller reached the server, for a slow request's record: "token:<label>" for a personal API
-    token (the assistant or script it names), "assistant" for the Assistant acting for a person, "browser" for any
-    other person's sign-in. Empty for bots, runners and service keys, whose actor already says what they are. A
-    person's tag lists came from six accounts at hundreds an hour, and nothing said which of these sent them."""
-    if who is None or getattr(who, "role", "") not in ("owner", "human"):
-        return ""
+# The programs a User-Agent may name in the recorder, first match wins; anything else is "other". A caller writes this
+# header itself, so only these names and a version made of digits and dots are kept, never its text.
+_PROGRAMS = {
+    "bot-desk": "bot-desk",
+    "botdesk": "bot-desk",
+    "tico-client": "tico",
+    "tico-runner": "runner",
+    "tico-hermes-agent": "hermes-agent",
+    "tico-slack-connector": "slack-connector",
+    "python-requests": "python",
+    "python-urllib": "python",
+    "python-httpx": "python",
+    "node": "node",
+    "axios": "node",
+    "curl": "curl",
+    "mozilla": "web",  # last: an app built on a browser names itself after it
+}
+_PRODUCT = re.compile(r"([a-z-]+)(?:/(\d{1,5}(?:\.\d{1,5}){0,3})(?![\w.]))?")
+
+
+def client_of(who, agent=""):
+    """The program behind a request and its version, from the User-Agent it sent: "web", "tico/0.2.1" (the `tico`
+    command), "runner/0.2.1", "bot-desk", "other", or "" when it sent none. "token:" goes before it for a personal API
+    token and "assistant:" for the Assistant acting for a person. Never the token's label, which a person wrote."""
+    sent = dict(_PRODUCT.findall(agent.lower()))
+    known = next((name for name in _PROGRAMS if name in sent), None)
+    program = _PROGRAMS[known] if known else "other" if agent else ""
+    if program == "tico" and getattr(who, "role", "") == "runner":  # both send Tico-Client
+        program = "runner"
+    if known and sent[known] and program != "web":  # every browser says Mozilla/5.0
+        program += "/" + sent[known]
     if getattr(who, "via_token", False):
-        return "token:" + (getattr(who, "token_label", "") or "unnamed")[:40]
-    return "assistant" if getattr(who, "via", "") == "assistant" else "browser"
+        return "token:" + program
+    return "assistant:" + program if getattr(who, "via", "") == "assistant" else program
 
 
 def _pct(values, q):
@@ -509,7 +534,7 @@ class RequestTiming:
                 int(size) if size and size.isdigit() else 0,
                 getattr(who, "actor", "") or "",
                 cost,
-                client_of(who),
+                client_of(who, request.headers.get("user-agent", "")) if status >= 400 or active_ms >= SLOW_MS else "",
             )
 
         async def timed(message):
@@ -572,6 +597,7 @@ class Recorder:
 
     def _reset(self):
         self.requests = {}  # (route, caller) -> [n, errors, bytes, total, max, hist, bytes_max, sql, wait]
+        self.errors = {}  # (route, caller, client, status) -> answers of 400 and over
         self.slow = []
         self.wait_sum = 0.0
         self.lag = {}
@@ -708,6 +734,11 @@ class Recorder:
                     row[6] = max(row[6], nbytes or 0)
                     row[7] += sql_ms
                     row[8] += wait_ms
+                    if status >= 400:
+                        error = (route, caller, client, status)
+                        if error not in self.errors and len(self.errors) >= ERROR_KEYS:
+                            error = ("(other)", "", "", 0)
+                        self.errors[error] = self.errors.get(error, 0) + 1
                     if ms >= SLOW_MS and len(self.slow) < SLOW_PER_MINUTE:
                         top = top_statements(statements, fingerprints)
                         parts = {k: round(v, 1) for k, v in parts.items()} if parts else None
@@ -853,6 +884,11 @@ class Recorder:
                 + ([(minute, "events_dropped", {"n": self.events_dropped})] if self.events_dropped else [])
                 + self.needs
                 + [(at, "needs_dropped", {"n": n}) for at, n in sorted(self.needs_dropped.items())]
+                + (
+                    [(minute, "error_answers", {"rows": [[*k, n] for k, n in self.errors.items()]})]
+                    if self.errors
+                    else []
+                )
             )
             totals = (self.queries, self.sql_ms, self.txns, self.wait_max, self.hold_max, self.hold, self.locked)
             wait_sum = self.wait_sum
@@ -1988,7 +2024,8 @@ def sweep(store, now=None):
         c.execute("DELETE FROM flight_db WHERE created_at<?", (long,))
         c.execute("DELETE FROM flight_events WHERE created_at<? AND kind<>'start'", (long,))
         c.execute(
-            "DELETE FROM flight_events WHERE created_at<? AND kind IN ('needs_request','needs_dropped')", (short,)
+            "DELETE FROM flight_events WHERE created_at<? AND kind IN ('needs_request','needs_dropped','error_answers')",
+            (short,),
         )
         c.execute(
             "DELETE FROM flight_events WHERE kind='start' AND id NOT IN "
@@ -2352,8 +2389,23 @@ def _requests(c, since, until=None, top=25, caller=None):
         "p95": quantile(every, 0.95),
         "p99": quantile(every, 0.99),
         "routes": ranked[:top],
+        "error_answers": _error_answers(c, since, until, top, caller),
         **({"web_timings": beacon[0]} if caller and beacon else {}),
     }
+
+
+def _error_answers(c, since, until=None, top=25, caller=None):
+    """Answers of 400 and over per route, caller kind, client (`client_of`) and status, most first."""
+    counts = collections.Counter()
+    for (detail,) in c.execute(
+        "SELECT detail FROM flight_events WHERE kind='error_answers' AND created_at>=? AND created_at<?",
+        (since, until if until is not None else 2**62),
+    ):
+        for *key, n in _loads(detail).get("rows") or []:
+            if caller is None or key[1] == caller:
+                counts[tuple(key)] += n
+    names = ("route", "caller", "client", "status")
+    return [{**dict(zip(names, key, strict=True)), "n": n} for key, n in counts.most_common(top)]
 
 
 def _web(c, since, until=None):
@@ -2568,7 +2620,7 @@ def _view(c, minutes, sections, now, since, until, routes, caller):
                 {"id": r[0], "at": r[1], "kind": r[2], **_loads(r[3])}
                 for r in c.execute(
                     "SELECT id,created_at,kind,detail FROM flight_events WHERE created_at>=? "
-                    "AND kind NOT IN ('needs_request','needs_dropped') ORDER BY id DESC LIMIT 20",
+                    "AND kind NOT IN ('needs_request','needs_dropped','error_answers') ORDER BY id DESC LIMIT 20",
                     (since,),
                 )
             ],

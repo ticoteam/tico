@@ -8,10 +8,12 @@ import sqlite3
 import threading
 import time
 from contextlib import closing, contextmanager
+from types import SimpleNamespace
 
 import httpx
 import pytest
 import yaml
+from fastapi import FastAPI
 from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 
@@ -97,7 +99,7 @@ def test_a_slow_request_names_its_costliest_statements_and_keeps_no_values(store
         finally:
             flight.request_finished(token)
     assert cost[2] == 5 and len(cost[3]) == 3
-    rec.request("GET /api/status", "human", 200, 1500, 10, "human:ana", cost, "token:muse")
+    rec.request("GET /api/status", "human", 200, 1500, 10, "human:ana", cost, "token:tico")
     rec.request("GET /api/status", "human", 200, 1600, 10, "human:ana", [900.0, 0.0, 40])  # an older-shaped cost
     rec.drain(MINUTE)
     taken = rec.take(MINUTE)
@@ -112,7 +114,7 @@ def test_a_slow_request_names_its_costliest_statements_and_keeps_no_values(store
     filed = rec.pop_slow()
     assert [r["top"] for r in filed if "top" in r] == [named["top"]]
     # And says how the person reached the server, so a burst can be traced to the assistant or script behind it.
-    assert [r.get("client") for r in filed] == ["token:muse", None]
+    assert [r.get("client") for r in filed] == ["token:tico", None]
 
 
 def test_a_slow_samples_parts_reach_the_database_view_and_file_queue(store):
@@ -132,15 +134,60 @@ def test_a_slow_samples_parts_reach_the_database_view_and_file_queue(store):
         assert "parts" not in by_route["GET /api/v2/tasks"]
 
 
-def test_a_slow_request_names_how_a_person_reached_the_server():
-    """A person's personal API token by its label, the Assistant, or the browser; nothing for bots and runners."""
-    from backend.auth import Identity
+def test_a_client_is_a_known_program_and_version_never_what_a_person_wrote():
+    person = Identity("human:ana", "human")
+    token = Identity("human:ana", "human", via_token=True, token_label="Ana's laptop")
+    runner = Identity("runner:one", "runner")
+    assert flight.client_of(person, "Mozilla/5.0 (Macintosh) Chrome/143.0") == "web"
+    assert flight.client_of(token, "Tico-Client/0.2.1") == "token:tico/0.2.1"
+    assert flight.client_of(runner, "Tico-Client/0.2.1") == "runner/0.2.1"
+    assert flight.client_of(Identity("bot:ops", "bot"), "Tico-Client/0.2.1") == "tico/0.2.1"
+    assert flight.client_of(token, "Mozilla/5.0 (Ana) BotDesk/1.4 Chrome/143.0") == "token:bot-desk/1.4"
+    assert flight.client_of(token, "python-requests/2.32.3") == "token:python/2.32.3"
+    assert flight.client_of(Identity("human:ana", "owner", via="assistant"), "Tico-Client/0.2.1") == (
+        "assistant:tico/0.2.1"
+    )
+    # A header a caller filled with something of their own leaves none of it behind.
+    assert flight.client_of(token, "ana-example/tk_secret") == "token:other"
+    assert flight.client_of(token, "Tico-Client/tk_secret") == "token:tico"
+    assert flight.client_of(token) == "token:" and flight.client_of(None) == ""
 
-    assert flight.client_of(Identity("human:ana", "human", via_token=True, token_label="muse")) == "token:muse"
-    assert flight.client_of(Identity("human:ana", "human", via_token=True)) == "token:unnamed"
-    assert flight.client_of(Identity("human:ana", "owner", via="assistant")) == "assistant"
-    assert flight.client_of(Identity("human:ana", "human")) == "browser"
-    assert flight.client_of(Identity("bot:ops", "bot")) == flight.client_of(None) == ""
+
+def test_answers_of_400_and_over_are_counted_by_status_and_client(store, monkeypatch):
+    """One event a minute holds the counts, so a request adds no write; new kinds past the cap go in one row."""
+    monkeypatch.setattr(flight, "ERROR_KEYS", 3)
+    rec = store.recorder
+    for status, client, n in ((200, "", 5), (404, "web", 2), (429, "token:python/2.32.3", 4), (503, "web", 1)):
+        for _ in range(n):
+            rec.request("GET /api/v2/tasks", "human", status, 5, 10, "human:ana", None, client)
+    rec.request("GET /api/v2/tasks", "bot", 403, 5, 10, "bot:ops", None, "tico/0.2.1")
+    rec.request("GET /api/v2/tasks", "bot", 409, 5, 10, "bot:ops", None, "tico/0.2.1")
+    taken = rec.take(MINUTE)
+    assert [kind for _, kind, _ in taken["events"]] == ["error_answers"]
+    assert "human:ana" not in json.dumps(taken["events"])
+    with flight.tables(store, write=True) as c:
+        flight.write(c, taken)
+        read = lambda **kw: flight.view(c, since=MINUTE, sections={"requests", "events"}, **kw)  # noqa: E731
+        every, people = read(), read(caller="human")
+    rows = [(r["route"], r["caller"], r["client"], r["status"], r["n"]) for r in every["requests"]["error_answers"]]
+    assert rows == [
+        ("GET /api/v2/tasks", "human", "token:python/2.32.3", 429, 4),
+        ("GET /api/v2/tasks", "human", "web", 404, 2),
+        ("(other)", "", "", 0, 2),
+        ("GET /api/v2/tasks", "human", "web", 503, 1),
+    ]
+    assert [r["status"] for r in people["requests"]["error_answers"]] == [429, 404, 503]
+    assert every["requests"]["errors"] == 1 and every["events"]["recent"] == []
+
+
+def test_a_refused_request_is_recorded_with_the_program_that_sent_it(tmp_path):
+    ended = []
+    app = FastAPI()
+    app.state.timing = SimpleNamespace(begin=lambda: None, end=lambda *a: ended.append(a))
+    flight.install_middleware(app, None)
+    with TestClient(app) as api:
+        api.get("/api/none", headers={"User-Agent": "Tico-Client/0.2.1"})
+    assert ended[0][4] == 404 and ended[0][-1] == "tico/0.2.1"
 
 
 def test_a_stall_behind_the_write_lock_reaches_the_file_and_the_summary(store, capsys):
