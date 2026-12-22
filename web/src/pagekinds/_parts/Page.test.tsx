@@ -1,9 +1,10 @@
 import { useState } from 'react';
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
-import { createMemoryHistory, createRootRoute, createRouter, RouterProvider } from '@tanstack/react-router';
+import { createMemoryHistory, createRootRoute, createRoute, createRouter, RouterProvider } from '@tanstack/react-router';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CardsContext } from '@/kit/Popover';
 import { StripSlotContext, TrailContext } from '@/shell';
+import { Page } from './Page';
 import { PageHead } from './PageHead';
 import { showPage } from './test-page';
 
@@ -103,4 +104,21 @@ describe('PageHead rename and back link safety', () => {
     expect(document.querySelector('header.pk-head')).toBeTruthy();
     expect(within(document.querySelector<HTMLElement>('header.pk-head')!).getByRole('button', { name: 'Add routine' })).toBeTruthy();
   });
+});
+
+it('shows a waiting page’s bars at once, the router having waited already, and a page’s own wait after a moment', async () => {
+  const waits = () => <Page kind="list" title="Tasks" path="/tasks" state="loading" skeleton={<p>bars</p>}>{null}</Page>;
+  const show = (route: object) => {
+    const root = createRootRoute();
+    const tasks = createRoute({ getParentRoute: () => root, path: '/tasks', ...route });
+    const router = createRouter({ routeTree: root.addChildren([tasks]), history: createMemoryHistory({ initialEntries: ['/tasks'] }), defaultPendingMs: 0 });
+    return render(<RouterProvider router={router} />);
+  };
+  const waiting = show({ loader: () => new Promise<void>(() => {}), pendingComponent: waits });
+  await screen.findByRole('main', { name: 'Tasks' });
+  expect(screen.getByText('bars')).toBeTruthy();
+  waiting.unmount();
+  show({ component: waits });
+  await screen.findByRole('main', { name: 'Tasks' });
+  expect(screen.queryByText('bars')).toBeNull();
 });
