@@ -12,7 +12,7 @@ import type {
   InboxReturnResult,
   InboxRewrite as InboxItemRewrite,
   InboxRewriteChoice,
-  InboxRewriteConfig,
+  InboxRewriteConfig as ApiInboxRewriteConfig,
   InboxRules,
   InboxRulesBody,
   InboxRulesSaved,
@@ -37,7 +37,6 @@ export type {
   InboxReturnBody,
   InboxReturnResult,
   InboxRewriteChoice,
-  InboxRewriteConfig,
   InboxSideChat,
   InboxSource,
   InboxSources,
@@ -67,12 +66,22 @@ export type InboxRewriteModelChoice = InboxRewriteChoice & {
   runtime?: string;
 };
 
-export type InboxRulesRead = Omit<InboxRules, 'rewrite_models'> & {
+/** The person's summary setting. While enabled, `summarize_all` true summarizes every eligible item, and absent or false
+    only the unclear ones. Not enabled is off, whatever `summarize_all` says. */
+export type InboxRewriteConfig = ApiInboxRewriteConfig & { summarize_all?: boolean };
+
+export type InboxRulesRead = Omit<InboxRules, 'rewrite' | 'rewrite_models'> & {
+  rewrite: InboxRewriteConfig;
+  /** True only until the person first saves a summary setting. */
+  rewrite_unset?: boolean;
   rewrite_models: InboxRewriteModelChoice[];
   read_seq?: number;
 };
 
-export type InboxRulesSavedData = Omit<InboxRulesSaved, 'rewrite_models'> & {
+export type InboxRulesSavedData = Omit<InboxRulesSaved, 'rewrite' | 'rewrite_models'> & {
+  rewrite: InboxRewriteConfig;
+  /** True only until the person first saves a summary setting. */
+  rewrite_unset?: boolean;
   rewrite_models: InboxRewriteModelChoice[];
 };
 
@@ -80,6 +89,8 @@ export interface SaveRulesOptions {
   reread?: boolean;
   rewrite?: InboxRewriteConfig;
   expected_rewrite?: InboxRewriteConfig;
+  /** Sent with a first summary setting, so it is refused when another tab already saved one. */
+  expected_rewrite_unset?: true;
 }
 
 export const inboxKeys = {
@@ -238,6 +249,7 @@ export async function saveRules(
       ...(rules !== undefined ? { rules } : {}),
       ...(opts.rewrite ? { rewrite: opts.rewrite } : {}),
       ...(opts.expected_rewrite ? { expected_rewrite: opts.expected_rewrite } : {}),
+      ...(opts.expected_rewrite_unset ? { expected_rewrite_unset: true } : {}),
     };
     const saved: InboxRulesSavedData = await operation('PUT /api/v2/inbox/rules', { body }, { idempotencyKey: newId() });
     const seq = opts.reread === false ? ++readsStarted : readsStarted;
@@ -269,10 +281,16 @@ export async function saveRules(
           hiding_off: saved.hiding_off,
           hiding_resumes_at: saved.hiding_resumes_at,
           rewrite: nextRewrite,
+          rewrite_unset: saved.rewrite_unset,
           ...(saved.rewrite_models !== undefined ? { rewrite_models: saved.rewrite_models } : {}),
           ...(saved.rewrite_pools !== undefined ? { rewrite_pools: saved.rewrite_pools } : {}),
         };
       });
+    } else if (opts.rewrite) {
+      // A page opened before the reread lands never offers a setup that was just saved.
+      queryClient.setQueryData<InboxRulesRead>(inboxKeys.rules, (prev) =>
+        prev ? { ...prev, rewrite: saved.rewrite ?? opts.rewrite ?? prev.rewrite, rewrite_unset: saved.rewrite_unset } : prev,
+      );
     }
     return { ...saved, after_read: seq };
   } catch (e) {

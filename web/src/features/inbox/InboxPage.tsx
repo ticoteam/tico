@@ -1009,6 +1009,7 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
         rules={(rulesDetail.data?.read_seq ?? 0) > (rulesRead?.read_seq ?? 0) ? (rulesDetail.data?.rules ?? '') : (rulesRead?.rules ?? '')}
         readSeq={Math.max(rulesRead?.read_seq ?? 0, rulesDetail.data?.read_seq ?? 0)}
         rewrite={rulesDetail.data?.rewrite}
+        rewriteUnset={rulesDetail.data?.rewrite_unset === true}
         rewriteModels={rulesDetail.data?.rewrite_models}
         rewritePools={rulesDetail.data?.rewrite_pools}
         rewriteReadSeq={rulesDetail.data?.read_seq ?? 0}

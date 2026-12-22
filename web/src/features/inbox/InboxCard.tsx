@@ -5,7 +5,7 @@ import type { TaskRequirement } from '@/api/schema';
 import { Conversation, MessageBones, rowsOf, timelineQuery } from '@/conversation';
 import { meQuery } from '@/data';
 import { useActorIdentity } from '@/data/directory';
-import { AnswerDone, askOf, AskSlot, Decision, HeldBox, holdQuery, RequestCard, reviewHref, targetOf, taskDetailQuery } from '@/features/task/exports';
+import { AnswerDone, askOf, AskSlot, Decision, decisionShownQuery, HeldBox, holdQuery, RequestCard, reviewHref, targetOf, taskDetailQuery } from '@/features/task/exports';
 import { flowQuery } from '@/features/tasks/routing';
 import { letterQuery, senderName, type Letter } from '@/features/threads/routing';
 import { Ago } from '@/kit/Ago';
@@ -18,6 +18,7 @@ import { Segmented } from '@/kit/Segmented';
 import { isTico, TICO_NAME } from '@/lib/actors';
 import { Dot } from '@/tico/dot';
 import { receivedLetters, splitQuotedMail } from './mailFormat';
+import { isRewriteEligible, normalizeRewrite, splitAskLead, useStableRewrite, type SplitAsk } from './mobileRewrite';
 import type { InboxItem } from './queries';
 import { answeredHere, inlineOf, nativeHref, pin, type Triage } from './triage';
 
@@ -207,14 +208,43 @@ function TaskBody({ item, triage, slot }: { item: InboxItem; triage: Triage; slo
   );
 }
 
-/** The title, and on a Tasks item the ↗ that opens where it waits (its task). */
-function Title({ item }: { item: InboxItem }) {
-  const title = item.lane === 'mail' ? item.subject || item.title || '(no subject)' : item.title;
+const titleOf = (item: InboxItem) => (item.lane === 'mail' ? item.subject || item.title || '(no subject)' : item.title);
+
+/** Whether the item's summary may head its card: a thread, or a free-text ask on a task. An ask counts as free text only
+    once the reads its decision makes anyway show it binds nothing (no email, page or file, and no grant), so a
+    structured action always keeps its own words. */
+function useSummarizable(item: InboxItem): boolean {
+  const ask = inlineOf(item) === 'ask' && !!normalizeRewrite(item.rewrite);
+  const t = useQuery({ ...taskDetailQuery(item.task_id), enabled: ask }).data;
+  const r = ask && t ? askOf(t, item.requirement_id!) : null;
+  const bound = !!r && (!!r.shows?.length || isDocumentApproval(r));
+  const shown = useQuery({
+    ...decisionShownQuery(item.task_id ?? '', item.requirement_id ?? '', t?.version ?? 0),
+    enabled: !!r && !bound,
+  }).data;
+  const freeText = item.lane === 'threads' || (ask && shown?.stage === true);
+  return freeText && isRewriteEligible(item, { isBoundStructured: bound });
+}
+
+/** The item's summary as its card says it: a short heading and what is left of it. Words the card already says are left
+    out; none until there is a summary to show. */
+function useSummary(item: InboxItem): { heading: string; context: string } | null {
+  const rewrite = useStableRewrite(item, useSummarizable(item));
+  if (!rewrite) return null;
+  const title = titleOf(item);
+  const line = item.lane === 'tasks' ? lineOf(item) : undefined;
+  const { lead, rest }: SplitAsk = rewrite.ask === line ? { lead: title } : splitAskLead(rewrite.ask);
+  return { heading: lead, context: [rest, rewrite.context].filter((x) => x && x !== line && x !== title).join(' ') };
+}
+
+/** The title (`heading`, its summary, in its place when there is one), and on a Tasks item the ↗ that opens where it
+    waits (its task). */
+function Title({ item, heading }: { item: InboxItem; heading?: string }) {
   const href = item.lane === 'tasks' ? nativeHref(item) : undefined;
   const label = item.task_id ? 'Open task' : 'Open';
   return (
     <div className="ibx-title-row">
-      <h2 className="ibx-title">{title}</h2>
+      <h2 className="ibx-title">{heading ?? titleOf(item)}</h2>
       {href && (
         <Link className="ibx-open" href={href} aria-label={label} title={label}>
           <Icon name="arrow" />
@@ -427,10 +457,13 @@ export function InboxCard({
   onUseInEmail?: (text: string) => void;
 }) {
   const showSide = segment === 'team' && !!item.side?.thread_id;
+  const summary = useSummary(item);
   return (
     <article className="ibx-card" data-lane={item.lane} aria-label={item.title} data-target={`inbox-item:${item.item_ref}`}>
       <CardHead item={item} from={!asksWithFace(item)} />
-      <Title item={item} />
+      <Title item={item} heading={summary?.heading} />
+      {summary?.context && <p className="ibx-sum">{summary.context}</p>}
+      {summary && summary.heading !== titleOf(item) && <p className="ibx-title-was">{titleOf(item)}</p>}
       {item.passed_from && (
         <div className="ibx-passed-banner" role="note">
           <Pill>Passed by {item.passed_from.owner_name}</Pill>
