@@ -2573,6 +2573,11 @@ class Files:
             **(extra_body or {}),
         }
 
+        # The words a search finds, read before the write: a large page takes seconds, and nobody should wait for the
+        # lock behind it. Video and audio have none (their bytes are never read back here), PDF and Word are read by the
+        # background pass.
+        text = "" if failed or staged or file_library.reads_later(mime) else file_library.extract(mime, data)
+
         def work(c):
             existing_page = None
             page_who, linked_task = who, ""
@@ -2683,13 +2688,12 @@ class Files:
             if page_publish and changed and not fields.get("title"):
                 row = adopt_title(c, row, data, actor)  # before it is indexed and returned
             if changed:
-                # Video and audio have no text to search; their bytes are never read back here.
                 file_library.index(
                     c,
                     row["id"],
                     row["current_version"],
                     row["title"],
-                    "" if staged else file_library.extract(mime, data),
+                    text,
                     later=file_library.reads_later(mime),  # PDF and Word: the words in the background, never here
                 )
             elif fields.get("title"):

@@ -9,9 +9,11 @@ kept, as them), and publishing and document-link edits that keep page versions a
 import base64
 import hashlib
 import json
+import sqlite3
 
 import pytest
 import time_machine
+from contextlib import closing
 from datetime import datetime, timedelta, timezone
 
 from backend import blobs as B, file_library, page_history, pages as P
@@ -911,6 +913,29 @@ def publish_page(api, token="ana-test", text="<p>Report</p>", **fields):
 def page_of(response):
     assert response.status_code == 200, response.text
     return response.json()["page"]
+
+
+def test_a_pages_words_are_read_while_others_can_write(api, monkeypatch):
+    """A large page takes seconds to read for search; every other save would wait behind it."""
+    real, path = file_library.extract, api.app.state.store.settings.db_path
+    read = []
+
+    def extract(mime, data, full=False):
+        with closing(sqlite3.connect(path, timeout=0)) as other:
+            other.execute("BEGIN IMMEDIATE")  # refused at once while the publish holds the write lock
+            other.rollback()
+        read.append(mime)
+        return real(mime, data, full)
+
+    monkeypatch.setattr(file_library, "extract", extract)
+    made = page_of(publish_page(api, text="<title>Harbour plan</title><p>Seaway</p>"))
+    assert read == ["text/html"]
+    with api.app.state.store.read() as c:
+        words = c.execute(
+            "SELECT t.text FROM file_text t JOIN file_text_state s ON s.doc=t.rowid WHERE s.file_id=?",
+            (made["file_id"],),
+        ).fetchone()[0]
+    assert "Seaway" in words
 
 
 def report_task(api, title="Report"):
