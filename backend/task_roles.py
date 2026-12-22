@@ -17,13 +17,9 @@ through `_H()`.
 
 import re
 
+from .hubdb_core import hub as _H
+
 ROLE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,39}$")  # a role name: a short lower-case slug
-
-
-def _H():
-    from . import hubdb
-
-    return hubdb
 
 
 def role_name(value):

@@ -21,6 +21,8 @@ from urllib.parse import urlsplit
 from collections.abc import Callable
 from typing import Any, cast
 
+from .hubdb_core import hub as _H
+
 
 # What hubdb re-exports: the private ones too, which hubdb itself and its callers use.
 __all__ = [
@@ -109,12 +111,6 @@ __all__ = [
     "stop_ended_work",
     "_mirror_task_note",
 ]
-
-
-def _H() -> Any:
-    from . import hubdb
-
-    return hubdb
 
 
 def _private_task_write[**P, R](fn: Callable[P, R]) -> Callable[P, R]:

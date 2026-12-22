@@ -27,6 +27,8 @@ through `_H()`.
 
 import json
 
+from .hubdb_core import hub as _H
+
 KINDS = ("parent", "related", "duplicate_of", "follow_up", "after", "depends_on")
 # The kinds `relate` writes: a parent is set when the task is filed, or by a person through task_merge.set_parent.
 RELATED = ("related", "duplicate_of", "follow_up", "after", "depends_on")
@@ -40,12 +42,6 @@ FIELDS = {  # kind -> (history field on from_task, history field on to_task)
     "after": ("after", "before"),
     "depends_on": ("depends_on", "blocks"),
 }
-
-
-def _H():
-    from . import hubdb
-
-    return hubdb
 
 
 # ----------------------------------------------------------------------------- reads

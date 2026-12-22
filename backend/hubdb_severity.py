@@ -14,7 +14,7 @@ import re
 from typing import Any, cast
 
 from . import hubdb_core
-from .hubdb_core import TICO_ACTOR
+from .hubdb_core import TICO_ACTOR, hub as _H
 
 _core: Any = hubdb_core  # its actor helpers are untyped: bound as Any, as strict modules read them
 actor_id = _core.actor_id
@@ -59,12 +59,6 @@ __all__ = [
     "QUARANTINE_LIFTED",
     "quarantine_lifted_note",
 ]
-
-
-def _H() -> Any:
-    from . import hubdb
-
-    return hubdb
 
 
 SECRETS_PATH = re.compile(r"(^|[\s\"'(/])secrets/", re.I)

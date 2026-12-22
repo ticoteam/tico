@@ -18,6 +18,8 @@ import threading
 from collections.abc import Callable
 from typing import Any, cast
 
+from .hubdb_core import hub as _H
+
 
 # What hubdb re-exports: the private ones too, which hubdb itself and its callers use.
 __all__ = [
@@ -75,12 +77,6 @@ __all__ = [
     "prime_task_origins",
     "task_origin",
 ]
-
-
-def _H() -> Any:
-    from . import hubdb
-
-    return hubdb
 
 
 BOT_SQL = "SELECT * FROM bots WHERE id=?"

@@ -7,6 +7,8 @@ This is an invalidation clock, never a permission cache.
 
 import sqlite3
 
+from . import read_cache, row_clock
+
 # Sources used by task_privacy.attempt_tasks/message_tasks/references. Over-invalidation is
 # intentional: e.g. any new task may turn a formerly unresolved structured reference into a task.
 SOURCES = {
@@ -49,15 +51,14 @@ def ensure(c):
 
 
 def current(c):
-    from . import hubdb as H
-    from . import read_cache, row_clock
-
     values = read_cache.cache(c)
     if values is not None:
         try:
             return row_clock.counters(c, values)['provenance']
         except sqlite3.OperationalError:
             pass  # a database whose clocks are not all made yet reads its own below
+    from . import hubdb as H
+
     if not H._has_table(c, 'provenance_clock'):
         return None
     return read_cache.one(c, 'SELECT value FROM provenance_clock WHERE id=1')[0]
