@@ -857,6 +857,10 @@ def _pooled(base):
 # request's wait for the lock: past that it answers 503 `busy` with Retry-After (app.py storage_handler) instead of
 # holding one of the 40 request threads for a minute while client retries queue behind it.
 WRITE_WAIT = 10
+# Bytes of WAL not yet in the database file before a checkpoint starts (SQLite's own default is 1000 pages, about
+# this), and the seconds between two looks at it.
+WAL_CHECKPOINT_BYTES = 4 * 1024 * 1024
+WAL_LOOK_SECONDS = 1.0
 
 
 class StoreClosed(sqlite3.ProgrammingError):
@@ -967,6 +971,7 @@ class Store:
         # In-process writers queue before BEGIN instead of competing in SQLite's busy-handler sleeps.
         # Reads still use independent WAL snapshots; other processes remain governed by busy_timeout.
         self.writer = WriterGate()
+        self._checkpoint_lock, self._checkpoint_due, self._checkpointer = threading.Lock(), 0.0, None
         self.plan_exit_policy = (False, 0)
         self.burst_rehome = False
         self.plan_exit_lock = threading.Lock()
@@ -1031,6 +1036,55 @@ class Store:
         c.execute("PRAGMA mmap_size=268435456")
         # The WAL file is cut back to this size after a checkpoint; a large write (a migration) otherwise keeps its peak.
         c.execute(f"PRAGMA journal_size_limit={H.WAL_SIZE_LIMIT}")
+        # A commit that checkpoints does it inside the writer gate; `_checkpoint_soon` does it outside instead.
+        c.execute("PRAGMA wal_autocheckpoint=0")
+
+    def _checkpoint_soon(self, run):
+        """After a write of the store's `run` has left the writer gate: start a checkpoint on its own thread when the
+        WAL has grown enough and none is running. A run closed since starts none: close() has already waited for it."""
+        if time.monotonic() < self._checkpoint_due:
+            return
+        with self._checkpoint_lock:
+            if run != self.fence():
+                return
+            if time.monotonic() < self._checkpoint_due or (self._checkpointer and self._checkpointer.is_alive()):
+                return
+            self._checkpoint_due = time.monotonic() + WAL_LOOK_SECONDS
+            try:
+                if os.stat(f"{self.settings.db_path}-wal").st_size < WAL_CHECKPOINT_BYTES:
+                    return
+                thread = threading.Thread(target=self._checkpoint, args=(run,), name="wal-checkpoint", daemon=True)
+                thread.start()
+            except (OSError, RuntimeError):  # no file, or no thread to be had: the write is committed all the same
+                return
+            self._checkpointer = thread
+
+    def _checkpoint(self, run):
+        """Copy the WAL into the database file. PASSIVE takes no write lock and waits for no reader, Litestream's
+        included, so writers keep committing beside it."""
+        try:
+            with self.fenced(run), self.read() as c:
+                page = c.execute("PRAGMA page_size").fetchone()[0]
+                # The file keeps its size when SQLite starts the WAL over; NOOP counts the frames in use, copying none.
+                if sqlite3.sqlite_version_info >= (3, 51, 0):  # an older SQLite takes NOOP for PASSIVE
+                    _, frames, copied = c.execute("PRAGMA wal_checkpoint(NOOP)").fetchone()
+                    if (frames - copied) * page < WAL_CHECKPOINT_BYTES:
+                        return
+                _, frames, copied = c.execute("PRAGMA wal_checkpoint(PASSIVE)").fetchone()
+                # SQLite starts the WAL over only when a write finds all of it copied, which steady writes beside each
+                # pass prevent. Past the size limit, one pass over what is left keeps them out, or it would grow forever.
+                # The short one before it syncs the database file, which a pass skips when a write lands beside it.
+                if frames == copied and frames * page > H.WAL_SIZE_LIMIT:
+                    c.execute("PRAGMA wal_checkpoint(PASSIVE)").fetchone()
+                    self.writer.acquire()
+                    try:
+                        c.execute("PRAGMA wal_checkpoint(PASSIVE)").fetchone()
+                    finally:
+                        self.writer.release()
+        except StoreClosed:
+            pass
+        except sqlite3.Error:
+            logging.getLogger(__name__).exception("WAL checkpoint failed; the next write tries again")
 
     @SRC.scoped("system:migration")
     def migrate(self):
@@ -1256,6 +1310,10 @@ class Store:
                     self._pool_finalizer()
                     break
             self._fenced_idle.wait()
+        with self._checkpoint_lock:
+            checkpointer = self._checkpointer
+        if checkpointer is not None:
+            checkpointer.join()  # it gives its connection back, closed, before it ends
         sql_pool = getattr(self, "_sql_pool", None)
         if sql_pool is not None:
             sql_pool.close()
@@ -1544,6 +1602,8 @@ class Store:
 
         logged = None
         deferred_hooks = []
+        fence = self.thread_fence()
+        run = self.fence() if fence is None else fence
         # The gate is released once commit/rollback, message-link maintenance, barriers, and writer-serialized hooks finish.
         with ExitStack() as stack:
             c = None
@@ -1611,6 +1671,7 @@ class Store:
                 raise
             finally:
                 done()
+        self._checkpoint_soon(run)
         for after in deferred_hooks:
             try:
                 after()

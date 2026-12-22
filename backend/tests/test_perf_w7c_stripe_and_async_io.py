@@ -332,7 +332,7 @@ def test_an_outside_call_takes_no_shared_thread(api, monkeypatch, name):
     lane = "social" if name == "social" else "gateway"
     response = _ask(api, name)
     assert response.status_code == SLOW[name][4], response.text
-    assert ran == [{"gateway": 0, "social": 0, lane: 1}]
+    assert ran == [{**dict.fromkeys(lanes, 0), lane: 1}]
     assert all(limiter.borrowed_tokens == 0 for limiter in lanes.values())
 
 
