@@ -355,7 +355,7 @@ export function MailboxView({ id, row }: { id: string; row: ToolIndexRow }) {
       connects={
         m && (
           <Facts>
-            <LabelValue label="Through">{m.provider}</LabelValue>
+            <LabelValue label="Through">{m.provider === 'google_workspace' ? 'Google Workspace' : m.provider}</LabelValue>
             <LabelValue label="State">{row.status.text}</LabelValue>
             {m.synced_at && <LabelValue label="Synced">{when(m.synced_at)}</LabelValue>}
             {m.sync_error && <LabelValue label="Problem">{m.sync_error}</LabelValue>}
@@ -542,8 +542,8 @@ function Messages({ list, onOpen }: { list: InMessage[]; onOpen: (m: InMessage) 
       lead={<Icon name="download" />}
       onOpen={() => onOpen(m)}
     >
-      {m.has_code && <Pill>Code</Pill>}
-      {m.spam && <Pill>Spam</Pill>}
+      {!!m.has_code && <Pill>Code</Pill>}
+      {!!m.spam && <Pill>Spam</Pill>}
     </UseRow>
   ));
 }

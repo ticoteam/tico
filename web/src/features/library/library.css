@@ -224,7 +224,7 @@ html:not([data-layout="cards"]) .modal.sk-edit{width:var(--measure)}
 .modal .connect-guide a{color:var(--ink);text-decoration:underline;text-underline-offset:2px}
 
 /* ---------- tools: the list, the open tool beside it ---------- */
-.lib .held{display:grid;place-items:center;flex:none;color:var(--muted)}
+.lib .held{display:inline-grid;vertical-align:middle;place-items:center;flex:none;color:var(--muted)}
 .lib .held .ico{width:14px;height:14px;stroke-width:1.8}
 .lib .kind{width:var(--av-sm);height:var(--av-sm);border-radius:var(--r-chip);display:inline-grid;place-items:center;flex:none;background:var(--well-2);color:var(--ink);box-shadow:inset 0 0 0 1px var(--line-strong)}
 .lib .kind .ico{width:14px;height:14px;stroke-width:1.8}
@@ -253,8 +253,8 @@ html:not([data-layout="cards"]) .modal.sk-edit{width:var(--measure)}
 .tools .tool-edit-foot{display:flex;justify-content:flex-end;gap:var(--s-2)}
 .modal.tool-guide-edit .field textarea{min-height:160px}
 .tools .tool{flex:1;min-height:0;display:flex;flex-direction:column}
-.tools .tool-head{gap:var(--s-2)}
-.tools .tool-head .kind{margin-right:var(--s-0)}
+.tools .conv-head>.kind{margin-right:var(--s-1h)}
+.tools .conv-head>.pill:last-child{margin-right:var(--s-3)}
 .tools .tool.is-empty .conv-head{border-bottom:0}
 .tools .conv-body.tool-body{flex:1;min-height:0;overflow:auto;scrollbar-width:none;padding:var(--s-1h) var(--s-4) var(--s-8)}
 /* a section's name on the rows' edge, as Settings has it (settings.css .set-body): parts.css .stage-head keeps 32px for
@@ -264,11 +264,15 @@ html:not([data-layout="cards"]) .modal.sk-edit{width:var(--measure)}
 .tools .tool .fact{display:grid;grid-template-columns:128px minmax(0,1fr);justify-content:start;gap:0;height:var(--row);padding:0 var(--s-2);border-radius:var(--r-row)}
 .tools .tool .fact>span:first-child{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;padding-right:var(--s-3)}
 .tools .tool .fact-v{min-width:0;max-width:100%;justify-self:start}
+.tools .tool .fact-t>.av{margin-right:var(--s-1h);vertical-align:middle}
 .lib .fact-code{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-family:var(--font-code);font-size:var(--t-xs);color:var(--ink-2)}
 .lib .fact-n{color:var(--muted);font-size:var(--t-sm);white-space:nowrap}
 /* who may use it, its keys, recent use: one row shape; what can change sits at the right */
 .tools .wrow,.tools .arow,.tools .urow{display:flex;gap:var(--s-2h)}
 .tools .wrow .row-title,.tools .arow .row-title,.tools .urow .row-title{flex:1}
+/* the name is read before why it does not work */
+.tools .wrow .row-title{flex:1 1 auto}
+.tools .wrow>.pill{flex:0 99999 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
 .tools .lvl{display:inline-flex;align-items:center;gap:var(--s-1);flex:none;padding:0;border:0;background:none;color:var(--ink-2);font-size:var(--t-sm);white-space:nowrap}
 .tools .lvl .ico{width:14px;height:14px;stroke-width:1.8;color:var(--faint)}
 .tools .row:hover .lvl .ico{color:var(--muted)}
@@ -309,6 +313,8 @@ html:not([data-layout="cards"]) .modal.sk-edit{width:var(--measure)}
   .lib .frow .row-tags{display:none}
   .lib .frow.has-star{grid-template-columns:30px minmax(0,1fr) var(--av-sm) 52px 28px}
   .lib .star-row>.star-btn{right:calc(var(--s-2) + 2px)}
+  .tools button.lvl{position:relative}
+  .tools button.lvl::before{content:"";position:absolute;inset:-15px -6px}
   .lib .crow{grid-template-columns:32px minmax(0,1fr) 44px;grid-template-areas:"lead name age" "lead of age";padding:var(--s-2) var(--s-2)}
   .lib .crow>.lead{grid-area:lead}
   .lib .crow>.row-title{grid-area:name}

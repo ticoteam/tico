@@ -71,8 +71,8 @@ type Read = { isError: boolean; error: unknown; data: unknown; refetch: (opts: {
 export const stateOf = (q: Pick<Read, 'isError' | 'error' | 'data'>): PageState =>
   q.isError ? ((q.error as { status?: number } | null)?.status === 403 ? 'no-access' : 'fault') : q.data !== undefined ? 'ready' : 'loading';
 
-/** Something in a section: an array counts only when it has rows. */
-const has = (n: ReactNode) => (Array.isArray(n) ? n.length > 0 : n != null && n !== false);
+/** Something in a section: an array counts only when it has rows, and an empty text is nothing. */
+const has = (n: ReactNode) => (Array.isArray(n) ? n.length > 0 : !!n);
 
 export interface ToolPageProps {
   name: string;

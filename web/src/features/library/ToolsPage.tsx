@@ -522,6 +522,7 @@ function ApiToolView({ id, row }: { id: string; row: ToolIndexRow | undefined })
   const [allNames, setAllNames] = useState(false);
   const t = q.data;
   const mcp = t?.mcp ?? null;
+  const address = host(mcp?.url ?? t?.tool.base_url ?? '');
   const name = t?.tool.name ?? row?.name ?? 'Tool';
   const problem = t && (t.status.tone === 'fail' ? t.status.text : null);
   const oauth = mcp?.auth === 'oauth';
@@ -590,9 +591,11 @@ function ApiToolView({ id, row }: { id: string; row: ToolIndexRow | undefined })
       about={
         t && (
           <>
-            <LabelValue label="Address">
-              <Code>{mcp ? host(mcp.url) : host(t.tool.base_url)}</Code>
-            </LabelValue>
+            {address && (
+              <LabelValue label="Address">
+                <Code>{address}</Code>
+              </LabelValue>
+            )}
             {mcp?.tools != null && (
               <LabelValue label="Tools">
                 <Button variant="quiet" onClick={showList}>
