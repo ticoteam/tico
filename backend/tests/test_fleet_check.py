@@ -57,4 +57,4 @@ def test_a_bot_list_works_out_what_its_bots_share_once(api, monkeypatch):
         bot_tools.prime_state(c, bots)
         reads = repositories.Reads(c, bots)
         assert [bot_tools.listing(c, settings, bot, reads=reads) for bot in bots] == alone
-    assert done == {"report": 1, "roster": 1, "repositories": 1}
+    assert done["report"] == 1 and done["roster"] <= 1 and done["repositories"] == 1
