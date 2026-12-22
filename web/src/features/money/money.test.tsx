@@ -184,6 +184,11 @@ describe('Finance @s398 @s403 @s399', () => {
 });
 
 describe('Finance dialogs @s449 @s461 @s453 @s454', () => {
+  // The first transfer opens the lazy Books page. Load its module outside the timed interaction.
+  beforeAll(async () => {
+    await import('./Books');
+  });
+
   const access = { can_edit_defaults: false, teammates: [{ teammate: 'human:me', kind: 'human', default: 'everything', rights: [] }] };
 
   it('a transfer that needs approval names the approver and what the budget keeps, then sends', async () => {
