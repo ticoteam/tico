@@ -273,17 +273,16 @@ def _json_list(raw: Any) -> list[dict[str, Any]]:
         return []
 
 
-def _chunks(values: list[str], size: int = 400) -> list[list[str]]:
-    return [values[i : i + size] for i in range(0, len(values), size)]
+def _in_query(conn: Any, template: str, *id_lists: list[str]) -> list[dict[str, Any]]:
+    """Read every id in one statement, one list per `{ids}` in the template.
 
-
-def _in_query(conn: Any, template: str, ids: list[str], extra: tuple[Any, ...] = ()) -> list[dict[str, Any]]:
-    out: list[dict[str, Any]] = []
-    uniq = list(dict.fromkeys(v for v in ids if v))
-    for part in _chunks(uniq):
-        marks = ",".join("?" * len(part))
-        out.extend(dict(r) for r in conn.execute(template.format(marks=marks), (*part, *extra)))
-    return out
+    Each statement on a per-reader view works out that reader's access again, whether it asks for eight ids or
+    four thousand, so ids are never split over several statements.
+    """
+    lists = [json.dumps(list(dict.fromkeys(v for v in ids if v))) for ids in id_lists]
+    if all(ids == "[]" for ids in lists):
+        return []
+    return [dict(r) for r in conn.execute(template.replace("{ids}", "SELECT value FROM json_each(?)"), lists)]
 
 
 def _open_reader_sql(app: Any, store: Any, auth: Any, c: Any, who: Any) -> tuple[Any, float, float]:
@@ -403,7 +402,7 @@ def _load_snapshot(
             str(r["id"]): r
             for r in _in_query(
                 conn,
-                "SELECT id, root_id, task_id FROM conversations WHERE id IN ({marks})",
+                "SELECT id, root_id, task_id FROM conversations WHERE id IN ({ids})",
                 conv_ids,
             )
         }
@@ -412,7 +411,7 @@ def _load_snapshot(
         deliveries = _in_query(
             c,
             "SELECT id, message_id, recipient, carrier_id, root_id, mode, state, reason, error, created_at, delivered_at "
-            "FROM message_deliveries WHERE message_id IN ({marks}) AND recipient LIKE 'bot:%' "
+            "FROM message_deliveries WHERE message_id IN ({ids}) AND recipient LIKE 'bot:%' "
             "AND cause='human' AND state<>'moot' ORDER BY created_at ASC",
             msg_ids,
         )
@@ -421,12 +420,12 @@ def _load_snapshot(
         job_msg_ids = list(dict.fromkeys(msg_ids + [str(d["carrier_id"]) for d in deliveries if d.get("carrier_id")]))
         jobs = _in_query(
             conn,
-            "SELECT id, message_id, bot_id, state, created_at, attempt_id FROM jobs WHERE message_id IN ({marks})",
+            "SELECT id, message_id, bot_id, state, created_at, attempt_id FROM jobs WHERE message_id IN ({ids})",
             job_msg_ids,
         )
         attempt_inputs = _in_query(
             conn,
-            "SELECT attempt_id, message_id FROM attempt_inputs WHERE message_id IN ({marks})",
+            "SELECT attempt_id, message_id FROM attempt_inputs WHERE message_id IN ({ids})",
             msg_ids,
         )
         candidate_attempt_ids = [str(j["attempt_id"]) for j in jobs if j.get("attempt_id")] + [
@@ -434,31 +433,22 @@ def _load_snapshot(
         ]
         candidate_job_ids = [str(j["id"]) for j in jobs]
 
-        attempts_by_id: dict[str, dict[str, Any]] = {}
-        for row in _in_query(
+        attempt_rows = _in_query(
             conn,
             "SELECT id, job_id, bot_id, runner_id, state, created_at, started_at, finished_at, "
             "result, final_text, model, handed_model, exit, writes, outcome, did_nothing, message_id, task_id "
-            "FROM attempts WHERE id IN ({marks})",
+            "FROM attempts WHERE id IN ({ids}) OR job_id IN ({ids}) OR message_id IN ({ids})",
             candidate_attempt_ids,
-        ):
-            attempts_by_id[str(row["id"])] = row
-        for row in _in_query(
-            conn,
-            "SELECT id, job_id, bot_id, runner_id, state, created_at, started_at, finished_at, "
-            "result, final_text, model, handed_model, exit, writes, outcome, did_nothing, message_id, task_id "
-            "FROM attempts WHERE job_id IN ({marks})",
             candidate_job_ids,
-        ):
-            attempts_by_id.setdefault(str(row["id"]), row)
-        for row in _in_query(
-            conn,
-            "SELECT id, job_id, bot_id, runner_id, state, created_at, started_at, finished_at, "
-            "result, final_text, model, handed_model, exit, writes, outcome, did_nothing, message_id, task_id "
-            "FROM attempts WHERE message_id IN ({marks})",
             msg_ids,
-        ):
-            attempts_by_id.setdefault(str(row["id"]), row)
+        )
+        # An attempt a job or an input names comes first, then the job's others, then the message's own.
+        attempts_by_id: dict[str, dict[str, Any]] = {}
+        for column, wanted in (("id", candidate_attempt_ids), ("job_id", candidate_job_ids), ("message_id", msg_ids)):
+            known = set(wanted)
+            for row in attempt_rows:
+                if str(row[column] or "") in known:
+                    attempts_by_id.setdefault(str(row["id"]), row)
 
         attempt_ids = list(attempts_by_id.keys())
 
@@ -468,7 +458,7 @@ def _load_snapshot(
             c,
             "SELECT id, COALESCE(json_extract(refs,'$.by_run'), json_extract(refs,'$.turn_id')) AS run_id "
             "FROM messages INDEXED BY messages_reply_run "
-            "WHERE COALESCE(json_extract(refs,'$.by_run'), json_extract(refs,'$.turn_id')) IN ({marks}) "
+            "WHERE COALESCE(json_extract(refs,'$.by_run'), json_extract(refs,'$.turn_id')) IN ({ids}) "
             "AND sender_id LIKE 'bot:%' AND deleted_at IS NULL "
             "AND COALESCE(json_extract(refs,'$.by_run'), json_extract(refs,'$.turn_id')) IS NOT NULL",
             attempt_ids,
@@ -476,7 +466,7 @@ def _load_snapshot(
         parent_reply_hits = _in_query(
             c,
             "SELECT id, in_reply_to FROM messages "
-            "WHERE in_reply_to IN ({marks}) AND sender_id LIKE 'bot:%' AND deleted_at IS NULL",
+            "WHERE in_reply_to IN ({ids}) AND sender_id LIKE 'bot:%' AND deleted_at IS NULL",
             msg_ids,
         )
         run_by_reply_id = {str(r["id"]): str(r["run_id"]) for r in run_reply_hits if r.get("run_id")}
@@ -486,7 +476,7 @@ def _load_snapshot(
         visible_replies = _in_query(
             conn,
             "SELECT id, sender_id, body, created_at, in_reply_to FROM messages "
-            "WHERE id IN ({marks}) AND deleted_at IS NULL ORDER BY created_at DESC",
+            "WHERE id IN ({ids}) AND deleted_at IS NULL ORDER BY created_at DESC",
             candidate_reply_ids,
         )
         replies_by_run: dict[str, dict[str, Any]] = {}
@@ -592,14 +582,14 @@ def _load_snapshot(
     for row in _in_query(
         c,
         "SELECT id, person_id, subject_type, subject_id, bot_id, attempt_id, rating, reason, updated_at "
-        "FROM feedbacks WHERE subject_id IN ({marks})",
+        "FROM feedbacks WHERE subject_id IN ({ids})",
         fb_subjects,
     ):
         feedbacks_by_subject.setdefault(str(row["subject_id"]), []).append(row)
     for row in _in_query(
         c,
         "SELECT id, person_id, subject_type, subject_id, bot_id, attempt_id, rating, reason, updated_at "
-        "FROM feedbacks WHERE attempt_id IN ({marks})",
+        "FROM feedbacks WHERE attempt_id IN ({ids})",
         attempt_ids,
     ):
         feedbacks_by_attempt.setdefault(str(row["attempt_id"]), []).append(row)
@@ -607,7 +597,7 @@ def _load_snapshot(
     diags_by_attempt: dict[str, dict[str, Any]] = {}
     for row in _in_query(
         c,
-        "SELECT attempt_id, failed_tools, end_reason, stalled_at FROM attempt_diagnostics WHERE attempt_id IN ({marks})",
+        "SELECT attempt_id, failed_tools, end_reason, stalled_at FROM attempt_diagnostics WHERE attempt_id IN ({ids})",
         attempt_ids,
     ):
         diags_by_attempt[str(row["attempt_id"])] = row
@@ -623,7 +613,7 @@ def _load_snapshot(
     runner_ids = list(dict.fromkeys(str(a["runner_id"]) for a in attempts_by_id.values() if a.get("runner_id")))
     runners = {
         str(r["id"]): str(r["label"] or r["id"])
-        for r in _in_query(c, "SELECT id, label FROM runners WHERE id IN ({marks})", runner_ids)
+        for r in _in_query(c, "SELECT id, label FROM runners WHERE id IN ({ids})", runner_ids)
     }
 
     bot_ids = list(bots.keys())

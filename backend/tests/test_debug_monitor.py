@@ -2,8 +2,8 @@
 
 import json
 
+from backend import debug_monitor, queue_refusals
 from backend import hubdb as H
-from backend import queue_refusals
 from backend import threads as T
 from backend.tests.helpers.api import get, headers, setup_attempt  # noqa: F401
 
@@ -242,6 +242,49 @@ def test_monitor_enforces_per_reader_privacy_views(api):
     assert ben_refs.status_code == 200
     assert ben_refs.json()["counts"]["refusals_partial"] is True
     assert not any(r["rule"] == "owner_only_rule" for r in ben_refs.json()["refusals"])
+
+
+def test_monitor_reads_a_busy_day_in_as_many_statements_as_a_quiet_one(api, monkeypatch):
+    """Each statement on the reader's views works out their access again, so more messages must not mean more of them."""
+    store = api.app.state.store
+    _, msg, _ = setup_attempt(api)
+    opened = debug_monitor._open_reader_sql
+    asked: list[str] = []
+
+    def traced(*args):
+        conn, deadline, seconds = opened(*args)
+        conn.set_trace_callback(asked.append)
+        return conn, deadline, seconds
+
+    monkeypatch.setattr(debug_monitor, "_open_reader_sql", traced)
+
+    def ask(count: int) -> tuple[int, int]:
+        with store.transaction() as c:
+            for n in range(count):
+                message, attempt, at = H.new_id(), H.new_id(), H.shift(H.now(), seconds=-n)
+                c.execute(
+                    "INSERT INTO messages(id, conversation_id, sender_id, recipient_id, kind, body, created_at, channel) "
+                    "VALUES(?, ?, 'human:ana', 'bot:ops', 'say', 'Check the invoices', ?, 'web')",
+                    (message, msg["conversation_id"], at),
+                )
+                c.execute(
+                    "INSERT INTO attempts(id, bot_id, state, created_at, started_at, finished_at, exit, message_id) "
+                    "VALUES(?, 'ops', 'completed', ?, ?, ?, 'completed', ?)",
+                    (attempt, at, at, at, message),
+                )
+                c.execute(
+                    "INSERT INTO messages(id, conversation_id, sender_id, recipient_id, kind, body, refs, created_at) "
+                    "VALUES(?, ?, 'bot:ops', 'human:ana', 'say', 'Checked.', ?, ?)",
+                    (H.new_id(), msg["conversation_id"], json.dumps({"by_run": attempt}), at),
+                )
+        asked.clear()
+        counts = get(api, "debug/people?range=24h")["counts"]
+        return len([q for q in asked if not q.startswith("--")]), counts["activity"]
+
+    quiet, few = ask(3)
+    busy, many = ask(450)
+    assert many == few + 450
+    assert quiet and busy == quiet
 
 
 def test_monitor_gates_raw_tool_output_and_keeps_user_retry_in_detail(api):
