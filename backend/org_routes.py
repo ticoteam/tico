@@ -10,6 +10,7 @@ from . import (
     api_routing,
     lifecycle,
     profiles,
+    read_cache,
     report_managers,
     rooms,
     routines,
@@ -452,16 +453,17 @@ def bot_detail(request: Request, deps: Injected, bot: str):
     services: Services = request.app.state.org_routes_services
     who = request.state.identity
     auth.domain(who)
-    with store.read() as c:
-        bot = (H.resolve_bot(c, bot) or {}).get("id", bot)
-        row = H.bot(c, bot)
+    with store.read_transaction() as c:
+        row = H.resolve_bot(c, bot)
         if not row:
             raise Problem("not_found", "Bot not found", 404)
+        bot = row["id"]
         auth.require_see(c, who, bot)
-        config = c.execute("SELECT reports_to,owner_id,goals FROM bot_config WHERE bot=?", (bot,)).fetchone()
+        config = next(iter(read_cache.configs(c, [bot])), None)
         watched = [bot] + ([_manager_id(c, config["reports_to"])] if config and config["reports_to"] else [])
         access = auth.bot_accesses(c, who, watched)
         level = access[bot]
+        rows = BotRows(c, who, [bot], {bot} if level["read"] else set())
         value = _bot_view(
             auth,
             settings,
@@ -473,7 +475,7 @@ def bot_detail(request: Request, deps: Injected, bot: str):
             views.roster(c, shared=True),
             lambda: views.entries(c, settings.github_owner, shared=True),
             who,
-            BotRows(c, who, [bot], {bot} if level["read"] else set()),
+            rows,
         )
         if config and level["read"]:
             value["goals"] = config["goals"] or ""
@@ -490,34 +492,40 @@ def bot_detail(request: Request, deps: Injected, bot: str):
                 manages=_manages(c, wait_threads.viewer(None, who), bot),
             )
             value["routines"] = routines.of_bot(c, bot)
-            if c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='watcher_runs'").fetchone():
-                runners = {str(r[0]): str(r[1] or r[0]) for r in c.execute("SELECT id, label FROM runners").fetchall()}
-                value["watchers"] = [
-                    {
-                        "name": str(w["name"]),
-                        "where": runners.get(str(w["runner_id"]), str(w["runner_id"])),
-                        "last": w["finished_at"],
-                        "every": w["every"],
-                        "exit_code": w["exit_code"],
-                        "timed_out": bool(w["timed_out"]),
-                    }
-                    for w in c.execute(
-                        "SELECT name, runner_id, finished_at, every, exit_code, timed_out "
-                        "FROM watcher_runs WHERE bot IN (?, ?) ORDER BY name",
-                        (bot, value.get("slug") or bot),
-                    ).fetchall()
-                ]
-            else:
-                value["watchers"] = []
+            watcher_rows = (
+                c.execute(
+                    "SELECT name, runner_id, finished_at, every, exit_code, timed_out "
+                    "FROM watcher_runs WHERE bot IN (?, ?) ORDER BY name",
+                    (bot, value.get("slug") or bot),
+                ).fetchall()
+                if H._has_table(c, "watcher_runs")
+                else []
+            )
+            runners = (
+                {str(r[0]): str(r[1] or r[0]) for r in c.execute("SELECT id, label FROM runners")}
+                if watcher_rows
+                else {}
+            )
+            value["watchers"] = [
+                {
+                    "name": str(w["name"]),
+                    "where": runners.get(str(w["runner_id"]), str(w["runner_id"])),
+                    "last": w["finished_at"],
+                    "every": w["every"],
+                    "exit_code": w["exit_code"],
+                    "timed_out": bool(w["timed_out"]),
+                }
+                for w in watcher_rows
+            ]
         reports = value.get("reports_to") or ""
         if reports.startswith("human:"):
-            person = H.human(c, reports[6:])
+            person = rows.human(reports[6:])
             value["reports_to_name"] = (person or {}).get("name") or reports[6:]
         elif reports:
             reports_bot = H.resolve_bot(c, reports) or {}  # its id, or its slug on old rows (`general-manager`)
             value["reports_to_name"] = reports_bot.get("display_name") or reports_bot.get("slug") or reports
         if value.get("owner_id"):
-            value["owner_name"] = (H.human(c, value["owner_id"]) or {}).get("name") or value["owner_id"]
+            value["owner_name"] = (rows.human(value["owner_id"]) or {}).get("name") or value["owner_id"]
         return teammate_access.bot_redactor(c, who, auth)(value)
 
 
@@ -542,9 +550,9 @@ def org(request: Request, deps: Injected, person: str | None = None, team: str |
     auth.domain(who)
     if can not in (None, "", "read", "write"):
         raise Problem("can", "can is read or write", 422)
-    with store.read() as c:
+    with store.read_transaction() as c:
         access = auth.bot_accesses(c, who)
-        roster, configs = views.roster(c), views.entries(c)
+        roster, configs = views.roster(c, shared=True), views.entries(c, shared=True)
         archived = H.archived_bots(c)
         # A bot's bare person id in reports_to is that person (backend/people.py).
         view = P.org_view(roster, configs, archived, person_id=person or "", team=team or "", bare_people=True)
@@ -613,8 +621,12 @@ def org(request: Request, deps: Injected, person: str | None = None, team: str |
             | {"g:" + r["id"] for r in view["org_groups"]}
         )
         seats, every = [], lifecycle.all_seats(c)
+        open_seats = sorted(
+            (seat for seat in every.values() if seat["closed_at"] is None),
+            key=lambda seat: (seat["created_at"], seat["id"]),
+        )
         parents = {}
-        for seat in c.execute("SELECT * FROM seats WHERE closed_at IS NULL ORDER BY created_at,id").fetchall():
+        for seat in open_seats:
             parent, seen = lifecycle.org_parent(seat, roster, configs, archived, every, True), set()
             while parent.startswith("b:") and parent[2:] in by_id and parent not in seen and not drawn(parent[2:]):
                 seen.add(parent)
@@ -627,7 +639,7 @@ def org(request: Request, deps: Injected, person: str | None = None, team: str |
                 return shown_here(parents[parent[2:]], (*seen, parent))
             return parent in placed
 
-        for seat in c.execute("SELECT * FROM seats WHERE closed_at IS NULL ORDER BY created_at,id").fetchall():
+        for seat in open_seats:
             parent = parents[seat["id"]]
             if (person or team) and not shown_here(parent):
                 continue
@@ -698,6 +710,5 @@ def mentions(
     auth = deps.auth
     from . import mention_search
 
-    with store.read() as c:
-        privacy.snapshot(c)  # one read: the roster, the task and the names a post reads all agree
+    with store.read_transaction() as c:
         return mention_search.search(c, auth, request.state.identity, q=q, task=task, thread=thread, limit=limit)
