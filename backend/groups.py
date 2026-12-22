@@ -17,6 +17,7 @@ reports to its person and is in no group.
 """
 
 import json
+from types import MappingProxyType
 
 from fastapi import Request
 
@@ -26,6 +27,7 @@ from . import hubdb as H
 from . import models as M
 from . import people as P
 from . import read_cache
+from . import roster_clock
 from . import task_caps
 from .store import Problem, encode
 from .slugs import slugify
@@ -77,13 +79,19 @@ def names(c):
 
 
 def _configs(c):
-    """{slug: config with its `reports_to`}: what `team_of` reads."""
-    out = {}
-    for row in read_cache.configs(c):
-        config = json.loads(row["config"] or "{}")
-        config["reports_to"] = row["reports_to"]
-        out[row["bot"]] = config
-    return out
+    """{slug: config with its `reports_to`}: what `team_of` reads. Every bot's settings are parsed once until one of
+    them changes and shared read-only (roster_clock.shared): parsing them costs milliseconds, and most requests and
+    every open app's stream ask for them."""
+
+    def build():
+        found = {}
+        for row in read_cache.configs(c):
+            config = json.loads(row["config"] or "{}")
+            config["reports_to"] = row["reports_to"]
+            found[row["bot"]] = MappingProxyType(config)
+        return MappingProxyType(found)
+
+    return roster_clock.shared(c, ("groups.configs",), build)
 
 
 def _archived(c):

@@ -66,6 +66,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import StreamingResponse
 
 from . import api_routing
+from . import org_chain
 from . import runs
 from . import read_cache
 from . import visuals as V
@@ -2479,7 +2480,7 @@ def _within_budget(c, rows, sizes=None):
 
 def _between_viewers(c):
     """Before the next stream of a round reads in this snapshot: of what the last one left in the connection's read
-    cache, only stored rows named here stay, and no one's answers: threads' rows and the roster, read for everyone."""
+    cache, only what `_neutral` names stays, and no one's answers: stored rows, and what is the same for every reader."""
     values = read_cache.cache(c)
     if values:
         for key in [key for key in values if key != "changes" and not _neutral(key)]:
@@ -2506,15 +2507,30 @@ def _status_statements():
     )
 
 
+# The other values a snapshot keeps that are the same for every reader: the chart as stored, the shared tables' counts
+# and what is built from them (row_clock, roster_clock), and whether a usage limit holds a bot's next turn.
+_NEUTRAL_VALUES = frozenset(
+    {
+        "threads_legacy_homes",
+        "threads_legacy_slugs",
+        org_chain.CHAINS[0],
+        "row_clock",
+        "row_clock_val",
+        "roster_clock_val",
+        "holds.cooling_off",
+    }
+)
+
+
 def _neutral(key):
     from .execution import LAST_STOP
 
     return (
-        key[0] == "one"
+        key[0] in _NEUTRAL_VALUES
+        or key[0] == "one"
         and (key[1] == H.CONVERSATION_SQL or key[1] in _status_statements())
         or key[0] == read_cache.METADATA
         and str(key[1][0]).startswith(LAST_STOP)
-        or key[0] in ("threads_legacy_homes", "threads_legacy_slugs")
         or key == ("SELECT value FROM registry_metadata WHERE key=?", ("people",))
     )
 
