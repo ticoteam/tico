@@ -432,7 +432,16 @@ SCHEMAS.update(
         "ThreadMembers": obj(
             {
                 "members": items(
-                    obj({"actor": "s", "role": "s", "added_by": "n", "created_at": "s"}, required=["actor", "role"])
+                    obj(
+                        {
+                            "actor": "s",
+                            "name": {"type": "string", "description": "A linked Slack channel's name"},
+                            "role": "s",
+                            "added_by": "n",
+                            "created_at": "s",
+                        },
+                        required=["actor", "role"],
+                    )
                 ),
                 "next_cursor": "n",
             },

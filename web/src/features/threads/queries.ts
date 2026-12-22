@@ -441,6 +441,8 @@ const memberKeys = {
 
 export interface MemberRow {
   actor: string;
+  /** A linked Slack channel's name. */
+  name?: string;
   role: 'owner' | 'member' | string;
   added_by?: string | null;
   created_at?: string;

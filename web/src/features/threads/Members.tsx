@@ -26,7 +26,7 @@ export function Members({ thread: t, onClose, onAdd }: { thread: Thread; onClose
   const nameOf = useNameOf();
   const rows = q.data?.pages.flatMap((p) => p.members) ?? [];
   const manage = t.me?.can_manage === true;
-  const name = (m: MemberRow) => (m.actor === me ? 'You' : (nameOf(m.actor) ?? bare(m.actor)));
+  const name = (m: MemberRow) => (m.actor === me ? 'You' : (nameOf(m.actor) ?? m.name ?? bare(m.actor)));
   const remove = (m: MemberRow) => press('threads.removePerson', { thread: t.id, actor: m.actor });
   const leave = async (m: MemberRow) => {
     if (await press('threads.removePerson', { thread: t.id, actor: m.actor })) onClose();
@@ -34,7 +34,7 @@ export function Members({ thread: t, onClose, onAdd }: { thread: Thread; onClose
 
   const row = (m: MemberRow) => (
     <div className="row mb-row" title={name(m)}>
-      <Face actor={m.actor} />
+      <Face actor={m.actor} name={m.name} />
       <span className="row-title">{name(m)}</span>
       {m.role === 'owner' ? <Pill>Owner</Pill> : <span />}
       {m.role === 'owner' ? (
