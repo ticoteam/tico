@@ -376,6 +376,8 @@ def test_the_sidebar_tests_only_the_threads_it_can_list_not_every_task_room(api)
         H.task_done(c, "human:ben", done["id"], "Done.", seen_version=H.task(c, done["id"])["version"])
         # Nothing in its thread is newer than its finish, so it cannot come back to the Inbox: here it is still unread.
         c.execute("UPDATE tasks SET done_at='2099-01-01T00:00:00Z' WHERE id=?", (done["id"],))
+        # Unread as a person's message alone, not as one delivered to her.
+        c.execute("UPDATE message_deliveries SET state='read' WHERE thread_id=?", (done["conversation_id"],))
         threads.post(c, "human:ben", rooms[0], "A question about this")
         threads.post(c, "human:ben", rooms[1], "@ana a word?")
         plain = threads.create(c, "human:ana", audience="company", title="Launch")["id"]
