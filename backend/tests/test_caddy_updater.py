@@ -76,6 +76,12 @@ class FrontDoorDocker:
                 self.containers[service + str(self.next_id)] = (service, bundle.strip())
             return self.result(argv)
         if argv[:2] == ["docker", "inspect"]:
+            if "--format" in argv and "{{.State.StartedAt}}" in argv[3]:
+                image = {"supervised": "sha256:new", "tunnel": "sha256:new"}  # else the old release's bundle
+                rows = [(cid, self.containers[cid][1]) for cid in argv[4:] if cid in self.containers]
+                return self.result(
+                    argv, "\n".join("%s 2026 %s" % (cid, image.get(bundle, "sha256:old")) for cid, bundle in rows)
+                )
             if "--format" in argv:
                 return self.result(
                     argv, "\n".join(cid + " running False" for cid in argv[4:] if cid in self.containers)
