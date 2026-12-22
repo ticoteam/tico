@@ -17,8 +17,8 @@
 /* ---------- what a conversation is about: who is in it, the task it belongs to ---------- */
 .conv-about{flex:none;margin-top:calc(var(--s-2) * -1);border-bottom:1px solid var(--line)}
 .ab-row{height:calc(var(--ctl-lg) + var(--s-0));display:flex;align-items:center;gap:calc(var(--s-1) + var(--s-0));padding:0 calc(var(--s-8) + var(--s-1)) 0 var(--s-6);overflow-x:auto;scrollbar-width:none;-webkit-mask-image:linear-gradient(90deg,#000 calc(100% - 44px),transparent);mask-image:linear-gradient(90deg,#000 calc(100% - 44px),transparent)} /* stylelint-disable-line color-no-hex -- mask */
-.ab-people{flex:none;gap:calc(var(--s-1) + 1px);padding-left:0;margin-right:calc(var(--s-1) + var(--s-0))}
-.ab-people .av{flex:none;margin-left:0;box-shadow:none}
+.ab-people{flex:none;gap:calc(var(--s-1) + 1px);margin-right:calc(var(--s-1) + var(--s-0))}
+.ab-people .av{flex:none}
 .ab-chip{flex:none;display:inline-flex;align-items:center;gap:calc(var(--s-1) + var(--s-0));height:calc(var(--ctl-sm) - var(--s-0));padding:0 calc(var(--s-2) + 1px) 0 calc(var(--s-1) + 3px);border-radius:var(--r-chip);background:var(--well);color:var(--ink-2);font-size:var(--t-sm);white-space:nowrap}
 .ab-chip:hover{background:var(--well-2);color:var(--ink)}
 .ab-chip .ico{width:13px;height:13px;color:var(--muted)}

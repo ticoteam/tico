@@ -58,7 +58,7 @@ export type FacesProps = {
   max?: number;
 };
 
-/** Overlapping faces, then a count of the rest in the one count style. */
+/** Faces side by side, then a count of the rest in the one count style. */
 export function Faces({ people, size = 22, max = 4 }: FacesProps) {
   const shown = people.length > max ? people.slice(0, max - 1) : people;
   const rest = people.length - shown.length;

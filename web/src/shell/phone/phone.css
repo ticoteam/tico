@@ -60,9 +60,9 @@ html:has(.phone),html:has(.phone) body{height:100%;overflow:hidden;overscroll-be
 .phone .tab>.ico{width:22px;height:22px}
 .phone .tab[aria-current]{background:var(--selected);color:var(--ink)}
 .phone .tab:focus-visible{outline:var(--focus-ring);outline-offset:-2px}
-.phone .tab>.faces{display:grid;grid-template-columns:repeat(2,22px);place-items:center;padding:0}
+.phone .tab>.faces{display:grid;grid-template-columns:repeat(2,22px);place-items:center;gap:0}
 .phone .tab>.faces>:last-child:nth-child(3){grid-column:1/-1;margin:-2px 0 0}
-.phone .tab>.faces .av{margin-left:0}
+.phone .tab>.faces .av{box-shadow:0 0 0 2px var(--surface)}
 /* what waits in the Inbox, on the mark (amber while the Inbox is open: features/inbox/inbox.css) */
 .phone .tab-n{position:absolute;right:-2px;top:-3px;min-width:17px;height:17px;line-height:17px;padding:0 4px;border-radius:9px;background:var(--st-ask);color:var(--on-ask);
   font-size:11px;font-weight:var(--w-strong);font-variant-numeric:tabular-nums;text-align:center;box-shadow:0 0 0 2px var(--raised)}
