@@ -32,17 +32,17 @@ class _Provider:
         self.call = call
         self.settle_seconds = provider.settle_seconds
 
-    def price(self, *args):
-        return self.call(self.provider.price, *args, reading=True)
+    def price(self, profile, resources):
+        return self.call(self.provider.price, profile, resources, reading=True)
 
     def machines(self):
         return self.call(self.provider.machines, reading=True)
 
-    def start(self, *args):
-        return self.call(self.provider.start, *args)
+    def start(self, request_id, profile, resources, boot):
+        return self.call(self.provider.start, request_id, profile, resources, boot)
 
-    def stop(self, *args):
-        return self.call(self.provider.stop, *args)
+    def stop(self, machine_id, request_id):
+        return self.call(self.provider.stop, machine_id, request_id)
 
 
 @contextmanager
