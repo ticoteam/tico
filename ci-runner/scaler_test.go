@@ -65,7 +65,7 @@ func (f *fakeGitHub) Remove(context.Context, int64) error {
 func scaler(t *testing.T) (*Scaler, *fakeGitHub, *fakeCompute) {
 	github, compute := &fakeGitHub{}, &fakeCompute{fail: map[string]error{}, place: Place{Request: "r1"}}
 	return &Scaler{
-		Runners: github, Compute: compute, Path: filepath.Join(t.TempDir(), "state.json"), state: numbered(),
+		Runners: github, Compute: compute, Path: filepath.Join(t.TempDir(), "state.json"), state: numbered(), Most: 100,
 		Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Now: func() time.Time { return noon },
 	}, github, compute
 }
@@ -167,11 +167,25 @@ func TestARunnerThatJustGotAJobIsNotStopped(t *testing.T) {
 	compute.calls, github.busy = nil, true
 	s.Tick(t.Context(), false)
 	compute.expect(t)
-	if err := s.Scale(t.Context(), github, started("tico-1", 1, 1)); err != nil {
+	s.Tick(t.Context(), false) // compute hears of it even when GitHub's word never comes
+	compute.expect(t, "ready tico-1")
+	s.state.Runners["tico-1"].Ending = true // its job ended while Remove was on its way
+	if err := s.end(t.Context(), Runner{Name: "tico-1", GitHubID: 7}); err != nil || !s.state.Runners["tico-1"].Ending {
+		t.Fatalf("a finished runner is kept: %v", err)
+	}
+}
+
+func TestNoRunnerIsStartedForOldCounts(t *testing.T) {
+	s, github, compute := scaler(t)
+	s.state.Apply(counts(1, 0)) // from before a restart
+	s.both(t)
+	compute.expect(t)
+	if err := s.Scale(t.Context(), github, counts(1, 0)); err != nil {
 		t.Fatal(err)
 	}
+	s.Lost()
 	s.both(t)
-	compute.expect(t, "ready tico-1")
+	compute.expect(t)
 }
 
 func TestARunnerWhoseConfigWasLostIsReplaced(t *testing.T) {

@@ -61,33 +61,31 @@ func (s *State) Apply(message *scaleset.RunnerScaleSetMessage) {
 	}
 	if now := message.Statistics; now != nil {
 		s.Jobs, s.Running = now.TotalAssignedJobs, now.TotalRunningJobs
+		for _, runner := range s.Runners { // the word that a job ended can be lost
+			runner.Ending = runner.Ending || s.Running == 0 && runner.Reservation != ""
+		}
 	}
 }
 
-// Balance keeps one free runner for each job that waits. It adds and returns the runners to make, and marks the ones
-// nobody needs as ending, newest first.
-func (s *State) Balance(now time.Time) []*Runner {
+// Balance keeps one free runner for each job that waits, and at most `most` runners in all. It adds and returns the
+// runners to make, and marks the ones nobody needs as ending, newest first.
+func (s *State) Balance(now time.Time, most int) []*Runner {
 	var free []*Runner
-	busy := 0
 	for _, runner := range s.Runners {
-		switch {
-		case runner.Ending:
-		case runner.Started:
-			busy++
-		default:
+		if !runner.Ending && !runner.Started {
 			free = append(free, runner)
 		}
 	}
 	slices.SortFunc(free, func(a, b *Runner) int {
 		return cmp.Or(b.QueuedAt.Compare(a.QueuedAt), cmp.Compare(b.Name, a.Name))
 	})
-	waiting := max(0, s.Jobs-max(busy, s.Running))
+	waiting := max(0, s.Jobs-s.Running)
 	for len(free) > waiting {
 		free[0].Ending = true
 		free = free[1:]
 	}
 	var added []*Runner
-	for range waiting - len(free) {
+	for range min(waiting-len(free), most-len(s.Runners)) {
 		runner := &Runner{Name: s.name(), QueuedAt: now}
 		s.Runners[runner.Name] = runner
 		added = append(added, runner)

@@ -106,7 +106,7 @@ func (f *Fleet) Remove(ctx context.Context, id int64) error {
 }
 
 // listen takes messages until ctx ends. A broken session is opened again, and GitHub resends what was not acknowledged.
-func (f *Fleet) listen(ctx context.Context, scaler *Scaler, most int, log *slog.Logger) {
+func (f *Fleet) listen(ctx context.Context, scaler *Scaler, log *slog.Logger) {
 	host, _ := os.Hostname()
 	for ctx.Err() == nil {
 		err := func() error {
@@ -119,11 +119,12 @@ func (f *Fleet) listen(ctx context.Context, scaler *Scaler, most int, log *slog.
 				defer done()
 				_ = session.Close(closing)
 			}()
-			jobs, err := listener.New(session, listener.Config{ScaleSetID: f.id, MaxRunners: most})
+			jobs, err := listener.New(session, listener.Config{ScaleSetID: f.id, MaxRunners: scaler.Most})
 			if err != nil {
 				return err
 			}
 			log.Info("listening for jobs")
+			defer scaler.Lost()
 			return jobs.Run(ctx, handler(func(ctx context.Context, message *scaleset.RunnerScaleSetMessage) error {
 				return scaler.Scale(ctx, session, message)
 			}))

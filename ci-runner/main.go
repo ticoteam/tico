@@ -79,6 +79,14 @@ func run(ctx context.Context, config Config, log *slog.Logger) error {
 	if info, err := os.Stat(config.State); err != nil || info.Mode().Perm()&0o077 != 0 {
 		return fmt.Errorf("the state directory %s must be private to this user", config.State)
 	}
+	lock, err := os.OpenFile(filepath.Join(config.State, "lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		return fmt.Errorf("another listener uses %s: %w", config.State, err)
+	}
 	client, err := config.connect()
 	if err != nil {
 		return err
@@ -92,7 +100,7 @@ func run(ctx context.Context, config Config, log *slog.Logger) error {
 			return fmt.Errorf("read %s: %w", path, err)
 		}
 		scalers[set.Name] = &Scaler{
-			Compute: newPool(config.Pool, config.Socket, set.Shape), Path: path,
+			Compute: newPool(config.Pool, config.Socket, set.Shape), Path: path, Most: set.Most,
 			Log: log.With("set", set.Name), Now: time.Now, state: state,
 		}
 	}
@@ -124,7 +132,7 @@ func serve(ctx context.Context, client *scaleset.Client, group string, set Set, 
 			}
 		})
 	}
-	fleet.listen(ctx, scaler, set.Most, scaler.Log)
+	fleet.listen(ctx, scaler, scaler.Log)
 	work.Wait()
 }
 

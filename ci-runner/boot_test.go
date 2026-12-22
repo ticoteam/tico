@@ -39,11 +39,23 @@ func TestAForksCodeFailsBeforeItsFirstStep(t *testing.T) {
 		if err := os.WriteFile(path, []byte(event), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		check := exec.Command("bash", "-c", noForks)
+		// A stand-in for end-runner.sh: the real one would kill every process of this user.
+		here := filepath.Dir(path)
+		hook, stopped := filepath.Join(here, "no-forks.sh"), filepath.Join(here, "stopped")
+		stop := filepath.Join(here, "end-runner.sh")
+		for name, script := range map[string]string{hook: noForks, stop: "#!/bin/bash\ntouch '" + stopped + "'\n"} {
+			if err := os.WriteFile(name, []byte(script), 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		check := exec.Command(hook)
 		check.Env = append(os.Environ(), "GITHUB_REPOSITORY=acme/app", "GITHUB_EVENT_PATH="+path)
 		out, err := check.CombinedOutput()
 		if (err == nil) != ok || strings.Contains(string(out), "::error::") == ok {
 			t.Errorf("%s: %v, %s", event, err, out)
+		}
+		if _, err := os.Stat(stopped); (err != nil) != ok {
+			t.Errorf("%s: runner ended is %v", event, err == nil)
 		}
 	}
 }

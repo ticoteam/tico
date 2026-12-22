@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -55,11 +56,13 @@ type Scaler struct {
 	Runners Runners
 	Compute Compute
 	Path    string // the state file
+	Most    int    // runners at once
 	Log     *slog.Logger
 	Now     func() time.Time
 
 	mu    sync.Mutex
 	state *State
+	heard bool // GitHub's counts are from the session that is open now
 }
 
 // tryAgainAfter is how long a job waits for a new runner after no place in the list could start one.
@@ -86,8 +89,16 @@ func (s *Scaler) Scale(ctx context.Context, from Taker, message *scaleset.Runner
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.state.Apply(message)
-	s.state.Balance(s.Now())
+	s.state.Balance(s.Now(), s.Most)
+	s.heard = true
 	return s.state.save(s.Path)
+}
+
+// Lost says GitHub's messages stopped. The runners there are go on, and none are started for counts that may be old.
+func (s *Scaler) Lost() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.heard = false
 }
 
 // tell logs what GitHub said, so a job can be followed from here to its run.
@@ -118,7 +129,11 @@ func (s *Scaler) tell(message *scaleset.RunnerScaleSetMessage) {
 // up another's.
 func (s *Scaler) Tick(ctx context.Context, starting bool) {
 	s.mu.Lock()
-	if starting && len(s.state.Balance(s.Now())) > 0 {
+	if starting && !s.heard {
+		s.mu.Unlock()
+		return
+	}
+	if starting && len(s.state.Balance(s.Now(), s.Most)) > 0 {
 		if err := s.state.save(s.Path); err != nil {
 			s.Log.Warn("could not save", "why", err)
 		}
@@ -130,7 +145,16 @@ func (s *Scaler) Tick(ctx context.Context, starting bool) {
 		}
 	}
 	s.mu.Unlock()
-	slices.SortFunc(runners, func(a, b Runner) int { return a.QueuedAt.Compare(b.QueuedAt) })
+	// The ones compute has not heard about go first: it stops a machine that nobody says is in use.
+	order := func(one Runner) int {
+		if one.Started && !one.Ending && one.Reservation == "" {
+			return 0
+		}
+		return 1
+	}
+	slices.SortFunc(runners, func(a, b Runner) int {
+		return cmp.Or(order(a)-order(b), a.QueuedAt.Compare(b.QueuedAt))
+	})
 
 	var work sync.WaitGroup
 	slots := make(chan struct{}, atOnce)
@@ -226,10 +250,14 @@ func (s *Scaler) start(ctx context.Context, runner Runner) error {
 }
 
 func (s *Scaler) end(ctx context.Context, runner Runner) error {
-	if !runner.Started && runner.GitHubID != 0 {
+	if runner.GitHubID != 0 { // GitHub has the last word on whether a job still runs there
 		err := s.Runners.Remove(ctx, runner.GitHubID)
-		if errors.Is(err, errHasJob) { // GitHub gave it one just now, and says so in the next message
-			return s.change(runner.Name, func(kept *Runner) { kept.Ending, kept.OverAt = false, time.Time{} })
+		if errors.Is(err, errHasJob) { // GitHub gave it one just now, and by now may have said so, or that it ended
+			return s.change(runner.Name, func(kept *Runner) {
+				if !kept.Started {
+					kept.Started, kept.Ending, kept.OverAt = true, false, time.Time{}
+				}
+			})
 		}
 		if err != nil {
 			return fmt.Errorf("remove from GitHub: %w", err)

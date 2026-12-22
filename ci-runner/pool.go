@@ -21,7 +21,7 @@ type Pool struct {
 	http  *http.Client
 
 	// The service answers one request at a time and starting a machine is slow. One request of each kind at once means
-	// keeping a machine never waits behind more than one start.
+	// keeping a machine waits behind at most one start of each size.
 	asking, keeping sync.Mutex
 	renewed         sync.Map // name to the time of its last renewal
 }

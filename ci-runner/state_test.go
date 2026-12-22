@@ -41,7 +41,7 @@ func TestARepeatedMessageMakesNoSecondRunner(t *testing.T) {
 	s := numbered()
 	for range 2 {
 		s.Apply(counts(2, 0))
-		s.Balance(noon)
+		s.Balance(noon, 100)
 	}
 	if len(s.Runners) != 2 {
 		t.Fatalf("%d runners for 2 jobs", len(s.Runners))
@@ -52,10 +52,10 @@ func TestAJobCancelledBeforeItStartsEndsTheNewestRunner(t *testing.T) {
 	s := numbered()
 	for at := range 2 {
 		s.Apply(counts(at+1, 0))
-		s.Balance(noon.Add(time.Duration(at) * time.Second))
+		s.Balance(noon.Add(time.Duration(at)*time.Second), 100)
 	}
 	s.Apply(ended("", 1, 0))
-	s.Balance(noon)
+	s.Balance(noon, 100)
 	if s.Runners["tico-1"].Ending || !s.Runners["tico-2"].Ending {
 		t.Fatal("the newest runner should be the one that ends")
 	}
@@ -64,20 +64,42 @@ func TestAJobCancelledBeforeItStartsEndsTheNewestRunner(t *testing.T) {
 func TestASpareRunnerThatGetsAJobIsKept(t *testing.T) {
 	s := numbered()
 	s.Apply(counts(1, 0))
-	s.Balance(noon)
+	s.Balance(noon, 100)
 	s.Apply(counts(0, 0))
-	s.Balance(noon) // it is to be stopped
+	s.Balance(noon, 100) // it is to be stopped
 	s.Apply(started("tico-1", 1, 1))
-	s.Balance(noon)
+	s.Balance(noon, 100)
 	if one := s.Runners["tico-1"]; !one.Started || one.Ending || len(s.Runners) != 1 {
 		t.Fatalf("its job would be stopped: %+v", one)
+	}
+}
+
+func TestALostEndHoldsUpNoOtherJobAndIsClearedOnceNothingRuns(t *testing.T) {
+	s := numbered()
+	s.Apply(counts(1, 0))
+	s.Balance(noon, 100)
+	s.Apply(started("tico-1", 1, 1))
+	s.Runners["tico-1"].Reservation = "held"
+	s.Apply(counts(1, 0)) // its job ended unseen, and another waits
+	if made := s.Balance(noon, 100); len(made) != 1 || !s.Runners["tico-1"].Ending {
+		t.Fatalf("made %d runners, and kept %+v", len(made), s.Runners["tico-1"])
+	}
+}
+
+func TestNeverMoreRunnersThanTheSetAllows(t *testing.T) {
+	s := numbered()
+	s.Apply(counts(5, 0))
+	for _, most := range []int{2, 1} { // lowered, and the runners there are go on
+		if s.Balance(noon, most); len(s.Runners) != 2 {
+			t.Fatalf("%d runners", len(s.Runners))
+		}
 	}
 }
 
 func TestJobsThatRunOnRunnersWeForgotGetNoSecondRunner(t *testing.T) {
 	s := numbered()
 	s.Apply(counts(3, 2))
-	if made := s.Balance(noon); len(made) != 1 {
+	if made := s.Balance(noon, 100); len(made) != 1 {
 		t.Fatalf("made %d runners for 1 waiting job", len(made))
 	}
 }
@@ -111,7 +133,7 @@ func TestFreeRunnersAlwaysMatchTheJobsThatWait(t *testing.T) {
 				delete(s.Runners, free[random.IntN(len(free))])
 			}
 			s.Apply(message)
-			s.Balance(noon)
+			s.Balance(noon, 100)
 			spare := 0
 			for _, runner := range s.Runners {
 				if !runner.Started && !runner.Ending {
@@ -132,7 +154,7 @@ func TestStateSurvivesARestartAndADamagedFileIsAnError(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.Apply(counts(1, 0))
-	s.Balance(noon)
+	s.Balance(noon, 100)
 	if err := s.save(path); err != nil {
 		t.Fatal(err)
 	}
