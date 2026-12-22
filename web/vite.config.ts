@@ -8,6 +8,7 @@ import { tanstackRouter } from '@tanstack/router-plugin/vite';
 import react, { reactCompilerPreset } from '@vitejs/plugin-react';
 import type { Plugin } from 'vite';
 import { configDefaults, defineConfig } from 'vitest/config';
+import { askAgain } from './scripts/ask-again.ts';
 
 const server = 'http://127.0.0.1:8765';
 // The server refuses writes from another origin; through the proxy the page's writes come from the server's own.
@@ -84,6 +85,29 @@ const preloads: Plugin = {
         if (['app', 'vendor', 'index'].includes(chunks.get(f)?.name ?? ''))
           this.error(`the diagram frame (mermaid-sandbox.html) reaches the app's first-load chunk ${f}`);
     },
+  },
+};
+
+/* A page whose stylesheet failed asks for it again when opened again (scripts/ask-again.ts). The build stops if the helper
+   was not changed. */
+let helperChanged = false;
+const sheetsAgain: Plugin = {
+  name: 'tico:sheets-again',
+  apply: 'build',
+  buildStart() {
+    helperChanged = false;
+  },
+  transform: {
+    filter: { id: /^\0vite\/preload-helper/ },
+    handler(code) {
+      const next = askAgain(code);
+      if (next === null) this.error("Vite's preload helper changed: scripts/ask-again.ts no longer fits it");
+      helperChanged = true;
+      return { code: next, map: null };
+    },
+  },
+  buildEnd(error) {
+    if (!error && !helperChanged) this.error("Vite's preload helper was not found: a stylesheet that failed would not be asked for again");
   },
 };
 
@@ -168,6 +192,7 @@ export default defineConfig(({ command }) => ({
     react(),
     babel({ presets: [reactCompilerPreset()] }),
     preloads,
+    sheetsAgain,
     precompress,
   ],
   resolve: { alias: { '@': fileURLToPath(new URL('./src', import.meta.url)) } },

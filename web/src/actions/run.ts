@@ -3,6 +3,7 @@ import { useRouter } from '@tanstack/react-router';
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { ApiError } from '@/api/client';
 import { queryClient } from '@/data';
+import { pressLost } from '@/lib/pressLost';
 import { flight, waitForTarget, wash } from '@/motion';
 import { bound } from './bind';
 import { parseInput } from './input';
@@ -43,6 +44,8 @@ export async function runIn(
     const found = find(actions, id);
     a = found instanceof Promise ? await found : found;
   } catch (e) {
+    // Tico's own run answers in its conversation
+    if (via !== 'tico') pressLost(e);
     return refused(e);
   }
   if (!a) return { ok: false, error: `unknown_action: ${id}` };
@@ -57,6 +60,7 @@ export async function runIn(
   try {
     out = await a.run(ctx, input);
   } catch (e) {
+    if (via !== 'tico') pressLost(e);
     return refused(e);
   }
   // The change is made: from here nothing may turn it into a failure. Reads never get here (they are not actions),
