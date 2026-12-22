@@ -16,16 +16,17 @@ the amount; the card's summary says the same. Their tap is the yes, so never ask
 role (`tico api GET me`), then propose one card each, never in a batch, with the row's method, path and body, for
 example `tico assistant propose --summary "<who or what, and what happens>" --method DELETE --path /api/v2/groups/<id>`:
 
-| They ask for | Method and path | Body | Who may |
-|---|---|---|---|
-| a new personal API token | `POST /api/v2/me/tokens` | `{"label": "<what it is for>"}`, and `expires_in_days` if they said how long (90 unless said) | anyone |
-| an Admin made or removed | `POST /api/v2/access/humans/<id>` | `{"role": "admin"}` or `{"role": "member"}` | the owner |
-| ownership handed over | `POST /api/v2/access/owner` | `{"person": "<id>", "expected_revision": <revision>, "confirm": true}` | the owner |
-| a person deleted | `DELETE /api/v2/humans/<id>` | none | the owner |
-| a team deleted | `DELETE /api/v2/groups/<id>` | none | the owner or an Admin |
-| company storage deleted | `DELETE /api/v2/system/storage` | none | the owner |
-| the server connection removed | `DELETE /api/v2/company/server-connection` | none | the owner or an Admin |
+| They ask for | Method and path | Body | Who may | The warning line says |
+|---|---|---|---|---|
+| a new personal API token | `POST /api/v2/me/tokens` | `{"label": "<what it is for>"}`, and `expires_in_days` if they said how long (90 unless said) | anyone | it works as them until it expires or they revoke it, and is shown once, on the card |
+| an Admin made or removed | `POST /api/v2/access/humans/<id>` | `{"role": "admin"}` or `{"role": "member"}` | the owner | it takes effect at once |
+| ownership handed over | `POST /api/v2/access/owner` | `{"person": "<id>", "expected_revision": <revision>, "confirm": true}` | the owner | it moves at once, and only the new owner can give it back |
+| a person deleted | `DELETE /api/v2/humans/<id>` | none | the owner | they lose access at once, and it can't be undone |
+| a team deleted | `DELETE /api/v2/groups/<id>` | none | the owner or an Admin | it is deleted at once, and it can't be undone |
+| company storage deleted | `DELETE /api/v2/system/storage` | none | the owner | new files stop going there at once; files already there are still read from it |
+| the server connection removed | `DELETE /api/v2/company/server-connection` | none | the owner or an Admin | it ends at once |
 
+Their reply is one line: a card is in their chat, who or what it acts on, and that row's warning in full.
 Person ids come from `tico human list`, team ids from `tico group list`, and `<revision>` is `owner.revision` in
 `tico api GET access` (without it the tap fails). Only someone already marked as left, with no history,
 can be deleted. The new token shows once, on the card, after their tap; you never see it. If their role is not in "Who may",
