@@ -316,7 +316,7 @@ def prime_containers(c: Any, rows: Iterable[Any]) -> None:
             if resolved:
                 conv_ids.add(str(resolved))
     if task_ids:
-        H.prime_tasks(c, task_ids)
+        H.prime_tasks(c, task_ids, with_tags=False)  # container_info reads a task's title, never its tags
     if conv_ids:
         H.prime_conversations(c, conv_ids)
         home_owners: set[str] = set()
@@ -348,12 +348,12 @@ def container_info(c: Any, row: Any, *, bot_name: str = "") -> dict[str, str]:
             label = str((bot.get("display_name") or bot.get("slug")) if bot else bot_id) or "Agent"
         return {"kind": "bot", "id": bot_id, "label": label}
     if kind == "task" and ident:
-        task = H.task(c, ident)
+        task = H.task_untagged(c, ident)
         label = str(task["title"]) if task and task.get("title") else "Task"
         return {"kind": "task", "id": ident, "label": label}
     if row["task_id"]:
         tid = str(row["task_id"])
-        task = H.task(c, tid)
+        task = H.task_untagged(c, tid)
         label = str(task["title"]) if task and task.get("title") else "Task"
         return {"kind": "task", "id": tid, "label": label}
     if kind == "conversation" and ident:

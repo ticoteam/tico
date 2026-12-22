@@ -254,7 +254,7 @@ def run_session_key(c: Any, bot: Any, config: Any, run: Any):
     task_id = E.work_task_id(msg, conv) if msg else run["task_id"]
     if not conv and not task_id:
         return None
-    task = E.H.task(c, task_id) if task_id else None
+    task = E.H.task_untagged(c, task_id) if task_id else None
     root = E.session_task_id(c, bot, config, task_id)
     if not conv:
         return E.sessions.session_key(config, bot, root, None, task_private=bool(task and task.get("private")))
@@ -341,7 +341,7 @@ def finished_before_start(c: Any, row: Any):
     if msg and E.H.in_person_name(msg):
         return False
     task_id = E.H.message_task_id(msg, E.H.conversation(c, msg["conversation_id"])) if msg else None
-    task = E.H.task(c, task_id) if task_id else None
+    task = E.H.task_untagged(c, task_id) if task_id else None
     ended = task and task["status"] in ("done", "closed") and (task.get("closed_at") or task.get("done_at"))
     return bool(ended and ended >= msg["created_at"])
 

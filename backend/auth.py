@@ -1818,7 +1818,7 @@ class Auth:
         if not isinstance(ident, str) or not ident.strip():
             return ident
         ident = ident.strip()
-        if H.task(c, ident):
+        if H.task_untagged(c, ident):
             return ident  # the caller's permission is auth.task's to decide, as before
         self.domain(who)
         visible = visible or self.task_sql(c, who)

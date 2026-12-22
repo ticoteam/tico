@@ -3449,13 +3449,13 @@ class Files:
             raw_rows = list(
                 c.execute("SELECT * FROM bot_file_activity WHERE file_id=? ORDER BY id DESC LIMIT 500", (fid,))
             )
-            H.prime_tasks(c, {r["task_id"] for r in raw_rows})
+            H.prime_tasks(c, {r["task_id"] for r in raw_rows}, with_tags=False)  # who may read each, which no tag says
             ref_cache = {}
             rows = []
             for r in raw_rows:
                 if r["action"] in manager_only and not manager:
                     continue
-                if r["task_id"] and not privacy.task_readable(c, who, H.task(c, r["task_id"])):
+                if r["task_id"] and not privacy.task_readable(c, who, H.task_untagged(c, r["task_id"])):
                     continue
                 data = H._json(r["detail"], {}) if isinstance(r["detail"], str) else r["detail"]
                 if isinstance(data, dict) and (
