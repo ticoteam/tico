@@ -17,6 +17,12 @@ This starts the server and a computer that runs your bots. It needs no Tico acco
 | `--no-runner` | install the server alone and add computers later |
 | `--offline` | turn off Tico Support, the anonymous install count and update checks |
 
+Rather have your AI agent do it? Paste this into Claude Code, Codex or another agent with a shell:
+
+```
+Install Tico on this computer for me. Follow https://github.com/ticoteam/tico/blob/main/docs/install-with-an-agent.md
+```
+
 **2. Get your first agent working.** Open the sign-in link the installer prints. In [the setup chat](#the-setup-chat),
 connect Claude, ChatGPT or Gemini, or paste an API key. Then press **Team → + → New agent**, open its DM and give it a
 job. [Your first result](#your-first-result) has a brief you can paste.
