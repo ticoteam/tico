@@ -880,6 +880,8 @@ class RequestGuard:
         request = Request(scope, receive)
         held = _Held()
         caller = local_tool = response = None
+        local_started = 0.0
+        final_status = 0
         answered = False  # the answer's first message went out: nothing can answer instead now
 
         async def run(edit, early=None):
@@ -887,11 +889,12 @@ class RequestGuard:
             ends there: a stream or a download is not a request running."""
 
             async def started(message):
-                nonlocal answered
+                nonlocal answered, final_status
                 if message["type"] == "http.response.start":
                     tico.state.fair_share.done(held.share)
                     held.share = None
                     edit(_Started(message))
+                    final_status = int(message.get("status") or 0)
                     answered = True
                 await send(message)
 
@@ -916,6 +919,7 @@ class RequestGuard:
                     local_tool = mcp.local_tool_header(request)
                     if local_tool is not None:
                         caller = getattr(request.state, "identity", None)
+                        local_started = time.monotonic()
             if edit is not None:
                 await run(edit)
                 return
@@ -953,11 +957,24 @@ class RequestGuard:
             held.reset()
             release_large_open_body(request)
         if response is not None:
+            final_status = response.status_code
             await response(scope, receive, send)
         recorder = getattr(tico.state, "local_tool_recorder", None)
-        if local_tool is not None and caller is not None and recorder is not None:
+        if local_tool is not None and caller is not None:
             tool, door = local_tool
-            recorder.submit(store, caller, tool, door)
+            if recorder is not None:
+                recorder.submit(store, caller, tool, door)
+            analytics = getattr(tico.state, "mcp_analytics", None)
+            if door == "local" and analytics is not None and analytics.configured:
+                await asyncio.to_thread(
+                    analytics.record_local,
+                    caller,
+                    mcp.caller_kind(guard.auth, caller),
+                    tool,
+                    time.monotonic() - local_started,
+                    final_status,
+                    user_agent=request.headers.get("user-agent", ""),
+                )
 
 
 class _Guard:

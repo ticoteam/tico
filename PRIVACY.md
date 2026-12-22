@@ -119,6 +119,28 @@ At each start of a release image, the server also asks GitHub which commit that 
 - The sending code is `backend/census.py` and `backend/releases.py`; the collector is Tico HQ ([docs/tico-hq.md](docs/tico-hq.md)). A test
   (`backend/tests/test_usage_count.py`) fails if the request carries any field beyond these five.
 
+## Optional MCP analytics (PostHog)
+
+Off by default. A stock install sends nothing to PostHog unless an operator configures `TICO_POSTHOG_KEY`,
+`TICO_POSTHOG_HOST` (`https://us.i.posthog.com` or `https://eu.i.posthog.com`), `TICO_OBSERVABILITY_ENVIRONMENT`, and
+`TICO_OBSERVABILITY_ID_SECRET` (32+ characters).
+
+- **Metadata-only opt-in (default):** Even when configured, nothing is sent until the install owner turns it on
+  (`PUT /api/v2/settings/mcp-analytics` with `{"enabled": true}` or
+  `python -m backend.manage mcp-analytics /data/hub.sqlite on`). Events carry only PostHog MCP lifecycle metadata
+  (`$mcp_initialize`, `$mcp_tools_list`, `$mcp_tool_call`), registered tool names, durations, byte counts, structured
+  error codes, sanitized client metadata (omitting anything containing `@` or a recognized secret), caller role labels,
+  optional `instance` (`TICO_INSTANCE_NAME` or the opaque `TICO_ENVIRONMENT_ID`, never the team name implicitly),
+  `$geoip_disable: true`, and pseudonymous HMAC/UUIDv7 identities. Tool arguments, responses, and free-text error
+  messages are never sent.
+- **Full capture (operator opt-in):** Setting `TICO_POSTHOG_MCP_CAPTURE=full` enables redacted and byte-capped
+  parameters, responses, and error messages for internal installs (excluding secret-carrying credential, token,
+  trigger, webhook, and redaction tools); the install owner can still turn it off at any time.
+- **Off-switches:** Demo mode, rehearsal mode (`TICO_REHEARSAL=1`), `TICO_TELEMETRY=off`, `DO_NOT_TRACK=1`,
+  `TICO_POSTHOG_MCP_CAPTURE=off`, or the owner toggle (`{"enabled": false}` or `manage mcp-analytics ... off`) stop
+  all sends immediately and discard any queued unsent events. Details live in
+  [docs/observability.md](docs/observability.md#mcp-analytics-posthog) and `backend/mcp_analytics.py`.
+
 More on why it is built this way: [docs/telemetry.md](docs/telemetry.md).
 
 ## Linking to a Tico company (optional)

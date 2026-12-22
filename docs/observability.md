@@ -10,15 +10,17 @@ one PostHog project between several apps by filtering on the `app` property (Tic
 1. Create a PostHog project (and, optionally, a Sentry project for Tico). Preserve the pinned SDK
    and privacy filters described below.
 2. Set the variables below in the API service's environment. In Docker, add them to the install's private `.env`: the stock
-   `compose.yaml` passes the four Sentry settings (`TICO_OBSERVABILITY_ENVIRONMENT`, `TICO_OBSERVABILITY_ID_SECRET`,
-   `TICO_SENTRY_DSN`, `TICO_SENTRY_SERVER_DSN`) into the server; the others need the [compose override](#docker-configuration). Do not commit populated values.
+   `compose.yaml` passes `TICO_OBSERVABILITY_ENVIRONMENT`, `TICO_OBSERVABILITY_ID_SECRET`, `TICO_POSTHOG_KEY`,
+   `TICO_POSTHOG_HOST`, `TICO_POSTHOG_MCP_CAPTURE`, `TICO_INSTANCE_NAME`, `TICO_SENTRY_DSN`, and `TICO_SENTRY_SERVER_DSN`
+   into the server; `TICO_RELEASE` needs the [compose override](#docker-configuration). Do not commit populated values.
 
 | Variable | Purpose |
 | --- | --- |
 | `TICO_OBSERVABILITY_ENVIRONMENT` | Required for either SDK: `production`, `staging`, `development`, or `test` |
-| `TICO_OBSERVABILITY_ID_SECRET` | Required for browser telemetry: a securely generated, stable secret of at least 32 characters; server only |
-| `TICO_POSTHOG_KEY` | Public `phc_` project key for your PostHog project; enables browser analytics with the host and required common settings |
+| `TICO_OBSERVABILITY_ID_SECRET` | Required for PostHog MCP analytics and browser telemetry: a securely generated, stable secret of at least 32 characters; server only |
+| `TICO_POSTHOG_KEY` | Public `phc_` project key for your PostHog project; enables server-side MCP analytics (and browser config) with the host and required common settings |
 | `TICO_POSTHOG_HOST` | Exactly `https://us.i.posthog.com` or `https://eu.i.posthog.com`, matching the chosen project's region |
+| `TICO_POSTHOG_MCP_CAPTURE` | Optional MCP analytics capture mode: `metadata` (default: owner opt-in, metadata only), `full` (operator-enabled full capture with secret/binary redaction, on unless owner disables), or `off` |
 | `TICO_SENTRY_DSN` | Public HTTPS Sentry ingestion DSN for the Tico project; enables browser errors with the required common settings |
 | `TICO_SENTRY_SERVER_DSN` | Public HTTPS ingestion DSN for the same Tico project; enables API/scheduler errors with the environment setting |
 | `TICO_INSTANCE_NAME` | Optional name for this install on its error reports (`instance` tag, made a lowercase slug such as `acme-co`); unset: the team's name is sent (`TICO_TEAM_NAME`), or the opaque `TICO_ENVIRONMENT_ID` when it has none |
@@ -146,6 +148,63 @@ values, URLs, headers, tokens, payload bodies and arbitrary SDK enrichment are d
 Server events intentionally have no person identity. Coarse error labels trade diagnostic
 richness for privacy; stack locations are the primary grouping evidence.
 
+## MCP analytics (PostHog)
+
+Tico can send [PostHog MCP Analytics](https://posthog.com/docs/mcp-analytics) events directly from the server
+(`backend/mcp_analytics.py`) over `POST <TICO_POSTHOG_HOST>/batch/` from a bounded background queue, with no extra
+Python dependency. It instruments both the Streamable HTTP MCP server (`POST /api/v2/mcp`) and local stdio MCP calls
+forwarded with `X-Tico-Tool: local:<tool>` (`clients/hubmcp.py`); plain CLI calls (`X-Tico-Tool: cli:<tool>`) are not
+sent as MCP events.
+
+**Off by default.** Nothing is sent unless `TICO_POSTHOG_KEY`, `TICO_POSTHOG_HOST`, `TICO_OBSERVABILITY_ENVIRONMENT`,
+and `TICO_OBSERVABILITY_ID_SECRET` (32+ chars) are all valid, and nothing is ever sent in demo mode, rehearsal mode
+(`TICO_REHEARSAL=1`), or when `TICO_TELEMETRY=off`, `DO_NOT_TRACK=1`, or `TICO_POSTHOG_MCP_CAPTURE=off` is set.
+
+Two capture modes (`TICO_POSTHOG_MCP_CAPTURE`):
+
+- **`metadata` (default):** Strictly opt-in by the install owner (`PUT /api/v2/settings/mcp-analytics` with
+  `{"enabled": true}`, or `python -m backend.manage mcp-analytics /data/hub.sqlite on`). Sends only code labels,
+  counts, durations, status/error codes, listed registered tool names, client info, and pseudonymous HMAC identities
+  (`tico:<hmac-sha256>` and `$session_id`). Arguments, responses, and free-text error messages are structurally dropped
+  by `sanitize_event`.
+- **`full`:** Operator-enabled full capture (`TICO_POSTHOG_MCP_CAPTURE=full`), active by default unless the install
+  owner explicitly turns it off (`PUT /api/v2/settings/mcp-analytics` with `{"enabled": false}`). Adds redacted and
+  byte-capped `$mcp_parameters`, `$mcp_response`, and `$mcp_error_message` (and client-supplied `$mcp_llm_model`
+  metadata when present). Secret-carrying tools (`tico_credential_*`, `tico_token_*`, `tico_trigger_*`,
+  `tico_webhook_*`, `tico_login_*`, `tico_inbound_*`, `tico_message_redact`, `tico_tool_sign_in`,
+  `tico_alerts_confirm`, `tico_alerts_verify`, `tico_agent_pair_show`, `tico_agent_pair_approve`,
+  `tico_call_token`, `tico_call_join`, `tico_github_finish`, `tico_api`, and `tico_call` in route form) never emit
+  payload bodies even in `full` mode. Before
+  anything leaves the server, `redact_value` cuts oversized strings before scanning, scrubs API keys, bearer tokens,
+  PEM blocks, trigger URL secrets, sensitive object keys (`password`, `token`, `secret`, `api_key`, `authorization`,
+  `cookie`, `value`, `span`, etc.), image/audio/resource-blob blocks, and large base64/binary blobs, and caps
+  serialized payloads at 16 KB.
+
+| Event | When | Metadata properties | Added in `full` mode |
+| --- | --- | --- | --- |
+| `$mcp_initialize` | `initialize` on `/api/v2/mcp` | `$mcp_client_name`, `$mcp_client_version`, `$mcp_protocol_version`, `$mcp_duration_ms`, `$mcp_is_error` | — |
+| `$mcp_tools_list` | `tools/list` on `/api/v2/mcp` | `$mcp_listed_tool_names` (registered tools only), `$mcp_listed_tool_count`, `$mcp_duration_ms`, `$mcp_is_error` | — |
+| `$mcp_tool_call` | `tools/call` for a registered tool on `/api/v2/mcp` or `X-Tico-Tool: local:<tool>` | `$mcp_tool_name`, `$mcp_resource_name`, `$mcp_duration_ms`, `$mcp_is_error`, `$mcp_error_type` (code label only), `$mcp_error_status`, `mcp_door` (`http`/`local`), `mcp_caller_kind`, `mcp_target_tool`, `mcp_args_bytes`, `mcp_response_bytes`, `mcp_http_status` | Redacted `$mcp_parameters`, `$mcp_response`, `$mcp_error_message`, `$mcp_llm_model` |
+
+Every event includes `$mcp_source=posthog_mcp_analytics`, `$mcp_server_name=tico`, `$mcp_server_version`,
+`$mcp_client_user_agent` (sanitized), `$geoip_disable=true`, `app=tico`, `environment`, optional `instance`
+(`TICO_INSTANCE_NAME` or `TICO_ENVIRONMENT_ID`), `release`, `mcp_capture_mode`, `distinct_id` (`tico:<hmac>`), and
+`$session_id` (HMAC of `Mcp-Session-Id`, or a fresh per-request `ses_<UUIDv7>`).
+
+To check status or toggle opt-in, owners use `GET`/`PUT /api/v2/settings/mcp-analytics` or:
+
+```bash
+docker compose exec server python -m backend.manage mcp-analytics /data/hub.sqlite show
+docker compose exec server python -m backend.manage mcp-analytics /data/hub.sqlite on
+docker compose exec server python -m backend.manage mcp-analytics /data/hub.sqlite off
+```
+
+To verify PostHog delivery end to end, send one harmless test event:
+
+```bash
+docker compose exec server python -m backend.mcp_analytics test
+```
+
 ## Server and runner errors
 
 To report one install's server and runner errors, and no other install's, set on that install only:
@@ -188,7 +247,9 @@ secret, use 32-256 URL-safe letters, digits, underscores or hyphens. Keep it sta
 ### Docker configuration
 
 The stock `compose.yaml` already passes `TICO_OBSERVABILITY_ENVIRONMENT`, `TICO_OBSERVABILITY_ID_SECRET`,
-`TICO_SENTRY_DSN` and `TICO_SENTRY_SERVER_DSN`. For the other settings, add this `compose.override.yaml` beside the install's `compose.yaml`:
+`TICO_POSTHOG_KEY`, `TICO_POSTHOG_HOST`, `TICO_POSTHOG_MCP_CAPTURE`, `TICO_INSTANCE_NAME`, `TICO_SENTRY_DSN`, and
+`TICO_SENTRY_SERVER_DSN`. For `TICO_RELEASE` (or explicit overrides), add this `compose.override.yaml` beside the
+install's `compose.yaml`:
 
 ```yaml
 services:
@@ -198,6 +259,7 @@ services:
       TICO_OBSERVABILITY_ID_SECRET: ${TICO_OBSERVABILITY_ID_SECRET:-}
       TICO_POSTHOG_KEY: ${TICO_POSTHOG_KEY:-}
       TICO_POSTHOG_HOST: ${TICO_POSTHOG_HOST:-}
+      TICO_POSTHOG_MCP_CAPTURE: ${TICO_POSTHOG_MCP_CAPTURE:-}
       TICO_SENTRY_DSN: ${TICO_SENTRY_DSN:-}
       TICO_SENTRY_SERVER_DSN: ${TICO_SENTRY_SERVER_DSN:-}
       TICO_INSTANCE_NAME: ${TICO_INSTANCE_NAME:-}
