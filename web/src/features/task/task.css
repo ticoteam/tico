@@ -171,10 +171,13 @@ html[data-layout="cards"] .tv .pk-head .ib{margin-top:calc((var(--t-fig) * var(-
 .dt-kv.is-edit .dt-v{display:grid;gap:var(--s-1h);margin:calc(var(--s-1) * -1) 0 0 calc(var(--s-2h) * -1)}
 .dt-in{min-width:0;display:grid;gap:var(--s-1)}
 .dt-in.is-row{display:flex;align-items:center;gap:var(--s-1)}
+.dt-in.is-row>div{flex:0 1 232px;min-width:0}
+.dt-in.is-row .field.is-date{width:100%}
 .dt-in .f-err{margin:0 0 var(--s-1) var(--s-2h);gap:var(--s-1h)}
 /* a text button inside a row: Clear, Cancel */
 .dt-act{height:24px;flex:none;padding:0 var(--s-2);border:0;border-radius:var(--r-chip);background:none;color:var(--ink);font-family:inherit;font-size:var(--t-sm);font-weight:var(--w-strong)}
 .dt-act:hover{background:var(--well-2)}
+:where(html[data-layout="cards"]) :is(.dt-in .dt-act,.dt-line .tv-pick){min-width:var(--tap);height:var(--tap);justify-content:center}
 /* a button inside a line's words (Given via assistant's Open message) keeps its label and icon together */
 .dt-text .dt-act{display:inline-flex;align-items:center;gap:var(--s-1);white-space:nowrap;vertical-align:middle}
 /* a new line at a section's end: a task's number, a subtask, a link, an ask */
