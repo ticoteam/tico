@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import gzip
 import hashlib
+import os
 import shlex
 import subprocess
 import time
@@ -51,7 +52,9 @@ class LocalShell:
     """The machine the wizard runs on (scripts/install.sh): the same steps as over SSH, without the SSH."""
 
     def run(self, cmd: str, input: bytes | None = None) -> Result:
-        p = subprocess.run(["sh", "-c", cmd], input=input, capture_output=True, timeout=900, check=False)
+        # Compose reads the environment before .env, so an exported privacy switch must not win over the one saved there.
+        env = {k: v for k, v in os.environ.items() if k not in contract.PRIVACY_OFF}
+        p = subprocess.run(["sh", "-c", cmd], input=input, capture_output=True, timeout=900, check=False, env=env)
         return Result(p.returncode, p.stdout.decode(errors="replace"), p.stderr.decode(errors="replace"))
 
 

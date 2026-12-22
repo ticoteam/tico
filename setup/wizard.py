@@ -291,6 +291,7 @@ def gather_identity(io: IO, args, s: Settings, dry: bool) -> None:
         "Owner email (must be the account you will sign in with)",
         validate=lambda v: bool(st.EMAIL_RE.match(v)),
     )
+    saved_provider = s.decisions_provider
     a.get(
         "decisions_provider",
         "Model key for the server's own decisions (openai, anthropic, gemini; blank to skip)",
@@ -298,6 +299,8 @@ def gather_identity(io: IO, args, s: Settings, dry: bool) -> None:
         choices=None,
         flag="--decisions-provider",
     )
+    if s.decisions_provider != saved_provider:
+        s.decisions_key = ""  # the last run's key is another provider's
     if s.decisions_provider:
         if s.decisions_provider not in contract.DECISIONS_KEYS:
             raise MissingInput("--decisions-provider must be openai, anthropic or gemini")
@@ -610,6 +613,9 @@ def plan_lines(s: Settings, zone: dnsmod.Zone | None, records: list[dnsmod.Recor
             else ""
         )
     )
+    off = [key for name, key in st.PRIVACY.items() if getattr(s, name) == contract.PRIVACY_OFF[key]]
+    if off:
+        add("Privacy: turned off on the server with " + ", ".join(f"{k}={contract.PRIVACY_OFF[k]}" for k in off))
     add(
         "Verify: HTTPS certificate, /healthz, sign-in redirect, server container up"
         + (", runner hostname" if s.runner() else "")
@@ -841,6 +847,7 @@ def _r53_client(profile: str, single_attempt: bool = False):
 
 def run(args, io: IO, deps: Deps) -> int:
     dry = args.dry_run
+    st.refuse_offline_invite(args)
     domain_hint = (args.domain or "").lower()
     saved, saved_env = state.load(domain_hint) if domain_hint else ({}, "")
     s = st.from_saved(saved, saved_env) if saved else Settings()
@@ -850,7 +857,8 @@ def run(args, io: IO, deps: Deps) -> int:
     s.inbound_key = os.environ.get("TICO_INBOUND_KEY", "") or s.inbound_key
     s.inbound_url = os.environ.get("TICO_INBOUND_URL", "") or s.inbound_url
     io.say("tico setup" + (" (dry run: nothing will be created or changed)" if dry else ""))
-    io.say(USAGE_NOTICE + " Details: PRIVACY.md in the Tico repository.")
+    if not getattr(args, "offline", False):
+        io.say(USAGE_NOTICE + " Details: PRIVACY.md in the Tico repository.")
     if saved:
         io.say(f"Resuming from the last run for {domain_hint} (secrets kept in {state.home() / domain_hint}).")
     strict = owned.strict(awsmod.asset_prefix(getattr(args, "asset_prefix", None), saved))
@@ -864,9 +872,10 @@ def run(args, io: IO, deps: Deps) -> int:
         found, found_env = state.load(asked.domain)
         found = state.record(found)
         if not found or not (strict or owned.strict(found.get("asset_prefix", ""))):
-            # A default-prefix install's prompted domain keeps today's behaviour, but never turns Support back on.
-            if found.get("support") == "off":
-                asked.support = "off"
+            # A default-prefix install's prompted domain keeps today's behaviour, but never drops a saved opt-out.
+            for name, key in st.PRIVACY.items():
+                if found.get(name) == contract.PRIVACY_OFF[key]:
+                    setattr(asked, name, found[name])
             return asked
         saved = found
         again = st.from_saved(found, found_env)
@@ -885,6 +894,7 @@ def run(args, io: IO, deps: Deps) -> int:
     if strict:
         _strict_start(args, s, saved, dry)
     hosted.gather(args, s, dry)
+    st.gather_privacy(args, s)
     st.gather_runtime(args, s)
     gather_identity(io, args, s, dry)
     gather_backup(io, args, s, dry)

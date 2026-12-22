@@ -6,7 +6,7 @@
 #   sh install.sh --local [--owner-email you@example.com] [--team-name Acme]   # quick start: no domain, no sign-in setup
 #   sh install.sh --local --no-runner   # the server alone; add its computers later
 #   sh install.sh --local --offline     # Tico Support, the anonymous install count and the update check off
-#   sh install.sh [--version vX.Y.Z] [--dir /opt/tico] [--yes] [--tunnel] [--docker-only] [-- wizard flags]
+#   sh install.sh [--version vX.Y.Z] [--dir /opt/tico] [--yes] [--tunnel] [--offline] [--docker-only] [-- wizard flags]
 #   sh install.sh --runner --url https://tico.example.com --code <code> --label "Build box" [--version vX.Y.Z]
 #   sh install.sh --runner --name mail --url http://server:8765 --code <code> --server-network tico_default
 #
@@ -121,8 +121,9 @@ Usage: install.sh [options] [-- tico-setup flags]
   --no-runner        with --local or --recommended: the server alone, without the computer that runs the bots
   --support on|off   with --local or --recommended: Tico Support, where the ? chat sends tickets to Tico, tied to
                      this install (default on). off writes TICO_SUPPORT=off, which removes it (PRIVACY.md, Support tickets)
-  --offline          with --local or --recommended: Tico Support, the anonymous install count and the check for new
-                     releases off (TICO_SUPPORT=off, TICO_TELEMETRY=off and TICO_UPDATE_CHECK=off)
+  --offline          any server install: Tico Support, the anonymous install count and the check for new releases
+                     off (TICO_SUPPORT=off, TICO_TELEMETRY=off and TICO_UPDATE_CHECK=off). A new install also saves
+                     TICO_TELEMETRY=off, DO_NOT_TRACK=1 and TICO_UPDATE_CHECK=off from the environment
   --owner-email E    with --local: the owner's email (asked when omitted)
   --owner-name NAME  with --local: prefill your name in Finish setup
   --team-name NAME   with --local: prefill the team name (default: My Team); --company is an alias
@@ -213,6 +214,8 @@ while [ $# -gt 0 ]; do
 done
 # The wizard's --no-support also keeps this script from offering.
 case " $* " in *" --no-support "*) TICO_SUPPORT=off; export TICO_SUPPORT ;; esac
+# --offline after `--` means the same as before it.
+case " $* " in *" --offline "*) OFFLINE=1 ;; esac
 
 # Nothing chosen on a terminal (no arguments at all, nothing installed yet): ask, with the quick start first.
 # Without a terminal nothing is asked and the install does what it always did.
@@ -237,13 +240,21 @@ esac
 [ -z "$SUPPORT" ] || [ -n "$LOCAL" ] || die 2 "--support goes with --local or --recommended (the team install's wizard takes --no-support)."
 [ -z "$NO_RUNNER" ] || [ -n "$LOCAL" ] || die 2 "--no-runner goes with --local or --recommended."
 if [ -n "$OFFLINE" ]; then
-  [ -n "$LOCAL" ] || die 2 "--offline goes with --local or --recommended."
+  [ -z "$RUNNER$DOCKER_ONLY" ] || die 2 "--offline goes with a server install."
   [ "$SUPPORT" != on ] || die 2 "--offline turns Tico Support off, so it cannot be combined with --support on."
   [ -z "${TICO_GATEWAY_INVITE:-}" ] || die 2 "--offline cannot be combined with a TICO_GATEWAY_INVITE: the Gateway connects to Tico."
   SUPPORT=off
   # Compose reads the environment before .env, so a value already exported here must not win over the one saved.
   TICO_TELEMETRY=off; TICO_UPDATE_CHECK=off; export TICO_TELEMETRY TICO_UPDATE_CHECK
 fi
+is_off() { case $(printf '%s' "$1" | tr '[:upper:]' '[:lower:]') in off|0|false|no|disabled) return 0 ;; esac; return 1; }
+# The privacy opt-outs in the environment, as .env lines for a new install: Compose sees this run's environment once, and
+# the saved file on every later start. setup/settings.py gather_privacy does the same for the team install.
+privacy_lines() {
+  ! is_off "${TICO_TELEMETRY:-}" || printf 'TICO_TELEMETRY=off\n'
+  case $(printf '%s' "${DO_NOT_TRACK:-}" | tr '[:upper:]' '[:lower:]') in ''|0|false|no) ;; *) printf 'DO_NOT_TRACK=1\n' ;; esac
+  ! is_off "${TICO_UPDATE_CHECK:-}" || printf 'TICO_UPDATE_CHECK=off\n'
+}
 # Only --recommended takes the invite, so on a plain quick start Compose must not hand an exported one to the server.
 # The team install keeps it: the wizard reads it for a server Tico hosts (setup/hosted.py).
 [ -z "$LOCAL" ] || [ -n "$RECOMMENDED" ] || unset TICO_GATEWAY_INVITE
@@ -251,7 +262,7 @@ fi
 # TICO_SUPPORT=off in the environment outranks it.
 SUPPORT_GIVEN=$SUPPORT
 if [ -z "$SUPPORT" ] && [ -n "$LOCAL" ]; then
-  case ${TICO_SUPPORT:-} in off|0|false|no|disabled) SUPPORT=off ;; *) SUPPORT=on ;; esac
+  if is_off "${TICO_SUPPORT:-}"; then SUPPORT=off; else SUPPORT=on; fi
 fi
 # Support off also keeps this script and the wizard from offering to send an install error. On is exported when it was
 # asked for or is a new install's default, so an exported value does not win over the one saved; a rerun without the
@@ -593,6 +604,7 @@ run_wizard() {
   extra=
   [ -n "$TUNNEL" ] && extra="--front-door cloudflared"
   [ -n "$YES" ] && extra="$extra --yes"
+  [ -n "$OFFLINE" ] && extra="$extra --offline"
   state_dir=$DIR/.setup
   as_root install -d -m 0700 "$state_dir"
   # A wizard that cannot ask (no terminal) needs its answers as flags; say so instead of failing halfway.
@@ -613,7 +625,7 @@ run_wizard() {
     for v in TICO_OIDC_CLIENT_SECRET CLOUDFLARE_API_TOKEN CLOUDFLARE_TUNNEL_TOKEN OPENAI_API_KEY ANTHROPIC_API_KEY GEMINI_API_KEY \
              TICO_INBOUND_KEY TICO_INBOUND_URL \
              LITESTREAM_ACCESS_KEY_ID LITESTREAM_SECRET_ACCESS_KEY AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN \
-             TICO_SUPPORT TICO_SUPPORT_ASKED TICO_HQ_URL; do
+             TICO_SUPPORT TICO_SUPPORT_ASKED TICO_TELEMETRY DO_NOT_TRACK TICO_UPDATE_CHECK TICO_HQ_URL; do
       eval "[ -n \"\${$v:-}\" ]" && keep="$keep,$v"
     done
     # sudo drops the environment, so the secrets the caller set are kept by name; their values never reach a command line.
@@ -646,7 +658,7 @@ run_local() {
       [ -z "$RUNNER_URL" ] || printf 'TICO_PUBLIC_URL=%s\n' "$RUNNER_URL"
       printf 'COMPOSE_PROFILES=updater\nTICO_UPDATER_URL=http://updater:8080\nTICO_TAG=%s\n' "$VERSION"
       printf 'TICO_SUPPORT=%s\n' "$SUPPORT"
-      [ -z "$OFFLINE" ] || printf 'TICO_TELEMETRY=off\nTICO_UPDATE_CHECK=off\n'
+      privacy_lines
       if [ -n "$RECOMMENDED" ]; then
         # The recommended choices, read by the server on its first start (models preset, Gateway enrollment).
         printf 'TICO_INSTALL_PRESET=recommended\n'
