@@ -1516,3 +1516,18 @@ def test_block_rule_events_read_as_words_not_wire_tokens():
     assert monitors_api._event_words(["enters"]) == "Task enters"
     assert monitors_api._event_words(["enters", "owner_changes"]) == "Task enters or owner changes"
     assert monitors_api._event_words(["owner_changes", "bot_snoozes"]) == "Owner changes or agent snoozes"
+
+
+def test_a_wake_rules_event_reads_as_words_not_its_code_name():
+    from backend import monitors_api, tico_notices
+
+    seen = [monitors_api._wake_event_words(tico_notices.EVENT, json.dumps(r["when"])) for r in tico_notices.RULES]
+    assert seen == [
+        "Security notice from Tico",
+        "Security notice from Tico",
+        "Notice from Tico",
+        "Billing notice from Tico",
+    ]
+    assert monitors_api._wake_event_words("task.created") == "Task created"
+    assert monitors_api._wake_event_words("pr_review") == "PR reviewed"
+    assert monitors_api._wake_event_words("comment") == "Comment"
