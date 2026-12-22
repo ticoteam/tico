@@ -1796,9 +1796,11 @@ def stripe_transit(
     c: sqlite3.Connection, book_id: str, *, start: str, end: str, amount: int | None, most: int
 ) -> list[Any]:
     """Stripe payouts still in transit: posted, not returned, and not cleared by a bank deposit. `amount` is the
-    payout's own (negative) gross when given: what the bank receives, before an instant payout's fee."""
+    payout's own (negative) gross when given: what the bank receives, before an instant payout's fee. Read from the
+    payouts' own index: the planner's other choice walks every posted row, seconds inside the sync's write."""
     return c.execute(
-        "SELECT f.* FROM fin_feed_txns f JOIN fin_money_accounts m ON m.id=f.money_account_id "
+        "SELECT f.* FROM fin_feed_txns f INDEXED BY fin_feed_txns_payouts "
+        "JOIN fin_money_accounts m ON m.id=f.money_account_id "
         "WHERE m.book_id=? AND m.kind='stripe' AND f.kind='payout' AND f.status='posted' AND "
         "f.txn_date BETWEEN ? AND ? AND (? IS NULL OR json_extract(f.raw, '$.amount')=?) AND NOT EXISTS (SELECT 1 FROM "
         "fin_feed_txns g WHERE g.money_account_id=f.money_account_id AND g.kind IN ('payout_failure', 'payout_cancel') AND "
