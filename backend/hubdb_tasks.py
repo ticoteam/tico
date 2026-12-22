@@ -2364,7 +2364,9 @@ def task_update(
     if labels is not None and (labels_add is not None or labels_remove is not None):
         raise ValueError("send either labels or labels_add/labels_remove, not both")
     H._writer(conn, actor, task_id=task_id)
-    row = H.task(conn, task_id)
+    # Only a label edit is checked against the labels the task has.
+    edits_labels = any(v is not None for v in (labels, labels_add, labels_remove))
+    row = H.task(conn, task_id) if edits_labels else H.task_untagged(conn, task_id)
     if not row:
         H.refuse(conn, actor, "not-found", f"no task {task_id}")
     H._task_private_writer(conn, actor, row)
@@ -2655,7 +2657,7 @@ def task_update(
             # Made private: keep the human who made it private on `readers` so they don't lock themselves out of
             # same-call reassignments or subsequent edits (Guard S4: Owner/chain access is browser-only & read-only).
             if H.is_human(actor):
-                priv_row = H.task(conn, task_id)
+                priv_row = H.task_untagged(conn, task_id)
                 if priv_row and not H.task_private_readable(conn, actor, priv_row):
                     existing_readers = list(H.task_readers(priv_row))
                     if actor not in existing_readers:
@@ -2680,15 +2682,17 @@ def task_update(
                 "UPDATE conversations SET subject=? WHERE id=? AND task_id=? AND subject=?",
                 (title, row["conversation_id"], task_id, row["title"]),
             )
-        from .task_publication import publication  # pyright: ignore[reportUnknownVariableType]
-
-        updated_row = H.task(conn, task_id)
-        if H.task_private(conn, updated_row):
+        # Read once: the public text, size and audit row written next change none of its parties, privacy or room.
+        after = H.task_untagged(conn, task_id) or row
+        if after["visibility"] != "private" and H.task_private(conn, after):
             conn.execute("UPDATE tasks SET visibility='private' WHERE id=?", (task_id,))
-            updated_row = H.task(conn, task_id)
-        cast(Any, publication)(
-            conn, actor, updated_row, visibility, public_title, public_summary, approval_id, allowance=public_allowance
-        )
+            after["visibility"] = "private"
+        if edits_publication:
+            from .task_publication import publication  # pyright: ignore[reportUnknownVariableType]
+
+            cast(Any, publication)(
+                conn, actor, after, visibility, public_title, public_summary, approval_id, allowance=public_allowance
+            )
         if size is not None or clear_size:
             import math
 
@@ -2697,7 +2701,7 @@ def task_update(
             conn.execute('UPDATE tasks SET size=?,updated_at=? WHERE id=?', (size, H.now(), task_id))
             H._task_event(conn, task_id, actor, 'size', row.get('size'), size, '')
         H.event(conn, actor, "task.update", task_id, {"note": note})
-        after = H.isolate_private_task(conn, H.task(conn, task_id) or row)
+        after = H.isolate_private_task(conn, after)
         if private is not None or H.task_private(conn, after) != H.task_private(conn, row):
             conn.execute("DELETE FROM task_delegations WHERE task_id=?", (task_id,))
         if note is not None and note != row.get("note") and not quiet and status is None:
@@ -2709,13 +2713,13 @@ def task_update(
     versionless = H.is_bot(actor) and seen_version is None
 
     def fresh():
-        return None if versionless else (H.task(conn, task_id) or row).get("version")
+        return None if versionless else (H.task_untagged(conn, task_id) or row).get("version")
 
     if owner is not None:
         after = task_calls.task_reassign(conn, actor, task_id, owner, note or None, fresh(), mover=mover)
     if status is not None:
         seen = fresh()
-        current = (H.task(conn, task_id) or row)["status"]
+        current = (H.task_untagged(conn, task_id) or row)["status"]
         if status == "done":
             after = task_calls.task_done(conn, actor, task_id, note or "", seen, mover=mover)
         elif status == "closed":
