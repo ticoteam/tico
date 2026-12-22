@@ -46,6 +46,6 @@
 
 
 :root{
- --faint-text:var(--muted);--track-mission:-.035em;--track-ui:-.012em;--line-ground:color-mix(in srgb,var(--ink) 12%,transparent);
+ --track-mission:-.035em;--track-ui:-.012em;--line-ground:color-mix(in srgb,var(--ink) 12%,transparent);
  --nav-hover:var(--hover);--bubble-low:var(--bubble);--accent:var(--ink);--accent-soft:var(--selected);--studio:var(--sheet);
 }

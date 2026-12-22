@@ -28,10 +28,11 @@
 .desk-tm .desk-line{--guide:color-mix(in srgb,var(--line) 60%,transparent)}
 .desk-tm .desk-line::before{content:"";position:absolute;top:0;bottom:0;left:calc(var(--s-2) + 10px);width:calc(var(--depth,0) * 13px);background:repeating-linear-gradient(90deg,var(--guide) 0 1px,transparent 1px 13px);pointer-events:none}
 /* a row with reports: its chevron at the right closes them; closed, it shows how many */
-.desk-fold{position:absolute;top:0;right:0;height:34px;display:inline-flex;align-items:center;gap:var(--s-1);padding:0 var(--s-1h);border:0;border-radius:var(--r-row);background:none;color:var(--faint);font:inherit;font-size:var(--t-xs);font-variant-numeric:tabular-nums;cursor:pointer}
+.desk-fold{position:absolute;top:0;right:0;height:34px;display:inline-flex;align-items:center;gap:var(--s-1);padding:0 var(--s-1h);border:0;border-radius:var(--r-row);background:none;color:var(--muted);font:inherit;font-size:var(--t-xs);font-variant-numeric:tabular-nums;cursor:pointer}
 .desk-fold>.ico{width:12px;height:12px;transition:rotate var(--dur-fast) var(--ease)}
 .desk-fold[aria-expanded="true"]>.ico{rotate:90deg}
 .desk-fold:hover{color:var(--ink-2)}
+.desk-fold:not(:hover)>.ico{color:var(--faint)}
 .desk-fold:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap-in)}
 .desk-line:has(>.desk-fold)>.desk-mate{padding-right:calc(var(--s-8) + var(--s-1))}
 .desk-line:has(>.desk-fold)>.desk-more{right:calc(var(--s-8) + var(--s-1))}

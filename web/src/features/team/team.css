@@ -448,14 +448,13 @@ html:not([data-layout="cards"]) .rec.is-col .task.tool-row .row-ctx{text-align:e
 .fact-links{display:flex;flex-wrap:wrap;gap:var(--s-1) var(--s-2)}
 .fact-links>.verb{flex:0 1 auto;min-width:0;height:auto;white-space:normal;overflow-wrap:anywhere}
 .wake-calm{margin:0 0 var(--s-2);font-size:var(--t-sm);color:var(--muted)}
-.wake-none{margin:0;font-size:var(--t-sm);color:var(--faint)}
+.wake-none{margin:0;font-size:var(--t-sm);color:var(--muted)}
 .wake-list{display:grid;gap:var(--s-2);grid-template-columns:minmax(0,1fr)}
 .wake-card{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:var(--s-2);align-items:start;padding:var(--s-2) var(--s-2) var(--s-2) var(--s-3);border-radius:var(--r-ctl);box-shadow:inset 0 0 0 1px var(--line);font-size:var(--t-sm)}
 .wake-card.is-off{opacity:.55}
 .wake-main{display:grid;gap:var(--s-0);min-width:0}
 .wake-top{font-weight:var(--w-strong);color:var(--ink)}
 .wake-if{color:var(--muted);overflow-wrap:anywhere}
-.wake-if.is-free{color:var(--faint)}
 .wake-tools{display:inline-flex;align-items:center}
 .wake-edit{display:grid;gap:var(--s-2);padding:var(--s-2h);border-radius:var(--r-ctl);background:var(--well);font-size:var(--t-sm)}
 .wake-meta{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s-1);color:var(--ink-2);font-weight:var(--w-strong)}

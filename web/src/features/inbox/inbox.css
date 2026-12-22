@@ -193,6 +193,9 @@
   background: color-mix(in srgb, var(--accent) 12%, var(--well));
   box-shadow: inset 2px 0 0 var(--accent);
 }
+.ibx-q-row.is-current :is(.ibx-q-row-top, .pill) {
+  color: var(--ink-2);
+}
 .ibx-q-row.is-pick {
   flex-direction: row;
   align-items: flex-start;

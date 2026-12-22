@@ -24,7 +24,7 @@
 .md-code{min-width:0;max-width:100%;margin:var(--s-2) 0 0;border-radius:var(--r-block);background:var(--well);color:var(--ink-2)}
 .read .md-code{margin-top:var(--s-3)}
 .md-code-head{display:flex;flex-wrap:wrap;align-items:center;min-height:var(--ctl-sm);padding:0 var(--s-1) 0 var(--s-3)}
-.md-lang{flex:1;min-width:0;overflow:hidden;color:var(--faint);font-family:var(--font-code);font-size:var(--t-micro);white-space:nowrap;text-overflow:ellipsis}
+.md-lang{flex:1;min-width:0;overflow:hidden;color:var(--muted);font-family:var(--font-code);font-size:var(--t-micro);white-space:nowrap;text-overflow:ellipsis}
 .md-code-head .md-tools{display:flex;flex-wrap:wrap;opacity:0;transition:opacity var(--dur-fast) var(--ease)}
 .md-code:hover .md-tools,.md-code-head .md-tools:focus-within{opacity:1}
 @media (hover:none){.md-code-head .md-tools{opacity:1}}
@@ -41,7 +41,7 @@
 .hl-function,.hl-constant{color:var(--ink)}
 .hl-parameter{color:var(--ink-2)}
 .hl-string,.hl-string-expression,.hl-punctuation{color:var(--muted)}
-.hl-comment{color:var(--faint);font-style:italic}
+.hl-comment{color:var(--muted);font-style:italic}
 .hl-link{text-decoration:underline}
 /* A diff: one line per row with its sign in a gutter; added rows in full ink on a band, removed rows dim and struck.
    No colour: the app's greys only. */
@@ -51,9 +51,9 @@
 .dl-sign{flex:none;width:2ch;color:var(--muted);user-select:none}
 .dl-text{min-width:0;white-space:inherit}
 .dl.is-add{background:var(--well-2);color:var(--ink);font-weight:var(--w-strong)}
-.dl.is-del{color:var(--faint)}
+.dl.is-del{color:var(--muted)}
 .dl.is-del .dl-text{text-decoration:line-through;text-decoration-color:var(--faint)}
-.dl.is-hunk,.dl.is-note{color:var(--faint)}
+.dl.is-hunk,.dl.is-note{color:var(--muted)}
 .dl.is-file{color:var(--muted);font-weight:var(--w-strong)}
 .md-code.is-full .dl{margin:0 calc(-1 * var(--s-6));padding:0 var(--s-6)}
 /* A formula (KaTeX) scrolls sideways when wider than the message; a diagram is a picture that opens to zoom. */

@@ -140,7 +140,7 @@ html[data-layout="cards"] .rr.pk-record .pk-title h1{display:-webkit-box;white-s
 .sf-x:hover{background:var(--hover);color:var(--ink)}
 .sf-x:focus-visible,.sf-add:focus-visible,.sf-try:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap-in)}
 .sf-x .ico{width:12px;height:12px}
-.sf-none{margin:0;color:var(--faint);font-size:var(--t-sm)}
+.sf-none{margin:0;color:var(--muted);font-size:var(--t-sm)}
 .sf-add,.sf-try{display:inline-flex;align-items:center;gap:var(--s-1h);height:var(--ctl-sm);padding:0 var(--s-2) 0 var(--s-1h);border:0;border-radius:var(--r-ctl);background:none;font:inherit;font-size:var(--t-sm);color:var(--muted);cursor:pointer;justify-self:start}
 .sf-add:hover,.sf-try:hover{background:var(--hover);color:var(--ink)}
 .sf-add .ico,.sf-try .ico{width:14px;height:14px}
@@ -160,7 +160,7 @@ html[data-layout="cards"] .rr.pk-record .pk-title h1{display:-webkit-box;white-s
 .sf-title{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;color:var(--ink)}
 .sf-verdicts{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:var(--s-2)}
 .sf-v{display:inline-flex;align-items:center;gap:var(--s-1)}
-.sf-was{font-size:var(--t-xs);color:var(--faint);white-space:nowrap}
+.sf-was{font-size:var(--t-xs);color:var(--muted);white-space:nowrap}
 .sf-why{grid-column:1/-1;font-size:var(--t-xs);color:var(--muted);overflow-wrap:anywhere}
 .sf-again{display:flex}
 :where(html[data-layout="cards"]){
@@ -241,7 +241,7 @@ html[data-layout="cards"] .rr.pk-record .pk-title h1{display:-webkit-box;white-s
 .rr .rr-pill:hover{color:var(--ink)}
 .rr .rr-pill.is-on{background:var(--selected);box-shadow:none;color:var(--ink);font-weight:var(--w-strong)}
 .rr .rr-pill:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap-in)}
-.rr .rr-pill-n{font-size:var(--t-xs);color:var(--faint);font-variant-numeric:tabular-nums}
+.rr .rr-pill-n{font-size:var(--t-xs);color:var(--muted);font-variant-numeric:tabular-nums}
 /* suggested rules waiting: one amber line over the table, Review opens them in place */
 .rr .rr-sugg-bar{display:flex;align-items:center;gap:var(--s-2);min-height:var(--ctl);margin:0 var(--s-8) var(--s-2);padding:0 var(--s-1) 0 var(--s-3);border-radius:var(--r-ctl);background:var(--well);box-shadow:inset 3px 0 0 var(--goal-yellow);font-size:var(--t-sm);color:var(--ink-2)}
 .rr .rr-sugg-dot{flex:none;width:8px;height:8px;border-radius:50%;background:var(--goal-yellow)}
@@ -251,7 +251,7 @@ html[data-layout="cards"] .rr.pk-record .pk-title h1{display:-webkit-box;white-s
 .rr .rr-table-wrap{padding:0 var(--s-8) var(--s-4)}
 .rr .rr-table{display:grid;grid-template-columns:minmax(0,1fr)}
 .rr .rr-tr{display:grid;grid-template-columns:minmax(0,2.4fr) minmax(120px,1fr) minmax(110px,.8fr);gap:0 var(--s-3);align-items:center;min-height:var(--row);padding:var(--s-1h) var(--s-2);border-top:1px solid var(--line);font-size:var(--t-sm)}
-.rr .rr-tr.is-head{min-height:var(--ctl-sm);border-top:0;font-size:var(--t-xs);color:var(--faint)}
+.rr .rr-tr.is-head{min-height:var(--ctl-sm);border-top:0;font-size:var(--t-xs);color:var(--muted)}
 .rr .rr-tr:not(.is-head){border-radius:var(--r-row);cursor:pointer}
 .rr .rr-tr:not(.is-head):hover{background:var(--hover)}
 .rr .rr-tr.is-selected{background:var(--selected)}

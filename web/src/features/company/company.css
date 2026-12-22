@@ -13,7 +13,7 @@
 .co-fig-l{grid-column:1/-1}
 .co-fig-v{display:inline-flex;align-items:center;gap:var(--s-1h);font-family:var(--font-display);font-size:var(--t-lg);font-weight:var(--w-title);line-height:var(--lh-display);font-feature-settings:"ss09";letter-spacing:var(--track-fig);font-variant-numeric:tabular-nums;color:var(--ink)}
 .co-fig-v.is-zero{color:var(--faint)}
-.co-fig-sub{min-width:0;overflow:hidden;text-overflow:ellipsis;font-size:var(--t-xs);color:var(--faint-text)}
+.co-fig-sub{min-width:0;overflow:hidden;text-overflow:ellipsis;font-size:var(--t-xs);color:var(--muted)}
 .co-fig:hover{color:var(--ink)}
 .co-fig:hover .co-fig-v{text-decoration:underline;text-decoration-thickness:1.5px;text-underline-offset:4px}
 .co-fig:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap)}
@@ -59,7 +59,7 @@
 .co .node{width:10px;height:10px;flex:none;position:relative;border-radius:50%;background:var(--ink-2)}
 .co .st-name{max-width:100%;margin-top:var(--s-1h);font-size:var(--t-sm);line-height:16px;color:var(--ink-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;transition:color var(--dur-fast) var(--ease)}
 .co .st.is-zero .node{background:var(--surface);box-shadow:inset 0 0 0 1.5px var(--line-strong)}
-.co .st.is-zero .st-name{color:var(--faint-text)}
+.co .st.is-zero .st-name{color:var(--muted)}
 /* what waits on you: the node in amber, and beside the pile how many of its tasks wait on you (never the whole pile);
    the Dot carries the amber and the number is ink, which amber text on a light sheet cannot be read as */
 .co .st.needs .node{background:var(--st-ask);box-shadow:0 0 0 3px color-mix(in srgb,var(--st-ask) 20%,transparent)}

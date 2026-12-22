@@ -74,7 +74,7 @@ button.th-title:focus-visible{outline:var(--focus-ring);outline-offset:1px}
 .th-inbox{width:28px;height:28px;border-radius:var(--r-bot);display:grid;place-items:center;flex:none;color:var(--st-ask);background:var(--well)}
 .th-line[aria-current]{background:var(--hover)}
 .th-line[aria-busy]{opacity:.5}
-.th-none{margin:auto;padding:var(--s-4);color:var(--faint);font-size:var(--t-sm)}
+.th-none{margin:auto;padding:var(--s-4);color:var(--muted);font-size:var(--t-sm)}
 .th-more{display:flex;justify-content:center;padding:var(--s-1h) 0;flex:none}
 .th-count{min-width:18px;height:18px;border-radius:var(--r-pill);background:var(--st-ask);color:var(--on-ask);font-size:var(--t-xs);font-weight:var(--w-title);line-height:18px;text-align:center;padding:0 var(--s-1)}
 

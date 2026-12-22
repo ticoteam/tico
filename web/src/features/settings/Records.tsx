@@ -432,7 +432,7 @@ function HealthRules() {
         <div className="hl-rule">
           <div className="hl-rule-main">
             <span className="hl-rule-top">On a health warning → Create task for Agent Ops</span>
-            <span className={shownAsk ? 'hl-rule-if' : 'hl-rule-if is-free'}>{shownAsk || 'Always runs'}</span>
+            <span className="hl-rule-if">{shownAsk || 'Always runs'}</span>
           </div>
           {rule.can_edit && <IconButton icon="edit" size="sm" quiet label="Edit rule" onClick={startEdit} />}
         </div>

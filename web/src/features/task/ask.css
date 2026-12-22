@@ -106,7 +106,7 @@
 .chat-ok-info{flex:1 1 0;min-width:0;display:flex;align-items:baseline;gap:var(--s-2)}
 .chat-ok-title{flex:0 1 auto;font-weight:var(--w-strong);color:var(--ink);min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .chat-ok-sub{flex:1 1 0;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:var(--t-sm);color:var(--muted)}
-.chat-ok-age{flex:none;margin-left:auto;padding-right:var(--s-1);font-size:var(--t-sm);color:var(--faint);font-variant-numeric:tabular-nums;white-space:nowrap}
+.chat-ok-age{flex:none;margin-left:auto;padding-right:var(--s-1);font-size:var(--t-sm);color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap}
 .chat-ok-acts{flex:none;display:flex;align-items:center;gap:var(--s-1)}
 .chat-ok-more{padding:0 var(--s-2);border:0;background:var(--well);border-radius:var(--r-chip);height:var(--ctl-sm);color:var(--muted);font:inherit;font-size:var(--t-xs);font-weight:var(--w-strong);white-space:nowrap;cursor:pointer;transition:background var(--dur-fast) var(--ease),color var(--dur-fast) var(--ease)}
 .chat-ok-more:hover{background:var(--well-2);color:var(--ink)}

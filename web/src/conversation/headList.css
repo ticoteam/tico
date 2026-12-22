@@ -8,7 +8,7 @@
 .hl-row:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap-in)}
 .hl-line{font-size:var(--t-base);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .hl-face{display:flex;width:22px;justify-content:center}
-.hl-age{font-size:var(--t-xs);color:var(--faint);white-space:nowrap;text-align:right;font-variant-numeric:tabular-nums}
+.hl-age{font-size:var(--t-xs);color:var(--muted);white-space:nowrap;text-align:right;font-variant-numeric:tabular-nums}
 /* the row's mark, as in the head: amber waits on you, a hollow ring is in progress, a small grey dot is stale */
 .hl-mark{display:block;justify-self:center;width:8px;height:8px;border-radius:50%;background:var(--st-ask)}
 .hl-mark.is-work{background:none;box-shadow:inset 0 0 0 1.5px var(--muted)}
@@ -21,4 +21,4 @@
 @media (hover:hover){
   .hl-drop .sw:hover :is(.hl-face,.hl-age){visibility:hidden}
 }
-.hl-foot{display:flex;align-items:center;min-height:var(--s-8);padding:0 var(--s-2h);font-size:var(--t-sm);color:var(--faint)}
+.hl-foot{display:flex;align-items:center;min-height:var(--s-8);padding:0 var(--s-2h);font-size:var(--t-sm);color:var(--muted)}
