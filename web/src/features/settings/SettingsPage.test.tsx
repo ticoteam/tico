@@ -247,6 +247,20 @@ describe('Settings', () => {
     expect(screen.queryByRole('alert')).toBeNull();
   });
 
+  it('General keeps a place for Agents while its access is read', async () => {
+    let answer!: (r: Reply) => void;
+    serve((url) => (url.startsWith('/api/v2/access') ? new Promise<Reply>((r) => (answer = r)) : ok({ pages: {} })));
+    show(<SettingsPage section="general" />, '/settings/general');
+    await screen.findByRole('region', { name: 'Company' });
+    // Page owners is read by now: the place kept is the one for Agents
+    await act(async () => {});
+    await waitFor(() => expect(queryClient.isFetching({ predicate: (q) => q.queryKey[0] !== accessQuery.queryKey[0] })).toBe(0));
+    expect(document.querySelectorAll('.stage.is-skeleton')).toHaveLength(1);
+    answer(ok(ACCESS));
+    expect(await screen.findByRole('switch', { name: 'Reports to Tico support' })).toBeTruthy();
+    await waitFor(() => expect(document.querySelector('.stage.is-skeleton')).toBeNull());
+  });
+
   it('a switch shows at once and is taken back when the server refuses @s1072', async () => {
     let refuse!: () => void;
     serve((url, method) => {

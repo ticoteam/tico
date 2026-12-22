@@ -283,11 +283,21 @@ describe('Loading a teammate', () => {
 
   it('reads what the page it opens on draws first, before it draws', async () => {
     queryClient.removeQueries({ queryKey: agentsQuery.queryKey });
-    // an agent's page: its open tasks, and its sidebar's order with them
+    // an agent's page: its open tasks, and with them its sidebar's order and what is above the tasks
     const first = await read('ana');
-    await waitFor(() => expect(first).toHaveLength(2));
-    expect(first).toEqual(expect.arrayContaining([expect.stringContaining('/api/v2/tasks?owner=bot%3A0190-ana&status=open'), '/api/v2/bots/ana/task-tabs']));
-    expect(await read('ana', 'settings')).toEqual(['/api/employees']);
+    await waitFor(() => expect(first).toHaveLength(4));
+    expect(first).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining('/api/v2/tasks?owner=bot%3A0190-ana&status=open'),
+        '/api/v2/bots/ana/task-tabs',
+        expect.stringContaining('/api/v2/updates?bot=ana'),
+        '/api/v2/bots/ana/dream',
+      ]),
+    );
+    // its Settings: who may change it, and the parts that sit above others
+    const settings = await read('ana', 'settings');
+    expect(settings).toHaveLength(3);
+    expect(settings).toContain('/api/employees');
     expect(await read('p1', 'slack')).toEqual([expect.stringContaining('/humans/p1/slack')]);
     // a team's address reads nothing more: it goes home, the team shown in the menu
     serve();
