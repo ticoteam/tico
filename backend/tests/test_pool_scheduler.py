@@ -712,3 +712,31 @@ def test_a_full_owned_machine_counts_only_ready_jobs_in_pool_pressure(cloud):
         assert pressure.queued_at_capacity(c, at, cloud.execution) == {pid}
         c.execute("UPDATE bots SET state='paused' WHERE id='ops'")
         assert pressure.queued_at_capacity(c, at, cloud.execution) == set()
+
+
+def test_disk_floor_rescues_queued_work_on_a_warm_peer_only(cloud):
+    api = cloud.api
+    pid = pool(api)
+    src = add(api, pid, 70, base_computer(cloud, CM.SHARED, 70))
+    dst = add(api, pid, 70)
+    host(api, pid, src, "ops")
+    report(api, src, 10, "ops")
+    work(cloud)
+    balance(cloud)
+    assert where(api) == src["runner_id"]  # A warning alone must not move a live queue.
+    report(api, src, 4, "ops")
+    report(api, dst, 10)
+    balance(cloud)
+    assert where(api) == src["runner_id"]
+    report(api, dst, 70)
+    with cloud.store.transaction() as c:
+        c.execute("INSERT INTO assignment_pins(bot) VALUES('ops')")
+    balance(cloud)
+    assert where(api) == src["runner_id"]
+    with cloud.store.transaction() as c:
+        c.execute("DELETE FROM assignment_pins WHERE bot='ops'")
+    balance(cloud)
+    assert where(api) == dst["runner_id"]
+    ready(api, dst, ["ops"])
+    assert claim(api, dst, "ops") is not None
+    assert claim(api, src, "ops") is None

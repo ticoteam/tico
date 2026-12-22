@@ -183,9 +183,9 @@ def hosted(c, m):
 
 def movable(c, m, reason, at):
     from .lifecycle import claim_message_sql
-    from .execution_claims import queued_jobs_sql
+    from .execution_claims import queued_jobs_sql, source_idle
 
-    offline = reason == "offline"
+    evacuate = reason in ("offline", "disk_hold")
     queued = f"""EXISTS (SELECT 1 FROM jobs j JOIN messages m ON m.id=j.message_id
         WHERE j.bot_id=a.bot AND j.state='queued' AND j.held=0 AND {claim_message_sql()})"""
     rows = c.execute(
@@ -194,7 +194,7 @@ def movable(c, m, reason, at):
         AND NOT EXISTS (SELECT 1 FROM cloud_machines p WHERE p.bot=a.bot AND p.mode='cloud' AND
             (p.placement='own' OR coalesce(p.base,'_shared')<>?))
         AND NOT EXISTS (SELECT 1 FROM jobs q WHERE q.bot_id=a.bot AND q.state='queued' AND q.attempt_id IS NOT NULL)
-        AND {'' if offline else 'NOT'} {queued}
+        AND {'' if evacuate else 'NOT'} {queued}
         AND NOT EXISTS (SELECT 1 FROM bot_control d WHERE d.bot=a.bot AND d.draining=1)
         ORDER BY a.bot""",
         (m["id"], m["pool_id"], m["key"]),
@@ -203,10 +203,14 @@ def movable(c, m, reason, at):
         r
         for r in rows
         if bot_readiness(m["doc"], r["bot"]).get("published") is True
+        and (reason != "disk_hold" or source_idle(c, m["id"], r["bot"]))
         and (reason not in ("reclaim", "gentle") or not bases.settled(c, r["bot"], at))
         and (
-            not offline
-            or any(j["free"] and j["in_scope"] and j["lane_head"] for j in c.execute(queued_jobs_sql(), (r["bot"],)))
+            not evacuate
+            or any(
+                j["free"] and j["in_scope"] and j["lane_head"] and j["quarantine_free"]
+                for j in c.execute(queued_jobs_sql(), (r["bot"],))
+            )
         )
     ]
 
@@ -342,7 +346,15 @@ def balance(c, execution, at, looks, cloud, drain_only=False):
                 if not bases.move_due(c, key, m["disk"], at):
                     continue
                 roomy = [t for t in others if CM.roomy(t["disk"]) or not t["id"]]
-                if roomy and transfer(c, execution, m, roomy, "low_disk", at):
+                # Below the claim floor the queue cannot drain. Prefer a published, idle bot
+                # with work over moving an empty one. Keep worktree affinity and never wake a
+                # paid machine just to rescue a queue.
+                rescued = False
+                if m["online"] and CM.out_of_disk(m["disk"]):
+                    warm = [t for t in roomy if t["online"] and has_capacity(c, t)]
+                    if warm:
+                        rescued = transfer(c, execution, m, warm, "disk_hold", at)
+                if rescued or (roomy and transfer(c, execution, m, roomy, "low_disk", at)):
                     changed = True
                     if execution:
                         CM.put_meta(c, bases.MOVED_KEY + key, str(at))
