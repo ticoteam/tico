@@ -580,24 +580,18 @@ def annotate(c, auth, who, messages):
             (aid for aid, t in turns.items() if "bot:" + t["bot_id"] == actor and t["from"] <= at <= t["to"]), None
         )
 
-    # Every row a run touched is gathered before any is checked, so what the checks read (the tasks, the rooms, the
-    # messages and what they come from) is read together: an agent that messages many people while it works, or whose
-    # runs overlap, had each of its messages looked up on its own on every read of the task.
+    # The links and messages of a run are gathered before any is checked, so what the checks read (the links' tasks,
+    # the rooms, the messages and what they come from) is read together: an agent that messages many people while it
+    # works, or whose runs overlap, had each of its messages looked up on its own on every read of the task.
     did = {aid: [] for aid in turns}
 
     def touched(select, actor, at, sent_by):
-        rows = ((owner_of(row[sent_by], row["created_at"]), row) for row in within(c, select, actor, at))
-        return [(aid, row) for aid, row in rows if aid]
+        for row in within(c, select, actor, at):
+            aid = owner_of(row[sent_by], row["created_at"])
+            if aid:
+                yield aid, row
 
-    filed = touched(f"SELECT * FROM {H.TASKS} tasks WHERE", "requester_id", "created_at", "requester_id")
-    links = touched(
-        "SELECT l.*,t.owner_id,t.requester_id,t.id AS tid FROM task_links l JOIN tasks t ON t.id=l.task_id WHERE",
-        "l.added_by",
-        "l.created_at",
-        "added_by",
-    )
-    H.prime_tasks(c, {row["id"] for _, row in filed} | {row["tid"] for _, row in links})
-    for aid, row in filed:
+    for aid, row in touched(f"SELECT * FROM {H.TASKS} tasks WHERE", "requester_id", "created_at", "requester_id"):
         if readable(lambda row=row: auth.task_row(c, who, dict(row))):
             did[aid].append(
                 {
@@ -608,8 +602,17 @@ def annotate(c, auth, who, messages):
                     "at": row["created_at"],
                 }
             )
+    links = list(
+        touched(
+            "SELECT l.*,t.owner_id,t.requester_id,t.id AS tid FROM task_links l JOIN tasks t ON t.id=l.task_id WHERE",
+            "l.added_by",
+            "l.created_at",
+            "added_by",
+        )
+    )
+    H.prime_tasks(c, {row["tid"] for _, row in links}, with_tags=False)
     for aid, row in links:
-        if readable(lambda row=row: auth.task(c, who, row["tid"])):
+        if readable(lambda row=row: auth.task(c, who, row["tid"], tags=False)):
             did[aid].append({"kind": "link", "url": row["url"], "title": row["title"] or "", "at": row["created_at"]})
     rooms_of = {aid: replies[aid]["conversation_id"] for aid in turns}
     sent = [
