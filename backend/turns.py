@@ -26,9 +26,11 @@ SAID_CHARS, THINKING_CHARS, STEP_LIMIT = 280, 2000, 300
 # A tool event that opens a call; the next event for the same call closes it.
 TOOL_START = {"started", "start", "running", "pending", "in_progress", "tool_execution_start"}
 TOOL_QUIET = {"", "completed", "done", "success", "succeeded", "tool_execution_end"}
-# Text deltas are the reply being typed and tokens/status are bookkeeping: none is a step.
+# Text deltas are the reply being typed and tokens/status are bookkeeping: none is a step. SQLite takes the partial index
+# attempt_events_steps only for a query that repeats its WHERE term for term, so the two change together.
 STEP_EVENTS = (
-    "(kind IN ('tool','message','error') OR (kind='delta' AND json_extract(payload,'$.delta_kind')='thought'))"
+    "(kind='tool' OR kind='message' OR kind='error' OR (kind='delta' AND "
+    "CASE WHEN json_valid(payload) THEN json_extract(payload,'$.delta_kind') END='thought'))"
 )
 
 
