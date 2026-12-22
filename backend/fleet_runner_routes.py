@@ -352,7 +352,6 @@ def placement(
     api_routing.include(app, after_go_live_router)
     bot_settings_routes.wire(
         app,
-        admin_only=admin_only,
         closed_computer=closed_computer,
         delegated_identity=delegated_identity,
         execution=execution,
