@@ -78,7 +78,6 @@ export function ChatDecision({ t, onAsking }: { t: TaskData; onAsking: (asking: 
   const { ask, session } = useTaskWords();
   const { tabs, settled } = useTabs(t, (ask && requirementOf(t, ask)) || undefined);
   const navigate = useNavigate();
-  const reviewing = useReviewing();
   if (!settled) return null;
   // The ask the address names, else the first that is not an email's: one about a page or a file is answered only in
   // its preview, never here unseen.
@@ -93,7 +92,7 @@ export function ChatDecision({ t, onAsking }: { t: TaskData; onAsking: (asking: 
       {review.length > 0 && (
         <div className="tv-waits">
           {review.map((x) => (
-            <ReviewCard key={x.slug} name={reviewName(x)} slug={x.slug} reviewing={x.slug === reviewing.slug} onOpen={() => open(x.slug)} />
+            <ReviewCard key={x.slug} name={reviewName(x)} slug={x.slug} reviewing={false} onOpen={() => open(x.slug)} />
           ))}
         </div>
       )}

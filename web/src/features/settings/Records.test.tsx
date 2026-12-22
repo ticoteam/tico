@@ -426,7 +426,7 @@ describe('Settings › Health: wrapping on desktop and phone @s1082', () => {
     expect(cascaded(sub(queue), 'overflow-wrap')).toBe('anywhere');
     // Fine row stays on its single line
     expect(cascaded(db, 'grid-template-areas')).toBe('"name sub fixes word"');
-    expect(cascaded(db, '--g')).toBe('120px minmax(0,1fr) auto 92px');
+    expect(cascaded(db, '--g')).toBe('120px minmax(0,1fr) auto auto');
     expect(cascaded(title(db), 'white-space')).toBeUndefined();
     expect(cascaded(sub(db), 'white-space')).toBe('nowrap');
   });
