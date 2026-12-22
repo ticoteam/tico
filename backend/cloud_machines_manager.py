@@ -80,6 +80,7 @@ class Manager:
         self.burst_waiting = None
         self.burst_hint = None
         self.inventory: dict[str, Any] = {}
+        self.placement_sample: dict[str, Any] | None = None
         self.pressure_minute: int | None = None  # the last minute the pool pressure ledger took a reading
         self.looked: dict[str, float] = {}  # when each of the shared Bases' slower looks was last taken (`base_looks`)
 
@@ -228,7 +229,19 @@ class Manager:
                 )
             }
             if ids:
-                saturated.update(pressure.queued_at_capacity(c, at, self.execution))
+                sample: dict[str, str] = {}
+                saturated.update(pressure.queued_at_capacity(c, at, self.execution, sample=sample))
+                if sample or self.placement_sample:
+                    # Keep the probe off the claim and write paths. A bad preview must never skip pressure accounting.
+                    try:
+                        from . import compute_shadow
+
+                        self.placement_sample = cast(Any, compute_shadow).observe(
+                            c, self.execution, sample, self.placement_sample, minute
+                        )
+                    except Exception as exc:  # noqa: BLE001 - isolate diagnostics without logging customer data
+                        self.placement_sample = None
+                        CM.log.warning("Pool placement preview unavailable (%s)", type(exc).__name__)
             pending = {}
             for pid in ids or ["default"]:
                 now = pressure.reading(c, pid in saturated or (not ids and bool(waits)), pid)

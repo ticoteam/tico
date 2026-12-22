@@ -109,3 +109,46 @@ def test_pin_prevents_overflow_when_only_the_other_machine_has_room(cloud, monke
         assert result["jobs"][0]["skipped"] == {local: "ineligible", paid["runner_id"]: "no_room"}
         assert result["jobs"][0]["destination"] is None
         assert not cloud.hq.actions()
+
+
+def test_live_preview_observes_a_full_home_without_taking_the_job(cloud, monkeypatch, caplog):
+    import logging
+
+    pid, local, paid = wave(cloud, monkeypatch)
+    home = paid["runner_id"]
+    with cloud.store.transaction() as c:
+        c.execute("UPDATE runners SET turns_at_once=0 WHERE id=?", (home,))
+    at = cloud.at[0] + CM.BURST_WAIT + 61
+    cloud.manager.pressure(at)
+    sample = cloud.manager.placement_sample
+    assert sample and sample["pool_id"] == pid
+    assert [j["destination"] for j in sample["jobs"]] == [local]
+    with cloud.store.transaction() as c:
+        c.execute("UPDATE runners SET turns_at_once=2 WHERE id=?", (home,))
+    attempt = claim(cloud.api, paid, "ops")
+    post(cloud.api, f"attempts/{attempt['id']}/started", {"thread_id": "home"}, token=paid["token"])
+    with caplog.at_level(logging.INFO):
+        cloud.manager.pressure(at + 60)
+    assert "predicted=would_prepare observed=home" in caplog.text
+    assert home not in caplog.text and sample["jobs"][0]["job"] not in caplog.text
+    assert cloud.manager.placement_sample is None
+    assert not cloud.hq.actions()
+
+
+def test_preview_failure_leaves_the_pressure_reading_intact(cloud, monkeypatch, caplog):
+    from backend import cloud_machines_pressure as pressure
+
+    pid, _, paid = wave(cloud, monkeypatch)
+    with cloud.store.transaction() as c:
+        c.execute("UPDATE runners SET turns_at_once=0 WHERE id=?", (paid["runner_id"],))
+
+    def unavailable(*args):
+        raise ValueError("private job details")
+
+    monkeypatch.setattr(compute_shadow, "shadow", unavailable)
+    at = cloud.at[0] + CM.BURST_WAIT + 61
+    cloud.manager.pressure(at)
+    assert "preview unavailable" in caplog.text and "private job details" not in caplog.text
+    with cloud.store.read() as c:
+        assert pressure.ledger(c, at, pid)[-1]["sat"] == 1
+    assert cloud.manager.placement_sample is None

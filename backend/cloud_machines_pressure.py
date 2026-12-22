@@ -88,7 +88,7 @@ def begin(c: Any, at: float, pid: str = "default") -> None:
     _CM().put_meta(c, scoped(SINCE_KEY, pid), json.dumps(hour))
 
 
-def queued_at_capacity(c, at, execution):
+def queued_at_capacity(c, at, execution, *, sample=None):
     """A BYO-only Pool can have waiting work even when no overflow computer polls for it."""
     from . import org_turns, start_places
     from .models import Claim
@@ -121,7 +121,7 @@ def queued_at_capacity(c, at, execution):
         if pid in saturated or execution.claim_runner_status(c, rid)[0]:
             continue
         runner = c.execute("SELECT * FROM runners_with_state WHERE id=? AND revoked_at IS NULL", (rid,)).fetchone()
-        if runner and execution._candidate(
+        job = runner and execution._candidate(
             c,
             Claim(),
             runner,
@@ -132,8 +132,11 @@ def queued_at_capacity(c, at, execution):
             rid,
             eligible=bots,
             accept=lambda job: job if job["created_at"] <= cutoff else None,
-        ):
+        )
+        if job:
             saturated.add(pid)
+            if sample is not None:
+                sample[pid] = job["id"]
     return saturated
 
 

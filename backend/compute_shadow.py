@@ -21,7 +21,7 @@ from .execution import Execution, capability_set
 from .store import H
 
 
-def shadow(c, executor, pool_ref, order=None):
+def shadow(c, executor, pool_ref, order=None, *, only=None):
     sampled_at = H.now()
     pool = hubdb_pools.find(c, pool_ref)
     entries, fleet = compute_order.project(c, pool, order)
@@ -60,12 +60,15 @@ def shadow(c, executor, pool_ref, order=None):
             is not None
         )
 
+    # An exact ID lets the manager replay the single ready job found by its
+    # existing pressure scan without walking the backlog a second time.
+    select = "AND j.id=?" if only else ""
     jobs = c.execute(
-        """SELECT j.id,j.bot_id,j.created_at,a.runner_id,a.generation,
+        f"""SELECT j.id,j.bot_id,j.created_at,a.runner_id,a.generation,
         (SELECT max(started_at) FROM attempts WHERE job_id=j.id) AS last_start FROM jobs j
         JOIN bot_pools p ON p.bot=j.bot_id LEFT JOIN assignments a ON a.bot=j.bot_id
-        WHERE p.pool_id=? AND j.state='queued' AND j.held=0 ORDER BY j.created_at,j.id LIMIT ?""",
-        (pool["id"], pool_preview.WINDOW + 1),
+        WHERE p.pool_id=? AND j.state='queued' AND j.held=0 {select} ORDER BY j.created_at,j.id LIMIT ?""",
+        (pool["id"], *([only] if only else []), pool_preview.WINDOW + 1),
     ).fetchall()
     rows = []
     placed = set()
@@ -127,6 +130,31 @@ def compare(c, pool_ref, report):
         row["observed_runner"] = actual["runner_id"] if actual else None
         row["started_at"] = actual["started_at"] if actual else None
     return report
+
+
+def observe(c, executor, sample, previous, minute):
+    """Compare one saturated-home prediction with the next minute of actual starts.
+    Never log job, bot, pool or runner identities. Retain only the last probe in memory.
+    """
+    from . import cloud_machines as CM
+
+    if previous:
+        row = compare(c, previous["pool_id"], previous)["jobs"][0]
+        actual = row["observed_runner"]
+        outcome = "no_start" if not actual else "home" if actual == row["home"] else "peer"
+        CM.log.info(
+            "Pool placement preview predicted=%s observed=%s matched_peer=%s",
+            row["reason"],
+            outcome,
+            bool(actual and outcome == "peer" and actual == row["destination"]),
+        )
+    if not sample or not compute_pool.autoscale(c):
+        return None
+    candidates = sorted(sample)
+    pid = candidates[minute % len(candidates)]
+    if not hubdb_pools.find(c, pid)["burst_enabled"]:
+        return None
+    return shadow(c, executor, pid, only=sample[pid])
 
 
 def main():
