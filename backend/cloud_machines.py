@@ -1283,8 +1283,22 @@ def home(c, bot, current=None):
 def states(c, bots):
     """{bot: "waking" or "failed"} of these bots whose cloud machine (their own, or the shared one: `home`) has its
     computer and is not up (`start_state`). Their tasks say Starting, or Paused with Settings > Computers
-    (task_reads.machine). One statement for every bot."""
-    found = c.execute(
+    (task_reads.machine). One statement for every bot, each read once a snapshot."""
+    from . import read_cache
+
+    wanted = sorted(set(bots))
+    values = read_cache.cache(c)
+    kept = {} if values is None else values
+    unread = [bot for bot in wanted if ("cloud_machine_state", bot) not in kept]
+    if unread:
+        said_of = {r["bot"]: start_state(r) for r in _start_rows(c, unread)}
+        kept.update({("cloud_machine_state", bot): said_of.get(bot) for bot in unread})
+    return {bot: said for bot in wanted if (said := kept[("cloud_machine_state", bot)])}
+
+
+def _start_rows(c, bots):
+    """What `start_state` reads of each of these bots' cloud machines."""
+    return c.execute(
         "SELECT b.value AS bot, m.state, m.problem, m.problem_at, m.updated_at, m.start_asked_at, m.woke_at, "
         "rs.last_seen_at AS seen, (SELECT max(e.created_at) FROM events e WHERE e.action = "
         "'cloud_machine.restart_failed' AND e.target = m.bot) AS restart_failed FROM json_each(?) b "
@@ -1293,9 +1307,8 @@ def states(c, bots):
         "CASE WHEN own.placement = 'shared' THEN COALESCE(own.base, ?) ELSE own.bot END "
         "LEFT JOIN runner_states rs ON rs.runner_id = m.runner_id WHERE m.runner_id IS NOT NULL "
         "AND NOT EXISTS (SELECT 1 FROM cloud_machine_deletions d WHERE d.machine_id = m.machine_id)",
-        (json.dumps(sorted(set(bots))), SHARED),
+        (json.dumps(bots), SHARED),
     ).fetchall()
-    return {r["bot"]: said for r in found if (said := start_state(r))}
 
 
 def start_state(r):

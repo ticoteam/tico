@@ -359,21 +359,31 @@ def _could_read(c, visible_sql, tid, ref):
 
 
 # ----------------------------------------------------------------------------- the engine's part of a list row
+_CAME_FROM = (
+    "SELECT t.id, prior.id, prior.name FROM json_each(?) ids "
+    "JOIN tasks t ON t.id=ids.value JOIN stages here ON here.id=t.stage_id AND here.side=1 "
+    "JOIN visits previous ON previous.rowid=("
+    "SELECT v.rowid FROM visits v JOIN stages s ON s.id=v.stage_id "
+    "WHERE v.task_id=t.id AND s.pipeline_id=t.pipeline_id AND s.kind='work' AND s.side=0 "
+    "ORDER BY v.entered_at DESC, v.rowid DESC LIMIT 1) "
+    "JOIN stages prior ON prior.id=previous.stage_id"
+)
+
+
 def came_from(c: "sqlite3.Connection", ids: list[str]) -> dict[str, dict[str, str]]:
-    """Each side-stage task's latest main work visit in its current pipeline, if it has one."""
-    return {
-        task: {"id": stage, "name": name}
-        for task, stage, name in c.execute(
-            "SELECT t.id, prior.id, prior.name FROM json_each(?) ids "
-            "JOIN tasks t ON t.id=ids.value JOIN stages here ON here.id=t.stage_id AND here.side=1 "
-            "JOIN visits previous ON previous.rowid=("
-            "SELECT v.rowid FROM visits v JOIN stages s ON s.id=v.stage_id "
-            "WHERE v.task_id=t.id AND s.pipeline_id=t.pipeline_id AND s.kind='work' AND s.side=0 "
-            "ORDER BY v.entered_at DESC, v.rowid DESC LIMIT 1) "
-            "JOIN stages prior ON prior.id=previous.stage_id",
-            (json.dumps(ids),),
-        )
-    }
+    """Each side-stage task's latest main work visit in its current pipeline, if it has one. Read once a snapshot for
+    each task; the caller gets dicts of its own."""
+    from . import read_cache
+
+    values = read_cache.cache(c)
+    kept: dict[Any, Any] = {} if values is None else values
+    unread = [tid for tid in dict.fromkeys(ids) if ("task_came_from", tid) not in kept]
+    if unread:
+        found = {
+            task: {"id": stage, "name": name} for task, stage, name in c.execute(_CAME_FROM, (json.dumps(unread),))
+        }
+        kept.update({("task_came_from", tid): found.get(tid) for tid in unread})
+    return {tid: dict(hit) for tid in ids if (hit := kept[("task_came_from", tid)])}
 
 
 def brief(c, rows, visible_sql="1", viewer=None):
@@ -390,16 +400,27 @@ def brief(c, rows, visible_sql="1", viewer=None):
     named by neither its title nor its id in a turn's line, as in the task's own read (waiting_on.unnamed). A snoozed
     turn's line is the snooze's why, which may be any length: a row clips it to SNOOZE_LINE_BYTES, and the task's own read
     keeps it whole."""
-    from . import cloud_machines
+    from . import cloud_machines, task_engine
     from . import waiting_on as W
     from .store import H
 
     ids = [row["id"] for row in rows]
     if not ids:
         return rows
-    origins = came_from(c, ids)
     waits = H.task_waits(c, ids)
     cache = read_cache.cache(c)
+    # Only a task in a side stage came from anywhere, and the snapshot holds the rows' stages by now. A row read without
+    # its stage is asked about, and so is every staged row outside a snapshot, where each stage would be a read.
+    origins = came_from(
+        c,
+        [
+            row["id"]
+            for row in rows
+            if "stage_id" not in row
+            or row["stage_id"]
+            and (cache is None or (task_engine.stage(c, row["stage_id"]) or {}).get("side"))
+        ],
+    )
     visits_sql, snoozes_sql = W._TASK_READS[1][0], W._TASK_READS[2][0]
     pushed, entered, stuck, visits, snoozed = set(), {}, set(), {}, set()
     missing_visits: list[str] = []
@@ -590,22 +611,26 @@ def run_task(c: "sqlite3.Connection", run: Any) -> str | None:
 def live_runs(c: "sqlite3.Connection", bots: dict[str, str]) -> dict[str, str]:
     """{task id: "leased" or "running"} of the tasks, of {task id: bot actor}, whose bot has a run on them now
     (`run_task`): its attempt is leased (its computer is starting it) or running, and its computer still renews the
-    lease. A bot's turn that is not running is waiting to try again."""
+    lease. A bot's turn that is not running is waiting to try again. Each bot's runs are read once a snapshot."""
+    from . import read_cache
     from .store import H
 
-    if not bots:
-        return {}
     wanted = {tid: str(H.actor_id(bot)) for tid, bot in bots.items()}
-    out: dict[str, str] = {}
-    for run in c.execute(
-        _RUN_ROWS + "WHERE a.bot_id IN (SELECT value FROM json_each(?)) AND a.state IN ('leased', 'running') "
-        "AND a.lease_until > ?",
-        (json.dumps(sorted(set(wanted.values()))), H.now()),
-    ).fetchall():
-        tid = run_task(c, run)
-        if tid in wanted and wanted[tid] == run["bot_id"] and out.get(tid) != "running":
-            out[tid] = str(run["state"])  # "running" wins over "leased"
-    return out
+    values = read_cache.cache(c)
+    kept: dict[Any, Any] = {} if values is None else values
+    unread = sorted({slug for slug in wanted.values() if ("bot_live_runs", slug) not in kept})
+    if unread:
+        found: dict[str, dict[str, str]] = {slug: {} for slug in unread}
+        for run in c.execute(
+            _RUN_ROWS + "WHERE a.bot_id IN (SELECT value FROM json_each(?)) AND a.state IN ('leased', 'running') "
+            "AND a.lease_until > ?",
+            (json.dumps(unread), H.now()),
+        ).fetchall():
+            tid, states = run_task(c, run), found[run["bot_id"]]
+            if tid and states.get(tid) != "running":
+                states[tid] = str(run["state"])  # "running" wins over "leased"
+        kept.update({("bot_live_runs", slug): states for slug, states in found.items()})
+    return {tid: state for tid, slug in wanted.items() if (state := kept[("bot_live_runs", slug)].get(tid))}
 
 
 # The one status line of a card (its board card, its head and over its chat's message box), `status_line` on every

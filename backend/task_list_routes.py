@@ -1320,6 +1320,31 @@ def readers(auth):
             for tag_id, shown in zip(distinct, checked, strict=True)
         }
 
+    def links_of(c, ids):
+        """{task id: its links as a list row shows them}, oldest first. Read once a snapshot for each task, the same for
+        every reader; each caller gets dicts of its own, which it then cuts to what its reader may open."""
+        from . import read_cache
+
+        values = read_cache.cache(c)
+        kept = {} if values is None else values
+        unread = [tid for tid in ids if ("task_links", tid) not in kept]
+        if unread:
+            found = {tid: [] for tid in unread}
+            for link in c.execute(
+                f"SELECT id,task_id,kind,url,title,state,added_by,created_at,pr_sha,pr_merged_at,repo,number,branch,"
+                f"computer_id,path,checks,mergeable,review_state,pending_comments,updated_at "
+                f"FROM task_links WHERE task_id IN ({','.join('?' * len(unread))}) ORDER BY created_at",
+                unread,
+            ):
+                # Not a link's record, its empty columns or its own write time (a computer's heartbeat rewrites that
+                # every minute): the task's read and its /links have them, and every open tab gets each list change.
+                skipped = ("detail", "pr_sha", "updated_at")
+                found[link["task_id"]].append(
+                    {k: v for k, v in dict(link).items() if v is not None and k not in skipped}
+                )
+            kept.update({("task_links", tid): shown for tid, shown in found.items()})
+        return {tid: [dict(link) for link in kept[("task_links", tid)]] for tid in ids}
+
     def task_views(rows, c, who, visible_sql="1", brief=False, include_links=True):
         """One task-list page (docs/dev/pipelines-v3-cutover.md, "The task as JSON"): each row's plain fields
         and the engine's brief ones (turn, snoozed), with a fixed number of reads for the whole page. `rows`
@@ -1394,22 +1419,7 @@ def readers(auth):
             summaries = H.children_summaries(c, ids, visible_sql)
 
         with_links = include_links or not brief
-        links = {tid: [] for tid in ids}
-        for link in (
-            c.execute(
-                f"SELECT id,task_id,kind,url,title,state,added_by,created_at,pr_sha,pr_merged_at,repo,number,branch,"
-                f"computer_id,path,checks,mergeable,review_state,pending_comments,updated_at "
-                f"FROM task_links WHERE task_id IN ({marks}) ORDER BY created_at",
-                ids,
-            )
-            if with_links
-            else ()
-        ):
-            # Not a link's record, its empty columns or its own write time (a computer's heartbeat rewrites that every
-            # minute): the task's read and its /links have them, and every open tab gets each list change.
-            links[link["task_id"]].append(
-                {k: v for k, v in dict(link).items() if v is not None and k not in ("detail", "pr_sha", "updated_at")}
-            )
+        links = links_of(c, ids) if with_links else {}
 
         from . import channel_hooks
 

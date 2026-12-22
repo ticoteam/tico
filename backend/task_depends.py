@@ -219,15 +219,20 @@ _BLOCKING = (
 
 def blocking(conn: "sqlite3.Connection", task_ids: Iterable[str]) -> dict[str, list[tuple[str, object, str]]]:
     """{task id: [(dependent id, its number, since)]}: the open tasks each of these blocks ("Blocks #307, #308"), oldest
-    dependency first, in one statement however many."""
+    dependency first, in one statement however many. Read once a snapshot for each task, whoever asks: a caller leaves
+    out the dependents its reader may not open."""
     import json
 
     ids = sorted({str(t) for t in task_ids if t})
-    out: dict[str, list[tuple[str, object, str]]] = {task_id: [] for task_id in ids}
-    if ids:
-        for found in conn.execute(_BLOCKING, (json.dumps(ids),)):
+    values = read_cache.cache(conn)
+    kept: dict[Any, Any] = {} if values is None else values
+    unread = [task_id for task_id in ids if ("blocking", task_id) not in kept]
+    if unread:
+        out: dict[str, list[tuple[str, object, str]]] = {task_id: [] for task_id in unread}
+        for found in conn.execute(_BLOCKING, (json.dumps(unread),)):
             out[str(found[0])].append((str(found[1]), found[2], str(found[3])))
-    return out
+        kept.update({("blocking", task_id): found for task_id, found in out.items()})
+    return {task_id: list(kept[("blocking", task_id)]) for task_id in ids}
 
 
 def dependents(conn: "sqlite3.Connection", task_id: str) -> list[str]:
