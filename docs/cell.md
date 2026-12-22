@@ -217,8 +217,10 @@ A company's `state` is one of `running`, `starting`, `unhealthy`, `stopped`, `sl
   (`20000 + i`), its default network (the `i`-th /24 of `10.208.0.0/12`) and its edge network (the `i`-th /28 of
   `10.224.0.0/16`). The slot is saved in `company.json`, so it survives restarts. It is freed only by `remove`
   without `--keep-data`.
-- **Updates.** `update` pulls the new image first: if the pull fails, nothing changes. It then stops the server and
-  waits until Docker says it is stopped, copies its database to `snapshots/` (the last two are kept; the oldest goes
+- **Updates.** `update` pulls the new image first: if the pull fails, nothing changes. It then copies the database to
+  `snapshots/` while the server runs, at 32 MB a second (half of the shared disk's 125; about 30 seconds a GB), with the
+  WAL of what was written meanwhile last, and stops the server. A stopped server, or one whose running copy failed, is
+  copied after Docker says it is stopped (the last two copies are kept; the oldest goes
   once the copy is made, or before it when there is no room for both; short of room for it plus 1 GB, `update` runs `prune` before it stops the server, and a copy that
   still does not fit fails as `disk_full`), and only then
   points `.env` at the new release, with the update marked pending in `company.json`. If the stop or the copy fails,

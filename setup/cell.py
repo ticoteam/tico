@@ -352,16 +352,22 @@ SNAPSHOT_SPARE = 1 << 30  # free bytes a snapshot must leave beyond its own copy
 SNAPSHOT_PART_PREFIX = ".snapshot-"
 SNAPSHOT_TIMEOUT_FLOOR = 300
 SNAPSHOT_SECONDS_PER_GB = 60
+SNAPSHOT_RATE = 32 << 20  # bytes a second an online copy reads, and writes: about half of a cell's 125 MB/s disk
 ROLLBACK_SPARE = 256 << 20  # free bytes a rollback keeps beyond its staged copy, or it copies in place
-# Runs inside the live server container (`docker compose exec -T server python -c ...`): takes a single-snapshot
-# online SQLite backup (`pages=-1`) without blocking concurrent writers or Litestream replication in WAL mode, and
-# advises the kernel not to retain the written pages so the backup does not evict the live database from page cache.
+# Runs inside the live server container (`docker compose exec -T server python -c ...`): an online SQLite backup of one
+# moment of the database, without blocking concurrent writers or Litestream replication in WAL mode. Every company on
+# the cell shares one disk, whose scheduler (`none`) knows no I/O class, so the copy keeps to SNAPSHOT_RATE: each step is
+# written out and dropped from the page cache, then waits its turn. The read transaction held throughout keeps SQLite
+# from starting again at another connection's commit, and keeps every commit made meanwhile in the WAL. That is copied
+# last and brings the copy up to its end (SQLite applies it on opening the pair, as with the stopped server's copy), so a
+# rollback loses no more writes for the copy taking longer.
 # It shares the server's memory limit (no swap) and opens the live database read-only. When it fails (an OOM kill is
 # exit 137), `update` takes the stopped server's copy instead.
 ONLINE_SNAPSHOT_SCRIPT = """
-import glob, os, sqlite3, sys, threading, time, urllib.parse
+import glob, os, shutil, sqlite3, sys, threading, time, urllib.parse
 DB = "/data/hub.sqlite"
-part, seconds = sys.argv[1], float(sys.argv[2])
+part, seconds, rate = sys.argv[1], float(sys.argv[2]), float(sys.argv[3])
+STEP = 4 << 20
 deadline = time.monotonic() + seconds
 def cleanup():
     for path in glob.glob(part + "*"):
@@ -370,24 +376,36 @@ def cleanup():
         except FileNotFoundError:
             pass
 err = []
+def write_out(path):
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        getattr(os, "fdatasync", os.fsync)(fd)
+        if hasattr(os, "posix_fadvise"):
+            os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED)
+    finally:
+        os.close(fd)
 def run():
     source = target = None
+    step_began = time.monotonic()
+    def pace(*_):
+        nonlocal step_began
+        write_out(part)
+        time.sleep(max(0.0, step_began + STEP / rate - time.monotonic()))
+        step_began = time.monotonic()
     try:
-        source = sqlite3.connect("file:" + urllib.parse.quote(DB) + "?mode=ro", uri=True, timeout=30)
+        source = sqlite3.connect("file:" + urllib.parse.quote(DB) + "?mode=ro", uri=True, timeout=30, isolation_level=None)
+        source.execute("BEGIN")
+        source.execute("SELECT count(*) FROM sqlite_master").fetchone()
+        page = source.execute("PRAGMA page_size").fetchone()[0]
         target = sqlite3.connect(part)
-        source.backup(target, pages=-1)
+        source.backup(target, pages=max(1, STEP // page), progress=pace)
         target.close()
         target = None
+        if os.path.exists(DB + "-wal") and os.path.getsize(DB + "-wal"):
+            shutil.copyfile(DB + "-wal", part + "-wal")
+            write_out(part + "-wal")
         source.close()
         source = None
-        if hasattr(os, "posix_fadvise") and hasattr(os, "POSIX_FADV_DONTNEED"):
-            fd = os.open(part, os.O_RDONLY)
-            try:
-                os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED)
-            except OSError:
-                pass
-            finally:
-                os.close(fd)
     except (sqlite3.Error, OSError) as exc:
         err.append(str(exc))
     finally:
@@ -3243,6 +3261,34 @@ class Cell:
                     if stat.S_ISREG(os.lstat(entry).st_mode):
                         entry.unlink()
 
+    def _take_stage(self, stage: Path, target: Path) -> None:
+        """Move a file the online snapshot left in data/ to snapshots/, only when it is a plain file."""
+        try:
+            # Open with O_NOFOLLOW and compare (st_dev, st_ino) after moving into root-only snapshots/
+            # so a symlink swap in data/ can never trick rollback into copying a host file.
+            fd = os.open(stage, os.O_RDONLY | os.O_NOFOLLOW)
+        except OSError as e:
+            raise CellError("snapshot_failed", f"reading the online snapshot at {stage}: {e.strerror or e}") from None
+        try:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode):
+                raise CellError("snapshot_failed", "the online snapshot in data/ is not a plain file")
+            self._drop_page_cache(fd)
+            target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            os.replace(stage, target)
+            moved = os.lstat(target)
+            if (moved.st_dev, moved.st_ino) != (st.st_dev, st.st_ino):
+                with contextlib.suppress(OSError):
+                    target.unlink()
+                raise CellError("snapshot_failed", "the online snapshot changed while moving into snapshots/")
+            os.chmod(target, 0o600)
+        except OSError as e:
+            raise CellError(
+                "snapshot_failed", f"moving the online snapshot to {target.parent}: {e.strerror or e}"
+            ) from None
+        finally:
+            os.close(fd)
+
     def _snapshot_online(self, slug: str, data: Path, dest: Path) -> None:
         size = os.lstat(data / "hub.sqlite").st_size
         with contextlib.suppress(OSError):  # the backup copies the WAL's commits too
@@ -3263,38 +3309,16 @@ class Cell:
                     ONLINE_SNAPSHOT_SCRIPT,
                     f"/data/{stage_name}",
                     str(inner_s),
+                    str(SNAPSHOT_RATE),
                 ),
                 timeout=outer_s,
             )
             if r.returncode:
                 detail = (r.stderr or r.stdout).strip()[-600:] or f"exit {r.returncode}"
                 raise CellError("snapshot_failed", self.scrub(f"online database snapshot: {detail}"))
-            try:
-                # Open with O_NOFOLLOW and compare (st_dev, st_ino) after moving into root-only snapshots/
-                # so a symlink swap in data/ can never trick rollback into copying a host file.
-                fd = os.open(stage, os.O_RDONLY | os.O_NOFOLLOW)
-            except OSError as e:
-                raise CellError(
-                    "snapshot_failed", f"reading the online snapshot at {stage}: {e.strerror or e}"
-                ) from None
-            try:
-                st = os.fstat(fd)
-                if not stat.S_ISREG(st.st_mode):
-                    raise CellError("snapshot_failed", "the online snapshot in data/ is not a plain file")
-                self._drop_page_cache(fd)
-                dest.mkdir(parents=True, exist_ok=True, mode=0o700)
-                target = dest / "hub.sqlite"
-                os.replace(stage, target)
-                moved = os.lstat(target)
-                if (moved.st_dev, moved.st_ino) != (st.st_dev, st.st_ino):
-                    with contextlib.suppress(OSError):
-                        target.unlink()
-                    raise CellError("snapshot_failed", "the online snapshot changed while moving into snapshots/")
-                os.chmod(target, 0o600)
-            except OSError as e:
-                raise CellError("snapshot_failed", f"moving the online snapshot to {dest}: {e.strerror or e}") from None
-            finally:
-                os.close(fd)
+            self._take_stage(stage, dest / "hub.sqlite")
+            if os.path.lexists(f"{stage}-wal"):  # the commits made while it was copied
+                self._take_stage(Path(f"{stage}-wal"), dest / "hub.sqlite-wal")
         except CellError:
             shutil.rmtree(dest, ignore_errors=True)
             with contextlib.suppress(OSError):
@@ -3305,9 +3329,9 @@ class Cell:
 
     def snapshot(self, slug: str, version: str, *, online: bool = False) -> str:
         """The server's database, before a new release migrates it, in snapshots/<name>; the name, or "" when there is
-        no database yet. When `online` is true, takes a single-snapshot SQLite backup (`pages=-1`) inside the running
-        container before stopping it; when false, copies the stopped server's plain files. The last SNAPSHOTS_KEPT are
-        kept: the oldest is removed once the new copy is made (before it when the disk could not hold one more). A copy that would leave less than
+        no database yet. When `online` is true, takes a SQLite backup at SNAPSHOT_RATE and the WAL of the commits made
+        meanwhile, inside the running container before stopping it; when false, copies the stopped server's plain files.
+        The last SNAPSHOTS_KEPT are kept: the oldest is removed once the new copy is made (before it when the disk could not hold one more). A copy that would leave less than
         SNAPSHOT_SPARE free is refused as disk_full before a byte is copied (`update` has `prune` make room first).
         data/ belongs to the server, and its updater lets the company itself start this, so only plain files are
         copied: a symlink there would have root copy a host file into snapshots/, and a rollback would hand it to the

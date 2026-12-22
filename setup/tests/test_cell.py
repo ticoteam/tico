@@ -1286,50 +1286,45 @@ def test_update_snapshots_online_before_stopping_and_rolls_back_real_wal_db(read
     assert not (d / "data" / "hub.sqlite-wal").exists() or (d / "data" / "hub.sqlite-wal").stat().st_size == 0
 
 
-def test_online_snapshot_script_runs_single_wal_snapshot_with_concurrent_writer(tmp_path):
-    """Run cell.ONLINE_SNAPSHOT_SCRIPT against a real WAL SQLite DB while a writer commits concurrently."""
+def test_the_online_snapshot_keeps_to_its_rate_and_holds_what_was_written_while_it_ran(tmp_path):
+    """cell.ONLINE_SNAPSHOT_SCRIPT against a real WAL database that another connection writes to and checkpoints."""
     import sqlite3
-    import threading
 
-    db = tmp_path / "hub.sqlite"
-    part = tmp_path / ".snapshot-test.sqlite.part"
-    conn = sqlite3.connect(db)
-    conn.execute("PRAGMA journal_mode=WAL")
-    conn.execute("CREATE TABLE log(id INTEGER PRIMARY KEY, val TEXT)")
-    conn.executemany("INSERT INTO log VALUES(?, ?)", [(i, f"row-{i}") for i in range(500)])
-    conn.commit()
-    conn.close()
-
-    stop = threading.Event()
-    writes = []
-
-    def writer():
-        w = sqlite3.connect(db, timeout=30)
-        i = 500
-        while not stop.is_set() and i < 700:
-            w.execute("INSERT INTO log VALUES(?, ?)", (i, f"concurrent-{i}"))
-            w.commit()
-            writes.append(i)
-            i += 1
-        w.close()
-
-    t = threading.Thread(target=writer)
-    t.start()
+    db, part = tmp_path / "hub.sqlite", tmp_path / ".snapshot-test.sqlite.part"
+    writer = sqlite3.connect(db, isolation_level=None, timeout=30)
+    writer.execute("PRAGMA journal_mode=WAL")
+    writer.execute("CREATE TABLE log(id INTEGER PRIMARY KEY, val BLOB)")
+    writer.executemany("INSERT INTO log VALUES(?, zeroblob(1048576))", [(i,) for i in range(12)])
+    writer.execute("PRAGMA wal_checkpoint(TRUNCATE)")  # the next commit starts the WAL again, under the copy
     script = cell.ONLINE_SNAPSHOT_SCRIPT.replace('"/data/hub.sqlite"', repr(str(db)))
+    began = time.monotonic()
+    copy = subprocess.Popen(
+        [sys.executable, "-c", script, str(part), "30", str(8 << 20)], stderr=subprocess.PIPE, text=True
+    )
     try:
-        res = subprocess.run(
-            [sys.executable, "-c", script, str(part), "30"], capture_output=True, text=True, timeout=30
-        )
+        while not part.exists():
+            assert copy.poll() is None, copy.stderr.read()
+            time.sleep(0.005)
+        row = in_copy = 12
+        while copy.poll() is None:
+            writer.execute("INSERT INTO log VALUES(?, 'written during the copy')", (row,))
+            writer.execute("PRAGMA wal_checkpoint(PASSIVE)")
+            row += 1
+            if not Path(f"{part}-wal").exists():  # the WAL is copied last: this commit is in it
+                in_copy = row
+            time.sleep(0.005)
+        assert copy.returncode == 0, copy.stderr.read()
+        assert time.monotonic() - began >= 1.5  # 12 MB at 8 MB a second
     finally:
-        stop.set()
-        t.join(5)
-    assert res.returncode == 0, res.stderr
-    assert part.is_file()
-    check = sqlite3.connect(part)
-    assert check.execute("PRAGMA quick_check").fetchone()[0] == "ok"
-    count = check.execute("SELECT count(*) FROM log").fetchone()[0]
+        copy.kill()
+        copy.communicate()
+        writer.close()
+    check = sqlite3.connect(part)  # with the WAL beside it, as a rollback puts them back
+    assert check.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+    ids = [i for (i,) in check.execute("SELECT id FROM log ORDER BY id")]
     check.close()
-    assert count >= 500
+    assert ids == list(range(len(ids)))
+    assert 12 < in_copy <= len(ids) <= row
 
 
 def _cores(host, *names, fresh=()):
