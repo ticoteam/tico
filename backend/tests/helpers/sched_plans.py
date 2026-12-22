@@ -2,7 +2,7 @@
 
 # TIDY's stale statistics (sqlite_stat1, 2026-10-29): only messages has rows.
 TIDY_STATS = [
-    ("messages", "messages_from_kind", "16209 181 99"),
+    ("messages", "messages_sender_kind_created", "16209 181 99 1"),
     ("messages", "messages_reply_kind", "16209 6 6"),
     ("messages", "messages_conversation", "16209 8 1"),
     ("messages", "messages_to_delivered", "16209 173 3"),
