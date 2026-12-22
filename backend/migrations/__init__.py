@@ -388,3 +388,17 @@ def apply(conn, directory=None):
         if migration.version in applied:
             continue
         _run(conn, migration)
+
+
+def retire_builtin_bot(conn, bot_id):
+    """Retire a built-in bot by its stable ID inside a migration's transaction, using the app's archive operation."""
+    row = H.bot(conn, bot_id)
+    if not row or row["state"] == "archived":
+        return
+
+    from ..api_routing import register_modules
+    from ..settings_admin import archive_bot
+
+    # Database-only upgraders also run migrations. Archive needs the app's registered lifecycle hooks.
+    register_modules()
+    archive_bot(conn, H.TICO_ACTOR, bot_id)
