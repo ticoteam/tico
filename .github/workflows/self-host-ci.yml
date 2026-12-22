@@ -2,7 +2,8 @@
 # start (--local, --no-runner, --offline, Tico Support on by default), setup with Tico HQ out of reach, a support request
 # that does reach an HQ, and the setup chat and settings a self-hosted owner sees. Docker and the network are stubbed; the
 # release's Docker checks (docs/releasing.md) run the images. PR checks stays the one required check.
-# RunsOn self-hosted runners (matching ci.yml), with the repo's TICO_CI_HOSTED fallback.
+# A pull request runs on GitHub's machines, never on Tico's own: the repository is public. The nightly and manual runs use
+# RunsOn (matching ci.yml), with the repo's TICO_CI_HOSTED fallback.
 name: Self-host CI
 
 on:
@@ -36,7 +37,7 @@ jobs:
     name: installer and server
     # A draft pull request runs nothing; marking it ready for review runs these tests.
     if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
-    runs-on: ${{ vars.TICO_CI_HOSTED == 'true' && 'ubuntu-24.04' || format('runs-on={0}/volume=30gb:gp3:125mbs:3000iops/runner=2cpu-linux-x64/family=m8+m7+m6+r8+r7/extras=s3-cache', github.run_id) }}
+    runs-on: ${{ (vars.TICO_CI_HOSTED == 'true' || github.event_name == 'pull_request') && 'ubuntu-24.04' || format('runs-on={0}/volume=30gb:gp3:125mbs:3000iops/runner=2cpu-linux-x64/family=m8+m7+m6+r8+r7/extras=s3-cache', github.run_id) }}
     timeout-minutes: 25
     steps:
       - id: checkout_first
@@ -88,7 +89,7 @@ jobs:
   web:
     name: setup chat and settings
     if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
-    runs-on: ${{ vars.TICO_CI_HOSTED == 'true' && 'ubuntu-24.04' || format('runs-on={0}/volume=30gb:gp3:125mbs:3000iops/runner=2cpu-linux-x64/family=m8+m7+m6+r8+r7/extras=s3-cache', github.run_id) }}
+    runs-on: ${{ (vars.TICO_CI_HOSTED == 'true' || github.event_name == 'pull_request') && 'ubuntu-24.04' || format('runs-on={0}/volume=30gb:gp3:125mbs:3000iops/runner=2cpu-linux-x64/family=m8+m7+m6+r8+r7/extras=s3-cache', github.run_id) }}
     timeout-minutes: 15
     defaults:
       run:

@@ -1489,6 +1489,22 @@ def test_every_runs_on_label_sits_behind_the_hosted_switch_and_stays_the_default
                     assert step.get("if", "").startswith("vars.TICO_CI_HOSTED == 'true'"), (name, job_name)
 
 
+def test_a_pull_request_never_runs_on_our_own_machines():
+    """The repository is public, so a job a pull request starts runs on GitHub's machines, not on a RunsOn VM."""
+    import yaml
+
+    for path in sorted((ROOT / ".github" / "workflows").glob("*.yml")):
+        workflow = yaml.safe_load(path.read_text())
+        events = workflow.get("on", workflow.get(True))  # YAML 1.1 reads a bare `on` key as true
+        if not {"pull_request", "pull_request_target"} & set([events] if isinstance(events, str) else events):
+            continue
+        for job_name, job in workflow["jobs"].items():
+            runner = str(job.get("runs-on", ""))
+            if "runs-on=" in runner:
+                hosted = "${{ (vars.TICO_CI_HOSTED == 'true' || github.event_name == 'pull_request') && 'ubuntu-24.04' || "
+                assert runner.startswith(hosted), (path.name, job_name)
+
+
 def test_checks_is_the_one_gate_and_fails_on_a_failed_or_cancelled_need_while_skipped_passes(tmp_path):
     gate = workflow_jobs()["jobs"]["checks"]
     assert gate["name"] == "checks" and "always()" in gate["if"]
