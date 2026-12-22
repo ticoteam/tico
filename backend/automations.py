@@ -268,11 +268,37 @@ def flow_of(row):
     return json.loads(row["flow"])
 
 
-def view(c, row, who=None, detail=False, chart=None, jobs=None, flow=None):
+def _preload_views(c, pairs):
+    """What `view` reads of each automation, read together for a page of (row, flow) pairs: {last, guards, listening}
+    by automation id. Their holds go in the snapshot's read cache, where `hold_of` finds them."""
+    ids = [row["id"] for row, _ in pairs]
+    off = [row["id"] for row, flow in pairs if flow.get("enabled") is False]
+    holds.prime(c, holds.RUNAWAY, "automation", ids)
+    # One index step per automation: a window over its runs would read its whole history for the newest.
+    last = c.execute(
+        "SELECT r.automation_id, r.id, r.status, r.started_at, r.finished_at FROM json_each(?) p "
+        "CROSS JOIN automation_runs r ON r.rowid=(SELECT rowid FROM automation_runs WHERE automation_id=p.value "
+        "ORDER BY started_at DESC LIMIT 1)",
+        (json.dumps(ids),),
+    )
+    guards = c.execute(
+        "SELECT target, max(created_at) FROM events WHERE action='automation.run_guard' "
+        "AND target IN (SELECT value FROM json_each(?)) GROUP BY target",
+        (json.dumps(off),),
+    )
+    return {
+        "last": {r["automation_id"]: {k: r[k] for k in ("id", "status", "started_at", "finished_at")} for r in last},
+        "guards": {r[0]: r[1] for r in guards},
+        "listening": listening.summaries(c, [p for p in pairs if p[1]["trigger"]["type"] == "listening"]),
+    }
+
+
+def view(c, row, who=None, detail=False, chart=None, jobs=None, flow=None, preloaded=None):
     """An automation as its readers get it: `can_edit` for `who`, and with `detail` each Decide step that names a set
     carries that set's questions (read-only: a write sends `set` or `questions`, never both). `kind` is the trigger as
     the overview groups it (`system` for Tico's own jobs); a system job's mirror takes its last and next run from the
-    job (`jobs`, AO.system_jobs, read once for a list). `flow` is the row's flow already decoded, which it keeps."""
+    job (`jobs`, AO.system_jobs, read once for a list). `flow` is the row's flow already decoded, which it keeps;
+    `preloaded` is what a list read for all its rows at once (`_preload_views`)."""
     from . import automation_overview as AO
 
     flow = flow_of(row) if flow is None else flow
@@ -280,11 +306,14 @@ def view(c, row, who=None, detail=False, chart=None, jobs=None, flow=None):
         flow["steps"] = _with_questions(flow["steps"])
         if isinstance(flow.get("sweep"), dict):
             flow["sweep"] = {**flow["sweep"], "steps": _with_questions(flow["sweep"].get("steps") or [])}
-    last = c.execute(
-        "SELECT id, status, started_at, finished_at FROM automation_runs WHERE automation_id=? "
-        "ORDER BY started_at DESC LIMIT 1",
-        (row["id"],),
-    ).fetchone()
+    if preloaded is not None:
+        last = preloaded["last"].get(row["id"])
+    else:
+        last = c.execute(
+            "SELECT id, status, started_at, finished_at FROM automation_runs WHERE automation_id=? "
+            "ORDER BY started_at DESC LIMIT 1",
+            (row["id"],),
+        ).fetchone()
     from . import redesign_migration
 
     out = {
@@ -313,17 +342,22 @@ def view(c, row, who=None, detail=False, chart=None, jobs=None, flow=None):
             if not day
             else (day.isoformat(), _iso(D.fire_at(day, D.open_days_of(flow["trigger"]), D.zone_of(flow["trigger"]))))
         )
-    if flow["trigger"]["type"] == "listening" and (heard := listening.summary(c, row, flow)) is not None:
-        out["listening"] = heard
-        out["next_run"] = heard["next_send_at"]
+    if flow["trigger"]["type"] == "listening":
+        heard = listening.summary(c, row, flow) if preloaded is None else preloaded["listening"].get(row["id"])
+        if heard is not None:
+            out["listening"] = heard
+            out["next_run"] = heard["next_send_at"]
     if F.ended(flow, H.now()):
         out["ended"] = True
         out["next_run"] = None
     if flow.get("enabled") is False:
         # Paused, not just off: the run guard turned it off and nobody has changed it since.
-        guard = c.execute(
-            "SELECT max(created_at) FROM events WHERE target=? AND action='automation.run_guard'", (row["id"],)
-        ).fetchone()[0]
+        if preloaded is not None:
+            guard = preloaded["guards"].get(row["id"])
+        else:
+            guard = c.execute(
+                "SELECT max(created_at) FROM events WHERE target=? AND action='automation.run_guard'", (row["id"],)
+            ).fetchone()[0]
         out["paused"] = bool(guard and guard >= row["updated_at"])
     if hold := hold_of(c, row["id"]):
         out["hold"] = hold
@@ -2636,7 +2670,7 @@ def automations_list(
     from . import automation_overview as AO
 
     who = request.state.identity
-    with store.read() as c:
+    with store.read_transaction() as c:
         auth.domain(who)
         rows = c.execute(
             "SELECT * FROM automations WHERE deleted_at IS NULL"
@@ -2655,8 +2689,9 @@ def automations_list(
         jobs = AO.system_jobs(c, store.settings)
         hidden = AO.hidden_jobs(c, store.settings)  # a system job that cannot run here is not listed
         start = max(cursor, 0)
-        # Each row's flow decoded once, for the visibility rule; only the rows the page takes are built (`view`
-        # reads each one's last run, hold and more), and one past them, which tells the pager there is more.
+        size, offset = max(1, min(limit, 500)), min(start, len(rows))
+        # Each row's flow decoded once, for the visibility rule; only the rows the page takes are read further (their
+        # last runs, holds and more, together), and one past them, which tells the pager there is more.
         flows = ((r, flow_of(r)) for r in rows)
         readable = readable_owners(c, who, (r["owner_id"] for r in rows))
         visible = (
@@ -2664,11 +2699,16 @@ def automations_list(
             for r, flow in flows
             if AO.shown(flow, hidden) and may_see(c, who, flow, chart, aid=r["id"], readable=readable)
         )
+        taken = list(itertools.islice(visible, offset, offset + size + 1))
+        ready = _preload_views(c, taken) if taken else None
         built = (
-            {**view(c, dict(r), who, chart=chart, jobs=jobs, flow=flow), "pending": pending.get(r["id"], 0)}
-            for r, flow in itertools.islice(visible, min(start, len(rows)), None)
+            {
+                **view(c, dict(r), who, chart=chart, jobs=jobs, flow=flow, preloaded=ready),
+                "pending": pending.get(r["id"], 0),
+            }
+            for r, flow in taken
         )
-        shown, more = page(built, max(1, min(limit, 500)), start, LIST_BYTES)
+        shown, more = page(built, size, start, LIST_BYTES)
         if owner and not shown and not start:
             _hidden_owner(auth, c, who, owner, chart)
     return {"automations": shown, "next": more}
