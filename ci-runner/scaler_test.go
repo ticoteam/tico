@@ -19,7 +19,8 @@ type fakeCompute struct {
 	mu    sync.Mutex
 	calls []string
 	fail  map[string]error
-	gone  bool
+	place Place
+	stays bool // End says the machine is not gone yet
 }
 
 func (f *fakeCompute) call(what, name string) error {
@@ -28,27 +29,52 @@ func (f *fakeCompute) call(what, name string) error {
 	f.calls = append(f.calls, what+" "+name)
 	return f.fail[what+" "+name]
 }
-func (f *fakeCompute) Want(_ context.Context, r Runner) error     { return f.call("want", r.Name) }
-func (f *fakeCompute) Ready(_ context.Context, name string) error { return f.call("ready", name) }
-func (f *fakeCompute) Renew(_ context.Context, name string) error { return f.call("renew", name) }
-func (f *fakeCompute) End(_ context.Context, name string) (bool, error) {
-	return f.gone, f.call("end", name)
+func (f *fakeCompute) Want(_ context.Context, r Runner) (Place, error) {
+	return f.place, f.call("want", r.Name)
+}
+func (f *fakeCompute) Ready(_ context.Context, r Runner) (string, error) {
+	return "held-" + r.Request, f.call("ready", r.Name)
+}
+func (f *fakeCompute) Renew(_ context.Context, r Runner) error { return f.call("renew", r.Name) }
+func (f *fakeCompute) End(_ context.Context, r Runner) (bool, error) {
+	return !f.stays, f.call("end", r.Name)
 }
 
-type fakeGitHub struct{ took []int64 }
+type fakeGitHub struct {
+	took []int64
+	used bool // the name was registered before
+	busy bool // the runner has a job
+}
 
 func (f *fakeGitHub) AcquireJobs(_ context.Context, ids []int64) ([]int64, error) {
 	f.took = append(f.took, ids...)
 	return ids, nil
 }
+func (f *fakeGitHub) Register(_ context.Context, name string) (int64, string, error) {
+	if f.used {
+		return 0, "", errNameUsed
+	}
+	return 7, "config-" + name, nil
+}
+func (f *fakeGitHub) Remove(context.Context, int64) error {
+	if f.busy {
+		return errHasJob
+	}
+	return nil
+}
 
 func scaler(t *testing.T) (*Scaler, *fakeGitHub, *fakeCompute) {
-	github, compute := &fakeGitHub{}, &fakeCompute{fail: map[string]error{}}
+	github, compute := &fakeGitHub{}, &fakeCompute{fail: map[string]error{}, place: Place{Request: "r1"}}
 	return &Scaler{
-		GitHub: github, Compute: compute, Path: filepath.Join(t.TempDir(), "state.json"), state: newState(),
+		Runners: github, Compute: compute, Path: filepath.Join(t.TempDir(), "state.json"), state: newState(),
 		Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Now: func() time.Time { return noon },
 		Allow: func(context.Context, scaleset.JobMessageBase) error { return nil },
 	}, github, compute
+}
+
+func (s *Scaler) both(t *testing.T) {
+	s.Tick(t.Context(), true)
+	s.Tick(t.Context(), false)
 }
 
 func (f *fakeCompute) expect(t *testing.T, want ...string) {
@@ -61,23 +87,27 @@ func (f *fakeCompute) expect(t *testing.T, want ...string) {
 }
 
 func TestAJobFromOfferToEnd(t *testing.T) {
-	s, _, compute := scaler(t)
+	s, github, compute := scaler(t)
+	compute.stays = true
 	say := func(message *scaleset.RunnerScaleSetMessage) {
 		t.Helper()
-		if err := s.Scale(t.Context(), message); err != nil {
+		if err := s.Scale(t.Context(), github, message); err != nil {
 			t.Fatal(err)
 		}
-		s.Tick(t.Context())
+		s.both(t)
 	}
 	say(assigned(1))
 	compute.expect(t, "want tico-1-1")
 	say(started(1, "tico-1-1"))
 	compute.expect(t, "ready tico-1-1")
+	if kept := s.state.Runners["tico-1-1"]; kept.Reservation != "held-r1" || kept.Config != "" {
+		t.Fatalf("got %+v", kept)
+	}
 	say(nil)
 	compute.expect(t, "renew tico-1-1")
 	say(completed(1, "tico-1-1"))
 	compute.expect(t, "end tico-1-1")
-	compute.gone = true
+	compute.stays = false
 	say(nil)
 	compute.expect(t, "end tico-1-1")
 	say(nil)
@@ -99,10 +129,10 @@ func TestAForkIsNeverTakenAndAnUncheckedJobIsOfferedAgain(t *testing.T) {
 		}
 		return message
 	}
-	if err := s.Scale(t.Context(), offer(1, 2)); err != nil {
+	if err := s.Scale(t.Context(), github, offer(1, 2)); err != nil {
 		t.Fatalf("a refusal is an answer: %v", err)
 	}
-	if err := s.Scale(t.Context(), offer(1, 3)); err == nil {
+	if err := s.Scale(t.Context(), github, offer(1, 3)); err == nil {
 		t.Fatal("an unchecked job must be offered again")
 	}
 	if !slices.Equal(github.took, []int64{1, 1}) {
@@ -111,13 +141,61 @@ func TestAForkIsNeverTakenAndAnUncheckedJobIsOfferedAgain(t *testing.T) {
 }
 
 func TestOneRunnersTroubleHoldsUpNoOther(t *testing.T) {
-	s, _, compute := scaler(t)
+	s, github, compute := scaler(t)
 	compute.fail["want tico-1-1"] = errors.New("no")
-	if err := s.Scale(t.Context(), assigned(1, 2)); err != nil {
+	if err := s.Scale(t.Context(), github, assigned(1, 2)); err != nil {
 		t.Fatal(err)
 	}
-	s.Tick(t.Context())
+	s.both(t)
 	compute.expect(t, "want tico-1-1", "want tico-2-2")
-	s.Tick(t.Context())
+	s.both(t)
 	compute.expect(t, "want tico-1-1", "want tico-2-2")
+}
+
+func TestAJobNoPlaceCouldStartGetsAnotherRunnerAMinuteLater(t *testing.T) {
+	s, github, compute := scaler(t)
+	compute.place = Place{Why: "stopped", Over: true}
+	if err := s.Scale(t.Context(), github, assigned(1)); err != nil {
+		t.Fatal(err)
+	}
+	s.both(t)
+	s.both(t)
+	compute.expect(t, "want tico-1-1")
+	s.Now = func() time.Time { return noon.Add(tryAgainAfter) }
+	compute.place = Place{Request: "r2"}
+	s.both(t) // the first runner ends
+	s.both(t) // and another takes its place
+	compute.expect(t, "end tico-1-1", "want tico-1-2")
+}
+
+func TestARunnerThatJustGotAJobIsNotStopped(t *testing.T) {
+	s, github, compute := scaler(t)
+	for _, message := range []*scaleset.RunnerScaleSetMessage{assigned(1), completed(1, "")} { // cancelled before it started
+		if err := s.Scale(t.Context(), github, message); err != nil {
+			t.Fatal(err)
+		}
+		if len(message.JobAssignedMessages) > 0 {
+			s.both(t)
+		}
+	}
+	compute.calls, github.busy = nil, true
+	s.Tick(t.Context(), false)
+	compute.expect(t)
+	if err := s.Scale(t.Context(), github, started(2, "tico-1-1")); err != nil {
+		t.Fatal(err)
+	}
+	s.both(t)
+	compute.expect(t, "ready tico-1-1")
+}
+
+func TestARunnerWhoseConfigWasLostIsReplaced(t *testing.T) {
+	s, github, compute := scaler(t)
+	github.used = true
+	if err := s.Scale(t.Context(), github, assigned(1)); err != nil {
+		t.Fatal(err)
+	}
+	s.both(t)
+	github.used = false
+	s.both(t)
+	compute.expect(t, "end tico-1-1", "want tico-1-2")
 }

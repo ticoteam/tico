@@ -28,8 +28,13 @@ type Runner struct {
 	Name     string    `json:"name"` // never used twice; also the work ID it holds compute under
 	QueuedAt time.Time `json:"queuedAt"`
 	Started  bool      `json:"started"`
-	Ready    bool      `json:"ready"`  // compute knows it started
 	Ending   bool      `json:"ending"` // to be stopped, and forgotten once compute says so
+
+	GitHubID    int64     `json:"githubID,omitempty"`
+	Config      string    `json:"config,omitempty"`      // its one-use GitHub config, a secret; dropped once its job starts
+	Request     string    `json:"request,omitempty"`     // the machine that is starting for it
+	Reservation string    `json:"reservation,omitempty"` // held once compute knows its job started
+	OverAt      time.Time `json:"overAt,omitzero"`       // when compute said no machine will come
 }
 
 // State is what one scale set knows. It is saved before a message is acknowledged, so a restart repeats a message and

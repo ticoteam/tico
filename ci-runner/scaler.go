@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sync"
 	"time"
 
@@ -14,24 +15,44 @@ import (
 // Compute is the pool. The list order, waiting, spending and the machines themselves are its business, not ours.
 type Compute interface {
 	// Want asks for a machine for a runner, or asks again how that is going. It is safe to repeat.
-	Want(ctx context.Context, runner Runner) error
-	// Ready says a runner took a job, so its machine is up and in use.
-	Ready(ctx context.Context, name string) error
+	Want(ctx context.Context, runner Runner) (Place, error)
+	// Ready says a runner took a job, so its machine is up and in use. It gives the reservation to hold and give back.
+	Ready(ctx context.Context, runner Runner) (reservation string, err error)
 	// Renew keeps a running machine's place.
-	Renew(ctx context.Context, name string) error
+	Renew(ctx context.Context, runner Runner) error
 	// End gives a machine back, and says whether it is gone.
-	End(ctx context.Context, name string) (bool, error)
+	End(ctx context.Context, runner Runner) (gone bool, err error)
 }
 
-// GitHub is the part of the scale set client that takes jobs.
-type GitHub interface {
+// Place is how a runner's request for a machine is going.
+type Place struct {
+	Request string // the machine being started, if one is
+	Why     string // what it waits for
+	Over    bool   // no machine will come for this runner: every place in the list was tried
+}
+
+// Runners registers runners with GitHub.
+type Runners interface {
+	// Register gives the runner's one-use config, or errNameUsed.
+	Register(ctx context.Context, name string) (id int64, config string, err error)
+	// Remove keeps a runner from taking a job, or says errHasJob because it has one.
+	Remove(ctx context.Context, id int64) error
+}
+
+var (
+	errNameUsed = errors.New("this runner name was already registered")
+	errHasJob   = errors.New("this runner has a job")
+)
+
+// Taker is the part of GitHub's message session that takes jobs.
+type Taker interface {
 	AcquireJobs(ctx context.Context, requestIDs []int64) ([]int64, error)
 }
 
 // Scaler is one scale set: one machine size of one pool. GitHub's listener calls Scale for each message and Tick keeps
 // the machines going in between.
 type Scaler struct {
-	GitHub  GitHub
+	Runners Runners
 	Allow   func(context.Context, scaleset.JobMessageBase) error
 	Compute Compute
 	Path    string // the state file
@@ -42,12 +63,18 @@ type Scaler struct {
 	state *State
 }
 
+// tryAgainAfter is how long a job waits for a new runner after no place in the list could start one.
+const tryAgainAfter = time.Minute
+
+// atOnce limits how many runners take a step at the same time.
+const atOnce = 8
+
 // Scale returns an error only when the message must come again: GitHub resends one that was not acknowledged.
-func (s *Scaler) Scale(ctx context.Context, message *scaleset.RunnerScaleSetMessage) error {
+func (s *Scaler) Scale(ctx context.Context, from Taker, message *scaleset.RunnerScaleSetMessage) error {
 	if message == nil {
 		return nil
 	}
-	if err := s.take(ctx, message.JobAvailableMessages); err != nil {
+	if err := s.take(ctx, from, message.JobAvailableMessages); err != nil {
 		return err
 	}
 	s.mu.Lock()
@@ -58,7 +85,7 @@ func (s *Scaler) Scale(ctx context.Context, message *scaleset.RunnerScaleSetMess
 }
 
 // take accepts the offered jobs that may run here. A job we could not check is offered again; the others still go on.
-func (s *Scaler) take(ctx context.Context, offers []*scaleset.JobAvailable) error {
+func (s *Scaler) take(ctx context.Context, from Taker, offers []*scaleset.JobAvailable) error {
 	var wanted []int64
 	var unsure []error
 	for _, offer := range offers {
@@ -73,25 +100,38 @@ func (s *Scaler) take(ctx context.Context, offers []*scaleset.JobAvailable) erro
 		}
 	}
 	if len(wanted) > 0 {
-		if _, err := s.GitHub.AcquireJobs(ctx, wanted); err != nil {
+		if _, err := from.AcquireJobs(ctx, wanted); err != nil {
 			unsure = append(unsure, fmt.Errorf("take jobs: %w", err))
 		}
 	}
 	return errors.Join(unsure...)
 }
 
-// Tick moves every runner one step. One runner's trouble never holds up another's.
-func (s *Scaler) Tick(ctx context.Context) {
+// Tick moves runners one step: those still waiting for a job when `starting`, else those that have one or are ending.
+// The two run apart, so a slow start never delays the word that a machine is in use. One runner's trouble never holds
+// up another's.
+func (s *Scaler) Tick(ctx context.Context, starting bool) {
 	s.mu.Lock()
-	runners := make([]Runner, 0, len(s.state.Runners))
+	if starting && len(s.state.Balance()) > 0 {
+		if err := s.state.save(s.Path); err != nil {
+			s.Log.Warn("could not save", "why", err)
+		}
+	}
+	var runners []Runner
 	for _, runner := range s.state.Runners {
-		runners = append(runners, *runner)
+		if starting == (!runner.Started && !runner.Ending) {
+			runners = append(runners, *runner)
+		}
 	}
 	s.mu.Unlock()
+	slices.SortFunc(runners, func(a, b Runner) int { return a.QueuedAt.Compare(b.QueuedAt) })
 
 	var work sync.WaitGroup
+	slots := make(chan struct{}, atOnce)
 	for _, runner := range runners {
+		slots <- struct{}{}
 		work.Go(func() {
+			defer func() { <-slots }()
 			if err := s.step(ctx, runner); err != nil && ctx.Err() == nil {
 				s.Log.Warn("runner step failed; it is tried again", "runner", runner.Name, "why", err)
 			}
@@ -100,30 +140,101 @@ func (s *Scaler) Tick(ctx context.Context) {
 	work.Wait()
 }
 
+// change edits one runner and saves. A runner that is gone by now stays gone.
+func (s *Scaler) change(name string, edit func(*Runner)) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if kept := s.state.Runners[name]; kept != nil {
+		edit(kept)
+	}
+	return s.state.save(s.Path)
+}
+
 func (s *Scaler) step(ctx context.Context, runner Runner) error {
 	switch {
 	case runner.Ending:
-		gone, err := s.Compute.End(ctx, runner.Name)
-		if err != nil || !gone {
-			return err
-		}
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		delete(s.state.Runners, runner.Name)
-		return s.state.save(s.Path)
+		return s.end(ctx, runner)
 	case !runner.Started:
-		return s.Compute.Want(ctx, runner)
-	case !runner.Ready:
-		if err := s.Compute.Ready(ctx, runner.Name); err != nil {
+		return s.start(ctx, runner)
+	case runner.Reservation == "":
+		if runner.Request == "" { // the answer that named its machine was lost
+			place, err := s.Compute.Want(ctx, runner)
+			if err != nil {
+				return err
+			}
+			runner.Request = place.Request
+		}
+		reservation, err := s.Compute.Ready(ctx, runner)
+		if err != nil {
 			return err
 		}
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		if kept := s.state.Runners[runner.Name]; kept != nil {
-			kept.Ready = true
-		}
-		return s.state.save(s.Path)
+		return s.change(runner.Name, func(kept *Runner) {
+			kept.Request, kept.Reservation, kept.Config = runner.Request, reservation, ""
+		})
 	default:
-		return s.Compute.Renew(ctx, runner.Name)
+		return s.Compute.Renew(ctx, runner)
 	}
+}
+
+func (s *Scaler) start(ctx context.Context, runner Runner) error {
+	if !runner.OverAt.IsZero() {
+		if s.Now().Sub(runner.OverAt) < tryAgainAfter {
+			return nil
+		}
+		return s.change(runner.Name, func(kept *Runner) { kept.Ending = !kept.Started })
+	}
+	if runner.Config == "" {
+		id, config, err := s.Runners.Register(ctx, runner.Name)
+		if errors.Is(err, errNameUsed) { // registered just before a crash, and its config is lost
+			return s.change(runner.Name, func(kept *Runner) { kept.Ending = true })
+		}
+		if err != nil {
+			return fmt.Errorf("register: %w", err)
+		}
+		runner.GitHubID, runner.Config = id, config
+		if err := s.change(runner.Name, func(kept *Runner) { kept.GitHubID, kept.Config = id, config }); err != nil {
+			return err
+		}
+	}
+	place, err := s.Compute.Want(ctx, runner)
+	if err != nil {
+		return err
+	}
+	if place.Over {
+		s.Log.Warn("no machine for this runner; another is made in a minute", "runner", runner.Name, "why", place.Why)
+		return s.change(runner.Name, func(kept *Runner) {
+			if !kept.Started {
+				kept.OverAt = s.Now()
+			}
+		})
+	}
+	if place.Request == "" || place.Request == runner.Request {
+		return nil
+	}
+	s.Log.Info("machine starting", "runner", runner.Name, "request", place.Request)
+	return s.change(runner.Name, func(kept *Runner) {
+		if kept.Reservation == "" {
+			kept.Request = place.Request
+		}
+	})
+}
+
+func (s *Scaler) end(ctx context.Context, runner Runner) error {
+	if !runner.Started && runner.GitHubID != 0 {
+		err := s.Runners.Remove(ctx, runner.GitHubID)
+		if errors.Is(err, errHasJob) { // GitHub gave it one just now, and says so in the next message
+			return s.change(runner.Name, func(kept *Runner) { kept.Ending, kept.OverAt = false, time.Time{} })
+		}
+		if err != nil {
+			return fmt.Errorf("remove from GitHub: %w", err)
+		}
+	}
+	gone, err := s.Compute.End(ctx, runner)
+	if err != nil || !gone {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.state.Runners, runner.Name)
+	return s.state.save(s.Path)
 }
