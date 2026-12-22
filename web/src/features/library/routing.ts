@@ -116,12 +116,13 @@ export const loadTools = (qc: QueryClient, s: Pick<ToolsSearch, 'tool'>) => {
   if (tool && cached && !cached.requestable) void qc.prefetchQuery(apiToolQuery(tool.slice(4)));
   return qc.ensureQueryData(toolsQuery);
 };
-// The tabs and an open card come in after the list.
+// The tabs come with the list, so it is not pushed down by them; their counts and an open card come in after.
 export const loadContacts = (qc: QueryClient, s: Pick<ContactsSearch, 'type' | 'q' | 'panel'> & { link?: string }) => {
-  void qc.prefetchQuery(typesQuery);
+  const types = qc.ensureQueryData(typesQuery).catch(() => undefined);
   void qc.prefetchQuery(countsQuery);
   if (s.panel) void qc.prefetchQuery(cardQuery(s.panel));
-  return qc.ensureInfiniteQueryData(contactsQuery(s.type ?? 'person', s.q ?? '', s.link ?? ''));
+  const list = qc.ensureInfiniteQueryData(contactsQuery(s.type ?? 'person', s.q ?? '', s.link ?? ''));
+  return Promise.all([list, types]).then(([rows]) => rows);
 };
 
 export { fileQuery, libraryPageQuery, pageKinds } from './queries';

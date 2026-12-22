@@ -320,9 +320,12 @@ html[data-layout="cards"] .pk-widgets{grid-template-columns:minmax(0,1fr)}
 html[data-layout="cards"] .pk-chart{padding-right:var(--page-x)}
 html[data-layout="cards"] .pk-sk-chart{margin-right:var(--page-x)}
 /* settings: the section list, then a section alone */
-html[data-layout="cards"] .split{grid-template-columns:minmax(0,1fr)}
+html[data-layout="cards"] .split{grid-template-columns:minmax(0,1fr);box-shadow:none}
 html[data-layout="cards"] .set-nav{padding-left:var(--s-2);border-right:0}
 html[data-layout="cards"] .set-link{height:44px}
+/* the list alone: no section is open yet */
+html[data-layout="cards"] .pk-settings.is-list .set-nav .set-link[aria-current="page"]{background:none;color:var(--ink-2);font-weight:inherit}
+html[data-layout="cards"] .pk-settings.is-open .set-body{padding-top:var(--s-3)}
 html[data-layout="cards"] .pk-settings.is-list .set-body,
 html[data-layout="cards"] .pk-settings.is-open .set-nav{display:none}
 /* calendar: Week and Month swap to the agenda */

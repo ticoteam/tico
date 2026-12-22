@@ -2,7 +2,7 @@
 export { queryClient, retryOnce } from './query-client';
 export { keys } from './keys';
 export { meQuery } from './session';
-export { configQuery, modulesOff, pageShown, readConfigOnce, selfHosted, supportOn, useCompanyName, useInitialReleaseRefresh, type ReleaseOffer } from './config';
+export { configQuery, modulesOff, pageShown, readConfigOnce, selfHosted, supportOn, useCompanyName, useInitialReleaseRefresh, useSupportOn, type ReleaseOffer } from './config';
 export { inTime } from './inTime';
 export { recordVisit } from './visits';
 export {

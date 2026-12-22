@@ -86,7 +86,7 @@ def _task_write(
         def run(conn: "sqlite3.Connection", actor: str, ident: str, *args: P.args, **kwargs: P.kwargs) -> T:
             H = _h()
             task_id = _task_of(conn, of, ident)
-            row: Row | None = H.task(conn, task_id) if task_id else None
+            row: Row | None = H.task_untagged(conn, task_id) if task_id else None
             private = bool(row and H.task_private(conn, row))
             token = H.PRIVATE_WRITE.set(H.PRIVATE_WRITE.get() or private)
             about = H.REFUSAL_TASK.set((row or {}).get("id") or H.REFUSAL_TASK.get())
@@ -126,7 +126,7 @@ def _open(conn: "sqlite3.Connection", actor: str, task_id: str, mover: bool | No
     """The task's row, once the actor is known, may read it and (with `work`) can work it."""
     H = _h()
     H._writer(conn, actor, task_id=task_id)
-    row: Row | None = H.task(conn, task_id)
+    row: Row | None = H.task_untagged(conn, task_id)
     if not row:
         _refuse(conn, actor, "not-found", "No such task")
     if actor != SYSTEM and not H.task_private_readable(conn, actor, row):
@@ -198,7 +198,7 @@ def done_note(conn: "sqlite3.Connection", actor: str, task_id: str, note: str | 
     from . import task_followers
 
     followers: Any = task_followers
-    if not followers.thread_id(conn, H.task(conn, task_id)):
+    if not followers.thread_id(conn, H.task_untagged(conn, task_id)):
         return
     key = f"{task_id}:{visit_id}:done:{actor}"
     found = conn.execute("SELECT id, deleted_at FROM messages WHERE wake_key=?", (key,)).fetchone()
@@ -254,14 +254,19 @@ def task_done(
                 task_id,
             )
     leaving: str | None = str(cast_row(row.get("visit")).get("id") or "") or None if row["status"] == "open" else None
-    own = next((s for s in R.standings(conn, row) if s.requirement["kind"] == "owner_done" and not s.met), None)
     pipe: Row = row.get("pipeline") or {}
     says = is_human(actor) or actor in (row.get("owner_id"), pipe.get("manager_id"), SYSTEM)
-    if own and row["status"] == "open" and says:
+    own: Row | None = None
+    visit = cast_row(row.get("visit"))
+    if row["status"] == "open" and says and visit:
+        # Only the owner's own "done" is judged here: the answer and the move below judge everything the stage needs,
+        # under the same write lock.
+        asked = [r for r in R.for_visit(conn, visit) if r["kind"] == "owner_done"]
+        answers: dict[str, Row] = R.newest_answers(conn, visit["id"]) if asked else {}
+        own = next((r for r in asked if not R.standing(conn, row, r, answers.get(r["id"])).met), None)
+    if own:
         with task_effects.because(actor):
-            answered = A.answer(
-                conn, task_id, own.requirement["id"], actor, "done", note or None, seen_version=seen_version
-            )
+            answered = A.answer(conn, task_id, own["id"], actor, "done", note or None, seen_version=seen_version)
         done_note(conn, actor, task_id, note, leaving)
         return answered
     if row["status"] == "open" and says:

@@ -208,7 +208,7 @@ export function RulesPage({ search }: { search: RulesSearch }) {
                     data-target={`scope:${p.value}`}
                     onClick={() => setList({ scope: p.value })}
                   >
-                    <span>{p.label}</span>
+                    <span className="rr-pill-t" data-t={p.label}>{p.label}</span>
                     <span className="rr-pill-n">{counts && (counts[p.value] ?? 0)}</span>
                   </button>
                 );

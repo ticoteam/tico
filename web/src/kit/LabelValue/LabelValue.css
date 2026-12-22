@@ -10,6 +10,7 @@
 .facts .fact-v{min-width:0;gap:var(--s-1h)}
 /* clipped a step out from its box: a working agent's ring stands just outside its face */
 .fact-t{min-width:0;overflow:clip;overflow-clip-margin:var(--s-1);white-space:nowrap;text-overflow:ellipsis}
+.fact-t>.switch{vertical-align:top} /* level with its label */
 .fact-pick{display:grid;flex:none;color:var(--faint)}
 .fact-pick .ico{width:var(--ico-sm);height:var(--ico-sm);stroke-width:1.8}
 button.fact{width:100%;border:0;background:none;font-family:inherit;font-size:inherit;font-weight:inherit;line-height:inherit;text-align:left}

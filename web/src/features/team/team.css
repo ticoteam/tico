@@ -228,6 +228,7 @@ html[data-layout="cards"] .rec.is-col .task>.av-gap{width:0}
 .facts .paid-by-fact{align-items:start;padding-block:var(--s-1)}
 .paid-by-values{min-width:0;display:grid;gap:var(--s-1)}
 .paid-by-tool{min-width:0;display:flex;align-items:center;gap:var(--s-2)}
+.paid-by-tool.is-coming{visibility:hidden}
 .paid-by-values .paid-by-tool{display:grid;grid-template-columns:5.5em minmax(0,1fr)}
 .paid-by-tool>span{color:var(--ink-2);font-size:var(--t-sm)}
 .paid-by-turn{display:grid;gap:var(--s-0);overflow-wrap:anywhere}

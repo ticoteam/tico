@@ -1,0 +1,39 @@
+# The CI listener's Go checks (ci-runner/). It is its own Go module, so nothing else in the repository changes its result.
+name: CI listener
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths: [ci-runner/**, .github/workflows/ci-runner.yml]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-runner-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  go:
+    if: ${{ !github.event.pull_request.draft }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: ci-runner
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Format, modules, vet and tests
+        run: |
+          test -z "$(gofmt -l . | tee /dev/stderr)"
+          go mod tidy -diff
+          go vet ./...
+          go test -race ./...
+      - name: Build for each kind of computer
+        run: |
+          for target in linux/amd64 linux/arm64 darwin/arm64; do
+            CGO_ENABLED=0 GOOS=${target%/*} GOARCH=${target#*/} go build -trimpath -o "$RUNNER_TEMP/ci-runner-${target//\//-}" .
+          done

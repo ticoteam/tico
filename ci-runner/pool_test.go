@@ -1,0 +1,106 @@
+package main
+
+import (
+	"encoding/json"
+	"io"
+	"net"
+	"net/http"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// service answers each path with a status and a body, in turn; the last one repeats.
+func service(t *testing.T, answers map[string][]string) (*Pool, *[]map[string]any) {
+	path := filepath.Join(t.TempDir(), "s")
+	socket, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var asked []map[string]any
+	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body := map[string]any{}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		body["path"] = r.URL.Path
+		asked = append(asked, body)
+		left := answers[r.URL.Path]
+		if len(left) == 0 {
+			t.Errorf("not expected: %s", r.URL.Path)
+			return
+		}
+		if len(left) > 1 {
+			answers[r.URL.Path] = left[1:]
+		}
+		if strings.Contains(left[0], "reason") && r.URL.Path != "/v1/reserve" {
+			w.WriteHeader(http.StatusConflict)
+		}
+		_, _ = io.WriteString(w, left[0])
+	})}
+	go func() { _ = server.Serve(socket) }()
+	t.Cleanup(func() { _ = server.Close() })
+	return newPool("ci", path, Shape{CPUs: 2, MemoryGB: 8, DiskGB: 30}), &asked
+}
+
+func TestWhatTheServiceAnswersAboutAMachine(t *testing.T) {
+	for body, want := range map[string]Place{
+		`{"status":"starting","entry_id":"spot","request_id":"r1"}`:              {Request: "r1"},
+		`{"status":"waiting","reason":"rent_delay","retry_at":5}`:                {Why: "rent_delay"},
+		`{"status":"blocked","reason":"daily_limit","retry_at":5}`:               {Why: "daily_limit"},
+		`{"status":"blocked","reason":"no_room","retry_at":null}`:                {Why: "no_room", Over: true},
+		`{"status":"held","reservation_id":"a","runner_id":"b","expires_at":10}`: {},
+	} {
+		pool, asked := service(t, map[string][]string{"/v1/reserve": {body}})
+		place, err := pool.Want(t.Context(), Runner{Name: "tico-1", QueuedAt: noon, Config: "abc="})
+		if place != want || (err != nil) != strings.Contains(body, "held") {
+			t.Errorf("%s: got %+v, %v", body, place, err)
+		}
+		sent := (*asked)[0]
+		if sent["work_id"] != "tico-1" || sent["memory_bytes"] != float64(8<<30) || sent["requires"] == nil {
+			t.Errorf("sent %v", sent)
+		}
+	}
+}
+
+func TestARunnerIsGivenBackWhateverIsKnownAboutIt(t *testing.T) {
+	const (
+		freed   = `{"status":"released"}`
+		started = `{"reason":"release_required","reservation_id":"a","machine_epoch":"n"}`
+		another = `{"reason":"release_required","reservation_id":"a","machine_epoch":"m"}`
+	)
+	for name, c := range map[string]struct {
+		held    string
+		answers map[string][]string
+		calls   int
+		gone    bool
+		fails   bool
+	}{
+		"never started":    {"", map[string][]string{"/v1/cancel": {freed}}, 1, true, false},
+		"still stopping":   {"", map[string][]string{"/v1/cancel": {`{"status":"stopping"}`}}, 1, false, false},
+		"had a job":        {"a", map[string][]string{"/v1/release": {freed}}, 1, true, false},
+		"reservation lost": {"", map[string][]string{"/v1/cancel": {started}, "/v1/release": {freed}}, 2, true, false},
+		"another machine":  {"", map[string][]string{"/v1/cancel": {another}}, 1, false, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			pool, asked := service(t, c.answers)
+			gone, err := pool.End(t.Context(), Runner{Name: "n", Reservation: c.held})
+			if gone != c.gone || (err != nil) != c.fails || len(*asked) != c.calls {
+				t.Fatalf("got %v, %v after %v", gone, err, *asked)
+			}
+			if last := (*asked)[c.calls-1]; last["path"] == "/v1/release" && last["reservation_id"] != "a" {
+				t.Fatalf("released %v", last)
+			}
+		})
+	}
+}
+
+func TestALapsedLeaseIsNoTroubleAndRenewalsArePaced(t *testing.T) {
+	pool, asked := service(t, map[string][]string{"/v1/renew": {`{"reason":"invalid_transition"}`}})
+	for range 3 {
+		if err := pool.Renew(t.Context(), Runner{Name: "a", Reservation: "b"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(*asked) != 1 {
+		t.Fatalf("asked %d times", len(*asked))
+	}
+}

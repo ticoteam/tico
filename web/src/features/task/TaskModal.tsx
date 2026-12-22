@@ -202,7 +202,7 @@ export function TaskModal() {
           <div ref={setBox} className={['tmd', listUp && 'is-list-up', cards && typing && 'is-typing'].filter(Boolean).join(' ')} data-pane={on}>
             {/* the task's head over both columns: on a phone it carries Comments | Details; on a computer both show */}
             <div className="tmd-panes" inert={covered}>
-              <TaskHead t={t} view={on ?? COMMENTS} onView={pick} onClose={() => close()} compact={cards && typing} tabs={cards} />
+              <TaskHead t={t} gone={refused} view={on ?? COMMENTS} onView={pick} onClose={() => close()} compact={cards && typing} tabs={cards} />
             </div>
             {cards ? null : (
               <button ref={pull} type="button" className="tmd-tab" aria-label="Show the list" title="Show the list" inert={covered} data-testid={`task-list-open:${shown.task}`} onClick={() => setListUp(true)}>

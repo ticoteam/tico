@@ -30,7 +30,7 @@ html:has(.phone),html:has(.phone) body{height:100%;overflow:hidden;overscroll-be
 /* the page's own sheet fills it (a call's controls at the bottom, not under its content) */
 .phone>.pg>*{flex:1;min-height:0;height:auto}
 /* A section's strip of pages over each of them (desk/SectionStrip.tsx): its own row, scrolled sideways */
-.phone>.pg>.desk-kids{flex:none;overflow-x:auto;padding:var(--s-1) var(--s-2) 0}
+.phone>.pg>.desk-kids{flex:none;overflow-x:auto;padding:var(--s-1) var(--s-2) 0 var(--s-4)} /* the first name on the title's edge */
 .phone>.pg{z-index:var(--z-page);background:var(--surface-page);--surface:var(--surface-page)}
 .phone>.ly{padding-top:var(--sat);visibility:hidden}
 .phone>.ly.is-up{visibility:visible}

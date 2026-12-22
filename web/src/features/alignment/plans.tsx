@@ -125,6 +125,7 @@ export function PlanChip({
         compact ? (
           <button type="button" className="al-add-quiet" data-target={`plan-add:${target}`} aria-label={`Add plan for ${ownerName ?? 'this teammate'}`} title="Add plan">
             <Icon name="plus" />
+            <span className="al-add-word">Plan</span>
           </button>
         ) : (
           <button type="button" className="al-add-btn al-plan-add" data-target={`plan-add:${target}`}>
