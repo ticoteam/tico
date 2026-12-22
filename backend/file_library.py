@@ -296,7 +296,7 @@ def adopt_attachments(c, settings, limit=BACKFILL_BATCH, task_id=None):
 
     rows = _unadopted(c, limit, task_id)
     for b in rows:
-        task = H.task(c, b["task_id"])
+        task = H.task_untagged(c, b["task_id"])
         if not task:
             continue
         bot = next(
@@ -579,7 +579,7 @@ class Library:
             pins=pins,
             tags=tags,
         )
-        value.update(self.page_info(c, who, r))
+        value.update(self.page_info(c, who, r), may_write=page_links.may_write(c, self.auth, who, r))
         for key in ("poster_blob_id", "thumb_blob_id"):
             value.pop(key, None)
         return value
@@ -590,7 +590,6 @@ class Library:
             "links": links[:5],
             "links_more": max(0, len(links) - 5),
             "writers": page_links.writers_of(c, row["id"]),
-            "may_write": page_links.may_write(c, self.auth, who, row),
         }
 
     def listing(
