@@ -80,6 +80,7 @@ export function General() {
       </Section>
       {/* Version and update are known from config. Keep them above the optional sections that arrive later. */}
       <TicoSection version={c?.version} update={c?.update} owner={me.isLoading ? null : me.data?.role === 'owner'} />
+      {access.isLoading && supportOn(c) && <PendingSection />}
       {access.data && supportOn(c) && (
         <Section name="Agents" target="setting:reports">
           <Facts label="Agents">

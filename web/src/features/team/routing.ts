@@ -3,7 +3,7 @@ import { redirect } from '@tanstack/react-router';
 import { directoryQuery } from '@/data';
 import { ADD_STEPS, TABS, type AddStep, type Tab } from './tabs';
 import { bareId, resolveWho, SEAT_PREFIX } from './model';
-import { agentsQuery, computersQuery, groupsQuery, instructionsQuery, openTasksQuery, peopleQuery, seatAgentQuery, showsPins, sidebarPinsQuery, slackQuery, taskTabsQuery } from './queries';
+import { agentReposQuery, agentsQuery, computersQuery, dreamQuery, groupsQuery, instructionsQuery, latestUpdateQuery, openTasksQuery, peopleQuery, seatAgentQuery, showsPins, sidebarPinsQuery, slackQuery, taskTabsQuery } from './queries';
 
 // What the routes, the shell and other features use before a teammate's page loads: the address check, the reads and
 // a teammate's address. No components here: the first load imports this file, and a page comes through exports.ts.
@@ -39,12 +39,20 @@ export async function loadWho(qc: QueryClient, who: string, tab: Tab | undefined
   const found = resolveWho(who, dir, undefined) ?? resolveWho(who, dir, await qc.ensureQueryData(groupsQuery));
   if (found?.kind === 'team') throw redirect({ ...teamAddress(found.group.id, add), replace: true } as never);
   if (found?.kind === 'agent') {
+    const slug = found.actor.slug ?? found.actor.id.slice(4);
     if (tab === 'computer' || tab === 'screen') return qc.ensureQueryData(computersQuery);
-    if (tab === 'instructions') return qc.ensureQueryData(instructionsQuery(found.actor.slug ?? found.actor.id.slice(4)));
-    if (tab === 'settings' || tab === 'model') return Promise.all([qc.ensureQueryData(agentsQuery), qc.ensureQueryData(groupsQuery)]);
+    if (tab === 'instructions') return qc.ensureQueryData(instructionsQuery(slug));
+    if (tab === 'settings' || tab === 'model') {
+      // What sits above other parts of Settings, started with the page so it does not push them down later.
+      void qc.prefetchQuery(instructionsQuery(slug));
+      void qc.prefetchQuery(agentReposQuery(slug));
+      return Promise.all([qc.ensureQueryData(agentsQuery), qc.ensureQueryData(groupsQuery)]);
+    }
+    // Latest update and Dream are above its tasks: started with them, never waited for.
+    void qc.prefetchQuery(latestUpdateQuery(slug));
+    void qc.prefetchQuery(dreamQuery(slug));
     // Its sidebar, then its pins when a read of it shows any, started with its tasks but never waited for: a slow one
     // never holds the page (a failed read: the default, and no pins).
-    const slug = found.actor.slug ?? found.actor.id.slice(4);
     const key = taskTabsQuery(slug).queryKey;
     void qc.prefetchQuery(taskTabsQuery(slug)).then(() =>
       qc.getQueryState(key)?.status === 'success' && showsPins(qc.getQueryData(key)?.widgets) ? qc.prefetchQuery(sidebarPinsQuery(slug)) : undefined,
