@@ -2527,7 +2527,8 @@ def _task_statements():
 # The other values a snapshot keeps that are the same for every reader: the roster, the bots and the chart as stored,
 # the shared tables' counts and what is built from them (row_clock, roster_clock), whether a usage limit holds a
 # bot's next turn, and a task's stored parties, dependencies, conflicting PRs, links, dependents, last main stage, paid
-# shots, live runs, cloud computer, requirements and answers with what the engine makes of them. The markers of what a
+# shots, live runs, cloud computer, requirements and answers with what the engine makes of them, and what a whole row
+# adds as stored (task_list_routes.whole_parts: requesters, roles, files, routine, origin, filer). The markers of what a
 # snapshot has primed (waiting_on._PRIMED, task_wakes._PRIMED) stay out: they also stand for values wiped here, which
 # the next stream would then read one row at a time.
 _NEUTRAL_VALUES = frozenset(
@@ -2567,6 +2568,7 @@ _NEUTRAL_VALUES = frozenset(
         "blocking",
         "task_links",
         "cloud_machine_state",
+        "task_whole_neutral",
     }
 )
 

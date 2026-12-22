@@ -1210,7 +1210,7 @@ def readers(auth):
         engine's (H.task_view: where it is, whose turn it is, what it takes to leave its stage, for this reader) laid
         over them. Without a connection, the plain fields alone. `has_children`: TR.has_children's answer, when the
         caller has it from this snapshot."""
-        if c is not None:
+        if c is not None and "tags" not in row:  # H.task's row has its own
             H.hydrate_task_tags(c, [row])
         value = plain_view(row, c)
         if c is None:
@@ -1268,7 +1268,11 @@ def readers(auth):
         value["links"] = H.task_links(c, row["id"])
         value["children_summary"] = H.children_summary(c, row["id"], visible_sql, has_children=has_children)
         value["pr_state"] = H.pr_state(value["links"])
-        if parts is None:
+        if parts is not None:
+            value["parts"] = parts
+        elif has_children is False:
+            value["parts"] = {"total": 0, "done": 0}
+        else:
             counts = c.execute(
                 "SELECT COUNT(*), SUM(status IN ('done','closed')) FROM tasks WHERE id IN ("
                 + TR.CHILD_IDS
@@ -1278,8 +1282,6 @@ def readers(auth):
                 (row["id"],),
             ).fetchone()
             value["parts"] = {"total": counts[0] or 0, "done": counts[1] or 0}
-        else:
-            value["parts"] = parts
         from . import risk
 
         matter = risk.matter_of(c, who, row["id"])  # its facts as a matter, when it carries a risk's
@@ -1345,6 +1347,59 @@ def readers(auth):
             kept.update({("task_links", tid): shown for tid, shown in found.items()})
         return {tid: [dict(link) for link in kept[("task_links", tid)]] for tid in ids}
 
+    def whole_parts(c, ids):
+        """{task id: (requester stats, roles, attachments, routine id, origin actor, filer)}: what a whole list row adds
+        as stored, with no condition on who reads it. Read once a snapshot for each task, the same for every reader;
+        each caller gets dicts and lists of its own, which it then cuts to what its reader may open."""
+        from . import read_cache
+        from .task_publication import EMPTY_STATS, stats
+
+        values = read_cache.cache(c)
+        kept = {} if values is None else values
+        unread = [tid for tid in ids if ("task_whole_neutral", tid) not in kept]
+        if unread:
+            marks = ",".join("?" * len(unread))
+            requesters, roles, filed = stats(c, unread), TRo.grouped(c, unread), SRC.filers(c, unread)
+            routines = {
+                row["task_id"]: row["schedule_id"]
+                for row in c.execute(
+                    f"SELECT task_id,schedule_id FROM schedule_occurrences WHERE task_id IN ({marks})", unread
+                )
+            }
+            attachments = {tid: [] for tid in unread}
+            # Each without its URL, /api/v2/files/<id> (the task's own read has it): a task can carry hundreds.
+            for asset in c.execute(
+                f"SELECT a.task_id,b.id,b.name,b.size,b.content_type FROM task_assets a JOIN blobs b ON b.id=a.blob_id "
+                f"WHERE a.task_id IN ({marks})",
+                unread,
+            ):
+                attachments[asset["task_id"]].append({k: asset[k] for k in ("id", "name", "size", "content_type")})
+            origins = {}
+            for event in c.execute(
+                f"SELECT target,detail FROM events WHERE actor=? AND action='task.origin' "
+                f"AND target IN ({marks}) ORDER BY target,created_at DESC",
+                (H.TICO_ACTOR, *unread),
+            ):
+                if event["target"] in origins:
+                    continue
+                origin = (H._json(event["detail"], {}) or {}).get("bot")
+                origins[event["target"]] = origin if H.is_bot(origin) else None
+            for tid in unread:
+                kept[("task_whole_neutral", tid)] = (
+                    {**EMPTY_STATS, **requesters.get(tid, {})},
+                    roles[tid],
+                    attachments[tid],
+                    routines.get(tid),
+                    origins.get(tid),
+                    filed.get(tid),
+                )
+        found = {}
+        for tid in ids:
+            counts, roles, files, *plain = kept[("task_whole_neutral", tid)]
+            own_roles = {role: list(actors) for role, actors in roles.items()}
+            found[tid] = (dict(counts), own_roles, [dict(file) for file in files], *plain)
+        return found
+
     def task_views(rows, c, who, visible_sql="1", brief=False, include_links=True):
         """One task-list page (docs/dev/pipelines-v3-cutover.md, "The task as JSON"): each row's plain fields
         and the engine's brief ones (turn, snoozed), with a fixed number of reads for the whole page. `rows`
@@ -1373,13 +1428,11 @@ def readers(auth):
                     ids,
                 )
             }
-            covers = relations = roles = routines_by_task = attachments = origins = filed = summaries = {}
+            covers = relations = stored = summaries = {}
         else:
-            from .task_publication import EMPTY_STATS, stats
-
-            requester_stats = stats(c, ids)
+            stored = whole_parts(c, ids)
             for row in rows:
-                row.update({**EMPTY_STATS, **requester_stats.get(row["id"], {})})
+                row.update(stored[row["id"]][0])
             covers = task_reads.covers(c, ids)
             relations = TR.grouped(c, ids, visible_sql)
             # Parent ids come straight from `relations`, which already checked `visible_sql` (private placeholders carry id=None).
@@ -1388,34 +1441,6 @@ def readers(auth):
                 rel_parents = grouped_rel.get("parent")
                 if rel_parents and rel_parents[-1]["id"] is not None:
                     parents[tid] = rel_parents[-1]["id"]
-            roles = TRo.grouped(c, ids)
-            routines_by_task = {
-                row["task_id"]: row["schedule_id"]
-                for row in c.execute(
-                    f"SELECT task_id,schedule_id FROM schedule_occurrences WHERE task_id IN ({marks})", ids
-                )
-            }
-            attachments = {tid: [] for tid in ids}
-            # Each without its URL, /api/v2/files/<id> (the task's own read has it): a task can carry hundreds.
-            for asset in c.execute(
-                f"SELECT a.task_id,b.id,b.name,b.size,b.content_type FROM task_assets a JOIN blobs b ON b.id=a.blob_id "
-                f"WHERE a.task_id IN ({marks})",
-                ids,
-            ):
-                attachments[asset["task_id"]].append({k: asset[k] for k in ("id", "name", "size", "content_type")})
-
-            origins = {}
-            for event in c.execute(
-                f"SELECT target,detail FROM events WHERE actor=? AND action='task.origin' "
-                f"AND target IN ({marks}) ORDER BY target,created_at DESC",
-                (H.TICO_ACTOR, *ids),
-            ):
-                if event["target"] in origins:
-                    continue
-                origin = (H._json(event["detail"], {}) or {}).get("bot")
-                origins[event["target"]] = origin if H.is_bot(origin) else None
-
-            filed = SRC.filers(c, ids)
             summaries = H.children_summaries(c, ids, visible_sql)
 
         with_links = include_links or not brief
@@ -1454,22 +1479,23 @@ def readers(auth):
                 value.pop("cover", None)
             else:
                 summary = summaries[tid]
+                _, roles, attachments, routine_id, origin_actor, filer = stored[tid]
                 value.update(
                     {
                         "relations": relations[tid],
-                        "roles": roles[tid],
+                        "roles": roles,
                         "parts": {"total": summary["direct_total"] or 0, "done": summary["direct_done"] or 0},
                         "children_summary": summary,
                         "pr_state": H.pr_state(links[tid]),
-                        "attachments": attachments[tid],
+                        "attachments": attachments,
                         "cover": covers.get(tid),
-                        "origin_actor": origins.get(tid),
+                        "origin_actor": origin_actor,
                     }
                 )
-                if tid in routines_by_task:
-                    value["routine_id"] = routines_by_task[tid]
-                if tid in filed:
-                    value["filer"] = filed[tid]
+                if routine_id is not None:
+                    value["routine_id"] = routine_id
+                if filer is not None:
+                    value["filer"] = filer
             if tid in email_sends:
                 value["email_send"] = email_sends[tid]
             result.append(value)
