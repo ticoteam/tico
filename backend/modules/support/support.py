@@ -1214,8 +1214,13 @@ class Support:
             payload["diagnostics"] = self.attachment(who, attachment)
         if cleaned:
             payload["images"] = cleaned
-        answer = _ask_hq("POST", f"/v1/support/{row['hq_id']}/messages", body=payload, secret=self.secret(row),
-                         wait=IMAGES_WAIT if cleaned else HQ_WAIT)
+        answer = _ask_hq(
+            "POST",
+            f"/v1/support/{row['hq_id']}/messages",
+            body=payload,
+            secret=self.secret(row),
+            wait=IMAGES_WAIT if cleaned else HQ_WAIT,
+        )
         if cleaned and (
             answer.status_code == 413 or answer.status_code == 422 and _refused_field(answer) in ("images", "fields")
         ):
