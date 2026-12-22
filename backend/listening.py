@@ -681,9 +681,10 @@ def read_github(store, aid, flow, now, left=None, github=None):
         with store.read() as c:
             if not _taking(c, aid, now):  # turned off or ended while the last source was read
                 return
+            seen = {r[0] for r in c.execute("SELECT native_id FROM listening_releases WHERE automation_id=?", (aid,))}
         repo = LG.repo_of(row["target"]) or ""
         result = LG.read(
-            row["target"], follows.get(row["key"], "prs"), row["snapshot"], now, LG.token_for(github, repo)
+            row["target"], follows.get(row["key"], "prs"), row["snapshot"], now, LG.token_for(github, repo), seen
         )
         items = result["items"]
         with store.transaction() as c:

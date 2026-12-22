@@ -335,6 +335,42 @@ def test_a_pushed_item_holding_a_releases_id_does_not_hide_the_release_for_good(
     assert [i["title"] for i in items(api, aid)] == ["v1.1.0"]
 
 
+@pytest.mark.parametrize("change", ["another repository", "merged PRs", "push", "removed"])
+def test_a_sent_release_saved_before_the_upgrade_is_remembered_after_its_source_changed(api, github, change):
+    """The source that saved the release reads something else by the update; a second one still lists the release."""
+    github.repos["acme/gadgets"] = {"default_branch": "main"}
+    both = {key: {**WIDGETS, "id": key, "follow": "releases"} for key in ("g1", "g2")}
+    aid = made(api, sources=tuple(both.values()))
+    run(api, START)
+    github.release(1, "v1.1.0", at(10))
+    run(api, at(65))
+    api.app.state.store.automations.drain()
+    run(api, at(70))
+    assert by_release(api, aid) == {1: "sent"}
+    saved_by = sql(
+        api,
+        "SELECT s.key FROM listening_items i JOIN listening_sources s ON s.id=i.source_id WHERE s.automation_id=?",
+        (aid,),
+    )[0]["key"]
+    own = both.pop(saved_by)
+    changed = {
+        "another repository": [{**own, "target": "acme/gadgets"}],
+        "merged PRs": [{**WIDGETS, "id": saved_by}],
+        "push": [{"id": saved_by, "kind": "push", "site": "monitoring"}],
+        "removed": [],
+    }[change]
+    trigger = get(api, f"automations/{aid}")["trigger"]
+    with time_machine.travel(at(80), tick=False):
+        patch(api, aid, {"trigger": {**trigger, "sources": [*changed, *both.values()]}})
+    run(api, at(150))
+    upgraded(api)
+    pruned(api, day(L.KEEP_SENT_DAYS + 2))
+    assert items(api, aid) == []
+    run(api, day(L.KEEP_SENT_DAYS + 2))
+    assert source(api, aid, *both)["status"] == "ok"
+    assert items(api, aid) == []
+
+
 def test_a_repo_tico_cannot_see_is_blocked_and_the_other_sources_still_read(api, github):
     hidden = {"id": "g2", "kind": "github", "target": "acme/secret"}
     aid = made(api, sources=(WIDGETS, hidden))
@@ -440,11 +476,38 @@ def test_releases_past_the_ones_github_lists_are_found_by_their_tags(api, github
     run(api, at(61))
     assert sorted(int(i["native_id"].split(":")[-1]) for i in items(api, aid)) == list(range(1, 10))
     assert source(api, aid)["status"] == "ok"
-    before = len(github.calls)
-    run(api, at(125))  # read again: no copies, and no tag looked up twice
+    run(api, at(125))  # read again: no copies, and the tags whose releases are saved are settled
     assert len(items(api, aid)) == 9
+    before = len(github.calls)
+    run(api, at(190))
     looked_up = [call for call in github.calls[before:] if "/releases/tags/" in call]
     assert [call.rsplit("/", 1)[1] for call in looked_up] == ["nightly-marker"]  # it may get a release yet
+
+
+def test_a_release_past_the_ones_github_lists_is_saved_once_the_pushed_item_with_its_id_is_gone(
+    api, github, monkeypatch
+):
+    monkeypatch.setattr(LG, "PER_PAGE", 2)
+    monkeypatch.setattr(LG, "RELEASES_LISTED", 6)
+    for n in range(1, 7):
+        github.release(n, f"v1.{n}.0", at(n - 600))
+    pushed = {"id": "p1", "kind": "push", "site": "monitoring"}
+    aid = made(api, sources=(pushed, {**WIDGETS, "follow": "releases"}))
+    with time_machine.travel(START, tick=False):
+        save(api, source_id(api, aid, "p1"), [{**item(1, "pushed"), "native_id": "gh:acme/widgets#release:30"}])
+    run(api, START)
+    github.release(30, "v0.9.1", at(20), commit_at=at(-900))
+    for n in (65, 130, 195):  # found by its tag, more than once, while the pushed item holds its id
+        run(api, at(n))
+        api.app.state.store.automations.drain()
+    assert [(i["text"], i["status"]) for i in items(api, aid)] == [("pushed", "sent")]
+    pruned(api, day(L.KEEP_SENT_DAYS + 2))
+    run(api, day(L.KEEP_SENT_DAYS + 2))
+    assert [i["title"] for i in items(api, aid)] == ["v0.9.1"]
+    run(api, day(L.KEEP_SENT_DAYS + 3))
+    before = len(github.calls)
+    run(api, day(L.KEEP_SENT_DAYS + 4))  # saved, so its tag is settled
+    assert not any("/releases/tags/" in call for call in github.calls[before:])
 
 
 def test_a_release_published_on_an_old_tag_past_the_ones_github_lists_is_found(api, github, monkeypatch):
