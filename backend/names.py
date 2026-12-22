@@ -151,20 +151,25 @@ def _bot_names(conn):
     return roster_clock.shared(conn, ("names.bots",), load)
 
 
+def _human_names(conn):
+    from . import roster_clock
+
+    def load():
+        return {
+            "human:" + row[0]: (row[1] or "").strip() or _title(row[0])
+            for row in conn.execute("SELECT id,name FROM humans")
+        }
+
+    return roster_clock.shared(conn, ("names.humans",), load)
+
+
 def _read_names(conn, ids):
-    humans = sorted({i.split(":", 1)[1] for i in ids if i.startswith("human:")})
-    bots = {i for i in ids if i.startswith("bot:")}
     out = {}
-    for start in range(0, len(humans), 500):
-        chunk = humans[start : start + 500]
-        sql = "SELECT id,name FROM humans WHERE id IN (%s)" % ",".join("?" * len(chunk))
-        for row in read_cache.rows(conn, sql, chunk):
-            out["human:" + row[0]] = (row[1] or "").strip() or _title(row[0])
-    if bots:
-        known_bots = _bot_names(conn)
-        for actor in bots:
-            if actor in known_bots:
-                out[actor] = known_bots[actor]
+    for prefix, read in (("human:", _human_names), ("bot:", _bot_names)):
+        wanted = [i for i in ids if i.startswith(prefix)]
+        if wanted:
+            known = read(conn)
+            out.update({i: known[i] for i in wanted if i in known})
     return out
 
 

@@ -83,34 +83,40 @@ def conversation_execution(
     V = _V()
     person = H.in_person_name_sql()
     which = (
-        f"AND (j.bot_id=? OR {person}) "
+        f" AND (j.bot_id=? OR {person})"
         if bot and people
-        else "AND j.bot_id=? "
+        else " AND j.bot_id=?"
         if bot
-        else f"AND {person} "
+        else f" AND {person}"
         if people
         else ""
     )
     # A send the duplicate trigger dismissed (wake_presets.HOLD_TRIGGER) repeats a run still going: the chat shows that run.
     # person_sent: the message is a person's, or Tico carrier of one (the sender alone is Tico).
+    # The room's messages are walked newest first, stopping at the first that has such a job. INDEXED BY and CROSS JOIN
+    # hold that order: with rooms of thousands of messages the planner's statistics favour reading every job and sorting.
+    # One CASE holds every test of a job and its message. `refs` is stored after the body, so the maintenance mark is
+    # read only once a job fits, and a quiet room's walk costs one job lookup a message. A test of `j` on its own would
+    # also let the planner read every job into a Bloom filter first.
     job = c.execute(
         f"SELECT j.*,m.sender_id AS sender,{person} AS person_sent,a.state AS attempt_state,a.lease_until,"
         "a.stop_requested_at,a.started_at AS attempt_started_at,p.wait_reason AS start_wait_reason "
-        "FROM jobs j JOIN messages m ON m.id=j.message_id "
+        "FROM messages m INDEXED BY messages_room_rowid CROSS JOIN jobs j ON j.message_id=m.id "
         "LEFT JOIN attempts a ON a.id=j.attempt_id LEFT JOIN start_places p ON p.attempt_id=a.id "
         "WHERE m.conversation_id=? "
-        "AND coalesce(json_extract(m.refs,'$.maintenance'),'')!='checkpoint' "
-        "AND NOT (j.state='canceled' AND coalesce(j.wake_class,'')='duplicate') "
+        "AND CASE WHEN NOT (j.state='canceled' AND coalesce(j.wake_class,'')='duplicate')"
         + which
-        + "ORDER BY m.rowid DESC LIMIT 1",
+        + " THEN coalesce(json_extract(m.refs,'$.maintenance'),'')!='checkpoint' END "
+        "ORDER BY m.rowid DESC LIMIT 1",
         (cid, bot) if bot else (cid,),
     ).fetchone()
     execution: dict[str, Any] | None = None
+    message: dict[str, Any] | None = H.message(c, job["message_id"]) if job else None
     if (
         job
         and who
         and (
-            not privacy.message_readable(c, privacy.actor(who), H.message(c, job["message_id"]))  # pyright: ignore[reportUnknownMemberType] - untyped privacy.message_readable, privacy.actor, H.message
+            not privacy.message_readable(c, privacy.actor(who), message)  # pyright: ignore[reportUnknownMemberType] - untyped privacy.message_readable, privacy.actor
             or job["attempt_id"]
             and not privacy.attempt_readable(c, privacy.actor(who), job["attempt_id"])  # pyright: ignore[reportUnknownMemberType] - untyped privacy.attempt_readable, privacy.actor
         )
@@ -145,9 +151,10 @@ def conversation_execution(
             label = waiting or label
         readiness_reason = ""
         if state == "queued":
-            message: dict[str, Any] = H.message(c, job["message_id"]) or {}
+            # From the company's live runs, a handful, rather than the bot's jobs or the room's messages.
             behind = c.execute(
-                "SELECT 1 FROM jobs j JOIN messages m ON m.id=j.message_id JOIN attempts a ON a.id=j.attempt_id "
+                "SELECT 1 FROM attempts a INDEXED BY attempts_live_lease CROSS JOIN jobs j ON j.attempt_id=a.id "
+                "CROSS JOIN messages m ON m.id=j.message_id "
                 "WHERE m.conversation_id=? AND j.bot_id=? AND a.state IN ('leased','running') LIMIT 1",
                 (cid, job["bot_id"]),
             ).fetchone()
@@ -158,9 +165,9 @@ def conversation_execution(
                 settings,
                 human=bool(job["person_sent"]),
                 behind=bool(behind),
-                queued=cast("dict[str, Any]", message.get("refs") or {}).get("delivery") == "queue",
+                queued=cast("dict[str, Any]", (message or {}).get("refs") or {}).get("delivery") == "queue",
                 job=job,
-                message=message or None,
+                message=message,
             )
             if cast("dict[str, Any]", H.status(c, job['bot_id']) or {}).get('state') == 'limited' and (
                 reason := login_holds.fallback_resume_reason(c, job['attempt_id'])  # pyright: ignore[reportUnknownMemberType] - untyped login_holds.fallback_resume_reason
