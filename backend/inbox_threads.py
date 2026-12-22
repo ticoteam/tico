@@ -464,14 +464,45 @@ def open_task_mentions(c, me):
     return rows, capped
 
 
-def _task_mentions(c, v, me):
-    """({root id: [(message id, sender, created_at)]} of the open mentions on task threads the reader may read, newest
-    first; whether the read reached TASK_MENTIONS roots; open_task_mentions)."""
-    rows, capped = open_task_mentions(c, me)
+def _mentions_by_root(rows):
+    """{root id: [(message id, sender, created_at)]} of `rows` (open_task_mentions), in their order."""
     out = {}
-    for r in R._readable_rows(c, v, rows, {}):
+    for r in rows:
         out.setdefault(str(r["root"]), []).append((str(r["id"]), str(r["sender_id"] or ""), str(r["created_at"] or "")))
-    return out, capped
+    return out
+
+
+def _settler(c, me, unchecked, marked, dones, pinned, modes):
+    """settled(root ids) -> those of them the lane leaves out whatever the reader may read in them, each worked out
+    once: a finished task's thread (`_finished_roots`; `unchecked` is its open @s before their per-message check, so a
+    root any of them could keep is not settled), and a root whose Done mark is at its present version. A mentions-mode
+    root's version is its @ in one place and its activity in another, so its mark is left to `items`."""
+    known, out = set(), set()
+
+    def settled(root_ids):
+        ids = {str(r) for r in root_ids} - known
+        known.update(ids)
+        if ids:
+            out.update(_finished_roots(c, me, _task_rooms(c, ids), unchecked, pinned))
+            done = (ids & dones.keys()) - out if marked else set()
+            done -= _mentions_mode_roots(c, me, done, modes)
+            out.update(rid for rid, version in versions(c, done).items() if marked(rid, version, False) == "done")
+        return out
+
+    return settled
+
+
+def _task_rooms(c, ids):
+    """{root id: {"task_id"}} of `ids` on a task."""
+    out = {}
+    for part in H.chunks(sorted(ids)):
+        for r in c.execute(
+            "SELECT id, task_id FROM conversations WHERE id IN (SELECT value FROM json_each(?)) "
+            "AND task_id IS NOT NULL",
+            (json.dumps(part),),
+        ):
+            out[str(r["id"])] = {"task_id": r["task_id"]}
+    return out
 
 
 def _opened(c, ids):
@@ -575,10 +606,11 @@ def _finished_tasks(c, task_ids):
                 missing.append(tid)
     else:
         missing = ids
+    # +status: by id even without planner statistics, never through every finished task of the company
     for part in H.chunks(missing):
         for r in c.execute(
             f"SELECT tasks.id FROM tasks WHERE tasks.id IN (SELECT value FROM json_each(?)) "
-            f"AND tasks.status IN ({_in(FINISHED_TASK_STATUSES)})",
+            f"AND +tasks.status IN ({_in(FINISHED_TASK_STATUSES)})",
             (json.dumps(part),),
         ):
             out.add(str(r[0]))
@@ -814,9 +846,13 @@ def items(
     v = R._viewer(viewer(auth, who))
     me = str(who.actor)
     stats, seen = {}, {}
-    flags = R._flags(c, v, include_held=False, stats=stats, open_only=True)
-    on_tasks, capped = _task_mentions(c, v, str(who.actor))
-    walk = R._walk(c, v, flags, include_held=False)
+    # What takes a root out of the lane whatever is new in it is asked first: most of a busy person's roots with
+    # something new are finished tasks' or marked Done, and proving a readable message in each is most of a count.
+    asks, capped = open_task_mentions(c, me)
+    settled = _settler(c, me, _mentions_by_root(asks), marked, done_versions or {}, pinned, source_modes or {})
+    on_tasks = _mentions_by_root(R._readable_rows(c, v, R._unsettled(asks, settled), {}))
+    flags = R._flags(c, v, include_held=False, stats=stats, open_only=True, settled=settled)
+    walk = R._walk(c, v, flags, include_held=False, settled=settled)
     found, snoozed, scanned, people, full = [], [], 0, 0, False
     modes = source_modes or {}
     dones = done_versions or {}

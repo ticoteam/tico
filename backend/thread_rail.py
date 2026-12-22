@@ -724,6 +724,14 @@ def _first_readable(c, v, queues, seen):
     return found
 
 
+def _unsettled(rows, settled):
+    """`rows` less those of the roots `settled(root ids)` names, or all of them without it (`_flags`)."""
+    if settled is None or not rows:
+        return rows
+    out = settled({str(r["root"]) for r in rows})
+    return [r for r in rows if str(r["root"]) not in out]
+
+
 def _by_root(rows):
     """{root id: these rows of it, in their order}."""
     out = {}
@@ -779,7 +787,7 @@ def newest_roots(found_sql):
     )
 
 
-def _flags(c, v, include_held=True, stats=None, open_only=False):
+def _flags(c, v, include_held=True, stats=None, open_only=False, settled=None):
     """({root id: [message ids]}, {root ids}, {root id: count}): the roots that mention the reader, with their open
     mentions' and asks' messages (Catch up's own rule, OPEN_FOR_READER; ids only, the ATTENTION_SCAN roots with the
     newest, ATTENTION_EACH of each); the roots of writes held for their review (none with `include_held` False: the
@@ -788,7 +796,8 @@ def _flags(c, v, include_held=True, stats=None, open_only=False):
     whole. A bot's reply in its own Home is not an open item: it counts while unread (`_home_replies`), so reading it
     clears it. `stats`, when given, gets `capped`: whether the roots read reached ATTENTION_SCAN. `open_only` keeps only
     what waits on the reader until they post (OPEN_FOR_READER): the Inbox and the threads sidebar read a message only
-    written to them as unread until read, where Catch up lists it with its mentions."""
+    written to them as unread until read, where Catch up lists it with its mentions. `settled(root ids)`, when given,
+    is those the caller leaves out whatever is in them: none of their messages is checked."""
     from . import org_rule_check
 
     me, seen = v.actor, {}
@@ -810,9 +819,9 @@ def _flags(c, v, include_held=True, stats=None, open_only=False):
     if stats is not None:
         stats["capped"] = len({r["root"] for r in rows}) >= ATTENTION_SCAN
     mentions = {}
-    for r in _readable_rows(c, v, rows, seen):
+    for r in _readable_rows(c, v, _unsettled(rows, settled), seen):
         mentions.setdefault(r["root"], []).append(r["id"])
-    for root in _mentioned(c, v, seen, mentions):
+    for root in _mentioned(c, v, seen, mentions, settled):
         mentions[root] = []
     held = set()
     # Only a held native post or edit has a place in a thread (`held_thread`), so only those are read: the reader's
@@ -823,7 +832,7 @@ def _flags(c, v, include_held=True, stats=None, open_only=False):
         row = T.thread_row(c, place) if place else None
         if row is not None:
             held.add(row.get("root_id") or row["id"])
-    return mentions, held, _home_replies(c, v, seen)
+    return mentions, held, _home_replies(c, v, seen, settled)
 
 
 def _named_past_mark(c, v):
@@ -857,23 +866,23 @@ def _read_named(c, v):
     return named, homes
 
 
-def _home_replies(c, v, seen):
+def _home_replies(c, v, seen, settled=None):
     """{root id: how many}: the bots' Homes (not the reader's) holding messages past the reader's mark that reply to them
     (`in_reply_to` one of their messages: delivery reason `reply`) or mention, ask or assign them, each through the thread
     and per-message check (`seen`, as `_readable_rows`). Only these count in a bot's Home: its unprompted posts are
     Updates. At most ATTENTION_SCAN."""
     out = {}
-    for r in _readable_rows(c, v, _named_past_mark(c, v)[1], seen):
+    for r in _readable_rows(c, v, _unsettled(_named_past_mark(c, v)[1], settled), seen):
         out[r["root"]] = out.get(r["root"], 0) + 1
     return out
 
 
-def _mentioned(c, v, seen, known=()):
+def _mentioned(c, v, seen, known=(), settled=None):
     """The roots, less those in `known`, with a new message past the reader's mark that names them (a mention, an ask or
     an assignment) and that they may read: the thread and the per-message check, as `_flags` (`seen`, as
     `_readable_rows`). One readable message is enough, so a root's others are not checked."""
-    rows = _named_past_mark(c, v)[0]
-    return set(_first_readable(c, v, _by_root(r for r in rows if r["root"] not in known), seen))
+    rows = _unsettled([r for r in _named_past_mark(c, v)[0] if r["root"] not in known], settled)
+    return set(_first_readable(c, v, _by_root(rows), seen))
 
 
 def _unread_groups(c, v, roots):
@@ -1036,13 +1045,14 @@ def _count_exact(c, v, items):
         it["new_count"] = n or 1
 
 
-def _walk(c, v, flags, after=None, include_held=True):
+def _walk(c, v, flags, after=None, include_held=True, settled=None):
     """Catch up's items in order, read a batch at a time: the roots that mention the reader first, then the rest, each
     newest activity first. With `include_held` False a root held for the reader's review is an item only for what else
     is in it (the Inbox lists the held write in its Tasks lane). At most CATCH_UP_SCAN roots are looked at in all: a page's cursor carries how many came
     before it, so a later page goes on from there and pages, `count` and `catch_up_ids` agree. Each phase's roots are
     ordered once, up to what is left of CATCH_UP_SCAN, then read whole and checked a batch at a time. Each item is
-    {"row", "rank", "activity", "mention", "new_count", "unread", "attention", "scanned"}."""
+    {"row", "rank", "activity", "mention", "new_count", "unread", "attention", "scanned"}. A root `settled` names (as
+    `_flags` takes it) is not looked at, so it takes none of the CATCH_UP_SCAN places either."""
     mentions, held, homes = flags
     if not include_held:
         held = set()
@@ -1054,6 +1064,8 @@ def _walk(c, v, flags, after=None, include_held=True):
     uncounted = (set(mentions) | held) - set(history)
     audience = _audience()
     maybe_new_ids = sorted(set(flagged) | set(T.maybe_unread_roots(c, v)))
+    if settled is not None:
+        maybe_new_ids = sorted(set(maybe_new_ids) - settled(maybe_new_ids))
     if not maybe_new_ids:
         return
     args = {
