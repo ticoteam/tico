@@ -118,12 +118,12 @@ def test_a_demoted_adder_can_remove_a_model_key_but_other_members_cannot(api):
 def test_a_tap_on_the_assistants_card_removes_a_provider_agents_use(api):
     """The card's words say what is cleared, so the tap is the confirmation the route asks for."""
     setup(api)
+    _, attempt = assistant_turn(api, "ana-test", "Remove Company Max")
     company(api)
     sid = add(api)["id"]
     pick(api, "ops", "claude", sid)
     path = f"/api/v2/model-subscriptions/{sid}"
     assert api.delete(path, headers=headers("ana-test")).json()["error"]["code"] == "confirm_restart"
-    _, attempt = assistant_turn(api, "ana-test", "Remove Company Max")
     asked = {"X-Tico-On-Behalf-Of": "turn", **headers(attempt["token"])}
     card = api.post(
         "/api/v2/assistant/actions", json={"method": "DELETE", "path": path, "summary": "Remove it"}, headers=asked
