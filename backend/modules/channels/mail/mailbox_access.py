@@ -670,8 +670,9 @@ def stop(c, actor, mailbox_id):
         return row
     c.execute("UPDATE mailboxes SET status='stopped', updated_at=? WHERE id=?", (H.now(), row["id"]))
     sync_directory_visibility(c, row["id"])
-    from . import mail_setup  # it reads this module
+    from . import inbox_mail, mail_setup  # they read this module
 
+    inbox_mail.invalidate(row["address"], drop_stale=True)
     mail_setup.end_for(c, mail_setup.MAILBOX_STOPPED, mailbox_id=row["id"])  # its setups end with it
     H.event(c, _actor_ref(actor), "mailbox.stopped", row["id"], {"address": row["address"]})
     return row_by_id(c, row["id"])

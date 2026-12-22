@@ -160,10 +160,8 @@ def test_planner_stats_skips_unbounded_full_scan_for_large_tables(tmp_path, monk
 
     monkeypatch.setattr(planner_stats, "_analyse", spy_analyse)
     monkeypatch.setattr(planner_stats, "LARGE_TABLE_ROWS", 50_000)
-    assert planner_stats.refresh(s, every=True, min_bytes=0) == 2
-    assert ("t", planner_stats.LIMITED) in limits
-    assert ("t", 0) not in limits
-    assert ("registry_metadata", 0) in limits
+    assert planner_stats.refresh(s, every=True, min_bytes=0) == 1
+    assert limits == [("registry_metadata", 0)]  # not even a sample of "t": it counts every index's rows
     s.close()
 
 

@@ -31,9 +31,13 @@ turn that reads them, as Mail's routes do.
 
 import base64
 from collections import OrderedDict
+from collections.abc import Callable
+from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import wait as futures_wait
 import dataclasses
 import itertools
 import json
+import logging
 import math
 import re
 import threading
@@ -60,6 +64,7 @@ from .deps import Injected
 from .models import Contract
 from .store import H, Problem, digest
 
+LOG = logging.getLogger("tico.inbox")
 PAGE = 30
 PAGE_MAX = 50
 PAGE_BYTES = 64 * 1024
@@ -676,9 +681,11 @@ def build(
     count_only: bool = False,
     prefetched_mail: dict[str, Any] | None = None,
     threads: bool = True,
+    need_cards: Callable[[dict[str, str]], bool] | None = None,
 ) -> Built:
-    """The person's Inbox (`lane` one lane or all). `count_only` reads no more than sections need. `threads` False
-    leaves the Threads lane out (a quick read: its walk is most of a read's time)."""
+    """The person's Inbox (`lane` one lane or all). `count_only` reads no more than sections need, unless `need_cards`
+    asks for the thread cards whole (inbox_threads.items). `threads` False leaves the Threads lane out (a quick read:
+    its walk is most of a read's time)."""
     from . import channel_hooks, inbox_marks, inbox_pass, inbox_threads, stage_order
 
     me = str(who.actor)
@@ -728,6 +735,7 @@ def build(
             count_only=count_only,
             snoozes=snoozes,
             held=lambda root, version: rank_.held(_mark(held.get("thread:" + root)), version, now),
+            need_cards=need_cards,
         )
         out.quiet = inbox_tidy.quiet_agent_threads(c, found, held, passed_thread_refs, now)
         cards += [cd for cd in found if cd["item_ref"] not in out.quiet] if out.quiet else found
@@ -1601,6 +1609,52 @@ def _prefetch_mail(
     return plan, fetched
 
 
+_MAIL_POOL = ThreadPoolExecutor(max_workers=4, thread_name_prefix="inbox-mail")
+_MAIL_REREADS: dict[tuple[int, str], Future[None]] = {}  # (store, person) -> the last read of their mail beside a count
+_MAIL_LOCK = threading.Lock()
+
+
+def mail_idle(timeout: float = 10.0) -> bool:
+    """Wait until no mail is being read beside a count (tests). Returns whether that happened within `timeout`."""
+    with _MAIL_LOCK:
+        reading = list(_MAIL_REREADS.values())
+    return not futures_wait(reading, timeout).not_done
+
+
+def _count_mail(store: Any, who: Any, me: str) -> tuple[dict[str, Any], dict[str, Any]] | None:
+    """The Mail lane for a count (`_prefetch_mail`'s shape), from what is known last of each mailbox: Gmail is waited
+    for only when nothing is, and one whose kept read was dropped is read again beside the count."""
+    from . import channel_hooks
+
+    mail = channel_hooks.mail()
+    with store.read() as c:
+        plan = mail.inbox_mail_prepare(c, who, demo=bool(store.settings.demo), modes=sources_of(c, me), warm_only=True)
+    if plan.get("cold"):
+        return _prefetch_mail(store, who, me)
+    stale = plan.get("stale") or []
+    plan = {**plan, "entries": [*(plan.get("entries") or []), *stale]}
+    fetched = mail.inbox_mail_fetch(plan)
+    if any(entry["stale"] for entry in stale):
+        with _MAIL_LOCK:
+            reading = _MAIL_REREADS.get((id(store), me))
+            if reading is None or reading.done():
+                _MAIL_REREADS[(id(store), me)] = _MAIL_POOL.submit(_reread_mail, store, who, me, fetched)
+    return plan, fetched
+
+
+def _reread_mail(store: Any, who: Any, me: str, shown: dict[str, Any]) -> None:
+    """Read the person's mail from Gmail again; their open Inbox reads its badge again when it is not as `shown`."""
+    from . import events
+
+    try:
+        found = _prefetch_mail(store, who, me)
+        if found is not None and found[1] != shown:
+            with store.transaction(notify=True) as c:
+                events.inbox_ranked(c, me)
+    except Exception as exc:  # noqa: BLE001 - nobody waits on this read: the next count starts another
+        LOG.warning("Inbox mail not read again: %s", type(exc).__name__)
+
+
 def _candidate_of(c: Any, cd: dict[str, Any]) -> inbox_rewrite.Candidate | None:
     if not inbox_rewrite.is_eligible_card(c, cd):
         return None
@@ -2021,6 +2075,38 @@ class _CountFlight:
 _COUNT_INFLIGHT: dict[tuple[Any, ...], _CountFlight] = {}
 
 
+def _build_count(
+    c: Any, auth: Any, who: Any, store: Any, me: str, rules: str, engine: Any, mail: Any, rewrite_on: bool
+) -> Built:
+    """The person's Inbox as a count reads it; with rules, placed by the verdicts kept in inbox_cache, asking nothing.
+
+    When a message came since a read wanted an answered item, the answers are matched by Decide's input, as the list
+    does (its version alone cannot tell whether that input changed). A mail card always holds that input; a thread's
+    only when read whole, so the thread cards are when one moved on. One the list no longer wants (out of its top, or
+    now hidden as the person's own) is forgotten, as the list applies it no answer, so the next count does not match
+    it again."""
+    threads: set[str] = set()
+
+    def need_cards(versions: dict[str, str]) -> bool:
+        threads.update(inbox_cache.CACHE.moved(me, rules, versions))
+        return bool(threads)
+
+    on = engine is not None
+    built = build(c, auth, who, store, count_only=True, prefetched_mail=mail, need_cards=need_cards if on else None)
+    if not on:
+        return built
+    versions = {ref: str(cd.get("item_version") or "") for ref, cd in built.by_ref.items()}
+    moved = inbox_cache.CACHE.moved(me, rules, versions)
+    if moved:
+        asked = wanted(c, built, include_clarity=rewrite_on, rules_chars=len(json.dumps(rules)))[: inbox_cache.TOP]
+        whole = threads | {ref for ref in moved if built.by_ref[ref]["lane"] == "mail"}
+        inbox_cache.want(me, rules, [w for w in asked if w.item_ref in whole], include_clarity=rewrite_on)
+        inbox_cache.CACHE.forget(me, moved - {w.item_ref for w in asked})
+    apply(built, inbox_cache.rank_cached(me, rules, versions, engine))
+    _fold(built, inbox_folds.cached(me, versions))
+    return built
+
+
 def _count_cache_key(
     c: Any,
     who: Any,
@@ -2105,7 +2191,7 @@ def get_inbox_count(request: Request, deps: Injected) -> dict[str, Any]:
     auth: Any = deps.auth
     who = request.state.identity
     me = inbox_marks.person(who)
-    prefetched = _prefetch_mail(store, who, me, lane="all", refresh=False)
+    prefetched = _count_mail(store, who, me)
     while True:
         wait_on: _CountFlight | None = None
         leader_flight: _CountFlight | None = None
@@ -2136,23 +2222,7 @@ def get_inbox_count(request: Request, deps: Injected) -> dict[str, Any]:
                         _COUNT_INFLIGHT[key] = leader_flight
             if wait_on is None:
                 try:
-                    # Always use count_only=True; with rules, apply kept verdicts from inbox_cache without rebuilding scoring inputs.
-                    built = build(c, auth, who, store, count_only=True, prefetched_mail=mail)
-                    if engine is not None:
-                        versions = {ref: str(cd.get("item_version") or "") for ref, cd in built.by_ref.items()}
-                        moved = inbox_cache.CACHE.moved(me, rules, versions)
-                        if moved:
-                            # A message came since a read wanted an answered item: match the answers by Decide's input, as the list
-                            # does (its version alone cannot tell whether that input changed). One the list no longer wants (out of
-                            # its top, or now hidden as the person's own) is forgotten, as the list applies it no answer, so the next
-                            # count does not build again.
-                            built = build(c, auth, who, store, prefetched_mail=mail)
-                            asked = wanted(c, built, include_clarity=rewrite_on, rules_chars=len(json.dumps(rules)))
-                            inbox_cache.want(me, rules, asked, include_clarity=rewrite_on)
-                            inbox_cache.CACHE.forget(me, moved - {w.item_ref for w in asked[: inbox_cache.TOP]})
-                            versions = {ref: str(cd.get("item_version") or "") for ref, cd in built.by_ref.items()}
-                        apply(built, inbox_cache.rank_cached(me, rules, versions, engine))
-                        _fold(built, inbox_folds.cached(me, versions))
+                    built = _build_count(c, auth, who, store, me, rules, engine, mail, rewrite_on)
                     answer: dict[str, Any] = {**counts(built), "mail_status": built.mail_status}
                     if key is not None and leader_flight is not None:
                         cached = {**answer, "lanes": dict(cast(dict[str, Any], answer["lanes"]))}

@@ -17,9 +17,11 @@ where there are 1354.
 Each table's last pass is kept in registry_metadata (TABLES_KEY), written in the transaction that analysed it (or
 right after the one given up on), so a restart keeps it: when it ran, whether it finished, and whether its full scan
 passed HOLD_MAX, in which case the next one goes straight to the sample (the weekly full pass tries the full scan
-again). A table given up on, even from the sample, is not tried again for RECHECK (a day), whatever made it stale: on
-the hosted TIDY company (8.7 GB, Dec 18) audit_log (1.2M rows) was scanned on every pass and each start (dozens a day
-while the server was being killed for memory), a full scan and then a sample, holding the write lock 8.5 s and 5.5-8 s.
+again). The weekly pass leaves a table of LARGE_TABLE_ROWS or more alone unless it is stale (its `misjudged` mark, below,
+stays too): its rows per key hardly move, and even a sample counts every index's rows under the write lock. A table
+given up on, even from the sample, is not tried again for RECHECK (a day), whatever made it stale: on the hosted TIDY
+company (8.7 GB, Dec 18) audit_log (1.2M rows) was scanned on every pass and each start (dozens a day while the server
+was being killed for memory), a full scan and then a sample, holding the write lock 8.5 s and 5.5-8 s.
 The scan checks its deadline every STEPS VM steps: at 10,000 steps the check came seconds late on a cold page cache,
 where each step can wait on the disk. ANALYZE begins each index by counting its rows, from a sample too, and that count
 is one step that reads the whole index: on the hosted TIDY company it held the write lock 18-28 s on events from a cold
@@ -55,9 +57,9 @@ MIN_BYTES = 16 * 1024 * 1024
 # instead of running them, so each can run in a transaction of its own.
 LIST = "PRAGMA optimize=0x10003"
 _LISTED = re.compile(r'ANALYZE "main"\."((?:[^"]|"")+)"')
-# A table's ANALYZE holds the write lock at most this long, well inside the store's WRITE_WAIT (10 s) that queued writers
-# wait: past it the scan is interrupted and the table is analysed again from a sample of LIMITED rows per index.
-HOLD_MAX = 3.0
+# A table's ANALYZE holds the write lock at most this long, as every save on the server waits for it: past it the scan is
+# interrupted and the table is analysed again from a sample of LIMITED rows per index.
+HOLD_MAX = 0.5
 LIMITED = 1000
 STEPS = 250  # SQLite VM steps between deadline checks
 INTERRUPT_EVERY = 0.05  # seconds between interrupts past the deadline: one sent between two statements stops nothing
@@ -261,6 +263,9 @@ def refresh(store: Store, every: bool = False, min_bytes: int = MIN_BYTES, *, st
         has_stat1 = bool(c.execute("SELECT 1 FROM sqlite_schema WHERE name='sqlite_stat1'").fetchone())
         known_rows = {name: (r[1] if (r := _rows(c, name)) else 0) for name in names} if has_stat1 else {}
         kept = passes(c)
+        if every:
+            due = set(_stale(c, False, now)[0])
+            names = [name for name in names if name in due or known_rows.get(name, 0) < LARGE_TABLE_ROWS]
     done, at = 0, now.isoformat()
     try:
         for name in names:
@@ -272,7 +277,7 @@ def refresh(store: Store, every: bool = False, min_bytes: int = MIN_BYTES, *, st
             if (full and _analyse(store, name, 0, at, was)) or _analyse(store, name, LIMITED, at, was):
                 done += 1
                 continue
-            LOG.warning("planner statistics: %s not analysed within %.0f s", name, HOLD_MAX)
+            LOG.warning("planner statistics: %s not analysed within %.1f s", name, HOLD_MAX)
             with store.transaction() as c:
                 _mark(c, name, {"at": at, "done": False, "sampled": True})
     finally:

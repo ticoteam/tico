@@ -5,7 +5,8 @@ mailbox's mail stays in Mail and in its Push rules. The newest LIMIT unread mess
 metadata alone (gmail_live.inbox_unread: sender, subject, date, list, labels; never a snippet or any of the body),
 grouped by Gmail thread, and kept in this process's memory for TTL seconds. Nothing of a message is written to the
 database. A mailbox's entry goes at once when Tico organizes it (mail.organize), when the watcher hears new mail in it
-(gmail_watch.check) and when the person asks for a refresh.
+(gmail_watch.check) and when the person asks for a refresh. What was kept last still answers a count (`_STALE`), which
+never waits on Gmail for it: it is read again beside the count (backend/inbox.py `_count_mail`).
 
 The lane never holds up the Inbox: a mailbox Gmail refuses, or that does not answer, is a `status` beside the other
 lanes (`ok`, `unconfigured`, `refused`, `unavailable`), with no items. A demo has no Gmail: its mail is the demo's own
@@ -27,6 +28,7 @@ from backend.store import H, Problem
 
 LOG = logging.getLogger("tico.inbox_mail")
 TTL = 30 * 60  # seconds a mailbox's read is kept
+FAILED_WAIT = 180  # seconds after a failed read that counts, which are polled, do not have it tried again
 LIMIT = 50  # unread messages read per mailbox
 FILTER_GRACE_SECONDS = 90  # wait briefly for a mailbox's enabled message automation before surfacing brand-new mail
 DEMO_PREF = "inbox.demo_mail"  # a demo person's mail rows (preferences), in gmail_live.inbox_unread's shape
@@ -39,18 +41,22 @@ _CACHE: dict[str, tuple[float, list[dict]]] = {}  # mailbox address -> (read at,
 # Mailbox address -> how many times its kept read was dropped. A read of Gmail keeps its answer only when no drop came
 # while it was out: Gmail is read outside the lock, and an organize that lands meanwhile must not be undone by it.
 _GEN: dict[str, int] = {}
+# Mailbox address -> what a count shows once `_CACHE` has nothing: (status; threads, none for a failed read; when,
+# monotonic, a count may have it read again).
+_STALE: dict[str, tuple[str, list[dict], float]] = {}
 # (mailbox address, gen) -> Future resolving to grouped threads; coalesces concurrent cold fetches for one generation.
 _INFLIGHT: dict[tuple[str, int], Future] = {}
 
 
 def _prune_cache_locked(now: float) -> None:
-    """Evict expired `_CACHE` entries, bound `_CACHE` to `_CACHE_MAX` oldest-first, and drop idle `_GEN` entries
+    """Move expired `_CACHE` entries to `_STALE`, bound both to `_CACHE_MAX` oldest-first, and drop idle `_GEN` entries
     past `_CACHE_MAX` that have no cached read or in-flight fetch."""
     expired = [k for k, (at, _) in _CACHE.items() if now - at >= TTL]
     for k in expired:
-        _CACHE.pop(k, None)
-    while len(_CACHE) > _CACHE_MAX:
-        _CACHE.pop(next(iter(_CACHE)))
+        _STALE[k] = ("ok", _CACHE.pop(k)[1], 0.0)
+    for kept in (_CACHE, _STALE):
+        while len(kept) > _CACHE_MAX:
+            kept.pop(next(iter(kept)))
     if len(_GEN) > _CACHE_MAX:
         inflight = {addr for addr, _ in _INFLIGHT}
         drop = len(_GEN) - _CACHE_MAX
@@ -66,11 +72,19 @@ def _key(address):
     return str(address or "").strip().lower()
 
 
-def invalidate(address):
-    """Drop the kept read of this mailbox, and any read of Gmail still out: the next Inbox reads Gmail again."""
-    key = _key(address)
+def invalidate(address, *, gone=(), drop_stale=False):
+    """Drop the kept read of this mailbox, and any read of Gmail still out: the next Inbox reads Gmail again. A count
+    still answers from it (`_STALE`) without the messages `gone` from the unread INBOX. With `drop_stale` it does not,
+    nor when a thread lost only some of its messages: only Gmail tells who sent the newest one left."""
+    key, gone = _key(address), set(gone)
     with _LOCK:
-        _CACHE.pop(key, None)
+        kept = _CACHE.pop(key, None)
+        status, threads, retry_at = ("ok", kept[1], 0.0) if kept else _STALE.get(key, ("", [], 0.0))
+        left = [t for t in threads if not gone.issuperset(t["msg_ids"])]
+        if not status or drop_stale or any(gone.intersection(t["msg_ids"]) for t in left):
+            _STALE.pop(key, None)
+        else:
+            _STALE[key] = (status, left, retry_at)
         _GEN[key] = _GEN.pop(key, 0) + 1
         _prune_cache_locked(time.monotonic())
 
@@ -79,6 +93,7 @@ def clear():
     """Drop every kept read (tests)."""
     with _LOCK:
         _CACHE.clear()
+        _STALE.clear()
         _GEN.clear()
         _INFLIGHT.clear()
 
@@ -385,26 +400,50 @@ def _error_status(exc):
     return "unavailable"
 
 
+def _failed(address, exc):
+    """The status of a failed read of this mailbox, which counts show for FAILED_WAIT without another try."""
+    status = _error_status(exc)
+    with _LOCK:
+        _STALE[address] = (status, [], time.monotonic() + FAILED_WAIT)
+    return status
+
+
 def _plan_entry(c, mid, addr, real_kind, is_own, *, refresh=False, warm_only=False):
-    """Resolve cache state and, for cold mailboxes only, the OAuth token inside a short DB read. With `warm_only`, a
-    cold mailbox is None: no token is resolved for it (a quick read never waits on Google)."""
+    """Resolve cache state and, for cold mailboxes only, the OAuth token inside a short DB read. With `warm_only` no
+    token is resolved (a quick read or a count never waits on Google): a cold mailbox's entry holds what is known of it
+    last, `stale` saying whether to read it again now, or is None."""
     if refresh:
         invalidate(addr)
     with _LOCK:
         kept = _CACHE.get(addr)
         gen = _GEN.get(addr, 0)
+        last = _STALE.get(addr)
     entry = {"id": mid, "address": addr, "real_kind": real_kind, "is_own": is_own}
-    if kept is not None and time.monotonic() - kept[0] < TTL:
+    now = time.monotonic()
+    if kept is not None and now - kept[0] < TTL:
         entry["warm"] = [_copy(t) for t in kept[1]]
         return entry
     if warm_only:
-        return None
+        last = ("ok", kept[1], 0.0) if kept else last
+        if last is None:
+            return None
+        known = {"warm": [_copy(t) for t in last[1]]} if last[0] == "ok" else {"error": last[0]}
+        return {**entry, **known, "stale": now >= last[2]}
     try:
         entry["token"] = gmail_live._token(c, addr)
         entry["gen"] = gen
     except Exception as exc:  # noqa: BLE001 - token lookup or refresh failed: the other lanes still show
-        entry["error"] = _error_status(exc)
+        entry["error"] = _failed(addr, exc)
     return entry
+
+
+def _planned(entries):
+    """A plan's `entries`; in `stale` those only a count may answer from; `cold` when nothing is known of one."""
+    return {
+        "entries": [e for e in entries if e is not None and "stale" not in e],
+        "stale": [e for e in entries if e is not None and "stale" in e],
+        "cold": None in entries,
+    }
 
 
 def prepare(c, who, *, demo=False, refresh=False, modes=None, warm_only=False):
@@ -425,8 +464,7 @@ def prepare(c, who, *, demo=False, refresh=False, modes=None, warm_only=False):
         if saved.get(source_id(own_id), "all") != "all":
             return {"demo": False, "fast": True, "status": "ok", "mailbox": personal_addr, "entries": []}
         entry = _plan_entry(c, own_id, personal_addr, "personal", True, refresh=refresh, warm_only=warm_only)
-        entries = [entry] if entry is not None else []
-        return {"demo": False, "fast": True, "status": "ok", "mailbox": personal_addr, "entries": entries}
+        return {"demo": False, "fast": True, "status": "ok", "mailbox": personal_addr, **_planned([entry])}
 
     enabled = []
     for mid, addr, real_kind, is_own in _readable_boxes(c, who):
@@ -444,12 +482,11 @@ def prepare(c, who, *, demo=False, refresh=False, modes=None, warm_only=False):
             "mailbox": personal_addr,
             "entries": [],
         }
-    planned = (
+    planned = [
         _plan_entry(c, mid, addr, real_kind, is_own, refresh=refresh, warm_only=warm_only)
         for mid, addr, real_kind, is_own in enabled
-    )
-    entries = [entry for entry in planned if entry is not None]
-    return {"demo": False, "fast": False, "status": "ok", "mailbox": personal_addr, "entries": entries}
+    ]
+    return {"demo": False, "fast": False, "status": "ok", "mailbox": personal_addr, **_planned(planned)}
 
 
 def _fetch_singleflight(box_id, address, gen, token):
@@ -480,6 +517,7 @@ def _fetch_singleflight(box_id, address, gen, token):
                 now = time.monotonic()
                 _CACHE.pop(address, None)
                 _CACHE[address] = (now, threads)
+                _STALE.pop(address, None)
                 _prune_cache_locked(now)
     except BaseException as exc:
         exc_to_set = exc
@@ -500,7 +538,7 @@ def _fetch_one(entry):
     try:
         threads = _fetch_singleflight(entry["id"], addr, entry["gen"], entry["token"])
     except Exception as exc:  # noqa: BLE001 - Gmail or the network failed: the other lanes still show
-        return addr, (_error_status(exc), [])
+        return addr, (_failed(addr, exc), [])
     return addr, ("ok", threads)
 
 
@@ -620,7 +658,7 @@ def archive_thread(c, who, mailbox_id, thread_id):
     if not msg_ids:
         return []
     gmail_live.organize(c, address, msg_ids, remove=("INBOX",))
-    invalidate(address)
+    invalidate(address, gone=msg_ids)
     return msg_ids
 
 

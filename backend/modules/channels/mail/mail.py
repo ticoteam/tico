@@ -912,7 +912,11 @@ def organize(request: Request, body: dict, deps: Injected):
             gmail_live.spam(c, addr, ids, restore=action == "not_spam")
         else:
             gmail_live.organize(c, addr, ids, add=add, remove=remove)
-    inbox_mail.invalidate(addr)  # the Inbox's Mail lane reads this mailbox again
+    # The Inbox's Mail lane reads this mailbox again; until then a count leaves out what just left its unread mail.
+    unread = {"INBOX", "UNREAD"}
+    gone = ids if unread & set(remove) or action in ("trash", "spam") else ()
+    back = bool(unread & set(add)) or action in ("untrash", "not_spam")
+    inbox_mail.invalidate(addr, gone=gone, drop_stale=back)
     detail = {"mailbox": addr, "action": action, "label": label, "count": len(ids), "ids": ids}
     label_fields = {"label": label} if label is not None else {}
     result = {
