@@ -729,7 +729,7 @@ def verify_key(runner_id, runtime, profile="", subscription=""):
 def _login_card(c, settings, bot, runner_id, runtime, task_id, profile, key, service, extra=None):
     if not task_id or not runtime:
         return None
-    task = _H().task(c, task_id)
+    task = _H().task_untagged(c, task_id)
     machine = (c.execute("SELECT label FROM runners WHERE id=?", (runner_id,)).fetchone() or [runner_id])[0]
     label = f"{runtime_name(runtime)} on {machine}" + (f" ({profile})" if profile else "")
     return open(
