@@ -17,6 +17,8 @@ export function Accounts({ admin }: { admin: boolean }) {
   const read = useQuery(accountsQuery);
   const client = useQueryClient();
   const [target, setTarget] = useState<SocialAccount | null>(null);
+  // the platforms' picture links expire: one that does not load gives way to the initials
+  const [lost, setLost] = useState<Record<string, string>>({});
   const disconnect = useMutation({
     mutationFn: disconnectAccount,
     onSuccess: () => {
@@ -37,9 +39,9 @@ export function Accounts({ admin }: { admin: boolean }) {
           const name = accountName(account);
           const photo = httpsUrl(account.profile_picture);
           const state = account.needs_reconnection ? 'Needs reconnection' : account.is_active ? 'Active' : 'Inactive';
-          return <Row key={account.account_id} className="social-row" title={name}>
-            {photo
-              ? <img className="social-avatar" src={photo} alt="" referrerPolicy="no-referrer" />
+          return <Row key={account.account_id} className="social-row social-account" title={name}>
+            {photo && photo !== lost[account.account_id]
+              ? <img className="social-avatar" src={photo} alt="" referrerPolicy="no-referrer" onError={() => setLost((was) => ({ ...was, [account.account_id]: photo }))} />
               : <Avatar kind="person" name={name} size={28} decorative />}
             <div className="social-grow">
               <strong>{name}</strong>
