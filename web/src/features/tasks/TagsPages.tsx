@@ -12,7 +12,7 @@ import { Field, Search } from '@/kit/Field';
 import { IconButton } from '@/kit/IconButton';
 import { Menu, MenuItem, MenuSub } from '@/kit/Menu';
 import { TaskRow } from '@/kit/Row';
-import { Table, Td, Th } from '@/kit/Table';
+import { Table, Td, Th, Tr } from '@/kit/Table';
 import { FilterRow, List, PageMore, Section, type FilterChip } from '@/pagekinds';
 import { AllRows, ReadOn, ROW_H } from './capped';
 import { NewTask } from './NewTask';
@@ -98,7 +98,7 @@ export function TagsPage() {
             </thead>
             <tbody>
               {list.map((t) => (
-                <tr key={t.id}>
+                <Tr key={t.id} linked>
                   <Td>
                     <Link to="/tags/$tag" params={{ tag: t.id }} data-target={`tag:${t.id}`}>
                       {nameOf(t)}
@@ -107,7 +107,7 @@ export function TagsPage() {
                   <Td num>
                     <Ago at={t.updated_at} />
                   </Td>
-                </tr>
+                </Tr>
               ))}
             </tbody>
           </Table>

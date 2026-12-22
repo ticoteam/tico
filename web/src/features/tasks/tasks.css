@@ -31,6 +31,11 @@ div.tk-end{height:1px}
 .tk-item:has(>.card.is-selected)>.tk-more:not(:hover){background:var(--selected)}
 .col[data-drop]{border-radius:var(--r-ctl);background:var(--well)}
 
+/* Tags: a long name gives way, so when it was last used stays on a phone's screen */
+.tasks-page .table{table-layout:fixed}
+.tasks-page .table td:first-child{overflow:hidden;text-overflow:ellipsis}
+.tasks-page .table th.num{width:96px}
+
 /* the head's pipeline pick stands alone, so it is the page's name: in ink, its words on the title's axis */
 .tasks-page .pk-crumb .scope-pick{color:var(--ink);margin-top:0}
 :where(html:not([data-layout="cards"])) .tasks-page .pk-crumb .scope-pick{margin-left:calc(var(--s-2h) * -1)}
