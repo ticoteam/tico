@@ -27,7 +27,16 @@ SCHEMAS.update(
         "PipelineSettingsInput": obj(
             {
                 "settings_version": {"type": ["integer", "null"]},
-                "stages": items(obj({"side": STAGE_SIDE, "skip_rule": STAGE_SKIP_RULE}, required=[])),
+                "stages": items(
+                    obj(
+                        {
+                            "side": STAGE_SIDE,
+                            "unblock_when_blocker_at": {"type": ["string", "null"]},
+                            "skip_rule": STAGE_SKIP_RULE,
+                        },
+                        required=[],
+                    )
+                ),
             },
             required=[],
         ),
@@ -40,9 +49,21 @@ SCHEMAS.update(
                 "side": STAGE_SIDE,
                 "by_hand": "b",
                 "requests_move_on": "b",
+                "unblock_when_blocker_at": {"type": ["string", "null"]},
                 "on_enter": "o",
                 "requirements": items("o"),
-            }
+            },
+            required=[
+                "id",
+                "name",
+                "purpose",
+                "owner",
+                "side",
+                "by_hand",
+                "requests_move_on",
+                "on_enter",
+                "requirements",
+            ],
         ),
         "PipelineSettings": obj(
             {
