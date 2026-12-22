@@ -591,7 +591,7 @@ function RequestsView() {
         </div>
       </Section>
 
-      <Section name="What changed" count={audit.isError ? undefined : permAuditRows.length} defaultOpen={false}>
+      <Section name="What changed" count={audit.isSuccess ? permAuditRows.length : undefined} defaultOpen={false}>
         <div className="perm-card">
           {audit.isPending ? (
             <p className="perm-card-none">Loading what changed...</p>

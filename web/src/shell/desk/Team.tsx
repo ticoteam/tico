@@ -4,6 +4,7 @@ import { Avatar } from '@/kit/Avatar';
 import { Icon } from '@/kit/Icon';
 import { IconButton } from '@/kit/IconButton';
 import { ContextMenu, Menu as Drop } from '@/kit/Menu';
+import { SkeletonRows } from '@/kit/Skeleton';
 import { Tooltip } from '@/kit/Tooltip';
 import { ReadFault, type FailedRead } from '@/pagekinds';
 import { readPref, usePref, writePref } from '@/prefs';
@@ -19,7 +20,8 @@ import { flatOrg, recentMates, TEAM_SEEN_PREF as SEEN_PREF, TEAM_SHUT_PREF as SH
    marked. */
 
 export interface TeamProps {
-  org: readonly MenuNode[];
+  /** none while the directory is first read */
+  org?: readonly MenuNode[];
   onMessage?: () => void;
   onCall?: () => void;
   /** the team an old link names (`?team=`): its first row scrolled to and marked */
@@ -43,7 +45,13 @@ export function TeamColumn({ org, onMessage, onCall, reveal, teamMenu, fault }: 
         {onCall && <IconButton icon="call" label="Call" size="sm" quiet onClick={onCall} />}
         {close && <IconButton icon="close" label="Close" size="sm" quiet onClick={close} />}
       </header>
-      {fault ? <ReadFault what="Team" reads={[fault]} variant="primary" /> : <OrgRows org={org} reveal={reveal} teamMenu={teamMenu} />}
+      {fault ? (
+        <ReadFault what="Team" reads={[fault]} variant="primary" />
+      ) : org ? (
+        <OrgRows org={org} reveal={reveal} teamMenu={teamMenu} />
+      ) : (
+        <SkeletonRows label="Loading your team" />
+      )}
     </aside>
   );
 }
@@ -61,9 +69,11 @@ export function noteTeammate(path: string): void {
   writePref(SEEN_PREF, Object.fromEntries(kept));
 }
 
+const NOBODY: readonly MenuNode[] = [];
+
 /** The rail's Team section: a header that folds it, with Message, Call and an Org/Recent flip icon; under it the org
     chart or every teammate with the ones you were last with on top. Its list scrolls in the rail's room above Help. */
-export function RailTeam({ org, onMessage, onCall, reveal, teamMenu, fault }: TeamProps) {
+export function RailTeam({ org = NOBODY, onMessage, onCall, reveal, teamMenu, fault }: TeamProps) {
   const [open, setOpen] = usePref<boolean>(OPEN_PREF, true);
   const [sort, setSort] = usePref<Sort>(SORT_PREF, 'org');
   const [seen] = usePref<Record<string, number>>(SEEN_PREF, {});
@@ -115,7 +125,7 @@ export function RailTeam({ org, onMessage, onCall, reveal, teamMenu, fault }: Te
 /** The chart's rows, each indented by its depth; `?team=` brings its team's first row into view, once while the
     address names it. With `fold` (the rail) a row with reports has a chevron that closes it, and a closed row shows how
     many are under it; every row is open until the person closes it, and a team the address names is opened down to. */
-function OrgRows({ org, reveal, teamMenu, fold = false }: Pick<TeamProps, 'org' | 'reveal' | 'teamMenu'> & { fold?: boolean }) {
+function OrgRows({ org, reveal, teamMenu, fold = false }: Required<Pick<TeamProps, 'org'>> & Pick<TeamProps, 'reveal' | 'teamMenu'> & { fold?: boolean }) {
   const [shut, setShut] = usePref<Record<string, boolean>>(SHUT_PREF, {});
   const closed = (key: string) => fold && shut[key] === true;
   const rows = useMemo(() => flatOrg(org, fold ? (k) => shut[k] === true : undefined), [org, fold, shut]);
