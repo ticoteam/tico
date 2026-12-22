@@ -250,6 +250,10 @@ def test_task_sql_works_out_the_call_thread_rule_once_a_snapshot(api, monkeypatc
         auth.task_sql(c, ben)
         auth.task_sql(c, ben)
         assert calls == ["human:ana", "human:ben", "human:ana", "human:ben"]
+        # And a new owner.
+        monkeypatch.setattr(auth, "owner_email", "someone@acme.example")
+        auth.task_sql(c, ben)
+        assert calls[4:] == ["human:ben"]
 
 
 def test_a_task_with_no_relations_never_prepares_the_readers_rule_for_them(api):
