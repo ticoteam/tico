@@ -143,12 +143,13 @@ or key (`*token*`, `id_*`, `*.pem`, `*.key`) keeps the tree too, except where it
 `tokenize.js` and certifi's `cacert.pem` are) or a package archive or build output (`.whl`, `.crate`, `.tgz`, `.tar.gz`,
 `.zip`, `.rlib`, `.rmeta`, `.d`).
 
-In temp entries, files and folders inside installed packages under `site-packages`, `dist-packages` or `node_modules`
-can have credential-like names. A scratch checkout can also hold token-like names such as `src/token.ts`,
-a source directory named `credentials`, and `credentials*` source, documentation and build files ending in
-`.py`, `.pyc`, `.ts`, `.rs`, `.md` or `.py.json`. Outside installed packages, browser databases and sign-in files
-such as `credentials.json`, a bare `credentials` file, `.credentials.json` or `auth.json` keep the whole temp entry,
-even inside a checkout. A loose `/tmp/api-token.txt` or `/tmp/priv.pem` stays.
+In temp entries, the package exception checks for an npm manifest with the installed package name or a Python wheel
+file list that includes the path. Browser databases such as `Cookies`, `Login Data` and `Local State` keep the entry
+even within an installed package. A checkout can hold token-like names such as `src/token.ts` and `credentials*`
+source, documentation and build files ending in `.py`, `.pyc`, `.ts`, `.rs`, `.md` or `.py.json`. A source
+directory named `credentials` keeps the checkout if it contains files outside those types. Sign-in files
+such as `credentials.json`, a bare `credentials` file, `.credentials.json` or `auth.json` outside verified
+packages keep the whole temp entry. A loose `/tmp/api-token.txt` or `/tmp/priv.pem` stays.
 
 A tree with a folder it cannot read, or with more than two million entries, is kept. It never follows a symlink,
 never removes anything on another volume or under a mount point, and never cleans a folder inside the Tico install. Each removal is logged with

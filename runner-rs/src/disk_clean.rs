@@ -448,9 +448,9 @@ fn walk_capped(root: &Path, dev: u64, guard: Option<Guard>, cap: u64) -> Tree {
     let Ok(meta) = root.symlink_metadata() else {
         return tree;
     };
-    let mut stack = vec![(root.to_path_buf(), meta)];
+    let mut stack = vec![(root.to_path_buf(), meta, false)];
     let mut seen = 0u64;
-    while let Some((path, meta)) = stack.pop() {
+    while let Some((path, meta, mut credential_source_tree)) = stack.pop() {
         seen += 1;
         if seen > cap {
             tree.capped = true;
@@ -462,7 +462,14 @@ fn walk_capped(root: &Path, dev: u64, guard: Option<Guard>, cap: u64) -> Tree {
         tree.git |= path != root && path.file_name().is_some_and(|n| n == ".git");
         tree.linked |= linked_elsewhere(root, &path, &kind);
         if let Some(g) = guard {
-            if secret_in(root, &path, &kind, g) {
+            credential_source_tree |= g.context == SecretContext::Temp
+                && kind.is_dir()
+                && path
+                    .file_name()
+                    .is_some_and(|n| n.eq_ignore_ascii_case("credentials"))
+                && in_checkout(root, &path)
+                && !in_temp_package(root, &path, &kind);
+            if secret_in(root, &path, &kind, g, credential_source_tree) {
                 // Kept whatever else is in it: the rest of the walk would not change that.
                 tree.secret = true;
                 break;
@@ -487,7 +494,7 @@ fn walk_capped(root: &Path, dev: u64, guard: Option<Guard>, cap: u64) -> Tree {
             };
             for entry in entries {
                 match entry.and_then(|e| e.path().symlink_metadata().map(|m| (e.path(), m))) {
-                    Ok(found) => stack.push(found),
+                    Ok((path, meta)) => stack.push((path, meta, credential_source_tree)),
                     Err(_) => tree.unread = true,
                 }
             }
@@ -650,8 +657,7 @@ fn home_denied(path: &Path, home: &Path, entry: &str) -> bool {
 }
 
 /// A name only a sign-in, credential, private key or browser profile goes by, wherever it is.
-fn secret_name(name: &str) -> bool {
-    let n = name.to_lowercase();
+fn secret_name(n: &str) -> bool {
     [
         "cookies",
         "login data",
@@ -660,7 +666,7 @@ fn secret_name(name: &str) -> bool {
         "auth.json",
         "hosts.yml",
     ]
-    .contains(&n.as_str())
+    .contains(&n)
         || n.starts_with("credentials")
         || ["id_rsa", "id_ed25519", "id_ecdsa", "id_dsa"]
             .iter()
@@ -674,8 +680,7 @@ const PACKAGE_FILES: &[&str] = &[
 ];
 
 /// A file name a token or key may go by, and also many a package's source (`tokenize.js`, certifi's `cacert.pem`).
-fn loose_secret_name(name: &str) -> bool {
-    let n = name.to_lowercase();
+fn loose_secret_name(n: &str) -> bool {
     !PACKAGE_FILES.iter().any(|ext| n.ends_with(ext))
         && (n.contains("token")
             || n.starts_with("id_")
@@ -683,9 +688,9 @@ fn loose_secret_name(name: &str) -> bool {
             || n.ends_with(".key"))
 }
 
-/// Temp entries recognize installed Python and npm packages wholly within the entry. Cache walks also
-/// recognize Cargo and uv caches and can start below a package container.
-fn in_package(root: &Path, path: &Path, context: SecretContext) -> bool {
+/// Rebuildable caches can start below a package container. Their looser path check applies
+/// only to the token and key hints, never to sign-in names.
+fn in_cache_package(root: &Path, path: &Path) -> bool {
     let Ok(rest) = path.strip_prefix(root) else {
         return false;
     };
@@ -695,7 +700,7 @@ fn in_package(root: &Path, path: &Path, context: SecretContext) -> bool {
     let parts: Vec<_> = root
         .components()
         .rev()
-        .take(if context == SecretContext::Temp { 1 } else { 2 })
+        .take(2)
         .collect::<Vec<_>>()
         .into_iter()
         .rev()
@@ -704,15 +709,100 @@ fn in_package(root: &Path, path: &Path, context: SecretContext) -> bool {
         .collect();
     let n = parts.len();
     (0..n).any(|i| match parts[i].as_str() {
-        "site-packages" | "dist-packages" => context == SecretContext::Cache || i + 1 < n,
-        "node_modules" if context == SecretContext::Cache => i + 1 < n,
-        "node_modules" => parts
-            .get(i + 1)
-            .is_some_and(|p| !p.starts_with('.') && (!p.starts_with('@') || i + 2 < n)),
-        "archive-v0" => context == SecretContext::Cache && i + 1 < n,
-        "registry" => context == SecretContext::Cache && i + 3 < n && parts[i + 1] == "src",
+        "site-packages" | "dist-packages" => true,
+        "node_modules" | "archive-v0" => i + 1 < n,
+        "registry" => i + 3 < n && parts[i + 1] == "src",
         _ => false,
     })
+}
+
+/// A wheel's installed file list accounts for the path or for a file beneath the directory.
+/// Keep entries with missing, unreadable or oversized metadata. Only simple, relative RECORD
+/// paths are needed for the credential-like names checked here.
+fn wheel_installed(site: &Path, path: &Path, is_dir: bool) -> bool {
+    let Ok(relative) = path.strip_prefix(site) else {
+        return false;
+    };
+    let Ok(entries) = std::fs::read_dir(site) else {
+        return false;
+    };
+    entries.take(512).flatten().any(|entry| {
+        if !entry
+            .file_name()
+            .as_encoded_bytes()
+            .ends_with(b".dist-info")
+            || !entry.file_type().is_ok_and(|kind| kind.is_dir())
+        {
+            return false;
+        }
+        let Ok(record) =
+            crate::regular_file::text(entry.path().join("RECORD"), crate::regular_file::CONTENT)
+        else {
+            return false;
+        };
+        record
+            .lines()
+            .filter_map(|line| line.split_once(','))
+            .any(|(name, _)| {
+                let member = Path::new(name);
+                member
+                    .components()
+                    .all(|c| matches!(c, Component::Normal(_)))
+                    && (member == relative || (is_dir && member.starts_with(relative)))
+            })
+    })
+}
+
+/// Verify the package root named by the closest node_modules, including npm scopes.
+fn npm_installed(modules: &Path, path: &Path) -> bool {
+    let Ok(relative) = path.strip_prefix(modules) else {
+        return false;
+    };
+    let mut parts = relative.iter();
+    let Some(first) = parts
+        .next()
+        .and_then(|p| p.to_str())
+        .filter(|p| !p.starts_with('.'))
+    else {
+        return false;
+    };
+    let name = if first.starts_with('@') {
+        let Some(package) = parts.next().and_then(|p| p.to_str()) else {
+            return false;
+        };
+        format!("{first}/{package}")
+    } else {
+        first.to_owned()
+    };
+    crate::regular_file::read(
+        modules.join(&name).join("package.json"),
+        crate::regular_file::CONTENT,
+    )
+    .ok()
+    .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+    .is_some_and(|manifest| manifest["name"].as_str() == Some(name.as_str()))
+}
+
+/// Look for actual install metadata wholly within the temp entry. An arbitrary directory
+/// under node_modules or site-packages can hold a user's saved credentials.
+fn in_temp_package(root: &Path, path: &Path, kind: &std::fs::FileType) -> bool {
+    path.ancestors()
+        .skip(1)
+        .take_while(|dir| dir.starts_with(root))
+        .find_map(|dir| match dir.file_name().and_then(|n| n.to_str()) {
+            Some("node_modules") => Some(npm_installed(dir, path)),
+            Some("site-packages" | "dist-packages") => {
+                Some(wheel_installed(dir, path, kind.is_dir()))
+            }
+            _ => None,
+        })
+        .unwrap_or(false)
+}
+
+fn credential_source_name(name: &str) -> bool {
+    [".py", ".pyc", ".ts", ".rs", ".md", ".py.json"]
+        .iter()
+        .any(|ext| name.ends_with(ext))
 }
 
 /// Whether the file at `path` sits inside a git checkout below `root` or at it: a folder from `root` down to the
@@ -732,29 +822,46 @@ fn in_checkout(root: &Path, path: &Path) -> bool {
 
 /// Whether the entry at `path` under `root` may be or lead to a sign-in or credential (`Guard`). A symlink that
 /// cannot be read counts as one.
-fn secret_in(root: &Path, path: &Path, kind: &std::fs::FileType, g: Guard) -> bool {
-    let name = path
+fn secret_in(
+    root: &Path,
+    path: &Path,
+    kind: &std::fs::FileType,
+    g: Guard,
+    credential_source_tree: bool,
+) -> bool {
+    let n = path
         .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let packages = || g.context != SecretContext::Orphan && in_package(root, path, g.context);
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_lowercase();
+    if credential_source_tree && !(kind.is_dir() || (kind.is_file() && credential_source_name(&n)))
+    {
+        return true;
+    }
+    let packages = || match g.context {
+        SecretContext::Cache => in_cache_package(root, path),
+        SecretContext::Temp => {
+            !credential_source_tree && !kind.is_symlink() && in_temp_package(root, path, kind)
+        }
+        SecretContext::Orphan => false,
+    };
     let temp = g.context == SecretContext::Temp;
-    if secret_name(&name) {
-        let n = name.to_ascii_lowercase();
-        let credential_source = n.starts_with("credentials")
-            && ((kind.is_dir() && n == "credentials")
-                || (kind.is_file()
-                    && [".py", ".pyc", ".ts", ".rs", ".md", ".py.json"]
-                        .iter()
-                        .any(|ext| n.ends_with(ext))));
-        if !(temp
-            && !kind.is_symlink()
-            && (packages() || (credential_source && in_checkout(root, path))))
+    if secret_name(&n) {
+        // A package manifest does not explain browser databases copied into a dependency.
+        if matches!(n.as_str(), "login data" | "local state") || (n == "cookies" && !kind.is_dir())
         {
             return true;
         }
+        let credential_source = (kind.is_dir() && n == "credentials" && credential_source_tree)
+            || (kind.is_file()
+                && n.starts_with("credentials")
+                && credential_source_name(&n)
+                && in_checkout(root, path));
+        if !(temp && (packages() || credential_source)) {
+            return true;
+        }
     } else if !kind.is_dir()
-        && loose_secret_name(&name)
+        && loose_secret_name(&n)
         && !packages()
         && !(temp && in_checkout(root, path))
     {
@@ -3108,6 +3215,57 @@ mod tests {
     }
 
     #[test]
+    fn untracked_key_or_other_data_inside_source_credentials_keeps_the_checkout() {
+        for rel in [
+            "src/credentials/local/server.key",
+            "src/credentials/api-token.txt",
+            "src/credentials/settings.json",
+        ] {
+            assert_tico_scratch_sign_in_stays(rel);
+        }
+    }
+
+    #[test]
+    fn package_shaped_directories_do_not_exempt_auth_json() {
+        assert_tico_scratch_sign_in_stays("lib/site-packages/saved/auth.json");
+        assert_tico_scratch_sign_in_stays("node_modules/saved/auth.json");
+    }
+
+    #[test]
+    fn an_auth_file_missing_from_the_wheel_record_keeps_the_environment() {
+        let (_g, root) = temp("temp-wheel-added-auth");
+        let s = scope(&root);
+        let entry = root.join("tmp/old-venv");
+        let site = entry.join("lib/python3.15/site-packages");
+        file(&site.join("pkg/tokens.py"), 4096);
+        wheel_record(&site, "pkg", "pkg/tokens.py,,\n");
+        age_tree(&entry, 2.0 * TMP_AGE);
+        let candidate = plan(&s).into_iter().find(|c| c.path == entry).unwrap();
+        let credential = site.join("pkg/auth.json");
+        file(&credential, 4096);
+        age_tree(&entry, 2.0 * TMP_AGE);
+        assert!(plan(&s).iter().all(|c| c.path != entry));
+        assert_eq!(remove(&candidate, &s), 0);
+        assert!(credential.exists());
+    }
+
+    fn npm_manifest(package: &Path, name: &str) {
+        let manifest = package.join("package.json");
+        file(&manifest, 0);
+        std::fs::write(
+            manifest,
+            json!({"name": name, "version": "1.0.0"}).to_string(),
+        )
+        .unwrap();
+    }
+
+    fn wheel_record(site: &Path, dist: &str, paths: &str) {
+        let record = site.join(format!("{dist}-1.0.dist-info/RECORD"));
+        file(&record, 0);
+        std::fs::write(record, paths).unwrap();
+    }
+
+    #[test]
     fn old_runner_temp_names_are_kept() {
         let (_g, root) = temp("runner-temp-names");
         let s = scope(&root);
@@ -3134,6 +3292,7 @@ mod tests {
         for rel in [
             "repo/node_modules/undici/lib/web/cookies/index.js",
             "repo/node_modules/@scope/package/lib/credentials.json",
+            "repo/node_modules/cookies/index.js",
             "repo/.venv/lib/python3.15/site-packages/botocore/credentials.py",
             "repo/.venv/lib/python3.15/dist-packages/pkg/auth.json",
         ] {
@@ -3147,6 +3306,23 @@ mod tests {
             &venv.join("lib/python3.15/site-packages/certifi/cacert.pem"),
             4096,
         );
+        let repo = entry.join("repo");
+        for name in ["undici", "@scope/package", "cookies"] {
+            npm_manifest(&repo.join("node_modules").join(name), name);
+        }
+        wheel_record(
+            &repo.join(".venv/lib/python3.15/site-packages"),
+            "botocore",
+            "botocore/credentials.py,,\n",
+        );
+        wheel_record(
+            &repo.join(".venv/lib/python3.15/dist-packages"),
+            "pkg",
+            "pkg/auth.json,,\n",
+        );
+        let site = venv.join("lib/python3.15/site-packages");
+        wheel_record(&site, "botocore", "botocore/tokens.py,,\n");
+        wheel_record(&site, "certifi", "certifi/cacert.pem,,\n");
         for path in [&entry, &venv] {
             age_tree(path, 5.0 * 3600.0);
         }
@@ -3167,6 +3343,31 @@ mod tests {
         assert!(plan(&s).iter().all(|c| c.path != entry));
         assert_eq!(remove(&forged(Class::Tmp, &entry), &s), 0);
         assert!(entry.join("Default/Cookies").exists());
+    }
+
+    #[test]
+    fn a_copied_profile_inside_node_modules_keeps_the_checkout() {
+        let (_g, root) = temp("temp-browser-under-npm");
+        let s = scope(&root);
+        for has_manifest in [false, true] {
+            let entry = root
+                .join("tmp")
+                .join(format!("tico-qa-profile-{has_manifest}"));
+            tico_scratch_clone(&entry);
+            age_tree(&entry, 2.0 * TMP_AGE);
+            let candidate = plan(&s).into_iter().find(|c| c.path == entry).unwrap();
+            let package = entry.join("repo/node_modules/saved");
+            if has_manifest {
+                npm_manifest(&package, "saved");
+            }
+            for rel in ["Default/Cookies", "Default/Login Data", "Local State"] {
+                file(&package.join(rel), 4096);
+            }
+            age_tree(&entry, 2.0 * TMP_AGE);
+            assert!(plan(&s).iter().all(|c| c.path != entry));
+            assert_eq!(remove(&candidate, &s), 0);
+            assert!(package.join("Default/Cookies").exists());
+        }
     }
 
     #[cfg(target_os = "linux")]
