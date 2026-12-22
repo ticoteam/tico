@@ -19,8 +19,9 @@ rule reads to its caller.
   edited on the Automations page, as before.
 """
 
-from collections.abc import Callable
-from typing import TYPE_CHECKING, Any, Literal, cast
+from collections.abc import Callable, Iterable
+from functools import cache
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple, cast
 
 from fastapi import Request
 from pydantic import Field
@@ -177,18 +178,58 @@ def _row(c: Any, rule_id: str) -> Row:
     return rule
 
 
-def _named(c: Any, out: Row, names: dict[str, dict[str, str]] | None) -> None:
-    """Adds `pipeline_name` and `stage_names` to a rule."""
+class _Shared(NamedTuple):
+    """What rules are shown with, read once for all of them (`_shared`)."""
+
+    names: dict[str, dict[str, str]]  # {pipeline id: {stage id: name}}
+    pipelines: dict[str, Row]
+    replaced: dict[str, Row]  # the rules the suggestions among them name, by id
+    may: Callable[[str], bool]  # `may_change` for the caller, once a pipeline
+
+
+def _by_id(c: Any, sql: str, ids: Iterable[str]) -> list[Any]:
+    """The rows of `sql` for these ids (its one parameter, a JSON list); no ids, no read."""
+    wanted = sorted(set(ids))
+    return c.execute(sql, (H._dump(wanted),)).fetchall() if wanted else []
+
+
+def _shared(
+    c: Any,
+    actor: str,
+    rules: list[Row],
+    names: dict[str, dict[str, str]] | None = None,
+    pipeline: Row | None = None,
+) -> _Shared:
+    """What `view` shows these rules with, in one read of each table. `names` and `pipeline` are what the caller has
+    read already."""
+    names = {} if names is None else names
+    suggests = [r["suggests"] for r in rules if r.get("status") == "suggested" and r.get("suggests")]
+    found = _by_id(c, "SELECT * FROM stage_rules WHERE id IN (SELECT value FROM json_each(?))", suggests)
+    replaced: dict[str, Row] = {r["id"]: SR.view(r) for r in found}
+    pids = {str(r["pipeline_id"]) for r in (*rules, *replaced.values()) if r.get("pipeline_id")}
+    pipelines: dict[str, Row] = {pipeline["id"]: pipeline} if pipeline else {}
+    for p in _by_id(c, "SELECT * FROM pipelines WHERE id IN (SELECT value FROM json_each(?))", pids - set(pipelines)):
+        pipelines[p["id"]] = dict(p)
+    stages = "SELECT pipeline_id, id, name FROM stages WHERE pipeline_id IN (SELECT value FROM json_each(?))"
+    for s in _by_id(c, stages, pids - set(names)):
+        names.setdefault(s["pipeline_id"], {})[s["id"]] = s["name"]
+    person = bool(H.is_human(actor))
+    admin = person and bool(pipeline_settings.company_admin(c, actor))
+
+    @cache
+    def may(pid: str) -> bool:
+        if not person or (pid and pid not in pipelines):
+            return False
+        return bool(pipeline_settings.may_change(c, actor, pipelines.get(pid), admin=admin))
+
+    return _Shared(names, pipelines, replaced, may)
+
+
+def _named(out: Row, shared: _Shared) -> None:
+    """Adds `pipeline_name` and `stage_names` to a rule; what is gone goes by its id."""
     pid: str = out.get("pipeline_id") or ""
-    stage_names = (names or {}).get(pid)
-    if stage_names is None:
-        stage_names = _stage_names(c, pid)
-        if names is not None:
-            names[pid] = stage_names
-    out["pipeline_name"] = ""
-    if pid:
-        found: Any = c.execute("SELECT name FROM pipelines WHERE id=?", (pid,)).fetchone()
-        out["pipeline_name"] = found["name"] if found else pid
+    stage_names = shared.names.get(pid, {})
+    out["pipeline_name"] = shared.pipelines[pid]["name"] if pid in shared.pipelines else pid
     stages: list[str] = out.get("stages") or []
     out["stage_names"] = [stage_names.get(s, s) for s in stages]
 
@@ -199,24 +240,27 @@ def _replaced(c: Any, suggestion: Row) -> Row | None:
     return SR.get(c, rid) if rid else None
 
 
-def view(c: Any, actor: str, rule: Row, names: dict[str, dict[str, str]] | None = None) -> Row:
+def view(
+    c: Any, actor: str, rule: Row, names: dict[str, dict[str, str]] | None = None, shared: _Shared | None = None
+) -> Row:
     """A rule as its caller reads it: stage_rules.view's (from get or listed), with the names of its pipeline and
     stages and `can_edit`. A bot's suggestion that changes or retires a rule also carries `replaces` (that rule, as
     it is now) and `retires` (true for a retire, with the bot's reason in `retire_why`), so a person sees what accepting
-    does. Accepting it changes both rules, so `can_edit` asks for both pipelines."""
+    does. Accepting it changes both rules, so `can_edit` asks for both pipelines. A list passes what its rules share
+    (`shared`); a rule on its own reads it here."""
+    shared = shared or _shared(c, actor, [rule], names)
     out: Row = dict(rule)
-    _named(c, out, names)
-    pid: str = out.get("pipeline_id") or ""
-    may = may_change(c, actor, pid)
+    _named(out, shared)
+    may = shared.may(out.get("pipeline_id") or "")
     if out.get("status") == "suggested" and out.get("suggests"):
         params: Row = out.get("then_params") or {}
         why = params.get("retire")
         out["retires"] = why is not None
         out["retire_why"] = why if isinstance(why, str) else ""
-        old = _replaced(c, out)
+        old = shared.replaced.get(out["suggests"])
         if old is not None:
             old = dict(old)
-            _named(c, old, names)
+            _named(old, shared)
             out["replaces"] = {
                 k: old.get(k)
                 for k in (
@@ -237,7 +281,7 @@ def view(c: Any, actor: str, rule: Row, names: dict[str, dict[str, str]] | None 
                     "retired_at",
                 )
             }
-            may = may and may_change(c, actor, old.get("pipeline_id") or "")
+            may = may and shared.may(old.get("pipeline_id") or "")
     out["can_edit"] = bool(may and not out.get("retired_at") and out.get("status") in ("active", "suggested"))
     return out
 
@@ -256,10 +300,12 @@ def listing(
     rule only when it says the caller reads that task."""
     if stage and not pipeline:
         raise Problem("invalid", "A stage is named with its pipeline.", 422)
-    if pipeline:
-        _pipeline_row(c, pipeline)
-    if stage and stage not in _stage_names(c, pipeline):
-        raise Problem("not_found", f"No stage {stage} in {pipeline}", 404)
+    pipeline_row = _pipeline_row(c, pipeline)
+    names: dict[str, dict[str, str]] = {}
+    if pipeline and stage:
+        names[pipeline] = _stage_names(c, pipeline)
+        if stage not in names[pipeline]:
+            raise Problem("not_found", f"No stage {stage} in {pipeline}", 404)
     if status == "retired":
         every: list[Row] = SR.listed(c, pipeline_id=pipeline, stage_id=stage, retired=True)
         rows = [r for r in every if r.get("retired_at")]
@@ -270,14 +316,15 @@ def listing(
         rows = [r for r in rows if r.get("created_by") == actor]
     if reads is not None:
         # A task's own rule shows only to someone who reads that task: its name and questions may say what it is.
-        rows = [r for r in rows if not r.get("target_id") or reads(str(r["target_id"]))]
-    names: dict[str, dict[str, str]] = {}
-    items = [view(c, actor, r, names) for r in rows]
+        readable = cache(reads)
+        rows = [r for r in rows if not r.get("target_id") or readable(str(r["target_id"]))]
+    shared = _shared(c, actor, rows, names, pipeline_row)
+    items = [view(c, actor, r, shared=shared) for r in rows]
     items.sort(key=lambda r: (SCOPES.index(r.get("scope") or "company"), r.get("created_at") or "", r["id"]))
     return {
         "items": items,
         "built_in": list(SR.BUILT_IN),
-        "may_add": bool(pipeline) and may_change(c, actor, pipeline),
+        "may_add": bool(pipeline and shared.may(pipeline)),
         "may_suggest": bool(H.is_bot(actor)),
     }
 
@@ -318,18 +365,19 @@ def groups(c: Any, auth: Any, who: Any) -> Row:
 
     org_rules: Any = _org_rules
     org: dict[str, int] = org_rules.counts(c, auth, who)
-    stage: list[Row] = SR.listed(c, status="active")
-    stage_suggested: list[Row] = SR.listed(c, status="suggested")
+    # SR.listed's rules in force and suggested, counted without reading them.
+    counted = "SELECT status, COUNT(*) FROM stage_rules WHERE on_kind != ? AND coalesce(retired_at, '') = '' GROUP BY 1"
+    stage: dict[str, int] = dict(c.execute(counted, (SR.SYSTEM,)).fetchall()) if SR.has_table(c) else {}
     wakes, tasks = _automations(c)
     counts: list[tuple[str, str, int]] = [
         ("internal", "Company", org["internal"]),
         ("external", "Outside", org["external"]),
-        ("stages", "Pipelines and stages", len(stage)),
+        ("stages", "Pipelines and stages", stage.get("active", 0)),
         ("due", "Due", org["due"]),
         ("wakes", "Wakes", len(wakes)),
         ("automations", "Automations on tasks", len(tasks)),
         ("builtin", "Built in", len(SR.BUILT_IN)),
-        ("suggested", "Suggested", org["suggested"] + len(stage_suggested)),
+        ("suggested", "Suggested", org["suggested"] + stage.get("suggested", 0)),
     ]
     return {
         "groups": [{"key": k, "label": label, "count": n} for k, label, n in counts],
@@ -348,7 +396,8 @@ def _reads_task(c: Any, auth: Any, who: Any, task_id: str) -> bool:
 
 
 def _read(store: "Store") -> "AbstractContextManager[sqlite3.Connection]":
-    return cast("AbstractContextManager[sqlite3.Connection]", store.read())
+    """One snapshot for everything an answer reads, with the connection's read cache."""
+    return cast("AbstractContextManager[sqlite3.Connection]", store.read_transaction())
 
 
 def _fresh(store: "Store", who: Any, rule_id: str) -> Row:
