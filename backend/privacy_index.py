@@ -176,8 +176,7 @@ class ReadIndex:
 
     def release(self):
         """Drop this snapshot's caches now, once its connection is closed and nothing asks again. Each LRU wraps a bound
-        method of this index (or of its meeting sources), a cycle that otherwise holds every cached row and map until
-        the cyclic collector runs."""
+        method of this index, a cycle that otherwise holds every cached row and map until the cyclic collector runs."""
         for owner in (self, getattr(self, "meetings", None)):
             if owner is None:
                 continue

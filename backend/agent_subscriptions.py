@@ -237,6 +237,13 @@ def portable(c: Connection, sub: Row) -> bool:
     ).fetchone()
 
 
+def _known(loads: Any) -> Callable[[], Any]:
+    try:
+        return weakref.ref(loads)
+    except TypeError:  # a plain stand-in for a Loads (SimpleNamespace) takes none, and holds no Inputs to cycle with
+        return lambda: loads
+
+
 @dataclass
 class Inputs:
     picks: dict[str, dict[str, Row]]
@@ -246,7 +253,11 @@ class Inputs:
     # Each provider's answers in `resolve` (available, probing, its usage windows), asked once however many agents
     # pick it: 181 agents on one pool asked each member's once per agent. Kept while the connection writes nothing.
     memo: dict[Any, Any] = field(default_factory=dict, repr=False, compare=False)
-    memo_loads: dict[int, Any] = field(default_factory=dict, repr=False, compare=False)
+    # The answers asked with one Loads, by its id. A Loads holds this object (`payers`), so it is known here by a weak
+    # reference: a cycle would keep every row of both until the cyclic collector ran, with all threads stopped.
+    memo_loads: dict[int, tuple[Callable[[], Any], dict[Any, Any]]] = field(
+        default_factory=dict, repr=False, compare=False
+    )
     memo_changes: int = field(default=-1, repr=False, compare=False)
 
     def remembered(self, c: Connection, key: Any, ask: Any, *args: Any, loads: Any = None) -> Any:
@@ -255,14 +266,15 @@ class Inputs:
             self.memo.clear()
             self.memo_loads.clear()
             self.memo_changes = c.total_changes
-        lkey: int | None = None
+        memo = self.memo
         if loads is not None:
-            lkey = id(loads)
-            self.memo_loads[lkey] = loads
-        full = (key, lkey)
-        if full not in self.memo:
-            self.memo[full] = ask(*args)
-        return self.memo[full]
+            kept = self.memo_loads.get(id(loads))
+            if kept is None or kept[0]() is not loads:  # a new object can take the id of one that is gone
+                kept = self.memo_loads[id(loads)] = (_known(loads), {})
+            memo = kept[1]
+        if key not in memo:
+            memo[key] = ask(*args)
+        return memo[key]
 
 
 def prime(c: Connection, bots: list[str]) -> None:
