@@ -558,14 +558,22 @@ WRITE_VERBS = {"write", "pull_requests", "issues"}
 def harness_denies(c: Any, settings: Any, unread: list[Any] | None = None) -> Any:
     """(bot, command, repositories) for each GitHub write in GITHUB_WRITES (a push) a bot's access allows on a
     repository other than its own but its Claude Code settings deny. Its own repository is left out, so a bot that
-    only reads keeps its denies. A bot whose tools could not be read is skipped, and added to `unread` when given."""
+    only reads keeps its denies. A bot that denies no such write is not asked for its tools; one that does and whose
+    tools could not be read is skipped, and added to `unread` when given."""
     HE = _HE()
     from .bot_tools import listing, prime_state  # pyright: ignore[reportUnknownVariableType] - untyped module
     from .github_app import repo_of  # pyright: ignore[reportUnknownVariableType] - untyped module
     from .repositories import Reads
 
-    reported = HE._reported(c, HE.DENIES_WARNING, limit=500)
-    bots = sorted({bot for bot, _ in reported})
+    denied: list[Any] = []  # (bot, its denied writes)
+    for bot, rest in HE._reported(c, HE.DENIES_WARNING, limit=500):
+        prefixes = [p.strip() for p in rest.split(",") if p.strip()]
+        writes = [w for w in HE.GITHUB_WRITES if any(w[0] == p or w[0].startswith(p + " ") for p in prefixes)]
+        if writes:
+            denied.append((bot, writes))
+    if not denied:
+        return []
+    bots = sorted({bot for bot, _ in denied})
     # Every bot's configuration, computer, pending requests and tool access, read once for all of them. A failure
     # here falls back to the per-bot path, where each bot's own failure is skipped as it was before.
     try:
@@ -583,8 +591,7 @@ def harness_denies(c: Any, settings: Any, unread: list[Any] | None = None) -> An
             )
         )
     out: list[Any] = []
-    for bot, rest in reported:
-        prefixes = [p.strip() for p in rest.split(",") if p.strip()]
+    for bot, writes in denied:
         try:
             tools = cast(Any, listing)(c, settings, bot, reads=reads)["tools"]
         except Exception:
@@ -621,9 +628,7 @@ def harness_denies(c: Any, settings: Any, unread: list[Any] | None = None) -> An
         # Write on every repository ('all', write by default) says nothing about this bot; a repository a person
         # chose for it with write does. A bot.yaml declaring no GitHub write means its denies are intended.
         granted = [t for t in github if t in declared or mode == "chosen" or not reads_only]
-        for command, verbs in HE.GITHUB_WRITES:
-            if not any(command == p or command.startswith(p + " ") for p in prefixes):
-                continue
+        for command, verbs in writes:
             repos = sorted(
                 {
                     str((t.get("scope") or cast("dict[Any, Any]", {})).get("repo") or t.get("identity") or "")
