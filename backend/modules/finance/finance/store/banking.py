@@ -209,11 +209,18 @@ def card_counts(c: sqlite3.Connection) -> dict[str, dict[str, int]]:
 
 
 def feed_counts(c: sqlite3.Connection) -> dict[str, dict[str, int]]:
+    """Feed rows per money account by status. Nearly every row is posted, so the others are counted by status and the
+    posted ones are what is left of each account's total: both read an index, never the rows with their provider body."""
     out: dict[str, dict[str, int]] = {}
     for r in c.execute(
-        "SELECT money_account_id, status, count(*) FROM fin_feed_txns GROUP BY money_account_id, status"
+        "SELECT money_account_id, status, count(*) FROM fin_feed_txns INDEXED BY fin_feed_txns_status "
+        "WHERE status IN ('new','matched','ignored','covered') GROUP BY money_account_id, status"
     ):
         out.setdefault(str(r[0]), {})[str(r[1])] = int(r[2])
+    for r in c.execute("SELECT money_account_id, count(*) FROM fin_feed_txns GROUP BY money_account_id"):
+        by = out.setdefault(str(r[0]), {})
+        if posted := int(r[1]) - sum(by.values()):
+            by["posted"] = posted
     return out
 
 

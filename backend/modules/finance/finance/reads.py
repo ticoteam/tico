@@ -2815,7 +2815,7 @@ def _inbox_kind(s: _Seen, kind: str, n: int, skip: int = 0) -> tuple[list[Row], 
     if not R.has(ctx.org, s.view.viewer, R.BOOK, held):  # period_ready
         return None
     ready: list[Row] = [
-        {"id": p, "month": p, "label": f"{p} is ready to close"} for p in _closable(c, ctx) if _checklist(s, p)["ready"]
+        {"id": p, "month": p, "label": f"{p} is ready to close"} for p in _closable(c, ctx) if _ready(s, p)
     ]
     return ready[skip : skip + n], len(ready) > skip + n
 
@@ -2833,6 +2833,33 @@ def _closable(c: sqlite3.Connection, ctx: Ctx) -> list[str]:
 SUSPENSE_ALL = 10**12  # a limit past any month's rows: suspense is counted whole, never a page of it
 
 
+def _reconciling(s: _Seen, last: date) -> tuple[list[Any], list[Row]]:
+    """The active money accounts the viewer sees with a feed by `last` (a month's end), and those of them not yet
+    reconciled through it."""
+    c = s.ctx.c
+    live = [
+        m
+        for m in SK.money_accounts(c, s.ctx.book.id)
+        if str(m["status"]) == "active"
+        and tab.sees_money_account(s.ctx, s.view, m)
+        and (SK.first_feed_day(c, str(m["id"])) or "9999") <= last.isoformat()
+    ]
+    locked = {str(m["id"]): SK.locked_through(c, str(m["id"])) for m in live}
+    behind: list[Row] = [
+        {"money_account_id": str(m["id"]), "name": str(m["name"]), "locked_through": locked[str(m["id"])] or None}
+        for m in live
+        if (locked[str(m["id"])] or "") < last.isoformat()
+    ]
+    return live, behind
+
+
+def _ready(s: _Seen, month: str) -> bool:
+    """Whether a month's checklist is ready. A month with an account still behind, or with no feed, is not, so only a
+    reconciled month has its rows read for suspense."""
+    live, behind = _reconciling(s, dates.month_end(dates.month(month)))
+    return bool(live) and not behind and bool(_checklist(s, month)["ready"])
+
+
 def _checklist(s: _Seen, month: str, top_n: int = 20) -> Row:
     """What stands between a month and its close, for whoever does the books. The money accounts still behind are
     listed up to `top_n`, and the rest fold into one "Other · n" row; `count` is always the whole number."""
@@ -2841,21 +2868,7 @@ def _checklist(s: _Seen, month: str, top_n: int = 20) -> Row:
     last = dates.month_end(first)
     period = SL.period(ctx.c, ctx.book.id, first.isoformat())
     status = str(period["status"]) if period is not None else "open"
-    money = [
-        m
-        for m in SK.money_accounts(ctx.c, ctx.book.id)
-        if str(m["status"]) == "active" and tab.sees_money_account(ctx, s.view, m)
-    ]
-    live = [m for m in money if (SK.first_feed_day(ctx.c, str(m["id"])) or "9999") <= last.isoformat()]
-    behind = [
-        {
-            "money_account_id": str(m["id"]),
-            "name": str(m["name"]),
-            "locked_through": SK.locked_through(ctx.c, str(m["id"])) or None,
-        }
-        for m in live
-        if (SK.locked_through(ctx.c, str(m["id"])) or "") < last.isoformat()
-    ]
+    live, behind = _reconciling(s, last)
     top = max(1, min(int(top_n), MAX_TOP))
     folded = behind[top:]
     listed = behind[:top] + (
@@ -2957,7 +2970,7 @@ def ready_months(c: sqlite3.Connection, at: str | None = None) -> list[str]:
     if not ctx.org.owner:
         return []
     s = _Seen(ctx=ctx, view=ctx.view(ctx.org.owner), private=SA.private_lines(c))
-    return [p for p in _closable(c, ctx) if _checklist(s, p)["ready"]]
+    return [p for p in _closable(c, ctx) if _ready(s, p)]
 
 
 def close_blockers(ctx: Ctx, month: str, who: str) -> list[str]:
