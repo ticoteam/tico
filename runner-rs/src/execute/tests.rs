@@ -6541,8 +6541,8 @@ async fn burst_restart_checks_the_checkout_before_recovering_its_record() {
 }
 
 #[tokio::test]
-async fn a_call_turn_on_the_main_lane_pushes_and_reports_memory() {
-    let (_threads, _prompts, completions, _injected, seen, dir) = claude_rig_kept(
+async fn a_call_turn_on_the_main_lane_pushes_its_memory() {
+    let (_threads, _prompts, completions, _injected, _seen, dir) = claude_rig_kept(
         &[json!({"session": "task"})],
         &[],
         &[],
@@ -6578,16 +6578,6 @@ async fn a_call_turn_on_the_main_lane_pushes_and_reports_memory() {
             &["show", "main:memory/learnings.md"]
         ),
         "rewritten"
-    );
-    let (_, _, report) = seen
-        .iter()
-        .find(|(_, path, _)| path.ends_with("/bots/ops/memory/report"))
-        .expect("the call turn must report its memory update");
-    assert_eq!(report["commits"][0]["attempt"], "a-claude-0");
-    assert_eq!(report["commits"][0]["shared"], true);
-    assert_eq!(
-        report["commits"][0]["files"],
-        json!(["memory/learnings.md"])
     );
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -6695,13 +6685,13 @@ async fn a_memory_pass_that_edits_commits_and_fails_is_discarded_before_its_turn
 async fn a_personal_turn_works_in_a_copy_and_leaves_the_shared_checkout_and_remote_as_they_were() {
     // One Assistant serves everyone: its turn in Ana's own room (`personal`, the server's call) writes memory/ and
     // knowledge/ by shell (a commit, its revert, another commit, a push) and by file. None of it reaches the
-    // checkout every other turn reads or the remote, and nothing is reported.
+    // checkout every other turn reads or the remote.
     let base = Arc::new(Mutex::new(String::new()));
     let remote_path = Arc::new(Mutex::new(PathBuf::new()));
     let (base_out, remote_out) = (base.clone(), remote_path.clone());
     let room = json!({"bot": "assistant", "personal": true,
                       "conversation": {"id": "c1", "kind": "chat", "scope": "personal", "owner_actor": "human:ana@acme.example"}});
-    let (_threads, _prompts, completions, _injected, seen, dir) =
+    let (_threads, _prompts, completions, _injected, _seen, dir) =
         claude_rig_kept(&[json!({})], &[], &[], &[], room, move |projects: &Path| {
             let root = projects.parent().unwrap().to_path_buf();
             let checkout = projects.join("bot-assistant");
@@ -6793,12 +6783,6 @@ async fn a_personal_turn_works_in_a_copy_and_leaves_the_shared_checkout_and_remo
             "{repo:?} took the chat's writes"
         );
     }
-    assert!(
-        !seen
-            .iter()
-            .any(|(_, path, _)| path.ends_with("/memory/report")),
-        "a personal turn reported memory"
-    );
     std::fs::remove_dir_all(&dir).ok();
 }
 

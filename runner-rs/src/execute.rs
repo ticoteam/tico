@@ -536,31 +536,6 @@ impl Runner {
     }
 
     /// publish_history with the turn's token, logged when it changes (service.py publish).
-    /// After a completed turn: its reports and artifacts as Tico files, and its memory commits (service.py).
-    async fn after_completed(
-        &self,
-        attempt: &Value,
-        root: &Path,
-        pushed: bool,
-        skipped: &[String],
-        memory_before: &str,
-        own_turn: bool,
-    ) {
-        let bot = text_of(&attempt["bot"]);
-        crate::files_publish::after_turn(&self.state, &self.client, attempt, root, pushed, skipped)
-            .await;
-        crate::memory_history::report(
-            &self.state,
-            &self.client,
-            &bot,
-            root,
-            &text_of(&attempt["id"]),
-            memory_before,
-            own_turn,
-        )
-        .await;
-    }
-
     pub(crate) async fn publish(
         &self,
         bot: &str,

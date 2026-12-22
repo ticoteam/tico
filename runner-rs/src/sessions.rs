@@ -1386,7 +1386,7 @@ pub async fn finish(path: &Path, aid: &str, turn: &Env, skip: &[String], memory:
             // A rebase would flatten a merge; the push's catch-up merges instead, without the trailer.
             return Ok(String::new());
         }
-        // The trailer is how memory history tells which run made a commit; one that names its run keeps it.
+        // The trailer tells which run made a commit; one that names its run keeps it.
         let mut stamp = vec!["git".to_string()];
         stamp.extend(crate::safegit::args(path));
         stamp.extend(

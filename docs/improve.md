@@ -109,5 +109,5 @@ Every step is an event (`improve.proposed`, `improve.briefed`, `improve.brief_ap
 
 The `learning_*` tables, the tool `learnings` table and `tico tool learn`/`forget`, `/api/v2/learnings`, the Learn
 and Dream Maintenance steps, the memory history (`bot_memory_*`) and the skill suggestions (`skill_suggestions`) are
-gone. `POST /api/v2/bots/{bot}/memory/report` stays for older runners and records nothing. A person can still start a
-bot's [Dream](learnings.md#dream).
+gone. `POST /api/v2/bots/{bot}/memory/report` stays only for runners up to v0.6.584 and records nothing.
+A person can still start a bot's [Dream](learnings.md#dream).

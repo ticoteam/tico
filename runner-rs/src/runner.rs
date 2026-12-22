@@ -129,7 +129,7 @@ pub struct Runner {
     pub pi: Arc<crate::hosts::pi::Pool>,
     /// Harness sessions kept between a thread's turns (crate::keeper): Antigravity's and Claude's.
     pub keeper: Arc<crate::keeper::Keeper>,
-    /// What each bot's bot.yaml adds: tools, MCP servers, watchers, memory history (crate::perbot).
+    /// What each bot's bot.yaml adds: tools, MCP servers, watchers (crate::perbot).
     pub perbot: crate::perbot::PerBot,
 }
 
@@ -1141,16 +1141,6 @@ impl Runner {
             Value::Object(runtimes).to_string(),
         );
         self.recover_output().await;
-        for bot in self.perbot.memory_due(&self.config, &assignments) {
-            let config = assignments
-                .iter()
-                .find(|e| text_of(&e["bot"]) == bot)
-                .map(|e| e["config"].clone())
-                .unwrap_or(Value::Null);
-            let path = crate::sessions::local_path(&self.config, &bot, &config);
-            crate::memory_history::report(&self.state, &self.client, &bot, &path, "", "", false)
-                .await;
-        }
         Ok(())
     }
 }
