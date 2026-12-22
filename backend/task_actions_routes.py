@@ -475,10 +475,10 @@ def core(
                 asked_agent_ops = assistant_instruction(c, who, request_id) if assistant_direct(who.actor) else None
             request_id = None
         # A subtask for a person under a private task with no person on it, filed by the bot that owns it, makes them
-        # its reader.
-        reach_to = privacy.reach_for(c, source, owner, H.task(c, parent_id) if parent_id else None)
-        if parent_id:
-            auth.task(c, who, parent_id)
+        # its reader. The parent is read once, untagged: nothing before the write changes it, and none of its uses below
+        # reads a tag.
+        parent = auth.task(c, who, parent_id, tags=False) if parent_id else None
+        reach_to = privacy.reach_for(c, source, owner, parent)
         check, unchecked = None, None
         if body.check_model is not None or body.check_role not in (None, "review"):
             check = check_choice(c, who, body, owner, parent_id)
@@ -502,8 +502,7 @@ def core(
                 )
                 run_model["compact_at"] = body.compact_at
         for other, _ in others:
-            auth.task(c, who, other)
-        parent = H.task(c, parent_id) if parent_id else None
+            auth.task(c, who, other, tags=False)
         # A copy of private words is private. A hand-off to Agent Ops quotes the person's cited message (below): private
         # when a task it belongs to is. The Assistant's to a helper quotes the person's own Assistant chat
         # (assistant.instruction), private by its audience.
@@ -639,7 +638,7 @@ def core(
             )
         if row.get("reused"):
             return {"task": task_view(row, c, visible_sql=auth.task_sql(c, who), who=who)}
-        if routed and not (H.task(c, row["id"]) or {}).get("owner_id"):
+        if routed and not (H.task_untagged(c, row["id"]) or {}).get("owner_id"):
             # A stage rule held its person out: routed work always has a named owner, so nothing is filed.
             raise Problem("route", "The stage's rules held it; routed work needs a named owner", 422)
         c.execute("UPDATE tasks SET acceptance=? WHERE id=?", (encode(body.acceptance_criteria), row["id"]))
@@ -775,7 +774,7 @@ def core(
             changed = TR.relate(c, who.actor, row["id"], other, kind, mover=mover(c, who) or None)
             readback += TR.readback(c, row["id"], other, kind, changed=changed)
         if body.live_meeting_id:
-            filed_task = H.task(c, row["id"])
+            filed_task = H.task_untagged(c, row["id"])
             assert filed_task is not None  # the task this call just filed
             calls().check_audience(
                 c,
@@ -850,8 +849,11 @@ def core(
     def saved_retry(request, who):
         """Whether this request's Idempotency-Key already has a saved answer: `mutate` replays it without the write, so
         the Task Creation Rule does not check it again (a retry makes no Decide call and charges no limit)."""
+        key = request.headers.get("idempotency-key")
+        if not key:
+            return False  # nothing is saved without a key, so no connection is taken to look
         with store.read() as c:
-            return store.saved(c, who, request.url.path, request.headers.get("idempotency-key"))
+            return store.saved(c, who, request.url.path, key)
 
     def prefetch_close(body):
         if body.entity or not body.primary_link or body.primary_status or body.private is True or body.live_meeting_id:
@@ -905,7 +907,7 @@ def core(
         (for_entity), and the tasks that reader may read (auth.task_sql). An unreadable parent is its normal 404 first,
         before any privacy refusal can say it exists."""
         if parent_id:
-            auth.task(c, who, parent_id)
+            auth.task(c, who, parent_id, tags=False)
         entity_id = entity_for_create(c, who, body, item, close_read)
         return entity_id, auth.task_sql(c, auth.run_viewer(c, who))
 
@@ -922,7 +924,7 @@ def core(
 
     def _readable_task(c, who, task_id):
         try:
-            auth.task(c, who, task_id)
+            auth.task(c, who, task_id, tags=False)
         except Problem:
             return False
         return True
@@ -1565,8 +1567,10 @@ def create_task(request: Request, body: M.TaskFile):
 
     # A write the rule check holds, a saved retry, or a create whose item a task already holds (nothing is filed)
     # skips the Task Creation Rule's call.
-    with store.read() as c:
-        held = bool(body.primary_link) and s.held_item(c, who, body.primary_link) is not None
+    held = False
+    if body.primary_link:  # most creates name no item, and take no connection to look one up
+        with store.read() as c:
+            held = s.held_item(c, who, body.primary_link) is not None
     close_read = None if saved or held or org_rule_check.holds(rc) else lookup_close()
     if body.route:
         rc = check_for(routed_to)
