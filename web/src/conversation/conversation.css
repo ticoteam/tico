@@ -290,7 +290,8 @@ button.head-name:focus-visible{outline:var(--focus-ring);outline-offset:var(--fo
 .live-acts .reply-err{margin:0}
 .live-steps,.live-steps-none{margin-top:var(--s-1);color:var(--muted);font-size:var(--t-sm)}
 .live-steps-head{margin:0;font-variant-numeric:tabular-nums}
-.live-steps ol{margin:var(--s-1) 0 0;padding:0 0 0 var(--s-3);list-style:none;border-left:1px solid var(--line);max-height:240px;overflow-y:auto}
+.live-steps-box{display:flex;flex-direction:column-reverse;margin-top:var(--s-1);max-height:240px;overflow-y:auto}   /* reversed: it opens on its newest line and stays there */
+.live-steps ol{margin:0;padding:0 0 0 var(--s-3);list-style:none;border-left:1px solid var(--line)}
 .live-steps li{overflow-wrap:anywhere}
 .live-steps li.is-failed{color:var(--ink)}
 /* A line that says why an agent can't reply, with its one fix (and Wait, for a usage limit) under the words. */
