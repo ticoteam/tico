@@ -627,6 +627,20 @@ def vendor_name(vendor):
     return VENDOR_NAMES.get(vendor) or (SERVICES.get(vendor) or {}).get("name") or service_name(vendor)
 
 
+def signs_model_in(service, base_url=""):
+    """Whether the service's key is one a bot's own runs sign their model in with (OpenRouter's, for pi) at the service's
+    own address. The harness sends that key to the vendor itself, so its tool goes to computers: a proxy token in its
+    place is refused there. Another address given is another API, and goes through the proxy as any tool does."""
+    from urllib.parse import urlsplit
+
+    from backend.harnesses import bot_key_runtime
+
+    known = SERVICES.get(canonical(service)) or {}
+    if not known or not bot_key_runtime(known["env"]):
+        return False
+    return not base_url or urlsplit(base_url).hostname == urlsplit(known["base_url"]).hostname
+
+
 def is_tool_key(kind, env, name, source, stored, on_computers):
     """Whether a stored credential is a tool's key: an `api_key` or `token` with a value. Not a tool's: a model key (its
     variable, or a name with none set, is a providers.RUNTIME_KEY_NAMES name: a runtime's CLI reads it directly, so it

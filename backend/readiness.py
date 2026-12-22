@@ -39,7 +39,15 @@ PLACED_SQL = (
     "SELECT r.id,r.label,r.last_seen_at,r.revoked_at,r.readiness,r.capabilities FROM assignments a "
     "JOIN runners_with_state r ON r.id=a.runner_id WHERE a.bot=?"
 )
-HELD_SQL = "SELECT id,env FROM credentials WHERE ciphertext IS NOT NULL AND env!=''"
+HELD_SQL = (
+    "SELECT id,env FROM credentials WHERE ciphertext IS NOT NULL AND env!='' AND (tool_id IS NULL OR tool_id NOT IN "
+    "(SELECT id FROM tools WHERE delivery='proxy'))"
+)
+# A stored key whose tool goes through the proxy: a run gets a proxy token under its name, which signs no model in.
+PROXIED_SQL = (
+    "SELECT k.id,k.tool_id FROM credentials k JOIN tools t ON t.id=k.tool_id "
+    "WHERE k.ciphertext IS NOT NULL AND t.delivery='proxy' AND k.env=?"
+)
 
 
 def prime_runners(c, ids):
@@ -143,7 +151,8 @@ def own_harness(c, bot, runtime):
 
 
 def _held(c, bot):
-    """The variable names of the stored Credentials granted to `bot` (what its computer is handed)."""
+    """The variable names of the stored Credentials granted to `bot` whose own value its computer is handed: never one
+    of a proxied tool, whose runs get a proxy token under the name."""
     from .credentials import granted
 
     held = granted(c, "bot:" + bot)
@@ -294,6 +303,16 @@ def can_run(c, bot, runtime, runner=None, harness="", model="", *, manages=False
     name = bot_key({**config, "harness": own if runtime_of(own) == runtime else runtime}, runtime)
     if name:
         if name not in _held(c, bot):
+            from .credentials import granted
+
+            held = granted(c, "bot:" + bot)
+            proxied = next((r["tool_id"] for r in read_cache.rows(c, PROXIED_SQL, (name,)) if r["id"] in held), "")
+            if proxied:
+                return verdict(
+                    False,
+                    f"This bot's {name} goes through Tico's proxy, and its model needs the key itself",
+                    f"Run `tico tool edit {proxied} --delivery computer`, or add the tool again in Library > Apps",
+                )
             return verdict(
                 False,
                 "This bot has no " + name + " Credential",

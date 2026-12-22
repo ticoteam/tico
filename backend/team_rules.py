@@ -123,10 +123,12 @@ NUMBERS = {
 
 
 def hosted():
-    """Whether the Tico team runs this server: a hosted install (TICO_HOSTED) or a Tico Cloud cell (TICO_CELL)."""
+    """Whether the Tico team runs this server: a hosted install (TICO_HOSTED own or invited) or a Tico Cloud cell
+    (TICO_CELL)."""
     from .cloud_access import strict_cell
+    from .hosted_updates import HOSTED
 
-    return bool(os.environ.get("TICO_HOSTED", "").strip()) or strict_cell()
+    return os.environ.get("TICO_HOSTED", "").strip().lower() in HOSTED or strict_cell()
 
 
 def default_of(name):

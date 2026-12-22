@@ -2064,23 +2064,28 @@ def _confirm(plan, extra=None):
 
 
 # ------------------------------------------------------------------------------------------------ writes
-def tick_provider(c, settings, actor, runtime, why):
+def tick_provider(c, settings, actor, runtime, why, keep_default=False):
     """Turn on the provider of `runtime` in the company's providers, so its models are offered: a saved subscription's,
-    or the one a bot's own key pays (Onboarding.key_granted)."""
+    or the one a bot's own key pays (Onboarding.key_granted). A company on Tico Gateway alone has no default of its own
+    saved, so it gets one on the new provider; `keep_default` saves the Gateway's instead, for a key only one bot holds:
+    every other bot goes on running where it does."""
     from . import providers
 
     provider = providers.runtime_provider(runtime)
     record = providers.load(c, settings)
     if not provider or provider in record["enabled"]:
         return
+    runtime, model = record["runtime"], record["model"]
+    if keep_default and record["enabled"]:
+        runtime, model = providers.resolve(record)
     before, after = providers.save(
         c,
         actor,
         {
             "expected_revision": record["revision"],
             "enabled": [*record["enabled"], provider],
-            "runtime": record["runtime"],
-            "model": record["model"],
+            "runtime": runtime,
+            "model": model,
         },
         H.now(),
         settings,

@@ -636,18 +636,20 @@ def test_a_fresh_self_hosted_install_sends_no_bots_report_without_a_persons_yes(
     waiting = draft(api, bot).json()
     assert waiting["status"] == "pending" and "sent" not in waiting and hq.seen == []
     assert grants(api) == [(waiting["id"], task_asks.WAITING, None)]
-    for name in ("TICO_HOSTED", "TICO_CELL"):
+    monkeypatch.setenv("TICO_HOSTED", "false")  # only own or invited says the Tico team runs it
+    assert switch() is False
+    for name, value in (("TICO_HOSTED", "own"), ("TICO_HOSTED", "invited"), ("TICO_CELL", "1")):
         with monkeypatch.context() as run_by_tico:
-            run_by_tico.setenv(name, "1")
+            run_by_tico.setenv(name, value)
             assert switch() is True
-            sent = draft(api, bot, message=f"A report from an install with {name}.")
+            sent = draft(api, bot, message=f"A report from an install with {name}={value}.")
             assert sent.status_code == 200 and sent.json()["sent"] is True, sent.text
-    assert len(hq.tickets) == 2
+    assert len(hq.tickets) == 3
     bots_send(api, False)
-    monkeypatch.setenv("TICO_HOSTED", "1")
+    monkeypatch.setenv("TICO_HOSTED", "own")
     assert switch() is False
     assert draft(api, bot, message="After the owner turned it off.").json()["status"] == "pending"
-    assert len(hq.tickets) == 2
+    assert len(hq.tickets) == 3
 
 
 def test_with_the_team_rule_off_a_bots_report_waits_for_a_yes_and_only_the_owner_turns_the_rule_on(environment, hq):  # noqa: F811
@@ -720,12 +722,16 @@ def test_a_report_the_privacy_check_refuses_waits_for_a_person(environment, hq):
 
     api = environment()
     as_bot(api)
+    bots_send(api)  # so only the privacy check stands between the report and Tico support
+    checked = []
 
     def refuses(c):
+        checked.append(True)
         raise Problem("privacy", "This report may not leave the install from here.", 403)
 
     who = Identity("bot:assistant", "bot", agent="hermes")
     asked = api.app.state.support.report(who, _payload(), check=refuses)
+    assert checked == [True]
     assert asked["status"] == "pending" and "sent" not in asked
     assert hq.seen == [] and grants(api) == [(asked["id"], task_asks.WAITING, None)]
 

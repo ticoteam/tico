@@ -97,7 +97,7 @@ HUB_MIGRATION = 'credential-file-migration-v2-hub'
 
 def model_env(name, kind, env=''):
     name = name.strip()
-    return env or (name if name in providers.MODEL_KEY_NAMES and kind in ('api_key', 'token') else '')
+    return env or (name if name in providers.RUNTIME_KEY_NAMES and kind in ('api_key', 'token') else '')
 
 
 def relationship_model_key(row):
@@ -979,7 +979,13 @@ class Vault:
                 c, who, cid
             )  # the Tools owner never holds a key dropped in its chat, Replace included
         api_tools.ensure_tool(c, who, cid, value=secret)  # a tool's key shows on Tools however it was stored
-        return self.brief(self.row(c, cid))
+        row = self.row(c, cid)
+        if old and secret is not None and self.first_run is not None:
+            # A bot given this credential before it had a value holds a key from now on.
+            bot = self.first_run.settings.assistant_bot
+            if effective_grant(c, cid, 'bot:' + bot):
+                self.first_run.key_granted(c, who, bot, row['env'])
+        return self.brief(row)
 
     def grant(self, c, who, cid, subject):
         row = self.row(c, cid)

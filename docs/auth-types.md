@@ -16,7 +16,8 @@ Two ways a value reaches a bot ([credential-vault.md](credential-vault.md#proxie
   credential is an owner-only file whose path is in the variable), for that run only, and masked in everything the run
   posts. Only the value travels: a key's **Username** field does not reach a bot on computers, so a second field goes
   in as its own key with its own variable. A bot at **Read** on a computer tool that has an address and only a Read and
-  write key gets a proxy token instead, so it is held to reads.
+  write key gets a proxy token instead, so it is held to reads. An OpenRouter key is always one of these, with no
+  address or OpenRouter's own: `pi` signs in to its model with the key itself, so a grant at Read hands over the key too.
 
 A key stored with **Tools > Add > Key** whose name or variable names a known service (`STRIPE_API_KEY`, "Close API
 key") joins that service's tool, on the proxy when Tico knows its address (backend/tool_services.py). A webhook or

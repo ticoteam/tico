@@ -307,7 +307,7 @@ function PlanCard({ onSkip }: { onSkip: () => void }) {
             </Button>
             <Button onClick={onSkip}>Skip</Button>
           </div>
-          <span className="setup-hint">Using OpenRouter or a local model? Skip opens Tico now; connect one anytime in Settings.</span>
+          <span className="setup-hint">Using OpenRouter or a local model? Skip opens Tico now; connect one anytime later.</span>
         </>
       )}
     </div>

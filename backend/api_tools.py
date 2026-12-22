@@ -97,6 +97,7 @@ from .credentials import (
     owned,
     set_grant_level,
 )
+from .harnesses import bot_key_runtime
 from .models import AccessAudience, Contract
 from .store import H, Problem, SWEEP_BATCH, encode
 from .api_contract import api_v2
@@ -211,7 +212,8 @@ def computer_way(c, row, subject, tool=None):
     - `skip`: held at Read, and a read key of the same tool goes instead (the read key is preferred);
     - `proxy`: held at Read with only a Read and write key: the run gets a proxy token, and the proxy lets only reads
       through (backend/tool_proxy.py);
-    - `unenforced`: as `key`, because nothing can hold it to reads: the tool has no API address the proxy can call.
+    - `unenforced`: as `key`, because nothing can hold it to reads: the tool has no API address the proxy can call, or
+      the bot's own runs sign their model in with the key (OPENROUTER_API_KEY), which takes the key itself.
     A key on no tool, or held at Read and write, is `key` (credentials.held_at_read puts the write-key policy of ads,
     payments and CRM tools, `proxy_policy`, ahead of this). `tool`: its row, when the caller has it."""
     if not row["tool_id"] or row["access_level"] == "read":
@@ -227,6 +229,8 @@ def computer_way(c, row, subject, tool=None):
         for key, _level in held
     ):
         return "skip"
+    if bot_key_runtime(row["env"]):
+        return "unenforced"
     tool = tool if tool is not None else c.execute("SELECT * FROM tools WHERE id=?", (row["tool_id"],)).fetchone()
     from .tool_proxy import address_problem
 
@@ -1614,7 +1618,8 @@ def create_tool(c, who, body, admins, vault=None):
         "created_by": who.actor,
         "created_at": H.now(),
     }
-    tool["delivery"] = "proxy" if tool["base_url"] else "computer"
+    direct = not tool["base_url"] or TS.signs_model_in(canonical, tool["base_url"])
+    tool["delivery"] = "computer" if direct else "proxy"
     tool["updated_at"] = tool["created_at"]
     c.execute(
         "INSERT INTO tools(id,name,service,base_url,auth_scheme,check_path,delivery,created_by,created_at,updated_at) "

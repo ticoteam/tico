@@ -124,15 +124,48 @@ def test_an_enrollment_with_the_assistant_running_and_the_hand_off_owed_says_it_
     assert len(hand_offs(api)) == 1 and owes(api) is False
 
 
-def openrouter_key(api, bot="assistant"):
-    """An OpenRouter key as Library > Apps stores it: an API app with no address, its key, then who can use it."""
-    made = api.post("/api/v2/api-tools", json={"name": "OpenRouter"}, headers=signed_in())
+OPENROUTER = "sk-or-v1-" + "a" * 32
+
+
+def openrouter_key(api, bot="assistant", **tool):
+    """An OpenRouter key as Library > Apps stores it: an API app, its key, then who can use it (at Read)."""
+    made = api.post("/api/v2/api-tools", json={"name": "OpenRouter", **tool}, headers=signed_in())
     assert made.status_code == 200, made.text
-    tool = "/api/v2/api-tools/" + made.json()["id"]
-    key = api.post(tool + "/keys", json={"name": "Key", "value": "sk-or-v1-" + "a" * 32}, headers=signed_in())
+    path = "/api/v2/api-tools/" + made.json()["id"]
+    key = api.post(path + "/keys", json={"name": "Key", "value": OPENROUTER}, headers=signed_in())
     assert key.status_code == 200, key.text
-    given = api.put(f"{tool}/access/bot:{bot}", json={"level": "read"}, headers=signed_in())
+    given = api.put(f"{path}/access/bot:{bot}", json={"level": "read"}, headers=signed_in())
     assert given.status_code == 200, given.text
+    return path
+
+
+def handed(api, computer):
+    """What the Assistant's own run gets on its computer, by variable: the value its harness signs in with."""
+    bearer = {"Authorization": "Bearer " + computer["token"]}
+    bot = rows(api, "SELECT id FROM bots WHERE slug='assistant'")[0]["id"]
+    ready = {"version": "test", "platform": "test", "readiness": {bot: True}}
+    beat = api.post("/api/v2/runners/heartbeat", json=ready, headers={**signed_in(), **bearer})
+    assert beat.status_code == 200, beat.text
+    claimed = api.post("/api/v2/jobs/claim", json={"bot": bot, "start_places": True}, headers={**signed_in(), **bearer})
+    assert claimed.status_code == 200 and claimed.json()["attempt"], claimed.text
+    run = {"Authorization": "Bearer " + claimed.json()["attempt"]["token"]}
+    answer = api.get("/api/v2/credential-runtime", headers=run)
+    assert answer.status_code == 200, answer.text
+    return {item["env"]: item["value"] for item in answer.json()["credentials"]}
+
+
+def company(api):
+    """The providers the company has on, and the runtime and model its bots run on when they name none."""
+    from backend import providers
+
+    settings = api.app.state.store.settings
+    with api.app.state.store.read() as c:
+        return providers.load(c, settings)["enabled"], *providers.bot_choice(c, settings, {})
+
+
+def pi_models_served(api):
+    models = api.get("/api/v2/models", headers=signed_in()).json()["models"]
+    return [m["id"] for m in models if m["runtime"] == "pi" and m["served"] and m["id"].startswith("deepseek")]
 
 
 def pick_model(api, model):
@@ -147,13 +180,14 @@ def test_an_openrouter_key_given_to_the_assistant_starts_the_setup_once(environm
     """A company with no plan runs its Assistant on the key alone: the key for another bot starts nothing, the
     Assistant's own turns OpenRouter on and hands the setup over in the same write."""
     api = environment()
-    machine(api)
+    computer = machine(api)
     assert first_run_finished(api)["hand_off_owed"] is True
     openrouter_key(api, "agent-ops")
     assert not hand_offs(api) and owes(api) is True
     assert api.get("/api/v2/providers", headers=signed_in()).json()["enabled"] == []
     openrouter_key(api)
     assert len(hand_offs(api)) == 1 and owes(api) is False
+    assert handed(api, computer)["OPENROUTER_API_KEY"] == OPENROUTER  # the key itself: pi sends it to OpenRouter
     assert api.get("/api/v2/providers", headers=signed_in()).json()["enabled"] == ["openrouter"]
     # What the agent's Model list may offer now: OpenRouter runs models other companies made.
     served = [
@@ -162,7 +196,70 @@ def test_an_openrouter_key_given_to_the_assistant_starts_the_setup_once(environm
     assert served and {m["runtime"] for m in served} == {"pi"}
 
 
-def test_a_company_that_chose_its_providers_keeps_them_and_starts_once_the_assistants_model_uses_the_key(environment):
+def test_an_openrouter_key_reaches_only_the_agents_given_it_and_one_kept_behind_the_proxy_starts_nothing(environment):
+    """The key reaches a run as it is, so "Everyone can read" never hands it out. Behind Tico's proxy a run holds only a
+    proxy token, which OpenRouter refuses: the Assistant is not ready, and its model says how to put that right."""
+    from backend import readiness
+
+    api = environment()
+    computer = machine(api)
+    first_run_finished(api)
+    path = openrouter_key(api, "agent-ops", base_url="https://openrouter.ai/api/v1")
+    page = api.get(path, headers=signed_in()).json()
+    assert page["tool"]["delivery"] == "computer" and page["everyone_reads"]["enforceable"] is False
+    with api.app.state.store.read() as c:
+        assert "OPENROUTER_API_KEY" not in readiness._held(c, "assistant")
+        assert "OPENROUTER_API_KEY" in readiness._held(c, "botops")
+    moved = api.patch(path, json={"delivery": "proxy"}, headers=signed_in())
+    assert moved.status_code == 200, moved.text
+    given = api.put(path + "/access/bot:assistant", json={"level": "read"}, headers=signed_in())
+    assert given.status_code == 200, given.text
+    assert not hand_offs(api) and owes(api) is True and company(api)[0] == []
+    ready = {"schema_version": 1, "runtimes": {"pi": {"installed": True, "authenticated": "missing"}}, "bots": {}}
+    beat = {"version": "test", "platform": "test", "readiness": ready}
+    bearer = {"Authorization": "Bearer " + computer["token"]}
+    told = api.post("/api/v2/runners/heartbeat", json=beat, headers={**signed_in(), **bearer})
+    assert told.status_code == 200, told.text
+    with api.app.state.store.read() as c:
+        can = readiness.can_run(c, "assistant", "pi", harness="pi", model="deepseek-v4-pro")
+    assert can["can_run"] is False and "--delivery computer" in can["fix"]
+
+
+def test_a_key_stored_by_its_name_alone_starts_the_setup_even_when_its_value_comes_after_the_grant(environment):
+    """The terminal's way: a credential named OPENROUTER_API_KEY needs no variable of its own."""
+    api = environment()
+    computer = machine(api)
+    first_run_finished(api)
+    made = api.post("/api/v2/credentials", json={"name": "OPENROUTER_API_KEY", "kind": "api_key"}, headers=signed_in())
+    assert made.status_code == 200 and made.json()["env"] == "OPENROUTER_API_KEY", made.text
+    path = "/api/v2/credentials/" + made.json()["id"]
+    given = api.post(path + "/grants", json={"subject": "bot:assistant"}, headers=signed_in())
+    assert given.status_code == 200, given.text
+    assert not hand_offs(api) and company(api)[0] == []
+    body = {"name": "OPENROUTER_API_KEY", "kind": "api_key", "secret": OPENROUTER}
+    stored = api.post(path, json={**body, "expected_revision": made.json()["revision"]}, headers=signed_in())
+    assert stored.status_code == 200, stored.text
+    assert company(api)[0] == ["openrouter"] and len(hand_offs(api)) == 1 and owes(api) is False
+    assert handed(api, computer)["OPENROUTER_API_KEY"] == OPENROUTER
+
+
+def test_on_tico_gateway_alone_the_key_moves_only_the_assistant_and_starts_the_setup(environment, monkeypatch):
+    """Nobody ticked the Gateway, and only the Assistant holds the key: every other agent stays on the Gateway."""
+    monkeypatch.setenv("TICO_GATEWAY_KEY", "tgw-synthetic-fixture-key-0042")
+    api = environment()
+    machine(api)
+    first_run_finished(api)
+    on, *default = company(api)
+    assert on == ["tico"] and not hand_offs(api) and owes(api) is True
+    openrouter_key(api)
+    assert company(api) == (["openrouter", "tico"], *default)
+    assert pi_models_served(api)
+    assert len(hand_offs(api)) == 1 and owes(api) is False
+
+
+def test_a_company_that_chose_its_providers_keeps_its_default_and_starts_once_the_assistants_model_uses_the_key(
+    environment,
+):
     api = environment()
     machine(api)
     first_run_finished(api)
@@ -170,13 +267,12 @@ def test_a_company_that_chose_its_providers_keeps_them_and_starts_once_the_assis
     body = {"expected_revision": chosen["revision"], "enabled": ["anthropic"], "runtime": "", "model": ""}
     saved = api.put("/api/v2/providers", json=body, headers=signed_in())
     assert saved.status_code == 200, saved.text
+    _, runtime, model = company(api)
+    assert runtime == "claude" and not pi_models_served(api)
     openrouter_key(api)
-    assert api.get("/api/v2/providers", headers=signed_in()).json()["enabled"] == ["anthropic"]
+    assert company(api) == (["anthropic", "openrouter"], runtime, model)
     assert not hand_offs(api) and owes(api) is True  # its model is still Claude, which nothing pays for
-    with api.app.state.store.transaction() as c:
-        c.execute(
-            "UPDATE registry_metadata SET value=json_set(value,'$.enabled',json('[\"anthropic\",\"openrouter\"]')) WHERE key='providers'"
-        )
+    assert "deepseek-v4-pro" in pi_models_served(api)
     picked = pick_model(api, "deepseek-v4-pro")
     assert picked.status_code == 200, picked.text
     assert len(hand_offs(api)) == 1 and owes(api) is False

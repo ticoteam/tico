@@ -1008,7 +1008,7 @@ def test_a_fresh_self_hosted_install_files_no_health_report_without_a_persons_ye
     code_findings[:] = [item("push_stuck", key="push_stuck:A", kind=MH.BUG, title="Pushes are stuck")]
     asked = file_due(api, run(api))[MH.signature("push_stuck")]
     assert [a["id"] for a in open_approvals(api, "support")] == [asked["approval"]] and hq.seen == []
-    monkeypatch.setenv("TICO_HOSTED", "1")
+    monkeypatch.setenv("TICO_HOSTED", "own")
     code_findings[:] = [item("worktree_error", key="worktree_error:A", kind=MH.BUG, title="A worktree failed")]
     assert file_due(api, run(api))[MH.signature("worktree_error")]["ticket"] and len(hq.tickets) == 1
 

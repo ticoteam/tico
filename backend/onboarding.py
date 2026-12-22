@@ -1173,18 +1173,57 @@ class Onboarding:
         return hand_off(c, self.settings, self.auth, self.build_brief)
 
     def key_granted(self, c, who, bot, env):
-        """A key given to the Assistant may be the model it waits for. In a company with no provider on, the key's own
-        provider is turned on when an admin gives it, as saving a plan does, so an Assistant with no model of its own
-        runs on it; a company that chose its providers keeps them. Then the hand-off."""
+        """A key given to the Assistant may be the model it waits for. When an admin gives it, the key's own provider is
+        turned on, as saving a plan does, so its models can be picked; what the company's other bots run on stays, since
+        only the Assistant holds the key. Then the hand-off."""
         from . import harnesses, model_subscriptions, readiness
 
         if bot != self.settings.assistant_bot:
             return
         runtime = harnesses.bot_key_runtime(env)
         held = runtime and env in readiness._held(c, bot)  # a grant may come before the key's value
-        if held and self.auth.bot_admin(who) and not providers.load(c, self.settings)["enabled"]:
-            model_subscriptions.tick_provider(c, self.settings, who.actor, runtime, "agent key")
+        if held and self.auth.bot_admin(who):
+            model_subscriptions.tick_provider(c, self.settings, who.actor, runtime, "agent key", keep_default=True)
+            self._leave_gateway(c, who, bot, runtime)
         self.hand_off(c)
+
+    def _leave_gateway(self, c, who, bot, runtime):
+        """An Assistant whose first run is still owed and that runs on Tico Gateway only because nobody chose its model
+        moves to the recommended model its new key pays for: the hand-off never runs on Gateway alone. One a person put
+        on a model, or whose first run is over, stays where it is."""
+        from . import harnesses, plan_models
+
+        config = BS.read(c, bot)
+        was = providers.bot_choice(c, self.settings, config)[1]
+        if (
+            not load(c)["hand_off_owed"]
+            or not providers.gateway_model(was)
+            or plan_models.set_by_person(c, bot)
+            or not (choice := providers.recommended(providers.runtime_provider(runtime), runtime))
+        ):
+            return
+        model, harness = choice["id"], harnesses.harnesses_for_runtime(runtime)[0]
+        effort = self.admin._effort(choice, None, config.get("reasoning_effort"))
+        moved = {"model": model, "runtime": runtime, "harness": harness, "reasoning_effort": effort}
+        BS.write(c, bot, {**config, **moved})
+        c.execute("UPDATE bot_config SET revision=revision+1 WHERE bot=?", (bot,))
+        c.execute("UPDATE bots SET effort=? WHERE id=?", (effort, bot))
+        reset = self.admin.reset_sessions(c, bot)
+        H.event(
+            c,
+            who.actor,
+            "bot.model_changed",
+            bot,
+            {
+                "from": was,
+                "to": model,
+                "runtime": runtime,
+                "harness": harness,
+                "effort": effort,
+                "sessions_reset": reset,
+                "why": "agent key",
+            },
+        )
 
     def model_changed(self, c, bot):
         """The Assistant moved onto another model, which may be the one its hand-off waits for."""
