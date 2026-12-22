@@ -294,7 +294,7 @@ def _task_session(c, who, conversation_id, to):
     room = threads.thread_row(c, conversation_id)
     if not room or room.get("parent_id") or threads.audience_of(room) != "task" or not room.get("task_id"):
         return None
-    task = H.task(c, room["task_id"])
+    task = H.task_untagged(c, room["task_id"])
     if task and who.role != "bot":
         from .chat_goals import may_direct
 
@@ -1814,10 +1814,14 @@ def message_sender(app, auth, may_reference, routed_message, visual_view):
     def named_destination(c, who, body, create=True):
         return recipient_gate.named_destination(c, who, body, auth, create=create)
 
-    def send(c, who, body, prepared=None):
-        body = routed_message(c, who, body)
+    def send(c, who, body, prepared=None, resolved_destination=False):
+        """`resolved_destination`: `body` is the caller's own copy, its room named in this transaction (message_write)."""
+        if not resolved_destination:
+            body = routed_message(c, who, body)
         check_refs(c, who, body.refs)
-        body = recipient_gate.require_recipient(c, who, body.to, body=body, auth=auth)
+        body = recipient_gate.require_recipient(
+            c, who, body.to, body=body, auth=auth, resolved_destination=resolved_destination
+        )
         to, refs, conversation_id, way = body.to, body.refs, body.conversation_id, body.delivery
         # A mail setup's card Tico already posted to them is not shown to them twice.
         refs = connect_cards.without_posted(refs, lambda sid: channel_hooks.mail().has_setup_card(c, sid, to))
@@ -1861,7 +1865,7 @@ def message_sender(app, auth, may_reference, routed_message, visual_view):
                 # A bot's deferred message rides with the recipient's next run of any kind, as a waiting
                 # bot-to-bot message does: its own DM may not see another turn.
                 task_ref = H._task_ref(refs.get("task"))
-                held_note = bot_to_bot.hold(c, message, H.task(c, task_ref) if task_ref else None)
+                held_note = bot_to_bot.hold(c, message, H.task_untagged(c, task_ref) if task_ref else None)
                 due = delivery.defer(c, to, "note", held_note["id"], defer_for=body.defer_for)
             else:
                 due = delivery.defer(
@@ -1876,18 +1880,12 @@ def message_sender(app, auth, may_reference, routed_message, visual_view):
 
         said = message.get("warnings")  # what the send told its writer, kept across the reloads below
         goal = current_chat_goal(c, message["conversation_id"])
-        # Added to the stored references, so the marks H.say set (a bot_to_bot hold, quiet) stay (Dev 328).
+        added, report = {}, None
         if goal and goal["status"] == "active":
-            stored = {
-                **(message.get("refs") or {}),
-                "goal_context": {"id": goal["id"], "updated_at": goal["updated_at"]},
-            }
-            c.execute("UPDATE messages SET refs=? WHERE id=?", (encode(stored), message["id"]))
-            message = H.message(c, message["id"])
-            assert message is not None  # the message just stored
+            added["goal_context"] = {"id": goal["id"], "updated_at": goal["updated_at"]}
         if body.attachments:
             # The visuals go on the message it was sent as: versions of files in this conversation (backend/visuals.py).
-            attached, report = visuals.attach(
+            added["attachments"], report = visuals.attach(
                 c,
                 who,
                 app.state.files,
@@ -1896,10 +1894,14 @@ def message_sender(app, auth, may_reference, routed_message, visual_view):
                 conversation_id=message["conversation_id"],
                 prepared=prepared,
             )
-            stored = {**(message.get("refs") or {}), "attachments": attached}
+        if added:
+            # Added to the stored references, so the marks H.say set (a bot_to_bot hold, quiet) stay (Dev 328).
+            stored = {**(message.get("refs") or {}), **added}
             c.execute("UPDATE messages SET refs=? WHERE id=?", (encode(stored), message["id"]))
-            message = {**visual_view(c, who, [H.message(c, message["id"])])[0], "visuals": report}
-        if (goal and goal["status"] == "active") or body.attachments:
+            message = H.message(c, message["id"])
+            assert message is not None  # the message just stored
+            if body.attachments:
+                message = {**visual_view(c, who, [message])[0], "visuals": report}
             H.held_queue_recheck(c, message["id"])
             if said:
                 message = {**message, "warnings": said}
@@ -2129,7 +2131,7 @@ def messages(
             and "outcome" in rc
             and org_rule_check.holds(rc)
         ):
-            recipient_gate.require_recipient(c, who, body.to, body=body, auth=auth)
+            recipient_gate.require_recipient(c, who, body.to, body=body, auth=auth, resolved_destination=True)
         replay = {"body": body.model_dump(mode="json", by_alias=True), **({"files": files} if files else {})}
         rule = org_rule_check.apply(c, rc, body.text, replay, audience_now=audience)
         if rule and rule.get("moved"):
@@ -2139,7 +2141,7 @@ def messages(
         if rule and rule.get("held"):
             return org_rule_check.held_answer(c, who, rule, auth=auth)
         sent = body.model_copy(update={"text": org_rule_check.warned_text(rule, body.text)}) if rule else body
-        message = send(c, who, sent, prepared=prepared)
+        message = send(c, who, sent, prepared=prepared, resolved_destination=True)
         rule_breaks.link(c, rule, message=str(message.get("id") or ""))
         return {**message, **org_rule_check.answer(rule)}
 
