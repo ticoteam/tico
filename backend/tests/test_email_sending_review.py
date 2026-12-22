@@ -488,8 +488,11 @@ def test_cutover_reports_uncertain_delivery_once_and_withdraws_an_unused_ok(inbo
         )
         for sql in (S._CUTOVER_EXISTS, S._CUTOVER_BATCH):
             assert c.execute(sql).fetchone() is None
+            # SQLite can label the same partial-index scan as covering.
             scans = [
-                row[3] for row in c.execute("EXPLAIN QUERY PLAN " + sql) if row[3].startswith("SCAN outbound_actions")
+                row[3].replace(" USING COVERING INDEX ", " USING INDEX ", 1)
+                for row in c.execute("EXPLAIN QUERY PLAN " + sql)
+                if row[3].startswith("SCAN outbound_actions")
             ]
             assert scans == ["SCAN outbound_actions USING INDEX outbound_email_cutover"]
 
