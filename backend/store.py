@@ -113,6 +113,8 @@ IDEMPOTENCY_RETENTION_HOURS = 48
 # A running turn asks for steering input every few seconds, and almost every answer is empty; an answer that
 # took input stays replayable. Output events replay by their own sequence numbers (execution.events), so a
 # stored receipt for each batch only grew the table: together they were most of its writes.
+# A turn refused a start place asks again under a new key until it gets one, and asking again is safe; a grant stays
+# replayable so a lost reply returns the same start.
 def is_poll(operation, result):
     if operation in ("/api/v2/runners/heartbeat", "/api/v2/runners/performance"):
         return True
@@ -122,6 +124,8 @@ def is_poll(operation, result):
         return False
     if operation.endswith("/inputs"):
         return isinstance(result, dict) and not result.get("messages")
+    if operation.endswith("/start-place"):
+        return isinstance(result, dict) and not result.get("reserved")
     if operation.endswith("/complete"):
         from .channel_hooks import CLOSED_COMPLETION
 
