@@ -110,6 +110,7 @@ class _Facts:
             if email:
                 self.by_email.setdefault(email, person)
         self.admins = set(A.owner_and_admin_emails(c))
+        self.grants = None  # {(mailbox id, grantee type, grantee id): level}, set by a page that read every grant
         self._domains = None
         self._perms = None
 
@@ -220,10 +221,13 @@ def awaiting(row):
     return bool(row) and row["kind"] == "personal" and not row.get("person_id")
 
 
-def _granted(c, row, kind, ident):
+def _granted(facts, row, kind, ident):
     if not row or awaiting(row):
         return "none"
-    found = c.execute(
+    if facts.grants is not None:
+        level = facts.grants.get((row["id"], kind, ident))
+        return level if level in GRANT_LEVELS else "none"
+    found = facts.c.execute(
         "SELECT level FROM mailbox_accesses WHERE mailbox_id=? AND grantee_type=? AND grantee_id=?",
         (row["id"], kind, ident),
     ).fetchone()
@@ -267,11 +271,11 @@ def _level(facts, p, address, row):
             return "none"  # a routine turn: no shared inbox and no grant counts
         elif row and row["kind"] == "shared" and email in facts.admins:
             level = "read_write"
-        level = _best(level, _granted(c, row, "person", p.id))
+        level = _best(level, _granted(facts, row, "person", p.id))
     elif p.kind == "bot":
         if not _live_bot(c, p.id):
             return "none"
-        level = _granted(c, row, "bot", p.id)
+        level = _granted(facts, row, "bot", p.id)
     else:
         return "none"
     if level == "read_write" and not inside(address, facts.domains):
