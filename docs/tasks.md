@@ -465,6 +465,9 @@ and what a merge would move. `POST /api/v2/tasks/{id}/merge` takes `{"into": "<o
 ## Related tasks
 
 A relation is a note between two tasks. A task never waits on one, except an order in Merge.
+Anyone who can read both tasks, an agent too, can add `related`, `duplicate_of` or `follow_up`, and take off one they
+added. An order is set by whoever can change the later task. Taking off someone else's link needs the right to change
+both tasks.
 
 | Kind | Means |
 |---|---|

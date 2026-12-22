@@ -312,12 +312,13 @@ def test_an_earlier_task_closed_before_the_later_one_reaches_merge_is_the_owner_
 
 
 def test_who_may_change_the_later_task_sets_its_order_and_need_only_read_the_earlier_one(c):
-    """The Builder has B7 but not the Spec task: it may say B7 goes after the Spec, and may not relate the two."""
+    """The Builder has B7 and can only read the Spec task: it may say B7 goes after the Spec and that the two are
+    related, never that the Spec goes after B7."""
     engineering(c)
     spec = X.new_task(c, X.ANA, "The spec", "general")["id"]
     b7 = new(c, 2)
     assert TR.relate(c, B, b7, spec, "after") is True
-    refused(lambda: TR.relate(c, B, b7, spec, "related"), "identity")
+    assert TR.relate(c, B, b7, spec, "related") is True
     refused(lambda: TR.relate(c, B, spec, b7, "after"), "identity")
 
 
