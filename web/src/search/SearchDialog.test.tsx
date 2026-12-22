@@ -165,6 +165,56 @@ describe('Search @s1209', () => {
       );
     });
 
+    it('keeps every row in its place once the pointer or the arrows are on them, and puts a slower kind after', async () => {
+      const go = (to: string) => ({ id: 'shell.goTo', input: { to } });
+      const settings: Group = { name: 'Settings', hits: [{ key: 'settings:billing', title: 'Settings, Billing', run: go('/settings/billing') }] };
+      const docs: Group = { name: 'Docs', hits: [{ key: 'doc:a', title: 'Billing notes', run: go('/library/a') }] };
+      const pages: Group = { name: 'Pages', hits: [{ key: 'page:b', title: 'Company, Billing', run: go('/company/billing') }] };
+      const tasks: Group = { name: 'Tasks', hits: [{ key: 'task:1', title: 'billing', run: go('/t/1') }] };
+      const files: Group = { name: 'Files', hits: [{ key: 'file:a', title: 'billing.pdf', run: go('/library/f') }] };
+      let publish!: (groups: Group[]) => void;
+      await vi.mocked(results.gather).withImplementation(
+        (_q, _from, _actions, _ctx, _signal, early) => {
+          publish = early!;
+          early?.([settings]);
+          return new Promise(() => {});
+        },
+        async () => {
+          titleBar();
+          act(() => openSearch('billing'));
+          const popup = await screen.findByRole('dialog', { name: 'Search' });
+          const field = screen.getByRole('combobox', { name: 'Search' });
+          await screen.findByRole('option', { name: /Settings, Billing/ });
+          const drawn = () =>
+            [...screen.getByRole('listbox', { name: 'All' }).children].map((c) => within(c as HTMLElement).getAllByRole('group').map((g) => g.getAttribute('aria-label')));
+          const lit = () => document.getElementById(field.getAttribute('aria-activedescendant') ?? '')?.textContent;
+          // one kind is as wide as three, under its name, so the next leaves it where it is
+          expect(popup.style.getPropertyValue('--cols')).toBe('3');
+          expect(drawn()).toEqual([['Settings']]);
+
+          // nobody is on the rows yet: best answer first
+          await act(async () => publish([docs, settings, pages]));
+          expect(drawn()).toEqual([['Docs'], ['Settings'], ['Pages']]);
+
+          fireEvent.keyDown(field, { key: 'ArrowUp' });
+          fireEvent.keyDown(field, { key: 'ArrowLeft' });
+          expect(lit()).toBe('Company, Billing');
+          await act(async () => publish([tasks, docs, settings, pages]));
+          await act(async () => publish([tasks, files, docs, settings, pages]));
+          expect(drawn()).toEqual([['Docs'], ['Settings'], ['Pages', 'Tasks', 'Files']]);
+          expect(lit()).toBe('Company, Billing');
+
+          // other words: best answer first again
+          fireEvent.change(field, { target: { value: 'billin' } });
+          await act(async () => publish([tasks, docs, settings]));
+          expect(drawn()).toEqual([['Tasks'], ['Docs'], ['Settings']]);
+          fireEvent.pointerMove(popup);
+          await act(async () => publish([files, tasks, docs, settings]));
+          expect(drawn()).toEqual([['Tasks'], ['Docs'], ['Settings', 'Files']]);
+        },
+      );
+    });
+
     it('lights the Team row the arrows reach, though Recent holds the same teammate', async () => {
       // QA Owner was opened from Search before: in Search's own Recent by the same key Team lists them by
       localStorage.setItem(

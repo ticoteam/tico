@@ -56,8 +56,8 @@ html[data-layout="cards"] .pal-act::before{inset:-8px -4px}
    and top), inside the window's gutters. With nothing typed it is wider, for Recent, Go to and Team side by side. */
 /* its width is capped at twice the room from that centre to the nearer gutter, so it stays centred under the search
    (the Mac's window buttons push the search right of the window's middle); never under 320px, and never out of the
-   window (SearchDialog measures again on a resize). Columns (nothing typed, or All with words typed) widen it by how
-   many there are (--cols): 720px for two, 900px for three. */
+   window (SearchDialog measures again on a resize). Columns widen it by --cols: 720px for two, 900px for three. All
+   with words typed is always three wide: its last kind takes the room left, so the next to arrive moves none. */
 .pal.is-drop.is-under{--pal-room:max(0px,min(100vw - 2 * var(--gap-pane),2 * (var(--pal-cx) - var(--gap-pane)),2 * (100vw - var(--gap-pane) - var(--pal-cx))));
   --pal-min:min(320px,100vw - 2 * var(--gap-pane));--pal-w:max(var(--pal-min),min(600px,var(--pal-room)));
   left:clamp(var(--gap-pane),calc(var(--pal-cx) - var(--pal-w) / 2),calc(100vw - var(--gap-pane) - var(--pal-w)));right:auto;width:var(--pal-w);max-width:none;transform-origin:50% 0}
@@ -73,8 +73,10 @@ html[data-layout="cards"] .pal-act::before{inset:-8px -4px}
    one kind (the third, with words typed) names each where it starts, and that name sticks while it scrolls */
 .pal-col{min-width:0;min-height:0;overflow:auto;scrollbar-width:thin;padding-bottom:var(--s-1h);scroll-padding-top:38px}
 .pal-col .pal-group{position:sticky;top:0;z-index:var(--z-stick);background:var(--raised)}
-.pal-col .sr em{display:none}
-.pal-col .sr{grid-template-columns:var(--av-sm) minmax(0,1fr)}
+.pal-col:first-child:last-child,.pal-list.is-cols>:is(.sr,.sr-none){grid-column:1/-1}
+.pal-col:nth-child(2):last-child{grid-column:2/-1}
+.pal-col:not(:only-child) .sr em{display:none}
+.pal-col:not(:only-child) .sr{grid-template-columns:var(--av-sm) minmax(0,1fr)}
 /* the phone: it stays inside what the keyboard leaves (SearchDialog sets --vv-h and --vv-top from the visual viewport) */
 :where(html[data-layout="cards"]){
   /* a phone's keyboard has its own Enter key: no hint for one */

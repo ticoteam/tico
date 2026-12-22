@@ -51,7 +51,8 @@ export function score(text: string, q: string): number {
 /** A hit's score: by its title or its own name, whichever answers better. */
 export const hitScore = (h: SearchHit, q: string): number => Math.max(score(h.title, q), h.name ? score(h.name, q) : 0);
 
-const runKey = (h: SearchHit) => `${h.run.id}:${JSON.stringify(h.run.input)}`;
+/** What a hit does: two hits that do the same are one thing. */
+export const runKey = (h: SearchHit) => `${h.run.id}:${JSON.stringify(h.run.input)}`;
 
 /**
  * The groups, best answer first: each by its best hit, ties in provider order (Actions last). Nothing shows twice: a
@@ -74,6 +75,18 @@ export function rank(groups: Group[], q: string): Group[] {
     .filter((g) => g.hits.length);
 }
 
+/**
+ * The groups as they are drawn side by side: People first, then best answer first. With `drawn` (the person is on them,
+ * by pointer or arrows) every row drawn keeps its place, and what came since goes after: a group's late rows come as a
+ * second group of its name, at the end.
+ */
+export function steady(drawn: Group[], next: Group[]): Group[] {
+  const order = [...next.filter((g) => g.name === PEOPLE), ...next.filter((g) => g.name !== PEOPLE)];
+  const had = new Set(drawn.flatMap((g) => g.hits.flatMap((h) => [runKey(h), `${g.name}:${h.key}`])));
+  const late = order.map((g) => ({ ...g, hits: g.hits.filter((h) => !had.has(runKey(h)) && !had.has(`${g.name}:${h.key}`)) }));
+  return drawn.length ? [...drawn, ...late.filter((g) => g.hits.length)] : order;
+}
+
 /** The text cut into plain and matched runs, for `<mark>`. */
 export function highlight(text: string, q: string): { text: string; hit: boolean }[] {
   const ws = words(q).map(esc);
@@ -91,6 +104,7 @@ export const PEOPLE = 'People';
 const KINDS = [PEOPLE, TASKS, 'Threads', 'Files'];
 /** A pill's name where it is not its group's: a thread is found by what was said in it. */
 const PILL_NAME: Record<string, string> = { Threads: 'Comments' };
+export const labelOf = (group: string): string => PILL_NAME[group] ?? group;
 
 export interface Pill {
   /** The group it shows (Group.name). */
@@ -102,9 +116,10 @@ export interface Pill {
 
 /** The results as pills: the fixed kinds, empty or not, then the other groups that found something, best first. All,
     the pill none picked is, is the dialog's own. */
-export function pillsOf(groups: Group[]): Pill[] {
+export function pillsOf(found: Group[]): Pill[] {
+  const groups = joined(found);
   const by = new Map(groups.map((g) => [g.name, g.hits]));
-  const pill = (group: string, hits: SearchHit[]): Pill => ({ group, label: PILL_NAME[group] ?? group, hits: finishedLast(hits) });
+  const pill = (group: string, hits: SearchHit[]): Pill => ({ group, label: labelOf(group), hits: finishedLast(hits) });
   return [...KINDS.map((k) => pill(k, by.get(k) ?? [])), ...groups.filter((g) => !KINDS.includes(g.name)).map((g) => pill(g.name, g.hits))];
 }
 
