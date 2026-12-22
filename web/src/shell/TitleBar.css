@@ -48,4 +48,6 @@
 @media(max-width:1060px){
   .shell-logo>span:last-child{display:none}
   .shell-logo{gap:0;padding-right:var(--s-2);margin-right:0}
+  /* the company is named at the start of this bar, so in the trail it gives way first */
+  .shell-title .shell-trail>.shell-recent+:not(:last-child){flex-shrink:1000000;min-width:var(--s-4)}
 }
