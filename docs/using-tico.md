@@ -305,8 +305,8 @@ Tags give related tasks a shared label, metadata and a Markdown checklist. A chi
 Click a tag chip to open its notes and tasks. The task filter uses tags. Existing label strings,
 `tico task label` and `--label` continue to use the same keys. Unknown keys create plain tags.
 
-Open **Settings > Tasks**, under **Task tags**, to create tags or templates. A template holds a reusable checklist and
-metadata defaults. Open it and choose a key under **Make a tag** to copy those defaults into a new
+Open **Tasks > Tags** and choose **New tag** to create a tag. A template holds a reusable checklist and metadata
+defaults, and is made with the commands below. Making a tag from it copies those defaults into the new
 tag; later template edits leave existing instances alone. Put the instance on tasks. Templates
 cannot be attached directly.
 
@@ -320,7 +320,7 @@ checklist item to save it. If another teammate saved first, load the current not
 ### Create a release template
 
 There is no automatic `release` template seed: that key may already be a plain task label.
-Create a separate template key once, in Settings or with these commands:
+Create a separate template key once, with these commands:
 
 ```sh
 cat > release-checklist.md <<'CHECKLIST'

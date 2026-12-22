@@ -234,7 +234,7 @@ def calendar_allowed(c, who, address, person=None, change=False):
 
 
 CALENDAR_OFF = (
-    "The company turned Create and change calendar events off in Tico (Tools > Settings > Email > What Tico "
+    "The company turned Create and change calendar events off in Tico (Library > Apps > More > Email settings > What Tico "
     "may do), so Tico will not add the event"
 )
 
@@ -324,7 +324,7 @@ def schedule_appointment(request: Request, body: CalendarAppointmentCreate, deps
         if not channel_hooks.calendar().connected(c, address):
             raise Problem(
                 "not_connected",
-                "Tico can't reach that calendar: connect Google for it in Library > Tools > Email",
+                "Tico can't reach that calendar: connect Google for it in Library > Apps > More > Email settings",
                 403,
                 extra={"kind": "not_connected"},
             )

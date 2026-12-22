@@ -66,6 +66,33 @@ def test_the_server_gets_the_error_reporting_settings_set_in_env():
     assert all(environment[key] is None for key in keys)
 
 
+def test_the_server_gets_every_operator_setting_the_docs_offer_and_leaves_it_unset_by_default():
+    # Compose passes only what it lists, so a documented setting missing here does nothing. A default of "" would stop
+    # the server: some of these are read as whole numbers.
+    import yaml
+
+    environment = yaml.safe_load((ROOT / "compose.yaml").read_text())["services"]["server"]["environment"]
+    for key in (
+        "TICO_FLIGHT_RECORDER",
+        "TICO_SESSION_IDLE_SECONDS",
+        "TICO_SESSION_ABSOLUTE_SECONDS",
+        "TICO_STREAM_KEEPALIVE_SECONDS",
+        "TICO_COGNITO_LOGOUT_URL",
+        "TICO_UNSOLICITED_PER_DAY",
+        "TICO_RELEASES_URL",
+    ):
+        assert key in environment and environment[key] is None, key
+
+
+def test_the_server_and_the_slack_gateway_reach_a_model_server_on_a_linux_host():
+    # Docker on Linux has no host.docker.internal of its own, and .env.example points TICO_DECIDE_BASE_URL at it.
+    import yaml
+
+    services = yaml.safe_load((ROOT / "compose.yaml").read_text())["services"]
+    for name in ("server", "slack"):
+        assert "host.docker.internal:host-gateway" in services[name].get("extra_hosts", []), name
+
+
 def test_a_server_update_recreates_only_the_server_never_the_updater(monkeypatch, tmp_path):
     for key, value in {
         "TICO_UPDATER_MODE": "",

@@ -26,7 +26,7 @@ Open each one and sign in once: sign-ins do not carry over.
 
 Otherwise the first launch shows **Add company**. Enter your company's server address, for example
 `acme.tico.team` or `https://tico.example.com`, and click **Add**; Tico opens it, and you sign in as you would in a
-browser. HTTPS is required; `http://localhost` and `http://127.0.0.1` are allowed for a server on your computer. On
+browser. For a server on your own computer enter `localhost:8765`: it uses plain HTTP there, and HTTPS everywhere else. On
 Tico Cloud, click **Sign in to Tico** instead: sign in in the window that opens, then tick the companies you want and
 add them.
 
@@ -51,58 +51,7 @@ app is ready.** with a **Download** link for your computer. Install the new app 
   first).
 - On Windows and Linux the two install separately. Remove the older one when you no longer use it.
 
-The new app keeps no sign-in from the older one: sign in to each company again. The rest of this section, and the
-sections after it, describe the older app.
-
-The app can keep [signed visuals](visuals.md) inline when the selected server uses
-a separate HTTPS address for them. After sign-in, the server supplies that address
-and the app accepts only its signed visual paths. Changing servers, signing out or
-starting another sign-in clears the allowance. Visual pages keep their sandbox;
-their origin is not granted native command or app-log permissions. If this app build cannot confirm
-the visual address, the page stays usable and those visuals appear as file links.
-
-Links to other sites, and any link that would open a new tab (links in chat and Markdown), open in your
-default browser, and email links in your mail app. A sign-in stays in the app window from start to finish,
-whichever identity provider it goes through (Cloudflare Access with Google, Microsoft, Okta, GitHub or a one-time PIN,
-or the server's own sign-in), and so does any link you follow on its pages until you are back in Tico; **Reload**
-(Cmd+R) takes the main window back, and closing a file or meeting window ends its sign-in. Your team's own files and run logs open in a separate app window, so they keep the app's sign-in.
-
-Tico is one ordinary window with the Mac's own title bar: drag it by its title on any page and
-resize it from any edge, down to 360 by 400 pixels. At 760 pixels wide or less the page switches to its
-compact layout (the same one a phone uses). The app remembers where you left the window and how big
-it was, separately for each Tico app on the Mac, and opens there next time. It centres the window
-only on the first launch, or when the saved place would leave its title bar off every connected display.
-Then it opens on the primary display at the default size, 1240 by 820 points, or smaller where that
-screen is too small for it, centred.
-
-Tico puts nothing in the Mac's top menu bar. On macOS, closing the window hides it and the app
-keeps running: click Tico's Dock icon to bring the window back, and use **Quit** (⌘Q) to quit.
-The Dock icon's badge is how many things need you. **View → Search…** (⌘K) and
-**View → Reload** (⌘R) are in the app's menu. On Windows and Linux, closing the window quits.
-On macOS, **Open at Login** in the app's menu starts Tico when you log in. It is off until you turn it on,
-and its check mark shows whether it is on. Each Tico app on the Mac has its own setting.
-
-The app checks for signed updates automatically, installs them and relaunches. Generic builds
-use the public GitHub release manifest; your server's web interface updates with the server.
-It checks hourly and from **Tico > Check for Updates…**. When your server offers a newer app than the
-one running, a bar at the top says so with an **Update** button; if the install fails, the bar shows
-the reason and a download link. Settings and the foot of Help show the server version and the app version.
-
-The app keeps a log file, `tico.log`, in its log folder (`~/Library/Logs/<bundle ID>/` on macOS), at info level: each
-start, each update check and how it went, and any warning. At 1 MB it moves to `tico.log.1`, so two files at most are
-kept. **Show the app's log** at the foot of Help opens it in Finder; a Support request sent from the app attaches its
-last 200 lines with @diagnostics, redacted like the rest of the bundle.
-Your team may also offer its own app.
-
-### Switch between organizations (older app)
-
-The generic Mac app can hold several organizations, each with its own sign-in. Once you have added more than one (see the first launch above), **Switch organization** appears in the account menu. It lists your organizations with a check mark on the open one; choose one to show its page. Switching needs no restart and no new sign-in.
-
-When you leave an organization, its page is hidden and stays open for 30 seconds, so switching back shows it as it was, with no reload. Up to two hidden pages are kept this way. A page past that limit closes at once and opens again where you were when you return to it. A call in the page you leave ends as you switch. A page that may be capturing the screen closes as you leave it.
-
-Choose **Remove *name*…** from the **Tico** menu to remove an organization. Tico asks first, then deletes its sign-in and its data on this Mac. The other organizations are not affected.
-
-Only the generic Mac app can hold several organizations. Company builds, environment builds with a server address, and the Windows and Linux apps connect to one server at a time.
+The new app keeps no sign-in from the older one: sign in to each company again.
 
 ## Downloads from your Tico server
 

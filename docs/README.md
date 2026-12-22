@@ -79,4 +79,4 @@ To pin a release, download `https://github.com/ticoteam/tico/releases/download/v
   [its validation](history/pipelines-v3-validation.md). [Physical mail](dev/physical-mail.md) is unreleased: Tico
   Gateway's mailboxes are not on sale yet.
 - How Tico Cloud runs: [Tico HQ](tico-hq.md), [Many companies on one host](cell.md) and its
-  [stats and debug tools](cell-stats.md).
+  [stats and debug tools](cell-stats.md), and [operating what Tico hosts](dev/hosted-operations.md).

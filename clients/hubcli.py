@@ -186,10 +186,7 @@ def cmd_task_dry_run(args, who):
     from backend import hubdb as H
 
     if not os.environ.get("HUB_API_URL"):
-        raise CliError(
-            "HUB_API_URL is not set: `tico` talks to the Tico API and runs inside a "
-            "bot turn, where the runner sets HUB_API_URL, HUB_TOKEN and HUB_BOT"
-        )
+        raise CliError(cli_plumbing.no_credential())
     if who:
         raise CliError("--human is unavailable with HUB_API_URL; remote identity is the token")
     if getattr(args, "primary_link", None):
@@ -2081,14 +2078,12 @@ def _run(argv, who, profile, fields, off):
             credential = runner_credential(os.environ.get("HUB_RUNNER_CONFIG")) if local else None
             if not credential:
                 raise NoCredential(
-                    "HUB_API_URL is not set: `tico` talks to the Tico API and runs inside a "
-                    "bot turn, where the runner sets HUB_API_URL, HUB_TOKEN and HUB_BOT"
+                    cli_plumbing.no_credential()
                     + (
-                        f"; outside a turn `tico {args.fn}` needs this Mac's runner credential (scripts/setup-runner.sh)"
+                        f"; `tico {args.fn}` also works with this Mac's runner credential (scripts/setup-runner.sh)"
                         if local
                         else ""
                     )
-                    + cli_plumbing.credential_hint()
                 )
             os.environ["HUB_API_URL"], os.environ["HUB_TOKEN"] = credential
             profiles.ACTIVE.update(profile=None, source="runner")

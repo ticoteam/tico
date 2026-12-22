@@ -146,7 +146,7 @@ tico automation recent-runs --trigger message --range 24h   # what it did to new
 Its rules run on the server on every new message, before any model. Marketing, notification senders and the
 senders the person has settled are filed and never opened by a bot. Each person's inbox has its own.
 
-Who may use a mailbox is Tico's answer, never the run's (backend/modules/channels/mail/mailbox_access.py; Library > Tools > Email):
+Who may use a mailbox is Tico's answer, never the run's (backend/modules/channels/mail/mailbox_access.py; Library > Apps > More > Email settings):
 - a person has Read and write on their own mailbox, and admins on a shared inbox;
 - a person's Assistant has exactly that person's access;
 - everyone else, bots included, needs a grant: Read, or Read and write (organize, draft, send). Only the mailbox's
@@ -256,7 +256,7 @@ tico email send ana@acme.example --draft r-882... --task 1a2b3c4d
 `send` freezes the draft (named by its draft id or its message id) and queues it with Tico, and prints the send: its
 `id`, `state`, `task_id` and `approval_id`. A draft that is gone (sent, discarded) is said so. `cancel` stops a queued
 send and keeps its draft in Gmail. Your sending policy is set in Tico, never in `bot.yaml`: **Settings >
-Bots > <bot> > Email sending**, or the company or inbox sending policy (see [Turning sending on](#turning-sending-on)).
+Agents > <bot> > Email sending**, or the company or inbox sending policy (see [Turning sending on](#turning-sending-on)).
 
 - **On their own**: the send waits out the undo window (two minutes by default), then goes.
 - **Ask first**: the send waits for a person to OK it in Tico. It goes once they do.
@@ -461,7 +461,7 @@ needs Google access or a mail job, and a bot on any computer, Mac or Linux, work
 ### Connect from a chat
 
 Ask the Tools Owner to connect your Google mail and calendar and it puts the Connect card in your chat (`tico message
-send <person> "<line>" --show connect:google`). The card reads your own state, as Library > Tools > Email does, and
+send <person> "<line>" --show connect:google`). The card reads your own state, as Library > Apps > More > Email settings does, and
 shows only what works for you: **Connect Google** once an OAuth app is set up; for an admin, **Set up** (the OAuth app)
 and **Connect Workspace**, or **Continue setup** while a Workspace key waits; for anyone else, a line to ask an admin.
 Once connected it says so. When you finish connecting (your own sign-in, or the Workspace key's first passing check),
@@ -470,12 +470,12 @@ without being asked again (`backend/connect_cards.py`).
 
 ### Set up Google in Settings
 
-Library > Tools > Email first asks an admin **How do you want to connect Google?**, until one way is set up:
+Library > Apps > More > Email settings first asks an admin **How do you want to connect Google?**, until one way is set up:
 
 - **One account at a time**: each person signs in with Google, starting with you.
 - **Whole Workspace**: a Google admin connects every mailbox in the domain at once.
 
-Only the way picked shows; **Use the other way** switches. Once a way is set up, Library > Tools > Email opens on it, and
+Only the way picked shows; **Use the other way** switches. Once a way is set up, Library > Apps > More > Email settings opens on it, and
 **Also set up …** adds the other. With both set up, Whole Workspace shows first, since it covers the mailboxes. Someone
 who isn't an admin never sees the question or the setup: only **Connect your account**, or, before an admin has set
 Google up, a line asking them to.
@@ -531,9 +531,9 @@ To change the key later, click **Replace key**. **Disconnect** stops Tico readin
    1. Enter the Google Cloud project ID (a project under your Google organization, for the Internal audience), then turn on the **Gmail API** and the **Google Calendar API** in it. Without them, Google's calls fail.
    2. Open **Auth overview** and fill in the app name, support email and audience.
    3. Open **Create a client**, choose Web application, and add the redirect URI that Tico shows.
-   4. Copy the client ID and client secret from the dialog Google shows after Create (it shows the secret only once), paste them in Library > Tools > Email, ⋯ > **Google OAuth app** (it shows the redirect URI to add), then click **Save**.
+   4. Copy the client ID and client secret from the dialog Google shows after Create (it shows the secret only once), paste them in Library > Apps > More > Email settings, ⋯ > **Google OAuth app** (it shows the redirect URI to add), then click **Save**.
 2. **Connect your account**: **Connect Google** for your own mailbox.
-3. **Your team**: everyone else with a mailbox, as Connected, Not connected, Connecting, Failing or Covered by Workspace. **Copy link** copies the link to Library > Tools > Email to send them yourself; Tico sends nothing. Each person connects their own mailbox.
+3. **Your team**: everyone else with a mailbox, as Connected, Not connected, Connecting, Failing or Covered by Workspace. **Copy link** copies the link to Library > Apps > More > Email settings to send them yourself; Tico sends nothing. Each person connects their own mailbox.
 
 Choose the audience in step 1:
 - **Internal**: only accounts in your domain. Gmail needs no Google verification. It needs a project in your organization.
@@ -566,9 +566,9 @@ the account that signed in and cannot reach anyone else in the Workspace.
 
 ![Google tab showing the demo’s unconnected Google account card](images/settings-stage1/settings-my-google-account.png)
 
-*Synthetic Acme example with Google not configured. Your personal Google connection is in Library > Tools > Email.*
+*Synthetic Acme example with Google not configured. Your personal Google connection is in Library > Apps > More > Email settings.*
 
-1. In Tico, the person opens **Library > Tools > Email** and chooses **Connect Google**. Tico names the mailbox it will connect:
+1. In Tico, the person opens **Library > Apps > More > Email settings** and chooses **Connect Google**. Tico names the mailbox it will connect:
    the one their message bot manages.
 2. Google asks them to sign in as that mailbox and to allow Tico to read their mail and calendar. With Tico's shared app,
    nothing that writes or sends is asked for. With the company's own Google app, see below.
@@ -586,7 +586,7 @@ read-only grant cannot do those at Google, so Tico refuses them before calling G
 read-only at Google"). Sending stays off ([Turning sending on](#turning-sending-on)). Tico never asks Google for more on
 its own.
 
-**With the company's own Google app.** An admin can set the company's own Google app in Library > Tools > Email (its OAuth client
+**With the company's own Google app.** An admin can set the company's own Google app in Library > Apps > More > Email settings (its OAuth client
 ID and secret, with the redirect address Settings shows). Then Connect Google also asks Google for `gmail.modify`, which
 labels, archives and drafts mail, and for `calendar.events`, which adds calendar events. Google shows them on the same
 consent screen, and the grant keeps only what Google gave. A person whose grant is read only is offered the upgrade in
@@ -605,7 +605,7 @@ Reconnect and revoke:
 - If the person removes Tico at myaccount.google.com/permissions, changes their password, or the admin blocks the app
   later, the next check fails and Settings > Status > Health > Details says to reconnect (or names the admin policy). Tico never falls back
   to a service account for that mailbox. **Connect Google** again replaces the grant.
-- **Disconnect** in Library > Tools > Email deletes the grant from the server at once and revokes it at Google. If
+- **Disconnect** in Library > Apps > More > Email settings deletes the grant from the server at once and revokes it at Google. If
   Google cannot be reached, Settings says so and points to myaccount.google.com/permissions to remove Tico there.
 - Grants used to be kept on a computer. Since they moved to the server, each such connection shows **Connect Google
   again** once; the copy left on the computer is no longer used.
@@ -653,7 +653,7 @@ that blocks apps usually blocks IMAP as well.
 
 ### Where the key lives
 
-The key can act as any mailbox in the team, so bots must not be able to read it. A key set in Library > Tools > Email
+The key can act as any mailbox in the team, so bots must not be able to read it. A key set in Library > Apps > More > Email settings
 is sealed on the Tico server, and so is each person's grant. No computer gets either, or a token from them: bots and
 people act through the server's routes at their own level.
 
@@ -681,13 +681,13 @@ Use these instead of the Settings steps above when you make the Google key yours
 
 1. Create the Google service account with domain-wide delegation once, and download its JSON key.
    Without delegation, each person connects their own account instead ([Connect your Google account](#connect-your-google-account)).
-2. In Library > Tools > Email > Whole Workspace, choose **Or upload a key file**. The server seals the key; no
+2. In Library > Apps > More > Email settings > Whole Workspace, choose **Or upload a key file**. The server seals the key; no
    computer gets it ([Where the key lives](#where-the-key-lives)).
 3. Authorize its client ID and the scopes Tico shows in Google Admin, then click **Check**.
 
 **Tico's Google app on a server you run**
 
-The server's operator can set Tico's OAuth client in its environment, `TICO_GOOGLE_OAUTH_CLIENT_ID` and `TICO_GOOGLE_OAUTH_CLIENT_SECRET`, as a Web application client whose redirect URI is `<TICO_PUBLIC_URL>/api/v2/mail/google/callback`. Library > Tools > Email can set the same client under **One account at a time**. When the environment sets it, the card says Set on the server and can't change it. Until one of them is set, Connect Google isn't set up on this server. A self-hosted team may use its own client the same way.
+The server's operator can set Tico's OAuth client in its environment, `TICO_GOOGLE_OAUTH_CLIENT_ID` and `TICO_GOOGLE_OAUTH_CLIENT_SECRET`, as a Web application client whose redirect URI is `<TICO_PUBLIC_URL>/api/v2/mail/google/callback`. Library > Apps > More > Email settings can set the same client under **One account at a time**. When the environment sets it, the card says Set on the server and can't change it. Until one of them is set, Connect Google isn't set up on this server. A self-hosted team may use its own client the same way.
 
 ## Turning sending on
 

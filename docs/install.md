@@ -223,8 +223,22 @@ Paste this into its DM (or replace it with your own facts):
 [Set up your first bots](onboarding-guide.md) covers how to review and improve the result.
 
 On a Windows PC, run the installer inside WSL 2 with Docker Desktop's WSL integration on, which is the Linux path.
-By hand, on any computer with Docker (the same thing the installer does): download the release's compose bundle, copy `.env.example`
-to `.env`, keep only these lines, and run `docker compose up -d`:
+By hand, on any computer with Docker (the same thing the installer does), download a
+[release](https://github.com/ticoteam/tico/releases)'s compose bundle, check it and unpack it:
+
+```sh
+VERSION=v0.6.535
+mkdir -p ~/tico && cd ~/tico
+curl -fsSLO "https://github.com/ticoteam/tico/releases/download/$VERSION/tico-bundle-$VERSION.tar.gz"
+curl -fsSLO "https://github.com/ticoteam/tico/releases/download/$VERSION/SHA256SUMS"
+grep " tico-bundle-$VERSION.tar.gz\$" SHA256SUMS | shasum -a 256 -c - &&
+  tar -xzf "tico-bundle-$VERSION.tar.gz" --no-same-owner &&
+  cp .env.example .env && chmod 600 .env
+```
+
+Nothing is unpacked unless the checksum line says `OK`.
+
+In `.env` keep only these lines, then run `docker compose up -d`:
 
 ```
 TICO_TEAM_NAME=Acme
@@ -498,7 +512,7 @@ plans and diagnostics, and stay in setup's 0600 private environment copy for ret
 excluded from public setup state and runner settings. An explicit nonempty environment value replaces its saved value.
 
 For an existing workspace with an Inbox key, a signed-in owner or admin can connect its Inbox to a company in the
-customer portal. In **Library > Tools > Email**, open **Join your company's shared Inbox** and follow the
+customer portal. In **Library > Apps > More > Email settings**, open **Join your company's shared Inbox** and follow the
 portal link to obtain a five-minute connection code. Paste it into the workspace, preview the company name and ID,
 then confirm sharing in both directions: existing workspace inboxes and messages join the company's shared Inbox,
 and the workspace's agents can read that shared Inbox. The key stays on the server; no agent receives it. A saved
@@ -863,8 +877,8 @@ docker exec -it -u bot '<container-name>' claude auth login              # Claud
 `claude setup-token` is not a sign-in: it prints a long-lived token and leaves Claude Code signed out. To use such a
 token, add it as a model key in **Settings > Providers** and give it to the computers instead (above).
 
-Store API keys and other Credentials in **Tools > Add > Key**, set their environment-variable name,
-and grant them to each bot that needs them. A bot run receives only its grants; it does not inherit
+Store API keys and other Credentials with [`tico credential add`](credential-vault.md#store-a-new-credential), under their
+environment-variable name, and grant them to each bot that needs them. A bot run receives only its grants; it does not inherit
 `_shared.env` or the runner's process credentials. On upgrade, each existing bot is granted its own keys and every
 key in its computer's `_shared.env`, so its access continues. Bots created after the upgrade start with none. See [Credentials](credential-vault.md).
 
@@ -890,8 +904,8 @@ computer's memory, less a reserve of 3 GiB or 12%, whichever is larger. Put your
 `importers` and `close-calls` jobs that a Mac runs as launchd jobs, as children of the runner with restart and backoff,
 and only while they are wanted:
 
-- *Meeting importers* (Zoom, Google Meet, Granola): in **Tools > Meeting importers**
-  tick **Enabled** and choose this computer. The job starts within a minute and stops again when you switch it off
+- *Meeting importers* (Zoom, Google Meet, Granola): as the owner, in **Meetings > Sources** choose
+  **Connect** on the tool, tick **Enabled** and choose this computer. The job starts within a minute and stops again when you switch it off
   or pick another computer. Put the tool's credential in the runner's secrets folder, for example
   `docker exec '<container-name>' sh -c 'umask 077; printf "%s\n" "GRANOLA_API_KEY=<key>" | tee /home/runner/workspace/secrets/granola.env >/dev/null'`
   (the file names are in [meetings](meetings.md#meeting-importers)); `docker exec '<container-name>' python -m runner_support
@@ -903,7 +917,7 @@ and only while they are wanted:
 shows on its Settings card and the Meetings Sources strip.
 
 *Mail and calendar* need nothing on a computer: the Tico server reads and acts on Gmail and Google Calendar itself,
-with the key or grants set up in Library > Tools > Email ([Message bots](mail.md#set-up-google-in-settings)). The first
+with the key or grants set up in Library > Apps > More > Email settings ([Message bots](mail.md#set-up-google-in-settings)). The first
 start after the update deletes a Google key, connected-account file and mail database an older install left on the
 runner.
 `TICO_SIDE_JOBS=0` in the container's environment turns the supervisor off.
@@ -941,9 +955,8 @@ allowed, take control. The computer itself decides whether it offers one:
 - A Linux checkout: `sudo apt-get install xvfb x11vnc matchbox-window-manager`, then `scripts/tico-computer screen on`
   (`screen off` and `screen status` too; a running runner follows within seconds).
 
-In **Bot → Settings → Screen**, use the switch to enable or disable screen access. If setup is needed, the switch
-reveals the command to run on the computer and shows **Waiting for computer setup** until it reports readiness.
-The same switch is in the computer’s details under **Settings → Computers**.
+In **Settings > Computers**, open the computer and use its **Screen** setting to turn screen access on or off. If setup is needed, it
+shows the command to run on the computer and **Waiting for computer setup** until it reports readiness.
 
 The first time a new computer offers its screen, its **Screen** setting in **Settings > Computers** starts at
 **Control**, so its operator and admins can watch it and drive it: the screen opens in Control, with **View** one tap
@@ -1073,7 +1086,7 @@ Run `install` once: it is also what lets the runner update itself when the serve
 
 ## Slack
 
-Add `slack` to `COMPOSE_PROFILES` to run the Slack service, then paste the app's tokens in Settings. Steps and troubleshooting: [slack.md](slack.md).
+Add `slack` to `COMPOSE_PROFILES` to run the Slack service, then save the app's tokens with the `tico` CLI. Steps and troubleshooting: [slack.md](slack.md).
 
 ## Update
 
@@ -1219,10 +1232,11 @@ nothing deletes them automatically.
 
 <a id="restore"></a>
 
-**Restore into an empty data volume**, from the bucket or, with no `TICO_BACKUP_URL`, from `tico-backups`:
+**Restore into an empty data volume**, from the bucket or, with no `TICO_BACKUP_URL`, from `tico-backups`. Stop every
+service first: the optional `slack` one holds the data volume too.
 
 ```
-docker compose stop server
+docker compose stop
 docker compose run --rm --no-deps server restore    # database, attachments and the key files
 docker compose up -d
 ```
@@ -1275,11 +1289,11 @@ restore on another machine, use the bundle restore (`python -m backend.backup`, 
 `docker compose run --rm server restore`, or copy `credential.key` and `github-app.key` across yourself
 (32 bytes each, mode 0600, owned by the server's user).
 
-**Restore an existing install.** `restore` refuses a volume that already holds data. Stop the server and add `--force`
-to restore the database, attachments and key files together:
+**Restore an existing install.** `restore` refuses a volume that already holds data. Stop every service (the optional `slack` one also
+holds the data volume) and add `--force` to restore the database, attachments and key files together:
 
 ```
-docker compose stop server
+docker compose stop
 docker compose run --rm --no-deps server restore --force
 docker compose up -d
 ```
@@ -1423,7 +1437,8 @@ list; they can be registered again with a new code.
 | Logs | `docker compose logs -f server`; on a runner computer `docker logs -f tico-runner` |
 | Restart | `docker compose restart server` (runners reconnect by themselves) |
 | Stop and keep data | `docker compose down` |
-| Remove everything | `docker compose down -v` (deletes the data volume) |
+| Remove everything | `docker compose down -v`. **This deletes the data, the keys and the local backups** (`tico-backups`), and nothing brings them back: copy a backup off this server first |
+| Remove a runner | `docker compose -f runner.compose.yaml down -v` in `/opt/tico-runner` (`~/tico-runner` on a Mac): deletes its sign-ins and repositories, unpushed work included. Then **Remove computer** in **Settings > Computers** |
 
 Every service restarts automatically (`restart: unless-stopped`), including after the host reboots.
 

@@ -4,6 +4,9 @@
 /** The app is at the root of a company's server (an older link under /next/ is sent on there by the server). */
 export const APP_PATH = '/';
 const CLOUD_DOMAIN = 'tico.team';
+/** This computer, typed without a scheme, with or without a port or path. The host ends there: not 127.0.0.1.evil.example. */
+const BARE_LOOPBACK = /^(?:localhost|127\.0\.0\.1|\[::1\])(?=[:/?#]|$)/i;
+const ENTER_ADDRESS = 'Enter a server address, such as https://acme.tico.team or http://localhost:8765.';
 
 export type AddressResult = { ok: true; origin: string } | { ok: false; error: string };
 
@@ -14,20 +17,21 @@ export function isLoopback(host: string): boolean {
 /** What a person typed or pasted into Add company, or a server handed over by a link. */
 export function checkAddress(raw: string): AddressResult {
   const text = raw.trim();
-  if (!text || text.length > 2048) return { ok: false, error: 'Enter a server address, such as https://acme.tico.team.' };
+  if (!text || text.length > 2048) return { ok: false, error: ENTER_ADDRESS };
   // A bare name is a Tico Cloud company: "acme" is https://acme.tico.team.
-  const withHost = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(text) ? `${text}.${CLOUD_DOMAIN}` : text;
+  // A Tico on this computer serves plain HTTP, so "localhost:8765" is http://localhost:8765, never a Cloud company.
+  const withHost = BARE_LOOPBACK.test(text) ? `http://${text}` : /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(text) ? `${text}.${CLOUD_DOMAIN}` : text;
   const withScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(withHost) ? withHost : `https://${withHost}`;
   let url: URL;
   try {
     url = new URL(withScheme);
   } catch {
-    return { ok: false, error: 'Enter a server address, such as https://acme.tico.team.' };
+    return { ok: false, error: ENTER_ADDRESS };
   }
   if (url.protocol !== 'https:' && url.protocol !== 'http:') {
     return { ok: false, error: 'Use an https:// server address.' };
   }
-  if (!url.hostname) return { ok: false, error: 'Enter a server address, such as https://acme.tico.team.' };
+  if (!url.hostname) return { ok: false, error: ENTER_ADDRESS };
   if (url.username || url.password) return { ok: false, error: 'Use an address without a user name or password.' };
   if (url.protocol === 'http:' && !isLoopback(url.hostname)) {
     return { ok: false, error: 'Use HTTPS. Plain HTTP works only for this computer (localhost).' };

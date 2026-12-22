@@ -66,7 +66,7 @@ PAGE_LEFT_OUT = {"invariant", "queue_refused", "runner_route_latency"}
 # Harness permissions files, so that finding neither clears nor files again while they cannot be read.
 CANT_TELL_HOLDS = {"harness_unread": ("harness_denies",)}
 FIX_PAGE = (
-    "Agent Ops: open the check on Settings > Health for the detail, fix the cause it names, and the check clears on the "
+    "Agent Ops: open the check on Settings > Status > Health for the detail, fix the cause it names, and the check clears on the "
     "next run. A fix only a person can make: one comment on this task that @mentions the person who can make it, with "
     "the link to the check or the page where they fix it."
 )

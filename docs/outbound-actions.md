@@ -110,7 +110,7 @@ request hashes and send IDs for retries. The legacy `email_sends` table holds th
 
 ## Social
 
-Open **Settings → Social** or **Library → Tools → Social**. Owners and admins connect and disconnect accounts,
+Open **Settings → Social**. Owners and admins connect and disconnect accounts,
 set the posting policy, delete or reschedule posts, and edit weekly queue slots. Agents can publish, schedule or queue
 new posts with `tico_social_post`. Members can reply to comments, reviews and direct messages in Inbox & Reviews.
 Posts & Queue shows delivery and approval states, links to approval tasks, and lets the sender or an admin cancel

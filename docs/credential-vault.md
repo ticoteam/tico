@@ -160,7 +160,7 @@ answer. A template with no ways signs on the computer (AWS SigV4; Google Ads, wh
 library on the computer for now), so its keys go to computers together. A check sends the Read and write keys together
 by the first way they fill, as one row.
 
-**Paste.** Tools > Add > API's Keys box and Keys > Paste on a tool take every value at once (lines `NAME=value`,
+**Paste.** Library > Apps > Add tool > API's Keys box and Keys > Paste on a tool take every value at once (lines `NAME=value`,
 `NAME: value`, or bare values). `POST /api/v2/tool-templates/classify` names each as a known template's field by its
 name or its shape (an `AC…` value is Twilio's Account SID) or, for any other vendor, marks it secret, id or setting by
 the rules above, and answers no secret's value; `POST /api/v2/api-tools/<id>/paste` stores the same text in one click:
@@ -183,7 +183,7 @@ account; both variables keep reaching runs until it confirms no bot reads them.
 
 ### MCP servers
 
-**Tools → Add → MCP server** connects a remote MCP server (streamable HTTP) by its address. Tico asks the server first,
+**Library > Apps > Add tool > MCP server** connects a remote MCP server (streamable HTTP) by its address. Tico asks the server first,
 from the server and under the proxy's address rules: an `initialize` with no sign-in. A 401 or 403 means it needs one:
 a pasted token always works, and when the server names an OAuth authorization server (`WWW-Authenticate: Bearer
 resource_metadata=…`, RFC 9728, or `/.well-known/oauth-protected-resource`) **Sign in** is offered too.
@@ -238,7 +238,7 @@ here to every computer is refused with that address. A key there gives no bot ac
 
 ## Website logins
 
-A **website tool** (Tools → Add → Website) is a site the company signs in to: its sites (a host such as
+A **website tool** (Library > Apps > Add tool > Website) is a site the company signs in to: its sites (a host such as
 `app.example.com`; its subdomains count; plain `http://` only when written so) and its accounts. Each account is a
 login Credential: a username, a password and, optionally, a **2FA key** (the setup key or `otpauth://` link the site
 shows when 2FA is turned on). The password and the 2FA key are sealed like every other value. The username and the
@@ -322,9 +322,16 @@ If saving fails, check the container's AWS credentials, region and key permissio
 
 ## Store a new Credential
 
-Open **Tools → Add → Key**. Set the type, value and **Bot variable name**
-(the exact variable its Tool needs), then save. In the Credential's **Access** dialog, choose
-the bot under **Grant access to** and press **Grant access**. Storing alone does not grant it.
+From your own shell ([profiles](cli.md#which-company-profiles)), with the value in a file only you can read:
+
+```sh
+tico credential add 'Linear (Ops)' --env LINEAR_API_KEY --from-file ./linear.key --kind api_key
+tico credential grant LINEAR_API_KEY --to <bot>
+```
+
+`--env` is the exact variable its Tool needs, and `--kind` is `api_key`, `token`, `password` or `connection`.
+Storing alone does not grant it; `--for-bot <bot>` on the first command does both. A key for an API or MCP tool goes in
+as you add that tool, in **Library > Apps > Add tool**.
 Agent Ops can instead request a Credential card in a thread and store and grant it with your rights; the Tools Owner
 opens the same card for the bot that needs it, and you save it.
 Use file import only to migrate a value already in an older install; never set up a new bot by

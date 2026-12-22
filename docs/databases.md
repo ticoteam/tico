@@ -82,9 +82,14 @@ SQLite: nothing to create; give the owner's user read access to the file. `tico 
 ### 2. Store a Credential and grant it
 
 The variable name is `DB_<NAME>_URL` for a database you will call `<name>` (`warehouse` gives
-`DB_WAREHOUSE_URL`; a `-` becomes `_`). In **Tools → Add → Key**, choose
-**connection**, set **Bot variable name** to `DB_WAREHOUSE_URL`, and paste the read-only connection
-string into **Value**. Save, then use **Access → Grant access to** to grant it to each bot that needs it.
+`DB_WAREHOUSE_URL`; a `-` becomes `_`). Put the read-only connection string
+in a file only you can read, store it, and grant it to each bot that needs it:
+
+```sh
+tico credential add 'Warehouse (read only)' --env DB_WAREHOUSE_URL --from-file ./warehouse.url --kind connection
+tico credential grant DB_WAREHOUSE_URL --to <bot>
+```
+
 Agent Ops can open the Credential card and grant it for you. Never paste the value into ordinary chat,
 a task or a repository.
 
@@ -227,8 +232,8 @@ Network access, in one of two ways:
 In **Atlas, Database, Connect, Drivers**, copy the `mongodb+srv://` string and add the password, the
 database name in the path and `authSource=admin`:
 
-Store that string as a **connection** Credential in **Tools → Add → Key**, set **Bot variable name**
-to `DB_ATLAS_URL`, and grant it to each bot that needs Atlas (the same steps as SQL step 2).
+Store that string as a `connection` Credential with `--env DB_ATLAS_URL`, and grant it to each bot that needs Atlas
+(the same commands as SQL step 2).
 Its shape is `mongodb+srv://tico_readonly:<password>@<cluster-host>/app?authSource=admin&retryWrites=false`;
 put the actual value only in the Credential card.
 

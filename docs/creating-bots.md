@@ -599,8 +599,8 @@ Instructions and code. Narrowing GitHub access means a declared `github` Tool fo
 
 **Credentials are never part of it.** `env` is the variable's *name*. A value is refused, and so is
 anything that looks like a key, a token, a password or a URL with one in it; the check is a guard
-against pasting one by mistake, not a substitute for care. Store the value as a key in **Tools → Add → Key**
-or its thread card, set its Bot variable name and grant it to the bot
+against pasting one by mistake, not a substitute for care. Store the value with `tico credential add` or on
+its thread card, under the variable the Tool names, and grant it to the bot
 ([Credentials](credential-vault.md)). Until it is
 there the tool shows "Credential missing on <computer>".
 

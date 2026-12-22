@@ -265,7 +265,7 @@ it says it is set up, and that call answers `bot_limit` when the member is alrea
 
 ## Bots that create repositories
 
-Two switches in a bot's **Settings → Repositories** let it create GitHub repositories in the connected organization. Each is
+Two switches on a bot's page, in its settings under **Repositories**, let it create GitHub repositories in the connected organization. Each is
 kept outside the bot's editable definition, so a bot never turns one on for itself, and both need the GitHub App's
 Administration: write ([GitHub App](github-app.md#when-the-app-cannot-create-repositories)).
 

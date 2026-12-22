@@ -75,7 +75,7 @@ export function restoredText(out: { restored?: Restored } | undefined, fallback:
     // only when it was the one plan.
     const mine = plan.bots ?? (r.plans.length === 1 ? r.bots : []);
     const bots = mine.length ? `, then set ${andList(mine.map((b) => b.name))} to it` : '';
-    parts.push(`Their ${plan.name} was removed: ${name} reconnects it in Settings > Models${bots}.`);
+    parts.push(`Their ${plan.name} was removed: ${name} reconnects it in Settings > Providers${bots}.`);
   }
   return parts.join(' ');
 }

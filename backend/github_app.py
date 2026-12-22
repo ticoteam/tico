@@ -1915,7 +1915,7 @@ class GitHubApp:
             f"No repository was made for {slug}: {repository} already exists on GitHub and this company did not make "
             f"it, so Tico leaves it alone and never pushes there. {slug} works from its computer as usual; its "
             "history is not backed up to GitHub. If that repository is this company's, point the bot at it in "
-            "Settings > Bots; if it is another company's, connect a GitHub organization of your own.",
+            "Settings > Agents; if it is another company's, connect a GitHub organization of your own.",
             409,
         )
 
@@ -3499,7 +3499,8 @@ def _bot_created(c, who, result, app: FastAPI):
                 others.append((H.bot(c, r["bot"]) or {}).get("display_name") or r["slug"])
     said = {
         "write": f"{name} has write access to it.",
-        "none": f"{name} could not be given access to it; an Owner or admin can give it in Settings > Repositories.",
+        "none": f"{name} could not be given access to it; an Owner or admin can give it in Settings > General > "
+        "Repositories.",
     }[access]
     if moved is not None:
         kept = f"read on the {moved} repositor{'y' if moved == 1 else 'ies'} it reached and " if moved else ""

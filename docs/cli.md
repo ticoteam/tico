@@ -1,5 +1,15 @@
 # The `tico` CLI from a terminal
 
+With Python 3.10 or later and `~/.local/bin` on your `PATH`:
+
+```sh
+git clone https://github.com/ticoteam/tico.git && cd tico
+mkdir -p ~/.local/bin && ln -s "$PWD/scripts/tico" ~/.local/bin/tico
+tico auth add acme --url https://tico.acme.example --token-file ~/acme-token
+```
+
+The token comes from **Settings > Account > API tokens** ([Personal tokens](#personal-tokens)).
+
 `tico` is the same command set a bot runs in its turn (`tico task list`, `tico bot go-live`, ... ; `tico --help`), and
 every command is one tool of the MCP server (`tico task create` is `tico_task_create`). Rights live on the server: a
 command can do nothing the API refuses its credential. This page is the plumbing around the commands: which company

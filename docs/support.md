@@ -385,7 +385,7 @@ injection check above, which holds spam at HQ before the watcher sees it.
 
 ### Set it up
 
-HQ's hosting is in ticoteam/tico-services. In **Tools → Add → Key**, grant the Support Agent the HQ address as `HQ_URL`.
+HQ's hosting is in ticoteam/tico-services. With `tico credential add`, store the HQ address as `HQ_URL` and grant it to the Support Agent.
 For ticket reads, the watcher prefers `HQ_STAFF_READ_KEY` when granted and falls back to `HQ_STAFF_KEY`. For GitHub,
 keep the full `HQ_STAFF_KEY` grant for the spam and injection judge. Store and grant `GITHUB_TOKEN` (read access,
 required for Discussions) and optionally

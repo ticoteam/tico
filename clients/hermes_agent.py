@@ -1227,7 +1227,7 @@ def cmd_pair(args):
     wait = max(1, int(created.get("expires_in") or 600))
     every = min(30, max(1, int(created.get("poll_every") or 3)))
     print(
-        f"Tell Agent Ops (or press Pair on the bot in Settings → Bots): {pair_code_sentence(args.harness, args.profile, code)}"
+        f"Tell Agent Ops (or press Pair on the bot in Settings → Agents): {pair_code_sentence(args.harness, args.profile, code)}"
     )
     print(f"Waiting for approval (the code works for {wait // 60 or 1} minute(s); Ctrl-C to stop)...", flush=True)
     deadline = time.monotonic() + wait
@@ -1675,7 +1675,7 @@ def cmd_uninstall(args):
     print(
         f"Removed Tico from {harness_name(args.harness)} profile {args.profile!r}"
         + (": the timer, the sync job and skill, the credential." if directory.is_dir() else ".")
-        + " Revoke its credential in Settings → Bots too."
+        + " Revoke its credential in Settings → Agents too."
     )
     return 0
 
@@ -1711,7 +1711,7 @@ def parser():
     common(s)
     s.add_argument("--url", required=True, help="Tico's origin, for example https://tico.example.com")
     s.add_argument("--bot", required=True, help="the bot (its slug or id) this profile is")
-    s.add_argument("--token", required=True, help="the agent credential from Settings → Bots")
+    s.add_argument("--token", required=True, help="the agent credential from Settings → Agents")
     s.add_argument("--profile-dir", help="the profile directory when it is not under ~/.hermes (or ~/.openclaw)")
     s.add_argument("--no-timer", action="store_true", help="do not install a launchd/systemd timer")
     sync_option(s, SYNC_DEFAULT)

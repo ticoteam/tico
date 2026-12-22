@@ -49,7 +49,7 @@ in the tool that made it. Media files can be attached too.
 | `tico_meeting_import` (MCP) | a human's external agent | the same fields; the agent reads the file and sends the text |
 | `POST /api/v2/meetings/import` | anything else | one JSON body, below |
 | Close | Close calls and Notetaker meetings | the `close-calls` worker on a Mac or a Linux runner; see [Close](#close) |
-| Zoom, Google Meet, Granola | the team's meeting tools | the `importers` job on an enrolled computer, turned on in **Tools > Meeting importers**; see [Meeting importers](#meeting-importers) |
+| Zoom, Google Meet, Granola | the team's meeting tools | the `importers` job on an enrolled computer, turned on in **Meetings > Sources**; see [Meeting importers](#meeting-importers) |
 
 The CLI and the API act as the human whose credential they carry: set `HUB_API_URL` and `HUB_TOKEN` to
 a personal token (see [Who can do what](#who-can-do-what)). All of them land in the same place, in the same shape, so the list, search, sharing, Send and
@@ -317,7 +317,7 @@ Granola), its last sync and, when it fails, why. Sources shows a red dot while a
 source has **Sync now** (Granola), **Sign in again** or **Reconnect** when it needs one, and **Remove**: for Granola
 that disconnects your account, for an importer it turns the importer off (owners only), and Close is managed on its
 tool page. The rest have **Connect**: Granola's sign-in for anyone, Close's tool page, and for the others a dialog with
-the same form as Tools > Meeting importers (owners only). With no meetings and nothing connected, the page shows them
+the importer's form (owners only). With no meetings and nothing connected, the page shows them
 as large tiles instead (**Log a meeting** stays in the header).
 
 ## Meeting importers
@@ -344,7 +344,7 @@ Meetings page shows each one's health). Each importer:
   under the team owner, except Granola, which skips notes it cannot place, because those are
   someone else's private notes.
 
-**Turn one on.** As the owner open Tools > Meeting importers, tick **Enabled**,
+**Turn one on.** As the owner open **Meetings > Sources**, choose **Connect** on the tool, tick **Enabled**,
 choose the computer that holds the credential file, and **Save**. The card shows the last sync, the
 last import, how many meetings it has filed and the last error. Only computers whose owner may run
 importers (`TICO_PROCESSING_OPERATORS`, else the owner) are offered. `python -m runner_support
@@ -462,7 +462,7 @@ here but not run against a Workspace.
 
 ### Granola
 
-**Connect your own Granola account in Meetings (default).** Choose **Connect** next to Granola (in Meetings > Sources, or Tools > Granola), open the
+**Connect your own Granola account in Meetings (default).** Choose **Connect** next to Granola (in Meetings > Sources), open the
 verification link and enter the code if asked. Each person connects their own account through
 Granola's official remote MCP at `https://mcp.granola.ai/mcp`. Tico stores tokens encrypted in the
 server credential vault; bots and Computers cannot read them. Remove it in Meetings > Sources to delete them.
@@ -548,7 +548,7 @@ app files, and nothing needs to run on the Mac where Granola is installed.
    GRANOLA_API_KEY=grn_...
    ```
    A comma-separated list takes several humans' personal keys.
-3. Enable **Granola API key (Business/Enterprise)** in Tools > Meeting importers and choose that Computer.
+3. Enable **Granola API key (Business/Enterprise)** in Meetings > Sources and choose that Computer.
 
 The importer lists notes (`GET https://public-api.granola.ai/v1/notes`, `created_after` and
 `created_before`, `page_size` at most 30, cursor pagination), then reads each note with its transcript

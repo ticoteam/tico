@@ -5,7 +5,7 @@ MCP server to anything we write: the vendor keeps it current, and Tico passes it
 the Tools Owner in the Tools page's chat ("connect Linear to Atlas") and it does the steps below, with a card for the key and
 a person's click for each grant; Agent Ops writes the bot's `bot.yaml`. This page says what the steps are.
 
-**An MCP server added in Tools → Add → MCP server by OAuth sign-in is renewed by Tico.** Tico keeps the sign-in's tokens
+**An MCP server added in Library > Apps > Add tool > MCP server by OAuth sign-in is renewed by Tico.** Tico keeps the sign-in's tokens
 and refreshes the access token on the server before it ends, one refresh at a time; when the vendor will not refresh it,
 the tool's check says **Sign in again**. An OAuth connection declared in `bot.yaml` (the older way) is not renewed by
 Tico: use a supported API credential there, or a REST skill.
@@ -20,13 +20,13 @@ Tico: use a supported API credential there, or a REST skill.
 
 ## How a tool is connected
 
-**Tools → Add** finds a known service in the catalog and offers its ways in: **Sign in with** the vendor (its MCP
+**Library > Apps > Add tool** finds a known service in the catalog and offers its ways in: **Sign in with** the vendor (its MCP
 server), **Paste key**, or **Use website**. Anything else is added by its kind there (API, MCP server,
 website, webhook, mail). An agent (the Tools Owner, Agent Ops, the Assistant, with a person's rights or its own) adds a
 tool or an MCP server from the catalog only and probes no other address; a key is pasted and a website login shared
 only by a person in Tools.
 
-1. **The vendor's MCP server, if there is one.** A credential administrator adds it in **Tools → Add → MCP server**
+1. **The vendor's MCP server, if there is one.** A credential administrator adds it in **Library > Apps > Add tool > MCP server**
    (its address, then a pasted token or a sign-in) and gives each bot that needs it a level. That grant is all a bot
    needs: the server reaches its runs (through Tico's proxy when Tico holds the key) and shows on its Tools tab, with no
    `bot.yaml` entry. A server Tools does not hold (an older `sse` one, say) can instead be declared in the bot's `tools:`
@@ -43,7 +43,7 @@ only by a person in Tools.
 
    - `url` is https (plain http only for localhost). `transport` is `http` (streamable HTTP, the default) or `sse`.
    - `headers` may use `${VAR}` for the entry's own `env` variable and nothing else. The value is never in the file.
-   - Store the value as a key (**Tools → Add → Key**) or on a Credential card and grant it to this bot.
+   - Store the value as a key (`tico credential add`) or on a Credential card and grant it to this bot.
      Its own secrets file and credential profiles are legacy migration sources; new runs do not load them.
      Nothing from the runner's own environment is used. A server whose variable is not
      granted is left out, and the run's log says which.
@@ -75,7 +75,7 @@ still reads its user config.
 
 ### When the vendor's server needs OAuth
 
-Add the server in **Tools → Add → MCP server** and choose the sign-in: Tico keeps the tokens and refreshes them, and a bot
+Add the server in **Library > Apps > Add tool > MCP server** and choose the sign-in: Tico keeps the tokens and refreshes them, and a bot
 reaches the server through Tico's proxy. Some providers still require renewed human consent after a time; the tool's check
 then says **Sign in again**. A server declared in `bot.yaml` is not renewed by Tico: use a supported API Credential, or
 [a REST skill](#a-rest-skill) below.

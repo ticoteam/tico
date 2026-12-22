@@ -1068,7 +1068,7 @@ class Vault:
                     raise Problem(
                         'env_in_use',
                         f"{bot} already gets {row['env']} from the credential {other['name']}, and a run "
-                        f"takes one value per variable. Take {other['name']} away from {bot} in Tools > Credentials "
+                        f"takes one value per variable. Take {other['name']} away from {bot} in Library > Apps "
                         'first, then try again.' + ask,
                         409,
                     )

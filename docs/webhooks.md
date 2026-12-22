@@ -394,7 +394,7 @@ An endpoint whose attempts have all failed for 5 days is turned off. The five da
 errors after a quiet spell does not count. Tico keeps what was queued, shows the endpoint in Health, files one task for its owner
 and records the turn-off in History.
 
-Fix the address, then turn it on (`tico webhook enable <id>`, or Tools → Webhooks). The answer says how many sends gave up since
+Fix the address, then turn it on (`tico webhook enable <id>`, or its page in Library > Apps). The answer says how many sends gave up since
 the failing began. Two commands send again what was held back; both need the endpoint on and handle at most 500 at a time (`more`
 says to run it again):
 

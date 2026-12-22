@@ -381,7 +381,9 @@ def test_the_old_private_and_routing_lists_are_retired_with_one_note_for_the_own
             assert row["access"] == {"see": True, "read": True, "write": True}
             notes = [k for k in get(client, "health")["checks"] if k["id"] == "bot_access"]
             assert (
-                len(notes) == 1 and "no longer used" in notes[0]["summary"] and "Settings > Bots" in notes[0]["summary"]
+                len(notes) == 1
+                and "no longer used" in notes[0]["summary"]
+                and "Settings > Agents" in notes[0]["summary"]
             )
             assert all(k["id"] != "bot_access" for k in get(client, "health", "ben-test")["checks"])  # the owner's note
             assert call(client, "post", "health/bot-access/dismiss", "ben-test", {}).status_code == 403
