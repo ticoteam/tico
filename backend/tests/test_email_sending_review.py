@@ -491,7 +491,10 @@ def test_cutover_reports_uncertain_delivery_once_and_withdraws_an_unused_ok(inbo
             scans = [
                 row[3] for row in c.execute("EXPLAIN QUERY PLAN " + sql) if row[3].startswith("SCAN outbound_actions")
             ]
-            assert scans == ["SCAN outbound_actions USING INDEX outbound_email_cutover"]
+            # SQLite may answer from the index alone, and then says COVERING.
+            assert [scan.replace("COVERING ", "") for scan in scans] == [
+                "SCAN outbound_actions USING INDEX outbound_email_cutover"
+            ]
 
 
 def test_email_lease_is_released_when_the_permit_refuses(inbox, monkeypatch):
