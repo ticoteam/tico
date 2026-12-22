@@ -600,6 +600,14 @@ describe('Chat outline @s219', () => {
 });
 
 describe('People in a thread @s177', () => {
+  it('draws no People button for a thread that has nobody else in it', async () => {
+    serve(() => undefined);
+    queryClient.setQueryData(threadKeys.view('t1'), thread({ members: { members: [{ actor: 'human:me' }] } }));
+    show(<ThreadHead id="t1" />, '/threads/t1');
+    expect(await screen.findByRole('button', { name: 'More' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'People' })).toBeNull();
+  });
+
   it('opens from the faces under the title; someone being taken out stays, busy, until the server answers', async () => {
     let refuse!: () => void;
     serve((_url, method) => (method === 'DELETE' ? new Promise<Reply>((r) => (refuse = () => r({ status: 403, body: { detail: 'no' } }))) : undefined));

@@ -7,17 +7,16 @@
 .conv-foot>.conv-col{flex:1;min-width:0;display:flex;flex-direction:column;gap:var(--s-2)}
 .conv-head .av{margin-right:var(--s-2)}
 .conv-head .btn-fill{margin:0 var(--s-1) 0 var(--s-2)}
-.conv-n{margin-left:var(--s-2);position:relative;top:1px}
-/* what sits right after an item's title (a count, an address): the head's grow moves after it */
-.conv-head:has(>.conv-n,>.lt-addr)>.grow{display:none}
-.conv-head>.conv-n,.conv-head>.lt-addr{margin-right:auto}
+/* a letter's address sits right after its title: the head's grow moves after it (a phone draws no address) */
+:where(html:not([data-layout="cards"])) .conv-head:has(>.lt-addr)>.grow{display:none}
+.conv-head>.lt-addr{margin-right:auto}
 .conv.is-empty{-webkit-mask-image:none;mask-image:none}
 .conv.is-empty .conv-body{display:flex;-webkit-mask-image:none;mask-image:none}
 .conv.is-empty .conv-col{flex:1;display:flex}
 
 /* ---------- what a conversation is about: who is in it, the task it belongs to ---------- */
-.conv-about{flex:none;margin-top:calc(var(--s-2) * -1);padding:0 0 0 var(--s-6);border-bottom:1px solid var(--line)}
-.ab-row{height:calc(var(--ctl-lg) + var(--s-0));display:flex;align-items:center;gap:calc(var(--s-1) + var(--s-0));padding-right:calc(var(--s-8) + var(--s-1));overflow-x:auto;scrollbar-width:none;-webkit-mask-image:linear-gradient(90deg,#000 calc(100% - 44px),transparent);mask-image:linear-gradient(90deg,#000 calc(100% - 44px),transparent)} /* stylelint-disable-line color-no-hex -- mask */
+.conv-about{flex:none;margin-top:calc(var(--s-2) * -1);border-bottom:1px solid var(--line)}
+.ab-row{height:calc(var(--ctl-lg) + var(--s-0));display:flex;align-items:center;gap:calc(var(--s-1) + var(--s-0));padding:0 calc(var(--s-8) + var(--s-1)) 0 var(--s-6);overflow-x:auto;scrollbar-width:none;-webkit-mask-image:linear-gradient(90deg,#000 calc(100% - 44px),transparent);mask-image:linear-gradient(90deg,#000 calc(100% - 44px),transparent)} /* stylelint-disable-line color-no-hex -- mask */
 .ab-people{flex:none;gap:calc(var(--s-1) + 1px);padding-left:0;margin-right:calc(var(--s-1) + var(--s-0))}
 .ab-people .av{flex:none;margin-left:0;box-shadow:none}
 .ab-chip{flex:none;display:inline-flex;align-items:center;gap:calc(var(--s-1) + var(--s-0));height:calc(var(--ctl-sm) - var(--s-0));padding:0 calc(var(--s-2) + 1px) 0 calc(var(--s-1) + 3px);border-radius:var(--r-chip);background:var(--well);color:var(--ink-2);font-size:var(--t-sm);white-space:nowrap}
@@ -31,22 +30,10 @@
 .tl-row{grid-template-columns:var(--av-sm) minmax(0,1fr) auto minmax(24px,auto)}      /* room for "99+" */
 .tl-catch{margin-bottom:calc(var(--s-1) + 1px);position:relative}
 .tl-catch::after{content:"";position:absolute;left:12px;right:6px;bottom:-3px;height:1px;background:var(--line)}
-.tl-more{height:var(--row);display:flex;align-items:center;padding:0 var(--s-3) 0 calc(var(--s-10) + var(--s-1));color:var(--muted);font-size:var(--t-sm);border-radius:var(--r-row)}
-.tl-more:hover{color:var(--ink)}
 /* the rows are a virtual list: it is the scroller inside the column, under the Catch up row */
 .tl-list:has(>.tl-vl){overflow:hidden;display:flex;flex-direction:column;gap:0}
 .tl-vl{flex:1;min-height:0;overflow:auto;scrollbar-width:none}
 .tl-page-fault{padding:var(--s-2) var(--s-3);color:var(--muted);font-size:var(--t-sm);text-align:center}
-
-/* ---------- Catch up: what is new, thread by thread ---------- */
-.conv:has(.cu-list) .conv-col{max-width:none;padding-top:calc(var(--s-2) + var(--s-0))}
-.cu-msgs{max-width:704px}
-.cu{padding:var(--s-2) 0 var(--s-5);border-bottom:1px solid var(--line)}
-.cu:last-child{border-bottom:0}
-.cu-head{margin:0 calc(var(--s-3) * -1);color:var(--ink);height:auto;align-items:start;padding-top:calc(var(--s-1) + var(--s-0));padding-bottom:calc(var(--s-1) + var(--s-0))}
-.cu-head .row-title{font-weight:var(--w-title);font-size:var(--t-md);line-height:22px;white-space:normal;overflow:visible;text-wrap:balance}
-.cu-head .row-age,.cu-head .tl-slot{height:22px;line-height:22px}
-.cu-msgs>.msg:first-child{padding-top:var(--s-2)}
 
 /* ---------- New message: a line of people, then what is being typed ---------- */
 .to{min-height:44px;display:flex;align-items:center;flex-wrap:wrap;gap:calc(var(--s-1) + var(--s-0));padding:calc(var(--s-1) + var(--s-0)) var(--s-2) calc(var(--s-1) + var(--s-0)) calc(var(--s-3) + var(--s-0));border-radius:var(--r-card);background:var(--well);box-shadow:inset 0 0 0 1px var(--line)}
@@ -75,10 +62,9 @@
 .ml-row .row-age{font-size:var(--t-xs)}
 .ml-main .count{flex:none;align-self:center}
 .av.is-out{border-radius:50%}
-.ml-box{margin:0 var(--s-3) var(--s-2);flex:none}
 
 /* ---------- an open mail: the subject in full, then each letter in full ---------- */
-.lt-top{flex:none;padding:calc(var(--s-4) + var(--s-0)) var(--s-6) var(--s-0)}
+.lt-top{flex:none;padding:calc(var(--s-4) + var(--s-0)) 0 var(--s-0)}
 .lt-subject{font-weight:var(--w-title);font-size:var(--t-fig);line-height:1.25;font-family:var(--font-display);letter-spacing:var(--track-title);text-wrap:balance;overflow-wrap:anywhere}
 .lt-subject .count{margin-left:calc(var(--s-2) + var(--s-0));font-weight:var(--w-text);font-size:var(--t-xs);font-family:var(--font-text);letter-spacing:0;vertical-align:2px}
 .lt{padding:var(--s-4) 0 calc(var(--s-4) + var(--s-0));border-bottom:1px solid var(--line)}
@@ -97,25 +83,17 @@
 .lt-to{flex:0 1000 auto;color:var(--muted);font-size:var(--t-sm);min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .lt-body{white-space:pre-wrap;overflow-wrap:anywhere}
 
-/* ---------- one update, opened ---------- */
-.read-by{display:flex;align-items:center;gap:var(--s-2);height:28px;margin-bottom:calc(var(--s-3) + var(--s-0));font-size:var(--t-sm);color:var(--muted)}
-.read-by b{color:var(--ink);font-weight:var(--w-strong)}
-.read-lead{font-weight:var(--w-text);font-size:var(--t-md);line-height:1.6;color:var(--ink);text-wrap:pretty}
-.read p{color:var(--ink-2)}
-.read p+p{margin-top:calc(var(--s-2) + var(--s-0))}
-.read-lead+p{margin-top:var(--s-4)}
-
 :where(html[data-layout="cards"]){
   .conv-about{display:none}
   .tl-row{padding:0 var(--s-2) 0 var(--s-3)}
   .conv-head .av{margin:0 var(--s-2) 0 var(--s-1)}
-  .cu-head{margin:0 calc(var(--s-2) * -1);min-height:44px;padding:calc(var(--s-3) - 1px) var(--s-2) calc(var(--s-3) - 1px) var(--s-3)}
+  .conv-head>:is(h2,.av):first-child{margin-left:var(--s-3)}      /* no Back: it starts where the messages do */
   .to{min-height:48px}
   .to-chip{height:32px}
   .to-chip button::before{content:"";position:absolute;inset:-11px}
   .to-list .sr{padding:0 var(--s-2)}
   .ml-row{padding:0 var(--s-2) 0 var(--s-3)}
-  .lt-top{padding:calc(var(--s-2) + var(--s-0)) var(--s-4) 0}
+  .lt-top{padding:calc(var(--s-2) + var(--s-0)) 0 0}
   .lt .msg-meta{flex-wrap:wrap}
   .lt .file{min-height:var(--ctl)}
   .lt-to{flex:1 1 100%;order:3}
@@ -143,11 +121,9 @@ button.ab-people{display:flex;align-items:center;border:0;background:none;paddin
 .lr-row .tl-kind{height:22px}
 .lr-more{width:var(--ctl-sm);height:var(--av-sm);display:grid;place-items:center;color:var(--muted);opacity:0;transition:opacity var(--dur-fast) var(--ease)}
 .lr-row:hover .lr-more,.lr-more:focus-within,.lr-more:has([aria-expanded="true"]){opacity:1}
-.lr-row.is-who{grid-template-columns:var(--av-sm) minmax(0,1fr) 64px 28px}
 a.lr-row{color:inherit}
 :where(html[data-layout="cards"]){
   .lr-row{grid-template-columns:minmax(0,1fr) var(--av-sm) 52px var(--ctl-sm);padding:calc(var(--s-2) + 3px) var(--s-2)}
-  .lr-row.is-who{grid-template-columns:var(--av-sm) minmax(0,1fr) 52px var(--ctl-sm)}
   .lr-more{height:var(--ctl-sm);margin:calc((var(--ctl-sm) - var(--av-sm)) / -2) 0}
   .lr-more{opacity:1}
 }
