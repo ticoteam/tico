@@ -138,6 +138,23 @@ describe('Calendar', () => {
     expect(screen.getByLabelText('Next week').getAttribute('href')).toContain('date=2026-11-25');
   });
 
+  it('keeps the grid, and its place in the day, while another week is read', async () => {
+    seed('week', [occ({})]);
+    show(`/calendar?view=week&date=${DAY}`);
+    await waitFor(() => block('Pricing review'));
+    const grid = document.querySelector('.cv-grid') as HTMLElement;
+    let answer: () => void = () => {};
+    vi.stubGlobal('fetch', async () => {
+      await new Promise<void>((r) => (answer = r));
+      return new Response(JSON.stringify(events([])), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    });
+    fireEvent.click(screen.getByLabelText('Next week'));
+    await screen.findByText('Nov 22 to Nov 28');
+    expect(document.querySelector('.cv-grid')).toBe(grid);
+    expect(document.querySelector('.sk')).toBeNull();
+    answer();
+  });
+
   it('opens the event beside the grid and closes it again @s983', async () => {
     seed('week', [occ({ recurring: true })]);
     const router = show(`/calendar?view=week&date=${DAY}`);

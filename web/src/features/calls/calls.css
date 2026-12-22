@@ -32,7 +32,8 @@
 .cal-page .pk-head>.grow{flex:0 0 0;width:0}
 .cal-when{display:flex;align-items:center;margin-right:auto;flex:none}
 .cal-when .ib{width:var(--s-6);display:grid}
-.cal-range{height:var(--ctl-sm);padding:0 var(--s-1h);border:0;border-radius:var(--r-chip);background:none;color:var(--ink-2);font-family:inherit;font-size:var(--t-base);font-weight:var(--w-strong);white-space:nowrap;cursor:pointer;font-variant-numeric:tabular-nums}
+/* as wide as its longest words, so the arrows after it stay under the pointer */
+.cal-range{height:var(--ctl-sm);min-width:14ch;text-align:left;padding:0 var(--s-1h);border:0;border-radius:var(--r-chip);background:none;color:var(--ink-2);font-family:inherit;font-size:var(--t-base);font-weight:var(--w-strong);white-space:nowrap;cursor:pointer;font-variant-numeric:tabular-nums}
 .cal-range:hover{background:var(--hover);color:var(--ink)}
 .cal-tools{display:flex;align-items:center;justify-content:flex-end;gap:var(--s-1);flex:1 1 auto;min-width:0}
 .cal-tools>:is(.cal-find,.cal-fbtn,.cal-seg){margin-right:var(--s-1)}
