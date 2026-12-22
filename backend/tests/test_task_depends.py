@@ -631,3 +631,130 @@ def test_a_dependency_that_comes_off_because_nothing_merged_here_never_says_in_p
     assert D.on_release(c, "1.2.0", APP) == [check]
     (body,) = bodies(c, check)
     assert "in production" not in body and f"{ref(c, work)} is done" in body and f"merged nothing into {APP}" in body
+
+
+def _dev_board(c):
+    """A Dev-like pipeline: Build -> Rejected (side) -> Bot QA -> Human QA -> Release hold (side) -> Release ready ->
+    Candidate. Bot QA and Human QA unblock when a same-pipeline blocker reaches Bot QA; Release ready unblocks when it
+    reaches Release ready."""
+    X.bot(c, "builder")
+    X.bot(c, "qa")
+    X.bot(c, "releaser")
+    return X.pipeline(
+        c,
+        "dev",
+        "Dev",
+        stages=(
+            {"name": "Build", "owner": B, "requirements": [{"kind": "owner_done"}]},
+            {"name": "Rejected", "owner": B, "side": True, "by_hand": True},
+            {
+                "name": "Bot QA",
+                "owner": "bot:qa",
+                "unblock_when_blocker_at": "Bot QA",
+                "requirements": [{"kind": "owner_done"}],
+            },
+            {
+                "name": "Human QA",
+                "owner": X.ANA,
+                "unblock_when_blocker_at": "Bot QA",
+                "requirements": [{"kind": "owner_done"}],
+            },
+            {"name": "Release hold", "owner": "bot:releaser", "side": True, "by_hand": True},
+            {
+                "name": "Release ready",
+                "owner": "bot:releaser",
+                "by_hand": True,
+                "unblock_when_blocker_at": "Release ready",
+            },
+            {"name": "Candidate", "owner": "bot:releaser", "by_hand": True},
+        ),
+    )
+
+
+def test_stage_blocker_threshold_unblocks_qa_and_reblocks_at_release_ready(c):
+    _dev_board(c)
+    backend = X.new_task(c, X.ANA, "Upsell backend", "dev")["id"]
+    frontend = X.new_task(c, X.ANA, "Upsell frontend", "dev")["id"]
+    E.move(c, frontend, "Bot QA", X.ANA, "Ready for QA")
+    assert TR.relate(c, X.ANA, frontend, backend, "depends_on")
+
+    # Blocker still in Build: frontend stays blocked in Bot QA.
+    assert D.blocked(c, frontend)
+    assert W.turn(c, E.task(c, frontend)) is None
+    assert c.execute(f"SELECT 1 FROM tasks t WHERE t.id=? AND {D.BLOCKED % 't'}", (frontend,)).fetchone() is not None
+
+    # Blocker enters Bot QA: frontend unblocks immediately and QA is woken once.
+    X.settled(c)
+    E.move(c, backend, "Bot QA", X.ANA, "On sandbox3")
+    assert not D.blocked(c, frontend)
+    assert W.turn(c, E.task(c, frontend)) == "bot:qa"
+    assert c.execute(f"SELECT 1 FROM tasks t WHERE t.id=? AND {D.BLOCKED % 't'}", (frontend,)).fetchone() is None
+    (body,) = bodies(c, frontend)
+    assert f"{ref(c, backend)} reached Bot QA" in body
+
+    # Blocker moves onward to Human QA while frontend is still in Bot QA: no duplicate wake.
+    E.move(c, backend, "Human QA", X.ANA, "Bot QA passed")
+    assert len(bodies(c, frontend)) == 1 and not D.blocked(c, frontend)
+
+    # Blocker bounces to Rejected (side stage): frontend re-blocks automatically.
+    E.move(c, backend, "Rejected", X.ANA, "Regression")
+    assert D.blocked(c, frontend) and W.turn(c, E.task(c, frontend)) is None
+
+    # Blocker returns to Bot QA: frontend unblocks and wakes QA again.
+    E.move(c, backend, "Bot QA", X.ANA, "Fixed on sandbox3")
+    assert not D.blocked(c, frontend) and W.turn(c, E.task(c, frontend)) == "bot:qa"
+    assert len(bodies(c, frontend)) == 2
+
+    # Frontend passes Bot QA -> Human QA (still unblocked) -> Release ready (re-blocks while backend is in Bot QA).
+    X.say_done(c, E.task(c, frontend))
+    assert E.advance(c, frontend)["stage"]["name"] == "Human QA"
+    assert not D.blocked(c, frontend)
+    X.say_done(c, E.task(c, frontend))
+    assert E.advance(c, frontend)["stage"]["name"] == "Release ready"
+    assert D.blocked(c, frontend) and W.turn(c, E.task(c, frontend)) is None
+
+    # Backend moves to Release ready: frontend unblocks in Release ready.
+    E.move(c, backend, "Release ready", X.ANA, "Ready to cut")
+    assert not D.blocked(c, frontend)
+
+    # Backend pulled to Release hold (side stage): frontend re-blocks again.
+    E.move(c, backend, "Release hold", X.ANA, "Hold back")
+    assert D.blocked(c, frontend)
+
+    # Cross-pipeline blocker never clears via a same-pipeline threshold.
+    other = X.new_task(c, X.ANA, "Unrelated general task", "general")["id"]
+    E.move(c, backend, "Release ready", X.ANA, "Back in cut")
+    assert not D.blocked(c, frontend)
+    TR.relate(c, X.ANA, frontend, other, "depends_on")
+    assert D.blocked(c, frontend)
+
+
+def test_saving_stage_blocker_threshold_releases_already_waiting_tasks(c):
+    from backend import pipeline_settings as PS
+
+    _dev_board(c)
+    # Remove threshold from Bot QA first, put both tasks in Bot QA with frontend blocked by backend.
+    rec = PS.read(c, "dev")
+    assert rec is not None
+    for stage in rec["stages"]:
+        stage["unblock_when_blocker_at"] = None
+    PS.save(c, X.ANA, rec)
+
+    backend = X.new_task(c, X.ANA, "Backend PR", "dev")["id"]
+    frontend = X.new_task(c, X.ANA, "Frontend PR", "dev")["id"]
+    E.move(c, backend, "Bot QA", X.ANA, "On sandbox3")
+    E.move(c, frontend, "Bot QA", X.ANA, "Ready for QA")
+    TR.relate(c, X.ANA, frontend, backend, "depends_on")
+    assert D.blocked(c, frontend) and W.turn(c, E.task(c, frontend)) is None
+
+    # Saving unblock_when_blocker_at on Bot QA immediately unblocks and wakes QA on frontend.
+    X.settled(c)
+    rec = PS.read(c, "dev")
+    assert rec is not None
+    for stage in rec["stages"]:
+        if stage["name"] == "Bot QA":
+            stage["unblock_when_blocker_at"] = stage["id"]
+    PS.save(c, X.ANA, rec)
+    assert not D.blocked(c, frontend)
+    assert W.turn(c, E.task(c, frontend)) == "bot:qa"
+    assert len(bodies(c, frontend)) == 1

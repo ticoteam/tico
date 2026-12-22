@@ -2015,6 +2015,9 @@ def move(
     if moved["status"] != "open":
         # A task that depends on this one goes on, or its owner is woken once, when it was the last open one.
         reached = bool(task_depends.release(conn, task_id, SYSTEM)) or reached
+    elif row.get("stage_id") != target["id"]:
+        # A task that depends on this one in a stage with `unblock_when_blocker_at` may now unblock or re-block.
+        reached = bool(task_depends.on_stage(conn, task_id, row.get("stage"), target)) or reached
     # What a move causes beyond the task's own row: the events, a routine's day, stopping work on a closed task
     # (backend/task_effects.py). Last, and for every move, so nothing that moves a task can leave them out. An Undo
     # puts the task back as it was: it is recorded and counted, and no webhook or automation hears it.
@@ -2254,6 +2257,8 @@ def refile(
         _wake_turn(conn, moved, stage_effects.enter(conn, moved, by))
     else:
         _sync_wait(conn, task_id)
+    if moved["status"] == "open" and row.get("stage_id") != target["id"]:
+        task_depends.on_stage(conn, task_id, row.get("stage"), target)
     task_effects.moved(conn, row, moved, MOVED, by, why, revision, batch=batch)
     return _task(conn, task_id)
 

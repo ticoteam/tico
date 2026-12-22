@@ -106,6 +106,11 @@ def _stage(stage, actors):
         **_pick_shown(stage, actors),
         "side": bool(stage.get("side")),
         "by_hand": bool(stage.get("by_hand")),
+        **(
+            {"unblock_when_blocker_at": stage["unblock_when_blocker_at"]}
+            if stage.get("unblock_when_blocker_at")
+            else {}
+        ),
         "to_leave": [
             {
                 "requirement_id": r.get("id"),
