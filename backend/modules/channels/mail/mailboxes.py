@@ -105,37 +105,39 @@ def _failing(c):
     }
 
 
-def _state(c, box, live):
-    from backend.google_workspace import active
-
+def _state(box, live, key):
     if box["status"] != "active":
         return "stopped"
     if box["kind"] == "personal" and not box["person_id"]:
         return "awaiting_person"
-    key = active(c)
     covered = bool(key) and key["status"] == "connected" and box["address"].split("@")[-1] == key["domain"]
     return "connected" if covered or box["address"] in live else "not_connected"
 
 
 class _Reader:
-    """What a page read needs once: the roster, the live Connect Google grants and the routines."""
+    """What a page read needs once: the roster, the Workspace key, the live Connect Google grants, who holds each
+    mailbox and the routines."""
 
     def __init__(self, c, who):
-        from backend.google_workspace import _live_mailboxes
+        from backend.google_workspace import _live_mailboxes, active
         from backend.views import roster
 
-        self.c, self.who, self.roster = c, who, roster(c)
+        self.c, self.who, self.roster = c, who, roster(c, shared=True)
+        self.workspace_key = active(c)
         self.live, self.routines = _live_mailboxes(c), _routines(c)
         self.facts, self.principal = MA._Facts(c), MA.principal(c, who)
         self.failing = _failing(c)
-        self.grants = {}
-        for row in c.execute("SELECT mailbox_id, grantee_type, grantee_id FROM mailbox_accesses ORDER BY created_at"):
-            self.grants.setdefault(row["mailbox_id"], []).append((row["grantee_type"], row["grantee_id"]))
+        self.grants, self.facts.grants = {}, {}
+        for mid, kind, gid, level in c.execute(
+            "SELECT mailbox_id, grantee_type, grantee_id, level FROM mailbox_accesses ORDER BY created_at"
+        ):
+            self.grants.setdefault(mid, []).append((kind, gid))
+            self.facts.grants[mid, kind, gid] = level
         self._bot_names = None
 
     def bot_name(self, bid):
         if self._bot_names is None:
-            self._bot_names = {b["id"]: b.get("display_name") or b["slug"] for b in H.bots(self.c)}
+            self._bot_names = {b["id"]: b.get("display_name") or b["slug"] for b in H.bot_roster(self.c)}
         return self._bot_names.get(bid, bid)
 
     def used_by(self, box):
@@ -170,9 +172,16 @@ class _Reader:
         found = P.person(pid, self.roster) if pid else None
         return (found or {}).get("name") or pid or ""
 
-    def row(self, box):
-        from backend.google_workspace import covers
+    def feeds_directory(self, box):
+        """MA.feeds_directory, a bot's grant found in the page's grants."""
+        if box["feeds_directory"]:
+            return True
+        return not box["person_id"] and any(kind == "bot" for kind, _ in self.grants.get(box["id"], []))
 
+    def row(self, box):
+        from backend.google_workspace import _domain
+
+        key = self.workspace_key
         return {
             "id": box["id"],
             "address": box["address"],
@@ -180,21 +189,22 @@ class _Reader:
             "kind": box["kind"],
             "person_id": box["person_id"],
             "person_name": self.person_name(box["person_id"]),
-            "connection": "workspace" if covers(self.c, box["address"]) else "personal",
+            "connection": "workspace" if key and _domain(box["address"]) == key["domain"] else "personal",
             "status": box["status"],
-            "state": _state(self.c, box, self.live),
+            "state": _state(box, self.live, key),
             "level": self.level(box),
             "routines": [{"id": r["id"], "name": r["name"]} for r in self.routines.get(box["address"], [])],
             "used_by": self.used_by(box),
-            "feeds_directory": MA.feeds_directory(self.c, box),
+            "feeds_directory": self.feeds_directory(box),
             **self.sync(box),
         }
 
 
-def _company(c):
-    from backend.google_workspace import active, pending, permissions
+def _company(c, key):
+    """The Workspace's domain, from its active `key` or else the pending one, and what Tico may do."""
+    from backend.google_workspace import pending, permissions
 
-    key = active(c) or pending(c)
+    key = key or pending(c)
     on = permissions(c)
     # What Tico may do in a mailbox someone has Read and write on: reading always, the rest the company's switches.
     may = {
@@ -212,15 +222,16 @@ def listing(c, who):
     admin = _admin(c, who)
     boxes = [dict(r) for r in c.execute("SELECT * FROM mailboxes ORDER BY address")]
     me = _me(who)
-    out = {"admin": admin, **_company(c)}
+    out = {"admin": admin, **_company(c, read.workspace_key)}
     mine = next(
         (b for b in boxes if me and b["kind"] == "personal" and b["person_id"] == me and b["status"] == "active"), None
     )
-    out["mine"] = read.row(mine) if mine else None
-    out["shared"] = [
-        read.row(b) for b in boxes if b is not mine and b["status"] == "active" and read.level(b) != "none"
-    ]
-    out["mailboxes"] = [read.row(b) for b in boxes] if admin else []
+    shared = [b for b in boxes if b is not mine and b["status"] == "active" and read.level(b) != "none"]
+    shown = boxes if admin else [*([mine] if mine else []), *shared]
+    rows = {b["id"]: read.row(b) for b in shown}  # an admin's own and shared mailboxes are in the table too
+    out["mine"] = rows[mine["id"]] if mine else None
+    out["shared"] = [rows[b["id"]] for b in shared]
+    out["mailboxes"] = list(rows.values()) if admin else []
     return out
 
 
@@ -233,7 +244,8 @@ def _candidates(read, box, taken):
     ]
     bots = [
         {"type": "bot", "id": b["id"], "name": b.get("display_name") or b["slug"]}
-        for b in H.bots(read.c, state="active")
+        for b in H.bot_roster(read.c)
+        if b["state"] == "active"
     ]
     return [
         x
@@ -246,8 +258,8 @@ def detail(c, who, mid):
     box = _box(c, mid)
     read = _Reader(c, who)
     lvl = read.level(box)
-    manages = _manages(c, who, box)
-    if lvl == "none" and not manages and not _admin(c, who):
+    manages, admin = _manages(c, who, box), _admin(c, who)
+    if lvl == "none" and not manages and not admin:
         raise Problem("not_found", "No such mailbox", 404)
     acting_for = bool(who.via or who.task_actor)  # the Assistant reads it as the person, with no controls
     can_manage = manages and not acting_for
@@ -274,14 +286,11 @@ def detail(c, who, mid):
                 "implicit": True,
             }
         )
-    bot_names = {b["id"]: b.get("display_name") or b["slug"] for b in H.bots(c)}
     taken = set()
     for row in c.execute("SELECT * FROM mailbox_accesses WHERE mailbox_id=? ORDER BY created_at", (box["id"],)):
         taken.add((row["grantee_type"], row["grantee_id"]))
         name = (
-            read.person_name(row["grantee_id"])
-            if row["grantee_type"] == "person"
-            else bot_names.get(row["grantee_id"], row["grantee_id"])
+            read.person_name(row["grantee_id"]) if row["grantee_type"] == "person" else read.bot_name(row["grantee_id"])
         )
         accesses.append(
             {
@@ -308,15 +317,16 @@ def detail(c, who, mid):
     return {
         "mailbox": read.row(box),
         "can_manage": can_manage,
-        "can_stop": box["status"] == "active" and (own or _admin(c, who)) and not acting_for,
+        "can_stop": box["status"] == "active" and (own or admin) and not acting_for,
         "accesses": accesses,
         "routines": routines,
-        "may": _company(c)["may"],
+        "may": _company(c, read.workspace_key)["may"],
         "candidates": _candidates(read, box, taken) if can_manage else [],
     }
 
 
-# The Mailboxes routes. Reads go through store.read(); writes check their own rights in one transaction.
+# The Mailboxes routes. Each read is one snapshot (store.read_transaction()); writes check their own rights in one
+# transaction.
 router = api_routing.router()
 
 
@@ -333,7 +343,7 @@ def list_mailboxes(request: Request, deps: Injected):
     """Tools for whoever is signed in: the admin's table, or your own mailbox and what is shared
     with you."""
     store: Any = deps.store
-    with store.read() as c:
+    with store.read_transaction() as c:
         return listing(c, request.state.identity)
 
 
@@ -386,7 +396,7 @@ def connect_mailbox(request: Request, body: MailboxCreate, deps: Injected):
                 (mid, address, PROVIDER, pid, kind, connection, shared_by, shared_at, who.actor, stamp, stamp),
             )
         H.event(c, who.actor, "mailbox.connect", mid, {"address": address, "kind": kind, "person_id": pid})
-    with store.read() as c:
+    with store.read_transaction() as c:
         return {"mailbox": _Reader(c, who).row(_box(c, mid))}
 
 
@@ -402,7 +412,7 @@ def connect_mailbox(request: Request, body: MailboxCreate, deps: Injected):
 def get_mailbox(request: Request, mid: str, deps: Injected):
     """One mailbox: who can use it, its routines, and (for whoever manages it) who could be added."""
     store: Any = deps.store
-    with store.read() as c:
+    with store.read_transaction() as c:
         return detail(c, request.state.identity, mid)
 
 
@@ -419,7 +429,7 @@ def share_mailbox(request: Request, mid: str, deps: Injected):
     _person(who)
     with store.transaction() as c:
         MA.make_shared(c, who, mid)  # writes mailbox.shared
-    with store.read() as c:
+    with store.read_transaction() as c:
         return detail(c, who, mid)
 
 
@@ -460,7 +470,7 @@ def add_mailbox_access(request: Request, mid: str, body: MailboxAccessCreate, de
         ).fetchone():
             raise Problem("conflict", "They already have access: change their level instead", 409)
         MA.grant(c, who, box["id"], body.grantee_type, grantee, body.level)  # writes mailbox.access_granted
-    with store.read() as c:
+    with store.read_transaction() as c:
         return detail(c, who, mid)
 
 
@@ -479,7 +489,7 @@ def change_mailbox_access(request: Request, mid: str, access_id: str, body: Mail
         if not row:
             raise Problem("not_found", "No such access", 404)
         MA.grant(c, who, box["id"], row["grantee_type"], row["grantee_id"], body.level)  # mailbox.access_granted
-    with store.read() as c:
+    with store.read_transaction() as c:
         return detail(c, who, mid)
 
 
@@ -495,7 +505,7 @@ def remove_mailbox_access(request: Request, mid: str, access_id: str, deps: Inje
     with store.transaction() as c:
         box = _box(c, mid)
         MA.revoke(c, who, box["id"], access_id)  # writes mailbox.access_revoked
-    with store.read() as c:
+    with store.read_transaction() as c:
         return detail(c, who, mid)
 
 
@@ -508,8 +518,9 @@ def set_mailbox_contacts(request: Request, mid: str, body: MailboxContactsUpdate
     _person(who)
     with store.transaction() as c:
         MA.set_feeds_directory(c, who, mid, body.on)  # writes mailbox.directory_feed
-    with store.read() as c:
-        return {**detail(c, who, mid), "feeds_directory": MA.feeds_directory(c, MA.row_by_id(c, mid))}
+    with store.read_transaction() as c:
+        found = detail(c, who, mid)
+        return {**found, "feeds_directory": found["mailbox"]["feeds_directory"]}
 
 
 @router.delete(
@@ -528,5 +539,5 @@ def stop_mailbox(request: Request, mid: str, deps: Injected):
     _person(who)
     with store.transaction() as c:
         MA.stop(c, who, mid)  # writes mailbox.stopped
-    with store.read() as c:
+    with store.read_transaction() as c:
         return {"mailbox": _Reader(c, who).row(_box(c, mid))}
