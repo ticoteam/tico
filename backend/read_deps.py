@@ -323,6 +323,8 @@ def _load_searched(conn):
     A mark is a rowid and the row that had it. `messages` and `attempts` have text keys, so a VACUUM may renumber their
     rowids, and a copy may empty `read_deps` and keep the mark: a mark counts only while its rowid is still that row's
     and that row was walked (it has a node of its own in `read_deps`). Otherwise the table is searched from its first row."""
+    if not hasattr(conn, "execute"):
+        return {}
     try:
         row = conn.execute("SELECT value FROM registry_metadata WHERE key=?", (SEARCHED_KEY,)).fetchone()
         stored = json.loads(row[0]) if row else {}
@@ -347,6 +349,8 @@ def _load_searched(conn):
 def _marks(conn, searched):
     """`searched` as it is kept: each table's last row at or before its rowid (the row at a mark may be deleted, and a
     pass stopped part way ends between rows)."""
+    if not hasattr(conn, "execute"):
+        return {}
     out = {}
     for table, _prefix in TABLES:
         row = conn.execute(
