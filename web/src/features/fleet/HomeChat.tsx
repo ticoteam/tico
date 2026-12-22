@@ -3,7 +3,7 @@ import { AttachmentDrafts } from '@/conversation/Composer';
 import { TeammateChat } from '@/features/team/exports';
 import { IconButton } from '@/kit/IconButton';
 import { Viewer } from '@/kit/Viewer';
-import { stuckToBottom, watchKeyboard } from '@/lib';
+import { keepPlace, watchKeyboard } from '@/lib';
 import type { Person } from './model';
 
 type Props = {
@@ -19,12 +19,12 @@ export function trackHomeKeyboard(body: HTMLElement | null) {
   const layer = body?.closest<HTMLElement>('.vw, dialog');
   if (!layer) return;
   let frame = 0;
-  const stop = watchKeyboard(({ kb, top, up }) => {
-    const pinned = stuckToBottom(layer);
+  const stop = watchKeyboard(({ kb, top, up }, panned) => {
+    const settle = keepPlace(layer, panned);
     layer.style.setProperty('--mc-keys', (up ? kb : 0) + 'px');
     layer.style.setProperty('--mc-pan', (up ? top : 0) + 'px');
     cancelAnimationFrame(frame);
-    frame = requestAnimationFrame(() => pinned.forEach((el) => (el.scrollTop = el.scrollHeight)));
+    frame = requestAnimationFrame(settle);
   });
   return () => {
     stop();
