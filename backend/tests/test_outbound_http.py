@@ -174,3 +174,30 @@ def test_idempotent_calls_reuse_shared_pool_without_leaking_cookies_or_headers(m
     finally:
         H.close_pool()
         assert H._pool is None
+
+
+@pytest.mark.parametrize("when", ["sending", "reading"])
+def test_a_pooled_read_that_loses_the_race_for_a_connection_is_sent_again_on_its_own(monkeypatch, when):
+    H.close_pool()
+    pool = H._pooled_client()
+    alone = []
+
+    class Lost(httpx.SyncByteStream):
+        def __iter__(self):
+            yield b"half"
+            raise TypeError("'>' not supported between instances of 'float' and 'NoneType'")
+
+    def send(self, request, *args, **kwargs):
+        if self is not pool:
+            alone.append(request.url.path)
+            return httpx.Response(200, content=b"whole", request=request)
+        if when == "sending":
+            raise TypeError("'>' not supported between instances of 'float' and 'NoneType'")
+        return httpx.Response(200, stream=Lost(), request=request)
+
+    monkeypatch.setattr(httpx.Client, "send", send)
+    try:
+        assert H.send("GET", "https://api.example/a").content == b"whole"
+        assert alone == ["/a"]
+    finally:
+        H.close_pool()
