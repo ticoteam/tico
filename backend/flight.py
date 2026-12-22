@@ -486,12 +486,10 @@ class RequestTiming:
             nonlocal recorded
             recorded = True
             found = scope.get("route")
-            path = request.url.path
-            key = (
-                request.method
-                + " "
-                + (getattr(found, "path", None) or ("static" if not path.startswith("/api") else "unmatched"))
-            )
+            # Refused before its route was found: over its client's budget (backend/fair_share.py), or for another reason.
+            refused = "rate-limited" if status == 429 else "unmatched"
+            none = refused if request.url.path.startswith("/api") else "static"
+            key = f"{request.method} {getattr(found, 'path', None) or none}"
             # The recorder's caller kind, status and size; a raised error counts as a 500.
             who = getattr(request.state, "identity", None)
             size = headers.get("content-length") if headers is not None else None

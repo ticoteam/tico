@@ -143,3 +143,23 @@ def test_a_token_with_its_slots_full_is_refused_until_one_ends(api):
     assert refused.status_code == 429 and refused.headers["Retry-After"] == "1"
     fair.done(held)
     assert api.get("/api/v2/me", headers=headers(issued["token"])).status_code == 200
+
+
+def test_a_refused_request_is_recorded_as_rate_limited(api, monkeypatch):
+    """The refusal comes before the route is found, so the request timings name the refusal."""
+    with api.app.state.store.transaction() as c:
+        from backend.personal_tokens import mint
+
+        token = mint(c, "ben", "agents", 30, "human:ben")["token"]
+    api.app.state.fair_share = FairShare({"token": Budget(0, 1), "bot": Budget(0, 0)})
+    recorded = []
+    end = api.app.state.timing.end
+
+    def keep(route, *rest):
+        recorded.append(route)
+        return end(route, *rest)
+
+    monkeypatch.setattr(api.app.state.timing, "end", keep)
+    assert api.get("/api/v2/me", headers=headers(token)).status_code == 200
+    assert api.get("/api/v2/me", headers=headers(token)).status_code == 429
+    assert recorded == ["GET /api/v2/me", "GET rate-limited"]
