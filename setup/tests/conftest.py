@@ -20,5 +20,9 @@ def private_home(tmp_path, monkeypatch):
         "TICO_INBOUND_URL",
         "AWS_REGION",
         "AWS_DEFAULT_REGION",
+        "TICO_SUPPORT",
+        "TICO_TELEMETRY",
+        "DO_NOT_TRACK",
+        "TICO_UPDATE_CHECK",
     ):
         monkeypatch.delenv(k, raising=False)

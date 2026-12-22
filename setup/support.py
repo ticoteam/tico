@@ -6,7 +6,7 @@ app's diagnostics (backend/redaction.py), plus the domain being installed, the t
 The request goes to HQ's `POST /v1/support` as a `setup` ticket; replies show on HQ's page for it, whose link carries
 the ticket's secret in the fragment so it never reaches a server log.
 
-`TICO_SUPPORT=off` (as on the server) or `--no-support` turns the offer off.
+`TICO_SUPPORT=off` (as on the server), `--no-support` or `--offline` turns the offer off.
 """
 
 from __future__ import annotations
@@ -21,13 +21,13 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-from . import state
+from . import contract, state
 from .ui import IO
 
 # Kept the same as backend/census.py DEFAULT_HQ (a test compares them): the installer bundle carries no backend.
 DEFAULT_HQ = "https://updates.tico.team"
 QUESTION = "Send this to Tico support?"
-OFF = ("off", "0", "false", "no", "disabled")
+OFF = contract.OFF_WORDS
 VERSION = re.compile(
     r"[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}(?:-[0-9A-Za-z][0-9A-Za-z.-]{0,31})?"
 )  # the version HQ accepts
@@ -45,7 +45,9 @@ ROOT = Path(__file__).resolve().parent.parent
 
 
 def off(args=None) -> bool:
-    return bool(getattr(args, "no_support", False)) or os.environ.get("TICO_SUPPORT", "").strip().lower() in OFF
+    if getattr(args, "no_support", False) or getattr(args, "offline", False):
+        return True
+    return os.environ.get("TICO_SUPPORT", "").strip().lower() in OFF
 
 
 def hq_url() -> str:
