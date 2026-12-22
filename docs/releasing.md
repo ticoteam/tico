@@ -179,14 +179,15 @@ risk is what the notes call it (`scripts/release_notes.py`): a pull request whos
   healthy. Stable's update closes the issue, and the issue says who approved it, or that it was approved automatically.
 - **Speed check.** Before stable takes a release, the train reads the canary's
   `GET /api/v2/system/update/speed?base=<stable's release>`. It waits until the canary has run the release 6 minutes,
-  then re-reads the canary's status, the approval and the holds. That route gives each route's request count and p95
+  then re-reads the canary's status, the approval and the holds. That route gives each route's request count, p50 and p95
   in two windows: since the canary took the release (its first 2 minutes left out), and the day up to when it
   last ran the release stable runs (an hour can be too quiet to compare with). Comparing with stable's release means a
   slower release held on the canary is never the baseline for the next one.
 
   A route counts as slower when, with at least 30 requests in both windows, the lower edge of its p95 bucket is at
-  least twice the old p95 and the p95 is at least 200 ms more. The recorder's buckets are 1.25x wide, so this rule
-  never rounds 1.96x up to 2x. A slower route holds stable: the step fails and names it, and the next train step
+  least twice the old p95 and the p95 is at least 200 ms more. With under 100 requests in either window the same rule
+  compares the medians (p50): the p95 of 36 requests is its two slowest. The recorder's buckets are 1.25x wide, so
+  this rule never rounds 1.96x up to 2x. A slower route holds stable: the step fails and names it, and the next train step
   reads the canary again, so stable goes ahead once the route recovers. The repository variable
   `RELEASE_SPEED_HOLD=off` lets stable through anyway. After stable takes a release, the train waits the same
   6 minutes at the end of its step and lists stable's comparison with the release it ran before; that never holds

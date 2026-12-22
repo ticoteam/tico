@@ -133,17 +133,19 @@ RECONCILE_WAIT = 3 * 60
 GITHUB_POLL = 5
 # The speed check (backend/flight.py `update_speed`): each route's p95 since an install took a release against the day
 # before. A route answering SPEED_SLOWER times slower, with SPEED_MIN requests in both windows and at least
-# SPEED_FLOOR_MS more, holds stable when the canary shows it; any route over SPEED_TARGET_MS at p95 is listed. The
+# SPEED_FLOOR_MS more, holds stable when the canary shows it; any route over SPEED_TARGET_MS at p95 is listed. With
+# under SPEED_TAIL requests in a window a p95 is its few slowest requests, so the medians are compared instead. The
 # canary runs the release SPEED_AFTER seconds first, so its routes have requests to compare.
 SPEED_PATH = UPDATE_PATH + "/speed"
 SPEED_AFTER = 6 * 60
 RISKY_DWELL = 15 * 60  # minimum canary dwell for migrations, runner wire changes or High risk notes
 SPEED_MIN = 30
+SPEED_TAIL = 100
 SPEED_SLOWER = 2.0
 SPEED_FLOOR_MS = 200
 SPEED_TARGET_MS = 1000
-# The flight recorder's p95 is the upper edge of a bucket 1.25x wide: a route counts as SPEED_SLOWER only when its
-# bucket's lower edge is, so rounding never makes 1.96x look like 2.4x.
+# The flight recorder's p50 and p95 are the upper edge of a bucket 1.25x wide: a route counts as SPEED_SLOWER only when
+# its bucket's lower edge is, so rounding never makes 1.96x look like 2.4x.
 SPEED_BUCKET = 1.25
 # Not judged: routes whose time is mostly another service's (a vendor behind the tool proxy, GitHub's token minting,
 # a model provider, HQ, a live Gmail or calendar read, a fetched page), routes that wait on purpose (the inbound mail
@@ -1703,10 +1705,10 @@ def judged(route):
 
 def speed_check(target, version, base):
     """(lines, regressions) for an install that runs `version`: waits until it has run it SPEED_AFTER, then compares each
-    judged route's p95 since then with the day before the install left `base` (SPEED_SLOWER with SPEED_MIN requests in
-    each window and SPEED_FLOOR_MS more), and lists the routes over SPEED_TARGET_MS. An answer it cannot read is one
-    line and no regression: an older release has no speed route, and the check never holds stable on a read that
-    failed."""
+    judged route's p95 since then (its p50 under SPEED_TAIL requests) with the day before the install left `base`
+    (SPEED_SLOWER with SPEED_MIN requests in each window and SPEED_FLOOR_MS more), and lists the routes over
+    SPEED_TARGET_MS. An answer it cannot read is one line and no regression: an older release has no speed route, and
+    the check never holds stable on a read that failed."""
     want, name, base = rollout.plain(version), target["name"], rollout.plain(base)
     path = SPEED_PATH + "?" + urllib.parse.urlencode({"base": base})
 
@@ -1736,22 +1738,22 @@ def speed_check(target, version, base):
         route = r.get("route") if isinstance(r, dict) else ""
         before, after = (r.get("before") or {}, r.get("after") or {}) if isinstance(r, dict) else ({}, {})
         try:
-            b, a, nb, na = (
-                float(before.get("p95") or 0),
-                float(after.get("p95") or 0),
-                int(before.get("n") or 0),
-                int(after.get("n") or 0),
-            )
+            nb, na = int(before.get("n") or 0), int(after.get("n") or 0)
+            # An install on an older release sends no p50.
+            mark = "p50" if min(nb, na) < SPEED_TAIL and "p50" in before and "p50" in after else "p95"
+            b, a, tail = (float(x or 0) for x in (before.get(mark), after.get(mark), after.get("p95")))
         except (TypeError, ValueError):
             continue
         if not judged(route) or na < SPEED_MIN:
             continue
         judged_routes += 1
         compared += nb >= SPEED_MIN
-        if a > SPEED_TARGET_MS:
-            over.append("%s %.0f ms (%d requests)" % (route, a, na))
+        if tail > SPEED_TARGET_MS:
+            over.append("%s %.0f ms (%d requests)" % (route, tail, na))
         if nb >= SPEED_MIN and b and a / SPEED_BUCKET >= SPEED_SLOWER * b and a - b >= SPEED_FLOOR_MS:
-            regressions.append("%s p95 %.0f ms, was %.0f ms on v%s (%d and %d requests)" % (route, a, b, base, na, nb))
+            regressions.append(
+                "%s %s %.0f ms, was %.0f ms on v%s (%d and %d requests)" % (route, mark, a, b, base, na, nb)
+            )
     window = "%d minutes on v%s against v%s" % ((data["now"] - data["since"]) // 60, want, base)
     recorder = data.get("flight_db")  # "missing" or "unreadable": the install's recorder file, not its traffic
     if not judged_routes:

@@ -2510,6 +2510,30 @@ def test_a_route_twice_as_slow_on_the_canary_holds_stable_and_routes_over_1s_are
     assert installs["updated"] == [("stable", "0.6.500")]
 
 
+def test_two_slow_requests_of_a_few_never_hold_stable_and_a_slower_median_does(installs, monkeypatch):
+    """Under 100 requests a p95 is the few slowest ones: the medians are compared. An install that sends none still
+    has its p95 compared."""
+    gh = FakeGitHub()
+    approval_for(gh, "v0.6.500", approved_by="chris")
+    answer = {"release": "0.6.500", "base": "0.6.499", "since": 1000, "now": 1600}
+
+    def few(p50, p95, n=36):
+        return {
+            "route": "GET /api/v2/tasks",
+            "before": {"n": 1400, "p50": 40, "p95": 301},
+            "after": {"n": n, "p50": p50, "p95": p95},
+        }
+
+    for slower, said in ((few(400, 1100), "p50 400 ms, was 40 ms"), (few(30, 1100, n=100), "p95 1100 ms, was 301 ms")):
+        speeds(monkeypatch, installs, canary=[dict(answer, routes=[slower])])
+        with pytest.raises(rt.Fail, match=said):
+            rt.promote(gh, ENV)
+    assert installs["updated"] == []
+    speeds(monkeypatch, installs, canary=[dict(answer, routes=[few(30, 1100)])])
+    assert rt.promote(gh, ENV) == ("v0.6.500", "v0.6.499")
+    assert any("over 1000 ms at p95: GET /api/v2/tasks 1100 ms (36 requests)" in line for line in rt.LOG)
+
+
 def test_the_check_waits_until_the_canary_has_run_the_release_a_few_minutes(installs, monkeypatch):
     gh = FakeGitHub()
     approval_for(gh, "v0.6.500", approved_by="chris")

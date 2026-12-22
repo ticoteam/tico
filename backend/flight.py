@@ -2520,7 +2520,7 @@ def _db(c, now):
     }
 
 
-# GET /api/v2/system/update/speed: each route's requests and p95 since this server took its release, its first
+# GET /api/v2/system/update/speed: each route's requests, p50 and p95 since this server took its release, its first
 # SPEED_WARMUP seconds (cold caches, every open page reloading) left out, against the day up to when it last ran the
 # `base` release (default the one before). A day, not an hour: a quiet hour has too few requests to compare most routes,
 # and makes a busy one after it read as a slowdown. Route templates and timings only, never who made a request. The
@@ -2532,8 +2532,9 @@ SPEED_ROUTES = 10_000  # every route: a cut per window would drop a route from o
 
 
 def speed(c, since, end, now, warmup=SPEED_WARMUP):
-    """[{route, before: {n, p95}, after: {n, p95}}]: the day before `end` (only minutes wholly before it) against
-    `since` + `warmup` to `now` (epoch seconds), busiest after first. Empty when the flight database cannot be read."""
+    """[{route, before: {n, p50, p95}, after: {n, p50, p95}}]: the day before `end` (only minutes wholly before it)
+    against `since` + `warmup` to `now` (epoch seconds), busiest after first. Empty when the flight database cannot be
+    read."""
     windows = _read(
         c,
         {"before": [], "after": []},
@@ -2545,8 +2546,9 @@ def speed(c, since, end, now, warmup=SPEED_WARMUP):
     out = {}
     for name, rows in windows.items():
         for r in rows:
-            out.setdefault(r["route"], {"route": r["route"], "before": {"n": 0, "p95": 0}, "after": {"n": 0, "p95": 0}})
-            out[r["route"]][name] = {"n": r["n"], "p95": r["p95"]}
+            none = {"n": 0, "p50": 0, "p95": 0}
+            out.setdefault(r["route"], {"route": r["route"], "before": none, "after": none})
+            out[r["route"]][name] = {k: r[k] for k in none}
     return sorted(out.values(), key=lambda r: (-r["after"]["n"], r["route"]))
 
 

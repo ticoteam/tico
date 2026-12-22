@@ -267,10 +267,11 @@ def test_an_update_key_reads_each_routes_speed_since_the_release_and_no_other_me
     (row,) = body["routes"]
     assert row == {
         "route": "GET /api/v2/tasks",  # route templates and timings, never who asked
-        "before": {"n": 40, "p95": row["before"]["p95"]},
-        "after": {"n": 40, "p95": row["after"]["p95"]},
+        "before": {"n": 40, "p50": row["before"]["p50"], "p95": row["before"]["p95"]},
+        "after": {"n": 40, "p50": row["after"]["p50"], "p95": row["after"]["p95"]},
     }
-    assert 100 <= row["before"]["p95"] < 130 and 400 <= row["after"]["p95"] < 500
+    for mark in ("p50", "p95"):
+        assert 100 <= row["before"][mark] < 130 and 400 <= row["after"][mark] < 500
     assert api.get(flight.SPEED_PATH + "?base=v0.1.0", headers=key).json()["base"] == "0.1.0"
     unknown = api.get(flight.SPEED_PATH + "?base=0.0.9", headers=key).json()
     # One response, compared with its own clock: a second request may land in the next second.
