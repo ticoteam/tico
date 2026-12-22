@@ -33,6 +33,9 @@ struct Trust {
     websocket: Arc<ClientConfig>,
 }
 
+// ring on purpose: aws-lc-rs is never built (Cargo.toml). rustls 0.23.48 deprecates it for having no post-quantum
+// key exchange.
+#[allow(deprecated)]
 fn provider() -> Arc<CryptoProvider> {
     Arc::new(rustls::crypto::ring::default_provider())
 }
