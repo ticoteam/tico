@@ -248,32 +248,28 @@ def bot_settings_masks(people, bare, groups):
     }
 
 
-def unsettled_watched(c, inner):
-    """The ids of the live runs of bots org rules apply to, as a subquery over the inner attempts view, or "" when no
+def watched_live(c, row=""):
+    """Whether an attempts row is a live run of a bot org rules apply to, as SQL over `row`'s own columns, or "" when no
     rule watches a bot: their reply text stays out until it is checked and delivered, as their room, steps, log, events
     and capture keep it (backend/org_rule_check.py hides_run). A late result filed against an expired run included."""
     from .org_rule_check import UNSETTLED, watched_bots
 
     watched = watched_bots(c)
-    return (
-        f"SELECT id FROM {inner('attempts')} WHERE bot_id IN {qlist(watched)} AND state IN {qlist(UNSETTLED)}"
-        if watched
-        else ""
-    )
+    return f"{row}bot_id IN {qlist(watched)} AND {row}state IN {qlist(UNSETTLED)}" if watched else ""
 
 
-def live_masks(unsettled):
+def live_masks(live):
     """MASKED for one request: a watched live run's reply-bearing columns read NULL (its result's `text` alone is
-    removed, so the rest of the result stays readable); every other column of the run reads as it is."""
-    if not unsettled:
+    removed, so the rest of the result stays readable); every other column of the run reads as it is. `live` is
+    watched_live over the row itself: a list of such runs would read every attempt once per masked column."""
+    if not live:
         return {}
-    hidden = lambda column: f"CASE WHEN source.id IN ({unsettled}) THEN NULL ELSE source.{column} END"
+    hidden = lambda column: f"CASE WHEN {live} THEN NULL ELSE source.{column} END"
     return {
         "attempts": {
             "final_text": hidden("final_text"),
-            "result": f"CASE WHEN source.id NOT IN ({unsettled}) THEN source.result "
-            "WHEN json_valid(source.result) THEN json_remove(source.result,'$.text') "
-            "ELSE NULL END",
+            "result": f"CASE WHEN {live} THEN CASE WHEN json_valid(source.result) "
+            "THEN json_remove(source.result,'$.text') END ELSE source.result END",
             "summary": hidden("summary"),
         }
     }
@@ -1116,7 +1112,8 @@ def guarded(c, auth, who, inner, function, columns=None, unseen=None, private=No
     by_meeting = "meeting_id IN (SELECT id FROM meetings)"
     # A live run of a bot org rules apply to keeps its reply text out until it is checked and delivered (live_masks
     # hides its reply columns): its tool steps stay readable.
-    unsettled = unsettled_watched(c, inner) if (want("deltas") or want("attempt_events")) else ""
+    live = watched_live(c) if (want("deltas") or want("attempt_events")) else ""
+    unsettled = f"SELECT id FROM {inner('attempts')} WHERE {live}" if live else ""
     mine = f"actor={me}" if bot else "1"
     # Meetings unify onto company vs private (`guest:<email>` scoped strictly to Meetings only).
     from . import visibility
@@ -1617,11 +1614,7 @@ def materialize(conn, index, tables, inner, function, private):
     # A run on a denied task (its `attempts.task_id`) is never a fast yes.
     create(
         "run_carriers",
-        sorted(
-            aid
-            for aid, tid in conn.execute("SELECT id,task_id FROM main.attempts WHERE task_id IS NOT NULL")
-            if tid in index.denied
-        ),
+        f"SELECT id FROM main.attempts WHERE task_id IN (SELECT id FROM \"{private('denied_tasks')}\")",
     )
     # Settled history rows that touched one of the caller's denied tasks (backend/read_deps.py). It grows with the
     # rows those tasks reach, a busy private room included: about 35 ms per 100,000 rows here, once per request.
@@ -1650,9 +1643,10 @@ def materialize(conn, index, tables, inner, function, private):
         """A settled row that touched no denied task is read at once; any other row keeps the gate and its walk. A row
         whose walk read a message naming a file is never settled (read_deps.names_file): its file refusals are per
         reader, so ReadIndex reads it."""
+        # Looked up by key: `IN (SELECT key ...)` reads the whole settled list again for every statement.
         key = f"'{prefix}:'||source.id"
         indexed = (
-            f"{key} IN (SELECT key FROM {inner('read_index')}) AND {key} NOT IN "
+            f"EXISTS (SELECT 1 FROM {inner('read_index')} settled WHERE settled.key={key}) AND {key} NOT IN "
             f'(SELECT id FROM "{private("denied_reads")}")'
         )
         if prefix == "m":
@@ -1800,7 +1794,7 @@ def connect(
         readable = tables.pop(READABLE_MESSAGES, None)
         masks = {table: dict(MASKED[table]) for table in tables if table in MASKED}
         if "attempts" in tables:
-            for table, cols_masked in live_masks(unsettled_watched(conn, inner)).items():
+            for table, cols_masked in live_masks(watched_live(conn, "source.")).items():
                 if table in tables:
                     masks[table] = {**masks.get(table, {}), **cols_masked}
         if "messages" in tables:
