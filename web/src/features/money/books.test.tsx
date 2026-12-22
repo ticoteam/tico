@@ -314,6 +314,14 @@ describe('Transactions @s405', () => {
     expect(router.state.location.search).toMatchObject({ line: 'acc_soft' });
   });
 
+  it('says each entry’s day as its date: one the books already date a day ahead is never "Tomorrow"', async () => {
+    const at = (n: number) => dayOf(new Date(Date.now() + n * 86_400_000));
+    serve([['/finance/transactions', { rows: [row('t1', { description: 'Hosting', date: at(1) }), row('t2', { description: 'Lunch', date: at(0) })], next: null }]]);
+    show('/company/finance?tab=transactions');
+    const day = async (name: string) => (await screen.findByRole('link', { name })).closest('tr')!.cells[0]!.textContent;
+    for (const name of ['Hosting', 'Lunch']) expect(await day(name)).toMatch(/^[A-Z][a-z]{2} \d{1,2}(, \d{4})?$/);
+  });
+
   it('a journal entry posts once its debits and credits match @s405', async () => {
     const { posted } = serve([
       ['/finance/chart', { accounts: [{ id: 'acc_cash', name: 'Cash', number: '1000' }, { id: 'acc_eq', name: 'Owner equity', number: '3000' }] }],
