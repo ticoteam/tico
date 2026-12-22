@@ -3,7 +3,8 @@
 A machine here does one job and is gone. An entry's `profile` is the market, "spot" or "on-demand", with ":arm64" added
 for Arm. A start goes through the cheapest types that fit while AWS says it has none.
 
-A machine ends itself: shutting down terminates it, and it shuts down after `Setup.most_minutes` whatever else fails.
+A machine ends itself: shutting down terminates it, and it shuts down after `Setup.most_minutes`. A job with root can
+cancel that, so listing the machines also ends one that is still there after its time.
 EC2 can show a new machine late, or two for one request; the compute service keeps the oldest and stops the rest.
 Boot data can hold a one-use secret, so it is never logged, and neither are AWS's messages.
 """
@@ -32,7 +33,7 @@ ADDRESS_HOUR, DISK_GB_HOUR = 5_000, 110
 MOST_TYPES, MOST_TRIES = 6, 8  # a try takes about a second
 PRICE_FOR_S = 600
 # An operation asks AWS nothing new after ASK_FOR_S, and one call takes 23 seconds at most (`connect`), so none lasts
-# longer than 43: the compute service renews leases between them and has 60 seconds to spare.
+# longer than 43. The compute service answers nobody meanwhile, and its leases have 60 seconds to spare.
 ASK_FOR_S = 20
 IMAGE_FOR_S = 3600
 USER_DATA_MOST = 16_384  # EC2's limit, before base64
@@ -67,7 +68,8 @@ REFUSED = {
     "InvalidSubnetID.NotFound": "bad_setup",
     "InvalidGroup.NotFound": "bad_setup",
 }
-STATES = {"pending": "starting", "running": "running", "stopping": "stopping", "shutting-down": "stopping"}
+# In AWS's own "stopped" the disk still costs money, so only a terminated machine has ended.
+STATES = {"pending": "starting", "running": "running", "terminated": "stopped"}
 
 
 @dataclass(frozen=True)
@@ -190,6 +192,8 @@ class Aws:
             except ClientError as error:
                 if _code(error) in NO_ROOM:
                     continue
+                if error.response.get("ResponseMetadata", {}).get("RetryAttempts"):
+                    return Unknown()  # this refuses the second call; the first got no answer and may have made one
                 return _refusal(error)
             except BotoCoreError:
                 return Unknown()
@@ -201,9 +205,16 @@ class Aws:
 
         self._until = self.clock() + ASK_FOR_S
         try:
-            return self._instances()
+            found = self._instances()
         except (BotoCoreError, ClientError) as error:
             raise OSError("AWS did not list the machines") from error
+        late = [str(one.machine_id) for one in found if one.state != "stopped" and self._is_late(one)]
+        if late:
+            try:
+                self.ec2.terminate_instances(InstanceIds=late)
+            except (BotoCoreError, ClientError):
+                pass  # the next list tries again
+        return found
 
     def stop(self, machine_id: str, request_id: str) -> int | None:
         """The bill is known a little later, from `machines`: ending takes AWS about a minute."""
@@ -217,6 +228,9 @@ class Aws:
         except BotoCoreError as error:
             raise OSError("AWS did not stop the machine") from error
         return None
+
+    def _is_late(self, one: Instance) -> bool:
+        return one.started_at is not None and self.now() - one.started_at > self._most_seconds()
 
     def _in_time(self) -> None:
         from botocore.exceptions import ReadTimeoutError
@@ -239,11 +253,11 @@ class Aws:
 
     def _instance(self, found: dict[str, Any]) -> Instance:
         tags = {tag["Key"]: tag["Value"] for tag in found.get("Tags", [])}
-        state, began = STATES.get(found["State"]["Name"], "stopped"), found["LaunchTime"].timestamp()
+        state, began = STATES.get(found["State"]["Name"], "stopping"), found["LaunchTime"].timestamp()
         charge = None
         if state == "stopped" and tags.get(RATE_TAG, "").isdecimal():
-            ran = _ended(found.get("StateTransitionReason", ""), self.now()) - began
-            charge = _cost(int(tags[RATE_TAG]), min(max(ran, 60), self._most_seconds()))  # AWS bills a minute at least
+            ended = _ended(found.get("StateTransitionReason", "")) or min(self.now(), began + self._most_seconds())
+            charge = _cost(int(tags[RATE_TAG]), max(ended - began, 60))  # AWS bills a minute at least
         return Instance(
             request_id=tags[REQUEST_TAG],
             machine_id=found["InstanceId"],
@@ -422,11 +436,11 @@ def _cost(rate: int, seconds: float) -> int:
     return math.ceil(rate * seconds / 3600)
 
 
-def _ended(why: str, now: float) -> float:
-    """AWS gives the end only inside a sentence: "User initiated (2026-12-22 16:55:01 GMT)". Without one, it is now."""
+def _ended(why: str) -> float | None:
+    """AWS gives the end only inside a sentence, and not always: "User initiated (2026-12-22 16:55:01 GMT)"."""
     found = re.search(r"\((\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) GMT\)", why)
     if not found:
-        return now
+        return None
     return datetime.strptime(found[1], "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc).timestamp()
 
 

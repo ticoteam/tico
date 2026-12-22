@@ -122,6 +122,16 @@ def test_an_answer_that_may_hide_a_machine_is_unknown_and_tries_nothing_else(clo
     assert provider.start("job-1", aws.SPOT, ASKED, "echo hi") == Unknown()
 
 
+def test_a_refusal_of_a_repeated_launch_is_unknown_because_the_first_may_have_worked(cloud):
+    provider, calls, _ = cloud
+    spot_prices(calls)
+    images(calls)
+    calls.add_response("describe_instances", shown())
+    again = {"RetryAttempts": 1}
+    calls.add_client_error("run_instances", "RequestLimitExceeded", http_status_code=400, response_meta=again)
+    assert provider.start("job-1", aws.SPOT, ASKED, "echo hi") == Unknown()
+
+
 def test_a_shortage_everywhere_gives_up_after_a_few_tries_in_different_zones(cloud):
     provider, calls, _ = cloud
     provider.setup = aws.Setup("us-east-1", ("a", "b", "c"), "sg-1")
@@ -217,6 +227,21 @@ def test_an_ended_machine_costs_what_it_ran_and_one_with_no_rate_says_so(cloud):
     calls.add_response("describe_instances", shown(instance(), ended, no_time, instance("i-4", state="terminated")))
     found = [(one.state, one.charge_microusd) for one in provider.machines()]
     assert found == [("running", None), ("stopped", 30_000), ("stopped", 40_000), ("stopped", None)]
+
+
+def test_a_machine_still_there_after_its_time_is_ended_and_its_whole_life_is_charged(cloud):
+    provider, calls, _ = cloud
+    provider.now = lambda: LAUNCHED.timestamp() + 4 * 3600
+    end = {"InstanceIds": ["i-1", "i-2"]}
+    disk_left = instance("i-2", state="stopped")
+    for _ in range(2):  # a failed end is tried again with the next list
+        calls.add_response("describe_instances", shown(instance(), disk_left, instance("i-3", state="terminated")))
+        calls.add_client_error("terminate_instances", "InternalError", http_status_code=500, expected_params=end)
+        assert [one.state for one in provider.machines()] == ["running", "stopping", "stopped"]
+    gone = instance(state="terminated", StateTransitionReason="User initiated (2026-12-22 04:00:00 GMT)")
+    gone["Tags"].append({"Key": aws.RATE_TAG, "Value": "60000"})
+    calls.add_response("describe_instances", shown(gone))
+    assert provider.machines()[0].charge_microusd == 240_000
 
 
 def test_a_list_or_a_stop_that_aws_did_not_answer_is_an_error_and_never_an_empty_list(cloud):
