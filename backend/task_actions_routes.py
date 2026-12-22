@@ -1203,6 +1203,7 @@ def task(request: Request, tid: str, deps: Injected, view: Literal["detail"] | N
         who = request.state.identity
         # Each related task is read under the reader's own rule: reading this one grants no other.
         related_sql = auth.task_sql(c, who)
+        has_children = TR.has_children(c, tid)
         child_rows = (
             H._rows(
                 c.execute(
@@ -1216,7 +1217,7 @@ def task(request: Request, tid: str, deps: Injected, view: Literal["detail"] | N
                     (tid,),
                 )
             )
-            if TR.has_children(c, tid)
+            if has_children
             else []
         )
         child_refs = H.ticket_refs(c, [t["id"] for t in child_rows])
@@ -1231,17 +1232,6 @@ def task(request: Request, tid: str, deps: Injected, view: Literal["detail"] | N
             }
             for t in child_rows
         ]
-        # The parent ticket, when there is one. Its title is given only when the reader may read it: auth.task
-        # refuses a task the reader cannot see, and then the parent is null.
-        parent = None
-        parent_id = TR.parent_of(c, tid)
-        if parent_id:
-            try:
-                parent_row = auth.task(c, who, parent_id)
-            except Problem:
-                parent_row = None
-            if parent_row:
-                parent = {"id": parent_id, "title": parent_row["title"], **H.ticket_refs(c, [parent_id])[parent_id]}
         from .chat_goals import may_direct
         from .task_reads import comment_rights
         from .task_calls import can_work
@@ -1273,9 +1263,21 @@ def task(request: Request, tid: str, deps: Injected, view: Literal["detail"] | N
         own_thread = bool(cid) and ((H.conversation(c, cid) or {}).get("task_id") == tid)
         slim = view == "detail"
         parts = {"total": len(child_rows), "done": sum(t["status"] in ("done", "closed") for t in child_rows)}
+        shown_task = s.task_view(row, c, visible_sql=related_sql, who=who, parts=parts, has_children=has_children)
+        # The parent ticket, when there is one the reader's rule lists. Its title is given only when the reader may read
+        # it: auth.task, which also audits a read up the org chart, refuses the rest, and then the parent is null.
+        parent = None
+        if parent_id := shown_task["parent_id"]:
+            try:
+                parent_row = auth.task(c, who, parent_id)
+            except Problem:
+                parent_row = None
+            if parent_row:
+                parent = {"id": parent_id, "title": parent_row["title"], **H.ticket_refs(c, [parent_id])[parent_id]}
+        can_move = s.mover(c, who)
         return {
             "task": {
-                **s.task_view(row, c, visible_sql=related_sql, who=who, parts=parts),
+                **shown_task,
                 # Task comments have no followers; kept empty for older clients. `notify_done` holds the caller's opt-in.
                 "followers": [],
                 "notify_done": H.task_private_readable(c, who.actor, row)
@@ -1308,10 +1310,10 @@ def task(request: Request, tid: str, deps: Injected, view: Literal["detail"] | N
             "comment_to": comment_to(c, who, row) if can_comment and not slim else None,
             "comment_delivery": delivery_choices(c, auth, who, row) if can_comment and not slim else None,
             "own_thread": own_thread,
-            "mover": s.mover(c, request.state.identity),
+            "mover": can_move,
             # Whether this reader may close it now: the check a close itself makes (task_calls.can_work), so the
             # approval card offers Close to whoever the server would let close it, a pipeline's manager included.
-            "can_close": row["status"] == "open" and can_work(c, who.actor, row, s.mover(c, who) or None),
+            "can_close": row["status"] == "open" and can_work(c, who.actor, row, can_move or None),
             "waiting_for": None if slim else task_wait(c, tid, settings),
             "runs": [] if slim else task_runs(c, who, tid),
             # The model a bot's check subtask runs on (backend/check_models.py), or null.

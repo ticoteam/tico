@@ -56,13 +56,18 @@ def access(visible_sql):
 
 
 def names(c):
-    """A tag of the display names an answer is annotated with (backend/names.py)."""
-    digest = hashlib.sha256()
-    for row in c.execute(
-        "SELECT 'human:'||id, name FROM humans UNION ALL SELECT 'bot:'||id, display_name FROM bots ORDER BY 1"
-    ):
-        digest.update(f"{row[0]}={row[1]}\n".encode())
-    return digest.hexdigest()[:12]
+    """A tag of the display names an answer is annotated with (backend/names.py), shared until one changes."""
+    from . import roster_clock
+
+    def build():
+        digest = hashlib.sha256()
+        for row in c.execute(
+            "SELECT 'human:'||id, name FROM humans UNION ALL SELECT 'bot:'||id, display_name FROM bots ORDER BY 1"
+        ):
+            digest.update(f"{row[0]}={row[1]}\n".encode())
+        return digest.hexdigest()[:12]
+
+    return roster_clock.shared(c, ("task_reads.names",), build)
 
 
 def cursor(c, visible_sql):

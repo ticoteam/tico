@@ -1205,10 +1205,11 @@ def readers(auth):
             value.pop("routine", None)  # present only on housekeeping (H.task_create): most rows are not
         return value
 
-    def task_view(row, c=None, visible_sql="1", who=None, *, parts=None):
+    def task_view(row, c=None, visible_sql="1", who=None, *, parts=None, has_children=None):
         """The task as JSON, full (docs/dev/pipelines-v3-cutover.md, "The task as JSON"): its plain fields with the
         engine's (H.task_view: where it is, whose turn it is, what it takes to leave its stage, for this reader) laid
-        over them. Without a connection, the plain fields alone."""
+        over them. Without a connection, the plain fields alone. `has_children`: TR.has_children's answer, when the
+        caller has it from this snapshot."""
         if c is not None:
             H.hydrate_task_tags(c, [row])
         value = plain_view(row, c)
@@ -1224,14 +1225,11 @@ def readers(auth):
 
         turn_for = waiting_on.turn_viewer(who)
         value.update(H.task_view(c, row["id"], viewer, rule, inputs=True, turn_for=turn_for) or {"stage_since": None})
-        # The task above it by id only to a reader of that task: anyone else sees "a private task" under relations.
-        parent = TR.parent_of(c, row["id"])
-        value["parent_id"] = (
-            parent
-            if parent and c.execute(f"SELECT 1 FROM tasks WHERE id=? AND ({rule})", (parent,)).fetchone()
-            else None
-        )
         value["relations"] = TR.grouped(c, [row["id"]], rule)[row["id"]]
+        # The task above it by id only to a reader of that task: anyone else sees "a private task" there, whose id is
+        # None, or nothing.
+        above = value["relations"].get("parent")
+        value["parent_id"] = above[-1]["id"] if above else None
         value["roles"] = TRo.roles_of(c, row["id"])
         from .task_publication import stats, EMPTY_STATS
 
@@ -1268,7 +1266,7 @@ def readers(auth):
             )
         ]
         value["links"] = H.task_links(c, row["id"])
-        value["children_summary"] = H.children_summary(c, row["id"], visible_sql)
+        value["children_summary"] = H.children_summary(c, row["id"], visible_sql, has_children=has_children)
         value["pr_state"] = H.pr_state(value["links"])
         if parts is None:
             counts = c.execute(
