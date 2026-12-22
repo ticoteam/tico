@@ -1350,11 +1350,6 @@ class TestOriginAndFleetSeeks:
 
 
 FINANCE_WRITE_STATS = [
-    ("fin_feed_txns", None, "90000"),
-    ("fin_feed_txns", "fin_feed_txns_status", "90000 30000 80"),
-    ("fin_feed_txns", "fin_feed_txns_account_day", "90000 330 8 1"),
-    ("fin_feed_txns", "fin_feed_txns_stripe_link", "90000 330 330"),
-    ("fin_money_accounts", None, "40"),
     ("fin_holds", None, "47000"),
     ("fin_holds", "fin_holds_expiry", "47000 15000 1"),
     ("attempts", None, "600000"),
@@ -1365,9 +1360,8 @@ FINANCE_WRITE_STATS = [
 
 
 class TestFinanceReadsUnderTheWriteLock:
-    """What the Stripe sync and the hourly Gateway usage posting read inside their write transactions stays on the few
-    rows they want. Each once read a whole table there (every posted feed row, every hold, every run's usage), and the
-    company's other writes waited behind it."""
+    """What the hourly Gateway usage posting reads inside its write transactions stays on the few rows it wants. Each
+    once read a whole table there (every hold, every run's usage), and the company's other writes waited behind it."""
 
     @pytest.fixture(params=[None, FINANCE_WRITE_STATS], ids=["no-stats", "large-stats"])
     def c(self, booted, tmp_path, request):
@@ -1380,39 +1374,6 @@ class TestFinanceReadsUnderTheWriteLock:
         with closing(sqlite3.connect(tmp_path / "hub.sqlite")) as conn:
             conn.row_factory = sqlite3.Row
             yield conn
-
-    def test_payouts_in_transit_read_only_the_payouts(self, c):
-        from backend.modules.finance.finance.store import banking
-
-        c.execute(
-            "INSERT INTO fin_money_accounts(id,book_id,kind,name,created_at,created_by) "
-            "VALUES('stripe','book','stripe','Stripe',?,'tico')",
-            (AT,),
-        )
-        for fid, kind, status, day, link in [
-            ("sale", "charge", "posted", "2026-01-01", "ch_1"),
-            ("waiting", "payout", "posted", "2026-01-03", "po_1"),
-            ("earlier", "payout", "posted", "2026-01-02", "po_2"),
-            ("returned", "payout", "posted", "2026-01-02", "po_3"),
-            ("back", "payout_failure", "posted", "2026-01-04", "po_3"),
-            ("unposted", "payout", "new", "2026-01-02", "po_4"),
-            ("late", "payout", "posted", "2026-02-01", "po_5"),
-        ]:
-            c.execute(
-                "INSERT INTO fin_feed_txns(id,money_account_id,provider_id,txn_date,amount,currency,status,kind,raw,"
-                "created_at,created_by) VALUES(?,'stripe',?,?,-500,'USD',?,?,?,?,'tico')",
-                (fid, fid, day, status, kind, json.dumps({"link": link, "amount": -500}), AT),
-            )
-        found = {}
-        ran = retention_plans(
-            c,
-            lambda: found.update(
-                rows=banking.stripe_transit(c, "book", start="0000-01-01", end="2026-01-31", amount=None, most=200)
-            ),
-        )
-        assert [r["id"] for r in found["rows"]] == ["earlier", "waiting"]
-        [plan] = ran.values()
-        assert "INDEX fin_feed_txns_payouts" in plan and "fin_feed_txns_status" not in plan, plan
 
     def test_a_settled_holds_runs_are_looked_up_by_id(self, c):
         from backend.modules.finance.finance.store import tico

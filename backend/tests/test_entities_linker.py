@@ -197,3 +197,23 @@ def test_inbound_outside_mail_and_its_revisions_do_not_link_company_contacts(api
     with tx(api) as c:
         assert ES.mentions(c, ANA, "message", sent["id"]) == []
         assert c.execute("SELECT mentions_count FROM entities WHERE id=?", (contact,)).fetchone()[0] == 0
+
+
+def test_a_wave_of_messages_recounts_a_shared_entity_once(api):
+    with tx(api) as c:
+        acme = org(c, "acme.example", "Acme Lights")
+        other = org(c, "other.example", "Other Lights")
+        LK.link_output(c, "message", "a", "old", "See other.example.")
+        texts = [LK.Text("message", name, "new", "See acme.example.") for name in ("a", "b", "c")]
+        plans = LK.plan(c, texts)
+        statements = []
+        c.set_trace_callback(statements.append)
+        try:
+            ES.replace_link_batch(
+                c, [(t.mentionable_type, t.mentionable_id, t.revision, p) for t, p in zip(texts, plans, strict=True)]
+            )
+        finally:
+            c.set_trace_callback(None)
+        counts = dict(c.execute("SELECT id,mentions_count FROM entities WHERE id IN (?,?)", (acme, other)))
+        assert counts == {acme: 3, other: 0}
+        assert sum(sql.startswith("UPDATE entities SET mentions_count") for sql in statements) == 1

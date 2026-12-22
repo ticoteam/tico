@@ -455,17 +455,44 @@ def run_gateway_cost(c: sqlite3.Connection, turn_id: str) -> str | None:
     return str(row[1]) if row and int(row[0]) else None
 
 
+# The two arms of usage_records.RUNS, each as a bot's token-priced runs newest first. Asked apart, because one ORDER BY
+# over their UNION ALL reads and groups every run in the window before its LIMIT; each of these stops at its limit on its
+# own index (usage_facts_bot_priced, attempts_bot_priced), whose WHERE these repeat word for word so SQLite may use it.
+# All of a run's segments are recorded at once under one started_at, so grouping by both keeps a run whole.
+_PRICED_FACTS = (
+    "SELECT f.started_at, f.run_id FROM usage_facts f WHERE f.source = 'estimate' AND "
+    "coalesce(f.billing, 'api') != 'subscription' AND f.bot_id=? AND f.started_at >= ? "
+    "GROUP BY f.started_at, f.run_id ORDER BY f.started_at DESC, f.run_id DESC LIMIT ?"
+)
+_PRICED_ATTEMPTS = (
+    "SELECT t.created_at, t.id FROM attempts t WHERE t.settled_at IS NOT NULL AND "
+    "coalesce(t.billing, 'api') != 'subscription' AND (t.job_id IS NULL OR t.trigger IS NOT NULL) AND "
+    "t.bot_id=? AND t.created_at >= ? AND NOT EXISTS "
+    "(SELECT 1 FROM usage_facts f WHERE f.run_id=t.id AND f.source='estimate') "
+    "ORDER BY t.created_at DESC, t.id DESC LIMIT ?"
+)
+
+
 def bot_average_run(c: sqlite3.Connection, bot: str, since: str, most: int) -> str | None:
     """A bot's average token-priced cost per run over its last `most` such runs started since `since`, or None. Runs
-    count whichever key paid for them (the Gateway or the bot's own key); a flat subscription's run never does (§9)."""
+    count whichever key paid for them (the Gateway or the bot's own key); a flat subscription's run never does (§9).
+    Every claim asks this inside its write transaction, so it reads those runs only, not the whole window."""
+    if most <= 0:
+        return None  # no runs asked for: SQLite reads a negative LIMIT as no limit
+    newest = [(str(r[0]), str(r[1])) for r in c.execute(_PRICED_FACTS, (bot, since, most))]
+    # A run with no fact counts only when it is newer than the last one already found: most attempts have a fact, so
+    # without this floor the walk passes over every one of them back to `since`.
+    floor = newest[-1][0] if len(newest) == most else since
+    newest += [(str(r[0]), str(r[1])) for r in c.execute(_PRICED_ATTEMPTS, (bot, floor, most))]
+    ids = [run for _, run in sorted(newest, reverse=True)[:most]]
+    if not ids:
+        return None
     row = c.execute(
-        f"SELECT count(*), printf('%.9f', avg(cost)) FROM (SELECT id, sum(coalesce(est_cost_usd, 0)) AS cost "
-        f"FROM {_runs()} WHERE bot=? AND started_at >= ? AND finished_at IS NOT NULL "
-        "AND coalesce(billing, 'api') != 'subscription' GROUP BY id "
-        "ORDER BY max(started_at) DESC LIMIT ?)",
-        (bot, since, most),
+        f"SELECT printf('%.9f', avg(cost)) FROM (SELECT sum(coalesce(est_cost_usd, 0)) AS cost FROM {_runs()} "
+        f"WHERE id IN ({','.join('?' * len(ids))}) AND coalesce(billing, 'api') != 'subscription' GROUP BY id)",
+        ids,
     ).fetchone()
-    return str(row[1]) if row and int(row[0]) else None
+    return str(row[0])
 
 
 def idle_bot_cards(c: sqlite3.Connection, at: str, days: int) -> dict[str, str]:

@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate } from '@tanstack/react-router';
-import { Suspense, lazy, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { Suspense, lazy, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { ApiError } from '@/api/client';
 import { directoryQuery, useActorIdentity, useWorking } from '@/data';
 import { filtersOf, flowQuery, inOrder, isFiltered, loadListTools, loadMore, needsYouRows, pipelinesQuery, pipelineTasksQuery, sortOf, stageCount, stagePriorityQuery, taskHitsQuery, useNeedsYou, useNeedsYouDrawn, useStageSort, validateTasksSearch, waitsOnMe, yoursFirst, type FlowItem, type TaskItem } from '@/features/tasks/routing';
@@ -74,6 +74,27 @@ function KnownPipeline(props: { pipeline: string; open: string; stage?: string; 
 function withCurrent<T extends Shown>(tasks: readonly T[] | undefined, open: string, current: Shown | undefined): readonly (T | Shown)[] | undefined {
   if (!tasks || !current || tasks.some((t) => isOpen(t, open))) return tasks;
   return [current, ...tasks];
+}
+
+/** A list's rows in their scrolled box, the open task's row (`at`, once drawn) brought into view as it opens: the middle
+    of the box from out of sight, just inside it from its edge. Only this box scrolls, and rows changing never move it. */
+function ListBody({ at, children, ...rest }: { at: string | undefined; children: ReactNode; 'data-list'?: string }) {
+  const box = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const el = box.current;
+    const row = at && el?.querySelector('.li.is-on');
+    if (!el || !row) return;
+    const b = el.getBoundingClientRect();
+    const r = row.getBoundingClientRect();
+    if (r.bottom <= b.top || r.top >= b.bottom) el.scrollTop += r.top - b.top - (b.height - r.height) / 2;
+    else if (r.top < b.top) el.scrollTop += r.top - b.top;
+    else if (r.bottom > b.bottom) el.scrollTop += r.bottom - b.bottom;
+  }, [at]);
+  return (
+    <div ref={box} className="nav-scroll li-body" {...rest}>
+      {children}
+    </div>
+  );
 }
 
 /** A list's rows as an answer goes on down them. */
@@ -280,7 +301,7 @@ function PipelineList({ pipeline, open, stage, end }: { pipeline: string; open: 
           <ListFind search={filters} finding={finding} />
         </Suspense>
       ) : null}
-      <div className="nav-scroll li-body">
+      <ListBody at={failed ? undefined : shown?.items.find((t) => isOpen(t, open))?.id}>
         {failed ? (
           <ReadFault what="These tasks" reads={[listFailed ? list : byPriority]} />
         ) : page && (!ranks || ranked) && !more && !shown?.items.length ? (
@@ -295,7 +316,7 @@ function PipelineList({ pipeline, open, stage, end }: { pipeline: string; open: 
             <span className="li-title">More tasks</span>
           </button>
         ) : null}
-      </div>
+      </ListBody>
     </>
   );
 }
@@ -333,14 +354,14 @@ function NeedsYouList({ open, end, noteAs = NEEDS_YOU }: { open: string; end?: R
     <>
       <Head list={undefined} end={end} title={<span className="li-stage-name">Inbox</span>} />
       {/* its rows open with Needs you, though it stands in for another list */}
-      <div className="nav-scroll li-body" data-list="">
+      <ListBody at={many ? undefined : at} data-list="">
         {items && !items.length ? <Empty title="Nothing waits on you" /> : null}
         {hide ? <ReadFault what="Inbox" reads={[read]} /> : !items ? null : many ? (
           <VirtualList ref={long} items={items} getKey={(it) => it.id} estimateSize={SIDE_ROW_H} measure scrollParent=".li-body" renderItem={row} />
         ) : (
           items.map(row)
         )}
-      </div>
+      </ListBody>
     </>
   );
 }
@@ -403,7 +424,7 @@ function SearchList({ words, list, open, current, end }: { words: string; list: 
 
 function Rows({ fault, tasks, open, needs, empty }: { fault?: FailedRead; tasks: readonly Shown[] | undefined; open: string; needs: ReadonlySet<string> | undefined; empty: string }) {
   return (
-    <div className="nav-scroll li-body">
+    <ListBody at={tasks?.find((t) => isOpen(t, open))?.id}>
       {fault ? (
         <ReadFault what="These tasks" reads={[fault]} />
       ) : tasks && !tasks.length ? (
@@ -412,6 +433,6 @@ function Rows({ fault, tasks, open, needs, empty }: { fault?: FailedRead; tasks:
       {tasks?.map((t) => (
         <Row key={t.id} to={taskTo(t.pipeline_id, numberOf(t))} n={numberOf(t)} on={isOpen(t, open)} title={t.title ?? ''} mark={needs?.has(t.id) ? <FlowMark size={10} /> : null} who={t.owner_id} at={t.updated_at} />
       ))}
-    </div>
+    </ListBody>
   );
 }

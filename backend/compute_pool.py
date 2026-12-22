@@ -160,20 +160,41 @@ def slot_admission(c: Connection, executor: "Execution", runner: Any, *, burst: 
     return bool(people_only)
 
 
+class Demand:
+    """One read snapshot. Several workers can offer the same job, so check its home just once."""
+
+    def __init__(self, c: Connection):
+        self.homes = bases(c)
+        self.free: dict[str, bool] = {}
+        self.prewarm: Row | None = None
+
+    def runs_at_home(self, c: Connection, executor: "Execution", base: Row, job: Row) -> bool:
+        from . import cloud_machines
+        from .cloud_machines_manager import Manager
+
+        key = job["id"]
+        if key not in self.free:
+            self.free[key] = Manager.base_slot(c, executor, base, job, cast(Any, cloud_machines).now())
+        return self.free[key]
+
+
 def preparation_slot(
-    c: Connection, executor: "Execution", owner: str, job: Row | None = None
+    c: Connection, executor: "Execution", owner: str, job: Row | None = None, *, demand: Demand | None = None
 ) -> tuple[str | None, Row | None]:
     from . import cloud_machines
 
     machines: Any = cloud_machines
     if machines.cloud_access.frozen(c):
         return None, None
+    search = demand or Demand(c)
     for runner in open_slots(c, executor, owner):
         slot = runner["id"]
         if entry := candidate(
-            c, executor, runner, job=job, demand=True, company_paid=machines.burst_managed(c, slot), check_mismatch=True
+            c, executor, runner, job=job, demand=search, company_paid=machines.burst_managed(c, slot), open_slot=True
         ):
             return slot, entry
+    if demand is None and search.prewarm:
+        return search.prewarm["burst"]["runner_id"], search.prewarm
     return None, None
 
 
@@ -287,14 +308,16 @@ def bases(c: Connection) -> list[Row]:
     ).fetchall()
 
 
-def job_base(c: Connection, job: Row) -> Row | None:
+def job_base(c: Connection, job: Row, homes: list[Row] | None = None) -> Row | None:
     """A queued job can borrow only from its own Pool."""
     home = c.execute(
         """SELECT a.runner_id,b.pool_id FROM assignments a LEFT JOIN bot_pools b ON b.bot=a.bot
         WHERE a.bot=?""",
         (job["bot_id"],),
     ).fetchone()
-    return next((r for r in bases(c) if home and r["id"] == home[0] and r["pool_id"] == home[1]), None)
+    if homes is None:
+        homes = bases(c)
+    return next((r for r in homes if home and r["id"] == home[0] and r["pool_id"] == home[1]), None)
 
 
 def candidate(
@@ -306,23 +329,24 @@ def candidate(
     job: Row | None = None,
     skip: Iterable[str] = (),
     prepare: bool = True,
-    demand: bool = False,
+    demand: Demand | None = None,
     company_paid: bool = False,
-    check_mismatch: bool = False,
+    open_slot: bool = False,
 ) -> Row | None:
-    """The queued turn pool computer `runner` would take off a busy Base, or None: each Base's bots in turn, Base 1
-    first, each waiting on its own Base (`base_busy`)."""
+    """Inspect one eligible offer per home. Discovery prefers homes that need help.
+    A claim checks the full wait at that home (base_busy) before moving the bot."""
     auth: Any = executor.auth  # pyright: ignore[reportUnknownMemberType] - Execution receives the server's auth service
+    homes = demand.homes if demand else bases(c)
     if runner["owner_id"] != auth.owner_id(c) and not (
-        demand and company_paid and runner["id"] in {r["id"] for r in bases(c)}
+        demand and company_paid and runner["id"] in {r["id"] for r in homes}
     ):
         return None
     bound = c.execute(
         "SELECT pool_id FROM cloud_machine_pools WHERE bot GLOB '_burst:[0-9]*' AND bot IN (SELECT bot FROM cloud_machines WHERE runner_id=?)",
         (runner["id"],),
     ).fetchone()
-    for base in bases(c):
-        if bound and bound[0] != base["pool_id"] and not (company_paid and demand and not check_mismatch):
+    for base in homes:
+        if bound and bound[0] != base["pool_id"] and not (company_paid and demand and not open_slot):
             continue
         if base["pool_tier"] == 0 and not runner_online.is_online(base["last_seen_at"]):
             continue
@@ -335,12 +359,18 @@ def candidate(
             job=job,
             skip=skip,
             prepare=prepare,
-            demand=demand,
+            demand=demand is not None,
             company_paid=company_paid,
-            check_mismatch=check_mismatch,
+            open_slot=open_slot,
         )
-        if found:
-            return found
+        if not found:
+            continue
+        if demand and job is None and demand.runs_at_home(c, executor, base, found):
+            # Only an open slot may prewarm. Keep looking for a home that needs help.
+            if open_slot and demand.prewarm is None:
+                demand.prewarm = found
+            continue
+        return found
     return None
 
 
@@ -356,7 +386,7 @@ def _candidate_on(
     prepare: bool,
     demand: bool,
     company_paid: bool,
-    check_mismatch: bool,
+    open_slot: bool,
 ) -> Row | None:
     from . import relationship_runs
     from .models import Claim
@@ -409,7 +439,7 @@ def _candidate_on(
         executor_store: Any = executor.store  # pyright: ignore[reportUnknownMemberType] - Execution receives the server's store
         job: Row = dict(row)
         assignment: Row = dict(bots[row["bot_id"]])
-        if company_paid and (check_mismatch or not prepare) and mismatch(c, runner, row["bot_id"]):
+        if company_paid and (open_slot or not prepare) and mismatch(c, runner, row["bot_id"]):
             return None
         if not prepare and not demand and not base_busy(c, executor, base, job):
             return None

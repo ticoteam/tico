@@ -14,6 +14,8 @@ const enc = encodeURIComponent;
 export interface SupportMessage {
   id: number | string;
   from: 'person' | 'staff';
+  /** A staff reply's writer as Tico support marks it; none when it didn't (an older reply). */
+  by?: 'ai' | 'human';
   body: string;
   created_at: string;
   has_diagnostics?: boolean;

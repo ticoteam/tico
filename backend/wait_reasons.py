@@ -40,6 +40,7 @@ def _r(words: str, fix: Fix, turns: str) -> Reason:
 
 
 REASONS: dict[str, Reason] = {
+    "updating": _r("Waiting for {computer} to finish updating", COMPUTERS, "the computer to update"),
     # A Tico Cloud company's access (backend/cloud_access.py): out of credit, or locked behind Pay to continue.
     "out_of_credit": _r("Out of credit: its Tico model turns start once credit is added", BILLING, "credit"),
     "cloud_locked": _r("Pay to continue: bots run again once the plan is paid", BILLING, "the plan to be paid"),

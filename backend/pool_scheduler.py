@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 from . import bot_settings, cloud_machines as CM, cloud_machines_autoscale as scale
 from . import cloud_machines_bases as bases, compute_pool, gateway_connection, hybrid_cloud, models_preset, performance
-from . import runner_online, start_places
+from . import runner_online, runner_versions, start_places
 from .store import H, Problem, readiness_document, bot_readiness
 
 OFFLINE_EVICT_DELAY = 10 * 60
@@ -87,7 +87,7 @@ def available(c, m):
             return False
         if not m["online"] and machine["state"] in ("none", "stopped", "stopping"):
             return not hybrid_cloud.paused(c)  # HQ would refuse the start: the Pool's own computers take the bot
-    return m["online"]
+    return m["online"] and not runner_versions.new_work_hold(c, m["id"])
 
 
 def active(c, m):
@@ -103,19 +103,20 @@ def active(c, m):
 
 def ranked(c, bot, members, at):
     config = H._json((bot_settings.one(c, bot) or {"config": "{}"})["config"], {}) or {}
-    eligible = [m for m in members if available(c, m) and (not m["online"] or compatible(m, bot, config))]
+    eligible = [
+        m
+        for m in members
+        if available(c, m) and not CM.low_disk(m["disk"]) and (not m["online"] or compatible(m, bot, config))
+    ]
 
-    eligible = [m for m in eligible if not scale.critical_disk(m["disk"])] or eligible
+    online = [m["id"] for m in eligible if m["online"]]
+    loads = performance.load_statuses(c, online) if len(online) > 1 else {}
 
     def rank(m):
-        # Use a healthy running sibling before filling a low disk. Keep the cost
-        # preference over starting a new paid machine for a noncritical warning.
-        return (
-            CM.low_disk(m["disk"]) or not m["online"],
-            m["tier"],
-            CM.low_disk(m["disk"]),
-            not m["online"],
-        )
+        # A busy home can still queue work. Prefer an open place on an already
+        # running machine, without waking a paid machine for a transient spike.
+        busy = m["id"] in loads and not has_capacity(c, m, loads[m["id"]])
+        return not m["online"], busy, m["tier"]
 
     # A placement runs inside a write transaction. Only tied candidates need the
     # expensive turn history, and each bot contributes to just one computer.
@@ -253,6 +254,16 @@ def elapsed(c, key, at, gap):
     return last is None or at - last >= gap
 
 
+def has_capacity(c, m, status=None):
+    rid = m["id"]
+    return (
+        not start_places.computer_hold(c, rid, row=m, status=status)
+        and not start_places.ready_waiting(c, rid)
+        and sum(start_places.held(c, rid).values()) < start_places.turn_limit(m)
+        and sum(start_places.live(c, rid).values()) < start_places.live_limit(m)
+    )
+
+
 def reclaimable(c, m, at):
     disk = m["disk"]
     rid = m["id"]
@@ -262,10 +273,7 @@ def reclaimable(c, m, at):
         and disk["free_bytes"] >= 25 * 1024**3
         and bases._pct(disk) > 30
         and elapsed(c, RECLAIM_KEY + rid, at, RECLAIM_GAP)
-        and not start_places.computer_hold(c, rid)
-        and not start_places.ready_waiting(c, rid)
-        and sum(start_places.held(c, rid).values()) < start_places.turn_limit(m)
-        and sum(start_places.live(c, rid).values()) < start_places.live_limit(m)
+        and has_capacity(c, m)
     )
 
 

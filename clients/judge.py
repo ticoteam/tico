@@ -84,8 +84,9 @@ def is_gateway_decision_model(model):
 GATEWAY_PATH = "/v1/gateway/decisions"
 GATEWAY_TIMEOUT = 8
 GATEWAY_SLOW_TIMEOUT = 30
-# The Gateway's language-model levels: the only ones that answer evidence (`evidence` in the request; the Gateway's
-# contract, HQ gateway/contract.py `check_evidence`, has the same limits as the checks below).
+# The Gateway's language-model levels: its only ones that answer evidence (`evidence` in the request; the Gateway's
+# contract, HQ gateway/contract.py `check_evidence`, has the same limits as the checks below). A team's own language
+# model answers it too (`llm_decide`).
 DECIDE_LLM_MODELS = tuple(f"tico-decide-{level}-1.0" for level in ("medium", "high"))
 EVIDENCE_SUMMARY = 600
 EVIDENCE_FINDINGS = 20
@@ -1069,6 +1070,13 @@ and may fall between two levels.
 
 Give honest probabilities, near 0.5 for a noul the state does not settle."""
 
+DECIDE_EVIDENCE = f"""
+
+Beside `answers`, the same JSON object has `evidence`, the reasons for the answers: {{"summary": "<at most \
+{EVIDENCE_SUMMARY} characters>", "findings": [{{"file": "<its path in the state>", "line": <whole number>, "issue": \
+"<at most {EVIDENCE_ISSUE} characters>", "severity": "<{" | ".join(SEVERITIES)}>"}}, ...]}}. At most \
+{EVIDENCE_FINDINGS} findings, the most serious first; an empty list when there are none."""
+
 
 def marked(engine, **marks):
     """`engine` carrying what a caller reads of it before asking (`model`, `provider`, ...)."""
@@ -1081,7 +1089,8 @@ def llm_decide(provider, api_key, model, *, base_url=None, timeout=GATEWAY_SLOW_
     """Decisions on a language model the team pays for or runs itself: one try, the contract's questions in and its
     answers out, checked as every transport's are (`check_answers`). `base_url` is an OpenAI-compatible
     server, which may need no key. An answer that is not the JSON asked for is `unavailable`, never a guess, and carries
-    `paid`, since it was billed. The key and the state never follow a redirect (`gateway_open`). `opener(request,
+    `paid`, since it was billed; so is a missing or malformed `evidence` when the call asks for it (`check_evidence`, as
+    the Gateway's levels answer it). The key and the state never follow a redirect (`gateway_open`). `opener(request,
     timeout)` is the seam the tests use."""
     if not model or (not base_url and (provider not in LLM_URLS or not api_key)):
         raise JudgeError("unconfigured", "no provider key or model to decide with")
@@ -1092,10 +1101,11 @@ def llm_decide(provider, api_key, model, *, base_url=None, timeout=GATEWAY_SLOW_
         name = LLM_PROVIDERS[provider]
     free = bool(base_url) and is_local(base_url)
 
-    def engine(state, questions, label=None):
+    def engine(state, questions, label=None, evidence=False):
         validate(state, questions, label)
         user = json.dumps({"state": state, "questions": clean(questions)}, default=str, ensure_ascii=False)
-        request = llm_request(provider, api_key, model, DECIDE_PROMPT, user, MAX_OUTPUT_TOKENS, base_url)
+        system = DECIDE_PROMPT + (DECIDE_EVIDENCE if evidence else "")
+        request = llm_request(provider, api_key, model, system, user, MAX_OUTPUT_TOKENS, base_url)
         started = time.monotonic()
         try:
             with one_try(timeout) as seconds, (opener or gateway_open)(request, timeout=seconds) as response:
@@ -1117,6 +1127,7 @@ def llm_decide(provider, api_key, model, *, base_url=None, timeout=GATEWAY_SLOW_
         try:
             written = _written(llm_text(provider if not base_url else "openai", payload).strip(), model, usage)
             answers = check_answers(written.get("answers"), questions)
+            checked = check_evidence(written.get("evidence")) if evidence else None
         except JudgeError as exc:
             raise _paid(JudgeError("unavailable", f"{name}: {exc.detail}", retryable=True), model, usage) from exc
         except (ValueError, KeyError, IndexError, TypeError, AttributeError) as exc:
@@ -1129,6 +1140,7 @@ def llm_decide(provider, api_key, model, *, base_url=None, timeout=GATEWAY_SLOW_
             "ms": ms,
             "provider": name,
             "calibrated": False,
+            **({"evidence": checked} if evidence else {}),
         }
 
     return marked(engine, model=model, provider=name, free=free)

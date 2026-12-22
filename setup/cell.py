@@ -1493,6 +1493,10 @@ def company_override(c: dict, data_dir: Path) -> str:
                 "# cell marker and a label for `list`; the same for its Slack gateway when it is on.",
                 "services:",
                 "  server:",
+                # Compose waits for a healthy server before starting Slack. During a migration
+                # an early unhealthy verdict would abort up before wait_healthy even starts.
+                # The image counts four failures 15s apart after grace. Success counts immediately.
+                f"    healthcheck: {{start_period: {HEALTH_TIMEOUT - 3 * 15}s}}",
                 f"    mem_limit: {c['memory']}",
                 f"    memswap_limit: {c['memory']}",
                 "    environment:",

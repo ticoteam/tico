@@ -213,7 +213,7 @@ class Manager:
             return
         self.pressure_minute = minute
         waiting = self.burst_waiting
-        with self.store.read() as c:
+        with self.store.read_transaction() as c:
             ids = [r[0] for r in c.execute("SELECT id FROM compute_pools")]
             waits = CM.compute_pool.saturated_jobs(at)
             if waiting and at - waiting[1] >= CM.BURST_WAIT:
@@ -222,11 +222,13 @@ class Manager:
                 r[0]
                 for job in waits
                 for r in c.execute(
-                    "SELECT b.pool_id FROM jobs j JOIN bot_pools b ON b.bot=j.bot_id WHERE j.id=?", (job,)
+                    "SELECT b.pool_id FROM jobs j JOIN bot_pools b ON b.bot=j.bot_id "
+                    "WHERE j.id=? AND j.state='queued' AND j.held=0",
+                    (job,),
                 )
             }
             if ids:
-                saturated.update(pressure.queued_at_capacity(c, at))
+                saturated.update(pressure.queued_at_capacity(c, at, self.execution))
             pending = {}
             for pid in ids or ["default"]:
                 now = pressure.reading(c, pid in saturated or (not ids and bool(waits)), pid)
@@ -237,12 +239,6 @@ class Manager:
                 for pid, now in pending.items():
                     pressure.begin(c, at, pid)
                     pressure.record(c, now, at, pid)
-
-    def burst_base(self, c: Any):
-        """The first shared Base's computer (Base 1 when it has one): the company's, for its owner and the readiness a
-        pool computer boots like. Each queued turn waits on its own bot's Base (`burst_base_slot`)."""
-        found = _CM().compute_pool.bases(c)
-        return found[0] if found else None
 
     @staticmethod
     def base_slot(c: Any, execution: Any, base: Any, job: Any, at: Any) -> bool:
@@ -285,10 +281,6 @@ class Manager:
             and execution._candidate(c, Claim(), base, job["id"], people_only, None, (), base["id"]) is not None
         )
 
-    def burst_base_slot(self, c: Any, base: Any, job: Any, at: Any):
-        """`base_slot` of the Base `job`'s bot is on (`base` when it is on none)."""
-        return self.base_slot(c, self.execution, _CM().compute_pool.job_base(c, job) or base, job, at)
-
     def burst_demand(self, c: Any, workers: Any):
         CM = _CM()
         from . import org_turns
@@ -300,10 +292,12 @@ class Manager:
             or cast(Any, org_turns).admission(c)["at_stop"]
         ):
             return None, None
-        base = self.burst_base(c)
-        if not base:
+        demand = CM.compute_pool.Demand(c)
+        if not demand.homes:
             return None, None
-        slot, offer = CM.compute_pool.preparation_slot(c, self.execution, self.execution.auth.owner_id(c))
+        slot, offer = CM.compute_pool.preparation_slot(
+            c, self.execution, self.execution.auth.owner_id(c), demand=demand
+        )
         if slot:
             return offer, slot
         # Base and Burst boot from the same image. Use Burst readiness once a worker has confirmed its lease.
@@ -317,9 +311,11 @@ class Manager:
                     CM.json.loads(runner["capabilities"])
                 ):
                     images.append(runner)
-        for runner in images or CM.compute_pool.bases(c):
-            if job := CM.compute_pool.candidate(c, self.execution, runner, demand=True, company_paid=True):
-                return job, None if self.burst_base_slot(c, base, job, CM.now()) else ""
+        for runner in images or demand.homes:
+            if job := CM.compute_pool.candidate(c, self.execution, runner, demand=demand, company_paid=True):
+                return job, ""
+        if demand.prewarm:
+            return demand.prewarm, demand.prewarm["burst"]["runner_id"]
         return None, None
 
     def burst_workers(self, c: Any):
@@ -364,10 +360,9 @@ class Manager:
         if updates or hint and hint != self.burst_hint:
             with self.store.transaction(notify=True) as c:
                 if hint:
-                    base = self.burst_base(c)
                     current_slot, _ = (
                         CM.compute_pool.preparation_slot(c, self.execution, self.execution.auth.owner_id(c), job)
-                        if base and CM.compute_pool.autoscale(c)
+                        if CM.compute_pool.autoscale(c)
                         else (None, None)
                     )
                     if current_slot != slot:
@@ -410,7 +405,7 @@ class Manager:
             workers = self.burst_workers(c)
             if not self.burst_launchable(c, workers, job, at):
                 return
-            base = self.burst_base(c)
+            demand = CM.compute_pool.Demand(c)
             burst_entry: Any = job["burst"] if job else None
             if not burst_entry:
                 return
@@ -418,16 +413,22 @@ class Manager:
                 "SELECT * FROM runners_with_state WHERE id=? AND revoked_at IS NULL", (burst_entry["runner_id"],)
             ).fetchone()
             live = (
-                CM.compute_pool.candidate(c, self.execution, image, job=job, demand=True, company_paid=True)
-                if image and base
+                CM.compute_pool.candidate(c, self.execution, image, job=job, demand=demand, company_paid=True)
+                if image and demand.homes
                 else None
             )
+            base = CM.compute_pool.job_base(c, live, demand.homes) if live else None
             if (
                 not live
+                or not base
                 or (live["id"], live["attempt_id"], live["burst"]["generation"]) != waiting
-                or self.burst_base_slot(c, base, live, at)
-                or CM.compute_pool.preparation_slot(c, self.execution, self.execution.auth.owner_id(c), live)[0]
+                or self.base_slot(c, self.execution, base, live, at)
+                or CM.compute_pool.preparation_slot(
+                    c, self.execution, self.execution.auth.owner_id(c), live, demand=demand
+                )[0]
             ):
+                # Capacity that returned between the read and this transaction breaks the continuous wait.
+                self.burst_waiting = None
                 return
             reserved = self.reserve_burst(c, workers, live, at, self.inventory)
         if reserved:

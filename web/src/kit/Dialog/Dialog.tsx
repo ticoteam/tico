@@ -1,6 +1,7 @@
 import type { ReactElement, ReactNode } from 'react';
 import { Dialog as BaseDialog } from '@base-ui/react/dialog';
 import { FillContext } from '@/kit/Button';
+import { rideKeys } from '@/kit/Popover';
 import './Dialog.css';
 
 export type DialogProps = {
@@ -33,7 +34,7 @@ export function Dialog({ open, onOpenChange, lead, title, description, children,
       <BaseDialog.Portal className="dialog-stack">
         <BaseDialog.Backdrop className="scrim kit-scrim" forceRender />
         <BaseDialog.Viewport className="scrim kit-viewport">
-          <BaseDialog.Popup className={className ? `modal kit-modal ${className}` : 'modal kit-modal'} role={alert ? 'alertdialog' : 'dialog'}>
+          <BaseDialog.Popup ref={rideKeys} className={className ? `modal kit-modal ${className}` : 'modal kit-modal'} role={alert ? 'alertdialog' : 'dialog'}>
             <FillContext value>
               {lead}
               <BaseDialog.Title>{title}</BaseDialog.Title>

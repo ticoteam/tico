@@ -2599,53 +2599,61 @@ def replace_link_mentions(
     """Replaces the linker's mention rows for one text with `rows` (entity_id, role, quote, occurrence, confidence, method,
     status). Mentions another method wrote (an inline link, a person's) stay. The mention counts of every entity the old
     or new rows name are recounted, and a linked mention moves the entity's last activity forward."""
-    before = [
-        row["entity_id"]
-        for row in _rows(
-            c,
-            "SELECT DISTINCT entity_id FROM entity_mentions WHERE mentionable_type = ? AND mentionable_id = ? "
-            "AND method IN ('run_trace', 'exact')",
-            (mentionable_type, mentionable_id),
-        )
-    ]
-    c.execute(
-        "DELETE FROM entity_mentions WHERE mentionable_type = ? AND mentionable_id = ? AND method IN ('run_trace', 'exact')",
-        (mentionable_type, mentionable_id),
-    )
+    replace_link_batch(c, [(mentionable_type, mentionable_id, revision, rows)])
+
+
+def replace_link_batch(
+    c: sqlite3.Connection,
+    outputs: Iterable[tuple[str, str, str, Sequence[Mapping[str, Any]]]],
+) -> None:
+    """Recount each affected entity once per pass in the transaction that advances the cursors."""
+    touched: set[str] = set()
+    linked: set[str] = set()
     now = H.now()
-    for row in rows:
-        c.execute(
+    for kind, ident, revision, rows in outputs:
+        removed = c.execute(
+            "DELETE FROM entity_mentions INDEXED BY entity_mentions_mentionable "
+            "WHERE mentionable_type=? AND mentionable_id=? AND method IN ('run_trace','exact') RETURNING entity_id",
+            (kind, ident),
+        )
+        touched.update(r[0] for r in removed)
+        if not rows:
+            continue
+        c.executemany(
             "INSERT INTO entity_mentions (id, mentionable_type, mentionable_id, mentionable_revision, entity_id, role, "
             "quote, occurrence, confidence, method, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
-                _id("men"),
-                mentionable_type,
-                mentionable_id,
-                revision,
-                row["entity_id"],
-                row["role"],
-                row["quote"],
-                row["occurrence"],
-                row["confidence"],
-                row["method"],
-                row["status"],
-                now,
+                (
+                    _id("men"),
+                    kind,
+                    ident,
+                    revision,
+                    r["entity_id"],
+                    r["role"],
+                    r["quote"],
+                    r["occurrence"],
+                    r["confidence"],
+                    r["method"],
+                    r["status"],
+                    now,
+                )
+                for r in rows
             ),
         )
-    touched = list(dict.fromkeys([*before, *(row["entity_id"] for row in rows)]))
+        touched.update(r["entity_id"] for r in rows)
+        linked.update(r["entity_id"] for r in rows if r["status"] == "linked")
     if not touched:
         return
     c.execute(
         "UPDATE entities SET mentions_count = (SELECT COUNT(*) FROM entity_mentions m "
         "WHERE m.entity_id = entities.id AND m.status = 'linked') WHERE id IN (SELECT value FROM json_each(?))",
-        (json.dumps(touched),),
+        (json.dumps(sorted(touched)),),
     )
-    linked = list(dict.fromkeys(row["entity_id"] for row in rows if row["status"] == "linked"))
     if linked:
         c.execute(
             "UPDATE entities SET last_activity_at = ? WHERE id IN (SELECT value FROM json_each(?)) "
             "AND (last_activity_at IS NULL OR last_activity_at < ?)",
-            (now, json.dumps(linked), now),
+            (now, json.dumps(sorted(linked)), now),
         )
 
 
