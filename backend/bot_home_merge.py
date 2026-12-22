@@ -199,15 +199,19 @@ def _excluded_bots(assistant=None):
 
 def _synced(c, bot):
     """A bot synced from an outside app (Grok Bot, Dots, Muse): its sync reads and writes the person's own room."""
-    from . import bot_settings as BS, read_cache
+    from . import bot_settings as BS, read_cache, roster_clock
 
-    found = read_cache.rows(
-        c,
-        f"SELECT {BS.CONFIG} AS config FROM bot_config bc {BS.JOIN} WHERE bc.bot IN (?,?) LIMIT 1",
-        (bot["id"], bot["slug"]),
-    )
-    row = found[0] if found else None
-    config = H._json(row["config"], {}) if row else {}
+    shared = roster_clock.configs(c)
+    if shared is not None:
+        raw = shared.get(bot["id"]) or shared.get(bot["slug"])
+    else:  # a connection that shares nothing, or a writer no reader shared the map with, reads its one row
+        found = read_cache.rows(
+            c,
+            f"SELECT {BS.CONFIG} AS config FROM bot_config bc {BS.JOIN} WHERE bc.bot IN (?,?) LIMIT 1",
+            (bot["id"], bot["slug"]),
+        )
+        raw = found[0]["config"] if found else None
+    config = H._json(raw, {}) if raw else {}
     if not isinstance(config, dict):
         return False
     from .harnesses import EXTERNAL_HARNESSES, resolve_harness
