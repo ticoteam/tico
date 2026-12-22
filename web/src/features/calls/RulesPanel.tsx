@@ -21,6 +21,7 @@ type Question = Policy['questions'][number];
 type Hours = NonNullable<Policy['hours']>;
 
 const minutesWith = (all: readonly number[], now: number) => [...new Set([...all, now])].sort((a, b) => a - b);
+const PER_PERSON = Array.from({ length: 10 }, (_, i) => ({ value: String(i + 1), label: String(i + 1) }));
 const OFFICE: Hours = { days: ['mon', 'tue', 'wed', 'thu', 'fri'], starts: '09:00', ends: '17:00', time_zone: 'UTC' };
 
 /** A booking link's rules beside the calendar: when people can book, who takes it, what is asked, and what the decision
@@ -136,6 +137,13 @@ function Rules({ ep, roster, look }: { ep: Endpoint; roster: Roster; look: Look 
             onValueChange={(v) => Number(v) !== p.step && save({ step: Number(v) })}
           />
         </div>
+        <Select
+          label="Upcoming bookings per person"
+          options={PER_PERSON}
+          value={String(p.per_person)}
+          disabled={locked}
+          onValueChange={(v) => Number(v) !== p.per_person && save({ per_person: Number(v) })}
+        />
         <Switch
           label="Only at set hours"
           checked={!!hours}

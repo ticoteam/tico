@@ -25,11 +25,11 @@ One time is never given twice: the claim is one write transaction, which checks 
 index `availability_live` backs it. The Google event's id comes from the booking's id, so a retried write finds the
 event it already made. Google is never called inside a write transaction.
 
-`policy` holds only what cutting slots needs. Everything else a team wants is said in the endpoint's `rules`, plain
-English a decision model reads with the request and the hosts free for it: who may book, what waits for a person, what
-is declined, and which host takes it. It is asked only when there are rules, or a pattern of outside text matched. The
-check fails open: with no model, no room, a timeout or an error the booking goes ahead, marked unchecked. A calendar
-that cannot be read never counts as free.
+`policy` holds only what cutting and claiming slots needs. Everything else a team wants is said in the endpoint's
+`rules`, plain English a decision model reads with the request and the hosts free for it: who may book, what waits for a
+person, what is declined, and which host takes it. It is asked only when there are rules, or a pattern of outside text
+matched. The check fails open: with no model, no room, a timeout or an error the booking goes ahead, marked unchecked. A
+calendar that cannot be read never counts as free.
 """
 
 import hashlib
@@ -162,6 +162,8 @@ class Policy(Contract):
     """free minutes kept on both sides of a booking"""
     min_notice_minutes: int = Field(default=60, ge=0, le=20_160)
     days_ahead: int = Field(default=14, ge=1, le=60)
+    per_person: int = Field(default=1, ge=1, le=10)
+    """upcoming bookings one email address may hold here at a time"""
     add_meet: bool = True
     questions: list[Question] = Field(default_factory=lambda: list[Question](), max_length=20)
 
@@ -1107,6 +1109,33 @@ def _insert(c: Any, actor: str, row: Row) -> Row:
     return _booking(c, row["id"])
 
 
+def _holds(c: Any, ep: Row, email: str, *, but: str = "") -> list[Row]:
+    """The upcoming bookings this address holds on the endpoint, soonest first. `but`: a booking being moved."""
+    rows = c.execute(
+        "SELECT id,start_at,end_at,replaces FROM availability_bookings WHERE endpoint_id=? AND booker_email=? "
+        # One that moved to another host is over for its booker, though its old event is still to be taken down.
+        f"AND status IN {_LIVE_SQL} AND end_at>? AND id<>? AND NOT EXISTS (SELECT 1 FROM availability_bookings r "
+        f"WHERE r.replaces=availability_bookings.id AND r.{_REACHED_SQL}) ORDER BY start_at, id",
+        (ep["id"], email, cal._z(_now()), but),
+    )
+    return [dict(row) for row in rows]
+
+
+def _already(held: Row) -> _Refusal:
+    return _Refusal(
+        "already_booked",
+        "This person already has a booking here; move or cancel that one",
+        booking={"id": held["id"], "start": held["start_at"]},
+    )
+
+
+def _apart(held: list[Row], start: datetime, end: datetime) -> None:
+    """Refuse a time that overlaps one the booker holds: another host may be free then, the booker is not."""
+    for row in held:
+        if row["start_at"] < cal._z(end) and cal._z(start) < row["end_at"]:
+            raise _already(row)
+
+
 def _claim(c: Any, who: Any, ep: Row, views: list[View], ask: Ask, token: str) -> tuple[Row, list[Free]]:
     """Take the slot in one write, for the host who leads: (the booking, every host free for it). A second send of
     `request_id` is the first one's booking, with nobody left to choose."""
@@ -1118,19 +1147,12 @@ def _claim(c: Any, who: Any, ep: Row, views: list[View], ask: Ask, token: str) -
         if not ask.same_as(dict(prior)):
             raise Problem("idempotency_conflict", "This request_id was used for a different booking", 409)
         return dict(prior), []
-    live = c.execute(
-        f"SELECT id,start_at FROM availability_bookings WHERE endpoint_id=? AND booker_email=? AND status IN {_LIVE_SQL} "
-        # One that moved to another host is over for its booker, though its old event is still to be taken down.
-        "AND end_at>? AND NOT EXISTS (SELECT 1 FROM availability_bookings r "
-        f"WHERE r.replaces=availability_bookings.id AND r.{_REACHED_SQL}) LIMIT 1",
-        (ep["id"], ask.email, cal._z(_now())),
-    ).fetchone()
-    if live is not None:
-        raise _Refusal(
-            "already_booked",
-            "This person already has a booking here; move or cancel that one",
-            booking={"id": live["id"], "start": live["start_at"]},
-        )
+    held = _holds(c, ep, ask.email)
+    ids = {row["id"] for row in held}
+    # A booking on its way to a new time is one booking, though both its times are held.
+    if sum(row["replaces"] not in ids for row in held) >= ep["policy"]["per_person"]:
+        raise _already(held[0])
+    _apart(held, ask.start, ask.start + timedelta(minutes=ep["policy"]["minutes"]))
     booking_id = "bk_" + secrets.token_urlsafe(12)
     wants = {
         "endpoint:" + ep["id"]: "availability.book",
@@ -1846,6 +1868,7 @@ def _claim_move(c: Any, who: Any, ep: Row, views: list[View], old_id: str, start
         return old, []
     if _span(old)[0] <= _now():
         raise Problem("booking_changed", "This booking has already started", 409, extra={"status": old["status"]})
+    _apart(_holds(c, ep, old["booker_email"], but=old_id), start, start + timedelta(minutes=ep["policy"]["minutes"]))
     booking_id = "bk_" + secrets.token_urlsafe(12)
     _limit(c, booking_id, {"endpoint:" + ep["id"]: "availability.book"})
     open_views = [
@@ -2143,6 +2166,7 @@ def retry_booking(request: Request, response: Response, deps: Injected, slug: st
         others = _booked(c, [host], start - timedelta(days=2), but=row["replaces"] or "")[host["ref"]]
         if state == "busy" or start <= _now() or not _clear(free, policy, others, start):
             raise Problem("slot_taken", "That time is no longer open", 409)
+        _apart(_holds(c, ep, row["booker_email"], but=row["replaces"] or ""), start, end)
         if row["replaces"]:
             _still_movable(c, row["replaces"])
         if not _move(c, who.actor, booking_id, "calendar_failed", "writing"):

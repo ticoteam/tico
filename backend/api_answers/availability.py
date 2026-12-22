@@ -53,6 +53,8 @@ class AvailabilityPolicy(TypedDict):
     buffer: int
     min_notice_minutes: int
     days_ahead: int
+    per_person: int
+    """upcoming bookings one email address may hold at a time"""
     add_meet: bool
     questions: list[AvailabilityQuestion]
 
