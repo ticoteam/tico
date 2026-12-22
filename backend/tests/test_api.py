@@ -321,3 +321,28 @@ def test_healthz_answers_while_slow_handlers_hold_every_shared_worker(api):
         assert api.get("/healthz").json()["ok"] is True
     finally:
         api.portal.call(release_all)
+
+
+def test_a_review_turn_can_claim_start_report_and_renew_when_the_shared_pool_is_full(api, monkeypatch):
+    machine = runner(api)
+    assign(api, machine, "ops")
+    ready(api, machine, ["ops"])
+    post(api, "chat/ops", {"text": "Review this task"})
+    shared = api.portal.call(anyio.to_thread.current_default_thread_limiter)
+
+    acquire = type(shared).acquire
+
+    async def occupied(limiter):
+        assert limiter is not shared, "runner progress waited behind ordinary page requests"
+        return await acquire(limiter)
+
+    # Fail immediately instead of leaving a regression hanging on a worker token.
+    monkeypatch.setattr(type(shared), "acquire", occupied)
+    token = machine["token"]
+    turn = claim(api, machine)
+    path = f"attempts/{turn['id']}/"
+    assert post(api, path + "start-place", {}, token)["reserved"]
+    post(api, path + "started", {"thread_id": "review"}, token)
+    post(api, path + "events", {"events": [{"seq": 1, "kind": "status", "payload": {"note": "working"}}]}, token)
+    assert post(api, path + "renew", {}, token)["lease_until"] > H.now()
+    assert turn["id"] not in api.app.state.execution.calls

@@ -1,5 +1,7 @@
 """Computer, placement, runner, agent sync and attempt routes."""
 
+import anyio
+
 from . import area_hooks
 from . import built_on, hubdb_pools, pool_scheduler
 from . import cloud_machines
@@ -1086,7 +1088,11 @@ runner_router = api_routing.router()
 
 
 @runner_router.post("/api/v2/jobs/claim")
-def claim(request: Request, body: M.Claim, deps: Injected):
+async def claim(request: Request, body: M.Claim, deps: Injected):
+    return await anyio.to_thread.run_sync(_claim, request, body, deps, limiter=request.app.state.claim_threads)
+
+
+def _claim(request: Request, body: M.Claim, deps: Injected):
     # A read first: an idle runner asks every fraction of a second and must not take the write lock.
     with deps.store.read() as c:
         if body.bot:
@@ -1290,37 +1296,51 @@ def _with_finance(request: Request, deps: Injected, answer: dict, reader: str) -
 
 
 @runner_router.post("/api/v2/attempts/{aid}/renew")
-def renew(request: Request, aid: str, body: M.Empty, deps: Injected):
+async def renew(request: Request, aid: str, body: M.Empty, deps: Injected):
     with request.app.state.execution.calling(request.state.identity, aid) as arrived:
-        if 0 < len(request.headers.get("idempotency-key", "")) <= 200:
-            with deps.store.read_transaction() as c:
-                validate_identity(c, request.state.identity)
-                fresh = (
-                    None
-                    if deps.store.saved(
-                        c, request.state.identity, request.url.path, request.headers.get("idempotency-key")
-                    )
-                    else request.app.state.execution.renew(c, request.state.identity, aid, if_fresh=True)
-                )
-                if fresh is not None:
-                    return fresh
-        return deps.mutate(
-            request,
-            body,
-            lambda c: request.app.state.execution.renew(c, request.state.identity, aid, arrived=arrived),
-            checked=True,
+        return await anyio.to_thread.run_sync(
+            _renew, request, aid, body, deps, arrived, limiter=request.app.state.renew_threads
         )
 
 
+def _renew(request: Request, aid: str, body: M.Empty, deps: Injected, arrived):
+    if 0 < len(request.headers.get("idempotency-key", "")) <= 200:
+        with deps.store.read_transaction() as c:
+            validate_identity(c, request.state.identity)
+            fresh = (
+                None
+                if deps.store.saved(c, request.state.identity, request.url.path, request.headers.get("idempotency-key"))
+                else request.app.state.execution.renew(c, request.state.identity, aid, if_fresh=True)
+            )
+            if fresh is not None:
+                return fresh
+    return deps.mutate(
+        request,
+        body,
+        lambda c: request.app.state.execution.renew(c, request.state.identity, aid, arrived=arrived),
+        checked=True,
+    )
+
+
 @runner_router.post("/api/v2/attempts/{aid}/start-place")
-def start_place(request: Request, aid: str, body: M.StartPlace, deps: Injected):
+async def start_place(request: Request, aid: str, body: M.StartPlace, deps: Injected):
+    return await anyio.to_thread.run_sync(
+        _start_place, request, aid, body, deps, limiter=request.app.state.claim_threads
+    )
+
+
+def _start_place(request: Request, aid: str, body: M.StartPlace, deps: Injected):
     return deps.mutate(
         request, body, lambda c: request.app.state.execution.start_place(c, request.state.identity, aid, body)
     )
 
 
 @runner_router.post("/api/v2/attempts/{aid}/started")
-def started(request: Request, aid: str, body: M.Started, deps: Injected):
+async def started(request: Request, aid: str, body: M.Started, deps: Injected):
+    return await anyio.to_thread.run_sync(_started, request, aid, body, deps, limiter=request.app.state.claim_threads)
+
+
+def _started(request: Request, aid: str, body: M.Started, deps: Injected):
     from . import automations  # the turn's start acts for the turn (automations.for_attempt)
 
     def begin(c):
@@ -1342,28 +1362,32 @@ def attempt_thread(request: Request, aid: str, body: M.AttemptThread, deps: Inje
 
 
 @runner_router.post("/api/v2/attempts/{aid}/events")
-def events(request: Request, aid: str, body: M.EventBatch, deps: Injected):
+async def events(request: Request, aid: str, body: M.EventBatch, deps: Injected):
     with request.app.state.execution.calling(request.state.identity, aid):
-        body = scrub_attempt(aid, body)  # a secret set in this run never reaches the record
-        # Warm neutral provenance in a read snapshot. The transaction checks current
-        # permissions again, and only reuses this graph while its source clock matches.
-        with deps.store.read_transaction() as c:
-            if not deps.store.saved(
-                c, request.state.identity, request.url.path, request.headers.get("idempotency-key")
-            ):
-                request.app.state.execution.attempt(c, request.state.identity, aid, active=False, voice_control=True)
-        from . import skill_runtime
+        return await anyio.to_thread.run_sync(
+            _events, request, aid, body, deps, limiter=request.app.state.output_threads
+        )
 
-        def ingest(c):
-            before = skill_runtime.last_seq(c, aid)  # events after it are new: a resent batch counts nothing
-            acked = request.app.state.execution.events(c, request.state.identity, aid, body)
-            if not (acked["historical"] and calls().closed_attempt(c, aid)):
-                skill_runtime.record_runner_usage(
-                    c, aid, body.events, after_seq=before
-                )  # a Skill call's name, scrubbed above
-            return acked
 
-        return deps.mutate(request, body, ingest)
+def _events(request: Request, aid: str, body: M.EventBatch, deps: Injected):
+    body = scrub_attempt(aid, body)  # a secret set in this run never reaches the record
+    # Warm neutral provenance in a read snapshot. The transaction checks current
+    # permissions again, and only reuses this graph while its source clock matches.
+    with deps.store.read_transaction() as c:
+        if not deps.store.saved(c, request.state.identity, request.url.path, request.headers.get("idempotency-key")):
+            request.app.state.execution.attempt(c, request.state.identity, aid, active=False, voice_control=True)
+    from . import skill_runtime
+
+    def ingest(c):
+        before = skill_runtime.last_seq(c, aid)  # events after it are new: a resent batch counts nothing
+        acked = request.app.state.execution.events(c, request.state.identity, aid, body)
+        if not (acked["historical"] and calls().closed_attempt(c, aid)):
+            skill_runtime.record_runner_usage(
+                c, aid, body.events, after_seq=before
+            )  # a Skill call's name, scrubbed above
+        return acked
+
+    return deps.mutate(request, body, ingest)
 
 
 @runner_router.post("/api/v2/attempts/{aid}/capture")

@@ -199,6 +199,11 @@ def _configure_app(
     # Liveness reads the database on its own two threads: when slow handlers hold every worker in the shared
     # pool, a probe queued behind them would time out and mark a working server unhealthy.
     app.state.health_threads = anyio.CapacityLimiter(2)
+    # Task page reads can occupy every default worker. Keep lease renewals independent
+    # of those reads, expensive job selection and batches of runner output.
+    app.state.renew_threads = anyio.CapacityLimiter(2)
+    app.state.output_threads = anyio.CapacityLimiter(2)
+    app.state.claim_threads = anyio.CapacityLimiter(4)
     api_routing.include(app, environment_router)
 
     updater_only = _wire_updates(
