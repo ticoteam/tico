@@ -374,41 +374,43 @@ def video_jobs(c: sqlite3.Connection, job_ids: Sequence[str], video_models: Sequ
     """The jobs whose Gateway-billed runs were all on image models. The runs are looked up by their ids: joined to the
     jobs' attempts instead, every run on record is read (_runs is a union, so the join does not reach its indexes)."""
     video, params = _video(video_models, "r.")
-    job_of: dict[str, str] = {}
+    out: set[str] = set()
     for i in range(0, len(job_ids), 500):
-        chunk = list(job_ids[i : i + 500])
-        marks = ",".join("?" * len(chunk))
-        job_of.update(
-            (str(r[0]), str(r[1]))
-            for r in c.execute(f"SELECT id, job_id FROM attempts WHERE job_id IN ({marks})", chunk)
-        )
-    on_video: set[str] = set()
-    other: set[str] = set()
-    runs = list(job_of)
-    for i in range(0, len(runs), 500):
-        chunk = runs[i : i + 500]
-        rows = c.execute(
-            f"SELECT r.id, CASE WHEN {video} THEN 1 ELSE 0 END FROM {_runs()} r "
-            f"WHERE r.id IN ({','.join('?' * len(chunk))}) AND {_gateway('r.')}",
-            (*params, *chunk),
-        ).fetchall()
-        for run, image in rows:
-            (on_video if image else other).add(job_of[str(run)])
-    return on_video - other
+        jobs = list(job_ids[i : i + 500])
+        # All of a job's runs are in its own batch, so each batch decides its jobs and keeps no runs for the next.
+        job_of = {
+            str(r[0]): str(r[1])
+            for r in c.execute(f"SELECT id, job_id FROM attempts WHERE job_id IN ({','.join('?' * len(jobs))})", jobs)
+        }
+        on_video: set[str] = set()
+        other: set[str] = set()
+        runs = list(job_of)
+        for n in range(0, len(runs), 500):
+            chunk = runs[n : n + 500]
+            rows = c.execute(
+                f"SELECT r.id, CASE WHEN {video} THEN 1 ELSE 0 END FROM {_runs()} r "
+                f"WHERE r.id IN ({','.join('?' * len(chunk))}) AND {_gateway('r.')}",
+                (*params, *chunk),
+            ).fetchall()
+            for run, image in rows:
+                (on_video if image else other).add(job_of[str(run)])
+        out |= on_video - other
+    return out
 
 
 def run_holds_settled(c: sqlite3.Connection, month: str, through: str, page: int = 1000) -> list[tuple[str, str]]:
     """(hold id, source id) of every settled run hold no entry has taken in yet whose run finished in `month`
     (YYYY-MM, the month the Gateway bills it in) at or before `through`, read a page at a time. A run's finish is its
-    job's last turn's `finished_at`; a hold with no turn on record goes by when it settled. The `+`s keep
-    the read on the settled holds (fin_holds_expiry): seeking by id or source walks every hold ever made."""
+    job's last turn's `finished_at`; a hold with no turn on record goes by when it settled. Read from the
+    index of those holds alone: one an entry has taken in stays settled, so any other index walks more every month."""
     out: list[tuple[str, str]] = []
     last = ""
     while True:
         rows = c.execute(
             "SELECT id, source_id FROM (SELECT h.id, h.source_id, coalesce((SELECT max(a.settled_at) FROM attempts a "
             "WHERE a.job_id = substr(h.source_id, 5)), h.settled_at) AS finished_at "
-            "FROM fin_holds h WHERE +h.source='run' AND h.status='settled' AND h.entry_id IS NULL AND +h.id>?) "
+            "FROM fin_holds h INDEXED BY fin_holds_untaken "
+            "WHERE h.source='run' AND h.status='settled' AND h.entry_id IS NULL AND h.id>?) "
             "WHERE substr(finished_at, 1, 7)=? AND finished_at<=? ORDER BY id LIMIT ?",
             (last, month, through, page),
         ).fetchall()

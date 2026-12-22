@@ -1444,7 +1444,7 @@ class TestFinanceReadsUnderTheWriteLock:
         for plan in ran.values():
             assert not re.search(r"SCAN [aft]\b", plan) and "SCAN attempts" not in plan, plan
 
-    def test_settled_holds_are_read_without_the_released_ones(self, c):
+    def test_settled_holds_are_read_without_the_ones_already_taken_in(self, c):
         from backend.modules.finance.finance.store import tico
 
         for hid, status, at in [
@@ -1452,12 +1452,14 @@ class TestFinanceReadsUnderTheWriteLock:
             ("h1", "settled", "2026-01-04T00:00:00.000000Z"),
             ("h2", "released", "2026-01-04T00:00:00.000000Z"),
             ("h4", "settled", "2026-02-01T00:00:00.000000Z"),
+            ("h5", "settled", "2026-01-04T00:00:00.000000Z"),
         ]:
             c.execute(
                 "INSERT INTO fin_holds(id,budget_id,amount,currency,source,source_id,held_on,status,settled_at,"
                 "created_at,created_by) VALUES(?,'b',1,'USD','run',?,?,?,?,?,'tico')",
                 (hid, "job:" + hid, at[:10], status, at, at),
             )
+        c.execute("UPDATE fin_holds SET entry_id='e' WHERE id='h5'")  # taken in by an entry, and still settled
         found = {}
         ran = retention_plans(
             c, lambda: found.update(rows=tico.run_holds_settled(c, "2026-01", "2026-01-31T00:00:00.000000Z", page=1))
@@ -1465,4 +1467,4 @@ class TestFinanceReadsUnderTheWriteLock:
         assert found["rows"] == [("h1", "job:h1"), ("h3", "job:h3")]  # in order, a page at a time
         assert ran
         for plan in ran.values():
-            assert "INDEX fin_holds_expiry (status=?" in plan, plan
+            assert "INDEX fin_holds_untaken (id>?)" in plan and "TEMP B-TREE" not in plan, plan
