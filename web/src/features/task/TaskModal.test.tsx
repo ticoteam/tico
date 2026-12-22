@@ -198,6 +198,8 @@ describe('on a phone', () => {
     await waitFor(() => expect(modal()).toBeTruthy());
     expect(await within(modal()!).findByRole('heading', { name: 'This task is gone' })).toBeTruthy();
     expect(modal()!.hasAttribute('data-pane')).toBe(false);
+    // and no comments load beside it for good
+    expect(within(modal()!).getByRole('complementary', { name: 'Comments' }).childElementCount).toBe(0);
   });
 });
 
