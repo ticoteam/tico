@@ -101,17 +101,11 @@ def _workspace(api, seed, size=30):
 
 
 # ------------------------------------------------------------------ the reads as they were
-def old_maybe_unread_roots(c, v, *, finished=False):
-    finish = "CASE WHEN t.status='closed' THEN COALESCE(t.closed_at,'') ELSE COALESCE(t.done_at,'') END"
-    pruned = (
-        f"AND (s.task_id IS NULL OR NOT EXISTS (SELECT 1 FROM tasks t WHERE t.id=s.task_id AND t.status IN "
-        f"({threads.FINISHED_TASKS}) AND {finish}<>'' AND NOT EXISTS (SELECT 1 FROM messages m WHERE "
-        f"m.conversation_id=s.id AND m.created_at>{finish} AND m.kind<>'notice' AND m.deleted_at IS NULL)))"
-    )
+def old_maybe_unread_roots(c, v):
     unread = c.execute(
         "SELECT s.root_id FROM conversations s LEFT JOIN thread_followers f ON f.thread_id=s.id AND f.actor=:me "
         f"WHERE {threads._SUBTREE_OPEN} AND s.last_unread_seq>{threads._subtree_mark(c, v)} AND s.root_id IS NOT NULL "
-        f"AND s.last_unread_seq>0 {'' if finished else pruned}",
+        "AND s.last_unread_seq>0",
         {"me": v.actor},
     )
     roots = {row[0] for row in unread}
@@ -291,7 +285,6 @@ def _lists(api, actor):
     who = Identity(actor, READERS[actor])
     reads = {
         "maybe": lambda c, v: threads.maybe_unread_roots(c, v),
-        "maybe, finished too": lambda c, v: threads.maybe_unread_roots(c, v, finished=True),
         "flags": lambda c, v: thread_rail._flags(c, v),
         "mentioned": lambda c, v: thread_rail._mentioned(c, v, {}),
         "walk": lambda c, v: list(thread_rail._walk(c, v, thread_rail._flags(c, v))),
