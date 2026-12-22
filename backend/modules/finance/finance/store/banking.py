@@ -210,16 +210,22 @@ def card_counts(c: sqlite3.Connection) -> dict[str, dict[str, int]]:
 
 def feed_counts(c: sqlite3.Connection) -> dict[str, dict[str, int]]:
     """Feed rows per money account by status. Nearly every row is posted, so the others are counted by status and the
-    posted ones are what is left of each account's total: both read an index, never the rows with their provider body."""
+    posted ones are what is left of each account's total: both read an index, never the rows with their provider body.
+    One statement, so a sync that lands meanwhile is in both counts or in neither."""
     out: dict[str, dict[str, int]] = {}
+    totals: dict[str, int] = {}
     for r in c.execute(
         "SELECT money_account_id, status, count(*) FROM fin_feed_txns INDEXED BY fin_feed_txns_status "
-        "WHERE status IN ('new','matched','ignored','covered') GROUP BY money_account_id, status"
+        "WHERE status IN ('new','matched','ignored','covered') GROUP BY money_account_id, status "
+        "UNION ALL SELECT money_account_id, NULL, count(*) FROM fin_feed_txns GROUP BY money_account_id"
     ):
-        out.setdefault(str(r[0]), {})[str(r[1])] = int(r[2])
-    for r in c.execute("SELECT money_account_id, count(*) FROM fin_feed_txns GROUP BY money_account_id"):
-        by = out.setdefault(str(r[0]), {})
-        if posted := int(r[1]) - sum(by.values()):
+        if r[1] is None:
+            totals[str(r[0])] = int(r[2])
+        else:
+            out.setdefault(str(r[0]), {})[str(r[1])] = int(r[2])
+    for account, total in totals.items():
+        by = out.setdefault(account, {})
+        if posted := total - sum(by.values()):
             by["posted"] = posted
     return out
 

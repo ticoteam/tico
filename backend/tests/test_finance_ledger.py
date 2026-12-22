@@ -637,6 +637,12 @@ def test_only_a_reconciled_month_has_its_rows_read_to_see_if_it_is_ready(books, 
         done = act(c, OWNER, "categorize", {"feed_id": fid, "account_id": account(c, "4000")})
         assert done.status == "committed", done
         assert "2026-09" in ready(c)
+        asked: list[object] = []
+        reconciling = FR._reconciling
+        with monkeypatch.context() as m:
+            m.setattr(FR, "_reconciling", lambda s, last: asked.append(last) or reconciling(s, last))
+            FR.ready_months(c, LATER)
+        assert asked and len(asked) == len(set(asked))  # each month's accounts are worked out once
         c.execute("UPDATE fin_reconciliations SET undone_at=?", (LATER,))
         assert ready(c) == [] and read == []
 
@@ -664,6 +670,7 @@ def test_feed_rows_are_counted_from_indexes_with_every_status_in_place(books):
             found = SK.feed_counts(c)
             c.set_trace_callback(None)
             assert found == whole, status
+            assert len(asked) == 1  # one statement, one snapshot: its counts and totals cannot disagree
         plans = [r[3] for sql in asked for r in c.execute("EXPLAIN QUERY PLAN " + sql)]
         assert not [p for p in plans if p.startswith("SCAN fin_feed_txns") and "COVERING" not in p], plans
 

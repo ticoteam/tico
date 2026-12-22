@@ -2856,19 +2856,21 @@ def _reconciling(s: _Seen, last: date) -> tuple[list[Any], list[Row]]:
 def _ready(s: _Seen, month: str) -> bool:
     """Whether a month's checklist is ready. A month with an account still behind, or with no feed, is not, so only a
     reconciled month has its rows read for suspense."""
-    live, behind = _reconciling(s, dates.month_end(dates.month(month)))
-    return bool(live) and not behind and bool(_checklist(s, month)["ready"])
+    found = _reconciling(s, dates.month_end(dates.month(month)))
+    live, behind = found
+    return bool(live) and not behind and bool(_checklist(s, month, reconciling=found)["ready"])
 
 
-def _checklist(s: _Seen, month: str, top_n: int = 20) -> Row:
+def _checklist(s: _Seen, month: str, top_n: int = 20, *, reconciling: tuple[list[Any], list[Row]] | None = None) -> Row:
     """What stands between a month and its close, for whoever does the books. The money accounts still behind are
-    listed up to `top_n`, and the rest fold into one "Other · n" row; `count` is always the whole number."""
+    listed up to `top_n`, and the rest fold into one "Other · n" row; `count` is always the whole number.
+    `reconciling` is `_reconciling`'s answer for the month, from a caller that has it."""
     ctx = s.ctx
     first = dates.month(month)
     last = dates.month_end(first)
     period = SL.period(ctx.c, ctx.book.id, first.isoformat())
     status = str(period["status"]) if period is not None else "open"
-    live, behind = _reconciling(s, last)
+    live, behind = reconciling or _reconciling(s, last)
     top = max(1, min(int(top_n), MAX_TOP))
     folded = behind[top:]
     listed = behind[:top] + (
