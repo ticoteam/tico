@@ -746,6 +746,10 @@ describe('the root', () => {
     expect(strip.getByRole('link', { name: 'Finance' }).getAttribute('aria-current')).toBe('page');
     expect(strip.getAllByRole('link').map((l) => l.textContent)).toEqual(['Overview', 'Finance', 'Products', 'Risk', 'Contacts', 'Usage']);
     expect(strip.getByRole('link', { name: 'Overview' }).getAttribute('href')).toBe('/company');
+    // the trail's parts above the open page are ways up, not the page you are on
+    const trail = within(screen.getByRole('navigation', { name: 'Breadcrumb' }));
+    expect(trail.getByRole('link', { name: 'Company' }).hasAttribute('aria-current')).toBe(false);
+    expect(trail.getByText('Finance').getAttribute('aria-current')).toBe('page');
     // Routines are Automations': Company is not lit on them, Automations is, with its own strip
     expect(rail.getByRole('link', { name: 'Automations' }).hasAttribute('aria-current')).toBe(false);
     expect(screen.getByRole('navigation', { name: 'Company pages' }).closest('.desk-wspage')).toBe(page.closest('.desk-wspage'));

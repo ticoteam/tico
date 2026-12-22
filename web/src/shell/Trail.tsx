@@ -162,6 +162,9 @@ export function upOf(parts: readonly TrailPart[]): Required<TrailPart> | undefin
 export const TrailContext = createContext<readonly TrailPart[]>([]);
 export const useTrail = () => use(TrailContext);
 
+/** The company and the chevron after it, which a narrow window leaves out (TitleBar.css). */
+const CO = 'shell-trail-co';
+
 /* The trail on the frame's ground, over the sheets: "TIDY › Tasks › Legal › <task>". A part goes where the menu
    would; when the step before in history is that very page, it goes back to it instead, so a board comes back with its
    filters and place. */
@@ -179,9 +182,9 @@ export function Trail({ parts }: { parts: readonly TrailPart[] }) {
       <RecentViews />
       {parts.map((p, i) => (
         <Fragment key={i}>
-          {i > 0 && <Icon name="chevron" />}
+          {i > 0 && <Icon name="chevron" className={i === 1 ? CO : undefined} />}
           {p.to ? (
-            <Link to={p.to as LinkProps['to']} title={p.label} onClick={(e) => back(e, p.to!)}>
+            <Link to={p.to as LinkProps['to']} activeOptions={{ exact: true }} className={i ? undefined : CO} title={p.label} onClick={(e) => back(e, p.to!)}>
               {p.label}
             </Link>
           ) : (
