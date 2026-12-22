@@ -112,7 +112,7 @@ export function PageTabs({ tabs, label, after }: PageTabsProps) {
     const to = scrollFor(el, span, true);
     if (to !== null) el.scrollLeft = to;
     mark(el, true);
-  }, [cards, onKey]);
+  }, [cards, onKey, sig]);
 
   useEffect(() => {
     const el = row.current;

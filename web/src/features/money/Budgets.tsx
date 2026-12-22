@@ -150,7 +150,7 @@ export function BudgetsPage({ search, mine = false }: { search: FinanceSearch; m
                     bar: meter(r),
                   })),
                 })),
-                { rows: all.length ? [{ key: 'total', title: 'Total', sub: [`of ${cash(amount)}`], fig: cash(spent), cls: 'is-total' }] : [] },
+                { rows: all.length ? [{ key: 'total', title: 'Total', sub: [amount != null && `of ${cash(amount)}`], fig: cash(spent), cls: 'is-total' }] : [] },
               ]}
             />
           ) : (
@@ -242,7 +242,7 @@ interface Brow {
     `spare` one gives way while a budget is open beside, as the operating table's Left does. */
 interface Bcol {
   label: string;
-  words?: 't-col' | 't-src';
+  words?: 't-src' | 't-who';
   spare?: boolean;
 }
 
@@ -325,7 +325,7 @@ function SpendLimits({ phone, narrow }: { phone: boolean; narrow: boolean }) {
       <Brows
         label="Spend limits"
         name="Cap"
-        cols={[{ label: 'Limit', words: 't-src' }, { label: 'Spent' }, { label: 'Window', words: 't-col', spare: true }]}
+        cols={[{ label: 'Limit', words: 't-who' }, { label: 'Spent' }, { label: 'Window', words: 't-src', spare: true }]}
         bar="Used"
         rows={rows}
         phone={phone}

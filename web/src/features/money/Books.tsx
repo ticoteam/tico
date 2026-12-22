@@ -785,6 +785,7 @@ function Balance() {
   const may = useMay();
   const as = useViewAs();
   const press = usePress();
+  const phone = usePhone();
   const asof: AsOf = useBookSearch().asof ?? 'today';
   const q = useQuery(balanceQuery(asOfDay(asof), as));
   // The compare column: the month end (or year end) before the day shown, as the mock draws "Oct 31" beside today.
@@ -796,15 +797,13 @@ function Balance() {
   return (
     <Page
       q={q}
-      tools={
-        <span data-phone>
-          <Segmented label="As of" options={AS_OF} value={asof} onValueChange={(v) => void press('finance.setAsOf', { asof: v })} />
-        </span>
-      }
+      tools={!phone && <Segmented label="As of" options={AS_OF} value={asof} onValueChange={(v) => void press('finance.setAsOf', { asof: v })} />}
       more={
         <>
           <PageMore>
             {[
+              ...(phone ? AS_OF.map((o) => <MenuItem key={o.value} label={o.label} on={o.value === asof} onSelect={() => void press('finance.setAsOf', { asof: o.value })} />) : []),
+              phone && <MenuRule key="rule" />,
               <MenuItem key="export" label="Export" onSelect={() => void press('finance.exportBalance', {})} />,
               may('finance.book') && <MenuItem key="import" label="Import history" onSelect={() => setImporting(true)} />,
             ]}
@@ -1050,11 +1049,11 @@ function Attribution() {
   return (
     <Page
       q={q}
-      // The dialogs sit with Add rule: with no rules the page shows only its empty state.
+      // The dialogs sit with Add rule: with no rules the page shows only its empty state, which holds the button.
       actions={
         (can || open) && (
           <>
-            {can && add}
+            {can && rules.length > 0 && add}
             {open?.kind === 'edit' && <RuleDialog rule={open.rule} onOpenChange={close} />}
             {open?.kind === 'delete' && <ConfirmDialog title={`Delete ${open.rule.name}`} submit="Delete" action="finance.deleteRule" input={{ rule: open.rule.id }} onOpenChange={close} />}
           </>

@@ -134,10 +134,12 @@ export const invoicesQuery = (as?: string, limit = 200) =>
     queryFn: ({ signal }) => operation('GET /api/v2/finance/invoices', { query: { status: 'unpaid', limit, view_as: as } }, { signal }),
   });
 
+/** The tabs' wait counts. No signal: the loading head and the page's own head each read it, and the first one leaving
+    must not cancel the slow read the second is about to share. */
 export const inboxQuery = (as?: string) =>
   queryOptions({
     queryKey: ['finance', 'inbox', ...asKey(as)],
-    queryFn: ({ signal }) => operation('GET /api/v2/finance/inbox', { query: { limit: 20, view_as: as } }, { signal }),
+    queryFn: () => operation('GET /api/v2/finance/inbox', { query: { limit: 1, view_as: as } }),
   });
 
 export const briefQuery = (as?: string) =>
