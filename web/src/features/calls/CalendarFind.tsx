@@ -118,7 +118,7 @@ export function CalendarFind({
     ? [
         ...cals.map((c) => ({
           key: c.id,
-          group: 'People and bots',
+          group: 'People and agents',
           go: () => onToggle(c.id),
           row: (
             <>
@@ -196,7 +196,7 @@ export function CalendarFind({
     >
       <Search
         ref={ref}
-        label="Search events, people, bots or booking links"
+        label="Search events, people, agents or booking links"
         placeholder="Search"
         value={words}
         onValueChange={(w) => {

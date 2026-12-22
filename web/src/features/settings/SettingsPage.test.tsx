@@ -975,7 +975,7 @@ describe('Settings › People: joining, left and adds @s1073', () => {
     show(<People open="p2" />, '/settings/people');
     fireEvent.click(await screen.findByRole('button', { name: 'Remove' }));
     const dlg = await screen.findByRole('alertdialog', { name: 'Remove Ben Sample?' });
-    const press = await within(dlg).findByRole('button', { name: "Remove, and stop 2 bots' model" });
+    const press = await within(dlg).findByRole('button', { name: "Remove, and stop 2 agents' model" });
     expect(within(dlg).getByRole('link', { name: 'Builder' })).toBeTruthy();
     expect(within(dlg).getByTestId('leaving').textContent).toContain('Ana Test');
     fireEvent.click(within(dlg).getByRole('button', { name: 'Cancel' }));
@@ -1029,7 +1029,7 @@ describe('Settings › People: joining, left and adds @s1073', () => {
     show(<People open="p2" />, '/settings/people');
     fireEvent.click(await screen.findByRole('button', { name: 'Remove' }));
     let dlg = await screen.findByRole('alertdialog', { name: 'Remove Ben Sample?' });
-    await within(dlg).findByRole('button', { name: "Remove, and stop 1 bot's model" });
+    await within(dlg).findByRole('button', { name: "Remove, and stop 1 agent's model" });
     fireEvent.click(within(dlg).getByRole('button', { name: 'Cancel' }));
     await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
     fireEvent.click(await screen.findByRole('button', { name: 'Remove' }));

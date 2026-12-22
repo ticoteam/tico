@@ -62,10 +62,11 @@ export function BarChart({ points, width: W, height: H = 136, max, ticks, fmt, x
   const y = (v: number) => T + (1 - v / safeMax) * (H - T - B);
   const cx = (i: number) => L + i * step + step / 2;
   const endLabel = (i: number) => !each && i === n - 1;
-  // An unnamed run ends in one label: lift it clear of the bars it overhangs.
+  // An unnamed run ends in one label, flush with its bar's right edge: lift it clear of the bars it reaches back over,
+  // and of none when it does not.
   const labelY = (v: number) => {
     if (each) return y(Math.max(0, v));
-    const span = step > 0 ? Math.ceil((fmt(v).length * 7.5) / step) + 1 : n;
+    const span = step > 0 ? Math.ceil((fmt(v).length * 7.5) / step) : n;
     return y(Math.max(0, ...points.slice(-span).map(total)));
   };
   return (

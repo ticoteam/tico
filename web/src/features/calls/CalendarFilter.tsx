@@ -9,12 +9,12 @@ import { HAS, hasOf, REVIEWS, toggled, TYPES, type CalendarSearch, type EventTyp
 import { meetingsQuery } from './queries';
 import type { Cal, Look, Roster } from './who';
 
-const TYPE_WORDS: Record<EventType, string> = { meeting: 'Meetings', booking: 'Bookings', due: 'Due', run: 'Bot runs' };
+const TYPE_WORDS: Record<EventType, string> = { meeting: 'Meetings', booking: 'Bookings', due: 'Due', run: 'Agent runs' };
 const HAS_WORDS: Record<(typeof HAS)[number], string> = { summary: 'Has summary', recording: 'Has recording', tasks: 'Has tasks' };
 const REVIEW_WORDS: Record<(typeof REVIEWS)[number], string> = { pending: 'Pending', dismissed: 'Dismissed', shared: 'Shared with me' };
 const GROUPS: [Cal['kind'], string][] = [
   ['person', 'People'],
-  ['bot', 'Bots'],
+  ['bot', 'Agents'],
   ['link', 'Booking links'],
   ['other', 'Other calendars'],
 ];
@@ -74,7 +74,7 @@ function Picks({ roster, look, onShow }: Pick<CalendarFilterProps, 'roster' | 'l
   const presets = [
     { name: 'My calendar', ids: roster.me ? [roster.me] : [] },
     ...teams.map((t) => ({ ...t, key: `team:${t.name}` })),
-    { name: 'Bots', ids: idsOf('bot') },
+    { name: 'Agents', ids: idsOf('bot') },
     { name: 'Everyone', ids: idsOf('person', 'bot') },
   ].filter((p) => p.ids.length);
   const groups = GROUPS.map(([kind, name]) => ({ name, cals: found.filter((c) => c.kind === kind) })).filter((g) => g.cals.length);
