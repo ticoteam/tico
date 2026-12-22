@@ -24,7 +24,20 @@ from datetime import datetime, timedelta, timezone
 from clients import judge as J
 from .judge import spent_this_month, budget_cap
 
-SPEND_ACTIONS = ("judge.spend", "rules.spend")  # one row per paid call; `rules.spend` only in rows written before
+# One Monitor's calls: the expression is the one events_judge_monitor holds, word for word.
+MONITOR_CALLS = (
+    "SELECT target, detail FROM events INDEXED BY events_judge_monitor WHERE action='judge.call' "
+    "AND CASE WHEN json_valid(detail) THEN json_extract(detail, '$.monitor_id') END=? "
+    "AND created_at>=? AND created_at<?"
+)
+# One row per paid call, added up by label in SQL; `rules.spend` only in rows written before.
+SPEND = (
+    "SELECT json_extract(d, '$.label'), target, "
+    "SUM(CASE WHEN json_type(d, '$.cost_usd') IN ('integer','real') THEN json_extract(d, '$.cost_usd') ELSE 0 END), "
+    "SUM(json_extract(d, '$.price') IS 'ceiling') "
+    "FROM (SELECT target, CASE WHEN json_valid(detail) THEN detail ELSE '{}' END AS d FROM events "
+    "WHERE action IN ('judge.spend','rules.spend') AND created_at>=? AND created_at<?) GROUP BY 1, 2"
+)
 OTHER_LABELS = "(other labels)"
 OTHER_QUESTIONS = "(other questions)"
 OPEN_ITEM = "(an open item)"
@@ -190,12 +203,18 @@ def readout(c, settings, days=7, at=None, monitor_id=None):
     sets, versions = known_sets(getattr(settings, "registry_dir", None))
     by = {}
     monitors = {}
-    rows = c.execute(
-        "SELECT action, target, detail FROM events WHERE created_at>=? AND created_at<? "
-        "AND action IN ('judge.call','judge.spend','rules.spend')",
-        (stamp(start), stamp(end)),
-    ).fetchall()
-    for action, target, raw in rows:
+    window = (stamp(start), stamp(end))
+    if monitor_id is not None:
+        rows = c.execute(MONITOR_CALLS, (monitor_id, *window))
+    else:
+        for label, target, cost, ceiling in c.execute(SPEND, window):
+            row = by.setdefault(set_of(label or target, sets), _empty())
+            row["cost_usd"] += cost
+            row["ceiling_priced"] += ceiling
+        rows = c.execute(
+            "SELECT target, detail FROM events WHERE action='judge.call' AND created_at>=? AND created_at<?", window
+        )
+    for target, raw in rows:
         try:
             detail = json.loads(raw or "{}")
         except ValueError:
@@ -203,9 +222,7 @@ def readout(c, settings, days=7, at=None, monitor_id=None):
         detail = detail if isinstance(detail, dict) else {}
         label = detail.get("label") or target
         name = set_of(label, sets)
-        mid = detail.get("monitor_id") if action == "judge.call" else None
-        if monitor_id is not None and (action in SPEND_ACTIONS or mid != monitor_id):
-            continue
+        mid = detail.get("monitor_id")
         row = by.setdefault(name, _empty())
         if mid:
             _monitor_row(monitors, str(mid), detail)
@@ -213,12 +230,6 @@ def readout(c, settings, days=7, at=None, monitor_id=None):
                 cost = detail.get("cost_usd")
                 if isinstance(cost, (int, float)) and not isinstance(cost, bool):
                     row["cost_usd"] += float(cost)
-        if action in SPEND_ACTIONS:
-            cost = detail.get("cost_usd")
-            if isinstance(cost, (int, float)) and not isinstance(cost, bool):
-                row["cost_usd"] += float(cost)
-            row["ceiling_priced"] += detail.get("price") == "ceiling"
-            continue
         version = version_of(label, name, versions)
         if version:
             row["versions"].add(version)
