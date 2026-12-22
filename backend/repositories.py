@@ -168,8 +168,8 @@ ASKED = 'bot-repositories-asked'  # {owner/name lowercased: epoch seconds}: when
 # Why a bot's repository is not used: the App is on chosen repositories only and not this one; or another company has it.
 CHOSEN_ONLY, NOT_OURS = 'chosen_only', 'not_ours'
 HOME_WORDS = {
-    CHOSEN_ONLY: 'Bot history is not backed up to GitHub: the App is installed on chosen repositories only',
-    NOT_OURS: "Bot history is not backed up to GitHub: a repository with the bot's name was already there, "
+    CHOSEN_ONLY: 'Agent history is not backed up to GitHub: the App is installed on chosen repositories only',
+    NOT_OURS: "Agent history is not backed up to GitHub: a repository with the agent's name was already there, "
     'made by someone else, so Tico leaves it alone',
 }
 # GitHub's clock and ours may differ a little, and a person may make a repository just before the bot.

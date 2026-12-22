@@ -98,7 +98,7 @@ def test_a_name_another_company_took_is_never_adopted_and_a_retry_of_our_own_is(
     assert _repository(api, "newbie") == ""
     checks = _history_checks(api)
     assert [c["id"] for c in checks] == ["bot_history"]
-    assert "a repository with the bot's name was already there" in checks[0]["summary"]
+    assert "a repository with the agent's name was already there" in checks[0]["summary"]
     # One this company's App made is its own: a retry after a lost answer is that repository, not a refusal.
     gh.taken = set()
     assert _create(api, "cmo").status_code == 200
