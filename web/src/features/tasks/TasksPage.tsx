@@ -221,10 +221,13 @@ function OpenPage({ pipeline, p, pipes, search, view, head }: PageProps & { view
           p={p}
           ids={[...picking]}
           onDone={(remaining) => {
-            // A late response must not replace a newer selection or reopen a cancelled one.
+            // Remove only completed picks. Someone may have selected another task during the request.
+            const skipped = new Set(remaining);
             setPicked((current) => {
-              if (current?.ids !== picking) return current;
-              return remaining.length ? { pipeline, ids: new Set(remaining) } : null;
+              if (current?.pipeline !== pipeline) return current;
+              const ids = new Set(current.ids);
+              for (const id of picking) if (!skipped.has(id)) ids.delete(id);
+              return ids.size ? { pipeline, ids } : null;
             });
           }}
         />

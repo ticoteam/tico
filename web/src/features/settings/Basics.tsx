@@ -20,7 +20,7 @@ import type { MotionChoice } from '@/motion';
 import { Section } from '@/pagekinds';
 import { THEME_KEY, usePref, type Theme } from '@/prefs';
 import { Repositories, TeamIcon } from './Company';
-import { CompanyLink, useCompanyLink } from './CompanyLink';
+import { CompanyLink } from './CompanyLink';
 import { CompanyName } from './CompanyName';
 import { AllTokens, EXPIRES } from './CompanyTokens';
 import { TicoSection } from './Desktop';
@@ -38,7 +38,6 @@ import {
   humansQuery,
   myAssistantQuery,
   pageOwnersQuery,
-  repositoriesQuery,
   screeningQuery,
   supportQuery,
   tokensQuery,
@@ -65,25 +64,22 @@ export function General() {
   const c = config.data;
   const pages = Object.entries(owners.data?.pages ?? {});
   const admin = access.data?.you === 'owner' || access.data?.you === 'admin';
-  // Start the permitted reads together. Reveal sections from the top down so a late
-  // answer cannot move an already visible button just as someone goes to click it.
-  const repos = useQuery({ ...repositoriesQuery, retry: false, enabled: !!access.data });
-  const link = useCompanyLink(admin);
-  const ownersReady = !config.isLoading && !access.isLoading && !owners.isLoading;
-  const reposReady = ownersReady && !repos.isLoading;
   return (
     <>
       <Section name="Company" target="setting:company">
         <Facts label="Company">
           {access.data?.you === 'owner' && c ? <CompanyName name={c.company_name} /> : <LabelValue label="Name">{c?.company_name}</LabelValue>}
+          {access.isLoading && <LabelValue label="Icon">…</LabelValue>}
           {access.data && <TeamIcon owner={access.data.you === 'owner'} />}
-          {!access.isLoading && c?.public_url && (
+          {c?.public_url && (
             <Line label="Address">
               <code className="fs-code">{c.public_url.replace(/^https?:\/\//, '')}</code>
             </Line>
           )}
         </Facts>
       </Section>
+      {/* Version and update are known from config. Keep them above the optional sections that arrive later. */}
+      <TicoSection version={c?.version} update={c?.update} owner={me.data?.role === 'owner'} />
       {access.data && supportOn(c) && (
         <Section name="Agents" target="setting:reports">
           <Facts label="Agents">
@@ -95,10 +91,9 @@ export function General() {
           </Facts>
         </Section>
       )}
-      {ownersReady && pages.length > 0 && <PageOwners pages={pages} canChange={owners.data?.canChange === true} />}
-      {reposReady && access.data && <Repositories admin={admin} owner={access.data.you === 'owner'} data={repos.data} />}
-      {reposReady && <CompanyLink link={link} />}
-      {reposReady && !link?.isLoading && <TicoSection version={c?.version} update={c?.update} owner={me.data?.role === 'owner'} />}
+      {pages.length > 0 && <PageOwners pages={pages} canChange={owners.data?.canChange === true} />}
+      {access.data && <Repositories admin={admin} owner={access.data.you === 'owner'} />}
+      {admin && <CompanyLink />}
       {access.data?.you === 'owner' && <Privacy />}
     </>
   );

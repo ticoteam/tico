@@ -11,9 +11,13 @@ import { Select } from '@/kit/Select';
 import { toast } from '@/kit/Toast';
 import { Section } from '@/pagekinds';
 import { Foot, Line, Verb, Word, act } from './parts';
-import type { ProductRepoPreview, Repo, RepoList } from './queries';
+import {
+  repositoriesQuery,
+  type ProductRepoPreview,
+  type Repo,
+} from './queries';
 
-/* General's cards from the old app (ui/app/settings.ts, settings-repositories.ts): the team icon and Repositories. Show only the cards this person can read. */
+/* General's cards from the old app (ui/app/settings.ts, settings-repositories.ts): the team icon and Repositories. Each reads its own call and stays away when the server says it is not yours. */
 
 // ---------------------------------------------------------------- the team icon (owner changes it)
 
@@ -156,10 +160,12 @@ function NewRepo({ onClose }: { onClose: () => void }) {
   );
 }
 
-export function Repositories({ admin, owner, data: v }: { admin: boolean; owner: boolean; data: RepoList | undefined }) {
+export function Repositories({ admin, owner }: { admin: boolean; owner: boolean }) {
+  const q = useQuery({ ...repositoriesQuery, retry: false });
   const [open, setOpen] = useState<string | null>(null);
   const [find, setFind] = useState('');
   const [making, setMaking] = useState(false);
+  const v = q.data;
   if (!Array.isArray(v?.repositories)) return null;
   if (!v.github_connected)
     return (

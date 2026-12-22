@@ -728,10 +728,10 @@ describe('Settings › General @s1072', () => {
     });
     show(<General />, '/settings/general');
     expect(await screen.findByRole('region', { name: 'Repositories' })).toBeTruthy();
-    expect(screen.queryByRole('region', { name: 'Tico' })).toBeNull();
+    const version = screen.getByRole('region', { name: 'Tico' });
     await act(async () => finish(ok({ company: null })));
-    expect(await screen.findByRole('region', { name: 'Tico' })).toBeTruthy();
-    expect(screen.getByRole('region', { name: 'Tico company' })).toBeTruthy();
+    const company = await screen.findByRole('region', { name: 'Tico company' });
+    expect(version.compareDocumentPosition(company) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
   it('gives the page owner picker only to whoever the server lets change it @4857-S10', async () => {

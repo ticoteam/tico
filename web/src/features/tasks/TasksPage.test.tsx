@@ -565,6 +565,27 @@ describe('Tasks: more of the page @s0 @s9 @s10', () => {
     }
   });
 
+  it('keeps only the new pick when a bulk change finishes after another click', async () => {
+    let finish!: (reply: Reply) => void;
+    serve((url, method) => {
+      if (method === 'POST' && url === '/api/v2/tasks/move') return new Promise<Reply>((resolve) => (finish = resolve));
+      return { status: 200, body: { tasks: rows(), cursor: 'c2' } };
+    });
+    seed(rows());
+    show(<TasksPage pipeline="eng" search={{ view: 'list' }} />, '/tasks/eng?view=list');
+    fireEvent.click(await screen.findByRole('button', { name: 'More' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Select' }));
+    fireEvent.click(screen.getByTitle('Fix the export'));
+    fireEvent.click(screen.getByRole('button', { name: 'Change' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Close' }));
+    await waitFor(() => expect(posts).toHaveLength(1));
+    fireEvent.click(screen.getByTitle('Write the notes'));
+    expect(screen.getByText('2 selected')).toBeTruthy();
+    await act(async () => finish({ status: 200, body: { moved: ['a1'], moved_unseen: 0, skipped: [] } }));
+    expect(await screen.findByText('1 selected')).toBeTruthy();
+    expect(screen.getByTitle('Write the notes').closest('a')?.getAttribute('aria-pressed')).toBe('true');
+  });
+
   it('keeps both picks on refusal and only the skipped task after a partial move', async () => {
     serve((url, method) => {
       if (method === 'POST' && url === '/api/v2/tasks/move') {
