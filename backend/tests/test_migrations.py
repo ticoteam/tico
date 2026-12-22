@@ -3,15 +3,19 @@ nothing, a failed migration rolls back its DDL and its row and runs again once f
 and a database this code must not open is refused before anything is written to it. test_schema_baseline.py compares a
 new database with the oldest one this code upgrades."""
 
+import ast
 import json
 import re
 import shutil
 import sqlite3
+from contextlib import closing
 
 import pytest
 
+from backend import bot_settings
 from backend import hubdb as H
 from backend import migrations
+from backend.tests.helpers import engine as X
 from backend.tests.helpers.migrations import boot, fresh, snapshot
 
 GOOD = {"sql": "CREATE TABLE half(x);\n", "py": "def up(conn):\n    conn.execute('CREATE TABLE half(x)')\n"}
@@ -65,6 +69,137 @@ def test_a_migration_written_after_the_baseline_runs_on_a_new_file(tmp_path, mon
     boot(path)
     with sqlite3.connect(path) as c:
         assert "later" in _tables(c) and "20991231000000_later" in _versions(c)
+
+
+STRATEGY_HANDOVER = "20261222091219_hand_over_strategy_owner_tasks"
+STRATEGY_REMOVAL = "20261210064341_remove_strategy_brand_and_strategy_owner"
+STRATEGY = "strategy-owner"
+
+
+def test_bot_state_migrations_use_the_archive_operation():
+    """An archive must run the app's handover, including tasks requested by the bot."""
+    direct = re.compile(
+        r"\bupdate\s+(?:or\s+\w+\s+)?(?:main\s*\.\s*)?bots\s+(?:as\s+\w+\s+)?"
+        r"set\s+(?:(?!\bwhere\b|;).)*?\bstate\s*=",
+        re.IGNORECASE | re.DOTALL,
+    )
+    unsafe = []
+    for migration in migrations.files():
+        if migration.version == STRATEGY_REMOVAL:  # shipped and frozen; repaired by STRATEGY_HANDOVER
+            continue
+        source = migration.path.read_text()
+        sql = (
+            migrations.statements(source)
+            if migration.kind == "sql"
+            else (
+                node.value
+                for node in ast.walk(ast.parse(source))
+                if isinstance(node, ast.Constant) and isinstance(node.value, str)
+            )
+        )
+        if any(direct.search(statement.translate(str.maketrans("", "", '"`[]'))) for statement in sql):
+            unsafe.append(migration.version)
+    assert not unsafe, f"Use backend.migrations.retire_builtin_bot for bot retirement: {unsafe}"
+
+
+def test_strategy_owner_handover_repairs_each_open_role_on_upgrade(company):
+    with company.transaction() as c:
+        strategy = X.bot(c, STRATEGY)
+        builder = X.bot(c, "builder")
+        reviewer = X.bot(c, "reviewer")
+        pipeline = X.pipeline(
+            c,
+            "eng",
+            "Engineering",
+            (
+                {
+                    "name": "Build",
+                    "owner": "pick",
+                    "pick": {"bots": [builder], "owns_task": True, "how": "turns", "prefer": "anyone"},
+                    "requirements": [{"kind": "owner_done"}],
+                },
+                {"name": "Review", "owner": reviewer, "requirements": [{"kind": "owner_done"}]},
+            ),
+        )
+        owned = H.task_create(c, X.ANA, "Prepare a strategy update", "", strategy, lint=False)["id"]
+        assigned = H.task_create(
+            c, X.ANA, "Ship the update", "", strategy, pipeline=pipeline["id"], private=False, lint=False
+        )["id"]
+        review = H.task_move(c, X.ANA, assigned, pipeline["stages"]["Review"], "Ready for review")
+        assert (review["owner_id"], review["assignee_id"]) == (reviewer, strategy)
+        asked = H.task_create(c, strategy, "Tell us what the team is for", "", "human:ben", lint=False)["id"]
+        ended = H.task_create(c, strategy, "Previous update", "", strategy, lint=False)["id"]
+        H.task_close(c, X.ANA, ended, "Finished")
+        c.execute("UPDATE bots SET state='archived' WHERE id=?", (STRATEGY,))
+        c.execute("DELETE FROM schema_migrations WHERE version=?", (STRATEGY_HANDOVER,))
+
+    with closing(H.connect(company.settings.db_path)) as c:
+        for task_id, expected in {
+            owned: (X.ANA, X.ANA, X.ANA, "reassign"),
+            assigned: (reviewer, builder, X.ANA, "assignee_id"),
+            asked: ("human:ben", "human:ben", X.ANA, "requester"),
+        }.items():
+            task = H.task(c, task_id)
+            assert (task["owner_id"], task["assignee_id"], task["requester_id"]) == expected[:3]
+            history = c.execute(
+                "SELECT kind, note FROM history_events WHERE subject_type='task' AND subject_id=? "
+                "AND actor_id=? AND old=? AND note<>''",
+                (task_id, H.TICO_ACTOR, strategy),
+            ).fetchall()
+            assert [row["kind"] for row in history] == [expected[3]]
+            assert STRATEGY in history[0]["note"]
+        assert H.task(c, ended)["requester_id"] == strategy
+        assert H.task(c, ended)["assignee_id"] == strategy
+
+        repair = next(m for m in migrations.files() if m.version == STRATEGY_HANDOVER)
+        before = c.total_changes
+        migrations._module(repair).up(c)
+        assert c.total_changes == before
+
+
+def test_strategy_owner_repair_uses_the_company_person_if_the_operator_left(company):
+    repair = next(m for m in migrations.files() if m.version == STRATEGY_HANDOVER)
+    with company.transaction() as c:
+        strategy = X.bot(c, STRATEGY)
+        task_id = H.task_create(c, strategy, "Prepare a strategy update", "", strategy, lint=False)["id"]
+        c.execute("UPDATE bot_config SET owner_id='departed' WHERE bot=?", (STRATEGY,))
+        c.execute("UPDATE bots SET state='archived' WHERE id=?", (STRATEGY,))
+
+        migrations._module(repair).up(c)
+
+        row = H.task(c, task_id)
+        assert (row["owner_id"], row["assignee_id"], row["requester_id"]) == (X.ANA, X.ANA, X.ANA)
+
+
+def test_release_retirement_archives_the_bot_and_hands_over_its_work(company, tmp_path):
+    directory = tmp_path / "retirement"
+    directory.mkdir()
+    (directory / "20991231000000_retire_design_owner.py").write_text(
+        "from backend.migrations import retire_builtin_bot\n\n"
+        "def up(conn):\n    retire_builtin_bot(conn, 'design-owner')\n"
+    )
+    (retirement,) = migrations.files(directory)
+    with company.transaction() as c:
+        bot = X.bot(c, "design-owner")
+        task_id = H.task_create(c, bot, "Finish the design", "", bot, lint=False)["id"]
+        bot_settings.update(c, "design-owner", {"reports_to": "human:ana"})
+        c.execute("UPDATE bot_config SET reports_to='human:ana' WHERE bot='design-owner'")
+        report = H.actor_id(X.bot(c, "direct-report"))
+        c.execute("UPDATE bot_config SET reports_to=? WHERE bot=?", (bot, report))
+        assert X.wakes(c, task_id, bot)
+
+    with closing(H.connect(company.settings.db_path)) as c:
+        migrations._run(c, retirement)
+        assert H.bot(c, bot)["state"] == "archived"
+        assert bot_settings.read(c, "design-owner")["status"] == "archived"
+        assert not c.execute("SELECT 1 FROM assignments WHERE bot='design-owner'").fetchone()
+        assert c.execute("SELECT reports_to FROM bot_config WHERE bot=?", (report,)).fetchone()[0] == X.ANA
+        assert not c.execute("SELECT 1 FROM jobs WHERE bot_id='design-owner' AND state='queued'").fetchone()
+        row = H.task(c, task_id)
+        assert (row["owner_id"], row["assignee_id"], row["requester_id"]) == (X.ANA, X.ANA, X.ANA)
+        before = c.total_changes
+        migrations._module(retirement).up(c)
+        assert c.total_changes == before
 
 
 def test_native_hub_participant_access_observes_meeting_deletion_without_cloud_boot(tmp_path):
