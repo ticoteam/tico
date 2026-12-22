@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Letter } from '@/features/threads/routing';
 import type { InboxItem } from './queries';
-import { groupQueueItems, InboxList } from './InboxList';
+import { InboxList } from './InboxList';
 import { appendRuleLine, findThreadDraft, receivedLetters, ruleCueForItem, splitQuotedMail } from './mailFormat';
 
 const mailItem = (overrides: Partial<InboxItem> = {}): InboxItem => ({
@@ -79,7 +79,7 @@ describe('mailFormat', () => {
 });
 
 describe('InboxList queue & bounded mail bulk archive', () => {
-  it('groups Main into Needs you and Worth seeing, jumps on click, and locks bulk select to one mailbox', async () => {
+  it('jumps on click and locks bulk select to one mailbox', async () => {
     const taskCard: InboxItem = {
       item_ref: 'ask:v1:r1',
       lane: 'tasks',
@@ -95,11 +95,6 @@ describe('InboxList queue & bounded mail bulk archive', () => {
     const m1 = mailItem({ item_ref: 'mail:b1:t1', subject: 'Invoice 1', mailbox: 'chris@acme.example', msg_ids: ['m1'] });
     const m2 = mailItem({ item_ref: 'mail:b1:t2', subject: 'Invoice 2', mailbox: 'chris@acme.example', msg_ids: ['m2'] });
     const mOther = mailItem({ item_ref: 'mail:b2:t3', subject: 'Support ticket', mailbox: 'help@acme.example', msg_ids: ['m3'] });
-
-    const groups = groupQueueItems([taskCard, m1, m2], 'main');
-    expect(groups.map((g) => g.id)).toEqual(['needs_you', 'worth_seeing']);
-    expect(groups[0]!.items.map((i) => i.item_ref)).toEqual(['ask:v1:r1']);
-    expect(groups[1]!.items.map((i) => i.item_ref)).toEqual(['mail:b1:t1', 'mail:b1:t2']);
 
     const onSelect = vi.fn();
     const onBulkArchive = vi.fn();

@@ -18,39 +18,13 @@ const LANE_TABS: readonly { value: Lane; label: string }[] = [
   { value: 'mail', label: 'Mail' },
 ];
 
-export interface QueueGroup {
-  id: 'needs_you' | 'worth_seeing' | 'all';
-  label: string;
-  items: InboxItem[];
-}
-
-/** True when a Main item belongs in the high-priority "Needs you" group (tasks, open @mentions, DMs, due items,
+/** True when a Main item is marked "Needs you" (tasks, open @mentions, DMs, due items,
     automation-flagged `needs_owner` mail, or high Decide score). */
-export function isNeedsYou(item: InboxItem): boolean {
+function isNeedsYou(item: InboxItem): boolean {
   if (item.lane === 'tasks') return true;
   if (item.mention || item.direct || item.needs_owner || item.due_at || item.pinned) return true;
   if (item.side?.handed_back_by) return true;
   return item.score >= 0.65;
-}
-
-/** Group queue items for quick visual scanning: Main splits into Needs you / Worth seeing; other sections stay flat. */
-export function groupQueueItems(
-  items: readonly InboxItem[],
-  section: 'main' | 'snoozed' | 'passed',
-): QueueGroup[] {
-  if (section !== 'main') {
-    return items.length ? [{ id: 'all', label: section === 'passed' ? 'With others' : 'Snoozed', items: [...items] }] : [];
-  }
-  const needs: InboxItem[] = [];
-  const worth: InboxItem[] = [];
-  for (const item of items) {
-    if (isNeedsYou(item)) needs.push(item);
-    else worth.push(item);
-  }
-  const groups: QueueGroup[] = [];
-  if (needs.length) groups.push({ id: 'needs_you', label: 'Needs you', items: needs });
-  if (worth.length) groups.push({ id: 'worth_seeing', label: 'Worth seeing', items: worth });
-  return groups;
 }
 
 function RowSender({ item }: { item: InboxItem }) {

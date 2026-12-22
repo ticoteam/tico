@@ -4,19 +4,24 @@
   gap: var(--s-2);
   min-height: 0;
 }
-/* single reserved status rail above the deck so transient notices ("Sorting by your rules") never shift the card */
+/* a notice that stays (mail refused, filters paused); on a phone the short notes too */
 .ibx-rail {
   display: flex;
   flex-direction: column;
-  justify-content: center;
   gap: var(--s-1);
-  min-height: 28px;
   padding: 0 var(--s-3) 0 var(--page-x);
 }
-.ibx-rail .ibx-view {
-  margin: 0;
-  padding-left: 0;
-  padding-right: 0;
+/* the short notes, in the head so one coming or going never moves the card */
+.ibx-notes {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  min-width: 0;
+  white-space: nowrap;
+}
+.ibx-notes > .ibx-status {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 /* the view the feed is narrowed to (Snoozed, All threads, a lane an address named), and the way back */
 .ibx-view {
@@ -435,6 +440,7 @@
   display: flex;
   align-items: center;
   gap: var(--s-2);
+  min-height: 26px;
   color: var(--muted);
   font-size: var(--t-sm);
 }
@@ -1328,9 +1334,6 @@
     min-height: var(--tap);
     padding: 0 var(--s-1h);
     white-space: nowrap;
-  }
-  .ibx.is-mob-simple .ibx-rail.is-empty {
-    display: none;
   }
   .ibx.is-mob-simple .ibx-main {
     padding: var(--s-2) var(--s-4) var(--s-4);
