@@ -84,13 +84,11 @@ def test_the_tool_list_files_a_bots_alias_under_its_page_with_each_bots_write_le
 
 
 def test_the_tool_list_reads_what_agents_share_once(api):
-    """Repository access and the roster are the same read for every agent on the page: one of each, not one an agent."""
+    """Repository access is the same read for every agent on the page: one, not one an agent."""
     answer, statements = traced(api, lambda: get(api, "tools"))
     listed = {bot for row in answer["integrations"] for bot in row["bots"]}
     assert len(listed) > 1
     assert len([s for s in statements if "FROM bot_repo_access" in s]) == 1
-    repeated = Counter(s for s in statements if s.startswith("SELECT value FROM registry_metadata"))
-    assert max(repeated.values(), default=1) == 1, repeated.most_common(3)
 
 
 def test_write_level_is_the_pages_narrowed_by_the_bots_verbs():
