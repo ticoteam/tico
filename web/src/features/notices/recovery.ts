@@ -29,8 +29,8 @@ const SHEET_AGAIN_MS = [500, 1_500, 4_000];
 
 /** Asks again for a stylesheet that did not load, in its own place in the head, while the import waiting on it (Vite's
     __vitePreload, which listens to the link it added) hears nothing. It then hears how that ended, on its own link. A
-    link that failed for good is taken out: left in, the next import would take the file as loaded and draw unstyled (so
-    would Vite's own note of it: web/scripts/ask-again.ts). */
+    link that failed for good is taken out: Vite asks again for a file whose link it saw fail, but takes any other
+    stylesheet link left in the head as loaded. */
 function sheetRetries(): { hold: (e: Event) => boolean; stop: () => void } {
   const standIns = new Map<EventTarget, { first: HTMLLinkElement; tries: number }>();
   const timers = new Set<ReturnType<typeof setTimeout>>();

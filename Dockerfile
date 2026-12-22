@@ -132,8 +132,8 @@ FROM ghcr.io/astral-sh/uv:0.13.9@sha256:d3b601f0c7b118bc1753febf7c41cc80981df678
 # The Python dependencies, kept apart from the source so a source change reuses this layer. uv installs the same
 # pinned requirements as pip, about ten times faster; it is only mounted here, so no image ships it.
 FROM python AS venv
-# A compiler and libyaml headers for any package without a wheel for this Python (PyYAML 6.0.3 on 3.15); this
-# stage is not shipped, only its venv.
+# A compiler and libyaml headers for any package without a wheel for this Python; this stage is not shipped, only its
+# venv.
 RUN apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev libyaml-dev \
     && rm -rf /var/lib/apt/lists/*
 RUN python -m venv /opt/tico/.venv

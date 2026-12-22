@@ -54,7 +54,7 @@ jobs:
       - id: node
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: '24.22.3'
+          node-version: '24.24.0'
           cache: npm
           cache-dependency-path: package-lock.json
       - id: venv
@@ -130,7 +130,7 @@ jobs:
       - if: steps.everystate.outputs.cache-hit != 'true'
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: '24.22.3'
+          node-version: '24.24.0'
       - if: steps.everystate.outputs.cache-hit != 'true'
         run: |
           ver=$(python3 -c "import importlib.util; s=importlib.util.spec_from_file_location('cf','scripts/check_formal.py'); m=importlib.util.module_from_spec(s); s.loader.exec_module(m); print(m.VERSION)")

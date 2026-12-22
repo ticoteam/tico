@@ -488,7 +488,7 @@ def test_sweep_events_lets_waiting_saves_in_once_a_write_has_held_the_lock_long_
     old = H.shift(H.now(), days=-400)
     with s.transaction() as c:
         c.execute("CREATE TABLE events(id TEXT PRIMARY KEY, created_at TEXT, action TEXT)")
-        c.execute("CREATE INDEX events_action_ts ON events(action, created_at)")
+        c.execute("CREATE INDEX events_action_created_id ON events(action, created_at, id)")
         c.execute("CREATE TABLE registry_metadata(key TEXT PRIMARY KEY, value TEXT NOT NULL)")
         c.executemany("INSERT INTO events VALUES(?,?,?)", [(str(n), old, EVENT_NOISE_ACTIONS[0]) for n in range(450)])
     left, transaction = [450], s.transaction
@@ -546,7 +546,7 @@ def test_sweep_events_drops_each_tier_past_its_days_in_bounded_passes(tmp_path):
             "detail TEXT)"
         )
         c.execute("CREATE INDEX events_ts ON events(created_at)")
-        c.execute("CREATE INDEX events_action_ts ON events(action, created_at)")
+        c.execute("CREATE INDEX events_action_created_id ON events(action, created_at, id)")
         c.execute("CREATE TABLE registry_metadata(key TEXT PRIMARY KEY, value TEXT NOT NULL)")
         seen = {}
         for action, age in rows:
@@ -593,7 +593,7 @@ def test_sweep_events_merges_its_actions_in_time_order_and_resumes_inside_one_ti
     ]
     with s.transaction() as c:
         c.execute("CREATE TABLE events(id TEXT PRIMARY KEY, created_at TEXT, actor TEXT, action TEXT, detail TEXT)")
-        c.execute("CREATE INDEX events_action_ts ON events(action, created_at)")
+        c.execute("CREATE INDEX events_action_created_id ON events(action, created_at, id)")
         c.execute("CREATE TABLE registry_metadata(key TEXT PRIMARY KEY, value TEXT NOT NULL)")
         for n, (action, at) in enumerate(rows):
             c.execute("INSERT INTO events VALUES(?,?,?,?,?)", (f"e{n}", at, "keeper", action, None))

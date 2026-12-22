@@ -57,7 +57,6 @@ import {
   openTasksQuery,
   othersPage,
   othersQuery,
-  pauseQuery,
   removeAgentWakeRule,
   rulesQuery,
   runsQuery,
@@ -91,14 +90,13 @@ export function AgentPage({ actor, tab }: AgentPageProps) {
   const roster = useQuery(agentsQuery);
   const row = roster.data?.find((r) => r.slug === slug);
   const { data: models } = useQuery(modelsQuery);
-  const { data: paused } = useQuery(pauseQuery(slug));
 
   if (tab === 'computer' || tab === 'screen') return <ComputerPage agent={row} actor={actor} base={path} tab={tab} />;
 
   const settings = tab === 'settings' || tab === 'instructions' || tab === 'model';
   const sub = row ? modelLine(row, models?.models) : '';
   return (
-    <AgentHead actor={actor} slug={slug} path={path} row={row} sub={sub} settings={settings} paused={paused?.state === 'paused'}>
+    <AgentHead actor={actor} slug={slug} path={path} row={row} sub={sub} settings={settings} paused={row?.state === 'paused'}>
       {(head) =>
         tab === 'instructions' ? (
           <Instructions slug={slug} path={path} head={head} manage={row?.can_manage !== false} />

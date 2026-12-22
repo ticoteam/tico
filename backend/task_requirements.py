@@ -296,7 +296,9 @@ def _prime_pages(conn: "sqlite3.Connection", tasks: list[Row], *, reviews: bool 
         return
     P.prime_live_documents(conn, approvals)  # a document approval's live pages in its role (`_page`)
     found = P.prime_current(conn, pairs)
-    V.prime(conn, [(str(p["file_id"]), int(p["version"]), V.key_now(conn, p)) for p in found])
+    judged = [(p, V.key_now(conn, p, loaded[str(p["requirement_id"])])) for p in found]
+    V.prime(conn, [(str(p["file_id"]), int(p["version"]), key) for p, key in judged])
+    _prime_previous(conn, judged, loaded)
     prime_sent_back(conn, pairs)
     cast("Any", F).prime_prs(conn, paged)
     if reviews:
@@ -765,13 +767,44 @@ DOCUMENT_OK_HINT = "Write the new version of the {document}; it is submitted for
 STALE_REVIEW = "New commits since the review"
 
 
-def _previous_page(conn: "sqlite3.Connection", sql: str, visit_id: str, requirement: Row, file_id: str) -> bool:
+def _previous_lookup(sql: str, visit_id: str, requirement: Row, file_id: str) -> tuple[str, tuple[str, ...]]:
     """A document's earlier decision-model round belongs to this page, never another page sharing the role."""
-    args: tuple[Any, ...] = (visit_id, requirement["id"])
+    args = (str(visit_id), str(requirement["id"]))
     if document_of(requirement):
-        sql = sql.replace(" LIMIT 1", " AND p.file_id=? LIMIT 1")
-        args = (*args, file_id)
-    return bool(conn.execute(sql, args).fetchone())
+        return sql.replace(" LIMIT 1", " AND p.file_id=? LIMIT 1"), (*args, str(file_id))
+    return sql, args
+
+
+def _previous_page(conn: "sqlite3.Connection", sql: str, visit_id: str, requirement: Row, file_id: str) -> bool:
+    return read_cache.one(conn, *_previous_lookup(sql, visit_id, requirement, file_id)) is not None
+
+
+def _prime_previous(conn: "sqlite3.Connection", judged: list[tuple[Row, str]], loaded: dict[str, Row]) -> None:
+    """What `_previous_page` reads for each of these current pages (with the key its verdict is under), together: one
+    statement for each of the two questions that some page's verdict makes `_one_page` ask, none when none does."""
+    from . import page_verdicts as V
+
+    asking: dict[str, list[tuple[Row, Row]]] = {}
+    for page, key in judged:
+        requirement = loaded[str(page["requirement_id"])]
+        said = (V.get(conn, str(page["file_id"]), int(page["version"]), key) or {}).get("verdict")
+        oks_anyway = named(requirement) or people_only(requirement)
+        if said == "not_met" and oks_anyway and jev_gates(requirement):
+            asking.setdefault(NOT_MET_BEFORE_SQL, []).append((page, requirement))
+        elif said in ("unsure", "failed") and not oks_anyway:
+            asking.setdefault(ASKED_ONCE_SQL, []).append((page, requirement))
+    for sql, pages in asking.items():
+        many = (
+            sql.replace("SELECT 1 ", "SELECT p.visit_id, p.requirement_id, p.file_id ", 1)
+            .replace("p.visit_id=? AND p.requirement_id=?", "p.visit_id IN (SELECT value FROM json_each(?))")
+            .replace(" LIMIT 1", "")
+        )
+        visits = json.dumps(sorted({str(page["visit_id"]) for page, _ in pages}))
+        earlier = {tuple(map(str, row)) for row in conn.execute(many, (visits,))}
+        earlier |= {row[:2] for row in earlier}  # a requirement that is no document asks of any page
+        for page, requirement in pages:
+            one, args = _previous_lookup(sql, page["visit_id"], requirement, page["file_id"])
+            read_cache.prime(conn, one, {args: (1,) if args in earlier else None})
 
 
 def _page(conn: "sqlite3.Connection", task: Row, requirement: Row, answer: Row | None) -> Standing:
