@@ -13,6 +13,7 @@ import { Icon, type IconName } from '@/kit/Icon';
 import { IconButton } from '@/kit/IconButton';
 import { Link } from '@/kit/Link';
 import { Facts, LabelValue } from '@/kit/LabelValue';
+import { Markdown } from '@/kit/Markdown';
 import { Menu, MenuItem, MenuRule } from '@/kit/Menu';
 import { Pill } from '@/kit/Pill';
 import { toast } from '@/kit/Toast';
@@ -942,15 +943,14 @@ function HistRow({ h }: { h: HistLine }) {
 
 /* ---------------------------------------------------------------- the instructions */
 
-/** The whole instructions, read at a measure (mates.js insPage). Headings, lists and paragraphs; nothing else. */
+/** The whole instructions, read at a measure (mates.js insPage). */
 function Instructions({ slug, path, head, manage }: { slug: string; path: string; head: Head; manage: boolean }) {
   const { data } = useSuspenseQuery(instructionsQuery(slug));
   const [editing, setEditing] = useState(false);
-  const blocks = data.content.split(/\n\s*\n/).filter((b) => b.trim());
   return (
     <RecordPage
       {...head}
-      state={blocks.length ? 'ready' : 'empty'}
+      state={data.content.trim() ? 'ready' : 'empty'}
       empty={{ title: 'No instructions yet' }}
       sections={
         <>
@@ -964,20 +964,7 @@ function Instructions({ slug, path, head, manage }: { slug: string; path: string
           </div>
           {editing && <InstructionsDialog open onOpenChange={setEditing} slug={slug} manage={manage} content={data.content} />}
           <article className="read">
-            {blocks.map((b, i) => {
-              const t = b.trim();
-              if (/^#+\s/.test(t)) return <h2 key={i} className="t-head">{t.replace(/^#+\s*/, '')}</h2>;
-              const items = t.split('\n');
-              if (items.every((l) => /^\s*[-*]\s/.test(l)))
-                return (
-                  <ul key={i}>
-                    {items.map((l, j) => (
-                      <li key={j} className="t-read">{l.replace(/^\s*[-*]\s+/, '')}</li>
-                    ))}
-                  </ul>
-                );
-              return <p key={i} className="t-read">{t}</p>;
-            })}
+            <Markdown text={data.content} />
           </article>
         </>
       }

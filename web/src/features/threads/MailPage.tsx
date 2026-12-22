@@ -261,7 +261,7 @@ function Instructions({ box }: { box: string }) {
     );
   if (!data.instructions.trim()) return <Empty icon="rules" title="No instructions" />;
   return (
-    <article className="lt">
+    <article className="lt read">
       <Markdown text={data.instructions} />
     </article>
   );

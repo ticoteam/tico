@@ -7,20 +7,10 @@
 .lib .sec+.sec{border-top:1px solid var(--line)}
 .lib .row-fig{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
 .lib .read{overflow-wrap:anywhere}
-.lib .read-by{display:flex;align-items:center;gap:var(--s-2);height:28px;margin-bottom:var(--s-3h);font-size:var(--t-sm);color:var(--muted)}
+.lib .read-by{display:flex;align-items:center;gap:var(--s-2);height:28px;margin-bottom:var(--s-3h)}
 .lib .read-by b{color:var(--ink);font-weight:var(--w-strong)}
-.lib .read-lead{font-family:var(--font-text);font-size:var(--t-md);font-weight:var(--w-text);line-height:1.6;color:var(--ink)}
-.lib .read h2{font-family:var(--font-text);font-size:var(--t-md);font-weight:var(--w-title);line-height:var(--lh-title);margin:calc(var(--s-6) + var(--s-1)) 0 var(--s-2)}
-.lib .read h3{font-family:var(--font-text);font-size:var(--t-base);font-weight:var(--w-title);color:var(--ink);margin:var(--s-5) 0 var(--s-1)}
-.lib .read p,.lib .read li{font-size:var(--t-base);line-height:var(--lh-read);color:var(--ink-2);text-wrap:pretty}
-.lib .read p+p{margin-top:var(--s-2h)}
-.lib .read ul,.lib .read ol{margin:var(--s-2) 0 0;padding-left:var(--s-5);display:grid;gap:var(--s-1)}
-.lib .read li::marker{color:var(--muted)}
-.lib .read ul+p,.lib .read ol+p,.lib .read blockquote+p{margin-top:var(--s-3)}
-.lib .read blockquote{margin:var(--s-3h) 0 0;padding:var(--s-0) 0 var(--s-0) var(--s-3h);border-left:2px solid var(--line-strong)}
-.lib .read blockquote p{color:var(--ink)}
-.lib .read :not(pre)>code,.lib .dl code{font-family:var(--font-code);font-size:var(--t-xs);padding:0 var(--s-1);border-radius:var(--r-key);background:var(--well);color:var(--ink)}
-.lib .read-note{margin-bottom:var(--s-3h);color:var(--muted)}
+.lib .dl code{font-family:var(--font-code);font-size:var(--t-xs);padding:0 var(--s-1);border-radius:var(--r-key);background:var(--well);color:var(--ink)}
+.lib .read-note{margin-bottom:var(--s-3h)}
 
 /* ---------- the library row: a 32 px lead, the name, one quiet context column, who, age ---------- */
 .lib .lrow{--rule-from:40px}
@@ -247,7 +237,7 @@ html:not([data-layout="cards"]) .modal.sk-edit{width:var(--measure)}
 .tools .trow>.row-fig{color:var(--muted);font-size:var(--t-sm)}
 /* a tool's guide: its summary, instructions and guidance as text on the facts' edge */
 .tools .tool-read{padding:0 var(--s-2) var(--s-2)}
-.tools .tool-read .read-lead{margin:0 0 var(--s-2)}
+.tools .tool-read .read-lead{margin:0 0 var(--s-2);font-size:var(--t-md);line-height:1.6;color:var(--ink)}
 .tools .tool-none{margin:0;padding:0 var(--s-2);color:var(--muted);font-size:var(--t-sm)}
 .tools .tool-edit{display:grid;gap:var(--s-2);padding:0 var(--s-2) var(--s-2)}
 .tools .tool-edit-foot{display:flex;justify-content:flex-end;gap:var(--s-2)}
