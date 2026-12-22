@@ -32,8 +32,16 @@ struct Trust {
     http: ClientConfig,
 }
 
+// ring on purpose: aws-lc-rs is never built (Cargo.toml). rustls 0.23.48 deprecates it for having no post-quantum
+// key exchange.
+#[allow(deprecated)]
 fn provider() -> Arc<CryptoProvider> {
-    Arc::new(rustls::crypto::ring::default_provider())
+    use rustls::crypto::ring::{default_provider, kx_group};
+    let mut provider = default_provider();
+    // Only the first group's key share is sent up front, and rustls now puts P-384 there. The model APIs and GitHub
+    // answer that with a retry, one more round trip, and take X25519 directly.
+    provider.kx_groups = vec![kx_group::X25519, kx_group::SECP256R1, kx_group::SECP384R1];
+    Arc::new(provider)
 }
 
 /// The platform verifier when the OS has a usable store, else WebPKI over the bundled list. On Linux the platform

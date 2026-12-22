@@ -17,6 +17,7 @@ struct Seen {
 async fn fake_provider() -> (reqwest::Client, mpsc::UnboundedReceiver<Seen>) {
     let ca = include_bytes!("../../tests/fixtures/model-exit-ca.pem");
     let leaf = include_bytes!("../../tests/fixtures/model-exit-server.pem");
+    #[allow(deprecated)] // ring, as crate::tls
     let crypto = Arc::new(rustls::crypto::ring::default_provider());
     let server = rustls::ServerConfig::builder_with_provider(crypto.clone())
         .with_safe_default_protocol_versions()

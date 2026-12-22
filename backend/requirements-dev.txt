@@ -87,7 +87,7 @@ fastapi==0.168.4
     # via
     #   -c requirements.txt
     #   -r requirements.in
-graphql-core==3.2.14
+graphql-core==3.3.2
     # via
     #   -c requirements.txt
     #   -r requirements.in
@@ -221,7 +221,6 @@ python-dateutil==4.0.0
     #   botocore
     #   croniter
     #   icalendar
-    #   time-machine
 python-multipart==0.0.37
     # via
     #   -c requirements.txt
@@ -274,7 +273,7 @@ tenacity==9.2.1
     # via
     #   -c requirements.txt
     #   stamina
-time-machine==2.19.0
+time-machine==3.6.0
     # via -r requirements-dev.in
 types-protobuf==7.37.0.20261218
     # via
