@@ -63,8 +63,9 @@
 @container page (width <= 780px){
   .cal-tools>:is(.cal-seg,.cal-share-open){display:none}
 }
+/* a month has no phone form: its days stay wide enough to read, and it scrolls sideways */
 @container page (width <= 735px){
-  .cal-page .pk-cal-grid{--wide:640px}
+  .cal-page .cv-month{--wide:640px}
 }
 @container page (width <= 480px){
   .cal-page .pk-title{display:none}

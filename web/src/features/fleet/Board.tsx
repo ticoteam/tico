@@ -57,10 +57,11 @@ function owner(n: Branch) {
   return n.objectives[0]?.owner === 'company' ? 'Company' : n.objectives[0]?.ownerName || 'Owner unavailable';
 }
 
-function Match({ item, active, click, children }: { item: string; active: boolean; click: () => void; children: ReactNode }) {
+function Match({ item, active, click, icon }: { item: string; active: boolean; click: () => void; icon: 'org' | 'target' | 'list' | 'graph' }) {
   return (
     <button aria-label={item} aria-pressed={active} onClick={click}>
-      {children}
+      <Icon name={icon} />
+      <span data-t={item}>{item}</span>
     </button>
   );
 }
@@ -368,24 +369,12 @@ export function Board({ people, viewer, goals, chat, mobile, addBot, addGoal, pl
         </div>
         <div className="mc-controls mc-filters">
           <div className="mc-seg" role="group" aria-label="Group by">
-            <Match item="Org" active={!byGoal} click={() => group(false)}>
-              <Icon name="org" />
-              Org
-            </Match>
-            <Match item="Goals" active={byGoal} click={() => group(true)}>
-              <Icon name="target" />
-              Goals
-            </Match>
+            <Match item="Org" active={!byGoal} click={() => group(false)} icon="org" />
+            <Match item="Goals" active={byGoal} click={() => group(true)} icon="target" />
           </div>
           <div className="mc-seg" role="group" aria-label="Layout">
-            <Match item="Table" active={!graph} click={() => setGraph(false)}>
-              <Icon name="list" />
-              Table
-            </Match>
-            <Match item="Graph" active={graph} click={() => setGraph(true)}>
-              <Icon name="graph" />
-              Graph
-            </Match>
+            <Match item="Table" active={!graph} click={() => setGraph(false)} icon="list" />
+            <Match item="Graph" active={graph} click={() => setGraph(true)} icon="graph" />
           </div>
           <div className="mc-space" />
           <button className="mc-warn" aria-label="At risk" aria-pressed={attention} onClick={() => setAttention(!attention)}>

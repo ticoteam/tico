@@ -59,6 +59,17 @@ export function selfHosted(config: unknown): boolean {
     TICO_SUPPORT=off, in a demo and in a rehearsal. On until it says so. */
 export const supportOn = (config: unknown): boolean => (config as { support_on?: boolean } | undefined)?.support_on !== false;
 
+const SUPPORT = 'support-on.v1';
+
+/** Whether the menu shows Help. Until the config is read, as this device read it here last, so it does not show and go. */
+export function useSupportOn(): boolean {
+  const { data: on } = useQuery({ ...configQuery, select: supportOn });
+  useEffect(() => {
+    if (on !== undefined && on !== readPref(SUPPORT, true)) writePref(SUPPORT, on);
+  }, [on]);
+  return on ?? readPref(SUPPORT, true);
+}
+
 /** Whether the menu, search and Recent views show a page ('company/finance', or one under it): every page, except a
     module's that is off. */
 export const pageShown = (off: ReadonlySet<string>) => (page: string) =>

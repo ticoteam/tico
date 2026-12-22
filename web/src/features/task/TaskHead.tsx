@@ -98,8 +98,10 @@ function People({ t }: { t: TaskData }) {
 }
 
 export interface TaskHeadProps {
-  /** The task, once read; until then only ✕ shows. */
+  /** The task, once read; until then only ✕ shows, over the places of what comes. */
   t: TaskData | undefined;
+  /** It can't be read (gone, no access): nothing more comes. */
+  gone?: boolean;
   view: View;
   onView: (view: View) => void;
   /** ✕: back to wherever the task was opened from. */
@@ -153,15 +155,26 @@ function NotifyDone({ t }: { t: TaskData }) {
   );
 }
 
-export function TaskHead({ t, view, onView, onClose, compact = false, tabs = true }: TaskHeadProps) {
+export function TaskHead({ t, gone = false, view, onView, onClose, compact = false, tabs = true }: TaskHeadProps) {
   const close = <IconButton icon="close" label="Close" quiet className="th-close" onClick={onClose} />;
   if (!t)
     return (
-      <header className="th">
+      <header className={tabs ? 'th' : 'th is-line'}>
         <div className="th-top">
           <span className="grow" />
           {close}
         </div>
+        {/* being read: a phone's title and tabs have their places, so the task under them does not drop as they come */}
+        {tabs && !gone && (
+          <>
+            <div className="th-title" aria-hidden="true">
+              {'\u00a0'}
+            </div>
+            <div className="th-tabs" aria-hidden="true">
+              <span className="th-tab" />
+            </div>
+          </>
+        )}
       </header>
     );
   if (compact)

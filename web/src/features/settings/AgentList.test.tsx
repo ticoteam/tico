@@ -24,6 +24,7 @@ import {
   subscriptionsQuery,
   type Subscription,
 } from './queries';
+import { AgentList } from './AgentList';
 import { SettingsPage } from './SettingsPage';
 import { listedPlan, plansList } from './subscriptionFixture';
 
@@ -232,6 +233,20 @@ describe('Settings › Agents', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
     fireEvent.click(screen.getByRole('button', { name: 'Add agent' }));
     expect(await screen.findByRole('button', { name: /New agent/ })).toBeTruthy();
+  });
+
+  it('never says there are no agents while the directory is unread', async () => {
+    queryClient.removeQueries({ queryKey: ['directory'] });
+    serve(() => new Promise<undefined>(() => {}));
+    show(
+      <>
+        <p>Drawn</p>
+        <AgentList />
+      </>,
+      '/settings/agents',
+    );
+    expect(await screen.findByText('Drawn')).toBeTruthy();
+    expect(screen.queryByText('No agents yet')).toBeNull();
   });
 
   it('by computer, every computer is a group; checked agents move to one at once', async () => {

@@ -2,7 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import { Link, useNavigate } from '@tanstack/react-router';
 import { useState, type Ref } from 'react';
 import { refusal, run } from '@/actions';
-import { meQuery, useDirectory, type Directory } from '@/data';
+import { meQuery, useDirectory, useDirectoryFault, type Directory } from '@/data';
 import { ModelPicker, PaidBy } from '@/features/team/exports';
 import { agentsQuery, computersQuery, effortLabel, modelName, pickable, startEffort, type AgentRow } from '@/features/team/routing';
 import { Avatar } from '@/kit/Avatar';
@@ -21,7 +21,7 @@ import { Segmented } from '@/kit/Segmented';
 import { Select } from '@/kit/Select';
 import { toast } from '@/kit/Toast';
 import { ValueButton } from '@/kit/ValueButton';
-import { Section } from '@/pagekinds';
+import { ReadFault, Section, SkRows } from '@/pagekinds';
 import { ComputerPanel, computerState } from './ComputerPanel';
 import { CurrentSetup } from './MailSetup';
 import { Foot, Line, SwitchLine, Verb, Word, act, agentsWord, useAgentFaces, useFaces, usd, type Face } from './parts';
@@ -402,6 +402,13 @@ function AgentOpen({ slug, name, listed }: { slug: string; name: string; listed?
           {modelName(row?.resolved_model_label ?? row?.resolved_model ?? row?.model) || 'None'}
           {manage && row && <Verb onClick={() => setEditing('model')}>Change</Verb>}
         </Line>
+        {/* shown where the row has no room for it (settings.css) */}
+        <div className="fact fl-paid">
+          <span>Paid by</span>
+          <span className="fact-v">
+            <PaidBy bot={bot} runtime={row?.resolved_runtime} fleet />
+          </span>
+        </div>
         {listed && (
           <Line label="Owners">
             {owners.map(ownerName).join(', ') || 'None'}
@@ -637,6 +644,9 @@ interface Group {
 export function AgentList({ open }: { open?: string }) {
   const navigate = useNavigate();
   const all = useAgentFaces();
+  // the page waits for the directory's first answer: none listed is a company with no agents, or a read that failed
+  const fault = useDirectoryFault();
+  const read = useDirectory(() => true);
   const faces = useFaces();
   const limits = useQuery(limitsQuery);
   const bots = useQuery({ ...botsQuery, retry: false });
@@ -746,7 +756,7 @@ export function AgentList({ open }: { open?: string }) {
   return (
     <>
       {all.length === 0 ? (
-        <Empty title="No agents yet" />
+        fault ? <ReadFault what="Your agents" reads={[fault]} /> : read ? <Empty title="No agents yet" /> : <SkRows rows={4} />
       ) : (
         <div className="fl">
           <div className="list-tools fl-tools" data-target="setting:agents">

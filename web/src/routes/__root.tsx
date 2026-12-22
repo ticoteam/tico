@@ -17,6 +17,7 @@ import {
   recordVisit,
   setRecentHere,
   supportOn,
+  useSupportOn,
   useCompanyName,
   faultedPage,
   useFaultedPage,
@@ -673,6 +674,7 @@ function AppMenu({ note }: { note: ReactNode }) {
   const name = useCompanyName();
   const { mate: meMate } = useMeMate();
   const supportUp = useSupportOpen();
+  const help = useSupportOn();
   return (
     <>
       <MateLive.Provider value={useWorking}>
@@ -688,7 +690,7 @@ function AppMenu({ note }: { note: ReactNode }) {
             // a module the company runs off has no page in the menu (Company › Finance)
             can={pageShown(modulesOff(config))}
             note={note}
-            onHelp={supportOn(config) ? press(supportUp ? 'support.close' : 'support.open') : undefined}
+            onHelp={help ? press(supportUp ? 'support.close' : 'support.open') : undefined}
             helpOpen={supportUp}
             onMessage={() => setMessaging(true)}
             onCall={() => setCalling(true)}
@@ -779,11 +781,12 @@ function AppRail({ note }: { note: ReactNode }) {
   const opened = usePageOpened() && !!me;
   const { data: support } = useQuery({ ...supportUnreadQuery, enabled: opened && !!config && supportOn(config) });
   const supportUp = useSupportOpen();
+  const help = useSupportOn();
   return (
     <DeskRail
       can={pageShown(modulesOff(config))}
       counts={{ support: some(support) }}
-      onHelp={supportOn(config) ? press(supportUp ? 'support.close' : 'support.open') : undefined}
+      onHelp={help ? press(supportUp ? 'support.close' : 'support.open') : undefined}
       helpOpen={supportUp}
       note={note}
       team={<AppTeam rail />}
