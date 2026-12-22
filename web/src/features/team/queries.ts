@@ -586,7 +586,7 @@ const PAGES = 50;
 
 type TaskQuery = NonNullable<OperationInput<'GET /api/v2/tasks'>['query']>;
 /** One page of a teammate's tasks: `brief` rows, which carry the fields OwnTask reads. */
-const readTasks = (query: TaskQuery, signal: AbortSignal) => operation('GET /api/v2/tasks', { query }, { signal }).then((r) => r as OwnTasks);
+const readTasks = (query: TaskQuery, signal: AbortSignal) => operation('GET /api/v2/tasks', { query: { ...query, links: false } }, { signal }).then((r) => r as OwnTasks);
 
 /**
  * Every page of a task list (GET /api/v2/tasks: a page names the next with `next_after`, passed back as `after`), in one

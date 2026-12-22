@@ -63,7 +63,7 @@ export const floorQuery = queryOptions({
 export const stageParams = (pipeline: string, stage: string) => ({ brief: true, pipeline, stage, status: 'open', snoozed: 'all', limit: 20 });
 type StageTasks = { tasks: TaskBrief[]; cursor?: string; next_after?: string | null };
 function readStageTasks(params: ReturnType<typeof stageParams> & { after?: string }, signal?: AbortSignal) {
-  return operation('GET /api/v2/tasks', { query: params }, { signal }).then((r) => r as StageTasks);
+  return operation('GET /api/v2/tasks', { query: { ...params, links: false } }, { signal }).then((r) => r as StageTasks);
 }
 
 export const stageTasksQuery = (pipeline: string, stage: string) => {

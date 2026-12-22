@@ -387,7 +387,7 @@ describe('tasks', () => {
     expect(queryClient.getQueryState(open)?.isInvalidated).toBe(false);
   });
 
-  it('put a task’s links in place on its list row and keep its open read’s own: a PR’s checks read rewrites them all day', () => {
+  it('leave a list row alone when only a task’s links change, and keep its open read’s own: a PR’s checks read rewrites them all day', () => {
     const detail = ['tasks', 'detail', 't2'];
     const row = [{ id: 'l1', task_id: 't2', kind: 'link', url: 'https://acme.atlassian.net/browse/ENG-1', title: 'ENG-1', created_at: AT }];
     // the task's own read says more of each link than a row: what the sync switch reads (features/sync isSyncable)
@@ -401,7 +401,7 @@ describe('tasks', () => {
     // a heartbeat: the row's links say what the open read shows already
     FakeEventSource.last.feed(taskFrame(901, task('t2', { links: row, version: 2 }), 'link'));
     flushFrame();
-    expect((queryClient.getQueryData<TaskList>(open)?.tasks[1] as { links?: unknown }).links).toEqual(row);
+    expect(queryClient.getQueryData<TaskList>(open)?.tasks[1]).not.toHaveProperty('links');
     expect(queryClient.getQueryData<{ links?: unknown }>(detail)?.links).toEqual(full);
     expect(syncable()).toBe(true);
     expect(queryClient.getQueryState(open)?.isInvalidated).toBe(false);
