@@ -55,31 +55,32 @@ class Requests:
     A query the index matches in at most BROAD messages is joined to the requests in one statement that reads ids alone.
     A broader one keeps the matching index rows as a sorted array of ints and reads the asked tasks' requests a batch at
     a time, so a caller that stops once its page is full reads no more of them, and a common word read in every
-    message costs eight bytes a match. That path reads the requests of at most REQUEST_TASKS tasks per search, in the
-    order the caller asks (the palette: open tasks first, in the list's order), so a word in most messages but few
-    requests stays bounded; no chat message ever takes a request's place."""
+    message costs eight bytes a match. The index is read only up to the newest request a batch holds (`_read_to`), so a
+    caller that asks for no batch reads BROAD + 1 rows of it. That path reads the requests of at most REQUEST_TASKS
+    tasks per search, in the order the caller asks (the palette: open tasks first, in the list's order), so a word in
+    most messages but few requests stays bounded; no chat message ever takes a request's place."""
 
     def __init__(self, c, query):
         self.c, self.query, self.match = c, query, match_expression(query)
         self.loaded = False
         self.found = {}  # task id -> its matching requests' ids, oldest first (narrow queries)
-        self.keys = None  # the matching index rows, ascending (broad queries)
+        self.keys = None  # the matching index rows up to `read_to`, ascending (broad queries)
+        self.read_to = 0
         self.budget = REQUEST_TASKS
 
     def _load(self):
         self.loaded = True
         if not self.match or not ensure(self.c):
             return
-        # One run of the index: the first BROAD + 1 rows say which path, and a broad query reads on from the same cursor.
+        # The first BROAD + 1 rows say which path; a broad query reads the rest only as its batches need it.
         rows = self.c.execute(
             "SELECT rowid FROM message_search WHERE message_search MATCH ? ORDER BY rowid", (self.match,)
         )
         keys = array.array("q", (r[0] for r in rows.fetchmany(BROAD + 1)))
-        if len(keys) > BROAD:
-            keys.extend(r[0] for r in rows)
-            self.keys = keys
-            return
         rows.close()
+        if len(keys) > BROAD:
+            self.keys, self.read_to = keys, keys[-1]
+            return
         if not keys:
             return
         found = self.c.execute(
@@ -91,6 +92,20 @@ class Requests:
         )
         for task_id, message_id in found:
             self.found.setdefault(str(task_id), []).append(str(message_id))
+
+    def _read_to(self, keys, key):
+        """Extend `keys`, the matching index rows of a broad query, as far as `key`: what an earlier batch read is not
+        read again."""
+        if key > self.read_to:
+            keys.extend(
+                r[0]
+                for r in self.c.execute(
+                    "SELECT rowid FROM message_search WHERE message_search MATCH ? AND rowid>? AND rowid<=? "
+                    "ORDER BY rowid",
+                    (self.match, self.read_to, key),
+                )
+            )
+            self.read_to = key
 
     def tasks(self):
         """The ids of the tasks whose request matches, or None when the query is broad (each asked task is then read
@@ -111,12 +126,12 @@ class Requests:
         together before it checks them one by one, and no statement past the list it stops in runs."""
         if not self.loaded:
             self._load()
-        if self.keys is None:
+        keys = self.keys
+        if keys is None:
             found = [(tid, self.found[tid]) for tid in task_ids if tid in self.found]
             for start in range(0, len(found), REQUEST_BATCH):
                 yield found[start : start + REQUEST_BATCH]
             return
-        keys = self.keys
         for start in range(0, len(task_ids), REQUEST_BATCH):
             part = task_ids[start : start + min(REQUEST_BATCH, self.budget)]
             if not part:
@@ -124,12 +139,14 @@ class Requests:
             self.budget -= len(part)
             mine = {}
             # Each task's messages by messages_refs_task, the requests among them kept when the index matched them.
-            for task_id, message_id, key in self.c.execute(
+            rows = self.c.execute(
                 "SELECT json_extract(m.refs, '$.task'), m.id, k.id FROM json_each(?) j CROSS JOIN messages m "
                 "CROSS JOIN message_search_keys k WHERE json_extract(m.refs, '$.task')=j.value AND k.message_id=m.id "
                 "AND json_extract(m.refs, '$.request')=1 AND m.deleted_at IS NULL ORDER BY m.created_at, m.rowid",
                 (json.dumps(part),),
-            ):
+            ).fetchall()
+            self._read_to(keys, max((row[2] for row in rows), default=0))
+            for task_id, message_id, key in rows:
                 at = bisect.bisect_left(keys, key)
                 if at < len(keys) and keys[at] == key:
                     mine.setdefault(str(task_id), []).append(str(message_id))
@@ -182,13 +199,16 @@ def _prime(c, rows):
 
 def _search(c, match, thread_sql, message_sql, readable, args, limit, before):
     limit = max(1, min(int(limit or 20), HITS_MAX))
+    # The bound and the order are written on the index's own rowid (k.id is the same number) and CROSS JOIN keeps the
+    # index outermost, so FTS5 walks its matches newest first and stops once the batch is full. Written on k.id, neither
+    # reaches FTS5: every match in all of history is joined, checked and given an excerpt, then sorted, for one batch.
     sql = (
-        "SELECT m.*, k.id AS search_key, cv.subject AS search_title, "
+        "SELECT m.*, message_search.rowid AS search_key, cv.subject AS search_title, "
         f"snippet(message_search, 0, '', '', '…', {EXCERPT_WORDS}) AS excerpt "
-        "FROM message_search JOIN message_search_keys k ON k.id=message_search.rowid "
-        "JOIN messages m ON m.id=k.message_id JOIN conversations cv ON cv.id=m.conversation_id "
-        f"WHERE message_search MATCH ? AND ({thread_sql}) AND ({message_sql}) AND k.id<? "
-        "ORDER BY k.id DESC LIMIT ?"
+        "FROM message_search CROSS JOIN message_search_keys k ON k.id=message_search.rowid "
+        "CROSS JOIN messages m ON m.id=k.message_id CROSS JOIN conversations cv ON cv.id=m.conversation_id "
+        f"WHERE message_search MATCH ? AND ({thread_sql}) AND ({message_sql}) AND message_search.rowid<? "
+        "ORDER BY message_search.rowid DESC LIMIT ?"
     )
     if before in (None, ""):
         below = 1 << 62

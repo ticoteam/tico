@@ -38,7 +38,8 @@ TABLES = (("messages", "m:"), ("attempts", "a:"))  # each searched table and its
 # A walk that read a message naming a file records this node; such a row is not settled, and the node is not kept.
 FILE = "file:"
 BATCH = 100
-SPAN = 20000
+SPAN = 2000  # rows one search statement reads
+SAVE_SECONDS = 5  # a long search keeps how far it got this often, so a restart goes on from there
 HOLD_MS = 200  # a sweep write gives the lock back once a row ends past this long, and queues again behind any waiter
 
 
@@ -266,33 +267,39 @@ def _settle_some(conn, keys, gate=None):
 
 
 def _unwalked(conn, table, prefix, after, top, span):
-    """The keys of `table`'s rows that no pass has walked, a page of up to `span` rows at a time. A whole table (`after`
-    0, each server start) is paged by id, so two indexes are read side by side in the same order and no message or run is
-    opened; by rowid, each wide row was read and looked up at a random place in `read_deps`. A row written meanwhile is
-    queued by its insert trigger, wherever its id falls. Past the rows already searched, the few new ones are read by
-    rowid."""
-    missing = f"NOT EXISTS (SELECT 1 FROM read_deps d WHERE d.key='{prefix}'||t.id)"
-    if after:
+    """The keys of `table`'s rows that no pass has walked, as (cursor, keys) a page of `span` rows: once those keys are
+    settled, `cursor` is the `after` that goes on from there. Each page is one statement, so no read holds its snapshot
+    past `span` rows.
+
+    A whole table is paged by id (`after` 0, then the last id of the page before), so indexes are read side by side in
+    the same order and no message or run is opened; by rowid, each wide row was read and looked up at a random place in
+    `read_deps`. Past the rows already searched (`after` a rowid), the few new ones are read by rowid. A row written
+    meanwhile is queued by its insert trigger, wherever its id falls.
+
+    `read_index` is asked first: a settled row was walked (`settle` writes both in one transaction), nearly every row is
+    settled, and its index holds one entry a row where `read_deps` holds one for every node the row touched."""
+    missing = (
+        f"NOT EXISTS (SELECT 1 FROM read_index i WHERE i.key='{prefix}'||t.id) "
+        f"AND NOT EXISTS (SELECT 1 FROM read_deps d WHERE d.key='{prefix}'||t.id)"
+    )
+    if isinstance(after, int) and after > 0:
         while after < top:
-            found = conn.execute(
-                f"SELECT id FROM {table} t WHERE rowid>? AND rowid<=? AND {missing} ORDER BY rowid",
-                (after, after + span),
-            )
-            yield [prefix + r[0] for r in found]
-            after += span
+            rows = conn.execute(
+                f"SELECT id, {missing}, rowid FROM {table} t WHERE rowid>? AND rowid<=? ORDER BY rowid LIMIT ?",
+                (after, top, span),
+            ).fetchall()
+            after = rows[-1][2] if len(rows) == span else top
+            yield after, [prefix + r[0] for r in rows if r[1]]
         return
-    past, last = ">=", ""  # the first page takes every id, an empty one too
+    past, last = (">", after) if isinstance(after, str) else (">=", "")  # the first page takes an empty id too
     while True:
-        end = conn.execute(
-            f"SELECT max(id) FROM (SELECT id FROM {table} WHERE id{past}? ORDER BY id LIMIT ?)", (last, span)
-        ).fetchone()[0]
-        if end is None:
+        rows = conn.execute(
+            f"SELECT id, {missing} FROM {table} t WHERE id{past}? ORDER BY id LIMIT ?", (last, span)
+        ).fetchall()
+        if not rows:
             return
-        found = conn.execute(
-            f"SELECT id FROM {table} t WHERE id{past}? AND id<=? AND {missing} ORDER BY id", (last, end)
-        )
-        yield [prefix + r[0] for r in found]
-        past, last = ">", end
+        past, last = ">", rows[-1][0]
+        yield last, [prefix + r[0] for r in rows if r[1]]
 
 
 def sweep(conn, batch=BATCH, span=SPAN, stop=None, gate=None, searched=None):
@@ -303,12 +310,14 @@ def sweep(conn, batch=BATCH, span=SPAN, stop=None, gate=None, searched=None):
 
     `searched` ({table: rowid}), kept by the caller between passes, is how far a pass has walked every row. A walked
     row keeps its node, and a row inserted later is queued by its trigger, so the next pass searches only past it
-    rather than every row again (about 90 ms per 20,000 rows, each pass)."""
+    rather than every row again (about 90 ms per 20,000 rows, each pass). While a whole table is being searched it is
+    {table: id} instead, the last id of the last page settled. It moves after every page and is stored every
+    SAVE_SECONDS, so a pass that stops, fails or is killed part way is gone on with, not begun again."""
 
     def stopped():
         return stop is not None and stop.is_set()
 
-    done = 0
+    done, saved = 0, time.monotonic()
     while not stopped():
         keys = [r[0] for r in conn.execute("SELECT key FROM read_dirty LIMIT ?", (batch,))]
         if not keys:
@@ -317,14 +326,19 @@ def sweep(conn, batch=BATCH, span=SPAN, stop=None, gate=None, searched=None):
     for table, prefix in TABLES:
         after = (searched or {}).get(table, 0)
         top = conn.execute(f"SELECT coalesce(max(rowid), 0) FROM {table}").fetchone()[0]
-        if after >= top or stopped():
+        if (isinstance(after, int) and after >= top) or stopped():
             continue
-        for keys in _unwalked(conn, table, prefix, after, top, span):
+        for cursor, keys in _unwalked(conn, table, prefix, after, top, span):
             while keys:
                 if stopped():
                     return done
                 settled = _settle_some(conn, keys[:batch], gate)
                 keys, done = keys[settled:], done + settled
+            if searched is not None:
+                searched[table] = cursor
+                if time.monotonic() - saved >= SAVE_SECONDS:
+                    _checkpoint(conn, searched, gate)
+                    saved = time.monotonic()
             if stopped():
                 return done
         if searched is not None:
@@ -343,11 +357,14 @@ def periodic(store, stop, seconds=10, first_wait=60):
 
 
 def _load_searched(conn):
-    """{table: rowid}: how far the last server searched each table (`SEARCHED_KEY`), for the tables where that still holds.
+    """How far the last server searched each table (`SEARCHED_KEY`), as `sweep` keeps it, for the tables where that still
+    holds: {table: rowid}, or {table: id} for a whole search it left part way.
 
     A mark is a rowid and the row that had it. `messages` and `attempts` have text keys, so a VACUUM may renumber their
     rowids, and a copy may empty `read_deps` and keep the mark: a mark counts only while its rowid is still that row's
-    and that row was walked (it has a node of its own in `read_deps`). Otherwise the table is searched from its first row."""
+    and that row was walked (it has a node of its own in `read_deps`). Otherwise the table is searched from its first row.
+    A search left part way is kept as the id it reached (`past`), which no VACUUM moves: it counts while that row's walk
+    is there."""
     if not hasattr(conn, "execute"):
         return {}
     try:
@@ -360,39 +377,65 @@ def _load_searched(conn):
     out = {}
     for table, prefix in TABLES:
         kept = stored.get(table)
+        past = kept.get("past") if isinstance(kept, dict) else None
+        if isinstance(past, str):
+            if _walked(conn, prefix + past):
+                out[table] = past
+            continue
         mark, row_id = (kept.get("rowid"), kept.get("id")) if isinstance(kept, dict) else (None, None)
         if isinstance(mark, bool) or not isinstance(mark, int) or mark <= 0 or not isinstance(row_id, str):
             continue
         found = conn.execute(f"SELECT id FROM {table} WHERE rowid=?", (mark,)).fetchone()
         if found is None or found[0] != row_id:
             continue
-        if conn.execute("SELECT 1 FROM read_deps WHERE key=? LIMIT 1", (prefix + row_id,)).fetchone():
+        if _walked(conn, prefix + row_id):
             out[table] = mark
     return out
 
 
+def _walked(conn, key):
+    return conn.execute("SELECT 1 FROM read_deps WHERE key=? LIMIT 1", (key,)).fetchone() is not None
+
+
 def _marks(conn, searched):
     """`searched` as it is kept: each table's last row at or before its rowid (the row at a mark may be deleted, and a
-    pass stopped part way ends between rows)."""
+    pass stopped part way ends between rows), or the id a whole search has reached."""
     if not hasattr(conn, "execute"):
         return {}
     out = {}
     for table, _prefix in TABLES:
+        reached = searched.get(table, 0)
+        if isinstance(reached, str):
+            out[table] = {"past": reached}
+            continue
         row = conn.execute(
-            f"SELECT rowid,id FROM {table} WHERE rowid<=? ORDER BY rowid DESC LIMIT 1", (searched.get(table, 0),)
+            f"SELECT rowid,id FROM {table} WHERE rowid<=? ORDER BY rowid DESC LIMIT 1", (reached,)
         ).fetchone()
         if row:
             out[table] = {"rowid": row[0], "id": row[1]}
     return out
 
 
+def _put_marks(conn, marks):
+    conn.execute(
+        "INSERT INTO registry_metadata VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        (SEARCHED_KEY, json.dumps(marks, sort_keys=True)),
+    )
+
+
+def _checkpoint(conn, searched, gate=None):
+    """Store `searched` while a sweep is still under way, in a write of its own on the sweep's connection."""
+    try:
+        marks = _marks(conn, searched)
+        _write(conn, lambda: _put_marks(conn, marks), gate)
+    except sqlite3.Error:
+        pass  # the next one, or the end of the pass, saves it
+
+
 def _save_searched(store, marks):
     try:
         with store.transaction() as c:
-            c.execute(
-                "INSERT INTO registry_metadata VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                (SEARCHED_KEY, json.dumps(marks, sort_keys=True)),
-            )
+            _put_marks(c, marks)
     except sqlite3.Error:
         pass  # the next pass that moves saves it; until then a restart searches again
 
