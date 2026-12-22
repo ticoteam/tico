@@ -1,21 +1,21 @@
+import { useQuery } from '@tanstack/react-query';
 import { useLocation, useSearch } from '@tanstack/react-router';
 import { decodePart } from '@/lib';
 import { Board, List } from '@/pagekinds';
 import { usePref } from '@/prefs';
+import { pipelinesQuery } from './queries';
 import { VIEW_PREF } from './search';
+import { PipelinePick } from './TasksPage';
 
-/** While a pipeline's tasks are read: the page in the view it opens in, titled Tasks, with its bars (list.js loading:
-    the board's three columns of cards, or the list's rows). Tico and the menu are already there. */
+/** While a pipeline's tasks are read: the page in the view it opens in, with its bars (list.js loading: the board's
+    three columns of cards, or the list's rows) and the head it will have, so nothing in it moves as the tasks arrive.
+    Tico and the menu are already there. */
 export function TasksPending() {
   const path = useLocation({ select: (l) => l.pathname });
   const pipeline = decodePart(path.split('/')[2] ?? '');
   const { view } = useSearch({ strict: false }) as { view?: string };
+  const { data: pipelines = [] } = useQuery(pipelinesQuery);
   const [saved] = usePref<'board' | 'list'>(`${VIEW_PREF}:${pipeline}`, 'board');
-  const board = (view ?? saved) === 'board';
-  return board ? (
-    <Board title="Tasks" path={path} state="loading" columns={null} className="tasks-page" />
-  ) : (
-    <List title="Tasks" path={path} state="loading" sections={null} className="tasks-page" />
-  );
+  const page = { title: 'Tasks', crumb: <PipelinePick pipelines={pipelines} current={pipeline} />, path, className: 'tasks-page' };
+  return (view ?? saved) === 'board' ? <Board {...page} state="loading" columns={null} /> : <List {...page} state="loading" sections={null} />;
 }
-

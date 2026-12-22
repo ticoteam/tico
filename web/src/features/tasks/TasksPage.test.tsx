@@ -17,6 +17,7 @@ import type * as VirtualListModule from '@/kit/VirtualList';
 import { ArchivedSections } from './Archived';
 import { leaveNeedsYou, needsYouWithout, useNeedsYou } from './needs';
 import { allTasksParams, flowCountQuery, flowQuery, listParams, loadMoreOf, pipelinesQuery, pipelineTasksQuery, refreshLoaded, shelfQuery, type Pipeline, type TaskItem } from './queries';
+import { TasksPending } from './Pending';
 import { TasksPage } from './TasksPage';
 import { AllTasksPage, byPipeline } from './AllTasks';
 import { tasksHome } from './home';
@@ -138,6 +139,12 @@ it('finishes the route’s pipeline read when the shell unsubscribes', async () 
   stop();
   respond({ status: 200, body: { pipelines: [{ id: PIPE.id, name: PIPE.name, stages: PIPE.stages }] } });
   await expect(loaded).resolves.toEqual([expect.objectContaining({ id: PIPE.id })]);
+});
+
+it('draws the head it will have while a board’s tasks are read, so its name does not move or change as they arrive', async () => {
+  seed([]);
+  show(<TasksPending />, '/tasks/eng');
+  expect(await screen.findByRole('heading', { name: 'Engineering' })).toBeTruthy();
 });
 
 it('names the agents with an ask waiting on the person, not those with tasks, pauses or requests @4857-S9', async () => {
