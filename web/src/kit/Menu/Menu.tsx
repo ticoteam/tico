@@ -2,7 +2,7 @@ import { Children, Fragment, isValidElement, useRef, useState, type ComponentPro
 import { ContextMenu as BaseContextMenu } from '@base-ui/react/context-menu';
 import { Menu as BaseMenu } from '@base-ui/react/menu';
 import { Icon } from '@/kit/Icon';
-import { sheetScrim, usePlacement } from '@/kit/Popover';
+import { rideKeys, sheetScrim, usePlacement } from '@/kit/Popover';
 import './Menu.css';
 
 type IconName = ComponentProps<typeof Icon>['name'];
@@ -104,7 +104,7 @@ export function Menu({ trigger, children, side = 'bottom', align = 'end', classN
         <BaseMenu.Portal>
           {at.sheet && <BaseMenu.Backdrop className={sheetScrim} />}
           <BaseMenu.Positioner className={at.layer} style={at.style} side={side} align={align} sideOffset={6}>
-            <BaseMenu.Popup className={`menu ${at.look}${searchable ? ' has-search' : ''} ${className}`} finalFocus={finalFocus}>
+            <BaseMenu.Popup ref={rideKeys} className={`menu ${at.look}${searchable ? ' has-search' : ''} ${className}`} finalFocus={finalFocus}>
               {searchable ? <Choices label="Search menu">{children}</Choices> : children}
             </BaseMenu.Popup>
           </BaseMenu.Positioner>
@@ -154,7 +154,7 @@ export function ContextMenu({ children, items }: ContextMenuProps) {
         <BaseContextMenu.Portal>
           {at.sheet && <BaseContextMenu.Backdrop className={sheetScrim} />}
           <BaseContextMenu.Positioner className={at.layer} style={at.style}>
-            <BaseContextMenu.Popup className={`menu ${at.look}${searchable ? ' has-search' : ''}`}>
+            <BaseContextMenu.Popup ref={rideKeys} className={`menu ${at.look}${searchable ? ' has-search' : ''}`}>
               {searchable ? <Choices label="Search menu">{items}</Choices> : items}
             </BaseContextMenu.Popup>
           </BaseContextMenu.Positioner>
@@ -256,7 +256,7 @@ export function MenuSub({ label, icon, children, searchable = true }: MenuSubPro
         </BaseMenu.SubmenuTrigger>
         <BaseMenu.Portal>
           <BaseMenu.Positioner className={at.layer} style={at.style} side="left" align="start" sideOffset={6}>
-            <BaseMenu.Popup className={`menu is-select ${at.look}${searchable ? ' has-search' : ''}`}>
+            <BaseMenu.Popup ref={rideKeys} className={`menu is-select ${at.look}${searchable ? ' has-search' : ''}`}>
               {searchable ? <Choices label={`Search ${label}`}>{children}</Choices> : children}
             </BaseMenu.Popup>
           </BaseMenu.Positioner>
