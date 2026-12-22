@@ -448,6 +448,29 @@ def test_a_snapshot_reads_the_viewers_deliveries_once(api):
     assert len([s for s in ran if "d.reason<>'addressed'" in s]) == 1
 
 
+def test_the_sidebar_checks_no_message_the_reader_has_answered(api, monkeypatch):
+    """It lists what still waits on them: one they answered is not looked at, though it is past their mark."""
+    with api.app.state.store.transaction() as c:
+        rooms_ = [threads.create(c, "human:ana", title=f"Room {i}", audience="company")["id"] for i in range(9)]
+        sent = [threads.post(c, "human:ana", room, "@ben can you look at this?")["id"] for room in rooms_]
+        for room in rooms_[1:]:
+            threads.post(c, "human:ben", room, "Done.")
+        c.executemany("UPDATE messages SET restricted=1 WHERE id=?", [(mid,) for mid in sent])  # each needs its check
+        c.execute("UPDATE thread_followers SET last_read_seq=0 WHERE actor='human:ben'")
+    checked = []
+    real = threads.message_readable
+    monkeypatch.setattr(
+        threads, "message_readable", lambda c, v, m, **kw: checked.append(m["id"]) or real(c, v, m, **kw)
+    )
+    with api.app.state.store.read_transaction() as c:
+        v = threads.actor_viewer(c, "human:ben")
+        found = inbox_threads.attention(c, v)
+        assert found[rooms_[0]]["mentioned"] and not set(rooms_[1:]) & set(found)
+        assert set(checked) & set(sent) == {sent[0]}
+        # Catch up still asks about them: they are new to him until he reads them.
+        assert set(rooms_) <= set(thread_rail._flags(c, v, open_only=True)[0])
+
+
 def test_a_reader_with_nothing_new_of_theirs_stops_before_the_readable_check(api, monkeypatch):
     with api.app.state.store.transaction() as c:
         for i in range(5):
