@@ -309,7 +309,10 @@ def _build_stable_route_table(app):
         if MARK in extra and route.path_format != "/api/v2/events" and is_seg:
             table[id(route)] = (route, True)
             continue
-        if not route.param_convertors and route.path_regex.pattern == f"^{re.escape(route.path)}$":
+        if not route.param_convertors and route.path_regex.pattern in (
+            f"^{re.escape(route.path)}$",
+            rf"^{re.escape(route.path)}\Z",
+        ):
             if route.path in stable_static:
                 table[id(route)] = (route, True)
                 continue
