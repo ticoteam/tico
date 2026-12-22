@@ -957,6 +957,25 @@ def test_a_refresh_stops_after_the_batch_hq_does_not_answer(environment, hq):
     assert len(hq.seen) == support.ASK_AT_ONCE
 
 
+def test_one_malformed_answer_from_hq_does_not_lose_the_others(environment, monkeypatch):
+    api, hq = environment(), FakeHQ()
+
+    def answer(request):
+        if request.method == "GET" and request.url.path.endswith(broken):
+            return httpx.Response(200, content=b"null")
+        return hq(request)
+
+    monkeypatch.setattr(support, "TRANSPORT", httpx.MockTransport(answer))
+    for n in range(3):
+        assert file(api, message=f"Problem {n}").status_code == 200
+    broken = list(hq.tickets)[1]
+    for ticket in hq.tickets.values():
+        ticket["status"] = "answered"
+    told = api.post("/api/v2/support/tickets/refresh", headers=signed_in())
+    assert told.status_code == 200 and told.json()["refresh_failed"] is True
+    assert sorted(t["status"] for t in told.json()["tickets"]) == ["answered", "answered", "open"]
+
+
 def test_an_older_answer_from_hq_never_replaces_a_newer_one(environment, hq):
     """A message sent while a refresh waits on HQ: the refresh's answer, asked for before it, does not hide it."""
     api = environment()

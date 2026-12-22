@@ -1329,7 +1329,7 @@ class Support:
 
     def _ask(self, row):
         """HQ's answer about one ticket: (its id, when it was asked, status, messages, the opening message's images), or
-        None when HQ could not be reached. Writes nothing."""
+        None when HQ could not be reached or did not answer with a ticket. Writes nothing."""
         asked_at = H.now()
         try:
             answer = _ask_hq("GET", f"/v1/support/{row['hq_id']}", secret=self.secret(row))
@@ -1342,6 +1342,8 @@ class Support:
         try:
             data = answer.json()
         except ValueError:
+            return None
+        if not isinstance(data, dict):
             return None
         status = data.get("status") if data.get("status") in ("open", "answered", "closed") else row["status"]
         return row["id"], asked_at, status, _messages(data.get("messages")), _images(data.get("images"))
