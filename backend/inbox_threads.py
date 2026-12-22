@@ -492,6 +492,31 @@ def _settler(c, me, unchecked, marked, dones, pinned, modes):
     return settled
 
 
+def _walk_settler(c, settled, spared, modes, cutoff_dt):
+    """`settled` for the walk alone, which also leaves out the roots `items` drops however new they are: an external
+    source's in `off` or `mentions` mode, and one other than a DM with no activity since `cutoff_dt`. `spared` are the
+    roots neither rule may take: those that name the reader, and any their marks could hold or put in a section."""
+
+    def walk_settled(root_ids):
+        base = settled(root_ids)
+        ids = {str(r) for r in root_ids} - base - spared
+        sourced = _source_roots(c, ids).items()
+        quiet = {rid for rid, (sid, default_mode) in sourced if modes.get(sid, default_mode) in ("off", "mentions")}
+        old = {}
+        for part in H.chunks(sorted(ids - quiet)):
+            for r in c.execute(
+                "SELECT id, last_message_at, updated_at, created_at FROM conversations "
+                "WHERE id IN (SELECT value FROM json_each(?)) AND COALESCE(audience,'participants')<>'personal'",
+                (json.dumps(part),),
+            ):
+                if _is_stale(dict(r), {}, cutoff_dt):  # by its own row first: only then are its sub-threads read
+                    old[str(r["id"])] = dict(r)
+        times = _activity_times(c, old)
+        return base | quiet | {rid for rid, row in old.items() if _is_stale(row, times, cutoff_dt)}
+
+    return walk_settled
+
+
 def _task_rooms(c, ids):
     """{root id: {"task_id"}} of `ids` on a task."""
     out = {}
@@ -829,6 +854,7 @@ def items(
     snoozes=frozenset(),
     held=None,
     need_cards=None,
+    marked_roots=None,
 ):
     """(the lane's items, newest activity first as the walk orders them; whether it is partial; whether the walk stopped
     at CATCH_UP_SHOWN roots a person raised, so the count may be past the badge's cap). `marked(root,
@@ -842,30 +868,40 @@ def items(
     sources so an older handled mention does not re-open the channel on later unrelated messages. `snoozes`: the root
     ids the person snoozed, listed (with the pinned ones) whatever is unread, so a snooze always wakes into the list.
     `held(root, version)` says whether the person's mark holds the root (inbox_rank.held): such a root, and one a person
-    waits on the reader in (`_person_waits`), is never dropped for its age."""
+    waits on the reader in (`_person_waits`), is never dropped for its age. `marked_roots`: every root id `marked` or
+    `held` could answer for; without it a caller that gives either walks the roots it drops too (`_walk_settler`)."""
     v = R._viewer(viewer(auth, who))
     me = str(who.actor)
     stats, seen = {}, {}
     # What takes a root out of the lane whatever is new in it is asked first: most of a busy person's roots with
     # something new are finished tasks' or marked Done, and proving a readable message in each is most of a count.
     asks, capped = open_task_mentions(c, me)
-    settled = _settler(c, me, _mentions_by_root(asks), marked, done_versions or {}, pinned, source_modes or {})
+    unchecked = _mentions_by_root(asks)
+    settled = _settler(c, me, unchecked, marked, done_versions or {}, pinned, source_modes or {})
     on_tasks = _mentions_by_root(R._readable_rows(c, v, R._unsettled(asks, settled), {}))
     flags = R._flags(c, v, include_held=False, stats=stats, open_only=True, settled=settled)
-    walk = R._walk(c, v, flags, include_held=False, settled=settled)
-    found, snoozed, scanned, people, full = [], [], 0, 0, False
     modes = source_modes or {}
+    cutoff_dt = H.parse_ts(H.shift(H.now(), days=-INBOX_MAX_AGE_DAYS))
+    walk_settled = settled
+    if marked_roots is not None or (marked is None and held is None):
+        spared = {*pinned, *snoozes, *(marked_roots or ()), *flags[0], *on_tasks}
+        walk_settled = _walk_settler(c, settled, spared, modes, cutoff_dt)
+    walk = R._walk(c, v, flags, include_held=False, settled=walk_settled)
+    # `settled` kept a finished task's root for any @ in `unchecked`; only one with an @ the reader may not read can
+    # still leave, even where an earlier @ of theirs is readable.
+    recheck = {rid for rid, ats in unchecked.items() if len(on_tasks.get(rid, ())) < len(ats)}
+    found, snoozed, scanned, people, full = [], [], 0, 0, False
     dones = done_versions or {}
     channel_mentions = set()
     later_mentions = None  # `_mentions_after`, read once, by the first batch that needs it
-    cutoff_dt = H.parse_ts(H.shift(H.now(), days=-INBOX_MAX_AGE_DAYS))
     while not full:
         batch = list(itertools.islice(walk, R.CATCH_UP_BATCH))
         if not batch:
             break
         # A finished task's thread leaves the Inbox, unless a person @'d the reader there after it finished or the
         # reader pinned it: decided a root at a time, so one root of a task kept never keeps its others.
-        finished = _finished_roots(c, str(who.actor), {it["row"]["id"]: it["row"] for it in batch}, on_tasks, pinned)
+        rows = {it["row"]["id"]: it["row"] for it in batch if it["row"]["id"] in recheck}
+        finished = _finished_roots(c, me, rows, on_tasks, pinned)
         sourced = _source_roots(c, [it["row"]["id"] for it in batch])
         # A mentions-mode channel's card is its newest @ of the person: its version is that message's, so the channel's
         # later chatter neither ends a snooze nor makes the card look changed (`mention_versions`).
