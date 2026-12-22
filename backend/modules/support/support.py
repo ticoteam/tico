@@ -68,6 +68,7 @@ ASKED = 20  # tickets asked about in one refresh, at most
 EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 LISTED = 50
 HQ_WAIT = 8
+IMAGES_WAIT = 30  # a message with images: up to ~27 MB to send and HQ to check, so a slow HQ is no lost answer
 # The sources this server names when it files (HQ's `source` field; HQ owns the full list and stores `unknown` for any
 # value it does not know): a person, a bot's report a person approved, Agent Ops, the Health Monitor.
 SOURCES = ("person", "bot_report", "botops", "health_monitor")
@@ -1213,7 +1214,8 @@ class Support:
             payload["diagnostics"] = self.attachment(who, attachment)
         if cleaned:
             payload["images"] = cleaned
-        answer = _ask_hq("POST", f"/v1/support/{row['hq_id']}/messages", body=payload, secret=self.secret(row))
+        answer = _ask_hq("POST", f"/v1/support/{row['hq_id']}/messages", body=payload, secret=self.secret(row),
+                         wait=IMAGES_WAIT if cleaned else HQ_WAIT)
         if cleaned and (
             answer.status_code == 413 or answer.status_code == 422 and _refused_field(answer) in ("images", "fields")
         ):
