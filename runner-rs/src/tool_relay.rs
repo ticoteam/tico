@@ -812,7 +812,7 @@ pub(crate) mod tests {
                 match head[3] {
                     // SETTINGS: INITIAL_WINDOW_SIZE is 4.
                     4 => {
-                        for s in frame.chunks_exact(6).filter(|s| s[..2] == [0, 4]) {
+                        for s in frame.as_chunks::<6>().0.iter().filter(|s| s[..2] == [0, 4]) {
                             stream = u32::from_be_bytes(s[2..].try_into().unwrap());
                         }
                     }
