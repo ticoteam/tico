@@ -1279,15 +1279,16 @@ def _unread_dms(c, v):
     if not eligible:
         return []
     unread_sql = T.unread_message_sql()
-    first_by_dm = {}
-    for cv in eligible:
-        m = c.execute(
-            f"SELECT m.id, m.conversation_id, m.seq, {R.PLAIN} AS plain FROM messages m WHERE m.conversation_id=? "
-            f"AND m.seq>? AND {unread_sql} ORDER BY m.seq DESC LIMIT 1",
-            (cv["id"], cv["last_read_seq"], me, me),
-        ).fetchone()
-        if m is not None:
-            first_by_dm[cv["id"]] = dict(m)
+    # Each DM's newest unread message, a seek each, in one statement.
+    first_by_dm = {
+        m["conversation_id"]: dict(m)
+        for m in c.execute(
+            f"SELECT m.id, m.conversation_id, m.seq, {R.PLAIN} AS plain FROM json_each(:marks) dm CROSS JOIN messages m "
+            "ON m.id=(SELECT n.id FROM messages n WHERE n.conversation_id=dm.key AND n.seq>dm.value "
+            f"AND {T.unread_message_sql('n', me=':me')} ORDER BY n.seq DESC LIMIT 1)",
+            {"marks": json.dumps({cv["id"]: cv["last_read_seq"] for cv in eligible}), "me": me},
+        )
+    }
     seen = {}
     readable_dms = {m["conversation_id"] for m in R._readable_rows(c, v, list(first_by_dm.values()), seen)}
     for cv in eligible:

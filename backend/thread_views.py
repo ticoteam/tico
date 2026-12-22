@@ -1304,10 +1304,10 @@ def sidebar(c: Any, v: Any, *, cursor: Any = None, limit: Any = 50, sort: Any = 
 
 
 def unread_terms(c: Any, v: Any):
-    """(by a person, to the viewer): SQL over a root `r`, with the viewer's actor as `:me`, true when its open subtree
-    may hold something unread for them. unread_message_sql's two halves, each by its own index: a person's message past
-    the mark, or a delivery still open for the viewer. A list leaves out every thread with neither; subtree_summaries
-    then counts."""
+    """(by a person, to the viewer): SQL over a root `r`, with the viewer's actor as `:me` and their to_viewer_ids as
+    the JSON list `:to_viewer`, true when its open subtree may hold something unread for them. unread_message_sql's two
+    halves, each by its own index: a person's message past the mark, or a delivery still open for the viewer. A list
+    leaves out every thread with neither; subtree_summaries then counts."""
     T = _T()
     subtree, mark = T._SUBTREE.format(me=":me"), T._subtree_mark(c, v)
     by_person = (
@@ -1316,7 +1316,19 @@ def unread_terms(c: Any, v: Any):
         f"AND s.last_unread_seq>{mark} AND m.sender_id LIKE 'human:%' AND m.sender_id<>:me "
         "AND m.deleted_at IS NULL AND m.withdrawn_at IS NULL)"
     )
-    return by_person, f"r.id IN ({T._to_viewer_roots(c, v)})"
+    return by_person, "r.id IN (SELECT value FROM json_each(:to_viewer))"
+
+
+def to_viewer_ids(c: Any, v: Any) -> frozenset[Any]:
+    """The ids `_to_viewer_roots` finds, read once a snapshot: which roots may hold something new, the walk's own terms
+    and the sidebar's rank all ask, and each read takes every delivery still open for the viewer."""
+    T = _T()
+    return read_cache.value(
+        c,
+        ("to_viewer_roots", v.actor),
+        lambda: frozenset(row[0] for row in c.execute(T._to_viewer_roots(c, v), {"me": v.actor}) if row[0] is not None),
+        shared=True,
+    )
 
 
 def _to_viewer_roots(c: Any, v: Any):
@@ -1337,60 +1349,39 @@ def _to_viewer_roots(c: Any, v: Any):
     )
 
 
-def maybe_unread_roots(
-    c: Any,
-    v: Any,
-    *,
-    walk_filter: str | None = None,
-    walk_args: dict[str, Any] | None = None,
-    finished: bool = False,
-):
+def maybe_unread_roots(c: Any, v: Any, *, finished: bool = False) -> list[Any]:
     """The roots unread_terms can hold true for, and some more: a root with a delivery still open for the viewer
     (its second half, exactly), or with an open thread whose `last_unread_seq` is past the viewer's mark in it (what
     the first half asks of a thread before it seeks a person's message there). A list that names these ids first reads
     a few hundred roots by id, not every root, and loses none unread_terms admits. The threads come from the index of
     those with something unread at all (migration 20261120004800_unread_threads): the mark is never below 0, nor below
     what the threads migration carried over (`_backfill_floor`), so the index is read from there on and every thread
-    stamped before the migration is passed over without being read. Finished tasks whose thread has no message after
-    the task finished cannot revive and are skipped here, unless `finished` keeps them for a list that shows a finished
-    task's unread thread too; when `walk_filter` is given (Catch up's walk), threads the
-    viewer is neither in nor pinned on are excluded too."""
+    stamped before the migration is passed over without being read. A finished task's thread with no message after the
+    task finished cannot come back in a list that hides finished tasks (task_open_sql), so it is skipped; a list that
+    shows them (the sidebar) asks for them with `finished`."""
     T = _T()
     v = T.viewer(None, v)
     floor = max(0, int(T._backfill_floor(c, v)))
-    finish_col = "CASE WHEN t.status='closed' THEN COALESCE(t.closed_at,'') ELSE COALESCE(t.done_at,'') END"
-    unrevived = (
-        "NOT EXISTS (SELECT 1 FROM tasks t WHERE t.id={task_id} AND t.status IN ("
-        + T.FINISHED_TASKS
-        + f") AND {finish_col}<>'' AND NOT EXISTS (SELECT 1 FROM messages m INDEXED BY messages_conversation "
-        f"WHERE m.conversation_id=s.id AND m.created_at>{finish_col} "
-        "AND m.kind<>'notice' AND m.deleted_at IS NULL))"
+    to_viewer = to_viewer_ids(c, v)
+    finish = "CASE WHEN t.status='closed' THEN COALESCE(t.closed_at,'') ELSE COALESCE(t.done_at,'') END"
+    revivable = (
+        f"AND (s.task_id IS NULL OR NOT EXISTS (SELECT 1 FROM tasks t WHERE t.id=s.task_id AND t.status IN "
+        f"({T.FINISHED_TASKS}) AND {finish}<>'' AND NOT EXISTS (SELECT 1 FROM messages m INDEXED BY "
+        f"messages_conversation WHERE m.conversation_id=s.id AND m.created_at>{finish} "
+        "AND m.kind<>'notice' AND m.deleted_at IS NULL)))"
     )
     # Two statements, not a UNION: SQLite plans the UNION's deliveries half worse than the same query alone. `>0` is
-    # the partial index's own term, which SQLite needs written to use it.
-    if walk_filter:
-        unread = c.execute(
-            f"SELECT s.root_id FROM conversations s INDEXED BY conversations_unread_threads "
-            f"JOIN conversations r ON r.id=s.root_id "
-            f"LEFT JOIN thread_followers f ON f.thread_id=s.id AND f.actor=:me "
-            f"WHERE {T._SUBTREE_OPEN} AND s.last_unread_seq>0 AND s.last_unread_seq>:floor "
-            f"AND s.last_unread_seq>{T._subtree_mark(c, v)} AND s.root_id IS NOT NULL "
-            f"AND r.parent_id IS NULL AND r.archived_at IS NULL AND r.closed_at IS NULL "
-            f"AND ({walk_filter}) "
-            f"AND (r.task_id IS NULL OR {unrevived.format(task_id='r.task_id')})",
-            {"me": v.actor, "floor": floor, **(walk_args or {})},
-        )
-    else:
-        kept = "" if finished else f"AND (s.task_id IS NULL OR {unrevived.format(task_id='s.task_id')})"
-        unread = c.execute(
-            f"SELECT s.root_id FROM conversations s INDEXED BY conversations_unread_threads LEFT JOIN thread_followers f "
-            f"ON f.thread_id=s.id AND f.actor=:me WHERE {T._SUBTREE_OPEN} AND s.last_unread_seq>0 "
-            f"AND s.last_unread_seq>:floor AND s.last_unread_seq>{T._subtree_mark(c, v)} AND s.root_id IS NOT NULL {kept}",
-            {"me": v.actor, "floor": floor},
-        )
-    roots = {row[0] for row in unread}
-    roots.update(row[0] for row in c.execute(T._to_viewer_roots(c, v), {"me": v.actor}) if row[0] is not None)
-    return sorted(roots)
+    # the partial index's own term, which SQLite needs written to use it. The index holds root_id, so a root the
+    # deliveries already name is passed over without reading its row.
+    unread = c.execute(
+        "SELECT s.root_id FROM conversations s INDEXED BY conversations_unread_threads LEFT JOIN thread_followers f "
+        f"ON f.thread_id=s.id AND f.actor=:me WHERE {T._SUBTREE_OPEN} AND s.last_unread_seq>0 "
+        "AND s.last_unread_seq>:floor AND s.root_id IS NOT NULL "
+        "AND s.root_id NOT IN (SELECT value FROM json_each(:to_viewer)) "
+        f"AND s.last_unread_seq>{T._subtree_mark(c, v)} {'' if finished else revivable}",
+        {"me": v.actor, "floor": floor, "to_viewer": json.dumps(sorted(to_viewer))},
+    )
+    return sorted(to_viewer.union(row[0] for row in unread))
 
 
 def _sidebar_page(c: Any, v: Any, cursor: Any, limit: Any, sort: Any) -> dict[str, Any]:
@@ -1404,6 +1395,7 @@ def _sidebar_page(c: Any, v: Any, cursor: Any, limit: Any, sort: Any) -> dict[st
         "needing": json.dumps(sorted(needing)),
         "mentioned": json.dumps(sorted(root for root, extra in needing.items() if extra.get("mentioned"))),
         "history": json.dumps(history),
+        "to_viewer": json.dumps(sorted(to_viewer_ids(c, v))),
         "fetch": limit * 3,
         **{f"name{i}": name for i, name in enumerate(names)},
     }

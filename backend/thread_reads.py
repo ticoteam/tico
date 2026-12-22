@@ -257,10 +257,14 @@ def revival_scope(
     return frozenset(roots), frozenset(root for root in roots if known[root])
 
 
+REVIVED_PLACES = 21  # places of each root's posts one statement finds: the first three rounds' (1, 4 and 16)
+
+
 def _revived_roots(c: Any, v: Any, roots: Any, *, per_row: Any = False):
     """The roots (of `roots`, else every finished-task root) that a restricted or legacy post the viewer reads, after
     the task's finish, brings back. Each root's finish is worked out once (a materialized table of the roots), not
-    once per post. Named roots have their posts read oldest first in rounds of 1, 4, 16, ... places a root, and a root
+    once per post. Named roots have their posts' places found once for the first REVIVED_PLACES, not once a round, and
+    their posts read whole oldest first in rounds of 1, 4, 16, ... places a root, and a root
     is done at its first post that passes, so a root with many posts after its finish reads few; every round reads
     only the roots still unproved that filled their last round, until none is left, so each answer is exact. `per_row`:
     the roots are few (at most REVIVED_CHUNK), so their readable check is readable_sql's per-row form, not the list of
@@ -281,13 +285,24 @@ def _revived_roots(c: Any, v: Any, roots: Any, *, per_row: Any = False):
         return frozenset(T._revival_checked(c, v, rows, set()))
     found: set[Any] = set()
     waiting, low, size = sorted(roots), 0, 1
+    placed: list[Any] = []  # (post id, root, place) of the places up to `upto`
+    upto = 0
     while waiting:
-        rows = c.execute(
-            f"WITH fin AS MATERIALIZED ({finished} AND r.id IN {T._qlist(waiting)}) SELECT p.root AS revived_root, "
-            "m.* FROM (SELECT fin.root AS root, m.id AS mid, ROW_NUMBER() OVER (PARTITION BY fin.root "
-            f"ORDER BY m.created_at, m.id) AS k {posts}) p JOIN messages m ON m.id=p.mid WHERE p.k>? AND p.k<=?",
-            (low, low + size),
-        ).fetchall()
+        if low >= upto:
+            upto = low + max(size, REVIVED_PLACES)
+            placed = c.execute(
+                f"WITH fin AS MATERIALIZED ({finished} AND r.id IN {T._qlist(waiting)}) SELECT mid, root, k FROM "
+                "(SELECT fin.root AS root, m.id AS mid, ROW_NUMBER() OVER (PARTITION BY fin.root "
+                f"ORDER BY m.created_at, m.id) AS k {posts}) WHERE k>? AND k<=?",
+                (low, upto),
+            ).fetchall()
+        asked = set(waiting)
+        root_of = {mid: root for mid, root, k in placed if low < k <= low + size and root in asked}
+        rows = [
+            {**dict(row), "revived_root": root_of[row["id"]]}
+            for part in H.chunks(list(root_of))
+            for row in c.execute(f"SELECT * FROM messages WHERE id IN ({','.join('?' * len(part))})", part)
+        ]
         read: dict[Any, int] = {}
         for row in rows:
             read[row["revived_root"]] = read.get(row["revived_root"], 0) + 1
