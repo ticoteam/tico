@@ -101,7 +101,7 @@ def _person_from_identity(c: Connection, who: Any) -> str | None:
     return _live_person(c, actor)
 
 
-def _personal_plans(c: Connection, person: str, *, runtime: str | None = None) -> list[Row]:
+def _personal_plans(c: Connection, person: str, *, runtime: str | None = None, count_live: bool = True) -> list[Row]:
     if not MS._present(c):
         return []
     kinds = _KINDS_BY_RUNTIME.get(runtime, ()) if runtime is not None else _ALL_KINDS
@@ -114,7 +114,7 @@ def _personal_plans(c: Connection, person: str, *, runtime: str | None = None) -
     ]
     if not ids:
         return []
-    subs = agent_subscriptions._providers(c, ids)
+    subs = agent_subscriptions._providers(c, ids, count_live=count_live)
     return [sub for sid in ids if (sub := subs.get(sid)) is not None and sub["owner_id"] == person]
 
 
@@ -125,7 +125,7 @@ def connected_runtimes(c: Connection, who: Any) -> frozenset[str]:
         return frozenset()
     return frozenset(
         str(MS.KINDS[sub["kind"]]["runtime"])
-        for sub in _personal_plans(c, person)
+        for sub in _personal_plans(c, person, count_live=False)
         if sub.get("kind") in MS.KINDS and MS.payer_readable(c, sub)
     )
 
@@ -135,7 +135,7 @@ def has_plan(c: Connection, who: Any, *, runtime: str | None = None) -> bool:
     person = _person_from_identity(c, who)
     if not person:
         return False
-    return any(MS.payer_readable(c, sub) for sub in _personal_plans(c, person, runtime=runtime))
+    return any(MS.payer_readable(c, sub) for sub in _personal_plans(c, person, runtime=runtime, count_live=False))
 
 
 def pool_name(c: Connection, who: Any) -> str:
