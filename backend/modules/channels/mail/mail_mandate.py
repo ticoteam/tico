@@ -1037,11 +1037,12 @@ def turned_away(store: Any, who: Any, path: str, problem: Problem) -> None:
     asked = DECIDES.fullmatch(path)
     if not asked:
         return
-    with store.transaction() as c:
-        found = c.execute("SELECT * FROM mail_mandates WHERE id=?", (asked[1],)).fetchone()
-        if found:
+    with store.read() as c:  # an unknown id takes no write lock
+        found = c.execute("SELECT 1 FROM mail_mandates WHERE id=?", (asked[1],)).fetchone()
+    if found:
+        with store.transaction() as c:
             why = {"why": problem.detail, "rule": problem.code}
-            _audit(c, dict(found), "refused", str(who.actor), why, via=who.via or None)
+            _audit(c, _row(c, asked[1]), "refused", str(who.actor), why, via=who.via or None)
 
 
 def _listed(c: Any, auth: Any, who: Any, column: str, value: str) -> dict[str, Any]:

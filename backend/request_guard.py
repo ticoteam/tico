@@ -1406,9 +1406,12 @@ class _Guard:
             await asyncio.get_running_loop().run_in_executor(None, agents.note_archived, self.store, exc.extra["bot"])
         caller = getattr(exc, "caller", None) or getattr(request.state, "caller", None)
         if caller is not None and exc.status == 403 and request.method not in READS:
-            await asyncio.get_running_loop().run_in_executor(
-                None, channel_hooks.mail().turned_away, self.store, caller, request.url.path, exc
-            )
+            try:
+                await asyncio.get_running_loop().run_in_executor(
+                    None, channel_hooks.mail().turned_away, self.store, caller, request.url.path, exc
+                )
+            except Exception:  # the refusal stands and answers the same when its record cannot be written
+                logging.getLogger("tico.request").exception("a refused try could not be recorded")
         # A browser opening a page goes to the login screen; API calls keep their 401.
         path = request.url.path
         page = (

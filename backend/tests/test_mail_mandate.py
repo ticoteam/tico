@@ -149,6 +149,20 @@ def test_a_try_the_request_guard_refuses_is_recorded_too(api, agent_ops, monkeyp
     assert unknown.status_code == 403 and unknown.json()["error"]["code"] == res.json()["error"]["code"]
 
 
+def test_a_refusal_answers_the_same_when_its_record_cannot_be_written(api, agent_ops):
+    mailbox(api)
+    draft = drafted(api, agent_ops)
+    path = f"/api/v2/mail-mandates/{draft['id']}/sign"
+    body, elsewhere = {"content_sha256": draft["content_sha256"]}, {"Origin": "https://elsewhere.example"}
+    before = api.post(path, json=body, headers={**headers("ana-test"), **elsewhere})
+    full = "CREATE TRIGGER disk_full BEFORE INSERT ON audit_log BEGIN SELECT RAISE(ABORT, 'disk full'); END"
+    write(api, lambda c: c.execute(full))
+    after = api.post(path, json=body, headers={**headers("ana-test"), **elsewhere})
+    assert before.status_code == after.status_code == 403 and before.json()["error"] == after.json()["error"]
+    write(api, lambda c: c.execute("DROP TRIGGER disk_full"))
+    assert len(events(api, draft)) == 2 and standing(api, draft) == "draft"  # drafted, and the first refusal
+
+
 def test_a_signature_for_other_content_is_refused(api, agent_ops):
     mailbox(api)
     draft = drafted(api, agent_ops)
