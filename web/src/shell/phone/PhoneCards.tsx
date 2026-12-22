@@ -11,12 +11,13 @@
    A task opens over all of it (the task modal). Which card is up is device state: a tap on the bar changes it and adds
    nothing to the history, so Back is navigation only. */
 import { useRouter } from '@tanstack/react-router';
-import { createContext, use, useEffect, useRef, useState } from 'react';
+import { createContext, use, useEffect, useEffectEvent, useRef, useState } from 'react';
 import type { KeyboardEvent, MouseEvent, ReactNode } from 'react';
 import { SUPPORT_CHAT } from '@/features/support/routing';
 import { DockSlot } from '@/kit/Dock';
 import { Icon } from '@/kit/Icon';
 import { setOfflineSlot } from '@/kit/OfflineBar';
+import { onBack } from '@/kit/Popover';
 import { coldOf, openOf, stuckToBottom, watchKeyboard, type Keys } from '@/lib';
 import { Dot } from '@/tico/dot';
 import { setThreadSheet, useThreadSheet } from '@/tico/threads/state';
@@ -256,6 +257,11 @@ export function PhoneCards({ page, tico, menu, chat, faces = {}, labels = {}, tu
     setCard(under ?? 'none');
     setUnder(null);
   };
+  /* Back on a phone puts away what the bar raised, one at a time, as Escape does. A chat is the address's: Back closes it
+     through the history. */
+  const back = useEffectEvent(() => (threadsUp ? setThreadSheet(false) : putAway()));
+  const raised = threadsUp ? 'threads' : card === 'tico' || card === 'menu' ? card : null;
+  useEffect(() => (raised ? onBack(() => back()) : undefined), [raised]);
   useEffect(() => {
     foldHand = (sheet, folded) => {
       if (sheet !== 'tico') return;

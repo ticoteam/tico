@@ -1,6 +1,7 @@
 import type { ReactElement, ReactNode } from 'react';
 import { Popover as BasePopover } from '@base-ui/react/popover';
 import { FillContext } from '@/kit/Button';
+import { backCloses } from './back';
 import './Popover.css';
 
 /** On a positioner: the overlay layer (menus, pickers). */
@@ -29,7 +30,7 @@ export function Popover({ trigger, className, label, children, open, onOpenChang
       <BasePopover.Trigger render={trigger} />
       <BasePopover.Portal>
         <BasePopover.Positioner className={popLayer} side={side} align={align} sideOffset={6}>
-          <BasePopover.Popup className={`${className} ${popMotion}`} aria-label={label}>
+          <BasePopover.Popup ref={backCloses} className={`${className} ${popMotion}`} aria-label={label}>
             <FillContext value>{children}</FillContext>
           </BasePopover.Popup>
         </BasePopover.Positioner>

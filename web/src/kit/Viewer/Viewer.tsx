@@ -1,6 +1,7 @@
 import { Dialog as BaseDialog } from '@base-ui/react/dialog';
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type KeyboardEvent as KeyEvent, type PointerEvent, type ReactNode } from 'react';
 import { IconButton } from '@/kit/IconButton';
+import { backCloses } from '@/kit/Popover';
 import { holdToasts } from '@/kit/Toast';
 import './Viewer.css';
 
@@ -21,6 +22,8 @@ export interface ViewerProps {
       (a picture). */
   look?: 'sheet' | 'bare';
   onKeyDown?: (e: KeyEvent) => void;
+  /** Its opening is a step in the address (a task over a page), so the browser's Back already closes it. */
+  inAddress?: boolean;
   /** Its own size beside the look (a live page's dialog). */
   className?: string;
   children?: ReactNode;
@@ -45,7 +48,7 @@ const LET_GO = 96;
  * fills the rest. Escape, Close or a click on the dim closes it; on a phone it fills the screen and a pull down on its
  * bar closes it. Focus stays inside while it is open and goes back after.
  */
-export function Viewer({ open, onClose, onClosed, title, meta, actions, look = 'sheet', onKeyDown, className, children }: ViewerProps) {
+export function Viewer({ open, onClose, onClosed, title, meta, actions, look = 'sheet', onKeyDown, inAddress = false, className, children }: ViewerProps) {
   const [pull, setPull] = useState(0);
   const [pulling, setPulling] = useState(false);
   // the toasts' host, held once as it mounts and in its place among the layers, however often this draws
@@ -112,6 +115,7 @@ export function Viewer({ open, onClose, onClosed, title, meta, actions, look = '
         <BaseDialog.Backdrop className="scrim kit-scrim vw-scrim" forceRender data-testid={`layer-dim:${depth}`} />
         <BaseDialog.Viewport className="scrim kit-viewport vw-viewport" onClick={(e) => e.target === e.currentTarget && onClose()}>
           <BaseDialog.Popup
+            ref={inAddress ? undefined : backCloses}
             className={`vw is-${look}${className ? ` ${className}` : ''}`}
             aria-label={title}
             data-testid={`layer:${depth}`}

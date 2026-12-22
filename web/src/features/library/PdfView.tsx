@@ -4,6 +4,7 @@ import { Button } from '@/kit/Button';
 import { Empty } from '@/kit/Empty';
 import { Icon } from '@/kit/Icon';
 import { IconButton } from '@/kit/IconButton';
+import { backCloses } from '@/kit/Popover';
 import { InViewer } from '@/kit/Viewer';
 import { openPdf, type PdfDoc } from './pdf';
 import type { SignTarget } from './PdfSign';
@@ -219,7 +220,7 @@ export function PdfView({ src, title, url, name, sign }: { src: string; title: s
         <BaseDialog.Portal className="dialog-stack">
           <BaseDialog.Backdrop className="scrim kit-scrim" forceRender />
           <BaseDialog.Viewport className="scrim kit-viewport fv-pdf-viewport">
-            <BaseDialog.Popup className="fv-pdf-full" aria-label={title} finalFocus={expand}>
+            <BaseDialog.Popup ref={backCloses} className="fv-pdf-full" aria-label={title} finalFocus={expand}>
               <div className="fv-pdf-bar">
                 <span>{title}</span>
                 <span className="grow" />
