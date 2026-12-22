@@ -20,13 +20,13 @@
 .lib .lead .ico,.pnl .lead .ico{width:16px;height:16px}
 .lib .row-ctx,.pnl .row-ctx{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;color:var(--muted);font-size:var(--t-sm);padding-right:var(--s-4)}
 .lib .lrow .row-title{padding-right:var(--s-4)}
-.lib .frow{grid-template-columns:32px minmax(0,1fr) auto var(--av-sm) 52px}
+.lib .frow{grid-template-columns:32px minmax(0,1fr) fit-content(40%) var(--av-sm) 52px}
 /* a row with a star keeps its last track empty for the star, a button beside the row's link (FilesPage FileLine) */
-.lib .frow.has-star{grid-template-columns:32px minmax(0,1fr) auto var(--av-sm) 52px 28px}
+.lib .frow.has-star{grid-template-columns:32px minmax(0,1fr) fit-content(40%) var(--av-sm) 52px 28px}
 /* a file's name starts on the section name's edge: 8 of row padding and a 24 lead (parts.css .stage-head, 32) */
 :where(html:not([data-layout="cards"])) .lib .lrow{--rule-from:32px}
-:where(html:not([data-layout="cards"])) .lib .frow{grid-template-columns:24px minmax(0,1fr) auto var(--av-sm) 52px}
-:where(html:not([data-layout="cards"])) .lib .frow.has-star{grid-template-columns:24px minmax(0,1fr) auto var(--av-sm) 52px 28px}
+:where(html:not([data-layout="cards"])) .lib .frow{grid-template-columns:24px minmax(0,1fr) fit-content(40%) var(--av-sm) 52px}
+:where(html:not([data-layout="cards"])) .lib .frow.has-star{grid-template-columns:24px minmax(0,1fr) fit-content(40%) var(--av-sm) 52px 28px}
 :where(html:not([data-layout="cards"])) .lib .srow{grid-template-columns:24px minmax(0,1fr) auto 92px var(--av-sm) 52px}
 .lib .star-row{position:relative}
 .lib .star-row>.star-btn{position:absolute;right:10px;top:50%;transform:translateY(-50%)}
@@ -47,7 +47,8 @@ html[data-layout="cards"] .lib .star-btn::before{content:"";position:absolute;in
 .lib .tag{height:20px;max-width:100%;display:inline-flex;align-items:center;gap:var(--s-1);flex:none;padding:0 var(--s-1h);border-radius:var(--r-chip);background:var(--well);color:var(--ink-2);font-size:var(--t-xs);line-height:20px;white-space:nowrap;transition:background var(--dur-fast) var(--ease)}
 .lib .row:hover .tag{background:var(--well-2)}
 .lib .row-tags{min-width:0;display:flex;align-items:center;justify-content:flex-end;gap:var(--s-1);padding-right:var(--s-4)}
-.lib .row-tags .tag{max-width:240px}
+/* the name keeps most of the row; its tags share what is left */
+.lib .row-tags .tag{flex:0 1 auto;min-width:0;max-width:240px}
 .lib .tag .ico{width:12px;height:12px;flex:none;color:var(--muted)}
 .lib .tag>span{min-width:0;overflow:hidden;text-overflow:ellipsis}
 

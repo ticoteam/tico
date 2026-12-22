@@ -92,7 +92,7 @@ html[data-layout="cards"] .al .al-risk::before{content:"";position:absolute;inse
 
 /* the chart: one row per teammate */
 .al .al-org{display:flex;flex-direction:column;container-type:inline-size}
-.al .al-row{display:grid;grid-template-columns:minmax(160px,210px) minmax(0,1fr) minmax(82px,102px) minmax(122px,148px);align-items:start;gap:var(--s-3);padding:var(--s-1) 0;border-top:1px solid var(--line)}
+.al .al-row{display:grid;grid-template-columns:clamp(200px,26cqw,300px) minmax(0,1fr) minmax(82px,102px) minmax(122px,148px);align-items:start;gap:var(--s-3);padding:var(--s-1) 0;border-top:1px solid var(--line)}
 .al .al-row.is-context{opacity:.6}
 /* the column names over the chart; a narrow page or a phone stacks the columns and drops them */
 .al .al-head{align-items:end;padding:0 0 var(--s-1);border-top:0;font-size:var(--t-xs);font-weight:var(--w-strong);color:var(--muted)}
@@ -112,6 +112,7 @@ html[data-layout="cards"] .al .al-risk::before{content:"";position:absolute;inse
 .al .al-latest:focus-visible{outline:var(--focus-ring)}
 .al .al-latest .row-age{font-size:var(--t-sm)}
 .al .al-latest .al-none{font-size:var(--t-sm)}
+.al .al-up>.al-none{padding-left:var(--s-1)}
 .al .al-cad{flex:none;color:var(--ink)}
 .al .al-sep{flex:none}
 .al .al-late{color:var(--ink);font-weight:var(--w-strong)}
@@ -124,6 +125,9 @@ html[data-layout="cards"] .al .al-risk::before{content:"";position:absolute;inse
   .al .al-row .al-goals,.al .al-row .al-plan-col,.al .al-row .al-up{padding-left:calc(var(--d, 0) * var(--s-2) + var(--s-6))}
   .al .al-row .al-who{padding-left:calc(var(--d, 0) * var(--s-2))}
   .al .al-up.is-empty{display:none}
+  .al .al-row .al-add:has(>.al-add-quiet){padding:0}
+  .al .al-add-quiet{width:auto;gap:var(--s-1);padding-right:var(--s-1);font-size:var(--t-sm)}
+  .al .al-add-word{display:inline}
 }
 
 /* the update's pop-up, over the chart so the chart never moves: its whole headline as the title, who wrote it and when

@@ -578,7 +578,9 @@ function FileStar({ file, title, starKey, starred }: { file: string; title: stri
 
 function FileLine({ f, href, starred, starKey }: { f: FileRow; href: string; starred: boolean; starKey: string | undefined }) {
   const nonStarTags = (f.tags ?? []).filter((t) => t.key !== starKey);
-  const relLinks = (f.links ?? []).filter((l) => !(f.task_id && l.target === `task:${f.task_id}`)).slice(0, 2);
+  // each once, and never what the row already shows: its task, and its maker by their face
+  const shown = new Set([`task:${f.task_id}`, `bot:${f.bot}`]);
+  const relLinks = (f.links ?? []).filter((l) => !shown.has(l.target) && shown.add(l.target)).slice(0, 2);
   return (
     <div className="star-row">
       <Row className="lrow frow has-star" title={f.title} href={href} target={`file:${f.id}`}>

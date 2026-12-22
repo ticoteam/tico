@@ -117,7 +117,7 @@ export function TimeGrid({
               </span>
             ),
           )}
-          {hasNow && <b style={{ top: (nowM / 60) * HOUR }}>{clock(nowM)}</b>}
+          {hasNow && <b style={{ top: (nowM / 60) * HOUR }}>{clock(nowM).slice(0, -3)}</b>}
         </div>
         {cols.map((c) => (
           <Column

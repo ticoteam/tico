@@ -69,9 +69,11 @@
 .desk-side>.pane,.desk-record>.pk-panel-host,.desk-record>.pk-panel-host>.pane{flex:1;min-width:0}
 /* A section's strip of pages over each of them (SectionStrip.tsx). On a computer the tabs that fit show and the rest
    go under More at the row's end: a tab past the cut stays drawn, out of sight, so the row can measure it. */
-.page-tabs.desk-kids,.desk-kids{flex:none;margin:0;padding:0 var(--s-1)}
-:where(html:not([data-layout="cards"])) .desk-kids{display:flex;align-items:center;gap:var(--s-2);min-height:var(--bar)}
-:where(html:not([data-layout="cards"])) .desk-kids>.docs{flex:1 1 0;min-width:0;position:relative;overflow:hidden}
+.page-tabs.desk-kids,.desk-kids{flex:none;margin:0;padding:0 var(--s-1);
+  container:page / inline-size} /* a page's buttons drawn here fold at the page's width, as they do in its own head */
+:where(html:not([data-layout="cards"])) .desk-kids{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s-1) var(--s-2);min-height:var(--bar)}
+/* room for the open page and More, or the page's buttons go on a row of their own */
+:where(html:not([data-layout="cards"])) .desk-kids>.docs{flex:1 1 200px;min-width:0;position:relative;overflow:hidden}
 .desk-kids-end{flex:none;display:flex;align-items:center;gap:var(--s-2);min-width:0}
 .desk-kids-end:empty{display:none}
 .desk-kids-acts{display:flex;align-items:center;gap:var(--s-2);min-width:0}
@@ -191,6 +193,12 @@ html[data-layout="cards"] .desk-line{contain-intrinsic-size:var(--row)}
 .desk-rail .desk-tm-fold{color:var(--muted);font-weight:var(--w-strong)}
 .desk-rail>.desk-mode:last-child{border-top:1px solid var(--line-ground);border-radius:0;height:44px}
 @media(max-width:1080px){.desk .desk-rail{width:208px}}
+/* a narrow window has no room for a list and its record side by side: the record lies over the list, which keeps its names */
+@media(max-width:960px){
+  .desk-ws{position:relative}
+  .desk-record{position:absolute;inset:0 0 0 auto;z-index:var(--z-pop)}
+  .desk-record .pane{box-shadow:var(--lift-3)}
+}
 @media(max-height:740px){
   .desk-rail :is(.desk-mode,.th-row),.desk-rail .desk-tm .desk-mate,.desk-rail .desk-fold{height:30px}
 }

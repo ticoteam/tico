@@ -25,9 +25,9 @@ from pydantic import Field
 
 from . import api_routing
 from . import hubdb as _hubdb
-from . import monitor_actions, monitor_core
+from . import event_catalog, monitor_actions, monitor_core
 from . import stage_rules as _stage_rules
-from . import stage_rules_api
+from . import stage_rules_api, tico_notices
 from .api_contract import api_v2
 from .deps import Injected
 from .models import Contract
@@ -433,9 +433,14 @@ _WAKE_EVENT_WORDS = {
 }
 
 
-def _wake_event_words(event: str) -> str:
-    """A wake rule's event as the Rules list reads it."""
-    words = _WAKE_EVENT_WORDS.get(event) or event.replace("_", " ").strip()
+def _wake_event_words(event: str, condition: str | None = None) -> str:
+    """A wake rule's event as the Rules list reads it; a notice from Tico with the kind the rule is for, since each
+    kind has a rule of its own."""
+    if event == tico_notices.EVENT:
+        kind = json.loads(condition or "{}").get("type")
+        return f"{kind.capitalize()} notice from Tico" if kind in ("security", "billing") else "Notice from Tico"
+    named = event_catalog.EVENTS.get(event)
+    words = _WAKE_EVENT_WORDS.get(event) or (named.label if named else event.replace("_", " ").strip())
     return words[:1].upper() + words[1:]
 
 
@@ -648,7 +653,7 @@ def _flat_inventory(
             seen_wake_ids.add(rid)
             wake_entries.append(dict(row))
     for row in c.execute(
-        "SELECT id, scope_kind, scope_id, event, then_outcome, note, enabled, revision, updated_at, ask "
+        "SELECT id, scope_kind, scope_id, event, condition, then_outcome, note, enabled, revision, updated_at, ask "
         "FROM rules WHERE enabled=1 ORDER BY position, id"
     ).fetchall():
         r = dict(row)
@@ -698,7 +703,7 @@ def _flat_inventory(
                 "id": str(r["id"]),
                 "name": str(r.get("note") or r["id"]),
                 "where": where,
-                "when": _wake_event_words(str(r.get("event") or "comment")),
+                "when": _wake_event_words(str(r.get("event") or "comment"), r.get("condition")),
                 "only_if": ask_text,
                 "do": outcome,
                 "action": wake_act,

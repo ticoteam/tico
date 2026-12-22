@@ -2,10 +2,6 @@
    Every view keeps one grammar with Budgets (limits.css): a section's name on --page-x, its card's edge under it,
    rows 12 by 16 inside, a hairline between them. */
 
-.perm .perm-views {
-  margin-left: var(--s-3);
-}
-
 /* Requests keeps room for its count, which is read after the page is drawn */
 .perm .perm-views button:last-child {
   min-width: 11.5ch;
@@ -21,10 +17,6 @@
 html[data-layout="cards"] .perm > .pk-head {
   height: auto;
   flex-wrap: wrap;
-}
-
-html[data-layout="cards"] .perm .perm-views {
-  margin-left: 0;
 }
 
 .perm-lede {

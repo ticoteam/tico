@@ -401,6 +401,9 @@ html[data-layout="cards"] .g-lim.is-pool .row-title{grid-area:av / av / name / n
 .provider-group-head{margin:0;padding:var(--s-1h) var(--s-2) var(--s-1);border-top:1px solid var(--line);font-size:var(--t-xs);font-weight:var(--w-strong);color:var(--muted)}
 .pk-settings .row.g-provider{--g:minmax(0,1.4fr) minmax(140px,1.2fr) minmax(90px,auto) 28px;height:auto;min-height:var(--row);padding:var(--s-2);border-top:1px solid var(--line);border-radius:0;align-items:center}
 .pk-settings .provider-group-head+.row.g-provider{border-top:0}
+/* no usage to draw: the name has its room too */
+html:not([data-layout="cards"]) .pk-settings .row.g-provider:not(.has-kind):has(>.provider-usage:empty)>.provider-name{grid-column:1 / 3}
+html:not([data-layout="cards"]) .pk-settings .row.g-provider:not(.has-kind)>.provider-usage:empty{display:none}
 .pk-settings .row.g-provider.has-agents{--g:minmax(0,1.3fr) minmax(120px,1.1fr) minmax(86px,auto) 96px 28px}
 .pk-settings .row.g-provider.has-kind{--g:minmax(0,1.3fr) 72px minmax(110px,1fr) minmax(86px,auto) 28px}
 .pk-settings .row.g-provider.has-kind.has-agents{--g:minmax(0,1.25fr) 72px minmax(90px,1fr) minmax(86px,auto) 96px 28px}
