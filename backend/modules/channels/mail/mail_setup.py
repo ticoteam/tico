@@ -611,16 +611,19 @@ def confirm(c, auth, who, sid, body):
                 403,
             ),
         )
-    _standing(c, row, who)
-    if body.content_sha256 != row["content_hash"]:
-        raise refuse(c, row, who, Problem("changed", "This setup is not the one you were shown", 409))
     content = _content(row)
+    held = _held_parts(auth, c, who, content)
+    if not _may_read_full(auth, c, who, content, row, held):
+        raise refuse(c, row, who, Problem("forbidden", "You do not have permission to confirm this mail setup", 403))
+    _standing(c, row, who)
     confirms = json.loads(row["confirms"] or "{}")
-    mine = [p for p in content["parts"] if p not in confirms and holds(auth, c, content, p, who.actor)]
+    mine = [p for p in held if p not in confirms]
     if not mine:
         left = [p for p in content["parts"] if p not in confirms]
         names = " and ".join(who_can(c, content, p) for p in left)
         raise refuse(c, row, who, Problem("forbidden", "Only " + names + " may confirm this setup", 403))
+    if body.content_sha256 != row["content_hash"]:
+        raise refuse(c, row, who, Problem("changed", "This setup is not the one you were shown", 409))
     now = H.now()
     for part in mine:
         confirms[part] = {"by": who.actor, "at": now}
@@ -923,6 +926,15 @@ def _policy_view(policy, content):
     return {key: _list_change(content, key) if key in S.LISTS else change for key, change in policy.items()}
 
 
+def _limited_outcome(fields):
+    return {
+        key: [setting for setting in value if setting not in S.LISTS]
+        if key in ("restored", "kept_looser", "changed_since")
+        else value
+        for key, value in fields.items()
+    }
+
+
 def _limit_view(out, content):
     out.pop("content_sha256", None)
     out["kept"].pop("waiting_sends", None)
@@ -933,6 +945,8 @@ def _limit_view(out, content):
         for line in out["lines"]
     ]
     out["loosens"] = [key for key in out["loosens"] if key not in S.LISTS]
+    if out.get("result") is not None:
+        out["result"] = _limited_outcome(out["result"])
     if "owner_handles" in content["policy"] and not any(key != "access" for key in out["loosens"]):
         for part in out["parts"]:
             if part["part"] == "policy":
@@ -941,10 +955,12 @@ def _limit_view(out, content):
 
 
 def _event_view(event, content):
-    after = {**(event["after"] or {})}
+    after = _limited_outcome(event["after"] or {})
     after.pop("content_sha256", None)
     after.pop("kept_sends", None)
     after["policy"] = _policy_view(after.get("policy", {}), content)
+    if after.get("rule") == "forbidden":
+        after["why"] = "This action requires permission on the mail setup"
     return {**event, "after": after}
 
 

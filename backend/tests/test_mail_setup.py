@@ -598,6 +598,85 @@ def test_setup_receipts_use_the_readers_current_rights(api):
     assert "content_sha256" not in replay
 
 
+def test_setup_confirmation_checks_reader_rights_first(api):
+    mailbox(api)
+    nobody_manages_ops(api)
+    store = api.app.state.store
+    auth = api.app.state.auth
+    reader = headers("cara-test")
+    for key in S.LISTS:
+        proposal = api.post(
+            "/api/v2/bots/ops/mail-setups",
+            headers=headers("cara-test"),
+            json={"mailbox": ANA, "policy": {key: ["office@acme.example"]}},
+        )
+        assert proposal.status_code == 200, proposal.text
+        sid = proposal.json()["id"]
+        with store.transaction() as c:
+            who = auth.identity_for_actor(c, "human:cara")
+            # A reader without permission is refused without accessing confirmation content.
+            with pytest.raises(MS.Refusal) as denied:
+                MS.confirm(c, auth, who, sid, None)
+            assert denied.value.status == 403 and denied.value.code == "forbidden"
+            assert denied.value.detail == "You do not have permission to confirm this mail setup"
+            row = MS._row(c, sid)
+            MS._audit(c, row, MS.REFUSED, who.actor, {"rule": "forbidden", "why": "Manager approval required"})
+
+        detail = f"/api/v2/mail-setups/{sid}"
+        full = api.get(detail, headers=headers()).json()
+        limited = api.get(detail, headers=reader).json()
+        assert full["history"][-1]["after"]["why"] == "Manager approval required"
+        assert limited["history"][-1]["after"]["why"] == "This action requires permission on the mail setup"
+
+
+@pytest.mark.parametrize("ending", ["revoked", "expired", "changed"])
+def test_ended_setup_details_follow_the_readers_rights(api, ending):
+    mailbox(api)
+    nobody_manages_ops(api)
+    reader = headers("cara-test")
+    owner = Identity("human:ana", "owner", "ana@acme.example")
+    store = api.app.state.store
+    with store.transaction() as c:
+        S.update_policy(c, owner, "bot:ops", S.PolicyUpdate(**{key: ["office@acme.example"] for key in S.LISTS}))
+    restored = "blocked_recipients" if ending == "expired" else "owner_handles"
+    requested = {key: ["office@acme.example" if key == restored else "support@acme.example"] for key in S.LISTS}
+    proposal = api.post(
+        "/api/v2/bots/ops/mail-setups",
+        headers=reader,
+        json={"mailbox": ANA, "policy": {**requested, "what": "replies_and_new"}},
+    )
+    assert proposal.status_code == 200, proposal.text
+    sid = proposal.json()["id"]
+    detail = f"/api/v2/mail-setups/{sid}"
+    full = api.get(detail, headers=headers()).json()
+    assert confirm(api, full).json()["state"] == "active"
+    if ending == "expired":
+        with store.transaction() as c:
+            MS._set(c, sid, ends_at=H.shift(H.now(), minutes=-1))
+        MS.sweep(store)
+    else:
+        if ending == "changed":
+            with store.transaction() as c:
+                S.update_policy(c, owner, "bot:ops", S.PolicyUpdate(**{key: ["sales@acme.example"] for key in S.LISTS}))
+        response = api.post(f"{detail}/revoke", headers=headers())
+        assert response.status_code == 200, response.text
+
+    full = api.get(detail, headers=headers()).json()
+    if ending == "changed":
+        assert set(full["result"]["changed_since"]) == set(S.LISTS)
+    else:
+        assert restored in full["result"]["restored"]
+        assert full["result"]["kept_looser"] == [key for key in S.LISTS if key != restored]
+    limited = api.get(detail, headers=reader).json()
+    assert limited["state"] == ("expired" if ending == "expired" else "revoked")
+    expected = {"restored": ["what"], "kept_looser": [], "changed_since": []}
+    assert limited["result"] == expected
+    audit_page = api.get(f"/api/v2/email/inboxes/{ANA}/setup-audit", headers=reader).json()
+    for row in (limited["history"][-1], audit_page["rows"][0]):
+        assert row["after"]["event"] == limited["state"]
+        assert {key: row["after"][key] for key in expected} == expected
+
+
 # --------------------------------------------------------------- after review: the queue pass after a setup applies
 def test_a_queue_pass_keeps_a_waiting_send_and_its_ok_and_dispatch_still_enforces(inbox, agent_ops, monkeypatch):
     """A setup that turns the bot to Never: the next pass over the queue leaves the send waiting for its OK as it was,
