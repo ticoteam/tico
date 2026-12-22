@@ -36,7 +36,6 @@
 .chat-page .chat-body{padding:var(--s-3) var(--s-6)}
 .chat-page .chat-foot{padding:var(--s-1) var(--s-5) var(--s-5)}
 .chat-page .chat-foot[data-posting]{min-height:calc(44px + var(--s-1) + var(--s-5))}
-.chat-page .day:first-child{margin-top:auto}
 .chat-page .mine-col{max-width:72%}
 :where(html[data-layout="cards"]){
   .chat-foot[data-posting]{min-height:calc(48px + var(--s-1) + var(--s-3))}
@@ -46,9 +45,10 @@
 }
 
 /* each row sits in the virtual list's placed box: its margins stay inside the box that is measured, and the shell's
-   gap between a did line and a message is kept across the boxes */
+   gap between a did line (or a folded run of them) and a message is kept across the boxes. No :first-child here: every
+   row is the first child of its own box */
 .chat-body .vl-item{display:flow-root}
-.chat-body .vl-item:has(>.did)+.vl-item>.msg,.chat-body .vl-item:has(>.msg)+.vl-item>.did{margin-top:var(--s-3)}
+.chat-body .vl-item:has(>:is(.did,.feed-group))+.vl-item>.msg,.chat-body .vl-item:has(>.msg)+.vl-item>:is(.did,.feed-group){margin-top:var(--s-3)}
 
 /* a message being written wraps in its box; it is never cut */
 .composer.is-typing{align-items:flex-end;padding-bottom:var(--s-1h);padding-top:var(--s-1h)}
