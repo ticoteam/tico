@@ -257,7 +257,7 @@ describe('Social in Settings', () => {
     expect(within(table).getByRole('cell', { name: '&lt;' }).textContent).toBe('&lt;');
   });
 
-  it('loads the posts past the first page and stops at the last one', async () => {
+  it('loads the posts past the first page, keeping them when the next page fails', async () => {
     const page = (id: string, content: string, next_cursor: string | null) => ({
       posts: [{ post_id: id, content, status: 'scheduled', platforms: [{ platform: 'twitter', account_id: 'acct-1' }] }], next_cursor,
     });
@@ -267,7 +267,11 @@ describe('Social in Settings', () => {
     } });
     const posts = await screen.findByRole('region', { name: 'Recent and scheduled posts' });
     await within(posts).findByText('Out next month');
+    vi.mocked(fetch).mockImplementationOnce(async () => new Response('{}', { status: 422 }));
     fireEvent.click(within(posts).getByRole('button', { name: 'Load more' }));
+    const retry = await within(posts).findByRole('button', { name: 'Retry' });
+    expect(within(posts).getByText('Out next month')).toBeTruthy();
+    fireEvent.click(retry);
     expect(await within(posts).findByText('Out tomorrow')).toBeTruthy();
     expect(within(posts).getByText('Out next month')).toBeTruthy();
     expect(within(posts).queryByRole('button', { name: 'Load more' })).toBeNull();

@@ -482,7 +482,7 @@ def test_authenticated_routes_pass_through_records_and_bounded_filters(api, netw
         (
             "posts?limit=2&status=scheduled&from_date=2026-01-02T00%3A00%3A00-08%3A00&to_date=2026-01-03"
             "&sort=scheduled-asc&cursor=page%2B1",
-            {**posts, "next_cursor": "page+2"},
+            page,
         ),
         ("posts/post-1", PUBLISHED),
         ("analytics?platform=twitter&from_date=2026-01-02&to_date=2026-01-03&limit=100", analytics),

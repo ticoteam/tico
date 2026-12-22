@@ -9,10 +9,11 @@ import { SkRows } from '@/pagekinds';
 import { refreshDelivery, submitSocial } from './queries';
 import { deliveryMessage, deliveryProblem, errorMessage, httpsUrl } from './values';
 
-type Read = { isPending: boolean; isError: boolean; error: unknown; refetch: () => unknown };
+type Read = { isPending: boolean; isError: boolean; isFetchNextPageError?: boolean; error: unknown; refetch: () => unknown };
 
 export function ReadBody({ read, name, children }: { read: Read; name: string; children: ReactNode }) {
-  if (read.isError) return <Empty title={`Couldn’t load ${name}`} icon="alert" text={errorMessage(read.error)}>
+  // A failed later page keeps the ones already shown; More offers the retry.
+  if (read.isError && !read.isFetchNextPageError) return <Empty title={`Couldn’t load ${name}`} icon="alert" text={errorMessage(read.error)}>
     <Button onClick={() => { void read.refetch(); }}>Retry</Button>
   </Empty>;
   if (read.isPending) return <SkRows rows={3} />;
@@ -77,6 +78,13 @@ export function DeliveryFeedback({ action, error }: { action?: OutboundAction; e
   return <p role={deliveryProblem(action) ? 'alert' : 'status'}>{deliveryMessage(action)}</p>;
 }
 
-export function More({ read }: { read: { hasNextPage: boolean; isFetchingNextPage: boolean; fetchNextPage: () => unknown } }) {
-  return read.hasNextPage ? <Button busy={read.isFetchingNextPage} onClick={() => { void read.fetchNextPage(); }}>Load more</Button> : null;
+type Paged = { hasNextPage: boolean; isFetching: boolean; isFetchNextPageError: boolean; fetchNextPage: () => unknown };
+
+export function More({ read }: { read: Paged }) {
+  if (!read.hasNextPage) return null;
+  // Busy during a refresh too: asking for a page then would cancel it and keep the stale ones.
+  return <>
+    {read.isFetchNextPageError && <p role="alert">Couldn’t load more.</p>}
+    <Button busy={read.isFetching} onClick={() => { void read.fetchNextPage(); }}>{read.isFetchNextPageError ? 'Retry' : 'Load more'}</Button>
+  </>;
 }
