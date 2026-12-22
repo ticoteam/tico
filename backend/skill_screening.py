@@ -421,6 +421,8 @@ def screen(store, row, base_files, engine_for=None):
     with store.read() as c:
         engine = (engine_for or screening_engine)(store, c)
         at_cap = engine is None and over_spend_cap(c, store.settings)
+    # The label follows the engine picked here: a Gateway disconnected since the cache was read is not the one that screens.
+    own = engine_for is None and getattr(engine, "provider", "") != J.GATEWAY_PROVIDER
     if engine is None:
         return _outcome("not_screened", label, hits, "cap" if at_cap else "unavailable")
     taken = reserve_call(store, "system:skill_screening", DECIDE_SCREEN)

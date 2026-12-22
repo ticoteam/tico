@@ -343,10 +343,22 @@ function AskLine({ p, skill, use }: { p: Proposal; skill: SkillRow | undefined; 
 
 /* ---------------------------------------------------------------- one skill */
 
+const mainFile = (files: SkillFile[]) => files.find((f) => f.path === 'SKILL.md') ?? files.find((f) => /(^|\/)SKILL\.md$/i.test(f.path)) ?? files[0];
 /** The skill's main text: SKILL.md without its front matter. */
 export function mainText(files: SkillFile[]): string {
-  const main = files.find((f) => /(^|\/)SKILL\.md$/i.test(f.path)) ?? files[0];
-  return (main?.content ?? '').replace(/^---\n[\s\S]*?\n---\n?/, '');
+  return (mainFile(files)?.content ?? '').replace(/^---\n[\s\S]*?\n---\n?/, '');
+}
+/** Every file but the one `mainText` shows, as it is: a nested SKILL.md too, so no file of a skill goes unseen. */
+function OtherFiles({ files }: { files: SkillFile[] }) {
+  const main = mainFile(files);
+  return files
+    .filter((f) => f !== main)
+    .map((f) => (
+      <section key={f.path}>
+        <h3 className="t-label">{f.path}</h3>
+        <pre className="read-code t-code">{f.content}</pre>
+      </section>
+    ));
 }
 
 function SkillPage({ name }: { name: string }) {
@@ -369,10 +381,9 @@ function SkillPage({ name }: { name: string }) {
   const roleBots = d.data.skill.id === null || d.data.skill.from_tico ? (d.data.shipped?.bots ?? []) : [];
   const holders = [...d.data.installs, ...roleBots.filter((bot) => !installed.has(actorOf(bot))).map((bot) => ({ id: bot.id, target: bot }))];
   const files = text.data?.files ?? shipped?.files ?? [];
-  const extra = files.filter((f) => !/(^|\/)SKILL\.md$/i.test(f.path));
   const [installing, setInstalling] = useState(false);
   const [editing, setEditing] = useState(false);
-  const main = files.find((f) => /(^|\/)SKILL\.md$/i.test(f.path));
+  const main = mainFile(files);
 
   return (
     <Document
@@ -415,12 +426,7 @@ function SkillPage({ name }: { name: string }) {
             )}
             {d.data.skill.description && <p className="read-lead">{d.data.skill.description}</p>}
             {files.length > 0 && <Markdown text={mainText(files)} />}
-            {extra.map((f) => (
-              <section key={f.path}>
-                <h3 className="t-label">{f.path}</h3>
-                <pre className="read-code t-code">{f.content}</pre>
-              </section>
-            ))}
+            <OtherFiles files={files} />
           </>
         )
       }
@@ -571,8 +577,8 @@ function ProposalPage({ id }: { id: string }) {
     if (r.ok) return;
     if (r.error === 'acknowledgement_required')
       toast({ text: 'Screening rated this high risk', kind: 'failed', action: { label: 'Approve', run: () => void approve(true) } });
-    else if (r.error === 'not_screened' && !acknowledged && p?.screen_reason === 'unavailable')
-      // The server takes this only while no model is connected to screen with (backend/skills.py approve).
+    else if (r.error === 'not_screened' && !acknowledged && d.data?.can_approve_unscreened)
+      // Only while no model is set up to screen with: one that failed still owes the screen (backend/skills.py approve).
       toast({ text: 'Nothing screened this. Read every file first.', kind: 'failed', action: { label: 'Approve', run: () => void approve(true) } });
     else if (r.error === 'not_screened') toast({ text: 'Screening is not done yet', kind: 'failed' });
     else if (r.error === 'stale') toast({ text: 'The skill changed since. It needs screening again.', kind: 'failed' });
@@ -613,6 +619,7 @@ function ProposalPage({ id }: { id: string }) {
               <>
                 {p.description && <p className="read-lead">{p.description}</p>}
                 <Markdown text={mainText(d.data.files)} />
+                <OtherFiles files={d.data.files} />
               </>
             )}
           </>

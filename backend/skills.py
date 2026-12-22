@@ -612,11 +612,12 @@ def _nothing_to_screen_with(c, auth, row, screen):
 
 
 def approve(c, auth, who, pid, acknowledged):
-    """Admins only, one transaction: the screened bundle must be this proposal's exact bundle, based on the skill's current
-    version. On a server with no model to screen with, an admin's own `acknowledged` review stands in for the screen, and
-    the `skill.approved` event says so."""
-    if not _admin(auth, who):
-        raise Problem("forbidden", "Only an owner or an admin approves a skill", 403)
+    """Admins only, as themselves: never an external agent on their token, their Assistant or Tico support. One
+    transaction: the screened bundle must be this proposal's exact bundle, based on the skill's current version. On a
+    server with no model to screen with, an admin's own `acknowledged` review stands in for the screen, and the
+    `skill.approved` event says so."""
+    if not (who.is_person_self() and _admin(auth, who)):
+        raise Problem("forbidden", "Only an owner or an admin approves a skill, signed in as themselves", 403)
     row = _proposal(c, pid)
     if row["status"] != "pending":
         raise Problem("not_pending", f"This proposal is already {row['status']}", 409)
@@ -838,12 +839,16 @@ def skill_proposal(request: Request, deps: Injected, pid: str):
             "diff": _diff(_json(base["files"], []) if base else [], files),
             "stale": stale,
             "screening": None,
+            "can_approve_unscreened": False,
         }
         if stale:
             value["diff_latest"] = _diff(_json(latest["files"], []) if latest else [], files)
         screen = _latest_screening(c, pid)
         if screen:
             value["screening"] = _screening_view(screen)
+            value["can_approve_unscreened"] = row["status"] == "pending" and _nothing_to_screen_with(
+                c, auth, row, screen
+            )
         return value
 
 

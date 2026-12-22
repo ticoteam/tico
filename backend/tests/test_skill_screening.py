@@ -15,13 +15,15 @@ from pathlib import Path
 
 import pytest
 
+from backend import gateway_connection, route_policy
 from backend import skill_screening as S
 from backend import skills as S_SKILLS
+from backend.auth import Identity
 from backend.store import H
 from backend.tests.helpers.api import get, headers, setup_attempt  # noqa: F401  (fixture)
 from backend.tests.helpers.decide_gateway import GATEWAY_URL
 from backend.tests.helpers.decide_strict import gateway  # noqa: F401  (fixture)
-from backend.tests.helpers.skills import NEWER, SKILL, approve, bundle, decide, proposal, publish
+from backend.tests.helpers.skills import NEWER, SKILL, approve, bundle, decide, proposal, publish, screen
 from backend.tests.helpers.wait import wait_for
 from clients import judge as J
 
@@ -588,6 +590,7 @@ def test_an_own_model_that_did_not_answer_still_owes_the_screen(api, own, monkey
             H.event(c, H.TICO_ACTOR, "judge.spend", "earlier", {"cost_usd": 1.5})
     assert S.drain(store_of(api)) == ["not_screened"]
     assert latest(api, pid)["reason"] == {"refused": "unavailable", "no evidence": "error", "cap": "cap"}[why]
+    assert get(api, f"skills/proposals/{pid}", "ben-test")["can_approve_unscreened"] is False
     assert approve(api, pid, acknowledged=True).json()["error"]["code"] == "not_screened"
 
 
@@ -597,13 +600,59 @@ def test_with_no_model_at_all_an_admins_acknowledged_review_approves_and_the_aud
     assert approve(api, pid, acknowledged=True).json()["error"]["code"] == "not_screened"  # the plain checks run first
     assert S.drain(store_of(api)) == ["not_screened"] and own.sent == []
     assert latest(api, pid)["reason"] == "unavailable"
+    assert get(api, f"skills/proposals/{pid}", "ben-test")["can_approve_unscreened"] is True
     assert approve(api, pid).json()["error"]["code"] == "not_screened"
     for token in (attempt["token"], "cara-test"):  # never the bot that wrote it, nor a member
         assert approve(api, pid, token=token, acknowledged=True).status_code == 403
     company_key(api)  # a model is there now, so it screens
+    assert get(api, f"skills/proposals/{pid}", "ben-test")["can_approve_unscreened"] is False
     assert approve(api, pid, acknowledged=True).json()["error"]["code"] == "not_screened"
     with store_of(api).transaction() as c:
         c.execute("DELETE FROM model_subscriptions")
     assert approve(api, pid, acknowledged=True).json()["version"]["number"] == 1
     (event,) = events_of(api, "skill.approved")
     assert event["screened"] is False and event["patterns"] == 1
+
+
+@pytest.mark.parametrize("acting", [{"agent_token": True}, {"via": "assistant"}, {"support": "full"}])
+def test_only_the_owner_or_admin_themselves_approves_never_one_acting_with_their_role(api, own, monkeypatch, acting):
+    if "support" in acting:
+        monkeypatch.setenv("TICO_SUPPORT_ACCESS", "on")
+        with store_of(api).transaction() as c:
+            c.execute(
+                "INSERT INTO support_access(id,ticket_id,tier,started_by,started_at,expires_at) VALUES(?,?,?,?,?,?)",
+                ("sa_test", "ticket-test", "full", "human:ana", H.now(), H.shift(H.now(), hours=1)),
+            )
+        who = Identity("human:tico-support", "owner", token_id="sa_test", **acting)
+    else:
+        who = Identity("human:ana", "owner", "ana@acme.example", **acting)
+    store_of(api).settings.test_identities["acting"] = who
+    unscreened, screened = proposal(api)["id"], proposal(api, name="billing")["id"]
+    assert S.drain(store_of(api)) == ["not_screened", "not_screened"]
+    screen(api, screened)
+    for pid, body in ((screened, {}), (screened, {"acknowledged": True}), (unscreened, {"acknowledged": True})):
+        assert approve(api, pid, token="acting", **body).status_code == 403
+        with store_of(api).transaction() as c, pytest.raises(S_SKILLS.Problem) as refused:  # past the route table too
+            S_SKILLS.approve(c, api.app.state.auth, who, pid, bool(body))
+        assert refused.value.status == 403
+        assert row(api, pid)["status"] == "pending"
+    path = f"/api/v2/skills/proposals/{screened}/approve"
+    assert route_policy.support_allowed("full", "POST", path)[0] is False
+    assert route_policy.assistant_verdict("POST", path, {}) == "person"
+    assert approve(api, screened, token="ana-test").status_code == 200
+    assert approve(api, unscreened, token="ana-test", acknowledged=True).status_code == 200
+
+
+def test_a_gateway_disconnected_mid_screen_leaves_the_own_models_label_on_its_answer(api, own, monkeypatch):
+    company_key(api)
+    pid = proposal(api)["id"]
+    real, asked = gateway_connection.connected, []
+
+    def connected(c, settings=None):  # there when the cache is read, gone when the engine is picked
+        asked.append(1)
+        return len(asked) == 1 or real(c, settings)
+
+    monkeypatch.setattr(gateway_connection, "connected", connected)
+    assert S.drain(store_of(api)) == ["screened"]
+    assert len(own.sent) == 1 and len(asked) > 1
+    assert latest(api, pid)["question_set"] == "skill-screen@1+own"

@@ -60,6 +60,7 @@ Every new skill and every update is screened before it can be approved. An admin
 step against the exact bundle that was screened and the version it was based on. If either has changed since, approval is
 refused until it is screened again (`not_screened`, `stale`). A high-risk or unsafe screen needs the admin to acknowledge it.
 On a server with no model to screen with, an owner or admin can approve what they have read themselves ([No model](#screening)).
+Only the owner or admin themselves can approve: never a bot, an external agent on their token, their Assistant or Tico support.
 Approval makes the next version of the skill. Declining takes a reason of up to 300 characters.
 
 ## Screening
@@ -100,8 +101,8 @@ answers when the one asked fails.
 - **No model.** With no Gateway and no model of the team's own, an owner or admin can approve an `unavailable` proposal
   unscreened: the first **Approve** warns that nothing screened it, and the second sends `acknowledged`. The page lists the
   hidden characters, secret reads and piped downloads the plain checks found. The `skill.approved` event then has
-  `screened: false` and the number of pattern hits. It's never open to a bot or to anyone acting for a person, nor while a
-  model is connected but failed or at the spend cap.
+  `screened: false` and the number of pattern hits. It isn't open while a model is connected but failed or at the spend cap
+  (`can_approve_unscreened` on the proposal says which).
 - **Cache.** A bundle already screened with the same sha, base and question set version reuses that answer.
 - **A new question set version** sends every pending proposal screened under an older version back to the queue.
 - **Audit.** Each model call is one `judge.call` row labelled `skill-screen@1`. Each screen is one `skill.screened` event
