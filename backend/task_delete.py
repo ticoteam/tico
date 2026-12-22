@@ -22,6 +22,7 @@ import json
 import sqlite3
 from datetime import datetime, timedelta, timezone
 
+from . import bot_access as A
 from .store import H
 from . import task_relations as TR
 from . import task_depends
@@ -30,7 +31,12 @@ from .migrations import renames
 
 
 # The trash keeps `owner` and `requester` until the second release; an audience clause names the tasks table's columns.
-READABLE = "(SELECT *, task_id AS id, owner AS owner_id, requester AS requester_id FROM task_trash) tasks"
+# Its other columns come from the saved row, never the live table.
+READABLE = (
+    "(SELECT *, task_id AS id, owner AS owner_id, requester AS requester_id, "
+    "json_extract(rows,'$.rows.tasks[0].assignee_id') AS assignee_id, "
+    "json_extract(rows,'$.rows.tasks[0].live_meeting_id') AS live_meeting_id FROM task_trash) tasks"
+)
 # Rows that only describe the task: kept with it in the trash.
 TASK_ROWS = (
     "history_events",
@@ -441,8 +447,20 @@ def delete_tasks(c, ids, apply=False, actor=None, keep_work=False):
     return report
 
 
+def audience_sql(c, auth, who):
+    """The deleted tasks `who` may read, over READABLE: `auth.task_sql`, but a private task made from a meeting shows
+    only to its two parties and whoever deleted it. Its meeting link left the live table with it, so the rule that
+    keeps a private meeting's tasks from the Owner and managers (visibility.readable.task_chain_sql) cannot see it."""
+    me = A.q(who.actor)
+    return (
+        f"({auth.task_sql(c, who)}) AND (coalesce(private,1)=0 OR {me} IN (owner_id, requester_id, deleted_by) "
+        "OR NOT EXISTS (SELECT 1 FROM json_each(rows,'$.rows.meeting_task_links') link "
+        "WHERE json_extract(link.value,'$.kind')='sent'))"
+    )
+
+
 def trash(c, actor=None, audience=None):
-    """Deleted tasks, newest first. `audience` is the reader's task-visibility SQL (auth.task_sql),
+    """Deleted tasks, newest first. `audience` is the reader's visibility SQL (audience_sql),
     so a private task's title never shows to someone who could not open it; with `actor`, only the
     ones that person deleted or asked for."""
     sql = (
