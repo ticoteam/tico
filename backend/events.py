@@ -2519,6 +2519,7 @@ _NEUTRAL_VALUES = frozenset(
         "email_sends_active",
         "visibility_meeting_task_index",
         "visibility_linked_private_meetings",
+        "task_cover",
     }
 )
 
