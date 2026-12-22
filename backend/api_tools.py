@@ -87,6 +87,7 @@ from . import tool_templates
 from . import default_read
 from . import reconnect_tasks, setup_tools
 from . import issue_sync
+from . import read_cache
 from . import tool_access as TA
 from .credentials import (
     CredentialWrite,
@@ -174,14 +175,91 @@ def subject_of(c, subject):
     """`bot:<id>` for a bot named by id or slug, else the subject as given (`human:<id>`)."""
     subject = str(subject or "")
     if subject.startswith("bot:"):
-        return "bot:" + (H.resolve_bot(c, subject) or {}).get("id", H.actor_id(subject))
+        # By id first: a page that read every bot (H.bots) has it already.
+        return "bot:" + (H.bot(c, H.actor_id(subject)) or H.resolve_bot(c, subject) or {}).get(
+            "id", H.actor_id(subject)
+        )
     return subject
 
 
+# The reads a tool's row makes, by name so `prime_tools` and `_prime_health` can answer them for every tool at once.
+TOOLS_SQL = "SELECT * FROM tools ORDER BY lower(name), id"
+TOOL_SQL = "SELECT * FROM tools WHERE id=?"
+KEYS_SQL = "SELECT * FROM credentials WHERE tool_id=? ORDER BY access_level, created_at, id"
+GRANTS_SQL = "SELECT * FROM credential_grants WHERE credential_id=? AND revoked_at IS NULL ORDER BY subject"
+PRIVATE_TOOL_SQL = (
+    "SELECT t.* FROM credentials k JOIN tools t ON t.id=k.tool_id WHERE k.id=? AND t.audience IS NOT NULL"
+)
+
+
+def _tool(c, tool_id):
+    return read_cache.one(c, TOOL_SQL, (tool_id,))
+
+
 def _keys(c, tool_id):
-    return c.execute(
-        "SELECT * FROM credentials WHERE tool_id=? ORDER BY access_level, created_at, id", (tool_id,)
-    ).fetchall()
+    return list(read_cache.rows(c, KEYS_SQL, (tool_id,)))
+
+
+def active_grants(c, credential_id):
+    """{subject: its active grant} on one credential: `effective_grant` for every subject that has one."""
+    return read_cache.value(
+        c,
+        ("active_grants", credential_id),
+        lambda: {row["subject"]: row for row in c.execute(GRANTS_SQL, (credential_id,))},
+        shared=True,
+    )
+
+
+def active_grant(c, credential_id, subject):
+    """`effective_grant`, from the credential's grants when the snapshot holds them all (`prime_tools`)."""
+    values = read_cache.cache(c)
+    held = values.get(("active_grants", credential_id)) if values is not None else None
+    return effective_grant(c, credential_id, subject) if held is None else held.get(subject)
+
+
+def prime_tools(c, tools):
+    """The keys of these tools (API and website) and the active grants on them, read together into the snapshot, so a
+    list that asks who may see and use each tool reads neither per tool, per key nor per subject. Returns the actors
+    those keys name (their holders and grantees). Outside a snapshot nothing is kept, so it reads nothing."""
+    values = read_cache.cache(c)
+    if values is None:
+        return set()
+    by_id = {tool["id"]: tool for tool in tools}
+    read_cache.prime(c, TOOL_SQL, {(tid,): tool for tid, tool in by_id.items()})
+    keys = {tid: [] for tid in by_id}
+    grants = {}
+    actors = set()
+    for part in H.chunks(by_id):
+        marks = ",".join("?" * len(part))
+        for key in c.execute(
+            f"SELECT * FROM credentials WHERE tool_id IN ({marks}) ORDER BY access_level, created_at, id", part
+        ):
+            keys[key["tool_id"]].append(key)
+            grants[key["id"]] = {}
+            if _field(key, "holder"):
+                actors.add(key["holder"])
+    read_cache.prime_rows(c, KEYS_SQL, {(tid,): found for tid, found in keys.items()})
+    read_cache.prime(
+        c,
+        PRIVATE_TOOL_SQL,
+        {
+            (key["id"],): by_id[tid] if by_id[tid]["audience"] is not None else None
+            for tid, found in keys.items()
+            for key in found
+        },
+    )
+    for part in H.chunks(grants):
+        marks = ",".join("?" * len(part))
+        for grant in c.execute(
+            f"SELECT * FROM credential_grants WHERE credential_id IN ({marks}) AND revoked_at IS NULL "
+            "ORDER BY credential_id, subject",
+            part,
+        ):
+            grants[grant["credential_id"]][grant["subject"]] = grant
+            actors.add(grant["subject"])
+    for credential_id, found in grants.items():
+        values.setdefault(("active_grants", credential_id), found)
+    return actors
 
 
 def _held(c, tool_id, subject):
@@ -190,7 +268,7 @@ def _held(c, tool_id, subject):
     out = []
     keys = _keys(c, tool_id)
     for key in keys:
-        grant = effective_grant(c, key["id"], subject)
+        grant = active_grant(c, key["id"], subject)
         if grant is not None:
             level = grant_level(key, grant)
             out.append((key, level))
@@ -202,7 +280,7 @@ def _held(c, tool_id, subject):
 
 def _templated(c, tool_id):
     """Whether the tool has a multi-secret template (backend/tool_templates.py): one key per variable per level."""
-    row = c.execute("SELECT * FROM tools WHERE id=?", (tool_id,)).fetchone()
+    row = _tool(c, tool_id)
     return row is not None and bool(_field(row, "auth_template"))
 
 
@@ -231,7 +309,7 @@ def computer_way(c, row, subject, tool=None):
         return "skip"
     if bot_key_runtime(row["env"]):
         return "unenforced"
-    tool = tool if tool is not None else c.execute("SELECT * FROM tools WHERE id=?", (row["tool_id"],)).fetchone()
+    tool = tool if tool is not None else _tool(c, row["tool_id"])
     from .tool_proxy import address_problem
 
     if tool is not None and not address_problem(tool["base_url"] or "", tool["name"] or tool["id"]):
@@ -386,14 +464,50 @@ def should_retest(c, tool_id, key_id):
     )
 
 
+CALLS_MAX, CHECKS_MAX = 200, 50
+CALLS_SQL = (
+    "SELECT credential_id, status_code, detail, created_at FROM tool_calls "
+    "WHERE tool_id=? AND result='sent' AND status_code IS NOT NULL AND created_at>=? "
+    f"ORDER BY created_at DESC, id DESC LIMIT {CALLS_MAX}"
+)
+CHECKS_SQL = f"SELECT * FROM tool_checks WHERE tool_id=? ORDER BY checked_at DESC, rowid LIMIT {CHECKS_MAX}"
+
+
+def _since(c, now=None):
+    """`_calls_since`, one instant for every tool of a snapshot."""
+    return _calls_since(now) if now else read_cache.value(c, ("tool_calls_since",), _calls_since)
+
+
+def _prime_health(c, tool_ids):
+    """The last calls and checks of these tools, read together for `state_of`: per tool the same newest rows
+    CALLS_SQL and CHECKS_SQL answer, each picked through its own (tool, time) index."""
+    if read_cache.cache(c) is None or not tool_ids:
+        return
+    since, ids = _since(c), json.dumps(list(tool_ids))
+    calls = {tid: [] for tid in tool_ids}
+    for row in c.execute(
+        "SELECT x.credential_id, x.status_code, x.detail, x.created_at, x.tool_id FROM json_each(?) t "
+        "JOIN tool_calls x ON x.rowid IN (SELECT y.rowid FROM tool_calls y WHERE y.tool_id=t.value "
+        "AND y.result='sent' AND y.status_code IS NOT NULL AND y.created_at>=? "
+        f"ORDER BY y.created_at DESC, y.id DESC LIMIT {CALLS_MAX}) ORDER BY x.created_at DESC, x.id DESC",
+        (ids, since),
+    ):
+        calls[row["tool_id"]].append(row)
+    read_cache.prime_rows(c, CALLS_SQL, {(tid, since): found for tid, found in calls.items()})
+    checks = {tid: [] for tid in tool_ids}
+    for row in c.execute(
+        "SELECT x.* FROM json_each(?) t JOIN tool_checks x ON x.rowid IN (SELECT y.rowid FROM tool_checks y "
+        f"WHERE y.tool_id=t.value ORDER BY y.checked_at DESC, y.rowid LIMIT {CHECKS_MAX}) "
+        "ORDER BY x.checked_at DESC, x.rowid",
+        (ids,),
+    ):
+        checks[row["tool_id"]].append(row)
+    read_cache.prime_rows(c, CHECKS_SQL, {(tid,): found for tid, found in checks.items()})
+
+
 def call_health(c, tool_id, now=None, *, checks=None, unchecked_keys=()):
     """A 401 streak overrides recent success when the check confirms rejection or the key has no check."""
-    calls = c.execute(
-        "SELECT credential_id, status_code, detail, created_at FROM tool_calls "
-        "WHERE tool_id=? AND result='sent' AND status_code IS NOT NULL AND created_at>=? "
-        "ORDER BY created_at DESC, id DESC LIMIT 200",
-        (tool_id, _calls_since(now)),
-    ).fetchall()
+    calls = read_cache.rows(c, CALLS_SQL, (tool_id, _since(c, now)))
     streaks = {}
     working = False
     for call in reversed(calls):
@@ -432,7 +546,7 @@ def state_of(c, tool, keys=None, now=None):
 def latest_checks(c, tool_id):
     """{credential id: its newest check row}."""
     out = {}
-    for row in c.execute("SELECT * FROM tool_checks WHERE tool_id=? ORDER BY checked_at DESC LIMIT 50", (tool_id,)):
+    for row in read_cache.rows(c, CHECKS_SQL, (tool_id,)):
         out.setdefault(row["credential_id"], row)
     return out
 
@@ -484,7 +598,11 @@ def status(tool, keys, checks, today=None, calls=None):
 
 
 def _admin(c, who, admins):
-    return administrator(c, who, admins)
+    """`administrator`, asked once per snapshot: every tool, key and account of a list asks it."""
+    admins = frozenset(admins)
+    return read_cache.value(
+        c, ("tools_admin", who.role, who.actor, admins), lambda: administrator(c, who, admins), shared=True
+    )
 
 
 def tools_reader(c, who):
@@ -509,9 +627,15 @@ def may_read(c, who, tool_id, admins):
     if tools_reader(c, who):
         return True
     keys = [k["id"] for k in _keys(c, tool_id)]
-    if any(effective_grant(c, k, who.actor) for k in keys):
+    if any(active_grant(c, k, who.actor) for k in keys):
         return True
-    return bool(set(keys) & owned(c, who))
+    mine = read_cache.value(
+        c,
+        ("tools_owned", who.role, who.actor, getattr(who, "via", "")),
+        lambda: frozenset(owned(c, who)),
+        shared=True,
+    )
+    return bool(set(keys) & mine)
 
 
 AUDIENCE_LISTS = ("people", "teams", "bots")
@@ -545,7 +669,7 @@ def _can_use(c, tool_id, actor):
     """An effective grant on one of its keys, or (a website tool) an own account `actor` holds or a shared one granted
     to a group `actor` is in or to All bots (backend/website_tools.py `_grant`)."""
     keys = _keys(c, tool_id)
-    if any(_field(k, "holder") == actor or effective_grant(c, k["id"], actor) for k in keys):
+    if any(_field(k, "holder") == actor or active_grant(c, k["id"], actor) for k in keys):
         return True
     logins = [k for k in keys if k["kind"] == "login" and not _field(k, "holder")]
     if not logins:
@@ -565,7 +689,7 @@ def visible(c, who, tool, admins, auth=None):
     (or its id). Everyone (audience NULL) is `may_read`; Only listed is the owner, whoever the audience names, and
     whoever can use it."""
     if isinstance(tool, str):
-        tool = c.execute("SELECT * FROM tools WHERE id=?", (tool,)).fetchone()
+        tool = _tool(c, tool)
         if tool is None:
             return False
     level = audience_of(tool)
@@ -626,10 +750,7 @@ def hidden_ids(c, who, admins, auth=None):
 def key_hidden(c, who, credential_id, admins, auth=None):
     """Whether this credential is a key of a tool `who` may not see: the vault then answers as if it did not exist."""
     try:
-        tool = c.execute(
-            "SELECT t.* FROM credentials k JOIN tools t ON t.id=k.tool_id WHERE k.id=? AND t.audience IS NOT NULL",
-            (str(credential_id or ""),),
-        ).fetchone()
+        tool = read_cache.one(c, PRIVATE_TOOL_SQL, (str(credential_id or ""),))
     except sqlite3.OperationalError as exc:
         if "no such" not in str(exc):
             raise
@@ -666,11 +787,9 @@ def access_rows(c, who, tool_id, admins, auth=None, usage=True):
     keys = {k["id"]: k for k in _keys(c, tool_id)}
     found = {}
     for key_id, key in keys.items():
-        for grant in c.execute(
-            "SELECT * FROM credential_grants WHERE credential_id=? AND revoked_at IS NULL", (key_id,)
-        ):
-            subject = grant["subject"]
-            if not subject.startswith(("bot:", "human:")) or effective_grant(c, key_id, subject) is None:
+        # An active grant is an effective one: revoking is the only way a grant ends (`effective_grant`).
+        for subject, grant in active_grants(c, key_id).items():
+            if not subject.startswith(("bot:", "human:")):
                 continue
             if not (admin or subject == who.actor or grant["granted_by"] == who.actor):
                 continue
@@ -700,7 +819,7 @@ def access_rows(c, who, tool_id, admins, auth=None, usage=True):
         subject = "bot:" + row["bot"] if row["bot"] else row["actor"]
         if (row["at"] or "") > used.get(subject, ""):
             used[subject] = row["at"]
-    tool = c.execute("SELECT delivery FROM tools WHERE id=?", (tool_id,)).fetchone()
+    tool = _tool(c, tool_id)
     on_computers = tool is not None and tool["delivery"] != "proxy"
     out = []
     for subject, level in found.items():
@@ -2205,12 +2324,26 @@ def _index_row(id, kind, name, status_, href, *, detail="", way="", who=(), who_
     }
 
 
+def _bots_seen(view, bots):
+    """{bot id: what the reader may do with it} (`Auth.bot_accesses`), asked once for all the bots a list names and
+    kept with its view: only a bot not asked about yet is read."""
+    missing = set(bots) - view.bots_seen.keys()
+    if missing:
+        view.bots_seen.update(view.auth.bot_accesses(view.c, view.who, sorted(missing)))
+    return view.bots_seen
+
+
 def _api_rows(c, who, admins, view, access=False):
     admin = _admin(c, who, admins)
     person = who.role in ("owner", "human") and not who.support
     out = []
-    for tool in c.execute("SELECT * FROM tools WHERE kind='api' ORDER BY lower(name), id").fetchall():
-        if not (admin and tool["audience"] is None) and not visible(c, who, tool, admins, view.auth):
+    tools = [tool for tool in read_cache.rows(c, TOOLS_SQL) if tool["kind"] == "api"]
+    shown = {
+        tool["id"] for tool in tools if (admin and tool["audience"] is None) or visible(c, who, tool, admins, view.auth)
+    }
+    _prime_health(c, sorted(shown))
+    for tool in tools:
+        if tool["id"] not in shown:
             if person and tool["audience"] is None:
                 # An Everyone tool a person holds nothing on: its name and id alone, so they can ask for an agent's
                 # access to it. No service, vendor, address or delivery: nothing about how it is set up.
@@ -2232,8 +2365,7 @@ def _api_rows(c, who, admins, view, access=False):
         people = access_rows(c, who, tool["id"], admins, view.auth, usage=False)
         if who.role in ("owner", "human"):
             # A bot listed is one the reader may see (the same rule every list of bots follows).
-            bots = {r["id"] for r in people if r["kind"] == "bot"}
-            seen = view.auth.bot_accesses(c, who, sorted(bots)) if bots and not admin else {}
+            seen = _bots_seen(view, (r["id"] for r in people if r["kind"] == "bot")) if not admin else {}
             people = [r for r in people if r["kind"] != "bot" or admin or (seen.get(r["id"]) or {}).get("see")]
         host = re.sub(r"^https://", "", tool["base_url"]).split("/")[0]
         out.append(
@@ -2282,6 +2414,17 @@ def _mailbox_rows(c, who, view):
     if CN.table(c, "mailboxes") and who.role in ("owner", "human"):
         page = channel_hooks.mail().mailbox_listing(c, who)
         boxes = page["mailboxes"] if page["admin"] else [b for b in [page["mine"], *page["shared"]] if b]
+        holders = {}
+        for part in H.chunks({b["id"] for b in boxes if b["id"]}):
+            for row in c.execute(
+                "SELECT mailbox_id, grantee_type, grantee_id FROM mailbox_accesses "
+                f"WHERE mailbox_id IN ({','.join('?' * len(part))}) "
+                "ORDER BY mailbox_id, created_at, grantee_type, grantee_id",
+                part,
+            ):
+                subject = ("human:" if row["grantee_type"] == "person" else "bot:") + row["grantee_id"]
+                holders.setdefault(row["mailbox_id"], []).append(subject)
+        view.names(subject for found in holders.values() for subject in found)
         for box in boxes:
             seen.add(box["address"])
             tone, text = MAILBOX_STATE.get(box["state"], ("idle", box["state"]))
@@ -2290,12 +2433,7 @@ def _mailbox_rows(c, who, view):
             people = []
             if box.get("person_id"):
                 people.append(_person("human:" + box["person_id"], box.get("person_name") or box["person_id"]))
-            for kind, gid in c.execute(
-                "SELECT grantee_type, grantee_id FROM mailbox_accesses WHERE mailbox_id=? ORDER BY created_at",
-                (box["id"],),
-            ).fetchall():
-                subject = ("human:" if kind == "person" else "bot:") + gid
-                people.append(_person(subject, view.name(subject)))
+            people += [_person(subject, view.name(subject)) for subject in holders.get(box["id"], ())]
             out.append(
                 _index_row(
                     "mailbox:" + box["address"],
@@ -2392,16 +2530,25 @@ def _declared_rows(c, who, view, covered_services, covered_envs):
     """Tools bots declare in bot.yaml (backend/bot_tools.py) that have no tools row, for the bots the reader may read."""
     from . import bot_tools
 
+    from .repositories import Reads
+
     found = {}
-    for bot in H.bots(c):
-        if bot["state"] == "archived":
-            continue
-        if who.actor != "bot:" + bot["id"] and not (
-            who.role in ("owner", "human") and view.auth.bot_access(c, who, bot["id"])["read"]
-        ):
-            continue
+    live = [bot for bot in H.bots(c) if bot["state"] != "archived"]
+    if who.role in ("owner", "human"):
+        seen = _bots_seen(view, (bot["id"] for bot in live))
+        live = [bot for bot in live if seen[bot["id"]]["read"]]
+    else:
+        live = [bot for bot in live if who.actor == "bot:" + bot["id"]]
+    ids = [bot["id"] for bot in live]
+    try:
+        bot_tools.prime_state(c, ids)
+        reads = Reads(c, ids)
+    except Exception as exc:  # noqa: BLE001 - each bot then reads its own, where one that cannot be read is left out
+        log.warning("tool-index: declared tools read one bot at a time: %s", type(exc).__name__)
+        reads = None
+    for bot in live:
         try:
-            tools = bot_tools.listing(c, view.settings, bot["id"])["tools"]
+            tools = bot_tools.listing(c, view.settings, bot["id"], reads=reads)["tools"]
         except Exception as exc:  # noqa: BLE001 - one bot's broken bot.yaml leaves its rows out, never the list
             log.warning("tool-index: declared tools of %s unreadable: %s", bot["id"], type(exc).__name__)
             continue
@@ -2443,11 +2590,11 @@ def _declared_rows(c, who, view, covered_services, covered_envs):
     return out
 
 
-def _website_rows(c, who, auth, admins):
+def _website_rows(c, who, view, admins):
     """Website tools the reader may see (backend/website_tools.py)."""
     from . import website_tools
 
-    return website_tools.index_rows(c, who, auth, admins)
+    return website_tools.index_rows(c, who, view.auth, admins, seen=lambda bots: _bots_seen(view, bots))
 
 
 def index_rows(c, who, auth, settings, admins, access=False):
@@ -2456,17 +2603,19 @@ def index_rows(c, who, auth, settings, admins, access=False):
     from . import connections as CN
 
     view = CN.view(c, auth, who, settings)
+    view.bots_seen = {}
+    actors = prime_tools(c, read_cache.rows(c, TOOLS_SQL))
+    bots = {bot["id"] for bot in H.bots(c)} | {H.actor_id(a) for a in actors if a.startswith("bot:")}
+    if who.role in ("owner", "human"):
+        _bots_seen(view, bots)  # every bot a row below may name, in one pass over the access rules
+    view.names({"bot:" + bot for bot in bots} | actors)
     rows = _api_rows(c, who, admins, view, access)
     covered = {r["service"] for r in rows if r.get("service")}
     # A tool the reader may not see, or sees by name alone (`requestable`), covers nothing: its keys' variables are not
     # the reader's to know, and the list reads as if it did not exist.
     shown = {r["id"][len("api:") :] for r in rows if not r.get("requestable")}
-    envs = {
-        r[0]
-        for r in c.execute("SELECT env, tool_id FROM credentials WHERE tool_id IS NOT NULL AND env<>''")
-        if r[1] in shown
-    }
-    rows += _website_rows(c, who, auth, admins)
+    envs = {key["env"] for tool_id in shown for key in _keys(c, tool_id) if key["env"]}
+    rows += _website_rows(c, who, view, admins)
     rows += _mailbox_rows(c, who, view)
     rows += _connection_rows(view)
     rows += _declared_rows(c, who, view, covered, envs)

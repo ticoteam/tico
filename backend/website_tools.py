@@ -39,6 +39,7 @@ from pydantic import ConfigDict, Field, SecretStr
 from . import api_routing
 from . import api_tools as api_tools_module
 from . import credentials as credentials_module
+from . import default_read, read_cache
 from . import tool_access as TA
 from . import tool_services as TS
 from . import totp as T
@@ -246,7 +247,7 @@ def _auth(auth: Any = None) -> Any:
 
 
 def _admin(c: Any, who: Any, admins: Iterable[str] | None = None) -> bool:
-    return bool(vaults.administrator(c, who, _admins(admins))) and not getattr(who, "support", None)
+    return bool(api_tools._admin(c, who, _admins(admins))) and not getattr(who, "support", None)
 
 
 def _require_admin(c: Any, who: Any, admins: Iterable[str]) -> None:
@@ -293,9 +294,9 @@ def _readable(c: Any, who: Any, tool_id: str, admins: Iterable[str] | None = Non
 
 
 def _accounts(c: Any, tool_id: str) -> list[Any]:
-    return c.execute(
-        "SELECT * FROM credentials WHERE tool_id=? AND kind=? ORDER BY created_at, id", (tool_id, LOGIN)
-    ).fetchall()
+    """The tool's accounts, oldest first."""
+    logins = [key for key in cast(list[Any], api_tools._keys(c, tool_id)) if key["kind"] == LOGIN]
+    return sorted(logins, key=lambda key: (str(key["created_at"]), str(key["id"])))
 
 
 def _account(c: Any, tool_id: str, account_id: str) -> Any:
@@ -325,8 +326,6 @@ def _group_name(groups: dict[str, Any], gid: str) -> str:
 def group_members(c: Any, gid: str) -> frozenset[str]:
     """The people and non-archived bots in group `gid` and the groups nested under it, as actors; read once per
     snapshot (a request's `_choose` asks for each account and each group)."""
-    from . import read_cache
-
     values = read_cache.cache(c)
     key = ("website_group_members", gid)
     if values is not None and key in values:
@@ -338,18 +337,21 @@ def group_members(c: Any, gid: str) -> frozenset[str]:
     return found
 
 
+def _grants(c: Any, account: Any) -> list[Any]:
+    """The account's active grants, oldest first."""
+    found = cast(dict[str, Any], api_tools.active_grants(c, account["id"]))
+    return sorted(found.values(), key=lambda g: (str(g["created_at"]), str(g["id"])))
+
+
 def _group_grants(c: Any, account: Any) -> list[str]:
     """The ids of the groups a shared account is granted to, oldest first, that still exist."""
     if account["holder"]:
         return []
-    groups = _org_groups(c)
+    subjects = [str(g["subject"]) for g in _grants(c, account) if str(g["subject"]).startswith(GROUP)]
+    groups = _org_groups(c) if subjects else {}
     out: list[str] = []
-    for grant in c.execute(
-        "SELECT subject FROM credential_grants WHERE credential_id=? AND subject LIKE 'group:%' AND revoked_at IS NULL "
-        "ORDER BY created_at, id",
-        (account["id"],),
-    ).fetchall():
-        gid = str(grant["subject"])[len(GROUP) :]
+    for subject in subjects:
+        gid = subject[len(GROUP) :]
         if gid in groups and gid not in out:
             out.append(gid)
     return out
@@ -357,28 +359,26 @@ def _group_grants(c: Any, account: Any) -> list[str]:
 
 def all_bots(c: Any, account: Any) -> bool:
     """A shared account's explicit All bots grant (subject `bots`); accounts added before it have none."""
-    return not account["holder"] and vaults.effective_grant(c, account["id"], vaults.BOTS) is not None
+    return not account["holder"] and api_tools.active_grant(c, account["id"], vaults.BOTS) is not None
 
 
 def _live_bots(c: Any) -> list[str]:
-    return ["bot:" + str(r[0]) for r in c.execute("SELECT id FROM bots WHERE state<>'archived'")]
+    rows = cast(Iterable[Any], read_cache.rows(c, "SELECT id FROM bots WHERE state<>'archived'"))
+    return ["bot:" + str(r[0]) for r in rows]
 
 
 def _grant(c: Any, account: Any, actor: str) -> Any:
     """The grant `actor` uses a shared account through: its own effective grant, else the first group grant whose
     members (nested groups included) take in `actor`, else (a non-archived bot) the All bots grant, else None. Only a
     person or a bot is ever in a group."""
-    direct = vaults.effective_grant(c, account["id"], actor)
+    direct = api_tools.active_grant(c, account["id"], actor)
     if direct is not None or not str(actor or "").startswith(("human:", "bot:")):
         return direct
     for gid in _group_grants(c, account):
         if actor in group_members(c, gid):
-            return vaults.effective_grant(c, account["id"], GROUP + gid)
-    if (
-        actor.startswith("bot:")
-        and c.execute("SELECT 1 FROM bots WHERE id=? AND state<>'archived'", (H.actor_id(actor),)).fetchone()
-    ):
-        return vaults.effective_grant(c, account["id"], vaults.BOTS)
+            return api_tools.active_grant(c, account["id"], GROUP + gid)
+    if actor.startswith("bot:") and read_cache.one(c, default_read.LIVE_BOT_SQL, (H.actor_id(actor),)):
+        return api_tools.active_grant(c, account["id"], vaults.BOTS)
     return None
 
 
@@ -394,23 +394,14 @@ def _users(c: Any, account: Any) -> list[str]:
     """Subjects that use the account: its holder, or each person and bot with an effective grant."""
     if account["holder"]:
         return [account["holder"]]
-    out: list[str] = []
-    for grant in c.execute(
-        "SELECT subject FROM credential_grants WHERE credential_id=? AND revoked_at IS NULL ORDER BY created_at, id",
-        (account["id"],),
-    ).fetchall():
-        subject = str(grant["subject"])
-        if (
-            subject.startswith(("human:", "bot:"))
-            and subject not in out
-            and vaults.effective_grant(c, account["id"], subject) is not None
-        ):
-            out.append(subject)
-    return out
+    # An active grant is an effective one, and a subject has at most one on a credential (credential_grant_active).
+    subjects = [str(grant["subject"]) for grant in _grants(c, account)]
+    return [s for s in subjects if s.startswith(("human:", "bot:"))]
 
 
-def _manages(c: Any, who: Any, subject: str, auth: Any = None) -> bool:
-    """`subject` is the person themselves or a bot they own or manage."""
+def _manages(c: Any, who: Any, subject: str, auth: Any = None, config: Any = False) -> bool:
+    """`subject` is the person themselves or a bot they own or manage. `config`: the bot's bot_config row, or None for
+    none, when the caller read every bot's already (`Auth.bot_manager`)."""
     if not _person(who):
         return False
     if subject == who.actor:
@@ -419,7 +410,7 @@ def _manages(c: Any, who: Any, subject: str, auth: Any = None) -> bool:
     return (
         subject.startswith("bot:")
         and authority is not None
-        and bool(authority.bot_manager(c, who, H.actor_id(subject)))
+        and bool(authority.bot_manager(c, who, H.actor_id(subject), config=config))
     )
 
 
@@ -810,6 +801,16 @@ def _access(c: Any, account: Any, users: list[str], label: dict[str, str], group
     return sorted(rows, key=_by_name)
 
 
+def _users_shown(c: Any, who: Any, account: Any, admin: bool) -> list[str]:
+    """The account's users as the caller may see them: on a shared one, a member sees themselves and the grants they
+    made, as on an API tool."""
+    users = _users(c, account)
+    if admin or account["holder"]:
+        return users
+    made = {str(g["subject"]) for g in _grants(c, account) if g["granted_by"] == who.actor}
+    return [s for s in users if s == who.actor or s in made]
+
+
 def _account_view(
     c: Any, who: Any, account: Any, admin: bool, label: dict[str, str], admins: Iterable[str] | None, auth: Any
 ) -> dict[str, Any] | None:
@@ -838,17 +839,7 @@ def _account_view(
             if removes
             else None
         )
-    users = _users(c, account)
-    if not admin and not holder:
-        # A member sees themselves and the grants they made, as on an API tool.
-        made = {
-            str(r["subject"])
-            for r in c.execute(
-                "SELECT subject FROM credential_grants WHERE credential_id=? AND granted_by=? AND revoked_at IS NULL",
-                (account["id"], who.actor),
-            ).fetchall()
-        }
-        users = [s for s in users if s == who.actor or s in made]
+    users = _users_shown(c, who, account, admin)
     out: dict[str, Any] = {
         "id": account["id"],
         "kind": "own" if holder else "shared",
@@ -891,6 +882,29 @@ def _accounts_view(c: Any, who: Any, tool: Any, admins: Iterable[str] | None, au
         view = _account_view(c, who, account, admin, label, admins, auth)
         if view is not None:
             out.append(view)
+    return out
+
+
+def _index_accounts(c: Any, who: Any, tool: Any, admin: bool, holds: Callable[[str], bool]) -> list[dict[str, Any]]:
+    """What a Tools row reads of `_accounts_view`, for a tool the caller may see: each account they may know of, its
+    session, and who uses it, with none of the changes they may make to it. `holds`: whether the caller manages the
+    account's holder, which on a tool they see is all `_may_manage` asks of anyone but an administrator."""
+    rows = _accounts(c, tool["id"])
+    label = _names(c, {s for a in rows for s in _users(c, a)})
+    out: list[dict[str, Any]] = []
+    for account in rows:
+        holder = str(account["holder"] or "")
+        if admin or can_use(c, who.actor, account) or (holder and holds(holder)):
+            users = _users_shown(c, who, account, admin)
+            out.append(
+                {
+                    "all_bots": all_bots(c, account),
+                    "access": _access(c, account, users, label, admin and not holder),
+                    "session": _session(c, account["id"]),
+                }
+            )
+        elif vaults.may_remove(who, account["created_by"], manages=False):
+            out.append({"all_bots": False, "access": [], "session": {"state": "unknown"}})
     return out
 
 
@@ -999,18 +1013,32 @@ def activity(
     return {"rows": rows, "next": more}
 
 
-def index_rows(c: Any, who: Any, auth: Any, admins: Iterable[str]) -> list[dict[str, Any]]:
-    """Tools rows (backend/api_tools.py `index_rows`) for the website tools the reader may see."""
+def index_rows(
+    c: Any, who: Any, auth: Any, admins: Iterable[str], seen: Callable[[Iterable[str]], dict[str, Any]] | None = None
+) -> list[dict[str, Any]]:
+    """Tools rows (backend/api_tools.py `index_rows`) for the website tools the reader may see. `seen`: what the reader
+    may do with each of these bots (`Auth.bot_accesses`), when the caller keeps it for the whole list."""
     admin = _admin(c, who, admins)
+    held: dict[str, bool] = {}
+    configs: dict[str, Any] = {}
+
+    def holds(holder: str) -> bool:
+        if not configs:
+            configs.update({str(row["bot"]): row for row in cast(Iterable[Any], read_cache.configs(c))})
+        if holder not in held:
+            held[holder] = _manages(c, who, holder, auth, config=configs.get(H.actor_id(holder)))
+        return held[holder]
+
     host: dict[str, Any] | None = None
     host_read = False
     out: list[dict[str, Any]] = []
-    for tool in c.execute("SELECT * FROM tools WHERE kind=? ORDER BY lower(name), id", (KIND,)).fetchall():
+    tools = [t for t in cast(Iterable[Any], read_cache.rows(c, api_tools.TOOLS_SQL)) if t["kind"] == KIND]
+    for tool in tools:
         if not (admin and tool["audience"] is None) and not api_tools.visible(c, who, tool, list(admins), auth):
             continue
         if not host_read:
             host, host_read = _host(c), True
-        accounts = _accounts_view(c, who, tool, admins, auth)
+        accounts = _index_accounts(c, who, tool, admin, holds)
         state = status(accounts, host)
         people: dict[str, dict[str, Any]] = {}
         for account in accounts:
@@ -1024,9 +1052,9 @@ def index_rows(c: Any, who: Any, auth: Any, admins: Iterable[str]) -> list[dict[
         listed = list(people.values())
         if who.role in ("owner", "human") and not admin and auth is not None:
             bots = sorted({p["id"] for p in listed if p["kind"] == "bot"})
-            seen = cast(dict[str, Any], auth.bot_accesses(c, who, bots)) if bots else {}
+            levels = {} if not bots else seen(bots) if seen else cast(dict[str, Any], auth.bot_accesses(c, who, bots))
             listed = [
-                p for p in listed if p["kind"] != "bot" or cast(dict[str, Any], seen.get(p["id"]) or {}).get("see")
+                p for p in listed if p["kind"] != "bot" or cast(dict[str, Any], levels.get(p["id"]) or {}).get("see")
             ]
         sites = sites_of(tool)
         vendor = TS.vendor_of(tool["service"], tool["name"], host=sites[0] if sites else "")

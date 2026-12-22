@@ -331,16 +331,77 @@ def github_app_covers(c, bot):
     repository is in its organization (the same test as POST /api/v2/github/token; runner_support/git_credentials.py)."""
     if not H._has_table(c, "github_app"):
         return False
-    app = c.execute("SELECT org FROM github_app WHERE id='app'").fetchone()
+    app = read_cache.one(c, "SELECT org, installation_id FROM github_app WHERE id='app'")
     if not app or not app["org"]:
         return False
     from .github_app import repo_of
     from .shared_bots import declared, source_of
 
     config = declared(c, bot)
-    row = c.execute("SELECT repo FROM bot_config WHERE bot=?", (source_of(config) or bot,)).fetchone()
+    row = read_cache.one(c, REPO_SQL, (source_of(config) or bot,))
     repo = repo_of(row["repo"] if row else "", app["org"])
     return bool(repo) and repo.split("/")[0].lower() == app["org"].lower()
+
+
+def _held(c, bot):
+    """(the credential ids the bot's runs are sent, the variables its tools' settings bring), kept in the snapshot."""
+    from .credentials import granted
+    from .tool_settings import names
+
+    def read():
+        held = granted(c, "bot:" + bot)
+        return held, frozenset(names(c, held))
+
+    return read_cache.value(c, ("bot_tools_held", bot), read, shared=True)
+
+
+def _prime_held(c, values, bots):
+    """`_held` for every bot, from its explicit grants (`prime_granted`), one read of the stored keys and one of the
+    settings. What a bot reads by default (default_read.reads) is what a bot with no grant would, less each tool and
+    variable its own grants bring."""
+    from . import default_read
+    from .credentials import explicitly_granted
+    from .tool_settings import names_each
+
+    stored = {
+        row["id"]: (str(row["tool_id"] or ""), str(row["env"] or "")) for row in read_cache.rows(c, STORED_KEYS_SQL)
+    }
+    helds = []
+    for bot in bots:
+        explicit = explicitly_granted(c, "bot:" + bot)
+        mine = [stored[key] for key in explicit if key in stored]
+        tools, envs = {tool for tool, _ in mine if tool}, {env for _, env in mine if env}
+        default = default_read.reads(c, "bot:" + bot, frozenset())
+        helds.append(
+            explicit | {key for key, tool in default.items() if tool not in tools and stored[key][1] not in envs}
+        )
+    for bot, held, names in zip(bots, helds, names_each(c, helds), strict=True):
+        values.setdefault(("bot_tools_held", bot), (held, frozenset(names)))
+
+
+def _mailboxes(c, bot):
+    """[(address, which credential owns it)] for the mailboxes the bot's turns may ask a token for."""
+    return read_cache.value(
+        c,
+        ("bot_tools_mailboxes", bot),
+        lambda: [(box, google_workspace.authority(c, box)) for box in routines.token_mailboxes(c, bot)],
+        shared=True,
+    )
+
+
+def _prime_mailboxes(c, values, bots):
+    """`_mailboxes` for every bot, from one read of the grants and one of the live Google connections."""
+    from . import channel_hooks
+
+    try:
+        mail = channel_hooks.mail()
+    except LookupError:  # no mail module (a bare store): each bot asks for its own, as before
+        return
+    boxes = mail.bot_mailboxes(c)
+    live, key = google_workspace._live_mailboxes(c), google_workspace.active(c)
+    for bot in bots:
+        found = [(box, google_workspace._decide(box, key, live)) for box in boxes.get(bot, ())]
+        values.setdefault(("bot_tools_mailboxes", bot), found)
 
 
 def granted(c, bot, raw):
@@ -356,18 +417,11 @@ def granted(c, bot, raw):
     missing = {str(e.get("env")) for e in raw if e.get("credential") == "missing" and e.get("env")}
     if not missing:
         return raw
-    from .credentials import granted
     from .read_cache import rows
 
-    held = granted(c, "bot:" + bot)
-    have = {
-        row["env"]
-        for row in rows(c, "SELECT id,env FROM credentials WHERE ciphertext IS NOT NULL AND env!=''")
-        if row["env"] in missing and row["id"] in held
-    }
-    from .tool_settings import names
-
-    have |= missing & set(names(c, held))  # a setting of a tool it holds a key of arrives with each run too
+    held, settings = _held(c, bot)
+    have = {row["env"] for row in rows(c, STORED_KEYS_SQL) if row["env"] in missing and row["id"] in held}
+    have |= missing & settings  # a setting of a tool it holds a key of arrives with each run too
     return [
         dict(e, credential="present", granted=True) if e.get("credential") == "missing" and e.get("env") in have else e
         for e in raw
@@ -397,24 +451,35 @@ STATE_RUNNER_SQL = (
     "SELECT r.id,r.label,r.last_seen_at,r.revoked_at,r.readiness,r.capabilities FROM assignments a "
     "JOIN runners_with_state r ON r.id=a.runner_id WHERE a.bot=?"
 )
+STORED_KEYS_SQL = "SELECT id, tool_id, env FROM credentials WHERE ciphertext IS NOT NULL"
+REPO_SQL = "SELECT repo FROM bot_config WHERE bot=?"
+AGENT_SQL = "SELECT profile,last_seen_at,revoked_at FROM agents WHERE bot=?"
 REQUESTS_SQL = "SELECT * FROM bot_tool_requests WHERE bot=? AND state='pending' ORDER BY created_at,id"
 
 
 def prime_state(c, bots):
-    """Each bot's configuration, computer and pending tool requests, read together for every bot's listing (per 500
-    bots, not three reads per bot). Outside a snapshot nothing is kept."""
+    """Each bot's configuration, computer or external profile, pending tool requests, held keys and mailboxes, read
+    together for every bot's listing (per 500 bots, not a dozen reads per bot). Outside a snapshot nothing is kept."""
     from .credentials import prime_granted
     from .read_cache import cache, configs as cached_configs, prime, prime_rows
 
-    if cache(c) is None:
+    values = cache(c)
+    if values is None:
         return
     bots = sorted(set(bots))
     prime_granted(c, ["bot:" + bot for bot in bots])
     agent_subscriptions.prime(c, bots)
     all_configs = {r["bot"]: r for r in cached_configs(c)}
+    prime(c, REPO_SQL, {(bot,): row for bot, row in all_configs.items()})  # a branch's repository is its original's
     for part in H.chunks(bots):
         marks = ",".join("?" * len(part))
         prime(c, STATE_CONFIG_SQL, {(s,): all_configs.get(s) for s in part})
+        read_cache.prime_metadata(c, ["agent-tools:" + s for s in part])
+        agents = {
+            r["bot"]: r
+            for r in c.execute(f"SELECT bot,profile,last_seen_at,revoked_at FROM agents WHERE bot IN ({marks})", part)
+        }
+        prime(c, AGENT_SQL, {(s,): agents.get(s) for s in part})
         runners = {
             r["bot"]: r
             for r in c.execute(
@@ -437,6 +502,8 @@ def prime_state(c, bots):
         ):
             requests.setdefault(r["bot"], []).append(r)
         prime_rows(c, REQUESTS_SQL, {(s,): requests.get(s, ()) for s in part})
+    _prime_held(c, values, bots)
+    _prime_mailboxes(c, values, bots)
 
 
 def _state(c, settings, bot):
@@ -452,13 +519,9 @@ def _state(c, settings, bot):
     report = report if isinstance(report, dict) else {}
     label = (runner["label"] if runner else "") or "its computer"
     external = resolve_harness(config) in EXTERNAL_HARNESSES
-    agent = (
-        c.execute("SELECT profile,last_seen_at,revoked_at FROM agents WHERE bot=?", (bot,)).fetchone()
-        if external
-        else None
-    )
+    agent = one(c, AGENT_SQL, (bot,)) if external else None
     if external:
-        stored = c.execute("SELECT value FROM registry_metadata WHERE key=?", ("agent-tools:" + bot,)).fetchone()
+        stored = read_cache.metadata(c, "agent-tools:" + bot)
         report = H._json(stored[0], {}) if stored else {}
         label = (agent["profile"] if agent else "") or "its external profile"
     used = {"model", "repo"}
@@ -541,8 +604,8 @@ def listing(c, settings, bot, reads=None):
     # Only the Google key: a computer also holds other credentials for its bots (a vault grant), and
     # those reach the run whoever its message bot is.
     google = lambda entry: entry.get("held") and entry.get("env") == "GOOGLE_SA_KEY"
-    covered = routines.token_mailboxes(c, bot)
-    if covered and all(google_workspace.authority(c, box) in ("workspace", "personal") for box in covered):
+    covered = _mailboxes(c, bot)
+    if covered and all(owner in ("workspace", "personal") for _box, owner in covered):
         # The server holds the Google Workspace key or the person's own grant and acts on the mail itself (mail spec
         # v1.1): this bot needs no key on its computer.
         for tool, entry in zip(declared, state["raw"], strict=True):
