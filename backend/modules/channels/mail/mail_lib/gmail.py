@@ -54,7 +54,9 @@ def b64(data: object) -> bytes:
 
 def decode(part_body: Json | None, charset: str = "utf-8") -> str:
     raw = b64((part_body or {}).get("data"))
-    for enc in (charset, "utf-8", "latin-1"):
+    # Many senders label UTF-8 as Latin-1, which reads any bytes without an error ("it’s" becomes "itâ..s"), while real
+    # Latin-1 is hardly ever valid UTF-8. So UTF-8 first, except for 7-bit text, where only the header tells (ISO-2022-JP).
+    for enc in (charset, "utf-8", "latin-1") if raw.isascii() else ("utf-8", charset, "latin-1"):
         try:
             return raw.decode(enc)
         except (UnicodeDecodeError, LookupError):

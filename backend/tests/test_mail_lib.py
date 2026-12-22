@@ -308,6 +308,19 @@ def test_a_plain_part_wins_over_html_and_a_charset_is_honoured():
     assert m["body"] == "café"
 
 
+@pytest.mark.parametrize(
+    "charset,data,text",
+    [
+        ("ISO-8859-1", "It’s any café".encode(), "It’s any café"),
+        ("windows-1252", "It’s".encode("cp1252"), "It’s"),
+        ("ISO-2022-JP", "会議".encode("iso2022_jp"), "会議"),
+        ("made-up", "café".encode(), "café"),
+    ],
+)
+def test_a_body_reads_right_when_its_header_names_the_wrong_charset(charset, data, text):
+    assert gm.normalize(message(parts=[part("text/plain", data, charset=charset)]))["body"] == text
+
+
 def test_a_long_body_is_cut_to_the_limit_note_included():
     m = gm.normalize(message(body="x" * (MAX_BODY + 50)))
     assert m["body_truncated"] and len(m["body"]) == MAX_BODY and m["body"].endswith("characters ...]")
