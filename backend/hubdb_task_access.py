@@ -227,7 +227,7 @@ def task_private_readable(conn: Any, actor: Any, row: Any):
     if own or not H.task_private(conn, row):
         return True
     if "owner_id" not in row or "requester_id" not in row:
-        row = H.task(conn, row["id"])
+        row = H.task_untagged(conn, row["id"])
         if not row:
             return False
     if nobody:
@@ -285,7 +285,7 @@ def stage_read_held(conn: Any, actor: Any, row: Any):
         return None
     row = dict(row)
     if "owner_id" not in row or "requester_id" not in row or "stage_id" not in row:
-        row = H.task(conn, row["id"]) or {}
+        row = H.task_untagged(conn, row["id"]) or {}
     if not row or not H.task_private(conn, row):
         return None
     filed = H._one(
@@ -561,7 +561,7 @@ def set_task_readers(
     `check(added)` may refuse the readers being added (task_privacy.require_readers). Returns the list as it is now."""
     H = _H()
     H._writer(conn, actor, task_id=task_id)
-    row = H.task(conn, task_id)
+    row = H.task_untagged(conn, task_id)
     if not row:
         H.refuse(conn, actor, "not-found", f"no task {task_id}")
     H._task_private_writer(conn, actor, row)
@@ -639,7 +639,7 @@ def task_reach_refusal(conn: Any, actor: Any, row: Any, person: Any):
     H = _H()
     if not row or not H.task_private(conn, row) or H.task_private_readable(conn, person, row):
         return None
-    row = H.task(conn, row["id"]) or row
+    row = H.task_untagged(conn, row["id"]) or row
     who = H.actor_id(person)
     if not H.is_human(person) or not H.human(conn, who):
         return f"{person} is not a person on the team"
@@ -655,7 +655,7 @@ def task_reach_refusal(conn: Any, actor: Any, row: Any, person: Any):
     if not H.task_represents(conn, actor, row["owner_id"]):
         return "Only the bot that owns a private task or its managers bring a person into it"
     for parent_id in H.TR.ancestors(conn, row["id"]):
-        parent = H.task(conn, parent_id)
+        parent = H.task_untagged(conn, parent_id)
         if (
             parent
             and H.task_private(conn, parent)
@@ -677,7 +677,7 @@ def subtask_flows_up(conn: Any, row: Any, parent: Any):
     H = _H()
     if not row or not parent or not H.task_private(conn, parent) or H.TR.parent_of(conn, row["id"]) != parent["id"]:
         return False
-    row = H.task(conn, row["id"]) or {}
+    row = H.task_untagged(conn, row["id"]) or {}
     parties = [p for p in (row.get("requester_id"), row.get("owner_id")) if p] + sorted(H.reader_actors(conn, row))
     return bool(parties) and all(H.task_private_readable(conn, p, parent) for p in parties)
 
@@ -688,7 +688,7 @@ def task_reach(conn: Any, actor: Any, row: Any, person: Any):
     H = _H()
     if H.task_private_readable(conn, person, row):
         return
-    readers = H.task_readers(H.task(conn, row["id"]))
+    readers = H.task_readers(H.task_untagged(conn, row["id"]))
     conn.execute("UPDATE tasks SET readers=? WHERE id=?", (H._dump(readers + [person]), row["id"]))
     H._task_event(conn, row["id"], actor, "reader", None, person, "")
 

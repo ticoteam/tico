@@ -331,10 +331,10 @@ router = api_routing.router()
 @router.get("/api/v2/attempts/{aid}/goal")
 def attempt_goal(request: Request, aid: str, deps: Injected):
     execution = _services(request).execution or request.app.state.execution
-    with deps.store.read() as c:
+    with deps.store.read_transaction() as c:
         attempt = execution.attempt(c, request.state.identity, aid, reading=True)
-        msg = H.message(c, c.execute("SELECT message_id FROM jobs WHERE id=?", (attempt["job_id"],)).fetchone()[0])
-        return {"goal": current(c, msg["conversation_id"])}
+        room = c.execute("SELECT conversation_id FROM messages WHERE id=?", (attempt["job_message_id"],)).fetchone()
+        return {"goal": current(c, room[0])}
 
 
 @router.get(

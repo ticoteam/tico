@@ -896,7 +896,7 @@ def status_line(c, who, slug, default=None, inputs=None, auth=None):
         row["quarantine"]["builder_notice"] = H.builder_notice(row["quarantine"])
         if manages and H.quarantine_is_escape(c, row["bot"]):
             review = dict(H.quarantine_review(c, row["bot"]) or {})
-            task = H.task(c, review["task"]) if review.get("task") else None
+            task = H.task_untagged(c, review["task"]) if review.get("task") else None
             # The task is named only to someone who may read it; the refused words are theirs to review.
             review["task"] = (
                 {"id": task["id"], "title": task["title"]} if task and privacy.task_readable(c, who, task) else None
@@ -1029,7 +1029,7 @@ class _Viewer:
         ):
             return True
         if "topic" in keys and row["topic"] == "tasks" and row["subject_id"]:
-            task = H.task(self.c, row["subject_id"])
+            task = H.task_untagged(self.c, row["subject_id"])
             return bool(task) and self.who.actor in (task.get("owner_id"), task.get("requester_id"))
         return False
 
@@ -2869,7 +2869,7 @@ def _calendar_shown(view, row):
         return False
     subject = str(row["subject_id"] or "")
     if kind == "due" and subject.startswith("matter:"):
-        task = H.task(c, subject[7:])
+        task = H.task_untagged(c, subject[7:])
         if not task or not view.privacy.task_readable(c, view.who, task):
             return False
     return True

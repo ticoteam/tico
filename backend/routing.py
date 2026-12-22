@@ -293,7 +293,7 @@ def prepare(
         raise Problem("route", refused, 422)
     if support and conn.execute("SELECT private FROM pipelines WHERE id=?", (support,)).fetchone()[0]:
         raise Problem("route", PRIVATE_REFUSAL, 422)  # a private Support makes every task in it private
-    parent: Row | None = H.task(conn, parent_id) if parent_id else None
+    parent: Row | None = H.task_untagged(conn, parent_id) if parent_id else None
     task_privacy: Any = _task_privacy  # untyped module
     if getattr(body, "from_private", False):  # older clients' name for `private: false` (app.task_create)
         body = body.model_copy(update={"private": False, "from_private": False})
