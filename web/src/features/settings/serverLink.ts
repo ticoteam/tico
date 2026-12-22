@@ -8,7 +8,8 @@ import { configQuery, queryClient } from '@/data';
 export interface CompanyConnection {
   /** null: not linked, as most self-run servers are. */
   company: { id: string; name: string } | null;
-  credit?: { balance_cents: number } | null;
+  /** `balance_cents` is null while the company has no credit account. */
+  credit?: { balance_cents: number | null } | null;
   portal_url?: string;
 }
 

@@ -468,10 +468,14 @@ describe('the root', () => {
 
   it('with support off on this server the rail has no Help, and an old link still opens the chat that says so', async () => {
     queryClient.setQueryData(['config'], { company_name: 'Fernhill', support_on: false });
-    show('/?chat=support');
+    const router = show('/?chat=support');
     await screen.findByRole('navigation', { name: 'Main' });
     expect(await screen.findByRole('complementary', { name: 'Tico support' })).toBeTruthy();
     expect(screen.queryByRole('button', { name: /^Tico support/ })).toBeNull();
+    // the badges are read once the page has opened; support's is not
+    await waitFor(() => expect(router.state.resolvedLocation).toBeTruthy());
+    await act(async () => {});
+    expect(queryClient.getQueryState(['support-unread'])?.dataUpdateCount ?? 0).toBe(0);
   });
 
   it('Tico support opens over a teammate’s view; Esc closes a dialog of its own first, then it, then the view', async () => {

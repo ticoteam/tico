@@ -15,11 +15,14 @@ import { Foot, Verb, isForbidden } from './parts';
 const money = (cents: number) => (cents / 100).toLocaleString('en-US', { style: 'currency', currency: 'USD' });
 
 /** The optional link from this server to a company on app.tico.dev, for the owner and the admins. Unlinked is the
-    ordinary state of a self-run server: a note and the form, never a warning. A server Tico runs has nothing to link. */
+    ordinary state of a self-run server: a note and the form, never a warning. A server Tico runs, a demo and a
+    rehearsal copy have no link to change, so they neither ask for it nor draw it. */
 export function CompanyLink() {
-  const link = useQuery(companyLinkQuery);
   const { data: config } = useQuery(configQuery);
+  const own = selfHosted(config);
+  const link = useQuery({ ...companyLinkQuery, enabled: own });
   const linked = link.data?.company;
+  if (!own) return null;
   if (link.isError && !link.data) {
     if (isForbidden(link.error)) return null;
     return (
@@ -28,7 +31,7 @@ export function CompanyLink() {
       </Section>
     );
   }
-  if (!link.data || (!linked && !selfHosted(config))) return null;
+  if (!link.data) return null;
   return (
     <Section name="Tico company" target="setting:tico-company">
       {linked ? <Linked name={linked.name} view={link.data} /> : <LinkForm />}
@@ -39,12 +42,14 @@ export function CompanyLink() {
 function Linked({ name, view }: { name: string; view: CompanyConnection }) {
   const [asking, setAsking] = useState(false);
   const [busy, setBusy] = useState(false);
+  const cents = view.credit?.balance_cents;
   const disconnect = async () => {
     setBusy(true);
     try {
       await disconnectCompany();
     } catch (e) {
       toast(refusalFor(e, 'Not disconnected'));
+    } finally {
       setBusy(false);
       setAsking(false);
     }
@@ -53,7 +58,7 @@ function Linked({ name, view }: { name: string; view: CompanyConnection }) {
     <>
       <Facts label="Tico company">
         <LabelValue label="Company">{name}</LabelValue>
-        <LabelValue label="Credit">{view.credit ? money(view.credit.balance_cents) : 'No credit yet'}</LabelValue>
+        <LabelValue label="Credit">{typeof cents === 'number' ? money(cents) : 'No credit yet'}</LabelValue>
       </Facts>
       <Foot>
         {view.portal_url && (
@@ -67,13 +72,13 @@ function Linked({ name, view }: { name: string; view: CompanyConnection }) {
       </Foot>
       <Dialog
         open={asking}
-        onOpenChange={setAsking}
+        onOpenChange={(open) => !busy && setAsking(open)}
         alert
         title={`Disconnect from ${name}?`}
         description="Tico keeps running on your own computers. A Tico Gateway key that came with the link stops working; one you pasted stays."
         actions={
           <>
-            <Button variant="quiet" onClick={() => setAsking(false)}>
+            <Button variant="quiet" disabled={busy} onClick={() => setAsking(false)}>
               Cancel
             </Button>
             <Button variant="primary" busy={busy} onClick={() => disconnect()}>
