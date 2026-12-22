@@ -1,5 +1,53 @@
 # Install Tico
 
+## Quick start in 2 minutes
+
+Two minutes of your time; the first run also downloads about 450 MB of Docker images.
+
+**1. Install.** On a Mac with Docker running, or on Linux:
+
+```
+curl -fsSL https://tico.dev/install.sh -o install.sh && sh install.sh --local --owner-email you@example.com
+```
+
+This starts the server and a computer that runs your bots. It needs no Tico account, credit card or domain.
+
+| Add | To |
+|---|---|
+| `--no-runner` | install the server alone and add computers later |
+| `--offline` | turn off Tico Support, the anonymous install count and update checks |
+
+**2. Get your first agent working.** Open the sign-in link the installer prints. In [the setup chat](#the-setup-chat),
+connect Claude, ChatGPT or Gemini, or paste an API key. Then press **Team → + → New agent**, open its DM and give it a
+job. [Your first result](#your-first-result) has a brief you can paste.
+
+**3. Add teammates.** Everyone signs in as themselves, so a shared server needs a sign-in. Pick one:
+
+| Your team | Use |
+|---|---|
+| 2 to 5 people on one private server | [Tailscale](#private-team-access-with-tailscale): start alone with no sign-in provider, then add an OAuth client (no public web address needed) |
+| No OAuth client to set up | [Cloudflare Tunnel with Access](#cloudflare-tunnel), which can email people a one-time PIN |
+| A public address with Google or Microsoft sign-in | [The team install](#install-the-server-for-your-team), about 15 minutes |
+
+**4. Add cloud machines (optional).** Keep your own server and computers, and send overflow to Tico Cloud machines:
+[Your own server with Cloud Burst](cloud-machines.md#your-own-server-with-cloud-burst). It is off until you turn it on,
+and it needs a public `https://` address.
+
+**On this page**
+
+- [How the parts fit](#how-the-parts-fit)
+- [Quick start on your own computer](#quick-start-on-your-own-computer): every option, the setup chat and your first result
+- [Private team access with Tailscale](#private-team-access-with-tailscale)
+- [Install the server for your team](#install-the-server-for-your-team): the wizard, [sign-in](#sign-in) and [Cloudflare Tunnel](#cloudflare-tunnel)
+- [Add computers to run your bots](#add-computers-to-run-your-bots)
+- [Slack](#slack)
+- [Update](#update)
+- [Backups and restore](#backups-and-restore)
+- [Operating it](#operating-it)
+- [Advanced installs](#advanced-installs)
+
+## How the parts fit
+
 Tico has two parts. The **server** holds the app, the team's data and the sign-in; it runs no bots. The
 **computers** run the bots: a Mac, or any Linux or cloud computer, each joined to the server with a one-time code.
 Both parts are Docker images (linux/amd64 and linux/arm64):
@@ -68,19 +116,23 @@ a local server, with no Open link.
 `--recommended` is the quick start with two more choices saved, and takes the same options. Bots run on **your Claude
 and ChatGPT subscriptions only** (`TICO_MODELS_PRESET=subscriptions`): they wait for a sign-in on their computer and
 never spend the Gateway unless you pick a Tico model for one. [Choose how bots get their
-models](ai-gateway.md#choose-how-bots-get-their-models) has the four choices. It also takes a Tico Gateway invite:
+models](ai-gateway.md#choose-how-bots-get-their-models) has the four choices. It writes
+`TICO_INSTALL_PRESET=recommended` and `TICO_MODELS_PRESET=subscriptions` into `.env`; the server reads them on its first
+start only.
 
-- The Gateway is enrolled from an invite whoever runs the install puts in the environment, `TICO_GATEWAY_INVITE`; you
-  never type it, and the installer never prints it. With one, the Gateway connects on Tico's first start and runs Tico's
-  own services, such as decide and search; without one there is no Gateway. `--offline` refuses an invite.
-- A server Tico hosts can be finished by the owner's own coding agent with no one signed in. Whoever runs the install
-  puts a one-time setup secret in the environment, `TICO_SETUP_HANDOFF` (32 to 128 letters, digits, `-` and `_`); like
-  the Gateway invite it is never typed, never printed and never saved: the server gets only its sha256 as
-  `TICO_SETUP_HANDOFF_HASH`, and it needs the https domain and `TICO_OWNER_EMAIL`. Tico's team, which runs these installs,
+You need no invite or Gateway key. To use the Tico AI Gateway later, connect it in the app
+([Connect a self-run server](ai-gateway.md#connect-a-self-run-server-through-your-tico-company)).
+
+**Only for operators who run installs for other people** (such as Tico's own team). Both values below go in the
+installer's environment, and the installer never prints them:
+
+- `TICO_GATEWAY_INVITE` connects the Gateway on Tico's first start, for Tico's own services such as decide and search.
+  `--offline` refuses it.
+- `TICO_SETUP_HANDOFF` is a one-time setup secret. With it, the owner's own coding agent can finish a server Tico hosts
+  with no one signed in. The secret is 32 to 128 letters, digits, `-` and `_`, and is never saved: the server gets only
+  its sha256 as `TICO_SETUP_HANDOFF_HASH`, and it needs the https domain and `TICO_OWNER_EMAIL`. Tico's team, which runs these installs,
   passes the secret to the customer's agent, which trades it once for a personal token of the owner
   ([Handed over from setup](connect-an-agent.md#handed-over-from-setup)). Without the variable, nothing changes.
-- It writes `TICO_INSTALL_PRESET=recommended` and `TICO_MODELS_PRESET=subscriptions` into `.env`; the server reads them
-  on its first start only.
 
 ### The setup chat
 
@@ -207,6 +259,55 @@ To let your humans in from anywhere, edit `.env` in the install directory and ru
 
 Setting `TICO_DOMAIN` without `TICO_AUTH_PROXY` stops the server with a message that names the missing setting.
 The wizard below does all of this for you, on a fresh server.
+
+### Private team access with Tailscale
+
+For 2 to 5 people sharing one Linux server, with no public web address and no open web ports. Tailscale decides who can
+reach the server; Tico still checks who each person is. Tailnet membership alone does not sign anyone in, and Tico does not
+read Tailscale's identity headers.
+
+**Day 1: just you, no sign-in provider.** Run the `--local` installer on the server. Then forward the port from your own
+computer and open the sign-in link the installer printed:
+
+```
+ssh -N -L 8765:127.0.0.1:8765 you@your-server
+```
+
+Use 8765 on both sides, because Tico accepts changes only from its own address. Never share that link: anyone who
+uses it signs in as you, the owner.
+
+**When teammates join:**
+
+1. Install Tailscale on the server and on each person's computer, and turn on
+   [HTTPS certificates](https://tailscale.com/kb/1153/enabling-https) for your tailnet.
+2. On the server, run `sudo tailscale serve --bg 8765`. It prints your private address, such as
+   `https://tico.your-tailnet.ts.net`. Use `serve`, never `funnel`, which makes the address public.
+3. Create an OAuth client with Google, Microsoft or another OpenID Connect provider. Set its redirect URI to exactly
+   `https://tico.your-tailnet.ts.net/auth/callback`. The provider never connects to your server, so a private address works.
+4. Add these lines to `/opt/tico/.env`. Leave `COMPOSE_PROFILES=updater` as it is: Tailscale is the front door, so you
+   need neither Caddy nor cloudflared.
+
+   ```
+   TICO_DOMAIN=tico.your-tailnet.ts.net
+   TICO_AUTH_PROXY=oidc
+   TICO_OIDC_ISSUER=https://accounts.google.com
+   TICO_OIDC_CLIENT_ID=<client id>
+   TICO_OIDC_CLIENT_SECRET=<client secret>
+   ```
+
+5. Run `sudo docker compose up -d` in `/opt/tico`, then sign in at the new address. `TICO_OWNER_EMAIL` must be the
+   account you sign in with. The Day 1 link stops working.
+6. Add the others in **Settings > People**.
+
+**What changes on a private address:**
+
+- A computer that runs bots must be on the tailnet too. The one the installer added on the server keeps working.
+- Services on the internet cannot call you, so direct [webhooks](webhooks.md) and the GitHub App's webhook do not arrive.
+  [Webhooks through Tico Gateway](webhooks.md#through-tico-gateway) do, because your server collects them.
+- [Cloud Burst](cloud-machines.md#your-own-server-with-cloud-burst) needs a public `https://` address.
+
+Any other HTTPS reverse proxy on the server works the same way: point it at `127.0.0.1:8765` and set the same five
+lines. See [your own front door](install-advanced.md#advanced-your-own-front-door).
 
 ## Install the server for your team
 
