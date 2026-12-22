@@ -10,7 +10,7 @@ import json
 from datetime import datetime, timedelta, timezone
 
 from backend import bot_settings as BS
-from backend import reach
+from backend import reach, threads
 from backend.auth import Identity
 from backend.store import H, encode
 from backend.tests.helpers.api import get, headers, post  # noqa: F401  (the api fixture)
@@ -744,6 +744,45 @@ def test_the_refusal_for_a_person_who_wrote_lately_says_to_file_for_them_and_nam
     with api.app.state.store.read() as c:
         week_later = (datetime.now(timezone.utc) + timedelta(days=8)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
         assert reach.wrote_lately(c, "bot:ops", "human:ben", before=week_later) is None
+
+
+def test_a_check_inside_a_write_does_not_read_all_the_other_side_ever_wrote(api):
+    """Reach and the daily limit on unasked posts are checked inside the write: what one side wrote to others long ago
+    costs them nothing."""
+    store = api.app.state.store
+    said = message(api, "ben-test", "ops", "Can you draft the launch note?")
+
+    def steps(c):
+        """The database steps each check takes, in tens."""
+        ticks = []
+
+        def tick():
+            ticks[-1] += 1
+
+        def taken(check):
+            ticks.append(0)
+            return check()
+
+        c.set_progress_handler(tick, 10)
+        try:
+            assert taken(lambda: reach.wrote_lately(c, "bot:ops", "human:ben"))[0] == said["id"]
+            assert taken(lambda: reach.solicited(c, "bot:ops", "human:ben")) is True
+            assert taken(lambda: reach.solicited(c, "bot:support", "human:ben")) is False
+            assert taken(lambda: threads.unsolicited_today(c, "human:ben", "human:ana")) == 0
+        finally:
+            c.set_progress_handler(None, 0)
+        return ticks
+
+    with store.transaction() as c:
+        few = steps(c)
+        c.execute(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<3000) "
+            "INSERT INTO messages(id,conversation_id,sender_id,recipient_id,kind,body,created_at) "
+            "SELECT 'old-'||i,?,'human:ben','bot:finance','say','Old',strftime('%Y-%m-%dT%H:%M:%S.000Z','now','-30 days') "
+            "FROM n",
+            (said["conversation_id"],),
+        )
+        assert all(now < before + 20 for now, before in zip(steps(c), few, strict=True))
 
 
 def test_a_mention_in_a_thread_the_bot_cannot_read_is_not_named_in_its_refusal(api):

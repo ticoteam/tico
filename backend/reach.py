@@ -1112,6 +1112,23 @@ def on_task(c, task_id, sender, receiver, before=None):
     return sender in parties and receiver in parties
 
 
+def _wrote_to(c, sender, receiver, since, until, message="", mention=""):
+    """The latest message (id, created_at) `receiver` wrote to `sender` between two times, to it or @mentioning it;
+    `message` and `mention` narrow which count. Read from what the two wrote each other and from the sender's
+    mentions, never from all `receiver` ever wrote: this runs inside the write."""
+    wrote = "m.sender_id=? AND m.created_at>=? AND m.created_at<?" + message
+    args = [receiver, since, until]
+    sql = f"SELECT m.id, m.created_at FROM messages m WHERE m.recipient_id=? AND {wrote}"
+    if H._has_table(c, "message_mentions"):
+        # CROSS JOIN: the sender's mentions first, whatever the planner's statistics say.
+        sql += (
+            " UNION ALL SELECT m.id, m.created_at FROM message_mentions x CROSS JOIN messages m ON m.id=x.message_id"
+            f" WHERE x.actor=?{mention} AND {wrote}"
+        )
+        args = [*args, sender, *args]
+    return c.execute(sql + " ORDER BY 2 DESC LIMIT 1", [sender, *args]).fetchone()
+
+
 def solicited(c, sender, receiver, conversation_id=None, in_reply_to=None, before=None, person=False):
     """The receiver came to the sender first: it gave the sender an open task, or (in the last SOLICITED_DAYS) wrote
     to it, here when the write names a conversation (addressed to it or @mentioning it), or this is a reply to the
@@ -1136,19 +1153,16 @@ def solicited(c, sender, receiver, conversation_id=None, in_reply_to=None, befor
         return True
     until = before or H.now()
     since = (H.parse_ts(until) - timedelta(days=SOLICITED_DAYS)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
-    args = [receiver, since, until, sender]
-    where = "m.sender_id=? AND m.created_at>=? AND m.created_at<? AND (m.recipient_id=?"
+    places = _many(conversation_id)
+    if not places:
+        return not person and _wrote_to(c, sender, receiver, since, until) is not None
+    args = [receiver, since, until, *places, sender]
+    where = "m.sender_id=? AND m.created_at>=? AND m.created_at<?"
+    where += f" AND m.conversation_id IN ({','.join('?' * len(places))}) AND (m.recipient_id=?"
     if H._has_table(c, "message_mentions"):
         where += " OR EXISTS(SELECT 1 FROM message_mentions x WHERE x.message_id=m.id AND x.actor=?)"
         args.append(sender)
-    where += ")"
-    places = _many(conversation_id)
-    if person and not places:
-        return False
-    if places:
-        where += f" AND m.conversation_id IN ({','.join('?' * len(places))})"
-        args.extend(places)
-    if c.execute(f"SELECT 1 FROM messages m WHERE {where} LIMIT 1", args).fetchone():
+    if c.execute(f"SELECT 1 FROM messages m WHERE {where}) LIMIT 1", args).fetchone():
         return True
     # A DM the bot is in: what the receiver wrote there was written to the bot, and a person who wrote there brought
     # its members together.
@@ -1174,17 +1188,8 @@ def wrote_lately(c, sender, receiver, before=None):
     if at is None:  # pragma: no cover - H.now() and the dry-run's timestamps always parse
         return None
     since = (at - timedelta(days=SOLICITED_DAYS)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
-    args = [receiver, since, until, sender]
-    where = "m.deleted_at IS NULL AND m.sender_id=? AND m.created_at>=? AND m.created_at<? AND (m.recipient_id=?"
-    if H._has_table(c, "message_mentions"):
-        # Only a mention the bot may read: one outside the thread's audience names a message it cannot file from.
-        where += (
-            " OR EXISTS(SELECT 1 FROM message_mentions x WHERE x.message_id=m.id AND x.actor=? AND x.in_audience=1)"
-        )
-        args.append(sender)
-    row = c.execute(
-        f"SELECT m.id, m.created_at FROM messages m WHERE {where}) ORDER BY m.created_at DESC LIMIT 1", args
-    ).fetchone()
+    # Only a mention the bot may read: one outside the thread's audience names a message it cannot file from.
+    row = _wrote_to(c, sender, receiver, since, until, " AND m.deleted_at IS NULL", " AND x.in_audience=1")
     return (row["id"], row["created_at"]) if row else None
 
 
