@@ -420,9 +420,7 @@ def statuses(request: Request, deps: Injected, bot: str | None = None, since: st
             return {
                 "bot": bot,
                 "status": status_line(c, who, bot, default, inputs, auth=auth),
-                "history": [
-                    privacy.status(c, who, r, **inputs) for r in H.status_history(c, bot, since=since_time(since))
-                ],
+                "history": privacy.status_history(c, who, bot, since=since_time(since), **inputs),
             }
         from .views import updating
 

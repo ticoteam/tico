@@ -223,3 +223,32 @@ def test_a_status_naming_its_task_counts_without_checking_its_finished_private_t
     assert shown["focus"] == "Writing" and shown["open_tasks"] == 1 and shown["needs_human"] == 0
     # An unnamed focus still checks every private task, finished ones too.
     assert plain["focus"] == "Unnamed" and {task["id"] for task in done} <= set(checked)
+
+
+def test_past_statuses_check_each_private_task_once_however_many_there_are(api, monkeypatch):
+    """A long history of a bot with many private tasks: a second or more a page when each past status checked them all."""
+    store = api.app.state.store
+    with store.transaction() as c:
+        bot = X.bot(c, "scribe")
+        live = H.task_create(c, "human:ana", "Write the notes", "Draft them.", bot, lint=False)
+        kept = [
+            H.task_create(c, "human:ana", f"Her notes {n}", "Hers.", bot, private=True, lint=False) for n in range(3)
+        ]
+        for n, tid in enumerate([None, live["id"], kept[0]["id"]] * 5):
+            c.execute(
+                "INSERT INTO bot_status_history(id,bot,state,focus,task_id,started_at) VALUES(?,'scribe','idle',?,?,?)",
+                (f"past{n}", f"Past {n}", tid, f"2026-12-01T00:00:{n:02d}+00:00"),
+            )
+    checked, real = [], privacy.task_readable
+    monkeypatch.setattr(privacy, "task_readable", lambda c, who, task: checked.append(task["id"]) or real(c, who, task))
+    seen = {}
+    for token in ("ana-test", "ben-test"):
+        checked.clear()
+        who = store.settings.test_identities[token]
+        with store.read_transaction() as c:
+            rows = [row for row in privacy.status_history(c, who, "scribe") if row["id"].startswith("past")]
+        seen[token] = [row["focus"] for row in reversed(rows)]
+        assert len(rows) == 15 and sum(checked.count(task["id"]) for task in kept[1:]) <= 2, checked
+    assert seen["ana-test"] == [f"Past {n}" for n in range(15)]
+    # Ben may read none of her tasks: what named one, or none at all, says nothing; the company task's stays.
+    assert seen["ben-test"] == [f"Past {n}" if n % 3 == 1 else "" for n in range(15)]
