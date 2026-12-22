@@ -130,7 +130,15 @@ class Service:
         self._machines[machine.runner_id] = machine
 
     def confirm(self, op: Confirm) -> Receipt:
-        expires = self.ledger.operate("confirm", op, int(self.clock()), LEASE_SECONDS)
+        def eligible(row):
+            host = self._machines.get(row["runner"])
+            return (
+                host is not None
+                and row["epoch"] == host.machine_epoch
+                and Reserve.model_validate_json(row["payload"]).required.issubset(host.capabilities)
+            )
+
+        expires = self.ledger.operate("confirm", op, int(self.clock()), LEASE_SECONDS, eligible=eligible)
         return Receipt(status="confirmed", expires_at=expires)
 
     def renew(self, op: Operation) -> Receipt:
@@ -193,10 +201,12 @@ class Service:
                 return Starting(entry_id=launch["entry"], request_id=launch["request"])
 
             rentals = []
+            warm_possible = False
             for entry in self.entries:
                 if entry.pool_id != request.pool_id:
                     continue
                 if entry.runner_id:
+                    warm_possible = True
                     machine = self._machines.get(entry.runner_id)
                     if machine and not machine.request_id and (not entry.idle_only or machine.idle):
                         if held := self._hold(c, work, request, machine, now):
@@ -209,26 +219,34 @@ class Service:
             if now < request.queued_at + RENT_WAIT:
                 return Waiting(reason="rent_delay", retry_at=request.queued_at + RENT_WAIT)
             refused = {row["entry"]: row["refusal"] for row in launches}
-            reason = "no_provider"
+            waits = []
             for entry in rentals:
                 if entry.entry_id in refused:
-                    reason = refused[entry.entry_id]
                     continue
                 if entry.provider_id not in self.providers:
+                    waits.append("no_provider")
                     continue
                 if entry.entry_id not in quotes:
                     return entry, None
                 quote = quotes[entry.entry_id]
                 if quote is None or quote.expires_at <= now:
-                    reason = "price_unavailable"
+                    waits.append("price_unavailable")
                     continue
                 key, reason = self.ledger.reserve_launch(c, entry, work["id"], quote, now)
                 if key:
                     return entry, key
-            if reason == "daily_limit":
-                return Waiting(status="blocked", reason=reason, retry_at=(now // 86400 + 1) * 86400)
+                waits.append(reason)
+            # A rental cap does not prevent an owned computer or another market freeing up.
+            if warm_possible:
+                return Waiting(reason="no_capacity", retry_at=now + RENT_WAIT)
+            if not waits:
+                return Waiting(status="blocked", reason=refused[rentals[0].entry_id])
+            midnight = (now // 86400 + 1) * 86400
+            reason = next((why for why in waits if why != "daily_limit"), "daily_limit")
             return Waiting(
-                status="blocked", reason=reason, retry_at=None if len(refused) == len(rentals) else now + RENT_WAIT
+                status="blocked",
+                reason=reason,
+                retry_at=midnight if reason == "daily_limit" else min(midnight, now + RENT_WAIT),
             )
 
     def reserve(self, request: Reserve) -> Decision:
@@ -329,20 +347,25 @@ class Service:
                 (row["work"],),
             )
 
+        for runner, machine in list(self._machines.items()):
+            if machine.request_id == key:
+                del self._machines[runner]
+
     def stop(self, request_id: str) -> bool:
         """Service-side cleanup. Keep the entire debit until the provider confirms stop."""
         with self.ledger.write(int(self.clock())) as c:
             launch = self._launch(request_id)
             if launch["state"] in ("stopped", "refused"):
                 return True
-            if launch["state"] == "unknown":
+            provider = self.providers.get(launch["provider"])
+            if launch["state"] == "unknown" or provider is None:
                 return False
             state = c.execute("SELECT state FROM work WHERE id=?", (launch["work"],)).fetchone()[0]
-            if state not in ("released", "expired", "waiting"):
+            if state not in ("released", "expired", "waiting", "fenced"):
                 raise Conflict("work_outstanding")
             c.execute("UPDATE launches SET state='stopping' WHERE request=?", (request_id,))
         try:
-            charge = self.providers[launch["provider"]].stop(launch["machine"], request_id)
+            charge = provider.stop(launch["machine"], request_id)
         except OSError:
             return False
         if charge is None:

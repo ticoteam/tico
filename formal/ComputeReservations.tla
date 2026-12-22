@@ -1,14 +1,14 @@
 ----------------------- MODULE ComputeReservations -----------------------
 (* One work ID, two generations, a preferred provider and a fallback.     *)
-(* Ledger.work/operate/lost retain an expired execution until teardown.  *)
+(* Ledger.work and Service.lost retain an expired execution until teardown.  *)
 (* Service.reserve/reconcile hold the paid request through an empty list. *)
 (* The two machines can be different even if their host names match.     *)
-(* A launch models one generation's bill, independently of the job race. *)
+(* Paid counts one generation. A new generation needs the old one done. *)
 (* Assumes truthful stop/refusal and provider idempotency per request.   *)
 (* Omits timing, resource quantities and prices. Broken removes the two  *)
 (* guards to verify each invariant detects its corresponding race.       *)
 EXTENDS Naturals, FiniteSets
-CONSTANT ApplyFixes
+CONSTANTS ApplyFixes
 VARIABLES current, lease, running, launch, paid
 vars == <<current, lease, running, launch, paid>>
 
@@ -18,7 +18,7 @@ Init == /\ current = 1
         /\ launch = "new"
         /\ paid = {}
 
-Hold == /\ lease = "free"
+Hold == /\ lease = "free" /\ launch \in {"new", "found"}
         /\ lease' = "held"
         /\ UNCHANGED <<current, running, launch, paid>>
 
@@ -38,18 +38,25 @@ Teardown == /\ lease \in {"confirmed", "fenced"}
 
 Retry == /\ lease = "done" /\ current = 1
          /\ current' = 2 /\ lease' = "free"
-         /\ UNCHANGED <<running, launch, paid>>
+         /\ launch' = "new" /\ paid' = {}
+         /\ UNCHANGED running
 
-LostReply == /\ launch = "new"
+(* A lost start response may conceal either a bill or a refusal. *)
+LostReply == /\ lease = "free" /\ launch = "new"
              /\ launch' = "unknown"
-             /\ paid' = {"preferred"}
+             /\ paid' \in {{}, {"preferred"}}
              /\ UNCHANGED <<current, lease, running>>
 
-Refused == /\ launch = "new" /\ launch' = "refused"
+Refused == /\ lease = "free" /\ launch = "new" /\ launch' = "refused"
            /\ UNCHANGED <<current, lease, running, paid>>
 
+(* Empty inventory must leave the launch unknown. An explicit negative
+   is possible only if there is no bill. The broken poll treats absence
+   as refusal even when the preferred launch succeeded. *)
 Poll == /\ launch = "unknown"
-        /\ launch' \in {"found", IF ApplyFixes THEN "unknown" ELSE "refused"}
+        /\ launch' \in (IF paid = {} THEN {"unknown", "refused"}
+                        ELSE IF ApplyFixes THEN {"unknown", "found"}
+                        ELSE {"unknown", "found", "refused"})
         /\ UNCHANGED <<current, lease, running, paid>>
 
 Fallback == /\ launch = "refused" /\ launch' = "found"

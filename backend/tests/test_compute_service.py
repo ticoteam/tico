@@ -257,3 +257,43 @@ def test_interrupted_machine_skipped_and_stop_settled_by_inventory(fleet):
     service.reconcile(pending.request_id)
     assert service._launch(pending.request_id)["charge"] == 12
     assert service.reserve(job()).reason == "expired"
+
+
+def test_confirm_checks_current_vm_isolation_before_authorizing_ci(fleet):
+    open_service, _, _ = fleet
+    service = open_service([LOCAL])
+    service.report(machine())
+    held = service.reserve(job())
+    service.report(machine(capabilities=()))
+    with pytest.raises(Conflict, match="machine_unavailable"):
+        service.confirm(op(held, "start", "ci"))
+
+
+def test_fenced_rental_can_stop_but_another_generation_still_needs_release(fleet):
+    open_service, clock, clouds = fleet
+    service = open_service([SPOT])
+    start = service.reserve(job())
+    key = start.request_id
+    service.report(machine("vm", request_id=key))
+    grant = service.reserve(job())
+    service.confirm(op(grant, "start", "ci"))
+    clock[0] += 100
+    adapter = clouds.pop("spot")
+    assert not service.stop(key)
+    assert service._launch(key)["state"] == "started"
+    clouds["spot"] = adapter
+    assert service.stop(key)
+    assert service.reserve(job()).reason == "fenced"
+    retry = job().model_copy(update={"generation": 2})
+    assert service.reserve(retry).reason == "work_outstanding"
+    service.release(op(grant, "done"))
+    assert isinstance(service.reserve(retry), Starting)
+
+
+def test_rental_limits_do_not_defer_an_owned_machine_until_midnight(fleet):
+    open_service, clock, _ = fleet
+    service = open_service([LOCAL, SPOT])
+    assert isinstance(service.reserve(job()), Starting)
+    assert service.reserve(job("second")).retry_at == clock[0] + 15
+    service.report(machine())
+    assert service.reserve(job("second")).runner_id == "laptop"

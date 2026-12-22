@@ -15,13 +15,15 @@ CREATE UNIQUE INDEX IF NOT EXISTS active_work ON work(kind,work_id)
 CREATE INDEX IF NOT EXISTS capacity ON work(runner,state);
 CREATE INDEX IF NOT EXISTS deadlines ON work(expires) WHERE state IN ('held','confirmed');
 CREATE TABLE IF NOT EXISTS operations(
- work TEXT, op_id TEXT, action TEXT, payload TEXT, expires INTEGER, PRIMARY KEY(work,op_id));
+ work TEXT, op_id TEXT, action TEXT, payload TEXT, PRIMARY KEY(work,op_id));
 CREATE TABLE IF NOT EXISTS launches(
  request TEXT PRIMARY KEY, work TEXT NOT NULL, pool TEXT NOT NULL, entry TEXT NOT NULL,
  provider TEXT NOT NULL, machine TEXT, state TEXT NOT NULL, day INTEGER NOT NULL, charge INTEGER NOT NULL,
  refusal TEXT);
 CREATE UNIQUE INDEX IF NOT EXISTS one_launch ON launches(work) WHERE state!='refused';
-CREATE INDEX IF NOT EXISTS budget ON launches(pool,entry,day);
+CREATE INDEX IF NOT EXISTS launches_by_work ON launches(work);
+CREATE INDEX IF NOT EXISTS open_launches ON launches(pool,entry) WHERE state NOT IN ('refused','stopped');
+CREATE INDEX IF NOT EXISTS budget ON launches(pool,entry,day) WHERE state='stopped';
 """
 
 
@@ -97,14 +99,21 @@ class Ledger:
         """Debit before sending. Outstanding holds count even across UTC midnight."""
         day = now // 86400
         pool = (entry.pool_id, entry.entry_id)
-        count, charged = c.execute(
-            """SELECT count(*) FILTER (WHERE state!='stopped'), coalesce(sum(charge),0)
-               FROM launches WHERE pool=? AND entry=? AND state!='refused' AND (day=? OR state!='stopped')""",
-            (*pool, day),
+        count, pending = c.execute(
+            """SELECT count(*),coalesce(sum(charge),0) FROM launches
+               WHERE pool=? AND entry=? AND state NOT IN ('refused','stopped')""",
+            pool,
         ).fetchone()
+        paid = c.execute(
+            """SELECT coalesce(sum(charge),0) FROM launches WHERE pool=? AND entry=? AND day=? AND state='stopped'""",
+            (*pool, day),
+        ).fetchone()[0]
         if entry.max_machines is not None and count >= entry.max_machines:
             return None, "machine_limit"
-        if entry.daily_limit_microusd is not None and charged + quote.max_charge_microusd > entry.daily_limit_microusd:
+        if (
+            entry.daily_limit_microusd is not None
+            and pending + paid + quote.max_charge_microusd > entry.daily_limit_microusd
+        ):
             return None, "daily_limit"
         request = uuid4().hex
         c.execute(
@@ -114,7 +123,7 @@ class Ledger:
         )
         return request, None
 
-    def operate(self, action, op, now, lease_seconds):
+    def operate(self, action, op, now, lease_seconds, *, eligible=None):
         with self.write(now) as c:
             key = (op.reservation_id, op.operation_id)
             row = c.execute("SELECT * FROM work WHERE id=?", (op.reservation_id,)).fetchone()
@@ -126,9 +135,11 @@ class Ledger:
                     raise Conflict("operation_changed")
                 if action != "release" and row["state"] != "confirmed":
                     raise Conflict("no_longer_confirmed")
-                return prior["expires"]
+                return row["expires"] if action != "release" else None
             expires = now + lease_seconds
             if action == "confirm" and row["state"] == "held":
+                if not eligible or not eligible(row):
+                    raise Conflict("machine_unavailable")
                 c.execute(
                     "UPDATE work SET state='confirmed',expires=?,execution=? WHERE id=?",
                     (expires, op.execution_id, row["id"]),
@@ -140,5 +151,5 @@ class Ledger:
                 c.execute("UPDATE work SET state='released' WHERE id=?", (row["id"],))
             else:
                 raise Conflict("invalid_transition")
-            c.execute("INSERT INTO operations VALUES(?,?,?,?,?)", (*key, action, op.model_dump_json(), expires))
+            c.execute("INSERT INTO operations VALUES(?,?,?,?)", (*key, action, op.model_dump_json()))
             return expires
