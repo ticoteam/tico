@@ -37,7 +37,7 @@ Every accepted message is one decision, through the same primitive every bot has
 `questions/slack-route.json` and the call is labelled `slack-route@1`. The state the decision model reads:
 
 - the message, the sender (roster human, group, `primary_for`) and the channel or DM with its
-  note from the Slack channel list (Tools > Slack);
+  note from the Slack channel list (`tico slack channel list`);
 - the last twelve exchanges in this Slack thread, each with the bot it went to;
 - the thread's previous routing: bots, confidences, reason, and whether each bot is still waiting
   on a reply (the last line in its conversation is the bot's own `ask`, or ends with a question;
@@ -155,8 +155,8 @@ realtime: `@Tico` for a faster response, otherwise within the hour, if there are
   so an engineering bot's twenty alert channels are one run an hour, not twenty. A paused bot
   waits until it is back.
 
-Connected channels and their readers live in the database and are managed in the app (Tools > Slack channels,
-`tico slack channel add '#name' --reader cto`, or Agent Ops as the person who asked). Only an owner or an admin
+Connected channels and their readers live in the database and are managed with
+`tico slack channel add '#name' --reader cto`, or by Agent Ops as the person who asked. Only an owner or an admin
 changes it, like turning posting off or passing `--read-only`. Connecting a channel with no link makes a two-way
 channel thread by default; a channel already linked both ways keeps its link, and any added readers follow that
 thread. Removing the channel from the list ends a channel-managed link (a manually linked thread keeps its link);
@@ -226,7 +226,7 @@ and any in `TICO_SLACK_UNFURL_HOSTS`:
   renamed task keeps its old links;
 - `/#/task/<id>`, the web app's task page.
 
-The host must be in the app's `unfurl_domains` (the manifest Settings > Slack hands out lists them).
+The host must be in the app's `unfurl_domains` (the manifest from `tico api GET slack/manifest` lists them).
 Slack sends `link_shared` over the same socket; the gateway answers with `chat.unfurl` at once and
 stores nothing. A preview is shown only when the person who pasted the link passes the same sender
 checks as a message (workspace member, not a guest, admitted, on the roster) and may read the task,
@@ -256,12 +256,12 @@ The owner can read safe columns of Slack outbound actions through internal guard
 
 ## Running it
 
-In the Docker install, see [slack.md](slack.md): the `slack` compose profile runs `backend.slack_gateway` from the server image, and the tokens are pasted in Settings and stored encrypted. The settings below are environment variables of that container, in `.env`.
+In the Docker install, see [slack.md](slack.md): the `slack` compose profile runs `backend.slack_gateway` from the server image, and the tokens are saved with the `tico` CLI and stored encrypted. The settings below are environment variables of that container, in `.env`.
 
 Settings: `TICO_SLACK_GATEWAY_ENABLED` (the kill switch), `SLACK_TEAM_ID`
 (the one workspace whose events are accepted), `SLACK_APP_ID` (optional; the app `bots.info`
 must name), `TICO_SLACK_SECRET_ARN` (the JSON credential `{"bot_token","app_token","team_id","app_id"}`;
-unset, the tokens come from Tools > Slack), and the
+unset, the tokens are the ones saved in Tico), and the
 three thresholds above, and `TICO_SLACK_UNFURL_HOSTS`, `TICO_SLACK_OPEN_LABEL` and `TICO_SLACK_OPEN_URL` (Link previews,
 above). Only the gateway process reads it; the API never holds a Slack token. Change them in `.env` and run `docker compose up -d`, which restarts only the gateway.
 
@@ -285,7 +285,7 @@ interactivity on, the `app_mention`, `message.im`, `message.channels`, `message.
 1. On <https://api.slack.com/apps>, open the Tico app, **App Manifest**, paste the manifest over
    the old one, save.
 2. **Install App**, reinstall to the Acme workspace (Slack shows the reinstall banner).
-3. If the Bot User OAuth Token changed, paste it in Tools > Slack (or, with `TICO_SLACK_SECRET_ARN` set,
+3. If the Bot User OAuth Token changed, save it again ([Slack](slack.md#set-it-up-about-five-minutes), step 5; or, with `TICO_SLACK_SECRET_ARN` set,
    update `bot_token` in that secret), and in the `SLACK_BOT_TOKEN` credential granted to bots if any computer
    is still on v0.6.0-rc.1 (older computers only). The app-level token
    (`xapp-`, `connections:write`, **Basic Information → App-Level Tokens**) is unchanged by a

@@ -448,7 +448,7 @@ python3 -m setup cell add --company ticoteam --own-domain --domain hub.tico.team
 
 ## Routes
 
-A route is something on the host that is not a company, such as Tico's public demo (docs/demo.md): its hosts go to
+A route is something on the host that is not a company, such as [Tico's public demo](dev/hosted-operations.md#ticos-public-demo): its hosts go to
 its own loopback ports.
 
 ```sh

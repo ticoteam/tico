@@ -432,7 +432,7 @@ tico task child <parent-id> --check-model codex:gpt-6.2-sol --title "Check the m
 ```
 
 `--check-model` takes a runtime or `runtime:model`. With no value it takes the company's check model (Settings >
-Models), from a provider other than the parent's authors when one can run it. The sub-task is the filing bot's own.
+Providers), from a provider other than the parent's authors when one can run it. The sub-task is the filing bot's own.
 Only the runtime, model, harness and effort change: the bot's repository, tools and credentials stay its own. The API
 takes `check_model` and `check_role` on task create.
 

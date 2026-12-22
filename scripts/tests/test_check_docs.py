@@ -101,3 +101,27 @@ def test_hub_is_flagged_only_as_a_command_not_in_a_rename_note_or_another_langua
         "docs/a.md:12",
         "docs/a.md:15",
     ]
+
+
+def test_a_retired_name_is_caught_where_it_wraps_and_reported_once_on_the_line_it_starts(tmp_path):
+    page = (
+        "# A\n\nPick a model in **Settings >\nModels**, then Tools\n→ Add → Key.\n\n> Quoted: Settings >\n> Humans.\n\n"
+        "**Settings** > **Slack** and Settings > Slack.\n"
+    )
+    root = docs(tmp_path, {"README.md": index("a.md"), "a.md": page})
+    assert [p.split(": wording: ")[0] for p in check_docs.check(root)] == [
+        "docs/a.md:3",
+        "docs/a.md:4",
+        "docs/a.md:7",
+        "docs/a.md:10",
+    ]
+
+
+def test_the_new_names_a_mac_setting_and_words_across_a_paragraph_or_code_are_not_retired_names(tmp_path):
+    page = (
+        "# A\n\n**Library > Apps > Add tool > API**, Settings > General > Repositories, Settings > Providers.\n"
+        "On a Mac open **System Settings → Users & Groups**.\n\nOpen Settings\n\n> Models are listed there.\n\n"
+        "Settings\n```\n> Models\n```\n"
+    )
+    root = docs(tmp_path, {"README.md": index("a.md"), "a.md": page})
+    assert check_docs.check(root) == []

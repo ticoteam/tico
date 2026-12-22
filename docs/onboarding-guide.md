@@ -12,7 +12,7 @@ Start from what your team does, not from what a bot could do.
    carries on in its chat: what winning looks like, the goals and the chart.
 3. **Add a bot for a job you do every week.** **Team → + → New agent**: a name, the role in one line, then its
    instructions on its page ([Creating bots](creating-bots.md)). To sort your personal email and draft replies, connect
-   Google in **Library > Tools > Email** and tell your Assistant **"Sort my email"** (it proposes an inbox automation on a
+   Google in **Library > Apps > More > Email settings** and tell your Assistant **"Sort my email"** (it proposes an inbox automation on a
    Confirm card with instant filter rules and scheduled sweeps; shared inboxes such as `support@` use the **Team inbox**
    template owned by a team bot).
 4. **Connect tools when a bot asks.** Finish setup does not ask which tools you use and no bot is held back for a missing

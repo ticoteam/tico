@@ -549,8 +549,8 @@ def _login_checks(c, settings):
                 f"since{reset}. Bots on {label} "
                 f"without a subscription that run on {name}, or fall back to it, will fail there.",
                 f"Agent Ops: on {label}, sign the default {name} login in to an account with quota, or top up "
-                "its plan or billing; or give the bots there a subscription with quota (Settings > AI "
-                "providers > Subscriptions).",
+                "its plan or billing; or give the bots there a subscription with quota (Settings > "
+                "Providers).",
             )
             | _rest(x)
         )
@@ -730,7 +730,7 @@ def _bot_checks(c, settings=None):
                     f"{label} stopped on a usage limit and has no fallback model",
                     f"{n} turn(s) of {label} stopped on a subscription or spend limit in the last 24 hours, "
                     "and the bot has no fallback model to finish them on.",
-                    f"Agent Ops: give {label} a fallback model on another provider (Settings > Bots > {label} > "
+                    f"Agent Ops: give {label} a fallback model on another provider (Settings > Agents > {label} > "
                     "Fallback), or raise its limit if the team chose one.",
                 )
                 | _rest(_bot_wait(hits[bot]))
@@ -1475,7 +1475,7 @@ def check(store, auth, settings, support=None):
 
 # ---------------------------------------------------------------------------------------------------- the routes
 def findings_view(c):
-    """Open findings, for the Health page (Settings > Health): a finding waiting on its confirmation run is not listed."""
+    """Open findings, for the Health page (Settings > Status > Health): a finding waiting on its confirmation run is not listed."""
     from . import health_monitor
     from .maintenance_steps import check_health
 

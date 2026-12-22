@@ -620,7 +620,7 @@ def _place(path):
     if parts[0] == "tasks" and len(parts) > 1 and parts[1]:
         return "#/task/" + parts[1], "", "the task"
     if parts[0] == "credentials":
-        return "#/tools/keys?show=credentials", "", "Tools > Keys"
+        return "#/tools/keys?show=credentials", "", "Library > Apps"
     if parts[0] == "computers":
         return "#/settings", "", "Settings > Computers"
     return "#/settings", "", "Settings"
@@ -639,7 +639,7 @@ def mail_settings_hint(bot, slug=""):
     return (
         "A person who manages "
         + bot
-        + " turns its mail sending on in Settings > Bots > "
+        + " turns its mail sending on in Settings > Agents > "
         + bot
         + " > Mail sending, or with `tico bot mail "
         + (slug or bot)

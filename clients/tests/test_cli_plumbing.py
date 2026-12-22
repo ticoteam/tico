@@ -179,11 +179,15 @@ def test_a_bot_turn_keeps_its_own_token(shell, api, capsys, monkeypatch):
     assert code == 0 and api.calls[0][2:] == ("https://own.tico.team", "turn-token")
 
 
-def test_no_credential_is_the_sign_in_exit_and_names_profiles(shell, api, capsys):
+def test_no_credential_is_the_sign_in_exit_and_names_profiles(shell, api, capsys, monkeypatch):
     code, out, _ = run(capsys, "task", "list")
     assert code == cli_plumbing.EXIT_SIGN_IN and "tico auth add" in json.loads(out)["error"]
+    with pytest.raises(hubcli.CliError, match="tico auth add"):
+        hubcli.cmd_task_dry_run(None, None)
     code, out, _ = run(capsys, "--profile", "nope", "task", "list")
     assert code == cli_plumbing.EXIT_SIGN_IN and 'no profile "nope"' in json.loads(out)["detail"]
+    monkeypatch.setenv("HUB_BOT", "builder")
+    assert cli_plumbing.no_credential().startswith("HUB_API_URL is not set")
 
 
 def test_use_and_remove(shell, api, capsys):

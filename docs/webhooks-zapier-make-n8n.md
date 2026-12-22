@@ -76,7 +76,7 @@ Make the trigger that waits for a call and copy its address.
 
 ### In Tico
 
-Add an outgoing endpoint (Tools → Add tool → Outgoing webhook), or:
+Add an outgoing endpoint (Library > Apps > Add tool > Webhook), or:
 
 ```
 tico webhook create --name "Zapier tasks" --url https://hooks.zapier.com/hooks/catch/000000/example/ --events task.done task.closed

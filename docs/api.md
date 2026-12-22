@@ -348,9 +348,8 @@ story, with the CLI, is on [Webhooks](webhooks.md).
 ## Outgoing webhooks
 
 Tico posts an event to an address you choose when something happens: a task is made, moves to a new stage, is done
-or closed; a bot is held or fails; a message is held by a rule; and more. Add them in Tools → Add tool → Outgoing
-webhook, or use
-the API, `tico webhook` or the `tico_webhook_*` tools ([Webhooks](webhooks.md#outgoing)).
+or closed; a bot is held or fails; a message is held by a rule; and more. Add them in Library > Apps > Add tool >
+Webhook, or use the API, `tico webhook` or the `tico_webhook_*` tools ([Webhooks](webhooks.md#outgoing)).
 
 ```
 tico webhook create --name "Acme orders" --url https://hooks.acme.example/tico --events 'task.*' 'custom.*'

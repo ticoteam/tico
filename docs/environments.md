@@ -146,7 +146,7 @@ Because a relocated `HOME` is an empty home, `profile add` copies `~/.gitconfig`
 home, so a bot's commits still have an author. Edit them per environment if that is wrong.
 
 **Gemini is an API key, not an interactive login.** `profile login <name> gemini` says so and
-exits: store a Credential with **Bot variable name** `GEMINI_API_KEY` in **Tools → Add → Key**
+exits: store it with `tico credential add Gemini --env GEMINI_API_KEY --from-file <path>`
 and grant it to the bot. A model key given to computers in **Settings > Providers** signs model software in;
 a bot still needs its own grant. Existing credential files are migration sources only.
 The profile still owns that runtime's session directory.

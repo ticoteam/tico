@@ -216,8 +216,13 @@ def events_tail(client, args, fields=None):
     return EXIT_OK
 
 
-def credential_hint():
-    """The words after "HUB_API_URL is not set" for a person's shell."""
+def no_credential():
+    """What to do when a command has no server to talk to: a person's shell adds a profile, a bot's turn has the
+    runner's settings."""
+    turn = "HUB_API_URL is not set (in a bot turn the runner sets HUB_API_URL, HUB_TOKEN and HUB_BOT)"
     if os.environ.get("HUB_BOT") or os.environ.get("HUB_EMPLOYEE"):
-        return ""
-    return "; from your own shell add a profile: tico auth add <name> --url <https://...> --token-file <path>"
+        return turn
+    return (
+        "`tico` has no Tico server to talk to. Add yours: tico auth add <name> --url <https://...> "
+        f"--token-file <path>. {turn}"
+    )

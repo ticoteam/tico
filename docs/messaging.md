@@ -17,7 +17,7 @@ searched by its name, with each automation's runs and **Run**. **Pause bot** use
 page.
 
 Coverage is read from the live bot config and roster for Gmail, and from
-the Slack channel list (Tools > Slack) for Slack readers. A bot may cover many sources. Source assignments
+the Slack channel list (`tico slack channel list`) for Slack readers. A bot may cover many sources. Source assignments
 still follow the tool and registry configuration that grants actual access; this view does
 not create a Gmail permission or change a Slack channel reader.
 

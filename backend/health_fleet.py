@@ -509,7 +509,7 @@ def _rejected_summary(rows: Any):
     sources = {row[4] for row in rows}
     fixes: list[Any] = []
     if "credentials" in sources or "" in sources:
-        fixes.append("For a key stored in Tools > Keys, replace it there")
+        fixes.append("For a key stored in Library > Apps, replace it there")
     if "computer" in sources or "" in sources:
         fixes.append("Update the computer-local key or sign in again on an agent's Computer tab")
     if "" in sources:

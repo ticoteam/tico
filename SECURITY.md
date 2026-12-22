@@ -172,7 +172,7 @@ protect the owner's account with your identity provider's MFA.
 Once someone is signed in, each bot decides three things separately: who may **see** it (the team chart and
 bot lists), who may **read** its activity (tasks, updates, files, status, run log, routines, shared rooms) and
 who may **write** to it (messages, tasks, notes, comments that wake it). Each is everyone, or chosen humans,
-groups and bots, set per bot in Settings > Bots; a new bot starts open to everyone. The owner, the bot itself,
+groups and bots, set per bot in Settings > Agents; a new bot starts open to everyone. The owner, the bot itself,
 the humans above it on the team chart and bot administrators for their own bots always have full access. The
 server decides it in one place for every route, for a personal API token and the MCP tools as much as for the
 web app, and cuts lists and SQL results in the query so counts and pages do not leak; a bot you cannot see is a

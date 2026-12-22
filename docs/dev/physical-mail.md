@@ -51,7 +51,7 @@ of its tries.
 Legal goes to the owner whenever the reader or Decide says legal, however unsure: a missed summons costs more than
 a wrong card. A check works the same way: when the mailbox provider flags one in the envelope, or the reader sees
 one, it goes to the owner whatever Decide says, never to junk or the Assistant. Junk is archived only when Decide is sure; anything else short of its threshold goes to the Assistant.
-An owner or admin may choose an active bot for future legal mail in Tools > Settings > Letters in (Legal mail). The owner remains a party to
+An owner or admin may choose an active bot for future legal mail in Library > Apps > More > Letter settings (Legal mail). The owner remains a party to
 each private task and receives a notice with its deadline. A paused or unavailable bot falls back to the owner.
 Resetting the setting to Owner affects future letters; existing tasks stay where they are. Upgrading enables no
 grants and keeps legal mail going to the owner.
@@ -146,11 +146,11 @@ there is no promised undo window.
 
 ## Tools
 
-Each address is a row under Tools > Settings > Letters in (`#/tools/settings/letters-in`), with open orders as Pending and the
+Each address is a row under Library > Apps > More > Letter settings (`#/tools/settings/letters-in`), with open orders as Pending and the
 email-in inbox as Mail by email (still listed, as Not in use, once it is turned off while letters it brought in remain,
 so a failed one can be retried). An address's page shows its Form 1583 progress until it is active, who reads it (an
 owner or admin gives and removes Read on that address there), its automations and its letters (date, sender, kind,
-scan, the task it went to, status), with Retry on a failed one for an owner or admin. Tools > Settings > Letters in
+scan, the task it went to, status), with Retry on a failed one for an owner or admin. Library > Apps > More > Letter settings
 has the addresses with Get an address (owner or admin: state, kind, monthly and scan prices), Bring your own (the
 intake inbox), Who can use it (Read and Remove on all addresses) and Legal mail (who receives legal letters).
 

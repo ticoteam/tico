@@ -570,7 +570,7 @@ def open_database(name, actor, environ=None):
     url = str(environ.get(variable) or "").strip()
     if not url:
         setup = (
-            f"Store the read-only connection string in Tools > Credentials with Bot variable name {variable} "
+            f"Store the read-only connection string with `tico credential add <name> --env {variable} --from-file <path>` "
             "and grant it to this bot"
             if actor.startswith("bot:")
             else f"Set {variable} to the read-only connection string in your own shell environment"

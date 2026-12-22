@@ -262,7 +262,7 @@ def operation_issues(c: Any, who: Any, auth: Any) -> list[dict[str, Any]]:
     """Human-facing failures derived from durable state; no external alarm service.
 
     Every issue says whether a person has to act (`needs_person`); only those light the account's status dot.
-    Stopped runs and quarantined bots are Agent Ops's to review, so they say no, and Settings > Health lists them.
+    Stopped runs and quarantined bots are Agent Ops's to review, so they say no, and Settings > Status > Health lists them.
     """
     V = _V()
     from . import cloud_machines
@@ -357,7 +357,7 @@ def operation_issues(c: Any, who: Any, auth: Any) -> list[dict[str, Any]]:
                     bot=slug,
                     severity="warning",
                     needs_person=bool(auth.bot_manager(c, who, slug)),
-                    action="Restore it, or revoke its credential, in Settings → Bots.",
+                    action="Restore it, or revoke its credential, in Settings → Agents.",
                 )
             continue
         location = V.machine(c, slug)
@@ -457,7 +457,7 @@ def operation_issues(c: Any, who: Any, auth: Any) -> list[dict[str, Any]]:
                         bot=slug,
                         needs_person=False,
                         **({} if streak >= LIMIT_STRIKES else {"severity": "warning"}),
-                        action="Check the API key's plan and billing, or set a fallback harness in Settings → Bots.",
+                        action="Check the API key's plan and billing, or set a fallback harness in Settings → Agents.",
                     )
                 elif cooldown > LIMIT_COOLDOWN_LONG:
                     retry = H.shift(status["changed_at"], seconds=cooldown)  # pyright: ignore[reportUnknownMemberType] - untyped H.shift
@@ -469,7 +469,7 @@ def operation_issues(c: Any, who: Any, auth: Any) -> list[dict[str, Any]]:
                         bot=slug,
                         severity="warning",
                         needs_person=False,
-                        action="Wait for the subscription reset, or set a fallback harness in Settings → Bots.",
+                        action="Wait for the subscription reset, or set a fallback harness in Settings → Agents.",
                     )
                 # A reported reset says when the limit lifts, so a streak is no reason to check the subscription.
                 elif streak >= LIMIT_STRIKES and not reset:
@@ -481,7 +481,7 @@ def operation_issues(c: Any, who: Any, auth: Any) -> list[dict[str, Any]]:
                         "check the subscription or the API-key fallback on its Mac",
                         bot=slug,
                         needs_person=False,
-                        action="Check the subscription or set a fallback harness in Settings → Bots.",
+                        action="Check the subscription or set a fallback harness in Settings → Agents.",
                     )
                 else:
                     retry = H.shift(status["changed_at"], seconds=cooldown)  # pyright: ignore[reportUnknownMemberType] - untyped H.shift
@@ -538,7 +538,7 @@ def operation_issues(c: Any, who: Any, auth: Any) -> list[dict[str, Any]]:
                     f"{bot['display_name']} can't run on its computer",
                     gateway.run_status(gateway.NOT_ISOLATED) + f".{held_note} Its other work waits behind this run.",  # pyright: ignore[reportUnknownMemberType] - untyped gateway.run_status
                     bot=slug,
-                    action="Pick another model in Settings → Bots, or move the bot to a computer with "
+                    action="Pick another model in Settings → Agents, or move the bot to a computer with "
                     "Tico's Docker runner, then review its stopped run.",
                 )
             elif waiting or left:
@@ -638,7 +638,7 @@ def operation_issues(c: Any, who: Any, auth: Any) -> list[dict[str, Any]]:
             add(
                 "agent",
                 bot["display_name"] + " has no agent credential",
-                "Create one in Settings → Bots and install it in the " + agent["harness"] + " profile.",
+                "Create one in Settings → Agents and install it in the " + agent["harness"] + " profile.",
                 bot=slug,
                 needs_person=False,
             )
@@ -702,7 +702,7 @@ def operation_issues(c: Any, who: Any, auth: Any) -> list[dict[str, Any]]:
                 bot=slug,
                 needs_person=False,
                 severity="error" if queued else "warning",
-                action="Assign a registered computer in Settings → Bots." if queued else None,
+                action="Assign a registered computer in Settings → Agents." if queued else None,
             )
         elif bot["state"] == "active" and location["machine"] and not location["online"]:
             # One issue per machine, not one per bot: the person can only do one thing about it.
@@ -864,7 +864,7 @@ def operation_issues(c: Any, who: Any, auth: Any) -> list[dict[str, Any]]:
                 "The Google Workspace key is failing",
                 key["last_error"] or "Google has refused the Workspace key for too long.",
                 needs_person=True,
-                action="Check the key in Tools > Settings > Email.",
+                action="Check the key in Library > Apps > More > Email settings.",
             )
         # A backup that stops running never writes an error, so age is checked here with
         # the same limits as the CloudWatch alarms; the hub is the notification channel.
@@ -880,7 +880,7 @@ def operation_issues(c: Any, who: Any, auth: Any) -> list[dict[str, Any]]:
                     "Backups need attention",
                     check["summary"],
                     severity="error" if check["status"] == "bad" else "warning",
-                    action="Review Backups in Settings → Health.",
+                    action="Review Backups in Settings → Status → Health.",
                 )
         for service, label, limit in (
             ()

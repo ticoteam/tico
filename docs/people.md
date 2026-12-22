@@ -44,7 +44,7 @@ Cancel keeps the current access. Sign-in switches show **Saved** on success; a r
   is one) read the same list with `tico human remove <person> --preview` (or `tico human leaving <person>`) or
   `GET /api/v2/humans/{id}/leaving`, which changes nothing. Remove waits until the list has loaded.
   **Restore** (under **Left**) brings them back (their old tokens stay revoked), moves their reports back to them (except
-  anyone whose manager someone set by hand since), and names each plan that went: they reconnect it in Settings > Models, then the
+  anyone whose manager someone set by hand since), and names each plan that went: they reconnect it in Settings > Providers, then the
   bots it names are set to it again.
 - **Remove** (under **Left**, owner only) deletes someone added by mistake for good, with their unused tokens, sent invites
   and allow-list address. Only a left human with no history can be removed: nothing they did (an event, a message, a task, an

@@ -1435,7 +1435,7 @@ def listing(c, settings, now=None, who=None, auth=None, everything=False):
             item["note"] = (
                 None
                 if area_hooks.finance().owner_active(c)
-                else "Opens no tasks while the Finance Owner is paused (Settings > Bots)"
+                else "Opens no tasks while the Finance Owner is paused (Settings > Agents)"
             )
         if row:
             item["last"] = {

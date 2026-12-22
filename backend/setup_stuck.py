@@ -1,4 +1,4 @@
-"""Bots left in setup: shown on Settings > Health, and their person told once.
+"""Bots left in setup: shown on Settings > Status > Health, and their person told once.
 
 A starter bot is parked (`needs_setup`) until someone finishes its setup, and a parked bot claims no work, so
 its routines' jobs and its tasks pile up where nobody looks. After a day it is listed with the stuck bots
@@ -83,7 +83,7 @@ def nudge(c, at=None):
         waiting = f", with {row['queued']} job{'s' if row['queued'] != 1 else ''} waiting" if row["queued"] else ""
         text = (
             f"{row['name']} has been waiting in setup for {held_for(row['since'], at)}{waiting}, so it runs nothing. "
-            "Finish its setup on its page, or choose Finish with defaults on Settings > Health."
+            "Finish its setup on its page, or choose Finish with defaults on Settings > Status > Health."
         )
         for actor in people:
             H.say(c, H.TICO_ACTOR, actor, text, kind="notice")

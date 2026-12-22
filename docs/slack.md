@@ -10,25 +10,33 @@ How messages are routed and stored is in [slack-gateway.md](slack-gateway.md).
    This starts one extra container from the same image. It only makes an outbound connection to Slack
    (Socket Mode): no port to open and no public URL.
 2. At <https://api.slack.com/apps> choose **Create New App > From a manifest**, pick your workspace, and paste
-   `connectors/slack-app-manifest.json` (or use **Copy the manifest** in Tico under Tools > Slack).
+   the manifest `tico api GET slack/manifest` prints (it is `connectors/slack-app-manifest.json` with this server's host
+   filled in).
 3. **Install App** to the workspace and copy the **Bot User OAuth Token** (`xoxb-`).
 4. **Basic Information > App-Level Tokens > Generate**, scope `connections:write`, and copy it (`xapp-`).
-5. In Tico, Tools > Slack, paste both tokens. They are stored encrypted in Tico's database
-   and never shown again. Do not put them in `.env`.
+5. As the owner, with `tico` [signed in to this server](cli.md#which-company-profiles), save both tokens from a file
+   only you can read, then delete the file. The first line makes it; put your tokens in before the second:
+
+   ```sh
+   (umask 077; echo '{"bot_token": "xoxb-...", "app_token": "xapp-..."}' > slack-tokens.json)
+   tico api PUT slack/tokens --file slack-tokens.json && rm slack-tokens.json
+   ```
+
+   They are stored encrypted in Tico's database and never shown again. Do not put them in `.env`.
 
 **A company Tico hosts on a cloud cell** has no `.env` of its own to edit, so skip step 1: the cell's operator turns
 the gateway on for that company with `python3 -m setup cell set-slack --company <slug> on` ([cell.md](cell.md#the-slack-gateway)),
-and it stays on through updates. Until then the Slack card says the tokens are saved and the service is not running.
+and it stays on through updates. Until then Slack's row in Apps says the tokens are saved and the service is not running.
 
-Within a minute the Slack card on Tools and on the Health page (Settings > Status > Health > Details) say **Connected**. The first connection pins the workspace
-the tokens belong to; to pin it in advance, set `SLACK_TEAM_ID` in `.env`. To change workspace, disconnect and
-paste the new tokens. Invite Tico to a channel with `/invite @Tico`.
+Within a minute Slack in **Library > Apps** and on the Health page (Settings > Status > Health > Details) says **Connected**. The first connection pins the workspace
+the tokens belong to; to pin it in advance, set `SLACK_TEAM_ID` in `.env`. To change workspace, disconnect
+(`tico api POST slack/disconnect`) and save the new tokens. Invite Tico to a channel with `/invite @Tico`.
 
 **An app created before a scope was added** (the latest are `links:read` and `links:write`, which show a preview under
 a pasted link to a task; before them `files:read`, which lets bots open screenshots and other files people share in
-Slack): on the app's **App Manifest** page paste the current manifest over the old one (the one Tools > Slack hands out
-has this server's host in `unfurl_domains`), then **Install App > Reinstall to Workspace**, and paste the new Bot User
-OAuth Token in Tools > Slack. Until then the gateway's log names the missing scope, task links get no preview, and a
+Slack): on the app's **App Manifest** page paste the current manifest over the old one (the one `tico api GET slack/manifest`
+prints has this server's host in `unfurl_domains`), then **Install App > Reinstall to Workspace**, and save the new Bot User
+OAuth Token (step 5 above). Until then the gateway's log names the missing scope, task links get no preview, and a
 bot that tries to open a file is told the app needs `files:read`.
 
 ## Choose the channels bots use
@@ -36,11 +44,10 @@ bot that tries to open a file is told the app needs `files:read`.
 Tico, invited to a channel, stores what is said there. Which bots read it, and whether bots may post in it, is a
 list in Tico's database, not a file:
 
-- **In the app.** Tools > Slack channels (an owner or an admin): the channel (`#customer_success` or its id),
-  the bots that read it, whether bots may post (on unless you turn it off), and a note. A channel listed by name gets
-  its id from Slack once Tico is in it.
-- **With `tico`.** `tico slack channel add '#customer_success' --reader support`, `tico slack channel list`,
-  `tico slack channel remove '#customer_success' [--reader BOT]`.
+- **With `tico`** (an owner or an admin). `tico slack channel add '#customer_success' --reader support`,
+  `tico slack channel list`, `tico slack channel remove '#customer_success' [--reader BOT]`. The channel is its name or
+  its id; bots may post unless you add `--no-post`, and `--note` says what it is for. A channel listed by name gets its
+  id from Slack once Tico is in it.
 - **By asking Agent Ops.** "Let the support bot read #customer_success": Agent Ops adds it as the person who asked,
   so a member is told who to ask. The MCP tools are `tico_slack_channel_add`, `_list` and `_remove`.
 
@@ -48,7 +55,7 @@ A connected channel defaults to a two-way (read-write) thread, including Slack t
 messages and thread replies flow both ways, any listed bot readers follow the thread and get what is new about once
 an hour ([slack-gateway.md](slack-gateway.md)), and people can subscribe to the channel in Inbox Sources and reply
 back to Slack. Pass `read_only: true` (`--read-only`) to keep a channel read-only (nothing goes back to Slack).
-The channel's name in Tools > Slack channels opens that thread. A channel already linked both ways keeps its link,
+A channel already linked both ways keeps its link,
 and its readers follow that thread. A bot's own `history` reads through `connectors/slack.py` follow the same
 list and its `tools:` entry, checked by Tico and answered by the gateway. Channels shared outside the workspace
 (Slack Connect) or containing guests are always refused, whatever the list says.
@@ -71,7 +78,7 @@ A channel can be linked to a Tico thread, and the two carry each other's message
   Other Slack bots/apps, deactivated users, and internal workspace teammates not yet on Tico's roster are allowed;
   on a manually linked existing thread, every mapped roster member of the channel must be able to read the thread.
 - An owner or an admin asks for the link with `POST /api/v2/slack/links` (`thread_id`, `channel`, `history`), or
-  connects a channel through Tools > Slack channels (`POST /api/v2/slack/channels`, which defaults to two-way). The
+  connects a channel with `tico slack channel add` (`POST /api/v2/slack/channels`, which defaults to two-way). The
   gateway checks it on its next pass and activates or refuses it. The API never holds Slack's tokens.
 - A message said in the channel is written in the thread as the roster person who said it (other apps' posts and
   non-roster internal teammates' posts are carried in under their Slack name). A message written in the thread
@@ -94,9 +101,8 @@ A channel can be linked to a Tico thread, and the two carry each other's message
 - History is opt-in (`history: true`): the last 30 days, up to 5,000 messages, from members who map to roster people.
   Nothing wakes a bot for it.
 
-In the app, an owner or an admin links a thread in Tools > Slack (Link a thread), or in the thread's
-Who can read sheet. The same list shows each link's state, with Resume and Unlink. Elsewhere: `tico thread link-slack
-<thread> [<channel>]` (CLI), the `tico_thread_link_slack` tool (MCP), or the API. Resume is `tico thread slack-resume <link-id>`. `GET /api/v2/slack/links` reads a page
+An owner or an admin links a thread with `tico thread link-slack
+<thread> [<channel>]` (without a channel it lists the thread's links and their state; `--off` unlinks), the `tico_thread_link_slack` tool (MCP), or the API. Resume is `tico thread slack-resume <link-id>`. `GET /api/v2/slack/links` reads a page
 at a time (`limit`, `cursor`; follow `next_cursor`).
 
 ## What humans can do
@@ -111,16 +117,16 @@ at a time (`limit`, `cursor`; follow `next_cursor`).
 
 ## Troubleshooting
 
-| Tools card or the Health page (Settings > Status > Health > Details) says | Do this |
+| Slack in Library > Apps or the Health page (Settings > Status > Health > Details) says | Do this |
 |---|---|
 | Tokens saved, waiting | The service is not running: `slack` is missing from `COMPOSE_PROFILES`, or run `docker compose logs slack`. |
-| `invalid_auth` | The bot token is wrong or was revoked; reinstall the app and paste the new token. |
+| `invalid_auth` | The bot token is wrong or was revoked; reinstall the app and save the new token (step 5 above). |
 | Socket Mode did not connect | The app-level token is wrong or lacks `connections:write`, or Socket Mode is off (the manifest turns it on). |
 | Missing scopes in `docker compose logs slack` | Paste the current manifest over the app's, then reinstall it. |
 | No reply in a channel | Tico must be invited to it, and the sender must be on the roster. |
 | A bot's Slack history says it does not declare Slack access or lacks `read` | Add `service: slack` to the bot's `tools:` in `bot.yaml`. With no `can` it may read and post; if `can:` is set, it must list `read`. |
 | A bot's Slack post says it may not post | Remove `can:` from its Slack entry, or add `post` to it; the channel must also be on the list with posting on. |
-| A bot's Slack history says it may not read the channel | Add the channel to the bot's Slack `channels:` or add the bot as a reader under Tools > Slack channels. |
+| A bot's Slack history says it may not read the channel | Add the channel to the bot's Slack `channels:` or add the bot as a reader with `tico slack channel add`. |
 | Slack history says to invite @Tico | Check the channel name or ID and use `/invite @Tico` in the channel. |
 | Replies show as "Tico", not the bot | The `chat:write.customize` scope is missing; update the manifest and reinstall. |
 

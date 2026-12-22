@@ -11,15 +11,16 @@ Two ways a value reaches a bot ([credential-vault.md](credential-vault.md#proxie
   token, Basic with the key as user, Basic with the key as password (the key's **Username** as user), a header, a query
   parameter. Anything that must be computed from the key (a signature, a digest, a TLS handshake) cannot go through
   the proxy.
-- **On computers** (the bot gets the value itself): an API tool with no address, or a key stored with **Tools > Add >
-  Key** (types API key, password, token, file). The value is in the run's environment under its variable (a file
+- **On computers** (the bot gets the value itself): an API tool with no address, or a key stored with
+  [`tico credential add`](credential-vault.md#store-a-new-credential) (kinds `api_key`, `token`, `password`, `connection`; a file is
+  stored with `POST /api/v2/credentials`, kind `file`). The value is in the run's environment under its variable (a file
   credential is an owner-only file whose path is in the variable), for that run only, and masked in everything the run
   posts. Only the value travels: a key's **Username** field does not reach a bot on computers, so a second field goes
   in as its own key with its own variable. A bot at **Read** on a computer tool that has an address and only a Read and
   write key gets a proxy token instead, so it is held to reads. An OpenRouter key is always one of these, with no
   address or OpenRouter's own: `pi` signs in to its model with the key itself, so a grant at Read hands over the key too.
 
-A key stored with **Tools > Add > Key** whose name or variable names a known service (`STRIPE_API_KEY`, "Close API
+A key stored with `tico credential add` whose name or variable names a known service (`STRIPE_API_KEY`, "Close API
 key") joins that service's tool, on the proxy when Tico knows its address (backend/tool_services.py). A webhook or
 signing secret never does: it stays a plain key a bot gets as itself.
 
@@ -30,7 +31,7 @@ vendor. The candidates are published test credentials needing no account or spen
 ## Keys and passwords
 
 **API key in a header** (`api_key_header`). A static key in a named header (`x-api-key`, `xi-api-key`). Hand it over:
-Tools > Add > API, Auth **Header** with the header's name, the address, a check path, then Add key; give bots a level.
+Library > Apps > Add tool > API, Auth **Header** with the header's name, the address, a check path, then Add key; give bots a level.
 Proxy. The bot calls `$TICO_TOOL_<ID>_URL/...` with the token in that header. Candidate: reqres.in, `x-api-key:
 reqres-free-v1` (a wrong key is 403; no key at all is accepted, so only a wrong key proves it). Test:
 `test_api_key_header_through_the_proxy_reqres` (the wrong key's 403 shows on Check now as Works (limited): only a
@@ -63,7 +64,7 @@ Test: `test_digest_on_computers_httpbin`.
 
 **Several fields** (`multi_field`). Twilio's SID and secret, an access key pair, Google Ads' five values, Plaid's client
 id and secret. Hand it over: one tool for the vendor account, with an **auth template** that says how its fields are
-sent ([credential-vault.md](credential-vault.md#auth-templates)). Paste all the values at once (Tools > Add > API's
+sent ([credential-vault.md](credential-vault.md#auth-templates)). Paste all the values at once (Library > Apps > Add tool > API's
 Keys box, or Keys > Paste on the tool): Tico names each value as a field of a known template (Twilio, Google Ads, AWS,
 PostHog, ElevenLabs, Calendly) by its name or shape, or marks it secret, id or setting for any other vendor, and one
 click stores secrets as keys and ids and settings as Settings. Every field reaches the run as its own variable: a secret
@@ -86,33 +87,33 @@ Hand it over: a key on computers; the bot builds the URL from the variable. The 
 the query, and a bot.yaml MCP `url` takes no `${VAR}`, so an MCP server keyed in its URL is not supported yet. No
 account-free candidate.
 
-**Database URL** (`db_url`). `postgres://user:password@host/db`. Hand it over: Tools > Add > Key with variable
-`DATABASE_URL`, on computers; the bot's client connects with it. Not tested live (needs a local container).
+**Database URL** (`db_url`). `postgres://user:password@host/db`. Hand it over: `tico credential add --kind connection` with
+variable `DATABASE_URL`, on computers; the bot's client connects with it. Not tested live (needs a local container).
 
-**Mail login** (`smtp_imap_login`). An IMAP or SMTP username and password (or app password). Hand it over: Tools > Add >
-Key, type password, granted to the bot; the user goes in the task or a second key. The bot logs in itself. Tico's own
+**Mail login** (`smtp_imap_login`). An IMAP or SMTP username and password (or app password). Hand it over:
+`tico credential add --kind password`, granted to the bot; the user goes in the task or a second key. The bot logs in itself. Tico's own
 mailboxes are a separate feature ([mail.md](mail.md)). Candidate: test.rebex.net IMAP (demo / password). Test:
 `test_imap_login_on_computers_rebex`.
 
 **CLI login** (`cli_login`). `GH_TOKEN`, `CLOUDFLARE_API_TOKEN`, `VERCEL_TOKEN` read by a vendor's CLI. Hand it over:
-Tools > Add > Key with the variable the CLI reads, on computers (a proxy token would not work: the CLI talks to the
+`tico credential add` with the variable the CLI reads, on computers (a proxy token would not work: the CLI talks to the
 vendor itself). Tier B (needs an account).
 
 **Session cookie** (`session_cookie`). A site's login that sets a cookie the next calls carry. Hand it over: the
-password as Tools > Add > Key (type password), on computers; the bot logs in and keeps the cookie for the run. For a
+password with `tico credential add --kind password`, on computers; the bot logs in and keeps the cookie for the run. For a
 site used in a browser, a website tool instead (below). Candidate: DummyJSON (emilys / emilyspass). Test:
 `test_session_cookie_login_on_computers_dummyjson`.
 
 **Website login only** (`website_login_only`). A site with no API: username, password, maybe a 2FA key. Hand it over:
-Tools > Add > Website, its sites and an account. The bot never sees either value: `tico login fill` types them in
+Library > Apps > Add tool > Website, its sites and an account. The bot never sees either value: `tico login fill` types them in
 the browser ([credential-vault.md](credential-vault.md#website-logins)). Candidates: the-internet.herokuapp.com,
 authenticationtest.com (published 2FA key). Covered by the stub suite's browser-host scenario; a live run needs Chrome.
 
 ## Files and certificates
 
-**Client certificate, mTLS** (`mtls_cert`). A certificate and key the TLS handshake presents. Hand it over: Tools >
-Add > Key, type file, with the PEM (certificate and key) and a variable, plus the key's passphrase as a second key
-(type password). On computers: the bot loads the file (`curl --cert`, `ssl.load_cert_chain`). The proxy cannot present
+**Client certificate, mTLS** (`mtls_cert`). A certificate and key the TLS handshake presents. Hand it over: a file key
+(`POST /api/v2/credentials`, kind `file`) with the PEM (certificate and key) and a variable, plus the key's passphrase as
+a second key (kind `password`). On computers: the bot loads the file (`curl --cert`, `ssl.load_cert_chain`). The proxy cannot present
 a client certificate. Candidate: client.badssl.com with badssl.com's published client certificate (no certificate is
 400). Test: `test_mtls_client_certificate_file_badssl`.
 
@@ -142,7 +143,7 @@ postman-echo.com `/auth/hawk`. Test: `test_hawk_on_computers_postman_echo`.
 tokens as keys; the bot signs. Only official test vectors exist account-free; not tested live.
 
 **Webhook secret** (`webhook_secret`). A secret the vendor signs its deliveries with; the receiver checks the
-signature. Hand it over: Tools > Add > Key with a variable such as `GITHUB_WEBHOOK_SECRET`: never a tool's key, so the
+signature. Hand it over: `tico credential add` with a variable such as `GITHUB_WEBHOOK_SECRET`: never a tool's key, so the
 bot gets the secret itself. Candidate: GitHub's documented example (secret "It's a Secret to Everybody", payload
 "Hello, World!"). Test: `test_webhook_secret_checks_githubs_documented_signature`.
 
@@ -172,7 +173,7 @@ A key on computers goes in the header as itself. Covered by the stub suite; no a
 
 **MCP OAuth** (`oauth_mcp`, `oauth_dcr`, `oauth_client_allowlist`). Sign-in with PKCE, the client registered by
 dynamic client registration when the server offers it, else the client id and secret a person gives. Hand it over:
-Tools > Add > MCP server, its address, then **Sign in**; the tokens stay on the server and every call goes through the
+Library > Apps > Add tool > MCP server, its address, then **Sign in**; the tokens stay on the server and every call goes through the
 proxy (backend/mcp_connect.py). A server that admits only listed clients (Figma, Vercel, Canva) may refuse the sign-in.
 Candidates: the MCP conformance suite's auth scenarios, example-server.modelcontextprotocol.io.
 

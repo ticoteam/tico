@@ -546,11 +546,11 @@ reminder to update. Once it falls below the minimum it is paused, so pin only wh
 Automatic rollback covers a release that does not come up. To go back by choice:
 
 - **Server:** if the release you are leaving changed the database, the older one cannot read it, so put back a snapshot
-  from before that update (`/data/snapshots`, above) with the server stopped and Litestream's record of the file cleared,
+  from before that update (`/data/snapshots`, above) with every service stopped (Slack's holds the data too) and Litestream's record of the file cleared,
   or the next start can upload the restored file as if it were newer than the migrated one:
 
   ```
-  docker compose stop server
+  docker compose stop
   docker compose run --rm --no-deps --entrypoint sh server -c '
     ls /data/snapshots    # pick one, then:
     cp /data/snapshots/pre-update-....sqlite /data/hub.sqlite.restoring && sync &&

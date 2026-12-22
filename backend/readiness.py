@@ -316,7 +316,7 @@ def can_run(c, bot, runtime, runner=None, harness="", model="", *, manages=False
             return verdict(
                 False,
                 "This bot has no " + name + " Credential",
-                "Give the bot the " + name + " Credential in Tools > Keys",
+                "Give the bot the " + name + " Credential in Library > Apps",
                 "#/tools/keys?show=credentials",
             )
         return verdict(True)

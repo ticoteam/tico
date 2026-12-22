@@ -9,8 +9,9 @@ It reads files only, in well under a second. It checks:
 - anchors: a link's #fragment is a heading's anchor in the page it names, as GitHub makes them (backend/manual.py
   and this read pages through backend/markdown_outline.py), or an `<a id="...">` / `<a name="...">` there;
 - index: docs/README.md links every docs/*.md page;
-- wording: docs/*.md names no retired screen or command (`BANNED`), outside code; `hub <command>` in code is one,
-  but not in a fence of another language than a shell's, nor where the line says what it became.
+- wording: docs/*.md names no retired screen or command (`BANNED`), outside code, also where a name wraps onto the
+  next line; `hub <command>` in code is one, but not in a fence of another language than a shell's, nor where the
+  line says what it became.
 Each problem is one `path:line: rule: detail` line; the exit status is 1 when there is one, else 0.
 """
 
@@ -31,15 +32,28 @@ CODE_SPAN = re.compile(r"(`+)(.+?)\1")
 INLINE_LINK = re.compile(r"\]\(\s*<?([^)\s>]*)>?(?:\s+[\"'(][^)]*)?\)")
 REFERENCE = re.compile(r"^\s{0,3}\[[^\]]+\]:\s*<?([^\s>]+)>?")
 SCHEME = re.compile(r"^(?:[a-z][a-z0-9+.-]*:|//)", re.I)
-ARROW = r"\s*(?:>|→|›|&gt;)\s*"
+# Between two parts of a screen's path: bold marks, a line break and a quoted line's own > may stand there too.
+ARROW = r"[\s*]*(?:>|→|›|&gt;)[\s*>]*"
+SETTINGS = rf"(?<!System )\bSettings{ARROW}"  # System Settings is macOS's own app
+END = "\0"  # stands where a paragraph ends, so no name is read across it
 BANNED = (
     (re.compile(r"\bBot\s?Ops\b"), "Agent Ops is the built-in's name (BotOps is retired)"),
-    (re.compile(rf"\bSettings{ARROW}Bots\b"), "Settings > Bots is now Settings > Agents"),
+    (re.compile(rf"{SETTINGS}Bots\b"), "Settings > Bots is now Settings > Agents"),
     (
-        re.compile(rf"\bSettings{ARROW}(?:General{ARROW})?Health\b"),
+        re.compile(rf"{SETTINGS}(?:General{ARROW})?Health\b"),
         "Settings > Health is now Settings > Status > Health",
     ),
-    (re.compile(rf"\bSettings{ARROW}History\b"), "Settings > History is now Settings > Status > History"),
+    (re.compile(rf"{SETTINGS}History\b"), "Settings > History is now Settings > Status > History"),
+    (re.compile(rf"{SETTINGS}(?:Models|AI)\b"), "Settings > Models is now Settings > Providers"),
+    (re.compile(rf"{SETTINGS}(?:Humans|Users)\b"), "Settings > Humans is now Settings > People"),
+    (re.compile(rf"{SETTINGS}Repositories\b"), "Settings > Repositories is now Settings > General > Repositories"),
+    (re.compile(rf"{SETTINGS}Slack\b"), "Settings has no Slack page: docs/slack.md has the commands"),
+    (re.compile(rf"{SETTINGS}Tasks\b"), "Settings has no Tasks page: a pipeline's settings and Tasks > Tags have it"),
+    (re.compile(rf"{SETTINGS}Screen\b"), "Settings has no Screen page: it is a computer's or an agent's Screen tab"),
+    (
+        re.compile(rf"\bTools{ARROW}(?:Settings|Keys|Credentials|Add|Email|Slack)\b"),
+        "the Tools page is now Library > Apps (Add tool, and More > Email settings)",
+    ),
 )  # the screens' names are web/src/features/settings/sections.ts
 HUB_COMMAND = re.compile(r"^\s*(?:\$\s+)?hub\s+[a-z]")
 RENAMED = re.compile(r"^\W{0,2}\s*(?:became|was renamed to|was replaced by|is now|previously)\b", re.I)
@@ -110,19 +124,23 @@ def check_index(root):
 
 
 def check_wording(root, page, text):
-    """Retired screen and command names in one page."""
-    problems, name = [], page.relative_to(root).as_posix()
+    """Retired screen and command names in one page, in line order; a name that wraps is on the line it starts on."""
+    found, prose, name = [], [], page.relative_to(root).as_posix()
     for number, line, code, language in lines(text):
         if code:
             if language in SHELLS and HUB_COMMAND.match(line):
-                problems.append(f"{name}:{number}: wording: `{line.strip()}` (the command is `tico`)")
+                found.append((number, f"`{line.strip()}` (the command is `tico`)"))
+            prose.append(END)
             continue
         for span in CODE_SPAN.finditer(line):
             if HUB_COMMAND.match(span.group(2)) and not RENAMED.match(line[span.end() :]):  # a rename note names it
-                problems.append(f"{name}:{number}: wording: `{span.group(2)}` (the command is `tico`)")
-        prose = CODE_SPAN.sub("", line)
-        problems += [f"{name}:{number}: wording: {why}" for pattern, why in BANNED if pattern.search(prose)]
-    return problems
+                found.append((number, f"`{span.group(2)}` (the command is `tico`)"))
+        prose.append(CODE_SPAN.sub("", line) if line.strip() else END)
+    joined = "\n".join(prose)
+    for pattern, why in BANNED:
+        starts = {joined.count("\n", 0, match.start()) + 1 for match in pattern.finditer(joined)}
+        found += [(number, why) for number in starts]
+    return [f"{name}:{number}: wording: {why}" for number, why in sorted(found, key=lambda problem: problem[0])]
 
 
 def check(root):

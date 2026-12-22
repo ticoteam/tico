@@ -69,6 +69,10 @@ services:
       TICO_HOSTED:
       TICO_ENVIRONMENT_ID:
       TICO_AUTH_PROXY:
+      # How long an OIDC sign-in lasts, and where aws-alb sends a browser that signs out.
+      TICO_SESSION_IDLE_SECONDS:
+      TICO_SESSION_ABSOLUTE_SECONDS:
+      TICO_COGNITO_LOGOUT_URL:
       # TICO_AUTH_PROXY=owner-link: the hash of the hosted owner's first sign-in link (backend/owner_link.py).
       TICO_OWNER_LINK_HASH:
       # The hash of the one-time secret the owner's coding agent trades for a personal token (backend/setup_handoff.py).
@@ -148,8 +152,13 @@ services:
       TICO_FAIR_SHARE_FULL_TASK_CONCURRENT:
       TICO_FAIR_SHARE_FULL_TASK_PER_MINUTE:
       TICO_TOPIC_FRESH:
+      TICO_UNSOLICITED_PER_DAY:
+      TICO_STREAM_KEEPALIVE_SECONDS:
+      # 0 stops the server keeping its own performance history (docs/observability.md).
+      TICO_FLIGHT_RECORDER:
       TICO_UPDATER_URL:
       TICO_UPDATE_CHECK:
+      TICO_RELEASES_URL:
       TICO_SUPPORT:
       # Letting Tico support in from a request (docs/support.md); off unless this is on.
       TICO_SUPPORT_ACCESS:
@@ -191,10 +200,13 @@ services:
     # Loopback only: for health checks and TICO_AUTH_PROXY=none test installs.
     ports: ["127.0.0.1:${TICO_PORT:-8765}:8765"]
     networks: [default, edge]
+    # A model server on this host (Ollama, vLLM) at http://host.docker.internal:<port>: Docker Desktop has the name
+    # already, Docker on Linux only with this line.
+    extra_hosts: ["host.docker.internal:host-gateway"]
 
   # Slack: DMs and @mentions reach your bots. Same image, its own process, an outbound websocket only
   # (Socket Mode), so no port and no public URL. Off unless COMPOSE_PROFILES includes slack. The tokens
-  # are pasted in Settings > Slack and stored encrypted in the database, not in .env. See docs/slack.md.
+  # are saved with the tico CLI and stored encrypted in the database, not in .env. See docs/slack.md.
   slack:
     <<: *hardening
     profiles: [slack]
@@ -203,6 +215,7 @@ services:
     read_only: true
     tmpfs: [/tmp]
     healthcheck: {disable: true}  # the image's check probes the server's port; Health shows this service
+    extra_hosts: ["host.docker.internal:host-gateway"]  # as on the server: Decide on this host's model server
     environment:
       TICO_TEAM_NAME:
       TICO_COMPANY_NAME:

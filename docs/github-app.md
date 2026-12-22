@@ -404,7 +404,7 @@ With administration allowed, the owner can create `<org>/bot-<slug>` privately f
 
 The Agent Ops bot (`bot:botops`) may make the same call when the connected app permits repository creation.
 To delegate this to an engineering bot or another selected bot, an Owner or admin enables
-**Create bot repositories** in that bot’s **Settings → Repositories**. Other bots default to off;
+**Create bot repositories** on that bot’s page, in its settings under **Repositories**. Other bots default to off;
 Agent Ops keeps its built-in access. The grant can be revoked there and does not grant deletion or
 broaden the bot’s normal repository access. A bot without it should ask Agent Ops to create the
 repository, rather than changing its own permissions. It is limited to the name `bot-<slug>` for a bot that exists (planned or
@@ -518,14 +518,14 @@ organization at write time.
 Before confirmation, Tico reads the connected GitHub App installation's live permissions. It reports whether
 Administration: write is available, missing, or could not be verified; a stored setup choice alone is not
 treated as proof. If the installation uses selected repositories, the result says when the new repository is
-not yet accessible. An Owner must add it in GitHub App installation settings and then refresh **Settings →
-Repositories**. Tico never changes the installation's repository selection or bot access grants.
+not yet accessible. An Owner must add it in GitHub App installation settings and then refresh **Settings >
+General > Repositories**. Tico never changes the installation's repository selection or bot access grants.
 
 ### Bots that create product repositories
 
 A bot creates a product repository the same way, with the same preview, exact confirmation, request key and
 name rules. Every bot has **Create product repositories** by default, Agent Ops and bots made later included. The
-Owner or an admin switches it off in that bot's **Settings → Repositories**
+Owner or an admin switches it off on that bot's page, in its settings under **Repositories**
 (`PUT /api/v2/bots/<bot>/repositories {"create_product_repositories": false}`), and only the Owner's own request
 switches it back on (`true`). An off is kept as that bot's choice, so a later default, migration or template never
 turns it back on. A bot switched off is refused `403` on the preview and the create, naming the right: *Creating a

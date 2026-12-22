@@ -16,6 +16,24 @@ describe('server addresses', () => {
     expect(checkAddress('http://tico.example.com').ok).toBe(false);
   });
 
+  it('takes this computer’s address without a scheme as plain HTTP, never as a Cloud company', () => {
+    for (const [typed, origin] of [
+      ['localhost', 'http://localhost'],
+      ['localhost:8765', 'http://localhost:8765'],
+      ['LOCALHOST:8765/tasks?x=1', 'http://localhost:8765'],
+      ['127.0.0.1:8765', 'http://127.0.0.1:8765'],
+      ['[::1]:8765', 'http://[::1]:8765'],
+      ['https://localhost:8443', 'https://localhost:8443'],
+    ] as const) {
+      expect(checkAddress(typed), typed).toEqual({ ok: true, origin });
+    }
+    // names that only start like this computer are other servers, over HTTPS
+    expect(checkAddress('127.0.0.1.evil.example')).toEqual({ ok: true, origin: 'https://127.0.0.1.evil.example' });
+    expect(checkAddress('localhost.evil.example:8765')).toEqual({ ok: true, origin: 'https://localhost.evil.example:8765' });
+    expect(checkAddress('localhost-team')).toEqual({ ok: true, origin: 'https://localhost-team.tico.team' });
+    expect(checkAddress('localhost:x@evil.example').ok).toBe(false);
+  });
+
   it('takes a local copy’s sign-in link only on loopback over http, at exactly its path', () => {
     for (const host of ['127.0.0.1:8766', 'localhost:8766', '[::1]:8766']) {
       const link = `http://${host}/api/v2/local-signin?token=t0k&next=/`;

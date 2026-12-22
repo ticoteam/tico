@@ -176,7 +176,7 @@ def _refused_write(row: Json, service: str, scopes: str) -> Problem:
         )
     elif _refresh_scopes(service, row["grant_scopes"]) & SERVICE_ACT_SCOPES[service]:
         detail = (
-            f"What Tico may do (Tools > Settings > Email) turns off changes to {what}, so Tico will not change "
+            f"What Tico may do (Library > Apps > More > Email settings) turns off changes to {what}, so Tico will not change "
             f"{mailbox}; nothing was sent to Google."
         )
     else:
@@ -204,7 +204,7 @@ def _personal(c: Conn, row: Json, service: str, scopes: str) -> Json:
         raise Problem(
             "not_connected",
             f"{mailbox}'s Google connection was made with another Google app. Connect Google again in "
-            "Tools > Settings > Email.",
+            "Library > Apps > More > Email settings.",
             403,
             extra={"kind": "reconnect"},
         )
@@ -233,7 +233,7 @@ def _personal(c: Conn, row: Json, service: str, scopes: str) -> Json:
             "Tico's server could not reach Google; try again shortly"
             if kind == "network"
             else f"Google would not refresh {mailbox}'s connection ({kind}). Connect Google again in "
-            "Tools > Settings > Email.",
+            "Library > Apps > More > Email settings.",
             503 if kind == "network" else 403,
             retryable=kind == "network",
             extra={"kind": kind},
@@ -244,7 +244,7 @@ def _personal(c: Conn, row: Json, service: str, scopes: str) -> Json:
         raise Problem(
             "google_refused",
             f"Google answered with more access than was asked for, so Tico ended {mailbox}'s connection. Connect "
-            "Google again in Tools > Settings > Email.",
+            "Google again in Library > Apps > More > Email settings.",
             403,
             extra={"kind": "revoked"},
         )
