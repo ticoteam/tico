@@ -1173,7 +1173,9 @@ pub async fn preflight(
         let mut revision = String::new();
         let mut published = Value::Null;
         if repository_present && path.join(".git").exists() {
-            if let Some((true, out)) = git(&path, &["rev-parse", "--short=12", "HEAD"]).await {
+            // A report can be compared to an independently approved commit. An upstream
+            // alone (published below) does not establish that HEAD has been pushed.
+            if let Some((true, out)) = git(&path, &["rev-parse", "--verify", "HEAD"]).await {
                 revision = out.trim().chars().take(100).collect();
             }
             if let Some((ok, _)) = git(&path, &["rev-parse", "--abbrev-ref", "@{u}"]).await {
