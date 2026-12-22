@@ -123,6 +123,14 @@ function allowed(a: AnyAction, ctx: Ctx, input: unknown): boolean {
   }
 }
 
+/** For a dialog's filled button: closes the dialog once its action is done. A refused one leaves it open, with what was
+    typed; the button (kit/Button) is busy meanwhile and says the refusal if the action has not. */
+export async function thenClose(work: Promise<Result>, onOpenChange: (open: false) => void): Promise<Result> {
+  const r = await work;
+  if (r.ok) onOpenChange(false);
+  return r;
+}
+
 /** A thrown error as a refused result: its code, and the server's reason when it gave a safe one. */
 export function refused(e: unknown): Result {
   const why = whyOf(e);

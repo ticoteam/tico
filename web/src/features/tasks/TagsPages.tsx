@@ -1,7 +1,7 @@
 import { useSuspenseQuery } from '@tanstack/react-query';
 import { Link, useLocation } from '@tanstack/react-router';
 import { useEffect, useState } from 'react';
-import { useAction } from '@/actions';
+import { thenClose, useAction } from '@/actions';
 import { useIdentities } from '@/data';
 import { useFollow } from '@/live/follow';
 import { Ago } from '@/kit/Ago';
@@ -125,11 +125,7 @@ function NewTagDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (op
   const [key, setKey] = useState('');
   // Drawn only while open, so each opening starts empty.
   const madeKey = tagKeyOf(key) || tagKeyOf(name);
-  const send = () => {
-    if (!madeKey) return;
-    onOpenChange(false);
-    void make.run({ name: name.trim(), key: madeKey });
-  };
+  const send = () => thenClose(make.run({ name: name.trim(), key: madeKey }), onOpenChange);
   return (
     <Dialog
       open={open}
@@ -294,10 +290,7 @@ function EditTagDialog({ open, onOpenChange, tag }: { open: boolean; onOpenChang
   const start = () => ({ name: nameOf(tag), notes: tag.markdown, metadata: JSON.stringify(tag.metadata ?? {}, null, 2) });
   // Drawn only while open, so each opening starts from the tag as it is now.
   const [draft, setDraft] = useState(start);
-  const send = () => {
-    onOpenChange(false);
-    void save.run({ tag: tag.id, name: draft.name.trim(), notes: draft.notes, metadata: draft.metadata });
-  };
+  const send = () => thenClose(save.run({ tag: tag.id, name: draft.name.trim(), notes: draft.notes, metadata: draft.metadata }), onOpenChange);
   return (
     <Dialog
       open={open}
