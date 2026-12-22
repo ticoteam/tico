@@ -183,10 +183,15 @@ def run_now(store, auth, key, actor):
 def step_stall_marks(ctx):
     # Stall marks and the server's run cap first, in their own short write, every minute: a slow step below must not
     # keep a silent run unmarked, and a run past its limit lapses here, before plain expiry looks at it.
-    with ctx.locked("stall_marks") as c:
-        from . import run_diagnostics
+    from . import run_diagnostics
 
-        run_diagnostics.sweep(c, stamp(ctx.at), listening_since=ctx.scheduler.listening_since)
+    at, listening_since = stamp(ctx.at), ctx.scheduler.listening_since
+    # Read first: most minutes no run is silent and nothing is old enough to clear, so they take no write lock.
+    with ctx.store.read() as c:
+        if not run_diagnostics.sweep_due(c, at, listening_since=listening_since):
+            return "Checked", True
+    with ctx.locked("stall_marks") as c:
+        run_diagnostics.sweep(c, at, listening_since=listening_since)
     return "Checked", True
 
 
@@ -202,11 +207,9 @@ def _org_turns_due(c):
     )
 
 
-def _source_outages_due(c):
-    from . import login_holds, performance, source_outages
+def _source_outages_due(c, settings=None):
+    from . import execution, login_holds, performance, source_outages
 
-    if c.execute("SELECT 1 FROM jobs WHERE state='queued' LIMIT 1").fetchone():
-        return True
     if c.execute(login_holds.OPEN_SQL + " LIMIT 1").fetchone():
         return True
     now_ts = H.parse_ts(H.now()).timestamp()
@@ -217,6 +220,10 @@ def _source_outages_due(c):
         "SELECT value FROM registry_metadata WHERE key LIKE ?", (source_outages.PREFIX + "%",)
     ).fetchall():
         if (H._json(raw, {}) or {}).get("active"):
+            return True
+    # Queued work alone is no outage: only a held-back bot's notices that one wake can carry need the write lock.
+    for bot in source_outages.batchable_bots(c):
+        if (settings is None or execution.cooling_off(c, settings, bot)) and source_outages._batch_groups(c, bot):
             return True
     return False
 
@@ -270,7 +277,7 @@ def _housekeeping_due(c, execution):
         due.add("release_deploy_drains")
     if c.execute("SELECT 1 FROM bot_status WHERE state='limited' LIMIT 1").fetchone():
         due.add("release_limits")
-    if _source_outages_due(c):
+    if _source_outages_due(c, execution.store.settings):
         due.add("source_outages_tick")
     if _org_turns_due(c):
         due.add("company_turns_tick")
