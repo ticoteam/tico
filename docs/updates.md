@@ -386,11 +386,14 @@ it with `docker compose logs updater`. Fix the cause, then run one command in th
 docker compose restart updater
 ```
 
-It puts the snapshot back, then starts the old release; if the restore fails again, the server stays stopped and the
-command can be run again. A restart of the computer does the same. Do not run `docker compose up -d` before that: `.env`
-can still name the old release, which would start on the changed database. If you started a server by hand meanwhile,
-the updater leaves it and its database alone and says so. If the snapshot itself is damaged, put an earlier one back by
-hand (Rolling back, below).
+It puts the snapshot back, then starts the old release (pulling its image again if it was pruned). If the restore fails
+again, the server stays stopped and the command can be run again. A restart of the computer does the same. Do not run
+`docker compose up -d` before that: `.env` can still name the old release, which would start on the changed database.
+
+The updater leaves the server and its database alone, and says so, if you started, replaced or removed the server
+container by hand meanwhile. If Docker could not stop the server, the status says that it may still run the new
+release; one that is healthy when the updater starts again is kept. In those cases, or if the snapshot itself is
+damaged, put a snapshot back by hand (Rolling back, below).
 
 The restore copies the migrated database into a
 `hub.sqlite.failed-update-*` folder before it removes anything and puts the snapshot in place with one rename at the

@@ -285,19 +285,23 @@ def test_restarting_the_updater_while_the_restore_still_fails_keeps_the_server_s
     assert [docker.containers[c]["tag"] for c in docker.live()] == ["v0.1.0"]
 
 
-@pytest.mark.parametrize("by_hand", ["the stopped container", "another release", "the old release"])
+@pytest.mark.parametrize("by_hand", ["the stopped container", "another release", "the old release", "removed"])
 def test_a_server_started_by_hand_after_a_failed_restore_keeps_its_database(monkeypatch, tmp_path, by_hand):
     _, left = failed_restore(monkeypatch, tmp_path)
     if by_hand == "the stopped container":
         (cid,) = left.containers
         left.containers[cid].update(running=True, started="later")
+    elif by_hand == "removed":  # started, used, and taken down again
+        left.containers = {}
     else:
         tag = "v0.3.0" if by_hand == "another release" else "v0.1.0"
         left.containers = {"c9": {"tag": tag, "running": True}}
     before = json.loads(json.dumps(left.containers))
     updater, docker = restarted_updater(monkeypatch, tmp_path, left)
     assert docker.containers == before and docker.restored == []
-    assert updater.status["state"] == "failed" and "started since" in updater.status["message"]
+    assert updater.status["state"] == "failed"
+    assert "was started, replaced or removed since" in updater.status["message"]
+    assert updater.status["snapshot"] + " was not put back" in updater.status["message"]
 
 
 def test_a_server_that_cannot_be_stopped_for_the_restore_is_not_called_stopped(monkeypatch, tmp_path):
@@ -306,7 +310,93 @@ def test_a_server_that_cannot_be_stopped_for_the_restore_is_not_called_stopped(m
     assert [docker.containers[c]["tag"] for c in docker.live()] == ["v0.2.0"]
     message = updater.status["message"]
     assert updater.status["state"] == "failed" and "The server is stopped" not in message
-    assert "could not be confirmed stopped" in message and "`docker compose restart updater`" in message
+    assert "may still run the new release" in message and "`docker compose restart updater`" in message
+    # The command works once the server can be stopped, but a new release that came up since is in use, and kept.
+    monkeypatch.undo()
+    kept = json.loads(json.dumps(docker.containers))
+    updater, docker = restarted_updater(monkeypatch, tmp_path, docker)
+    assert docker.containers == kept and docker.restored == []
+    assert "came up healthy since" in updater.status["message"]
+    assert updater.status["snapshot"] + " was not put back" in updater.status["message"]
+
+
+def test_a_server_that_could_not_be_stopped_and_still_fails_is_restored_on_the_next_try(monkeypatch, tmp_path):
+    _, left = failed_restore(monkeypatch, tmp_path, verbs=("stop",))
+    old_only = lambda updater, docker: monkeypatch.setattr(  # noqa: E731
+        updater, "healthy", lambda seconds: any(docker.containers[c]["tag"] == "v0.1.0" for c in docker.live())
+    )
+    updater, docker = restarted_updater(monkeypatch, tmp_path, left, old_only)
+    assert docker.restored == [([], "uncertain")] and updater.status["state"] == "rolled_back"
+    assert [docker.containers[c]["tag"] for c in docker.live()] == ["v0.1.0"]
+
+
+def test_the_server_is_stopped_before_the_old_files_that_a_full_disk_refuses(monkeypatch, tmp_path):
+    updater = load(monkeypatch, "", tmp_path)
+    docker = Moby(updater, monkeypatch, lambda argv, tag, n: False)
+    monkeypatch.setattr(updater, "healthy", lambda seconds: False)
+    failing_restore(updater, docker, monkeypatch, verbs=())
+    run = updater.docker_run
+
+    def full(argv, env=None, **kw):
+        if argv[:2] == ["docker", "tag"]:
+            raise OSError(28, "No space left on device")
+        return run(argv, env=env, **kw)
+
+    monkeypatch.setattr(updater, "docker_run", full)
+    updater.update("v0.2.0")
+    assert docker.live() == [] and started(docker) == ["v0.2.0"]
+    assert updater.status["state"] == "failed" and "The server is stopped" in updater.status["message"]
+
+
+def test_the_recovery_command_is_offered_only_once_what_is_left_is_saved(monkeypatch, tmp_path, capsys):
+    updater = load(monkeypatch, "", tmp_path)
+    docker = Moby(updater, monkeypatch, lambda argv, tag, n: False)
+    monkeypatch.setattr(updater, "healthy", lambda seconds: False)
+    failing_restore(updater, docker, monkeypatch)
+    write, full = updater.write_status, [True]
+
+    def limited():
+        if full[0]:
+            raise OSError(28, "No space left on device")
+        write()
+
+    def freed(seconds):
+        assert "do not restart the updater yet" in updater.status["message"]
+        full[0] = False
+
+    monkeypatch.setattr(updater, "write_status", limited)
+    monkeypatch.setattr(updater, "_sleep", freed)
+    updater.update("v0.2.0")
+    status = json.loads((tmp_path / ".updater-status.json").read_text())
+    assert status["settle_restore"] == status["snapshot"] and "then run `docker compose restart" in status["message"]
+    assert status["message"] in capsys.readouterr().out  # the server is down: the log is where it is read
+
+
+@pytest.mark.parametrize("pull_works", [True, False])
+def test_an_old_image_pruned_since_is_pulled_again_or_the_reason_is_said(monkeypatch, tmp_path, pull_works):
+    _, left = failed_restore(monkeypatch, tmp_path)
+
+    def pruned(updater, docker):
+        failing_restore(updater, docker, monkeypatch, () if pull_works else ("pull",), stderr="no route to host")
+        run = updater.docker_run
+
+        def fake(argv, env=None, **kw):
+            if argv[:2] == ["docker", "tag"]:
+                return type("R", (), {"returncode": 1, "stdout": "", "stderr": "No such image"})()
+            return run(argv, env=env, **kw)
+
+        monkeypatch.setattr(updater, "docker_run", fake)
+
+    updater, docker = restarted_updater(monkeypatch, tmp_path, left, pruned)
+    assert ["v0.1.0"] == [
+        tag for argv, tag, _ in docker.calls if "pull" in argv and "up" not in argv and "run" not in argv
+    ]
+    if pull_works:
+        assert [docker.containers[c]["tag"] for c in docker.live()] == ["v0.1.0"]
+        assert updater.status["state"] == "rolled_back"
+    else:
+        assert docker.live() == [] and updater.status["state"] == "failed"
+        assert "no route to host" in updater.status["message"]
 
 
 def test_an_updater_stopped_during_the_restore_finishes_it_before_the_old_release_starts(monkeypatch, tmp_path):
