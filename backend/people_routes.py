@@ -497,7 +497,7 @@ def messages(
     limit: int | None = None,
     max_bytes: int | None = None,
 ):
-    with deps.store.read() as c:
+    with deps.store.read_transaction() as c:
         room = deps.auth.conversation(c, request.state.identity, cid)
         page = privacy.page(
             c,
