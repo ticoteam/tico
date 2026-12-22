@@ -86,6 +86,9 @@ SWEPT = -1  # the same for a PDF or Word file from before words were read: read 
 SOON = 5  # seconds the pass loop rests, not its minute, while PDF or Word files still wait to be read
 SWEEP_KEY = "file_library.office_sweep"  # registry_metadata: how far the pass over older PDF and Word files has come
 SWEEP_BATCH = 1000  # index rows that pass looks at per call
+# registry_metadata, "done" once a pass over every row found none left; every write since keeps its own file in line.
+ADOPT_KEY = "file_library_adopted"  # each task attachment is a file (adopt_attachments)
+RECONCILE_KEY = "file_library_reconciled"  # each file has its file_text_state row, at LATER or SWEPT while it waits
 
 # Library kinds: the filter's words, from a file's stored kind (clients/bot_files.py KINDS); a page is its own kind.
 KINDS = {
@@ -275,8 +278,10 @@ def _unadopted(c, limit, task_id=None):
     return c.execute(
         "SELECT a.task_id,b.* FROM task_assets a JOIN blobs b ON b.id=a.blob_id "
         "WHERE NOT EXISTS (SELECT 1 FROM bot_file_versions v WHERE v.blob_id=b.id) "
-        "AND NOT EXISTS (SELECT 1 FROM bot_files f WHERE f.id=b.id) AND (? IS NULL OR a.task_id=?) LIMIT ?",
-        (task_id, task_id, limit),
+        "AND NOT EXISTS (SELECT 1 FROM bot_files f WHERE f.id=b.id) "
+        + ("AND a.task_id=? " if task_id is not None else "")
+        + "LIMIT ?",
+        (task_id, limit) if task_id is not None else (limit,),
     ).fetchall()
 
 
@@ -303,6 +308,8 @@ def adopt_attachments(c, settings, limit=BACKFILL_BATCH, task_id=None):
             None,
         ) or default_bot(c, settings)
         if not H.bot(c, bot):
+            # No agent to keep it under yet: a later pass looks again.
+            c.execute("DELETE FROM registry_metadata WHERE key=?", (ADOPT_KEY,))
             continue
         c.execute(
             "INSERT INTO bot_files(id,bot_id,scope,identity,title,kind,mime,locator,task_id,current_version,"
@@ -337,16 +344,23 @@ def adopt_attachments(c, settings, limit=BACKFILL_BATCH, task_id=None):
     return len(rows)
 
 
-def _swept_to(c):
-    row = c.execute("SELECT value FROM registry_metadata WHERE key=?", (SWEEP_KEY,)).fetchone()
+def _progress(c, key):
+    row = c.execute("SELECT value FROM registry_metadata WHERE key=?", (key,)).fetchone()
     return row[0] if row else "0"
+
+
+def _set_progress(c, key, value):
+    c.execute(
+        "INSERT INTO registry_metadata(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        (key, value),
+    )
 
 
 def sweep_office(c, limit=SWEEP_BATCH):
     """Once per database, in resumable steps: PDF and Word files indexed before their words were read (with no text)
     go back in line for the background pass. registry_metadata keeps the last index row looked at, then "done". How
     many it put back in line."""
-    after = _swept_to(c)
+    after = _progress(c, SWEEP_KEY)
     if after == "done":
         return 0
     if not has_fts(c):
@@ -361,11 +375,7 @@ def sweep_office(c, limit=SWEEP_BATCH):
         ).fetchall()
         queued = [r["file_id"] for r in rows if r["queue"]]
         c.executemany("UPDATE file_text_state SET version=? WHERE file_id=?", [(SWEPT, fid) for fid in queued])
-    mark = "done" if len(rows) < limit else str(rows[-1]["doc"])
-    c.execute(
-        "INSERT INTO registry_metadata(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-        (SWEEP_KEY, mark),
-    )
+    _set_progress(c, SWEEP_KEY, "done" if len(rows) < limit else str(rows[-1]["doc"]))
     return len(queued)
 
 
@@ -406,22 +416,38 @@ def backfill(store, blobs, limit=BACKFILL_BATCH, deadline=None, waiting=None):
     if deadline is None:
         deadline = clock() + PASS_SECONDS
 
-    # Looked for with no write open: finding that no attachment is waiting reads every one of them, on every pass.
+    # Finding that no attachment is waiting reads every one of them, so it is noted, in the write that found it: an
+    # attachment left waiting meanwhile (adopt_attachments clears the note) is never noted as taken in.
     with store.read() as c:
-        owed = bool(_unadopted(c, 1)) or _swept_to(c) != "done"
+        adopted = _progress(c, ADOPT_KEY) == "done"
+        owed = not adopted or _progress(c, SWEEP_KEY) != "done"
     if owed:
         with store.transaction() as c:
-            adopt_attachments(c, store.settings, limit)
+            if not adopted and not adopt_attachments(c, store.settings, limit):
+                _set_progress(c, ADOPT_KEY, "done")
             sweep_office(c)
     with store.read() as c:
+        reconciled = _progress(c, RECONCILE_KEY) == "done"
         todo = c.execute(
-            "SELECT f.id,f.locator,f.url,f.current_version,v.mime,v.size,v.digest FROM bot_files f "
-            "LEFT JOIN file_text_state s ON s.file_id=f.id "
-            "LEFT JOIN bot_file_versions v ON v.file_id=f.id AND v.version=f.current_version "
-            "WHERE f.state<>'deleted' AND (s.file_id IS NULL OR s.version<>f.current_version) "
-            "ORDER BY COALESCE(s.version=?,0),f.last_activity_at LIMIT ?",
+            "SELECT f.id,f.locator,f.url,f.current_version,v.mime,v.size,v.digest FROM "
+            + (
+                "file_text_state s JOIN bot_files f ON f.id=s.file_id "
+                if reconciled
+                else "bot_files f LEFT JOIN file_text_state s ON s.file_id=f.id "
+            )
+            + "LEFT JOIN bot_file_versions v ON v.file_id=f.id AND v.version=f.current_version "
+            "WHERE f.state<>'deleted' AND "
+            + (
+                "s.version<=0 AND s.version<>f.current_version "
+                if reconciled
+                else "(s.file_id IS NULL OR s.version<>f.current_version) "
+            )
+            + "ORDER BY COALESCE(s.version=?,0),f.last_activity_at LIMIT ?",
             (SWEPT, limit),
         ).fetchall()
+    if not todo and not reconciled:
+        with store.transaction() as c:
+            _set_progress(c, RECONCILE_KEY, "done")
     found, office, read = [], 0, 0
     for r in todo:
         text = ""

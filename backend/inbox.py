@@ -736,6 +736,8 @@ def build(
             snoozes=snoozes,
             held=lambda root, version: rank_.held(_mark(held.get("thread:" + root)), version, now),
             need_cards=need_cards,
+            # All that `marked` and `held` read: a root in neither has no mark to keep it.
+            marked_roots={ref.partition(":")[2] for ref in (*held, *passed_thread_refs) if ref.startswith("thread:")},
         )
         out.quiet = inbox_tidy.quiet_agent_threads(c, found, held, passed_thread_refs, now)
         cards += [cd for cd in found if cd["item_ref"] not in out.quiet] if out.quiet else found

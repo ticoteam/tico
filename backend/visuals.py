@@ -935,13 +935,16 @@ def linked(fid, version, title="", kind=None, unembedded=()):
 
 
 def _record_clean_version(c, who, files, fid, version, digest, size, mime):
+    from . import file_library
     from .store import H
     from .blobs import register
 
     item = register(c, who, digest, size, version["name"], mime)
-    number = c.execute("SELECT current_version FROM bot_files WHERE id=?", (fid,)).fetchone()[0] + 1
+    current, title = c.execute("SELECT current_version,title FROM bot_files WHERE id=?", (fid,)).fetchone()
+    number = current + 1
     files.insert_task_version(c, fid, number, item["id"], digest, size, version["name"], mime, who.actor, H.now())
     c.execute("UPDATE bot_files SET current_version=?,last_activity_at=? WHERE id=?", (number, H.now(), fid))
+    file_library.index(c, fid, number, title, "", later=True)  # the background pass reads the cleaned words
     files.activity(
         c,
         fid,

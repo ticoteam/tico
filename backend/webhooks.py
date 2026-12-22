@@ -1452,6 +1452,10 @@ def auto_disable(c, now=None):
 
 
 # ------------------------------------------------------------------------------------------------------------- Health
+# Read from webhook_events_skipped, which keeps only the events that skipped one: never a day of events.
+SKIPPED_SQL = "SELECT count(*) FROM webhook_events WHERE skipped>0 AND created_at>=?"
+
+
 def health_summary(c):
     """What Health shows for outgoing webhooks, from the rows: sends that gave up in the last day, endpoints failing
     more than half their attempts, and events that skipped endpoints past the per-event cap."""
@@ -1474,7 +1478,7 @@ def health_summary(c):
     ):
         if r["webhook_id"] in names and r["n"] >= 5 and r["bad"] * 2 > r["n"] and names[r["webhook_id"]] not in failed:
             flaky.append(names[r["webhook_id"]])
-    skipped = c.execute("SELECT count(*) FROM webhook_events WHERE skipped>0 AND created_at>=?", (day,)).fetchone()[0]
+    skipped = c.execute(SKIPPED_SQL, (day,)).fetchone()[0]
     off = [
         r["name"] for r in c.execute("SELECT name FROM webhooks WHERE disabled_at IS NOT NULL AND deleted_at IS NULL")
     ]

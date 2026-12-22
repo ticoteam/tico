@@ -767,6 +767,10 @@ def describe(c, method, path, body, viewer=None, admins=()):
         row = H.bot(c, slug) or {}
         return row.get("display_name") or row.get("slug") or slug
 
+    def provider_name(sid):
+        row = c.execute("SELECT name FROM model_subscriptions WHERE id=?", (sid,)).fetchone()
+        return plain_line(row["name"] if row else "") or sid
+
     def webhook_name(hid):
         row = (
             c.execute("SELECT name, created_by FROM webhooks WHERE id=?", (hid,)).fetchone()
@@ -969,6 +973,14 @@ def describe(c, method, path, body, viewer=None, admins=()):
                 + credential_name(g[0])
                 + "”"
                 + ("" if method == "DELETE" or not body else ": " + fields(body))
+            ),
+        ),
+        (
+            r"/api/v2/model-subscriptions/([^/]+)",
+            lambda g: (
+                f"Remove the provider “{provider_name(g[0])}” and clear its agents’ Paid by"
+                if method == "DELETE"
+                else None
             ),
         ),
         (r"/api/v2/automations", lambda g: f"Create the automation “{body.get('name') or 'unnamed'}”"),

@@ -276,11 +276,11 @@ describe('Settings', () => {
       if (!url.startsWith('/api/v2/history')) return undefined;
       calls += 1;
       return calls <= 2
-        ? { status: 500, body: { error: { code: 'down', detail: 'down' } } }
+        ? { status: 422, body: { error: { code: 'timeout', detail: 'History stopped' } } }
         : ok({ items: [], names: {}, next: null });
     });
     show(<SettingsPage section="status" statusView="history" />, '/settings/status?view=history', () => loadSection(queryClient, 'status', 'history'));
-    expect(await screen.findByText('Status did not load')).toBeTruthy();
+    expect(await screen.findByText("Status didn't load · request refused")).toBeTruthy();
     // The section list stays beside the fault so the person can still switch sections or retry.
     expect(screen.getByRole('link', { name: 'General' })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }));

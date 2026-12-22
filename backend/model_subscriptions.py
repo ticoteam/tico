@@ -3718,7 +3718,8 @@ def delete(request: Request, sid: str, deps: Injected, confirm: bool = False):
 
     def work(c):
         _manage_provider(c, auth, who, sid, retired=True)
-        return remove(c, settings, who, sid, confirm, auth=auth)
+        # A person's tap on a Confirm card is the confirmation: a card sends no query, and its words say what is cleared.
+        return remove(c, settings, who, sid, confirm or who.confirmed, auth=auth)
 
     return mutate(request, Empty(), work)
 

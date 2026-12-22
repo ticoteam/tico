@@ -28,7 +28,7 @@ from pydantic import Field
 from . import mail_values
 from . import mailbox_access as access
 from backend import outbound_email as OE
-from backend import api_routing, area_hooks
+from backend import api_routing, area_hooks, read_cache
 from backend.deps import Injected
 from backend import rule_links
 from backend import task_asks
@@ -626,42 +626,47 @@ SHOWN_ENDED_HOURS = 24  # a send that ended is shown this long
 ENDED_REACH_DAYS = 7  # how far back an ended send's own window (`send_after`) may have opened and still be shown
 
 
-def for_tasks(c, ids):
-    """{task id: the newest of its sends still open or ended in the last SHOWN_ENDED_HOURS, as TASK_FIELDS}, for the
-    tasks among `ids` that a send belongs to (`task_id`) or whose OK it sits on (`approval_task_id`). Read by state and
-    window (the outbound_email_dispatch index), so a page of tasks reads only the sends that may be shown, however many
-    the company has sent."""
-    ids = list(dict.fromkeys(i for i in ids if i))
-    if not ids:
-        return {}
+def _active_sends(c):
+    """{task id: the newest send it may show}, by the task a send belongs to and the one its OK sits on: every send
+    still open or ended in the last SHOWN_ENDED_HOURS. Read by state and window (the outbound_email_dispatch index), so
+    it is about a day's sends, however many the company has sent."""
     now = H.now()
-    marks = ",".join("?" * len(ids))
-    mine = f"(task_id IN ({marks}) OR approval_task_id IN ({marks}))"
     fields = ",".join(TASK_FIELDS)
     # An open send's matter dates come in the same read (DATES_SQL): its not before, on its own case's row.
     rows = c.execute(
         f"SELECT task_id,approval_task_id,{fields},created_at,s.rowid AS n,{DATES_SQL} AS dates,mailbox,bot "
         "FROM outbound_email s "
-        f"WHERE queue_state IN ({','.join('?' * len(OPEN_STATES))}) AND {mine} "
+        f"WHERE queue_state IN ({','.join('?' * len(OPEN_STATES))}) "
         f"UNION ALL SELECT task_id,approval_task_id,{fields},created_at,rowid AS n,NULL,mailbox,bot FROM outbound_email "
-        f"WHERE queue_state IN ({','.join('?' * len(ENDED_STATES))}) AND send_after>=? AND finished_at>=? AND {mine}",
+        f"WHERE queue_state IN ({','.join('?' * len(ENDED_STATES))}) AND send_after>=? AND finished_at>=?",
         (
             *(OE.STATES.get(state, state) for state in OPEN_STATES),
-            *ids,
-            *ids,
             *(OE.STATES.get(state, state) for state in ENDED_STATES),
             H.shift(now, days=-ENDED_REACH_DAYS),
             H.shift(now, hours=-SHOWN_ENDED_HOURS),
-            *ids,
-            *ids,
         ),
-    ).fetchall()
-    wanted, newest = set(ids), {}
+    )
+    newest = {}
     for row in rows:
-        for task in {row["task_id"], row["approval_task_id"]} & wanted:
+        for task in {row["task_id"], row["approval_task_id"]} - {None}:
             held = newest.get(task)
             if held is None or (row["created_at"], row["n"]) > (held["created_at"], held["n"]):
                 newest[task] = row
+    return newest
+
+
+def for_tasks(c, ids):
+    """{task id: the newest of its sends still open or ended in the last SHOWN_ENDED_HOURS, as TASK_FIELDS}, for the
+    tasks among `ids` that a send belongs to (`task_id`) or whose OK it sits on (`approval_task_id`). The sends are read
+    once a snapshot (`_active_sends`): a list, and each stream of a round, asks for its own tasks."""
+    ids = list(dict.fromkeys(i for i in ids if i))
+    if not ids:
+        return {}
+    active = read_cache.value(c, ("email_sends_active",), lambda: _active_sends(c), shared=True)
+    newest = {task: active[task] for task in ids if task in active}
+    if not newest:
+        return {}
+    now = H.now()
     out, layers, policies = {}, {}, {}
 
     def read(scope):

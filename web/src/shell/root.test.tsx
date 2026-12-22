@@ -644,11 +644,38 @@ describe('the root', () => {
     expect(modes.getByRole('link', { name: 'Tasks' }).hasAttribute('aria-current')).toBe(false);
   });
 
+  it('shows grey bars on Team’s page while everyone is first read', async () => {
+    vi.stubGlobal('fetch', () => new Promise(() => {}));
+    try {
+      show('/team');
+      const page = await screen.findByRole('complementary', { name: 'Team' });
+      expect(await within(page).findByRole('status', { name: 'Loading your team' })).toBeTruthy();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('says why Team is empty when nobody could be read, on its page and in the rail', async () => {
+    vi.stubGlobal('fetch', async () => Response.json({ error: { code: 'server_error', detail: 'Down' } }, { status: 500 }));
+    try {
+      show('/team');
+      const page = await screen.findByRole('complementary', { name: 'Team' });
+      expect(await within(page).findByRole('heading', { name: "Team didn't load · server error" })).toBeTruthy();
+      expect(within(screen.getByRole('region', { name: 'Team' })).getByRole('alert').textContent).toBe("Team didn't load · server error");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('a teammate opened from Team leaves its list where it was scrolled, behind their view', async () => {
     const em = { id: 'bot:em', kind: 'agent', name: 'Engineering Manager', slug: 'em', reportsTo: 'human:maya' };
     people(MAYA, em);
     const router = show('/team');
-    const list = (await screen.findByRole('complementary', { name: 'Team' })).querySelector('.desk-org')!;
+    const list = await vi.waitFor(() => {
+      const org = document.querySelector('.desk-ws .desk-org');
+      expect(org).toBeTruthy();
+      return org!;
+    });
     list.scrollTop = 900;
     fireEvent.scroll(list);
     await act(() => router.navigate({ href: '/team/em' }));

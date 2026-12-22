@@ -292,7 +292,7 @@ describe('PermissionsPage', () => {
     cleanup();
     resourceStatus = 500;
     show('/permissions?tab=resources&kind=bot&id=scout');
-    expect(await screen.findByRole('alert')).toBeTruthy();
+    expect(await screen.findByText("Access didn't load · server error")).toBeTruthy();
     expect(screen.queryByText('Agent (private)')).toBeNull();
   });
 
@@ -312,6 +312,19 @@ describe('PermissionsPage', () => {
     expect(open.getAttribute('href')).toBe('/library/files?file=file-abc123');
     // a plain click is the file viewer's: the link's own navigation is cancelled
     expect(fireEvent.click(open)).toBe(false);
+  });
+
+  it('says each failed read in one line, never over loading bars', async () => {
+    queryClient.removeQueries({ queryKey: keys.directory() });
+    vi.stubGlobal('fetch', async () => Response.json({ error: { code: 'server_error', detail: 'Down' } }, { status: 500 }));
+    show('/permissions');
+    const card = await screen.findByRole('region', { name: /People & agents/ });
+    expect(await within(card).findByText("Your access didn't load · server error")).toBeTruthy();
+    expect(await within(card).findByText("People & agents didn't load · server error")).toBeTruthy();
+    expect(within(card).queryByRole('status')).toBeNull();
+    cleanup();
+    show('/permissions?tab=requests');
+    expect(await screen.findByText("Access requests didn't load · server error")).toBeTruthy();
   });
 
   it('shows and toggles the company rules in Company defaults', async () => {

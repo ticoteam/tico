@@ -271,6 +271,7 @@ def test_a_pass_with_nothing_to_take_in_never_waits_for_the_write_lock(api, monk
             ("0" * 64, H.now()),
         )
         c.execute("INSERT INTO task_assets(task_id,blob_id) VALUES(?,'quote-blob')", (tid,))
+        c.execute("DELETE FROM registry_metadata WHERE key=?", (file_library.ADOPT_KEY,))  # an older database
     file_library.backfill(store, api.app.state.blobs)
     with store.read() as c:
         assert c.execute("SELECT task_id FROM bot_files WHERE id='quote-blob'").fetchone()[0] == tid

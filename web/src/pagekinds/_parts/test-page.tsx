@@ -37,9 +37,9 @@ export function stateTests(title: string, page: (s: StateProps) => ReactNode) {
     expect(within(main).getByRole('heading', { name: 'Nothing in Review' })).toBeTruthy();
     expect(within(main).getByRole('button', { name: 'Add' })).toBeTruthy();
   });
-  it('fault names the page and offers Try again', async () => {
-    const main = await showPage(page({ state: 'fault', onRetry: () => {} }));
-    expect(within(main).getByRole('heading', { name: `${title} did not load` })).toBeTruthy();
+  it('fault names the page, says why, and offers Try again for what reading again by itself cannot fix', async () => {
+    const main = await showPage(page({ state: 'fault', reads: [{ error: new Error(), refetch: () => {} }] }));
+    expect(within(main).getByRole('heading', { name: `${title} didn't load · app error` })).toBeTruthy();
     expect(within(main).getByRole('button', { name: 'Try again' })).toBeTruthy();
   });
   it('no access shows nothing of the page', async () => {
