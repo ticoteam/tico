@@ -1146,6 +1146,35 @@ class TestAuditPage:
         page = [plan for sql, plan in found.items() if sql.startswith("SELECT * FROM audit_log")]
         assert len(page) == 1 and page[0].startswith("SEARCH audit_log USING INDEX audit_log_actor (actor=?)"), found
 
+    @pytest.mark.parametrize(
+        "actor, seek",
+        [
+            (None, "SEARCH audit_log USING INDEX audit_log_at (created_at<?)"),
+            ("human:ana", "SEARCH audit_log USING INDEX audit_log_actor (actor=? AND created_at<?)"),
+        ],
+    )
+    def test_an_older_page_seeks_its_place_and_does_not_sort_every_older_row(self, c, actor, seek):
+        from backend import audit_log
+
+        class Bound:
+            """The connection, keeping each statement with its parameters: a trace holds the values written in, and
+            SQLite plans two equal values better than the two parameters the page is read with."""
+
+            def __init__(self):
+                self.asked = []
+
+            def execute(self, sql, args=()):
+                self.asked.append((sql, args))
+                return c.execute(sql, args)
+
+        bound = Bound()
+        who = Identity("human:ana", "human" if actor else "owner")
+        audit_log.rows(bound, actor=actor, who=who, before="2026-12-01T00:00:00Z|a")
+        [(sql, args)] = [asked for asked in bound.asked if asked[0].startswith("SELECT * FROM audit_log")]
+        plan = " | ".join(r[3] for r in c.execute("EXPLAIN QUERY PLAN " + sql, args))
+        assert plan.startswith(seek), plan
+        assert "FOR ORDER BY" not in plan, "only rows sharing a time are sorted, never the whole log"
+
 
 HOT_SWEEP_STATS = [
     ("messages", None, "500000"),
