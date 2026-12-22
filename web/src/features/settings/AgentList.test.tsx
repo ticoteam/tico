@@ -9,6 +9,7 @@ import { keys, queryClient } from '@/data';
 import { agentsQuery, computersQuery as teamComputers, PaidBy } from '@/features/team/exports';
 import { Toasts } from '@/kit/Toast';
 import { dragTo } from '@/test/drag';
+import { nearEnd, watchNear } from '@/test/near';
 import { AddComputer, Agents, Computers } from './Agents';
 import {
   botAccessQuery,
@@ -112,6 +113,22 @@ describe('Settings › Agents', () => {
     expect(button.textContent).toBe('Not set');
     fireEvent.click(button);
     expect(await screen.findByRole('menuitem', { name: 'Not set' })).toBeTruthy();
+  });
+
+  it('reads who pays for an agent only once its row comes near the screen', async () => {
+    watchNear();
+    const read: string[] = [];
+    serve((url) => {
+      if (!url.endsWith('/subscriptions')) return undefined;
+      read.push(url);
+      return ok({ can_edit: true, subscriptions: {} });
+    });
+    show(<SettingsPage section="agents" />, '/settings/agents');
+    expect(await screen.findByTitle('Beta Agent')).toBeTruthy();
+    expect(read).toEqual([]);
+    await nearEnd();
+    await waitFor(() => expect(screen.getAllByRole('button', { name: /^Paid by for/ })).toHaveLength(2));
+    expect(read.sort()).toEqual(['/api/v2/bots/a1/subscriptions', '/api/v2/bots/b2/subscriptions']);
   });
 
   it('checking agents shows how many, and Change model moves each one on its own harness @s713', async () => {
