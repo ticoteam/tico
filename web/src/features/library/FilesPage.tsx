@@ -839,7 +839,11 @@ function FilePage({ id, file, search }: { id: string; file: BotFile; search: Fil
               <LabelValue label="Made by">
                 <Who actor={file.actor ?? file.bot} className="fact-who" />
               </LabelValue>
-              {file.task_title && <LabelValue label="Task">{file.task_title}</LabelValue>}
+              {file.task_id && file.task_title && (
+                <LabelValue label="Task">
+                  <Link href={`/task/${encodeURIComponent(file.task_id)}`}>{file.task_title}</Link>
+                </LabelValue>
+              )}
               <LabelValue label="Changed">{when(file.last_activity_at)}</LabelValue>
               {file.parent && (
                 <LabelValue label="Made from">

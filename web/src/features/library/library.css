@@ -71,7 +71,7 @@ html[data-layout="cards"] .lib .star-btn::before{content:"";position:absolute;in
 .lib.is-drop{box-shadow:inset 0 0 0 2px var(--focus)}
 .lib .fv-main{flex:1;min-width:0;min-height:0;overflow:auto;scrollbar-width:none;padding:0 var(--s-3) var(--s-6) var(--pad-pane)}
 .lib .fv-desk{flex:1;min-height:0;display:grid;place-items:center;overflow:auto;scrollbar-width:none;margin:0 var(--s-3) var(--s-3);padding:var(--s-5);border-radius:var(--r-card);background:var(--desk);box-shadow:var(--lift-desk)}
-.lib .fv-img{max-width:min(100%,560px);border-radius:var(--r-paper);overflow:hidden;box-shadow:var(--lift-paper);display:block}
+.lib .fv-img{max-width:min(100%,560px);border-radius:var(--r-paper);box-shadow:var(--lift-paper);display:block}
 .lib .fv-frame{flex:1;min-width:0;min-height:0;margin:0 var(--s-3) var(--s-3);border:0;border-radius:var(--r-card);background:var(--raised);box-shadow:var(--lift-desk)}
 .lib .fv-text{margin:0;white-space:pre-wrap;overflow-wrap:anywhere;color:var(--ink-2)}
 /* text on the desk: a sheet at the reading measure, from the top (files.css .fv-paper) */
@@ -83,7 +83,7 @@ html[data-layout="cards"] .lib .star-btn::before{content:"";position:absolute;in
 .lib .fv-side{min-width:0;font-size:var(--t-sm)}
 /* a narrow column: each label takes what it needs and the value sits at the right (files.css .fv-side) */
 .lib :is(.fv-side,.sp-side) .facts .fact{height:28px;grid-template-columns:auto minmax(0,1fr);column-gap:var(--s-3);padding-left:0;padding-right:0}
-.lib :is(.fv-side,.sp-side) .fact-v{display:block;min-width:0;max-width:100%;justify-self:end;text-align:right;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.lib :is(.fv-side,.sp-side) .fact-v{max-width:100%;justify-self:end;text-align:right}
 .lib :is(.fv-side,.sp-side) .fact-v .fact-who{max-width:100%;display:inline-flex;align-items:center;gap:var(--s-1h);vertical-align:middle}
 .lib :is(.fv-side,.sp-side) .fact-v .fact-who>span:last-child{min-width:0;overflow:hidden;text-overflow:ellipsis}
 /* a section in the side column starts on its edge, with the facts (tools.css .sp-side h3) */
@@ -295,7 +295,7 @@ html:not([data-layout="cards"]) .modal.sk-edit{width:var(--measure)}
 :where(html[data-layout="cards"]){
   .lib .lrow{height:auto;min-height:var(--row);--rule-from:38px}
   .lib .frow{grid-template-columns:30px minmax(0,1fr) var(--av-sm) 52px;padding:var(--s-2h) var(--s-2)}
-  .lib .frow .row-title{white-space:normal;line-height:1.35;padding-right:var(--s-3);overflow-wrap:anywhere}
+  .lib .frow .row-title{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;white-space:normal;line-height:1.35;margin-right:var(--s-3);overflow-wrap:anywhere}
   .lib .frow .row-tags{display:none}
   .lib .frow.has-star{grid-template-columns:30px minmax(0,1fr) var(--av-sm) 52px 28px}
   .lib .star-row>.star-btn{right:calc(var(--s-2) + 2px)}
