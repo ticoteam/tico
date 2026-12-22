@@ -1539,29 +1539,17 @@ def unused_rules(c: Any, now: str) -> list[dict[str, Any]]:
     never proposed, and an org rule proposed already is left out. A stage rule fired when a `stage_rule.*` event names
     it or a `monitor.acted` event names it."""
     cutoff = H.shift(now, days=-UNUSED_DAYS)
-    broken = {
-        r[0]
-        for r in c.execute(
-            "SELECT DISTINCT j.value FROM org_rule_verdicts v, json_each(v.broken) j WHERE v.created_at>=? "
-            "AND json_valid(v.broken)",
-            (cutoff,),
-        )
-    }
-    read_files = {
-        str(r[0]) for r in c.execute("SELECT DISTINCT file_id FROM rule_reads WHERE created_at>=?", (cutoff,))
-    }
-    unused = {}
+    # The rules old enough come first and the audit last: a month of events is read only while a rule still needs it.
+    idle: dict[str, dict[str, Any]] = {}
     for r in c.execute(
         "SELECT id, text, cite, version FROM org_rules WHERE status='active' AND created_at<? AND suggested_by<>? "
         "AND exact_check IS NULL ORDER BY created_at, id",
         (cutoff, H.TICO_ACTOR),
     ):
-        cite = _loads(r["cite"], None) or {}
-        if r["id"] in broken or (cite.get("file_id") is not None and str(cite["file_id"]) in read_files):
-            continue
         if _known(c, _unused_print("org_rule", r["id"], "")):
             continue
-        unused[r["id"]] = {
+        cite = _loads(r["cite"], None) or {}
+        idle[r["id"]] = {
             "object": "org_rule",
             "id": r["id"],
             "title": r["text"],
@@ -1569,22 +1557,43 @@ def unused_rules(c: Any, now: str) -> list[dict[str, Any]]:
             "pipeline_id": "",
             "file_id": None if cite.get("file_id") is None else str(cite["file_id"]),
         }
-    if unused:
-        # Newest first, only until each of them is seen: a month can hold over a hundred thousand checks, 45 s to read.
+    if idle:
+        broken = {
+            r[0]
+            for r in c.execute(
+                "SELECT DISTINCT j.value FROM org_rule_verdicts v, json_each(v.broken) j WHERE v.created_at>=? "
+                "AND json_valid(v.broken)",
+                (cutoff,),
+            )
+        }
+        read_files = {
+            str(r[0]) for r in c.execute("SELECT DISTINCT file_id FROM rule_reads WHERE created_at>=?", (cutoff,))
+        }
+        idle = {k: rule for k, rule in idle.items() if k not in broken and rule["file_id"] not in read_files}
+    if idle:
+        # GLOB, not LIKE: only it is a range of events_action_target, which also gives the order without a sort.
         checks = c.execute(
-            "SELECT detail FROM events WHERE action='judge.call' AND created_at>=? AND target LIKE 'rule-check@%' "
-            "ORDER BY created_at DESC, id DESC",
+            "SELECT j.value FROM events e, json_each(e.detail, '$.rules') j WHERE e.action='judge.call' "
+            "AND e.target GLOB 'rule-check@*' AND e.created_at>=? AND json_valid(e.detail) "
+            "ORDER BY e.target DESC, e.created_at DESC",
             (cutoff,),
         )
-        for r in checks:
-            detail = _loads(r["detail"], None)
-            named = detail.get("rules") if isinstance(detail, dict) else None
-            for rule_id in named if isinstance(named, list) else ():
-                unused.pop(rule_id, None)
-            if not unused:
+        for (rule_id,) in checks:
+            idle.pop(rule_id, None)
+            if not idle:
                 break
         checks.close()
-    out = list(unused.values())
+    out = list(idle.values())
+    if not stage_rules.has_table(c):
+        return out
+    candidates = c.execute(
+        "SELECT id, name, pipeline_id, stages, revision FROM stage_rules WHERE status='active' AND retired_at IS NULL "
+        "AND builtin='' AND COALESCE(on_kind,'')<>? AND COALESCE(target_id,'')='' AND created_at<? "
+        "ORDER BY created_at, id",
+        (stage_rules.SYSTEM, cutoff),
+    ).fetchall()
+    if not candidates:
+        return out
     fired = {
         r[0]
         for r in c.execute(
@@ -1601,25 +1610,19 @@ def unused_rules(c: Any, now: str) -> list[dict[str, Any]]:
             (cutoff,),
         )
     }
-    if stage_rules.has_table(c):
-        for r in c.execute(
-            "SELECT id, name, pipeline_id, stages, revision FROM stage_rules WHERE status='active' AND retired_at IS NULL "
-            "AND builtin='' AND COALESCE(on_kind,'')<>? AND COALESCE(target_id,'')='' AND created_at<? "
-            "ORDER BY created_at, id",
-            (stage_rules.SYSTEM, cutoff),
-        ):
-            if r["id"] in fired:
-                continue
-            out.append(
-                {
-                    "object": "stage_rule",
-                    "id": r["id"],
-                    "title": r["name"],
-                    "version": r["revision"],
-                    "pipeline_id": r["pipeline_id"] or "",
-                    "stages": _loads(r["stages"], []),
-                }
-            )
+    for r in candidates:
+        if r["id"] in fired:
+            continue
+        out.append(
+            {
+                "object": "stage_rule",
+                "id": r["id"],
+                "title": r["name"],
+                "version": r["revision"],
+                "pipeline_id": r["pipeline_id"] or "",
+                "stages": _loads(r["stages"], []),
+            }
+        )
     return out
 
 
