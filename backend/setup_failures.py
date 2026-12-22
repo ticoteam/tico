@@ -30,7 +30,6 @@ WRITES = (
     "/api/v2/github/app",
     "/api/v2/github/repos",
     "/api/v2/github/product-repos",
-    "/api/v2/bots/{bot}/github-repos",
     "/api/v2/bots/{bot}/go-live",
     "/api/v2/bots/{bot}/cloud-machine",
     "/api/v2/cloud-machines/shared",

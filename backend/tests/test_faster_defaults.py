@@ -20,7 +20,6 @@ def test_which_routes_run_without_a_card_and_which_still_need_one():
         ("POST", "computers/r1/logins", None),
         ("GET", "computers/r1/logins/l1", None),
         ("POST", "computers/r1/inbox-only", None),
-        ("PUT", "bots/ops/github-repos", None),
         ("POST", "system/update", None),
         ("PUT", "access/rules", {"topic_fresh": True}),
     ]

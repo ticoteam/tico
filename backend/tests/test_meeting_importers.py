@@ -80,10 +80,10 @@ def test_sources_say_why_an_importer_fails_and_removing_it_drops_it(api):
     machine = runner(api)
     assert post(api, "meeting-importers/zoom", {"enabled": True, "runner_id": machine["runner_id"]}) == {"ok": True}
     post(api, "imports/sources/zoom/status", {"state": "error", "error_code": "auth_failed"}, machine["token"])
-    rows = {r["id"]: r for r in api.get("/api/meetings/sources", headers=headers("ben-test")).json()["sources"]}
+    rows = {r["id"]: r for r in get(api, "meetings/sources", "ben-test")["sources"]}
     assert rows["zoom"]["status"] == "error" and rows["zoom"]["error"] == "The tool refused the credential."
     assert post(api, "meeting-importers/zoom", {"enabled": False, "runner_id": ""}) == {"ok": True}
-    rows = {r["id"] for r in api.get("/api/meetings/sources", headers=headers("ben-test")).json()["sources"]}
+    rows = {r["id"] for r in get(api, "meetings/sources", "ben-test")["sources"]}
     assert "zoom" not in rows
 
 
@@ -100,11 +100,9 @@ def failing_zoom(api):
     return machine
 
 
-def test_v2_sources_answer_as_the_old_address_with_their_declared_shape_and_refuse_a_bot(api):
+def test_v2_sources_answer_with_their_declared_shape_and_refuse_a_bot(api):
     failing_zoom(api)
     answer = get(api, "meetings/sources", "ben-test")
-    old = api.get("/api/meetings/sources", headers=headers("ben-test")).json()
-    assert answer["sources"] == old["sources"]
     rows = {r["id"]: r for r in answer["sources"]}
     assert list(rows) == ["import", "close", "zoom"]
     # Each row keeps its own health: Zoom's failure is not Close's.
