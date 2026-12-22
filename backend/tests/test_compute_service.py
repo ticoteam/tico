@@ -931,3 +931,97 @@ def test_cancel_retries_share_inventory_and_never_resurrect_demand(fleet, monkey
     assert len(scans) == 2
     assert len(provider.starts) == len(provider.stops) == len(jobs)
     assert all(service._launch(p.request_id)["charge"] == 12 for p in pending)
+
+
+def test_host_renews_while_provider_inventory_is_blocked(monkeypatch, caplog):
+    from concurrent.futures import ThreadPoolExecutor
+    from pathlib import Path
+    import json
+    import socket
+    import tempfile
+    import threading
+
+    from backend import compute_host
+
+    monkeypatch.setattr(compute_host, "SCAN_SECONDS", 0)
+    done = threading.Event()
+    resumed = threading.Event()
+    scanning = threading.Event()
+    resume = threading.Event()
+
+    class Slow(Cloud):
+        def machines(self):
+            scanning.set()
+            assert resume.wait(timeout=10)
+            return []
+
+    with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+        home = Path(directory)
+        path = home / "compute.sock"
+        with ExitStack() as stack:
+            service = Service(home / "compute.sqlite", [LOCAL], {})
+            stack.callback(service.close)
+            service.report(machine())
+            held = service.reserve(job())
+            service.confirm(op(held, "start", "active"))
+
+        def post(grant, status, action="renew"):
+            if action == "ready":
+                data = json.dumps(dict(request_id=grant.request_id, machine_epoch="runner")).encode()
+            else:
+                data = op(grant, action, "new-job" if action == "confirm" else None).model_dump_json().encode()
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+                client.settimeout(2)
+                client.connect(str(path))
+                client.sendall(f"POST /v1/{action} HTTP/1.0\r\nContent-Length: {len(data)}\r\n\r\n".encode() + data)
+                response = client.makefile("rb").read()
+            assert response.startswith(f"HTTP/1.0 {status}".encode())
+            return json.loads(response.split(b"\r\n\r\n")[1])
+
+        attempts = []
+        other = LOCAL.model_copy(update={"entry_id": "other", "runner_id": "second", "position": 3})
+
+        def refresh(service):
+            if not attempts:
+                attempts.append(True)
+                raise RuntimeError("private refresh detail")
+            if len(attempts) == 1:
+                service.report(machine("second"))
+                attempts.append(service.reserve(job("pending")))
+                attempts.append(service.reserve(job("rental")))
+                monkeypatch.setattr(compute_host, "SCAN_SECONDS", 15)
+
+        def stopping():
+            if resume.is_set():
+                resumed.set()
+            return done.is_set()
+
+        with ThreadPoolExecutor(max_workers=1) as host:
+            future = host.submit(
+                compute_host.serve,
+                home,
+                [LOCAL, other, SPOT.model_copy(update={"position": 4})],
+                {"spot": Slow()},
+                stopping=stopping,
+                refresh=refresh,
+            )
+            try:
+                assert scanning.wait(timeout=5)
+                assert "inventory unavailable (RuntimeError)" in caplog.text
+                assert "private refresh detail" not in caplog.text
+                assert post(held, 503, "release") == {"reason": "busy"}
+                assert post(held.model_copy(update={"machine_epoch": "wrong"}), 409)["reason"] == "wrong_machine_epoch"
+                result = post(held, 200)
+                assert result["status"] == "confirmed" and post(held, 200) == result
+                assert post(attempts[1], 200, "confirm")["status"] == "confirmed"
+                ready = post(attempts[2], 200, "ready")
+                assert ready["machine_epoch"] == "runner" and post(attempts[2], 200, "ready") == ready
+                resume.set()
+                assert resumed.wait(timeout=5)
+                assert post(held, 200, "release")["status"] == "released"
+                assert post(held, 409)["reason"] == "invalid_transition"
+            finally:
+                resume.set()
+                done.set()
+            future.result(timeout=5)
+        assert not path.exists()

@@ -9,6 +9,7 @@ on each reserve that can launch. The ledger never stores it.
 """
 
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import suppress
 from http.server import BaseHTTPRequestHandler
 import json
 from pathlib import Path
@@ -153,6 +154,10 @@ class Confirm(Operation):
 class Receipt(Contract):
     status: Literal["confirmed", "released"]
     expires_at: Positive | None = None
+
+
+class Busy(Exception):
+    """Retry the same operation after the current provider call."""
 
 
 class Service:
@@ -690,13 +695,18 @@ class Service:
         return True
 
 
-def local_socket(service: Service, path: Path) -> UnixStreamServer:
-    """Create the private per-company HTTP socket on demand. Serve on the ledger owner's thread."""
+def local_socket(service: Service, path: Path, *, dispatch=None) -> UnixStreamServer:
+    """Create the private per-company HTTP socket on demand. By default serve on the ledger owner's thread."""
     import os
 
     parent = path.parent.stat()
     if parent.st_uid != os.getuid() or parent.st_mode & 0o077:
         raise ValueError("The compute socket needs an owner-only directory")
+
+    def call(method, *args):
+        if dispatch is None:
+            return method(*args)
+        return dispatch(method, *args)
 
     class Handler(BaseHTTPRequestHandler):
         timeout = 10
@@ -714,21 +724,23 @@ def local_socket(service: Service, path: Path) -> UnixStreamServer:
                 body = self.rfile.read(size)
                 if self.path == "/v1/ready":
                     ready = Ready.model_validate_json(body)
-                    result = service.ready(ready.request_id, ready.machine_epoch)
+                    result = call(service.ready, ready.request_id, ready.machine_epoch)
                 elif self.path == "/v1/reserve":
-                    result = service.reserve(Reserve.model_validate_json(body))
+                    result = call(service.reserve, Reserve.model_validate_json(body))
                 elif self.path == "/v1/confirm":
-                    result = service.confirm(Confirm.model_validate_json(body))
+                    result = call(service.confirm, Confirm.model_validate_json(body))
                 elif self.path == "/v1/renew":
-                    result = service.renew(Operation.model_validate_json(body))
+                    result = call(service.renew, Operation.model_validate_json(body))
                 elif self.path == "/v1/cancel":
-                    result = service.cancel(Cancel.model_validate_json(body))
+                    result = call(service.cancel, Cancel.model_validate_json(body))
                 elif self.path == "/v1/release":
-                    result = service.release(Operation.model_validate_json(body))
+                    result = call(service.release, Operation.model_validate_json(body))
                 else:
                     self.send_error(404)
                     return
-                self.reply(200, result.model_dump_json().encode())
+                data = result.model_dump_json().encode()
+            except Busy:
+                self.reply(503, b'{"reason":"busy"}')
             except ReleaseRequired as exc:
                 # Recover both parts of the lost receipt. Only release attests teardown.
                 error = Waiting(status="blocked", reason=str(exc)).model_dump()
@@ -747,11 +759,18 @@ def local_socket(service: Service, path: Path) -> UnixStreamServer:
                 # could contain the provider's boot input. Leave unknown starts to reconcile.
                 self.reply(500, b'{"reason":"internal_error"}')
 
-        def reply(self, status, data):
-            self.send_response(status)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(data)))
-            self.end_headers()
-            self.wfile.write(data)
+            else:
+                self.reply(200, data)
 
-    return UnixStreamServer(str(path), Handler)
+        def reply(self, status, data):
+            with suppress(OSError):  # A listener may disconnect before a provider returns.
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+    class Server(UnixStreamServer):
+        request_queue_size = 64
+
+    return Server(str(path), Handler)
