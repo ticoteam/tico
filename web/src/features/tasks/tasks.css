@@ -31,10 +31,14 @@ div.tk-end{height:1px}
 .tk-item:has(>.card.is-selected)>.tk-more:not(:hover){background:var(--selected)}
 .col[data-drop]{border-radius:var(--r-ctl);background:var(--well)}
 
-/* Tags: a long name gives way, so when it was last used stays on a phone's screen */
-.tasks-page .table{table-layout:fixed}
-.tasks-page .table td:first-child{overflow:hidden;text-overflow:ellipsis}
-.tasks-page .table th.num{width:96px}
+/* Tags: a long name gives way, so when it was last used stays on a phone's screen. A company has hundreds: a row off the
+   screen is not laid out until it is near, found or focused, which only a row that is no table row can do. */
+.tasks-page .table,.tasks-page .table>:is(thead,tbody){display:block}
+.tasks-page .table tr{display:flex}
+.tasks-page .table tbody tr{content-visibility:auto;contain-intrinsic-size:auto var(--row)}
+.tasks-page .table :is(th,td){flex:none;line-height:calc(var(--row) - 1px)}
+.tasks-page .table :is(th,td):first-child{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.tasks-page .table .num{width:96px}
 
 /* the head's pipeline pick stands alone, so it is the page's name: in ink, its words on the title's axis */
 .tasks-page .pk-crumb .scope-pick{color:var(--ink);margin-top:0}
