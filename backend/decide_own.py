@@ -95,7 +95,7 @@ def _saved_step(store: Any, vault: Any, kind: str, provider: str, timeout: float
     """The engine for a saved key, read at each call so replacing or removing it counts at once."""
     model = DEFAULT_MODELS[provider]
 
-    def engine(state: Any, questions: Any, label: str | None = None) -> dict[str, Any]:
+    def engine(state: Any, questions: Any, label: str | None = None, evidence: bool = False) -> dict[str, Any]:
         from . import model_subscriptions
         from .credentials import Vault
 
@@ -106,7 +106,7 @@ def _saved_step(store: Any, vault: Any, kind: str, provider: str, timeout: float
                 secret = model_subscriptions.value_of(c, keys.cipher, sub)
         if not secret:
             raise J.JudgeError("unconfigured", "the company's saved API key is gone")
-        return J.llm_decide(provider, str(secret), model, timeout=timeout)(state, questions, label)
+        return J.llm_decide(provider, str(secret), model, timeout=timeout)(state, questions, label, evidence=evidence)
 
     return J.marked(engine, model=model, provider=J.LLM_PROVIDERS[provider], own=kind)
 
@@ -135,6 +135,12 @@ def live(candidates: list[Any], c: Any) -> list[Any]:
         return candidates[:1]
     found = saved_key(c)
     return [step for step in candidates if found and step.own == found["kind"]]
+
+
+def ready(settings: Any, c: Any) -> bool:
+    """Whether the team has a model of its own set up, whatever the month's spend or the provider's health says."""
+    choice = named(settings)
+    return not choice.why if choice else saved_key(c) is not None
 
 
 def label(step: Any) -> str:

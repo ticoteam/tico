@@ -605,7 +605,7 @@ JOBS = [
         "skill_screening",
         "Skill screening",
         "Screens each proposed skill and update with plain-code patterns and Decide High before an admin can approve it. "
-        "Mandatory: no switch, and no other model answers in its place.",
+        "With no Gateway, the team's own model screens. Mandatory: no switch, and no other model answers when it fails.",
         CHECKS,
         "As skills are proposed",
         ai=True,

@@ -9,6 +9,7 @@ import { desktopDownloadQuery, downloadHref, systemOf } from '@/features/notices
 import { cloudMachinesQuery, providerReady, subscriptionsQuery, type SignInKind } from '@/features/settings/routing';
 import { computersQuery } from '@/features/team/routing';
 import { Button } from '@/kit/Button';
+import { Checkbox } from '@/kit/Checkbox';
 import { Field } from '@/kit/Field';
 import { Icon } from '@/kit/Icon';
 import { Link } from '@/kit/Link';
@@ -295,13 +296,15 @@ function PlanCard() {
 function KeyForm({ onCancel }: { onCancel: () => void }) {
   const [kind, setKind] = useState<KeyKind>('anthropic_key');
   const [secret, setSecret] = useState('');
+  // On from the start: the owner's first key is what turns Decide on.
+  const [company, setCompany] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const paste = useAction('setup.pasteKey');
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     if (!secret.trim()) return;
     setError(null);
-    const r = await paste.run({ kind, secret });
+    const r = await paste.run({ kind, secret, ...(company && { company: true }) });
     // The key lives in this field only, and leaves it once it is taken.
     if (r.ok) setSecret('');
     else setError(reasonIn(r) ?? FAILED);
@@ -310,6 +313,7 @@ function KeyForm({ onCancel }: { onCancel: () => void }) {
     <form className="setup-key" onSubmit={(e) => void submit(e)}>
       <Select label="Provider" labelHidden options={KEYS} value={kind} onValueChange={setKind} />
       <Field label="Key" labelHidden placeholder="API key" type="password" value={secret} onValueChange={setSecret} autoComplete="off" />
+      <Checkbox label="Company key (shared with team and Decide)" checked={company} onCheckedChange={setCompany} disabled={paste.pending} />
       {error && (
         <span className="f-err" role="alert">
           {error}

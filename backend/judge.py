@@ -432,9 +432,10 @@ def gateway(settings, store=None, vault=None):
     return engine
 
 
-# The strict call (skill screening, backend/skill_screening.py): the Gateway at one language-model level, asked once for
-# up to STRICT_SECONDS, and nothing else. A failure is the caller's to show; no other provider answers in its place,
-# since a lower-quality answer is not a screen.
+# The strict call (skill screening, backend/skill_screening.py): one language model asked once for up to STRICT_SECONDS,
+# and nothing else: the Gateway at one level (`strict_engine`), or on a server with no Gateway the team's own model
+# (`own_strict_engine`). A failure is the caller's to show; no other provider answers in its place, since a lower-quality
+# answer is not a screen.
 STRICT_LEVEL = "high"
 STRICT_SECONDS = 90
 
@@ -465,7 +466,24 @@ def strict_engine(store, c, level=STRICT_LEVEL, timeout=STRICT_SECONDS, vault=No
     if not secret:
         return None
     model = J.decide_model(level)
-    call = J.gateway(secret, url, model=model, timeout=timeout, headers=bot)
+    return _strict(store, J.gateway(secret, url, model=model, timeout=timeout, headers=bot), model, J.GATEWAY_PROVIDER)
+
+
+def own_strict_engine(store, c, timeout=STRICT_SECONDS, vault=None):
+    """`strict_engine` on the team's own language model (backend/decide_own.py: the environment's, else the company's saved
+    API key), for a server with no Gateway: the caller asks this only then. None with no such model, in rehearsal or a
+    demo, or at the monthly cap. A TypeSafe key does not stand in: Jev is not a language model and gives no evidence."""
+    settings = store.settings
+    if settings.rehearsal or settings.demo or settings.demo_build or over_spend_cap(c, settings):
+        return None
+    steps = decide_own.live(decide_own.steps(settings, store, vault, timeout), c)
+    if not steps:
+        return None
+    return _strict(store, steps[0], steps[0].model, steps[0].provider, free=free_steps(steps))
+
+
+def _strict(store, call, model, provider, *, free=False):
+    """`call` as a strict engine: metered, and audited as one `judge.call` row whether it answers or fails."""
 
     def engine(state, questions, label=None, evidence=False):
         detail = {
@@ -475,7 +493,13 @@ def strict_engine(store, c, level=STRICT_LEVEL, timeout=STRICT_SECONDS, vault=No
         }
         try:
             result = metered(
-                store, [model], state, questions, label, lambda: call(state, questions, label, evidence=evidence)
+                store,
+                [model],
+                state,
+                questions,
+                label,
+                lambda: call(state, questions, label, evidence=evidence),
+                free=free,
             )
         except J.JudgeError as exc:
             with store.transaction() as t:
@@ -501,7 +525,7 @@ def strict_engine(store, c, level=STRICT_LEVEL, timeout=STRICT_SECONDS, vault=No
             )
         return result
 
-    engine.model, engine.provider = model, J.GATEWAY_PROVIDER
+    engine.model, engine.provider = model, provider
     return engine
 
 

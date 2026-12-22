@@ -643,6 +643,8 @@ ROUTE_POLICIES: tuple[RoutePolicy, ...] = (
     _p("POST", r"support/access", assistant="person"),
     _p("PUT", r"outbound-actions/policy", assistant="person"),
     _p("POST", rf"outbound-actions/{_S}/(?:approve|confirm-sent|superseded)", assistant="person"),
+    # A skill's text steers every bot that has it: its approval is an owner's or admin's own, never Tico support's.
+    _p("POST", rf"skills/proposals/{_S}/approve", support_cap="none", assistant="person"),
 )
 
 # ---------------------------------------------------------------------------
