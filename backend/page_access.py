@@ -393,12 +393,9 @@ def version_attempt_ids(c: Any, file_id: str) -> list[str]:
 
 def _attempt_input_page_ids(c: Any, aid: str) -> set[str]:
     """Every page file id named by `aid`'s job message, inputs, and reply chains (matching `attempt_pages_readable`)."""
-    from . import files, read_cache, task_privacy
+    from . import files, task_privacy
 
-    values = read_cache.cache(c)
-    messages = values.get(("attempt_messages", aid)) if values is not None else None
-    if messages is None:
-        messages = [dict(row) for row in c.execute(task_privacy.ATTEMPT_MESSAGES_SQL, (aid, aid)).fetchall()]
+    messages = task_privacy.attempt_messages(c, aid)
     if not messages:
         return set()
     parents = task_privacy.reply_chain_rows(c, messages)
