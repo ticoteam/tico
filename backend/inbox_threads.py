@@ -777,26 +777,28 @@ def _mention_seqs(c, msg_ids):
 
 def _mentions_after(c, v, thresholds):
     """{root_id: its mention/ask/assign/reply rows for `v.actor` with `m.seq > done_seq`} of `thresholds` ({root_id:
-    done_seq}), using the partial `message_deliveries_addressed` index (fallback when `_mentioned` flagged a root
-    without populating `it['attention']`). Unchecked: the caller checks what the reader may read of them."""
-    min_seq = min(thresholds.values())
+    done_seq}), read from the few roots asked for (each one's messages past its own mark), not every addressed
+    delivery for the reader. Unchecked: the caller checks what the reader may read of them."""
+    if not thresholds:
+        return {}
     rows = [
         dict(r)
         for r in c.execute(
-            f"SELECT m.id, m.conversation_id, m.seq, {R.PLAIN} AS plain, COALESCE(s.root_id, s.id) AS root "
-            "FROM message_deliveries d INDEXED BY message_deliveries_addressed "
-            "CROSS JOIN messages m ON m.id=d.message_id "
-            "CROSS JOIN conversations s ON s.id=m.conversation_id "
-            f"WHERE d.recipient=? AND d.reason IN ({_in(INDEXED_REASONS)}) AND d.state IN ({_in(WAITING)}) "
-            "AND d.reason IN ('mention', 'reply', 'ask', 'assign') "
-            "AND m.seq>? AND m.sender_id<>? AND m.deleted_at IS NULL AND m.superseded_at IS NULL "
-            f"AND {T._SUBTREE_OPEN} "
-            "AND COALESCE(s.root_id, s.id) IN (SELECT value FROM json_each(?)) "
+            "WITH asked AS (SELECT key AS root, value AS done FROM json_each(?)), target AS ("
+            "SELECT s.id, a.root, a.done FROM asked a CROSS JOIN conversations s ON s.root_id=a.root "
+            f"WHERE {T._SUBTREE_OPEN} UNION ALL "
+            "SELECT s.id, a.root, a.done FROM asked a CROSS JOIN conversations s ON s.id=a.root "
+            f"WHERE s.root_id IS NULL AND {T._SUBTREE_OPEN}) "
+            f"SELECT m.id, m.conversation_id, m.seq, {R.PLAIN} AS plain, t.root FROM target t "
+            "CROSS JOIN messages m INDEXED BY messages_thread_seq ON m.conversation_id=t.id AND m.seq>t.done "
+            "CROSS JOIN message_deliveries d ON d.message_id=m.id AND d.recipient=? "
+            f"WHERE d.reason IN ('mention', 'reply', 'ask', 'assign') AND d.state IN ({_in(WAITING)}) "
+            "AND m.sender_id<>? AND m.deleted_at IS NULL AND m.superseded_at IS NULL "
             f"AND {H.delivery_counts_sql('m', 'd.recipient', 'd.reason')}",
-            (v.actor, min_seq, v.actor, json.dumps(sorted(thresholds))),
+            (json.dumps(thresholds), v.actor, v.actor),
         )
     ]
-    return R._by_root(r for r in rows if int(r["seq"] or 0) > thresholds[str(r["root"])])
+    return R._by_root(rows)
 
 
 def _source_roots(c, root_ids):

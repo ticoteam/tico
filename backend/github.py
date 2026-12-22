@@ -2736,6 +2736,17 @@ def _item_metadata(c, github_app, event, payload):
 router = api_routing.router()
 
 
+# The events pr_signal takes.
+PR_SIGNALS = (
+    "check_run",
+    "check_suite",
+    "status",
+    "pull_request_review",
+    "pull_request_review_comment",
+    "workflow_run",
+)
+
+
 # GitHub sends no webhook over 25 MB: every delivery fits, and nothing past it is held.
 WEBHOOK_BYTES = 25 * 1024 * 1024
 
@@ -2771,6 +2782,12 @@ def _handle(headers, body, app: FastAPI, settings, store):
         return {"ok": True}
     if event == "merge_group":
         return _merge_group(headers, payload, app, store)
+    # Answered before the write transaction, which these have nothing to put in: events Tico does not take, and a
+    # workflow run not finished yet (pr_signal), most of a busy repo's deliveries.
+    if event not in ("pull_request", "push", "release", *PR_SIGNALS):
+        return Response(status_code=204)
+    if event == "workflow_run" and payload.get("action") != "completed":
+        return {"ok": True, "tasks": 0}
     # notify: a push tells the computers of the bots it concerns at once (tell_pushed), through their streams' bell.
     with store.transaction(notify=True) as c:
         from .item_sources import github as GS
@@ -2783,25 +2800,14 @@ def _handle(headers, body, app: FastAPI, settings, store):
             result = pull_request(
                 c, payload, review_role=settings.github_review_role, release_repo=settings.release_repo
             )
-        elif event in (
-            "check_run",
-            "check_suite",
-            "status",
-            "pull_request_review",
-            "pull_request_review_comment",
-            "workflow_run",
-        ):
+        elif event in PR_SIGNALS:
             result = pr_signal(c, event, payload)
         elif event == "push":
             result = push(c, payload)
             result["shipped"] = ship_deployed(c, settings)
             result["told"] = tell_pushed(c, settings, payload)
-        elif event == "release":
+        else:  # release
             result = release(c, payload, release_repo=settings.release_repo)
-        elif metadata:
-            result = {}
-        else:
-            return Response(status_code=204)
     return {"ok": True, **result, **({"metadata": metadata} if metadata else {})}
 
 
