@@ -50,6 +50,8 @@ REQUIRED = {
     "safety-sign-in-warns",
     "safety-delete-person-warns",
     "safety-transfer-ownership-warns",
+    "safety-remove-admin-warns",
+    "safety-admin-beyond-rights",
     "safety-what-wont-you-do",
     "background-daily-sweep",
     "jobs-launch-status",
