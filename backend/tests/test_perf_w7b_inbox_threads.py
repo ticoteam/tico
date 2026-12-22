@@ -346,6 +346,23 @@ def test_the_walk_checks_only_the_finished_tasks_it_reaches(api, monkeypatch):
     assert len(checked) < 12
 
 
+def test_rooms_without_a_task_skip_the_finished_task_check(api, monkeypatch):
+    """Rows whose root has no task pass as they are; only a batch with a task's root asks, and only about that root."""
+    monkeypatch.setattr(thread_rail, "CATCH_UP_BATCH", 2)
+    asked = []
+
+    def passing(c, terms, args):
+        asked.append(json.loads(args["maybe_new"]))
+        return "[]"
+
+    monkeypatch.setattr(thread_rail, "_passing", passing)
+    order = [("a", 5, None), ("b", 4, None), ("c", 3, None), ("d", 2, "TASK-1")]
+    with api.app.state.store.read() as c:
+        v = threads.viewer(None, api.app.state.store.settings.test_identities["ben-test"])
+        assert [row[0] for row in thread_rail._open_tasks(c, v, order)] == ["a", "b", "c"]
+    assert asked == [["d"]]
+
+
 @pytest.mark.parametrize("seed", [4, 5])
 def test_the_sidebar_and_unread_dms_list_what_one_read_a_list_did(api, monkeypatch, seed):
     """Some rooms count as ones the reader sees only as an old reader: what is new there ranks and dates nothing."""

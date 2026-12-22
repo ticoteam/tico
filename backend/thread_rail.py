@@ -1104,7 +1104,7 @@ def _walk(c, v, flags, after=None, include_held=True):
             c,
             v,
             c.execute(
-                f"SELECT id, activity FROM (SELECT r.id, {ACTIVITY} AS activity FROM {WALK_FROM} "
+                f"SELECT id, activity, task_id FROM (SELECT r.id, r.task_id, {ACTIVITY} AS activity FROM {WALK_FROM} "
                 f"WHERE {OPEN_ROOT} AND {phase}){cond} ORDER BY activity DESC, id DESC",
                 {**args, **at},
             ).fetchall(),
@@ -1178,13 +1178,16 @@ def _passing(c, terms, args):
 
 
 def _open_tasks(c, v, order):
-    """The rows (id, activity) of `order` whose root no finished task hides (task_open), in order. Checked
-    CATCH_UP_BATCH at a time, as the walk reaches them: telling whether a post brings a finished task's thread back
-    reads the thread's posts, and a walk that has found its items stops long before the oldest of them."""
+    """The rows (id, activity, task_id) of `order` whose root no finished task hides (task_open), in order. The ones
+    with a task are checked CATCH_UP_BATCH rows at a time, as the walk reaches them: telling whether a post brings a
+    finished task's thread back reads the thread's posts, and a walk that has found its items stops long before the
+    oldest of them."""
     for start in range(0, len(order), CATCH_UP_BATCH):
         part = order[start : start + CATCH_UP_BATCH]
-        args = {"maybe_new": json.dumps([row[0] for row in part])}
-        shown = set(json.loads(_passing(c, [task_open(c, v, "1", args, source=WALK_FROM, per_row=True)], args)))
+        shown = {row[0] for row in part if row[2] is None}
+        if len(shown) < len(part):
+            args = {"maybe_new": json.dumps([row[0] for row in part if row[2] is not None])}
+            shown.update(json.loads(_passing(c, [task_open(c, v, "1", args, source=WALK_FROM, per_row=True)], args)))
         yield from (row for row in part if row[0] in shown)
 
 

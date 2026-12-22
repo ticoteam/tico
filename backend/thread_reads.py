@@ -239,7 +239,7 @@ def revived_within(c: Any, v: Any, within: Any, args: Any = None, *, source: Any
     values = read_cache.cache(c)
     key = ("revived_root", repr(cast(Any, task_privacy).actor(v.who)), v.role, v.runner_turn)
     known: dict[Any, Any] = values.setdefault(key, {}) if values is not None else {}
-    missing = sorted(set(roots) - known.keys())
+    missing = sorted({root for root in roots if root not in known})
     for start in range(0, len(missing), T.REVIVED_CHUNK):
         part = missing[start : start + T.REVIVED_CHUNK]
         found = T._revived_roots(c, v, part, per_row=True)
