@@ -423,24 +423,22 @@ def test_an_incremental_validation_is_a_plan_on_an_anchor_and_the_gate_runs_only
     assert "--suite" in steps["Run the candidate's unchanged release gate, this part"]["run"]
 
 
-def test_an_incremental_validation_runs_its_critical_path_on_runson_and_its_test_parts_hosted():
-    """Every validation's critical path (candidate, the Linux binaries, the images) runs on RunsOn, hosted only under
-    TICO_CI_HOSTED: the x86_64 binaries build about 2 minutes faster there and need no disk clean-up. An incremental
-    validation's python and browser parts run hosted; its product VM needs the 35 GiB disk and the Docker images, so it
-    stays on RunsOn."""
+def test_a_validation_runs_hosted_and_an_incremental_ones_test_parts_even_when_the_switch_is_off():
+    """Every part runs on GitHub-hosted runners. TICO_CI_HOSTED=false moves them to RunsOn, except an incremental
+    validation's python and browser parts, which need no large disk or Docker images."""
     ci, _ = _workflow("ci.yml")
     jobs = ci["jobs"]
-    for name in ("candidate", "native-linux", "images"):
+    for name in ("candidate", "native-linux", "images", "web-journeys"):
         runs_on = str(jobs[name]["runs-on"])
-        assert runs_on.startswith("${{ vars.TICO_CI_HOSTED == 'true' && ") and "inputs.anchor" not in runs_on, name
+        assert runs_on.startswith("${{ vars.TICO_CI_HOSTED != 'false' && ") and "inputs.anchor" not in runs_on, name
         assert "runs-on=" in runs_on, name
     gate = str(jobs["gate"]["runs-on"])
     assert "inputs.anchor != ''" in gate and "matrix.part != 'product'" in gate and "'desktop'" not in gate
     assert "runs-on=" in gate
-    # The hosted disk clean-up step follows each job's own runner choice.
+    # A hosted runner clears its unused SDKs only when it is short of disk: always doing it cost 47-143 s.
     for name in ("native-linux", "images"):
         step = next(step for step in jobs[name]["steps"] if step.get("name", "").startswith("Free disk"))
-        assert step["if"] == "vars.TICO_CI_HOSTED == 'true'", name
+        assert step["if"] == "runner.environment == 'github-hosted'" and '"$free" -ge 30 ]' in step["run"], name
     # The gate's hosted parts start with about 85 GB free: no clean-up step on the critical path (47-143 s each). The
     # capacity preflight removes the unused SDKs only when a runner has less than the 35 GiB the gate needs.
     assert not [step for step in jobs["gate"]["steps"] if "Free disk" in step.get("name", "")]

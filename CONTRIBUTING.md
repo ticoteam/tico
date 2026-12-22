@@ -71,7 +71,7 @@ To keep heavy checks off this computer, set `git config tico.prePushRepo OWNER/R
 GitHub destination. Sign in with `gh` and enable the Remote run workflow on its main branch.
 This sends committed Git objects to that repository as Actions inputs **before** the push.
 Inputs, logs and artifacts can be public, even for a failed push. Each outgoing branch tip
-runs on RunsOn (GitHub-hosted when `TICO_CI_HOSTED=true`) using dependencies installed from
+runs on a GitHub-hosted runner (RunsOn when `TICO_CI_HOSTED=false`) using dependencies installed from
 the merge base. Uncommitted files stay local. A failed or missing result, mismatched destination,
 or pack larger than 64,000 base64 characters stops the push without local fallback.
 `git config --unset tico.prePushRepo` restores the local gate.
