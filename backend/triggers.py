@@ -317,6 +317,11 @@ def summary(c, settings, t, since=None):
             (t["id"], LISTED_AUTOMATIONS),
         ).fetchall()
     ]
+    return _format_summary(settings, t, last, day, refused, used)
+
+
+def _format_summary(settings, t, last, day, refused, used):
+    """One trigger as `summary` and `listing` both give it, from what each read of its calls and automations."""
     return {
         "id": t["id"],
         "name": t["name"],
@@ -341,13 +346,31 @@ def summary(c, settings, t, since=None):
 
 
 def listing(c, settings):
-    since = H.shift(H.now(), hours=-24)
-    out = [
-        summary(c, settings, t, since)
-        for t in c.execute(
-            "SELECT * FROM triggers WHERE deleted_at IS NULL ORDER BY name COLLATE NOCASE, id LIMIT ?", (LISTED,)
-        ).fetchall()
-    ]
+    """Every trigger as `summary` gives it, their calls and automations read together rather than one by one."""
+    rows = c.execute(
+        "SELECT * FROM triggers WHERE deleted_at IS NULL ORDER BY name COLLATE NOCASE, id LIMIT ?", (LISTED,)
+    ).fetchall()
+    if not rows:
+        return []
+    since, calls, used = H.shift(H.now(), hours=-24), {}, {t["id"]: [] for t in rows}
+    for ids in H.chunks(used):
+        # The newest accepted call is its own subquery: each trigger's index is read from the end, not grouped in full.
+        for r in c.execute(
+            "SELECT t.id,(SELECT max(received_at) FROM trigger_deliveries WHERE trigger_id=t.id AND outcome='accepted'),"
+            "count(CASE WHEN d.outcome='accepted' THEN 1 END),count(CASE WHEN d.outcome='refused' THEN 1 END) "
+            "FROM triggers t LEFT JOIN trigger_deliveries d ON d.trigger_id=t.id AND d.received_at>? "
+            f"WHERE t.id IN ({','.join('?' * len(ids))}) GROUP BY t.id",
+            (since, *ids),
+        ):
+            calls[r[0]] = r[1:]
+    for r in c.execute(
+        "SELECT id,name,owner_id,json_extract(flow,'$.trigger.id') AS trigger_id FROM automations "
+        "WHERE trigger_type='webhook' AND deleted_at IS NULL ORDER BY name,id"
+    ):
+        listeners = used.get(r["trigger_id"])
+        if listeners is not None and len(listeners) < LISTED_AUTOMATIONS:
+            listeners.append({"id": r["id"], "name": r["name"], "owner_id": r["owner_id"]})
+    out = [_format_summary(settings, t, *calls[t["id"]], used[t["id"]]) for t in rows]
     hook_relay.attach(c, out)
     return out
 
@@ -1242,7 +1265,7 @@ def trigger_list(request: Request, deps: Injected):
     store = deps.store
     settings = deps.settings
     who = _readers(request)
-    with store.read() as c:
+    with store.read_transaction() as c:
         rows = listing(c, settings)
         if not _finance_admin(c, who):
             rows = [r for r in rows if r["consumer"] != "finance"]  # Finance's calls are read in Finance
@@ -1270,7 +1293,7 @@ def trigger_show(request: Request, trigger_id: str, deps: Injected):
     store = deps.store
     settings = deps.settings
     who = _readers(request)
-    with store.read() as c:
+    with store.read_transaction() as c:
         if finance_owned(_row(c, trigger_id)):
             _finance_only(c, who, "read")  # a Finance trigger is shown to finance admins only (spec 3.4)
         return {"trigger": show(c, settings, trigger_id)}
