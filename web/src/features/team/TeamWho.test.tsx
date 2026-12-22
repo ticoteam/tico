@@ -731,12 +731,12 @@ describe("An agent's instructions @s617", () => {
   const toTico = () => posted('/api/v2/assistant/messages')?.body as { text: string } | undefined;
 
   it('reads the whole instructions, with a way back to Settings', async () => {
-    serve((url) => (url.endsWith('/bots/ana/instructions') ? ok({ content: '# Voice\n\nWrite short.\n\n- One idea a line\n- No jargon' }) : undefined));
+    serve((url) => (url.endsWith('/bots/ana/instructions') ? ok({ content: '# Voice\nWrite short.\n\n- One idea a line\n- No `jargon`' }) : undefined));
     await queryClient.prefetchQuery(instructionsQuery('ana'));
     show(<TeamWho who="ana" tab="instructions" />, '/team/ana?tab=instructions');
     expect(await screen.findByRole('heading', { name: 'Voice' })).toBeTruthy();
     expect(screen.getByText('Write short.')).toBeTruthy();
-    expect(screen.getByText('No jargon')).toBeTruthy();
+    expect(screen.getByText('jargon').tagName).toBe('CODE');
     expect(screen.getByRole('link', { name: 'Back to Settings' }).getAttribute('href')).toContain('tab=settings');
   });
 

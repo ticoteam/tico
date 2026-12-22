@@ -141,13 +141,9 @@ html[data-layout="cards"] .co .pl-name{padding-block:var(--s-3);margin-block:cal
 .pnl .org-mark,.co .org-mark{width:var(--av-sm);height:var(--av-sm);border-radius:var(--r-chip);display:inline-grid;place-items:center;flex:none;background:var(--well-2);color:var(--ink-2);font-size:var(--t-xs);font-weight:var(--w-strong);box-shadow:inset 0 0 0 1px var(--line-strong)}
 
 /* ---------- a page's text: who reads it, then its sections ---------- */
-.co .read-by{display:flex;align-items:center;gap:var(--s-2);height:28px;margin-bottom:var(--s-3h);font-size:var(--t-sm);color:var(--muted)}
-.co .read-by b{color:var(--ink);font-weight:var(--w-strong)}
-/* the page's text: section names bigger than the text under them, reading text at the reading size (company.css .read) */
+/* the page's text: section names bigger than the text under them, reading text at the reading size */
 .co .read h2{font-family:var(--font-text);font-size:var(--t-sec);font-weight:var(--w-title);line-height:var(--lh-tight);color:var(--ink);margin:calc(var(--s-6) + var(--s-1)) 0 var(--s-2)}
 .co .read h2 .sec-fold{height:26px}
-.co .read p{font-size:var(--t-base);font-weight:var(--w-text);line-height:var(--lh-read);color:var(--ink-2);text-wrap:pretty}
-.co .read p+p{margin-top:var(--s-2h)}
 
 /* ---------- versions: the pick in the head ---------- */
 .co .ver-pick{gap:var(--s-1);font-variant-numeric:tabular-nums}

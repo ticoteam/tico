@@ -424,7 +424,7 @@ function SkillPage({ name }: { name: string }) {
                 </span>
               </p>
             )}
-            {d.data.skill.description && <p className="read-lead">{d.data.skill.description}</p>}
+            {d.data.skill.description && <p>{d.data.skill.description}</p>}
             {files.length > 0 && <Markdown text={mainText(files)} />}
             <OtherFiles files={files} />
           </>
@@ -617,7 +617,7 @@ function ProposalPage({ id }: { id: string }) {
               </div>
             ) : (
               <>
-                {p.description && <p className="read-lead">{p.description}</p>}
+                {p.description && <p>{p.description}</p>}
                 <Markdown text={mainText(d.data.files)} />
                 <OtherFiles files={d.data.files} />
               </>
