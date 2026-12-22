@@ -1,9 +1,9 @@
-"""Pins, the rail, Browse and Catch up (docs/dev/threads-contract.md §10.1) over real SQLite: a pin needs read and only
-a manager pins for everyone; a reader unpins a pin for everyone for themselves alone; the rail holds the threads one is
-in and never a 1:1 DM or a Home; a hidden thread never shows in any of them; Catch up puts mentions first, shows new
-messages in tree order and pages; every list keeps to its byte budget; a group chat needs a name, for people and bots. The batched per-message checks
-keep to what the reader may read, and the rail's slow statements, rewritten to start from the rows they can return,
-answer as the SQL they replace did (the old SQL stays here as the oracle). Fictional people only: ana (owner), ben (bot admin) and cara."""
+"""Pins, Browse and Catch up (docs/dev/threads-contract.md §10.1) over real SQLite: a pin needs read and only a manager
+pins for everyone; a reader unpins a pin for everyone for themselves alone; a hidden thread never shows in any of them;
+Catch up puts mentions first, shows new messages in tree order and pages; every list keeps to its byte budget; a group
+chat needs a name, for people and bots. The batched per-message checks keep to what the reader may read, and the lists'
+slow statements, rewritten to start from the rows they can return, answer as the SQL they replace did (the old SQL stays
+here as the oracle). Fictional people only: ana (owner), ben (bot admin) and cara."""
 
 import importlib
 import itertools
@@ -121,58 +121,34 @@ def test_only_a_manager_pins_for_everyone_and_never_a_one_to_one_dm_a_home_a_tas
 
 def test_a_pin_for_everyone_reaches_every_reader_and_one_reader_unpins_it_for_themselves(api):
     hall = new_thread(api, title="All hands", audience="company")
+
+    def pinned(token):
+        return get(api, "threads/" + hall["id"], token)["me"]["pinned"]
+
     assert everyone(api, hall["id"], True).status_code == 200
-    for token in ("ben-test", "cara-test"):  # neither ever joined it
-        assert hall["id"] in ids(listed(api, "rail", token)["pinned"])
+    assert pinned("ben-test") and pinned("cara-test")  # neither ever joined it
     assert pin(api, hall["id"], "cara-test", "delete").json()["me"]["pinned"] is False
-    assert hall["id"] not in ids(
-        listed(api, "rail", "cara-test")["pinned"] + listed(api, "rail", "cara-test")["threads"]
-    )
-    assert hall["id"] in ids(listed(api, "rail", "ben-test")["pinned"])
+    assert not pinned("cara-test") and pinned("ben-test")
     # Taking the pin off drops the unpin; pinning it again reaches cara too.
     assert everyone(api, hall["id"], False).json()["pinned_for_everyone"] is False
     assert everyone(api, hall["id"], True).status_code == 200
-    assert hall["id"] in ids(listed(api, "rail", "cara-test")["pinned"])
+    assert pinned("cara-test")
 
 
-def test_the_rail_is_the_threads_one_is_in_by_title_and_never_a_one_to_one_dm_or_a_home(api):
-    beta = new_thread(api, title="Beta")
-    alpha = new_thread(api, title="alpha")
-    gamma = group_dm(api, ["human:ben", "human:cara"], "Gamma")
-    zeta = new_thread(api, title="Zeta", audience="company")
-    dm = api.get("/api/v2/threads/dm", params={"with": "human:ben"}, headers=headers("ana-test")).json()
-    say(api, dm["id"], "Lunch?")
-    home = api.get("/api/v2/threads/home/human:ben", headers=headers("ben-test")).json()
-    rail = listed(api, "rail", "ben-test")
-    assert ids(rail["threads"]) == [alpha["id"], beta["id"], gamma["id"]]
-    assert rail["pinned"] == [] and rail["next_cursor"] is None
-    listed_ids = ids(rail["pinned"] + rail["threads"])
-    assert dm["id"] not in listed_ids and home["id"] not in listed_ids and zeta["id"] not in listed_ids
-    assert dm["id"] in rail["catch_up_ids"]  # the DM's unread is Catch up's, not a rail row
-    assert rail["dms"] == {"human:ana": 1} and rail["catch_up"] == len(rail["catch_up_ids"])
-    # The first page says the change number it is as of: a stream resuming there misses nothing; later pages leave it out.
-    assert rail["seq"] == cursor(api)
-    followed = api.put(f"/api/v2/threads/{zeta['id']}/follow", json={}, headers=headers("ben-test"))
-    assert followed.status_code == 200, followed.text
-    seen, page = [], listed(api, "rail", "ben-test", limit=1)
-    while True:
-        seen += ids(page["threads"])
-        if not page["next_cursor"]:
-            break
-        page = listed(api, "rail", "ben-test", limit=1, cursor=page["next_cursor"])
-        assert page["pinned"] == [] and page["catch_up"] is None and page["catch_up_ids"] == [] and page["dms"] == {}
-        assert "seq" not in page
-    assert seen == [alpha["id"], beta["id"], gamma["id"], zeta["id"]]
-    assert api.get("/api/v2/threads/rail", params={"cursor": "nope"}, headers=headers("ben-test")).status_code == 422
+def test_the_old_rail_address_answers_404(api):
+    """The rail was a list of its own. Its address now reads as a thread's id, and no thread has it."""
+    new_thread(api)
+    gone = api.get("/api/v2/threads/rail", headers=headers("ben-test"))
+    assert gone.status_code == 404 and gone.json()["error"]["code"] == "not_found"
 
 
-def test_a_hidden_thread_leaves_no_trace_in_the_rail_browse_or_catch_up(api):
+def test_a_hidden_thread_leaves_no_trace_in_browse_or_catch_up(api):
     secret = new_thread(api, title="Launch secret", members=())
     say(api, secret["id"], "Board only")
     everyone(api, secret["id"], True)
     hall = new_thread(api, title="Open house", audience="company")
     say(api, hall["id"], "Welcome all")
-    for path in ("rail", "browse", "catch-up"):
+    for path in ("browse", "catch-up"):
         body = listed(api, path, "cara-test")
         assert secret["id"] not in str(body) and "Launch secret" not in str(body) and "Board only" not in str(body)
     browse = listed(api, "browse", "cara-test")["threads"]
@@ -182,7 +158,6 @@ def test_a_hidden_thread_leaves_no_trace_in_the_rail_browse_or_catch_up(api):
     assert listed(api, "browse", "ana-test")["threads"] == []  # ana is in it, so it is not Browse's
     api.put(f"/api/v2/threads/{hall['id']}/follow", json={}, headers=headers("cara-test"))
     assert listed(api, "browse", "cara-test")["threads"] == []
-    assert hall["id"] in ids(listed(api, "rail", "cara-test")["threads"])
 
 
 def test_catch_up_puts_mentions_first_shows_new_messages_in_tree_order_and_pages(api):
@@ -206,8 +181,8 @@ def test_catch_up_puts_mentions_first_shows_new_messages_in_tree_order_and_pages
     assert [m["body"] for m in item["messages"]] == ["First topic", "Under the first", "Second topic"]
     assert [m["depth"] for m in item["messages"]] == [0, 1, 0]
     assert item["new_count"] == 3 and item["more"] == 0
-    rail = listed(api, "rail", "ben-test")
-    assert rail["catch_up"] == 2 and sorted(rail["catch_up_ids"]) == sorted([asked["id"], plain["id"]])
+    badge = listed(api, "catch-up/count", "ben-test")
+    assert badge["count"] == 2 and badge["ids"] == [asked["id"], plain["id"]]
     page = listed(api, "catch-up", "ben-test", limit=1)
     assert [it["thread"]["id"] for it in page["items"]] == [asked["id"]] and page["count"] == 2
     rest = listed(api, "catch-up", "ben-test", limit=1, cursor=page["next_cursor"])
@@ -239,15 +214,14 @@ def test_every_list_keeps_to_its_byte_budget_and_its_cursor_still_reaches_every_
         api.put(f"/api/v2/threads/{thread['id']}/follow", json={}, headers=headers("ben-test"))
         say(api, thread["id"], "x" * 400)
     monkeypatch.setattr(threads, "MAX_PAGE_BYTES", 2400)
-    for path, key in (("rail", "threads"), ("catch-up", "items")):
-        seen, page = [], listed(api, path, "ben-test")
-        assert len(page[key]) < len(made) and page["next_cursor"]
-        while True:
-            seen += [r.get("thread", r)["id"] for r in page[key]]
-            if not page["next_cursor"]:
-                break
-            page = listed(api, path, "ben-test", cursor=page["next_cursor"])
-        assert sorted(seen) == sorted(ids(made))
+    seen, page = [], listed(api, "catch-up", "ben-test")
+    assert len(page["items"]) < len(made) and page["next_cursor"]
+    while True:
+        seen += [it["thread"]["id"] for it in page["items"]]
+        if not page["next_cursor"]:
+            break
+        page = listed(api, "catch-up", "ben-test", cursor=page["next_cursor"])
+    assert sorted(seen) == sorted(ids(made))
     seen, page = [], listed(api, "browse", "cara-test")
     assert len(page["threads"]) < len(made)
     while True:
@@ -357,8 +331,7 @@ def test_assistant_threads_beside_main_are_left_out_of_the_lists_and_search_befo
     assert found and {h["thread_id"] for h in found} == {main}
 
 
-@pytest.mark.parametrize("read_list", [thread_rail.rail, threads.sidebar])
-def test_a_list_summarizes_its_roots_and_one_person_dms_in_one_statement(api, read_list):
+def test_the_sidebar_summarizes_its_roots_and_one_person_dms_in_one_statement(api):
     root = new_thread(api)
     say(api, root["id"], "Budget is ready")
     dm = group_dm(api, ["human:ben"], "Lunch")
@@ -370,13 +343,12 @@ def test_a_list_summarizes_its_roots_and_one_person_dms_in_one_statement(api, re
         v = threads.viewer(api.app.state.auth, who(api, "ben-test"))
         c.set_trace_callback(seen.append)
         try:
-            result = read_list(c, v)
+            result = threads.sidebar(c, v)
         finally:
             c.set_trace_callback(None)
     row = next(r for r in result["threads"] if r["id"] == root["id"])
     assert row["me"]["unread"] == 1
-    counts = result["dms"] if read_list is thread_rail.rail else result["person_dms"]
-    assert counts == {"human:ana": 1} and reply["thread_id"] != dm["id"]
+    assert result["person_dms"] == {"human:ana": 1} and reply["thread_id"] != dm["id"]
     summaries = [q for q in seen if "AS active, COUNT(m.seq)" in q or q.startswith("SELECT s.root_id AS root")]
     assert len(summaries) == 1, summaries
 
@@ -453,12 +425,12 @@ def test_catch_up_leaves_out_bot_chatter_own_messages_and_muted_threads_and_a_ta
     assert sorted(items()) == sorted([task, muted["id"]])
 
 
-def test_an_old_unnamed_group_dm_still_opens_shows_in_the_rail_and_takes_posts(api):
+def test_an_old_unnamed_group_dm_still_opens_shows_in_the_sidebar_and_takes_posts(api):
     made = group_dm(api, ["human:ben", "human:cara"], "Temp")
     with api.app.state.store.transaction() as c:
         c.execute("UPDATE conversations SET subject='' WHERE id=?", (made["id"],))  # the way old data looks
         assert threads.dm(c, "human:ana", ["human:ben", "human:cara"])["id"] == made["id"]
-    assert made["id"] in ids(listed(api, "rail", "ben-test")["threads"])
+    assert made["id"] in ids(get(api, "threads", "ben-test")["dms"])
     say(api, made["id"], "Still here")
     again = api.post(
         "/api/v2/threads/dm",
@@ -489,30 +461,6 @@ def test_an_activity_event_says_whether_its_message_is_unread_for_each_viewer(ap
     post_as(api, thread["id"], "bot:ops", "@ben please check", to_actor="human:ben")
     assert [d["unread"] for d in activity("ben-test")] == [True]
     assert [d["unread"] for d in activity("cara-test")] == [False]
-
-
-def test_a_hundred_long_pins_page_through_the_cursor_and_none_is_lost(api, monkeypatch):
-    with api.app.state.store.transaction() as c:
-        made = [
-            threads.create(c, "human:ana", title=f"Pinned {n:03d} " + "x" * 1500, audience="company")["id"]
-            for n in range(100)
-        ]
-        c.executemany(
-            "INSERT INTO thread_pins(id,thread_id,actor,pinned,created_at,updated_at) "
-            "VALUES(?,?,'human:ben',1,'2026-11-03','2026-11-03')",
-            [("pin-" + t, t) for t in made],
-        )
-    joined = new_thread(api, title="Joined")
-    monkeypatch.setattr(threads, "MAX_PAGE_BYTES", 60000)  # a quarter of it holds about ten of these rows
-    pinned, rest, page, pages = [], [], listed(api, "rail", "ben-test"), 1
-    while True:
-        pinned += ids(page["pinned"])
-        rest += ids(page["threads"])
-        if not page["next_cursor"]:
-            break
-        page, pages = listed(api, "rail", "ben-test", cursor=page["next_cursor"]), pages + 1
-    assert pages > 1, len(pinned)
-    assert pinned == made and rest == [joined["id"]]
 
 
 def test_catch_up_previews_in_tree_order_and_counts_every_other_new_message(api):
@@ -567,9 +515,9 @@ def test_catch_up_counts_only_the_new_messages_the_reader_may_read(api):
     hidden(quiet["id"], "@ben private numbers", to_actor="human:ben")
     with api.app.state.store.read() as c:
         assert H.message(c, first["id"])["restricted"] == 1
-    body, rail = listed(api, "catch-up", "ben-test"), listed(api, "rail", "ben-test")
+    body, badge = listed(api, "catch-up", "ben-test"), listed(api, "catch-up/count", "ben-test")
     assert body["items"] == [] and body["count"] == 0
-    assert rail["catch_up"] == 0 and rail["catch_up_ids"] == []
+    assert badge["count"] == 0 and badge["ids"] == []
     # 26 hidden ahead of the first one ben reads, and 20 he reads in all.
     mixed = new_thread(api, title="Mixed", members=("human:ben", "human:cara"))
     for n in range(26):
@@ -585,7 +533,7 @@ def test_catch_up_counts_only_the_new_messages_the_reader_may_read(api):
     assert [m["body"] for m in item["messages"]] == [f"Visible {n}" for n in range(20)]
     assert item["new_count"] == 20 and item["more"] == 0
     assert "Private" not in json.dumps(body)
-    assert listed(api, "rail", "ben-test")["catch_up_ids"] == [mixed["id"]]
+    assert listed(api, "catch-up/count", "ben-test")["ids"] == [mixed["id"]]
 
 
 def test_an_activity_event_counts_every_unread_message_it_stands_for(api):
@@ -662,8 +610,8 @@ def test_catch_up_scans_its_allowance_once_over_all_its_pages_and_muted_roots_ta
         else:
             made.append(thread["id"])
         say(api, thread["id"], "News")
-    rail = listed(api, "rail", "ben-test")
-    assert rail["catch_up"] == 3 and set(rail["catch_up_ids"]) <= set(made)
+    badge = listed(api, "catch-up/count", "ben-test")
+    assert badge["count"] == 3 and set(badge["ids"]) <= set(made)
     seen, page = [], listed(api, "catch-up", "ben-test", limit=1)
     assert page["count"] == 3
     while True:
@@ -671,66 +619,27 @@ def test_catch_up_scans_its_allowance_once_over_all_its_pages_and_muted_roots_ta
         if not page["next_cursor"]:
             break
         page = listed(api, "catch-up", "ben-test", limit=1, cursor=page["next_cursor"])
-    assert seen == rail["catch_up_ids"]
-
-
-def test_the_rail_lists_every_catch_up_chat_it_leaves_out_as_unread_mentions_first(api):
-    # On the rail: a members thread with something new. Off it: a 1:1 DM with a bot, a DM with a person, a task's thread
-    # that mentions Ben, and a thread pinned for nobody that Ben is in but which is read.
-    shared = new_thread(api, title="Budget")
-    say(api, shared["id"], "Numbers are in")
-    new_thread(api, title="Zeta")
-    bot_dm = api.get("/api/v2/threads/dm", params={"with": "bot:ops"}, headers=headers("ben-test")).json()
-    post_as(api, bot_dm["id"], "bot:ops", "The deploy finished")
-    post_as(api, bot_dm["id"], "bot:ops", "And the smoke test passed")
-    person_dm = api.get("/api/v2/threads/dm", params={"with": "human:ben"}, headers=headers("ana-test")).json()
-    say(api, person_dm["id"], "Lunch?")
-    with api.app.state.store.transaction() as c:
-        made = H.task_create(c, "human:ana", "Budget review", "Details.", "human:ana", lint=False)
-    post_as(api, made["conversation_id"], "human:ana", "@ben can you check the total?", to_actor="human:ben")
-    rail = listed(api, "rail", "ben-test")
-    on_rail = set(ids(rail["pinned"] + rail["threads"]))
-    unread = rail["unread"]
-    # AC-1: every chat Catch up counts is on the rail once, as a thread or as an Unread row.
-    assert shared["id"] in on_rail and shared["id"] not in ids(unread)
-    assert sorted(ids(unread) + [i for i in rail["catch_up_ids"] if i in on_rail]) == sorted(rail["catch_up_ids"])
-    assert rail["catch_up"] == len(rail["catch_up_ids"]) == 4
-    # AC-2: the mention first, then newest message first.
-    assert ids(unread) == [made["conversation_id"], person_dm["id"], bot_dm["id"]]
-    task_row, person_row, bot_row = unread
-    assert task_row["mention"] is True and task_row["task_id"] == made["id"] and task_row["audience"] == "task"
-    assert task_row["title"] == "Budget review"
-    # AC-3: a 1:1 chat names its one other, with the number of new messages.
-    assert [m["actor"] for m in bot_row["dm_with"]] == ["bot:ops"] and bot_row["dm_with"][0]["name"]
-    assert bot_row["dm_with_count"] == 1 and bot_row["new_count"] == 2
-    assert bot_row["mention"] is False and bot_row["home_actor"] is None
-    assert person_row["dm_with"][0]["actor"] == "human:ana" and person_row["new_count"] == 1
-    # Reading a chat takes it off; a later page has no Unread.
-    read_up(api, bot_dm["id"], "ben-test")
-    assert bot_dm["id"] not in ids(listed(api, "rail", "ben-test")["unread"])
-    page = listed(api, "rail", "ben-test", limit=1)
-    assert page["next_cursor"] and listed(api, "rail", "ben-test", limit=1, cursor=page["next_cursor"])["unread"] == []
+    assert seen == badge["ids"]
 
 
 def test_a_bots_reply_in_its_home_is_unread_until_read_and_its_unprompted_posts_add_nothing(api):
     home = api.get("/api/v2/threads/home/bot:ops", headers=headers("ben-test")).json()
     mine = say(api, home["id"], "Can you check the build?", token="ben-test")
     post_as(api, home["id"], "bot:ops", "Here is what I did today")
-    assert home["id"] not in listed(api, "rail", "ben-test")["catch_up_ids"]  # an unprompted post is an Update
+    assert home["id"] not in listed(api, "catch-up/count", "ben-test")["ids"]  # an unprompted post is an Update
     post_as(api, home["id"], "bot:ops", "The build is green", in_reply_to=mine["id"])
     post_as(api, home["id"], "bot:ops", "And the tests too", in_reply_to=mine["id"])
     # Ben follows the Home live, so the bot's next unprompted post reaches him; it still adds no count.
     api.put(f"/api/v2/threads/{home['id']}/follow", json={"notify": "live"}, headers=headers("ben-test"))
     post_as(api, home["id"], "bot:ops", "Another note for the record")
-    rail = listed(api, "rail", "ben-test")
-    assert rail["catch_up_ids"] == [home["id"]] and rail["catch_up"] == 1
-    [row] = rail["unread"]
-    assert row["id"] == home["id"] and row["home_actor"] == "bot:ops" and row["audience"] == "home"
-    assert row["new_count"] == 2 and row["mention"] is False
-    # Read, it leaves Catch up and the rail, though Ben has not written back.
+    assert listed(api, "catch-up/count", "ben-test")["ids"] == [home["id"]]
+    [item] = listed(api, "catch-up", "ben-test")["items"]
+    assert item["thread"]["id"] == home["id"] and item["thread"]["audience"] == "home"
+    assert item["new_count"] == 2 and item["mention"] is False
+    # Read, it leaves Catch up and its count, though Ben has not written back.
     read_up(api, home["id"], "ben-test")
-    rail = listed(api, "rail", "ben-test")
-    assert rail["catch_up_ids"] == [] and rail["unread"] == [] and rail["catch_up"] == 0
+    badge = listed(api, "catch-up/count", "ben-test")
+    assert badge["ids"] == [] and badge["count"] == 0
     assert listed(api, "catch-up", "ben-test")["items"] == []
 
 
@@ -776,7 +685,7 @@ def _runner(api):
 
 
 def _home_count(api, home_id, token="ben-test"):
-    rows = [r for r in get(api, "threads/rail", token)["unread"] if r["id"] == home_id]
+    rows = [it for it in get(api, "threads/catch-up", token)["items"] if it["thread"]["id"] == home_id]
     return rows[0]["new_count"] if rows else 0
 
 
@@ -862,18 +771,6 @@ def old_readable_sql(sql):
     )
 
 
-def old_rail_lists(c, v, marks):
-    """The rail's two lists as they were: every open root, the finished-task check first."""
-    kind, readable = thread_rail._RAIL_KIND, threads.readable_sql(c, v, "r")
-    base = [thread_rail.root_open(c, v, f"{kind} AND {readable}"), kind, readable]
-    pinned = thread_rail.PINNED_SQL
-    return (
-        "conversations r",
-        " AND ".join([*base, pinned]),
-        " AND ".join([*base, thread_rail._in(marks), f"NOT {pinned}"]),
-    )
-
-
 def old_browse_where(c, v, marks):
     """Browse as it was: every root, the finished-task check over every company and team root first."""
     company = f"{thread_rail._audience()} IN ('company','team')"
@@ -909,7 +806,7 @@ def _finish(c, task_id):
 
 
 def _seed(api):
-    """Threads of every kind the rail and Catch up list or leave out, read by each reader differently."""
+    """Threads of every kind Browse and Catch up list or leave out, read by each reader differently."""
     _runner(api)
     seed_finished_task_replies(api, 3, "rb")  # ben's finished tasks, each brought back by bot:ops's reply
     seed_finished_task_replies(api, 2, "rc", owner="human:cara")
@@ -936,7 +833,7 @@ def _seed(api):
         c.execute("UPDATE conversations SET archived_at=? WHERE id=?", (H.now(), made[4]))
         c.execute("UPDATE conversations SET closed_at=? WHERE id=?", (H.now(), made[5]))
         # Finished tasks: one quiet, one a person posted in since, and two whose threads hold a stored company
-        # audience (so the rail's own lists may hold them), one posted in since and one quiet.
+        # audience (so Browse may hold them), one posted in since and one quiet.
         quiet = H.task_create(c, "human:ana", "Quiet", "", "human:ben", lint=False)["id"]
         talked = H.task_create(c, "human:ana", "Talked", "", "human:ben", lint=False)["id"]
         listed = H.task_create(c, "human:ana", "Listed", "", "human:cara", lint=False)["id"]
@@ -952,12 +849,11 @@ def _seed(api):
 
 
 def _pages(api, token, path):
-    """Every page of a rail (2 a page, so its cursors are walked) or Catch up, without the snapshot's seq."""
+    """Every page of Browse or Catch up, 2 a page, so its cursors are walked."""
     out, cursor = [], None
     while True:
         query = f"{path}?limit=2" + (f"&cursor={cursor}" if cursor else "")
         page = get(api, query, token)
-        page.pop("seq", None)
         out.append(page)
         cursor = page.get("next_cursor")
         if not cursor or len(out) > 30:
@@ -973,7 +869,6 @@ def test_the_open_thread_index_holds_exactly_the_rows_its_terms_name(api):
         ).fetchone()
     where = sql[sql.index(" WHERE ") + len(" WHERE ") :]
     assert " ".join(where.split()) == " ".join(thread_rail.OPEN_THREADS.replace("r.", "").split())
-    assert thread_rail._TITLE_ORDER[0].replace("r.", "") in sql and thread_rail._TITLE_ORDER[1].replace("r.", "") in sql
 
 
 def test_readable_sql_reads_task_rooms_as_before(api):
@@ -1033,53 +928,28 @@ def test_readable_sql_reads_task_rooms_as_before(api):
                     assert each == want_unscoped, (actor, "per_row", each ^ want_unscoped)
 
 
-def test_the_rail_and_catch_up_answer_as_the_old_sql(api, monkeypatch):
-    """Every reader's rail (each page, its cursors, Catch up's count and ids, its Unread rows, its DMs), Catch up and
-    Browse are the same from the indexes and with the cheap terms first as from the old SQL: readable_sql's old legacy
-    order, every open root with the finished-task check first, and the walk's old term order."""
+def test_browse_and_catch_up_answer_as_the_old_sql(api, monkeypatch):
+    """Every reader's Catch up (each page, its cursors, its count) and Browse are the same from the indexes and with the
+    cheap terms first as from the old SQL: readable_sql's old legacy order, every open root with the finished-task check
+    first, and the walk's old term order."""
     _seed(api)
-    paths = ("threads/rail", "threads/catch-up", "threads/browse")
+    paths = ("threads/catch-up", "threads/browse")
     new = {(p, t): _pages(api, t, p) for p in paths for t in READERS.values()}
     real = threads.readable_sql
     monkeypatch.setattr(
         threads, "readable_sql", lambda *a, **kw: old_readable_sql(real(*a, **{**kw, "per_row": False}))
     )
-    monkeypatch.setattr(thread_rail, "_rail_lists", old_rail_lists)
     monkeypatch.setattr(thread_rail, "_passing", old_passing(thread_rail._passing))
     monkeypatch.setattr(thread_rail, "_open_tasks", old_open_tasks)
     monkeypatch.setattr(thread_rail, "_browse_where", old_browse_where)
     for (path, token), pages in new.items():
         assert _pages(api, token, path) == pages, f"{path} changed for {token}"
     assert any(p["threads"] for t in READERS.values() for p in new[("threads/browse", t)])  # Browse lists some
-    rail = {t: new[("threads/rail", t)] for t in READERS.values()}
-    assert len(rail["ana-test"]) > 1, {t: len(p) for t, p in rail.items()}  # its cursors are compared too
-    titles = {t: [r["title"] for p in pages for r in p["pinned"] + p["threads"]] for t, pages in rail.items()}
-    assert "Listed" in titles["cara-test"] and "Unlisted" not in titles["cara-test"], titles
-    assert all(pages[0]["catch_up"] for pages in rail.values()), {t: p[0]["catch_up"] for t, p in rail.items()}
-
-
-def test_the_rails_lists_read_the_open_thread_index_in_title_order(api):
-    """Both title lists read the open-thread index in its order (no sort of every open root), and test the
-    finished-task check after the reader's own terms."""
-    _seed(api)
-    with api.app.state.store.read_transaction() as c:
-        v = threads.actor_viewer(c, "human:ben")
-        extra, marks = thread_rail._names(v, c)
-        source, pinned, listed = thread_rail._rail_lists(c, v, marks)
-        assert source == thread_rail.OPEN_THREADS_FROM
-        for where in (pinned, listed):
-            assert where.rindex("NOT EXISTS (SELECT 1 FROM tasks t") > where.index(thread_rail.PINNED_SQL)
-            sql = (
-                f"SELECT * FROM (SELECT r.*, {thread_rail._TITLE_ORDER[0]} AS t_blank, {thread_rail._TITLE_ORDER[1]} "
-                f"AS t_key FROM {source} WHERE {where}) ORDER BY t_blank, t_key, id LIMIT 20"
-            )
-            plan = [row[3] for row in c.execute("EXPLAIN QUERY PLAN " + sql, {"me": v.actor, **extra})]
-            assert any(re.search(r"\bSCAN r USING INDEX conversations_open_thread_titles\b", p) for p in plan), plan
-            assert not any("TEMP B-TREE FOR ORDER BY" in p for p in plan), plan
-            # Each row's root and task by id: no statement-long list of every readable root or task.
-            assert not [
-                p for p in plan if re.match(r"SCAN (r|rd|rt|t|tasks|conversations)\b(?! USING INDEX conv)", p)
-            ], plan
+    caught = {t: new[("threads/catch-up", t)] for t in READERS.values()}
+    assert len(caught["ben-test"]) > 1, {t: len(p) for t, p in caught.items()}  # its cursors are compared too
+    titles = [it["thread"]["title"] for p in caught["cara-test"] for it in p["items"]]
+    assert "Listed" in titles and "Unlisted" not in titles, titles  # a post since brings a finished task's thread back
+    assert all(pages[0]["count"] for pages in caught.values()), {t: p[0]["count"] for t, p in caught.items()}
 
 
 def old_subtree_unread_sql(c, v, root_ids):
@@ -1109,7 +979,7 @@ def old_subtree_unread_sql(c, v, root_ids):
 def test_unread_candidates_from_the_roots_answer_as_from_the_deliveries(api, monkeypatch):
     """For a reader with many deliveries, the bot half of the unread candidates seeks each open thread's messages past
     the reader's mark and probes the one delivery of each, instead of walking every delivery to them. With every reader
-    read that way, each gets the same rows, and the same rail and Catch up, as from the deliveries: bot replies
+    read that way, each gets the same rows, and the same Browse and Catch up, as from the deliveries: bot replies
     delivered to Ben in his Home and in a sub-thread, read part way, some restricted or under a legacy audience,
     deliveries whose own copy of the thread is missing or another thread's, and delivered replies moved to another
     thread since (the message's thread places it). A reader with few deliveries keeps the walk of them."""
@@ -1166,10 +1036,10 @@ def test_unread_candidates_from_the_roots_answer_as_from_the_deliveries(api, mon
                 for p in bots
             ), bots
     monkeypatch.setattr(threads, "MANY_DELIVERIES", 0)
-    paths = ("threads/rail", "threads/catch-up", "threads/browse")
+    paths = ("threads/catch-up", "threads/browse")
     new = {(p, t): _pages(api, t, p) for p in paths for t in READERS.values()}
     monkeypatch.setattr(threads, "_subtree_unread_sql", old_subtree_unread_sql)
     for (path, token), pages in new.items():
         assert _pages(api, token, path) == pages, f"{path} changed for {token}"
-    first = new[("threads/rail", "ben-test")][0]
-    assert any(r["id"] == ops for r in first["unread"]), first
+    caught = [it["thread"]["id"] for page in new[("threads/catch-up", "ben-test")] for it in page["items"]]
+    assert ops in caught, caught

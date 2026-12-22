@@ -11,10 +11,10 @@ from starlette.responses import JSONResponse, StreamingResponse
 
 from backend import shared_reads
 
-RAIL = "/api/v2/threads/rail"
+READ = "/api/v2/threads/catch-up"
 
 
-def _request(method="GET", route_path=RAIL, who="human:ana", role="human", query=b""):
+def _request(method="GET", route_path=READ, who="human:ana", role="human", query=b""):
     class Identity(SimpleNamespace):
         def __repr__(self):
             return f"Identity({self.actor}, {self.role})"
@@ -71,7 +71,7 @@ def test_ten_identical_reads_at_once_run_twice_at_most(monkeypatch):
 
     async def run():
         limiter, reads = shared_reads.SharedReads(), Reads()
-        key = shared_reads.key_of(_request(), RAIL)
+        key = shared_reads.key_of(_request(), READ)
         first = await _arrive(reads, 1, key, limiter)
         rest = await _arrive(reads, 9, key, limiter)  # they arrive while the first runs: they wait for the next read
         assert reads.ran == 1
@@ -92,7 +92,7 @@ def test_a_read_never_answers_with_a_read_begun_before_it_arrived(monkeypatch):
 
     async def run():
         limiter, reads = shared_reads.SharedReads(), Reads()
-        key = shared_reads.key_of(_request(), RAIL)
+        key = shared_reads.key_of(_request(), READ)
         first = await _arrive(reads, 1, key, limiter)
         late = await _arrive(reads, 1, key, limiter)
         now[0] += 0.4
@@ -109,7 +109,7 @@ def test_a_read_a_second_later_runs_at_once(monkeypatch):
     async def run():
         limiter, reads = shared_reads.SharedReads(), Reads()
         reads.release()
-        key = shared_reads.key_of(_request(), RAIL)
+        key = shared_reads.key_of(_request(), READ)
         await limiter.answer(key, reads.own(), 1.0)
         now[0] += 1.0
         await limiter.answer(key, reads.own(), 1.0)
@@ -133,7 +133,7 @@ def test_a_quick_read_is_held_back_ten_times_as_long_as_it_takes(monkeypatch):
             return JSONResponse({})
 
         monkeypatch.setattr(shared_reads.asyncio, "sleep", sleep)
-        key = shared_reads.key_of(_request(), RAIL)
+        key = shared_reads.key_of(_request(), READ)
         await limiter.answer(key, quick, 1.0)
         await limiter.answer(key, quick, 1.0)  # right after: waits 18 ms, not the rest of a second
         assert waits == [0.018] and limiter.joined == 1
@@ -148,7 +148,7 @@ def test_an_earlier_reads_timer_keeps_a_slot_whose_wait_is_not_over(monkeypatch)
     now = _clock(monkeypatch)
 
     async def run():
-        limiter, key = shared_reads.SharedReads(), shared_reads.key_of(_request(), RAIL)
+        limiter, key = shared_reads.SharedReads(), shared_reads.key_of(_request(), READ)
 
         async def slow():
             now[0] += 0.4
@@ -166,10 +166,10 @@ def test_an_earlier_reads_timer_keeps_a_slot_whose_wait_is_not_over(monkeypatch)
 
 
 def test_who_and_what_decide_whether_reads_are_limited_together():
-    assert shared_reads.key_of(_request(who="human:ana"), RAIL) != shared_reads.key_of(_request(who="human:ben"), RAIL)
-    assert shared_reads.key_of(_request(query=b"a=1"), RAIL) != shared_reads.key_of(_request(query=b"a=2"), RAIL)
-    assert shared_reads.key_of(_request(method="POST"), RAIL) is None
-    assert shared_reads.key_of(_request(role="runner"), RAIL) is None
+    assert shared_reads.key_of(_request(who="human:ana"), READ) != shared_reads.key_of(_request(who="human:ben"), READ)
+    assert shared_reads.key_of(_request(query=b"a=1"), READ) != shared_reads.key_of(_request(query=b"a=2"), READ)
+    assert shared_reads.key_of(_request(method="POST"), READ) is None
+    assert shared_reads.key_of(_request(role="runner"), READ) is None
     assert shared_reads.key_of(_request(), "/api/v2/events") is None
     assert shared_reads.key_of(_request(), "/healthz") is None
     assert shared_reads.key_of(_request(), "/api/v2/bots") is not None
@@ -180,7 +180,7 @@ def test_a_streamed_answer_is_never_handed_to_another_request(monkeypatch):
 
     async def run():
         limiter, reads = shared_reads.SharedReads(), Reads(stream=True)
-        key = shared_reads.key_of(_request(), RAIL)
+        key = shared_reads.key_of(_request(), READ)
         first = await _arrive(reads, 1, key, limiter)
         rest = await _arrive(reads, 2, key, limiter)
         reads.release()
@@ -203,7 +203,7 @@ def test_the_limit_is_off_below_zero(monkeypatch):
     async def run():
         store = SimpleNamespace()
         request = SimpleNamespace(**vars(_request()))
-        await asyncio.gather(*(shared_reads.answer(store, request, RAIL, compute) for _ in range(3)))
+        await asyncio.gather(*(shared_reads.answer(store, request, READ, compute) for _ in range(3)))
         assert len(calls) == 3
 
     asyncio.run(run())
@@ -241,11 +241,11 @@ def test_acl_epoch_read_runs_off_the_event_loop_and_invalidates_slots(monkeypatc
             return await reads.own()()
 
         # First call at epoch 1 runs _acl_epoch on a worker thread, and a concurrent second call coalesces.
-        first = asyncio.create_task(shared_reads.answer(store, request, RAIL, first_compute))
+        first = asyncio.create_task(shared_reads.answer(store, request, READ, first_compute))
         await first_started.wait()
         assert reads.ran == 1
 
-        second = asyncio.create_task(shared_reads.answer(store, request, RAIL, reads.own()))
+        second = asyncio.create_task(shared_reads.answer(store, request, READ, reads.own()))
         await second_read.wait()
         while shared_reads.of(store).joined < 1:
             await asyncio.sleep(0)
@@ -258,7 +258,7 @@ def test_acl_epoch_read_runs_off_the_event_loop_and_invalidates_slots(monkeypatc
         async def fresh_compute():
             return JSONResponse({"epoch": 2})
 
-        fresh = await shared_reads.answer(store, request, RAIL, fresh_compute)
+        fresh = await shared_reads.answer(store, request, READ, fresh_compute)
         assert fresh.body == b'{"epoch":2}'
         assert not first.done() and not second.done()
 

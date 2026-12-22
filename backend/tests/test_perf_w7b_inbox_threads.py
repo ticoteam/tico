@@ -297,7 +297,6 @@ def _lists(api, actor):
         "walk": lambda c, v: list(thread_rail._walk(c, v, thread_rail._flags(c, v))),
         "count": lambda c, v: thread_rail.catch_up_count(c, v),
         "catch up": lambda c, v: _pages(lambda cursor: thread_rail.catch_up(c, v, cursor=cursor, limit=4)),
-        "rail": lambda c, v: _pages(lambda cursor: thread_rail.rail(c, v, cursor=cursor, limit=5)),
         "sidebar": lambda c, v: _pages(lambda cursor: threads.sidebar(c, v, cursor=cursor, limit=4)),
     }
     if actor.startswith("human:"):

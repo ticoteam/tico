@@ -2,10 +2,10 @@
 
 Every new message that can hide (restricted, as every production message is now) takes the per-message check. The walk
 behind the badge only asks whether a root has one: it checks each root's oldest first, every root getting its turn,
-within CATCH_UP_HIDDEN for the whole walk. The cards a page shows and the rail's Unread rows then get their whole count
-within CATCH_UP_COUNTED, marked `new_count_partial` when it stops there.
+within CATCH_UP_HIDDEN for the whole walk. The cards a page shows then get their whole count within
+CATCH_UP_COUNTED, marked `new_count_partial` when it stops there.
 
-The count route (GET /api/v2/threads/catch-up/count) is the badge the rail and Catch up give, with the same roots in the
+The count route (GET /api/v2/threads/catch-up/count) is the badge Catch up gives, with the same roots in the
 same order as tasks finish, are posted in again and reopen; it names the mention roots and the DMs from a person the
 menu dots, by id only (spec #628). A finished task's thread is brought back by its first post the reader may read, read
 oldest first in rounds, and a slow read names where its time went in the flight recorder's sample. Fictional people
@@ -80,24 +80,20 @@ def test_every_thread_shows_with_its_exact_count_past_200_unread(api):
     assert {r: it["new_count"] for r, it in by_root(items).items()} == dict(zip(roots, [200, 20, 60, 250]))
     assert not any(it["new_count_partial"] for it in items)
     assert counts == [4]
-    assert get(api, "threads/rail", "ben-test")["catch_up"] == 4
+    assert get(api, "threads/catch-up/count", "ben-test")["count"] == 4
 
 
-def test_the_rails_unread_rows_hold_the_same_threads_and_counts(api):
-    """AC-3: two 1:1 DMs (the rail does not hold them, so they are Unread rows) beside two threads Ben is in."""
-    seed(api, [200, 20])
-    dms = []
+def test_one_to_one_dms_show_with_their_exact_counts_beside_threads(api):
+    """AC-3: two 1:1 DMs beside two threads Ben is in."""
+    made = dict(zip(seed(api, [200, 20]), [200, 20]))
     with api.app.state.store.transaction() as c:
         for actor, size in (("human:ana", 250), ("human:cara", 60)):
-            dm = threads.dm(c, actor, ["human:ben"])
-            dms.append(dm["id"])
-            add(c, dm["id"], size, actor)
-    items, _ = catch_up_all(api)
-    rail = get(api, "threads/rail", "ben-test")
-    unread = {r["id"]: r["new_count"] for r in rail["unread"]}
-    assert unread == {dms[0]: 250, dms[1]: 60}
-    assert unread == {r: it["new_count"] for r, it in by_root(items).items() if r in dms}
-    assert rail["catch_up"] == 4 and not any(r["new_count_partial"] for r in rail["unread"])
+            dm = threads.dm(c, actor, ["human:ben"])["id"]
+            made[dm] = size
+            add(c, dm, size, actor)
+    items, counts = catch_up_all(api)
+    assert {root: it["new_count"] for root, it in by_root(items).items()} == made
+    assert counts == [4] and not any(it["new_count_partial"] for it in items)
 
 
 def test_a_thread_whose_new_messages_are_all_hidden_does_not_show(api):
@@ -106,7 +102,7 @@ def test_a_thread_whose_new_messages_are_all_hidden_does_not_show(api):
     [shown] = seed(api, [3], title="Shown")
     items, counts = catch_up_all(api)
     assert list(by_root(items)) == [shown] and counts == [1]
-    assert hidden not in get(api, "threads/rail", "ben-test")["catch_up_ids"]
+    assert hidden not in get(api, "threads/catch-up/count", "ben-test")["ids"]
 
 
 def test_a_count_leaves_out_the_messages_the_reader_may_not_read(api):
@@ -150,7 +146,7 @@ def test_a_thread_whose_oldest_25_of_30_are_hidden_still_shows(api):
     [root] = seed(api, [30], hidden=25)
     [item] = catch_up_all(api)[0]
     assert item["thread"]["id"] == root and (item["new_count"], item["new_count_partial"]) == (5, False)
-    assert get(api, "threads/rail", "ben-test")["catch_up"] == 1
+    assert get(api, "threads/catch-up/count", "ben-test")["count"] == 1
 
 
 def test_a_readable_thread_behind_a_full_batch_of_hidden_ones_still_shows(api):
@@ -202,7 +198,7 @@ def _statements(api, path):
     return traced_get(api, path, "ben-test")[1]
 
 
-@pytest.mark.parametrize("path", ["threads/catch-up", "threads/rail", "badge"])
+@pytest.mark.parametrize("path", ["threads/catch-up", "badge"])
 def test_statements_stay_flat_as_a_threads_messages_grow(api, path):
     """AC-9 (the P09 rule), messages: one thread of 50 restricted messages then 500 adds at most 15 statements."""
     [root] = seed(api, [50])
@@ -215,7 +211,7 @@ def test_statements_stay_flat_as_a_threads_messages_grow(api, path):
 @pytest.mark.parametrize("path", ["threads/catch-up?limit=1", "badge"])
 def test_statements_stay_flat_as_threads_grow(api, path):
     """AC-9, threads: 10 then 100 threads holding restricted messages add at most 15 statements to the walk and to a
-    page of one card. (The rail's own page reads each thread it lists as a row; that is its listing, not Catch up.)"""
+    page of one card."""
     seed(api, [2] * 10, title="Ten")
     ten = _statements(api, path)
     seed(api, [2] * 90, title="Hundred")
@@ -320,22 +316,16 @@ def task_thread(api, task, title):
     return thread
 
 
-def _badges(api, token="ben-test"):
-    """(the count route's answer, the rail's count and ids, Catch up's count and its first page's roots)."""
-    alone = get(api, "threads/catch-up/count", token)
-    rail = get(api, "threads/rail", token)
-    page = get(api, f"threads/catch-up?limit={thread_rail.CATCH_UP_MAX_LIMIT}", token)
-    return alone, (rail["catch_up"], rail["catch_up_ids"]), (page["count"], [i["thread"]["id"] for i in page["items"]])
-
-
 def _agree(api, token="ben-test"):
-    alone, rail, page = _badges(api, token)
-    assert (alone["count"], alone["ids"]) == rail, (alone, rail)
-    assert alone["count"] == page[0] and alone["ids"][: len(page[1])] == page[1], (alone, page)
+    """The count route's ids, once its count and order are Catch up's own."""
+    alone = get(api, "threads/catch-up/count", token)
+    page = get(api, f"threads/catch-up?limit={thread_rail.CATCH_UP_MAX_LIMIT}", token)
+    shown = [it["thread"]["id"] for it in page["items"]]
+    assert alone["count"] == page["count"] and alone["ids"][: len(shown)] == shown, (alone, page)
     return alone["ids"]
 
 
-def test_the_count_is_the_rails_and_catch_ups_as_tasks_finish_revive_and_reopen(api):
+def test_the_count_is_catch_ups_as_tasks_finish_revive_and_reopen(api):
     plain = make_task(api, title="Still open")
     open_room = task_thread(api, plain, title="Open")
     finished = make_task(api, title="Finished")
@@ -719,8 +709,7 @@ def test_a_finished_thread_with_no_post_the_reader_may_read_stays_away(api, monk
 
 def test_the_badge_never_counts_a_root_that_mentions_the_reader_and_its_card_still_does(api, monkeypatch):
     """A thread that mentions Ben, with three new messages, and one with news alone: the badge lists both, mention first,
-    and counts only the second's new messages; Catch up's card for the first still says three, exactly, and the rail
-    and the count route agree."""
+    and counts only the second's new messages; Catch up's card for the first still says three, exactly."""
     asked, news = members_thread(api, "Ask")["id"], members_thread(api, "News")["id"]
     say(api, news, "Numbers are in")
     for text in ("First", "Second", "@ben can you look"):
@@ -735,8 +724,6 @@ def test_the_badge_never_counts_a_root_that_mentions_the_reader_and_its_card_sti
     alone = get(api, "threads/catch-up/count", "ben-test")
     assert alone["ids"] == [asked, news] and [m["id"] for m in alone["mentions"]] == [asked], alone
     assert asked not in counted and news in counted, counted
-    rail = get(api, "threads/rail", "ben-test")
-    assert (rail["catch_up"], rail["catch_up_ids"]) == (alone["count"], alone["ids"])
     [card, _] = get(api, "threads/catch-up", "ben-test")["items"]
     assert card["thread"]["id"] == asked and card["mention"]
     assert (card["new_count"], card["new_count_partial"]) == (3, False), card
