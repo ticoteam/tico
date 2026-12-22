@@ -333,6 +333,16 @@ describe('Loading a teammate', () => {
     expect(reads).not.toContain('/api/v2/places/bot%3Aana');
   });
 
+  it('opens an agent, and draws it, when the groups cannot be read; an old team address still needs them', async () => {
+    queryClient.removeQueries({ queryKey: groupsQuery.queryKey });
+    serve((u) => (u.endsWith('/api/v2/groups') ? { status: 500, body: { error: { code: 'internal', detail: 'Boom' } } } : undefined));
+    await loadWho(queryClient, 'ana', undefined);
+    expect(reads).not.toContain('/api/v2/groups');
+    show(<TeamWho who="ana" />, '/team/ana');
+    expect(await screen.findByRole('heading', { name: 'Ana' })).toBeTruthy();
+    await expect(loadWho(queryClient, 'design', undefined)).rejects.toMatchObject({ status: 500 });
+  });
+
   it('throws a failed read to the router, which draws the fault', async () => {
     serve(() => ({ status: 500, body: { detail: 'down' } }));
     await expect(loadWho(queryClient, 'ana', 'instructions')).rejects.toThrow();

@@ -34,13 +34,14 @@ export const teamAddress = (team: string, add?: AddStep) => ({ to: '/' as const,
 export async function loadWho(qc: QueryClient, who: string, tab: Tab | undefined, add?: AddStep): Promise<unknown> {
   // A requested seat's page draws its own states (a closed request is its empty page, not the router's fault page).
   if (who.startsWith(SEAT_PREFIX)) return qc.prefetchQuery(seatAgentQuery(who.slice(SEAT_PREFIX.length)));
-  const [dir, groups] = await Promise.all([qc.ensureQueryData(directoryQuery), qc.ensureQueryData(groupsQuery)]);
-  const found = resolveWho(who, dir, groups);
+  const dir = await qc.ensureQueryData(directoryQuery);
+  // The groups are for an old team address, and for the Team line of Settings: no other page waits for them or falls with them.
+  const found = resolveWho(who, dir, undefined) ?? resolveWho(who, dir, await qc.ensureQueryData(groupsQuery));
   if (found?.kind === 'team') throw redirect({ ...teamAddress(found.group.id, add), replace: true } as never);
   if (found?.kind === 'agent') {
     if (tab === 'computer' || tab === 'screen') return qc.ensureQueryData(computersQuery);
     if (tab === 'instructions') return qc.ensureQueryData(instructionsQuery(found.actor.slug ?? found.actor.id.slice(4)));
-    if (tab === 'settings' || tab === 'model') return qc.ensureQueryData(agentsQuery);
+    if (tab === 'settings' || tab === 'model') return Promise.all([qc.ensureQueryData(agentsQuery), qc.ensureQueryData(groupsQuery)]);
     // Its sidebar, then its pins when a read of it shows any, started with its tasks but never waited for: a slow one
     // never holds the page (a failed read: the default, and no pins).
     const slug = found.actor.slug ?? found.actor.id.slice(4);
@@ -50,7 +51,7 @@ export async function loadWho(qc: QueryClient, who: string, tab: Tab | undefined
     );
     return qc.ensureQueryData(openTasksQuery(found.actor.id));
   }
-  if (found?.kind === 'person' && tab === 'settings') return qc.ensureQueryData(peopleQuery);
+  if (found?.kind === 'person' && tab === 'settings') return Promise.all([qc.ensureQueryData(peopleQuery), qc.ensureQueryData(groupsQuery)]);
   if (found?.kind === 'person' && tab === 'slack') return qc.ensureQueryData(slackQuery(bareId(found.actor.id)));
   if (found) return qc.ensureQueryData(openTasksQuery(found.actor.id));
 }
