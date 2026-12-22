@@ -255,7 +255,10 @@ To let your humans in from anywhere, edit `.env` in the install directory and ru
 1. Point a domain at this computer and pick the front door: set `COMPOSE_PROFILES=caddy,updater` and `TICO_DOMAIN=tico.example.com`
    (or the Cloudflare tunnel; see below).
 2. Choose the sign-in: `TICO_AUTH_PROXY=oidc` with its issuer, client ID and secret, or `cloudflare` (see [Sign-in](#sign-in)).
-3. Add the others in **Settings > People**; they sign in with the same account.
+3. Before you restart, check that your account at that provider uses the owner email Tico already has. Setting a new
+   `TICO_OWNER_EMAIL` in `.env` does nothing after the first start. If the emails differ,
+   [change the owner's email in Tico](people.md#change-the-owners-sign-in-email) first, or you will be locked out.
+4. After the restart, add the others in **Settings > People**; they sign in with the same provider.
 
 Setting `TICO_DOMAIN` without `TICO_AUTH_PROXY` stops the server with a message that names the missing setting.
 The wizard below does all of this for you, on a fresh server.
@@ -295,9 +298,13 @@ uses it signs in as you, the owner.
    TICO_OIDC_CLIENT_SECRET=<client secret>
    ```
 
-5. Run `sudo docker compose up -d` in `/opt/tico`, then sign in at the new address. `TICO_OWNER_EMAIL` must be the
-   account you sign in with. The Day 1 link stops working.
-6. Add the others in **Settings > People**.
+5. Check your owner email while the Day 1 link still works. You must sign in with the owner email Tico stored on Day 1;
+   changing `TICO_OWNER_EMAIL` in `.env` has no effect after the first start. If your account at the provider uses a
+   different email, open **Settings > People**, select yourself, choose **Change email** and enter that address now.
+6. Run `sudo docker compose up -d` in `/opt/tico`, then sign in at the new address with that email. The Day 1 link stops
+   working. If Tico does not accept you as the owner, see **Locked out?** in
+   [Change the owner's sign-in email](people.md#change-the-owners-sign-in-email).
+7. Add the others in **Settings > People**.
 
 **What changes on a private address:**
 
@@ -398,7 +405,8 @@ half way, running the command again resumes it.
    URI to paste (`https://<domain>/auth/callback`, character for character), and asks for the client ID and secret
    (hidden). Optionally limit sign-in to one email domain.
 4. **Team name.** Name, owner email (it must be the account you will sign in with), and an optional model key for the
-   server's own decision model.
+   server. The key alone does not turn on server-side decisions (Decide): also set
+   [`TICO_DECIDE_PROVIDER`](configuration.md#environment-variables) in `.env`.
 5. **Backups.** A bucket (an S3 or R2 bucket it can create, one `setup backup-storage` created from your laptop, or one you already have) or local only, with the warning
    that local copies do not survive losing the server. See [Backups and restore](#backups-and-restore).
 
