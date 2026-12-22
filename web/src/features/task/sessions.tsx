@@ -1,10 +1,10 @@
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useSyncExternalStore } from 'react';
-import { activityQuery, agentWords, watchThread, dropRun, liveQuery, markRead, rowsOf, seedRun, timelineQuery, useReplying, type LiveRun, type ThreadMessage } from '@/conversation';
+import { activityQuery, agentWords, ChatFault, watchThread, dropRun, liveQuery, markRead, rowsOf, seedRun, timelineQuery, useReplying, type LiveRun, type ThreadMessage } from '@/conversation';
 import { keys, useActorIdentity } from '@/data';
 import { useCards } from '@/kit/Popover';
 import { Row } from '@/kit/Row';
-import { type FailedRead, ReadFault } from '@/pagekinds';
+import type { FailedRead } from '@/pagekinds';
 import { threadQuery } from '@/features/threads/exports';
 import { CHAT, tabAddress } from './model';
 import { Face } from './parts';
@@ -33,7 +33,7 @@ export function useThreadRead(t: Pick<TaskData, 'id' | 'conversation_id' | 'own_
 
 /** In place of a task's chat whose thread did not read: says why. */
 export function ChatNotRead({ read }: { read: FailedRead }) {
-  return <ReadFault what="This chat" reads={[read]} />;
+  return <ChatFault read={read} />;
 }
 
 /* ---------------------------------------------------------------- one read mark per task */

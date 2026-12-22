@@ -1,12 +1,11 @@
 import { useQuery } from '@tanstack/react-query';
-import { Conversation, MessageBones, SideHead, StatusDots, useDoneLines, visibilityText, type FromPage, type Session } from '@/conversation';
+import { ChatFault, Conversation, MessageBones, SideHead, StatusDots, useDoneLines, visibilityText, type FromPage, type Session } from '@/conversation';
 import { callCard } from '@/features/calls/exports';
 import { approvalCard, useApprovalCards } from '@/features/task/exports';
 import { dmAgentOf, isDm, othersOf, readOnlyOf, tasksAgentOf } from './model';
 import { useMe, useNameOf, useTitle } from './people';
 import { chatQuery } from './queries';
 import { chatActor } from '@/lib';
-import { ReadFault } from '@/pagekinds';
 
 export interface ChatSheetProps {
   /** The shell's `?chat=`: agent:<slug>, person:<id> or thread:<id>; or the page owner's, in the Agent bar. */
@@ -36,7 +35,7 @@ export function ChatSheet({ chat, from, starters, dm = false }: ChatSheetProps) 
       <>
         {/* the head stays, with the frame's fold or close control */}
         <SideHead actor={actor} name={(actor && nameOf(actor)) || 'Chat'} />
-        <ReadFault what="This chat" reads={[{ error, refetch }]} />
+        <ChatFault read={{ error, refetch }} />
       </>
     );
   if (!t) return <MessageBones />;

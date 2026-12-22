@@ -14,7 +14,8 @@ import { VirtualList, type VirtualListHandle } from '@/kit/VirtualList';
 import { SheetHead } from '@/shell';
 import { fromPage, pageAt, type FromPage } from '@/shell/pageOwner';
 import { usePageName } from '@/tico/pageName';
-import { faultHides, ReadFault } from '@/pagekinds';
+import { faultHides } from '@/pagekinds';
+import { ChatFault, chatGone } from './ChatFault';
 import { AimContext, aimWords, NO_AIM, readAims, writeAims, type Aim, type AimChanges, type AimState } from './aim';
 import { MessageBones } from './Bones';
 import { BlockerLine, DoneRunLine, GroupLine, QuietDayLine, ReportLine, type FeedBlocker, type FeedGroup, type FeedLine } from './FeedLines';
@@ -408,7 +409,7 @@ function withExtra(rows: ChatMessage[], extra: ChatMessage[] | undefined, more: 
   return [...out, ...left];
 }
 
-export function Conversation({ id, variant, title, actor, session, visibility, tainted, from, starters, welcome, toDm, onMoved, foot, card, below, canPost = true, readOnly, compose, extra, chat, mentionFirst, mentionOnly, task, view, canSend = true, head, status, lines, feed, foldDone = false, asks, focus, pageReads = false, mentions = true, aim, sendChanges }: ConversationProps) {
+export function Conversation({ id, variant, title, actor, session, visibility, tainted, from, starters, welcome, toDm, onMoved, foot, card, below, canPost: mayPost = true, readOnly, compose, extra, chat, mentionFirst, mentionOnly, task, view, canSend = true, head, status, lines, feed, foldDone = false, asks, focus, pageReads = false, mentions = true, aim, sendChanges }: ConversationProps) {
   useFollow({ thread: id });
 
   const { data: me } = useQuery(meQuery);
@@ -416,6 +417,8 @@ export function Conversation({ id, variant, title, actor, session, visibility, t
   const timeline = useInfiniteQuery(timelineQuery(id, view));
   const hide = faultHides(timeline);
   const data = hide ? undefined : timeline.data;
+  // nobody writes in a chat that is gone
+  const canPost = mayPost && !(hide && chatGone(timeline.error));
   const comments = !!view && 'comments' in view;
   // the Agent bar's rows that failed when its DM changed under them, kept by its agent, for Retry here
   // a send that failed stays, with its words, files and Retry, even where a read of the timeline again no longer holds it
@@ -1003,11 +1006,11 @@ export function Conversation({ id, variant, title, actor, session, visibility, t
     </ChatPlace>
   );
 
-  // Bones while the first page loads; a read that failed says why (the box stays).
+  // Bones while the first page loads; a read that failed says why (the box stays, unless the chat is gone).
   const body = timeline.isPending ? (
     <MessageBones />
   ) : hide ? (
-    <ReadFault what="This chat" reads={[timeline]} />
+    <ChatFault read={timeline} />
   ) : welcome && !items.length && !timeline.hasNextPage && !answering.length ? (
     <div className="chat-body" role="log" aria-label={`Chat with ${name}`}>{welcome}</div>
   ) : (

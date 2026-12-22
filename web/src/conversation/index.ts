@@ -8,6 +8,7 @@ export { mentionText } from './mentions';
 export { Message, LiveRow, ReplyLine, type MessageProps } from './Message';
 export { replyingRows, useReplying, type Answering, type ShownIn } from './replying';
 export { MessageBones } from './Bones';
+export { ChatFault, chatGone } from './ChatFault';
 export { SessionLine, type Session } from './Session';
 export { StatusDots, useDoneLines } from './StatusDots';
 export { GroupLine, BlockerLine, type FeedGroup, type FeedBlocker, type FeedLine } from './FeedLines';

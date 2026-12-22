@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useState } from 'react';
-import { Outline, StatusDots, VisibilityChip, visibilityText } from '@/conversation';
+import { chatGone, Outline, StatusDots, VisibilityChip, visibilityText } from '@/conversation';
 import { ThreadCallHead } from '@/features/calls/exports';
 import { taskDetailQuery } from '@/features/task/exports';
 import { Count } from '@/kit/Count';
@@ -20,7 +20,7 @@ const FACES = 6;
 
 /** The open thread's head: its name (renamed in place), who is in it, and "⋯". */
 export function ThreadHead({ id }: { id: string }) {
-  const { data: t, isPending } = useQuery(threadQuery(id));
+  const { data: t, isPending, error } = useQuery(threadQuery(id));
   const me = useMe();
   const title = useTitle(t) || (isPending ? '' : 'Thread');
   const [editing, setEditing] = useState(false);
@@ -61,7 +61,8 @@ export function ThreadHead({ id }: { id: string }) {
             </>
           )
         }
-        more={more}
+        // nothing in the menu works on a thread that is gone
+        more={chatGone(error) ? undefined : more}
         onRename={manage ? (next) => void press('threads.rename', { thread: id, title: next }) : undefined}
         renaming={editing}
         onRenamingChange={setEditing}
