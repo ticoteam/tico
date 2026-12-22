@@ -443,6 +443,8 @@ def prime_attempts(c, aids):
             values[("attempt_tasks", aid)] = provenance_clock.cached(c, ("attempt_tasks", aid), lambda ids=ids: ids)
             tasks.update(ids)
         _task_rows(c, tasks)
+    if wanted:
+        prime_reply_chains(c, wanted)
 
 
 def _parent_ids(message, refs):
@@ -1397,10 +1399,11 @@ REPLY_CHAIN_LIMIT = 100
 
 
 def reply_chain_rows(c, messages):
-    """The stored messages on the in_reply_to chains of `messages`, keyed by id, one query per level of the chains.
-    The bound is the level: each chain is read as far as its own walk reads (REPLY_CHAIN_LIMIT), however many chains
-    the batch holds, so no chain is cut short by another's rows. A message read on an earlier call in this snapshot is
-    not read again (`prime_reply_chains` reads many runs' chains together, then each run's check reads none)."""
+    """The stored messages on the in_reply_to chains of `messages`, keyed by id, one query per level of the chains
+    and 500 messages. The bound is the level: each chain is read as far as its own walk reads (REPLY_CHAIN_LIMIT),
+    however many chains the batch holds, so no chain is cut short by another's rows. A message read on an earlier
+    call in this snapshot is not read again (`prime_reply_chains` reads many runs' chains together, then each run's
+    check reads none)."""
     values = read_cache.cache(c)
     known = values.setdefault(("reply_chain_rows",), {}) if values is not None else {}
     found, frontier = {}, {m["in_reply_to"] for m in messages if m.get("in_reply_to")}
@@ -1408,13 +1411,12 @@ def reply_chain_rows(c, messages):
         if not frontier:
             break
         missing = sorted(frontier - known.keys())
-        if missing:
-            marks = ",".join("?" * len(missing))
-            rows = {
-                row["id"]: dict(row)
-                for row in c.execute(f"SELECT id,refs,in_reply_to FROM messages WHERE id IN ({marks})", missing)
-            }
-            known.update({mid: rows.get(mid) for mid in missing})
+        rows = {}
+        for part in H.chunks(missing):
+            marks = ",".join("?" * len(part))
+            for row in c.execute(f"SELECT id,refs,in_reply_to FROM messages WHERE id IN ({marks})", part):
+                rows[row["id"]] = dict(row)
+        known.update({mid: rows.get(mid) for mid in missing})
         rows = {mid: known[mid] for mid in frontier if known[mid] is not None}
         found.update(rows)
         frontier = {

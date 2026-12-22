@@ -352,6 +352,7 @@ def prime_visible(c, rows):
         c,
         {row["task_id"] for row in inherited if row["task_id"]}
         | {row["scope"][5:] for row in inherited if row["scope"].startswith("task:")},
+        with_tags=False,  # no visibility check reads a task's tags
     )
     _prime_rooms(c, inherited)
     versions = {row["id"]: [] for row in inherited}
@@ -576,23 +577,45 @@ def _origin_readable(c, auth, who, row, cache) -> bool:
     private-task run). Used both by inherited pages (`own_permissions=0`) and to ensure `pages.may_manage`
     never lets Owner/Admin/bot-manager silently bypass a private container or private-task run on an owned
     page whose explicit `audience` does not name them."""
+    from . import visibility
+
+    # All of `who` that an answer kept in `cache` depends on, and this connection's writes: a pin's write and the list
+    # it answers with share one cache (pins.Ctx).
+    viewer_id = (
+        c.total_changes,
+        who.actor,
+        who.role,
+        visibility.is_direct_human(who),
+        *(getattr(who, k, "") for k in ("task_actor", "attempt_id", "via", "confirmed", "email", "support", "agent")),
+    )
     if auth is not None:
-        if row["task_id"] and not privacy.task_readable(c, who, H.task(c, row["task_id"])):
-            return False
-        # `cache` lives for one read: a run's tasks are read once, however many files it made.
-        for version in read_cache.rows(c, VERSIONS_SQL, (row["id"],)):
-            if not privacy.blob_readable(c, privacy.actor(who), version["blob_id"], memo=cache):
+        if tid := row["task_id"]:
+            key = ("task_readable", viewer_id, tid)
+            if key not in cache:
+                cache[key] = privacy.task_readable(c, who, H.task_untagged(c, tid))
+            if not cache[key]:
                 return False
-            if version["attempt_id"] and not privacy.attempt_readable(
-                c, privacy.actor(who), version["attempt_id"], memo=cache
-            ):
+        # `cache` lives for one read: a run, and a blob from its own root, is decided once, however many files share it.
+        principal = privacy.actor(who)
+        for version in read_cache.rows(c, VERSIONS_SQL, (row["id"],)):
+            key = ("blob_readable", viewer_id, version["blob_id"])
+            if key not in cache:
+                cache[key] = privacy.blob_readable(c, principal, version["blob_id"], memo=cache)
+            if not cache[key]:
+                return False
+            if not version["attempt_id"]:
+                continue
+            key = ("attempt_readable", viewer_id, version["attempt_id"])
+            if key not in cache:
+                cache[key] = privacy.attempt_readable(c, principal, version["attempt_id"], memo=cache)
+            if not cache[key]:
                 return False
     if who.role == "bot" and H.actor_id(who.actor) != row["bot_id"] and not row["scope"].startswith("task:"):
         return False
     kind, _, ident = row["scope"].partition(":")
     if auth is None:
         if kind == "task" and ident:
-            return privacy.task_readable(c, who, H.task(c, ident))
+            return privacy.task_readable(c, who, H.task_untagged(c, ident))
         if kind == "conversation" and ident:
             from . import threads
 
@@ -600,12 +623,11 @@ def _origin_readable(c, auth, who, row, cache) -> bool:
             return bool(threads.readable(c, threads.viewer(None, who), cid))
         return True
     # A bot-wide file is its bot's: one cache serves files of many bots (a task's latest pages).
-    viewer_id = (who.actor, who.role, getattr(who, "task_actor", ""), getattr(who, "attempt_id", None))
     key = ("bot", viewer_id, row["bot_id"]) if row["scope"] == "bot" else ("scope", viewer_id, row["scope"])
     if key not in cache:
         try:
             if kind == "task":
-                auth.task(c, who, ident)
+                auth.task(c, who, ident, tags=False)
             elif kind == "conversation":
                 auth.conversation(c, who, bot_home_merge.scope_home(c, ident))
             elif not auth.bot_access(c, who, row["bot_id"])["read"]:
@@ -3085,7 +3107,7 @@ class Files:
             return None
         if task_id not in cache:
             try:
-                task = self.auth.task(c, who, task_id)
+                task = self.auth.task(c, who, task_id, tags=False)
                 # Being worked on: open, with a live run of its owner's (a bot's).
                 working = task["status"] == "open" and task_wakes.live_run(c, dict(task), task["owner_id"])
                 cache[task_id] = {"title": task["title"], "status": task["status"], "working": working}
