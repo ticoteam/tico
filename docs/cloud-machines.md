@@ -142,10 +142,12 @@ this.
     is low. A compatible sleeping machine with space can wake. If none qualify, placement waits.
     Among otherwise equal choices, computers within 10 GiB of the most free space compete on least turn
     time this past week, then fewest bots.
-  - **New turns.** The same reserve applies to claims on cloud and pool computers, including bots already
-    assigned there. Running turns finish. Queued jobs can be claimed once space recovers. The newest recent
-    disk sample since boot takes priority over the readiness report. A missing reading alone does not hold work.
-    The old computer also checks for [generated files left after moves](worktrees.md#low-disk).
+  - **New turns.** Claims on cloud and pool computers, including bots already assigned there, stop only
+    under a hard floor: less than 5% or 5 GiB free (`HOLD_FREE_PCT`, `HOLD_FREE_GB`), well under the 15% or
+    10 GiB placement and grow line, so a full Large machine that cannot grow still runs the work that frees space.
+    Running turns finish. Queued jobs can be claimed once space recovers. The newest recent disk sample since boot
+    takes priority over the readiness report. A missing reading alone does not hold work. The old computer also checks for
+    [generated files left after moves](worktrees.md#low-disk).
   - **Moves.** A nearly full computer gives up at most one eligible bot an hour. Below 8% or 8 GB free it can
     move one every five minutes. The next check uses the current disk reading and the last successful move.
     An existing destination must have over 25% or at least 25 GB free and clear both low disk thresholds.

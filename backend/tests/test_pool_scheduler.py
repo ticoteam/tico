@@ -383,12 +383,14 @@ def test_pool_defers_new_work_on_every_low_machine_and_recovers(api):
         body["readiness"]["disk"] = {"free_bytes": gib * 1024**3, "total_bytes": 100 * 1024**3}
         post(api, "runners/heartbeat", body, token=src["token"])
 
-    free(14)
+    free(4)  # under the 5% claim floor: new turns wait, even for a bot already here
     with api.app.state.store.read() as c:
         assert not scheduler.options(c, pid, "finance")
     answer = post(api, "jobs/claim", {"bot": "ops", "start_places": True}, token=src["token"])
     assert not answer["attempt"] and "disk" in answer["paused"]
-    free(15)
+    free(12)  # still low for placement (under 15%), but over the claim floor: its bots' turns run
+    with api.app.state.store.read() as c:
+        assert not scheduler.options(c, pid, "finance")
     assert claim(api, src, "ops") is not None
 
 

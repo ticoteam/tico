@@ -253,6 +253,12 @@ UPDATE_AGAIN = ":again"  # ends the want of a stopped machine's one more start t
 UPDATE_SPREAD_S = 600  # update wakes spread over this long after a release (`update_due`): no start storm
 GROW_FREE_PCT = 15  # a disk under this much free (percent), or under GROW_FREE_GB, grows (`low_disk`)
 GROW_FREE_GB = 10
+# The hard floor for new turns (`out_of_disk`, `disk_holds_claims`): a cloud or pool computer under this much free
+# (percent), or under HOLD_FREE_GB, takes no new turn. Well under the grow line on purpose: a Large machine at 12% free
+# cannot grow, and the turns that would free its space must still run.
+HOLD_FREE_PCT = 5
+HOLD_FREE_GB = 5
+DISK_HELD = "This computer is low on disk space. New turns wait for free space."
 BASES_KEY = "cloud-machine-bases"  # how many shared Bases the company runs (`bases`)
 BASES_MOST = 8
 BASES_POLICY_KEY = (
@@ -1487,6 +1493,15 @@ def low_disk(disk):
     return free * 100 < GROW_FREE_PCT * total or free < GROW_FREE_GB * 1024**3
 
 
+def out_of_disk(disk):
+    """Whether a disk reading ({free_bytes, total_bytes}) is under the new-turn floor: HOLD_FREE_PCT percent or
+    HOLD_FREE_GB free."""
+    if not disk or not disk.get("total_bytes"):
+        return False
+    free, total = disk["free_bytes"], disk["total_bytes"]
+    return free * 100 < HOLD_FREE_PCT * total or free < HOLD_FREE_GB * 1024**3
+
+
 # The largest size Tico recommends. A bigger one is still offered, but costs about as much as several of these, which
 # also spread the load and the risk: Tico marks it not recommended (`with_advice`), says why to whoever picks it (people
 # in Settings, agents in the API answer) and never grows a machine into it by itself (`grow_plan`).
@@ -2553,10 +2568,12 @@ CLAIM_DELETION_SQL = (
 )
 
 
-def disk_holds_work(c, runner_id, machine):
-    """Apply the placement reserve to new turns as well, even for bots already assigned here."""
+def computer_disk(c, runner_id, machine):
+    """The disk reading that places and holds work on cloud or pool computer `runner_id` (`machine`: its cloud machine
+    row, or None), or None: any other computer, or no reading with a free size. A newer sample since boot wins over
+    readiness."""
     if not machine and not c.execute("SELECT 1 FROM compute_pool_members WHERE runner_id=?", (runner_id,)).fetchone():
-        return False
+        return None
     from . import performance
     from .store import readiness_document
 
@@ -2566,14 +2583,27 @@ def disk_holds_work(c, runner_id, machine):
     if disk is None:
         row = c.execute("SELECT readiness FROM runner_states WHERE runner_id=?", (runner_id,)).fetchone()
         disk = readiness_document(row[0]).get("disk") if row else None
-    return isinstance(disk, dict) and isinstance(disk.get("free_bytes"), int) and low_disk(disk)
+    return disk if isinstance(disk, dict) and isinstance(disk.get("free_bytes"), int) else None
+
+
+def disk_holds_work(c, runner_id, machine):
+    """Whether placement and binding pass over this cloud or pool computer: under the grow line (`low_disk`)."""
+    return low_disk(computer_disk(c, runner_id, machine))
+
+
+def disk_holds_claims(c, runner_id, machine):
+    """The reading that holds new turns on this cloud or pool computer, even for bots already assigned here, or None:
+    only under the hard floor (`out_of_disk`), never at the grow line, so work that frees space still runs."""
+    disk = computer_disk(c, runner_id, machine)
+    return disk if out_of_disk(disk) else None
 
 
 def claim_status(c, runner_id):
     """Why the claim gives computer `runner_id` no new turn, or "": it is a cloud machine reserved for a stop
     (`reserve`, until its reservation lapses), awaiting reconciliation of an unanswered manual deletion, one HQ
     says is stopping or stopped, or one draining to restart at another size (`resizing`): its turns out finish, and the
-    work queued meanwhile runs after the restart. Cloud and pool computers low on disk also hold new claims."""
+    work queued meanwhile runs after the restart. Cloud and pool computers under the disk floor (`disk_holds_claims`:
+    HOLD_FREE_PCT or HOLD_FREE_GB, not the grow line) also hold new claims."""
     intent = c.execute(CLAIM_DELETION_SQL, (runner_id, runner_id)).fetchone()
     found = c.execute(
         "SELECT m.state,m.stop_until,m.machine_id,m.size,m.machine_size,m.bot,m.heartbeat_at,m.ttl_s,m.next_try_at,m.woke_at,"
@@ -2596,8 +2626,8 @@ def claim_status(c, runner_id):
     if not intent and (not found or not (found["state"] in GOING or (found["stop_until"] or 0) > now())):
         if found and resizing(found):
             return RESIZE_HELD, key
-        if disk_holds_work(c, runner_id, found):
-            return "This computer is low on disk space. New turns wait for free space.", key
+        if disk_holds_claims(c, runner_id, found):
+            return DISK_HELD, key
         return "", key
     return "This cloud machine is stopping. Its bots' work waits for it to start again.", key
 
