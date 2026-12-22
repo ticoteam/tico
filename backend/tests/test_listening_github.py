@@ -9,6 +9,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 import pytest
 import time_machine
 
+from backend import automations
 from backend import listening as L
 from backend import listening_github as LG
 from backend.store import Problem
@@ -369,6 +370,58 @@ def test_a_sent_release_saved_before_the_upgrade_is_remembered_after_its_source_
     run(api, day(L.KEEP_SENT_DAYS + 2))
     assert source(api, aid, *both)["status"] == "ok"
     assert items(api, aid) == []
+
+
+def held_and_released(api, aid, when):
+    """A runaway hold, released by a person: its audit row is about the automation but holds none of its settings."""
+    with time_machine.travel(when, tick=False), api.app.state.store.transaction() as c:
+        automations._hold(c, dict(c.execute("SELECT * FROM automations WHERE id=?", (aid,)).fetchone()), "flood")
+        assert automations._unhold(c, aid, "human:ana", "release") is not None
+
+
+@pytest.mark.parametrize("change", ["none", "renamed", "merged PRs"])
+def test_a_sent_release_saved_after_a_hold_was_released_is_remembered_by_the_upgrade(api, github, change):
+    """The hold's audit row falls between the settings that saved the release and the release itself."""
+    aid = releases(api, {"count": 5, "per": "day"})
+    held_and_released(api, aid, at(5))
+    github.release(1, "v1.1.0", at(10))
+    run(api, at(65))
+    api.app.state.store.automations.drain()
+    run(api, at(70))
+    assert by_release(api, aid) == {1: "sent"}
+    with time_machine.travel(at(80), tick=False):
+        if change == "renamed":
+            patch(api, aid, {"name": "Releases"})
+        elif change == "merged PRs":
+            trigger = get(api, f"automations/{aid}")["trigger"]
+            patch(api, aid, {"trigger": {**trigger, "sources": [WIDGETS]}})
+    held_and_released(api, aid, at(90))
+    upgraded(api)
+    seen = sql(api, "SELECT native_id FROM listening_releases WHERE automation_id=?", (aid,))
+    assert [r["native_id"] for r in seen] == ["gh:acme/widgets#release:1"]
+    if change == "merged PRs":
+        return
+    pruned(api, day(L.KEEP_SENT_DAYS + 2))
+    run(api, day(L.KEEP_SENT_DAYS + 2))
+    run(api, day(L.KEEP_SENT_DAYS + 3))
+    assert items(api, aid) == []
+    assert len(sends(api, aid)) == 1
+
+
+def test_an_automation_whose_only_audit_row_is_a_hold_is_read_from_its_settings_now(api, github):
+    """One last changed before the audit log began."""
+    aid = releases(api, {"count": 5, "per": "day"})
+    held_and_released(api, aid, at(5))
+    github.release(1, "v1.1.0", at(10))
+    run(api, at(65))
+    with api.app.state.store.transaction() as c:
+        c.execute("DROP TRIGGER audit_log_no_delete")
+        c.execute("DELETE FROM audit_log WHERE object=? AND before IS NULL", ("automation:" + aid,))
+        left = c.execute("SELECT after FROM audit_log WHERE object=?", ("automation:" + aid,)).fetchall()
+        assert [json.loads(after)["hold"] for (after,) in left] == [None]
+    upgraded(api)
+    seen = sql(api, "SELECT native_id FROM listening_releases WHERE automation_id=?", (aid,))
+    assert [r["native_id"] for r in seen] == ["gh:acme/widgets#release:1"]
 
 
 def test_a_repo_tico_cannot_see_is_blocked_and_the_other_sources_still_read(api, github):
