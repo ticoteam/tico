@@ -578,6 +578,18 @@ describe('the root', () => {
     expect(modes.getByRole('link', { name: 'Tasks' }).hasAttribute('aria-current')).toBe(false);
   });
 
+  it('a teammate opened from Team leaves its list where it was scrolled, behind their view', async () => {
+    const em = { id: 'bot:em', kind: 'agent', name: 'Engineering Manager', slug: 'em', reportsTo: 'human:maya' };
+    people(MAYA, em);
+    const router = show('/team');
+    const list = (await screen.findByRole('complementary', { name: 'Team' })).querySelector('.desk-org')!;
+    list.scrollTop = 900;
+    fireEvent.scroll(list);
+    await act(() => router.navigate({ href: '/team/em' }));
+    expect(await screen.findByRole('dialog', { name: 'Teammate' })).toBeTruthy();
+    expect(document.querySelector('.desk-ws[inert] .desk-org')?.scrollTop).toBe(900);
+  });
+
   it('the rail’s Team: the org chart, a row with reports closing to its count, or Recent with the teammates you were last with on top; a row opens them over the page, and it folds', async () => {
     const em = { id: 'bot:em', kind: 'agent', name: 'Engineering Manager', slug: 'em', reportsTo: 'human:maya' };
     const qa = { ...QA, reportsTo: 'bot:em' };

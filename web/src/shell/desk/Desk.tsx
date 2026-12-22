@@ -1,5 +1,5 @@
 import { Link, useLocation, useNavigate, useRouter, type LinkProps } from '@tanstack/react-router';
-import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { CardsContext } from '@/kit/Popover';
 import { Icon } from '@/kit/Icon';
 import { IconButton } from '@/kit/IconButton';
@@ -95,6 +95,15 @@ export function Desk(p: DeskProps) {
   const leaveMate = () => void navigate({ href: away });
   // behind a teammate's view: Team when it was opened from there, else the Assistant
   const behindTeam = center === 'teammate' && railPage(at(away.split('?')[0] ?? '')) === 'team';
+  // Team is drawn anew behind it: its list stands where the page's was left
+  const teamAt = useRef(0);
+  const teamPage = useCallback((el: HTMLElement | null) => {
+    if (el) teamAt.current = 0;
+  }, []);
+  const teamBehind = useCallback((el: HTMLElement | null) => {
+    const list = el?.querySelector('.desk-org');
+    if (list) list.scrollTop = teamAt.current;
+  }, []);
   const assistant = center === 'tico' ? top === '' && !thread : !behindTeam;
   const toAssistant = () => void navigate({ to: '/' });
   // a page opened from a chat closes back to that chat
@@ -193,7 +202,7 @@ export function Desk(p: DeskProps) {
               </div>
               {mate ? (
                 behindTeam ? (
-                  <div className="desk-ws" inert>
+                  <div className="desk-ws" inert ref={teamBehind}>
                     <SheetContext value={sheet('page')}>{p.parts.team}</SheetContext>
                   </div>
                 ) : null
@@ -203,7 +212,14 @@ export function Desk(p: DeskProps) {
                     <SheetContext value={sheet('chat', () => p.onCloseChat?.())}>{thread}</SheetContext>
                   ) : (
                     <>
-                      <div className="desk-wspage" data-target="sheet:page">
+                      <div
+                        ref={top === 'team' ? teamPage : undefined}
+                        className="desk-wspage"
+                        data-target="sheet:page"
+                        onScrollCapture={(e) => {
+                          if (top === 'team' && e.target instanceof Element && e.target.matches('.desk-org')) teamAt.current = e.target.scrollTop;
+                        }}
+                      >
                         <SheetContext value={sheet('page', via && p.chatKey ? toChat : undefined)}>
                           <StripSlotContext value={stripSlot}>
                             {section && p.parts.strip}
