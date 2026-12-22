@@ -580,10 +580,25 @@ def annotate(c, auth, who, messages):
             (aid for aid, t in turns.items() if "bot:" + t["bot_id"] == actor and t["from"] <= at <= t["to"]), None
         )
 
+    # Every row a run touched is gathered before any is checked, so what the checks read (the tasks, the rooms, the
+    # messages and what they come from) is read together: an agent that messages many people while it works, or whose
+    # runs overlap, had each of its messages looked up on its own on every read of the task.
     did = {aid: [] for aid in turns}
-    for row in within(c, f"SELECT * FROM {H.TASKS} tasks WHERE", "requester_id", "created_at"):
-        aid = owner_of(row["requester_id"], row["created_at"])
-        if aid and readable(lambda row=row: auth.task_row(c, who, dict(row))):
+
+    def touched(select, actor, at, sent_by):
+        rows = ((owner_of(row[sent_by], row["created_at"]), row) for row in within(c, select, actor, at))
+        return [(aid, row) for aid, row in rows if aid]
+
+    filed = touched(f"SELECT * FROM {H.TASKS} tasks WHERE", "requester_id", "created_at", "requester_id")
+    links = touched(
+        "SELECT l.*,t.owner_id,t.requester_id,t.id AS tid FROM task_links l JOIN tasks t ON t.id=l.task_id WHERE",
+        "l.added_by",
+        "l.created_at",
+        "added_by",
+    )
+    H.prime_tasks(c, {row["id"] for _, row in filed} | {row["tid"] for _, row in links})
+    for aid, row in filed:
+        if readable(lambda row=row: auth.task_row(c, who, dict(row))):
             did[aid].append(
                 {
                     "kind": "task",
@@ -593,29 +608,28 @@ def annotate(c, auth, who, messages):
                     "at": row["created_at"],
                 }
             )
-    for row in within(
-        c,
-        "SELECT l.*,t.owner_id,t.requester_id,t.id AS tid FROM task_links l JOIN tasks t ON t.id=l.task_id WHERE",
-        "l.added_by",
-        "l.created_at",
-    ):
-        aid = owner_of(row["added_by"], row["created_at"])
-        if aid and readable(lambda row=row: auth.task(c, who, row["tid"])):
+    for aid, row in links:
+        if readable(lambda row=row: auth.task(c, who, row["tid"])):
             did[aid].append({"kind": "link", "url": row["url"], "title": row["title"] or "", "at": row["created_at"]})
     rooms_of = {aid: replies[aid]["conversation_id"] for aid in turns}
-    for row in within(
-        c,
-        "SELECT id,conversation_id,sender_id,recipient_id,kind,body,created_at FROM messages "
-        "WHERE kind IN ('ask','say') AND deleted_at IS NULL AND",
-        "sender_id",
-        "created_at",
-    ):
-        aid = owner_of(row["sender_id"], row["created_at"])
-        if not aid or row["conversation_id"] == rooms_of[aid] or row["recipient_id"] == row["sender_id"]:
-            continue
-        if readable(lambda row=row: auth.conversation(c, who, row["conversation_id"])) and privacy.message_readable(
-            c, privacy.actor(who), row
-        ):
+    sent = [
+        (aid, row)
+        for aid, row in touched(
+            "SELECT id,conversation_id,sender_id,recipient_id,kind,body,created_at FROM messages "
+            "WHERE kind IN ('ask','say') AND deleted_at IS NULL AND",
+            "sender_id",
+            "created_at",
+            "sender_id",
+        )
+        if row["conversation_id"] != rooms_of[aid] and row["recipient_id"] != row["sender_id"]
+    ]
+    rooms = {row["conversation_id"] for _, row in sent}
+    privacy.prime_rooms(c, rooms)
+    open_rooms = {cid for cid in rooms if readable(lambda cid=cid: auth.conversation(c, who, cid))}
+    sent = [(aid, row) for aid, row in sent if row["conversation_id"] in open_rooms]
+    shown = {row["id"] for row in privacy.readable_messages(c, privacy.actor(who), [row for _, row in sent])}
+    for aid, row in sent:
+        if row["id"] in shown:
             did[aid].append(
                 {
                     "kind": row["kind"],

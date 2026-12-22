@@ -700,6 +700,77 @@ def test_task_page_reads_a_fixed_number_of_statements_and_hides_private_provenan
     assert counts[30, "ana"] <= counts[3, "ana"] + 5 and counts[30, "cara"] <= counts[3, "cara"] + 5
 
 
+def test_what_a_run_did_elsewhere_is_read_together_and_hides_private_work(api):
+    """A task's run says whom its agent messaged, and which tasks and links it filed, while it worked. An agent that
+    did a lot elsewhere costs what one that did little does, and what it did on a private task stays off the page."""
+    store = api.app.state.store
+    with store.transaction() as c:
+        hidden = H.task_create(c, "human:cara", "Private plan", "Secret", "human:cara", private=True, lint=False)
+        c.execute(
+            "INSERT INTO runners(id,label,owner_id,token_hash,created_at) VALUES('rn','Mac','ana','th',?)", (H.now(),)
+        )
+
+    def task_with(size):
+        now = H.now()
+        start, during, end = (H.shift(now, minutes=-size - m) for m in (9, 5, 1))
+        with store.transaction() as c:
+            work = H.task_create(c, "human:ana", f"Release {size}", "Checklist", "bot:ops", lint=False)
+            asked = H.task_comment(c, "human:ana", work["id"], "Please do", wake=False)
+            aid = f"run-{size}"
+            c.execute(
+                "INSERT INTO jobs(id,message_id,bot_id,state,created_at,attempt_id) VALUES(?,?,'ops','completed',?,?)",
+                ("job-" + aid, asked["id"], start, aid),
+            )
+            c.execute(
+                "INSERT INTO attempts(id,job_id,bot_id,runner_id,generation,token_hash,state,lease_until,created_at,"
+                "started_at,finished_at,trigger,task_id,exit) VALUES(?,?,'ops','rn',0,?,'completed',?,?,?,?,'task',?,'ok')",
+                (aid, "job-" + aid, aid, end, start, start, end, work["id"]),
+            )
+            H.task_comment(c, "bot:ops", work["id"], "Done", wake=False, extra_refs={"turn_id": aid})
+            for n in range(size):
+                other = H.task_create(c, "human:ana", f"Other {size}-{n}", "x", "human:ben", lint=False)
+                names = {"see": "task:" + hidden["id"]} if n == 1 else None
+                for at, words, refs in ((other["id"], f"Told {n}", names), (hidden["id"], f"Secret {n}", None)):
+                    if at == hidden["id"] and n:
+                        continue
+                    said = H.task_comment(c, "human:cara", at, words, wake=False, extra_refs=refs)
+                    c.execute(
+                        "UPDATE messages SET sender_id='bot:ops',recipient_id='human:ben',created_at=? WHERE id=?",
+                        (during, said["id"]),
+                    )
+                filed = H.task_create(c, "bot:ops", f"Filed {size}-{n}", "x", "human:cara", private=n == 2, lint=False)
+                c.execute("UPDATE tasks SET created_at=? WHERE id=?", (during, filed["id"]))
+                c.execute(
+                    "INSERT INTO task_links(id,task_id,kind,url,title,added_by,created_at) "
+                    "VALUES(?,?,'link','https://acme.example/x',?,'bot:ops',?)",
+                    (f"link-{size}-{n}", hidden["id"] if n == 2 else other["id"], f"Link {n}", during),
+                )
+        return work["id"]
+
+    kinds = ("say", "task", "link")
+
+    def did(task):
+        rows = [row for m in task["comments"] for row in (m.get("run") or {}).get("did", [])]
+        return {kind: sorted(row.get("text") or row["title"] for row in rows if row["kind"] == kind) for kind in kinds}
+
+    counts = {}
+    for size in (3, 30):
+        tid = task_with(size)
+        (ana, counts[size, "ana"]), (cara, counts[size, "cara"]) = (
+            traced_get(api, "tasks/" + tid, "ana-test"),
+            traced_get(api, "tasks/" + tid, "cara-test"),
+        )
+        every = {
+            "say": sorted(["Secret 0", *(f"Told {n}" for n in range(size))]),
+            "task": sorted(f"Filed {size}-{n}" for n in range(size)),
+            "link": sorted(f"Link {n}" for n in range(size)),
+        }
+        assert did(cara) == every
+        private = {"Secret 0", "Told 1", f"Filed {size}-2", "Link 2"}
+        assert did(ana) == {kind: [name for name in names if name not in private] for kind, names in every.items()}
+    assert counts[30, "ana"] <= counts[3, "ana"] + 5 and counts[30, "cara"] <= counts[3, "cara"] + 5, counts
+
+
 def test_needs_you_reads_a_fixed_number_of_statements_and_hides_private_items(api):
     """Needs you reads its tasks' brief rows and asks for the whole list together, so a long list costs what a short
     one does, and a private task its reader is not a party to stays off the list."""
