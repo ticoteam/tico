@@ -47,7 +47,7 @@ function inSpan(budgets: readonly Budget[], h: BudgetHistory | undefined): Budge
   const by = new Map((h?.budgets ?? []).map((r) => [r.id, r]));
   return budgets.map((b) => {
     const r = by.get(b.id);
-    return { ...b, state: { amount: r?.budget[i] ?? null, actual: r?.actual?.[i] ?? null } };
+    return { ...b, state: { amount: r?.budget[i] ?? null, actual: r?.actual?.[i] ?? null, spent_from: b.state.spent_from } };
   });
 }
 
@@ -87,7 +87,7 @@ export function BudgetsPage({ search, mine = false }: { search: FinanceSearch; m
   const others = !mine && !search.as;
 
   const made = budgetGroups(mine ? budgets.filter((b) => b.teammate === who) : budgets, lines, pace.pace);
-  const { spent, amount } = made;
+  const { spent, amount, booked } = made;
   let { groups } = made;
   if (mine) groups = [{ name: '', rows: groups.flatMap((g) => g.rows).sort((a, b) => a.budget.name.localeCompare(b.budget.name)) }];
   const all = groups.flatMap((g) => g.rows);
@@ -115,6 +115,7 @@ export function BudgetsPage({ search, mine = false }: { search: FinanceSearch; m
   const titled = (r: BudgetLine) => (
     <>
       {name(r)}
+      {r.booked && !phone && <span className="word-booked">booked</span>}
       {r.flag && <Pill flag>{r.flag}</Pill>}
     </>
   );
@@ -144,13 +145,13 @@ export function BudgetsPage({ search, mine = false }: { search: FinanceSearch; m
                   rows: g.rows.map((r) => ({
                     key: r.budget.id,
                     title: titled(r),
-                    sub: [r.amount != null && `of ${cash(r.amount)}`],
+                    sub: [r.booked && 'booked', r.amount != null && `of ${cash(r.amount)}`],
                     fig: cash(r.spent),
                     cls: [r.depth > 0 && 'is-sub', r.budget.id === id && 'is-selected'].filter(Boolean).join(' '),
                     bar: meter(r),
                   })),
                 })),
-                { rows: all.length ? [{ key: 'total', title: 'Total', sub: [amount != null && `of ${cash(amount)}`], fig: cash(spent), cls: 'is-total' }] : [] },
+                { rows: all.length ? [{ key: 'total', title: 'Total', sub: [booked && 'booked', amount != null && `of ${cash(amount)}`], fig: cash(spent), cls: 'is-total' }] : [] },
               ]}
             />
           ) : (
@@ -209,7 +210,10 @@ export function BudgetsPage({ search, mine = false }: { search: FinanceSearch; m
                   ])}
                   {all.length > 0 && (
                     <tr className="is-total">
-                      <td className="t-name">Total</td>
+                      <td className="t-name">
+                        Total
+                        {booked && <span className="word-booked">booked</span>}
+                      </td>
                       <td className="num">{cash(spent)}</td>
                       <td className="num">{cash(amount)}</td>
                       {!id && <td className="num">{left({ spent, amount })}</td>}
@@ -406,7 +410,7 @@ function BudgetPanel({
       }
     >
       <div className="money pbody">
-        <Pfig big={cash(spent)} sub={amount != null ? `of ${cash(amount)} this ${per}` : monthName(now)}>
+        <Pfig big={cash(spent)} sub={`${line.booked ? 'booked ' : ''}${amount != null ? `of ${cash(amount)} this ${per}` : `${line.booked ? 'in ' : ''}${monthName(now)}`}`}>
           {amount ? <Meter pct={((spent ?? 0) / amount) * 100} pace={pace.pace} /> : null}
         </Pfig>
         <Facts label="Budget">
