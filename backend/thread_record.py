@@ -464,14 +464,17 @@ def mentions(c: Any, thread: Any, body: Any, *, author: Any = None, refused: Any
 def mention_names(c: Any, bots: Any = None, people: Any = None) -> list[tuple[str, list[str]]]:
     """[(actor, [name, ...])]: every name `mentions` reads as each one, agents first. An agent that is not archived by
     slug, name or display name; a person by id, the part of their email before the @, their full name, or a first name
-    no one else shares. `bots` and `people` are H.bots and H.humans when the caller has read them already."""
+    no one else shares. `bots` and `people` are H.bots and H.humans when the caller has read them already; read here,
+    they are only the columns a name comes from, and the agents are shared until one changes, which a finished turn
+    does not (H.bot_roster)."""
     out: list[tuple[str, list[str]]] = []
     b: dict[str, Any]
-    for b in H.bots(c) if bots is None else bots:
+    for b in H.bot_roster(c) if bots is None else bots:
         if b.get("state") != "archived":
             names = [b.get("slug"), b.get("name"), b.get("display_name")]
             out.append(("bot:" + b["id"], list(dict.fromkeys(n for n in names if n))))
-    people = H.humans(c) if people is None else people
+    if people is None:
+        people = [dict(r) for r in cast(Any, read_cache).rows(c, "SELECT id,name,email FROM humans ORDER BY id")]
     p: dict[str, Any]
     firsts: dict[str, int] = {}
     for p in people:
