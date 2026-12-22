@@ -12,6 +12,7 @@ from threading import Lock
 from types import MappingProxyType
 
 from . import bot_settings as BS
+from . import row_clock
 
 _LOCK = Lock()
 
@@ -64,18 +65,17 @@ def _clock(c):
     values = read_cache.cache(c)
     if values is None:
         return c.execute("SELECT value FROM roster_clock WHERE id=1").fetchone()[0]
-    from . import row_clock
-
     return row_clock.counters(c, values)["roster"]
 
 
 def rows(c, statement):
     """`statement`'s rows, one of STATEMENTS. A miss reads the clock and the rows in one snapshot (the caller's read
-    transaction, or one opened here), so the rows stored under a count are exactly the rows at that count."""
+    transaction, or one opened here), so the rows stored under a count are exactly the rows at that count.
+    A connection that is writing may hold uncommitted roster changes, which can roll back to a count a later write
+    reuses, so it shares none of its own reads. It does read what is shared at the count its own snapshot sees
+    (row_clock._writer_read says why): a roster change of its own moved its count past every shared one."""
     shared = getattr(c, "roster_rows", None)
-    # A connection that has written may hold uncommitted roster changes, which can roll back to a count a later write
-    # reuses: it reads its own rows and shares none (provenance_clock.cached).
-    if shared is None or c.total_changes != getattr(c, "provenance_changes", None):
+    if shared is None:
         return tuple(c.execute(statement))
     try:
         clock = _clock(c)
@@ -86,6 +86,8 @@ def rows(c, statement):
     hit = shared.get(statement)
     if hit is not None and hit[0] == clock:
         return hit[1]
+    if row_clock._written(c):
+        return tuple(c.execute(statement))
     if c.in_transaction:
         found = tuple(c.execute(statement))
     else:
@@ -97,8 +99,7 @@ def rows(c, statement):
             c.rollback()
             raise
         c.commit()
-    if not getattr(c, "write_transaction", False):
-        _publish(shared, statement, clock, found)
+    _publish(shared, statement, clock, found)
     return found
 
 
@@ -106,14 +107,14 @@ def shared(c, key, build):
     """`build()`'s value for `key`, shared between snapshots while the roster tables (TABLES) are unchanged. `build`
     may read only those tables (of CLOCKED's, only the columns it lists), and what `key` names; the value is then the
     same as building it in this snapshot. Mirrors rows(): the clock is read in the snapshot the build runs in, and a
-    connection with writes of its own shares nothing. Callers must not change the value, which every later snapshot
-    gets as it is."""
+    connection with writes of its own shares nothing it built. Callers must not change the value, which every later
+    snapshot gets as it is."""
     store = getattr(c, "roster_rows", None)
-    if store is None or c.total_changes != getattr(c, "provenance_changes", None):
+    if store is None:
         return build()
     from . import read_cache
 
-    writing = getattr(c, "write_transaction", False)
+    writing = row_clock._written(c)
     values = None if writing else read_cache.cache(c)
     snap_key = ("roster_clock_val", key)
     if values is not None and snap_key in values:
@@ -151,12 +152,13 @@ CONFIGS = ("bot_settings.one",)
 def configs(c, *, populate=True):
     """{bot: its declaration as JSON text} for every bot with a bot_config row, the text BS.ONE_SQL reads (the same
     CONFIG expression over the same rows), or None when this connection should read its one row instead: it is not a
-    pooled one, it has written, or it is in a write transaction (or `populate=False`) and no reader shared the map at
-    this count, where reading every bot's settings for one bot would cost more than the read it saves."""
+    pooled one, or it is writing (or `populate=False`) and no reader shared the map at this count, where reading every
+    bot's settings for one bot would cost more than the read it saves."""
     store = getattr(c, "roster_rows", None)
-    if store is None or c.total_changes != getattr(c, "provenance_changes", None):
+    if store is None:
         return None
-    if not populate or getattr(c, "write_transaction", False):
+    writing = row_clock._written(c)
+    if writing or not populate:
         hit = store.get(CONFIGS)
         row_hit = store.get(BS.ROW_SQL)
         if hit is None and row_hit is None:
@@ -169,8 +171,8 @@ def configs(c, *, populate=True):
             return hit[1]
         if row_hit is not None and row_hit[0] == clock:
             built = MappingProxyType({row["bot"]: row["config"] for row in row_hit[1]})
-            if not getattr(c, "write_transaction", False):
-                _publish(store, CONFIGS, clock, built)
+            # Built only from rows already shared at this count, so a writer shares it too: its next lookup finds it.
+            _publish(store, CONFIGS, clock, built)
             return built
         return None
     return shared(c, CONFIGS, lambda: MappingProxyType({row["bot"]: row["config"] for row in rows(c, BS.ROW_SQL)}))
