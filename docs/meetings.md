@@ -651,7 +651,7 @@ stays is everything that was ever imported or recorded. An upgrading install kee
 - Routes moved from `/api/recordings/...` to `/api/meetings/...` and the page from `#/recordings`
   to `#/meetings` (old links redirect). `hub recordings ...` became `tico meeting ...` and the
   recordings tools the meeting tools; the recording submit tool and `POST /api/v2/recordings`
-  are replaced by the import API. `/api/v2/recordings/search` and `/transcript` still answer.
+  are replaced by the import API.
 - `recording.ready` is still emitted beside `meeting.ready`.
 - A Mac set up earlier has a processing job (`team.tico.tico-processing`); `scripts/tico-computer install`,
   `restart` and `uninstall` remove it.
