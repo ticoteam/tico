@@ -1726,4 +1726,4 @@ def mark_narrower(c: Any, history: Any):
 
 
 def private_task_thread(c: Any, conv: Any):
-    return bool(conv and conv.get("task_id") and H.task_private(c, H.task(c, conv["task_id"]) or {}))
+    return bool(conv and conv.get("task_id") and H.task_private(c, H.task_untagged(c, conv["task_id"]) or {}))

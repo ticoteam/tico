@@ -40,24 +40,10 @@ def home_for_chat(c, person, bot_ref, *, create=True):
     registry) gets the Home, as the move took their chat there."""
     from . import threads
 
-    bot = _covered_bot(c, str(bot_ref or "").strip().removeprefix("bot:"))
-    if bot is None or {bot["id"], bot["slug"]} & _excluded_bots() or _synced(c, bot):
-        return None
-    owner = "bot:" + bot["id"]
-    from . import read_cache
-
-    found = read_cache.rows(
-        c,
-        "SELECT id FROM conversations WHERE audience='home' AND owner_id=? AND closed_at IS NULL "
-        "AND archived_at IS NULL LIMIT 1",
-        (owner,),
-    )
-    home_id = found[0][0] if found else None
+    owner = _home_owner(c, bot_ref)
+    home_id = _open_home(c, owner, create=create) if owner else None
     if home_id is None:
-        home = threads.home(c, owner, create=create)  # a bot's shared room, or a new Home when `create`
-        if home is None:
-            return None
-        home_id = home["id"]
+        return None
     # An owner with no viewer (a human with no record in the registry) gets the Home too: the move took their old chat there,
     # so a new chat goes there as well and is never split. Only a viewer that is refused the Home keeps the chat where it
     # was. Any other actor with no viewer keeps the old answer, None.
@@ -71,11 +57,35 @@ def home_for_chat(c, person, bot_ref, *, create=True):
 
 def chat_home_missing(c, person, bot_ref):
     """Whether a person's chat with this bot moved and has no Home to go into now: the bot's Home is archived, so the
-    next chat makes it again (`home_for_chat` with create). False for a bot the move never reached (one lookup)."""
-    return (
-        _covered_bot(c, str(bot_ref or "").strip().removeprefix("bot:")) is not None
-        and home_for_chat(c, person, bot_ref, create=False) is None
+    next chat makes it again (`home_for_chat` with create). False for a bot the move never reached (one lookup), one
+    whose chats stay where they are, and one whose open Home `person` may not read: create would make none of them a
+    Home, so nobody takes the write lock to ask."""
+    owner = _home_owner(c, bot_ref)
+    return owner is not None and _open_home(c, owner, create=False) is None
+
+
+def _home_owner(c, bot_ref):
+    """The actor whose Home a chat with this bot goes into, or None where the move leaves the chat as it is."""
+    bot = _covered_bot(c, str(bot_ref or "").strip().removeprefix("bot:"))
+    if bot is None or {bot["id"], bot["slug"]} & _excluded_bots() or _synced(c, bot):
+        return None
+    return "bot:" + bot["id"]
+
+
+def _open_home(c, owner, *, create):
+    """The id of this bot's open Home, else its shared room's, else a new Home's when `create`, else None."""
+    from . import read_cache, threads
+
+    found = read_cache.rows(
+        c,
+        "SELECT id FROM conversations WHERE audience='home' AND owner_id=? AND closed_at IS NULL "
+        "AND archived_at IS NULL LIMIT 1",
+        (owner,),
     )
+    if found:
+        return found[0][0]
+    home = threads.home(c, owner, create=create)
+    return home["id"] if home else None
 
 
 def named_home(store, conversation_id):
