@@ -376,7 +376,7 @@
  "fastapi==0.168.4": [
   "py3-none-any"
  ],
- "graphql-core==3.2.14": [
+ "graphql-core==3.3.2": [
   "py3-none-any"
  ],
  "h11==0.16.0": [
