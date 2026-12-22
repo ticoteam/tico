@@ -78,7 +78,7 @@ DEFAULT_BODY_LIMIT = 2_000_000
 # DEFAULT_BODY_LIMIT, as nearly all are, never counts and is never refused; nor does a caller hold room it has not sent.
 LARGE_OPEN_BODY_BUDGET = 100 * 1024 * 1024
 LARGE_OPEN_RETRY_AFTER = 30
-LARGE_OPEN_READ_SECONDS = 20  # the most one may take to arrive (GitHub gives up on a delivery after 10)
+OPEN_READ_SECONDS = 20  # the most any open write may take to arrive (GitHub gives up on a delivery after 10)
 _large_open_held = 0  # bytes counted against the budget now (one event loop, so a plain count)
 # The relay's authorization (backend/screen_relay.py), read here whole.
 RELAY_AUTHORIZE_PATH = "/_tico/screen/v1/authorize"
@@ -378,12 +378,9 @@ async def _read_public_body(request, settings, route):
     limit, _ = body_limit(request, settings, route)
     if int(size) > limit:
         raise Problem("too_large", "Request exceeds the upload limit", 413)
-    if limit <= DEFAULT_BODY_LIMIT:
-        await _read_bounded(request, limit, "Request exceeds the upload limit")
-        return
-    # One sent slowly would hold its share of the budget for as long as it liked, shutting out other large ones.
+    # One sent slowly would hold its memory, and its share of the budget, for as long as it liked.
     try:
-        async with asyncio.timeout(LARGE_OPEN_READ_SECONDS):
+        async with asyncio.timeout(OPEN_READ_SECONDS):
             await _read_bounded(request, limit, "Request exceeds the upload limit", _hold_large_open_body)
     except TimeoutError:
         raise Problem("timeout", "The request body arrived too slowly", 408) from None

@@ -518,8 +518,8 @@ WEBHOOK = "/api/v2/github/webhook"
 MB = 1024 * 1024
 
 
-async def _send_chunked(api, *pieces, between=None):
-    """A chunked webhook delivery of `pieces` straight to the app, `between()` awaited before its last: its answer."""
+async def _send_chunked(api, *pieces, between=None, path=WEBHOOK):
+    """A chunked write (a webhook delivery) of `pieces` straight to the app, `between()` awaited before its last: its answer."""
     answer, sent = {}, 0
 
     async def receive():
@@ -535,17 +535,18 @@ async def _send_chunked(api, *pieces, between=None):
         elif message["type"] == "http.response.body":
             answer["body"] = answer.get("body", b"") + message.get("body", b"")
 
-    await api.app(_chunked_scope(WEBHOOK), receive, send)
+    await api.app(_chunked_scope(path), receive, send)
     return answer
 
 
 def test_large_open_bodies_share_one_budget_and_a_small_one_never_waits_for_it(api, monkeypatch):
-    monkeypatch.setattr(request_guard, "LARGE_OPEN_BODY_BUDGET", 5 * MB)
+    monkeypatch.setattr(request_guard, "LARGE_OPEN_BODY_BUDGET", 7 * MB)
     during = {}
 
     async def others():  # they arrive while the first is still being read
         assert request_guard._large_open_held == 4 * MB  # what it has sent, not the 25 MB it may
-        during["large"] = await _send_chunked(api, b"x" * 3 * MB)
+        during["large"] = await _send_chunked(api, b"x" * 3 * MB, b"x" * MB)  # the first piece fits, both do not
+        assert request_guard._large_open_held == 4 * MB  # refused, it gave its first piece's room back
         during["small"] = await _send_chunked(api, b"{}")
 
     first = api.portal.call(lambda: _send_chunked(api, b"x" * 4 * MB, b"x", between=others))
@@ -559,14 +560,14 @@ def test_large_open_bodies_share_one_budget_and_a_small_one_never_waits_for_it(a
 
 
 def test_stalled_open_writes_hold_only_what_they_sent_and_are_dropped(api, monkeypatch):
-    monkeypatch.setattr(request_guard, "LARGE_OPEN_READ_SECONDS", 0.05)
+    monkeypatch.setattr(request_guard, "OPEN_READ_SECONDS", 0.05)
     held = []
 
     async def stall():
         held.append(request_guard._large_open_held)
         await asyncio.Event().wait()  # the rest never comes
 
-    for sent, counted in ((b"x", 0), (b"x" * 3 * MB, 3 * MB)):
-        answer = api.portal.call(lambda sent=sent: _send_chunked(api, sent, b"x", between=stall))
+    for path, sent, counted in ((WEBHOOK, b"x", 0), (WEBHOOK, b"x" * 3 * MB, 3 * MB), ("/auth/token", b"x", 0)):
+        answer = api.portal.call(lambda path=path, sent=sent: _send_chunked(api, sent, b"x", between=stall, path=path))
         assert answer["status"] == 408 and held.pop() == counted
         assert request_guard._large_open_held == 0
