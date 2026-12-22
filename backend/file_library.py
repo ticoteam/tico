@@ -267,6 +267,16 @@ def unindex(c, fid):
         c.execute("DELETE FROM file_text_state WHERE file_id=?", (fid,))
 
 
+def _unadopted(c, limit, task_id=None):
+    """The attachments adopt_attachments takes: no file and no file's version is made of them."""
+    return c.execute(
+        "SELECT a.task_id,b.* FROM task_assets a JOIN blobs b ON b.id=a.blob_id "
+        "WHERE NOT EXISTS (SELECT 1 FROM bot_file_versions v WHERE v.blob_id=b.id) "
+        "AND NOT EXISTS (SELECT 1 FROM bot_files f WHERE f.id=b.id) AND (? IS NULL OR a.task_id=?) LIMIT ?",
+        (task_id, task_id, limit),
+    ).fetchall()
+
+
 def adopt_attachments(c, settings, limit=BACKFILL_BATCH, task_id=None):
     """Task attachments people added when they made a task (`task_assets`) become files of the task, as a later
     attachment with the same name makes them (files.attach_task), so the Library lists them and search finds them by
@@ -276,12 +286,7 @@ def adopt_attachments(c, settings, limit=BACKFILL_BATCH, task_id=None):
     from .views import default_bot
     from clients import bot_files as BF
 
-    rows = c.execute(
-        "SELECT a.task_id,b.* FROM task_assets a JOIN blobs b ON b.id=a.blob_id "
-        "WHERE NOT EXISTS (SELECT 1 FROM bot_file_versions v WHERE v.blob_id=b.id) "
-        "AND NOT EXISTS (SELECT 1 FROM bot_files f WHERE f.id=b.id) AND (? IS NULL OR a.task_id=?) LIMIT ?",
-        (task_id, task_id, limit),
-    ).fetchall()
+    rows = _unadopted(c, limit, task_id)
     for b in rows:
         task = H.task(c, b["task_id"])
         if not task:
@@ -329,12 +334,16 @@ def adopt_attachments(c, settings, limit=BACKFILL_BATCH, task_id=None):
     return len(rows)
 
 
+def _swept_to(c):
+    row = c.execute("SELECT value FROM registry_metadata WHERE key=?", (SWEEP_KEY,)).fetchone()
+    return row[0] if row else "0"
+
+
 def sweep_office(c, limit=SWEEP_BATCH):
     """Once per database, in resumable steps: PDF and Word files indexed before their words were read (with no text)
     go back in line for the background pass. registry_metadata keeps the last index row looked at, then "done". How
     many it put back in line."""
-    row = c.execute("SELECT value FROM registry_metadata WHERE key=?", (SWEEP_KEY,)).fetchone()
-    after = row[0] if row else "0"
+    after = _swept_to(c)
     if after == "done":
         return 0
     if not has_fts(c):
@@ -394,9 +403,13 @@ def backfill(store, blobs, limit=BACKFILL_BATCH, deadline=None, waiting=None):
     if deadline is None:
         deadline = clock() + PASS_SECONDS
 
-    with store.transaction() as c:
-        adopt_attachments(c, store.settings, limit)
-        sweep_office(c)
+    # Looked for with no write open: finding that no attachment is waiting reads every one of them, on every pass.
+    with store.read() as c:
+        owed = bool(_unadopted(c, 1)) or _swept_to(c) != "done"
+    if owed:
+        with store.transaction() as c:
+            adopt_attachments(c, store.settings, limit)
+            sweep_office(c)
     with store.read() as c:
         todo = c.execute(
             "SELECT f.id,f.locator,f.url,f.current_version,v.mime,v.size,v.digest FROM bot_files f "
