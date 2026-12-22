@@ -127,6 +127,8 @@ def defang(text, c=None):
     text = PROTECTED.sub("\\1\u200b/", str(text or ""))
     if c is None:
         return text
+    if not BOT_REPO.search(text):
+        return text  # nothing to look the bots up for: a report holds the write lock, and calls this for every event
     known = H.known_repos(c)
     return BOT_REPO.sub(lambda m: m.group(1) + "\u200b/" if m.group(1).lower() in known else m.group(0), text)
 
