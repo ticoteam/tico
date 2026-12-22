@@ -54,7 +54,7 @@ PLAN_POOL = inbox_plans.PLAN_POOL
 COMPANY_POOL = "company"
 HAIKU_MODEL = "claude-haiku-5-5"
 PROMPT_VERSION = "v3"
-SUMMARY_PROMPT_VERSION = "s1"
+SUMMARY_PROMPT_VERSION = "s2"
 REWRITE_LABEL = "inbox-rewrite"
 REWRITE_LIMIT_ACTION = "inbox.rewrite"
 CLARITY_ELIGIBLE = frozenset({"buried", "needs context"})
@@ -130,8 +130,15 @@ SUMMARY_PROMPT = (
     "the reader. When a message has `focus: true`, it is the message that raised this Inbox item; read the full "
     "message—especially the end—and use surrounding messages to check whether a request was already answered or "
     "resolved. Summarize every kind of item, including one already clear, an FYI, or addressed to someone else. "
-    "When the reader has open decisions or questions, write `ask` as a direct question preserving ALL of them with the "
-    "options, amounts, and deadlines needed to answer (never collapse several decisions into one). "
+    "Messages run oldest to newest. The current request is everything the `focus: true` message asks the reader (when "
+    "no message is marked, the latest request to the reader), plus anything later messages ask the reader or change. "
+    "A question asked only in a message before the current request is not being asked now: never put it in `ask`. "
+    "Leave it out unless the reader needs it to understand or answer the current request; then put it in `context`, "
+    "worded as earlier (`Earlier, ...`), and never say or imply it is still open unless the current request or a later "
+    "message says so. "
+    "When the current request has open decisions or questions for the reader, write `ask` as a direct question "
+    "preserving ALL of them with the options, amounts, and deadlines needed to answer (never collapse several "
+    "decisions into one). "
     "Otherwise write `ask` as a short factual statement of the outcome or current status. Never turn an update into a "
     "question, and never invent, imply, or suggest an action. If a request is addressed to someone else or already "
     "resolved, state that plainly and, when the source establishes it, that no action is requested of the reader. "
@@ -141,9 +148,10 @@ SUMMARY_PROMPT = (
     "needed and not already in `ask`. "
     "When text is missing (`truncated: true`, `omitted: true`, or `…`), never guess the missing details or claim "
     "that nothing is requested or that a matter is resolved unless the visible text says so. "
-    'Respond with strict JSON: {"ask": "<concise question covering all open decisions for the reader, or concise '
-    'factual statement>", "context": "<optional single short factual sentence from the source (<=200 characters), or '
-    'empty string>"} or, only when the visible text cannot support an accurate summary, {"abstain": true}.'
+    'Respond with strict JSON: {"ask": "<concise question covering all open decisions in the current request, or '
+    'concise factual statement>", "context": "<optional single short factual sentence from the source (<=200 '
+    'characters), or empty string>"} or, only when the visible text cannot support an accurate summary, '
+    '{"abstain": true}.'
 )
 
 RewriteKey = tuple[str, str, str, str, str, str, str, str]
