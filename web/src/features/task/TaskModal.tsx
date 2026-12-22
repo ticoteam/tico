@@ -89,7 +89,8 @@ export function TaskModal() {
     if (visit && title && canonical) nameOpenTask(visit, title, canonical);
   }, [visit, title, canonical]);
   const goneErr = (e: unknown) => e instanceof ApiError && (e.status === 403 || e.status === 404);
-  const missing = !!visit && (goneErr(ref.error) || goneErr(read.error));
+  const refused = goneErr(ref.error) || goneErr(read.error);
+  const missing = !!visit && refused;
   const number = t?.number;
   useEffect(() => {
     if (missing) forgetTask(visit, id, number);
@@ -210,7 +211,8 @@ export function TaskModal() {
               <TaskList list={shown.list} open={shown.task} current={t} end={fold} />
             </nav>
             <aside className="pane side chat chat-2 tmd-chat" aria-label="Comments" inert={covered}>
-              <TaskChat task={shown.task} />
+              {/* no task, no comments: its page beside them says it is gone, or not yours to see */}
+              {t || !refused ? <TaskChat task={shown.task} /> : null}
             </aside>
             {/* the task's page is the column itself (its own region), filling it */}
             <div className="tmd-task" inert={under} data-testid={`task-page:${shown.task}`}>

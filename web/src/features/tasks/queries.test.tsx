@@ -1,4 +1,5 @@
 import { QueryClientProvider } from '@tanstack/react-query';
+import { isNotFound } from '@tanstack/react-router';
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -11,6 +12,7 @@ import { FakeEventSource, opening, task, taskFrame } from '@/live/fake-stream';
 // eslint-disable-next-line no-restricted-imports -- the test plays the server's stream, as the shell's startLive opens it
 import { flushFrame } from '@/live/frame';
 import { resetFollows } from '@/live/follow';
+import { Route } from '@/routes/tasks.$pipeline.index';
 import { createTask, flowCountQuery, listParams, moveTask, movesThread, pipelinesQuery, pipelineTasksQuery, shelfParams, shelfQuery, useContactNames, useFlowCountRefresh, useThreadTasks, type TaskItem, type TaskPage } from './queries';
 
 beforeAll(() => {
@@ -54,6 +56,21 @@ describe('useFlowCountRefresh', () => {
     // Cleanup timer before test exits
     cleanup();
     queryClient.removeQueries({ queryKey: flowCountQuery.queryKey });
+  });
+});
+
+describe('a board’s address', () => {
+  const load = (pipeline: string) =>
+    (Route.options.loader as (o: object) => Promise<unknown>)({ context: { queryClient }, params: { pipeline }, deps: { archived: false } });
+
+  it('is not found when no pipeline has it, and a fault when its own read is refused', async () => {
+    vi.stubGlobal('fetch', async (input: Request | string) =>
+      String(input instanceof Request ? input.url : input).includes('/pipelines')
+        ? Response.json({ pipelines: [{ id: 'general', name: 'General', stages: [] }] })
+        : Response.json({ error: { code: 'invalid', message: 'Refused' } }, { status: 422 }),
+    );
+    await expect(load('nosuch')).rejects.toSatisfy(isNotFound);
+    await expect(load('general')).rejects.toMatchObject({ status: 422 });
   });
 });
 

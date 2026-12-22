@@ -1,5 +1,5 @@
 import { QueryClientProvider } from '@tanstack/react-query';
-import { createBrowserHistory, createMemoryHistory, createRootRoute, createRoute, createRouter, Link, Outlet, redirect, RouterProvider } from '@tanstack/react-router';
+import { createBrowserHistory, createMemoryHistory, createRootRoute, createRoute, createRouter, Link, notFound, Outlet, redirect, RouterProvider } from '@tanstack/react-router';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi, type MockInstance } from 'vitest';
@@ -285,6 +285,9 @@ function show(at: string, browser = false, opened?: (p: { pipeline: string; task
   const board = createRoute({
     getParentRoute: () => root,
     path: '/tasks/$pipeline',
+    loader: ({ params }) => {
+      if (params.pipeline === 'gone') throw notFound();
+    },
     component: () => (
       <main className="pane page">
         <h1>Board</h1>
@@ -555,6 +558,17 @@ describe('the root', () => {
     } finally {
       delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
       localStorage.clear();
+    }
+  });
+
+  it('an address that names nothing says so in the page’s place, the menu still there: a page, and a board', async () => {
+    for (const at of ['/nosuch', '/tasks/gone']) {
+      show(at);
+      const page = await screen.findByRole('main', { name: 'Not found' });
+      expect(within(page).getByRole('heading', { name: "There's nothing at this address" })).toBeTruthy();
+      expect(within(page).queryByRole('button', { name: 'Try again' })).toBeNull();
+      expect(screen.getByRole('navigation', { name: 'Main' })).toBeTruthy();
+      cleanup();
     }
   });
 

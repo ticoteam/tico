@@ -46,12 +46,11 @@ import { Icon } from '@/kit/Icon';
 import { Dialog } from '@/kit/Dialog';
 import { MenuItem } from '@/kit/Menu';
 import { OfflineBar, useOfflineSlot } from '@/kit/OfflineBar';
-import { Placeholder } from '@/kit/placeholder/Placeholder';
 import { Toasts, toast } from '@/kit/Toast';
 import { lazyRetry } from '@/kit/lazyRetry';
 import { readAgainFailed, startLive, useLiveStatus } from '@/live';
 import { useMotionRoot } from '@/motion';
-import { PanelHost, usePagePanelOpen } from '@/pagekinds';
+import { List, PanelHost, usePagePanelOpen } from '@/pagekinds';
 import { useShownThread, useTheme } from '@/prefs';
 import { openSearch } from '@/search';
 import {
@@ -141,7 +140,7 @@ export const Route = createRootRouteWithContext<RouterContext>()({
 function NotFound() {
   const path = useLocation({ select: (l) => l.pathname });
   useEffect(() => forgetView(pageKey(path)), [path]);
-  return <Placeholder title="Not found" />;
+  return <List title="Not found" path={path} state="empty" empty={{ title: "There's nothing at this address" }} sections={null} />;
 }
 
 /* An open task's chat comes with the task's own code: the first load carries the shell only. So does every part the
