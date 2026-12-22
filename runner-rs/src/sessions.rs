@@ -40,6 +40,9 @@ pub const UPSTREAM_LOOKUP_FAILED: &str = "the bot's checkout's upstream could no
 /// How long a task turn that is not a person's waits for its worktree, retrying, before it runs in the bot's
 /// checkout: in the checkout it would hold every chat with the bot behind it for its whole turn.
 const WORKTREE_WAIT_S: u64 = 120;
+/// Why a wait for a lane, a checkout or a worktree gave up: the lease was lost, or a Stop came (which
+/// `pre_start_lock` then says instead).
+pub(crate) const WAIT_ENDED: &str = "Attempt lease lost while waiting for worktree maintenance";
 const WORKTREE_RETRY_S: u64 = 10;
 
 /// Session worktrees a bot may hold on one computer. Each is a full checkout of the bot's repository, and a bot that
@@ -2179,7 +2182,7 @@ impl Lanes {
         &self,
         bot: &str,
         person: bool,
-        lost: &AtomicBool,
+        ended: &AtomicBool,
     ) -> Result<OwnedMutexGuard<()>, String> {
         let lock = self.checkout(bot);
         if person {
@@ -2191,11 +2194,11 @@ impl Lanes {
                 .entry(key.clone())
                 .or_default() += 1;
             let _waiting = PersonWait(self.person_waits.clone(), key);
-            return hold(lock, lost).await;
+            return hold(lock, ended).await;
         }
         loop {
-            if lost.load(Ordering::SeqCst) {
-                return Err("Attempt lease lost while waiting for worktree maintenance".into());
+            if ended.load(Ordering::SeqCst) {
+                return Err(WAIT_ENDED.into());
             }
             if self.person_waiting(bot) {
                 tokio::time::sleep(Duration::from_millis(200)).await;
@@ -2319,23 +2322,24 @@ impl crate::worktrees::Host for Lanes {
     }
 }
 
-async fn hold(lock: Lock, lost: &AtomicBool) -> Result<OwnedMutexGuard<()>, String> {
+async fn hold(lock: Lock, ended: &AtomicBool) -> Result<OwnedMutexGuard<()>, String> {
+    // One wait, looked in on each second: asking again each time would lose its turn to whoever asked later.
+    let mut taken = std::pin::pin!(lock.lock_owned());
     loop {
-        if lost.load(Ordering::SeqCst) {
-            return Err("Attempt lease lost while waiting for worktree maintenance".into());
+        if ended.load(Ordering::SeqCst) {
+            return Err(WAIT_ENDED.into());
         }
-        if let Ok(g) = tokio::time::timeout(Duration::from_secs(1), lock.clone().lock_owned()).await
-        {
+        if let Ok(g) = tokio::time::timeout(Duration::from_secs(1), taken.as_mut()).await {
             return Ok(g);
         }
     }
 }
 
-/// Wait `span` unless the turn's lease is lost first; false when it was.
-async fn pause(span: Duration, lost: &AtomicBool) -> bool {
+/// Wait `span` unless the turn ends first; false when it did.
+async fn pause(span: Duration, ended: &AtomicBool) -> bool {
     let until = Instant::now() + span;
     while Instant::now() < until {
-        if lost.load(Ordering::SeqCst) {
+        if ended.load(Ordering::SeqCst) {
             return false;
         }
         tokio::time::sleep(
@@ -2343,7 +2347,7 @@ async fn pause(span: Duration, lost: &AtomicBool) -> bool {
         )
         .await;
     }
-    !lost.load(Ordering::SeqCst)
+    !ended.load(Ordering::SeqCst)
 }
 
 /// Where a turn runs and the locks it holds while it does.
@@ -2927,7 +2931,8 @@ fn chat_turn(task: &str, person: bool, disposable: bool, config: &Value) -> bool
 
 impl Runner {
     /// Take the turn's lane, and the bot's checkout: waited for on the main lane, taken only if free on a task lane.
-    pub async fn enter_lanes(&self, attempt: &Value, lost: &AtomicBool) -> Result<Place, String> {
+    /// `ended` (Flags::ended) ends a wait.
+    pub async fn enter_lanes(&self, attempt: &Value, ended: &AtomicBool) -> Result<Place, String> {
         let bot = text_of(&attempt["bot"]);
         let lane = turn_lane(attempt);
         let make_page = attempt["make_page"]["task"].is_object();
@@ -2940,12 +2945,12 @@ impl Runner {
             task_of(&lane)
         };
         let person = crate::drive::from_person(&attempt["message"]);
-        let lane_guard = hold(self.lanes.lane(&bot, &lane), lost).await?;
+        let lane_guard = hold(self.lanes.lane(&bot, &lane), ended).await?;
         // A task turn skips its refresh of the checkout while a person waits for it.
         let checkout = if make_page || relationship {
             None
         } else if task.is_empty() {
-            Some(self.lanes.hold_checkout(&bot, person, lost).await?)
+            Some(self.lanes.hold_checkout(&bot, person, ended).await?)
         } else {
             self.lanes.try_checkout(&bot)
         };
@@ -3050,7 +3055,7 @@ impl Runner {
         place: &mut Place,
         attempt: &mut Value,
         env: &Env,
-        lost: &AtomicBool,
+        ended: &AtomicBool,
     ) -> Result<&'static str, String> {
         if place._scratch.is_some() {
             return Ok("");
@@ -3073,8 +3078,9 @@ impl Runner {
         let mut suffix = "";
         if !place.task.is_empty() {
             let session = path_for(&self.config.projects_dir(), &place.bot, &place.task);
-            let (mut tracked, mut problem) =
-                self.task_worktree(place, &session, attempt, env).await?;
+            let (mut tracked, mut problem) = self
+                .task_worktree(place, &session, attempt, env, ended)
+                .await?;
             if !problem.is_empty() && !place.person && problem != MISSING && problem != NO_UPSTREAM
             {
                 // In the checkout this turn would hold the bot's chats behind it for the whole turn, so it waits for
@@ -3094,10 +3100,10 @@ impl Runner {
                 while !problem.is_empty() && Instant::now() < until {
                     let aid = text_of(&attempt["id"]);
                     let waited = self
-                        .during_drain(&aid, async { Ok(pause(retry, lost).await) })
+                        .during_drain(&aid, async { Ok(pause(retry, ended).await) })
                         .await;
                     if !waited.map_err(|e| e.text)? {
-                        break;
+                        return Err(WAIT_ENDED.into());
                     }
                     if crate::product_files::unpushed(&place.bot) {
                         // The product files it waits on: pushed when the checkout is free.
@@ -3108,7 +3114,9 @@ impl Runner {
                             }
                         }
                     }
-                    (tracked, problem) = self.task_worktree(place, &session, attempt, env).await?;
+                    (tracked, problem) = self
+                        .task_worktree(place, &session, attempt, env, ended)
+                        .await?;
                 }
             }
             if problem.starts_with(UPSTREAM_LOOKUP_FAILED) {
@@ -3133,7 +3141,7 @@ impl Runner {
                     place.checkout = Some(
                         self.during_drain(&text_of(&attempt["id"]), async {
                             self.lanes
-                                .hold_checkout(&place.bot, place.person, lost)
+                                .hold_checkout(&place.bot, place.person, ended)
                                 .await
                                 .map_err(crate::execute::Fail::runtime)
                         })
@@ -3219,13 +3227,15 @@ impl Runner {
     }
 
     /// Add or reuse the task's worktree under the checkout's git lock and rebase it onto its upstream. Err only when
-    /// a path is unsafe or a drain hands the claim back while it waits for the lock; neither can be waited out.
+    /// a path is unsafe, or the turn ends or a drain hands the claim back while it waits for the lock; none can be
+    /// waited out.
     pub(crate) async fn task_worktree(
         &self,
         place: &Place,
         session: &Path,
         attempt: &mut Value,
         env: &Env,
+        ended: &AtomicBool,
     ) -> Result<(String, String), String> {
         crate::repo_safety::outside_installation(session)?;
         if crate::product_files::unpushed(&place.bot) {
@@ -3237,7 +3247,9 @@ impl Runner {
         }
         let _git = self
             .during_drain(&text_of(&attempt["id"]), async {
-                Ok(self.lanes.git_lock(&place.main_path).lock_owned().await)
+                hold(self.lanes.git_lock(&place.main_path), ended)
+                    .await
+                    .map_err(crate::execute::Fail::runtime)
             })
             .await
             .map_err(|e| e.text)?;

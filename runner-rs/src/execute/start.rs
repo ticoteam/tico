@@ -85,6 +85,14 @@ fn pre_start_grace() -> Duration {
     grace
 }
 
+/// What preparation came to. Work or a wait that a Stop came during ends as the Stop; any other failure keeps its words.
+fn prepared<T>(result: Result<T, Fail>, flags: &Flags) -> Result<T, Fail> {
+    match result {
+        Err(e) if e.text != crate::sessions::WAIT_ENDED => Err(e),
+        result => unstopped(flags).and(result),
+    }
+}
+
 impl Runner {
     /// A delivery lease keeps waiting work alive; only a short server reservation permits a new start.
     pub(super) async fn wait_start_place(
@@ -500,12 +508,14 @@ impl Runner {
     /// Release capacity only if preparation really blocks: work still running after PRE_START_GRACE gives the place
     /// back and needs a fresh grant once it is done. Ordinary git (a fetch, a push) finishes inside the grace and
     /// keeps the place, with no `waiting` post and no second ask; the server holds a place for start_reservation_seconds.
+    /// A Stop ends it: nothing begins after one, a wait for a lock ends at once, and git under way finishes first.
     pub(super) async fn pre_start_lock<T>(
         &self,
         attempt: &Value,
         flags: &Flags,
         waiting: impl Future<Output = Result<T, Fail>>,
     ) -> Result<T, Fail> {
+        unstopped(flags)?;
         let mut waiting = std::pin::pin!(waiting);
         let first =
             std::future::poll_fn(|cx| std::task::Poll::Ready(waiting.as_mut().poll(cx))).await;
@@ -520,7 +530,7 @@ impl Runner {
             other => other,
         };
         match first {
-            std::task::Poll::Ready(result) => result,
+            std::task::Poll::Ready(result) => prepared(result, flags),
             std::task::Poll::Pending => {
                 if let Err(error) = self
                     .wait_before_start(attempt, flags, "pre-start requirements")
@@ -530,7 +540,7 @@ impl Runner {
                     let _ = waiting.await;
                     return Err(error);
                 }
-                let result = waiting.await?;
+                let result = prepared(waiting.await, flags)?;
                 self.during_drain(
                     &text_of(&attempt["id"]),
                     self.wait_start_place(attempt, flags),

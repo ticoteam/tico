@@ -250,6 +250,7 @@ fn flags() -> Arc<Flags> {
     Arc::new(Flags {
         lost: AtomicBool::new(false),
         stopped: AtomicBool::new(false),
+        ended: AtomicBool::new(false),
         stop_reason: Mutex::new(None),
         done: AtomicBool::new(false),
         harness_allocated: Arc::new(AtomicBool::new(false)),

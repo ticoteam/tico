@@ -997,7 +997,7 @@ async fn the_session_worktree_cap_evicts_the_oldest_idle_checkout_and_restores_i
     let mut place = runner.enter_lanes(&attempt, &lost).await.unwrap();
     let extra = path("extra");
     let (_, problem) = runner
-        .task_worktree(&place, &extra, &mut attempt, &env)
+        .task_worktree(&place, &extra, &mut attempt, &env, &lost)
         .await
         .unwrap();
     assert!(problem.contains("no idle session worktree"), "{problem}");
