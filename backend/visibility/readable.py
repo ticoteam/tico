@@ -416,8 +416,11 @@ def commit_chain_reads(store: Any, batches: Iterable[tuple[Viewer, list[tuple[st
     if not by_actor:
         return 0
     with store.transaction() as wc:
-        for v, pending in by_actor.values():
-            _write_chain_entries(wc, v, pending)
+        for v, pending in by_actor.values():  # checked again: another reader may have audited one while this one waited
+            marks = _chain_marks_for(v, pending)
+            _write_chain_entries(
+                wc, v, [e for e, mark in zip(pending, marks, strict=True) if not _audited_lately(store, mark)]
+            )
     for v, pending in by_actor.values():
         _mark_audited(store, _chain_marks_for(v, pending))
     return len(seen)

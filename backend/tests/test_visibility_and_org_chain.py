@@ -2681,6 +2681,64 @@ def test_a_snapshot_whose_audit_fails_gives_no_answer(api, monkeypatch):
     assert _chain_audits(store, ids) == ["task:" + ids[0]]
 
 
+def test_a_snapshot_that_never_began_leaves_nothing_on_its_connection(api, monkeypatch):
+    """The connection goes back to the pool: a list left on it would swallow the audits of whoever reads on it next."""
+    store, mgr, ids = _private_tasks(api, 1)
+    store.retire_pool()  # one connection from here on: the one that fails is the one read again
+    taken, take = [], store._take
+
+    class NoBegin:
+        def __init__(self, c):
+            object.__setattr__(self, "c", c)
+
+        def __getattr__(self, name):
+            return getattr(self.c, name)
+
+        def __setattr__(self, name, value):
+            setattr(self.c, name, value)
+
+        def execute(self, sql, *args):
+            if sql == "BEGIN":
+                raise sqlite3.OperationalError("disk I/O error")
+            return self.c.execute(sql, *args)
+
+    give = store._give
+    with monkeypatch.context() as m:
+        m.setattr(store, "_take", lambda: taken.append(take()) or NoBegin(taken[-1]))
+        m.setattr(store, "_give", lambda c: give(c.c))
+        with pytest.raises(sqlite3.OperationalError), store.read_transaction():
+            pass
+    assert getattr(taken[0], "_deferred_chain_audits", None) is None
+    with store.read() as c:
+        assert c is taken[0]
+        assert api.app.state.auth.task(c, mgr, ids[0])["id"] == ids[0]
+    assert _chain_audits(store, ids) == ["task:" + ids[0]]
+
+
+def test_two_snapshots_that_read_the_same_item_at_once_audit_it_once(api, monkeypatch):
+    """The second waits for the write lock while the first writes the row: the hour's mark is checked again in it."""
+    from contextlib import contextmanager
+
+    store, mgr, ids = _private_tasks(api, 1)
+    transaction, other = store.transaction, [True]
+
+    def read():
+        with store.read_transaction() as c:
+            api.app.state.auth.task(c, mgr, ids[0])
+
+    @contextmanager
+    def after_another_reader(*args, **kwargs):
+        if other:
+            other.clear()
+            read()
+        with transaction(*args, **kwargs) as c:
+            yield c
+
+    monkeypatch.setattr(store, "transaction", after_another_reader)
+    read()
+    assert _chain_audits(store, ids) == ["task:" + ids[0]]
+
+
 def test_a_chain_read_for_a_new_reason_or_owner_is_audited_within_the_window():
     """The window's mark names the reason and target owner: a change in either is audited at once."""
     store = type("S", (), {})()

@@ -1305,9 +1305,9 @@ class Store:
         audits = []
         try:
             with self.read() as c:
-                c._deferred_chain_audits = audits  # pyright: ignore[reportAttributeAccessIssue]
                 c.execute("BEGIN")
                 try:
+                    c._deferred_chain_audits = audits  # pyright: ignore[reportAttributeAccessIssue]
                     yield c
                     c.commit()
                 except Exception:
