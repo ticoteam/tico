@@ -856,7 +856,7 @@ jobs:
             TICO_VERSION=dev
             TICO_COMMIT=${{ github.sha }}
             TICO_REPOSITORY=${{ github.repository }}
-          cache-from: type=gha,scope=tico-${{ matrix.arch }}
+          cache-from: type=registry,ref=ghcr.io/ticoteam/tico-build-cache:tico-${{ matrix.arch }}
       - name: Install (five minutes per attempt, one retry)
         timeout-minutes: 11
         run: bash scripts/ci_install.sh python

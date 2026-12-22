@@ -276,6 +276,8 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      # Finished layers are kept in the registry. The repository's Actions cache holds 10 GB and is always full, and a
+      # server image whose Python has to be compiled again takes more than 12 minutes.
       # The image's stage without the binary (Dockerfile server-without-binary, runner-without-binary), built into this
       # builder's cache with the build arguments below, so the build after the binaries arrive only adds the binary and
       # the image's settings (the tico-runner build took 107 s after the binaries on v0.6.457). A candidate frozen before
@@ -316,7 +318,7 @@ jobs:
             TICO_REPOSITORY=${{ github.repository }}
             ${{ steps.page-assets-base.outputs.arg }}
           push: false
-          cache-from: type=gha,scope=${{ matrix.image }}-${{ matrix.platform }}
+          cache-from: type=registry,ref=ghcr.io/ticoteam/tico-build-cache:${{ matrix.image }}-${{ matrix.platform }}
       # The wait reads this run's jobs in 30-job pages within an elapsed-time bound (scripts/ci/wait_for_jobs.py): a
       # 100-job page answered HTTP 502 for a whole retry while 30-job pages answered (run 48444715106, attempt 2).
       - if: matrix.image != 'tico-updater'
@@ -365,8 +367,8 @@ jobs:
             TICO_REPOSITORY=${{ github.repository }}
             ${{ steps.page-assets-base.outputs.arg }}
           outputs: type=image,name=ghcr.io/ticoteam/${{ matrix.image }},push-by-digest=true,name-canonical=true,push=true
-          cache-from: type=gha,scope=${{ matrix.image }}-${{ matrix.platform }}
-          cache-to: type=gha,scope=${{ matrix.image }}-${{ matrix.platform }},mode=max
+          cache-from: type=registry,ref=ghcr.io/ticoteam/tico-build-cache:${{ matrix.image }}-${{ matrix.platform }}
+          cache-to: type=registry,ref=ghcr.io/ticoteam/tico-build-cache:${{ matrix.image }}-${{ matrix.platform }},mode=max,ignore-error=true
       - if: matrix.image == 'tico'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
