@@ -476,10 +476,16 @@ def tasks_lane(
     resolved_names: dict[str, str] = {}
     stage_names: dict[str, str] = {}
     pipeline_names: dict[str, str] = {}
+    bound_ask_rids: set[str] = set()
+    private_ask_line = ""
     if not count_only:
+        from . import task_asks
+
+        private_ask_line = task_asks.PRIVATE_LINE
         actors_needed: set[str] = set()
         stage_ids: set[str] = set()
         pipeline_ids: set[str] = set()
+        ask_rids: set[str] = set()
         for it in waits:
             ask: dict[str, Any] = it.get("ask") or {}
             sender = (
@@ -495,6 +501,8 @@ def tasks_lane(
                 stage_ids.add(str(sid))
             if pid := task_brief.get("pipeline_id"):
                 pipeline_ids.add(str(pid))
+            if it.get("kind") == "ask" and it.get("requirement_id"):
+                ask_rids.add(str(it["requirement_id"]))
         for h in holds:
             if h.get("author"):
                 actors_needed.add(str(h["author"]))
@@ -511,6 +519,14 @@ def tasks_lane(
                 for row in c.execute(f"SELECT id, name FROM pipelines WHERE id IN ({marks})", part):
                     if row["name"]:
                         pipeline_names[str(row["id"])] = str(row["name"])
+        if ask_rids and H._has_table(c, "ok_grants"):
+            for part in H.chunks(sorted(ask_rids)):
+                for row in c.execute(
+                    "SELECT DISTINCT requirement_id FROM ok_grants "
+                    "WHERE requirement_id IN (SELECT value FROM json_each(?))",
+                    (json.dumps(part),),
+                ):
+                    bound_ask_rids.add(str(row[0]))
     out: list[dict[str, Any]] = []
     for it in waits:
         task: dict[str, Any] = it.get("task") or {}
@@ -520,6 +536,22 @@ def tasks_lane(
         from_name = resolved_names.get(str(sender), "") if (sender and not count_only) else ""
         stage_name = stage_names.get(str(task.get("stage_id") or "")) if not count_only else None
         pipeline_name = pipeline_names.get(str(task.get("pipeline_id") or "")) if not count_only else None
+        clarity_text = ""
+        if not count_only and it["kind"] == "ask":
+            rid = str(it.get("requirement_id") or "")
+            ask_info: dict[str, Any] = ask if isinstance(ask, dict) else {}
+            raw_line = ask_info.get("line") if ask_info.get("line") is not None else it.get("line")
+            if (
+                rid
+                and rid not in bound_ask_rids
+                and not ask_info.get("shows")
+                and ask_info.get("kind") != "page"
+                and not ask_info.get("for_action")
+                and ask_info.get("line") != private_ask_line
+                and it.get("line") != private_ask_line
+                and raw_line
+            ):
+                clarity_text = str(raw_line)
         out.append(
             {
                 "item_ref": _ref(it),
@@ -530,6 +562,7 @@ def tasks_lane(
                 "requirement_id": it.get("requirement_id"),
                 "title": ok["title"] if ok else _clip(task.get("title") or it.get("about") or it.get("line"), 200),
                 "line": ok["line"] if ok else _clip(it.get("line")),
+                **({"_clarity_text": clarity_text} if clarity_text.strip() else {}),
                 "sender": sender,
                 **({"_from": from_name} if from_name else {}),
                 "created_at": str(it.get("since") or ""),
@@ -882,6 +915,8 @@ def fold_check(store: Any, auth: Any, who: Any, person: str) -> inbox_folds.Chec
 
 TEXT_CHARS = inbox_cache.TEXT_CHARS
 ORDER_CHARS = 12
+CLARITY_ITEM_JSON_MAX = 10_000
+CLARITY_ENVELOPE_RESERVE = 28_000
 
 
 def _teammates(c: Any) -> set[str]:
@@ -890,9 +925,161 @@ def _teammates(c: Any) -> set[str]:
     }
 
 
-def score_input(cd: dict[str, Any], teammates: set[str]) -> dict[str, Any]:
-    """What Decide reads of one item (inbox_cache): only what does not change with the clock, never a body. Mail: its
-    stored metadata alone."""
+def _clarity_item_budget(rules_chars: int = 0) -> int:
+    """Per-item serialized JSON cap that guarantees a single item fits within `clients.judge`'s call limits while
+    leaving room for `decide_groups` batching on normal-sized items."""
+    from clients import judge as J
+
+    state_cap = int(J.MAX_STATE_CHARS)
+    call_cap = int(J.MAX_CALL_CHARS)
+    rules_room = (rules_chars + 256) if rules_chars > 0 else min(CLARITY_ENVELOPE_RESERVE, state_cap // 3)
+    q_room = 6_000 if call_cap >= 12_000 else max(512, call_cap // 2)
+    hard_cap = min(state_cap - rules_room, call_cap - rules_room - q_room)
+    return max(256, min(CLARITY_ITEM_JSON_MAX, hard_cap))
+
+
+def _clarity_eligible(cd: dict[str, Any]) -> bool:
+    """Fail-closed check for cards allowed to carry wider free-text clarity context into Decide."""
+    lane = cd.get("lane")
+    kind = cd.get("kind")
+    if lane == "threads" and kind == "thread":
+        return True
+    if lane == "tasks" and kind == "ask":
+        from . import task_asks
+
+        raw_wait = cd.get("_wait")
+        wait: dict[str, Any] = cast(dict[str, Any], raw_wait) if isinstance(raw_wait, dict) else {}
+        raw_ask = wait.get("ask")
+        ask: dict[str, Any] = cast(dict[str, Any], raw_ask) if isinstance(raw_ask, dict) else {}
+        if (
+            ask.get("shows")
+            or ask.get("kind") == "page"
+            or ask.get("for_action")
+            or ask.get("line") == task_asks.PRIVATE_LINE
+            or wait.get("line") == task_asks.PRIVATE_LINE
+        ):
+            return False
+        return bool(cd.get("_clarity_text"))
+    return False
+
+
+def _clarity_item(cd: dict[str, Any], base: dict[str, Any], *, rules_chars: int = 0) -> dict[str, Any]:
+    """Attach full viewer-readable focus text and visible later replies for opt-in clarity grading, strictly bounded
+    to `clients.judge` serialized limits and checked for secrets before widening."""
+    from clients import judge as J
+
+    if not _clarity_eligible(cd):
+        return base
+    raw_text = str(cd.get("_clarity_text") or "").strip()
+    clean_replies: list[tuple[str, str]] = []
+    for entry in cd.get("_clarity_replies") or ():
+        if isinstance(entry, (tuple, list)) and len(entry) == 2:
+            role = "reader" if str(entry[0]) == "reader" else "other"
+            body = str(entry[1] or "").strip()
+            if body:
+                clean_replies.append((role, body))
+
+    def safe_fallback() -> dict[str, Any]:
+        preview = str(base.get("text") or "")
+        margin = LINE_MAX + inbox_rewrite.SECRET_SCAN_MARGIN
+        if cd.get("lane") == "threads":
+            first = next((p.strip() for p in raw_text.splitlines() if p.strip()), "")
+            preview_window = first[:margin]
+        else:
+            preview_window = " ".join(raw_text[: margin * 2].split())[:margin]
+        if inbox_rewrite.contains_secret(preview) or inbox_rewrite.contains_secret(preview_window):
+            return {**base, "text": ""}
+        return base
+
+    if not raw_text and not clean_replies:
+        return safe_fallback()
+    if not raw_text:
+        raw_text = str(base.get("text") or "")
+
+    item_budget = _clarity_item_budget(rules_chars)
+    candidate: dict[str, Any] = {**base, "text": raw_text}
+    if clean_replies:
+        candidate["replies"] = [{"from": role, "text": body} for role, body in clean_replies]
+    if int(J.chars(candidate)) <= item_budget:
+        if inbox_rewrite.contains_secret(raw_text) or any(
+            inbox_rewrite.contains_secret(body) for _, body in clean_replies
+        ):
+            return safe_fallback()
+        return candidate
+
+    # Exceptional oversize fallback: reuse inbox_rewrite._excerpt (start ~30% + question tail ~70% + secret margins),
+    # preserving short visible replies intact while guaranteeing serialized fit within item_budget.
+    base_json = int(J.chars({**base, "text": ""}))
+    avail_json = max(128, item_budget - base_json)
+    reply_json_cap = max(128, avail_json - min(int(J.chars(raw_text)) + 32, (avail_json * 3) // 4))
+    built_replies: list[dict[str, str]] = []
+    reply_scans: list[str] = []
+    if clean_replies:
+        full_replies = [{"from": role, "text": body} for role, body in clean_replies]
+        if int(J.chars({"replies": full_replies})) <= reply_json_cap:
+            built_replies = full_replies
+            reply_scans = [body for _, body in clean_replies]
+        else:
+            rev_kept: list[dict[str, str]] = []
+            rev_scans: list[str] = []
+            used = len('{"replies":[]}')
+            for idx, (role, body) in enumerate(reversed(clean_replies)):
+                left_n = len(clean_replies) - idx
+                rem = reply_json_cap - used
+                overhead = len(f'{{"from":"{role}","text":""}},')
+                if rem <= overhead + 16:
+                    break
+                per_cap = max(32, (rem - overhead * left_n) // left_n)
+                target = min(len(body), max(32, min(rem - overhead, per_cap)))
+                ex_body, _, ex_scan = inbox_rewrite._excerpt(body, target)
+                entry = {"from": role, "text": ex_body}
+                entry_chars = int(J.chars(entry)) + 1
+                if used + entry_chars > reply_json_cap:
+                    shrink = max(
+                        16, int(min(len(ex_body), target) * ((rem - overhead) / max(1, entry_chars - overhead)) * 0.85)
+                    )
+                    ex_body, _, ex_scan = inbox_rewrite._excerpt(body, shrink)
+                    entry = {"from": role, "text": ex_body}
+                    entry_chars = int(J.chars(entry)) + 1
+                if ex_body and used + entry_chars <= reply_json_cap:
+                    rev_kept.append(entry)
+                    rev_scans.extend((ex_body, ex_scan))
+                    used += entry_chars
+            built_replies = list(reversed(rev_kept))
+            reply_scans = rev_scans
+
+    skeleton: dict[str, Any] = {**base, "text": ""}
+    if built_replies:
+        skeleton["replies"] = built_replies
+    skeleton_json = int(J.chars(skeleton))
+    focus_json_room = max(64, item_budget - skeleton_json)
+    focus_chars = min(len(raw_text), focus_json_room)
+    focus_text, focus_scan = "", ""
+    for _ in range(4):
+        focus_text, _, focus_scan = inbox_rewrite._excerpt(raw_text, focus_chars)
+        candidate = {**skeleton, "text": focus_text}
+        actual = int(J.chars(candidate))
+        if actual <= item_budget:
+            break
+        focus_chars = max(
+            32, int(min(len(focus_text), focus_chars) * (focus_json_room / max(1, actual - skeleton_json)) * 0.85)
+        )
+    if int(J.chars(candidate)) > item_budget:
+        focus_text, _, focus_scan = inbox_rewrite._excerpt(raw_text, max(16, avail_json // 12))
+        reply_scans = []
+        candidate = {**base, "text": focus_text}
+    if any(inbox_rewrite.contains_secret(s) for s in (focus_text, focus_scan, *reply_scans)):
+        return safe_fallback()
+    return candidate
+
+
+def score_input(
+    cd: dict[str, Any], teammates: set[str], *, include_clarity: bool = False, rules_chars: int = 0
+) -> dict[str, Any]:
+    """What Decide reads of one item (inbox_cache): only what does not change with the clock. Opted-out viewers, folds,
+    daily tidy, mail (stored metadata alone), and structured approvals never carry full bodies; opt-in clarity grading
+    (`include_clarity=True`) widens eligible free-text threads and unbound free-text task asks to the viewer-readable
+    focus message plus visible later replies, secret-checked and bounded to Decide's serialized limits."""
     lane = cd["lane"]
     if lane == "mail":
         name, address = parseaddr(str(cd.get("sender") or ""))
@@ -910,13 +1097,16 @@ def score_input(cd: dict[str, Any], teammates: set[str]) -> dict[str, Any]:
     labels = [str(cd.get("kind") or "")]
     if lane == "threads":
         labels += [str(cd.get("audience") or "")] + [k for k in ("mention", "direct") if cd.get(k)]
-    return {
+    base = {
         "lane": lane,
         "from": str(cd.get("_from") or cd.get("sender") or ""),
         "title": _clip(cd.get("title"), 200),
         "labels": [x for x in labels if x],
         "text": _clip(cd.get("line"), TEXT_CHARS),
     }
+    if not include_clarity:
+        return base
+    return _clarity_item(cd, base, rules_chars=rules_chars)
 
 
 def readable(c: Any, auth: Any, who: Any, refs: set[str]) -> set[str]:
@@ -1055,7 +1245,7 @@ def _visible(
     ]
 
 
-def wanted(c: Any, built: Built) -> list[inbox_cache.Wanted]:
+def wanted(c: Any, built: Built, *, include_clarity: bool = False, rules_chars: int = 0) -> list[inbox_cache.Wanted]:
     """Up to inbox_cache.TOP main-list visible items, round-robin interleaved across lanes in Stage-3 order (ordered by
     each lane's highest-ranked item) so the #1 overall item stays first and a large Threads backlog cannot starve Mail
     or Tasks from being ranked/hidden by Decide. The roots past the bot cap (inbox_threads.left_out) are asked too: once
@@ -1075,15 +1265,22 @@ def wanted(c: Any, built: Built) -> list[inbox_cache.Wanted]:
         if len(top) >= inbox_cache.TOP:
             break
     teammates = _teammates(c) if any(cd["lane"] == "mail" for cd in top) else set()
-    return [
-        inbox_cache.Wanted(
-            cd["item_ref"],
-            cd["lane"] == "mail",
-            score_input(cd, teammates),
-            item_version=str(cd.get("item_version") or ""),
+    out: list[inbox_cache.Wanted] = []
+    for cd in top:
+        base_state = score_input(cd, teammates)
+        state = (
+            score_input(cd, teammates, include_clarity=True, rules_chars=rules_chars) if include_clarity else base_state
         )
-        for cd in top
-    ]
+        out.append(
+            inbox_cache.Wanted(
+                cd["item_ref"],
+                cd["lane"] == "mail",
+                state,
+                item_version=str(cd.get("item_version") or ""),
+                fallback_state=base_state if include_clarity and state != base_state else None,
+            )
+        )
+    return out
 
 
 def counts(built: Built, lane: str = "all") -> dict[str, Any]:
@@ -1519,13 +1716,17 @@ def get_inbox(
             cand_by_ref = {cand.item_ref: cand for cand in pre_cands}
         else:
             pre_cards = []
-        asked = wanted(c, built) if (has_rules and engine is not None) else []
+        asked = (
+            wanted(c, built, include_clarity=rewrite_on, rules_chars=len(json.dumps(rules["rules"])))
+            if (has_rules and engine is not None)
+            else []
+        )
         if not has_rules and rewrite_page and engine is not None and pre_cards:
             asked_clarity = [
                 inbox_cache.Wanted(
                     cd["item_ref"],
                     False,
-                    score_input(cd, set()),
+                    score_input(cd, set(), include_clarity=True),
                     item_version=cand.item_version,
                 )
                 for cand, cd in zip(pre_cands, pre_cards, strict=True)
@@ -1665,7 +1866,11 @@ def _quick(
         mail = channel_hooks.mail().inbox_mail_finish(c, *prefetched) if prefetched is not None else None
         built = build(c, auth, who, store, lane=lane, prefetched_mail=mail, threads=False)
         if has_rules:
-            asked = wanted(c, built) if engine is not None else []
+            asked = (
+                wanted(c, built, include_clarity=rewrite_on, rules_chars=len(json.dumps(rules["rules"])))
+                if engine is not None
+                else []
+            )
             apply(
                 built,
                 inbox_cache.rank(store, me, rules["rules"], asked, engine, ask=False, c=c, include_clarity=rewrite_on),
@@ -1697,7 +1902,7 @@ def _quick(
                         inbox_cache.Wanted(
                             cd["item_ref"],
                             False,
-                            score_input(cd, set()),
+                            score_input(cd, set(), include_clarity=True),
                             item_version=cand.item_version,
                         )
                         for cand, cd in zip(page_cands, page_cards, strict=True)
@@ -1790,6 +1995,7 @@ def _count_cache_key(
     rules: str,
     has_engine: bool,
     *,
+    rewrite_on: bool = False,
     prefetched_mail: dict[str, Any] | None = None,
 ) -> tuple[Any, ...] | None:
     from . import channel_hooks, inbox_pass, needs_cache, needs_share, visibility
@@ -1840,6 +2046,7 @@ def _count_cache_key(
         holds_row[0] if holds_row else "",
         inbox_cache.digest(rules) if rules.strip() else "",
         has_engine,
+        rewrite_on if has_engine else False,
         inbox_cache.CACHE.version if has_engine else 0,
         inbox_folds.CACHE.version if has_engine else 0,
         tuple(sorted(modes.items())),
@@ -1875,7 +2082,9 @@ def get_inbox_count(request: Request, deps: Injected) -> dict[str, Any]:
             rewrite_on = bool(saved["rewrite"]["enabled"])
             engine = inbox_cache.engine_for(store, c, me) if rules.strip() else None
             mail = channel_hooks.mail().inbox_mail_finish(c, *prefetched) if prefetched is not None else None
-            key = _count_cache_key(c, who, store, me, rules, engine is not None, prefetched_mail=mail)
+            key = _count_cache_key(
+                c, who, store, me, rules, engine is not None, rewrite_on=rewrite_on, prefetched_mail=mail
+            )
             now = time.monotonic()
             if key is not None:
                 with _COUNT_LOCK:
@@ -1904,7 +2113,7 @@ def get_inbox_count(request: Request, deps: Injected) -> dict[str, Any]:
                             # its top, or now hidden as the person's own) is forgotten, as the list applies it no answer, so the next
                             # count does not build again.
                             built = build(c, auth, who, store, prefetched_mail=mail)
-                            asked = wanted(c, built)
+                            asked = wanted(c, built, include_clarity=rewrite_on, rules_chars=len(json.dumps(rules)))
                             inbox_cache.want(me, rules, asked, include_clarity=rewrite_on)
                             inbox_cache.CACHE.forget(me, moved - {w.item_ref for w in asked[: inbox_cache.TOP]})
                             versions = {ref: str(cd.get("item_version") or "") for ref, cd in built.by_ref.items()}
