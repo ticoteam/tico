@@ -193,7 +193,7 @@ export function TaskModal() {
   const under = listUp || undefined;
   const covered = listUp || full || undefined;
   return (
-    <Viewer open={!!open} onClose={close} onClosed={() => setLast(null)} title={title ?? 'Task'} look="sheet">
+    <Viewer inAddress open={!!open} onClose={close} onClosed={() => setLast(null)} title={title ?? 'Task'} look="sheet">
       {shown ? (
         <DockSlot value={cards ? dock : null}>
           <div ref={setBox} className={['tmd', listUp && 'is-list-up', cards && typing && 'is-typing'].filter(Boolean).join(' ')} data-pane={on}>

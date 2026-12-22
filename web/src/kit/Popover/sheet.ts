@@ -1,5 +1,6 @@
 import { createContext, type CSSProperties, use, useSyncExternalStore } from 'react';
 import { watchKeyboard } from '@/lib/keyboard';
+import { backCloses } from './back';
 import { popLayer, popMotion } from './Popover';
 
 const root = () => document.documentElement;
@@ -48,9 +49,14 @@ export function usePlacement(): Placement {
 /** The scrim behind a sheet; a tap on it is a tap outside, so it closes the sheet. */
 export const sheetScrim = 'scrim kit-dim';
 
-/** The ref of a sheet or a dialog with a field in it: a phone's keyboard covers the bottom of the screen without
+/** The ref of a sheet or a dialog. Back closes it on a phone (back.ts). For a field in it, a phone's keyboard covers the bottom of the screen without
     shrinking it, so the height it hides is the sheet's own `--kb`, which the cards' rules lift it by (parts.css). */
-export function rideKeys(el: HTMLElement | null) {
+export function sheetRef(el: HTMLElement | null) {
   if (!el) return;
-  return watchKeyboard((k) => el.style.setProperty('--kb', `${k.up ? Math.max(0, k.kb - k.top) : 0}px`));
+  const unhear = backCloses(el);
+  const unride = watchKeyboard((k) => el.style.setProperty('--kb', `${k.up ? Math.max(0, k.kb - k.top) : 0}px`));
+  return () => {
+    unhear?.();
+    unride();
+  };
 }

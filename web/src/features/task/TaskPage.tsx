@@ -470,7 +470,7 @@ function TaskView({ t, tab, file, bare = false, fresh, full, onFull }: TaskViewP
     return () => window.removeEventListener('message', hear);
   }, [showing, wide, setFull, closePreview]);
   const sheet = showing && cards && (
-    <Viewer open onClose={closePreview} title={current?.label ?? 'Preview'} actions={tools}>
+    <Viewer inAddress open onClose={closePreview} title={current?.label ?? 'Preview'} actions={tools}>
       <div ref={(el) => void (box.current = el)} className="tv tv-layer tv-preview" data-target={target}>
         <div className="tv-view">{thing}</div>
         {foot && <footer className="tv-preview-foot">{foot}</footer>}
@@ -522,7 +522,7 @@ function TaskView({ t, tab, file, bare = false, fresh, full, onFull }: TaskViewP
   const closeFile = () =>
     void navigate({ to: '.', search: changeWords(({ file: _f, full: _p, fv: _v, fvs: _vs, ...rest }) => rest) as never, replace: true });
   const layer = file && (
-    <Viewer open onClose={closeFile} title={fileName?.title || fileName?.name || 'File'}>
+    <Viewer inAddress open onClose={closeFile} title={fileName?.title || fileName?.name || 'File'}>
       <div className="tv tv-layer">
         <FileView t={t} file={file} full={search.full} back="Details" onClose={closeFile} />
       </div>

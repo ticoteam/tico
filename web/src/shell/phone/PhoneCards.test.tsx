@@ -11,6 +11,7 @@ import { closeKeyboard } from '@/lib/keyboard';
 import { arrangementFor } from '@/shell/arrangement';
 import { Frame, foldSheet } from '@/shell/Frame';
 import { Sheet } from '@/shell/Sheet';
+import { fakeBack } from '@/test/fakeBack';
 import { setThreadSheet } from '@/tico/threads/state';
 import { PhoneCards, usePhoneCards, type PhoneCardsProps } from './PhoneCards';
 
@@ -836,5 +837,20 @@ describe('phone: the frame', () => {
     fireEvent.click(icon('Message Tico'));
     const box = await screen.findByRole('textbox', { name: 'Message Tico' });
     expect(document.activeElement).toBe(box);
+  });
+
+  it('puts away what the bar raised on Back, one at a time, and leaves a chat to the address', async () => {
+    const back = fakeBack();
+    onPhone(() => cards(), '/company/finance');
+    fireEvent.click(await screen.findByRole('button', { name: 'Message Tico' }));
+    fireEvent.click(icon('Menu'));
+    expect(up()).toBe('menu');
+    expect(back()).toBe(true);
+    expect(up()).toBe('tico');
+    expect(back()).toBe(true);
+    expect(up()).toBe('none');
+    expect(back()).toBe(false);
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
   });
 });

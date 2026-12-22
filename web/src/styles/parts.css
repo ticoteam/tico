@@ -617,7 +617,7 @@ time{font-size:var(--t-xs);color:var(--muted);white-space:nowrap;font-variant-nu
   /* a menu is a sheet that comes up from the bottom edge, where the bar was */
   .scrim{place-items:end stretch}
   /* the bottom gap clears the home indicator (tokens-app.css --sheet-gap; 10px where there is none, as drawn) */
-  /* --kb: the keyboard, while it is up (kit/Popover rideKeys): the sheet stands on it, all of it in view */
+  /* --kb: the keyboard, while it is up (kit/Popover sheetRef): the sheet stands on it, all of it in view */
   .menu.is-sheet,.modal{position:relative;width:auto;max-width:none;margin:0 10px calc(var(--sheet-gap) + var(--kb,0px));border-radius:24px}
   .menu.is-sheet{padding:var(--s-5) var(--s-2) var(--s-2);max-height:calc(100dvh - var(--s-10) - var(--sheet-gap) - var(--kb,0px));overflow-y:auto;overscroll-behavior:contain}
   .menu.is-sheet::before,.modal::before,.modal>h2:first-child::before{content:"";position:absolute;z-index:2;left:50%;top:var(--s-2);width:36px;height:4px;margin-left:-18px;border-radius:2px;background:var(--line-strong)}

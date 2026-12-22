@@ -7,7 +7,7 @@ import { Button, FillContext } from '@/kit/Button';
 import { Dialog } from '@/kit/Dialog';
 import { Field } from '@/kit/Field';
 import { Icon } from '@/kit/Icon';
-import { sheetScrim, usePlacement } from '@/kit/Popover';
+import { sheetRef, sheetScrim, usePlacement } from '@/kit/Popover';
 import { Segmented } from '@/kit/Segmented';
 import { Select, type SelectOption } from '@/kit/Select';
 import { toast } from '@/kit/Toast';
@@ -288,7 +288,7 @@ function PlanModelField({ models, value, placeholder, disabled, sheetOpen, onVal
       <BasePopover.Portal>
         {at.sheet && <BasePopover.Backdrop className={sheetScrim} />}
         <BasePopover.Positioner className={at.layer} style={at.style} side="bottom" align="start" sideOffset={6}>
-          <BasePopover.Popup className={`ibx-mp-pop ${at.look}`} aria-label="Choose model">
+          <BasePopover.Popup ref={sheetRef} className={`ibx-mp-pop ${at.look}`} aria-label="Choose model">
             <FillContext value>
               {runtimes.length > 1 && (
                 <div className="f">

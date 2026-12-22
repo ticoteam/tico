@@ -4,7 +4,7 @@ import { allLoaded, ctxFor, loadAllActions, registry, run, type AnyAction } from
 import { Avatar } from '@/kit/Avatar';
 import { Icon } from '@/kit/Icon';
 import { IconButton } from '@/kit/IconButton';
-import { useCards } from '@/kit/Popover';
+import { onBack, useCards } from '@/kit/Popover';
 import { Skeleton } from '@/kit/Skeleton';
 import { useTopLayer } from '@/kit/Toast';
 import { Dot } from '@/tico/dot';
@@ -139,6 +139,8 @@ function Palette({ n, opened, grow }: { n: number; opened: string; grow: boolean
   const popup = useRef<HTMLDivElement>(null);
   const acted = useRef(false);
   useVisible(popup);
+  // Back on a phone puts it away (it draws only while it is open)
+  useEffect(() => onBack(closeSearch), []);
 
   // the cursor moves from the catcher to the field as it draws, so the keyboard a tap raised stays up
   useLayoutEffect(() => {
