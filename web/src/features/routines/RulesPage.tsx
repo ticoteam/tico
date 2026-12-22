@@ -8,9 +8,10 @@ import { Empty } from '@/kit/Empty';
 import { Field } from '@/kit/Field';
 import { Link } from '@/kit/Link';
 import { MenuItem } from '@/kit/Menu';
+import { SkeletonRows } from '@/kit/Skeleton';
 import { toast } from '@/kit/Toast';
 import { CompanyDefaults } from '@/features/permissions/exports';
-import { List, Section } from '@/pagekinds';
+import { faultHides, List, ReadFault, Section } from '@/pagekinds';
 import { hasWho, RULES, type RuleActionFilter, type RuleScope, type RuleTab } from './actions';
 import { Find, PartyPick, press, pressOut, RuleRow, useNamer } from './parts';
 import {
@@ -103,14 +104,8 @@ export function RulesPage({ search }: { search: RulesSearch }) {
     placeholderData: keepPreviousData,
   });
   const items = invQuery.data?.pages.flatMap((p) => p.items) ?? [];
-  const counts = invQuery.data?.pages[0]?.counts ?? {
-    all: 0,
-    internal: 0,
-    external: 0,
-    pipelines: 0,
-    agents: 0,
-    system: 0,
-  };
+  // none until the rules are read: 0 would say there are none
+  const counts = invQuery.data?.pages[0]?.counts;
   const orgSugg = useQuery(orgRulesQuery('suggested'));
   const stageSugg = useQuery(stageRulesQuery('suggested'));
   const pendingSuggestions = (orgSugg.data?.length ?? 0) + (stageSugg.data?.items.length ?? 0);
@@ -203,7 +198,6 @@ export function RulesPage({ search }: { search: RulesSearch }) {
             <Find label="Search rules" value={q} onFind={(words) => setList({ q: words })} />
             <div className="rr-pills" role="group" aria-label="Scope">
               {SCOPE_PILLS.map((p) => {
-                const count = counts[p.value] ?? 0;
                 const on = scope === p.value;
                 return (
                   <button
@@ -215,7 +209,7 @@ export function RulesPage({ search }: { search: RulesSearch }) {
                     onClick={() => setList({ scope: p.value })}
                   >
                     <span>{p.label}</span>
-                    <span className="rr-pill-n">{count}</span>
+                    <span className="rr-pill-n">{counts && (counts[p.value] ?? 0)}</span>
                   </button>
                 );
               })}
@@ -247,7 +241,11 @@ export function RulesPage({ search }: { search: RulesSearch }) {
           {showSuggestBar && suggestionsOpen && <SuggestedBanner q={q} forced={forced} onAcceptWho={setWhoFor} />}
 
           <section className="rr-table-wrap" aria-label="All rules">
-            {items.length === 0 ? (
+            {invQuery.isPending ? (
+              <SkeletonRows label="Loading the rules" />
+            ) : faultHides(invQuery) ? (
+              <ReadFault what="Rules" reads={[invQuery]} />
+            ) : items.length === 0 ? (
               <Empty title={q || action || who || scope !== 'all' ? 'No rule matches' : 'No rules yet'} />
             ) : (
               <div className="rr-table" role="table" aria-label="Rules">

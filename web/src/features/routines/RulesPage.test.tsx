@@ -153,6 +153,18 @@ const dialog = (name: string | RegExp) => screen.findByRole('dialog', { name });
 const noPanel = () => expect(screen.queryByRole('complementary')).toBeNull();
 
 describe('Rules: one table of rules, scope pills, and every click a dialog', () => {
+  it('says neither "No rules yet" nor zero counts before the rules are read, nor when they do not load', async () => {
+    let answer: (r: Reply) => void = () => undefined;
+    record((url) => (url.includes('/api/v2/monitors?scope=') ? new Promise<Reply>((done) => (answer = done)) : nothing()));
+    show('/rules');
+    const all = within(await screen.findByRole('group', { name: 'Scope' })).getByRole('button', { name: 'All' });
+    expect(await screen.findByRole('status', { name: 'Loading the rules' })).toBeTruthy();
+    answer({ status: 403, body: { error: { code: 'forbidden', detail: 'No.' } } });
+    expect(await screen.findByText("Rules didn't load · no access")).toBeTruthy();
+    expect(screen.queryByText('No rules yet')).toBeNull();
+    expect(all.textContent).toBe('All');
+  });
+
   it('shows three columns (Rule, Applies to, Then), plain scope pills, and no action pick, Limits link or filler', async () => {
     const items = [
       row({ id: 'o1', name: 'Task creation rule', where: 'Company', when: 'Before sending or acting', only_if: 'Never file FYI work as a task', do: 'warn', action: 'block', scope: 'internal' }),
