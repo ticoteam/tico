@@ -5,6 +5,8 @@
 /* the page margin: the bar, the company's goals and the chart start on the title's edge */
 :where(html:not([data-layout="cards"])) .al :is(.al-bar,.al-co,.al-org){margin-left:var(--page-x)}
 .al .al-risk{display:inline-flex;align-items:center;gap:var(--s-1);height:var(--pill-h);border:0;line-height:1;cursor:pointer;background:none}
+html[data-layout="cards"] .al .al-risk{position:relative}
+html[data-layout="cards"] .al .al-risk::before{content:"";position:absolute;inset:-12px 0}
 .al .al-risk[aria-pressed="true"]{color:var(--ink);background:var(--selected)}
 .al .al-risk:focus-visible{outline:var(--focus-ring)}
 

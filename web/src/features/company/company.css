@@ -79,6 +79,8 @@
 /* ---------- a phone: each pipeline on one line, a bubble a stage, no stage names ---------- */
 .co .pl{display:flex;align-items:center;gap:var(--s-2h);height:48px;border-top:1px solid var(--line)}
 .co .pl-name{width:124px;flex:none;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;color:var(--ink);font-weight:var(--w-strong)}
+/* a thumb gets the row's height; the name stays where it is */
+html[data-layout="cards"] .co .pl-name{padding-block:var(--s-3);margin-block:calc(-1 * var(--s-3))}
 .co .pl-track{flex:1;min-width:0;align-self:stretch;position:relative;display:flex;padding-right:var(--s-2)}
 .co .pl-track::before{content:"";position:absolute;left:0;right:2px;top:50%;height:1px;background:var(--line-strong)}
 .co .pl-track::after{content:"";position:absolute;right:1px;top:calc(50% - 3px);width:6px;height:6px;border-top:1px solid var(--faint);border-right:1px solid var(--faint);transform:rotate(45deg)}
