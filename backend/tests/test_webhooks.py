@@ -449,6 +449,8 @@ def test_an_event_reaches_100_endpoints_and_warns_when_more_are_eligible(api, ne
     assert caplog.messages.count(warning) == 1
     with api.app.state.store.read() as c:
         assert c.execute("SELECT skipped FROM webhook_events").fetchone()[0] == 2
+        plan = " ".join(r[3] for r in c.execute("EXPLAIN QUERY PLAN " + W.SKIPPED_SQL, (H.now(),)))
+        assert "webhook_events_skipped" in plan  # Health never reads the day's events to count these
     summary = [c for c in get(api, "health")["checks"] if c["id"] == "webhooks"]
     assert summary and "skipped" in summary[0]["summary"]
 
