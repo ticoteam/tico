@@ -380,11 +380,14 @@ def summary(c, key, join, slugs, first, last, filters=None):
 def runs_in(slugs, first, last):
     """The SELECT of the finished runs (RUNS) that started in the window on these bots, and its arguments. With each run
     is what its own attempts row says beyond its usage: whether it changed nothing, whether it resumed a cold session
-    (backend/run_triggers.py), and its DIMENSIONS."""
+    (backend/run_triggers.py), and its DIMENSIONS. An attempts row is wide (it holds the run's answer), so the join is
+    on the run's bot and start, which attempts_bot_created leads with and holds every column read here; the + keeps
+    SQLite from finding the row by id instead."""
     marks = ",".join("?" * len(slugs))
     dimensions = ", ".join(f"{expression} AS d_{name}" for name, expression in DIMENSIONS.items())
     return (
-        f"SELECT t.*, a.did_nothing, {COLD_SQL} AS cold, {dimensions} FROM {RUNS} t LEFT JOIN attempts a ON a.id = t.id "
+        f"SELECT t.*, a.did_nothing, {COLD_SQL} AS cold, {dimensions} FROM {RUNS} t LEFT JOIN attempts a "
+        "ON a.bot_id = t.bot AND a.created_at = t.started_at AND +a.id = t.id "
         f"WHERE t.finished_at IS NOT NULL AND t.started_at >= ? AND t.started_at < ? AND t.bot IN ({marks})",
         [stamp(instant(first)), stamp(instant(last, end=True)), *sorted(slugs)],
     )
