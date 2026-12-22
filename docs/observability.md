@@ -334,6 +334,11 @@ each steady window this way. Each route row and the totals give `p99` beside `p5
 `runner`, `service` or `anonymous`; `tico health metrics --caller human`) counts only that kind of caller's requests and
 ranks the routes by its count, so people's routes are not hidden behind bots' and runners'; the browsers' own timing
 sends (`POST /api/v2/web-timings`) count in the totals and are listed apart as `web_timings`.
+`requests.error_answers` counts the answers of 400 and over by route, caller kind, status and `client`: the program that
+sent the request and its version, from its User-Agent (`web`, `tico/0.2.1` for the `tico` command, `runner/0.2.1`,
+`bot-desk`, `hermes-agent`, `slack-connector`, `python`, `node`, `curl` or `other`), after `token:` for a personal API token and `assistant:` for the
+Assistant acting for a person. The token and its label are never kept. Each minute's counts are one `error_answers`
+event, kept 14 days; past 200 kinds in a minute, new ones count together as `(other)`.
 `GET /api/v2/operations/timing` still answers with the last 300 requests per route since the start.
 
 `needs` reads people's requests to the routes that read Needs you (needs-you, the live stream, the company floor and
