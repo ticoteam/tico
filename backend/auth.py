@@ -1404,9 +1404,23 @@ class Auth:
         """Company tasks respect bot activity controls; private tasks also admit checked meeting participants.
 
         Type-wide work, task ancestry and delegation never widen private visibility.
-        `delegations` stays accepted for compatibility with the guarded SQL caller.
+        `delegations` stays accepted for compatibility with the guarded SQL caller; the rule reads nothing of it.
+        Worked out once a snapshot: one request asks for it many times over. The owner and Admins are in the key, since
+        another request's access change replaces them on this same Auth (sync_access).
         """
         self.task_snapshot(c)
+        fenced = None if unreadable is None else frozenset(unreadable)
+        key = (
+            "task_sql",
+            self,
+            getattr(self, "owner_email", ""),
+            frozenset(self.bot_admins),
+            who,
+            fenced,
+        )
+        return read_cache.value(c, key, lambda: self._task_sql(c, who, fenced), shared=True)
+
+    def _task_sql(self, c, who, unreadable):
         if who.role not in ("owner", "human", "bot"):
             return "0"
         from . import relationship_runs
@@ -1418,37 +1432,42 @@ class Auth:
             sponsor = self.task_sql(c, self.identity_for_actor(c, bound.sponsor))
             return f"({sponsor}) AND ({relationship_runs.task_sql(c, bound)})"
         hidden = ["bot:" + slug for slug in sorted(self.unreadable_bots(c, who) if unreadable is None else unreadable)]
-        # An unassigned company task has no owner to hide.
-        clear = (
-            "NOT (coalesce(owner_id,'') IN %s OR coalesce(requester_id,'') IN %s)" % ((A.qlist(hidden),) * 2)
-            if hidden
-            else "1"
-        )
-        from .task_rights import subjects
+        company = "coalesce(private,1)=0"
+        if hidden:
+            from .task_rights import subjects
 
+            parties, fenced = A.qlist(sorted(subjects(c, who.actor))), A.qlist(hidden)
+            # An unassigned company task has no owner to hide.
+            company = (
+                f"({company} AND (owner_id IN {parties} OR requester_id IN {parties} "
+                f"OR NOT (coalesce(owner_id,'') IN {fenced} OR coalesce(requester_id,'') IN {fenced})))"
+            )
         # Guard S4: non-direct-human credentials never receive reporting-line chain inheritance on private tasks.
         # Full org-chain access (human & bot reports + Owner/Admin) flows exclusively through `task_chain_sql`.
-        inherited_private = A.qlist([who.actor])
-        parties = A.qlist(sorted(subjects(c, who.actor)))
         me = A.q(who.actor)
-        from . import channel_hooks
+        from . import channel_hooks, visibility
 
         calls = channel_hooks.calls()
-        participant = calls.participant_access_sql(c, me)
+
+        def any_of(*rules):
+            return " OR ".join(rule for rule in rules if rule and rule != "0") or "0"
+
+        # A private task's readers (hubdb.task_reader: by name or through a group) read it as its two parties do.
+        chain_sql = visibility.task_chain_sql(c, visibility.viewer_for(c, self, who))
+        private = "coalesce(private,1)<>0"
+        if chain_sql != "1":
+            private_reader = any_of(
+                reader_sql(c, who.actor),
+                calls.participant_access_sql(c, me),
+                calls.follow_up_reader_sql(c, who.actor),
+                chain_sql,
+            )
+            private = f"({private} AND ({private_reader}))"
         # A person assignee reads the task as its requester does (hubdb.task_private_readable); an agent assignee gains
         # nothing, and nor does anyone's manager.
-        assignee = assignee_sql(who.actor) + " OR " if H.is_human(who.actor) else ""
-        # A private task's readers (hubdb.task_reader: by name or through a group) read it as its two parties do.
-        from . import visibility
-
-        chain_sql = visibility.task_chain_sql(c, visibility.viewer_for(c, self, who))
-        chain_term = f" OR ({chain_sql})" if chain_sql != "0" else ""
-        audience = (
-            f"({assignee}owner_id IN {inherited_private} OR requester_id IN {inherited_private} "
-            f"OR (coalesce(private,1)<>0 AND ({reader_sql(c, who.actor)} OR ({participant}) "
-            f"OR {calls.follow_up_reader_sql(c, who.actor)}{chain_term})) "
-            f"OR (coalesce(private,1)=0 AND (owner_id IN {parties} OR requester_id IN {parties} OR ({clear}))))"
-        )
+        assignee = assignee_sql(who.actor) if H.is_human(who.actor) else ""
+        # The company's tasks first: most rows are settled by that one column.
+        audience = "(" + any_of(company, assignee, f"owner_id={me}", f"requester_id={me}", private) + ")"
         if who.attempt_id and H.assistant_actor(c) in (who.actor, who.task_actor):
             # One Assistant serves everyone, in either form of its lease (its own run, or a person's own chat as them),
             # by the same rule as hubdb.task_private_readable (rooms.run_scope): in a person's own chat it reads the
@@ -1477,22 +1496,25 @@ class Auth:
             audience = f"(coalesce(private,1)=0 AND {audience})"
         elif who.task_actor:
             actor = A.q(who.task_actor)
-            carried = A.qlist([who.task_actor])
             from .task_asks import FILED_FOR_SQL, assistant_for
 
             # The person's own Assistant also reads the tasks filed for the OKs asked of her (task_asks.assistant_reads_own_ok).
             own_oks = (
-                (" OR id IN (" + FILED_FOR_SQL.replace("?", me) + ")")
-                if assistant_for(c, who.actor, who.task_actor)
-                else ""
+                "id IN (" + FILED_FOR_SQL.replace("?", me) + ")" if assistant_for(c, who.actor, who.task_actor) else ""
             )
             # A person assignee reads it as its requester does, whichever of the two they are here.
-            carried_assignee = assignee_sql(who.task_actor) + " OR " if H.is_human(who.task_actor) else ""
-            audience += (
-                f" AND (coalesce(private,1)=0 OR {carried_assignee}owner_id IN {carried} OR requester_id IN {carried} "
-                f"OR {reader_sql(c, who.task_actor)} OR ({calls.participant_access_sql(c, actor)}) "
-                f"OR {calls.follow_up_reader_sql(c, who.task_actor)}{own_oks})"
+            carried_assignee = assignee_sql(who.task_actor) if H.is_human(who.task_actor) else ""
+            carried = any_of(
+                "coalesce(private,1)=0",
+                carried_assignee,
+                f"owner_id={actor}",
+                f"requester_id={actor}",
+                reader_sql(c, who.task_actor),
+                calls.participant_access_sql(c, actor),
+                calls.follow_up_reader_sql(c, who.task_actor),
+                own_oks,
             )
+            audience += f" AND ({carried})"
         from . import counsel
 
         denied = counsel.denied_page_copies(c, self.run_viewer(c, who), self)
