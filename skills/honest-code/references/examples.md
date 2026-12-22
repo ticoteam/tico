@@ -62,9 +62,11 @@ concurrent clock readers can use `time_machine.travel(..., tick=False)` for the 
 
 **Keep the event loop on real time (L68)**
 
-Bad: freeze process-wide time around a threaded `TestClient` request. In time-machine 2.19.0, entering or leaving
-the travel context can race with the event loop reading the patched monotonic clock. The storage test lost its
-event loop and reported `RunFinishedError` on the request and during teardown.
+Bad: freeze process-wide time with the `time_machine` fixture or `travel()` while a threaded client is live.
+In time-machine 2.19.0, starting travel installs the clock hooks before adding the fake time coordinates.
+Stopping travel removes the coordinates before restoring the clocks. If the event loop reads the patched
+monotonic clock in either window, it can exit. The storage and routing tests reported AnyIO's
+`RunFinishedError` during requests and teardown. [Routing queue failure](https://github.com/ticoteam/tico/actions/runs/51116379503/job/157852852540) · [time-machine 2.19.0 source](https://github.com/adamchainz/time-machine/blob/2.19.0/src/time_machine/__init__.py#L195-L215)
 
 ```python
 with time_machine.travel(signed_at, tick=False):
@@ -85,6 +87,11 @@ link = urllib.parse.urlsplit(sent.headers["location"])
 query = urllib.parse.parse_qs(link.query)
 assert int(query["e"][0]) == signed_at + 240
 ```
+
+Good: use one test time when the behavior reads more than one application clock. For routing, return an
+aware UTC datetime from `routing.now()` and derive the UTC timestamp string returned by `H.now()` from it.
+Advance that shared value between real requests to check availability and task age. A test that only needs
+a fixed quarantine timestamp patches `H.now()` alone. [Routing fixture](../../../backend/tests/test_routing.py) · [Quarantine fixture](../../../backend/tests/test_quarantine_stops.py)
 
 Good: wait for N arrivals, not for half a second. `backend/tests/test_needs_lane.py`. Count where every request
 passes (the lane), not inside the held build: only two builds run at once, so a count there never reaches 45.
