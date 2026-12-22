@@ -44,7 +44,8 @@
 .pk .page-tabs{flex:none;padding:0 var(--page-x);box-shadow:inset 0 -1px 0 var(--line)}
 .pk .pk-head+.page-tabs{margin-top:calc(var(--s-2) * -1)}
 .pk>.sr-only+.page-tabs{padding-top:var(--s-1)}
-.pk>.sr-only+.pk-body{padding-top:var(--s-2)}
+/* the space over the first line scrolls away with it: as padding it stayed, and rows showed over a stuck section head */
+.pk>.sr-only+.pk-body::before{content:"";display:block;flex:none;height:var(--s-2)}
 .pk .page-tabs .docs{scroll-behavior:auto}
 /* desktop: tabs that fit stay open and overflowing tabs move under More at the row's end (matching SectionStrip) */
 :where(html:not([data-layout="cards"])) .pk .page-tabs .docs{position:relative;overflow:hidden}
