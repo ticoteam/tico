@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ApiError } from '@/api/client';
 import { configQuery, isNetworkError, readConfigOnce, type ReleaseOffer } from '@/data';
 import { Button } from '@/kit/Button';
@@ -78,9 +78,14 @@ export function Version({ update, owner, desktop }: { update: ReleaseOffer; owne
     void client.invalidateQueries({ queryKey: configQuery.queryKey }, { cancelRefetch: false });
   }, [client]);
 
+  // An update that ends while this shows changes the config. One that had ended before it opened does not: the read
+  // above has it.
+  const opened = useRef(false);
   useEffect(() => {
-    if (terminal) void client.invalidateQueries({ queryKey: configQuery.queryKey });
-  }, [client, terminal]);
+    if (!isFetchedAfterMount) return;
+    if (terminal && opened.current) void client.invalidateQueries({ queryKey: configQuery.queryKey });
+    opened.current = true;
+  }, [client, isFetchedAfterMount, terminal]);
 
   useEffect(() => {
     if (!pending || pending.stopped || !canCheck) return;
