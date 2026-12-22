@@ -881,12 +881,22 @@ def old_browse_where(c, v, marks):
     return "conversations r", [thread_rail.root_open(c, v, company), company, readable, f"NOT {thread_rail._in(marks)}"]
 
 
-def old_walk_where(c, v, rest, args):
-    """Catch up's walk as it was: the finished-task check first, readable built whole, the reader's membership before
-    something new, no pass over finished tasks' roots on lists, and every root tested (rest[0], the roots that may hold
-    something new, read by id, left out)."""
-    old = [threads.readable_sql(c, v, "r"), rest[3], rest[1], rest[4]]
-    return [thread_rail.root_open(c, v, " AND ".join(old), args), *old], "1", {}
+def old_passing(real):
+    """Catch up's walk with every open root as its candidates, not only the ones that may hold something new."""
+
+    def passing(c, terms, args):
+        if len(terms) > 1:  # the walk's first pass: something new, the reader's own, not muted
+            roots = [row[0] for row in c.execute(f"SELECT r.id FROM conversations r WHERE {thread_rail.OPEN_ROOT}")]
+            args = {**args, "maybe_new": json.dumps(roots)}
+        return real(c, terms, args)
+
+    return passing
+
+
+def old_open_tasks(c, v, order):
+    """Every finished task's thread in the company checked before the walk lists its first root."""
+    shown = {row[0] for row in c.execute(f"SELECT r.id FROM conversations r WHERE {thread_rail.root_open(c, v)}")}
+    return (row for row in order if row[0] in shown)
 
 
 def _root(c, task_id):
@@ -1035,7 +1045,8 @@ def test_the_rail_and_catch_up_answer_as_the_old_sql(api, monkeypatch):
         threads, "readable_sql", lambda *a, **kw: old_readable_sql(real(*a, **{**kw, "per_row": False}))
     )
     monkeypatch.setattr(thread_rail, "_rail_lists", old_rail_lists)
-    monkeypatch.setattr(thread_rail, "_walk_where", old_walk_where)
+    monkeypatch.setattr(thread_rail, "_passing", old_passing(thread_rail._passing))
+    monkeypatch.setattr(thread_rail, "_open_tasks", old_open_tasks)
     monkeypatch.setattr(thread_rail, "_browse_where", old_browse_where)
     for (path, token), pages in new.items():
         assert _pages(api, token, path) == pages, f"{path} changed for {token}"

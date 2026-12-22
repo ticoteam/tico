@@ -32,7 +32,6 @@ __all__ = [
     "revived_roots",
     "REVIVED_CHUNK",
     "revived_within",
-    "revival_scope",
     "_revived_roots",
     "_revival_checked",
     "prime_checks",
@@ -218,18 +217,9 @@ REVIVED_CHUNK = 400  # roots per revival query when a caller names them (revived
 def revived_within(c: Any, v: Any, within: Any, args: Any = None, *, source: Any = "conversations r"):
     """revived_roots for only the finished-task roots that match `within` (SQL over a conversations row `r`, with
     `args`): the roots a caller's own query could return, so a page that lists no task threads (the rail's lists,
-    Browse) checks none, and Catch up checks only the ones its reader is in, not every finished task in the company.
+    Browse) checks none, and Catch up checks only the ones its walk reaches, not every finished task in the company.
     Each root's answer is kept for the snapshot, so the rail's lists and its Catch up walk check a root once. `source`
     is the FROM naming `r` (an INDEXED BY whose WHERE terms `within` holds)."""
-    T = _T()
-    return T.revival_scope(c, v, within, args, source=source)[1]
-
-
-def revival_scope(
-    c: Any, v: Any, within: Any, args: Any = None, *, source: Any = "conversations r"
-) -> tuple[frozenset[Any], frozenset[Any]]:
-    """(the finished-task roots that match `within`, those of them a post brings back): revived_within, with the roots
-    it checked, so a caller can test every other finished-task root out without reading its posts."""
     T = _T()
     v = T.viewer(None, v)
     roots = [
@@ -243,7 +233,7 @@ def revival_scope(
         )
     ]
     if not roots:
-        return frozenset(), frozenset()
+        return frozenset()
     from . import task_privacy
 
     values = read_cache.cache(c)
@@ -254,7 +244,7 @@ def revival_scope(
         part = missing[start : start + T.REVIVED_CHUNK]
         found = T._revived_roots(c, v, part, per_row=True)
         known.update({root: root in found for root in part})
-    return frozenset(roots), frozenset(root for root in roots if known[root])
+    return frozenset(root for root in roots if known[root])
 
 
 REVIVED_PLACES = 21  # places of each root's posts one statement finds: the first three rounds' (1, 4 and 16)

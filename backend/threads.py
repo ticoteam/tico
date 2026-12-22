@@ -1272,7 +1272,6 @@ from .thread_reads import (
     revived_roots as revived_roots,
     REVIVED_CHUNK as REVIVED_CHUNK,
     revived_within as revived_within,
-    revival_scope as revival_scope,
     _revived_roots as _revived_roots,
     _revival_checked as _revival_checked,
     prime_checks as prime_checks,
