@@ -1,5 +1,5 @@
 // The one cache and the one way to change it.
-export { queryClient } from './query-client';
+export { queryClient, retryOnce } from './query-client';
 export { keys } from './keys';
 export { meQuery } from './session';
 export { configQuery, modulesOff, pageShown, readConfigOnce, selfHosted, supportOn, useInitialReleaseRefresh, type ReleaseOffer } from './config';
