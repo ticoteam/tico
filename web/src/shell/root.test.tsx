@@ -608,13 +608,17 @@ describe('the root', () => {
       expect(team.getByRole('button', { name: 'Ordered by recent. Show the org chart' })).toBeTruthy();
       await waitFor(() => expect(names()).toEqual(['QA Owner', 'Engineering Manager']));
       // a row opens their view as a modal, the rail held behind it, and Esc comes back to the board
+      act(() => team.getByRole('link', { name: 'Engineering Manager' }).focus());
       fireEvent.click(team.getByRole('link', { name: 'Engineering Manager' }));
-      expect(await screen.findByRole('dialog', { name: 'Teammate' })).toBeTruthy();
+      // it takes the focus, so Tab starts in it
+      expect(document.activeElement).toBe(await screen.findByRole('dialog', { name: 'Teammate' }));
       expect(router.state.location.pathname).toBe('/team/em');
       expect(screen.getByRole('navigation', { name: 'Main', hidden: true }).hasAttribute('inert')).toBe(true);
       fireEvent.keyDown(document, { key: 'Escape' });
       await waitFor(() => expect(router.state.location.pathname).toBe('/tasks/eng'));
       expect(await screen.findByRole('heading', { name: 'Board' })).toBeTruthy();
+      // the focus is back on the row that opened it
+      await waitFor(() => expect(document.activeElement).toBe(team.getByRole('link', { name: 'Engineering Manager' })));
       // opened just now, the manager is the latest
       await waitFor(() => expect(names()).toEqual(['Engineering Manager', 'QA Owner']));
       // folded, the list goes, and stays folded

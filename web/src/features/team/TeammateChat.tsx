@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import { Conversation, useDoneLines } from '@/conversation';
+import { Conversation, MessageBones, useDoneLines } from '@/conversation';
 import { meQuery, useActorIdentity } from '@/data';
 import { approvalCard, useApprovalCards } from '@/features/task/exports';
 import { Avatar } from '@/kit/Avatar';
@@ -37,9 +37,10 @@ export function TeammateChat({ who }: { who: string }) {
   const approvals = useApprovalCards({ agent }, chat);
   // its finished tasks as ✓ lines among its messages (its open ones are the head's dots), a run of them as one line
   const done = useDoneLines(agent);
-  if (!other) return null;
+  // an agent is never me, so its chat shows as loading at once; a person could be, until I know who I am
+  if (!other) return actor?.kind === 'agent' && me.isPending ? <MessageBones /> : null;
   if (dm.isError) return <ReadFault what="The chat" reads={[dm]} />;
-  if (!dm.data) return null;
+  if (!dm.data) return <MessageBones />;
   // A direct chat's @ reaches only its two members (the server refuses anyone else): the list offers just them. With an
   // agent there is none: every message reaches it.
   return (
