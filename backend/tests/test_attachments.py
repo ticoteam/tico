@@ -209,6 +209,10 @@ def test_a_tasks_file_list_reads_its_attachments_together_however_many_it_has(ap
 
     task = upload(api, "tasks", {"title": "Photos", "body": "Look", "owner": "ops"})["task"]
 
+    # Compare attachment reads with the same schema cache state on the first and later requests.
+    with api.app.state.store.read() as c:
+        assert H._has_table(c, "letters")
+
     def add(n, start):
         with api.app.state.store.transaction() as c:
             for k in range(start, start + n):
