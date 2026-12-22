@@ -2516,6 +2516,9 @@ _NEUTRAL_VALUES = frozenset(
         "row_clock_val",
         "roster_clock_val",
         "holds.cooling_off",
+        "email_sends_active",
+        "visibility_meeting_task_index",
+        "visibility_linked_private_meetings",
     }
 )
 
