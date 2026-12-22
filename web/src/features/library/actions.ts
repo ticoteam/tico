@@ -183,9 +183,9 @@ export const docsList = defineAction({
   }),
   run: ({ router }, i) =>
     i.tab === 'sources' || i.source
-      ? go(router, '/library/docs', { tab: 'sources', panel: i.source })
-      : go(router, '/library/docs', { q: i.q, archived: i.archived ? 1 : undefined }, true),
-  target: (i) => ({ kind: 'page', id: i.tab === 'sources' || i.source ? '/library/docs?tab=sources' : '/library/docs' }),
+      ? go(router, '/library/files', { kind: 'external', panel: i.source })
+      : go(router, '/library/files', { kind: 'doc', q: i.q, archived: i.archived ? 1 : undefined }, true),
+  target: () => ({ kind: 'page', id: '/library/files' }),
 });
 
 export const docsNew = defineAction({
@@ -272,10 +272,10 @@ export const docsArchive = defineAction({
   input: z.strictObject({ doc: id, version: z.int().check(z.minimum(1)), archived: z.boolean() }),
   run: async ({ router }, i) => {
     await archiveDoc(i.doc, i.version, i.archived);
-    if (i.archived && on(router, `/library/${i.doc}`)) await go(router, '/library/docs', {}, true);
+    if (i.archived && on(router, `/library/${i.doc}`)) await go(router, '/library/files', { kind: 'doc' }, true);
   },
   did: (i) => (i.archived ? 'Archived' : 'Restored'),
-  target: () => ({ kind: 'page', id: '/library/docs' }),
+  target: () => ({ kind: 'page', id: '/library/files' }),
 });
 
 /** A file the person chose becomes a new doc, and opens. */
@@ -291,7 +291,7 @@ export const docsImport = defineAction({
     await go(router, `/library/${encodeURIComponent(doc.id)}`);
   },
   did: (i) => `Imported ${i.file.name}`,
-  target: () => ({ kind: 'page', id: '/library/docs' }),
+  target: () => ({ kind: 'page', id: '/library/files' }),
 });
 
 export const docsRefreshSource = defineAction({
@@ -318,10 +318,10 @@ export const docsAddSource = defineAction({
   input: z.strictObject({ ...sourceBody, url: z.string().check(z.minLength(1), z.maxLength(2000), z.regex(/^https?:\/\//)) }),
   run: async ({ router }, i) => {
     const made = await addSource(i);
-    await go(router, '/library/docs', { tab: 'sources', panel: made.id });
+    await go(router, '/library/files', { kind: 'external', panel: made.id });
   },
   did: (i) => `Linked ${i.title || i.url}`,
-  target: () => ({ kind: 'page', id: '/library/docs?tab=sources' }),
+  target: () => ({ kind: 'page', id: '/library/files' }),
 });
 
 export const docsEditSource = defineAction({
@@ -331,7 +331,7 @@ export const docsEditSource = defineAction({
   input: z.strictObject({ source: id, ...sourceBody, archived: z.optional(z.boolean()) }),
   run: async ({ router }, { source, ...change }) => {
     await editSource(source, change);
-    if (change.archived) await go(router, '/library/docs', { tab: 'sources' });
+    if (change.archived) await go(router, '/library/files', { kind: 'external' });
   },
   did: (i) => (i.archived ? 'Removed the source' : 'Saved'),
   target: (i) => ({ kind: 'source', id: i.source }),

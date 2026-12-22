@@ -26,6 +26,8 @@ export interface SectionPage {
   to: string;
   /** Other addresses this tab stands for: an old page that now lives inside it (/limits is Access & Budgets). */
   also?: readonly string[];
+  /** It also holds whatever else stands under the section by its own id (a doc is one of Files). */
+  rest?: true;
 }
 /** A section of the rail (and a phone's ≡): its row opens `to`, and its strip of pages heads each of them. A section
     with one page or none (Calendar) draws no strip. */
@@ -70,7 +72,7 @@ export const SECTIONS: readonly Section[] = [
     to: '/library',
     pages: [
       { id: 'library/tools', label: 'Apps', to: '/library/tools' },
-      { id: 'library/files', label: 'Files', to: '/library/files' },
+      { id: 'library/files', label: 'Files', to: '/library/files', rest: true },
       { id: 'library/skills', label: 'Skills', to: '/library/skills' },
     ],
   },
@@ -115,7 +117,7 @@ export function sectionPageOf(path: string): SectionPage | undefined {
   for (const p of pages)
     for (const to of addresses(p))
       if ((to === at || (to !== section?.to && under(to, at))) && (!best || to.length > best.length)) best = { page: p, length: to.length };
-  return best?.page;
+  return best?.page ?? pages.find((p) => p.rest);
 }
 
 /** A teammate a chat address names (`agent:`/`bot:`, `person:`/`human:`), as their view's address (`/team/<who>`);

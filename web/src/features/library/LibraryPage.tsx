@@ -36,7 +36,7 @@ import './pages.css';
 const sandbox = 'allow-popups allow-popups-to-escape-sandbox';
 const markedSandbox = `allow-scripts ${sandbox}`;
 
-export function LibraryPage({ id, search, basePath = '/library/pages' }: { id: string; search: PagesSearch | FilesSearch; basePath?: string }) {
+export function LibraryPage({ id, search }: { id: string; search: PagesSearch | FilesSearch }) {
   const router = useRouter();
   const openedFromThread = useLocation({ select: (location) => (location.search as Record<string, unknown>).via === 'thread' });
   const { data, error } = useSuspenseQuery(libraryPageQuery(id));
@@ -90,9 +90,9 @@ export function LibraryPage({ id, search, basePath = '/library/pages' }: { id: s
       setRequesting(false);
     }
   };
-  const replace = (change: PagesSearch) => void router.navigate({ href: pageHref({ ...search, ...change }, basePath), replace: openedFromThread });
-  const leave = () => router.navigate({ href: pageHref({ ...search, file: undefined, v: undefined, vs: undefined }, basePath), replace: true });
-  const navigateTo = (file: string) => router.navigate({ href: pageHref({ file }, basePath) });
+  const replace = (change: PagesSearch) => void router.navigate({ href: pageHref({ ...search, ...change }), replace: openedFromThread });
+  const leave = () => router.navigate({ href: pageHref({ ...search, file: undefined, v: undefined, vs: undefined }), replace: true });
+  const navigateTo = (file: string) => router.navigate({ href: pageHref({ file }) });
   const latest = versions.find((v) => v.version === version);
   const writtenAt = validAt(latest?.created_at) ?? validAt(page.updated_at);
   // A phone's head has room for the version, Download and the menu only: Latest and Close changes go in the menu.
@@ -113,36 +113,8 @@ export function LibraryPage({ id, search, basePath = '/library/pages' }: { id: s
     <>
       <Document
         title={page.title}
-        path={pageHref({ file: id }, basePath)}
+        path={pageHref({ file: id })}
         className="lib lib-page"
-        sub={
-          <span className="page-meta">
-            {writtenAt && <Ago at={writtenAt} />}
-            {page.audience_mode === 'inherit' && (
-              <>
-                <Pill>Same as {page.audience_container?.label ?? 'container'}</Pill>
-                {data.can_convert && (
-                  <Button variant="quiet" disabled={converting} busy={converting} onClick={handleConvert}>
-                    Convert
-                  </Button>
-                )}
-              </>
-            )}
-            {page.audience_mode === 'listed' && <Pill>Listed</Pill>}
-            {page.audience_mode === 'everyone' && <Pill>Everyone</Pill>}
-            {data.share_offer?.can_share && (
-              <Button variant="quiet" disabled={sharing} busy={sharing} onClick={handleShare}>
-                Share ({data.share_offer.missing_count})
-              </Button>
-            )}
-            {!data.share_offer?.can_share && (data.can_request_access || data.share_offer?.can_request_access) && (
-              <Button variant="quiet" disabled={requesting || requested} busy={requesting} onClick={handleRequestAccess}>
-                {requested ? 'Access requested' : 'Request access'}
-              </Button>
-            )}
-            {page.archived && <Pill>Archived</Pill>}
-          </span>
-        }
         after={<VersionPick id={id} versions={versions} version={version} onVersion={(v) => replace({ v: v === page.version ? undefined : v, vs: undefined })} />}
         onBack={openedFromThread ? undefined : () => void leave()}
         actions={
@@ -167,6 +139,32 @@ export function LibraryPage({ id, search, basePath = '/library/pages' }: { id: s
         framed
         body={
           <div className="page-body-frame">
+            <div className="page-meta">
+              {writtenAt && <Ago at={writtenAt} />}
+              {page.audience_mode === 'inherit' && (
+                <>
+                  <Pill>Same as {page.audience_container?.label ?? 'container'}</Pill>
+                  {data.can_convert && (
+                    <Button variant="quiet" disabled={converting} busy={converting} onClick={handleConvert}>
+                      Convert
+                    </Button>
+                  )}
+                </>
+              )}
+              {page.audience_mode === 'listed' && <Pill>Listed</Pill>}
+              {page.audience_mode === 'everyone' && <Pill>Everyone</Pill>}
+              {data.share_offer?.can_share && (
+                <Button variant="quiet" disabled={sharing} busy={sharing} onClick={handleShare}>
+                  Share ({data.share_offer.missing_count})
+                </Button>
+              )}
+              {!data.share_offer?.can_share && (data.can_request_access || data.share_offer?.can_request_access) && (
+                <Button variant="quiet" disabled={requesting || requested} busy={requesting} onClick={handleRequestAccess}>
+                  {requested ? 'Access requested' : 'Request access'}
+                </Button>
+              )}
+              {page.archived && <Pill>Archived</Pill>}
+            </div>
             {noChanges && <p className="page-no-change">No text changes</p>}
             <div className="frame is-inset">
               {live && !against ? (
@@ -194,9 +192,9 @@ function HostedPage({ src, title, app }: { src: string; title: string; app: AppP
   return <iframe ref={frame} src={initialSrc} sandbox={app ? APP_SANDBOX : LIVE_SANDBOX} referrerPolicy="no-referrer" title={title} />;
 }
 
-/** The version shown, and the others to switch to (DocPage's and FilesPage's `.ver-pick`); one version is just its number. */
+/** The version shown, and the others to switch to (DocPage's and FilesPage's `.ver-pick`); one version needs none. */
 function VersionPick({ id, versions, version, onVersion }: { id: string; versions: FileVersion[]; version: number; onVersion: (version: number) => void }) {
-  if (versions.length < 2) return <span className="ver-pick">v{version}</span>;
+  if (versions.length < 2) return null;
   return (
     <Menu
       align="start"
