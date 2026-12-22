@@ -653,13 +653,14 @@ time{font-size:var(--t-xs);color:var(--muted);white-space:nowrap;font-variant-nu
   /* a menu is a sheet that comes up from the bottom edge, where the bar was */
   .scrim{place-items:end stretch}
   /* the bottom gap clears the home indicator (tokens-app.css --sheet-gap; 10px where there is none, as drawn) */
-  .menu.is-sheet,.modal{position:relative;width:auto;max-width:none;margin:0 10px var(--sheet-gap);border-radius:24px}
-  .menu.is-sheet{padding:var(--s-5) var(--s-2) var(--s-2);max-height:calc(100dvh - var(--s-10) - var(--sheet-gap));overflow-y:auto;overscroll-behavior:contain}
+  /* --kb: the keyboard, while it is up (kit/Popover rideKeys): the sheet stands on it, all of it in view */
+  .menu.is-sheet,.modal{position:relative;width:auto;max-width:none;margin:0 10px calc(var(--sheet-gap) + var(--kb,0px));border-radius:24px}
+  .menu.is-sheet{padding:var(--s-5) var(--s-2) var(--s-2);max-height:calc(100dvh - var(--s-10) - var(--sheet-gap) - var(--kb,0px));overflow-y:auto;overscroll-behavior:contain}
   .menu.is-sheet::before,.modal::before,.modal>h2:first-child::before{content:"";position:absolute;z-index:2;left:50%;top:var(--s-2);width:36px;height:4px;margin-left:-18px;border-radius:2px;background:var(--line-strong)}
   .modal:has(>h2:first-child)::before{content:none}   /* the handle rides on the stuck title, so it stays when the sheet scrolls */
   .menu.is-sheet a{border-radius:14px;padding:0 var(--s-3);gap:var(--s-3)}
   .menu.is-sheet hr{margin:6px var(--s-3)}
-  .modal{--pad-t:var(--s-6);--pad-x:var(--s-4);--pad-b:var(--s-4);max-height:calc(100dvh - var(--s-10) - var(--sheet-gap))}
+  .modal{--pad-t:var(--s-6);--pad-x:var(--s-4);--pad-b:var(--s-4);max-height:calc(100dvh - var(--s-10) - var(--sheet-gap) - var(--kb,0px))}
   .modal-row .btn{flex:1}
   .btn{border-radius:12px}
   .file{height:44px}
@@ -672,6 +673,11 @@ time{font-size:var(--t-xs);color:var(--muted);white-space:nowrap;font-variant-nu
   .task .row-mark{align-self:start;height:calc(var(--t-base)*1.35)}
   .toasts{bottom:84px}
   .toast{height:48px;border-radius:14px}
+}
+/* Fields are 16px on touch so iOS does not zoom on focus (platforms.md 2.4), in the sheets and dialogs over the cards as
+   on them: weighty enough to win over a field's own smaller size. */
+@media (pointer:coarse){
+  :root[data-layout="cards"] :is(input,textarea,select,[contenteditable]:not([contenteditable="false"])){font-size:var(--t-field)}
 }
 /* words for a screen reader only: kept in the page, drawn nowhere */
 .sr-only{position:absolute;width:1px;height:1px;margin:-1px;padding:0;overflow:hidden;clip-path:inset(50%);white-space:nowrap;border:0}
