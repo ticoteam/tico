@@ -88,6 +88,7 @@
 .rr .hold-mark .ico{width:var(--ico-sm);height:var(--ico-sm)}
 .rr .rr-addr{font-family:var(--font-code);font-size:var(--t-sm);overflow-wrap:anywhere;color:var(--ink)}
 .rr .fact-t:has(>.rr-addr){white-space:normal}
+.rr .fact-t>.av{margin-right:var(--s-1h);vertical-align:middle}
 .rr .rr-once{display:grid;gap:var(--s-2);justify-items:start}
 .rr-form{display:grid;gap:var(--s-3)}
 /* an Only if: its pickers on one line under When, wrapping on a phone */

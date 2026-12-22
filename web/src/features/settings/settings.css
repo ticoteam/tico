@@ -35,6 +35,10 @@
 .fact-v .verb{margin-left:var(--s-1h)}
 .fact-v .word{margin-right:var(--s-1)}
 .fact-dim{color:var(--muted);white-space:nowrap}
+/* a sentence, not a value: it wraps */
+[data-target="setting:payg"] .facts .fact{align-items:start;padding-block:var(--s-1h)}
+[data-target="setting:payg"] .facts .fact>span{line-height:1.4}
+[data-target="setting:payg"] .facts .fact-t{white-space:normal}
 
 /* dense rows: one line each, cells on the section's grid (--g) */
 .pk-settings .row[class*="g-"],.pk-dashboard .row[class*="g-"]{column-gap:var(--s-3);grid-template-columns:var(--g)}
