@@ -109,6 +109,8 @@ def task_readable(c, who, row):
 
 
 def reference_strings(value):
+    if "/task" not in value:  # both links hold it, and most words hold neither
+        return {value[5:] if value.startswith("task:") else value}
     return {
         value[5:] if value.startswith("task:") else value,
         *re.findall(r"(?:#/task/|/tasks/)([a-zA-Z0-9_-]+)", value),
@@ -648,15 +650,48 @@ def message_readable(c, actor, message, current=False):
         return False
 
 
+def _answers(c, check, actor):
+    """This snapshot's answers of one check for one reader, by id, or None where nothing is kept. A write or the
+    snapshot's end drops them with the rest of the read cache. The key is all a check reads of a reader: a run's
+    principal and a signed-in person's equal the plain actor as text, and read by other rules."""
+    values = read_cache.cache(c)
+    if values is None:
+        return None
+    reader = tuple(
+        (
+            type(a).__name__,
+            str(a),
+            getattr(a, "attempt", ""),
+            bool(getattr(a, "direct_human", False)),
+            getattr(a, "role", ""),
+            getattr(a, "email", ""),
+        )
+        for a in (actor if isinstance(actor, tuple) else (actor,))
+    )
+    return values.setdefault(("privacy_answers", check, reader), {})
+
+
+def stored_message_readable(c, actor, row):
+    """message_readable for a full messages row read in this snapshot, worked out once a snapshot for this reader: a
+    task page asks it of the same comment for its comments, its room and what its runs did."""
+    snapshot(c)
+    known = _answers(c, "message", actor)
+    mid = row.get("id")
+    if known is None or not mid:
+        return message_readable(c, actor, row, current=True)
+    if mid not in known:
+        known[mid] = message_readable(c, actor, row, current=True)
+    return known[mid]
+
+
 def readable_messages(c, actor, messages):
     """The messages message_readable passes, each checked against its row as stored, read together in this snapshot
     rather than one query per message. A message not stored is checked as given, as message_readable does."""
     snapshot(c)
     # A page checks the same messages more than once in one snapshot (the status page's job list, then its queue
     # counts): each stored message's answer for this reader is kept until the snapshot ends or anything is written.
-    values = read_cache.cache(c)
-    direct = bool(getattr(actor, "direct_human", False))
-    known = values.setdefault(("readable_messages", actor, direct), {}) if values is not None else {}
+    known = _answers(c, "message", actor)
+    known = {} if known is None else known
     ids = sorted({dict(m).get("id") for m in messages} - {None, ""} - set(known))
     stored = H.prime_messages(c, ids)
     prime_messages(c, list(stored.values()))
@@ -843,28 +878,18 @@ def page(
         nonlocal size, full
         if stored.get("deleted_at") or stored.get("deleted"):
             return False
-        if not threads.legacy_gate(c, reader, stored):
-            return False
         try:
-            # A carrier is read as the message it carries (message_readable): with that message gone or closed to this
-            # reader it leaves the page, and a run's claim, which checks every message it hands out, is not refused for it.
-            if '"carries"' in (stored.get("refs") or "") and not message_readable(c, reader, stored, current=True):
-                return False
+            carrier = '"carries"' in (stored.get("refs") or "")
             checked = _no_reconcile(stored) if _shared_run(c, reader) else stored
-            # A row that names a live meeting, or replies to one at any depth, is read only by someone who may read that
-            # meeting (message_readable's meeting check, which walks the reply chain): a page shows the same answer.
-            if not meeting_sources(c).message_readable(reader, checked):
-                return False
-            tasks = message_tasks(c, checked, current=True)
+            tasks = message_tasks(c, checked, current=True) if task_id or carrier else ()
             if task_id and task_id not in tasks:
                 return False
-            if not readable(c, reader, tasks):
+            if not stored_message_readable(c, reader, stored):
                 return False
-            if not page_message_readable(c, reader, H._json(stored.get("refs"), {}) or {}):
-                return False
-            if not reply_pages_readable(c, reader, stored):
-                return False
-            if not run_pages_readable(c, reader, H._json(stored.get("refs"), {}) or {}):
+            # A carrier is read as the message it carries (message_readable): with that message gone or closed to this
+            # reader it leaves the page, and a run's claim, which checks every message it hands out, is not refused for
+            # it. The meetings and tasks of its own row count too.
+            if carrier and not (meeting_sources(c).message_readable(reader, checked) and readable(c, reader, tasks)):
                 return False
         except Problem:
             return False
@@ -900,8 +925,7 @@ def page(
         window.clear()
         return stop
 
-    # message_readable's own steps, with the row's tasks worked out once: a task's page skips another
-    # task's message before its privacy check, so a read costs the room once, not twice. The window is
+    # A task's page skips another task's message before its privacy check. The window is
     # primed before those checks, so rooms, replies, inputs and runs are not one query per message.
     columns = "rowid,*" if bot else "*"
     for row in c.execute(
@@ -1185,6 +1209,17 @@ def _no_reconcile(message):
 
 
 def attempt_readable(c, actor, aid, memo=None):
+    """Whether this reader reads the run, worked out once a snapshot: a task page asks it of the same run for its
+    runs, the replies they wrote and the work under way."""
+    known = _answers(c, "attempt", actor) if isinstance(aid, str) else None
+    if known is None:
+        return _attempt_readable(c, actor, aid, memo)
+    if aid not in known:
+        known[aid] = _attempt_readable(c, actor, aid, memo)
+    return known[aid]
+
+
+def _attempt_readable(c, actor, aid, memo):
     try:
         return (
             meeting_sources(c).attempt_readable(actor, aid)
@@ -1222,7 +1257,17 @@ def prime_attempt_messages(c, aids):
 def attempt_pages_readable(c, actor, aid):
     """A run's job message and inputs keep their own file refusal and that of the messages they reply to (the same
     rule as ReadIndex.attempt_pages). The reply chains are read one query per level for all of them together, so a
-    run with many inputs costs no more statements than one with a few."""
+    run with many inputs costs no more statements than one with a few. Worked out once a snapshot for this reader:
+    every message the run wrote asks it."""
+    known = _answers(c, "attempt_pages", actor) if isinstance(aid, str) else None
+    if known is None:
+        return _attempt_pages_readable(c, actor, aid)
+    if aid not in known:
+        known[aid] = _attempt_pages_readable(c, actor, aid)
+    return known[aid]
+
+
+def _attempt_pages_readable(c, actor, aid):
     values = read_cache.cache(c)
     messages = values.get(("attempt_messages", aid)) if values is not None else None
     if messages is None:
@@ -1336,7 +1381,10 @@ PAGE_MESSAGE_KEYS = ("target", "answer", "review", "body_sources")
 
 def page_message_readable(c, actor, refs):
     """Generated file-review messages carry names in prose as well as structured refs."""
-    return isinstance(refs, dict) and page_content_readable(c, actor, [refs.get(key) for key in PAGE_MESSAGE_KEYS])
+    if not isinstance(refs, dict):
+        return False
+    named = [value for key in PAGE_MESSAGE_KEYS if (value := refs.get(key))]
+    return not named or page_content_readable(c, actor, named)
 
 
 REPLY_CHAIN_LIMIT = 100

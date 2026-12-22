@@ -1310,9 +1310,9 @@ def _marked(value):
                 )
             ):
                 return True
-            stack.extend(part.values())
+            stack.extend(value for value in part.values() if isinstance(value, (dict, list)))
         elif isinstance(part, list):
-            stack.extend(part)
+            stack.extend(value for value in part if isinstance(value, (dict, list)))
     return False
 
 

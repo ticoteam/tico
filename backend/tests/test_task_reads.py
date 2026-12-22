@@ -1024,3 +1024,78 @@ def test_an_etag_is_of_the_values_never_their_key_order_and_takes_any_key_or_num
     assert task_reads.etag("tasks", {"a": 1}) != task_reads.etag("tasks", {"a": 2})
     assert task_reads.etag({7: "int key", "s": 2**70}) != task_reads.etag({7: "int key", "s": 2**70 + 1})
     assert task_reads.etag({"a": 1}).startswith('W/"')
+
+
+def test_a_task_page_checks_each_comment_and_run_once(api, monkeypatch):
+    """The page shows a comment in its comments and in its room, and a run in its runs and on the reply it wrote. Who
+    may read each is worked out once a read."""
+    from collections import Counter
+
+    from backend import task_privacy
+
+    size = 4
+    with api.app.state.store.transaction() as c:
+        row = H.task_create(c, "human:ana", "Release", "Checklist", "bot:ops", lint=False)
+        c.execute(
+            "INSERT INTO runners(id,label,owner_id,token_hash,created_at) VALUES('rn','Mac','ana','th',?)", (H.now(),)
+        )
+        for n in range(size):
+            asked = H.task_comment(c, "human:ana", row["id"], f"Please do {n}", wake=False)
+            c.execute(
+                "INSERT INTO jobs(id,message_id,bot_id,state,created_at,attempt_id) VALUES(?,?,'ops','completed',?,?)",
+                (f"job-{n}", asked["id"], H.now(), f"run-{n}"),
+            )
+            c.execute(
+                "INSERT INTO attempts(id,job_id,bot_id,runner_id,generation,token_hash,state,lease_until,created_at,"
+                "trigger,task_id,exit) VALUES(?,?,'ops','rn',0,?,'completed',?,?,'task',?,'ok')",
+                (f"run-{n}", f"job-{n}", f"th-{n}", H.now(), H.now(), row["id"]),
+            )
+            H.task_comment(c, "bot:ops", row["id"], f"Did {n}", wake=False, extra_refs={"turn_id": f"run-{n}"})
+
+    asked_of = Counter()
+    message, pages = task_privacy.message_readable, task_privacy.page_message_readable
+
+    def checked(c, actor, m, current=False):
+        asked_of[dict(m)["id"]] += 1
+        return message(c, actor, m, current=current)
+
+    looked = []
+    monkeypatch.setattr(task_privacy, "message_readable", checked)
+    monkeypatch.setattr(task_privacy, "page_message_readable", lambda *args: looked.append(1) or pages(*args))
+    page = get(api, "tasks/" + row["id"])
+    written = {m["id"] for m in page["comments"]}
+    assert len(written) >= 2 * size and len(page["runs"]) == size
+    assert written <= {m["id"] for m in page["messages"]} and written <= set(asked_of)
+    # The work under way asks once more, of the newest run's own message.
+    assert sum(asked_of.values()) <= len(asked_of) + 1, asked_of
+    # The refs of each message once, then those of each run's one message, however many places name the run.
+    assert len(looked) <= sum(asked_of.values()) + size, (len(looked), asked_of)
+
+
+def test_a_kept_privacy_answer_is_one_readers_until_anything_is_written(api):
+    """An owner signed in reads a private task's comment, the same person named by a job does not: the two are equal
+    as text, and neither is given the other's answer. A write in the read decides again."""
+    from backend import task_privacy
+    from backend.visibility import direct_human_principal
+
+    with api.app.state.store.transaction() as c:
+        private = H.task_create(c, "human:cara", "Plan", "Secret", "human:cara", private=True, lint=False)
+        said = H.task_comment(c, "human:cara", private["id"], "Words", wake=False)
+        row = H._one(c, "SELECT * FROM messages WHERE id=?", (said["id"],))
+        email = c.execute("SELECT email FROM humans WHERE id='ana'").fetchone()[0] or ""
+        plain, signed_in = "human:ana", direct_human_principal("human:ana", role="owner", email=email)
+        assert plain == signed_in
+
+        def reads(reader):
+            listed = [m["id"] for m in task_privacy.readable_messages(c, reader, [row])]
+            assert listed == ([row["id"]] if task_privacy.stored_message_readable(c, reader, row) else [])
+            return bool(listed)
+
+        assert [reads(r) for r in (plain, signed_in, plain, signed_in)] == [False, True, False, True]
+        runs = [H.run_principal("bot:ops", aid) for aid in ("run-a", "run-b")]
+        assert task_privacy._answers(c, "message", runs[0]) is not task_privacy._answers(c, "message", runs[1])
+
+        c.execute("UPDATE tasks SET private=0 WHERE id=?", (private["id"],))
+        assert reads(plain) and reads(signed_in)
+        c.execute("UPDATE tasks SET private=1 WHERE id=?", (private["id"],))
+        assert not reads(plain) and reads(signed_in)

@@ -1288,7 +1288,7 @@ def task_comments(
             if limit and len(out) >= limit:
                 break
             if H.shows_on_task(m, conv, task_id):
-                if actor is not None and not cast(Any, privacy).message_readable(conn, actor, m, current=True):
+                if actor is not None and not cast(Any, privacy).stored_message_readable(conn, actor, m):
                     continue
                 if m["kind"] == "ask" and m["refs"].get("questions"):
                     m["ask"] = {**{k: m["refs"].get(k) for k in ("questions", "who")}, "by": m["sender_id"]}
