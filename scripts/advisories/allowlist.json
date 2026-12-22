@@ -173,5 +173,19 @@
     "sources": ["desktop/package-lock.json"],
     "reason": "Build tooling only: desktop has no runtime dependencies; electron-builder's @electron/asar and rimraf pull glob 7.2.3 for local packaging using our own build config paths, not untrusted user input. No patched v7 release exists; bump when electron-builder upgrades.",
     "expires": "2027-02-28"
+  },
+  {
+    "id": "GHSA-rr9w-vmjp-9cg9",
+    "package": "pillow",
+    "sources": ["backend/requirements.txt", "backend/requirements-dev.txt"],
+    "reason": "Not reachable: the flaw is in ImageMath's integer operations. No tracked Python file imports ImageMath, and neither Pillow 13.0.0's other modules nor reportlab (the only other package that pulls Pillow) use it; the backend only decodes, resizes, converts and saves images. No fixed PyPI release exists yet; bump when one does, and review again at once if any code starts using ImageMath.",
+    "expires": "2027-01-21"
+  },
+  {
+    "id": "GHSA-rwwr-mcmf-whxp",
+    "package": "plist",
+    "sources": ["desktop/package-lock.json"],
+    "reason": "Build tooling only, and the affected code is absent: the flaw is in the binary parser (parseBinary), while the published plist 3.1.0 parses XML only (lib/parse.js, DOMParser). It is a dev dependency of electron-builder's packaging (app-builder-lib pins 3.1.0; @electron/osx-sign and @electron/universal also use it), and desktop code never imports it. Review again when electron-builder moves off plist 3.1.0 or the lockfile resolves another version.",
+    "expires": "2027-01-21"
   }
 ]
