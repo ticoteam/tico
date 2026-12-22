@@ -34,6 +34,7 @@ from . import (
     read_cache,
     releases,
     replication as replication,
+    roster_clock,
     runner_versions,
     runs,
     setup_stuck,
@@ -240,6 +241,16 @@ ACTIVE_CONFIGS_SQL = (
     f"SELECT a.runner_id,a.bot,{BS.CONFIG} AS config FROM assignments a JOIN bots b ON b.id=a.bot "
     f"AND b.state='active' LEFT JOIN bot_config bc ON bc.bot=a.bot {BS.JOIN}"
 )
+ACTIVE_BOTS_SQL = "SELECT a.runner_id,a.bot FROM assignments a JOIN bots b ON b.id=a.bot AND b.state='active'"
+
+
+def active_configs(c):
+    """ACTIVE_CONFIGS_SQL's rows, with each declaration from the roster's shared map where the connection has it."""
+    configs = roster_clock.configs(c)
+    if configs is None:
+        return read_cache.rows(c, ACTIVE_CONFIGS_SQL)
+    # A bot with no bot_config row reads as an empty declaration, as the LEFT JOIN answers.
+    return [{**dict(row), "config": configs.get(row["bot"], "{}")} for row in read_cache.rows(c, ACTIVE_BOTS_SQL)]
 
 
 RUNNER_READINESS_SQL = "SELECT readiness FROM runners_with_state WHERE id=?"
@@ -1105,13 +1116,17 @@ def _payer_waits(c, who, auth, loads, settings):
     from .execution import waiting_payers
     from .shared_bots import follow
 
+    configs = roster_clock.configs(c)
+    declared, join = (BS.CONFIG, BS.JOIN) if configs is None else ("NULL", "")
     rows = c.execute(
-        f"SELECT DISTINCT b.id,b.slug,b.display_name,a.runner_id,{BS.CONFIG} AS config "
-        f"FROM bots b JOIN bot_config bc ON bc.bot=b.id {BS.JOIN} JOIN assignments a ON a.bot=b.id "
+        f"SELECT DISTINCT b.id,b.slug,b.display_name,a.runner_id,{declared} AS config "
+        f"FROM bots b JOIN bot_config bc ON bc.bot=b.id {join} JOIN assignments a ON a.bot=b.id "
         "WHERE b.state='active' AND EXISTS (SELECT 1 FROM agent_subscriptions p WHERE p.bot=b.id) "
         "AND EXISTS (SELECT 1 FROM jobs j WHERE j.bot_id=b.id AND j.state='queued' AND j.held=0) "
         "ORDER BY b.slug"
     ).fetchall()
+    if configs is not None:
+        rows = [{**dict(r), "config": configs[r["id"]]} for r in rows if r["id"] in configs]
     access = auth.bot_accesses(c, who, [r["id"] for r in rows]) if rows else {}
     items: list[IssueItem] = []
     for r in rows:

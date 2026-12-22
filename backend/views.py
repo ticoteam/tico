@@ -2088,19 +2088,27 @@ def runnable_choices(c, who, auth, settings):
     # computer, shared by its bots) and each bot's config are read once here, not once per check.
     for row in c.execute("SELECT bot,runner_id FROM assignments").fetchall():
         read_cache.prime(c, PLACED_SQL, {(row["bot"],): read_cache.one(c, RUNNER_SQL, (row["runner_id"],))})
-    rows = c.execute(
-        f"SELECT a.bot,{BS.CONFIG} AS config,bc.bot AS configured FROM assignments a JOIN bots b ON b.id=a.bot "
-        f"LEFT JOIN bot_config bc ON bc.bot=a.bot {BS.JOIN} WHERE b.state<>'archived' ORDER BY a.bot"
-    ).fetchall()
-    agent_subscriptions.prime(c, [row["bot"] for row in rows])
-    # A bot with no bot_config row has no config, as CONFIG_SQL answers for it alone (None, not the JOIN's "{}").
-    read_cache.prime(c, CONFIG_SQL, {(row["bot"],): row if row["configured"] else None for row in rows})
-    for row in rows:
-        bot = row["bot"]
+    configs = roster_clock.configs(c)
+    if configs is None:
+        rows = c.execute(
+            f"SELECT a.bot,{BS.CONFIG} AS config,bc.bot AS configured FROM assignments a JOIN bots b ON b.id=a.bot "
+            f"LEFT JOIN bot_config bc ON bc.bot=a.bot {BS.JOIN} WHERE b.state<>'archived' ORDER BY a.bot"
+        ).fetchall()
+        # A bot with no bot_config row has no config, as CONFIG_SQL answers for it alone (None, not the JOIN's "{}").
+        read_cache.prime(c, CONFIG_SQL, {(row["bot"],): row if row["configured"] else None for row in rows})
+        declared = {row["bot"]: row["config"] for row in rows}
+    else:
+        # Nothing to prime: `can_run`'s CONFIG_SQL reads come from this same shared map (read_cache.one, BS.one).
+        rows = c.execute(
+            "SELECT a.bot FROM assignments a JOIN bots b ON b.id=a.bot WHERE b.state<>'archived' ORDER BY a.bot"
+        )
+        declared = {row["bot"]: configs.get(row["bot"]) for row in rows}
+    agent_subscriptions.prime(c, list(declared))
+    for bot, config in declared.items():
         if not auth.bot_manager(c, who, bot):
             continue
         # The bot's own harness too: the picker keeps it shown when its provider is no longer offered.
-        own = resolve_harness(H._json(row["config"], {}) or {}, None)
+        own = resolve_harness(H._json(config, {}) or {}, None)
         for harness in sorted(
             set(harnesses) | ({own} if own in HARNESS_BY_ID and not HARNESS_BY_ID[own].get("external") else set())
         ):
