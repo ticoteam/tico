@@ -153,7 +153,7 @@ describe('Routines', () => {
   it('shows the fault and why; a server error is read again by itself, so no Try again', async () => {
     record((url) => (url.includes('/automations') ? failed() : nothing()));
     show('/company/routines');
-    expect(await screen.findByText("This page didn't load · server error")).toBeTruthy();
+    expect(await screen.findByText("Routines didn't load · server error")).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
   });
 

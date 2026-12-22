@@ -79,6 +79,8 @@ html[data-layout="cards"] .perm .perm-views {
 
 .perm-alert {
   justify-content: space-between;
+  font-size: var(--t-sm);
+  color: var(--muted);
 }
 
 .perm-group + .perm-group {
@@ -247,16 +249,6 @@ html[data-layout="cards"] .perm .perm-views {
 
 .perm-kv:last-child {
   border-bottom: none;
-}
-
-.perm-result {
-  padding: var(--s-3);
-  border: 1px solid var(--line-strong);
-  border-radius: var(--r-card);
-  background: var(--surface-card);
-  display: flex;
-  flex-direction: column;
-  gap: var(--s-1);
 }
 
 :where(html[data-layout="cards"]) .perm-req-row {

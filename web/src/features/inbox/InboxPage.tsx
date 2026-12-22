@@ -15,7 +15,7 @@ import { SkeletonRows } from '@/kit/Skeleton';
 import { toast } from '@/kit/Toast';
 import { hasOpenModal, OPEN_DIALOG_SELECTOR } from '@/lib/keyboard';
 import { motionLevel } from '@/motion';
-import { PageHead } from '@/pagekinds';
+import { PageHead, ReadFault } from '@/pagekinds';
 import { readPref, writePref } from '@/prefs';
 import { useCommits } from './commits';
 import { HiddenDrawer } from './HiddenDrawer';
@@ -891,9 +891,7 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
           ) : !pages && read.isPending ? (
             <SkeletonRows label="Loading your Inbox" />
           ) : !pages ? (
-            <p className="ibx-status" role="alert">
-              Your Inbox didn't load. <Button variant="quiet" onClick={() => void read.refetch()}>Try again</Button>
-            </p>
+            <ReadFault what="Your Inbox" reads={[read]} variant="primary" />
           ) : (
             <div
               className="ibx-touch"

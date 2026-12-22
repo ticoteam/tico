@@ -49,7 +49,6 @@ export function ListAndItem({
   state = 'ready',
   empty,
   reads,
-  onRetry,
   noAccess,
   ...head
 }: ListAndItemProps) {
@@ -66,7 +65,7 @@ export function ListAndItem({
   return (
     <main className={cls} aria-label={head.title}>
       <section className="tl" aria-label={listLabel ?? head.title}>
-        <FillContext value={headFills({ state, empty, reads, onRetry })}>
+        <FillContext value={headFills({ state, empty, reads })}>
           <PageHead {...head} />
           {search}
           {tabs && tabs.length > 0 && <PageTabs tabs={tabs} label={`${head.title} pages`} after={tabsAfter} />}
@@ -76,7 +75,6 @@ export function ListAndItem({
           title={head.title}
           empty={empty}
           reads={reads}
-          onRetry={onRetry}
           skeleton={
             <div className="tl-list" aria-hidden="true">
               <SkRows rows={9} />

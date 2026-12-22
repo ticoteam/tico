@@ -141,6 +141,14 @@ export function trailOf(path: string, n: TrailNames): TrailPart[] {
   });
 }
 
+/** The page an address names, before the page itself has: "Tasks", "Access & Budgets". None for one thing by its id (a
+    task, a thread, a teammate), which only its own read can name. */
+export function pageNamed(path: string): string | undefined {
+  const here = path.replace(/^\/next(?=\/)/, '');
+  const at = trailOf(here, { company: '', page: '\0' }).findLast((p) => p.to);
+  return at?.to === here ? (FIRST_PAGES[here] ?? at.label) : undefined;
+}
+
 /* addresses that only pass on to another page: nothing to go back up to */
 const HOPS = new Set(['/', '/library']);
 

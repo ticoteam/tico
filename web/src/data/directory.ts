@@ -346,6 +346,12 @@ export function useDirectoryShape(): DirectoryShape | undefined {
   return useQuery({ ...directoryQuery, select: shapeOf }).data;
 }
 
+/** The directory's read once it failed with nothing to show: what a list built from it says instead of standing blank. */
+export function useDirectoryFault() {
+  const { isLoadingError, error, refetch } = useQuery(directoryQuery);
+  return isLoadingError ? { error, refetch } : undefined;
+}
+
 /* Who runs a turn now, for the faces: one listener on the query cache for the whole page, not one query observer per
    face (two hundred on a big team, each running its select on every status line). A status line tells only the faces
    of the agent whose flag flipped. It reads the cache alone: the shell's own directory read fills it. */

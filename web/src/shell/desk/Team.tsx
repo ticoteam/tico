@@ -5,6 +5,7 @@ import { Icon } from '@/kit/Icon';
 import { IconButton } from '@/kit/IconButton';
 import { ContextMenu, Menu as Drop } from '@/kit/Menu';
 import { Tooltip } from '@/kit/Tooltip';
+import { ReadFault, type FailedRead } from '@/pagekinds';
 import { readPref, usePref, writePref } from '@/prefs';
 import { MateLive, MateRecent, type MenuMate, type MenuNode, type MenuTeam } from '@/shell/Menu';
 import { revealTeam } from '@/shell/orgTree';
@@ -25,13 +26,13 @@ export interface TeamProps {
   reveal?: string;
   /** a team's Add teammate, Rules and Access: its More, and a right click of the row that heads it */
   teamMenu?: (team: MenuTeam) => ReactNode;
-  /** at the foot: the offline bar, or the newer desktop app */
-  note?: ReactNode;
+  /** the directory's read once it failed: said in place of the rows */
+  fault?: FailedRead;
 }
 
 const to = (path: string) => path as LinkProps['to'];
 
-export function TeamColumn({ org, onMessage, onCall, reveal, teamMenu, note }: TeamProps) {
+export function TeamColumn({ org, onMessage, onCall, reveal, teamMenu, fault }: TeamProps) {
   const { close } = useSheet();
   return (
     <aside className="desk-team pane" aria-label="Team">
@@ -42,8 +43,7 @@ export function TeamColumn({ org, onMessage, onCall, reveal, teamMenu, note }: T
         {onCall && <IconButton icon="call" label="Call" size="sm" quiet onClick={onCall} />}
         {close && <IconButton icon="close" label="Close" size="sm" quiet onClick={close} />}
       </header>
-      <OrgRows org={org} reveal={reveal} teamMenu={teamMenu} />
-      {note}
+      {fault ? <ReadFault what="Team" reads={[fault]} variant="primary" /> : <OrgRows org={org} reveal={reveal} teamMenu={teamMenu} />}
     </aside>
   );
 }
@@ -63,7 +63,7 @@ export function noteTeammate(path: string): void {
 
 /** The rail's Team section: a header that folds it, with Message, Call and an Org/Recent flip icon; under it the org
     chart or every teammate with the ones you were last with on top. Its list scrolls in the rail's room above Help. */
-export function RailTeam({ org, onMessage, onCall, reveal, teamMenu }: Omit<TeamProps, 'note'>) {
+export function RailTeam({ org, onMessage, onCall, reveal, teamMenu, fault }: TeamProps) {
   const [open, setOpen] = usePref<boolean>(OPEN_PREF, true);
   const [sort, setSort] = usePref<Sort>(SORT_PREF, 'org');
   const [seen] = usePref<Record<string, number>>(SEEN_PREF, {});
@@ -93,7 +93,11 @@ export function RailTeam({ org, onMessage, onCall, reveal, teamMenu }: Omit<Team
         )}
       </div>
       {open &&
-        (sort === 'org' ? (
+        (fault ? (
+          <p className="desk-tm-fault" role="alert">
+            <ReadFault what="Team" reads={[fault]} inline />
+          </p>
+        ) : sort === 'org' ? (
           <OrgRows org={org} reveal={reveal} teamMenu={teamMenu} fold />
         ) : (
           <div className="desk-org">

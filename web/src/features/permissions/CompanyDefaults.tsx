@@ -1,11 +1,11 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useState } from 'react';
-import { Button } from '@/kit/Button';
 import { Empty } from '@/kit/Empty';
 import { Pill } from '@/kit/Pill';
 import { Switch } from '@/kit/Switch';
 import { toast } from '@/kit/Toast';
+import { ReadFault } from '@/pagekinds';
 import { errorText } from './errors';
 import { permissionsKeys, permissionsRulesQuery, savePermissionRule } from './queries';
 import { roleWords } from './words';
@@ -47,16 +47,7 @@ export function CompanyDefaults() {
   };
 
   if (q.isPending) return <p className="perm-note">Loading company defaults...</p>;
-  if (q.isError) {
-    return (
-      <div role="alert" className="perm-result">
-        <p className="perm-note">{errorText(q.error, "Couldn't load company defaults")}</p>
-        <Button variant="quiet" onClick={() => void q.refetch()}>
-          Retry
-        </Button>
-      </div>
-    );
-  }
+  if (q.isError) return <ReadFault what="Company defaults" reads={[q]} />;
   if (!q.data) return <Empty title="Company defaults unavailable" />;
 
   const adminSet = new Set(q.data.admin_rules);
