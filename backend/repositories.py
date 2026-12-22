@@ -16,6 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from . import api_routing
 from . import hubdb as H
+from . import outbound_lane
 from . import read_cache
 from .auth import validate_identity
 from .store import Problem
@@ -1632,6 +1633,7 @@ def repo_list(request: Request, deps: Injected):
         },
     ),
 )
+@outbound_lane.on(outbound_lane.GITHUB)
 def refresh(request: Request, deps: Injected):
     store = deps.store
     service: GitHubApp = request.app.state.github_app
@@ -1921,6 +1923,7 @@ def computer_get(request: Request, deps: Injected):
 
 
 @router.post('/api/v2/runners/me/repositories/token')
+@outbound_lane.on(outbound_lane.GITHUB)
 def computer_token(request: Request, deps: Injected):
     store = deps.store
     service: GitHubApp = request.app.state.github_app
