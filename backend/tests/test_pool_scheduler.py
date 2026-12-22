@@ -622,3 +622,18 @@ def test_siblings_need_independent_sessions_even_when_both_are_approved(cloud):
         bot_settings.update(c, "ops", {"subtask_session": "own"})
         separate = pool_preview.preview(c, cloud.execution, "ops", approvals)
         assert [j["destination"] for j in separate["jobs"][1:]] == [paid["runner_id"]] * 2
+
+
+def test_a_full_owned_machine_counts_only_ready_jobs_in_pool_pressure(cloud):
+    api = cloud.api
+    pid = pool(api)
+    local = add(api, pid)
+    host(api, pid, local, "ops")
+    saturate_base(api, cloud.store, local)
+    post(api, "chat/ops", {"text": "Waiting to review"})
+    at = cloud.at[0] + CM.BURST_WAIT + 1
+    with cloud.store.transaction() as c:
+        assert pressure.queued_at_capacity(c, cloud.at[0], cloud.execution) == set()
+        assert pressure.queued_at_capacity(c, at, cloud.execution) == {pid}
+        c.execute("UPDATE bots SET state='paused' WHERE id='ops'")
+        assert pressure.queued_at_capacity(c, at, cloud.execution) == set()

@@ -213,7 +213,7 @@ class Manager:
             return
         self.pressure_minute = minute
         waiting = self.burst_waiting
-        with self.store.read() as c:
+        with self.store.read_transaction() as c:
             ids = [r[0] for r in c.execute("SELECT id FROM compute_pools")]
             waits = CM.compute_pool.saturated_jobs(at)
             if waiting and at - waiting[1] >= CM.BURST_WAIT:
@@ -222,11 +222,13 @@ class Manager:
                 r[0]
                 for job in waits
                 for r in c.execute(
-                    "SELECT b.pool_id FROM jobs j JOIN bot_pools b ON b.bot=j.bot_id WHERE j.id=?", (job,)
+                    "SELECT b.pool_id FROM jobs j JOIN bot_pools b ON b.bot=j.bot_id "
+                    "WHERE j.id=? AND j.state='queued' AND j.held=0",
+                    (job,),
                 )
             }
             if ids:
-                saturated.update(pressure.queued_at_capacity(c, at))
+                saturated.update(pressure.queued_at_capacity(c, at, self.execution))
             pending = {}
             for pid in ids or ["default"]:
                 now = pressure.reading(c, pid in saturated or (not ids and bool(waits)), pid)
