@@ -1,7 +1,7 @@
 """The roster's whole-table reads shared between snapshots (backend/roster_clock.py): read once per change, and never
 older or newer than the reader's own snapshot."""
 
-from backend import read_cache
+from backend import read_cache, roster_clock
 from backend.store import H
 from backend.tests.helpers.api import post  # noqa: F401  (fixture)
 from backend import bot_settings as BS
@@ -59,6 +59,36 @@ def test_an_uncommitted_change_is_never_shared_even_when_a_later_write_reuses_it
     with store.transaction() as c:
         c.execute("UPDATE bot_config SET reports_to='human:kept' WHERE bot=?", (bot,))
     assert {r["bot"]: r["reports_to"] for r in snapshot_rows(store)[0]}[bot] == "human:kept"
+
+
+def test_a_write_reads_the_shared_rows_until_it_changes_the_roster_itself(api):
+    """Every task or message write asks for every bot's settings again after each change it makes. It gets the shared
+    rows, its own uncommitted ones once it changed a bot, and the shared ones again after a savepoint takes that back."""
+    store = api.app.state.store
+    bot = snapshot_rows(store)[0][0]["bot"]
+    ran = []
+
+    def reports_to(c):
+        rows = {r["bot"]: r["reports_to"] for r in read_cache.configs(c)}
+        assert roster_clock.shared(c, ("test.reports_to",), lambda: dict(rows)) == rows
+        assert dict(c.execute("SELECT bot, reports_to FROM bot_config")) == rows
+        return rows[bot]
+
+    with store.transaction() as c:
+        c.set_trace_callback(lambda sql: ran.append(sql) if sql == CONFIGS else None)
+        c.execute("INSERT INTO registry_metadata VALUES('roster-test','1')")
+        before = reports_to(c)
+        assert BS.one(c, bot)["config"] == c.execute(BS.ONE_SQL, (bot,)).fetchone()[0]
+        c.execute("UPDATE registry_metadata SET value='2' WHERE key='roster-test'")
+        assert reports_to(c) == before and ran == []
+        c.execute("SAVEPOINT change")
+        c.execute("UPDATE bot_config SET reports_to='human:mine' WHERE bot=?", (bot,))
+        assert reports_to(c) == "human:mine" and len(ran) == 1
+        c.execute("ROLLBACK TO change")
+        c.execute("RELEASE change")
+        assert reports_to(c) == before and len(ran) == 1
+        c.set_trace_callback(None)
+    assert {r["bot"]: r["reports_to"] for r in snapshot_rows(store)[0]}[bot] == before
 
 
 def test_a_reader_in_an_older_snapshot_keeps_its_own_rows(api):
