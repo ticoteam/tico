@@ -2465,8 +2465,9 @@ class Execution:
         def read():
             return c.execute(
                 "SELECT a.*,x.runner_id AS assigned_runner,x.generation AS assigned_generation,"
-                "j.message_id AS job_message_id FROM attempts a JOIN assignments x ON x.bot=a.bot_id "
-                "LEFT JOIN jobs j ON j.id=a.job_id WHERE a.id=?",
+                "j.message_id AS job_message_id,j.slot AS job_slot,b.state AS bot_state "
+                "FROM attempts a JOIN assignments x ON x.bot=a.bot_id LEFT JOIN jobs j ON j.id=a.job_id "
+                "LEFT JOIN bots b ON b.id=a.bot_id WHERE a.id=?",
                 (aid,),
             ).fetchone()
 
@@ -2496,21 +2497,23 @@ class Execution:
             and row["assigned_runner"] == who.runner_id
             and row["assigned_generation"] == row["generation"]
             and (
-                H.bot(c, row["bot_id"])["state"] == "quarantined"
+                self._bot_state(c, row) == "quarantined"
                 and not task_quarantine.human_turn(c, row["id"], H.quarantine_hold(c, row["bot_id"]))
                 or task_quarantine.for_attempt(c, row)
             )
         ):
             # A quarantine stops this turn the way a person's Stop does, rather than refusing its runner as if the
             # computer were lost (Dev 573): the renewal answers stop, and the turn ends with the quarantine's reason.
+            # Laid over the row: the Stop, like the return below, reads the attempt again without its job and bot, and
+            # changes neither the job's message and slot nor the bot's state.
             row = (
                 {**row, "stop_requested_at": row["stop_requested_at"] or H.TICO_ACTOR}
                 if reading
-                else quarantine_stops.stop(c, row)
+                else {**row, **quarantine_stops.stop(c, row)}
             )
         current = active and self.current_owner(c, who, row)  # read only for a call that needs the lease
         if current and row["state"] == "expired":
-            row = self.restore(c, row, reading) or row
+            row = {**row, **(self.restore(c, row, reading) or {})}
         if final and row["state"] == "expired":
             return row
         if active and row["state"] == "leased":
@@ -2524,12 +2527,18 @@ class Execution:
         return row
 
     @staticmethod
+    def _bot_state(c, row):
+        """The bot's state as `attempt` joined it, or read here for a row that came without it."""
+        joined = row["bot_state"] if "bot_state" in row.keys() else None
+        return joined if joined is not None else H.bot(c, row["bot_id"])["state"]
+
+    @staticmethod
     def current_owner(c, who, row):
         """Whether this runner still owns this bot's work: the assignment names it, at the same
         generation, and the bot is active. A transfer to another Mac ends ownership, and with it
         any say over the job. A quarantined bot's runner still speaks for a turn with a Stop on it, so the turn
         ends stopped with its reason rather than lapsing (Dev 573)."""
-        state = H.bot(c, row["bot_id"])["state"]
+        state = Execution._bot_state(c, row)
         return bool(
             row["assigned_runner"] == who.runner_id
             and row["assigned_generation"] == row["generation"]
@@ -2990,10 +2999,9 @@ class Execution:
         from . import run_triggers
         from .watchers import defang, live
 
-        job = c.execute("SELECT message_id FROM jobs WHERE id=?", (row["job_id"],)).fetchone()
-        origin = H.message(c, job["message_id"]) if job else None
+        origin = H.message(c, _inputs.job_message(c, row))
         room = H.conversation(c, origin["conversation_id"]) if origin else None
-        task = H.task(c, work_task_id(origin, room) or "") if origin else None
+        task = H.task_untagged(c, work_task_id(origin, room) or "") if origin else None
         # As the claim decides (obsolete_notices_sql): a Tico notice on a finished task is cancelled, so no turn comes.
         woke = bool(origin) and (task is None or (live(task) and task["status"] != "done"))
         if woke:
