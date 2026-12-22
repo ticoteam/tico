@@ -62,6 +62,7 @@ export const isPending = (t: Pick<TaskItem, 'id'>) => t.id.startsWith('tmp:');
  * The move is an action, so Tico moves a task the same way.
  */
 export function Movable({
+  off,
   task,
   stages,
   wrap,
@@ -70,6 +71,7 @@ export function Movable({
 }: {
   task: TaskItem;
   stages: readonly Stage[];
+  off?: boolean;
   /** The wrapper's own props: a card's drag. */
   wrap?: HTMLAttributes<HTMLDivElement> & { 'data-task'?: string; ref?: Ref<HTMLDivElement> };
   /** Beside the card, after its menu: a link of its own (Paused's Fix). */
@@ -77,7 +79,7 @@ export function Movable({
   children: ReactElement;
 }) {
   const move = useAction('tasks.move');
-  if (isPending(task)) return <div className="tk-item">{children}</div>;
+  if (off || isPending(task)) return <div className="tk-item">{children}</div>;
   const items = stages.map((s) => (
     <MenuItem key={s.id} label={s.name} on={s.id === task.stage_id} onSelect={() => s.id !== task.stage_id && void move.run({ task: task.id, to: s.id })} />
   ));

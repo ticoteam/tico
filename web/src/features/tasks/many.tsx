@@ -1,11 +1,11 @@
 import { useRef } from 'react';
-import { useAction } from '@/actions';
+import { useAction, type Result } from '@/actions';
 import { useIdentities } from '@/data';
 import { Avatar } from '@/kit/Avatar';
 import { Button } from '@/kit/Button';
 import { IconButton } from '@/kit/IconButton';
 import { Menu, MenuItem, MenuRule, MenuSub } from '@/kit/Menu';
-import type { Pipeline } from './queries';
+import type { Pipeline, Skipped } from './queries';
 
 const atMidnight = (d: Date) => {
   d.setHours(0, 0, 0, 0);
@@ -31,11 +31,15 @@ export const snoozeChoices = () => [
 ];
 
 /** Move to ›, Assign to ›, Snooze ›, then Close: what both a stage's "⋯" and the Select bar do to a set of tasks. */
-function useMany(ids: readonly string[], after?: () => void) {
+function useMany(ids: readonly string[], after?: (remaining: string[]) => void) {
   const move = useAction('tasks.moveMany');
   const assign = useAction('tasks.assignMany');
   const snooze = useAction('tasks.snoozeMany');
-  const done = (p: Promise<unknown>) => void p.finally(() => after?.());
+  // A refused action keeps the selection. A partial change leaves just the tasks still to do.
+  const done = async (p: Promise<Result>) => {
+    const result = await p;
+    if (result.ok && result.out) after?.((result.out as Skipped).ids);
+  };
   return {
     move: (to: string) => done(move.run({ tasks: [...ids], to })),
     assign: (owner: string) => done(assign.run({ tasks: [...ids], owner })),
@@ -43,7 +47,7 @@ function useMany(ids: readonly string[], after?: () => void) {
   };
 }
 
-function Subs({ p, ids, except, label, after }: { p: Pipeline; ids: readonly string[]; except?: string; label: (verb: string) => string; after?: () => void }) {
+function Subs({ p, ids, except, label, after }: { p: Pipeline; ids: readonly string[]; except?: string; label: (verb: string) => string; after?: (remaining: string[]) => void }) {
   const many = useMany(ids, after);
   const actors = useIdentities()?.actors ?? [];
   return (
@@ -119,7 +123,7 @@ export function StageMenu({
 }
 
 /** Select's bar, in the filter row's place: how many, what to do to them, and Cancel. */
-export function SelectBar({ p, ids, onDone }: { p: Pipeline; ids: readonly string[]; onDone: () => void }) {
+export function SelectBar({ p, ids, onDone }: { p: Pipeline; ids: readonly string[]; onDone: (remaining: string[]) => void }) {
   const many = useMany(ids, onDone);
   return (
     <div className="filter-row" role="group" aria-label="Selected tasks" data-phone>
@@ -130,7 +134,7 @@ export function SelectBar({ p, ids, onDone }: { p: Pipeline; ids: readonly strin
           <MenuItem label="Close" onSelect={() => many.move('closed')} />
         </Menu>
       )}
-      <button className="chip-clear" type="button" onClick={onDone}>
+      <button className="chip-clear" type="button" onClick={() => onDone([])}>
         Cancel
       </button>
     </div>

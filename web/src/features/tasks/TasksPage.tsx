@@ -217,7 +217,20 @@ function OpenPage({ pipeline, p, pipes, search, view, head }: PageProps & { view
     empty: { title: 'No such pipeline', action: <Link to="/tasks">Open Tasks</Link> },
     filter:
       picking && p ? (
-        <SelectBar p={p} ids={[...picking]} onDone={() => setPicked(null)} />
+        <SelectBar
+          p={p}
+          ids={[...picking]}
+          onDone={(remaining) => {
+            // Remove only completed picks. Someone may have selected another task during the request.
+            const skipped = new Set(remaining);
+            setPicked((current) => {
+              if (current?.pipeline !== pipeline) return current;
+              const ids = new Set(current.ids);
+              for (const id of picking) if (!skipped.has(id)) ids.delete(id);
+              return ids.size ? { pipeline, ids } : null;
+            });
+          }}
+        />
       ) : (
         <Chips search={search} />
       ),
@@ -719,6 +732,7 @@ function Columns({ p, rows, me, needs, folds, fold, more, moreStage, stageAfter,
                 // a phone swipes a card on and back a stage, as a linear pipeline allows; never while Select is on
                 <StepSwipe key={t.id} t={t} p={p} off={!cards || !!picking}>
                   <Movable
+                    off={!!picking}
                     task={t}
                     stages={p.stages}
                     wrap={picking || cards ? undefined : { 'data-task': t.id, ref: drag }}
@@ -809,7 +823,7 @@ function Sections({ p, rows, needs, folds, fold, more, moreStage, stageAfter, of
     shots to reconcile, Blocks), owner (its ring while an agent works on it now) and age. */
 export function ListRow({ t, p, needs, picking, toggle }: { t: TaskItem } & Pick<BodyProps, 'p' | 'needs' | 'picking' | 'toggle'>) {
   return (
-    <Movable task={t} stages={p.stages}>
+    <Movable task={t} stages={p.stages} off={!!picking}>
       <TaskRow
         title={t.title}
         href={isPending(t) ? undefined : taskHref(p.id, t)}
