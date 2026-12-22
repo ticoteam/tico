@@ -97,7 +97,7 @@ function CompanyFigures({ pipelines }: { pipelines: readonly Pipeline[] }) {
   const { data: spend, isPending: spendReads } = useQuery(spendQuery);
   const figures: { label: string; value: string; zero: boolean; dot?: boolean; sub: string; to: string; target: string }[] = [];
   if (revenueReads || typeof revenue?.value === 'number') {
-    const v = revenue?.value == null ? null : revenue.unit === 'minor' ? revenue.value / 100 : revenue.value;
+    const v = typeof revenue?.value !== 'number' ? null : revenue.unit === 'minor' ? revenue.value / 100 : revenue.value;
     figures.push({ label: 'Revenue', value: v == null ? NBSP : usd(v), zero: v != null && Math.round(v) === 0, sub: 'this week', to: '/company/finance', target: 'figure:revenue' });
   }
   if (spendReads || spend) {
