@@ -1,0 +1,13 @@
+import { useLocation, useRouterState } from '@tanstack/react-router';
+
+const bare = (path: string) => path.replace(/^\/next(?=\/|$)/, '') || '/';
+/* the Assistant, Team and a teammate's view: the frame draws them itself, from the address */
+const FRAMES = /^\/(team(\/.*)?)?$/;
+
+/** The address of the page that is drawn. A click moves the address at once, but the old page stays until the new one
+    is there (router.tsx `defaultPendingMs`), and what stands around it stays with it. */
+export function useDrawnPath(): string {
+  const path = useLocation({ select: (l) => bare(l.pathname) });
+  const drawn = useRouterState({ select: (s) => bare(s.matches.at(-1)?.pathname ?? '/') });
+  return FRAMES.test(path) || FRAMES.test(drawn) ? path : drawn;
+}

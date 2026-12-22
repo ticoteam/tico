@@ -13,6 +13,7 @@ import { run } from '@/actions/run';
 import { reportError, setSupportOpen } from '@/features/support/routing';
 import type * as TasksRouting from '@/features/tasks/routing';
 import { forgetPlaces, holdRow } from '@/lib';
+import { List, PagePending } from '@/pagekinds';
 import { router as appRouter } from '@/router';
 import { showPageName } from '@/tico/pageName';
 import { PageFault } from './PageFault';
@@ -426,6 +427,57 @@ describe('the root', () => {
     await act(async () => open());
     expect(await screen.findByText('Page opened')).toBeTruthy();
     expect(catchUpRead).not.toHaveBeenCalled();
+  });
+
+  it('keeps the old page and its strip in place until the next page is there', async () => {
+    let open!: () => void;
+    const loading = new Promise<void>((resolve) => { open = resolve; });
+    const finance = createRoute({
+      getParentRoute: () => root,
+      path: '/company/finance',
+      component: () => <List title="Finance" path="/company/finance" sections={<p>Accounts</p>} />,
+    });
+    const rules = createRoute({ getParentRoute: () => root, path: '/rules', loader: () => loading, component: () => <List title="Rules" path="/rules" sections={null} /> });
+    const router = createRouter({
+      routeTree: root.addChildren([finance, rules]),
+      context: { queryClient },
+      history: createMemoryHistory({ initialEntries: ['/company/finance'] }),
+      defaultPendingMs: 60_000,
+    });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <RouterProvider router={router} />
+      </QueryClientProvider>,
+    );
+    const words = await screen.findByText('Accounts');
+    expect(document.querySelector('.pk-head')).toBeNull();
+    await act(async () => void router.navigate({ href: '/rules' }));
+    await waitFor(() => expect(router.state.location.pathname).toBe('/rules'));
+    // the same page, not one drawn again, its title still in its strip
+    expect(screen.getByText('Accounts')).toBe(words);
+    expect(document.querySelector('.pk-head')).toBeNull();
+    expect(screen.getByRole('navigation', { name: 'Company pages' })).toBeTruthy();
+    await act(async () => open());
+    expect(await screen.findByRole('navigation', { name: 'Alignment pages' })).toBeTruthy();
+    expect(screen.queryByText('Accounts')).toBeNull();
+    expect(document.querySelector('.pk-head')).toBeNull();
+  });
+
+  it('a page that loads waits under its strip as it will stand: its tab’s name, no head of its own', async () => {
+    const access = createRoute({ getParentRoute: () => root, path: '/permissions', loader: () => new Promise<void>(() => {}), pendingComponent: PagePending, component: () => null });
+    const router = createRouter({
+      routeTree: root.addChildren([access]),
+      context: { queryClient },
+      history: createMemoryHistory({ initialEntries: ['/permissions'] }),
+      defaultPendingMs: 0,
+    });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <RouterProvider router={router} />
+      </QueryClientProvider>,
+    );
+    expect(await screen.findByRole('main', { name: 'Access & Budgets' })).toBeTruthy();
+    expect(document.querySelector('.pk-head')).toBeNull();
   });
 
   it('an old ?chat=support link pops Tico support open over the page, which stays, and leaves the address', async () => {
