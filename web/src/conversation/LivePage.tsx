@@ -114,7 +114,7 @@ export function PageCardFooter({ title, onOpen, interactive = false }: { title: 
   );
   if (interactive) {
     return (
-      <button type="button" className="pcard-foot is-interactive" aria-label="Expand" onClick={onOpen}>
+      <button type="button" className="pcard-foot is-interactive" aria-label={`Expand ${title}`} onClick={onOpen}>
         {footer}
       </button>
     );

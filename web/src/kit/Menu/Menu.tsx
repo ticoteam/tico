@@ -89,6 +89,7 @@ function Choices({ children, label }: { children: ReactNode; label: string }) {
 export function Menu({ trigger, children, side = 'bottom', align = 'end', className = '', searchable: search, open, onOpenChange, finalFocus }: MenuProps) {
   const at = usePlacement();
   const rows = menuRows(children);
+  // Keep the button mounted when new choices add or remove the filter provider on close.
   const [handle] = useState(() => BaseMenu.createHandle());
   const { searchable, hold } = useMenuSearch(rows, open, search);
   if (!rows.length) return null;
@@ -96,23 +97,23 @@ export function Menu({ trigger, children, side = 'bottom', align = 'end', classN
     <>
       <BaseMenu.Trigger handle={handle} render={trigger} />
       <Searchable enabled={searchable}>
-      <BaseMenu.Root
-        handle={handle}
-        open={open}
-        onOpenChange={(next) => {
-          if (open === undefined) hold(next);
-          onOpenChange?.(next);
-        }}
-      >
-        <BaseMenu.Portal>
-          {at.sheet && <BaseMenu.Backdrop className={sheetScrim} />}
-          <BaseMenu.Positioner className={at.layer} style={at.style} side={side} align={align} sideOffset={6}>
-            <BaseMenu.Popup ref={rideKeys} className={`menu ${at.look}${searchable ? ' has-search' : ''} ${className}`} finalFocus={finalFocus}>
-              {searchable ? <Choices label="Search menu">{children}</Choices> : children}
-            </BaseMenu.Popup>
-          </BaseMenu.Positioner>
-        </BaseMenu.Portal>
-      </BaseMenu.Root>
+        <BaseMenu.Root
+          handle={handle}
+          open={open}
+          onOpenChange={(next) => {
+            if (open === undefined) hold(next);
+            onOpenChange?.(next);
+          }}
+        >
+          <BaseMenu.Portal>
+            {at.sheet && <BaseMenu.Backdrop className={sheetScrim} />}
+            <BaseMenu.Positioner className={at.layer} style={at.style} side={side} align={align} sideOffset={6}>
+              <BaseMenu.Popup ref={rideKeys} className={`menu ${at.look}${searchable ? ' has-search' : ''} ${className}`} finalFocus={finalFocus}>
+                {searchable ? <Choices label="Search menu">{children}</Choices> : children}
+              </BaseMenu.Popup>
+            </BaseMenu.Positioner>
+          </BaseMenu.Portal>
+        </BaseMenu.Root>
       </Searchable>
     </>
   );

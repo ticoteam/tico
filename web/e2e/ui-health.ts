@@ -78,6 +78,37 @@ async function checkNoOverflow(page: Page, label: string) {
   expect(sw, `${label}: horizontal overflow (${sw} > ${iw} + 2)`).toBeLessThanOrEqual(iw + 2);
 }
 
+// A shrinking list can move the field out from under the pointer. Measure the actual
+// input after the sheet settles, and check that a tap at its center reaches it.
+async function checkOwnerSearch(page: Page, phone: boolean) {
+  const trigger = page.locator('[data-target="tasks:filter"]:visible').first();
+  await trigger.click();
+  const owner = page.getByRole('menuitem', { name: 'Owner', exact: true });
+  if (phone) await owner.tap();
+  else await owner.hover();
+  const field = page.getByLabel('Search Owner', { exact: true });
+  await expect(field).toBeVisible();
+  await field.focus();
+  await settleAnimations(page);
+  const position = () => field.evaluate((input) => {
+    const { x, y, width, height } = input.getBoundingClientRect();
+    return { x: Math.round(x), y: Math.round(y), hit: document.elementFromPoint(x + width / 2, y + height / 2) === input };
+  });
+  const start = await position();
+  expect(start.hit).toBe(true);
+  await field.fill('no matching owner');
+  await expect(page.getByText('No matches', { exact: true })).toBeVisible();
+  await settleAnimations(page);
+  expect(await position()).toEqual(start);
+  await field.fill('Dana');
+  const match = page.getByRole('menuitem', { name: 'Dana', exact: true });
+  await expect(match).toBeVisible();
+  expect(await position()).toEqual(start);
+  if (phone) await match.tap();
+  else await field.press('Enter');
+  await expect.poll(() => new URL(page.url()).searchParams.has('owner')).toBe(true);
+}
+
 test('ui-health: desktop light/dark, mobile a11y, overflow, task resize, phone sheets, and idle recalcs', async ({ browser, hub }) => {
   const draft = hub.facts.board.tasks[0]!;
   const taskRow = (page: Page) => page.locator(`[data-target="task:${draft.number}"]`);
@@ -98,6 +129,7 @@ test('ui-health: desktop light/dark, mobile a11y, overflow, task resize, phone s
         }
         await checkNoOverflow(page, `desktop-${scheme} ${route}`);
         await runAxe(page, `desktop-${scheme} ${route}`);
+        if (route === TASKS_ROUTE && scheme === 'light') await checkOwnerSearch(page, false);
       }
 
       if (scheme === 'dark') {
@@ -150,6 +182,7 @@ test('ui-health: desktop light/dark, mobile a11y, overflow, task resize, phone s
       await expect(bar.getByRole('button', { name: 'Message Tico', exact: true })).toBeVisible();
       await checkNoOverflow(phone, `mobile ${route}`);
       await runAxe(phone, `mobile ${route}`);
+      if (route === TASKS_ROUTE) await checkOwnerSearch(phone, true);
     }
 
     await bar.getByRole('button', { name: 'Menu', exact: true }).tap();

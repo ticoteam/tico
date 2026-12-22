@@ -2,7 +2,7 @@ import { QueryClientProvider } from '@tanstack/react-query';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { queryClient } from '@/data';
-import { CompanyLink } from './CompanyLink';
+import { CompanyLink, useCompanyLink } from './CompanyLink';
 import { companyLinkQuery } from './serverLink';
 
 /* Settings › General › Tico company: optional, quiet when there is no link, and linked only to the company previewed. */
@@ -25,10 +25,13 @@ function serve(reply: (method: string, body: { preview?: boolean } | undefined) 
     return Response.json(answer, { status });
   });
 }
+function AdminLink() {
+  return <CompanyLink link={useCompanyLink(true)} />;
+}
 const show = () =>
   render(
     <QueryClientProvider client={queryClient}>
-      <CompanyLink />
+      <AdminLink />
     </QueryClientProvider>,
   );
 const type = (value: string) => fireEvent.change(screen.getByLabelText('Server code'), { target: { value } });

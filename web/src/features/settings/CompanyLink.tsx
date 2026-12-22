@@ -27,12 +27,16 @@ function httpsPage(url: string | null | undefined): string | undefined {
 /** The optional link from this server to a company on app.tico.dev, for the owner and the admins. Unlinked is the
     ordinary state of a self-run server: a note and the form, never a warning. A server Tico runs, a demo and a
     rehearsal copy have no link to change, so they neither ask for it nor draw it. */
-export function CompanyLink() {
+export function useCompanyLink(admin: boolean) {
   const { data: config } = useQuery(configQuery);
-  const own = selfHosted(config);
+  const own = admin && selfHosted(config);
   const link = useQuery({ ...companyLinkQuery, enabled: own });
+  return own ? link : null;
+}
+
+export function CompanyLink({ link }: { link: ReturnType<typeof useCompanyLink> }) {
+  if (!link) return null;
   const linked = link.data?.company;
-  if (!own) return null;
   if (link.isError && !link.data) {
     if (isForbidden(link.error)) return null;
     return (
