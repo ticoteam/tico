@@ -3,9 +3,9 @@ import { useLocation, useSearch } from '@tanstack/react-router';
 import { decodePart } from '@/lib';
 import { Board, List } from '@/pagekinds';
 import { usePref } from '@/prefs';
+import { PipelinePick } from './PipelinePick';
 import { pipelinesQuery } from './queries';
 import { VIEW_PREF } from './search';
-import { PipelinePick } from './TasksPage';
 
 /** While a pipeline's tasks are read: the page in the view it opens in, with its bars (list.js loading: the board's
     three columns of cards, or the list's rows) and the head it will have, so nothing in it moves as the tasks arrive.

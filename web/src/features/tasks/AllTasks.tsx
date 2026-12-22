@@ -11,7 +11,8 @@ import { AllRows, PHONE_ROW_H, ReadOn, ROW_H } from './capped';
 import { allTasksParams, allTasksQuery, isFiltered, loadMoreOf, pipelinesQuery, type Pipeline, type TaskItem } from './queries';
 import { ALL_TASKS, filtersOf, type TasksSearch } from './search';
 import { Chips, TaskFind } from './TaskFind';
-import { ListRow, PipelinePick } from './TasksPage';
+import { PipelinePick } from './PipelinePick';
+import { ListRow } from './TasksPage';
 import './tasks.css';
 
 /** Each pipeline's open tasks, in the pipelines' order; a task on a pipeline the person cannot see is left out. */
