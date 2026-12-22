@@ -21,6 +21,7 @@ def _sleep(seconds):
 
 
 CLIENT_VERSION = "0.2.1"
+RETRY_FOR = 60  # seconds one request waits in all for the server's Retry-After, as the web app does (api/client.ts)
 TOOL_HEADER = "X-Tico-Tool"
 
 
@@ -124,6 +125,14 @@ def http_failure(exc, key):
         key,
         {k: v for k, v in error.items() if k not in ("code", "detail", "retryable")},
     )
+
+
+def retry_after(headers):
+    """The seconds a Retry-After header asks for, or None when there is none to read."""
+    try:
+        return max(0.0, float(headers.get("Retry-After")))
+    except (AttributeError, TypeError, ValueError):
+        return None
 
 
 def plain_http_host(host):
@@ -251,7 +260,9 @@ class Client:
         if method == "GET" and binary and VIDEO_CONTENT.fullmatch(path):
             timeout = max(timeout, VIDEO_CONTENT_WAIT)
         retries = 0 if method == "POST" and path in ONCE_POSTS else self.retries
+        waited = 0.0
         for attempt in range(retries + 1):
+            asked = None  # the seconds the answer's Retry-After asks for
             if hasattr(data, "seek"):
                 data.seek(0)
             req = urllib.request.Request(self.url + path, data=data, headers=headers, method=method)
@@ -305,6 +316,7 @@ class Client:
                                 ) from exc
                             return data
                     failure = http_failure(exc, key)
+                    asked = retry_after(exc.headers)
             except (urllib.error.URLError, TimeoutError, ConnectionError, ssl.SSLEOFError):
                 failure = APIError(
                     "unavailable",
@@ -318,9 +330,13 @@ class Client:
                     "Tico returned an invalid API response; check the endpoint and sign-in configuration",
                     operation_id=key,
                 )
-            if not failure.retryable or attempt == retries:
+            pause = max(min(2**attempt, 5), asked or 0) + random.random() * 0.2
+            waited += pause
+            # Sooner than it says, or on a 429 that says no time (a day's allowance used), it would only refuse again.
+            hopeless = waited > RETRY_FOR if asked is not None else failure.status == 429
+            if not failure.retryable or attempt == retries or hopeless:
                 raise failure
-            _sleep(min(2**attempt, 5) + random.random() * 0.2)
+            _sleep(pause)
 
     def bearer(self):
         """The token to send. Persistent harnesses retain a reference (`tico-file:PATH`), never an expired per-turn

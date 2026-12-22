@@ -199,7 +199,7 @@ included:
 Each API client has a fair share of the server, so one script cannot slow everyone else: an API token or service key
 runs at most 4 requests at once and 240 a minute, a bot or a person's Assistant 8 at once and 600 a minute. Past
 either, the request is refused at once with `429 rate_limited`, a `Retry-After` header and the same seconds in
-`retry_after`; the `tico` client retries it. A person's own sign-in has a ceiling of 24 at once and 600 a minute, across
+`retry_after`; the `tico` client waits that long, a minute at most, and sends it again. A person's own sign-in has a ceiling of 24 at once and 600 a minute, across
 all their tabs; `/api/v2/events`, `/api/v2/me`, file thumbnails and the team icon do not count toward it. Reading a whole
 task (`GET /api/v2/tasks/{task}` without `?view=detail`) is limited to 2 at once and 60 a minute for each client, on top
 of its own limit. Runners have no limit. The server's operator changes the numbers with

@@ -1,4 +1,4 @@
-"""The HTTP client's retry rule (clients/tico.py): 429 and every 5xx retry, the rest do not."""
+"""The HTTP client's retry rule (clients/tico.py): every 5xx and a 429 that says when retry, the rest do not."""
 
 import hashlib
 import io
@@ -31,8 +31,10 @@ class _Opener:
         step = self.script.pop(0)
         if isinstance(step, dict):
             return _Response(step)
-        code, body = step
-        raise urllib.error.HTTPError(req.full_url, code, "err", {}, io.BytesIO(json.dumps(body).encode()))
+        code, body, *headers = step
+        raise urllib.error.HTTPError(
+            req.full_url, code, "err", headers[0] if headers else {}, io.BytesIO(json.dumps(body).encode())
+        )
 
 
 class _Response(io.BytesIO):
@@ -80,6 +82,25 @@ class Retries(unittest.TestCase):
         self.assertEqual(pauses, [])
         self.assertFalse(caught.exception.retryable)
         self.assertEqual((caught.exception.code, caught.exception.detail), ("not_found", "No such attempt"))
+
+    def pauses(self, script):
+        """What the client waits, whole seconds, and how many requests it sends."""
+        client, pauses = self.client(script, retries=3), []
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(tico, "_sleep", pauses.append)
+            try:
+                client.get("tasks/T1")
+            except APIError as failure:
+                self.assertEqual(failure.status, 429)
+        return [int(p) for p in pauses], len(client.opener.calls)
+
+    def test_a_429_waits_as_long_as_it_says_and_is_not_sent_again_when_it_says_no_time_or_too_long(self):
+        limited = {"error": {"code": "rate_limited", "detail": "Retry in 14 s", "retryable": True}}
+        self.assertEqual(self.pauses([(429, limited, {"Retry-After": "14"}), {}]), ([14], 2))
+        self.assertEqual(self.pauses([(429, limited)]), ([], 1))
+        self.assertEqual(self.pauses([(429, limited, {"Retry-After": "3600"})]), ([], 1))
+        # a third wait of 25 s would end past the minute
+        self.assertEqual(self.pauses([(429, limited, {"Retry-After": "25"})] * 3), ([25, 25], 3))
 
     def test_a_task_refusal_keeps_its_detail_what_is_missing_and_the_commands_allowed_next(self):
         refusal = {
