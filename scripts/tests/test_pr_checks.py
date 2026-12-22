@@ -1501,7 +1501,9 @@ def test_a_pull_request_never_runs_on_our_own_machines():
         for job_name, job in workflow["jobs"].items():
             runner = str(job.get("runs-on", ""))
             if "runs-on=" in runner:
-                hosted = "${{ (vars.TICO_CI_HOSTED == 'true' || github.event_name == 'pull_request') && 'ubuntu-24.04' || "
+                hosted = (
+                    "${{ (vars.TICO_CI_HOSTED == 'true' || github.event_name == 'pull_request') && 'ubuntu-24.04' || "
+                )
                 assert runner.startswith(hosted), (path.name, job_name)
 
 
