@@ -278,8 +278,9 @@ def _sources(kinds, *, skip_change_actions=frozenset()):
 def _query(source, actors, first, last, before, limit, people, hidden=(), *, ident_col=None):
     """Order a source by its indexed time and id; the prefixed id only breaks ties across sources. `hidden` is the keys
     whose credential events the reader never gets."""
-    _, select, column, actor, about = source
+    kind, select, column, actor, about = source
     at, rid = cursor_of(before)
+    ident = ident_col or (column.rsplit(".", 1)[0] + ".id")
     where = []
     if first:
         where.append(f"{column}>=:first")
@@ -292,9 +293,14 @@ def _query(source, actors, first, last, before, limit, people, hidden=(), *, ide
         match = f"{actor} IN (SELECT value FROM json_each(:actors))"
         if about:
             match = f"({match} OR {about} IN (SELECT value FROM json_each(:actors)))"
+        elif len(actors) == 1:
+            # One actor by equality, through an index that starts with it: nobody else's rows are read and checked for
+            # who may see them. `+` leaves the tie-break to a sort, as no such index on events ends with the id.
+            match = "t.bot_id=:bot" if kind == "run" else f"{actor}=:actor"
+            ident = ident if kind == "run" else "+" + ident
         where.append(match)
-    ident = ident_col or (column.rsplit(".", 1)[0] + ".id")
     tail = "".join(" AND " + w for w in where) + f" ORDER BY {column} DESC, {ident} DESC LIMIT :n"
+    one = next(iter(actors or ()), "")
     if isinstance(select, list):
         statement = (
             " UNION ALL ".join(f"SELECT * FROM ({branch}{tail})" for branch in select)
@@ -310,6 +316,8 @@ def _query(source, actors, first, last, before, limit, people, hidden=(), *, ide
         "n": limit + 1,
         "text_n": TEXT_MAX + 1,
         "actors": json.dumps(sorted(actors or ())),
+        "actor": one,
+        "bot": one.removeprefix("bot:"),
         "people": json.dumps(people),
         "hidden": json.dumps(sorted(hidden)),
     }
@@ -406,15 +414,24 @@ def _read(app, store, auth, c, who, kinds, actors, first, last, before, limit, *
         pool_age=store.pool_age,
         assistant_bot=store.settings.assistant_bot,
     )
+    # Each action's branch is read on its own, so a full page (below) bounds every one still to read.
+    steps = [
+        ((kind, branch, *columns), None)
+        for kind, select, *columns in sources_list
+        for branch in (select if isinstance(select, list) else [select])
+        # Every run is a bot's: a scope with no bot in it has none.
+        if kind != "run" or actors is None or any(H.is_bot(actor) for actor in actors)
+    ] + shared_changes
     rows = []
     try:
         conn.set_progress_handler(lambda: int(time.monotonic() > deadline), 2000)
-        for source in sources_list:
-            statement, args = _query(source, actors, first, last, before, limit, people, hidden)
-            rows += [{**dict(row), "kind": source[0]} for row in conn.execute(statement, args)]
-        for source, ident_col in shared_changes:
+        for source, ident_col in steps:
             statement, args = _query(source, actors, first, last, before, limit, people, hidden, ident_col=ident_col)
             rows += [{**dict(row), "kind": source[0]} for row in conn.execute(statement, args)]
+            if len(rows) > limit:
+                # The page is full already: a row older than its oldest is not on it, so the sources still to read stop
+                # there instead of checking who may read each older row they hold.
+                first = max(first, sorted((row["at"] for row in rows), reverse=True)[limit - 1])
     except sqlite3.Error as exc:
         conn._tainted = True
         if time.monotonic() > deadline or "interrupted" in str(exc):

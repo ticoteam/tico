@@ -19,6 +19,8 @@ TASK_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{
 TASK_IDS = re.compile("(?=(" + TASK_ID.pattern + "))")
 TAG_KEYED = 256  # distinct tags read by key before one query reads the whole tag history instead (ReadIndex.tag_links)
 
+RUNS_STEP = 256  # ended runs of a bot read at first (BotRuns)
+
 
 _ROOM_INDEX: list = [None]
 
@@ -43,6 +45,70 @@ def _room_index(task_ids, rooms):
     return unknown, by_task
 
 
+class BotRuns:
+    """One bot's runs by the time they were under way, newest end first and only as far back as a lookup needs.
+
+    A run is under way from `created_at` to `finished_at`, or to `lease_until` while it has no end. The runs with no
+    end are read once. Ended runs load in steps down to a floor on `finished_at` (attempts_bot_finished): a run that
+    ended before the floor cannot reach a `ts` at or after it, however long it ran. Each step at least doubles what is
+    loaded, so all the steps together cost about one read of the bot's history, and a recent page reads a small part."""
+
+    def __init__(self, c, bot):
+        self.c, self.bot = c, bot
+        # Two reads, not an OR: each is a seek on the index, where the OR reads every run of the bot.
+        self.rows = self._read("a.finished_at IS NULL") + self._read("a.finished_at=''")
+        self.floor = None  # every ended run is loaded from here on; "" once all are
+        self.tree = None
+
+    def _read(self, where, args=()):
+        return self.c.execute(
+            "SELECT a.id,a.created_at,COALESCE(NULLIF(a.finished_at,''),a.lease_until) AS ended FROM attempts a "
+            f"WHERE a.bot_id=? AND {where} AND EXISTS (SELECT 1 FROM jobs j WHERE j.id=a.job_id)",
+            (self.bot, *args),
+        ).fetchall()
+
+    def _load(self, ts):
+        newest = [] if self.floor is None else [self.floor]
+        below = " AND a.finished_at<?" if newest else ""
+        step = self.c.execute(
+            f"SELECT a.finished_at FROM attempts a WHERE a.bot_id=? AND a.finished_at>''{below} "
+            "ORDER BY a.finished_at DESC LIMIT 1 OFFSET ?",
+            (self.bot, *newest, max(RUNS_STEP, len(self.rows))),
+        ).fetchone()
+        floor = min(step[0], ts) if step else ""
+        # One lower bound: given two, SQLite may seek the lower one and read every older run.
+        since, lowest = ("a.finished_at>=?", [floor]) if floor else ("a.finished_at>''", [])
+        self.rows += self._read(since + below, (*lowest, *newest))
+        self.floor = floor
+        self.tree = _run_tree(sorted(self.rows, key=lambda r: r["created_at"]))
+
+    def at(self, ts):
+        if self.floor is None or ts < self.floor:
+            self._load(ts)
+        return _under_way(self.tree, ts)
+
+
+def _run_tree(rows):
+    """An interval tree of `rows`, ordered by start: (run, the latest end below it, earlier starts, later starts)."""
+    if not rows:
+        return None
+    middle = len(rows) // 2
+    row = rows[middle]
+    left, right = _run_tree(rows[:middle]), _run_tree(rows[middle + 1 :])
+    return row, max(row["ended"], left[1] if left else "", right[1] if right else ""), left, right
+
+
+def _under_way(node, ts):
+    if not node or node[1] < ts:
+        return
+    row, _, left, right = node
+    yield from _under_way(left, ts)
+    if row["created_at"] <= ts:
+        if ts <= row["ended"]:
+            yield row["id"]
+        yield from _under_way(right, ts)
+
+
 class ReadIndex:
     def __init__(self, c, who, rooms=False, denials=True):
         """`denials=False` skips working out which private tasks `who` may not read (one check per private task, most
@@ -61,15 +127,17 @@ class ReadIndex:
             from . import counsel
 
             self.denied.update(counsel.denied_page_copies(c, who))
-        self._attempts = self._attachments = self._tags = self._intervals = self._letters = None
+        self._attachments = self._tags = self._letters = self._meeting_ids = None
         self._trashed_blobs = self._scan_blobs = None
         self._letter_memo = {}
         self._tag_keyed = {}
+        self._bot_runs = {}
         # Each instance belongs to one consistent read transaction.
         self.message_sources = lru_cache(maxsize=4096)(self._message_sources)
         self.target_message = lru_cache(maxsize=4096)(lambda mid: H.message(c, mid, include_deleted=True))
         self.attempt_sources = lru_cache(maxsize=4096)(self._attempt_sources)
         self.attempt = lru_cache(maxsize=4096)(self.attempt)
+        self.is_attempt = lru_cache(maxsize=16384)(self.is_attempt)
         self.plain_room = lru_cache(maxsize=16384)(self._plain_room)
         # The SQL conversation predicate and message provenance share a decision.
         # Otherwise a count revisits the same room for every row and thrashes the
@@ -204,27 +272,17 @@ class ReadIndex:
         out.update(cid for cid in self.meeting_rooms if cid in self.conversation_tasks and not self.conversation(cid))
         return out
 
-    def attempts(self):
-        if self._attempts is None:
-            rows = {
-                r["id"]: {**dict(r), "messages": [r["message_id"]], "tasks": set()}
-                for r in self.c.execute(
-                    "SELECT a.id,a.bot_id,a.created_at,a.finished_at,a.lease_until,j.message_id FROM attempts a JOIN jobs j ON j.id=a.job_id"
-                )
-            }
-            for aid, mid in self.c.execute("SELECT attempt_id,message_id FROM attempt_inputs"):
-                if aid in rows:
-                    rows[aid]["messages"].append(mid)
-            for aid, tid in self.c.execute("SELECT id,task_id FROM attempts WHERE task_id IS NOT NULL"):
-                if aid in rows and tid in self.private:
-                    rows[aid]["tasks"].add(tid)
-            for aid, detail in self.c.execute(
-                "SELECT target,detail FROM events WHERE action IN (" + privacy.RUN_TASK_EVENTS_SQL + ")"
-            ):
-                if aid in rows:
-                    rows[aid]["tasks"].update(self.references(H._json(detail, {}) or {}))
-            self._attempts = rows
-        return self._attempts
+    def is_attempt(self, aid):
+        """Whether `aid` names a run with a job, by primary key: an event check asks about each event's target, and a
+        page of history must not load every run the company ever made to answer it."""
+        row = self.c.execute("SELECT 1 FROM attempts a JOIN jobs j ON j.id=a.job_id WHERE a.id=?", (aid,)).fetchone()
+        return row is not None
+
+    def is_meeting(self, mid):
+        """Whether `mid` names a live meeting: the ids are read once, as most companies have few or none."""
+        if self._meeting_ids is None:
+            self._meeting_ids = {row[0] for row in self.c.execute("SELECT id FROM live_meetings")}
+        return mid in self._meeting_ids
 
     def _attempt_sources(self, aid):
         # A LIMIT or a time window must not load every historical run. Keep the
@@ -248,36 +306,10 @@ class ReadIndex:
         return frozenset(ids)
 
     def active_at(self, bot, ts):
-        """Interval tree: logarithmic lookup plus the executions actually overlapping ts."""
-        if self._intervals is None:
-            groups = defaultdict(list)
-            for row in self.attempts().values():
-                groups[row["bot_id"]].append(row)
-
-            def build(rows):
-                if not rows:
-                    return None
-                middle = len(rows) // 2
-                row = rows[middle]
-                left, right = build(rows[:middle]), build(rows[middle + 1 :])
-                end = row["finished_at"] or row["lease_until"]
-                return row, end, max(end, left[2] if left else "", right[2] if right else ""), left, right
-
-            self._intervals = {
-                slug: build(sorted(rows, key=lambda r: r["created_at"])) for slug, rows in groups.items()
-            }
-
-        def search(node):
-            if not node or node[2] < ts:
-                return
-            row, end, _, left, right = node
-            yield from search(left)
-            if row["created_at"] <= ts:
-                if ts <= end:
-                    yield row["id"]
-                yield from search(right)
-
-        return search(self._intervals.get(bot))
+        """The runs of `bot` under way at `ts`, both ends included: logarithmic lookup plus the runs overlapping it."""
+        if bot not in self._bot_runs:
+            self._bot_runs[bot] = BotRuns(self.c, bot)
+        return self._bot_runs[bot].at(ts)
 
     def attempt(self, aid):
         try:
@@ -545,7 +577,8 @@ class ReadIndex:
         # An event about a bound OK reads only to the OK's parties (task_asks.party), whoever reads its task.
         if task_asks.event_hidden(self.c, self.principals, target):
             return False
-        if not self.tag(target, False):
+        # A tag hides its events only when every task it was attached to is denied.
+        if self.denied and not self.tag(target, False):
             return False
         msg = self.target_message(target)
         try:
@@ -570,10 +603,9 @@ class ReadIndex:
                 principals = self.principals if isinstance(self.principals, tuple) else (self.principals,)
                 if not owner_id or owner_id not in principals:
                     return False
-        meeting = self.c.execute("SELECT * FROM live_meetings WHERE id=?", (target,)).fetchone()
-        if meeting and not self.meetings.readable(self.principals, {target}):
+        if self.is_meeting(target) and not self.meetings.readable(self.principals, {target}):
             return False
-        if target in self.attempts() and not self.attempt(target):
+        if self.is_attempt(target) and not self.attempt(target):
             return False
         if H.is_bot(actor):
             for aid in self.active_at(H.actor_id(actor), ts):
