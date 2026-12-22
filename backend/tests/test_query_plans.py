@@ -1347,3 +1347,85 @@ class TestOriginAndFleetSeeks:
         plan = seek_plan(c, views.LIVE_ATTEMPTS_SQL, (AT,))
         assert any("INDEX attempts_live_lease" in step for step in plan), plan
         assert not any(step.startswith("SCAN") for step in plan), plan
+
+
+FINANCE_WRITE_STATS = [
+    ("fin_holds", None, "47000"),
+    ("fin_holds", "fin_holds_expiry", "47000 15000 1"),
+    ("attempts", None, "600000"),
+    ("attempts", "attempts_job", "600000 2"),
+    ("usage_facts", None, "600000"),
+    ("usage_facts", "usage_facts_run", "600000 1 1"),
+]
+
+
+class TestFinanceReadsUnderTheWriteLock:
+    """What the hourly Gateway usage posting reads inside its write transactions stays on the few rows it wants. Each
+    once read a whole table there (every hold, every run's usage), and the company's other writes waited behind it."""
+
+    @pytest.fixture(params=[None, FINANCE_WRITE_STATS], ids=["no-stats", "large-stats"])
+    def c(self, booted, tmp_path, request):
+        with closing(sqlite3.connect(copy_of(booted, tmp_path / "hub.sqlite"))) as conn:
+            conn.execute("ANALYZE sqlite_schema")
+            conn.execute("DELETE FROM sqlite_stat1")
+            if request.param:
+                conn.executemany("INSERT INTO sqlite_stat1(tbl,idx,stat) VALUES(?,?,?)", request.param)
+            conn.commit()
+        with closing(sqlite3.connect(tmp_path / "hub.sqlite")) as conn:
+            conn.row_factory = sqlite3.Row
+            yield conn
+
+    def test_a_settled_holds_runs_are_looked_up_by_id(self, c):
+        from backend.modules.finance.finance.store import tico
+
+        def run(rid, job, *models, trigger=None, usage_model=None):
+            c.execute(
+                "INSERT INTO attempts(id,job_id,bot_id,runner_id,generation,token_hash,state,lease_until,created_at,"
+                "settled_at,trigger,usage_model) VALUES(?,?,'ops','mac',1,?,'completed',?,?,?,?,?)",
+                (rid, job, rid, AT, AT, AT, trigger, usage_model),
+            )
+            for n, (model, billing) in enumerate(models):
+                c.execute(
+                    "INSERT INTO usage_facts(source,run_id,position,model,billing,started_at,metered_at,created_at) "
+                    "VALUES('estimate',?,?,?,?,?,?,?)",
+                    (rid, n, model, billing, AT, AT, AT),
+                )
+
+        run("a1", "images", ("tico-image", None))
+        run("a2", "images", ("tico-paint", None), ("gpt", None))  # a meter's image model; one not on the Gateway
+        run("b1", "mixed", ("tico-image", None))
+        run("b2", "mixed", ("tico-high", None))
+        run("c1", "text", ("tico-high", None))
+        run("d1", "own-plan", ("tico-image", "subscription"))
+        run("e1", "no-facts", trigger="message", usage_model="tico-image")  # its own row says what it ran on
+        jobs = ["images", "mixed", "text", "own-plan", "no-facts", "never-ran"]
+        found = {}
+        ran = retention_plans(c, lambda: found.update(jobs=tico.video_jobs(c, jobs, ["tico-paint"])))
+        assert found["jobs"] == {"images", "no-facts"}
+        for plan in ran.values():
+            assert not re.search(r"SCAN [aft]\b", plan) and "SCAN attempts" not in plan, plan
+
+    def test_settled_holds_are_read_without_the_ones_already_taken_in(self, c):
+        from backend.modules.finance.finance.store import tico
+
+        for hid, status, at in [
+            ("h3", "settled", "2026-01-05T00:00:00.000000Z"),
+            ("h1", "settled", "2026-01-04T00:00:00.000000Z"),
+            ("h2", "released", "2026-01-04T00:00:00.000000Z"),
+            ("h4", "settled", "2026-02-01T00:00:00.000000Z"),
+            ("h5", "settled", "2026-01-04T00:00:00.000000Z"),
+        ]:
+            c.execute(
+                "INSERT INTO fin_holds(id,budget_id,amount,currency,source,source_id,held_on,status,settled_at,"
+                "created_at,created_by) VALUES(?,'b',1,'USD','run',?,?,?,?,?,'tico')",
+                (hid, "job:" + hid, at[:10], status, at, at),
+            )
+        c.execute("UPDATE fin_holds SET entry_id='e' WHERE id='h5'")  # taken in by an entry, and still settled
+        found = {}
+        ran = retention_plans(
+            c, lambda: found.update(rows=tico.run_holds_settled(c, "2026-01", "2026-01-31T00:00:00.000000Z", page=1))
+        )
+        assert found["rows"] == [("h1", "job:h1"), ("h3", "job:h3")]  # in order, a page at a time
+        assert ran
+        for plan in ran.values():
+            assert "INDEX fin_holds_untaken (id>?)" in plan and "TEMP B-TREE" not in plan, plan
