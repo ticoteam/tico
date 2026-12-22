@@ -226,11 +226,8 @@ def inputs(self: Any, c: Any, who: Any, aid: Any, *, if_idle: Any = False, voice
         return {"messages": cast("list[Any]", [])}
     # A comment its author took back mid-turn (H.task_comment_delete) still started the turn: read its row,
     # whose words are already gone, so the turn keeps polling. Its follow-ups are read the normal way below.
-    origin = E.H.message(
-        c,
-        c.execute("SELECT message_id FROM jobs WHERE id=?", (attempt["job_id"],)).fetchone()[0],
-        include_deleted=True,
-    )
+    job_row = c.execute("SELECT message_id,slot FROM jobs WHERE id=?", (attempt["job_id"],)).fetchone()
+    origin = E.H.message(c, job_row["message_id"], include_deleted=True)
     ref = ((origin or cast("dict[Any, Any]", {})).get("refs") or cast("dict[Any, Any]", {})).get(
         "live_meeting"
     ) or cast("dict[Any, Any]", {})
@@ -246,16 +243,20 @@ def inputs(self: Any, c: Any, who: Any, aid: Any, *, if_idle: Any = False, voice
         and (origin.get("refs") or {}).get("wake") == "assistant_follow_up"
     ):
         return {"messages": cast("list[Any]", [])}
-    if E.card_slot.of(c.execute("SELECT slot FROM jobs WHERE id=?", (attempt["job_id"],)).fetchone()):
+    if E.card_slot.of(job_row):
         return {"messages": cast("list[Any]", [])}  # a card slot's run carries its own job alone (backend/card_slot.py)
+    # Most polls find nothing queued for the bot. Every condition here is one the candidates below must also meet, so
+    # no row here means none there, and the poll skips the room, the task and the bot's settings.
+    if not c.execute(
+        "SELECT 1 FROM jobs WHERE bot_id=? AND state='queued' AND held=0 AND redirect=0 AND slot IS NULL LIMIT 1",
+        (attempt["bot_id"],),
+    ).fetchone():
+        return self.input_reply(c, attempt)
     origin_task = E.work_task_id(origin, E.H.conversation(c, origin["conversation_id"]))
-    from .shared_bots import follow  # pyright: ignore[reportUnknownVariableType] - untyped module
-
-    followed = cast(Any, follow)(c, attempt["bot_id"], json.loads(E.BS.one(c, attempt["bot_id"])[0]))
     # A task turn whose message stayed in the chat the task moved out of (H.give_task_room) also takes
     # follow-ups from the task's own room; the lane and privacy checks below apply to both.
     task_room = (
-        (E.H.task(c, origin_task) or cast("dict[Any, Any]", {})).get("conversation_id")
+        (E.H.task_untagged(c, origin_task) or cast("dict[Any, Any]", {})).get("conversation_id")
         if origin_task and str(dict(attempt).get("lane") or "").startswith("task:")
         else None
     )
@@ -277,19 +278,20 @@ def inputs(self: Any, c: Any, who: Any, aid: Any, *, if_idle: Any = False, voice
         f"AND {E.scoped_sql()} "
         f"AND {E.task_quarantine.free_sql(E.queued_task_sql())} "
         # A redirect replaces the turn being stopped, so it starts the next one instead.
-        "AND j.redirect=0 AND (m.conversation_id=("
-        "SELECT active_message.conversation_id FROM attempts active_attempt "
-        "JOIN jobs active_job ON active_job.id=active_attempt.job_id "
-        "JOIN messages active_message ON active_message.id=active_job.message_id "
-        "WHERE active_attempt.id=?) OR m.conversation_id=? OR ((m.kind='ask' "
+        "AND j.redirect=0 AND (m.conversation_id=? OR m.conversation_id=? OR ((m.kind='ask' "
         "OR json_extract(m.refs,'$.needs_action')=1) AND m.wait_s>0 "
         "AND m.sender_id LIKE 'bot:%')) ORDER BY m.rowid",
-        (attempt["bot_id"], E.H.now(), aid, task_room),
+        (attempt["bot_id"], E.H.now(), origin["conversation_id"], task_room),
     ).fetchall()
+    if not candidates:
+        return self.input_reply(c, attempt)
+    from .shared_bots import follow  # pyright: ignore[reportUnknownVariableType] - untyped module
+
+    followed = cast(Any, follow)(c, attempt["bot_id"], json.loads(E.BS.one(c, attempt["bot_id"])[0]))
     maintainer_origin: tuple[Any, Any, Any, Any, Any] | None = None
-    if candidates and attempt["bot_id"] == E.H.FLEET_MAINTAINER:
+    if attempt["bot_id"] == E.H.FLEET_MAINTAINER:
         maintainer_task_id = E.work_task_id(origin)
-        maintainer_task = E.H.task(c, maintainer_task_id) if maintainer_task_id else None
+        maintainer_task = E.H.task_untagged(c, maintainer_task_id) if maintainer_task_id else None
         maintainer_origin = (
             origin["id"],
             origin["conversation_id"],
