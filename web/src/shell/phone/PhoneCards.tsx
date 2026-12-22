@@ -348,7 +348,7 @@ export function PhoneCards({ page, tico, menu, chat, faces = {}, labels = {}, tu
     let blur = 0;
     let frame = 0;
     let lastLayout = '';
-    const update = () => {
+    const update = (panned: boolean) => {
       const active = document.activeElement;
       const focused = active instanceof HTMLElement && el.contains(active) && typedIn(active);
       if (!focused) raisedFor = null;
@@ -368,7 +368,7 @@ export function PhoneCards({ page, tico, menu, chat, faces = {}, labels = {}, tu
       if (layoutKey === lastLayout) return;
       lastLayout = layoutKey;
       const holder = where === 'page' ? el.querySelector(':scope > .pg') : ly;
-      const settle = keepPlace(holder);
+      const settle = keepPlace(holder, panned);
       if (where) el.dataset.typing = where;
       else delete el.dataset.typing;
       el.style.setProperty('--kb', `${nextKb}px`);
@@ -376,22 +376,23 @@ export function PhoneCards({ page, tico, menu, chat, faces = {}, labels = {}, tu
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(settle);
     };
-    const stop = watchKeyboard((k) => {
+    const stop = watchKeyboard((k, panned) => {
       keys = k;
-      update();
+      update(panned);
     });
+    const focusMoved = () => update(false);
     const later = () => {
       raisedFor = null; // a field focused again starts a new session, whatever its last keyboard did
       clearTimeout(blur);
-      blur = window.setTimeout(update, 50);
+      blur = window.setTimeout(focusMoved, 50);
     };
-    el.addEventListener('focusin', update);
+    el.addEventListener('focusin', focusMoved);
     el.addEventListener('focusout', later);
     return () => {
       stop();
       clearTimeout(blur);
       cancelAnimationFrame(frame);
-      el.removeEventListener('focusin', update);
+      el.removeEventListener('focusin', focusMoved);
       el.removeEventListener('focusout', later);
     };
   }, []);

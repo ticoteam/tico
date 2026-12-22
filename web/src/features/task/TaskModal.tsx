@@ -141,32 +141,33 @@ export function TaskModal() {
     let keys: Keys = { kb: 0, top: 0, up: false };
     let blur = 0;
     let frame = 0;
-    const update = () => {
+    const update = (panned: boolean) => {
       const field = document.activeElement;
       const typing = keys.up && box.contains(field);
       setTyping(typing && !field?.closest('.th-title'));
       const kb = `${typing ? Math.max(0, keys.kb - keys.top) : 0}px`;
       if (layer.style.getPropertyValue('--kb') === kb) return;
-      const settle = keepPlace(box);
+      const settle = keepPlace(box, panned);
       layer.style.setProperty('--kb', kb);
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(settle);
     };
-    const stop = watchKeyboard((k) => {
+    const stop = watchKeyboard((k, panned) => {
       keys = k;
-      update();
+      update(panned);
     });
+    const focusMoved = () => update(false);
     const later = () => {
       clearTimeout(blur);
-      blur = window.setTimeout(update, 50);
+      blur = window.setTimeout(focusMoved, 50);
     };
-    box.addEventListener('focusin', update);
+    box.addEventListener('focusin', focusMoved);
     box.addEventListener('focusout', later);
     return () => {
       stop();
       clearTimeout(blur);
       cancelAnimationFrame(frame);
-      box.removeEventListener('focusin', update);
+      box.removeEventListener('focusin', focusMoved);
       box.removeEventListener('focusout', later);
       layer.style.removeProperty('--kb');
       setTyping(false);

@@ -1,5 +1,5 @@
-import { afterEach, describe, expect, it } from 'vitest';
-import { keepPlace, showField } from './keyboard';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { keepPlace, showField, watchKeyboard } from './keyboard';
 
 /** A scroller `room` high over `all` of content, with a field `at` that far down it. */
 function page(room: number, all: number, at: number) {
@@ -26,7 +26,7 @@ describe('what is typed in, as the keyboard takes room', () => {
   it('a scroller at its end stays there', () => {
     const { main, scroller, size } = page(700, 2000, 0);
     scroller.scrollTop = 1300;
-    const settle = keepPlace(main);
+    const settle = keepPlace(main, false);
     size.room = 300;
     settle();
     expect(scroller.scrollTop).toBe(1700);
@@ -35,7 +35,7 @@ describe('what is typed in, as the keyboard takes room', () => {
   it("a short page typed in stays at its field, though it sat at its end", () => {
     const { main, scroller, field, size } = page(700, 720, 40);
     field.focus();
-    const settle = keepPlace(main);
+    const settle = keepPlace(main, false);
     size.room = 300;
     settle();
     expect(scroller.scrollTop).toBe(0);
@@ -44,11 +44,37 @@ describe('what is typed in, as the keyboard takes room', () => {
   it('a field the keys would cover comes to the middle of what is left; one in sight does not move', () => {
     const { main, scroller, field, size } = page(700, 2000, 600);
     field.focus();
-    const settle = keepPlace(main);
+    const settle = keepPlace(main, false);
     size.room = 300;
     settle();
     expect(scroller.scrollTop).toBe(462);
     showField(scroller);
     expect(scroller.scrollTop).toBe(462);
+  });
+
+  it('a pan with the keys as high as before leaves the field where the person scrolled it', async () => {
+    const vv = Object.assign(new EventTarget(), { height: window.innerHeight - 336, scale: 1, offsetTop: 0 });
+    vi.stubGlobal('visualViewport', vv);
+    const { main, scroller, field } = page(300, 2000, 600);
+    field.focus();
+    const pans: boolean[] = [];
+    const stop = watchKeyboard((_, panned) => {
+      pans.push(panned);
+      keepPlace(main, panned)();
+    });
+    await vi.waitFor(() => expect(pans).toEqual([false]));
+    expect(scroller.scrollTop).toBe(462);
+    scroller.scrollTop = 80;
+    vv.offsetTop = 40;
+    vv.dispatchEvent(new Event('scroll'));
+    await vi.waitFor(() => expect(pans).toEqual([false, true]));
+    expect(scroller.scrollTop).toBe(80);
+    // other keys, taller: the field is brought back
+    vv.height -= 40;
+    vv.dispatchEvent(new Event('resize'));
+    await vi.waitFor(() => expect(pans).toEqual([false, true, false]));
+    expect(scroller.scrollTop).toBe(462);
+    stop();
+    vi.unstubAllGlobals();
   });
 });

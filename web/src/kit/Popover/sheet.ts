@@ -51,14 +51,15 @@ export const sheetScrim = 'scrim kit-dim';
 
 /** The ref of a sheet or a dialog. Back closes it on a phone (back.ts). For a field in it, a phone's keyboard covers the bottom of the screen without
     shrinking it, so the height it hides is the sheet's own `--kb`, which the cards' rules lift it by (parts.css), and what
-    iOS panned past is `--vv-top`. What is left is shorter: the field typed in is brought back into it. */
+    iOS panned past is `--vv-top`. What is left is shorter: the field typed in is brought back into it, once: a pan alone
+    is the person scrolling. */
 export function sheetRef(el: HTMLElement | null) {
   if (!el) return;
   const unhear = backCloses(el);
-  const unride = watchKeyboard((k) => {
+  const unride = watchKeyboard((k, panned) => {
     el.style.setProperty('--kb', `${k.up ? Math.max(0, k.kb - k.top) : 0}px`);
     el.style.setProperty('--vv-top', `${k.top}px`);
-    if (k.up) showField(el);
+    if (k.up && !panned) showField(el);
   });
   return () => {
     unhear?.();

@@ -6,12 +6,14 @@ export type Keys = { kb: number; top: number; up: boolean };
 
 const UP = 120; // ignores the iPad's shortcut bar
 
-export function watchKeyboard(onChange: (keys: Keys) => void): () => void {
+/** `panned`: the keys kept their height since the last call and only the pan moved, as it does under a finger that
+    scrolls while they are up. */
+export function watchKeyboard(onChange: (keys: Keys, panned: boolean) => void): () => void {
   const vv = window.visualViewport;
   if (!vv) return () => {};
   let raf = 0;
   let blur = 0;
-  let last = '';
+  let last: Keys | null = null;
   const apply = () => {
     cancelAnimationFrame(raf);
     raf = requestAnimationFrame(() => {
@@ -20,12 +22,10 @@ export function watchKeyboard(onChange: (keys: Keys) => void): () => void {
       const up = kb > UP;
       // Ignore visualViewport pan jitter (rubber-band scroll) when the keyboard is down.
       const top = up ? Math.max(0, Math.round(vv.offsetTop)) : 0;
-      const keys = { kb, top, up };
-      const key = `${kb}:${top}`;
-      if (key !== last) {
-        last = key;
-        onChange(keys);
-      }
+      const panned = last?.kb === kb;
+      if (panned && last?.top === top) return;
+      last = { kb, top, up };
+      onChange(last, panned);
     });
   };
   const later = () => {
@@ -65,15 +65,15 @@ export function showField(scroller: HTMLElement): void {
 
 /** Called before the keys change the height of `el`: the answer, called once it is laid out again, puts each scroller
     that sat at its end back there, and the one typed in at its field (a short page sits at its end too, and going there
-    would take a field at its top away). */
-export function keepPlace(el: Element | null): () => void {
+    would take a field at its top away). `panned`: the one typed in is left where the person scrolls it. */
+export function keepPlace(el: Element | null, panned: boolean): () => void {
   if (!el) return () => {};
   const field = document.activeElement;
   const typed = field?.matches('input, textarea, [contenteditable]') && el.contains(field) ? field.closest<HTMLElement>(SCROLLERS) : null;
   const ends = [...el.querySelectorAll<HTMLElement>(SCROLLERS)].filter((s) => s !== typed && s.scrollHeight - s.scrollTop - s.clientHeight < AT_BOTTOM);
   return () => {
     ends.forEach((s) => (s.scrollTop = s.scrollHeight));
-    if (typed) showField(typed);
+    if (typed && !panned) showField(typed);
   };
 }
 
