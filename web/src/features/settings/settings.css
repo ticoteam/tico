@@ -6,6 +6,7 @@
 .set-body .stage-head{padding-left:var(--s-2)}
 /* so do Billing's figures and History's tools, which stand on a whole page's edge elsewhere */
 .set-body :is(.pk-figs,.u-tools){padding-left:var(--s-2)}
+html[data-layout="cards"] .pk .set-body .pk-figs{padding-left:var(--s-2)}
 
 /* the thin line between groups of sections */
 .set-gap{height:1px;margin:calc(var(--s-2) - 1px) var(--s-2);background:var(--line)}
@@ -407,6 +408,9 @@ html[data-layout="cards"] .pk-settings .row.g-provider{--g:minmax(0,1fr) auto va
 html[data-layout="cards"] .pk-settings .row.g-provider.has-agents{--g:minmax(0,1fr) auto var(--ctl-sm);grid-template-areas:"name badge more" "use agents more"}
 html[data-layout="cards"] .pk-settings .row.g-provider.has-kind{--g:minmax(0,1fr) auto var(--ctl-sm);grid-template-areas:"name badge more" "kind use more"}
 html[data-layout="cards"] .pk-settings .row.g-provider.has-kind.has-agents{--g:minmax(0,1fr) auto var(--ctl-sm);grid-template-areas:"name badge more" "kind agents more" "use use more"}
+/* a plan with no use to show is one line */
+html[data-layout="cards"] .pk-settings .row.g-provider:not(.has-kind,.has-agents):has(>.provider-usage:empty){grid-template-areas:"name badge more";align-items:center}
+html[data-layout="cards"] .provider-usage:empty{display:none}
 html[data-layout="cards"] .provider-name{grid-area:name}
 html[data-layout="cards"] .provider-kind{grid-area:kind}
 html[data-layout="cards"] .provider-usage{grid-area:use}
