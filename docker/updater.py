@@ -1121,7 +1121,9 @@ def load_status():
     ):
         with lock:
             status.update({k: v for k, v in saved.items() if isinstance(v, (str, bool, int))})
-        if saved.get("state") in ("uncertain", "restarting", "snapshotting") and saved.get("settle_tag"):  # settles what the last left
+        if saved.get("state") in ("uncertain", "restarting", "snapshotting") and saved.get(
+            "settle_tag"
+        ):  # settles what the last left
             threading.Thread(
                 target=settle, args=(saved["settle_tag"], str(saved.get("settle_outcome") or "")), daemon=True
             ).start()
