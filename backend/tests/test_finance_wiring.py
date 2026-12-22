@@ -3,6 +3,7 @@ from claim to run end, a budget cutoff as a usage limit, warn and cutoff events,
 
 import io
 import json
+import random
 import urllib.error
 from datetime import datetime, timezone
 from decimal import Decimal
@@ -948,3 +949,65 @@ def test_a_builder_run_absorbs_its_permit_hold_when_it_posts(books):
 def _budget_of(c):
     book = SL.book(c)
     return next(b for b in SB.budgets(c, book.id).values() if b.name == "CI")
+
+
+def _fact(c, run, position, started, nano, billing="api", bot="ops"):
+    c.execute(
+        "INSERT INTO usage_facts(source, run_id, position, bot_id, billing, cost_nano, started_at, metered_at, created_at) "
+        "VALUES('estimate',?,?,?,?,?,?,?,?)",
+        (run, position, bot, billing, nano, started, started, started),
+    )
+
+
+def test_a_bots_average_run_is_its_newest_paid_runs_however_each_was_recorded(books):
+    """The average over the run records (`usage_records.RUNS`) as one query, against the read a claim makes."""
+    from backend import usage_records
+
+    whole = (
+        "SELECT count(*), printf('%.9f', avg(cost)) FROM (SELECT id, sum(coalesce(est_cost_usd, 0)) AS cost "
+        f"FROM {usage_records.RUNS} WHERE bot=? AND started_at >= ? AND finished_at IS NOT NULL "
+        "AND coalesce(billing, 'api') != 'subscription' GROUP BY id ORDER BY max(started_at) DESC LIMIT ?)"
+    )
+    pick = random.Random(7)
+    minutes = iter(pick.sample(range(28 * 24 * 60), 400))
+
+    def moment():
+        day, minute = divmod(next(minutes), 24 * 60)
+        return f"2026-10-{day + 1:02d}T{minute // 60:02d}:{minute % 60:02d}:00Z"
+
+    with books.transaction() as c:
+        for n in range(120):
+            bot, billing = pick.choice(["ops", "ops", "dev"]), pick.choice(["api", "api", None, "subscription"])
+            if pick.random() < 0.6:
+                for position in range(pick.choice([1, 1, 3])):
+                    _fact(c, f"run-{n}", position, moment(), pick.choice([None, pick.randrange(10**9)]), billing, bot)
+            else:
+                _turn(c, bot, moment(), pick.choice([None, round(pick.random(), 4)]), billing=billing, tid=f"run-{n}")
+        c.execute("UPDATE attempts SET settled_at=NULL WHERE id IN (SELECT id FROM attempts ORDER BY id LIMIT 5)")
+        for bot in ("ops", "dev", "nobody"):
+            for since in ("2026-10-01T00:00:00Z", "2026-10-20T00:00:00Z", "2026-10-28T12:00:00Z"):
+                for most in (1, 5, 20, 500):
+                    count, average = c.execute(whole, (bot, since, most)).fetchone()
+                    found = finance_tico.bot_average_run(c, bot, since, most)
+                    assert found == (average if count else None), (bot, since, most)
+
+
+def test_a_claim_sizes_its_hold_without_adding_up_the_bots_whole_month(books):
+    """The claim holds the only write lock while it reads this: a busy bot's month must not make it longer."""
+
+    def steps(c):
+        ticks = []
+        c.set_progress_handler(lambda: ticks.append(1) and None, 10)
+        try:
+            assert finance_tico.bot_average_run(c, "ops", "2026-10-01T00:00:00Z", 20) == "0.250000000"
+        finally:
+            c.set_progress_handler(None, 0)
+        return len(ticks)
+
+    with books.transaction() as c:
+        for n in range(40):
+            _fact(c, f"late-{n}", 0, f"2026-10-20T10:{n:02d}:00Z", 250_000_000)
+        quiet = steps(c)
+        for n in range(1500):
+            _fact(c, f"early-{n}", 0, f"2026-10-{1 + n % 15:02d}T{n % 24:02d}:{n % 60:02d}:00Z", 250_000_000)
+        assert steps(c) < quiet * 2
