@@ -1,5 +1,5 @@
-// What this device keeps of the threads: which one is open, the dock's order and the icons picked by hand (prefs, so
-// every tab follows), and whether the phone's sheet of threads is up (this tab only).
+// What this device keeps of the threads: which one is open, the dock's order and length, and the icons picked by hand
+// (prefs, so every tab follows), and whether the phone's sheet of threads is up (this tab only).
 import { useSyncExternalStore } from 'react';
 import { OPEN_THREAD_KEY, readPref, usePref, writePref } from '@/prefs';
 import type { IconPicks, Open } from './model';
@@ -11,6 +11,8 @@ export const useOpenThread = () => usePref<Open>(OPEN, null);
 export const openNow = (): Open => readPref<Open>(OPEN, null);
 export const setOpenNow = (o: Open): void => writePref(OPEN, o);
 export const useDockOrder = () => usePref<string[]>('tico.dock.v1', []);
+/** How many threads the dock drew last: their place is held while they are read. */
+export const useDockRows = () => usePref<number>('tico.dock.rows.v1', 0);
 export const useIconPicks = () => usePref<IconPicks>('tico.icons.v1', {});
 
 let sheetUp = false;
