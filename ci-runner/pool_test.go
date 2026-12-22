@@ -153,3 +153,35 @@ func TestAReleaseThatGetsNoAnswerHoldsUpNoRunningJob(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestMachinesAreAskedForAndGivenBackTogether(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "s")
+	socket, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const each = 5
+	asked, answer := make(chan struct{}, 2*each), make(chan struct{})
+	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		asked <- struct{}{}
+		<-answer
+		_, _ = io.WriteString(w, `{"status":"waiting"}`)
+	})}
+	go func() { _ = server.Serve(socket) }()
+	defer server.Close()
+	defer close(answer)
+	pool := newPool("ci", path, Shape{CPUs: 8, MemoryGB: 32, DiskGB: 80})
+	for n := range each {
+		name := string(rune('a' + n))
+		go func() { _, _ = pool.Want(t.Context(), Runner{Name: name, QueuedAt: noon, Config: "abc="}) }()
+		go func() { _, _ = pool.End(t.Context(), Runner{Name: name, Reservation: "r"}) }()
+	}
+	late := time.After(10 * time.Second)
+	for n := range 2 * each {
+		select {
+		case <-asked:
+		case <-late:
+			t.Fatalf("only %d of %d requests reached the service before it answered one", n, 2*each)
+		}
+	}
+}

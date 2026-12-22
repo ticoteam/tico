@@ -67,8 +67,9 @@ type Scaler struct {
 // tryAgainAfter is how long a job waits for a new runner after no place in the list could start one.
 const tryAgainAfter = time.Minute
 
-// atOnce limits how many runners of one phase take a step at the same time.
-const atOnce = 8
+// atOnce limits how many runners of one phase take a step at the same time. One push can ask for dozens of machines,
+// and each start takes the service a few seconds.
+const atOnce = 16
 
 // renewFor is how long one renewal may take. A stuck one is dropped, and the next round asks again.
 const renewFor = 15 * time.Second
