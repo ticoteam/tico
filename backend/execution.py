@@ -266,6 +266,7 @@ from .execution_claims import (
     live_tasks as live_tasks,
     live_lanes as live_lanes,
     PRIME_QUEUED as PRIME_QUEUED,
+    prime_samples as prime_samples,
     OPEN_SNOOZE_SQL as OPEN_SNOOZE_SQL,
     task_snoozed as task_snoozed,
     job_message_readable as job_message_readable,
