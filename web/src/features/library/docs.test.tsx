@@ -492,7 +492,7 @@ describe('External sources', () => {
     fireEvent.change(within(dialog).getByLabelText('Address'), { target: { value: 'https://github.com/example/seed-notes' } });
     fireEvent.change(within(dialog).getByLabelText('Name'), { target: { value: 'Seed notes' } });
     fireEvent.click(go);
-    await waitFor(() => expect(router.state.location.search).toEqual({ tab: 'sources', panel: 'src9' }));
+    await waitFor(() => expect(router.state.location.search).toEqual({ kind: 'external', panel: 'src9' }));
     expect(writes(sent)).toEqual([{ url: '/api/v2/doc-sources', method: 'POST', body: { url: 'https://github.com/example/seed-notes', title: 'Seed notes' } }]);
     cleanup();
 
