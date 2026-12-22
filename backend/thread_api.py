@@ -2220,9 +2220,17 @@ def messages(
         elif not H.is_human(who.actor):
             # A bot's message to a person that names no room goes to the person's chat Home (hubdb.chat_home). The checks
             # must see that Home: it is made here if the bot has none open (an archived one), so a private run's words
-            # cannot reach a Home the checks never named.
-            with store.transaction() as c:
-                body.conversation_id = named_destination(c, who, body)
+            # cannot reach a Home the checks never named. Only making it takes the write lock.
+            to, make = str(body.to), False
+            if to.lower() != "assistant" and not to.startswith("bot:"):
+                with store.read() as c:
+                    to = to if to.startswith("human:") else auth.target(c, who, to)
+                    if H.is_human(to) and body.kind != "notice":
+                        body.conversation_id = H.chat_home(c, who.actor, to, create=False)
+                        make = not body.conversation_id and bot_home_merge.chat_home_missing(c, to, who.actor)
+            if make:
+                with store.transaction() as c:
+                    body.conversation_id = named_destination(c, who, body)
         elif str(body.to).lower() != "assistant":
             # A person's message to a bot that names no room is written to the bot's personal room (rooms.chat_room), which
             # is the chat's Home once the bot's chats have moved (rooms.personal_room). The recipient is resolved as the
