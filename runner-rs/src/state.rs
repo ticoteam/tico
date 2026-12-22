@@ -182,7 +182,7 @@ impl State {
         self.off(move |s| s.input_phase(&aid, &mid, phase)).await
     }
 
-    /// One use of the shared connection (the files outbox and memory reports keep their own tables in it).
+    /// One use of the shared connection (the files outbox keeps its own tables in it).
     pub(crate) fn with<T>(
         &self,
         f: impl FnOnce(&mut Connection) -> rusqlite::Result<T>,
