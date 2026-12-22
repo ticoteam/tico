@@ -429,9 +429,10 @@ html:not([data-layout="cards"]) .rec.is-col .task .av-gap{width:0}
 .tool-row .row-age{font-variant-numeric:tabular-nums}
 /* one line like a task: the name takes its width first, the note gets what is left and is cut (a wrapped note ran
    out of the fixed-height row onto the next one, and squeezed the name to nothing); the note's own width is 0 so the
-   pills' minimum is only the access mark, which never shrinks */
+   pills' minimum is only the access mark, which never shrinks; Remove's column is as wide as the button, and 0 where
+   there is none (.av-gap), so it never covers the uses */
 .tool-row .row-ctx{flex:1;width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;color:var(--muted);font-size:var(--t-sm)}
-html:not([data-layout="cards"]) .rec.is-col .task.tool-row{grid-template-columns:16px minmax(0,max-content) minmax(min-content,1fr) 0 auto}
+html:not([data-layout="cards"]) .rec.is-col .task.tool-row{grid-template-columns:16px minmax(0,max-content) minmax(min-content,1fr) auto auto}
 html:not([data-layout="cards"]) .rec.is-col .task.tool-row .row-pills{justify-content:flex-end}
 html:not([data-layout="cards"]) .rec.is-col .task.tool-row .row-ctx{text-align:end}
 .tool-pick{display:grid;align-content:start;height:240px;overflow:auto;margin:var(--s-2) 0}
