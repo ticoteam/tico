@@ -6,6 +6,12 @@
   margin-left: var(--s-3);
 }
 
+/* Requests keeps room for its count, which is read after the page is drawn */
+.perm .perm-views button:last-child {
+  min-width: 11.5ch;
+  justify-items: start;
+}
+
 /* a phone: the views and My access on a line of their own under the title */
 html[data-layout="cards"] .perm > .pk-head {
   height: auto;

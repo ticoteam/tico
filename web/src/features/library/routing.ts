@@ -5,6 +5,7 @@ import {
   archivedDocsQuery,
   cardQuery,
   contactsQuery,
+  countsQuery,
   docQuery,
   docsListQuery,
   docsScope,
@@ -118,6 +119,7 @@ export const loadTools = (qc: QueryClient, s: Pick<ToolsSearch, 'tool'>) => {
 // The tabs and an open card come in after the list.
 export const loadContacts = (qc: QueryClient, s: Pick<ContactsSearch, 'type' | 'q' | 'panel'> & { link?: string }) => {
   void qc.prefetchQuery(typesQuery);
+  void qc.prefetchQuery(countsQuery);
   if (s.panel) void qc.prefetchQuery(cardQuery(s.panel));
   return qc.ensureInfiniteQueryData(contactsQuery(s.type ?? 'person', s.q ?? '', s.link ?? ''));
 };

@@ -149,6 +149,8 @@ button.widget:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus
 .col.is-fold .col-flow{flex-direction:column;gap:var(--s-1)}
 .board.is-loading .board-in{width:auto}
 .board.is-loading .col{flex:1 1 0;width:auto;min-width:0}
+/* as wide as BoardFit draws a column: what does not fit is past the edge */
+html:not([data-layout="cards"]) .board.is-loading .col{min-width:224px;max-width:400px}
 .card.is-skeleton{gap:calc(var(--s-2) + 1px);padding:calc(var(--s-3) + var(--s-0)) var(--s-3) calc(var(--s-2) + var(--s-0))}
 
 /* ---------- list and item (parts.css .page-thread): states and a skeleton in the list column ---------- */
