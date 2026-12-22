@@ -89,7 +89,7 @@ body.is-dragging .shell-place{pointer-events:none}
 
 /* The trail's look: muted, small, one line, a chevron between. The middle parts give way first, down to "…"; then
    the company and the open page share what is left. */
-.shell-trail{display:flex;align-items:center;gap:var(--s-1);min-width:0;font-size:var(--t-sm);line-height:1;color:var(--muted);white-space:nowrap}
+.shell-trail{display:flex;align-items:center;gap:var(--s-1);min-width:0;font-size:var(--t-sm);line-height:var(--lh-meta);color:var(--muted);white-space:nowrap}
 .shell-trail>:is(a,span){flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;border-radius:var(--r-chip);transition:color var(--dur-fast) var(--ease)}
 .shell-trail>:is(a,span):not(.shell-recent+*,:last-child){flex-shrink:100;min-width:var(--s-4)}
 /* Recent views (shell/Recent.tsx): left of the first part, always full size */
