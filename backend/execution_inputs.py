@@ -473,16 +473,19 @@ def events(self: Any, c: Any, who: Any, aid: Any, body: Any):
 
     revoked = row["bot_id"] == E.H.RULES_OWNER and cast(Any, counsel).revoked_page_run(c, aid)
     seq = row["last_seq"]
-    # Fetch only the sequences in this bounded request, not the attempt's output history.
-    existing_events = {
-        r["seq"]: (r["kind"], r["payload"])
-        for r in c.execute(
-            "SELECT seq,kind,payload FROM attempt_events WHERE attempt_id=? AND seq IN ("
-            + ",".join("?" * len(body.events))
-            + ")",
-            (aid, *(event.seq for event in body.events)),
-        )
-    }
+    # Fetch only the sequences in this bounded request, not the attempt's output history. No stored event is past
+    # last_seq (both are written below, in one transaction), so a batch wholly past it has nothing to fetch.
+    existing_events: dict[Any, Any] = {}
+    if any(event.seq <= seq for event in body.events):
+        existing_events = {
+            r["seq"]: (r["kind"], r["payload"])
+            for r in c.execute(
+                "SELECT seq,kind,payload FROM attempt_events WHERE attempt_id=? AND seq IN ("
+                + ",".join("?" * len(body.events))
+                + ")",
+                (aid, *(event.seq for event in body.events)),
+            )
+        }
     inserts, goals, briefs, voice_events = (
         cast("list[Any]", []),
         cast("list[Any]", []),
