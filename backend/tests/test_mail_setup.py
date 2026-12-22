@@ -126,6 +126,14 @@ def test_a_bot_never_prepares_a_setup_and_agent_ops_needs_a_person(api):
         assert c.execute("SELECT count(*) FROM mail_setups").fetchone()[0] == 0
 
 
+def test_agent_ops_never_prepares_a_setup_for_itself(api, agent_ops):
+    mailbox(api)
+    lent = turn(api, agent_ops, person="ana-test", text="Set yourself up to send from my mailbox")
+    res = act(api, lent, "POST", "bots/botops/mail-setups", {"mailbox": ANA, "access": "read"})
+    finish(api, agent_ops, lent)
+    assert res.status_code == 403 and res.json()["error"]["code"] == "self_grant", res.text
+
+
 # ----------------------------------------------------------------------------------------------------- criterion 5
 def test_a_bot_manager_who_does_not_hold_the_mailbox_applies_nothing_and_is_told_who(api, agent_ops):
     mailbox(api)
