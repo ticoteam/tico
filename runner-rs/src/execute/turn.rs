@@ -64,6 +64,7 @@ impl Runner {
         let flags = Arc::new(Flags {
             lost: AtomicBool::new(false),
             stopped: AtomicBool::new(false),
+            ended: AtomicBool::new(false),
             stop_reason: Mutex::new(None),
             done: AtomicBool::new(false),
             harness_allocated: Arc::new(AtomicBool::new(false)),
@@ -199,7 +200,7 @@ impl Runner {
             // A lane runs one turn at a time. A main-lane turn holds the bot's checkout for the whole turn; a task
             // lane works in its own worktree and takes the checkout only to refresh it (sessions.rs).
             let lanes = self.during_drain(&aid, self.pre_start_lock(&attempt, &flags, async {
-                self.enter_lanes(&attempt, &flags.lost).await.map_err(Fail::runtime)
+                self.enter_lanes(&attempt, &flags.ended).await.map_err(Fail::runtime)
             })).await?;
             if let Some(repository) = &burst_repository {
                 if !crate::readiness::burst_checkout_ready(&lanes.main_path, repository).await {
@@ -428,7 +429,7 @@ impl Runner {
                 // Task placement can wait for git, retry its worktree, then wait indefinitely for the checkout.
                 // Keep the delivery lease and all lane/checkout locks, but hold no start place during that wait.
                 self.pre_start_lock(&start_attempt, &flags, async {
-                    self.place_turn(p, &mut attempt, place_env, &flags.lost).await.map_err(Fail::runtime)
+                    self.place_turn(p, &mut attempt, place_env, &flags.ended).await.map_err(Fail::runtime)
                 }).await
             }).await?;
             conv.push_str(placed);

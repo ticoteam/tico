@@ -71,11 +71,11 @@ async fn renew_loop(client: Client, aid: String, flags: Arc<Flags>, every: Durat
                     if let Some(why) = reply.stop_reason.filter(|why| !why.is_empty()) {
                         *flags.stop_reason.lock().unwrap() = Some(why.to_string());
                     }
-                    flags.stopped.store(true, Ordering::SeqCst);
+                    flags.stop();
                 }
             }
             Err(e) if !e.retryable => {
-                flags.lost.store(true, Ordering::SeqCst);
+                flags.lose();
                 return;
             }
             Err(_) => {}
@@ -94,6 +94,7 @@ mod tests {
         Arc::new(Flags {
             lost: AtomicBool::new(false),
             stopped: AtomicBool::new(false),
+            ended: AtomicBool::new(false),
             stop_reason: Mutex::new(None),
             done: AtomicBool::new(false),
             harness_allocated: Arc::new(AtomicBool::new(false)),
@@ -148,7 +149,7 @@ mod tests {
             .expect("renewal did not stop the turn");
             renewer.abort();
         });
-        assert!(!flags.lost.load(Ordering::SeqCst));
+        assert!(!flags.lost.load(Ordering::SeqCst) && flags.ended.load(Ordering::SeqCst));
         assert_eq!(
             flags.stop_reason.lock().unwrap().as_deref(),
             Some("Quarantined: 10 refusals today, resumes about 10:05 UTC")

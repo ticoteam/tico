@@ -476,18 +476,7 @@ async fn start_place_wait_releases_capacity_and_needs_an_atomic_grant() {
         crate::state::State::open(&dir.join("state")).unwrap(),
     );
     let turn = json!({"id": "a1", "start_reservation_seconds": 180});
-    let flags = Flags {
-        lost: AtomicBool::new(false),
-        stopped: AtomicBool::new(false),
-        stop_reason: Mutex::new(None),
-        done: AtomicBool::new(false),
-        harness_allocated: Arc::new(AtomicBool::new(false)),
-        start_acknowledged: AtomicBool::new(false),
-        granted: Mutex::new(None),
-        done_notify: Notify::new(),
-        deadline: Mutex::new(Instant::now() + Duration::from_secs(30)),
-        tool_ran: std::sync::atomic::AtomicBool::new(false),
-    };
+    let flags = lease_flags();
     runner
         .active
         .lock()
@@ -547,6 +536,7 @@ fn lease_flags() -> Flags {
     Flags {
         lost: AtomicBool::new(false),
         stopped: AtomicBool::new(false),
+        ended: AtomicBool::new(false),
         stop_reason: Mutex::new(None),
         done: AtomicBool::new(false),
         harness_allocated: Arc::new(AtomicBool::new(false)),
@@ -1165,18 +1155,7 @@ async fn preparation_keeps_a_place_and_only_a_blocked_lane_releases_it() {
         crate::state::State::open(&dir.join("state")).unwrap(),
     );
     let turn = json!({"id": "a1", "start_reservation_seconds": 180});
-    let flags = Flags {
-        lost: AtomicBool::new(false),
-        stopped: AtomicBool::new(false),
-        stop_reason: Mutex::new(None),
-        done: AtomicBool::new(false),
-        harness_allocated: Arc::new(AtomicBool::new(false)),
-        start_acknowledged: AtomicBool::new(false),
-        granted: Mutex::new(None),
-        done_notify: Notify::new(),
-        deadline: Mutex::new(Instant::now() + Duration::from_secs(30)),
-        tool_ran: std::sync::atomic::AtomicBool::new(false),
-    };
+    let flags = lease_flags();
     runner.places.lock().unwrap().insert("a1".into());
     runner
         .pre_start_lock(&turn, &flags, async { Ok(()) })
@@ -1354,6 +1333,46 @@ async fn failed_start_place_release_finishes_inflight_preparation_before_returni
         1,
         "do not reserve after the release failed"
     );
+    std::fs::remove_dir_all(dir).ok();
+}
+
+#[tokio::test]
+async fn a_stop_ends_a_wait_for_the_checkout_and_begins_no_further_preparation() {
+    let (url, seen) = crate::client::tests::serve(vec![(200, r#"{"reserved":false}"#)]).await;
+    let (runner, dir) = lease_runner(&url, "stop-ends-preparation");
+    let turn = json!({"id": "a-stop", "bot": "ops", "lane": "main", "config": {}, "start_reservation_seconds": 180});
+    let flags = lease_flags();
+    let _other_turn = runner.lanes.checkout("ops").lock_owned().await;
+    let work = runner.pre_start_lock(&turn, &flags, async {
+        runner
+            .enter_lanes(&turn, &flags.ended)
+            .await
+            .map_err(Fail::runtime)
+    });
+    let stop = async {
+        while seen.lock().unwrap().is_empty() {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        flags.stop();
+    };
+    let (result, ()) =
+        tokio::time::timeout(Duration::from_secs(10), async { tokio::join!(work, stop) })
+            .await
+            .expect("the wait for the checkout ignored Stop");
+    // Said as a Stop, not as a lost lease, so the turn ends stopped.
+    assert!(start_refusal(&result.err().unwrap()));
+    assert!(
+        runner.lanes.lane("ops", "main").try_lock_owned().is_ok(),
+        "a stopped turn kept its lane"
+    );
+    let began = AtomicBool::new(false);
+    let next = runner
+        .pre_start_lock(&turn, &flags, async {
+            began.store(true, Ordering::SeqCst);
+            Ok(())
+        })
+        .await;
+    assert!(start_refusal(&next.unwrap_err()) && !began.load(Ordering::SeqCst));
     std::fs::remove_dir_all(dir).ok();
 }
 
@@ -5547,18 +5566,8 @@ async fn drain_caps_a_midturn_worker_and_keeps_its_session_for_the_queued_contin
         .save_session("ops", "c-cap", "pi", &th)
         .unwrap();
     let t = host.start_turn(&th, "Wait", None).await.unwrap();
-    let flags = Flags {
-        lost: AtomicBool::new(false),
-        stopped: AtomicBool::new(false),
-        stop_reason: Mutex::new(None),
-        done: AtomicBool::new(false),
-        harness_allocated: Arc::new(AtomicBool::new(false)),
-        start_acknowledged: AtomicBool::new(false),
-        granted: Mutex::new(None),
-        done_notify: Notify::new(),
-        deadline: Mutex::new(Instant::now() + Duration::from_secs(60)),
-        tool_ran: std::sync::atomic::AtomicBool::new(false),
-    };
+    let flags = lease_flags();
+    *flags.deadline.lock().unwrap() = Instant::now() + Duration::from_secs(60);
     let wake = Notify::new();
     let d = Drive {
         aid: "a-cap",
