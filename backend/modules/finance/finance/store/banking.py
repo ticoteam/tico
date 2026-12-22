@@ -1711,29 +1711,38 @@ def refunds_of(c: sqlite3.Connection, original_id: str) -> list[Any]:
     ).fetchall()
 
 
+# The reads below run in a Stripe sync's write transactions (stripe_post.batch_done, stripe_post.stale), over a feed that
+# only grows and rows that each carry the provider's whole answer. They name the partial index of the rows they are
+# about: without it the planner walks the account's every row by day, or takes `entry_id IS NULL` or `card_id IS NULL`
+# for a narrow seek (as in waiting_credits), and every other writer waits for all of it.
 def stripe_summary_rows(c: sqlite3.Connection, money_account_id: str) -> list[Any]:
     """Stripe rows marked for their day's summary entry that have not posted yet."""
     return c.execute(
-        "SELECT * FROM fin_feed_txns WHERE money_account_id=? AND status='new' AND entry_id IS NULL AND "
-        "json_extract(raw, '$.summary')=1 ORDER BY txn_date, id",
+        "SELECT * FROM fin_feed_txns INDEXED BY fin_feed_txns_unposted WHERE money_account_id=? AND status='new' "
+        "AND entry_id IS NULL AND json_extract(raw, '$.summary')=1 ORDER BY txn_date, id",
         (money_account_id,),
     ).fetchall()
 
 
 def stripe_waiting(c: sqlite3.Connection, money_account_id: str, kinds: Sequence[str], most: int) -> list[Any]:
     """Stripe rows of these kinds still waiting for the sale or payout they are about, oldest first."""
+    if not kinds:
+        return []  # SQLite finds no plan for an empty IN () on a named index, and raises
     return c.execute(
-        f"SELECT * FROM fin_feed_txns WHERE money_account_id=? AND kind IN ({_marks(kinds)}) AND "
-        "status='new' AND entry_id IS NULL ORDER BY txn_date, id LIMIT ?",
+        f"SELECT * FROM fin_feed_txns INDEXED BY fin_feed_txns_unposted WHERE money_account_id=? AND "
+        f"kind IN ({_marks(kinds)}) AND status='new' AND entry_id IS NULL ORDER BY txn_date, id LIMIT ?",
         (money_account_id, *kinds, most),
     ).fetchall()
 
 
 def stripe_unsettled(c: sqlite3.Connection, money_account_id: str, kinds: Sequence[str], most: int) -> list[Any]:
     """Stripe rows of these kinds left new, posted nowhere and not marked for a day's summary, oldest first."""
+    if not kinds:
+        return []  # SQLite finds no plan for an empty IN () on a named index, and raises
     return c.execute(
-        f"SELECT * FROM fin_feed_txns WHERE money_account_id=? AND kind IN ({_marks(kinds)}) AND status='new' AND "
-        "entry_id IS NULL AND json_extract(raw, '$.summary') IS NULL ORDER BY txn_date, id LIMIT ?",
+        f"SELECT * FROM fin_feed_txns INDEXED BY fin_feed_txns_unposted WHERE money_account_id=? AND "
+        f"kind IN ({_marks(kinds)}) AND status='new' AND entry_id IS NULL AND "
+        "json_extract(raw, '$.summary') IS NULL ORDER BY txn_date, id LIMIT ?",
         (money_account_id, *kinds, most),
     ).fetchall()
 
@@ -1798,7 +1807,7 @@ def stripe_transit(
     """Stripe payouts still in transit: posted, not returned, and not cleared by a bank deposit. `amount` is the
     payout's own (negative) gross when given: what the bank receives, before an instant payout's fee."""
     return c.execute(
-        "SELECT f.* FROM fin_feed_txns f JOIN fin_money_accounts m ON m.id=f.money_account_id "
+        "SELECT f.* FROM fin_feed_txns f INDEXED BY fin_feed_txns_payouts JOIN fin_money_accounts m ON m.id=f.money_account_id "
         "WHERE m.book_id=? AND m.kind='stripe' AND f.kind='payout' AND f.status='posted' AND "
         "f.txn_date BETWEEN ? AND ? AND (? IS NULL OR json_extract(f.raw, '$.amount')=?) AND NOT EXISTS (SELECT 1 FROM "
         "fin_feed_txns g WHERE g.money_account_id=f.money_account_id AND g.kind IN ('payout_failure', 'payout_cancel') AND "
@@ -1815,7 +1824,7 @@ def stripe_deposits(
     new, settled, not a card's or a request's, and not a Brex cash row still waiting for its connection's sign check
     (banking._awaiting_sign: its amount is not trusted yet)."""
     return c.execute(
-        "SELECT f.* FROM fin_feed_txns f JOIN fin_money_accounts m ON m.id=f.money_account_id "
+        "SELECT f.* FROM fin_feed_txns f INDEXED BY fin_feed_txns_unposted JOIN fin_money_accounts m ON m.id=f.money_account_id "
         "LEFT JOIN fin_connections cn ON cn.id=m.connection_id "
         "WHERE m.book_id=? AND m.kind='bank' AND f.status='new' AND f.pending=0 AND f.entry_id IS NULL AND "
         "f.card_id IS NULL AND f.request_id IS NULL AND f.amount>0 AND f.txn_date BETWEEN ? AND ? AND "
