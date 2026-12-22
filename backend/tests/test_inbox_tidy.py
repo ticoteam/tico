@@ -213,10 +213,11 @@ def _all_read(api, root):
         threads.mark_all_read(c, v, root)
 
 
-def test_an_open_at_made_before_the_task_finished_leaves_by_the_walk_and_by_the_task_at_route(api, monkeypatch):
+def test_an_open_at_made_before_the_task_finished_leaves_from_the_walk_and_from_the_task_at_route(api, monkeypatch):
     """Two @s of Ana by a person while the tasks were open, neither answered: one in a task's own thread, which a later
-    word there (not an @ of Ana) brings back into the walk, and one in a task's sub-thread with everything read, which
-    only the open-@ route raises. Once the tasks finish, both leave, and the count agrees."""
+    word there (not an @ of Ana) would bring back into the walk, and one in a task's sub-thread with everything read,
+    which only the open-@ route raises. Once the tasks finish, both leave, the first without the walk reading it, and
+    the count agrees."""
     with api.app.state.store.transaction() as c:
         walk_task = H.task_create(c, "human:ben", "Budget review", "Details.", "human:ben", lint=False)
         extra_task = H.task_create(c, "human:ben", "Lease review", "Details.", "human:ben", lint=False)
@@ -230,15 +231,16 @@ def test_an_open_at_made_before_the_task_finished_leaves_by_the_walk_and_by_the_
     walked = _walked(monkeypatch)
     listed = lane(api)
     assert {walk_root, extra_root} <= listed
+    assert walk_root in walked, "the walk read it"
     assert extra_root not in walked, "the sub-thread's @ came in through the open-@ route"
 
     with api.app.state.store.transaction() as c:
         for tid in (walk_task["id"], extra_task["id"]):
             E.move(c, tid, E.DONE, "human:ben", "Shipped")
-    say(api, walk_root, "Thanks all.", actor="human:ben")  # a word after it finished: the walk reads the root again
+    say(api, walk_root, "Thanks all.", actor="human:ben")  # a word after it finished: something new there
     walked.clear()
     listed = lane(api)
-    assert walk_root in walked, "the walk read it"
+    assert walk_root not in walked, "a finished task's thread is set aside before the walk"
     assert walk_root not in listed and extra_root not in listed
     assert get(api, "inbox/count", token="ana-test")["lanes"]["threads"] == len(listed)
 

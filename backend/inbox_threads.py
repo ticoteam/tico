@@ -584,10 +584,11 @@ def _finished_tasks(c, task_ids):
                 missing.append(tid)
     else:
         missing = ids
+    # +status: by id even without planner statistics, never through every finished task of the company
     for part in H.chunks(missing):
         for r in c.execute(
             f"SELECT tasks.id FROM tasks WHERE tasks.id IN (SELECT value FROM json_each(?)) "
-            f"AND tasks.status IN ({_in(FINISHED_TASK_STATUSES)})",
+            f"AND +tasks.status IN ({_in(FINISHED_TASK_STATUSES)})",
             (json.dumps(part),),
         ):
             out.add(str(r[0]))
