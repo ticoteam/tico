@@ -25,7 +25,7 @@ import json
 import sqlite3
 from dataclasses import dataclass
 
-from backend import channel_hooks
+from backend import channel_hooks, read_cache
 from backend.routine_principal import VIA as ROUTINE_VIA
 from backend.store import H, Problem
 
@@ -101,7 +101,8 @@ class _Facts:
         from backend import routines
 
         self.c = c
-        self.roster = routines._roster(c)
+        # A page asks for every bot's mailboxes: the roster is normalised once a snapshot and only read here.
+        self.roster = read_cache.value(c, ("mail_roster",), lambda: routines._roster(c), shared=True)
         self.people = {p["id"]: p for p in self.roster.get("people") or []}
         self.by_email = {}
         for person in self.roster.get("people") or []:
