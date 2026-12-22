@@ -346,7 +346,7 @@ html[data-layout="cards"] .tasks-page .snz-head{font-size:var(--t-base);gap:var(
 html[data-layout="cards"] .tasks-page .card.is-line{padding:var(--s-3) var(--s-2h) var(--s-3) var(--s-3)}
 /* Needs you can arrive after the cards. Keep its 8px dot in the padding so it cannot rewrap the title. */
 html[data-layout="cards"] .tasks-page .card.is-line:not(.is-arch){position:relative;padding-inline-start:var(--s-5)}
-html[data-layout="cards"] .tasks-page .card-mark:has(>.dot.flow){position:absolute;inset-inline-start:var(--s-1h);top:var(--s-3)}
+html[data-layout="cards"] .tasks-page .card.is-line:not(.is-arch) .card-mark:has(>.dot.flow){position:absolute;inset-inline-start:var(--s-1h);top:var(--s-3);margin:0}
 html[data-layout="cards"] .tasks-page .snz{border-top:0}
 /* each row leads with its chevron, the open stage's too; an empty stage has nothing to open, so its name lines up past it */
 html[data-layout="cards"] .tasks-page .col-head .sec-fold>.ico{order:-1}
