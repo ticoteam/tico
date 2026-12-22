@@ -2,6 +2,7 @@
 
 Moved from clients/hubtools.py; clients/commands/__init__.py says how the table is put together."""
 
+import argparse
 import os
 from urllib.parse import quote
 from clients import s3links
@@ -1437,6 +1438,8 @@ TASK = (
         args=(
             Arg("id", nargs="+"),
             Arg("json", "--json", action="store_true", local=True, help="print the whole task as JSON, not text"),
+            # Agents add the --version every change takes. A read has no use for it: taken, hidden, never sent.
+            Arg("version", "--version", local=True, help=argparse.SUPPRESS),
         ),
         tool_for=lambda f: (
             "tico_task_show_many" if isinstance(f.get("id"), list) and len(f["id"]) > 1 else "tico_task_show"
