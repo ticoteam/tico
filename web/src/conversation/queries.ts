@@ -91,6 +91,16 @@ export const timelineQuery = (id: string, view?: TimelineView | null) =>
     getNextPageParam: (last) => last.next_cursor ?? undefined,
   });
 
+/** Where a message stands in its chat (its seq), for a jump to it: null when it is gone or not the reader's. A read that
+    failed any other way does not know, and says the oldest place: the pages themselves decide. */
+export async function placeOf(message: string): Promise<number | null> {
+  try {
+    return (await api.get<ChatMessage>(`/api/v2/messages/${enc(message)}`)).seq ?? 0;
+  } catch (e) {
+    return e instanceof ApiError && (e.status === 404 || e.status === 403) ? null : 0;
+  }
+}
+
 /** Oldest first, as the list draws it. */
 export function rowsOf(data: Timeline | undefined): ChatMessage[] {
   if (!data) return [];

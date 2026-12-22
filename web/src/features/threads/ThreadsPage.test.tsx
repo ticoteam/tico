@@ -21,6 +21,8 @@ import { loadThreads } from './routing';
 import { TeamThread } from './TeamThread';
 import { ThreadHead } from './ThreadHead';
 import { ThreadsPage } from './ThreadsPage';
+import { newAddressFor } from '@/oldAddress/map';
+import { Route as ThreadRoute } from '@/routes/threads.$thread';
 
 vi.mock('@/live/follow', () => ({ useFollow: vi.fn() }));
 vi.mock('@/tico/dot', () => ({ Dot: () => <span className="dot" />, dot: { set: vi.fn(() => () => {}), clear: vi.fn(), el: () => null } }));
@@ -142,6 +144,27 @@ describe('A thread @s157', () => {
     fireEvent.change(box, { target: { value: 'On it' } });
     fireEvent.click(screen.getByRole('button', { name: 'Send' }));
     await waitFor(() => expect(sent('POST', '/api/v2/threads/t1/messages')?.body).toMatchObject({ text: 'On it' }));
+  });
+
+  it.each([
+    ['a thread', thread()],
+    ['a team’s thread', thread({ audience: 'home', home: { actor: 'group:g1' } } as Partial<Thread>)],
+  ])('opens %s on the message its address names, as an old link gives it', async (_, t) => {
+    serve((url) => (/\/timeline\?.*cursor=9/.test(url) ? ok({ messages: [msg('m4', 'bot:qa', 'Here is the card.')], next_cursor: null, read_marks: {} }) : url.includes('/updates') ? ok({ updates: [], next: null }) : undefined));
+    seedList();
+    queryClient.setQueryData(groupsQuery.queryKey, [{ id: 'g1', name: 'Support' }] as never);
+    queryClient.setQueryData(threadKeys.team('g1'), t);
+    seedThread(t, [msg('m9', 'human:ana', 'Much later.')], '9');
+    const root = createRootRoute();
+    const route = ThreadRoute.update({ id: '/threads/$thread', path: '/threads/$thread', getParentRoute: () => root } as never);
+    const router = createRouter({ routeTree: root.addChildren([route as never]), context: { queryClient } as never, history: createMemoryHistory({ initialEntries: [newAddressFor('#/thread/t1?m=m4')!] }) });
+    bind({ router: router as never });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <RouterProvider router={router as never} />
+      </QueryClientProvider>,
+    );
+    await waitFor(() => expect(screen.getByText('Here is the card.').closest('.vl-item')?.classList.contains('is-lit')).toBe(true));
   });
 
   it('has no box where the person may only read', async () => {

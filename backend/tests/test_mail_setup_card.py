@@ -34,9 +34,12 @@ def shows(sid):
     return {"shows": ["mail_setup:" + sid]}
 
 
-def test_agent_ops_puts_the_setups_card_in_the_persons_chat(api, agent_ops):
+def test_agent_ops_puts_the_card_in_the_persons_chat_when_ticos_is_gone(api, agent_ops):
+    """Tico posts the card itself (test_mail_setup_posted.py); one its reader no longer has is shown again."""
     mailbox(api)
     setup = prepared(api, agent_ops)
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE messages SET deleted_at=created_at WHERE sender_id='keeper' AND recipient_id='human:ana'")
     lent = turn(api, agent_ops, person="ana-test", text="Show me the card")
     sent = act(
         api, lent, "POST", "messages", {"to": "human:ana", "text": "Here it is.", "refs": shows(setup["id"])}, ref=""

@@ -42,6 +42,16 @@ def check(values: object, may_show_setup: Callable[[str], bool] = lambda _sid: F
         raise Problem("reference", "shows takes " + ", ".join(sorted(SHOWS)) + " or mail_setup:<id>", 422)
 
 
+def without_posted(refs: dict[str, Any], posted: Callable[[str], bool]) -> dict[str, Any]:
+    """A message's refs without the mail setup cards its recipient already has from Tico (`posted(id)`): one card per
+    setup, not one more each time a bot shows it."""
+    shows = refs.get("shows")
+    if not shows:
+        return refs
+    kept = [v for v in shows if not (v.startswith(MAIL_SETUP) and posted(v[len(MAIL_SETUP) :]))]
+    return {**{k: v for k, v in refs.items() if k != "shows"}, **({"shows": kept} if kept else {})}
+
+
 def connected(c: sqlite3.Connection, person: str, what: str) -> str | None:
     """`person` (human:<id>) just connected `what` (their mailbox, or the Workspace's domain): wake the bot behind the
     newest Connect card shown to them in the last hour, once for that card. Best effort, in the caller's transaction:

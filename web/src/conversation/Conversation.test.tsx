@@ -464,6 +464,72 @@ describe('Conversation', () => {
     await waitFor(() => expect(asked.some((u) => u.includes('/timeline') && u.includes('cursor=c1'))).toBe(true));
   });
 
+  /* A chat of `last` messages, 50 to a page, its newest page loaded; `of` answers GET /messages/<id>. */
+  const longChat = (last: number, of: (id: string) => { status: number; body: unknown }) => {
+    const page = (upTo: number) => {
+      const from = Math.max(1, upTo - 49);
+      return { messages: Array.from({ length: upTo - from + 1 }, (_, i) => msg(from + i, 'bot:qa', `Words ${from + i}`)), next_cursor: from > 1 ? from : null, read_marks: { [T]: last } };
+    };
+    const asked: string[] = [];
+    serve((url) => {
+      asked.push(url);
+      const cursor = /\/timeline.*[?&]cursor=(\d+)/.exec(url);
+      if (cursor) return { status: 200, body: page(Number(cursor[1]) - 1) };
+      const one = /\/api\/v2\/messages\/([^/?]+)$/.exec(url);
+      return one ? of(one[1]!) : { status: 200, body: {} };
+    });
+    queryClient.setQueryData(key, { pages: [page(last)], pageParams: [null] });
+    return { pages: () => asked.filter((u) => u.includes('cursor=')).length };
+  };
+  const linked = (focus: string) =>
+    render(
+      <QueryClientProvider client={queryClient}>
+        <Conversation id={T} variant="page" title="Ana" focus={focus} />
+        <Toasts />
+      </QueryClientProvider>,
+    );
+
+  it('opens on a linked message however old it is', async () => {
+    longChat(2600, () => ({ status: 200, body: msg(3, 'bot:qa', 'Words 3') }));
+    linked('m3');
+    await waitFor(() => expect(screen.getByText('Words 3').closest('.vl-item')?.classList.contains('is-lit')).toBe(true), { timeout: 15_000 });
+  }, 20_000);
+
+  it.each([
+    ['is gone or not the reader’s', () => ({ status: 404, body: { error: { code: 'not_found', detail: 'Message not found' } } }), 40],
+    ['is in another chat, once past its place', () => ({ status: 200, body: msg(3500, 'bot:qa', 'Elsewhere') }), 40],
+  ])('stops paging back for a linked message that %s', async (_, of, most) => {
+    const chat = longChat(6000, of);
+    linked('elsewhere');
+    expect(await screen.findByText('That message is not in this chat', undefined, { timeout: 15_000 })).toBeTruthy();
+    expect(chat.pages()).toBeLessThanOrEqual(most + 11);
+  }, 20_000);
+
+  it('waits for the last page to be drawn before it says a linked message is not there', async () => {
+    // a busy computer: the list draws what a read brought some frames after the read ends
+    notifyManager.setScheduler((cb) => void setTimeout(cb, 100));
+    try {
+      longChat(71, () => ({ status: 200, body: {} }));
+      linked('m1');
+      await waitFor(() => expect(screen.getByText('Words 1').closest('.vl-item')?.classList.contains('is-lit')).toBe(true));
+      expect(screen.queryByText('That message is not in this chat')).toBeNull();
+    } finally {
+      notifyManager.setScheduler((cb) => cb());
+    }
+  });
+
+  it('stops at an older page that does not load on the way to a linked message, and does not ask for it again by itself', async () => {
+    let reads = 0;
+    serve((url) => (url.includes('cursor=7') ? (reads++, { status: 500, body: { error: { code: 'internal', detail: 'Broken' } } }) : { status: 200, body: {} }));
+    queryClient.setQueryData(key, { pages: [{ messages: [msg(7, 'bot:qa', 'Newest')], next_cursor: 7, read_marks: { [T]: 9 } }], pageParams: [null] });
+    linked('m1');
+    expect(await screen.findByText("Older messages didn't load")).toBeTruthy();
+    const asked = reads;
+    await act(() => new Promise<void>((r) => setTimeout(r, 100)));
+    expect(reads).toBe(asked);
+    expect(screen.queryByText('That message is not in this chat')).toBeNull();
+  });
+
   it('cancels an in-flight Outline jump loop when switching chats so it does not keep paging or toast on the new chat', async () => {
     const T2 = 't2';
     queryClient.setQueryData(key, { pages: [{ messages: [msg(1, 'bot:qa', 'Chat 1')], next_cursor: 'p2', read_marks: {} }], pageParams: [null] });
