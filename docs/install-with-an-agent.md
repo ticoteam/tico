@@ -99,9 +99,9 @@ Then look at who pays for the Assistant:
 sh call.sh tico_subscription_show '{"bot":"assistant"}'
 ```
 
-An empty `"subscriptions":{}` means nothing does yet (a new server up to v0.6.585 never fills it in). Set it for the two
-built-in agents that do the setup work, with the key's `id` (`codex` for an OpenAI key; for a plan, `"kind":"pool"` and
-the person as `target`):
+If it lists your key, go on to step 4. An empty `"subscriptions":{}` means nothing pays yet. Set it for the two built-in
+agents that do the setup work, with the key's `id` (`codex` for an OpenAI key; for a plan, `"kind":"pool"` and the person
+as `target`):
 
 ```sh
 for bot in assistant agent-ops; do
