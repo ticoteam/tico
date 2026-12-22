@@ -42,7 +42,7 @@ export function StartCall({ open, onOpenChange, sheet }: { open: boolean; onOpen
     );
   return (
     <Popover
-      className="pop call-pick"
+      className="call-pick"
       label="Start call"
       open={open}
       onOpenChange={set}

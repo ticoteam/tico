@@ -347,7 +347,7 @@ html[data-layout="cards"] .g-tok>:nth-child(2),html[data-layout="cards"] .g-tok>
 html[data-layout="cards"] .g-use{--g:var(--av-sm) minmax(0,1fr) auto}
 html[data-layout="cards"] .g-use>:nth-child(n+3):not(.is-strong){display:none}
 html[data-layout="cards"] .g-bots{--g:16px var(--av-sm) minmax(0,1fr) auto}
-html[data-layout="cards"] .g-bots>:nth-child(n+4):not(:last-child,.c-paid-by){display:none}
+html[data-layout="cards"] .g-bots>:nth-child(n+4):not(.fl-more,.c-paid-by){display:none}
 html[data-layout="cards"] .row.g-fleet>.c-paid-by:empty{display:none}
 html[data-layout="cards"] .row.g-fleet>.c-paid-by{grid-column:3;grid-row:2;margin-top:calc(var(--s-2h) * -1)}
 html[data-layout="cards"] .row.g-fleet>.c-paid-by>.paid-by-tool::before{content:"Paid by";color:var(--muted);font-size:var(--t-sm)}

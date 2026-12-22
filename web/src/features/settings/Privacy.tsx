@@ -100,7 +100,7 @@ export function Privacy() {
         description={ask.description}
         actions={
           <>
-            <Button variant="quiet" disabled={busy} onClick={() => setAsking(false)}>
+            <Button disabled={busy} onClick={() => setAsking(false)}>
               Cancel
             </Button>
             <Button

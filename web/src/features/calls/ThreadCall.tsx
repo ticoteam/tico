@@ -113,7 +113,7 @@ function StartHere({ thread, members, providers }: { thread: string; members: re
   };
   return (
     <Popover
-      className="pop call-pop"
+      className="call-pop"
       label="Call"
       open={open}
       onOpenChange={(o) => {

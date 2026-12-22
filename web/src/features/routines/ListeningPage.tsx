@@ -131,7 +131,7 @@ function AddWatch({ open, onOpenChange }: { open: boolean; onOpenChange: (o: boo
       title="Add watch"
       actions={
         <>
-          <Button variant="quiet" onClick={() => onOpenChange(false)}>
+          <Button onClick={() => onOpenChange(false)}>
             Cancel
           </Button>
           <Button variant="primary" busy={busy} disabled={!name.trim()} onClick={() => save()}>
@@ -384,7 +384,7 @@ function AddSource({ watch, open, onOpenChange }: { watch: string; open: boolean
         title="Add source"
         actions={
           <>
-            <Button variant="quiet" onClick={() => onOpenChange(false)}>
+            <Button onClick={() => onOpenChange(false)}>
               Cancel
             </Button>
             <Button variant="primary" busy={busy} disabled={!ready} onClick={() => save()}>
@@ -472,7 +472,7 @@ function WatchSettings({ w, onClose }: { w: Routine; onClose: () => void }) {
       title="Edit watch"
       actions={
         <>
-          <Button variant="quiet" onClick={onClose}>
+          <Button onClick={onClose}>
             Cancel
           </Button>
           <Button variant="primary" busy={busy} disabled={!ready} onClick={() => save()}>

@@ -939,13 +939,8 @@
   color: var(--ink-2);
 }
 .ibx-guide-pop {
-  --surface: var(--raised);
   width: 300px;
   max-width: calc(100vw - var(--s-4));
-  padding: var(--s-3);
-  border-radius: var(--r-card);
-  background: var(--raised);
-  box-shadow: var(--lift-3);
   color: var(--ink-2);
   font-size: var(--t-sm);
   line-height: var(--lh);

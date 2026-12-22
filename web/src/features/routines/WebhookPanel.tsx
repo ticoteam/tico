@@ -135,7 +135,7 @@ export function WebhookPanel({ id, shown, signing: made, onShown, onClose }: { i
         title="Make a new address?"
         actions={
           <>
-            <Button variant="quiet" onClick={() => setRotating(false)}>
+            <Button onClick={() => setRotating(false)}>
               Cancel
             </Button>
             <Button
@@ -215,7 +215,7 @@ function Signing({ hook, onSecret, onClose }: { hook: Hook; onSecret: (s: string
         description={replace ? 'Calls signed with the current one are refused at once.' : 'Anyone with the address can call it.'}
         actions={
           <>
-            <Button variant="quiet" onClick={() => setAsk(null)}>
+            <Button onClick={() => setAsk(null)}>
               Cancel
             </Button>
             <Button variant="primary" busy={busy} onClick={() => (replace ? save() : off())}>
@@ -238,7 +238,7 @@ function Signing({ hook, onSecret, onClose }: { hook: Hook; onSecret: (s: string
               Turn off
             </Button>
           )}
-          <Button variant="quiet" onClick={close}>
+          <Button onClick={close}>
             Cancel
           </Button>
           <Button variant="primary" busy={busy} onClick={() => save()}>
@@ -321,7 +321,7 @@ export function HookDialog({ hook, onMade, onClose }: { hook?: Hook; onMade?: (m
       description={hook ? undefined : 'Its address is on this server, and senders call it directly.'}
       actions={
         <>
-          <Button variant="quiet" onClick={onClose}>
+          <Button onClick={onClose}>
             Cancel
           </Button>
           <Button variant="primary" busy={busy} disabled={!ready} onClick={() => save()}>
@@ -362,7 +362,7 @@ function PayloadDialog({ hook, delivery, onClose }: { hook: string; delivery: st
       title="Payload"
       description={meta}
       actions={
-        <Button variant="quiet" onClick={onClose}>
+        <Button onClick={onClose}>
           Close
         </Button>
       }

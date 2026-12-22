@@ -12,7 +12,7 @@ export const popMotion = 'kit-pop';
 export type PopoverProps = {
   /** The button that opens it; it gets the open state and the ARIA wiring. */
   trigger: ReactElement;
-  /** The mock's class for this card, such as `date-pick`. */
+  /** This card's own class (its width and layout), such as `date-pick`; the surface is `.pop`'s. */
   className: string;
   /** Names the card for a screen reader. */
   label: string;
@@ -32,7 +32,7 @@ export function Popover({ trigger, className, label, children, open, onOpenChang
       <BasePopover.Trigger render={trigger} />
       <BasePopover.Portal>
         <BasePopover.Positioner className={popLayer} side={side} align={align} sideOffset={6}>
-          <BasePopover.Popup ref={backCloses} className={`${className} ${popMotion}`} aria-label={label} initialFocus={initialFocus}>
+          <BasePopover.Popup ref={backCloses} className={`pop ${className} ${popMotion}`} aria-label={label} initialFocus={initialFocus}>
             <FillContext value>{children}</FillContext>
           </BasePopover.Popup>
         </BasePopover.Positioner>

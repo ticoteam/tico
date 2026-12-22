@@ -56,7 +56,7 @@ function AddPerson({ v }: { v: AccessFull }) {
       }
       actions={
         <>
-          <Button variant="quiet" onClick={() => setOpen(false)}>
+          <Button onClick={() => setOpen(false)}>
             Cancel
           </Button>
           <Button variant="primary" busy={busy} disabled={!ready} onClick={() => add()}>
@@ -140,7 +140,7 @@ export function Joining({ v }: { v: AccessFull }) {
         description="Only people added here keep signing in."
         actions={
           <>
-            <Button variant="quiet" onClick={() => setAsking(false)}>
+            <Button onClick={() => setAsking(false)}>
               Cancel
             </Button>
             <Button
@@ -190,7 +190,7 @@ export function RetiredRuleOverrides({ v }: { v: AccessFull }) {
         description="This removes the retired restriction and restores the default company behavior."
         actions={
           <>
-            <Button variant="quiet" onClick={() => setClearing(null)}>
+            <Button onClick={() => setClearing(null)}>
               Cancel
             </Button>
             <Button
@@ -235,7 +235,7 @@ export function LeftPeople({ v }: { v: AccessFull }) {
         description="This can't be undone."
         actions={
           <>
-            <Button variant="quiet" onClick={() => setForgetting(null)}>
+            <Button onClick={() => setForgetting(null)}>
               Cancel
             </Button>
             <Button

@@ -207,7 +207,7 @@ function Connection({ kind, subscription, owner, onClose, onRetry, inline }: Con
   const description = restart ?? (pasting ? error?.message : cancelError ?? ended ?? hostWarning ?? (waiting ?? liveNote(now) ?? signingIn));
   const actions = (
     <>
-      <Button variant="quiet" onClick={onClose}>{ended && !pasting && !restart ? 'Close' : 'Cancel'}</Button>
+      <Button onClick={onClose}>{ended && !pasting && !restart ? 'Close' : 'Cancel'}</Button>
       {restart ? (
         <Button variant="primary" onClick={confirmRestart}>Reconnect</Button>
       ) : pasting ? (

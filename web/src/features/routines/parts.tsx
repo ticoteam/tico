@@ -276,7 +276,7 @@ export function useConfirmRemove() {
       alert
       actions={
         <>
-          <Button variant="quiet" onClick={() => setAsk(null)}>
+          <Button onClick={() => setAsk(null)}>
             Cancel
           </Button>
           <Button

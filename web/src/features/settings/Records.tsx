@@ -504,7 +504,7 @@ function AddUpdate() {
         title="Product update"
         actions={
           <>
-            <Button variant="quiet" onClick={() => setOpen(false)}>
+            <Button onClick={() => setOpen(false)}>
               Cancel
             </Button>
             <Button variant="primary" busy={busy} disabled={!ready} onClick={() => publish()}>

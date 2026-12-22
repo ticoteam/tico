@@ -193,7 +193,7 @@ function OwnerDialog({ p, ownerName, onClose }: { p: AccessPerson; ownerName: st
       description={`${p.name} becomes the owner now. You lose the owner's controls.`}
       actions={
         <>
-          <Button variant="quiet" onClick={onClose}>
+          <Button onClick={onClose}>
             Cancel
           </Button>
           <Button variant="primary" busy={busy} disabled={!ready} onClick={() => go()}>
@@ -240,7 +240,7 @@ function EmailDialog({ p, onClose }: { p: AccessPerson; onClose: () => void }) {
       description={`${p.email} stops working here at once. Set up the new address in your sign-in provider first.`}
       actions={
         <>
-          <Button variant="quiet" onClick={onClose}>
+          <Button onClick={onClose}>
             Cancel
           </Button>
           <Button variant="primary" busy={busy} disabled={!ready} onClick={() => go()}>
@@ -335,7 +335,7 @@ function RemoveDialog({ p, onClose }: { p: AccessPerson; onClose: () => void }) 
       description={moves ? 'They can no longer sign in. This also happens:' : 'They can no longer sign in. Their tasks and messages stay.'}
       actions={
         <>
-          <Button variant="quiet" onClick={onClose}>
+          <Button onClick={onClose}>
             Cancel
           </Button>
           {seen.isError && (
@@ -619,7 +619,7 @@ function SyncForm({ v, onToken }: { v: DirectoryView; onToken: (token: string) =
         description={p ? `${p.adds.length} join, ${p.updates.length} change, ${p.restores.length} come back, ${p.leaves.length} leave.` : ''}
         actions={
           <>
-            <Button variant="quiet" onClick={() => setPreview(null)}>
+            <Button onClick={() => setPreview(null)}>
               Cancel
             </Button>
             <Button variant="primary" busy={busy} disabled={!any || (needs && !reviewed)} onClick={() => apply()}>
@@ -689,7 +689,7 @@ function Tokens() {
             trigger={<Button icon="plus">Make token</Button>}
             actions={
               <>
-                <Button variant="quiet" onClick={() => setMaking(false)}>
+                <Button onClick={() => setMaking(false)}>
                   Cancel
                 </Button>
                 <Button variant="primary" busy={busy} disabled={!label.trim()} onClick={() => make()}>
@@ -739,7 +739,7 @@ function Tokens() {
         description="Anything using it stops at once."
         actions={
           <>
-            <Button variant="quiet" onClick={() => setRevoking(null)}>
+            <Button onClick={() => setRevoking(null)}>
               Cancel
             </Button>
             <Button

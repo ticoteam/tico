@@ -296,7 +296,7 @@ export function LimitDrawer({ edit, catalog, currentScope, people, onClose }: Pr
               Use default
             </Button>
           )}
-          <Button variant="quiet" onClick={onClose}>
+          <Button onClick={onClose}>
             Cancel
           </Button>
           <Button variant="primary" busy={busy} disabled={!canSave} onClick={() => void handleSave(false)}>
@@ -309,10 +309,8 @@ export function LimitDrawer({ edit, catalog, currentScope, people, onClose }: Pr
         {edit.kind === 'money' && (
           <>
             {edit.row.supported_periods.length > 1 && (
-              <div>
-                <div className="lim-meta" style={{ marginBottom: 6 }}>
-                  Window (UTC calendar)
-                </div>
+              <div className="f">
+                <span className="f-label">Window (UTC calendar)</span>
                 <Segmented
                   label="Window"
                   options={edit.row.supported_periods.map((p) => ({
@@ -356,10 +354,8 @@ export function LimitDrawer({ edit, catalog, currentScope, people, onClose }: Pr
         {edit.kind === 'pace' && (
           <>
             {paceWindows.length > 1 && (
-              <div>
-                <div className="lim-meta" style={{ marginBottom: 6 }}>
-                  Window (sliding)
-                </div>
+              <div className="f">
+                <span className="f-label">Window (sliding)</span>
                 <Segmented
                   label="Window"
                   options={paceWindows.map((w) => ({ value: w.window, label: w.label }))}
