@@ -242,8 +242,7 @@ html[data-layout="cards"] .tv .pk-head .ib{margin-top:calc((var(--t-fig) * var(-
 }
 
 /* ---------- Details' facts and meetings (s58; more.css dKv, dMeet) ---------- */
-.dt-v .faces{display:inline-flex;align-items:center;gap:var(--s-1);padding:0}
-.dt-v .faces .av{box-shadow:none}
+.dt-v .faces{display:inline-flex;align-items:center}
 .dt-face{display:inline-flex;padding:0;border:0;border-radius:50%;background:none;cursor:pointer}
 .dt-pick{display:inline-flex;align-items:center;gap:var(--s-2)}
 /* a phone: a value answers over its 44px row; what is drawn stays where it is. Sessions that share a line keep their

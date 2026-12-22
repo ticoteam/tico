@@ -125,8 +125,7 @@ button.pill{border:0;background:none}
 .tree-chev{width:var(--av-sm);display:grid;place-items:center;color:var(--faint)}
 .tree-name{flex:1;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .tree-n{min-width:14px;text-align:right;font-size:var(--t-xs);color:var(--muted);font-variant-numeric:tabular-nums}
-.faces{display:flex;padding-left:4px}
-.faces .av{margin-left:-4px;box-shadow:0 0 0 2px var(--surface)}
+.faces{display:flex;gap:var(--s-0)}
 .nav-foot{height:52px;flex:none;display:flex;align-items:center;gap:2px;padding:0 10px 0 8px;border-top:1px solid var(--line)}
 .assistant{flex:1;height:36px;display:flex;align-items:center;gap:10px;padding:0 8px;border-radius:var(--r-ctl);font-weight:var(--w-strong)}
 .assistant:hover{background:var(--well-2)}
