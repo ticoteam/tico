@@ -887,7 +887,7 @@ def test_tag_list_reads_a_fixed_number_of_statements_and_hides_tags_only_on_priv
                 shared = H.task_create(c, "human:ana", f"Step {size}-{n}", "Do it.", "bot:ops", lint=False)
                 H._set_task_tags(c, "human:ana", shared["id"], ["mixed", f"open-{size}"])
 
-    counts = {}
+    counts, pages = {}, {}
     for size in (10, 100):
         attach(size)
         for token, person in (("ben-test", "human:ben"), ("cara-test", "human:cara")):
@@ -905,8 +905,15 @@ def test_tag_list_reads_a_fixed_number_of_statements_and_hides_tags_only_on_priv
             assert by_key[f"secret-{size}"] in listing_loaded
             public = {by_key["mixed"], by_key[f"open-{size}"]}
             assert not listing_loaded & public, "a tag on a company-visible task loads no links or attach events"
+            # A tag's own page answers by the same check, and costs the same however many tasks carried the tag.
+            page, pages[size, person] = traced_get(api, f"tags/{by_key['mixed']}?limit=1", token)
+            assert page["tag"]["key"] == "mixed" and len(page["tasks"]) == 1
+            opened = api.get(f"/api/v2/tags/{by_key[f'secret-{size}']}", headers=headers(token)).status_code
+            assert opened == (200 if person == "human:cara" else 404)
     assert counts[100, "human:ben"] <= counts[10, "human:ben"] + 5, counts
     assert counts[100, "human:cara"] <= counts[10, "human:cara"] + 5, counts
+    assert pages[100, "human:ben"] <= pages[10, "human:ben"] + 5, pages
+    assert pages[100, "human:cara"] <= pages[10, "human:cara"] + 5, pages
 
 
 def busy(api):
