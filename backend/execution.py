@@ -1481,7 +1481,8 @@ class Execution:
             if meeting_claim["status"] != "claimed":
                 return {"attempt": None}
         conv = H.conversation(c, msg["conversation_id"])
-        task = H.task(c, work_task_id(msg, conv)) if work_task_id(msg, conv) else None
+        work_tid = work_task_id(msg, conv)
+        task = H.task(c, work_tid) if work_tid else None
         if task and task["owner_id"] == "bot:" + row["bot_id"] and row["bot_id"] != self.store.settings.assistant_bot:
             # A bot's task filed before task rooms moves to its own room now; this turn's message stays put.
             # The Assistant's stay in the person's own room, where its turns act for that person.
@@ -1497,12 +1498,14 @@ class Execution:
         )
         # What really runs this turn: the task's or check's model, or the bot's own after a fallback. A change to
         # the bot's model while the turn is out is told from an effort change by these (ran_another_model).
-        handed = providers.bot_choice(c, self.store.settings, followed)
         record = providers.load(c, self.store.settings)
+        handed = providers.bot_choice(c, self.store.settings, followed, record)
         config = providers.fill(record, followed)
         bot = row["bot_id"]
         paid_tools = agent_subscriptions.picks(c, bot) if bot != relationship_runs.BOT else {}
         source = source_continuation(c, row["id"])
+        # Read beside `source`, in the snapshot that already holds it: this claim's own attempt never continues itself.
+        prior = continuation_run(c, row["id"])
         if paid_tools and (held := continuation_payer(c, runner, bot, source, row["id"])):
             return {"attempt": None, "payer_wait": held.reason}
         payment = (
@@ -1572,6 +1575,8 @@ class Execution:
         token = secrets.token_urlsafe(32)
         until = H.shift(H.now(), seconds=self.store.settings.lease_seconds)
         woke, trigger_source = run_triggers.of_message(msg)
+        # What woke the job and how the release policy let it go: starting the turn changes none of these.
+        job = c.execute("SELECT wake_class,hold_until,release,released FROM jobs WHERE id=?", (row["id"],)).fetchone()
         turn = H.turn_start(
             c,
             H.TICO_ACTOR,
@@ -1585,9 +1590,7 @@ class Execution:
             trigger_kind=woke,
             trigger_source=trigger_source,
             purpose=run_triggers.purpose_of(msg, row["bot_id"], woke),
-            rule_id=wake_rule_engine.claimed_rule(
-                msg, c.execute("SELECT wake_class FROM jobs WHERE id=?", (row["id"],)).fetchone()
-            ),
+            rule_id=wake_rule_engine.claimed_rule(msg, job),
             lease={
                 "job_id": row["id"],
                 "runner_id": who.runner_id,
@@ -1624,7 +1627,6 @@ class Execution:
         org_turns.observe(c, self.store.settings, detailed=False)
         # What woke this turn, the bot's profile and how the release policy let it go, for its run record
         # (backend/wake_presets.py). A job released to fork the bot's latest session names it to a runner that can.
-        job = c.execute("SELECT wake_class,hold_until,release,released FROM jobs WHERE id=?", (row["id"],)).fetchone()
         fresh_recovery = compute_pool.fresh_recovery(job)
         fork = (
             wake_presets.fork_source(c, row["id"], row["bot_id"], runner["id"])
@@ -1684,7 +1686,8 @@ class Execution:
             )
         # The company's models choice: the Gateway while the bot's subscription is not signed in here, and the
         # Gateway as its last fallback, on a computer that can run it (backend/models_preset.py).
-        here = runner_readiness.local_sign_ins(readiness_document(runner["readiness"]))
+        readiness = readiness_document(runner["readiness"])
+        here = runner_readiness.local_sign_ins(readiness)
         if relationship:
             here = relationship_readiness(here)
         here = model_subscriptions.covered(here, [x["runtime"] for x in subscribed])
@@ -1697,7 +1700,7 @@ class Execution:
         # The Gateway when its plans here run out only where this computer falls back to it (its own switch).
         plans_out = False
         # First, so the paid-by and Gateway fallbacks below see only fallbacks this computer's runner can run.
-        config = without_unknown_fallback(config, readiness_document(runner["readiness"]))
+        config = without_unknown_fallback(config, readiness)
         if payment is None and not voice_reply:
             config = models_preset.main_config(record, here, config, tier, plans_out)
             if paid_tools:
@@ -1825,7 +1828,7 @@ class Execution:
                 task["goal"] = goal
             # The task whose session and worktree this turn continues (H.session_root); the runner keys on it.
             task["session_task_id"] = session_task_id(c, row["bot_id"], followed, task["id"])
-            root = H.task(c, task["session_task_id"]) if task["session_task_id"] != task["id"] else None
+            root = H.task_untagged(c, task["session_task_id"]) if task["session_task_id"] != task["id"] else None
             if root and readable(root):
                 # The checkpoint lives on the root: a fresh session starts from where the root stood.
                 kept = root.get("checkpoint") if not root.get("checkpoint_blocked") else None
@@ -1856,10 +1859,14 @@ class Execution:
                 native = task_goal_row(c, self.auth, conv, row["bot_id"], task, goal["objective"])
                 if native:
                     task["goal"] = {**goal, "goal_id": native["id"]}
-        recovery = c.execute(
-            "SELECT * FROM job_recovery WHERE job_id=? AND attempt_id=? AND decision='resume'",
-            (row['id'], row['attempt_id']),
-        ).fetchone()
+        recovery = (
+            c.execute(
+                "SELECT * FROM job_recovery WHERE job_id=? AND attempt_id=? AND decision='resume'",
+                (row['id'], row['attempt_id']),
+            ).fetchone()
+            if row['attempt_id']
+            else None
+        )
         if recovery:
             msg = {
                 **msg,
@@ -1873,7 +1880,10 @@ class Execution:
             msg = self.fold_behind(c, row, aid, msg, task["id"], followed, lane)
         # The model's capacity stopped this job's turn after it acted: the runner continues that same thread, or holds
         # the run for review when it no longer has it (runner-rs/src/execute.rs CONTINUE_LOST).
-        continue_thread = continuation_thread(c, row['id']) if not (source and payment is not None) else ""
+        if source:
+            continue_thread = "" if payment is not None else source["thread_id"]
+        else:
+            continue_thread = prior["thread_id"] if prior else None
         if continue_thread:
             msg = {
                 **msg,
@@ -1947,8 +1957,10 @@ class Execution:
         # The Assistant's voice session in a call that is its person's alone, or its turn's own job on a runner with no
         # resident voice, is pinned to them first, so the whole claim (mail, Finance, its snapshot) reads as them.
         call_pinned = bool(live_ref and rooms.pin_call_lease(c, aid, row["id"]))
-        attempt_row = c.execute("SELECT * FROM attempts WHERE id=?", (aid,)).fetchone()
-        acting = self.auth.assistant_principal(c, attempt_row) if attempt_row else None
+        acting = None
+        if row["bot_id"] == self.store.settings.assistant_bot:  # no other bot's turn acts for a person
+            attempt_row = c.execute("SELECT * FROM attempts WHERE id=?", (aid,)).fetchone()
+            acting = self.auth.assistant_principal(c, attempt_row) if attempt_row else None
         if making_page and acting is None:
             raise Problem("forbidden", "The person can no longer run this page request", 403)
         if making_page:
@@ -1967,8 +1979,8 @@ class Execution:
         from . import pipeline_notes
 
         make_page_task = self.auth.task(c, acting or bot_who, making_page["task"]) if making_page else None
-        chat_goal = current(c, conv["id"])
-        if chat_goal and (making_page or relationship or chat_goal["bot"] != row["bot_id"]):
+        chat_goal = None if making_page or relationship else current(c, conv["id"])
+        if chat_goal and chat_goal["bot"] != row["bot_id"]:
             # Another bot's turn in the room (the requester answering) works without the owner's goal.
             chat_goal = None
         # A command's turn is only what the person wrote (runner-rs/src/prompt.rs build), and a goal control sends the
