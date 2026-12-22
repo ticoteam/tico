@@ -6,6 +6,7 @@ import { Checkbox } from '@/kit/Checkbox';
 import { DatePick } from '@/kit/DatePick';
 import { Field } from '@/kit/Field';
 import { Select } from '@/kit/Select';
+import { idWords } from '@/lib/actors';
 import { billPayload, entryPayload, invoicePayload, paidPayload, type BillIn, type EntryLineIn, type InvoiceIn, type Tags } from './ledger';
 import { Decide, useMay, useRun, why, type Decision } from './dialogs';
 import { cash, centsOf, dayOf } from './model';
@@ -43,7 +44,7 @@ function useForOptions(chosen: readonly (ChartLine | undefined)[]) {
     .filter((t) => sets.every((s) => s.has(key(t))))
     .map((t) => ({
       value: key(t),
-      label: t.teammate ? (actors.find((a) => a.id === t.teammate)?.name ?? t.teammate.slice(t.teammate.indexOf(':') + 1)) : (t.team ?? ''),
+      label: t.teammate ? (actors.find((a) => a.id === t.teammate)?.name ?? idWords(t.teammate)) : (t.team ?? ''),
     }));
 }
 const tagsOf = (v: string | null): Tags | undefined => {

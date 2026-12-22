@@ -15,6 +15,7 @@ import { Button } from '@/kit/Button';
 import { ConfirmCard, type ConfirmStep } from '@/kit/ConfirmCard';
 import { Dialog } from '@/kit/Dialog';
 import { Facts } from '@/kit/LabelValue';
+import { idWords } from '@/lib/actors';
 import { ReadFault } from '@/pagekinds';
 import { Dot } from '@/tico/dot';
 import { Verb } from './parts';
@@ -144,7 +145,7 @@ export function undoWords(r: MailSetup['result']): string {
 
 function Name({ actor }: { actor: string }) {
   const who = useActorIdentity(actor);
-  return <>{who?.name ?? actor.replace(/^(bot|human):/, '')}</>;
+  return <>{who?.name ?? idWords(actor)}</>;
 }
 
 function useNamer(s: MailSetup | undefined) {
@@ -165,7 +166,7 @@ function useNamer(s: MailSetup | undefined) {
   ] as const) {
     if (id && who?.name) known.set(id, who.name);
   }
-  return (actor: string) => known.get(actor) ?? known.get(`bot:${actor}`) ?? actor.replace(/^(bot|human):/, '');
+  return (actor: string) => known.get(actor) ?? known.get(`bot:${actor}`) ?? idWords(actor);
 }
 
 /** One line of the card: the setting as it applies, before → after. When a setting above the bot keeps it (a company

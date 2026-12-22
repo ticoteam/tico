@@ -12,6 +12,7 @@ import { Dialog } from '@/kit/Dialog';
 import { Field } from '@/kit/Field';
 import { Select } from '@/kit/Select';
 import { toast } from '@/kit/Toast';
+import { idWords } from '@/lib/actors';
 import { budgetDay, cash, centsOf, dayOf } from './model';
 import { Prow, useViewAs } from './parts';
 import {
@@ -140,7 +141,7 @@ export function useAsk(onOpenChange: Open) {
 
 function Approver({ who }: { who: string }) {
   const a = useActorIdentity(who.includes(':') ? who : null);
-  const name = a?.name ?? (who.includes(':') ? who.slice(who.indexOf(':') + 1) : who);
+  const name = a?.name ?? idWords(who);
   return <p className="dlg-ask">{name ? `Approval from ${name}` : 'Needs approval'}</p>;
 }
 
@@ -225,7 +226,7 @@ export function CardDialog({ onOpenChange }: { onOpenChange: Open }) {
   const access = useQuery(accessQuery);
   const budgets = useQuery(budgetsQuery(budgetDay()));
   const users = useQuery(mercuryUsersQuery);
-  const nameOf = (id: string) => actors.find((a) => a.id === id)?.name ?? id.slice(id.indexOf(':') + 1);
+  const nameOf = (id: string) => actors.find((a) => a.id === id)?.name ?? idWords(id);
   const holders = (access.data?.teammates ?? []).map((t) => ({ value: t.teammate, label: nameOf(t.teammate) }));
   const lines = (budgets.data?.budgets ?? []).filter((b) => b.active !== false && !b.catch_all).map((b) => ({ value: b.id, label: b.name }));
   const people = (users.data?.users ?? []).map((u) => ({ value: u.id, label: u.email ? `${u.name} · ${u.email}` : u.name }));

@@ -1,5 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
 import { useActorIdentity } from '@/data';
+import { idWords } from '@/lib/actors';
 import type { PageBaseProps, PageTab } from '@/pagekinds';
 import { useCaps } from './caps';
 import { ActLink, useViewAs } from './parts';
@@ -64,7 +65,7 @@ export function useFinanceHead(active?: FinanceTab) {
     });
   });
   if (!as) return { ...financeHead, tabs };
-  const name = who?.name ?? as.slice(as.indexOf(':') + 1);
+  const name = who?.name ?? idWords(as);
   const stop = (
     <ActLink to={FIN} search={{ as: undefined }} action="finance.viewAs" input={{}}>
       Stop

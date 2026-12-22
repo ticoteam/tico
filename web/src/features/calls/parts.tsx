@@ -73,7 +73,6 @@ export function useTicoMeet() {
   };
 }
 
-const bare = (actor: string) => actor.slice(actor.indexOf(':') + 1);
 const kindOf = (actor: string) => (actor.startsWith('bot:') ? 'agent' : 'person');
 
 const namesOf = (d: Directory) => Object.fromEntries(Object.entries(d.byId).map(([k, a]) => [k, a.name]));
@@ -86,7 +85,7 @@ export const useTicoBot = (): string | null => useQuery(ticoBotQuery).data ?? nu
 export function useNameOf(): (actor: string) => string {
   const names = useDirectory(namesOf);
   const tico = useTicoBot();
-  return (actor) => (actor === tico ? 'Tico' : (names?.[actor] ?? bare(actor)));
+  return (actor) => (actor === tico ? 'Tico' : (names?.[actor] ?? idWords(actor)));
 }
 
 /** On now: the call's level bars (the Dot's `.lvl`), standing still. */
@@ -116,7 +115,7 @@ export function Face({ actor, size, speaking, muted }: { actor: string; size: nu
         // Tico's own agent wears Tico's face, the Dot, as it does in Tico's chat (conversation Face)
         <Avatar kind="agent" name="Tico" {...av} dot={<Dot size={Math.round(size * 0.86)} still />} />
       ) : (
-        <Avatar kind={a?.kind ?? kindOf(actor)} name={a?.name ?? bare(actor)} hue={a?.hue} {...av} />
+        <Avatar kind={a?.kind ?? kindOf(actor)} name={a?.name ?? idWords(actor)} hue={a?.hue} {...av} />
       )}
       {muted && (
         <i className="face-muted" aria-label="Muted">
@@ -133,7 +132,7 @@ export function Who({ refs, size = 22, max = 4 }: { refs: readonly string[]; siz
   if (!refs.length) return null;
   const people = refs.map((r, i) => {
     const a = found?.[i];
-    return { kind: a?.kind ?? kindOf(r), name: a?.name ?? (r.includes('@') ? r : bare(r)), hue: a?.hue };
+    return { kind: a?.kind ?? kindOf(r), name: a?.name ?? (r.includes('@') ? r : idWords(r)), hue: a?.hue };
   });
   return <Faces people={people} size={size} max={max} />;
 }
@@ -172,6 +171,7 @@ export function joinNow(o: CalendarOccurrence, e?: MouseEvent): boolean {
 
 /** A phone's cards: the call is one card, the bar is small. */
 export { useCards } from '@/kit/Popover';
+import { idWords } from '@/lib/actors';
 
 /** Someone on a call as the faces draw them. `level` is their voice now, while they talk. */
 export interface InCall {

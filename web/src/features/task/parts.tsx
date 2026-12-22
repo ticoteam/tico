@@ -3,6 +3,7 @@ import type { ReactNode } from 'react';
 import { useActorIdentity, useWorking } from '@/data/directory';
 import { Avatar, type AvatarSize } from '@/kit/Avatar';
 import { Icon } from '@/kit/Icon';
+import { idWords } from '@/lib/actors';
 
 /* Small parts the task view repeats: a face by actor id, a link to an app address. */
 
@@ -14,13 +15,13 @@ export function Face({ id, size = 22, decorative }: { id: string | null | undefi
   const a = useActorIdentity(id);
   const working = useWorking(id ?? '');
   if (!id) return null;
-  return <Avatar kind={a?.kind ?? (id.startsWith('bot:') ? 'agent' : 'person')} name={a?.name ?? id.slice(id.indexOf(':') + 1)} hue={a?.hue} size={size} live={working} decorative={decorative} />;
+  return <Avatar kind={a?.kind ?? (id.startsWith('bot:') ? 'agent' : 'person')} name={a?.name ?? idWords(id)} hue={a?.hue} size={size} live={working} decorative={decorative} />;
 }
 
 /** A name by actor id, for text beside a face. */
 export function NameOf({ id }: { id: string | null | undefined }) {
   const a = useActorIdentity(id);
-  return <>{a?.name ?? (id ? id.slice(id.indexOf(':') + 1) : '')}</>;
+  return <>{a?.name ?? (id ? idWords(id) : '')}</>;
 }
 
 /** The met mark, or the hollow ring of not yet. */

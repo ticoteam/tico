@@ -6,9 +6,9 @@ import { Avatar, type AvatarSize } from '@/kit/Avatar';
 import { OwnerButton } from '@/kit/OwnerButton';
 import { toast } from '@/kit/Toast';
 import { chatAddress } from '@/lib';
+import { idWords } from '@/lib/actors';
 import { titleOf, type Thread } from './model';
 
-const bare = (actor: string) => actor.slice(actor.indexOf(':') + 1);
 
 const namesOf = (d: Directory) => Object.fromEntries(Object.entries(d.byId).map(([id, a]) => [id, a.name]));
 
@@ -34,7 +34,7 @@ export function Face({ actor, size = 22, name }: { actor: string; size?: AvatarS
   const a = useActorIdentity(actor);
   const working = useWorking(actor);
   const kind = a?.kind ?? (actor.startsWith('bot:') ? 'agent' : 'person');
-  return <Avatar kind={kind} name={a?.name ?? name ?? bare(actor)} hue={a?.hue} live={working} size={size} />;
+  return <Avatar kind={kind} name={a?.name ?? name ?? idWords(actor)} hue={a?.hue} live={working} size={size} />;
 }
 
 /** Press an action as the person's click; say so when the server refuses it. */
@@ -61,5 +61,5 @@ export function ChatWith({ actor }: { actor: string }) {
   const on = useLocation({ select: (l) => new URLSearchParams(l.searchStr).get('chat') === at });
   if (actor === me) return null;
   const kind = who?.kind ?? (actor.startsWith('bot:') ? 'agent' : 'person');
-  return <OwnerButton name={who?.name ?? bare(actor)} kind={kind} hue={who?.hue} live={working} href={href} on={on} />;
+  return <OwnerButton name={who?.name ?? idWords(actor)} kind={kind} hue={who?.hue} live={working} href={href} on={on} />;
 }

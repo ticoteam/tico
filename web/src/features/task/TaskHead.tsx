@@ -5,6 +5,7 @@ import { meQuery, useActorIdentity } from '@/data';
 import { IconButton } from '@/kit/IconButton';
 import { toast } from '@/kit/Toast';
 import { Tooltip, TooltipGroup } from '@/kit/Tooltip';
+import { idWords } from '@/lib/actors';
 import { EditableTitle } from '@/pagekinds/_parts';
 import { DETAILS, failedToast } from './model';
 import { onWhom } from './Facts';
@@ -61,7 +62,7 @@ export function peopleOn(t: Pick<TaskData, 'requester_id' | 'owner_id' | 'assign
 /** One face of the head's people, named with its roles ("Ana · Requester, Assignee") on fast hover/focus. */
 function OnIt({ id, roles, me }: { id: string; roles: string[]; me: string | undefined }) {
   const a = useActorIdentity(id);
-  const who = id === me ? 'You' : (a?.name ?? id.slice(id.indexOf(':') + 1));
+  const who = id === me ? 'You' : (a?.name ?? idWords(id));
   const role = roles.join(', ');
   return (
     <Tooltip

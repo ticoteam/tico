@@ -48,17 +48,17 @@
 .rr .field.is-num input{font-variant-numeric:tabular-nums}
 
 /* ---------- routine, webhook, watch and match rows ---------- */
-.rr .auto{grid-template-columns:minmax(0,1.05fr) minmax(0,1fr) calc(var(--s-18) - var(--s-0)) var(--av-sm) var(--av-lg);column-gap:var(--s-3);padding-left:var(--s-8)}
+.rr .auto{grid-template-columns:minmax(0,1.05fr) minmax(0,1fr) calc(var(--s-18) - var(--s-0)) var(--av-sm) var(--tap);column-gap:var(--s-3);padding-left:var(--s-8)}
 .rr .auto-lock{justify-content:center;color:var(--faint)}
 .rr .hook{grid-template-columns:minmax(0,.9fr) minmax(0,1fr) calc(var(--s-18) + var(--s-3)) var(--s-18) var(--tap) var(--ctl-sm);column-gap:var(--s-3);padding:0 var(--s-0) 0 var(--s-8)}
 .rr .hook .row-title{color:inherit;text-decoration:none}
 .rr .hook .row-title::before{content:"";position:absolute;inset:0;border-radius:inherit}
 .rr .hook .ib{position:relative;z-index:var(--z-page)}
-.rr .watch{grid-template-columns:minmax(0,1fr) calc(var(--s-18) + var(--s-4)) calc(var(--s-18) - var(--s-0)) var(--av-sm) var(--av-lg);column-gap:var(--s-3);padding-left:var(--s-8)}
+.rr .watch{grid-template-columns:minmax(0,1fr) calc(var(--s-18) + var(--s-4)) calc(var(--s-18) - var(--s-0)) var(--av-sm) var(--tap);column-gap:var(--s-3);padding-left:var(--s-8)}
 .rr .watch .ib{margin:0 calc(-1 * var(--s-1h))}
-.rr .match{height:calc(var(--row) - var(--s-1));grid-template-columns:calc(var(--s-18) * 2 - var(--s-1)) minmax(0,1fr) auto var(--av-lg);column-gap:var(--s-3);padding-left:var(--s-8)}
+.rr .match{height:calc(var(--row) - var(--s-1));grid-template-columns:calc(var(--s-18) * 2 - var(--s-1)) minmax(0,1fr) auto var(--tap);column-gap:var(--s-3);padding-left:var(--s-8)}
 .rr .match .pill{margin-left:var(--s-1)}
-.rr .match-open{display:grid;grid-template-columns:calc(var(--s-18) * 2 - var(--s-1)) minmax(0,1fr) var(--av-lg);column-gap:var(--s-3);align-items:start;margin:var(--s-0) 0 var(--s-1h);padding:calc(var(--s-2) + 1px) var(--s-2) var(--s-1h) var(--s-8);border-radius:var(--r-row);background:var(--selected)}
+.rr .match-open{display:grid;grid-template-columns:calc(var(--s-18) * 2 - var(--s-1)) minmax(0,1fr) var(--tap);column-gap:var(--s-3);align-items:start;margin:var(--s-0) 0 var(--s-1h);padding:calc(var(--s-2) + 1px) var(--s-2) var(--s-1h) var(--s-8);border-radius:var(--r-row);background:var(--selected)}
 .rr .match-open .row-sub,.rr .match-open .row-age{line-height:var(--av-sm)}
 .rr .match-text{max-width:var(--measure);color:var(--ink)}
 .rr .match-foot{grid-column:2/-1;display:flex;align-items:center;gap:var(--s-3h);min-height:var(--s-8);margin-top:var(--s-1);color:var(--muted);font-size:var(--t-sm)}
@@ -195,21 +195,21 @@ html[data-layout="cards"] .rr.pk-record .pk-title h1{display:-webkit-box;white-s
 
   /* a phone's page edge is the section name's: no margin for a mark to hang in, so a row starts at the row's own 8 */
   .rr :is(.auto,.watch,.hook,.set,.rr-none,.rr-more){padding-left:var(--s-2)}
-  .rr .auto{grid-template-columns:minmax(0,1fr) auto var(--av-sm) var(--s-8);column-gap:var(--s-2h)}
+  .rr .auto{grid-template-columns:minmax(0,1fr) auto var(--av-sm) var(--tap);column-gap:var(--s-2h)}
   .rr :is(.auto,.watch,.hook) .row-sub{display:none}
   .rr .brow{grid-template-columns:minmax(0,1fr)}
   .rr .brow .row-sub{display:none}
   .rr-line{flex-wrap:wrap}
-  .rr .watch{grid-template-columns:minmax(0,1fr) calc(var(--s-8) * 2) var(--av-sm) var(--s-8);column-gap:var(--s-2h)}
-  .rr .hook{grid-template-columns:minmax(0,1fr) auto calc(var(--s-8) * 2) var(--s-10);column-gap:var(--s-2h);padding-right:var(--s-2)}
+  .rr .watch{grid-template-columns:minmax(0,1fr) calc(var(--s-8) * 2) var(--av-sm) var(--tap);column-gap:var(--s-2h)}
+  .rr .hook{grid-template-columns:minmax(0,1fr) auto calc(var(--s-8) * 2) var(--tap);column-gap:var(--s-2h);padding-right:var(--s-2)}
   .rr .hook .ib{display:none}
 
-  .rr .match{height:auto;min-height:var(--row);grid-template-columns:minmax(0,1fr) auto var(--s-8);grid-template-areas:"src pill age" "text text text";row-gap:var(--s-0);padding:var(--s-2)}
+  .rr .match{height:auto;min-height:var(--row);grid-template-columns:minmax(0,1fr) auto var(--tap);grid-template-areas:"src pill age" "text text text";row-gap:var(--s-0);padding:var(--s-2)}
   .rr .match .row-sub{grid-area:src}
   .rr .match .row-title{grid-area:text;white-space:normal;line-height:1.35;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
   .rr .match .pill{grid-area:pill}
   .rr .match .row-age{grid-area:age}
-  .rr .match-open{grid-template-columns:minmax(0,1fr) var(--s-8);padding:var(--s-2) var(--s-2) var(--s-1) var(--s-8)}
+  .rr .match-open{grid-template-columns:minmax(0,1fr) var(--tap);padding:var(--s-2) var(--s-2) var(--s-1) var(--s-8)}
   .rr .match-open .match-text{grid-column:1/-1;grid-row:2}
   .rr .match-foot{grid-column:1/-1;min-height:var(--tap);gap:var(--s-2h)}
   .rr .match-foot .verb{position:relative}
@@ -221,7 +221,7 @@ html[data-layout="cards"] .rr.pk-record .pk-title h1{display:-webkit-box;white-s
 .rr .pk-body>.empty:has(+.stage){flex:1}
 
 /* a panel's facts: the label at the left, the value at the right (rules.js routinePanel .kv) */
-.pnl.rr .facts .fact{grid-template-columns:auto minmax(0,1fr);column-gap:var(--s-3)}
+.pnl.rr .facts .fact{grid-template-columns:auto minmax(0,1fr);column-gap:var(--s-3);padding-left:0;padding-right:0}
 .pnl.rr .facts .fact-v{display:inline-flex;align-items:center;justify-content:flex-end;gap:var(--s-1h);justify-self:end;text-align:right}
 /* an Ask rule's breaks (RulePanel.tsx Breaks) */
 /* The rail is narrow: each row's column may shrink below its text, and its lines wrap rather than run past the edge. */
