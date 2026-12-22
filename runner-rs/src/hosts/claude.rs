@@ -6946,6 +6946,10 @@ case "$line" in *Second*) printf '%s\n' '{"type":"result","result":"Again."}';; 
             .unwrap();
         let reader = host.inner().reader.take().unwrap();
         host.end_reader(reader, Duration::ZERO).await;
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while alive(shell) && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
         let left = alive(shell);
         let _ = go.send(());
         hooks().lock().unwrap().remove("acme-cut");

@@ -890,6 +890,8 @@ mod tests {
         let (mut caller, mut socket) = connected().await;
         let reader = tokio::spawn(async move {
             tokio::time::sleep(IDLE * 4).await;
+            // The rest moves in real time, so the clock never jumps to STALL while bytes are on their way.
+            tokio::time::resume();
             let mut got = vec![];
             caller.read_to_end(&mut got).await.unwrap();
             got.len()
