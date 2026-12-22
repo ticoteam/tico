@@ -54,6 +54,15 @@ Turn it on once (every worktree of the clone shares the setting):
 git config core.hooksPath .githooks
 ```
 
+To keep heavy checks off this computer, set `git config tico.prePushRepo OWNER/REPO` for the
+GitHub destination. Sign in with `gh` and enable the Remote run workflow on its main branch.
+This sends committed Git objects to that repository as Actions inputs **before** the push.
+Inputs, logs and artifacts can be public, even for a failed push. Each outgoing branch tip
+runs on RunsOn (GitHub-hosted when `TICO_CI_HOSTED=true`) using dependencies installed from
+the merge base. Uncommitted files stay local. A failed or missing result, mismatched destination,
+or pack larger than 64,000 base64 characters stops the push without local fallback.
+`git config --unset tico.prePushRepo` restores the local gate.
+
 Each `git push` then runs, in order: a quiet `git fetch origin main` (20 seconds at most; an offline push goes on with the
 main fetched last time), `scripts/check.sh`, and `scripts/check_conflicts.sh`. A failure stops the push and prints what to
 do. `check.sh` prints one line per check with its time; a check whose inputs did not change prints SKIP.
