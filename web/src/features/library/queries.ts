@@ -2093,14 +2093,14 @@ export const libraryPageQuery = (id: string) =>
     queryFn: ({ signal }) => operation('GET /api/v2/pages/{fid}', { path: { fid: id } }, { signal }),
   });
 
-/** A page's address under `base`, with whatever filters the list it opened from carries (Pages' or Files'). */
-export function pageHref(search: { file?: string; v?: number; vs?: number; [filter: string]: unknown }, base = '/library/pages') {
+/** A page's address in Files, with whatever filters the list it opened from carries. */
+export function pageHref(search: { file?: string; v?: number; vs?: number; [filter: string]: unknown }) {
   const { file, v, vs, ...filters } = search;
   const query = new URLSearchParams();
   for (const [key, value] of Object.entries({ ...filters, file, v, vs })) {
     if (value) query.set(key, String(value));
   }
-  return `${base}${query.size ? '?' + query.toString() : ''}`;
+  return `/library/files${query.size ? '?' + query.toString() : ''}`;
 }
 
 export function refreshPages(id: string) {

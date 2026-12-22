@@ -143,7 +143,7 @@ function FileOrPage({ id, search }: { id: string; search: FilesSearch }) {
   const { data: file } = useSuspenseQuery(fileQuery(id));
   if (file.library_kind === 'page') {
     return (
-      <LibraryPage key={id} id={id} basePath="/library/files" search={search} />
+      <LibraryPage key={id} id={id} search={search} />
     );
   }
   return <FilePage id={id} file={file} search={search} />;

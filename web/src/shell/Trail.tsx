@@ -33,8 +33,7 @@ const words = (slug: string) => {
   return s.charAt(0).toUpperCase() + s.slice(1);
 };
 
-/* the fixed pages under a section; anything else there is one thing by its id (a doc, a thread) */
-const LIBRARY = new Set(['docs', 'files', 'tools', 'skills', 'contacts', 'pages']);
+/* the fixed pages under a section; anything else there is one thing by its id (a thread) */
 const THREADS = new Set(['mail', 'messaging']);
 
 export function trailOf(path: string, n: TrailNames): TrailPart[] {
@@ -93,7 +92,9 @@ export function trailOf(path: string, n: TrailNames): TrailPart[] {
         add('Apps', '/library/tools');
         break;
       }
-      if (a) add(LIBRARY.has(a) ? words(a) : 'Docs', at('library', LIBRARY.has(a) ? a : 'docs'));
+      // a doc by its id is one of Files
+      if (a === 'skills') add('Skills', '/library/skills');
+      else if (a) add('Files', '/library/files');
       break;
     case 'team':
       add('Team');

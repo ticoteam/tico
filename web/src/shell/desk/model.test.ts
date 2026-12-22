@@ -42,7 +42,7 @@ describe('the desk', () => {
     expect(tab('/rules')).toBe('Rules');
     expect(tab('/library/tools')).toBe('Apps');
     expect(tab('/library/files')).toBe('Files');
-    expect(tab('/library/doc-1')).toBeUndefined();
+    expect(tab('/library/doc-1')).toBe('Files');
     expect(tab('/calendar')).toBeUndefined();
   });
 

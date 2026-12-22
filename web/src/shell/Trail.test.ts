@@ -21,7 +21,7 @@ describe('the trail over every page', () => {
     ['/threads/mail', 'Mail', ['TIDY → /', 'Inbox → /inbox', 'Mail']],
     ['/inbox', 'Inbox', ['TIDY → /', 'Inbox']],
     ['/threads/th_9', 'Launch plan', ['TIDY → /', 'Inbox → /inbox', 'Launch plan']],
-    ['/library/doc_1', 'Returns and refunds', ['TIDY → /', 'Library → /library', 'Docs → /library/docs', 'Returns and refunds']],
+    ['/library/doc_1', 'Returns and refunds', ['TIDY → /', 'Library → /library', 'Files → /library/files', 'Returns and refunds']],
     ['/library/tools', 'Apps', ['TIDY → /', 'Library → /library', 'Apps']],
     ['/library/files', 'report.pdf', ['TIDY → /', 'Library → /library', 'Files → /library/files', 'report.pdf']],
     ['/library/contacts', 'Contacts', ['TIDY → /', 'Company → /company', 'Contacts']],
@@ -84,7 +84,7 @@ describe("a phone's Back", () => {
 
   it('is not there when the step up only passes on (the company, Library) or has no page (Team)', () => {
     expect(up('/calendar', 'Calendar')).toBeUndefined();
-    expect(up('/library/docs', 'Docs')).toBeUndefined();
+    expect(up('/library/files', 'Files')).toBeUndefined();
     expect(upOf(trailOf('/team/maya', names('Maya Okafor', { who: 'Maya Okafor' })))).toBeUndefined();
   });
 });

@@ -88,7 +88,7 @@ describe('LibraryPage sandbox', () => {
     const head = pick.closest('header')!;
     expect(head.textContent).not.toContain('·');
     expect(pick.textContent).toBe('v2');
-    expect(head.querySelector('time')?.getAttribute('datetime')).toBe('2026-11-02T00:00:00.000Z');
+    expect(document.querySelector('.page-meta time')?.getAttribute('datetime')).toBe('2026-11-02T00:00:00.000Z');
     expect(screen.getByText('Archived').classList.contains('pill')).toBe(true);
 
     fireEvent.click(pick);
@@ -104,7 +104,8 @@ describe('LibraryPage sandbox', () => {
     queryClient.setQueryData(fileVersionsQuery('p1').queryKey, versions.map((v) => ({ ...v, created_at: '20261130T100000Z' })));
     at('/library/pages?file=p1', <LibraryPage id="p1" search={{ file: 'p1' }} />);
     const pick = await screen.findByRole('button', { name: 'v2, versions' });
-    expect(pick.closest('header')!.querySelector('time')).toBeNull();
+    expect(document.querySelector('.page-meta')).toBeTruthy();
+    expect(document.querySelector('.page-meta time')).toBeNull();
     fireEvent.click(pick);
     expect(await screen.findByRole('menuitem', { name: /v1/ })).toBeTruthy();
   });
