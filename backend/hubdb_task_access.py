@@ -927,7 +927,7 @@ def isolate_private_task(conn: Any, row: Any):
                     conn.execute("UPDATE messages SET conversation_id=? WHERE id=?", (thread["id"], message["id"]))
         conv = thread
     conn.execute("UPDATE conversations SET participants=? WHERE id=?", (H._dump(parties), conv["id"]))
-    return H.task(conn, row["id"])
+    return H.task_untagged(conn, row["id"])
 
 
 def task_reopen_hint(conn: Any, actor: Any, row: Any):

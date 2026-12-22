@@ -161,7 +161,7 @@ def task_run_model(request: Request, tid: str, body: M.TaskRunModel, deps: Injec
     def work(c):
         who = request.state.identity
         task_id = deps.auth.resolve_task(c, who, tid)
-        deps.auth.task(c, who, task_id)
+        deps.auth.task(c, who, task_id, tags=False)
         return settings_admin.set_task_run_model(c, who, task_id, body)
 
     return deps.mutate(request, body, work)
@@ -1012,7 +1012,7 @@ def core(
         # A person's request to Agent Ops can change a task they own or asked for, as that person.
         who = delegated_identity(c, caller, body.on_behalf_of) if body.on_behalf_of else caller
         task_id = auth.resolve_task(c, who, tid)
-        row = auth.task(c, who, task_id)
+        row = auth.task(c, who, task_id, tags=False)
         if body.private is False and H.task_private(c, row) and (caller.role == "bot" or caller.task_actor):
             raise Problem(
                 "privacy",
@@ -1085,7 +1085,7 @@ def core(
         )
         warnings = after.get("warnings") if after else None
         return {
-            "task": task_view(H.task(c, task_id), c, visible_sql=auth.task_sql(c, who), who=who),
+            "task": task_view(after, c, visible_sql=auth.task_sql(c, who), who=who),
             **({"warnings": warnings} if warnings else {}),
             **org_rule_check.answer(rule_gate),
         }
@@ -1097,7 +1097,7 @@ def core(
             # Held before `human` was left out when not sent: every edit stored it as null, so null names nothing.
             del held["human"]
         body = M.TaskUpdate.model_validate(held)
-        row = H.task(c, replay["task"])
+        row = H.task_untagged(c, replay["task"])
         if row:
             # `send` refused it if the task changed since the hold (its version is the check's object), so this is
             # the version it was checked at; the route's guard ran there too, as the bot and its run.
@@ -1720,7 +1720,7 @@ def task_delete(request: Request, tid: str, body: M.Empty, deps: Injected):
         from .task_delete import delete_tasks
 
         task_id = deps.auth.resolve_task(c, who, tid)
-        row = deps.auth.task(c, who, task_id)
+        row = deps.auth.task(c, who, task_id, tags=False)
         if row["requester_id"] != who.actor and not s.mover(c, who):
             raise Problem("forbidden", "Only the task's requester, or someone who may move any task, deletes it", 403)
         report = delete_tasks(c, [task_id], apply=True, actor=who.actor, keep_work=True)

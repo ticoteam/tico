@@ -172,7 +172,7 @@ def private_task_write(fn: Any) -> Any:
     def guarded(*args: Any, **kwargs: Any) -> Any:
         values = signature.bind_partial(*args, **kwargs).arguments
         conn = values['conn']
-        row = H.task(conn, values.get('task_id')) if values.get('task_id') else None
+        row = H.task_untagged(conn, values.get('task_id')) if values.get('task_id') else None
         private = bool(row and H.task_private(conn, row) or values.get('private'))
         token = H.PRIVATE_WRITE.set(H.PRIVATE_WRITE.get() or private)
         task_token = H.REFUSAL_TASK.set(cast('dict[str, Any]', row or {}).get('id') or H.REFUSAL_TASK.get())
