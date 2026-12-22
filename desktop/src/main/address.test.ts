@@ -24,7 +24,7 @@ describe('server addresses', () => {
       ['127.0.0.1:8765', 'http://127.0.0.1:8765'],
       ['[::1]:8765', 'http://[::1]:8765'],
       ['https://localhost:8443', 'https://localhost:8443'],
-    ]) {
+    ] as const) {
       expect(checkAddress(typed), typed).toEqual({ ok: true, origin });
     }
     // names that only start like this computer are other servers, over HTTPS
