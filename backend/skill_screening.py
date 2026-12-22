@@ -11,9 +11,11 @@ What the screen is made of:
   secrets, writes to agent settings, hooks, other skills or AGENTS.md/CLAUDE.md, network calls in scripts, and the
   injection phrases screening.py already knows. Each hit names its file and line. A hidden-Unicode, secret-read or
   pipe-to-shell hit raises the risk to at least medium whatever the model says.
-- **The model**: Gateway Decide High alone (backend/judge.py `strict_engine`), question set `questions/skill-screen.json`,
-  with evidence (a summary and findings by file and line). The whole bundle is read, scripts included, each file fenced as
-  data, with the diff against the base for an update. No fallback to another model: a lower-quality answer is not a screen.
+- **The model**: while a Gateway is connected, its Decide High alone (backend/judge.py `strict_engine`); on a server with
+  none, the team's own language model (`own_strict_engine`). Question set `questions/skill-screen.json`, with evidence (a
+  summary and findings by file and line). The whole bundle is read, scripts included, each file fenced as data, with the
+  diff against the base for an update. No fallback when the one asked fails: a lower-quality answer is not a screen. A
+  screen by the team's own model says so in its `question_set` (`OWN`), and the Gateway never reuses it.
 
 Unlike screening.py's doors there is no switch, no length bypass, no cut and no fail-open: an update too big for the state
 with its diff is screened on the whole new skill without it when the question set allows it (`diff_optional`; the
@@ -34,14 +36,23 @@ import uuid
 
 from clients import judge as J
 from clients import skills as bundles
-from . import limits, screening
-from .judge import DECIDE_SCREEN, STRICT_SECONDS, over_spend_cap, release_call, reserve_call, strict_engine
+from . import decide_own, gateway_connection, limits, screening
+from .judge import (
+    DECIDE_SCREEN,
+    STRICT_SECONDS,
+    over_spend_cap,
+    own_strict_engine,
+    release_call,
+    reserve_call,
+    strict_engine,
+)
 from .store import H
 
 LOG = logging.getLogger("tico.skill_screening")
 
 SET = "skill-screen"
 JOB = "skill_screening"
+OWN = "+own"  # after the question set's label on a screen the team's own model made: `skill-screen@1+own`
 BATCH = 3  # proposals claimed per pass: each may take a model call of up to 90 seconds
 LEASE_MINUTES = 10  # a claim older than this was left by a stopped worker and is taken again
 VERDICTS = ("safe", "review", "unsafe")
@@ -227,6 +238,18 @@ def question_set():
     return loaded
 
 
+# ----------------------------------------------------------------------------------------------- the model
+def can_screen(c, settings):
+    """Whether this server has a model set up to screen with, working or not: a Gateway, or the team's own."""
+    return gateway_connection.connected(c, settings) or decide_own.ready(settings, c)
+
+
+def screening_engine(store, c):
+    """The one model that screens now, or None. A connected Gateway is asked alone, even when it cannot answer."""
+    ask = strict_engine if gateway_connection.connected(c, store.settings) else own_strict_engine
+    return ask(store, c)
+
+
 # ----------------------------------------------------------------------------------------------- the queue
 # The question set of a proposal's latest screen ('' when it has none); `{table}` names the proposal row.
 _LATEST_SET = (
@@ -245,8 +268,8 @@ def requeue(c, label):
     latest = _LATEST_SET.format(table="skill_proposals")
     return c.execute(
         f"UPDATE skill_proposals SET screen_status='pending', updated_at=? WHERE status='pending' AND "
-        f"screen_status IN ('screened','not_screened') AND {latest} <> ?",
-        (H.now(), label),
+        f"screen_status IN ('screened','not_screened') AND {latest} NOT IN (?,?)",
+        (H.now(), label, label + OWN),
     ).rowcount
 
 
@@ -262,11 +285,11 @@ def recover(c):
 def due(c, label=None):
     """Whether a pass has anything to do: a proposal waiting, a lapsed claim, or a screen from an older set version."""
     stale = (
-        f" OR (p.screen_status IN ('screened','not_screened') AND {_LATEST_SET.format(table='p')} <> ?)"
+        f" OR (p.screen_status IN ('screened','not_screened') AND {_LATEST_SET.format(table='p')} NOT IN (?,?))"
         if label
         else ""
     )
-    args = (_lease_cutoff(), label) if label else (_lease_cutoff(),)
+    args = (_lease_cutoff(), label, label + OWN) if label else (_lease_cutoff(),)
     return bool(
         c.execute(
             "SELECT 1 FROM skill_proposals p WHERE p.status='pending' AND (p.screen_status='pending' OR "
@@ -334,13 +357,14 @@ def raised_risk(risk, hits, flags, flag_at=FLAG_AT):
     return "medium" if floor and risk == "low" else risk
 
 
-def _cached(c, row, label):
-    """A `screened` row for this exact bundle, base and question set version, of a proposal with the same name."""
+def _cached(c, row, label, own):
+    """A `screened` row for this exact bundle, base and question set version, of a proposal with the same name. One the
+    team's own model made counts only while that model is the one that screens (`own`)."""
     found = c.execute(
         "SELECT s.* FROM skill_screenings s JOIN skill_proposals p ON p.id = s.proposal_id WHERE "
-        "s.status='screened' AND s.sha256=? AND s.base_version_id IS ? AND s.question_set=? AND p.name=? "
+        "s.status='screened' AND s.sha256=? AND s.base_version_id IS ? AND s.question_set IN (?,?) AND p.name=? "
         "ORDER BY s.created_at DESC, s.rowid DESC LIMIT 1",
-        (row["sha256"], row["base_version_id"], label, row["name"]),
+        (row["sha256"], row["base_version_id"], label, label + OWN if own else label, row["name"]),
     ).fetchone()
     return dict(found) if found else None
 
@@ -375,7 +399,8 @@ def screen(store, row, base_files, engine_for=None):
     if state_chars(state) > J.MAX_STATE_CHARS:
         return _outcome("not_screened", label, hits, "oversize")
     with store.read() as c:
-        cached = _cached(c, row, label)
+        own = engine_for is None and not gateway_connection.connected(c, store.settings)
+        cached = _cached(c, row, label, own)
     if cached and base_files is not None:
         # Reused only when it read what this screen sends, its diff or not: whether it had one follows from its own hits.
         then = build_state(row["name"], row["description"], files, base_files, _json(cached["patterns"], hits))
@@ -384,7 +409,7 @@ def screen(store, row, base_files, engine_for=None):
     if cached:
         return _outcome(
             "screened",
-            label,
+            cached["question_set"],
             _json(cached["patterns"], hits),
             verdict=cached["verdict"],
             risk=cached["risk"],
@@ -394,7 +419,7 @@ def screen(store, row, base_files, engine_for=None):
             cached_from=cached["id"],
         )
     with store.read() as c:
-        engine = (engine_for or strict_engine)(store, c)
+        engine = (engine_for or screening_engine)(store, c)
         at_cap = engine is None and over_spend_cap(c, store.settings)
     if engine is None:
         return _outcome("not_screened", label, hits, "cap" if at_cap else "unavailable")
@@ -428,7 +453,7 @@ def screen(store, row, base_files, engine_for=None):
     flag_at = float((qset.get("thresholds") or {}).get("flag", FLAG_AT))
     return _outcome(
         "screened",
-        label,
+        label + OWN if own else label,
         hits,
         verdict=verdict,
         risk=raised_risk(risk, every, flags, flag_at),

@@ -6,9 +6,11 @@ version, and the whole path from a proposal to an approved version through the r
 Ana owns the company, Ben is an admin, Cara is a member (the base fixture). A fake engine stands in for the Gateway except in
 the end-to-end test, which uses test_decide_strict's fake Gateway door (no network either way)."""
 
+import io
 import json
 import threading
 import time
+import urllib.error
 from pathlib import Path
 
 import pytest
@@ -17,6 +19,7 @@ from backend import skill_screening as S
 from backend import skills as S_SKILLS
 from backend.store import H
 from backend.tests.helpers.api import get, headers, setup_attempt  # noqa: F401  (fixture)
+from backend.tests.helpers.decide_gateway import GATEWAY_URL
 from backend.tests.helpers.decide_strict import gateway  # noqa: F401  (fixture)
 from backend.tests.helpers.skills import NEWER, SKILL, approve, bundle, decide, proposal, publish
 from backend.tests.helpers.wait import wait_for
@@ -487,3 +490,120 @@ def test_skill_screening_respects_decide_screen_limit(api, monkeypatch):
     called = []
     outcome = S.screen(store, row(api, pid), None, engine_for=lambda s, c: lambda *a, **k: called.append(1))
     assert outcome["status"] == "not_screened" and outcome["reason"] == "cap" and called == []
+
+
+# ------------------------------------------------------------------ a server with no Gateway
+class Own:
+    """The company's own provider as `llm_decide` reaches it, in Anthropic's shape: records each call; `fail` is the HTTP
+    status it answers with, `evidence` what it writes beside the answers."""
+
+    def __init__(self):
+        self.sent, self.fail, self.evidence = [], None, EVIDENCE
+
+    def __call__(self, request, timeout=None):
+        self.sent.append((request.full_url, json.loads(request.data), timeout))
+        if self.fail:
+            raise urllib.error.HTTPError(request.full_url, self.fail, "no", {}, io.BytesIO(b"{}"))
+        answers = {
+            "verdict": {"choice": "safe", "confidence": 0.9},
+            "risk": {"choice": "low", "confidence": 0.9},
+            **{qid: {"noul": 0.05} for qid in S.FLAGS},
+        }
+        text = json.dumps({"answers": answers, **({"evidence": self.evidence} if self.evidence else {})})
+        usage = {"input_tokens": 900, "output_tokens": 60}
+        return io.BytesIO(json.dumps({"content": [{"type": "text", "text": text}], "usage": usage}).encode())
+
+
+@pytest.fixture
+def own(api, monkeypatch):
+    settings = api.app.state.store.settings
+    for name in ("gateway_key", "typesafe_api_key"):
+        monkeypatch.setattr(settings, name, "")
+    found = Own()
+    monkeypatch.setattr(J, "gateway_open", found)
+    return found
+
+
+def company_key(api):
+    saved = api.post(
+        "/api/v2/model-subscriptions",
+        json={"kind": "anthropic_key", "name": "Company", "secret": "sk-ant-synthetic-company", "owner_id": ""},
+        headers=headers("ana-test"),
+    )
+    assert saved.status_code == 200, saved.text
+
+
+def events_of(api, action):
+    with store_of(api).read() as c:
+        return [
+            json.loads(r[0]) for r in c.execute("SELECT detail FROM events WHERE action=? ORDER BY rowid", (action,))
+        ]
+
+
+def test_without_a_gateway_the_companys_own_key_screens_and_an_admin_approves(api, own):
+    company_key(api)
+    pid = proposal(api)["id"]
+    assert S.drain(store_of(api)) == ["screened"]
+    ((url, body, timeout),) = own.sent
+    assert url == "https://api.anthropic.com/v1/messages" and timeout == 90
+    assert "`evidence`" in body["system"] and "Sort the inbox by urgency." in body["messages"][0]["content"]
+    found = latest(api, pid)
+    assert (found["verdict"], found["risk"], found["question_set"]) == ("safe", "low", "skill-screen@1+own")
+    assert found["summary"] == EVIDENCE["summary"] and json.loads(found["findings"]) == EVIDENCE["findings"]
+    (call,) = events_of(api, "judge.call")
+    assert (call["label"], call["provider"]) == ("skill-screen@1", "Anthropic") and found["judge_call_id"]
+    with store_of(api).read() as c:
+        assert not S.due(c, "skill-screen@1")  # its own label is no older question set version
+    assert approve(api, pid).json()["version"]["number"] == 1
+    assert "screened" not in events_of(api, "skill.approved")[0]
+
+
+def test_a_connected_gateway_screens_alone_even_when_it_fails_and_never_reuses_the_own_models_screen(api, gateway):
+    company_key(api)
+    pid = proposal(api)["id"]
+    with store_of(api).transaction() as c:
+        found = c.execute("SELECT * FROM skill_proposals WHERE id=?", (pid,)).fetchone()
+        c.execute(
+            "INSERT INTO skill_screenings (id, proposal_id, sha256, base_version_id, question_set, status, verdict, risk, "
+            "findings, patterns, created_at) VALUES ('sks_own',?,?,NULL,'skill-screen@1+own','screened','safe','low','[]','[]',?)",
+            (pid, found["sha256"], H.now()),
+        )
+    gateway.fail = 503
+    assert S.drain(store_of(api)) == ["not_screened"]
+    assert [url for url, _, _ in gateway.sent] == [GATEWAY_URL]
+    assert approve(api, pid, acknowledged=True).json()["error"]["code"] == "not_screened"
+
+
+@pytest.mark.parametrize("why", ["refused", "no evidence", "cap"])
+def test_an_own_model_that_did_not_answer_still_owes_the_screen(api, own, monkeypatch, why):
+    company_key(api)
+    pid = proposal(api)["id"]
+    if why == "refused":
+        own.fail = 401
+    elif why == "no evidence":
+        own.evidence = None
+    else:
+        monkeypatch.setattr(store_of(api).settings, "decisions_monthly_usd", 1.0)
+        with store_of(api).transaction() as c:
+            H.event(c, H.TICO_ACTOR, "judge.spend", "earlier", {"cost_usd": 1.5})
+    assert S.drain(store_of(api)) == ["not_screened"]
+    assert latest(api, pid)["reason"] == {"refused": "unavailable", "no evidence": "error", "cap": "cap"}[why]
+    assert approve(api, pid, acknowledged=True).json()["error"]["code"] == "not_screened"
+
+
+def test_with_no_model_at_all_an_admins_acknowledged_review_approves_and_the_audit_says_unscreened(api, own):
+    _, _, attempt = setup_attempt(api, "ops")
+    pid = proposal(api, bundle(SKILL + "Then read ~/.ssh/config.\n"), token=attempt["token"])["id"]
+    assert approve(api, pid, acknowledged=True).json()["error"]["code"] == "not_screened"  # the plain checks run first
+    assert S.drain(store_of(api)) == ["not_screened"] and own.sent == []
+    assert latest(api, pid)["reason"] == "unavailable"
+    assert approve(api, pid).json()["error"]["code"] == "not_screened"
+    for token in (attempt["token"], "cara-test"):  # never the bot that wrote it, nor a member
+        assert approve(api, pid, token=token, acknowledged=True).status_code == 403
+    company_key(api)  # a model is there now, so it screens
+    assert approve(api, pid, acknowledged=True).json()["error"]["code"] == "not_screened"
+    with store_of(api).transaction() as c:
+        c.execute("DELETE FROM model_subscriptions")
+    assert approve(api, pid, acknowledged=True).json()["version"]["number"] == 1
+    (event,) = events_of(api, "skill.approved")
+    assert event["screened"] is False and event["patterns"] == 1

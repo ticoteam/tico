@@ -23,6 +23,7 @@ from . import hubdb as H
 from . import models as M
 from . import skill_catalog as SC
 from . import skill_library as SL
+from . import skill_screening
 from .store import Problem
 from .api_contract import api_v2
 from .deps import Injected
@@ -154,7 +155,7 @@ _PROPOSAL_SQL = (
 SCREEN_REASONS = {
     "oversize": "The skill is too big to screen (its screening state is over 120,000 characters). Make it smaller and propose it again.",
     "cap": "The monthly spend cap for model calls is reached. Raise the cap or wait for it to reset, then re-run screening.",
-    "unavailable": "No screening model is available: no Gateway, or it refused its key. Connect the Gateway or check its key, then re-run screening.",
+    "unavailable": "No screening model is available: none is connected, or it refused its key. Connect the Gateway or add a company API key in Settings > Providers (or check its key), then re-run screening. With none connected, an owner or admin who has read every file can approve it unscreened.",
     "timeout": "The screening model did not answer in time. Re-run screening.",
     "error": "Screening failed. Re-run it; if it fails again, send support the judge call id, if there is one.",
 }
@@ -597,8 +598,23 @@ def propose(c, auth, who, body):
     return {"proposal": _proposal_view(_proposal(c, pid))}
 
 
+def _nothing_to_screen_with(c, auth, row, screen):
+    """Whether this exact bundle is unscreened only because the server has no model to screen with: its pattern pass ran,
+    and there is still no Gateway and no model of the team's own. A model that is set up but failed, or is at the spend
+    cap, never counts: the screen is still owed."""
+    return (
+        row["screen_status"] == screen["status"] == "not_screened"
+        and screen["reason"] == "unavailable"
+        and screen["sha256"] == row["sha256"]
+        and screen["base_version_id"] == row["base_version_id"]
+        and not skill_screening.can_screen(c, auth.settings)
+    )
+
+
 def approve(c, auth, who, pid, acknowledged):
-    """Admins only, one transaction: the screened bundle must be this proposal's exact bundle, based on the skill's current version."""
+    """Admins only, one transaction: the screened bundle must be this proposal's exact bundle, based on the skill's current
+    version. On a server with no model to screen with, an admin's own `acknowledged` review stands in for the screen, and
+    the `skill.approved` event says so."""
     if not _admin(auth, who):
         raise Problem("forbidden", "Only an owner or an admin approves a skill", 403)
     row = _proposal(c, pid)
@@ -607,7 +623,14 @@ def approve(c, auth, who, pid, acknowledged):
     skill = _skill(c, row["name"])
     current = skill["latest_version_id"] if skill else None
     screen = _latest_screening(c, pid)
-    if (
+    unscreened = bool(screen) and _nothing_to_screen_with(c, auth, row, screen)
+    if unscreened and not acknowledged:
+        raise Problem(
+            "not_screened",
+            "Nothing has screened this skill: no model is connected. Read every file, then acknowledge that to approve it",
+            409,
+        )
+    if not unscreened and (
         row["screen_status"] != "screened"
         or not screen
         or screen["status"] != "screened"
@@ -668,7 +691,18 @@ def approve(c, auth, who, pid, acknowledged):
         "UPDATE skill_proposals SET status='approved', version_id=?, decided_by_id=?, decided_at=?, updated_at=? WHERE id=?",
         (version_id, approver, now, now, pid),
     )
-    H.event(c, who.actor, "skill.approved", pid, {"name": row["name"], "version": number, "sha256": row["sha256"]})
+    H.event(
+        c,
+        who.actor,
+        "skill.approved",
+        pid,
+        {
+            "name": row["name"],
+            "version": number,
+            "sha256": row["sha256"],
+            **({"screened": False, "patterns": len(_json(screen["patterns"], []))} if unscreened else {}),
+        },
+    )
     return {
         "proposal": _proposal_view(_proposal(c, pid)),
         "version": {"number": number, "sha256": row["sha256"], "approved_at": now},
@@ -823,7 +857,8 @@ def skill_proposal(request: Request, deps: Injected, pid: str):
     ),
 )
 def skill_approve(request: Request, deps: Injected, pid: str, body: M.SkillApprove):
-    """An admin approves a screened proposal (409 not_screened or stale otherwise): the next version of the skill."""
+    """An admin approves a screened proposal (409 not_screened or stale otherwise): the next version of the skill. With no
+    model connected to screen it, `acknowledged` says the admin read every file, and approves it unscreened."""
     auth = deps.auth
     mutate = deps.mutate
     who = _reader(request, auth)

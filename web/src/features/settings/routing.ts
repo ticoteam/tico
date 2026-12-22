@@ -6,7 +6,7 @@ import { usageQuery, type UsageRange } from './queries';
 export { SECTION_IDS, STATUS_VIEWS, isSection, isStatusView, type SectionId, type StatusView } from './sections';
 export { loadSection } from './main';
 export { providerReady } from './providerStatus';
-export { poolsQuery, pooledIds, accessQuery, addSubscription, billingQuery, cloudMachinesQuery, subscriptionsQuery, supportAccessQuery, type BillingView, type SignInKind, type SupportAccessView } from './queries';
+export { poolsQuery, pooledIds, accessQuery, addSubscription, billingQuery, cloudMachinesQuery, providersQuery, subscriptionsQuery, supportAccessQuery, type BillingView, type SignInKind, type SupportAccessView } from './queries';
 
 /** A bot's own spending limits, by the period each caps (PUT /api/v2/usage/limits/{bot} `<period>_usd`). */
 export const LIMIT_PERIODS = ['per_30m', 'hourly', 'daily', 'weekly', 'monthly'] as const;

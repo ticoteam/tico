@@ -433,6 +433,38 @@ describe('a proposed change', () => {
     expect(screen.getByText('Make it smaller.')).toBeTruthy();
   });
 
+  it('with no model to screen it, Approve warns first, and only the second press approves it unscreened', async () => {
+    const bodies: unknown[] = [];
+    vi.stubGlobal('fetch', async (_url: string, init?: RequestInit) => {
+      if (init?.method !== 'POST') return Response.json({});
+      const body = JSON.parse(String(init.body)) as { acknowledged?: boolean };
+      bodies.push(body);
+      return body.acknowledged ? Response.json({}) : Response.json({ error: { code: 'not_screened', detail: 'Nothing has screened this skill' } }, { status: 409 });
+    });
+    owner();
+    queryClient.setQueryData(proposalQuery('skp_1').queryKey, {
+      proposal: { ...mine, screen_reason: 'unavailable', screen_action: 'Connect a model.' },
+      files: [{ path: 'SKILL.md', content: 'Read it.' }],
+      diff: '',
+      stale: false,
+      screening: { status: 'not_screened', reason: 'unavailable', patterns: [{ file: 'SKILL.md', line: 3, pattern: 'hidden_unicode' }, { file: 'SKILL.md', line: 4, pattern: 'url' }] },
+    } as never);
+    queryClient.setQueryData(skillsQuery.queryKey, []);
+    at(
+      '/library/skills?proposal=skp_1',
+      <>
+        <SkillsPage search={{ proposal: 'skp_1' }} />
+        <Toasts />
+      </>,
+    );
+    expect(await screen.findByText('Hidden characters: SKILL.md, line 3')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Approve' }));
+    const warning = (await screen.findByText('Nothing screened this. Read every file first.')).closest('.toast') as HTMLElement;
+    expect(bodies).toEqual([{}]);
+    fireEvent.click(within(warning).getByRole('button', { name: 'Approve' }));
+    await waitFor(() => expect(bodies).toEqual([{}, { acknowledged: true }]));
+  });
+
   it('its proposer withdraws it or sends it to screening again from the ⋯ @s783', async () => {
     const detail = { proposal: mine, files: [{ path: 'SKILL.md', content: 'Read it.' }], diff: '', stale: false, screening: null };
     const sent = serve((url, method) => (method === 'GET' && url === '/api/v2/skills/proposals/skp_1' ? detail : undefined));

@@ -536,6 +536,10 @@ function useDecider(): boolean {
   return me?.role === 'owner' || (me?.role === 'person' && (role === 'owner' || role === 'admin'));
 }
 
+/** The plain checks' hits a reader can miss, shown when no model read the skill (backend/skill_screening.py FLOOR_KINDS). */
+const FOUND: Record<string, string> = { hidden_unicode: 'Hidden characters', secret_read: 'Reads secrets', pipe_to_shell: 'Runs a download' };
+const FOUND_SHOWN = 5;
+
 function ProposalPage({ id }: { id: string }) {
   const d = useSuspenseQuery(proposalQuery(id));
   const decider = useDecider();
@@ -557,6 +561,7 @@ function ProposalPage({ id }: { id: string }) {
   const mine = !!p && !!me && proposer(p) === me.id;
   // What the server says to do about a screening that did not run (backend/skills.py SCREEN_REASONS).
   const action = p?.screen_action;
+  const found = ((d.data?.screening?.patterns ?? []) as { file: string; line: number; pattern: string }[]).filter((h) => h.pattern in FOUND);
   const screening = s ? (risky ? 'High risk' : 'Nothing risky') : p?.screen_status === 'not_screened' ? 'Not screened' : 'Not done yet';
 
   const approve = async (acknowledged = false) => {
@@ -566,6 +571,9 @@ function ProposalPage({ id }: { id: string }) {
     if (r.ok) return;
     if (r.error === 'acknowledgement_required')
       toast({ text: 'Screening rated this high risk', kind: 'failed', action: { label: 'Approve', run: () => void approve(true) } });
+    else if (r.error === 'not_screened' && !acknowledged && p?.screen_reason === 'unavailable')
+      // The server takes this only while no model is connected to screen with (backend/skills.py approve).
+      toast({ text: 'Nothing screened this. Read every file first.', kind: 'failed', action: { label: 'Approve', run: () => void approve(true) } });
     else if (r.error === 'not_screened') toast({ text: 'Screening is not done yet', kind: 'failed' });
     else if (r.error === 'stale') toast({ text: 'The skill changed since. It needs screening again.', kind: 'failed' });
     else toast(refusal(r, 'Not approved'));
@@ -630,6 +638,10 @@ function ProposalPage({ id }: { id: string }) {
               <>
                 <h3 className="sp-h t-label">Screening</h3>
                 <p className="sp-why">{action}</p>
+                {found.slice(0, FOUND_SHOWN).map((h) => (
+                  <p key={`${h.pattern}:${h.file}:${h.line}`} className="sp-why">{`${FOUND[h.pattern]}: ${h.file}, line ${h.line}`}</p>
+                ))}
+                {found.length > FOUND_SHOWN && <p className="sp-why">{`${found.length - FOUND_SHOWN} more`}</p>}
               </>
             )}
             {p.note && (
