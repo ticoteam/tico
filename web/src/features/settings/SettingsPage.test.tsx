@@ -832,7 +832,7 @@ describe('Settings › General @s1072', () => {
     expect(version.compareDocumentPosition(company) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
-  it('draws Privacy only once the company link above it has answered, so it is not pushed down', async () => {
+  it('draws Privacy without waiting for the company link, which lands below it', async () => {
     let finish!: (reply: Reply) => void;
     serve((url) => {
       if (url === '/api/v2/company/server-connection') return new Promise<Reply>((resolve) => (finish = resolve));
@@ -842,13 +842,12 @@ describe('Settings › General @s1072', () => {
       return undefined;
     });
     show(<General />, '/settings/general');
-    expect(await screen.findByRole('region', { name: 'Repositories' })).toBeTruthy();
+    const privacy = await screen.findByRole('region', { name: 'Privacy' });
     await waitFor(() => expect(finish).toBeTruthy());
-    expect(screen.queryByRole('region', { name: 'Privacy' })).toBeNull();
+    expect(screen.queryByRole('region', { name: 'Tico company' })).toBeNull();
     await act(async () => finish(ok({ company: null })));
     const company = await screen.findByRole('region', { name: 'Tico company' });
-    const privacy = await screen.findByRole('region', { name: 'Privacy' });
-    expect(company.compareDocumentPosition(privacy) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(privacy.compareDocumentPosition(company) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
   it('gives the page owner picker only to whoever the server lets change it @4857-S10', async () => {

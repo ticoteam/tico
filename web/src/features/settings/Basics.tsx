@@ -4,7 +4,7 @@ import { Link } from '@tanstack/react-router';
 import { useState } from 'react';
 import { refusal, run } from '@/actions';
 import { copyText } from '@/lib/clipboard';
-import { clearHeld, configQuery, forgetRecentViews, meQuery, selfHosted, supportOn, useActorIdentity } from '@/data';
+import { clearHeld, configQuery, forgetRecentViews, meQuery, supportOn, useActorIdentity } from '@/data';
 import { tellDesktopSigningOut } from '@/desktop';
 import { Avatar } from '@/kit/Avatar';
 import { Button } from '@/kit/Button';
@@ -30,7 +30,6 @@ import { leavingQuery, movesAnything, otherLines, removeLabel } from './leaving'
 import { Joining, LeftPeople, RetiredRuleOverrides } from './People';
 import { Privacy } from './Privacy';
 import { ScreeningMore, SupportAccess } from './SecurityMore';
-import { companyLinkQuery } from './serverLink';
 import { Foot, Line, PendingSwitch, SwitchLine, Verb, act, useAgentFaces, useFaces } from './parts';
 import {
   accessQuery,
@@ -44,6 +43,7 @@ import {
   screeningQuery,
   supportQuery,
   tokensQuery,
+  usageCountQuery,
   type AccessPerson,
   type DirectoryCredentials,
   type DirectoryPreview,
@@ -69,9 +69,9 @@ export function General() {
   const admin = access.data?.you === 'owner' || access.data?.you === 'admin';
   // each part below shows once those above it have answered: nothing is pushed down as it is read or pressed
   const repositories = useQuery({ ...repositoriesQuery, retry: false, enabled: !!access.data });
-  const link = useQuery({ ...companyLinkQuery, enabled: admin && selfHosted(c) });
+  const count = useQuery({ ...usageCountQuery, retry: false, enabled: access.data?.you === 'owner' });
   const ownersIn = !firstTry(access) && !firstTry(owners);
-  const linkIn = ownersIn && !firstTry(repositories) && !firstTry(link);
+  const repositoriesIn = ownersIn && !firstTry(repositories);
   return (
     <>
       <Section name="Company" target="setting:company">
@@ -104,8 +104,9 @@ export function General() {
       {owners.isLoading && <PendingSection />}
       {ownersIn && pages.length > 0 && <PageOwners pages={pages} canChange={owners.data?.canChange === true} />}
       {ownersIn && access.data && <Repositories admin={admin} owner={access.data.you === 'owner'} />}
-      {linkIn && admin && <CompanyLink />}
-      {linkIn && access.data?.you === 'owner' && <Privacy />}
+      {repositoriesIn && access.data?.you === 'owner' && <Privacy />}
+      {/* last: its read asks Tico's own servers and may take half a minute */}
+      {repositoriesIn && !firstTry(count) && admin && <CompanyLink />}
     </>
   );
 }

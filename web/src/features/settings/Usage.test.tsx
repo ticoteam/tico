@@ -218,6 +218,34 @@ describe('Loading Usage', () => {
     expect(range.isConnected).toBe(true);
   });
 
+  it('another range never says it had no runs before its answer is in, and marks the last one', async () => {
+    let release!: () => void;
+    const month = new Promise<void>((resolve) => { release = resolve; });
+    let held = false;
+    serve(async () => {
+      if (held) await month;
+      return ok({ from: '', to: '', totals: FIG, rows: [] });
+    });
+    function Page() {
+      const [range, setRange] = useState<'today' | '30d'>('today');
+      return (
+        <>
+          <button onClick={() => setRange('30d')}>Longer</button>
+          <UsagePage search={{ range }} />
+        </>
+      );
+    }
+    show(<Page />, '/company/usage');
+    expect(await screen.findByText('No runs in this range')).toBeTruthy();
+    held = true;
+    fireEvent.click(screen.getByRole('button', { name: 'Longer' }));
+    await waitFor(() => expect(document.querySelector('.usage-page.is-reading')).toBeTruthy());
+    expect(screen.queryByText('No runs in this range')).toBeNull();
+    release();
+    expect(await screen.findByText('No runs in this range')).toBeTruthy();
+    expect(document.querySelector('.usage-page.is-reading')).toBeNull();
+  });
+
   it('starts the chart and the selected model grouping together', async () => {
     let releaseDay!: () => void;
     const day = new Promise<void>((resolve) => { releaseDay = resolve; });
