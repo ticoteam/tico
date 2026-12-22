@@ -843,3 +843,25 @@ def test_one_person_runs_setup_check_at_most_twice_a_minute(environment, monkeyp
     assert busy.status_code == 429 and "half a minute" in busy.text
     clock[0] += setup_check.EVERY
     assert api.post("/api/v2/support/setup-check", headers=signed_in()).status_code == 200
+
+
+def test_a_reply_says_whether_ai_or_a_person_wrote_it_and_never_who(environment, hq):
+    """HQ's `by.kind` comes through as `by` ("ai" or "human"); an unmarked or odd one has none, and the staff
+    member's email never reaches the page."""
+    api = environment()
+    file(api)
+    ((tid, _),) = hq.tickets.items()
+    hq.staff_replies(tid, "From the AI", {"kind": "ai", "name": "chris@tico.team"})
+    hq.staff_replies(tid, "From Chris", {"kind": "human", "name": "chris@tico.team"})
+    hq.staff_replies(tid, "Before HQ kept it")
+    hq.staff_replies(tid, "Odd", {"kind": "person"})
+    api.post("/api/v2/support/tickets/refresh", headers=signed_in())
+    listed = api.get("/api/v2/support/tickets", headers=signed_in()).json()
+    (ticket,) = listed["tickets"]
+    assert [(m["body"], m.get("by")) for m in ticket["messages"]] == [
+        ("From the AI", "ai"),
+        ("From Chris", "human"),
+        ("Before HQ kept it", None),
+        ("Odd", None),
+    ]
+    assert "chris@tico.team" not in json.dumps(listed)

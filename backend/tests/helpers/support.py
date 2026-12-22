@@ -77,9 +77,17 @@ class FakeHQ:
     def new_secret(self):
         return "s" * 20 + str(len(self.tickets))
 
-    def staff_replies(self, tid, body):
+    def staff_replies(self, tid, body, by=None):
         messages = self.tickets[tid]["messages"]
-        messages.append({"id": len(messages) + 1, "created": "later", "from": "staff", "body": body})
+        messages.append(
+            {
+                "id": len(messages) + 1,
+                "created": "later",
+                "from": "staff",
+                "body": body,
+                **({"by": by} if by is not None else {}),
+            }
+        )
         self.tickets[tid]["status"] = "answered"
 
 

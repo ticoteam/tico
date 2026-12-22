@@ -317,21 +317,31 @@ def _answer(response, success):
     raise Problem("support_unreachable", "Could not reach Tico support. Try again in a moment.", 502, retryable=True)
 
 
+def _by(item):
+    """Who wrote a staff reply, as HQ marks it (`by.kind`): "ai" or "human". A reply HQ didn't mark (written before HQ
+    kept it, or anything else) has none, and is never shown as a person's. The staff member's email stays at HQ."""
+    by = item.get("by")
+    kind = by.get("kind") if isinstance(by, dict) else None
+    return kind if kind in ("ai", "human") else None
+
+
 def _messages(value):
     """HQ's message list cut down to the fields the page shows, whatever HQ sent. HQ calls a message's time `created`;
-    the hub keeps it as `created_at`."""
+    the hub keeps it as `created_at`. A staff reply carries `by` when HQ says who wrote it (`_by`)."""
     out = []
     for item in (value if isinstance(value, list) else [])[:200]:
         if isinstance(item, dict) and isinstance(item.get("id"), int):
-            out.append(
-                {
-                    "id": item["id"],
-                    "created_at": str(item.get("created") or item.get("created_at") or "")[:30],
-                    "from": "person" if item.get("from") == "person" else "staff",
-                    "body": str(item.get("body") or "")[:8000],
-                    "has_diagnostics": item.get("has_diagnostics") is True,
-                }
-            )
+            staff = item.get("from") != "person"
+            message = {
+                "id": item["id"],
+                "created_at": str(item.get("created") or item.get("created_at") or "")[:30],
+                "from": "staff" if staff else "person",
+                "body": str(item.get("body") or "")[:8000],
+                "has_diagnostics": item.get("has_diagnostics") is True,
+            }
+            if staff and (by := _by(item)):
+                message["by"] = by
+            out.append(message)
     return out
 
 
