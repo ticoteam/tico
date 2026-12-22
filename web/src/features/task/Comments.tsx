@@ -83,7 +83,6 @@ export function ChatDecision({ t, onAsking }: { t: TaskData; onAsking: (asking: 
   // its preview, never here unseen.
   const named = ask ? requirementOf(t, ask) : null;
   const first = named ?? decisionOf(t, null);
-  const previewed = !!first && (!!targetOf(first) || thingsOf(first).size > 0);
   // One Review › an ask: what it is about, not the review page it also shows; each email's OK its own.
   const target = first ? targetOf(first)?.id : undefined;
   const review = tabs.filter((x) => x.mark === 'ask' && !x.chat && x.slug !== DETAILS && (x.email || !target || (x.doc?.file_id ?? x.file?.id ?? x.other) === target));
@@ -97,7 +96,7 @@ export function ChatDecision({ t, onAsking }: { t: TaskData; onAsking: (asking: 
           ))}
         </div>
       )}
-      {!previewed && <Decision t={t} onAsking={onAsking} email={null} requirement={named ? ask : undefined} />}
+      {!(first && previewed(first)) && <Decision t={t} onAsking={onAsking} email={null} requirement={named ? ask : undefined} />}
     </>
   );
 }

@@ -321,7 +321,9 @@ function AccessDialog({
     title = name ? `Who can use ${name}` : 'Who can use this';
     description = resData?.summary;
     body = res.isPending ? (
-      <p className="perm-note">Loading who can use it...</p>
+      <div className="modal-wait">
+        <SkeletonRows label="Loading who can use it" />
+      </div>
     ) : res.isError ? (
       isNotFound(res.error) ? (
         <Empty title="Not found, or not yours to see" />
@@ -359,7 +361,9 @@ function AccessDialog({
       );
     }
     body = subject.isPending ? (
-      <p className="perm-note">Loading access...</p>
+      <div className="modal-wait">
+        <SkeletonRows label="Loading access" />
+      </div>
     ) : subject.isError ? (
       isNotFound(subject.error) ? (
         <Empty title="Access details unavailable" />

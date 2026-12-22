@@ -54,7 +54,9 @@ export function ComputerList({ open }: { open?: string }) {
                 aria-expanded={selected}
               >
                 <span className="row-title" title={machineLabel(c.label || c.id)}>{machineLabel(c.label || c.id)}</span>
-                <span className="row-cell">{computerKind(c)}</span>
+                <span className="row-cell" title={computerKind(c)}>
+                  {computerKind(c)}
+                </span>
                 <span className="row-cell computer-state">{computerState(c)}</span>
                 <span className="row-cell" title={c.version || undefined}>{c.version || '—'}</span>
                 <span className="row-fig">{agentsLabel}</span>

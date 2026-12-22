@@ -3,6 +3,7 @@ import { Link } from '@tanstack/react-router';
 import { useState } from 'react';
 import { Empty } from '@/kit/Empty';
 import { Pill } from '@/kit/Pill';
+import { SkeletonRows } from '@/kit/Skeleton';
 import { Switch } from '@/kit/Switch';
 import { toast } from '@/kit/Toast';
 import { ReadFault } from '@/pagekinds';
@@ -46,7 +47,13 @@ export function CompanyDefaults() {
     }
   };
 
-  if (q.isPending) return <p className="perm-note">Loading company defaults...</p>;
+  if (q.isPending) {
+    return (
+      <div className="modal-wait">
+        <SkeletonRows label="Loading company defaults" />
+      </div>
+    );
+  }
   if (q.isError) return <ReadFault what="Company defaults" reads={[q]} />;
   if (!q.data) return <Empty title="Company defaults unavailable" />;
 

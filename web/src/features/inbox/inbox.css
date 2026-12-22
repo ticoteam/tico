@@ -1319,7 +1319,6 @@
 .ibx-batch-toggle { display: flex; flex-direction: column; gap: var(--s-0); flex: 1; min-width: 0; padding: 0; border: 0; background: none; text-align: left; cursor: pointer; font: inherit; }
 .ibx-batch-subj { font-size: var(--t-sm); font-weight: var(--w-strong); color: var(--ink); word-break: break-word; }
 .ibx-batch-meta { display: flex; flex-wrap: wrap; gap: var(--s-2); font-size: var(--t-xs); color: var(--muted); }
-.ibx-batch-state { color: var(--st-ask); }
 .ibx-batch-err { margin: 0; font-size: var(--t-xs); color: var(--st-ask); }
 .ibx-batch-body { margin: 0; padding: var(--s-2h) var(--s-3); border-top: 1px solid var(--line); font: inherit; font-size: var(--t-xs); color: var(--ink-2); white-space: pre-wrap; word-break: break-word; max-height: 220px; overflow-y: auto; }
 .ibx-batch-open { position: relative; color: var(--muted); text-decoration: none; padding: var(--s-1); flex-shrink: 0; }

@@ -25,6 +25,10 @@ html[data-layout="cards"] .perm > .pk-head {
   color: var(--muted);
 }
 
+html[data-layout="cards"] .perm-lede {
+  margin-top: var(--s-3);
+}
+
 .perm-stack {
   display: flex;
   flex-direction: column;
@@ -38,7 +42,7 @@ html[data-layout="cards"] .perm > .pk-head {
 }
 
 .perm-card {
-  margin-left: var(--page-x);
+  margin-inline: var(--page-x);
   border: 1px solid var(--line);
   border-radius: var(--r-card);
   background: var(--sheet-low);

@@ -513,7 +513,7 @@ describe("An agent's Settings", () => {
     });
     show(<TeamWho who="ana" tab="settings" />, '/team/ana?tab=settings');
     const section = await screen.findByRole('region', { name: 'Repositories' });
-    expect(within(section).getByText('acme/ana')).toBeTruthy();
+    expect(await within(section).findByText('acme/ana')).toBeTruthy();
     fireEvent.click(within(section).getByRole('button', { name: 'Edit repositories' }));
     const dialog = await screen.findByRole('dialog', { name: "Ana's repositories" });
     fireEvent.click(within(within(dialog).getByRole('group', { name: 'Reaches' })).getByRole('button', { name: 'Chosen' }));

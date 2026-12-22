@@ -36,7 +36,7 @@ b{font-weight:var(--w-strong)}
 .flip{transform:rotate(180deg)}
 
 /* ---------- the sheets (the grid is .app-tico in shell.css; fixed: the retired .app grids are gone) ---------- */
-.pane{--surface:var(--sheet);border-radius:var(--r-pane);min-width:0;min-height:0;display:flex;flex-direction:column;overflow:hidden;position:relative;background:var(--surface)}
+.pane{--surface:var(--sheet);border-radius:var(--r-pane);min-width:0;min-height:0;display:flex;flex-direction:column;overflow:clip;position:relative;background:var(--surface)}
 /* Layers: each sheet takes its layer's surface and lift (tokens.css, elevation); --lift-here lets the shell add the
    side shadow a sheet casts on the one tucked under it */
 .nav{--surface:var(--surface-nav);--lift-here:var(--lift-nav);box-shadow:var(--lift-here)}
@@ -587,6 +587,8 @@ time{font-size:var(--t-xs);color:var(--muted);white-space:nowrap;font-variant-nu
 .modal>h2:first-child{top:calc(var(--pad-t) * -1);margin-block:calc(var(--pad-t) * -1) calc(var(--s-2) * -1);padding-block:var(--pad-t) var(--s-2)}
 /* a dialog that holds a form or a document of its own (a rule's editor, company defaults): roomier than a question */
 .modal-wide{width:640px}
+/* a dialog that reads a long list opens near the height it will have, so it does not leap when the list comes */
+.modal-wait{min-height:min(560px,68dvh)}
 .modal h2{font-family:var(--font-text);font-size:var(--t-md);font-weight:var(--w-title);line-height:var(--lh-meta);text-wrap:balance}
 .modal h2+p{margin-top:calc(var(--s-2)*-1);color:var(--muted);overflow-wrap:anywhere}
 .modal .field{width:100%}

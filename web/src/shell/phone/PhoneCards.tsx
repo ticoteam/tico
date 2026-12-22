@@ -450,7 +450,9 @@ export function PhoneCards({ page, tico, menu, chat, faces = {}, labels = {}, tu
             <header className="ph-split" inert={threadsUp || card === 'tico' || card === 'menu' || undefined}>
               <div className="ph-split-who">
                 {split.face}
-                <b className="ph-split-name">{split.name}</b>
+                <b className="ph-split-name" title={split.name}>
+                  {split.name}
+                </b>
               </div>
               <div className="ph-split-seg" role="tablist" aria-label="Teammate view">
                 <button

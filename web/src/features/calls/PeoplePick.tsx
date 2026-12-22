@@ -134,7 +134,9 @@ export function PickRow({ on, label, sub, lead, onPress, off }: { on: boolean; l
       onClick={off ? undefined : onPress}
     >
       {lead}
-      <span className="pick-name">{label}</span>
+      <span className="pick-name" title={label}>
+        {label}
+      </span>
       {sub && <small>{sub}</small>}
       <em className="pick-box">
         <Icon name="check" />

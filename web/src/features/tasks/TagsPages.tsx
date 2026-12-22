@@ -92,7 +92,7 @@ export function TagsPage() {
               <tr>
                 <Th>Tag</Th>
                 <Th num sorted="descending">
-                  Last used
+                  Changed
                 </Th>
               </tr>
             </thead>
@@ -105,7 +105,8 @@ export function TagsPage() {
                     </Link>
                   </Td>
                   <Td num>
-                    <Ago at={t.updated_at} />
+                    {/* a tag that came with Tico is dated 2000: nobody has changed it */}
+                    {!t.updated_at.startsWith('2000-') && <Ago at={t.updated_at} />}
                   </Td>
                 </Tr>
               ))}

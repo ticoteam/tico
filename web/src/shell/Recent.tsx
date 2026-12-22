@@ -76,7 +76,9 @@ export function RecentViews() {
           </BaseMenu.Item>
         ))
       ) : (
-        <p className="shell-recent-none">{RECENT_NONE}</p>
+        <BaseMenu.Item disabled render={<p className="shell-recent-none" />}>
+          {RECENT_NONE}
+        </BaseMenu.Item>
       )}
     </Menu>
   );
