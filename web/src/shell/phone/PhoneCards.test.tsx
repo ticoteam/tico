@@ -394,6 +394,25 @@ describe('the phone’s bar', () => {
     expect(document.querySelector('.phone')?.hasAttribute('data-typing')).toBe(false);
   });
 
+  it('Escape from ≡ gives the focus to the button that raised it, though the menu lost it as it went inert', () => {
+    function Pages() {
+      const phone = usePhoneCards();
+      const down = phone?.card !== 'menu';
+      useLayoutEffect(() => {
+        if (down) (document.activeElement as HTMLElement | null)?.blur();
+      }, [down]);
+      return <button type="button">Tasks</button>;
+    }
+    render(cards({ menu: <Pages /> }));
+    act(() => icon('Menu').focus());
+    fireEvent.click(icon('Menu'));
+    const row = screen.getByRole('button', { name: 'Tasks' });
+    act(() => row.focus());
+    fireEvent.keyDown(row, { key: 'Escape' });
+    expect(up()).toBe('none');
+    expect(document.activeElement).toBe(icon('Menu'));
+  });
+
   it('Escape puts a card away and the focus goes back to the bar', () => {
     render(cards());
     fireEvent.click(icon('Menu'));

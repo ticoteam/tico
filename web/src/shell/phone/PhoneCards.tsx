@@ -244,8 +244,11 @@ export function PhoneCards({ page, tico, menu, chat, faces = {}, labels = {}, tu
     setUnder(next === 'menu' && (card === 'tico' || card === 'chat') ? card : null);
     setCard(next);
   };
+  const noteFocus = () => {
+    giveBack.current = !!root.current?.querySelector(':scope > .ly.is-up:not([inert])')?.contains(document.activeElement);
+  };
   const tuck = () => {
-    giveBack.current = !!root.current?.querySelector(':scope > .ly.is-up')?.contains(document.activeElement);
+    noteFocus();
     setCard('none');
     setUnder(null);
   };
@@ -254,6 +257,7 @@ export function PhoneCards({ page, tico, menu, chat, faces = {}, labels = {}, tu
   const putAway = () => {
     if (card === 'chat' && under === 'tico' && onCloseChat) return onCloseChat();
     if (!sheet) return tuck();
+    noteFocus();
     setCard(under ?? 'none');
     setUnder(null);
   };
