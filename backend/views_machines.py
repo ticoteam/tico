@@ -112,7 +112,14 @@ def prime_machines(c: Any, slugs: Any):
             CONFIG_SQL,
             {(s,): BS.OneRow((all_configs[s]["config"],)) if s in all_configs else None for s in part},
         )
-        read_cache.prime(c, OPERATOR_SQL, {(s,): all_configs.get(s) for s in part})
+        read_cache.prime(
+            c,
+            OPERATOR_SQL,
+            {
+                (s,): read_cache.one_col("owner_id", all_configs[s]["owner_id"]) if s in all_configs else None
+                for s in part
+            },
+        )
         for statement, query in (
             (ROW_SQL, f"SELECT * FROM agents WHERE bot IN ({marks})"),
             ("SELECT * FROM bot_status WHERE bot=?", f"SELECT * FROM bot_status WHERE bot IN ({marks})"),
