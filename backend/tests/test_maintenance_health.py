@@ -997,12 +997,29 @@ def test_a_tico_bug_reaches_hq_ticket_repeat_comment_support_off_and_daily_caps(
     )
 
 
+def test_a_fresh_self_hosted_install_files_no_health_report_without_a_persons_yes(
+    environment, code_findings, hq, monkeypatch
+):
+    """Nobody has touched the switch: a self-hosted install asks its owner and sends nothing, one the Tico team runs
+    files the ticket."""
+    for name in ("TICO_HOSTED", "TICO_CELL"):
+        monkeypatch.delenv(name, raising=False)
+    api, _ = built(environment)
+    code_findings[:] = [item("push_stuck", key="push_stuck:A", kind=MH.BUG, title="Pushes are stuck")]
+    asked = file_due(api, run(api))[MH.signature("push_stuck")]
+    assert [a["id"] for a in open_approvals(api, "support")] == [asked["approval"]] and hq.seen == []
+    monkeypatch.setenv("TICO_HOSTED", "1")
+    code_findings[:] = [item("worktree_error", key="worktree_error:A", kind=MH.BUG, title="A worktree failed")]
+    assert file_due(api, run(api))[MH.signature("worktree_error")]["ticket"] and len(hq.tickets) == 1
+
+
 def test_a_copy_run_from_source_files_no_automatic_report_until_it_names_an_hq(
     environment, code_findings, hq, monkeypatch
 ):
     # The factory simulation ("Tico: dev", the same seeded install id every run) filed a ticket to production HQ each run.
     monkeypatch.setenv("TICO_VERSION", "dev")
     api, _ = built(environment)
+    set_rule(api, True)
     app, store, sig = api.app, api.app.state.store, MH.signature("push_stuck")
     code_findings[:] = [item("push_stuck", key="push_stuck:A", kind=MH.BUG, title="Pushes are stuck")]
     assert file_due(api, run(api))[sig] == {"signature": sig, "deferred": "source_copy"}

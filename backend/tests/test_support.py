@@ -329,10 +329,14 @@ def consumed(api, approval_id):
         return (task_asks.grant(c, approval_id) or {}).get("used_at")
 
 
+def bots_send(api, on=True):
+    """The owner's own setting: whether bots send reports without asking (backend/team_rules.py bot_reports_direct). A
+    self-hosted install has it off until its owner turns it on."""
+    assert api.put("/api/v2/access/rules", json={"bot_reports_direct": on}, headers=signed_in()).status_code == 200
+
+
 def drafts_only(api):
-    """Bots send without asking when the team lets them, which it does by default. The tests of a drafted report turn
-    that off first: the owner's own setting (backend/team_rules.py bot_reports_direct)."""
-    assert api.put("/api/v2/access/rules", json={"bot_reports_direct": False}, headers=signed_in()).status_code == 200
+    bots_send(api, False)
 
 
 def test_a_bot_drafts_a_person_approves_and_the_bot_sends_one_ticket_owned_by_the_person(environment, hq):  # noqa: F811  (the fixture)
@@ -574,7 +578,7 @@ def test_with_the_team_rule_on_a_bots_report_is_sent_at_once_filed_as_the_defaul
 
     api = environment()
     bot = as_bot(api)
-    assert api.get("/api/v2/access", headers=signed_in()).json()["rules"]["bot_reports_direct"] is True
+    bots_send(api)
     r = draft(api, bot)
     assert r.status_code == 200, r.text
     body = r.json()
@@ -604,6 +608,7 @@ def test_a_copy_run_from_source_sends_no_bots_report_by_the_rule_until_it_names_
     monkeypatch.setenv("TICO_VERSION", "dev")
     api = environment()
     bot = as_bot(api)
+    bots_send(api)
     waiting = draft(api, bot)
     assert waiting.status_code == 200, waiting.text
     assert waiting.json()["status"] == "pending" and "sent" not in waiting.json() and hq.seen == []
@@ -612,6 +617,37 @@ def test_a_copy_run_from_source_sends_no_bots_report_by_the_rule_until_it_names_
     monkeypatch.setenv("TICO_HQ_URL", "https://updates.tico.team")
     sent = draft(api, bot, message="A second report, once an HQ is named.")
     assert sent.status_code == 200 and sent.json()["sent"] is True and len(hq.tickets) == 1
+
+
+def test_a_fresh_self_hosted_install_sends_no_bots_report_without_a_persons_yes(environment, hq, monkeypatch):  # noqa: F811
+    """Nobody has touched the switch: a self-hosted install asks first and sends nothing, one the Tico team runs sends,
+    and what the owner saved wins over either default."""
+    from backend import task_asks
+
+    for name in ("TICO_HOSTED", "TICO_CELL"):
+        monkeypatch.delenv(name, raising=False)
+    api = environment()
+    bot = as_bot(api)
+
+    def switch():
+        return api.get("/api/v2/access", headers=signed_in()).json()["rules"]["bot_reports_direct"]
+
+    assert switch() is False
+    waiting = draft(api, bot).json()
+    assert waiting["status"] == "pending" and "sent" not in waiting and hq.seen == []
+    assert grants(api) == [(waiting["id"], task_asks.WAITING, None)]
+    for name in ("TICO_HOSTED", "TICO_CELL"):
+        with monkeypatch.context() as run_by_tico:
+            run_by_tico.setenv(name, "1")
+            assert switch() is True
+            sent = draft(api, bot, message=f"A report from an install with {name}.")
+            assert sent.status_code == 200 and sent.json()["sent"] is True, sent.text
+    assert len(hq.tickets) == 2
+    bots_send(api, False)
+    monkeypatch.setenv("TICO_HOSTED", "1")
+    assert switch() is False
+    assert draft(api, bot, message="After the owner turned it off.").json()["status"] == "pending"
+    assert len(hq.tickets) == 2
 
 
 def test_with_the_team_rule_off_a_bots_report_waits_for_a_yes_and_only_the_owner_turns_the_rule_on(environment, hq):  # noqa: F811
@@ -704,7 +740,8 @@ def test_a_bots_ticket_is_not_in_the_persons_chat_and_its_replies_do_not_count(e
     api = environment()
     mine = file(api).json()["id"]
     bot = as_bot(api)
-    filed = draft(api, bot).json()  # the team rule is on by default: sent at once
+    bots_send(api)
+    filed = draft(api, bot).json()
     assert filed["sent"] is True and filed["ticket"]["sent"]["source"] == "bot_report"
     bot_ticket = filed["ticket"]["id"]
     older_bot = draft(api, bot, message="The checkout button does nothing").json()["ticket"]["id"]

@@ -47,8 +47,9 @@ PERMISSION_RULES = {
 
 # Non-permission operational toggles kept as compatibility shims for their owning surfaces.
 RELOCATED_DEFAULTS = {
-    "health_monitor_reports": True,  # Support outbound: Health Monitor files Tico bug reports without a card
-    "bot_reports_direct": True,  # Support outbound: a bot's report to the Tico team goes without a card
+    # On only where the Tico team runs the server (HOSTED_DEFAULTS).
+    "health_monitor_reports": False,  # Support outbound: Health Monitor files Tico bug reports without a card
+    "bot_reports_direct": False,  # Support outbound: a bot's report to the Tico team goes without a card
     "topic_fresh": False,  # Rules: a direct chat starts fresh when the topic changes
     "org_rule_checks": True,  # Rules: a bot's outputs are checked against the org rules that apply to them
 }
@@ -109,6 +110,10 @@ OWN_POWER_RULES = (
 # A rule whose default the server's environment sets (`TICO_TOPIC_FRESH=1` on Tico Team's own server).
 ENV_DEFAULTS = {"topic_fresh": "TICO_TOPIC_FRESH"}
 
+# Rules on by default only on a server the Tico team runs (`hosted`). On a self-hosted one nothing a bot writes leaves
+# for the Tico team until a person approves it in Needs you, or the owner turns the rule on.
+HOSTED_DEFAULTS = ("health_monitor_reports", "bot_reports_direct")
+
 # Relocated operational numbers (Tasks and Limits), with their default and bounds.
 NUMBERS = {
     "task_stale_hours": (6, 1, 168),  # Tasks: hours without an update before an open task shows stale
@@ -117,8 +122,18 @@ NUMBERS = {
 }
 
 
+def hosted():
+    """Whether the Tico team runs this server: a hosted install (TICO_HOSTED) or a Tico Cloud cell (TICO_CELL)."""
+    from .cloud_access import strict_cell
+
+    return bool(os.environ.get("TICO_HOSTED", "").strip()) or strict_cell()
+
+
 def default_of(name):
-    """A rule's default: DEFAULTS (or True for legacy/retired aliases), or ENV_DEFAULTS when set."""
+    """A rule's default: DEFAULTS (or True for legacy/retired aliases), ENV_DEFAULTS when set, or whether the server is
+    hosted (HOSTED_DEFAULTS)."""
+    if name in HOSTED_DEFAULTS:
+        return hosted()
     value = os.environ.get(ENV_DEFAULTS.get(name, ""), "").strip()
     if value in ("0", "1"):
         return value == "1"

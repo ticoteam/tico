@@ -802,6 +802,8 @@ class CredentialCipher:
 class Vault:
     def __init__(self, store, cipher=None, auth=None):
         self.store, self.auth = store, auth
+        # The app's Onboarding, set by `wire`: a key given to the Assistant may start its hand-off.
+        self.first_run = None
         self.cipher = cipher or CredentialCipher.for_settings(store.settings)
 
     @property
@@ -1081,6 +1083,8 @@ class Vault:
             from . import access_requests
 
             access_requests.settled(c, who, subject=subject)
+            if self.first_run is not None:
+                self.first_run.key_granted(c, who, H.actor_id(subject), row['env'])
         return {'id': gid, 'subject': subject, 'credential': row['name'], 'env': row['env']}
 
     def reveal_login(self, c, who, row):
@@ -1299,6 +1303,7 @@ def wire(
 ) -> None:
     """The app's Vault, made here once (app.state.vault and the store's credential_vault), and the routes' Services."""
     vault = app.state.vault = Vault(store, auth=getattr(app.state, 'auth', None))
+    vault.first_run = getattr(app.state, 'onboarding', None)
     store.credential_vault = vault  # pyright: ignore[reportAttributeAccessIssue] - set on the Store here, as the old install did
     app.state.credentials_services = Services(vault=vault, delegate=delegate, propose=propose)
 

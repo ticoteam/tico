@@ -391,7 +391,13 @@ def models(request: Request, deps: Injected):
     return {
         # Each with where a bot on it compacts when none is saved (the Compact list marks it "(default)").
         "models": [
-            {**row, "compact_default": Providers.compact_default(row["id"])} for row in catalog if not row.get("held")
+            {
+                **row,
+                "compact_default": Providers.compact_default(row["id"]),
+                "served": not row.get("provider") or Providers.runtime_enabled(row["runtime"], choice["enabled"], row),
+            }
+            for row in catalog
+            if not row.get("held")
         ],
         "harnesses": list(HARNESS_CATALOG),
         "gateway": gateway_tiers.view(cat),

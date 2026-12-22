@@ -148,8 +148,10 @@ task text, message text and people's words are never sent. A busy process is nam
 anything else is "a process" or "a Tico container". When the problem comes back, a "Seen again" message goes on the
 same ticket. The ticket is the owner's: replies show on their Support page.
 
-The team rule `health_monitor_reports` (on by default; in Settings > Status > Health > Details and `PUT /api/v2/access/rules`) files
-tickets without asking anyone. When it is off, each report is an OK asked of the owner on a task, bound to exactly that
+The team rule `health_monitor_reports` files tickets without asking anyone. It is off by default on a self-hosted server
+and on by default where the Tico team runs the server (`TICO_HOSTED` or a Tico Cloud cell); what the owner saved wins over
+either. The owner changes it with **Reports to Tico support** in Settings > General, under Agents (one switch for this and
+[bots' reports](support.md#a-bots-report)), or `PUT /api/v2/access/rules`. When it is off, each report is an OK asked of the owner on a task, bound to exactly that
 message: they read it first, and it is sent with `tico support send --ok <id>` once OK'd. An OK sent back or
 withdrawn clears the report, so the next report of that problem asks again. `TICO_SUPPORT=off` turns reporting off with the rest of support.
 A copy run from source (version `dev`: a checkout, a test, the never-stuck rig) files nothing unless

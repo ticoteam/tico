@@ -82,7 +82,8 @@ export function General() {
           <Facts label="Agents">
             <SwitchLine
               label="Reports to Tico support"
-              checked={access.data.rules.bot_reports_direct !== false}
+              detail="Agents and Health Monitor send reports to Tico support without waiting in Needs you."
+              checked={!!access.data.rules.bot_reports_direct || !!access.data.rules.health_monitor_reports}
               onChange={(on) => void act('settings.reportsDirect', { on })}
             />
           </Facts>

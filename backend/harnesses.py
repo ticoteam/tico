@@ -103,6 +103,18 @@ def bot_keyed(runtime):
     )
 
 
+def bot_key_runtime(env):
+    """The runtime whose bots sign in with `env` as their own key (OPENROUTER_API_KEY: pi), else ''."""
+    return next(
+        (
+            row["runtime"]
+            for row in HARNESS_CATALOG
+            if row["capabilities"].get("api_keys") == "bot" and env in (row["capabilities"].get("api_key_env") or ())
+        ),
+        "",
+    )
+
+
 def bot_key(config, runtime=None):
     """The API key the bot must hold as its own Credential: the first key of its primary or fallback harness whose
     keys belong to each bot (`api_keys = "bot"`, pi), else ''. With `runtime`, only the

@@ -4,6 +4,7 @@ the app (connect a plan, go live), once; one set up in the app hands the rest to
 import json
 
 from backend.tests.helpers.fresh_install import booted, environment, machine, rows, signed_in  # noqa: F401
+from backend.tests.helpers.hermes_pairing import pair
 
 
 def imported(api):
@@ -120,4 +121,79 @@ def test_an_enrollment_with_the_assistant_running_and_the_hand_off_owed_says_it_
     machine(api)
     assert len(hand_offs(api)) == 1 and owes(api) is False
     machine(api)
+    assert len(hand_offs(api)) == 1 and owes(api) is False
+
+
+def openrouter_key(api, bot="assistant"):
+    """An OpenRouter key as Library > Apps stores it: an API app with no address, its key, then who can use it."""
+    made = api.post("/api/v2/api-tools", json={"name": "OpenRouter"}, headers=signed_in())
+    assert made.status_code == 200, made.text
+    tool = "/api/v2/api-tools/" + made.json()["id"]
+    key = api.post(tool + "/keys", json={"name": "Key", "value": "sk-or-v1-" + "a" * 32}, headers=signed_in())
+    assert key.status_code == 200, key.text
+    given = api.put(f"{tool}/access/bot:{bot}", json={"level": "read"}, headers=signed_in())
+    assert given.status_code == 200, given.text
+
+
+def pick_model(api, model):
+    row = rows(api, "SELECT bc.bot,bc.revision FROM bot_config bc JOIN bots b ON b.id=bc.bot WHERE b.slug='assistant'")[
+        0
+    ]
+    body = {"model": model, "expected_revision": row["revision"]}
+    return api.post(f"/api/v2/bots/{row['bot']}/model", json=body, headers=signed_in())
+
+
+def test_an_openrouter_key_given_to_the_assistant_starts_the_setup_once(environment):
+    """A company with no plan runs its Assistant on the key alone: the key for another bot starts nothing, the
+    Assistant's own turns OpenRouter on and hands the setup over in the same write."""
+    api = environment()
+    machine(api)
+    assert first_run_finished(api)["hand_off_owed"] is True
+    openrouter_key(api, "agent-ops")
+    assert not hand_offs(api) and owes(api) is True
+    assert api.get("/api/v2/providers", headers=signed_in()).json()["enabled"] == []
+    openrouter_key(api)
+    assert len(hand_offs(api)) == 1 and owes(api) is False
+    assert api.get("/api/v2/providers", headers=signed_in()).json()["enabled"] == ["openrouter"]
+    # What the agent's Model list may offer now: OpenRouter runs models other companies made.
+    served = [
+        m for m in api.get("/api/v2/models", headers=signed_in()).json()["models"] if m["served"] and m["provider"]
+    ]
+    assert served and {m["runtime"] for m in served} == {"pi"}
+
+
+def test_a_company_that_chose_its_providers_keeps_them_and_starts_once_the_assistants_model_uses_the_key(environment):
+    api = environment()
+    machine(api)
+    first_run_finished(api)
+    chosen = api.get("/api/v2/providers", headers=signed_in()).json()
+    body = {"expected_revision": chosen["revision"], "enabled": ["anthropic"], "runtime": "", "model": ""}
+    saved = api.put("/api/v2/providers", json=body, headers=signed_in())
+    assert saved.status_code == 200, saved.text
+    openrouter_key(api)
+    assert api.get("/api/v2/providers", headers=signed_in()).json()["enabled"] == ["anthropic"]
+    assert not hand_offs(api) and owes(api) is True  # its model is still Claude, which nothing pays for
+    with api.app.state.store.transaction() as c:
+        c.execute(
+            "UPDATE registry_metadata SET value=json_set(value,'$.enabled',json('[\"anthropic\",\"openrouter\"]')) WHERE key='providers'"
+        )
+    picked = pick_model(api, "deepseek-v4-pro")
+    assert picked.status_code == 200, picked.text
+    assert len(hand_offs(api)) == 1 and owes(api) is False
+
+
+def test_an_assistant_run_by_an_outside_agent_starts_the_setup_when_its_agent_is_connected(environment):
+    """OpenClaw and Hermes bring their own model, a local one included: the Assistant is ready once its agent holds a
+    credential, not when the model is only picked."""
+    api = environment()
+    machine(api)
+    first_run_finished(api)
+    picked = pick_model(api, "hermes-profile")
+    assert picked.status_code == 200, picked.text
+    assert not hand_offs(api) and owes(api) is True
+    pairing = pair(api, profile="assistant").json()
+    approved = api.post(
+        "/api/v2/agents/pairings/approve", json={"code": pairing["code"], "bot": "assistant"}, headers=signed_in()
+    )
+    assert approved.status_code == 200, approved.text
     assert len(hand_offs(api)) == 1 and owes(api) is False

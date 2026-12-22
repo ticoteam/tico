@@ -71,7 +71,7 @@ import {
   FIELD_KINDS,
   clearRetiredOverride,
   setRole,
-  setRule,
+  setRules,
   setScreening,
   setSupport,
   setTaskModel,
@@ -437,7 +437,8 @@ export const reportsDirect = defineAction({
   input: z.strictObject({ on: z.boolean() }),
   // Sending reports outside the company is the person's own press; turning it off stays Tico's.
   can: (ctx, { on }) => !(on && ctx.via === 'tico'),
-  run: (_ctx, { on }) => setRule('bot_reports_direct', on),
+  // One switch for both senders, so off leaves nothing going out unasked.
+  run: (_ctx, { on }) => setRules({ bot_reports_direct: on, health_monitor_reports: on }),
   did: ({ on }) => (on ? 'Turned on' : 'Turned off'),
   target: () => setting('reports'),
 });

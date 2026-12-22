@@ -156,7 +156,9 @@ the usual way (step 4 below) and shows on the visitor's request page. HQ emails 
 
 A bot that hits a Tico bug (or a person's token, through MCP) reports it to Tico support without handing the person a
 copy-and-paste task. Whether a person says yes first is the team's rule **Bots send reports to Tico support without
-asking** (`bot_reports_direct`, Settings > General > Team, owner only; on by default).
+asking** (`bot_reports_direct`, owner only). It is off by default on a self-hosted server, so a report waits in Needs you, and
+on by default where the Tico team runs the server (`TICO_HOSTED` or a Tico Cloud cell). **Reports to Tico support** in
+Settings > General, under Agents, turns it and [Health Monitor's reports](health-monitor.md) on or off together.
 
 **On.** `tico support report --message "..."` (or `--file report.md`; MCP `tico_support_report`) is checked as below and
 then sent at once: no ask is made, and the command prints the ticket. The ticket is filed as the install's default

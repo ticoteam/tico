@@ -239,7 +239,7 @@ Settings > People links to Permissions > Rules & defaults. Changes are saved thr
 | **Members make personal tokens** | any human makes a personal API token, which sees what they see | the owner and the Admins do |
 | **Personal API approvals** (`personal_token_approvals`) | people can preview and approve outbound actions and give their own OKs with a personal API credential | people give those approvals in their own browser session |
 | **Owners and admins may let Tico support in** (`support_access`) | an owner or admin may open a time-limited support session from their own request ([below](#tico-support)) | nobody can, and a live session ends |
-| **Bots send reports to Tico support without asking** (`bot_reports_direct`, Settings > General > Team) | a bot's report to Tico support is decided by this rule as the install's default person and sent at once, with the same checks and limits as a drafted one ([Support](support.md#a-bots-report)) | a bot's report is a `support` approval a person says yes to in Needs you first ([Support](support.md#a-bots-report)) |
+| **Bots send reports to Tico support without asking** (`bot_reports_direct`, and `health_monitor_reports` for Health Monitor's own; **Reports to Tico support** in Settings > General > Agents sets both). Off by default on a self-hosted server, on where the Tico team runs it | a bot's report to Tico support is decided by this rule as the install's default person and sent at once, with the same checks and limits as a drafted one ([Support](support.md#a-bots-report)) | a bot's report is a `support` approval a person says yes to in Needs you first ([Support](support.md#a-bots-report)) |
 
 The owner changes **Personal API approvals** from their own browser session.
 

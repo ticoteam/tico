@@ -375,23 +375,46 @@ def _mtime(path):
 SETUP_HAND_OFF = "Set up my company."
 
 
+def assistant_ready(c, settings):
+    """Whether the Assistant has a model of the company's own that can run its turns: a plan or API key
+    (model_subscriptions.plan_ready); a model that runs on a key of its own it was given (pi's OPENROUTER_API_KEY); or
+    an outside agent with a live credential (OpenClaw or Hermes, which bring their model, a local one included). Tico
+    Gateway alone never counts."""
+    from . import agents, harnesses, model_subscriptions, readiness
+
+    if model_subscriptions.plan_ready(c):
+        return True
+    bot = settings.assistant_bot
+    if agents.external_harness(c, bot):
+        paired = agents.row(c, bot)
+        return bool(paired and not paired["revoked_at"])
+    row = BS.one(c, bot)
+    config = _json(row["config"], {}) if row else {}
+    runtime, model = providers.bot_choice(c, settings, config)
+    if not harnesses.bot_keyed(runtime) or providers.gateway_model(model):
+        return False
+    key = harnesses.bot_key({"harness": config.get("harness") or runtime}, runtime)
+    return key in readiness._held(c, bot)
+
+
 def hand_off(c, settings, auth, build=None):
     """The owner's "Set up my company." in their Assistant chat, as the owner: its turn runs Tico's setup playbook
     (templates/catalog/assistant/skills/set-up-the-company). One self-contained step any caller just calls (the end of a
-    completion, every start, an enrollment, a move onto cloud machines, a plan or key saved): it reads the setup record
-    in this write and says it only while the app's first run owes it (`hand_off_owed`), the Assistant is active, and the
-    company has a plan or key that can run it (model_subscriptions.plan_ready, never Gateway); otherwise it stays owed.
+    completion, every start, an enrollment, a move onto cloud machines, a plan or key saved, a key given to the Assistant,
+    its model changed, its outside agent paired): it reads the setup record in this write and says it only while the
+    app's first run owes it (`hand_off_owed`), the Assistant is active, and it has a model that can run it
+    (`assistant_ready`, never Gateway alone); otherwise it stays owed.
     The record stops owing it in the same write, so it is said once. The app's own words: no rule check reads them.
     A company given a brief has it built first (`build`, Onboarding.build_brief), so Tico confirms it; built or not,
     the hand-off is said. Only a caller with no builder (none in the app) leaves a pending brief's hand-off owed."""
-    from . import assistant, model_subscriptions, setup_brief_apply
+    from . import assistant, setup_brief_apply
 
     record = load(c)
     bot = settings.assistant_bot
     owner = auth.owner_id(c)
     if not record["hand_off_owed"] or not owner or (H.bot(c, bot) or {}).get("state") != "active":
         return None
-    if not model_subscriptions.plan_ready(c):
+    if not assistant_ready(c, settings):
         return None
     if setup_brief_apply.pending(c):
         if build is None:
@@ -1148,6 +1171,25 @@ class Onboarding:
     def hand_off(self, c):
         """The first run's hand-off to Tico (module `hand_off`), the setup brief built first."""
         return hand_off(c, self.settings, self.auth, self.build_brief)
+
+    def key_granted(self, c, who, bot, env):
+        """A key given to the Assistant may be the model it waits for. In a company with no provider on, the key's own
+        provider is turned on when an admin gives it, as saving a plan does, so an Assistant with no model of its own
+        runs on it; a company that chose its providers keeps them. Then the hand-off."""
+        from . import harnesses, model_subscriptions, readiness
+
+        if bot != self.settings.assistant_bot:
+            return
+        runtime = harnesses.bot_key_runtime(env)
+        held = runtime and env in readiness._held(c, bot)  # a grant may come before the key's value
+        if held and self.auth.bot_admin(who) and not providers.load(c, self.settings)["enabled"]:
+            model_subscriptions.tick_provider(c, self.settings, who.actor, runtime, "agent key")
+        self.hand_off(c)
+
+    def model_changed(self, c, bot):
+        """The Assistant moved onto another model, which may be the one its hand-off waits for."""
+        if bot == self.settings.assistant_bot:
+            self.hand_off(c)
 
     def build_brief(self, c, manager_first=False):
         """The company built from its setup brief, once (setup_brief_apply.apply), in its own savepoint: a failure is
