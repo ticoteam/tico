@@ -480,6 +480,50 @@ def test_planned_update_keeps_one_pool_member_accepting_work(cloud, monkeypatch)
     assert wanted(api, b) == "0.6.501"
 
 
+def test_busy_pool_member_keeps_claiming_until_quiet_or_the_notice_deadline(cloud, monkeypatch):
+    from backend import runner_versions
+
+    api = cloud.api
+    monkeypatch.setenv("TICO_VERSION", "0.6.500")
+    pid = pool(api)
+    busy, spare = add(api, pid), add(api, pid)
+    host(api, pid, busy, "ops", "finance")
+    version(api, busy)
+    version(api, spare)
+    post(api, "chat/ops", {"text": "Long turn"})
+    ready(api, busy, ["ops", "finance"])
+    first = claim(api, busy)
+    post(api, f"attempts/{first['id']}/started", {"thread_id": "long"}, busy["token"])
+    post(api, "chat/finance", {"text": "A queued review"})
+    monkeypatch.setenv("TICO_VERSION", "0.6.501")
+    version(api, busy)
+    assert wanted(api, busy) == "0.6.500"
+    version(api, spare)
+    assert wanted(api, spare) == "0.6.501"
+    version(api, spare, "0.6.501")
+    ready(api, busy, ["ops", "finance"])
+    second = claim(api, busy)
+    assert second and second["id"] != first["id"]
+    version(api, busy)
+    assert wanted(api, busy) == "0.6.500"
+    with cloud.store.transaction() as c:
+        c.execute(
+            "UPDATE runner_versions SET outdated_since=? WHERE runner_id=?",
+            (H.shift(H.now(), seconds=-runner_versions.NUDGE_AFTER_S - 1), busy["runner_id"]),
+        )
+    version(api, busy)
+    assert wanted(api, busy) == "0.6.501"
+
+    # An old grant cannot start a new drain on the next release.
+    version(api, busy, "0.6.501")
+    monkeypatch.setenv("TICO_VERSION", "0.6.502")
+    assert wanted(api, busy) == "0.6.501"
+    version(api, busy, "0.6.501")
+    assert wanted(api, busy) == "0.6.501"
+    monkeypatch.setenv("TICO_VERSION", "0.6.530")
+    assert wanted(api, busy) == "0.6.530"
+
+
 def test_update_stall_and_compatibility_escape(cloud, monkeypatch):
     api = cloud.api
     monkeypatch.setenv("TICO_VERSION", "0.6.501")

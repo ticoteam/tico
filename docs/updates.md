@@ -74,6 +74,12 @@ health check and automatic rollback described below.
   the legacy `runner/` package. Computers and Health say "Updating through 0.6.351 first" for it. Docker runners are
   image based and follow the server's release: a runner names its kind (`?kind=`) on both reads, since it asks before
   its first report. GET config's `runner_compat` (what Add computer installs) stays the server's release.
+- Computers in a Pool take turns updating. Before granting a compatible update, Tico waits for a busy
+  computer to have at most one live turn and no other unheld queued work behind it, or to be idle.
+  A quieter computer can update first. The busy computer keeps claiming while it waits. The wait ends
+  at the one-hour notice threshold for that server release. A requested restart skips this extra wait.
+  Required compatibility updates still proceed immediately. An update already underway still waits for
+  its running turns to finish.
 - Every heartbeat carries the computer's release, the commit it runs (an image's `release-manifest.json`, else the
   checkout's HEAD), its kind (`mac`, `linux` or `docker`) and how its update stands.
   **Settings > Status > Health > Details** and **Settings > Computers** show one state per computer:
