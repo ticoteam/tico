@@ -144,6 +144,27 @@ def test_a_quick_read_is_held_back_ten_times_as_long_as_it_takes(monkeypatch):
     asyncio.run(run())
 
 
+def test_an_earlier_reads_timer_keeps_a_slot_whose_wait_is_not_over(monkeypatch):
+    now = _clock(monkeypatch)
+
+    async def run():
+        limiter, key = shared_reads.SharedReads(), shared_reads.key_of(_request(), RAIL)
+
+        async def slow():
+            now[0] += 0.4
+            return JSONResponse({})
+
+        await limiter.answer(key, slow, 1.0)
+        slot = limiter._slots[key]
+        limiter._drop(key, slot)  # another read's timer, 0.6 s before the next read may begin
+        assert limiter._slots[key] is slot
+        now[0] += 0.6
+        limiter._drop(key, slot)
+        assert key not in limiter._slots
+
+    asyncio.run(run())
+
+
 def test_who_and_what_decide_whether_reads_are_limited_together():
     assert shared_reads.key_of(_request(who="human:ana"), RAIL) != shared_reads.key_of(_request(who="human:ben"), RAIL)
     assert shared_reads.key_of(_request(query=b"a=1"), RAIL) != shared_reads.key_of(_request(query=b"a=2"), RAIL)

@@ -155,7 +155,8 @@ class SharedReads:
         return await self._begin(key, slot, compute(), seconds)
 
     def _drop(self, key: tuple[Any, ...], slot: _Slot) -> None:
-        if slot.running is None and slot.next is None and self._slots.get(key) is slot:
+        # A later read may have moved `free_at` on since this timer was set; that read's own timer drops the slot then.
+        if slot.running is None and slot.next is None and clock() >= slot.free_at and self._slots.get(key) is slot:
             del self._slots[key]
 
     async def _share(self, task: asyncio.Task[Response], compute: Compute, owner: bool) -> Response:
