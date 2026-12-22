@@ -120,6 +120,17 @@ afterEach(() => {
 });
 
 describe('Settings › Monitor', () => {
+  it.each([
+    ['people', "People didn't load · no access", 'No person activity in this range'],
+    ['refusals', "Refusals didn't load · no access", 'No refusals in this range'],
+  ])('a %s read that failed says so, not that there is nothing', async (tab, fault, empty) => {
+    routeReply = (url) =>
+      url.startsWith('/api/v2/debug/activity') ? ok(ACTIVITY) : url.startsWith('/api/v2/debug/') ? { status: 403, body: { error: { code: 'forbidden', detail: 'No.' } } } : ok({});
+    show(`/settings/status?view=monitor&tab=${tab}`);
+    expect(await screen.findByText(fault)).toBeTruthy();
+    expect(screen.queryByText(empty)).toBeNull();
+  });
+
   it('renders activity with highlighted soft refusal and switches across People and Refusals tabs', async () => {
     routeReply = (url) => {
       const decoded = decodeURIComponent(url);

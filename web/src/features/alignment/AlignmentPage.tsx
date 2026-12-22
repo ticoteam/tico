@@ -91,6 +91,8 @@ export function AlignmentPage({ search }: { search: AlignmentSearch }) {
   const plansError = plansQuery.isError && !plans;
   const retryPlans = () => void plansQuery.refetch();
   const updatesLoading = updatesQuery.isPending && !feed;
+  // not read: no "—", which says the agent never wrote one
+  const updatesError = updatesQuery.isError && !feed;
 
   return (
     <List
@@ -145,6 +147,7 @@ export function AlignmentPage({ search }: { search: AlignmentSearch }) {
                 onRetryPlans={retryPlans}
                 update={latest.get(s.row.actor.id)}
                 updatesLoading={updatesLoading}
+                updatesError={updatesError}
                 cadence={cadenceOf(feed?.cadence, s.row.actor)}
                 folded={!filtering && folded.has(s.row.actor.id)}
                 onFold={s.row.reports && !filtering ? () => fold(s.row.actor.id) : undefined}
@@ -204,6 +207,7 @@ interface TeammateProps {
   onRetryPlans: () => void;
   update: Update | undefined;
   updatesLoading: boolean;
+  updatesError: boolean;
   cadence: Cadence | undefined;
   folded: boolean;
   onFold?: () => void;
@@ -216,7 +220,7 @@ interface TeammateProps {
   open?: string;
 }
 
-function Teammate({ s, goals, plan, plansLoading, plansError, onRetryPlans, update, updatesLoading, cadence, folded, onFold, drag, mayAdd, targets, selected, open }: TeammateProps) {
+function Teammate({ s, goals, plan, plansLoading, plansError, onRetryPlans, update, updatesLoading, updatesError, cadence, folded, onFold, drag, mayAdd, targets, selected, open }: TeammateProps) {
   const { actor, depth, reports }: OrgRow = s.row;
   return (
     <div className={s.context ? 'al-row is-context' : 'al-row'} style={{ '--d': depth } as CSSProperties} data-target={`teammate:${actor.id}`}>
@@ -246,7 +250,7 @@ function Teammate({ s, goals, plan, plansLoading, plansError, onRetryPlans, upda
       )}
       {!s.context && actor.kind === 'agent' && (
         <div className="al-up">
-          <UpdatesCell actor={actor} update={update} loading={updatesLoading} cadence={cadence} open={open} />
+          {!updatesError && <UpdatesCell actor={actor} update={update} loading={updatesLoading} cadence={cadence} open={open} />}
         </div>
       )}
     </div>

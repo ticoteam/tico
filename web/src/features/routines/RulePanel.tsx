@@ -27,7 +27,7 @@ import { Row } from "@/kit/Row";
 import { Segmented } from "@/kit/Segmented";
 import { Select } from "@/kit/Select";
 import { fmtDate } from "@/lib";
-import { SidePanel } from "@/pagekinds";
+import { ReadFault, SidePanel, type FailedRead } from "@/pagekinds";
 import type { RuleScope } from "./actions";
 import { DuePanel } from "./DuePanel";
 import {
@@ -87,7 +87,7 @@ export function RulePanel({
   scope,
   shell = "panel",
   rows = [],
-  rowsLoading = false,
+  rowsRead,
   onDescribe,
   onReadDocument,
   onClose,
@@ -97,7 +97,7 @@ export function RulePanel({
   shell?: RuleShellKind;
   /** The Rules table's rows, for a rule only the table describes (a wake rule, a rule on one task). */
   rows?: readonly MonitorInventoryRow[];
-  rowsLoading?: boolean;
+  rowsRead?: RuleRead;
   /** Add rule's quiet ways in: the rule in your own words, or rules pulled from a document. */
   onDescribe?: () => void;
   onReadDocument?: () => void;
@@ -123,7 +123,7 @@ export function RulePanel({
     ) : kind === "rule" && sub === "wake" ? (
       <RowView
         row={row("wake_rule", subId)}
-        loading={rowsLoading}
+        reads={rowsRead ? [rowsRead] : []}
         onClose={onClose}
       />
     ) : kind === "stage" ? (
@@ -263,18 +263,31 @@ function RuleShell({
   );
 }
 
+type RuleRead = FailedRead & { isPending: boolean; isError: boolean };
+
 function Gone({
   title,
-  loading,
+  reads,
   onClose,
 }: {
   title: string;
-  loading: boolean;
+  reads: readonly RuleRead[];
   onClose: () => void;
 }) {
+  // gone only once every read that could hold it has answered: one that failed says nothing about the rule
+  const failed = reads.find(
+    (r) =>
+      r.isError && !(r.error instanceof ApiError && r.error.status === 404),
+  );
   return (
     <RuleShell title={title} onClose={onClose}>
-      {!loading && <Empty icon="alert" title="This rule is gone" />}
+      {failed ? (
+        <ReadFault what="This rule" reads={[failed]} />
+      ) : (
+        !reads.some((r) => r.isPending) && (
+          <Empty icon="alert" title="This rule is gone" />
+        )
+      )}
     </RuleShell>
   );
 }
@@ -282,14 +295,14 @@ function Gone({
 /** A rule only the Rules table describes (a wake rule, or a rule on one task): its facts, read where it is. */
 function RowView({
   row,
-  loading,
+  reads,
   onClose,
 }: {
   row: MonitorInventoryRow | undefined;
-  loading: boolean;
+  reads: readonly RuleRead[];
   onClose: () => void;
 }) {
-  if (!row) return <Gone title="Rule" loading={loading} onClose={onClose} />;
+  if (!row) return <Gone title="Rule" reads={reads} onClose={onClose} />;
   const title = agentWords(row.when || row.name) || "Rule";
   return (
     <RuleShell title={title} target={`rule:${row.id}`} onClose={onClose}>
@@ -374,7 +387,7 @@ function OrgView({ id, onClose }: { id: string; onClose: () => void }) {
     return (
       <Gone
         title="Rule"
-        loading={active.isPending || one.isPending}
+        reads={[active, one]}
         onClose={onClose}
       />
     );
@@ -672,7 +685,7 @@ function HealthEditor({ id, onClose }: { id: string; onClose: () => void }) {
   const [busy, setBusy] = useState(false);
   if (!healthRule)
     return (
-      <Gone title="Health rule" loading={health.isPending} onClose={onClose} />
+      <Gone title="Health rule" reads={[health]} onClose={onClose} />
     );
   const askVal = healthDraft ? healthDraft.ask : (healthRule.ask ?? "");
   const saveHealth = async () => {
@@ -971,7 +984,7 @@ function useStageRule(id: string) {
   const was = r?.suggests
     ? active.data?.items.find((x) => x.id === r.suggests)
     : undefined;
-  return { r, was, loading: active.isPending };
+  return { r, was, active, reads: [active, suggested] };
 }
 
 /** What a suggested change alters in the rule it replaces, part by part: [part, now, after]. */
@@ -1008,15 +1021,15 @@ function StageView({
   row?: MonitorInventoryRow;
   onClose: () => void;
 }) {
-  const { r, was, loading } = useStageRule(id);
+  const { r, was, active, reads } = useStageRule(id);
   const teams = useQuery(teamsQuery).data ?? [];
   const [editing, setEditing] = useState(false);
   const remove = useConfirmRemove();
   if (!r)
-    return !loading && row ? (
-      <RowView row={row} loading={false} onClose={onClose} />
+    return !active.isPending && row ? (
+      <RowView row={row} reads={[]} onClose={onClose} />
     ) : (
-      <Gone title="Rule" loading={loading} onClose={onClose} />
+      <Gone title="Rule" reads={reads} onClose={onClose} />
     );
   // A stage's Skip this stage when is saved with its pipeline: it is changed in the pipeline editor, never this form.
   const skip = isSkipRule(r);
