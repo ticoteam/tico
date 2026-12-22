@@ -117,9 +117,6 @@ def serve(
     def dispatch(method, *args):
         if allowed is not None and method not in allowed:
             raise Busy
-        if method == service.reserve and len(service.starting) >= STARTS:
-            # No unbounded queue of debited requests or one-use boot scripts.
-            raise Busy
         return method(*args)
 
     def call(method, *args):
@@ -145,6 +142,7 @@ def serve(
     ):
         adapters = {name: _Provider(provider, call, starts, stops) for name, provider in providers.items()}
         with closing(Service(directory / "compute.sqlite", entries, adapters)) as service:
+            service.max_starting = STARTS
             for adapter in adapters.values():
                 adapter.service = service
             with local_socket(service, path, dispatch=dispatch) as server:
@@ -167,3 +165,5 @@ def serve(
                         server.handle_request()
                 finally:
                     path.unlink(missing_ok=True)
+                    # Unsent stops are retried from the durable ledger on restart.
+                    stops.shutdown(wait=False, cancel_futures=True)

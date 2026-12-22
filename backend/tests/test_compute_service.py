@@ -731,6 +731,7 @@ def test_host_recovers_dead_socket_and_reaps_late_machine_while_idle(monkeypatch
     from pathlib import Path
     import socket
     import tempfile
+    from time import monotonic
 
     from backend import compute_host
 
@@ -758,7 +759,10 @@ def test_host_recovers_dead_socket_and_reaps_late_machine_while_idle(monkeypatch
                     Instance(request_id=spot.starts[0], machine_id="late", state="running", market="spot")
                 ]
 
-        compute_host.serve(home, [SPOT], {"spot": spot}, stopping=lambda: len(passes) >= 2, refresh=refresh)
+        deadline = monotonic() + 5
+        compute_host.serve(
+            home, [SPOT], {"spot": spot}, stopping=lambda: bool(spot.stops) or monotonic() > deadline, refresh=refresh
+        )
         assert spot.stops == [("late", spot.starts[0])]
         assert not path.exists()
         path.write_text("unrelated")
@@ -1132,6 +1136,15 @@ def test_host_handles_cancel_and_unknown_while_launching(tmp_path, caplog):
         clock[0] += 61
         service.reconcile()
         assert service.reserve(job("second")).reason == "not_seen"
+        cloud.inventory = [Instance(request_id=second.request_id, machine_id="late", state="running", market="spot")]
+        service.reconcile()
+        assert service._launch(second.request_id)["charge"] == 100
+        pool.calls[-1][0].set_result(25)
+        adapter.collect()
+        assert service._launch(second.request_id)["charge"] == 25
+        cloud.inventory = [cloud.inventory[0].model_copy(update={"state": "stopped", "charge_microusd": 28})]
+        service.reconcile()
+        assert service._launch(second.request_id)["charge"] == 28
     finally:
         service.close()
 
@@ -1190,6 +1203,7 @@ def test_socket_launches_concurrently_during_a_stuck_stop_and_renews(monkeypatch
             assert stopped.wait(3)
             a, b = [post("reserve", dict(job(n).model_dump(), boot="slow")) for n in (2, 3)]
             assert both.wait(3) and a["request_id"] != b["request_id"]
+            assert post("reserve", dict(job(2).model_dump(), boot="slow")) == a
             assert post("reserve", job(4).model_dump(), 503)["reason"] == "busy"
             second = post("ready", dict(request_id=a["request_id"], machine_epoch="two"))
             lease = dict(reservation_id=second["reservation_id"], machine_epoch="two", operation_id="keep")
@@ -1197,3 +1211,43 @@ def test_socket_launches_concurrently_during_a_stuck_stop_and_renews(monkeypatch
         finally:
             done.set()
             task.result(timeout=5)
+
+
+@pytest.mark.parametrize("refusal_in_inventory", [True, False])
+def test_listener_pickup_precedes_late_refusal(fleet, refusal_in_inventory):
+    open_service, clock, clouds = fleet
+    service = open_service([SPOT, FALLBACK])
+    clouds["spot"].result = Unknown()
+    key = service.reserve(job()).request_id
+    service.starting.add(key)
+    grant = service.ready(key, "ci-runner")
+    service.finish_start(key, Refused(reason="quota"))
+    assert service._launch(key)["charge"] == 100
+    assert service.ready(key, "ci-runner") == grant
+    clock[0] += 61
+    service.reconcile()
+    assert service.reserve(job()).reason == "confirmed"
+    assert not clouds["backup"].starts
+    service.release(op(grant, "released"))
+    if refusal_in_inventory:
+        clouds["spot"].inventory = [Instance(request_id=key, state="refused", market="spot")]
+    service.reconcile()
+    assert service._launch(key)["state"] == "stopped"
+
+
+def test_launch_backpressure_keeps_queue_age_and_fences_expired_leases(fleet):
+    from backend.compute_service import Busy
+
+    open_service, clock, _ = fleet
+    service = open_service([LOCAL, SPOT])
+    service.report(machine())
+    held = service.reserve(job("active"))
+    service.confirm(op(held, "start", "active"))
+    clock[0] += 100
+    service.max_starting = 1
+    service.starting.add("other")
+    with pytest.raises(Busy):
+        service.reserve(job("pending"))
+    rows = service.ledger.db.execute("SELECT state,polled_at FROM work ORDER BY work_id").fetchall()
+    assert rows[0]["state"] == "fenced"
+    assert rows[1]["state"] == "waiting" and rows[1]["polled_at"] == clock[0]
