@@ -707,6 +707,31 @@ def _readable_rows(c, v, rows, seen):
     return [r for r in rows if seen[r["id"]]]
 
 
+def _first_readable(c, v, queues, seen):
+    """{key: its readable rows in the round that found one} of `queues` ({key: message rows, as `_readable_rows` takes
+    them}), for a caller that asks only for the first the reader may read: each queue is checked in order, in rounds of
+    1, 4, 16, ... rows, until one passes or none is left. Most first rows pass, so a root with twenty new messages costs
+    one check, not twenty. A key with no readable row is left out."""
+    found, waiting, low, size = {}, {key: rows for key, rows in queues.items() if rows}, 0, 1
+    while waiting:
+        window = {key: rows[low : low + size] for key, rows in waiting.items()}
+        ok = {r["id"] for r in _readable_rows(c, v, [r for rows in window.values() for r in rows], seen)}
+        for key, rows in window.items():
+            if passed := [r for r in rows if r["id"] in ok]:
+                found[key] = passed
+        low, size = low + size, size * 4
+        waiting = {key: rows for key, rows in waiting.items() if key not in found and len(rows) > low}
+    return found
+
+
+def _by_root(rows):
+    """{root id: these rows of it, in their order}."""
+    out = {}
+    for r in rows:
+        out.setdefault(str(r["root"]), []).append(r)
+    return out
+
+
 def _bot_home(cv):
     """SQL: the root of thread `cv` is a bot's Home that is not the reader's (`:me` or the first `?` it is given)."""
     return (
@@ -783,8 +808,8 @@ def _flags(c, v, include_held=True, stats=None, open_only=False):
     mentions = {}
     for r in _readable_rows(c, v, rows, seen):
         mentions.setdefault(r["root"], []).append(r["id"])
-    for root in _mentioned(c, v, seen):
-        mentions.setdefault(root, [])
+    for root in _mentioned(c, v, seen, mentions):
+        mentions[root] = []
     held = set()
     # Only a held native post or edit has a place in a thread (`held_thread`), so only those are read: the reader's
     # own candidates, through an index, the oldest ATTENTION_SCAN (org_rule_check.held_for).
@@ -822,9 +847,10 @@ def _home_replies(c, v, seen):
     return out
 
 
-def _mentioned(c, v, seen):
-    """The roots with a new message past the reader's mark that names them (a mention, an ask or an assignment) and
-    that they may read: the thread and the per-message check, as `_flags` (`seen`, as `_readable_rows`)."""
+def _mentioned(c, v, seen, known=()):
+    """The roots, less those in `known`, with a new message past the reader's mark that names them (a mention, an ask or
+    an assignment) and that they may read: the thread and the per-message check, as `_flags` (`seen`, as
+    `_readable_rows`). One readable message is enough, so a root's others are not checked."""
     mark = T._subtree_mark(c, v)
     rows = [
         dict(r)
@@ -839,7 +865,7 @@ def _mentioned(c, v, seen):
             (v.actor, v.actor, ATTENTION_SCAN),
         )
     ]
-    return {r["root"] for r in _readable_rows(c, v, rows, seen)}
+    return set(_first_readable(c, v, _by_root(r for r in rows if r["root"] not in known), seen))
 
 
 def _unread_groups(c, v, roots):

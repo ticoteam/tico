@@ -310,6 +310,46 @@ def test_an_unread_message_of_a_person_the_reader_may_not_read_never_lifts_the_b
     assert "Private" not in str(listed)
 
 
+def test_a_root_with_many_new_messages_is_settled_by_its_newest_readable_one(api):
+    """What raises a root, and whether it names the reader, each need one message they may read: the rest of a busy
+    root's are not checked, and messages they may not read still never stand for the older one they may."""
+    setup_attempt(api, "finance")
+    setup_attempt(api, "ops")
+    with api.app.state.store.transaction() as c:
+        unrelated_task_managers(c)
+        made = H.task_create(c, "human:cara", "Private plan", "Details.", "human:cara", private=True, lint=False)
+    roots = {}
+    for title, sender in (("Bot", "bot:finance"), ("Person", "human:cara")):
+        roots[title] = members_thread(api, members=("human:ben",), title=title)
+        for k in range(8):
+            say(api, roots[title], f"@ben {title} number {k}.", actor=sender)
+    say(api, roots["Person"], "@ben the bot's newer word.", actor="bot:finance")
+    hiding = members_thread(api, members=("human:ben",), title="Hiding")
+    shown = say(api, hiding, "@ben Hiding is ready.", actor="bot:ops")
+    hidden = [say(api, hiding, f"@ben private {k}", refs={"task": made["id"]})["id"] for k in range(6)]
+    secret = members_thread(api, members=("human:ben",), title="All private")
+    say(api, secret, "@ben private", refs={"task": made["id"]})
+
+    with api.app.state.store.read_transaction() as c:
+        ben = threads.actor_viewer(c, "human:ben")
+        raising, naming, known = {}, {}, {}
+        bots, people = IT._raisers(c, ben, [*roots.values(), hiding, secret], {}, raising)
+        named = R._mentioned(c, ben, naming)
+        assert R._mentioned(c, ben, known, {roots["Bot"]: []}) == named - {roots["Bot"]}
+        rows = c.execute(
+            "SELECT id, conversation_id FROM messages WHERE conversation_id IN (?, ?)", tuple(roots.values())
+        ).fetchall()
+    assert {rid: bot for rid, (bot, _at) in bots.items()} == {roots["Bot"]: "bot:finance", hiding: "bot:ops"}
+    assert bots[hiding][1] == shown["created_at"]
+    assert people == {roots["Person"]}
+    assert named == {*roots.values(), hiding}
+    assert not any(raising[mid] for mid in hidden)
+    busy = {r["id"]: r["conversation_id"] for r in rows}
+    for seen in (raising, naming):
+        assert sorted(busy[mid] for mid in seen if mid in busy) == sorted(roots.values()), "one check a busy root"
+    assert roots["Bot"] not in {busy.get(mid) for mid in known}
+
+
 def test_a_bots_newer_dm_takes_its_place_before_its_older_ats(api, monkeypatch):
     monkeypatch.setattr(IT, "BOT_ROOTS_EACH", 2)
     setup_attempt(api, "finance")
