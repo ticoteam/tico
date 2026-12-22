@@ -542,11 +542,7 @@ def _stage_out(conn: "sqlite3.Connection", row: Row) -> Row:
         "side": bool(row.get("side")),
         "by_hand": bool(row.get("by_hand")),
         "requests_move_on": bool(row.get("requests_move_on")),
-        **(
-            {"unblock_when_blocker_at": row["unblock_when_blocker_at"]}
-            if row.get("unblock_when_blocker_at")
-            else {}
-        ),
+        **({"unblock_when_blocker_at": row["unblock_when_blocker_at"]} if row.get("unblock_when_blocker_at") else {}),
         "on_enter": _loads(row.get("on_enter")) or {},
         "requirements": [_requirement_out(r) for r in R.on_stage(conn, row["id"])],
         **_pick_out(conn, row),
@@ -1391,11 +1387,16 @@ def _write_stages(conn: "sqlite3.Connection", by: str, pid: str, record: Row, ts
     wanted: list[str] = [s["id"] for s in record["stages"] if s["id"] and s["id"] in old_rows]
     loosened = False
     deps_changed = False
+    has_threshold = any(r[1] == "unblock_when_blocker_at" for r in conn.execute("PRAGMA table_info(stages)"))
     for sid, row in before.items():
         if row["kind"] == "work" and sid not in wanted:
-            conn.execute(
-                "UPDATE stages SET retired_at=?, unblock_when_blocker_at=NULL, updated_at=? WHERE id=?", (ts, ts, sid)
-            )
+            if has_threshold:
+                conn.execute(
+                    "UPDATE stages SET retired_at=?, unblock_when_blocker_at=NULL, updated_at=? WHERE id=?",
+                    (ts, ts, sid),
+                )
+            else:
+                conn.execute("UPDATE stages SET retired_at=?, updated_at=? WHERE id=?", (ts, ts, sid))
     # Names are unique among a pipeline's live stages: park the kept ones on their ids first, so a swap of two names
     # never meets itself halfway. Not "\0": SQLite's NOCASE stops at a NUL, so "\0review-1" and "\0review-2" are one.
     for sid in wanted:
@@ -1443,20 +1444,21 @@ def _write_stages(conn: "sqlite3.Connection", by: str, pid: str, record: Row, ts
             main_by_name[str(stage["name"]).lower()] = sid
         loosened = _write_requirements(conn, by, sid, stage["requirements"], ts) or loosened
     any_threshold = False
-    for sid, stage in written:
-        raw_t = stage.get("unblock_when_blocker_at")
-        resolved_t = (
-            main_by_id.get(raw_t) or main_by_name.get(raw_t.lower()) if isinstance(raw_t, str) and raw_t else None
-        )
-        old = old_rows.get(sid)
-        old_t = old.get("unblock_when_blocker_at") if old else None
-        if resolved_t or old_t:
-            any_threshold = True
-        if resolved_t != old_t:
-            deps_changed = True
-            if resolved_t:
-                loosened = True
-        conn.execute("UPDATE stages SET unblock_when_blocker_at=? WHERE id=?", (resolved_t, sid))
+    if has_threshold:
+        for sid, stage in written:
+            raw_t = stage.get("unblock_when_blocker_at")
+            resolved_t = (
+                main_by_id.get(raw_t) or main_by_name.get(raw_t.lower()) if isinstance(raw_t, str) and raw_t else None
+            )
+            old = old_rows.get(sid)
+            old_t = old.get("unblock_when_blocker_at") if old else None
+            if resolved_t or old_t:
+                any_threshold = True
+            if resolved_t != old_t:
+                deps_changed = True
+                if resolved_t:
+                    loosened = True
+            conn.execute("UPDATE stages SET unblock_when_blocker_at=? WHERE id=?", (resolved_t, sid))
     end = len(record["stages"])
     for offset, kind in enumerate(BUILT_IN):
         found = next((s for s in before.values() if s["kind"] == kind), None)
