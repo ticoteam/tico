@@ -754,3 +754,42 @@ def test_one_payers_hold_does_not_hide_a_different_review_queue(api, monkeypatch
     assert counts["queued"] == 3, counts
     assert [(w["code"], w["count"]) for w in counts["waits"]] == [("payer_wait", 1)]
     assert claim(api, box)["bot"] == "cpo"
+
+
+def test_a_computers_queued_work_is_read_together_and_says_the_same_as_job_by_job(api):
+    """The computers page asks why each queued job waits. The jobs' messages, chats, sessions and payers are read once
+    for all of them, so each job more adds its task's two one-row reads and nothing else."""
+    from backend import start_places
+
+    setup(api)
+    company(api)
+    available = add(api)["id"]
+    box = machine(api)
+    assign(api, box, "cpo")
+    for bot in ("ops", "cpo"):
+        on(api, bot, "claude", "claude-sonnet-5-5")
+    choose(api, "ops", {"kind": "pool", "person": "ben"})
+    choose(api, "cpo", {"kind": "plan", "subscription_id": available})
+    report(api, box, ["ops", "cpo"])
+    store = api.app.state.store
+
+    def ask(n):
+        for i in range(n):
+            for bot in ("ops", "cpo"):
+                task = post(api, "tasks", {"title": f"Check {bot} {i} of {n}", "body": "Check.", "owner": bot})["id"]
+                post(api, f"tasks/{task}/comments", {"text": "Please look."})
+        with store.read() as c:
+            alone = start_places.summary(c, box["runner_id"], store.settings)
+        with store.read_transaction() as c:
+            seen = []
+            c.set_trace_callback(seen.append)
+            together = start_places.summary(c, box["runner_id"], store.settings)
+            c.set_trace_callback(None)
+        assert together == alone
+        return together, len(seen)
+
+    ask(1)
+    few, statements = ask(1)
+    many, more = ask(6)
+    assert many["queued"] > few["queued"] and many["waits"][0]["count"] > few["waits"][0]["count"], (few, many)
+    assert more - statements <= 2 * 12 + 2, (statements, more)  # 12 jobs more

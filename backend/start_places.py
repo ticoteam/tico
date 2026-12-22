@@ -620,6 +620,26 @@ RUNNER_WAITS = {'pre-start requirements': 'its checkout to be prepared'}
 LATE_MINUTES = 15
 
 
+def _queue_samples(c, runner_ids):
+    """{(computer, bot): queued job ids}: up to PRIME_QUEUED jobs a computer, of its bots with a chosen payer. Each bot
+    gets a chance to explain its queue before a single backlog uses the whole sample."""
+    from .execution import PRIME_QUEUED
+
+    out = {}
+    for row in c.execute(
+        "SELECT runner_id,bot_id,id FROM (SELECT *,row_number() OVER ("
+        "PARTITION BY runner_id ORDER BY turn,created_at,id) place FROM ("
+        "SELECT a.runner_id,j.bot_id,j.id,j.created_at,row_number() OVER ("
+        "PARTITION BY a.runner_id,j.bot_id ORDER BY j.created_at,j.id) turn "
+        "FROM assignments a JOIN jobs j ON j.bot_id=a.bot JOIN bots b ON b.id=a.bot AND b.state='active' "
+        f"WHERE a.runner_id IN ({','.join('?' * len(runner_ids))}) AND j.state='queued' AND j.held=0 "
+        "AND EXISTS (SELECT 1 FROM agent_subscriptions p WHERE p.bot=j.bot_id))) WHERE place<=? ORDER BY place",
+        (*sorted(runner_ids), PRIME_QUEUED),
+    ):
+        out.setdefault((row['runner_id'], row['bot_id']), []).append(row['id'])
+    return out
+
+
 def _summaries(c, runner_ids, settings, default=None, classify=True):
     from . import performance
     from .batch_work import report, storage_error
@@ -665,7 +685,7 @@ def _summaries(c, runner_ids, settings, default=None, classify=True):
             out[rid]['queued'] += 1
     from . import read_cache
     from . import runner_versions, wait_reasons
-    from .execution import PRIME_QUEUED, claim_refusal, continuation_run, people_only, queued_reasons
+    from .execution import claim_refusal, continuation_run, people_only, prime_samples, queued_reasons
 
     runners = {
         row['id']: row for row in c.execute(f"SELECT * FROM runners_with_state WHERE id IN ({marks})", runner_ids)
@@ -673,7 +693,6 @@ def _summaries(c, runner_ids, settings, default=None, classify=True):
     statuses = performance.load_statuses(c, runner_ids)
     asleep = resting(c)
     holds = {}  # a computer's hold, asked once and only for a computer with queued work
-    samples = {}
     labels = {}  # a computer's label, read once
 
     def asleep_words(bot):
@@ -721,6 +740,25 @@ def _summaries(c, runner_ids, settings, default=None, classify=True):
         "GROUP BY a.runner_id,j.bot_id,j.held",
         runner_ids,
     ).fetchall()
+    asked = {
+        (row['runner_id'], row['bot_id'])
+        for row in queued_rows
+        if classify
+        and row['has_payer']
+        and not row['held']
+        and row['bot_state'] == 'active'
+        and row['runner_id'] in runners
+        and row['runner_id'] not in asleep
+    }
+    samples = _queue_samples(c, {rid for rid, _ in asked}) if asked else {}
+    loads = None
+    try:
+        # Every computer's sampled jobs, read together before each is asked for its own reason.
+        loads = prime_samples(c, settings, runners, {bot: samples.get((rid, bot), []) for rid, bot in asked})
+    except Exception as exc:
+        if storage_error(exc):
+            raise
+        report('computer queue check', None, exc, logger='tico.health')  # each bot below reads its own instead
     for row in queued_rows:
         rid = row['runner_id']
         oldest = row['oldest']
@@ -743,20 +781,7 @@ def _summaries(c, runner_ids, settings, default=None, classify=True):
             sleeping = rid in asleep
             sample = None
             if not sleeping:
-                if rid not in samples:
-                    samples[rid] = {}
-                    for job in c.execute(
-                        "SELECT j.bot_id,j.id FROM assignments a JOIN jobs j ON j.bot_id=a.bot "
-                        "JOIN bots b ON b.id=a.bot AND b.state='active' "
-                        "WHERE a.runner_id=? AND j.state='queued' AND j.held=0 "
-                        "AND EXISTS (SELECT 1 FROM agent_subscriptions p WHERE p.bot=j.bot_id) "
-                        # Give each bot a chance to explain its queue before a single backlog uses the whole sample.
-                        "ORDER BY row_number() OVER (PARTITION BY j.bot_id ORDER BY j.created_at,j.id),"
-                        "j.created_at,j.id LIMIT ?",
-                        (rid, PRIME_QUEUED),
-                    ):
-                        samples[rid].setdefault(job['bot_id'], []).append(job['id'])
-                sample = samples[rid].get(row['bot_id'], [])
+                sample = samples.get((rid, row['bot_id']), [])
                 # A job can use its own plan or be snoozed independently of its neighbours.
                 # Unsampled work stays queued. Only a confirmed refusal counts as a wait.
                 out[rid]['queued'] += row['n'] - len(sample)
@@ -773,6 +798,7 @@ def _summaries(c, runner_ids, settings, default=None, classify=True):
                             ignore_refusals=STALE if sleeping else (),
                             sample=sample,
                             worktree_waits=worktree_waits,
+                            loads=loads if (rid, row['bot_id']) in asked else None,
                         ):
                             if refused or sleeping:
                                 job_id = job['id'] if 'id' in job.keys() else None
