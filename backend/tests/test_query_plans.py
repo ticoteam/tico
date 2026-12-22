@@ -13,7 +13,7 @@ import pytest
 from backend import agent_subscriptions as paid_by
 from backend import automations, bot_stops, claim_loads, company_pause, credentials, events, execution
 from backend import execution_claims, file_library, holds, inbox_threads, login_holds, model_subscriptions
-from backend import run_diagnostics, run_failures, task_quarantine, task_reads, threads
+from backend import rule_links, run_diagnostics, run_failures, task_quarantine, task_reads, threads
 from backend import hubdb as H
 from backend import task_requirements as R
 from backend.auth import Identity
@@ -1495,3 +1495,21 @@ class TestFinanceReadsUnderTheWriteLock:
         assert ran
         for plan in ran.values():
             assert "INDEX fin_holds_untaken (id>?)" in plan and "TEMP B-TREE" not in plan, plan
+
+
+def test_the_links_counts_seek_each_link_whatever_the_stats_say(initialized, tmp_path):
+    """Rules › Links counts a link's checks by its own index range. With few actions in the log the planner would rather
+    read every check of the company and look for each one in the list of links."""
+    path = tmp_path / "hub.sqlite"
+    copy_of(initialized, path)
+    with sqlite3.connect(path) as setup:
+        setup.execute("ANALYZE")
+        setup.execute("DELETE FROM sqlite_stat1")
+        setup.execute("INSERT INTO sqlite_stat1(tbl,idx,stat) VALUES('events','events_action_target','779695 63 1 1')")
+    with closing(sqlite3.connect(path)) as c:  # a fresh connection loads the stats
+        asked: list[str] = []
+        c.set_trace_callback(asked.append)
+        rule_links.counts(c, {f"tool:{n}": "2026-12-01T00:00:00Z" for n in range(100)})
+        c.set_trace_callback(None)
+        steps = [row[3] for sql in asked for row in c.execute("EXPLAIN QUERY PLAN " + sql)]
+    assert any("events_action_target (action=? AND target=? AND created_at>?)" in step for step in steps), steps

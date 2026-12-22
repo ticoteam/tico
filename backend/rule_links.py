@@ -397,11 +397,12 @@ def mode(link: str) -> str:
 
 def counts(c: Any, links: dict[str, str]) -> dict[str, dict[str, int]]:
     """{link id: {passed, refused, held, unchecked}}, each since its own time (`links`: {link id: since}), in one query:
-    the (target, since) pairs as a json_each list, each a seek on events_action_target (action, target, created_at)."""
+    the (target, since) pairs as a json_each list, each a seek on events_action_target (action, target, created_at).
+    CROSS JOIN keeps that order: SQLite can otherwise take every event of the actions and scan the whole list for each."""
     found = {link: {"passed": 0, "refused": 0, "held": 0, "unchecked": 0} for link in links}
     rows: Any = c.execute(
         "WITH want(target, since) AS (SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each(?)) "
-        "SELECT e.action, e.target, count(*) FROM want w JOIN events e ON e.action IN (?,?,?,?) AND e.target=w.target "
+        "SELECT e.action, e.target, count(*) FROM want w CROSS JOIN events e ON e.action IN (?,?,?,?) AND e.target=w.target "
         "AND e.created_at>=w.since GROUP BY e.action, e.target",
         (json.dumps([["link:" + link, since] for link, since in links.items()]), *OUTCOMES),
     )
