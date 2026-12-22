@@ -1789,7 +1789,7 @@ def task_listing_query(task_id, all_pages, file_id=None):
 
 def edit_file_version(c, auth, who, task_id, fid, number, body):
     """Whoever added a file version changes its note. A question about it is an ask on the task (`tico task ask`)."""
-    auth.task(c, who, task_id)
+    auth.task(c, who, task_id, tags=False)
     H._writer(c, who.actor, task_id=task_id)
     version = file_version(c, task_id, fid, number, auth=auth, who=who)
     if version["actor"] != who.actor:
@@ -1878,14 +1878,14 @@ class Files:
             acting = (
                 who if who.role == "bot" else Identity("bot:" + bot, "bot", runner_id=who.runner_id, attempt_id=attempt)
             )
-            self.auth.task(c, acting, task)
+            self.auth.task(c, acting, task, tags=False)
             H._writer(c, self.actor_of(who, bot), task_id=task, attempt_id=attempt)
         if wanted == "bot":
             if (
                 (task or turn_task)
-                and H.task_private(c, H.task(c, task or turn_task))
+                and H.task_private(c, H.task_untagged(c, task or turn_task))
                 or attempt
-                and any(H.task_private(c, H.task(c, tid)) for tid in privacy.attempt_tasks(c, attempt))
+                and privacy.private_tasks(c, privacy.attempt_tasks(c, attempt))
             ):
                 raise Problem("privacy", "Private task files stay on their task", 403)
             if conversation and not turn_task and not task:
@@ -2137,7 +2137,7 @@ class Files:
         """Compatibility hook for attachment upload paths, including streaming uploads."""
         from .views import default_bot
 
-        task = H.task(c, task_id)
+        task = H.task_untagged(c, task_id)
         actors = (who.actor, task["owner_id"], task["requester_id"])
         bot = next((H.actor_id(a) for a in actors if H.is_bot(a)), None) or default_bot(c, self.store.settings)
         if who.role == "bot":
@@ -2329,7 +2329,7 @@ class Files:
         key = row["task_id"] if task_scoped(row) else ""
         if key not in memo:
             memo[key] = (
-                self.participant(c, who, H.task(c, key))
+                self.participant(c, who, H.task_untagged(c, key))
                 if key
                 else who.role in ("owner", "human") and bool(self.auth.bot_admin(who))
             )
@@ -2342,7 +2342,7 @@ class Files:
         fid, task_id = stored["id"], stored["task_id"]
         if not self.visible(c, who, stored, {}):
             raise Problem("not_found", "File not found", 404)
-        task = self.auth.task(c, who, task_id)
+        task = self.auth.task(c, who, task_id, tags=False)
         H._writer(c, who.actor, task_id=task["id"])
         self.may_archive(c, who, task)
         if not self.page_rights(c, who, stored):
@@ -2397,7 +2397,7 @@ class Files:
     def task_listing(self, c, who, task_id, *, all_pages=False, latest=False, file_id=None):
         """`latest`: each file with its current version alone, for a task's first read. `file_id`: that one file of the
         task's alone, as an open file reads its versions."""
-        self.auth.task(c, who, task_id)
+        self.auth.task(c, who, task_id, tags=False)
         from . import page_links
 
         limit = 200
@@ -2552,7 +2552,7 @@ class Files:
 
             page_rights(c, self.auth, who, task_id)
         else:
-            self.auth.task(c, who, task_id)
+            self.auth.task(c, who, task_id, tags=False)
         return task_id
 
     def page_for_role(self, c, who, task, role):
@@ -2891,7 +2891,7 @@ class Files:
                 self.require_manager(who)
                 scope, task, conversation, attempt = "bot", None, None, ""
                 if body.task:
-                    self.auth.task(c, who, body.task)
+                    self.auth.task(c, who, body.task, tags=False)
                     task = body.task
             else:
                 bot = self.writer_bot(c, who, body.bot)
@@ -2960,13 +2960,11 @@ class Files:
     def private_source(c, fid, tasks):
         """Whether the file is on a private task (its task now, or the one an edit moves it to) or any of its versions
         was written by a run that worked on one: such a file stays on its task and is never made bot-wide."""
-        from . import task_privacy
-
         found = {task for task in tasks if task}
         sql = "SELECT DISTINCT attempt_id FROM bot_file_versions WHERE file_id=? AND attempt_id IS NOT NULL"
         for v in c.execute(sql, (fid,)).fetchall():
-            found |= task_privacy.attempt_tasks(c, v["attempt_id"])
-        return any(H.task_private(c, H.task(c, task)) for task in found)
+            found |= privacy.attempt_tasks(c, v["attempt_id"])
+        return bool(privacy.private_tasks(c, found))
 
     def require_manager(self, who):
         if not (who.role in ("owner", "human") and self.auth.bot_admin(who)):
@@ -2996,7 +2994,7 @@ class Files:
                 linked = c.execute("SELECT task_id FROM task_assets WHERE blob_id=?", (fid,)).fetchall()
                 if not linked:
                     raise Problem("not_found", "File not found", 404)
-                tasks = [self.auth.task(c, who, task["task_id"]) for task in linked]
+                tasks = [self.auth.task(c, who, task["task_id"], tags=False) for task in linked]
                 for row in tasks:
                     H._writer(c, who.actor, task_id=row["id"])
                     self.may_archive(c, who, row)
@@ -3033,12 +3031,12 @@ class Files:
                 fields["title"] = body.title
             # The file's scope names the task it is kept on, whatever its task column says now.
             kind, _, scope_task = str(row["scope"]).partition(":")
-            kept_private = kind == "task" and bool(scope_task) and H.task_private(c, H.task(c, scope_task))
+            kept_private = kind == "task" and bool(scope_task) and H.task_private(c, H.task_untagged(c, scope_task))
             if kept_private and (body.task is not None or body.promote):
                 raise Problem("privacy", "Private task files stay on their task", 403)
             if body.task is not None:
                 if body.task:
-                    self.auth.task(c, who, body.task)
+                    self.auth.task(c, who, body.task, tags=False)
                     H._writer(c, actor, task_id=body.task)
                 fields["task_id"] = body.task or None
             if body.promote:
@@ -3748,7 +3746,7 @@ def edit_version(request: Request, fid: str, number: int, body: M.FileVersionEdi
             row = c.execute("SELECT task_id FROM task_assets WHERE blob_id=?", (fid,)).fetchone()
         if not row or not row["task_id"]:
             raise Problem("not_found", "Task file not found", 404)
-        auth.task(c, who, row["task_id"])
+        auth.task(c, who, row["task_id"], tags=False)
         return row["task_id"]
 
     mutate(

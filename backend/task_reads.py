@@ -790,7 +790,7 @@ def comment_rights(c, auth, who, task_id):
     party to the task (related_input.candidates), and its comment is what the stage waits on. What stays: the read
     check, onboarding, and the owner bot's own Write access and contact settings (refuse_comment). The task's pages stay
     with its parties (page_rights)."""
-    row = auth.task(c, who, task_id)
+    row = auth.task(c, who, task_id, tags=False)
     refuse_comment(c, auth, who, row)
     return row
 
