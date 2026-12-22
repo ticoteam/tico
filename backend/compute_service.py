@@ -2,7 +2,9 @@
 
 The trusted listener excludes fork PRs and uses owner/repo:runner-request-id as
 the CI work_id. Retry reserve with exactly the same fields, including queued_at.
-Only a successful confirm for the same execution_id authorizes that execution.
+An owned runner requires confirm for its execution_id. The listener reports
+an accepted CI rental with ready(request_id, machine_epoch) instead. Pass boot
+on each reserve that can launch. The ledger never stores it.
 """
 
 from collections.abc import Callable, Mapping, Sequence
@@ -22,6 +24,7 @@ HOLD_SECONDS = 180
 RENEW_SECONDS = 30
 LEASE_SECONDS = 90
 BOOT_COOLDOWN = 300
+BOOT_FAILURE_WINDOW = 900
 
 
 class Entry(Contract):
@@ -228,14 +231,22 @@ class Service:
     def _earlier(self, c, request, now, entry, machine=None):
         """Only an older, recently polled request that could use this entry gets priority."""
         rows = c.execute(
-            """SELECT payload FROM work w WHERE state='waiting'
-              AND json_extract(payload,'$.pool_id')=? AND json_extract(payload,'$.queued_at')<?
-              AND polled_at>? AND NOT EXISTS (SELECT 1 FROM launches l WHERE l.work=w.id AND
-                  (l.state NOT IN ('refused','stopped') OR l.entry=?))
-              ORDER BY json_extract(payload,'$.queued_at'),id""",
+            """SELECT payload, (SELECT entry FROM launches l WHERE l.work=w.id
+                   AND l.state NOT IN ('refused','stopped')) AS pending
+               FROM work w WHERE state='waiting'
+               AND json_extract(payload,'$.pool_id')=? AND json_extract(payload,'$.queued_at')<?
+               AND polled_at>? AND NOT EXISTS (SELECT 1 FROM launches l WHERE l.work=w.id AND l.entry=?)
+               ORDER BY json_extract(payload,'$.queued_at'),id""",
             (request.pool_id, request.queued_at, now - HOLD_SECONDS, entry.entry_id),
         )
         for row in rows:
+            if row["pending"]:
+                # The older work can still switch to an owned host ahead of its pending rental.
+                if not machine or not any(
+                    e.pool_id == entry.pool_id and e.entry_id == row["pending"] and e.position > entry.position
+                    for e in self.entries
+                ):
+                    continue
             older = Reserve.model_validate_json(row["payload"])
             if machine:
                 if older.allowed_runner_ids is not None and machine.runner_id not in older.allowed_runner_ids:
@@ -309,11 +320,15 @@ class Service:
                     waits.append("no_provider")
                     continue
                 failures = c.execute(
-                    """SELECT 1 FROM launches WHERE pool=? AND entry=? AND failed_at>?
-                                     LIMIT 1 OFFSET 1""",
-                    (entry.pool_id, entry.entry_id, now - BOOT_COOLDOWN),
-                ).fetchone()
-                if failures:
+                    """SELECT failed_at FROM launches WHERE pool=? AND entry=? AND failed_at>?
+                       ORDER BY failed_at DESC LIMIT 2""",
+                    (entry.pool_id, entry.entry_id, now - BOOT_COOLDOWN - BOOT_FAILURE_WINDOW),
+                ).fetchall()
+                if (
+                    len(failures) == 2
+                    and now - failures[0][0] < BOOT_COOLDOWN
+                    and failures[0][0] - failures[1][0] <= BOOT_FAILURE_WINDOW
+                ):
                     waits.append("boot_cooldown")
                     continue
                 if self._earlier(c, request, now, entry):
@@ -483,8 +498,12 @@ class Service:
             if complete and (launch["seen"] or (launch["state"] == "stopping" and age >= settle)):
                 self._settle(key, None)
                 return
-            if complete and launch["state"] == "unknown" and age >= settle and work["rental"] != key:
-                self._refused(key, "not_seen")
+            if complete and launch["state"] == "unknown" and age >= settle:
+                if work["state"] == "waiting" or work["rental"] != key:
+                    self._refused(key, "not_seen")
+                elif work["state"] == "released":
+                    # The listener witnessed execution even if inventory never included it.
+                    self._settle(key, None)
                 return
         elif item.state == "refused":
             self._refused(key, "provider_refused")
@@ -595,6 +614,10 @@ def local_socket(service: Service, path: Path) -> UnixStreamServer:
                 self.reply(409, Waiting(status="blocked", reason=str(exc)).model_dump_json().encode())
             except ValueError:
                 self.reply(400, b'{"reason":"invalid_request"}')
+            except Exception:  # noqa: BLE001 - redact adapter failures at the socket boundary
+                # The default socketserver error handler prints the exception, which
+                # could contain the provider's boot input. Leave unknown starts to reconcile.
+                self.reply(500, b'{"reason":"internal_error"}')
 
         def reply(self, status, data):
             self.send_response(status)

@@ -219,7 +219,7 @@ def test_budget_is_committed_before_start_and_settles_only_on_stop(fleet, monkey
     assert len(spot.starts) == 2
 
 
-def test_only_a_definitive_refusal_allows_fallback(fleet):
+def test_definitive_refusal_allows_immediate_fallback(fleet):
     open_service, _, clouds = fleet
     service = open_service()
     spot = clouds["spot"]
@@ -408,11 +408,11 @@ def test_boot_deadline_stops_before_fallback_and_cools_repeated_failures(fleet):
     first = service.reserve(job())
     clock[0] += 299
     assert service.reserve(job()) == first
-    second = service.reserve(job("b"))
     clock[0] += 1
     assert service.reserve(job()).entry_id == "backup"
     assert spot.stops == [("m1", first.request_id)]
-    clock[0] += 299
+    second = service.reserve(job("b"))
+    clock[0] += 300
     assert service.reserve(job("b")).entry_id == "backup"
     assert spot.stops[-1] == ("m1", second.request_id)
     assert service.reserve(job("c")).entry_id == "backup"
@@ -425,6 +425,7 @@ def test_higher_machine_wins_race_with_pending_rental(fleet):
     service = open_service()
     pending = service.reserve(job())
     service.report(machine())
+    assert isinstance(service.reserve(job("new", queued_at=101)), Waiting)
     held = service.reserve(job())
     assert held.runner_id == "laptop"
     assert clouds["spot"].stops == [("m1", pending.request_id)]
@@ -472,3 +473,60 @@ def test_newer_poll_cannot_take_older_compatible_waiters_slot(fleet):
     assert isinstance(held, Held)
     service.release(op(held, "done"))
     assert isinstance(service.reserve(newer), Held)
+
+
+def test_listener_witnesses_unknown_rental_even_if_provider_never_lists_it(fleet):
+    open_service, clock, clouds = fleet
+    clouds["spot"].result = Unknown()
+    service = open_service([SPOT.model_copy(update={"max_machines": 1, "daily_limit_microusd": 200})])
+    key = service.reserve(job()).request_id
+    receipt = service.ready(key, "epoch")
+    clock[0] += 60
+    service.reconcile()
+    service.renew(op(receipt, "still-here"))
+    assert service.reserve(job("second")).reason == "machine_limit"
+    service.release(op(receipt, "done"))
+    service.reconcile()
+    assert service._launch(key)["charge"] == 100
+    assert isinstance(service.reserve(job("second")), Starting)
+
+
+def test_boot_timeout_waits_for_stop_before_spending_on_fallback(fleet):
+    open_service, clock, clouds = fleet
+    spot = clouds["spot"]
+    spot.final = None
+    service = open_service()
+    key = service.reserve(job()).request_id
+    item = Instance(request_id=key, machine_id="m1", state="running", market="spot")
+    spot.inventory = [item]
+    clock[0] += 300
+    assert service.reserve(job()).reason == "stopping"
+    assert spot.stops == [("m1", key)]
+    assert service._launch(key)["charge"] == 100
+    assert not clouds["backup"].starts
+    with pytest.raises(Conflict):
+        service.ready(key, "too-late")
+    spot.inventory = [item.model_copy(update={"state": "stopped"})]
+    assert service.reserve(job()).entry_id == "backup"
+    assert service._launch(key)["charge"] == 100
+    # Even a machine reappearing under a finished request cannot take the work.
+    spot.inventory = [item]
+    service.reconcile()
+    assert spot.stops == [("m1", key), ("m1", key)]
+
+
+def test_superseded_unknown_is_stopped_when_provider_finally_finds_it(fleet):
+    open_service, _, clouds = fleet
+    spot = clouds["spot"]
+    spot.result = Unknown()
+    service = open_service()
+    key = service.reserve(job()).request_id
+    service.report(machine())
+    held = service.reserve(job())
+    assert held.runner_id == "laptop"
+    with pytest.raises(Conflict):
+        service.ready(key, "stale")
+    spot.inventory = [Instance(request_id=key, machine_id="vm", state="running", market="spot")]
+    service.reconcile()
+    assert spot.stops == [("vm", key)]
+    assert service.reserve(job()) == held
