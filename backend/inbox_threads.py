@@ -797,6 +797,7 @@ def items(
     count_only=False,
     snoozes=frozenset(),
     held=None,
+    need_cards=None,
 ):
     """(the lane's items, newest activity first as the walk orders them; whether it is partial; whether the walk stopped
     at CATCH_UP_SHOWN roots a person raised, so the count may be past the badge's cap). `marked(root,
@@ -1060,6 +1061,11 @@ def items(
     )
     told_open = {rid: int(told_activity.get(rid, "0") or 0) for rid in told_extra if rid not in pinned}
     told_mine = _mine_last(c, str(who.actor), told_open)
+    if count_only and need_cards:
+        # The caller says, by each root's version, whether this count needs its cards whole all the same.
+        at = {it["row"]["id"]: it["activity"] for it in walked}
+        at |= {rid: activity.get(rid) for rid in extra} | {rid: told_activity.get(rid) for rid in told_extra}
+        count_only = not need_cards({"thread:" + rid: str(int(version or 0)) for rid, version in at.items()})
     if count_only:
 
         def count_card(row, activity_, mention, new_count, bot, mine=False):

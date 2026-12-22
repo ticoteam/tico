@@ -203,6 +203,9 @@ def maintenance_runs_end(pooled_connections_closed, tmp_path):
             thread.join(timeout=60)
             if thread.is_alive():
                 pytest.fail(f"{thread.name} still going 60 s after the test")
+    inbox = sys.modules.get("backend.inbox")  # its reads of mail beside a count run on a pool, whose threads stay
+    if inbox is not None and not inbox.mail_idle(60):
+        pytest.fail("a read of mail beside a count still going 60 s after the test")
 
 
 @pytest.fixture(autouse=True)
