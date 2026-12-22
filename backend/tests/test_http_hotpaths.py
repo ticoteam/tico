@@ -538,3 +538,16 @@ def test_pipeline_log_deduplicates_save_sentence_and_batches_actors_and_stages(a
     assert len([s for s in sql if "SELECT id,name FROM stages WHERE pipeline_id=" in s]) == 1
     assert any("SELECT id, name FROM humans WHERE id IN" in s for s in sql)
     assert any("SELECT id, slug, display_name FROM bots WHERE id IN" in s for s in sql)
+
+
+def test_a_pipelines_feeds_ask_who_may_read_only_of_the_tasks_they_reach(api, monkeypatch):
+    with api.app.state.store.read() as c:
+        pid = c.execute("SELECT id FROM pipelines LIMIT 1").fetchone()[0]
+    for feed in ("events", "events?kind=move", "visits", "log"):
+        _, sql = _trace_sql(api, monkeypatch, lambda feed=feed: get(api, f"pipelines/{pid}/{feed}"))
+        joined = [s for s in sql if "JOIN tasks t ON" in s]
+        assert joined, feed
+        with api.app.state.store.read() as c:
+            for statement in joined:
+                plan = [str(row[-1]) for row in c.execute("EXPLAIN QUERY PLAN " + statement)]
+                assert not [step for step in plan if step.startswith("SCAN tasks")], (feed, plan)
