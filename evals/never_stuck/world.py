@@ -233,7 +233,8 @@ def _store(settings: Any) -> Any:
 
     from backend.blobs import Blobs
 
-    store = store_module.Store(settings)
+    # The checkpoint worker's SQL would race the rig for its next statement and could take an armed crash.
+    store = store_module.Store(settings, background_checkpoints=False)
     store.factory = RigConnection
     store.pooled = store_module._pooled(RigConnection)
     store.blobs = Blobs(settings)  # what connections carry, as media.install sets it: Jev reads a page's bytes from it
@@ -317,10 +318,12 @@ def template(software: bool = False) -> Path:
     env.__enter__()
     try:
         store = _store(settings)
-        store.initialize()
-        with store.transaction() as c:
-            _fill(c, software)
-        _close(store)
+        try:
+            store.initialize()
+            with store.transaction() as c:
+                _fill(c, software)
+        finally:
+            store.close()
         with sqlite3.connect(settings.db_path) as raw:
             raw.execute("PRAGMA wal_checkpoint(TRUNCATE)")
         raw.close()
@@ -330,13 +333,6 @@ def template(software: bool = False) -> Path:
         travel.stop()
     _TEMPLATES[software] = settings.db_path
     return settings.db_path
-
-
-def _close(store: Any) -> None:
-    with store.pool_lock:
-        idle, store.pool[:] = list(store.pool), []
-    for c in idle:
-        c.close()
 
 
 class Refusal:
@@ -388,7 +384,7 @@ class World:
     def __exit__(self, *exc: object) -> None:
         METER.disarm()
         if self.store is not None:
-            _close(self.store)
+            self.store.close()
         if self.ids is not None:
             self.ids.close()
         if self.travel is not None:
@@ -399,7 +395,7 @@ class World:
 
     def restart(self) -> None:
         """The server starts again after a crash: a new Store, so nothing kept in memory survives."""
-        _close(self.store)
+        self.store.close()
         self.store = _store(self.settings)
         self.restarts += 1
 
