@@ -1,7 +1,7 @@
 import { createFileRoute, notFound } from '@tanstack/react-router';
 import { TasksPage, TasksPending } from '@/features/tasks/exports';
 import { pageSearch } from '@/lib';
-import { filtersOf, pipelinesQuery, pipelineTasksQuery, shelfQuery, validateTasksSearch } from '@/features/tasks/routing';
+import { filtersOf, needsReady, pipelinesQuery, pipelineTasksQuery, shelfQuery, validateTasksSearch } from '@/features/tasks/routing';
 
 /** One pipeline: `?view=board|list|archived` and its filters live in the address. */
 export const Route = createFileRoute('/tasks/$pipeline/')({
@@ -12,7 +12,7 @@ export const Route = createFileRoute('/tasks/$pipeline/')({
       qc.ensureQueryData(pipelinesQuery),
       ...(archived
         ? (['snoozed', 'done', 'closed'] as const).map((shelf) => qc.ensureQueryData(shelfQuery(pipeline, shelf, filters)))
-        : [qc.ensureQueryData(pipelineTasksQuery(pipeline, filters))]),
+        : [qc.ensureQueryData(pipelineTasksQuery(pipeline, filters)), needsReady(qc)]),
     ]).catch(async (e: unknown) => {
       // a refused read of a pipeline that isn't there is no fault: reading again would only be refused again
       if ((await qc.fetchQuery({ ...pipelinesQuery, staleTime: 0 })).some((p) => p.id === pipeline)) throw e;

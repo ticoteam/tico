@@ -1,6 +1,6 @@
-import { useQuery, type QueryKey } from '@tanstack/react-query';
+import { useQuery, type QueryClient, type QueryKey } from '@tanstack/react-query';
 import { useEffect, useMemo, useSyncExternalStore } from 'react';
-import { queryClient } from '@/data';
+import { inTime, queryClient } from '@/data';
 import { hearPlaces, heldRow, holdRow, keptOrder, type ListRow } from '@/lib';
 import { flowCountQuery, flowCountStatusQuery, flowQuery, useFlowListLive, type Flow, type FlowEntry, type FlowItem, type FlowRequest } from './queries';
 
@@ -65,6 +65,11 @@ export const yoursFirst = <T extends { id: string }>(list: readonly T[], needs: 
   ...list.filter((t) => waitsOnMe(t, needs)),
   ...list.filter((t) => !waitsOnMe(t, needs)),
 ];
+
+/** For a loader of a page that draws yoursFirst: what waits on the person, read with the tasks, so the rows open in
+    their own order instead of moving when it lands. */
+export const needsReady = (qc: QueryClient): Promise<void> =>
+  qc.getQueryData(flowQuery.queryKey) ? Promise.resolve() : inTime(qc.ensureQueryData(flowCountStatusQuery));
 
 /** One row of Needs you: a request's card, or a task with every item that waits on the person there (`entries`, in
     order; `entry` the first, which places the row). `key` is that first item's own id; `id` is the row's place in
