@@ -13,11 +13,10 @@ import { FlowMark } from '@/kit/FlowMark';
 import { Icon } from '@/kit/Icon';
 import { IconButton } from '@/kit/IconButton';
 import { isComposing } from '@/lib/keyboard';
-import { Menu, MenuItem, MenuRule } from '@/kit/Menu';
+import { MenuItem, MenuRule } from '@/kit/Menu';
 import { useCards } from '@/kit/Popover';
 import { Pill } from '@/kit/Pill';
 import { TaskRow } from '@/kit/Row';
-import { ValueButton } from '@/kit/ValueButton';
 import { Board, BoardColumn, faultHides, List, PageMore, ReadFault, Section } from '@/pagekinds';
 import { usePref, writePref } from '@/prefs';
 import { ArchivedSections, ShelfColumn, ShelfSection, shelfRows, SnoozedFold, useShelves } from './Archived';
@@ -30,6 +29,7 @@ import { useNeedsYou, yoursFirst } from './needs';
 import { landsIn, NewTask } from './NewTask';
 const TasksEditorPanel = lazy(() => import('./PipelinePanels').then((m) => ({ default: m.TasksEditorPanel })));
 import { Blocks, Faces, isPending, markOf, Movable, StoppedMark, taskHref, waitsOnMe, workingOn } from './parts';
+import { PipelinePick } from './PipelinePick';
 import {
   isFiltered,
   listParams,
@@ -52,7 +52,7 @@ import {
   type TaskItem,
 } from './queries';
 import { stripTitleTags } from '@/lib/titleTags';
-import { ALL_TASKS, filtersOf, LAST_PREF, NEW_TITLE, VIEW_PREF, type TasksSearch, type View } from './search';
+import { filtersOf, LAST_PREF, NEW_TITLE, VIEW_PREF, type TasksSearch, type View } from './search';
 import { StepSwipe, tomorrowMorning } from './swipe';
 import { Chips, TaskFind } from './TaskFind';
 import './tasks.css';
@@ -389,29 +389,6 @@ function ArchivedPage({ pipeline, p, pipes, search, head }: PageProps) {
 }
 
 /* ---------------------------------------------------------------- the head */
-
-/** The head's pick: All tasks, then every pipeline. `current` is the open pipeline's id, or All tasks' own word. */
-export function PipelinePick({ pipelines, current }: { pipelines: readonly Pipeline[]; current: string }) {
-  const open = useAction('tasks.open');
-  const navigate = useNavigate();
-  const name = current === ALL_TASKS ? 'All tasks' : (pipelines.find((x) => x.id === current)?.name ?? 'Tasks');
-  return (
-    <Menu
-      align="start"
-      trigger={
-        <ValueButton look="scope" data-target="tasks:pipeline">
-          {name}
-        </ValueButton>
-      }
-    >
-      <MenuItem label="All tasks" on={current === ALL_TASKS} onSelect={() => void navigate({ to: '/tasks/all' })} />
-      <MenuRule />
-      {pipelines.map((x) => (
-        <MenuItem key={x.id} label={x.name} on={x.id === current} onSelect={() => void open.run({ pipeline: x.id })} />
-      ))}
-    </Menu>
-  );
-}
 
 /** A stage's name as a box in its head (the stage menu's Rename): Enter saves the new name, Esc or leaving it keeps the
     old one. Only the name changes; the stage keeps its id, so its tasks stay in it. */
