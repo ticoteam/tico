@@ -57,9 +57,9 @@ def test_every_built_in_starts_on_the_first_plan_or_key(environment, how, when):
     assert set(paid(api).values()) == {payer}, paid(api)
 
 
-def heartbeat(api, box, claude):
-    """The computer's own sign-in to Claude Code, as its runner reports it."""
-    runtimes = {"claude": {"installed": True, "authenticated": claude}}
+def heartbeat(api, box, state, tool="claude"):
+    """The computer's own sign-in to the tool, as its runner reports it."""
+    runtimes = {tool: {"installed": True, "authenticated": state}}
     body = {
         "version": "test",
         "platform": "test",
@@ -106,8 +106,8 @@ def test_each_tools_first_key_pays_and_a_removed_key_gives_way_to_the_next(envir
     openai = {"kind": "openai_key", "secret": "sk-proj-" + "a" * 40, "owner_id": ""}
     codex = call(api, "POST", "model-subscriptions", openai)["id"]
     second = connect(api, "key")["id"]
-    call(api, "PUT", "bots/agent-ops/subscriptions", {"subscriptions": {"claude": None}})
-    call(api, "PUT", "bots/agent-ops/subscriptions", {"subscriptions": {"claude": chosen(first)}})
+    pay(api, "agent-ops", None)
+    pay(api, "agent-ops", {"kind": "key", "subscription_id": first})  # the same key, now a person's choice
     assert set(paid(api).values()) == {("key", first)} and set(paid(api, "codex").values()) == {("key", codex)}
     call(api, "DELETE", f"model-subscriptions/{first}?confirm=1")
     after = paid(api)
@@ -117,8 +117,39 @@ def test_each_tools_first_key_pays_and_a_removed_key_gives_way_to_the_next(envir
     assert set(paid(api).values()) == {None} and set(paid(api, "codex").values()) == {("key", codex)}
 
 
-def chosen(key):
-    return {"kind": "key", "subscription_id": key}
+def pay(api, slug, claude):
+    call(api, "PUT", f"bots/{slug}/subscriptions", {"subscriptions": {"claude": claude}})
+
+
+def test_an_agent_whose_payer_a_person_cleared_stays_clear(environment):  # noqa: F811
+    api = environment()
+    machine(api)
+    key = connect(api, "key")["id"]
+    pay(api, "agent-ops", None)
+    connect(api, "key")
+    connect(api, "plan")
+    after = paid(api)
+    assert after.pop("agent-ops") is None and set(after.values()) == {("key", key)}
+
+
+def test_removing_a_key_clears_its_agents_when_a_computer_can_run_them(environment):  # noqa: F811
+    api = environment()
+    box = machine(api)
+    first = connect(api, "key")["id"]
+    connect(api, "key")
+    heartbeat(api, box, "ready")
+    call(api, "DELETE", f"model-subscriptions/{first}?confirm=1")
+    assert set(paid(api).values()) == {None}
+
+
+def test_agents_that_follow_a_second_plan_are_paid_by_it_whatever_another_computer_runs(environment):  # noqa: F811
+    api = environment()
+    machine(api)
+    key = connect(api, "key")["id"]
+    heartbeat(api, machine(api), "ready", "codex")
+    call(api, "POST", "model-subscriptions", {"kind": "codex_login", "secret": codex_file()})
+    assert set(paid(api).values()) == {("key", key)}
+    assert set(paid(api, "codex").values()) == {("pool", "human:owner")}
 
 
 @pytest.mark.parametrize("how", ["plan", "key"])

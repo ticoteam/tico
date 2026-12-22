@@ -165,11 +165,13 @@ def test_removing_last_plan_confirms_and_clears_exact_and_pool_picks(api):
         bot, other = (bot_id(c, slug) for slug in ("ops", "cpo"))
         paid_by.save(c, auth, owner, bot, {"claude": paid_by.Pick(kind="plan", subscription_id=plan)})
         paid_by.save(c, auth, owner, other, {"claude": paid_by.Pick(kind="pool", person="ana")})
+        # The first plan also started Ana's other agents on her pool (first_payer.saved), so its removal names them too.
+        started = {row[0] for row in c.execute("SELECT bot FROM agent_subscriptions WHERE set_by=?", (H.TICO_ACTOR,))}
+        assert started and not started & {bot, other}
         with pytest.raises(Problem) as refused:
             MS.remove(c, store.settings, owner, plan)
         assert refused.value.status == 409
-        # The first plan also started Ana's other agents on her pool (first_payer.saved), so its removal names them too.
-        assert {bot, other} <= {a["bot"] for a in refused.value.extra["agents"]}
+        assert {a["bot"] for a in refused.value.extra["agents"]} == {bot, other} | started
         MS.remove(c, store.settings, owner, plan, confirm=True)
         assert paid_by.resolve(c, bot, "claude", "sonnet") is None
         assert paid_by.resolve(c, other, "claude", "sonnet") is None
@@ -215,6 +217,9 @@ def test_new_agent_defaults_to_owners_pool_and_leaving_removes_its_providers(api
             "INSERT INTO subscription_connects(login_id,kind,subscription_id) VALUES('ongoing','claude_token',?)",
             (plan,),
         )
+        # Ben's plan had also started the other agents he owns (first_payer.saved), so they lose it too.
+        bens = {row[0] for row in c.execute("SELECT bot FROM agent_subscriptions WHERE person='human:ben'")}
+        assert {bot, coworker} <= bens
     post(api, "humans/ben", {"left": True})
     with store.read() as c:
         assert MS.row(c, plan) is None and MS.row(c, key) is None
@@ -224,10 +229,9 @@ def test_new_agent_defaults_to_owners_pool_and_leaving_removes_its_providers(api
         assert {p["person"] for p in paid_by.picks(c, coworker).values()} == {"human:ana"}  # her own plan stays
         assert c.execute("SELECT state FROM model_logins WHERE id='ongoing'").fetchone()[0] == "canceled"
         assert not c.execute("SELECT 1 FROM subscription_connects WHERE login_id='ongoing'").fetchone()
-        # Ben's plan had also started the other agents he owns (first_payer.saved), so they lose it too.
-        assert {bot, coworker} <= {
+        assert {
             row[0] for row in c.execute("SELECT target FROM events WHERE action='agent_subscription.owner_left'")
-        }
+        } == bens
 
 
 def report(api, computer, bots, *, modern=True, codex=False, signed_in=True):

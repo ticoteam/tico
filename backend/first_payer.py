@@ -26,16 +26,34 @@ Row = dict[str, Any]
 Affected = list[tuple[str, str]]
 
 
-def nothing_pays(c: Connection, settings: Any, runtime: str) -> bool:
-    """Whether an agent with Paid by unset has nothing to run `runtime` on: Tico Gateway is off and no computer is
-    signed in to the tool itself. A sign-in a computer could not check may be a good one, so it counts as one."""
-    if PRESET.gateway_on(PROVIDERS.load(c, settings)):
-        return False
+def _gateway(c: Connection, settings: Any) -> bool:
+    return bool(PRESET.gateway_on(PROVIDERS.load(c, settings)))
+
+
+def _signed_in(c: Connection, runtime: str) -> bool:
+    """Whether a computer is signed in to the tool itself. A sign-in it could not check may be a good one, so it counts."""
     for (document,) in c.execute("SELECT readiness FROM runners_with_state WHERE revoked_at IS NULL"):
         login = READY.computer_login(READY.local_sign_ins(H._json(document, {}) or {}), runtime)
         if (login.get("authenticated") or "missing") not in ("missing", "rejected"):
-            return False
-    return True
+            return True
+    return False
+
+
+def nothing_pays(c: Connection, settings: Any, runtime: str) -> bool:
+    """Whether an agent with Paid by unset has nothing to run `runtime` on."""
+    return not _gateway(c, settings) and not _signed_in(c, runtime)
+
+
+def _cleared(c: Connection, bot: str, runtime: str) -> bool:
+    """Whether a person had the last word on the agent's payer for this tool: they cleared it, or the provider they
+    picked is gone. Tico picks nothing in its place."""
+    last = c.execute(
+        "SELECT json_extract(detail,'$.default') FROM events WHERE target=? "
+        "AND action IN ('agent_subscription.changed','agent_subscription.cleared') "
+        "AND json_extract(detail,'$.runtime')=? ORDER BY rowid DESC LIMIT 1",
+        (bot, runtime),
+    ).fetchone()
+    return last is not None and not last[0]
 
 
 def _may_spend(c: Connection, auth: Any, person: str, sub: Row) -> bool:
@@ -86,29 +104,37 @@ def seed_new(c: Connection, settings: Any, auth: Any, bot: str, owner: str | Non
 def saved(c: Connection, settings: Any, auth: Any, sub: Row, actor: str, now: str) -> None:
     """Start the agents that had nothing to run a tool on, on the plan or key just saved for it: a person's pool or key
     for the agents they own, a company key for the agents owners and admins own. An agent a person picked any payer for
-    keeps just that, and nothing changes while the Gateway or a computer's own sign-in can run the tool."""
-    runtime = str(MS.KINDS[sub["kind"]]["runtime"])
-    if (MS.owned(sub["kind"]) and not sub["owner_id"]) or not nothing_pays(c, settings, runtime):
+    keeps just that, and one whose payer they cleared stays clear. Nothing changes while the Gateway or a computer's own
+    sign-in can run the tool, but for a plan: the agents Tico itself started on another provider may have just moved to
+    the plan's tool (plan_models.py), and their computer need not be the one signed in to it."""
+    runtime, plan = str(MS.KINDS[sub["kind"]]["runtime"]), MS.owned(sub["kind"])
+    if (plan and not sub["owner_id"]) or _gateway(c, settings):
+        return
+    signed_in = _signed_in(c, runtime)
+    if signed_in and not plan:
         return
     waiting: dict[str, list[str]] = {}
     for bot, owner in c.execute(
         "SELECT b.id,o.owner_id FROM bots b JOIN bot_config o ON o.bot=b.id WHERE b.state<>'archived' "
         "AND NOT EXISTS (SELECT 1 FROM agent_subscriptions p WHERE p.bot=b.id AND (p.runtime=? OR p.set_by<>?)) "
-        "ORDER BY b.id",
-        (runtime, H.TICO_ACTOR),
+        "AND (?=0 OR EXISTS (SELECT 1 FROM agent_subscriptions p WHERE p.bot=b.id)) ORDER BY b.id",
+        (runtime, H.TICO_ACTOR, signed_in),
     ).fetchall():
-        waiting.setdefault(f"human:{H.actor_id(owner)}", []).append(bot)
+        if not _cleared(c, bot, runtime):
+            waiting.setdefault(f"human:{H.actor_id(owner)}", []).append(bot)
     for person, bots in waiting.items():
         if _may_spend(c, auth, person, sub):
             _start(c, bots, sub, actor, now)
 
 
-def next_key(c: Connection, sub: Row, affected: Affected, actor: str, now: str) -> Affected:
-    """Move Tico's own picks off the API key being removed onto the same owner's oldest other key for the tool.
-    Returns the picks that are left to clear: every pick a person made, and all of them with no other key."""
+def next_key(c: Connection, settings: Any, sub: Row, affected: Affected, actor: str, now: str) -> Affected:
+    """Move Tico's own picks off the API key being removed onto the same owner's oldest other key for the tool, when
+    nothing else can run it. Returns the picks that are left to clear, among them every pick a person made."""
     if sub["kind"] not in MS.KINDS or MS.owned(sub["kind"]):
         return affected
-    runtime = MS.KINDS[sub["kind"]]["runtime"]
+    runtime = str(MS.KINDS[sub["kind"]]["runtime"])
+    if not nothing_pays(c, settings, runtime):
+        return affected
     other = next(
         (
             row["id"]

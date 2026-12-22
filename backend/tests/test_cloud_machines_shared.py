@@ -639,6 +639,7 @@ def test_moves_by_members_support_and_admins_keep_every_pick_and_give_no_compute
     sid = plan_company(cloud, "cpo", "ops", "finance")
     pick(cloud.api, "cpo", "claude", sid)
     pick(cloud.api, "ops", "claude", sid)
+    pick(cloud.api, "finance", "claude")  # clears what the first plan started it on (first_payer.py)
     shared = shared_for(cloud, "cpo")["runner_id"]
     with cloud.store.transaction() as c:
         c.execute("UPDATE bot_config SET owner_id='cara' WHERE bot='ops'")
@@ -696,7 +697,11 @@ def test_connect_on_shared_cloud_saves_a_provider_without_assigning_it_to_the_ma
     sent = post(cloud.api, f"runner-logins/{login['id']}/subscription", {"value": TOKEN}, token=token)
     assert sent["state"] == "done"
     [sub] = get(cloud.api, "model-subscriptions")["subscriptions"]
-    assert sub["owner_id"] == "human:ana" and not sub["agents"]
+    assert sub["owner_id"] == "human:ana"
+    # It pays for Ana's agents that had no payer (first_payer.py); the computer itself is given nothing.
+    with cloud.store.read() as c:
+        rows = c.execute("SELECT DISTINCT kind,person,set_by FROM agent_subscriptions").fetchall()
+    assert [tuple(row) for row in rows] == [("pool", "human:ana", "keeper")] and sub["agents"]
     assert not given(cloud, computer)
 
 
