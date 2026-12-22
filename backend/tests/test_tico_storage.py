@@ -189,9 +189,9 @@ def test_hqs_answer_is_checked_before_anything_changes(api, tico):
     assert sync(on())['state'] == 'off' and not api.app.state.blobs.bucket
 
 
-def test_a_private_tasks_file_in_tico_storage_is_refused_to_a_person_without_access(api, tico):
+def test_a_private_tasks_file_in_tico_storage_is_refused_to_a_person_without_access(api, tico, monkeypatch):
     """Spec 7: the file and its version are refused, and no link to the company's address is handed out; a reader
-    with access is sent to a five-minute signed link on it, checked again on every request."""
+    with access is sent to a four-minute signed link on it, checked again on every request."""
     made, hq, sync = tico
     # The media worker (backend/file_metadata.py) reads each new picture once, through the company's address, on its
     # own poll: it is stopped here and its work run below, so that read lands before any count, not inside one.
@@ -232,14 +232,15 @@ def test_a_private_tasks_file_in_tico_storage_is_refused_to_a_person_without_acc
     refused = api.get("/visuals/" + forged, follow_redirects=False)
     assert refused.status_code == 404 and 'location' not in refused.headers, 'nor its visual link'
 
-    signed_at = int(time.time())
-    with time_machine.travel(signed_at, tick=False):  # the clock stands still while the link is signed
+    signed_at = 1_800_000_000
+    with monkeypatch.context() as clock:
+        clock.setattr(tico_storage, "_signing_time", lambda: signed_at)
         sent = api.get(f"/api/v2/files/{fid}", headers=headers("ben-test"), follow_redirects=False)
     assert sent.status_code == 302, sent.text
     link = urllib.parse.urlsplit(sent.headers['location'])
     query = dict(urllib.parse.parse_qsl(link.query))
     assert (link.scheme, link.netloc, link.path) == ("https", ADDRESS, f"/blobs/{digest[:2]}/{digest}")
-    assert int(query['e']) == signed_at + tico_storage.LINK_SECONDS and query['k'] == 'k1'
+    assert int(query['e']) == signed_at + 240 and query['k'] == 'k1'
     mac = hmac.new(SIGNING.encode(), f"{ADDRESS}\n{link.path}\n{query['e']}".encode(), hashlib.sha256).digest()
     assert query['s'] == base64.urlsafe_b64encode(mac).rstrip(b'=').decode()
     assert sent.headers['cache-control'] == 'private, no-store'

@@ -12,7 +12,7 @@ Counts are from 20 flaky-test incidents between 2026-10-14 and 2026-11-18.
 |---|---|---|
 | The browser reads state before it lands (4) | Wait for the drawn or written state, and read it in the same call | `until`, `drawn` (`ui/tests/support/e2e.cts`); `page.waitForFunction` that returns the value (`ui/tests/stage-column-menu.cts:178`); `pick()` (`ui/tests/finance-campaigns.cts:84`); `page.waitForResponse` registered before the action (`ui/tests/changelog.cts:110`) |
 | A fixed sleep, drain or poll where a signal exists (3) | The fake emits an event and the test waits on it | `threading.Event` set by the fake (`backend/tests/test_topic_change.py:31`, awaited at `:408`); `Stream.until` (`backend/tests/helpers/events.py:79`); `Notify` (`hold_first`, `runner-rs/src/upload_pace/streamed.rs`) |
-| The wall clock (6) | Pin or move the clock; measure from the record's own timestamp; count instead of timing | `monkeypatch.setattr(H, "now", lambda: at)` (`backend/tests/test_gateway_connection.py:766`); `time_machine.travel(..., tick=False)`; `window.__draws` (`ui/tests/thread-redraw.cts:89`) |
+| The wall clock (6) | Pin or move the clock; measure from the record's own timestamp; count instead of timing | `monkeypatch.setattr(H, "now", lambda: at)` (`backend/tests/test_gateway_connection.py:766`); `time_machine.travel(..., tick=False)` in isolated tests; `window.__draws` (`ui/tests/thread-redraw.cts:89`) |
 | State left by another test or thread (2) | Reset process-wide caches around every test; count only what the measured thread runs | `no_cached_google_tokens` (`conftest.py:223`); `recorder(seen)` (`backend/tests/helpers/statement_scope.py`) |
 | A race in the product that the test exposed (2) | Fix the product; the test holds one side until the other lands | `BEGIN IMMEDIATE` around the baseline load (`backend/hubdb.py`, #3891); `HL_NEWEST` (`ui/health.ts`, #3894) |
 | A background worker writes after the test (seen in #809, #1212) | Hold the worker until the test releases it, or wait until nothing is pending | `refresh_after_grant` (`backend/tests/test_bot_product_repos.py:79`); `media_settled(api)` (`backend/tests/helpers/visuals.py:58`) |
@@ -57,9 +57,34 @@ stamp[0] += 2
 assert run(api, net) == 1
 ```
 
-Which clock: `H.now()` (`backend/hubdb.py`) for rows; `time.time()` and `datetime.now()` for the stdlib wall clock
-(`time_machine.travel(..., tick=False)`); `time.monotonic()` for deadlines inside the product (a module seam). Patch
-the one the code under test reads.
+Use `H.now()` for stored timestamps and a module clock seam for product deadlines. An isolated test without
+concurrent clock readers can use `time_machine.travel(..., tick=False)` for the standard-library wall clock.
+
+**Keep the event loop on real time (L68)**
+
+Bad: freeze process-wide time around a threaded `TestClient` request. In time-machine 2.19.0, entering or leaving
+the travel context can race with the event loop reading the patched monotonic clock. The storage test lost its
+event loop and reported `RunFinishedError` on the request and during teardown.
+
+```python
+with time_machine.travel(signed_at, tick=False):
+    sent = api.get(path, headers=reader_headers, follow_redirects=False)
+```
+
+Good: freeze the signing clock for the request. The client runs on real time and the test checks the exact
+four-minute lifetime on the actual redirect. See [the storage test](../../../backend/tests/test_tico_storage.py).
+
+```python
+signed_at = 1_800_000_000
+with monkeypatch.context() as clock:
+    clock.setattr(tico_storage, "_signing_time", lambda: signed_at)
+    sent = api.get(path, headers=reader_headers, follow_redirects=False)
+
+assert sent.status_code == 302
+link = urllib.parse.urlsplit(sent.headers["location"])
+query = urllib.parse.parse_qs(link.query)
+assert int(query["e"][0]) == signed_at + 240
+```
 
 Good: wait for N arrivals, not for half a second. `backend/tests/test_needs_lane.py`. Count where every request
 passes (the lane), not inside the held build: only two builds run at once, so a count there never reaches 45.
