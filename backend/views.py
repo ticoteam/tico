@@ -549,9 +549,10 @@ def prime_list_origins(c, visible_sql, rows):
     if read_cache.cache(c) is None or not rows:
         return
     read_cache.prime(c, _VISIBLE_TASK_SQL % visible_sql, {(row["id"],): row for row in rows})
-    TR.prime_ancestry(c, [row["id"] for row in rows])
     # Only rows whose requester is not a person walk their ancestors (person_origin).
-    chain = {tid for row in rows if not H.is_human(row.get("requester_id")) for tid in TR.ancestors(c, row["id"])}
+    walked = [row["id"] for row in rows if not H.is_human(row.get("requester_id"))]
+    TR.prime_ancestry(c, walked)
+    chain = {tid for start in walked for tid in TR.ancestors(c, start)}
     _prime_person_origins(c, visible_sql, chain - {row["id"] for row in rows})
 
 
