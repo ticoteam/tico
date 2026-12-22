@@ -440,15 +440,15 @@ def thread_mode(c, bot, row=None, config=None):
     `row` is the bot's bot_config row when the caller has read it already, and `config` that row's config parsed."""
     if bot == "assistant":
         return PERSONAL
-    row = (
-        row
-        or c.execute(
-            f"SELECT bc.thread_mode,{BS.CONFIG} AS config FROM bot_config bc {BS.JOIN} WHERE bc.bot=?", (bot,)
-        ).fetchone()
-    )
-    if config is None:
-        config = json.loads(row["config"] or "{}") if row else {}
-    value = str((row["thread_mode"] if row else None) or config.get("thread_mode") or "").strip().lower()
+    stored = row or read_cache.one(c, "SELECT thread_mode FROM bot_config WHERE bot=?", (bot,))
+    mode = stored["thread_mode"] if stored else None
+    if not mode:
+        # Most bots have the column, so the declaration is read and parsed only for one that does not.
+        if config is None:
+            declared = row or (BS.one(c, bot) if stored else None)
+            config = json.loads(declared["config"] or "{}") if declared else {}
+        mode = config.get("thread_mode")
+    value = str(mode or "").strip().lower()
     if value in (PERSONAL, SHARED):
         return value
     return SHARED if bot == "cpo" else PERSONAL
