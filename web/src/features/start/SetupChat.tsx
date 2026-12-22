@@ -25,7 +25,8 @@ import './start.css';
    Tico's lines here are the app's own, with their cards in the chat: welcome, connect a plan (tested by its sign-in
    before anything runs), connect Gmail, name the tools the company uses (ToolsPick, names only), then live: the finish
    hands the rest to Tico, which sets the company up in its own chat (its set-up-the-company skill). Each step follows
-   what is true: a connected plan or Google account is done whether it was done here or not. A skipped step is kept on
+   what is true: a connected plan or Google account is done whether it was done here or not. Skipping the plan goes
+   live at once, for a company that will run on OpenRouter or a local model. A skipped step is kept on
    this device, so a reload (a sign-in's return) skips it again; the tools answer, done or skipped, is kept on the setup
    record instead. A company given a brief (its goal, owners and plans, from the site) opens on connecting its AI and
    skips the tools: the brief named them. */
@@ -39,6 +40,8 @@ const FAILED = 'That did not go through. Try again.';
 const PLANQ = "Connect your own Claude, ChatGPT or Gemini subscription (or an API key) so your agents' model calls run on your subscription.";
 const EMAILQ = 'Connect Gmail so agents can read and draft your mail.';
 const TOOLSQ = 'What tools do you use?';
+const LATERQ =
+  'Connect a Claude, ChatGPT or Gemini plan or an API key anytime in [Settings › Providers](/settings/providers). OpenRouter and local models connect through a computer in [Settings › Computers](/settings/computers).';
 const BRIEFQ = 'Your team is ready. Connect your AI so it can start.';
 const TOUCHQ = ['I’ll reach you in the ', 'desktop app', ' when you’re needed. Change it anytime.'] as const;
 
@@ -122,10 +125,12 @@ function Chat({ me, record }: { me: Me; record: SetupRecord }) {
 
   // Each step's line, with its card under it until it is done; the next step starts once it is done or skipped.
   const briefed = !!record.brief?.given;
+  // Set up without a plan: the questions after it are for agents that can run, so Tico goes live at once.
+  const later = !plan && skipped.has('plan');
   const planLine: Line = {
     id: 'plan',
     text: briefed ? BRIEFQ : PLANQ,
-    card: plan ? <Done title={planName(plan)} sub={me.email || plan.name} /> : <PlanCard />,
+    card: plan ? <Done title={planName(plan)} sub={me.email || plan.name} /> : later ? <Done title="Model plan" skipped /> : <PlanCard onSkip={() => skip('plan')} />,
   };
   const lines: Line[] = briefed ? [planLine] : [{ id: 'welcome', text: WELCOME }, planLine];
   let next = !!plan;
@@ -154,6 +159,10 @@ function Chat({ me, record }: { me: Me; record: SetupRecord }) {
         ),
     });
     next = tools?.answered === 'done' || tools?.answered === 'skipped';
+  }
+  if (later) {
+    lines.push({ id: 'later', text: LATERQ });
+    next = true;
   }
   if (next) lines.push({ id: 'touch', text: touch });
 
@@ -237,7 +246,7 @@ function useNoComputer(): boolean {
 
 /** Claude, ChatGPT or Gemini, signed in on a computer (ConnectPlan: retry, or paste its token, when that fails); another
     provider at any time; or an API key, which needs no computer. Done once the server says a plan is ready. */
-function PlanCard() {
+function PlanCard({ onSkip }: { onSkip: () => void }) {
   const { data } = useQuery(subscriptionsQuery);
   const noComputer = useNoComputer();
   const [kind, setKind] = useState<SignInKind | null>(null);
@@ -280,15 +289,21 @@ function PlanCard() {
       {pasting ? (
         <KeyForm onCancel={() => setPasting(false)} />
       ) : (
-        <Button
-          variant="quiet"
-          onClick={() => {
-            setKind(null);
-            setPasting(true);
-          }}
-        >
-          API key
-        </Button>
+        <>
+          <div className="setup-acts">
+            <Button
+              variant="quiet"
+              onClick={() => {
+                setKind(null);
+                setPasting(true);
+              }}
+            >
+              API key
+            </Button>
+            <Button onClick={onSkip}>Skip</Button>
+          </div>
+          <span className="setup-hint">Using OpenRouter or a local model? Skip opens Tico now; connect one anytime in Settings.</span>
+        </>
       )}
     </div>
   );

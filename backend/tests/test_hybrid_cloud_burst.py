@@ -455,10 +455,10 @@ def test_the_end_of_the_link_stops_borrowing_and_leaves_local_computers_alone(se
     assert server.shown()["offered"] and (early["tico_machines_mode"], early["burst_enabled"]) == ("off", False)
 
 
-def test_burst_overflow_waits_for_credit_while_the_pools_own_computer_works_on(server, monkeypatch):
-    """Turned on for its Pool, a busy local computer's queue goes to an overflow machine; out of credit it only waits."""
+def busy_pool(server, monkeypatch):
+    """Ops has work waiting on the early Pool's own busy computer, with overflow sizes on offer. The Pool's id."""
     from backend import bot_settings, compute_pool, models_preset, providers
-    from backend.tests.helpers.compute_pool import SWITCH, heartbeat, saturate_base
+    from backend.tests.helpers.compute_pool import heartbeat, saturate_base
     from backend.tests.helpers.model_subscriptions import on
 
     monkeypatch.setenv("TICO_GATEWAY_KEY", "synthetic-test-key")
@@ -477,27 +477,115 @@ def test_burst_overflow_waits_for_credit_while_the_pools_own_computer_works_on(s
         pools.add(c, pid, r["runner_id"], "human:ana")
         pools.set_bot(c, "ops", pid, "human:ana")
     heartbeat(api, r, runtime="pi")
-    put(api, SWITCH, {"enabled": True})
-    put(api, "settings/burst-autoscale", {"enabled": True})
     saturate_base(api, server.store, r)
     post(api, "chat/ops", {"text": "Summarize the open work."})
+    return pid
 
-    def looks():
-        for _ in range(4):
-            server.tick(CM.BURST_WAIT + 1)
 
-    looks()
+def looks(server):
+    for _ in range(4):
+        server.tick(CM.BURST_WAIT + 1)
+
+
+def switch(server, pool, **fields):
+    r = server.api.patch(f"/api/v2/pools/{pool}", headers=headers(), json=fields)
+    assert r.status_code == 200, r.text
+
+
+def company_settings(server):
+    return tuple(get(server.api, "settings/" + name)["enabled"] for name in ("burst-rehome", "burst-autoscale"))
+
+
+def test_burst_overflow_waits_for_credit_while_the_pools_own_computer_works_on(server, monkeypatch):
+    """Turned on for its Pool, a busy local computer's queue goes to an overflow machine; out of credit it only waits."""
+    pid = busy_pool(server, monkeypatch)
+    put(server.api, "settings/burst-rehome", {"enabled": True})
+    put(server.api, "settings/burst-autoscale", {"enabled": True})
+    looks(server)
     assert server.hq.actions() == []  # company-wide switches on, but nobody chose it for this Pool
     with server.store.transaction() as c:
         pools.update(c, pid, {"burst_enabled": 1})
         hybrid_cloud.refused(c, "frozen", 402, BILLING, CM.now())
-    looks()
+    looks(server)
     assert server.hq.actions() == []
     with server.store.transaction() as c:
         hybrid_cloud.clear(c, "frozen")
-    looks()
+    looks(server)
     made = [call for call in server.hq.calls if call[0] == "create"]
     assert made and CM.burst_key(made[0][1]) and made[0][4] == ADDRESS
+
+
+def test_a_pools_switch_alone_borrows_a_machine_and_the_last_one_off_stops_borrowing(server, monkeypatch):
+    pid = busy_pool(server, monkeypatch)
+    looks(server)
+    assert company_settings(server) == (False, False) and server.hq.actions() == []
+    switch(server, pid, burst_enabled=True)
+    assert company_settings(server) == (True, True)
+    looks(server)
+    assert [CM.burst_key(call[1]) is not None for call in server.hq.calls if call[0] == "create"] == [True]
+    late = post(server.api, "pools", {"name": "Late"})
+    switch(server, "late", burst_enabled=True)
+    switch(server, "late", burst_enabled=False)
+    assert not late["burst_enabled"] and company_settings(server) == (True, True)
+    switch(server, pid, burst_enabled=False)
+    assert company_settings(server) == (False, False)
+    with server.store.read() as c:  # the paid machine goes too
+        borrowed = c.execute("SELECT drain_started_at FROM cloud_machines WHERE bot GLOB '_burst:*'").fetchall()
+    assert borrowed and all(row[0] is not None for row in borrowed)
+
+
+def test_deleting_the_last_pool_that_bursts_stops_borrowing(server, monkeypatch):
+    pid = busy_pool(server, monkeypatch)
+    switch(server, pid, burst_enabled=True)
+    looks(server)
+    for name in ("Late", "Later"):
+        post(server.api, "pools", {"name": name})
+    switch(server, "late", burst_enabled=True)
+    assert server.api.delete("/api/v2/pools/later", headers=headers()).status_code == 200
+    with server.store.transaction() as c:  # Early stops bursting without its switch, as an opted-out Pool does
+        pools.update(c, pid, {"burst_enabled": 0})
+    assert company_settings(server) == (True, True)
+    assert server.api.delete("/api/v2/pools/late", headers=headers()).status_code == 200
+    assert company_settings(server) == (False, False)
+    with server.store.read() as c:
+        borrowed = c.execute("SELECT drain_started_at FROM cloud_machines WHERE bot GLOB '_burst:*'").fetchall()
+    assert borrowed and all(row[0] is not None for row in borrowed)
+
+
+@pytest.mark.parametrize("offered", [True, False])
+def test_the_end_of_the_link_turns_the_company_settings_off(server, offered):
+    if offered:
+        server.tick()
+    switch(server, "early", burst_enabled=True)
+    assert company_settings(server) == (True, True)
+    assert server.api.delete(PATH, headers=headers()).status_code == 200
+    assert company_settings(server) == (False, False) and not server.pool("early")["burst_enabled"]
+    with server.store.read() as c:  # and what running work reads of it
+        assert not c.burst_rehome
+
+
+def test_the_end_of_a_hosted_servers_link_leaves_its_pools_alone(server, monkeypatch):
+    switch(server, "early", burst_enabled=True)
+    monkeypatch.setenv("TICO_CELL", "1")
+    with server.store.read() as c:
+        assert hybrid_cloud.hosted(c, server.store.settings)
+    with server.store.transaction() as c:
+        CS._forget(server.store, c, "human:ana", "company_server.disconnected", CS._row(c)["key"])
+    assert company_settings(server) == (True, True) and server.pool("early")["burst_enabled"]
+
+
+def test_a_pool_left_on_while_the_company_settings_are_off_is_finished_by_its_own_switch(server):
+    server.tick()
+    for name in ("Late", "Later"):
+        post(server.api, "pools", {"name": name})
+        switch(server, name.lower(), burst_enabled=True)
+    put(server.api, "settings/burst-rehome", {"enabled": False})
+    # Turning one Pool off never turns the company settings back on for another.
+    switch(server, "later", burst_enabled=False)
+    switch(server, "late", name="Late nights")
+    assert company_settings(server) == (False, False)
+    switch(server, "late", burst_enabled=True)
+    assert company_settings(server) == (True, True)
 
 
 def test_bots_leave_a_cloud_machine_hq_will_not_start_for_the_pools_own_computer(server):

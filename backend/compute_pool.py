@@ -45,6 +45,7 @@ if TYPE_CHECKING:
     from .deps import Deps
     from .config import Settings
     from .execution import Execution
+    from .store import Store
 
 Row = dict[str, Any]
 
@@ -1006,55 +1007,83 @@ def _get_setting(request: Request, deps: "Deps", setting: str, name: str) -> dic
         return {"enabled": plan_exits.stored_flags(c, setting).get(setting) == "true"}
 
 
-def _put_setting(
-    request: Request, deps: "Deps", body: plan_exits.ChangeRouting, setting: str, name: str
-) -> dict[str, bool]:
+def _write_setting(c: Connection, store: "Store", actor: str, setting: str, enabled: bool) -> None:
+    """Save a company setting and carry out what it means for computers. The caller has checked who may."""
     from . import cloud_machines, events
 
     machines: Any = cloud_machines
-    store = deps.store
-    auth = deps.auth
-    mutate = deps.mutate
+    if setting == AUTOSCALE and enabled:
+        flags = plan_exits.stored_flags(c, SETTING, AUTOSCALE)
+        if flags.get(SETTING) != "true":
+            raise Problem("burst_rehome_required", "Enable Burst re-home before autoscaling.", 409)
+        if flags.get(AUTOSCALE) != "true":
+            c.execute(
+                "DELETE FROM registry_metadata WHERE key IN (?,?)",
+                (machines.BURST_FAILURES, machines.BURST_NEXT),
+            )
+    c.execute(
+        "INSERT INTO registry_metadata VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        (setting, "true" if enabled else "false"),
+    )
+    if setting == SETTING:
+        pooled: Any = c  # the store adds after-commit hooks to its pooled connections
+        after_commit: list[Callable[[], None]] = pooled.after_commit
+
+        def _update_burst_rehome() -> None:
+            store.set_burst_rehome(enabled)  # pyright: ignore[reportUnknownMemberType] - Store is untyped
+
+        from .store import hold_writer
+
+        after_commit.append(hold_writer(_update_burst_rehome))
+        if not enabled:
+            c.execute("UPDATE registry_metadata SET value='false' WHERE key=?", (AUTOSCALE,))
+    if not enabled:
+        machines.drain_managed_burst(c)
+        # Every guest goes back to Base once its turns end, a hand-made pool computer's too.
+        for (runner_id,) in c.execute("SELECT DISTINCT runner_id FROM burst_guests").fetchall():
+            recall(c, runner_id)
+    events.tell_runners(  # pyright: ignore[reportUnknownMemberType] - the runner event dispatcher is untyped
+        c, "assignments", "SELECT runner_id AS rid FROM cloud_machines WHERE bot GLOB '_burst:[0-9]*'"
+    )
+    H.event(c, actor, "settings." + setting, setting, {"enabled": enabled})
+
+
+def follow_pool(c: Connection, deps: "Deps", who: Identity, on: bool) -> None:
+    """A Pool's Burst overflow was just turned `on` or off. On a self-hosted server linked to its company that switch is
+    the whole choice: the company settings it needs go on with it, and off with the last Pool that had it, so no paid
+    machine outlives it. A hosted company keeps its settings apart from its Pools."""
+    from . import hybrid_cloud
+
+    if not hybrid_cloud.linked(c, deps.settings):
+        return
+    if not on and c.execute("SELECT 1 FROM compute_pools WHERE burst_enabled=1").fetchone():
+        return
+    flags = plan_exits.stored_flags(c, SETTING, AUTOSCALE)
+    # Autoscaling needs re-home on first, and goes off with it.
+    behind = [s for s in ((SETTING, AUTOSCALE) if on else (SETTING,)) if (flags.get(s) == "true") is not on]
+    if behind:
+        _check(deps.auth, _denied("Burst overflow"), c, who)
+    for setting in behind:
+        _write_setting(c, deps.store, who.actor, setting, on)
+
+
+def stop_borrowing(c: Connection, store: "Store", actor: str) -> None:
+    """Turn the company settings overflow needs off when they are on: autoscaling goes with re-home."""
+    if "true" in plan_exits.stored_flags(c, SETTING, AUTOSCALE).values():
+        _write_setting(c, store, actor, SETTING, False)
+
+
+def _put_setting(
+    request: Request, deps: "Deps", body: plan_exits.ChangeRouting, setting: str, name: str
+) -> dict[str, bool]:
+    who: Identity = request.state.identity
 
     def work(c: Connection) -> dict[str, bool]:
-        if setting == AUTOSCALE and body.enabled:
-            flags = plan_exits.stored_flags(c, SETTING, AUTOSCALE)
-            if flags.get(SETTING) != "true":
-                raise Problem("burst_rehome_required", "Enable Burst re-home before autoscaling.", 409)
-            if flags.get(AUTOSCALE) != "true":
-                c.execute(
-                    "DELETE FROM registry_metadata WHERE key IN (?,?)",
-                    (machines.BURST_FAILURES, machines.BURST_NEXT),
-                )
-        c.execute(
-            "INSERT INTO registry_metadata VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-            (setting, "true" if body.enabled else "false"),
-        )
-        if setting == SETTING:
-            pooled: Any = c  # the store adds after-commit hooks to its pooled connections
-            after_commit: list[Callable[[], None]] = pooled.after_commit
-
-            def _update_burst_rehome() -> None:
-                store.set_burst_rehome(body.enabled)  # pyright: ignore[reportUnknownMemberType] - Store is untyped
-
-            from .store import hold_writer
-
-            after_commit.append(hold_writer(_update_burst_rehome))
-            if not body.enabled:
-                c.execute("UPDATE registry_metadata SET value='false' WHERE key=?", (AUTOSCALE,))
-        if not body.enabled:
-            machines.drain_managed_burst(c)
-            # Every guest goes back to Base once its turns end, a hand-made pool computer's too.
-            for (runner_id,) in c.execute("SELECT DISTINCT runner_id FROM burst_guests").fetchall():
-                recall(c, runner_id)
-        events.tell_runners(  # pyright: ignore[reportUnknownMemberType] - the runner event dispatcher is untyped
-            c, "assignments", "SELECT runner_id AS rid FROM cloud_machines WHERE bot GLOB '_burst:[0-9]*'"
-        )
-        H.event(c, request.state.identity.actor, "settings." + setting, setting, {"enabled": body.enabled})
+        _write_setting(c, deps.store, who.actor, setting, body.enabled)
         return {"enabled": body.enabled}
 
-    check_write: Callable[[Connection], None] = lambda c: _check(auth, _denied(name), c, request.state.identity)
-    return mutate(request, body, work, check=check_write)
+    check_write: Callable[[Connection], None] = lambda c: _check(deps.auth, _denied(name), c, who)
+    return deps.mutate(request, body, work, check=check_write)
 
 
 def get_burst_rehome(request: Request, deps: Injected) -> dict[str, bool]:

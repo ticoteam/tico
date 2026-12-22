@@ -7744,6 +7744,30 @@
       }
     },
     {
+      "id": "settings.suggestionPrivacy",
+      "title": "Change what suggestions may share",
+      "kind": "change",
+      "input": {
+        "type": "object",
+        "properties": {
+          "field": {
+            "enum": [
+              "share_stats_for_suggestions",
+              "report_suggestion_outcomes"
+            ]
+          },
+          "on": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "field",
+          "on"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
       "id": "settings.taskModel",
       "title": "Change the model an agent's tasks run on",
       "kind": "change",
@@ -7789,6 +7813,23 @@
         },
         "required": [
           "subscription"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "id": "settings.usageCount",
+      "title": "Send the anonymous install count",
+      "kind": "change",
+      "input": {
+        "type": "object",
+        "properties": {
+          "on": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "on"
         ],
         "additionalProperties": false
       }

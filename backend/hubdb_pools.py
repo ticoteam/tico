@@ -27,7 +27,7 @@ def find(c, ref):
     return summary(row)
 
 
-def create(c, name, slug):
+def create(c, name, slug, settings=None):
     slug = slug or re.sub("[^a-z0-9]+", "-", name.lower()).strip("-")
     if not slug:
         raise Problem("validation", "Give this Pool a slug with letters or digits", 422)
@@ -38,7 +38,7 @@ def create(c, name, slug):
     from . import hybrid_cloud
 
     # A self-hosted server's Pool borrows cloud machines only once someone turns that on.
-    burst = not hybrid_cloud.linked(c)
+    burst = hybrid_cloud.hosted(c, settings)
     c.execute(
         "INSERT INTO compute_pools(id,slug,name,is_default,burst_enabled,created_at,updated_at) VALUES(?,?,?,?,?,?,?)",
         (slug if default else str(uuid4()), slug, name, default, burst, now, now),

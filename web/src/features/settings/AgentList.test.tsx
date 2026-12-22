@@ -761,11 +761,26 @@ describe('Settings › Providers', () => {
       : url === '/api/v2/providers' ? ok({ enabled: [], default: {}, revision: 1, ...(decide ? { decide } : {}) }) : undefined);
     show(<SettingsPage section="providers" />, '/settings/providers');
     const line = (await screen.findByText('Local endpoint (llama3.3)')).closest('.fact')!;
-    expect(line.textContent).toBe('DecideLocal endpoint (llama3.3)');
+    expect(line.textContent).toBe('Runs onLocal endpoint (llama3.3)');
+    // its own section: it may run with no Gateway at all
+    expect(line.closest('section')!.textContent).not.toContain('Gateway');
     decide = undefined;
     await act(() => queryClient.invalidateQueries({ queryKey: providersQuery.queryKey }));
     await waitFor(() => expect(screen.queryByText('Decide')).toBeNull());
-    expect(screen.getByText('Gateway limit')).toBeTruthy();
+  });
+
+  it('shows the Gateway limit only while the Gateway is connected', async () => {
+    queryClient.setQueryData(['me'], { id: 'human:p1', email: 'ana@example.test', role: 'owner', slug: null });
+    let connected = false;
+    serve((url) => url === '/api/v2/model-subscriptions' ? ok(plansList({ subscriptions: [], kinds: [] }))
+      : url === '/api/v2/providers/gateway' ? ok({ connected, source: connected ? 'settings' : '', editable: true, automatic: false, url: '', default_url: 'https://gateway.acme.example' })
+      : undefined);
+    show(<SettingsPage section="providers" />, '/settings/providers');
+    expect(await screen.findByText('Gateway key')).toBeTruthy();
+    expect(screen.queryByText('Gateway limit')).toBeNull();
+    connected = true;
+    await act(() => queryClient.invalidateQueries({ queryKey: ['settings', 'gateway'] }));
+    expect(await screen.findByText('Gateway limit')).toBeTruthy();
   });
 
   it.each(['owner', 'human'])('offers a company key to owners and admins only, and names the new Decide provider at once (%s)', async (role) => {
