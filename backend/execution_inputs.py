@@ -185,8 +185,6 @@ def input_reply(c: Any, attempt: Any):
         "WHERE i.attempt_id=? AND i.acked_at IS NULL AND m.deleted_at IS NULL",
         (aid,),
     ).fetchall()
-    if not rows:
-        return {"attempt_id": aid, "messages": cast("list[Any]", [])}
     return {
         "attempt_id": aid,
         "messages": E.runner_wire.messages(
