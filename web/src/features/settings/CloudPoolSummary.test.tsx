@@ -252,6 +252,11 @@ describe('CloudPoolSummary', () => {
     expect(await screen.findByText('Fixed · 2')).toBeTruthy();
 
     sent = [];
+    fireEvent.click(within(screen.getByRole('group', { name: 'Settings' })).getByRole('button', { name: 'Automatic' }));
+    await waitFor(() => expect(sent).toEqual([{ url: '/api/v2/pools/default', body: { tico_machines_mode: 'auto' } }]));
+    expect(await screen.findByText('Automatic · min 1')).toBeTruthy();
+
+    sent = [];
     fireEvent.click(within(screen.getByRole('group', { name: 'Settings' })).getByRole('switch', { name: 'Always on' }));
     await waitFor(() => expect(sent).toEqual([{ url: '/api/v2/pools/default', body: { always_on: true } }]));
   });
