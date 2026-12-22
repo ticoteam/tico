@@ -180,15 +180,32 @@ def _prime(c, rows):
         task_privacy.prime_messages(c, restricted)
 
 
+def _excerpts(c, match, keys):
+    """The words around the match for a page's hits, by index row. snippet() reads and splits the whole indexed text, so
+    it runs for the hits shown and not for each candidate. One run of the index covers the page's range."""
+    if not keys:
+        return {}
+    return {
+        key: excerpt
+        for key, excerpt in c.execute(
+            f"SELECT rowid, snippet(message_search, 0, '', '', '…', {EXCERPT_WORDS}) FROM message_search "
+            "WHERE message_search MATCH ? AND rowid BETWEEN ? AND ? AND +rowid IN (SELECT value FROM json_each(?))",
+            (match, min(keys), max(keys), json.dumps(keys)),
+        )
+    }
+
+
 def _search(c, match, thread_sql, message_sql, readable, args, limit, before):
     limit = max(1, min(int(limit or 20), HITS_MAX))
+    # The index's own rowid orders and bounds the rows, and the joins keep this order (CROSS JOIN), so the index is read
+    # newest first and the statement stops at LIMIT. Ordered by any other column, even the equal k.id, SQLite reads and
+    # sorts every match first: for a common word, most of the company's messages.
     sql = (
-        "SELECT m.*, k.id AS search_key, cv.subject AS search_title, "
-        f"snippet(message_search, 0, '', '', '…', {EXCERPT_WORDS}) AS excerpt "
-        "FROM message_search JOIN message_search_keys k ON k.id=message_search.rowid "
-        "JOIN messages m ON m.id=k.message_id JOIN conversations cv ON cv.id=m.conversation_id "
-        f"WHERE message_search MATCH ? AND ({thread_sql}) AND ({message_sql}) AND k.id<? "
-        "ORDER BY k.id DESC LIMIT ?"
+        "SELECT m.*, k.id AS search_key, cv.subject AS search_title "
+        "FROM message_search CROSS JOIN message_search_keys k ON k.id=message_search.rowid "
+        "CROSS JOIN messages m ON m.id=k.message_id CROSS JOIN conversations cv ON cv.id=m.conversation_id "
+        "WHERE message_search MATCH ? AND message_search.rowid<? "
+        f"AND ({thread_sql}) AND ({message_sql}) ORDER BY message_search.rowid DESC LIMIT ?"
     )
     if before in (None, ""):
         below = 1 << 62
@@ -201,9 +218,9 @@ def _search(c, match, thread_sql, message_sql, readable, args, limit, before):
             raise Problem("cursor", "Invalid cursor", 422) from None
         if below < 0 or below > (1 << 63) - 1:
             raise Problem("cursor", "Invalid cursor", 422)
-    page, scanned, more, last_key = [], 0, False, None
+    page, keys, scanned, more, last_key = [], [], 0, False, None
     while scanned < SCAN_MAX and not more:
-        rows = c.execute(sql, (match, *args, below, SCAN_BATCH)).fetchall()
+        rows = c.execute(sql, (match, below, *args, SCAN_BATCH)).fetchall()
         if rows:
             _prime(c, rows)
         for row in rows:
@@ -216,6 +233,7 @@ def _search(c, match, thread_sql, message_sql, readable, args, limit, before):
                 more = True
                 break
             last_key = row["search_key"]
+            keys.append(last_key)
             page.append(
                 {
                     "message_id": message["id"],
@@ -223,11 +241,13 @@ def _search(c, match, thread_sql, message_sql, readable, args, limit, before):
                     "title": message["search_title"],
                     "sender_id": message["sender_id"],
                     "created_at": message["created_at"],
-                    "excerpt": message["excerpt"],
                 }
             )
         if len(rows) < SCAN_BATCH:
             break
     else:
         more = more or scanned >= SCAN_MAX  # the budget ran out with candidates left: the page after goes on
+    excerpts = _excerpts(c, match, keys)
+    for hit, key in zip(page, keys, strict=True):
+        hit["excerpt"] = excerpts[key]
     return {"hits": page, "next_cursor": str(last_key) if more and page else None}

@@ -168,3 +168,31 @@ def test_a_batchs_rooms_and_restricted_messages_are_primed_from_stored_rows(monk
     monkeypatch.setattr(task_privacy, "prime_messages", lambda conn, rows: messages.append([r["id"] for r in rows]))
     assert sorted(ids(find(c, "budget"))) == ["m-named", "m-plain"]
     assert rooms == [{"t-open"}] and messages == [["m-named"]]
+
+
+def test_a_common_word_reads_only_the_newest_messages_it_needs(monkeypatch):
+    """The visibility SQL runs for one batch of the newest matches, not for each message that holds the word."""
+    monkeypatch.setattr(search, "SCAN_BATCH", 3)
+    c = database()
+    for n in range(40):
+        post(c, f"m{n}", "t-open", "budget")
+    asked = []
+    c.create_function("asked", 1, lambda mid: asked.append(mid) or 1)
+    found = search.search(
+        c, "budget", thread_sql=THREADS, message_sql="asked(m.id)", readable=lambda m: True, limit=2, before=None
+    )
+    assert ids(found) == ["m39", "m38"] and found["next_cursor"]
+    assert asked == ["m39", "m38", "m37"]
+
+
+def test_each_hit_shows_the_words_around_its_own_match():
+    """The excerpts are read for the page's hits alone, and each stays with its message when one between is refused."""
+    c = database()
+    filler = " ".join(["filler"] * 60)
+    for name in ("alpha", "beta", "gamma"):
+        post(c, name, "t-open", f"{filler} {name} budget review {filler}")
+    found = find(c, "budget", readable=lambda m: m["id"] != "beta")
+    assert ids(found) == ["gamma", "alpha"]
+    for hit in found["hits"]:
+        assert f"{hit['message_id']} budget review" in hit["excerpt"]
+        assert len(hit["excerpt"].split()) <= search.EXCERPT_WORDS + 2
