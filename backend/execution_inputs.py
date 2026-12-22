@@ -34,6 +34,14 @@ def _E() -> Any:
     return cast(Any, execution)
 
 
+def job_message(c: Any, row: Any) -> Any:
+    """The id of the message an attempt's job answers: joined on the row `Execution.attempt` gives, else read here."""
+    if "job_message_id" in row.keys():
+        return row["job_message_id"]
+    job = c.execute("SELECT message_id FROM jobs WHERE id=?", (row["job_id"],)).fetchone()
+    return job[0] if job else None
+
+
 def record_thread(self: Any, c: Any, who: Any, row: Any, thread_id: Any):
     """The provider thread a running attempt is on: the run's, the bot's session under the model it ran, and the
     task's primary session. Returns the attempt's message id."""
@@ -43,7 +51,7 @@ def record_thread(self: Any, c: Any, who: Any, row: Any, thread_id: Any):
         if source['thread_id'] != thread_id:
             raise E.Problem('wrong_thread', 'This job must continue its saved provider session', 409)
         self.record_source_thread(c, row, source)
-        return c.execute('SELECT message_id FROM jobs WHERE id=?', (row['job_id'],)).fetchone()[0]
+        return job_message(c, row)
     c.execute("UPDATE attempts SET thread_id=? WHERE id=?", (thread_id, row["id"]))
     from .shared_bots import follow  # pyright: ignore[reportUnknownVariableType] - untyped module
 
@@ -62,7 +70,7 @@ def record_thread(self: Any, c: Any, who: Any, row: Any, thread_id: Any):
             "thread_id=excluded.thread_id,runner_id=excluded.runner_id,updated_at=excluded.updated_at",
             (row["bot_id"], runtime, model, thread_id, who.runner_id, E.H.now()),
         )
-    msg = c.execute("SELECT message_id FROM jobs WHERE id=?", (row["job_id"],)).fetchone()[0]
+    msg = job_message(c, row)
     # The task's session names the harness that really runs the turn: one the claim moved to the Gateway while
     # the bot's subscription is not signed in (models_preset.main_config) runs on the Gateway's, not the bot's own.
     handed_model = (E.gateway_connection.handed(c, row["id"]) or cast("dict[Any, Any]", {})).get("model")
@@ -226,7 +234,10 @@ def inputs(self: Any, c: Any, who: Any, aid: Any, *, if_idle: Any = False, voice
         return {"messages": cast("list[Any]", [])}
     # A comment its author took back mid-turn (H.task_comment_delete) still started the turn: read its row,
     # whose words are already gone, so the turn keeps polling. Its follow-ups are read the normal way below.
-    job_row = c.execute("SELECT message_id,slot FROM jobs WHERE id=?", (attempt["job_id"],)).fetchone()
+    if "job_message_id" in attempt.keys() and "job_slot" in attempt.keys():
+        job_row = {"message_id": attempt["job_message_id"], "slot": attempt["job_slot"]}
+    else:
+        job_row = c.execute("SELECT message_id,slot FROM jobs WHERE id=?", (attempt["job_id"],)).fetchone()
     origin = E.H.message(c, job_row["message_id"], include_deleted=True)
     ref = ((origin or cast("dict[Any, Any]", {})).get("refs") or cast("dict[Any, Any]", {})).get(
         "live_meeting"
