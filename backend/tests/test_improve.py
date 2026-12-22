@@ -265,6 +265,43 @@ def test_a_rule_retired_moved_or_used_after_the_pre_pass_read_it_is_not_proposed
     assert [r[0] for r in rows] == ["r-idle"]
 
 
+def test_the_unused_rule_scan_reads_no_check_older_than_it_needs(api):
+    """The month's rule checks are read newest first, only until every rule in question was named, and not at all for a
+    rule already proposed."""
+    setup(api)
+    now, store = H.now(), api.app.state.store
+    old = H.shift(now, days=-(improve.UNUSED_DAYS + 5))
+
+    def scan(c):
+        read = []
+        real, improve._loads = improve._loads, lambda text, default: read.append(text) or real(text, default)
+        try:
+            found = {r["id"] for r in improve.unused_rules(c, H.now()) if r["object"] == "org_rule"}
+        finally:
+            improve._loads = real
+        return found, sum(1 for text in read if text and "rules" in text)
+
+    with store.transaction() as c:
+        c.execute("UPDATE org_rules SET status='retired'")
+        for rid in ("r-idle", "r-used"):
+            c.execute(
+                "INSERT INTO org_rules(id, kind, text, who, with_scope, where_terms, if_broken, status, suggested_by, "
+                "version, created_at, updated_at) VALUES(?, 'internal', 'A rule', '{\"everyone\":true}', '{}', "
+                "'[]', 'warn', 'active', 'human:ana', 1, ?, ?)",
+                (rid, old, old),
+            )
+        H.event(c, H.TICO_ACTOR, "judge.call", "rule-check@1", {"rules": ["r-other"]})
+        H.event(c, H.TICO_ACTOR, "judge.call", "rule-check@1", {"rules": None})
+        H.event(c, H.TICO_ACTOR, "judge.call", "rule-check@1", {"rules": ["r-used", "r-other"]})
+    with store.read() as c:
+        assert scan(c) == ({"r-idle"}, 3)  # one rule nothing named: every check is read
+        unused = improve.unused_rules(c, now)
+    with store.transaction() as c:
+        assert improve.retire_unused(c, now, unused) >= 1
+    with store.read() as c:
+        assert scan(c) == (set(), 1)  # it is proposed now, and the newest check names the other
+
+
 def run_at(api, window_start):
     store = api.app.state.store
     ctx = {"store": store, "auth": api.app.state.auth, "now": H.now(), "window_start": window_start, "cap": 0}

@@ -1536,17 +1536,10 @@ def unused_rules(c: Any, now: str) -> list[dict[str, Any]]:
     """Rules in force at least UNUSED_DAYS with nothing that used them in the last UNUSED_DAYS: no rule check named an
     org rule, no verdict found it broken, no task read its cited file; no stage rule fired. Tico's built-in org rules,
     exact checks (checked without the judge), built-in and system stage rules and a task's own Monitor (target_id) are
-    never proposed. A stage rule fired when a `stage_rule.*` event names it or a `monitor.acted` event names it."""
+    never proposed, and an org rule proposed already is left out. A stage rule fired when a `stage_rule.*` event names
+    it or a `monitor.acted` event names it."""
     cutoff = H.shift(now, days=-UNUSED_DAYS)
-    used = {
-        r[0]
-        for r in c.execute(
-            "SELECT DISTINCT j.value FROM events e, json_each(e.detail, '$.rules') j WHERE e.action='judge.call' "
-            "AND e.created_at>=? AND e.target LIKE 'rule-check@%' AND json_valid(e.detail)",
-            (cutoff,),
-        )
-    }
-    used |= {
+    broken = {
         r[0]
         for r in c.execute(
             "SELECT DISTINCT j.value FROM org_rule_verdicts v, json_each(v.broken) j WHERE v.created_at>=? "
@@ -1557,25 +1550,41 @@ def unused_rules(c: Any, now: str) -> list[dict[str, Any]]:
     read_files = {
         str(r[0]) for r in c.execute("SELECT DISTINCT file_id FROM rule_reads WHERE created_at>=?", (cutoff,))
     }
-    out = []
+    unused = {}
     for r in c.execute(
         "SELECT id, text, cite, version FROM org_rules WHERE status='active' AND created_at<? AND suggested_by<>? "
         "AND exact_check IS NULL ORDER BY created_at, id",
         (cutoff, H.TICO_ACTOR),
     ):
         cite = _loads(r["cite"], None) or {}
-        if r["id"] in used or (cite.get("file_id") is not None and str(cite["file_id"]) in read_files):
+        if r["id"] in broken or (cite.get("file_id") is not None and str(cite["file_id"]) in read_files):
             continue
-        out.append(
-            {
-                "object": "org_rule",
-                "id": r["id"],
-                "title": r["text"],
-                "version": r["version"],
-                "pipeline_id": "",
-                "file_id": None if cite.get("file_id") is None else str(cite["file_id"]),
-            }
+        if _known(c, _unused_print("org_rule", r["id"], "")):
+            continue
+        unused[r["id"]] = {
+            "object": "org_rule",
+            "id": r["id"],
+            "title": r["text"],
+            "version": r["version"],
+            "pipeline_id": "",
+            "file_id": None if cite.get("file_id") is None else str(cite["file_id"]),
+        }
+    if unused:
+        # Newest first, only until each of them is seen: a month can hold over a hundred thousand checks, 45 s to read.
+        checks = c.execute(
+            "SELECT detail FROM events WHERE action='judge.call' AND created_at>=? AND target LIKE 'rule-check@%' "
+            "ORDER BY created_at DESC, id DESC",
+            (cutoff,),
         )
+        for r in checks:
+            detail = _loads(r["detail"], None)
+            named = detail.get("rules") if isinstance(detail, dict) else None
+            for rule_id in named if isinstance(named, list) else ():
+                unused.pop(rule_id, None)
+            if not unused:
+                break
+        checks.close()
+    out = list(unused.values())
     fired = {
         r[0]
         for r in c.execute(
@@ -1614,6 +1623,12 @@ def unused_rules(c: Any, now: str) -> list[dict[str, Any]]:
     return out
 
 
+def _unused_print(obj: str, rule_id: str, pipeline_id: str) -> str:
+    """The fingerprint of an unused rule's `retire` proposal."""
+    scope = (PIPELINE, pipeline_id) if pipeline_id else (COMPANY, "")
+    return fingerprint(scope[0], scope[1], obj, "retire", rule_id, "unused")
+
+
 def retire_unused(c: Any, now: str, rules: list[dict[str, Any]] | None = None, read_at: str = "") -> int:
     """The pre-pass: one `retire` proposal per unused rule, in its scope (a stage rule on a private pipeline is left
     out). A rule already proposed, or dismissed by a person or the editor, is skipped by its fingerprint; one whose
@@ -1630,7 +1645,7 @@ def retire_unused(c: Any, now: str, rules: list[dict[str, Any]] | None = None, r
             continue
         scope = (PIPELINE, rule["pipeline_id"]) if rule["pipeline_id"] else (COMPANY, "")
         title = f"Retire unused rule: {rule['title']}"[:200]
-        fp = fingerprint(scope[0], scope[1], rule["object"], "retire", rule["id"], "unused")
+        fp = _unused_print(rule["object"], rule["id"], rule["pipeline_id"])
         if _known(c, fp):
             continue
         change = {"target": rule["id"], "pipeline_id": rule["pipeline_id"]}
