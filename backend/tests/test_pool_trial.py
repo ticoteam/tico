@@ -68,4 +68,6 @@ def test_a_faster_queue_cannot_mask_bad_renewals_cost_or_lost_work():
     }
     assert decision(sample(), sample(duplicate_starts=1, eligible=1))["action"] == "disable_remote"
     assert decision(sample(), sample(cap=32, eligible=1, claim_or_renew_timeouts=1))["action"] == "rollback"
-    assert decision(sample(duplicate_starts=1), trial)["reason"] == "unverified_baseline"
+    bad = sample(duplicate_starts=1)
+    assert decision(bad, sample(claim_or_renew_timeouts=1))["action"] == "disable_remote"
+    assert decision(bad, sample(start_utc_seconds=1800))["action"] == "hold"

@@ -204,7 +204,8 @@ def _configure_app(
     app.state.renew_threads = anyio.CapacityLimiter(2)
     app.state.output_threads = anyio.CapacityLimiter(2)
     # A poll still looking for work cannot take the last slot to start an existing lease.
-    app.state.claim_threads = anyio.CapacityLimiter(2)
+    app.state.finish_threads = anyio.CapacityLimiter(2)
+    app.state.claim_threads = anyio.CapacityLimiter(4)
     app.state.start_threads = anyio.CapacityLimiter(2)
     api_routing.include(app, environment_router)
 

@@ -346,3 +346,6 @@ def test_a_review_turn_can_claim_start_report_and_renew_when_the_shared_pool_is_
     post(api, path + "events", {"events": [{"seq": 1, "kind": "status", "payload": {"note": "working"}}]}, token)
     assert post(api, path + "renew", {}, token)["lease_until"] > H.now()
     assert turn["id"] not in api.app.state.execution.calls
+    done = {"outcome": "completed", "text": "Review complete", "last_seq": 1}
+    receipt = post(api, path + "complete", done, token, key="finish-review")
+    assert post(api, path + "complete", done, token, key="finish-review") == receipt

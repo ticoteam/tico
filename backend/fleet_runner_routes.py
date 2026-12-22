@@ -1479,8 +1479,13 @@ completion_router = api_routing.router()
 
 
 @completion_router.post("/api/v2/attempts/{aid}/complete")
-def complete(request: Request, aid: str, body: M.Completion, deps: Injected):
-    arrived = time.time()
+async def complete(request: Request, aid: str, body: M.Completion, deps: Injected):
+    return await anyio.to_thread.run_sync(
+        _complete, request, aid, body, deps, time.time(), limiter=request.app.state.finish_threads
+    )
+
+
+def _complete(request: Request, aid: str, body: M.Completion, deps: Injected, arrived):
     body = scrub_attempt(aid, body)
     from . import automations  # the turn's end acts for the turn (automations.for_attempt)
     from .performance import note_timings

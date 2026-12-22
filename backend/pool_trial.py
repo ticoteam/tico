@@ -60,15 +60,6 @@ def decision(baseline: Window, current: Window):
         return {"action": "disable_remote", "reason": "safety_or_budget"}
     if current.cap not in STEPS or baseline.cap != STEPS[max(0, STEPS.index(current.cap) - 1)]:
         return {"action": "hold", "reason": "unverified_stage"}
-    if (
-        baseline.unsafe()
-        or baseline.work_class != current.work_class
-        or baseline.duration_seconds != 1800
-        or baseline.eligible < 100
-        or not baseline.at_cap_seconds
-        or not baseline.completed
-    ):
-        return {"action": "hold", "reason": "unverified_baseline"}
     problems = []
     if current.api_p95_ms > 2000 or current.claim_or_renew_timeouts or current.sustained_db_wait_ms > 2000:
         problems.append("hub")
@@ -79,6 +70,16 @@ def decision(baseline: Window, current: Window):
         or current.infrastructure_failures * baseline.eligible > baseline.infrastructure_failures * current.eligible
     ):
         problems.append("reliability")
+    if (
+        baseline.unsafe()
+        or baseline.work_class != current.work_class
+        or baseline.duration_seconds != 1800
+        or baseline.eligible < 100
+        or not baseline.at_cap_seconds
+        or not baseline.completed
+    ):
+        # Never keep a failing trial running or recommend a return to an unverified cap.
+        return {"action": "disable_remote" if problems else "hold", "reason": "unverified_baseline"}
     if (
         current.start_utc_seconds < baseline.start_utc_seconds + 1800
         or current.duration_seconds != 1800
