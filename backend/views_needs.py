@@ -92,17 +92,31 @@ def recent_bots(c: Any, auth: Any, who: Any, since: Any, limit: Any, needs: Any)
         if slug and access.get(slug, auth.FULL)["see"] and ts and ts > seen.get(slug, ""):
             seen[slug] = ts
 
-    # Discovery window: one readable_messages prime (not message_readable per row), then task_sql for tasks.
-    recent_msgs = [
-        dict(r)
-        for r in c.execute(
-            "SELECT id, sender_id, recipient_id, created_at FROM messages WHERE created_at>=? AND "
-            "((sender_id=? AND recipient_id LIKE 'bot:%') OR (recipient_id=? AND sender_id LIKE 'bot:%'))",
-            (since, me, me),
-        )
-    ]
-    for row in privacy.readable_messages(c, privacy.actor(who), recent_msgs):  # pyright: ignore[reportUnknownMemberType] - untyped privacy.readable_messages, privacy.actor
-        touch(H.actor_id(row["recipient_id"] if row["sender_id"] == me else row["sender_id"]), row["created_at"])  # pyright: ignore[reportUnknownMemberType] - untyped H.actor_id
+    # A bot's newest message that `who` may read dates it, so each bot's are checked newest first, 1, 4, 16, ... at a
+    # time, until one passes: a week can hold thousands, and the first passes almost always.
+    unproved: dict[str, list[dict[str, Any]]] = {}
+    for r in c.execute(
+        "SELECT id, sender_id, recipient_id, created_at FROM messages WHERE created_at>=? AND "
+        "deleted_at IS NULL AND "
+        "((sender_id=? AND recipient_id LIKE 'bot:%') OR (recipient_id=? AND sender_id LIKE 'bot:%')) "
+        "ORDER BY created_at DESC",
+        (since, me, me),
+    ):
+        slug = H.actor_id(r["recipient_id"] if r["sender_id"] == me else r["sender_id"])  # pyright: ignore[reportUnknownMemberType] - untyped H.actor_id
+        unproved.setdefault(slug, []).append(dict(r))
+    size = 1
+    while unproved:
+        batch = [r for rows in unproved.values() for r in rows[:size]]
+        passed = {r["id"] for r in privacy.readable_messages(c, privacy.actor(who), batch)}  # pyright: ignore[reportUnknownMemberType] - untyped privacy.readable_messages, privacy.actor
+        for slug, rows in list(unproved.items()):
+            newest = next((r for r in rows[:size] if r["id"] in passed), None)
+            if newest:
+                touch(slug, newest["created_at"])
+            if newest or len(rows) <= size:
+                del unproved[slug]
+            else:
+                unproved[slug] = rows[size:]
+        size *= 4
     visible = auth.task_sql(c, who)
     for row in c.execute(
         "SELECT id, owner_id, requester_id, updated_at FROM tasks WHERE updated_at>=? AND "
