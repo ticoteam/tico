@@ -96,24 +96,24 @@ _SAME_EVENT = (
     "om.sender_id IS m.sender_id AND om.kind IS m.kind AND om.body=m.body "
     "AND om.refs IS m.refs AND om.in_reply_to IS m.in_reply_to"
 )
-# A Tico notice repeats any earlier one in its room. Pin the room lookup because the reply index can
-# look selective on average even when almost every notice in the company has a NULL in_reply_to.
-# A person or bot repeats only the immediately preceding message, still fetched by rowid.
-_EARLIER_JOINS = (
-    "JOIN messages om INDEXED BY messages_room_rowid ON "
-    f"m.sender_id='{H.TICO_ACTOR}' AND om.conversation_id=m.conversation_id AND om.rowid<m.rowid",
-    "JOIN messages om ON om.rowid=(SELECT max(x.rowid) FROM messages x "
-    "WHERE x.conversation_id=m.conversation_id AND x.rowid<m.rowid)",
-)
-_DUPLICATE = " OR ".join(
-    f"""EXISTS(SELECT 1 FROM messages m {earlier}
-   JOIN jobs o ON o.message_id=om.id AND o.bot_id=NEW.bot_id AND o.id<>NEW.id
+_LIVE = "('queued','leased','running','input')"
+_JUST_ENDED = f"strftime('%Y-%m-%dT%H:%M:%fZ',m.created_at,'-{DUPLICATE_SECONDS} seconds')"
+# Starts from the bot's few jobs that are live or just ended, and what they carry (`k`), and only then compares messages:
+# a room holds every notice the bot was ever sent, thousands of them, and reading it took up to half a second for each
+# job queued, inside the write. The `+` keeps SQLite off the index of every job the bot ever had.
+# A Tico notice repeats any earlier one; anyone else's message only the one right before it.
+_DUPLICATE = f"""EXISTS(SELECT 1 FROM messages m
+   CROSS JOIN (SELECT id FROM jobs WHERE bot_id=NEW.bot_id AND state IN {_LIVE}
+     UNION SELECT j.id FROM attempts e JOIN jobs j ON j.attempt_id=e.id WHERE e.bot_id=NEW.bot_id
+     AND e.finished_at>=(SELECT {_JUST_ENDED} FROM messages m WHERE m.id=NEW.message_id)) k
+   CROSS JOIN jobs o ON (o.id=k.id OR o.wake_carrier=k.id) AND +o.bot_id=NEW.bot_id AND o.id<>NEW.id
    AND (o.state<>'canceled' OR o.wake_carrier IS NOT NULL)
+   CROSS JOIN messages om ON om.id=o.message_id AND om.conversation_id=m.conversation_id AND om.rowid<m.rowid
    LEFT JOIN jobs cj ON cj.id=o.wake_carrier LEFT JOIN attempts a ON a.id=coalesce(cj.attempt_id,o.attempt_id)
-   WHERE m.id=NEW.message_id AND {_SAME_EVENT} AND (coalesce(cj.state,o.state) IN ('queued','leased','running','input')
-   OR a.finished_at>=strftime('%Y-%m-%dT%H:%M:%fZ',m.created_at,'-{DUPLICATE_SECONDS} seconds')))"""
-    for earlier in _EARLIER_JOINS
-)
+   WHERE m.id=NEW.message_id AND {_SAME_EVENT}
+   AND (m.sender_id='{H.TICO_ACTOR}' OR om.rowid=(SELECT max(x.rowid) FROM messages x
+     WHERE x.conversation_id=m.conversation_id AND x.rowid<m.rowid))
+   AND (coalesce(cj.state,o.state) IN {_LIVE} OR a.finished_at>={_JUST_ENDED}))"""
 # The hold reads only the job's own notice: nothing per bot (no preset, no profile number) decides what waits.
 HOLD_TRIGGER = f"""CREATE TRIGGER wake_preset_hold AFTER INSERT ON jobs WHEN NEW.state='queued' BEGIN
  UPDATE jobs SET held=1,
