@@ -182,10 +182,7 @@ fn docker(dir: &Path, u: &Updater) -> Follower {
 }
 
 fn temp_dir() -> PathBuf {
-    let dir =
-        std::env::temp_dir().join(format!("tico-fv-follow-{}", uuid::Uuid::new_v4().simple()));
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+    crate::testkit::temp("tico-fv-follow")
 }
 
 /// The update as it is meant to go: a claim while nothing is due, a check that finds the runner behind, the launch

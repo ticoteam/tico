@@ -137,7 +137,7 @@ pub fn write_fake(dir: &Path, name: &str, version: &str, transcript: &[Value]) -
         std::fs::write(dir.join(format!("proc-{n}.sh")), sh).unwrap();
     }
     let path = bin.join(name);
-    crate::util::write_script(
+    crate::testkit::write_script(
         &path,
         &format!(
             "#!/bin/sh\nD={d}\ncase \"$1\" in --version) echo {}; exit 0;; --help) echo '  --autocompact <tokens>'; exit 0;; esac\n\
@@ -859,7 +859,7 @@ mod record {
             std::fs::create_dir_all(&bin).unwrap();
             let secrets = login(plan.harness, &home, plan.bad_login);
             let wrapper = bin.join(plan.harness);
-            crate::util::write_script(
+            crate::testkit::write_script(
                 &wrapper,
                 &format!(
                     "#!/bin/sh\nexec {} {} {} {} \"$@\"\n",

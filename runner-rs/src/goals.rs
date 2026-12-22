@@ -407,8 +407,7 @@ mod tests {
 
     #[test]
     fn repository_skills_and_commands_follow_the_builtins() {
-        let root =
-            std::env::temp_dir().join(format!("tico-goals-{}", uuid::Uuid::new_v4().simple()));
+        let root = crate::testkit::TempDir::at("tico-goals");
         std::fs::create_dir_all(root.join(".claude/skills/deploy")).unwrap();
         std::fs::create_dir_all(root.join(".claude/skills/hidden")).unwrap();
         std::fs::create_dir_all(root.join(".claude/commands/ops")).unwrap();
@@ -438,6 +437,5 @@ mod tests {
         assert_eq!(names, ["compact", "deploy", "restart"]);
         assert_eq!(merged[1]["help"], "Ship the site");
         assert_eq!(merged[1]["args"], "[env]");
-        std::fs::remove_dir_all(root).ok();
     }
 }

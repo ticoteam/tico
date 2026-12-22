@@ -941,8 +941,7 @@ mod tests {
 
     #[test]
     fn an_unreadable_or_malformed_map_is_lost_and_a_missing_one_is_not() {
-        let dir = std::env::temp_dir().join(format!("tico-groups-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testkit::TempDir::at("tico-groups");
         let file = dir.join(FILE);
         assert_eq!(load(&file), (BTreeMap::new(), false));
         std::fs::write(&file, "{not json").unwrap();
@@ -958,7 +957,6 @@ mod tests {
             map.into_iter().collect::<Vec<_>>(),
             vec![("/w/tasks/a/r".to_string(), 20001)]
         );
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -1052,8 +1050,7 @@ mod tests {
 
     #[test]
     fn a_lost_map_stays_lost_across_saves_and_restarts_until_a_clean_scan() {
-        let dir = std::env::temp_dir().join(format!("tico-groups-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testkit::TempDir::at("tico-groups");
         let file = dir.join(FILE);
         std::fs::write(&file, "{not json").unwrap();
         let (by_path, lost) = load(&file);
@@ -1072,6 +1069,5 @@ mod tests {
         found(&mut g);
         assert!(!g.lost);
         assert!(!load(&file).1, "a clean scan ends the loss");
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

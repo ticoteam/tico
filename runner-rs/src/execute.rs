@@ -360,6 +360,25 @@ pub(crate) struct Flags {
     pub(crate) tool_ran: AtomicBool,
 }
 
+#[cfg(test)]
+impl Flags {
+    /// A turn's flags with nothing set, due at `deadline`.
+    pub(crate) fn due(deadline: Instant) -> Flags {
+        Flags {
+            lost: AtomicBool::new(false),
+            stopped: AtomicBool::new(false),
+            stop_reason: Mutex::new(None),
+            done: AtomicBool::new(false),
+            harness_allocated: Arc::new(AtomicBool::new(false)),
+            start_acknowledged: AtomicBool::new(false),
+            granted: Mutex::new(None),
+            done_notify: Notify::new(),
+            deadline: Mutex::new(deadline),
+            tool_ran: AtomicBool::new(false),
+        }
+    }
+}
+
 pub(crate) struct Drove {
     pub(crate) outcome: String,
     pub(crate) reply: String,

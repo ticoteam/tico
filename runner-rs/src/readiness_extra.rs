@@ -903,7 +903,7 @@ mod tests {
 
     #[test]
     fn denies_and_refusals() {
-        let dir = std::env::temp_dir().join(format!("tico-deny-{}", uuid::Uuid::new_v4().simple()));
+        let dir = crate::testkit::temp("tico-deny");
         std::fs::create_dir_all(dir.join(".claude")).unwrap();
         std::fs::write(dir.join(".claude/settings.json"), r#"{"permissions": {"deny": ["Bash(gh pr merge:*)", "Bash(git push --force)", "Read(x)"]}}"#).unwrap();
         std::fs::write(

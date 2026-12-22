@@ -60,11 +60,7 @@ pub(super) struct Fixture {
 }
 impl Fixture {
     pub fn new() -> Self {
-        let root = std::env::temp_dir().join(format!(
-            "tico-host-isolation-{}",
-            uuid::Uuid::new_v4().simple()
-        ));
-        std::fs::create_dir(&root).unwrap();
+        let root = crate::testkit::temp("tico-host-isolation");
         std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o755)).unwrap();
         let private = root.join("runner-private.json");
         std::fs::write(&private, "supervisor fixture").unwrap();

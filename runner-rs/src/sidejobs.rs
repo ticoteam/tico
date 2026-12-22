@@ -333,8 +333,7 @@ mod tests {
     use super::*;
 
     fn jobs(url: &str, events: Arc<Events>) -> SideJobs {
-        let dir =
-            std::env::temp_dir().join(format!("tico-side-jobs-{}", uuid::Uuid::new_v4().simple()));
+        let dir = crate::testkit::temp("tico-side-jobs");
         std::fs::create_dir_all(dir.join("projects")).unwrap();
         let path = dir.join("runner.json");
         std::fs::write(

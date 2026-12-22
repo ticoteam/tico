@@ -1113,7 +1113,7 @@ pub(crate) mod tests {
         let outside = root.join("outside");
         std::fs::create_dir_all(&outside).unwrap();
         std::fs::write(outside.join("sentinel"), "x").unwrap();
-        crate::util::write_script(&root.join("claude"), FAKE_CLAUDE_LOGIN);
+        crate::testkit::write_script(&root.join("claude"), FAKE_CLAUDE_LOGIN);
         let process: Env = [
             ("PATH", "/usr/bin:/bin"),
             ("HOME", &root.display().to_string()),
@@ -1415,8 +1415,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn a_signed_out_profile_forgets_its_account() {
         let _guard = crate::readiness::probe_tests::PATH_LOCK.lock().await;
-        let dir =
-            std::env::temp_dir().join(format!("tico-signout-{}", uuid::Uuid::new_v4().simple()));
+        let dir = crate::testkit::TempDir::at("tico-signout");
         std::fs::create_dir_all(dir.join("codex")).unwrap();
         let config = json!({"profiles": {"out-test": {"dir": dir.to_string_lossy()}}});
         let config = config.as_object().unwrap();
@@ -1457,7 +1456,6 @@ pub(crate) mod tests {
         crate::accounts::forget("out-test", "codex");
         crate::accounts::forget("out-test", "claude");
         forget_report();
-        std::fs::remove_dir_all(dir).ok();
     }
 
     #[tokio::test]
@@ -1532,9 +1530,7 @@ pub(crate) mod tests {
 
     #[test]
     fn add_and_list_write_the_registration() {
-        let dir =
-            std::env::temp_dir().join(format!("tico-profiles-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testkit::TempDir::at("tico-profiles");
         let path = dir.join("runner.json");
         std::fs::write(&path, r#"{"runner_id":"r1","keep":1}"#).unwrap();
         let mut config = Config::load(&path).unwrap();
@@ -1560,19 +1556,15 @@ pub(crate) mod tests {
             .map(|p| p.name)
             .collect();
         assert_eq!(names, ["acme"]);
-        std::fs::remove_dir_all(dir).ok();
     }
 
     #[test]
     fn the_supervisor_folder_is_pinned_and_never_a_link() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = std::env::temp_dir().join(format!(
-            "tico-profile-folder-{}",
-            uuid::Uuid::new_v4().simple()
-        ));
+        let dir = crate::testkit::TempDir::at("tico-profile-folder");
         std::fs::create_dir_all(dir.join("acme")).unwrap();
         // macOS's temp root starts with /var, a symlink the production pinning must refuse.
-        let dir = std::fs::canonicalize(dir).unwrap();
+        let dir = std::fs::canonicalize(&dir).unwrap();
         std::fs::set_permissions(dir.join("acme"), std::fs::Permissions::from_mode(0o700)).unwrap();
         crate::isolation::keep_supervisor_directory(&dir.join("acme"), 0o711).unwrap();
         assert_eq!(
@@ -1617,7 +1609,6 @@ pub(crate) mod tests {
             std::fs::metadata(&folder).unwrap().permissions().mode() & 0o7777,
             0o700
         );
-        std::fs::remove_dir_all(dir).ok();
     }
 
     /// Root plays the supervisor, `TICO_RUNNER_BOT_UID=10003 TICO_RUNNER_BOT_GID=10002` the bot user.
@@ -1634,11 +1625,7 @@ pub(crate) mod tests {
             );
             assert!(std::env::var_os("TICO_TEST_DISPOSABLE").is_some());
             assert_eq!(crate::isolation::identity(), Some((10003, 10002)));
-            let path = std::env::temp_dir().join(format!(
-                "tico-profile-contract-{}",
-                uuid::Uuid::new_v4().simple()
-            ));
-            std::fs::create_dir(&path).unwrap();
+            let path = crate::testkit::temp("tico-profile-contract");
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
             Self(path)
         }

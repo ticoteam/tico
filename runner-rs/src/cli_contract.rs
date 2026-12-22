@@ -45,15 +45,12 @@ impl Home {
     }
 
     fn with_env(env: &[(String, String)]) -> Home {
-        let root = std::env::temp_dir().join(format!(
-            "tico-cli-contract-{}",
-            uuid::Uuid::new_v4().simple()
-        ));
+        let root = crate::testkit::temp("tico-cli-contract");
         std::fs::create_dir_all(root.join("bin")).unwrap();
         std::fs::create_dir_all(root.join(".codex")).unwrap();
         std::fs::create_dir_all(root.join("work")).unwrap();
         for name in ["open", "xdg-open", "no-browser"] {
-            crate::util::write_script(&root.join("bin").join(name), "#!/bin/sh\nexit 0\n");
+            crate::testkit::write_script(&root.join("bin").join(name), "#!/bin/sh\nexit 0\n");
         }
         Home(root, env.iter().cloned().collect())
     }
