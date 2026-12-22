@@ -1,4 +1,4 @@
-"""One person's identical reads run at most once a second, and never answer from before they arrived
+"""One person's identical slow reads run at most once a second, and never answer from before they arrived
 (backend/shared_reads.py)."""
 
 import asyncio
@@ -75,9 +75,11 @@ def test_ten_identical_reads_at_once_run_twice_at_most(monkeypatch):
         first = await _arrive(reads, 1, key, limiter)
         rest = await _arrive(reads, 9, key, limiter)  # they arrive while the first runs: they wait for the next read
         assert reads.ran == 1
+        now[0] += 0.4
         reads.release()
         assert (await first[0]).body == b'{"n":1}'
-        now[0] += 1.0  # the queued read begins no sooner than a second after the first
+        assert reads.ran == 1
+        now[0] += 0.6  # the queued read begins no sooner than a second after the first
         answers = await asyncio.gather(*rest)
         assert reads.ran == 2 and {a.body for a in answers} == {b'{"n":2}'}
         assert len({id(a) for a in answers}) == 9  # each its own copy
@@ -86,13 +88,14 @@ def test_ten_identical_reads_at_once_run_twice_at_most(monkeypatch):
 
 
 def test_a_read_never_answers_with_a_read_begun_before_it_arrived(monkeypatch):
-    _clock(monkeypatch)
+    now = _clock(monkeypatch)
 
     async def run():
         limiter, reads = shared_reads.SharedReads(), Reads()
         key = shared_reads.key_of(_request(), RAIL)
         first = await _arrive(reads, 1, key, limiter)
         late = await _arrive(reads, 1, key, limiter)
+        now[0] += 0.4
         reads.release()
         await first[0]
         assert reads.ran == 1 and not late[0].done()  # it does not take the first read's answer
@@ -111,6 +114,32 @@ def test_a_read_a_second_later_runs_at_once(monkeypatch):
         now[0] += 1.0
         await limiter.answer(key, reads.own(), 1.0)
         assert reads.ran == 2 and limiter.joined == 0
+
+    asyncio.run(run())
+
+
+def test_a_quick_read_is_held_back_ten_times_as_long_as_it_takes(monkeypatch):
+    now = _clock(monkeypatch)
+
+    async def run():
+        limiter, waits = shared_reads.SharedReads(), []
+
+        async def sleep(seconds):
+            waits.append(round(seconds, 3))
+            now[0] += seconds
+
+        async def quick():
+            now[0] += 0.002
+            return JSONResponse({})
+
+        monkeypatch.setattr(shared_reads.asyncio, "sleep", sleep)
+        key = shared_reads.key_of(_request(), RAIL)
+        await limiter.answer(key, quick, 1.0)
+        await limiter.answer(key, quick, 1.0)  # right after: waits 18 ms, not the rest of a second
+        assert waits == [0.018] and limiter.joined == 1
+        now[0] += 0.02
+        await limiter.answer(key, quick, 1.0)
+        assert waits == [0.018] and limiter.computed == 2
 
     asyncio.run(run())
 
