@@ -101,6 +101,12 @@ def test_mail_setup_reads_the_bots_active_setup_and_writes_nothing(monkeypatch):
     assert result["http"] == [["GET", "bots/outreach/mail-setups?state=active", None]]
 
 
+def test_mail_mandate_reads_the_bots_mandates_and_writes_nothing(monkeypatch):
+    result = run_line(["bot", "mail", "outreach", "--mandate"], monkeypatch)
+    assert [name for name, _args in result["tools"]] == ["tico_bot_mail_mandate"]
+    assert result["http"] == [["GET", "bots/outreach/mail-mandates", None]]
+
+
 def test_mail_setup_is_a_read_a_bot_is_offered():
     from clients import hubtools
 

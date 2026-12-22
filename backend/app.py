@@ -1939,6 +1939,9 @@ def _configure_features(
     from .modules.channels.mail import mail_setup
 
     api_routing.include(app, mail_setup.router)
+    from .modules.channels.mail import mail_mandate
+
+    api_routing.include(app, mail_mandate.router)
     from . import scheduler as _scheduler
 
     _scheduler.register_hourly_sweep(mail_setup.sweep)  # a setup past its end date is revoked as expired

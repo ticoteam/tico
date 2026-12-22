@@ -14,4 +14,5 @@ export { DestinationDialog, useDestination } from './Destination';
 export { supportAccessQuery, type SupportAccessView } from './queries';
 export { withDestination, destinationChange, type DestinationChange, type DestinationChoice } from './queries';
 // A bot's owner-confirmed mail setup: the Confirm card a chat message shows, and Current setup on the mailbox's page.
+export { MailMandateCard } from './MailMandate';
 export { CurrentSetup, MailSetupCard } from './MailSetup';

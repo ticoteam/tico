@@ -51,8 +51,11 @@ import {
   setBotAccess,
   setBotMail,
   confirmMailSetup,
+  declineMailMandate,
   declineMailSetup,
+  revokeMailMandate,
   revokeMailSetup,
+  signMailMandate,
   setCoOwners,
   setDefaults,
   setCloudCluster,
@@ -1002,6 +1005,42 @@ export const revokeMailSetupAction = defineAction({
   run: (_ctx, { setup }) => revokeMailSetup(setup),
   did: () => 'Revoked',
   target: ({ setup }) => ({ kind: 'mail-setup', id: setup }),
+});
+
+/* An owner's mandate for such setups (backend/modules/channels/mail/mail_mandate.py): each is the person's own click (a typed yes signs in the chat),
+   signed in, never Tico's, and the server refuses anyone else. */
+
+export const signMailMandateAction = defineAction({
+  id: 'settings.signMailMandate',
+  title: "Give Agent Ops a mandate for a bot's mailbox setup",
+  kind: 'change',
+  tico: false,
+  input: z.strictObject({ mandate: id('a mandate id'), sha: id('the content_sha256 the card showed') }),
+  run: (_ctx, { mandate, sha }) => signMailMandate(mandate, sha),
+  did: (_i, out) => (out?.state === 'active' ? 'Mandate given' : 'Signed your part'),
+  target: ({ mandate }) => ({ kind: 'mail-mandate', id: mandate }),
+});
+
+export const declineMailMandateAction = defineAction({
+  id: 'settings.declineMailMandate',
+  title: "Decline a mandate for a bot's mailbox setup",
+  kind: 'change',
+  tico: false,
+  input: z.strictObject({ mandate: id('a mandate id') }),
+  run: (_ctx, { mandate }) => declineMailMandate(mandate),
+  did: () => 'Declined',
+  target: ({ mandate }) => ({ kind: 'mail-mandate', id: mandate }),
+});
+
+export const revokeMailMandateAction = defineAction({
+  id: 'settings.revokeMailMandate',
+  title: "Revoke a mandate for a bot's mailbox setup",
+  kind: 'change',
+  tico: false,
+  input: z.strictObject({ mandate: id('a mandate id') }),
+  run: (_ctx, { mandate }) => revokeMailMandate(mandate),
+  did: () => 'Revoked',
+  target: ({ mandate }) => ({ kind: 'mail-mandate', id: mandate }),
 });
 
 export const settleRun = defineAction({

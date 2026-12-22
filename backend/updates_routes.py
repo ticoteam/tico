@@ -389,6 +389,8 @@ def reply(request: Request, cid: str, body: M.ChatCreate, deps: Injected):
     message_write = services.message_write
     rule_message_audience = services.rule_message_audience
     who = request.state.identity
+    from .thread_api import typed  # it reads this module
+
     with store.read() as c:
         try:
             target = _conversation_target(c, auth, who, cid)
@@ -416,7 +418,7 @@ def reply(request: Request, cid: str, body: M.ChatCreate, deps: Injected):
             recipients = rule_message_audience(c, who, sent)
             place = org_rule_check.place_for(c, author, recipients, sent.conversation_id or "") if author else None
             check = org_rule_check.changed(c, rc, author, "message", recipients, place=place)
-        out = message_write(c, who, sent, check, prepared=prepared)
+        out = typed(c, auth, who, sent, lambda: message_write(c, who, sent, check, prepared=prepared))
         if out.get("held"):
             return out
         extra = {k: out.pop(k) for k in ("rule_warning",) if k in out}

@@ -17,67 +17,13 @@ import { Dialog } from '@/kit/Dialog';
 import { Facts } from '@/kit/LabelValue';
 import { ReadFault } from '@/pagekinds';
 import { Dot } from '@/tico/dot';
+import { MailMandates } from './MailMandate';
+import { settingWord, shortDay as day, valueWord } from './mailWords';
 import { Verb } from './parts';
 import './mail-setup.css';
 import { botMailSetupsQuery, mailboxMailSetupsQuery, mailSetupQuery, type MailSetup, type MailSetupEvent, type MailSetupLine } from './queries';
 
 /* ---------------------------------------------------------------- words */
-
-const SETTING: Record<string, string> = {
-  access: 'Mailbox access',
-  mode: 'Sending',
-  what: 'What it may send',
-  to: 'To',
-  daily_cap: 'Daily cap (agent)',
-  max_outside_recipients: 'Outside recipients per email',
-  pacing_seconds: 'Wait between sends',
-  undo_seconds: 'Undo window',
-  ask_new_address: 'Ask before a new address',
-  ask_attachments: 'Ask before attachments',
-  ask_many_recipients: 'Ask before many recipients',
-  ask_outside_cc: 'Ask before an outside Cc',
-  ask_legal_money: 'Ask on legal or money',
-  ask_lint: 'Ask when a check flags it',
-  second_review: 'Second review',
-  blocked_recipients: 'Blocked recipients',
-  owner_handles: 'Handled by their owner',
-  who_can_ok: 'Who can OK',
-  approvers: 'Approvers',
-};
-
-const VALUE: Record<string, string> = {
-  none: 'None',
-  read: 'Read',
-  read_write: 'Read and write',
-  never: 'Never',
-  ask_first: 'Ask first',
-  on_their_own: 'On its own',
-  replies_only: 'Replies only',
-  replies_and_new: 'Replies and new',
-  anyone: 'Anyone',
-  known_addresses: 'Known addresses',
-  internal: 'Inside the company',
-  bot_managers: "The agent's managers",
-  inbox_admins: 'Inbox admins',
-  named_people: 'Named people',
-};
-
-export const settingWord = (key: string) => SETTING[key] ?? key.replace(/_/g, ' ');
-
-/** One value in words: "Read and write", "20", "2 minutes", "Yes", "2 addresses". */
-export function valueWord(key: string, v: unknown): string {
-  if (v === null || v === undefined) return 'Not set';
-  if (typeof v === 'boolean') return v ? 'Yes' : 'No';
-  if (Array.isArray(v)) return v.length ? v.join(', ') : 'None';
-  if (typeof v === 'number') {
-    if (key.endsWith('_seconds')) return v === 0 ? 'None' : v % 60 === 0 ? `${v / 60} minute${v === 60 ? '' : 's'}` : `${v} seconds`;
-    return v.toLocaleString('en-US');
-  }
-  const s = String(v);
-  return VALUE[s] ?? s;
-}
-
-const day = (at: string) => new Date(at).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
 
 /** A Never above the bot, by where it is set: "company" or the inbox's scope. */
 const neverWord = (scope: string) => (scope === 'company' ? 'the company' : 'this inbox');
@@ -154,6 +100,8 @@ function useNamer(s: MailSetup | undefined) {
   const ender = useActorIdentity(s?.ended_by ?? null);
   const c1 = useActorIdentity(s?.parts[0]?.confirmed_by ?? null);
   const c2 = useActorIdentity(s?.parts[1]?.confirmed_by ?? null);
+  const m1 = useActorIdentity(s?.mandate?.signers.access ?? null);
+  const m2 = useActorIdentity(s?.mandate?.signers.policy ?? null);
   const known = new Map<string, string>();
   for (const [id, who] of [
     [s ? `bot:${s.bot}` : '', bot],
@@ -162,6 +110,8 @@ function useNamer(s: MailSetup | undefined) {
     [s?.ended_by ?? '', ender],
     [s?.parts[0]?.confirmed_by ?? '', c1],
     [s?.parts[1]?.confirmed_by ?? '', c2],
+    [s?.mandate?.signers.access ?? '', m1],
+    [s?.mandate?.signers.policy ?? '', m2],
   ] as const) {
     if (id && who?.name) known.set(id, who.name);
   }
@@ -222,6 +172,7 @@ export function MailSetupCard({ id }: { id: string }) {
   if (!s) return q.isError ? <ReadFault what="This mail setup" reads={[q]} inline /> : null;
   const bot = name(s.bot);
   const target = `mail-setup:${s.id}`;
+  if (s.state === 'active' && s.mandate) return <UnderMandate s={s} />;
   if (s.state !== 'proposed') {
     return (
       <div data-target={target}>
@@ -259,6 +210,30 @@ export function MailSetupCard({ id }: { id: string }) {
   );
 }
 
+/** What Agent Ops applied under the owner's mandate: each setting before → after, and Revoke. */
+function UnderMandate({ s }: { s: MailSetup }) {
+  const name = useNamer(s);
+  const [revoking, setRevoking] = useState(false);
+  return (
+    <div data-target={`mail-setup:${s.id}`}>
+      <Facts label={`${name(s.bot)} on ${s.mailbox}`}>
+        {s.lines.map((l) => (
+          <div className="fact" key={l.setting}>
+            <span>{settingWord(l.setting)}</span>
+            <span className="fact-v">
+              {valueWord(l.setting, l.before)} → {valueWord(l.setting, l.after)}
+            </span>
+          </div>
+        ))}
+      </Facts>
+      <p className="ask-said">
+        {confirmedWords(s, name)} <Verb onClick={() => setRevoking(true)}>Revoke</Verb>
+      </p>
+      {revoking && <Revoke s={s} onClose={() => setRevoking(false)} />}
+    </div>
+  );
+}
+
 /* ---------------------------------------------------------------- Current setup */
 
 /** "Read and write · Replies and new · Known addresses · 20 a day": what the setup set, after. */
@@ -267,6 +242,11 @@ export function summaryWords(s: Pick<MailSetup, 'lines'>): string {
 }
 
 function confirmedWords(s: MailSetup, name: (a: string) => string): string {
+  if (s.mandate) {
+    const whose = [...new Set(Object.values(s.mandate.signers))].map((a) => `${name(a)}'s`).join(' and ');
+    const applied = s.applied_at ? ` on ${day(s.applied_at)}` : '';
+    return `Applied by ${name(s.prepared_by)} under ${whose} mandate${applied}. Ends ${day(s.ends_at ?? s.mandate.expires_at)}, or when it is revoked.`;
+  }
   const by = [...new Set(s.parts.map((p) => p.confirmed_by).filter((a): a is string => !!a))].map(name).join(' and ');
   const on = s.applied_at ? ` on ${day(s.applied_at)}` : '';
   return `Confirmed by ${by || 'nobody yet'}${on}, prepared by ${name(s.prepared_by)}. ${endsWords(s)}`;
@@ -339,6 +319,7 @@ export function CurrentSetup({ bot, mailbox }: { bot?: string; mailbox?: string 
           {mailbox ? name(over.bot) : over.mailbox}: {stateWords(over, name, over.ended_by)}
         </p>
       )}
+      <MailMandates of={mailbox ? 'mailboxes' : 'bots'} id={mailbox ?? bot ?? ''} />
       {open?.kind === 'history' && <History id={open.s.id} onClose={close} />}
       {open?.kind === 'revoke' && <Revoke s={open.s} onClose={close} />}
     </>
@@ -406,7 +387,7 @@ function Revoke({ s, onClose }: { s: MailSetup; onClose: () => void }) {
       open
       onOpenChange={(o) => !o && onClose()}
       title={`Revoke ${name(s.bot)}'s setup for ${s.mailbox}?`}
-      description="What it set goes back to what was there before, never looser than now. Anything changed by hand since is left and named."
+      description={`What it set goes back to what was there before, never looser than now. Anything changed by hand since is left and named.${s.mandate ? ' The mandate it was made under ends too.' : ''}`}
       actions={
         done === null ? (
           <>

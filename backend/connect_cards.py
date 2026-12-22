@@ -21,6 +21,9 @@ SHOWS = frozenset({GOOGLE})
 # A mail setup's Confirm card (`mail_setup:<id>`, backend/modules/channels/mail/mail_setup.py): the reader's own rights
 # decide what it offers them, and the server takes it only for a setup its sender may read.
 MAIL_SETUP = "mail_setup:"
+# An owner's mandate for those setups (`mail_mandate:<id>`, backend/modules/channels/mail/mail_mandate.py). Only Tico posts
+# this one: a yes answers it, so no message a client writes may look like it.
+MAIL_MANDATE = "mail_mandate:"
 WINDOW_MINUTES = 60  # a card older than this is not what the person just finished
 DONE = "connect_done"  # the wake's ref: the card it answers, which makes it once per card
 

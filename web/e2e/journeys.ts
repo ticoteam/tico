@@ -1481,3 +1481,84 @@ test('mail setup: Agent Ops prepares one for Dana and Tico posts her its card, a
   expect(await setupOf(capOnly)).toBe('declined');
   clean(page);
 });
+
+test('mail mandate: Tico shows Dana the one Agent Ops drafted, she gives it on its card, sees it on the bot, and revokes it there', async ({ browser, hub }) => {
+  const r = await fetch(`${hub.url}/_e2e/mail-setup?mandate=1`, { method: 'POST', headers: { Authorization: `Bearer ${hub.tokens.dana}` } });
+  expect(r.ok, await r.clone().text()).toBe(true);
+  const { mandate } = (await r.json()) as { mandate: string };
+  const row = async () => (await sql<{ state: string; room: string }>(hub, `SELECT m.state, (SELECT conversation_id FROM messages WHERE refs LIKE '%mail_mandate:${mandate}%' ORDER BY created_at LIMIT 1) AS room FROM mail_mandates m WHERE m.id='${mandate}'`))[0];
+  const { room } = (await row())!;
+
+  // Tico's own message carries the card: every limit, the end date, what still asks her.
+  const page = await open(browser, hub, `/threads/${room}`);
+  const card = target(page, `mail-mandate:${mandate}`).first();
+  await expect(card.getByRole('button', { name: 'Give mandate' })).toBeVisible();
+  await expect(card).toContainText('Up to 20 a day');
+  await card.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: test.info().outputPath('mail-mandate-card-1440.png') });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(() => card.scrollIntoViewIfNeeded({ timeout: 2_000 })).toPass(); // the phone layout draws it again
+  await page.screenshot({ path: test.info().outputPath('mail-mandate-card-390.png') });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await card.getByRole('button', { name: 'Give mandate' }).click();
+  await expect(card).toContainText('Mandate given by Dana');
+  expect((await row())?.state).toBe('active');
+
+  await page.goto(`${hub.url}/settings/agents?open=builder-claude`);
+  const line = target(page, `mail-mandate:${mandate}`);
+  await expect(line).toContainText('Not used yet');
+  await line.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: test.info().outputPath('mail-mandate-bot-1440.png') });
+  await line.getByRole('button', { name: 'Revoke' }).click();
+  await page.getByRole('dialog', { name: /^Revoke the mandate/ }).getByRole('button', { name: 'Revoke' }).click();
+  await expect(line).toHaveCount(0);
+  expect((await row())?.state).toBe('revoked');
+  clean(page);
+});
+
+for (const width of [1440, 390]) {
+  test(`mail mandate, typed at ${width}: Dana answers Tico's draft with yes, sees it signed, then asks and Agent Ops sets the bot up with no click`, async ({ browser, hub }) => {
+    const call = async (query: string) => {
+      const r = await fetch(`${hub.url}/_e2e/mail-setup?${query}`, { method: 'POST', headers: { Authorization: `Bearer ${hub.tokens.dana}` } });
+      expect(r.ok, await r.clone().text()).toBe(true);
+      return (await r.json()) as { mandate: string; setup: string; state: string; why: string };
+    };
+    const { mandate } = await call('mandate=1');
+    const asked = (await sql<{ room: string; id: string }>(hub, `SELECT conversation_id AS room, id FROM messages WHERE refs LIKE '%mail_mandate:${mandate}%' ORDER BY created_at LIMIT 1`))[0]!;
+    const state = async () => (await sql<{ state: string }>(hub, `SELECT state FROM mail_mandates WHERE id='${mandate}'`))[0]?.state;
+
+    const page = await open(browser, hub, `/threads/${asked.room}`);
+    await page.setViewportSize({ width, height: 860 });
+    const card = target(page, `mail-mandate:${mandate}`);
+    await expect(card.first().getByRole('button', { name: 'Give mandate' })).toBeVisible();
+    const draft = page.locator('.msg', { has: card }).first();
+    await expect(draft).toContainText('Reply yes to this message');
+    await draft.hover();
+    await draft.getByRole('button', { name: 'Reply' }).first().click();
+    await expect(page.getByRole('group', { name: 'Replying to' })).toBeVisible();
+    const box = page.getByRole('textbox', { name: /^Message / });
+    await box.fill('yes');
+    await page.screenshot({ path: test.info().outputPath(`mandate-yes-typed-${width}.png`) });
+    await box.press('Enter');
+    // Tico's answer, and the first card, both say it is in force.
+    await expect(page.getByText(/^Signed\. Agent Ops can set up/)).toBeVisible();
+    await expect(card.last()).toContainText('Mandate given by Dana');
+    await expect(card.first()).toContainText('Mandate given by Dana');
+    await expect(card.last().getByRole('button', { name: 'Revoke' })).toBeVisible();
+    expect(await state()).toBe('active');
+    await page.screenshot({ path: test.info().outputPath(`mandate-yes-signed-${width}.png`) });
+
+    await box.fill('Now set that agent up on my mailbox');
+    await box.press('Enter');
+    await expect(page.getByText('Now set that agent up on my mailbox')).toBeVisible();
+    await expect.poll(async () => (await sql<{ n: number }>(hub, 'SELECT count(*) AS n FROM mail_mandate_asks'))[0]?.n).toBe(1);
+    const used = await call(`use=${mandate}`);
+    expect(used.state, used.why).toBe('active');
+    const done = target(page, `mail-setup:${used.setup}`);
+    await expect(done.first()).toBeVisible();
+    await expect(done.getByRole('button', { name: 'Confirm' })).toHaveCount(0);
+    await done.first().scrollIntoViewIfNeeded();
+    await page.screenshot({ path: test.info().outputPath(`mandate-yes-used-${width}.png`) });
+    clean(page);
+  });
+}

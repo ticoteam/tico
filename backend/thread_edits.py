@@ -261,6 +261,10 @@ def edit_message(c: Any, principal: Any, message_id: Any, body: Any):
         c, actor, "message:" + message_id, T._audited(message, message.get("revision")), T._audited(text, revision)
     )
     edited = H.message(c, message_id)
+    if message.get("in_reply_to"):
+        from . import channel_hooks
+
+        channel_hooks.mail().mandate_reply_edited(c, edited)
     return {**edited, "warnings": warnings} if warnings else edited
 
 

@@ -42,7 +42,7 @@ from .calls import (
     meetings,
 )
 from .mail import email_sending, inbox_mail, letters, mail, mail_actions, mail_facts, mail_settings, mailbox_access
-from .mail import mail_setup, mailboxes
+from .mail import mail_mandate, mail_setup, mailboxes
 from .mail import postal_mail
 from .mail.mail_lib import compose, gmail, labels
 from .slack import slack_app, slack_bots, slack_channels
@@ -60,7 +60,7 @@ _inbox_mail: Any = inbox_mail
 _labels: Any = labels
 _letters: Any = letters
 _mail: Any = mail
-_mail_setup: Any = mail_setup
+_mail_mandate: Any = mail_mandate
 _mail_actions: Any = mail_actions
 _mail_facts: Any = mail_facts
 _mail_settings: Any = mail_settings
@@ -193,6 +193,18 @@ class Mail:
 
     def has_setup_card(self, c: Any, setup_id: str, actor: str) -> bool:
         return bool(_mail_setup.has_card(c, setup_id, actor))
+
+    def mandate_reply(self, c: Any, message_id: str, text: str) -> dict[str, Any] | None:
+        return _mail_mandate.reply_to(c, message_id, text)
+
+    def person_wrote(self, c: Any, typed: Any, message: Any, answers: Any) -> None:
+        _mail_mandate.wrote(c, typed, message, answers)
+
+    def mandate_yes_lost(self, c: Any, who: Any, message_id: str, text: str, held: bool) -> None:
+        _mail_mandate.yes_lost(c, who, message_id, text, held)
+
+    def mandate_reply_edited(self, c: Any, message: Any) -> None:
+        _mail_mandate.edited(c, message)
 
     def action_refusal(
         self, c: Any, owner: Any, mailbox: str, action: str, args: Any = None, *, queued: bool = False
