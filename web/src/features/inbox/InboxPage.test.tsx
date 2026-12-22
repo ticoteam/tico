@@ -242,6 +242,8 @@ describe('the Inbox page', () => {
     full(new Response(JSON.stringify({ error: { code: 'server_error', detail: 'Down' } }), { status: 500, headers: { 'Content-Type': 'application/json' } }));
     expect(await screen.findByText(/Your Inbox didn't load/)).toBeTruthy();
     expect(screen.queryByTestId('card')).toBeNull();
+    // nor does the queue beside it say there is nothing
+    expect(screen.queryByText('Nothing here')).toBeNull();
   });
 
   it('keeps the card on screen when the order moves it past the pages loaded, and starts the list again on a reset', async () => {

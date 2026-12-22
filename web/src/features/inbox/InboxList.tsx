@@ -44,6 +44,8 @@ export interface InboxListProps {
   lane: Lane;
   passedCount?: number;
   loading?: boolean;
+  /** The read failed with nothing to show: the page says so beside it, and an empty queue is not the truth. */
+  failed?: boolean;
   hasMore?: boolean;
   loadingMore?: boolean;
   onSelect: (itemRef: string) => void;
@@ -63,6 +65,7 @@ export function InboxList({
   lane,
   passedCount = 0,
   loading = false,
+  failed = false,
   hasMore = false,
   loadingMore = false,
   onSelect,
@@ -208,7 +211,7 @@ export function InboxList({
             Loading
           </p>
         ) : !items.length ? (
-          <Empty icon="inbox" title="Nothing here" />
+          !failed && <Empty icon="inbox" title="Nothing here" />
         ) : (
           <ul className="ibx-q-list" aria-label="Queue items">
             {items.map((item) => {

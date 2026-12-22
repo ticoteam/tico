@@ -710,6 +710,7 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
       lane={lane}
       passedCount={counts?.passed ?? 0}
       loading={!pages && read.isPending}
+      failed={!pages && read.isError}
       hasMore={hasNextPage}
       loadingMore={isFetchingNextPage}
       onSelect={selectFromQueue}
