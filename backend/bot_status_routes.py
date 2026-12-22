@@ -272,10 +272,7 @@ def history(request: Request, bot: str, deps: Injected, since: str | None = None
     with store.read() as c:
         bot = (H.resolve_bot(c, bot) or {}).get("id", bot)
         auth.require_read(c, who, bot)
-        inputs = privacy.status_inputs(c, [bot])[bot]
-        return [
-            privacy.status(c, who, row, **inputs) for row in H.status_history(c, bot, since=views.since_time(since))
-        ]
+        return privacy.status_history(c, who, bot, since=views.since_time(since))
 
 
 @router.get("/api/v2/bots/{bot}/turns")
