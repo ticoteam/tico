@@ -310,7 +310,7 @@ function TxPhoneRow({ t, day, edit }: { t: Tx; day: boolean; edit: Editing }) {
     <>
       {day && (
         <div className="fr-group" role="presentation">
-          <span>{fmtDate(t.date)}</span>
+          <span>{dayHead(t.date)}</span>
         </div>
       )}
       <div className={t.pending ? 'row fr is-quiet' : 'row fr'} role="listitem">
@@ -396,7 +396,7 @@ function TxRow({ t, first, onShare, edit }: { t: Tx; first: boolean; onShare?: (
   return (
     <>
       <tr className={[t.pending && 'is-quiet', on && 'is-selected'].filter(Boolean).join(' ') || undefined}>
-        <td className="t-words">{first ? fmtDate(t.date) : ''}</td>
+        <td className="t-words">{first ? dayHead(t.date) : ''}</td>
         <td className="t-name">
           {/* the words give way to the pill, which is never cut */}
           <span className="tx-name">
@@ -767,7 +767,8 @@ function Side({ label, head, was, parts }: { label: string; head: string; was: W
   );
 }
 
-/** A balance column's day as a date, today too ("Nov 19"; "Dec 31, 2025" in another year): the switch already says Today. */
+/** A day in the books as its date, today too ("Nov 19"; "Dec 31, 2025" in another year). The books keep UTC days, so in
+    the evening west of UTC an entry just posted is dated the next one: beside "Today" it would read as "Tomorrow". */
 function dayHead(iso: string) {
   const d = new Date(`${iso.slice(0, 10)}T12:00:00`);
   if (Number.isNaN(d.getTime())) return '';
