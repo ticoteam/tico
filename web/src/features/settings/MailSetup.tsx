@@ -125,15 +125,20 @@ export function stateWords(s: Pick<MailSetup, 'state' | 'result'>, name: (actor:
   }
 }
 
-/** What a revoke did: what went back, and what it left because it changed by hand since (or putting it back would
-    loosen it). */
+const APPROVAL_CHOICES = new Set(['who_can_ok', 'approvers', 'owner_handles']);
+
+/** What a revoke restored or left in place. */
 export function undoWords(r: MailSetup['result']): string {
   if (!r) return '';
   const list = (keys?: string[]) => (keys ?? []).map(settingWord).join(', ');
+  const kept = r.kept_looser ?? [];
+  const tighter = kept.filter((key) => !APPROVAL_CHOICES.has(key));
+  const choices = kept.filter((key) => APPROVAL_CHOICES.has(key));
   const said = [];
   if (r.restored?.length) said.push(`Put back: ${list(r.restored)}.`);
   if (r.changed_since?.length) said.push(`Left as changed since: ${list(r.changed_since)}.`);
-  if (r.kept_looser?.length) said.push(`Kept tighter: ${list(r.kept_looser)}.`);
+  if (tighter.length) said.push(`Kept tighter: ${list(tighter)}.`);
+  if (choices.length) said.push(`Approval settings left in place: ${list(choices)}.`);
   return said.join(' ');
 }
 
@@ -186,6 +191,7 @@ export function MailSetupCard({ id }: { id: string }) {
   const yes = useAction('settings.confirmMailSetup');
   const no = useAction('settings.declineMailSetup');
   const [said, setSaid] = useState<string | null>(null);
+  const [historyOpen, setHistoryOpen] = useState(false);
   if (!s) return null;
   const bot = name(s.bot);
   const target = `mail-setup:${s.id}`;
@@ -195,6 +201,8 @@ export function MailSetupCard({ id }: { id: string }) {
         <p className="ask-said">
           {bot} on {s.mailbox}: {stateWords(s, name, s.ended_by)}
         </p>
+        {(s.state === 'revoked' || s.state === 'expired') && <Verb onClick={() => setHistoryOpen(true)}>History</Verb>}
+        {historyOpen && <History id={id} onClose={() => setHistoryOpen(false)} />}
       </div>
     );
   }

@@ -204,6 +204,24 @@ describe('the Confirm card', () => {
     expect(mailSetupsShown(m, 'bot:outreach')).toEqual([]);
     expect(mailSetupsShown({ ...m, deleted: true }, 'human:ana')).toEqual([]);
   });
+
+  it('lets an admin open an ended setup’s history from its notice', async () => {
+    serve((url) =>
+      url === '/api/v2/mail-setups/s1'
+        ? ok({
+            ...ACTIVE,
+            state: 'expired',
+            history: [{ id: 'e1', actor: 'system', created_at: '2027-01-31T00:00:00Z', after: { event: 'expired', kept_looser: ['daily_cap', 'approvers', 'owner_handles', 'who_can_ok'] } }],
+          })
+        : undefined,
+    );
+    show(<MailSetupCard id="s1" />);
+    fireEvent.click(await screen.findByRole('button', { name: 'History' }));
+    const history = await screen.findByRole('dialog', { name: 'History' });
+    expect((await within(history).findByRole('listitem')).textContent).toContain(
+      'Kept tighter: Daily cap (bot). Approval settings left in place: Approvers, Handled by their owner, Who can OK.',
+    );
+  });
 });
 
 describe('Current setup', () => {
@@ -213,7 +231,7 @@ describe('Current setup', () => {
       if (url === '/api/v2/bots/outreach/mail-setups') return ok({ setups: list });
       if (url === '/api/v2/mail-setups/s1/revoke' && method === 'POST') {
         list = [];
-        return ok({ ...ACTIVE, state: 'revoked', ended_by: 'human:ana', result: { restored: ['access', 'what', 'to'], kept_looser: [], changed_since: ['daily_cap'] } });
+        return ok({ ...ACTIVE, state: 'revoked', ended_by: 'human:ana', result: { restored: ['access', 'what', 'to'], kept_looser: ['approvers'], changed_since: ['daily_cap'] } });
       }
       if (url === '/api/v2/mail-setups/s1')
         return ok({
@@ -243,7 +261,7 @@ describe('Current setup', () => {
     const dialog = await screen.findByRole('dialog', { name: "Revoke Outreach's setup for sales@acme.example?" });
     fireEvent.click(within(dialog).getByRole('button', { name: 'Revoke' }));
     const done = await within(dialog).findByRole('status');
-    expect(done.textContent).toBe('Revoked. Put back: Mailbox access, What it may send, To. Left as changed since: Daily cap (bot).');
+    expect(done.textContent).toBe('Revoked. Put back: Mailbox access, What it may send, To. Left as changed since: Daily cap (bot). Approval settings left in place: Approvers.');
     // The list reads again and the setup leaves it; what Revoke did stays on screen until Done.
     await waitFor(() => expect(screen.queryByText('Mail setup')).toBeNull());
     expect(screen.getByRole('dialog', { name: "Revoke Outreach's setup for sales@acme.example?" }).textContent).toContain('Left as changed since: Daily cap (bot).');
