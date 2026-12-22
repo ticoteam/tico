@@ -227,22 +227,15 @@ def test_redaction_removes_a_mongodb_srv_password_from_any_message():
 
 
 # ----------------------------------------------------------------------------- MongoDB, when Docker can run one
-@pytest.fixture(scope="module")
-def mongo():
-    docker = shutil.which("docker")
-    if not docker:
-        pytest.skip("docker is not installed")
-    if subprocess.run([docker, "info"], capture_output=True, timeout=30).returncode:
-        pytest.skip("docker is installed but its daemon is not answering (`docker info` failed)")
-    pymongo = pytest.importorskip("pymongo")
-    name = "tico-mongo-test-" + uuid.uuid4().hex[:8]
+def started_mongo(docker, pymongo, name):
+    """(admin client, port) of a new container once it answers, normally within 5 to 11 s; or (None, why not), with
+    its state and the last lines it logged."""
     try:
         started = subprocess.run(
             [
                 docker,
                 "run",
                 "-d",
-                "--rm",
                 "--name",
                 name,
                 "-e",
@@ -257,38 +250,52 @@ def mongo():
             text=True,
             timeout=180,
         )
-        if started.returncode:
-            pytest.fail("docker refused to start a mongo container: " + started.stderr.strip()[:300])
     except subprocess.TimeoutExpired:
-        pytest.fail("docker did not answer a run of mongo within 180 s")
+        return None, "docker did not answer a run of mongo within 180 s"
+    if started.returncode:
+        return None, "docker refused to start a mongo container: " + started.stderr.strip()[:300]
+    published = subprocess.run([docker, "port", name, "27017/tcp"], capture_output=True, text=True).stdout.split()
+    port = published[0].rsplit(":", 1)[-1] if published else ""
+
+    def answering():
+        """A client whose ping was answered; one that was not is closed here, not left to the garbage collector."""
+        candidate = pymongo.MongoClient(
+            f"mongodb://root:admin-pw@127.0.0.1:{port}/?authSource=admin", serverSelectionTimeoutMS=1500
+        )
+        try:
+            candidate.admin.command("ping")
+        except pymongo.errors.PyMongoError:
+            candidate.close()
+            return None
+        return [candidate]
+
     try:
-        port = (
-            subprocess.run([docker, "port", name, "27017/tcp"], capture_output=True, text=True)
-            .stdout.splitlines()[0]
-            .split(":")[-1]
-            .strip()
-        )
+        if port:
+            return wait_for(answering, "mongo answering a ping", seconds=60, every=1)[0], port
+    except AssertionError:
+        pass
+    state = subprocess.run([docker, "inspect", "-f", "{{json .State}}", name], capture_output=True, text=True).stdout
+    logged = subprocess.run([docker, "logs", "--tail", "15", name], capture_output=True, text=True)
+    return None, f"mongo never answered a ping; {state.strip()}\n{logged.stdout}{logged.stderr}"
 
-        def answering():
-            """A client whose ping was answered, in a list; one that was not is closed here, not left to the garbage
-            collector."""
-            candidate = pymongo.MongoClient(
-                f"mongodb://root:admin-pw@127.0.0.1:{port}/?authSource=admin", serverSelectionTimeoutMS=1500
-            )
-            try:
-                candidate.admin.command("ping")
-            except pymongo.errors.PyMongoError:
-                candidate.close()
-                return None
-            return [candidate]
 
-        (admin,) = wait_for(
-            answering,
-            f"mongo answering a ping (container {name})",
-            seconds=180,
-            every=1,
-            ignoring=(pymongo.errors.PyMongoError,),
-        )
+@pytest.fixture(scope="module")
+def mongo():
+    docker = shutil.which("docker")
+    if not docker:
+        pytest.skip("docker is not installed")
+    if subprocess.run([docker, "info"], capture_output=True, timeout=30).returncode:
+        pytest.skip("docker is installed but its daemon is not answering (`docker info` failed)")
+    pymongo = pytest.importorskip("pymongo")
+    names = [f"tico-mongo-test-{uuid.uuid4().hex[:8]}" for _ in range(3)]
+    try:
+        for name in names:  # a container that never comes up is rare and not ours: a new one takes its place
+            admin, port_or_why = started_mongo(docker, pymongo, name)
+            if admin is not None:
+                break
+        else:
+            pytest.fail("three mongo containers in a row did not come up; the last one: " + port_or_why)
+        port = port_or_why
         app = admin["app"]
         app.orders.insert_many(
             [
@@ -313,7 +320,7 @@ def mongo():
         yield {"ro": url("tico_ro"), "rw": url("tico_rw"), "wide": url("tico_wide"), "admin": admin, "port": port}
         admin.close()
     finally:
-        subprocess.run([docker, "rm", "-f", name], capture_output=True)
+        subprocess.run([docker, "rm", "-f", *names], capture_output=True)
 
 
 def go(url, verb, *rest, max_rows=None, timeout=None, **kw):
