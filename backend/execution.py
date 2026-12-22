@@ -2637,11 +2637,26 @@ class Execution:
 
     def renew(self, c, who, aid, *, if_fresh=False, arrived=None):
         if if_fresh:
-            lease = c.execute("SELECT lease_until,stop_requested_at FROM attempts WHERE id=?", (aid,)).fetchone()
-            if not lease or lease[0] < H.shift(H.now(), seconds=max(20, self.store.settings.lease_seconds * 2 / 3)):
+            self.require_runner(who)
+            self.record_contact(H.now())
+            lease = c.execute(
+                "SELECT a.state,a.runner_id,a.lease_until,a.stop_requested_at FROM attempts a "
+                "JOIN assignments x ON x.bot=a.bot_id WHERE a.id=?",
+                (aid,),
+            ).fetchone()
+            # What `attempt` refuses for good is refused here, from the read: nothing brings back a finished turn or
+            # gives it to another runner, so its renewal never waits for the write lock. An expired one may come back.
+            if not lease or lease["runner_id"] != who.runner_id:
+                raise Problem("forbidden", "This execution attempt is not yours", 403)
+            seconds = self.store.settings.lease_seconds
+            if lease["stop_requested_at"] and CH.calls().closed_attempt(c, aid):
+                return {"lease_until": lease["lease_until"], "lease_seconds": seconds, "stop": True}
+            if lease["state"] not in ("leased", "running", "expired"):
+                raise Problem("stale_lease", "Execution ownership expired; stop this attempt", 409)
+            if lease["state"] == "expired" or lease["lease_until"] < H.shift(H.now(), seconds=max(20, seconds * 2 / 3)):
                 return None
         row = self.attempt(c, who, aid, active=not if_fresh, arrived=arrived, voice_control=True, reading=if_fresh)
-        if if_fresh and row["stop_requested_at"] != lease[1]:
+        if if_fresh and row["stop_requested_at"] != lease["stop_requested_at"]:
             return None  # a quarantine's Stop that is not recorded yet: the renewal that writes records it
         now = H.now()
         seconds = self.store.settings.lease_seconds
@@ -2684,9 +2699,7 @@ class Execution:
                 {"stop": True}
                 if row["stop_requested_at"]
                 or row["state"] == "leased"
-                and start_refused(c, aid)
-                or start_places.is_waiting(c, aid)
-                and held_before_start(c, row)
+                and (start_refused(c, aid) or start_places.is_waiting(c, aid) and held_before_start(c, row))
                 else {}
             ),
             **({"stop_reason": benched} if benched else {}),
