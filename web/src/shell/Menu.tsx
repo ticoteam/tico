@@ -99,6 +99,7 @@ export interface MenuProps {
   /* On a desktop the company and you are in the title bar (J1c, shell/TitleBar): the open menu's head keeps only the "?"
      and its fold, and the folded rail has no head. A phone's menu card keeps its pick. */
   titleBar?: boolean;
+  /* Opens and closes Tico support; left out (support is off on this server), the menu has no Help */
   onHelp?: () => void;
   /* Tico support's popover is open: each Help shows it, and a press closes it */
   helpOpen?: boolean;
@@ -328,7 +329,7 @@ export function Menu(p: MenuProps) {
         {/* the strip's foot: Tico support and the way back open; you and Settings are in the mark's menu (on a desktop, the
             title bar) */}
         <footer className="nav-foot">
-          <Help n={c.support} quiet open={p.helpOpen} onClick={p.onHelp} />
+          {p.onHelp && <Help n={c.support} quiet open={p.helpOpen} onClick={p.onHelp} />}
           <IconButton icon="panel" label="Open the menu" quiet onClick={sheet.toggleFold} />
         </footer>
       </nav>
@@ -368,7 +369,7 @@ export function Menu(p: MenuProps) {
     </button>
   );
   const pick = dropIf(pickRows, pickButton, 'bottom', 'start');
-  const help = <Help n={c.support} open={p.helpOpen} onClick={p.onHelp} />;
+  const help = p.onHelp && <Help n={c.support} open={p.helpOpen} onClick={p.onHelp} />;
   const itemsOf = (list: typeof rows, after?: Partial<Record<MenuRowId, ReactNode>>) => (
     <div className="nav-items">
       {list.map(r => {
@@ -593,12 +594,16 @@ export function Menu(p: MenuProps) {
                 ))}
               </span>,
             )}
-            <hr className="m-rule" />
-            <button type="button" className={p.helpOpen ? 'nav-item is-active' : 'nav-item'} aria-expanded={!!p.helpOpen} onClick={p.onHelp}>
-              <Icon name="help" />
-              <span className="nav-label">Help</span>
-              {c.support ? <span className="nav-pill">{c.support}</span> : null}
-            </button>
+            {p.onHelp && (
+              <>
+                <hr className="m-rule" />
+                <button type="button" className={p.helpOpen ? 'nav-item is-active' : 'nav-item'} aria-expanded={!!p.helpOpen} onClick={p.onHelp}>
+                  <Icon name="help" />
+                  <span className="nav-label">Help</span>
+                  {c.support ? <span className="nav-pill">{c.support}</span> : null}
+                </button>
+              </>
+            )}
           </div>
         </nav>
         <footer className="m-foot">{foot}</footer>

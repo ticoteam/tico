@@ -1,5 +1,6 @@
 import * as z from 'zod/mini';
 import { defineAction } from '@/actions';
+import { configQuery, supportOn } from '@/data';
 import { newId } from '@/lib';
 import { SUPPORT_CHAT } from './address';
 import { setSupportOpen, supportOpen } from './open';
@@ -21,6 +22,8 @@ export const open = defineAction({
   title: 'Open Tico support',
   kind: 'view',
   input: z.strictObject({}),
+  // search offers no way into a chat this server has off
+  can: ({ queryClient }) => supportOn(queryClient.getQueryData(configQuery.queryKey)),
   run: () => setSupportOpen(true),
   show: () => setSupportOpen(true),
   did: () => 'Opened Tico support',

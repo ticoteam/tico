@@ -204,6 +204,20 @@ describe('Tico support', () => {
     queryClient.setQueryData(['support', 'tickets'], { enabled: false, unread: 0, tickets: [] });
     expect(await screen.findByText('Tico support is off on this server')).toBeTruthy();
   });
+
+  it('offers setup help on a server the company runs, and the bill on one Tico hosts', async () => {
+    list = { enabled: true, unread: 0, tickets: [] };
+    queryClient.setQueryData(['config'], { company_name: 'Acme', hosted: '' });
+    show();
+    fireEvent.click(await screen.findByRole('button', { name: 'Help me set up my server' }));
+    expect(((await screen.findByRole('textbox', { name: 'Message Tico support' })) as HTMLTextAreaElement).value).toBe('Help me set up my server');
+    expect(screen.queryByRole('button', { name: 'A question about my bill' })).toBeNull();
+    act(() => {
+      queryClient.setQueryData(['config'], { company_name: 'Acme', hosted: 'invited' });
+    });
+    expect(await screen.findByRole('button', { name: 'A question about my bill' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Help me set up my server' })).toBeNull();
+  });
 });
 
 describe('Tico support › waiting for a reply', () => {

@@ -603,6 +603,19 @@ describe('Webhooks', () => {
     expect(sent[0]!.body).toEqual({ name: 'Store orders' });
   });
 
+  it('keeps this server’s own address beside a relay, and offers the relay as an option with nothing to press', async () => {
+    record();
+    const panel = await openHook();
+    expect(within(panel).getByText('https://in.example/hooks/h1/…')).toBeTruthy();
+    expect(within(panel).getByText('tico trigger relay create h1')).toBeTruthy();
+    act(() => {
+      queryClient.setQueryData(hooksQuery.queryKey, [{ ...hook, relay: { address_prefix: 'https://relay.example/hr_1' } }]);
+    });
+    expect(await within(panel).findByText('https://relay.example/hr_1/…')).toBeTruthy();
+    expect(within(panel).getByText('https://in.example/hooks/h1/…')).toBeTruthy();
+    expect(within(panel).queryByText('tico trigger relay create h1')).toBeNull();
+  });
+
   it('calls on screen whose read is then refused hide and say why', async () => {
     let refuse = false;
     record((url) => (url.endsWith('/triggers/h1/deliveries') ? (refuse ? { status: 403, body: { error: { code: 'forbidden', detail: 'No.' } } } : ok(calls)) : nothing()));

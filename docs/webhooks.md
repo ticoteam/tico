@@ -8,8 +8,8 @@ A webhook is one program posting a small message to another over HTTP. Tico does
 - **Through Tico Gateway**: a second address for an incoming webhook that keeps what is sent while your server is off or asleep.
 
 Incoming webhooks are a built-in row on Automations (**Incoming webhooks**), outgoing ones are on Tools (**Add tool → Outgoing webhook**,
-then a row each), and Through Tico Gateway is the **Webhooks** fold of the Tico Gateway card in Settings → Providers. Everything there
-is also in `tico` and in the `tico_*` tools for bots and agents ([the table at the end](#the-commands)).
+then a row each), and Through Tico Gateway is optional: make it with `tico trigger relay`, and the webhook's panel shows it as
+**Relay**. Everything there is also in `tico` and in the `tico_*` tools for bots and agents ([the table at the end](#the-commands)).
 
 Step by step:
 [GitHub](webhooks-github.md), [Stripe](webhooks-stripe.md), [Zapier, Make and n8n](webhooks-zapier-make-n8n.md).
@@ -238,8 +238,8 @@ bot's rule reaches only an endpoint that listens for the type.
 A webhook's own address works only while your server is up and reachable. A server on a laptop, behind a firewall or asleep
 misses what is sent.
 
-An address through Tico Gateway fixes that. It is a second address at Tico HQ that holds what senders post, and your server
-collects it from there. Make one from the **Through Tico Gateway** tab, or:
+An address through Tico Gateway is an optional fix for that; a server that senders can always reach needs none. It is a
+second address at Tico HQ that holds what senders post, and your server collects it from there. Make one with:
 
 ```
 tico trigger relay create github

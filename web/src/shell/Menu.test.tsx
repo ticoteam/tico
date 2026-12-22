@@ -108,11 +108,19 @@ describe('Menu', () => {
     fireEvent.click(q);
     expect(help).toHaveBeenCalledOnce();
     document.body.innerHTML = '';
-    nav = await show({ counts: { support: 3 }, folded: true });
+    nav = await show({ counts: { support: 3 }, folded: true, onHelp: help });
     expect(within(nav).getByRole('button', { name: 'Tico support, 3 unread' }).parentElement?.querySelector('.slot-n')?.textContent).toBe('3');
     document.body.innerHTML = '';
-    nav = await show();
+    nav = await show({ onHelp: help });
     expect(within(nav).getByRole('button', { name: 'Tico support' }).parentElement?.querySelector('.slot-n')).toBeNull();
+  });
+
+  it('draws no Help, open or folded, when there is no support to open', async () => {
+    for (const folded of [false, true]) {
+      const nav = await show({ folded });
+      expect(within(nav).queryByRole('button', { name: /^Tico support/ })).toBeNull();
+      cleanup();
+    }
   });
 
   it('opens the Company fold on a company page, with its pages, and keeps the Library shut @s1198', async () => {
