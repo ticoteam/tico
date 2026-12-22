@@ -1858,15 +1858,15 @@ def test_claim_budget_uses_fresh_disk_points_and_ignores_the_previous_boot(cloud
         point["disk"] = [{"volume": "state", "total_bytes": 40 * 1024**3, "free_bytes": free * 1024**3}]
         post(cloud.api, "runners/performance", {"samples": [point]}, token=computer["token"])
 
-    send(start, 9)  # Above the percentage floor, below the absolute reserve.
+    send(start, 4)  # Above the percentage floor, below the absolute one.
     with cloud.store.transaction() as c:
         assert "disk" in CM.held(c, rid)
         CM.save(c, CM.SHARED, woke_at=start + 30)
         assert not CM.held(c, rid)
-    send(start + 60, 9)
+    send(start + 60, 4)
     with cloud.store.read() as c:
         assert "disk" in CM.held(c, rid)
-    send(start + 120, 10)
+    send(start + 120, 9)  # Under the grow reserve (10 GiB), over the claim floor: turns still run.
     with cloud.store.read() as c:
         assert not CM.held(c, rid)
 
@@ -1882,3 +1882,38 @@ def test_cloud_waits_to_bind_a_bot_until_the_only_base_has_room(cloud):
     with cloud.store.transaction() as c:
         assert CM.bind(c, cloud.execution, "ops")
         assert c.execute("SELECT runner_id FROM assignments WHERE bot='ops'").fetchone()[0] == machine["runner_id"]
+
+
+def test_a_full_large_base_still_takes_turns_until_the_hard_floor(cloud):
+    """A Base at 12% free is low for placement and growth, yet takes turns: the bots that free space must run."""
+    adopt(cloud, "ops", "shared")
+    machine = base_computer(cloud, CM.SHARED, 20, ("ops",))
+    rid = machine["runner_id"]
+    with cloud.store.transaction() as c:
+        assert CM.bind(c, cloud.execution, "ops")
+    disk(cloud, machine, 12, ("ops",))
+    with cloud.store.read() as c:
+        assert CM.low_disk(CM.computer_disk(c, rid, CM.row(c, CM.SHARED)))
+        assert CM.disk_holds_work(c, rid, CM.row(c, CM.SHARED))  # placement and binding still pass it over
+        assert not CM.held(c, rid) and CM.claim_disk(c, rid) is None
+    for free in (4, 0):  # under 5%
+        disk(cloud, machine, free, ("ops",))
+        with cloud.store.read() as c:
+            assert CM.held(c, rid) == CM.DISK_HELD
+            assert CM.claim_disk(c, rid)["free_bytes"] == free * GB
+    assert CM.out_of_disk({"free_bytes": 4 * GB, "total_bytes": 40 * GB})  # 10% free, but under 5 GiB
+    assert not CM.out_of_disk({"free_bytes": 6 * GB, "total_bytes": 100 * GB})
+
+    # Health names the disk, not "Not started after 15 min".
+    disk(cloud, machine, 4, ("ops",))
+    work(cloud)
+    with cloud.store.transaction() as c:
+        c.execute(
+            "UPDATE jobs SET created_at=? WHERE bot_id='ops' AND state='queued'",
+            (H.shift(H.now(), minutes=-16),),
+        )
+    body = get(cloud.api, "health")
+    queue = next(row for row in body["checks"] if row["id"] == "queue")
+    assert "low on disk space (4.0 GB, 4% free)" in queue["summary"], queue
+    assert "Free space or add a computer" in queue["summary"]
+    assert "Not started after" not in queue["summary"]

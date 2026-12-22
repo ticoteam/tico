@@ -760,7 +760,14 @@ def _waiting(
     ]
     prime_claimables(c, aged_bots, first=None, loads=loads)
     # Bots on a cloud machine (backend/cloud_machines.py): one stopped for want of work is not offline.
-    from .cloud_machines import GOING, STALE, homes, problem_words  # pyright: ignore[reportUnknownVariableType] - untyped module
+    from .cloud_machines import GOING, STALE, claim_disk, homes, problem_words  # pyright: ignore[reportUnknownVariableType] - untyped module
+
+    disk_held: dict[Any, Any] = {}
+
+    def held_for_disk(runner_id: Any):  # one claim check per computer, however many of its bots wait
+        if runner_id not in disk_held:
+            disk_held[runner_id] = cast(Any, claim_disk)(c, runner_id)
+        return disk_held[runner_id]
 
     on_cloud = cast(Any, homes)(c)
 
@@ -949,6 +956,9 @@ def _waiting(
                 )
             )
             if idle and not resting:
+                # Ready jobs a computer under its disk floor never hands out: name the disk, not "slow".
+                if reason == "slow" and (disk := held_for_disk(where[0])):
+                    row["disk_hold"] = {"free_bytes": disk["free_bytes"], "total_bytes": disk["total_bytes"]}
                 stuck.append(
                     {**row, "reason": reason, "runner_id": where[0], "runtime": report.get("runtime") or ""}
                     | HE._limit(c, settings, where[0], slug, reason, loads)
@@ -964,6 +974,16 @@ def _waiting(
                     )
                 )
     return waiting, slow, stuck
+
+
+def disk_hold_words(label: Any, disk: Any) -> str:
+    """A stuck bot's words when its computer is under the disk floor for new turns (cloud_machines.disk_holds_claims)."""
+    free, total = disk["free_bytes"], disk["total_bytes"]
+    pct = round(free * 100 / total) if total else 0
+    return (
+        f"{label or 'Its computer'} is low on disk space ({free / 1024**3:.1f} GB, {pct}% free). "
+        "Free space or add a computer."
+    )
 
 
 def _limit(c: Any, settings: Any, runner_id: Any, bot: Any, reason: Any, loads: Any = None) -> Any:
@@ -1275,6 +1295,9 @@ def _stuck(c: Any, rows: Any, online_ids: Any, who: Any, full: Any, auth: Any = 
             homes = list(group.get("worktree_homes") or ())
             found = cast(Any, one)(c, "SELECT label FROM runners WHERE id=?", (homes[0],)) if len(homes) == 1 else None
             fix = home_fix([(homes[0], found["label"])]) if found else HE._fix(*HE.COMPUTERS)
+        elif (reason == "slow" or not reason) and row.get("disk_hold"):
+            text = disk_hold_words(label, row["disk_hold"])
+            fix = HE._fix(*HE.COMPUTERS)
         elif reason == "slow" or not reason:
             text = f"Not started after {HE.QUEUE_MINUTES} min"
             fix = HE._fix(*HE.RUNS)
@@ -1292,7 +1315,7 @@ def _stuck(c: Any, rows: Any, online_ids: Any, who: Any, full: Any, auth: Any = 
             # Keep one bot row, but never describe all its jobs with the oldest job's hold.
             words = {
                 "task_wait": "waiting for a snooze to end",
-                "slow": "ready to start",
+                "slow": "waiting for disk space" if row.get("disk_hold") else "ready to start",
             }
             text = "; ".join(
                 HE._plural(item["queued"], "job")
