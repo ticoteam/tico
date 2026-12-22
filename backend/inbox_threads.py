@@ -775,12 +775,10 @@ def _mention_seqs(c, msg_ids):
     return out
 
 
-def _has_mention_after(c, v, thresholds, seen):
-    """Subset of `thresholds` ({root_id: done_seq}) that have a readable mention/ask/assign/reply for `v.actor` with
-    `m.seq > done_seq`, using the partial `message_deliveries_addressed` index (fallback when `_mentioned` flagged a
-    root without populating `it['attention']`)."""
-    if not thresholds:
-        return set()
+def _mentions_after(c, v, thresholds):
+    """{root_id: its mention/ask/assign/reply rows for `v.actor` with `m.seq > done_seq`} of `thresholds` ({root_id:
+    done_seq}), using the partial `message_deliveries_addressed` index (fallback when `_mentioned` flagged a root
+    without populating `it['attention']`). Unchecked: the caller checks what the reader may read of them."""
     min_seq = min(thresholds.values())
     rows = [
         dict(r)
@@ -798,8 +796,7 @@ def _has_mention_after(c, v, thresholds, seen):
             (v.actor, min_seq, v.actor, json.dumps(sorted(thresholds))),
         )
     ]
-    rows = [r for r in rows if int(r["seq"] or 0) > thresholds.get(str(r["root"]), 0)]
-    return set(R._first_readable(c, v, R._by_root(rows), seen))
+    return R._by_root(r for r in rows if int(r["seq"] or 0) > thresholds[str(r["root"])])
 
 
 def _source_roots(c, root_ids):
@@ -858,6 +855,7 @@ def items(
     modes = source_modes or {}
     dones = done_versions or {}
     channel_mentions = set()
+    later_mentions = None  # `_mentions_after`, read once, by the first batch that needs it
     cutoff_dt = H.parse_ts(H.shift(H.now(), days=-INBOX_MAX_AGE_DAYS))
     while not full:
         batch = list(itertools.islice(walk, R.CATCH_UP_BATCH))
@@ -876,29 +874,6 @@ def items(
             if it["row"]["id"] in mention_seq:
                 it["activity"] = int(mention_seq[it["row"]["id"]])
         channel_mentions.update(mention_seq)
-        # For mentions-mode external sources with an existing Done mark, require a mention strictly newer than the Done
-        # watermark so unrelated channel chatter cannot re-open a channel whose earlier mention was already marked Done.
-        done_check_ids = set()
-        empty_attention_thresholds = {}
-        for it in batch:
-            rid = it["row"]["id"]
-            if (
-                rid in finished
-                or rid not in sourced
-                or rid in pinned
-                or rid not in dones
-                or modes.get(sourced[rid][0], sourced[rid][1]) != "mentions"
-            ):
-                continue
-            if not (bool(it["mention"]) or rid in on_tasks):
-                continue
-            att = it.get("attention") or ()
-            if att:
-                done_check_ids.update(att)
-            else:
-                empty_attention_thresholds[rid] = dones[rid]
-        att_seqs = _mention_seqs(c, done_check_ids)
-        fallback_new = _has_mention_after(c, v, empty_attention_thresholds, seen)
         active_batch = []
         for it in batch:
             scanned = int(it["scanned"])
@@ -913,6 +888,40 @@ def items(
             if section:
                 continue
             active_batch.append(it)
+        # For mentions-mode external sources with an existing Done mark, require a mention strictly newer than the Done
+        # watermark so unrelated channel chatter cannot re-open a channel whose earlier mention was already marked Done.
+        # Only the roots still in the list are checked: one its mark takes out is out whatever its mentions are.
+        done_check_ids, fallback_ids = set(), set()
+        for it in active_batch:
+            rid = it["row"]["id"]
+            if (
+                not it["mention"]
+                or rid not in sourced
+                or rid in pinned
+                or rid not in dones
+                or modes.get(*sourced[rid]) != "mentions"
+            ):
+                continue
+            if it.get("attention"):
+                done_check_ids.update(it["attention"])
+            else:
+                fallback_ids.add(rid)
+        att_seqs = _mention_seqs(c, done_check_ids)
+        fallback_new = set()
+        if fallback_ids:
+            if later_mentions is None:
+                # Every root a later batch could ask about too, as the scan costs the same for one: a mentions-mode one
+                # with a Done mark that an @ raises with no message of its own (`_mentioned`, `on_tasks`).
+                unnamed = [
+                    rid
+                    for rid in dones
+                    if rid not in pinned and (rid in flags[0] or rid in on_tasks) and not flags[0].get(rid)
+                ]
+                asked = _mentions_mode_roots(c, me, unnamed, modes)
+                later_mentions = _mentions_after(c, v, {rid: dones[rid] for rid in asked})
+            fallback_new = set(
+                R._first_readable(c, v, {rid: later_mentions.get(rid, []) for rid in fallback_ids}, seen)
+            )
         batch_times = _activity_times(c, [it["row"]["id"] for it in active_batch if it["row"]["id"] not in pinned])
         listed = []
         for it in active_batch:
