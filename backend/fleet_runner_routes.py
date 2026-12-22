@@ -1390,7 +1390,9 @@ def _events(request: Request, aid: str, body: M.EventBatch, deps: Injected):
     # permissions again, and only reuses this graph while its source clock matches.
     with deps.store.read_transaction() as c:
         if not deps.store.saved(c, request.state.identity, request.url.path, request.headers.get("idempotency-key")):
-            request.app.state.execution.attempt(c, request.state.identity, aid, active=False, voice_control=True)
+            request.app.state.execution.attempt(
+                c, request.state.identity, aid, active=False, voice_control=True, reading=True
+            )
     from . import skill_runtime
 
     def ingest(c):
