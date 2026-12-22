@@ -5,6 +5,7 @@ import type * as Actions from '@/actions';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { queryClient, type Actor } from '@/data';
 import { goalsTreeQuery } from '@/features/company/exports';
+import { latestUpdatesQuery } from '@/features/threads/exports';
 import { Toasts } from '@/kit/Toast';
 import { closeKeyboard } from '@/lib/keyboard';
 import { AlignmentPage } from './AlignmentPage';
@@ -526,6 +527,7 @@ describe('Alignment', () => {
   it('shows non-destructive Retry buttons instead of + when plans or directory fail to load, and recovers on retry', async () => {
     queryClient.setQueryData(['me'], { id: 'human:bo', email: '', role: 'owner', slug: null });
     let failPlans = true;
+    let failUpdates = true;
     vi.stubGlobal('fetch', async (url: string) => {
       const u = new URL(String(url), 'http://x');
       const path = u.pathname.replace('/api/v2', '');
@@ -539,6 +541,7 @@ describe('Alignment', () => {
           { status: 200, headers: { 'Content-Type': 'application/json' } },
         );
       }
+      if (path === '/updates' && failUpdates) return new Response(JSON.stringify({ error: { code: 'internal', detail: 'Boom' } }), { status: 500, headers: { 'Content-Type': 'application/json' } });
       if (path === '/updates') return new Response(JSON.stringify({ updates: [], next_before: null, cadence: {} }), { status: 200, headers: { 'Content-Type': 'application/json' } });
       return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
     });
@@ -549,6 +552,14 @@ describe('Alignment', () => {
     expect(within(coStrip).queryByRole('button', { name: /\+ Company plan/ })).toBeNull();
     expect(within(row('Bo')).getByRole('button', { name: 'Retry loading plan' })).toBeTruthy();
     expect(within(row('Bo')).queryByRole('button', { name: 'Add plan for Bo' })).toBeNull();
+
+    // updates that did not load are not "none yet"
+    const none = 'Updates from Ops: none yet';
+    await waitFor(() => expect(queryClient.getQueryState(latestUpdatesQuery.queryKey)?.status).toBe('error'));
+    expect(within(row('Ops')).queryByRole('button', { name: none })).toBeNull();
+    failUpdates = false;
+    await act(() => queryClient.refetchQueries({ queryKey: latestUpdatesQuery.queryKey }));
+    expect(await within(row('Ops')).findByRole('button', { name: none })).toBeTruthy();
 
     failPlans = false;
     fireEvent.click(retry);
