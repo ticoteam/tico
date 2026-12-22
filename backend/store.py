@@ -1299,15 +1299,27 @@ class Store:
 
     @contextmanager
     def read_transaction(self):
-        """A consistent SQLite snapshot for multi-query authorization without taking a write lock."""
-        with self.read() as c:
-            c.execute("BEGIN")
-            try:
-                yield c
-                c.commit()
-            except Exception:
-                c.rollback()
-                raise
+        """A consistent SQLite snapshot for multi-query authorization without taking a write lock. The chain reads its
+        checks find are audited together in one write as it ends, even by an error (whose text may name what was read):
+        the rows are committed before the caller can answer, and a failed write raises instead of the answer."""
+        audits = []
+        try:
+            with self.read() as c:
+                c._deferred_chain_audits = audits  # pyright: ignore[reportAttributeAccessIssue]
+                c.execute("BEGIN")
+                try:
+                    yield c
+                    c.commit()
+                except Exception:
+                    c.rollback()
+                    raise
+                finally:
+                    c._deferred_chain_audits = None  # pyright: ignore[reportAttributeAccessIssue]
+        finally:
+            if audits:
+                from .visibility import commit_chain_reads
+
+                commit_chain_reads(self, audits)
 
     @contextmanager
     def read_plan_upkeep(self):

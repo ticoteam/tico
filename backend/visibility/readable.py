@@ -346,8 +346,9 @@ def record_chain_reads(
     """Write durable audit_log rows atomically for one or more chain-only reads (Guard S3 + Blocker 7).
 
     Deduplicates per `(actor, obj)` within the active read snapshot and per `(actor, obj, reason, owner)` within
-    CHAIN_READ_WINDOW in the store (marked once the row commits), and commits all new entries in a single write transaction. Inside SSE read snapshots (`c._deferred_chain_audits` set),
-    entries are collected and flushed asynchronously after rollback via `flush_deferred_chain_reads` so write-lock waits
+    CHAIN_READ_WINDOW in the store (marked once the row commits), and commits all new entries in a single write
+    transaction. Inside a read snapshot that collects them (`c._deferred_chain_audits` set) they are written once it
+    ends: before the answer by `Store.read_transaction`, off the stream by an SSE round, so write-lock waits
     never stall or drop live streams; outside SSE snapshots, write failures propagate (fail closed). Returns the number
     of newly audited objects.
     """
@@ -400,42 +401,40 @@ def record_chain_reads(
     return len(pending)
 
 
-def flush_deferred_chain_reads(store: Any, batches: Iterable[tuple[Viewer, list[tuple[str, str]]]]) -> int:
-    """Write chain-read audits collected during an SSE read snapshot after rollback.
-
-    Deduplicates per `(actor, obj)` across the batch into a single write transaction and logs failures
-    rather than aborting live event streams.
-    """
+def commit_chain_reads(store: Any, batches: Iterable[tuple[Viewer, list[tuple[str, str]]]]) -> int:
+    """Write the chain-read audits a read snapshot collected, in one transaction, once per `(actor, obj)`. Leaves out
+    what another read's committed row has covered since. A failed write raises."""
     by_actor: dict[str, tuple[Viewer, list[tuple[str, str]]]] = {}
     seen: set[tuple[str, str]] = set()
-    total = 0
     for v, entries in batches:
-        for obj, target_owner in entries:
-            key = (v.actor, obj)
-            if key in seen:
+        for entry, mark in zip(entries, _chain_marks_for(v, entries), strict=True):
+            key = (v.actor, entry[0])
+            if key in seen or _audited_lately(store, mark):
                 continue
             seen.add(key)
-            bucket = by_actor.get(v.actor)
-            if bucket is None:
-                bucket = (v, [])
-                by_actor[v.actor] = bucket
-            bucket[1].append((obj, target_owner))
-            total += 1
-    if not by_actor or store is None or not hasattr(store, "transaction"):
+            by_actor.setdefault(v.actor, (v, []))[1].append(entry)
+    if not by_actor:
+        return 0
+    with store.transaction() as wc:
+        for v, pending in by_actor.values():
+            _write_chain_entries(wc, v, pending)
+    for v, pending in by_actor.values():
+        _mark_audited(store, _chain_marks_for(v, pending))
+    return len(seen)
+
+
+def flush_deferred_chain_reads(store: Any, batches: Iterable[tuple[Viewer, list[tuple[str, str]]]]) -> int:
+    """`commit_chain_reads` for a live stream, after its snapshot: a failure is logged, never dropping the stream."""
+    if store is None or not hasattr(store, "transaction"):
         return 0
     finalizer = getattr(store, "_pool_finalizer", None)
     if finalizer is not None and not finalizer.alive:
         return 0
     try:
-        with store.transaction() as wc:
-            for v, pending in by_actor.values():
-                _write_chain_entries(wc, v, pending)
+        return commit_chain_reads(store, batches)
     except Exception:  # noqa: BLE001 - deferred SSE chain-read audit must never drop live streams
-        _log.exception("deferred chain-read audit flush failed (%d entries)", total)
+        _log.exception("deferred chain-read audit flush failed")
         return 0
-    for v, pending in by_actor.values():
-        _mark_audited(store, _chain_marks_for(v, pending))
-    return total
 
 
 def record_chain_read(
