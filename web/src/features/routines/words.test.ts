@@ -2,8 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { cronWords, onlyIfWords, parseSchedule, scheduleWords } from './words';
 
 describe('an Only if in words', () => {
-  const stage = (id: string) => ({ 'st-ready': 'Release ready' })[id];
-  const who = (id: string) => ({ 'bot:quinn': 'Quinn' })[id];
+  const stage = (id: string) => (id === 'st-ready' ? 'Release ready' : undefined);
+  const who = (id: string) => (id === 'bot:quinn' ? 'Quinn' : undefined);
   const words = (read: string, over: { at_least?: number; none?: boolean } = { at_least: 1 }) => onlyIfWords({ read, ...over }, stage, who);
 
   it('says open tasks by label, search, owner and stage, never the query', () => {
