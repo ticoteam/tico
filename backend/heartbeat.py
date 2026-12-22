@@ -61,8 +61,10 @@ LOG = logging.getLogger("tico.heartbeat")
 INTERVAL_KEY = "heartbeat:interval_s"  # registry_metadata
 INTERVAL_DEFAULT, INTERVAL_MIN, INTERVAL_MAX = 10, 5, 60
 # The lanes of the outside workers (`Outside`): each runs its steps one pass at a time, beside the beat and the others.
-GITHUB, CALLS, MODELS = "github", "calls", "models"
-LANES = (GITHUB, CALLS, MODELS)
+# READS is the slow re-reads of outside records (dozens of items a pass), so the wakes and merge queue calls in GITHUB
+# never wait behind them.
+GITHUB, READS, CALLS, MODELS = "github", "reads", "calls", "models"
+LANES = (GITHUB, READS, CALLS, MODELS)
 POLL_FLOOR = timedelta(seconds=10)  # a shorter beat never polls an outside system more often than before
 REST_FLOOR = 10.0  # seconds: the rest of the loop, likewise (backend/app.py)
 WINDOW = timedelta(hours=12)  # the day counts: this window and the one before it
@@ -474,7 +476,7 @@ STEPS = [
         S.step_ci_sweep,
         failure="ci_sweep",
         capture="scheduler",
-        lane=GITHUB,
+        lane=READS,
     ),
     Step("updates", "Updates", "due", None, S.step_updates, failure="updates"),
     Step("thread_digest", "Email digest", "due", HOUR, S.step_thread_digest, failure="helper", lasting=True),
@@ -522,7 +524,7 @@ STEPS = [
         item_metadata,
         failure="item_metadata",
         capture="scheduler",
-        lane=GITHUB,
+        lane=READS,
     ),
     Step(
         "source_actions",
@@ -542,7 +544,7 @@ STEPS = [
         pr_facts,
         failure="pr_facts",
         capture="scheduler",
-        lane=GITHUB,
+        lane=READS,
     ),
     Step(
         "jira_items",
@@ -552,7 +554,7 @@ STEPS = [
         jira_items,
         failure="jira_items",
         capture="scheduler",
-        lane=GITHUB,
+        lane=READS,
     ),
     Step(
         "close_items",
@@ -562,7 +564,7 @@ STEPS = [
         close_items,
         failure="close_items",
         capture="scheduler",
-        lane=GITHUB,
+        lane=READS,
     ),
     Step(
         "jev_verdicts",
@@ -1260,15 +1262,15 @@ class Rest:
 
 class Outside:
     """A lane's own worker: one thread beside the server's loop that runs the steps of its lane (`Step.lane`). The one
-    the server makes is GitHub's (GitHub sync, repository and setup waits, the PR and release re-read, the CI sweep, the
-    merge queue calls) with `also` (the loop's release check and update feeds), and its `start` starts a worker for
-    each other lane beside it (`lanes`: the calls' LiveKit and calendar sweeps, the decision model's calls), each
-    stopping with it. So a slow GitHub, a LiveKit timeout or a long model call never holds up a beat's due times and
-    recovery, nor another lane. Each beat wakes them with the beat's time (`wake`); a pass runs the lane's steps due at
-    that time, timed by their floors as in the beat, so none runs more often than it did. One pass at a time per lane:
-    a wake while a pass runs asks for one more pass after it, never a second one beside it. Failures wait for the
-    scheduler's next pass (`take_failures`) and go on its health row, as when the steps ran in the beat. Without a
-    worker (tests, a script, a bare Scheduler.tick) the beat runs a lane's steps in its own order."""
+    the server makes is GitHub's (GitHub sync, repository and setup waits, the merge queue calls) with `also` (the
+    loop's release check and update feeds), and its `start` starts a worker for each other lane beside it (`lanes`: the
+    re-reads of pull requests, releases, issues and CI runs, the calls' LiveKit and calendar sweeps, the decision
+    model's calls), each stopping with it. So a slow GitHub, a LiveKit timeout or a long model call never holds up a
+    beat's due times and recovery, nor another lane. Each beat wakes them with the beat's time (`wake`); a pass runs the
+    lane's steps due at that time, timed by their floors as in the beat, so none runs more often than it did. One pass
+    at a time per lane: a wake while a pass runs asks for one more pass after it, never a second one beside it. Failures
+    wait for the scheduler's next pass (`take_failures`) and go on its health row, as when the steps ran in the beat.
+    Without a worker (tests, a script, a bare Scheduler.tick) the beat runs a lane's steps in its own order."""
 
     def __init__(
         self,
