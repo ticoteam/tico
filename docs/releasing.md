@@ -180,9 +180,9 @@ risk is what the notes call it (`scripts/release_notes.py`): a pull request whos
 - **Speed check.** Before stable takes a release, the train reads the canary's
   `GET /api/v2/system/update/speed?base=<stable's release>`. It waits until the canary has run the release 6 minutes,
   then re-reads the canary's status, the approval and the holds. That route gives each route's request count and p95
-  in two windows: since the canary took the release (its first 2 minutes left out), and the last hour it ran the
-  release stable runs. Comparing with stable's release means a slower release held on the canary is never the
-  baseline for the next one.
+  in two windows: since the canary took the release (its first 2 minutes left out), and the day up to when it
+  last ran the release stable runs (an hour can be too quiet to compare with). Comparing with stable's release means a
+  slower release held on the canary is never the baseline for the next one.
 
   A route counts as slower when, with at least 30 requests in both windows, the lower edge of its p95 bucket is at
   least twice the old p95 and the p95 is at least 200 ms more. The recorder's buckets are 1.25x wide, so this rule
