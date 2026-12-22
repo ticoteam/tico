@@ -736,7 +736,31 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
           : null;
   const tidiedCount = tidied?.items.length ?? 0;
   const showTidied = tidiedCount > 0 && !everyThread && section === 'main';
-  const hasBanner = showTidied || !!(view || first?.scoring || reprioritizing || status || first?.ranked_by === 'rules_off');
+  // short notes: beside the pager on a computer, a row over the card on a phone
+  const notes = (view || first?.scoring || reprioritizing || showTidied) && (
+    <div className="ibx-notes">
+      {view && (
+        <p className="ibx-view" role="status">
+          {view}
+          <Button variant="quiet" onClick={everything}>
+            Show all
+          </Button>
+        </p>
+      )}
+      {(first?.scoring || reprioritizing) && (
+        <p className="ibx-status" role="status">
+          Sorting by your rules
+        </p>
+      )}
+      {showTidied && (
+        <Button variant="quiet" onClick={() => setTidiedOpen(true)}>
+          Tidied {tidiedCount} {tidiedCount === 1 ? 'item' : 'items'}
+        </Button>
+      )}
+    </div>
+  );
+  // what stays until someone acts gets its own row
+  const paused = first?.ranked_by === 'rules_off';
   return (
     <main
       ref={mainRef}
@@ -776,6 +800,7 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
                 <IconButton icon="chevron" label="Next" size="sm" quiet disabled={index >= items.length - 1} onClick={() => step(1)} />
               </span>
             )}
+            {!cards && notes}
           </>
         }
         actions={!cards && !everyThread && lane === 'all' ? <Sources onChanged={acceptNewOrder} /> : undefined}
@@ -838,38 +863,21 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
           </Drop>
         }
       />
-      <div className={hasBanner ? 'ibx-rail' : 'ibx-rail is-empty'}>
-        {view && (
-          <p className="ibx-view" role="status">
-            {view}
-            <Button variant="quiet" onClick={everything}>
-              Show all
-            </Button>
-          </p>
-        )}
-        {(first?.scoring || reprioritizing) && (
-          <p className="ibx-status" role="status">
-            Sorting by your rules
-          </p>
-        )}
-        {status && (
-          <p className="ibx-status" role="status">
-            {status}
-          </p>
-        )}
-        {showTidied && (
-          <p className="ibx-status">
-            <Button variant="quiet" onClick={() => setTidiedOpen(true)}>
-              Tidied {tidiedCount} {tidiedCount === 1 ? 'item' : 'items'}
-            </Button>
-          </p>
-        )}
-        {first?.ranked_by === 'rules_off' && (
-          <p className="ibx-status" role="status">
-            Your filters are paused: Decide is off or at its monthly limit, so nothing is hidden.
-          </p>
-        )}
-      </div>
+      {((cards && notes) || status || paused) && (
+        <div className="ibx-rail">
+          {cards && notes}
+          {status && (
+            <p className="ibx-status" role="status">
+              {status}
+            </p>
+          )}
+          {paused && (
+            <p className="ibx-status" role="status">
+              Your filters are paused: Decide is off or at its monthly limit, so nothing is hidden.
+            </p>
+          )}
+        </div>
+      )}
       <div className={showDesktopRail ? 'ibx-shell has-rail' : 'ibx-shell'}>
         {showDesktopRail && <div className="ibx-rail-slot">{queueNode}</div>}
         <div className="ibx-main" data-scroll ref={deck}>
