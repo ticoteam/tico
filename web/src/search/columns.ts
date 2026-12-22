@@ -1,10 +1,9 @@
 import { pages as menuPages } from '@/actions/copy';
 import { configQuery, directoryQuery, modulesOff, pageShown, queryClient, recentViewsNow, RECENT_VIEWS, type Actor } from '@/data';
 import { pipelinesQuery } from '@/features/tasks/routing';
-import type { IconName } from '@/kit/Icon';
 import * as copy from './copy';
 import type { SearchHit } from './define';
-import { faceOf } from './helpers';
+import { faceOf, pageIcon } from './helpers';
 import { empty, finishedLast, labelOf, readRecent, type Group } from './results';
 
 /* Search on a computer (under the title bar's search) shows columns to click through, not one list. With nothing
@@ -16,18 +15,8 @@ export const RECENT_COL = copy.recentCol;
 export const GO_TO = copy.goTo;
 export const TEAM = copy.team;
 
-const ICONS: Record<string, IconName> = {
-  tasks: 'tasks',
-  calendar: 'calendar',
-  threads: 'threads',
-  updates: 'updates',
-  company: 'company',
-  library: 'library',
-  settings: 'gear',
-};
-
 const goTo = (to: string, title: string, own?: string): SearchHit => {
-  const icon = ICONS[to.split('/')[1] ?? ''];
+  const icon = pageIcon(to);
   // "Company, Finance" is Finance by name: the column draws it so, under Company; a board says its own ("Design, Ops")
   const name = own ?? title.slice(title.lastIndexOf(', ') + 1).trim();
   return { key: `page:${to}`, title, name, ...(icon ? { lead: { icon } } : {}), run: { id: 'shell.goTo', input: { to } } };
