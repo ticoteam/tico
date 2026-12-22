@@ -193,9 +193,12 @@ def manifest(deps: Injected):
 @session_router.get("/api/v2/openapi.json", **api_v2("Session", "getOpenApi", "This document"))
 def contract(request: Request):
     """The stable v2 contract for a frontend (backend/openapi_v2.py); signed-in callers only."""
-    from .openapi_v2 import spec
+    from .fast_json import JsonAnswer
+    from .openapi_v2 import served
 
-    return spec(request.app)
+    answer = JsonAnswer(request.app, encode=served)
+    answer.named = True  # it describes answers and names nobody
+    return answer
 
 
 @session_router.get("/api/v2/observability")

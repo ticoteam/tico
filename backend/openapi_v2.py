@@ -19,6 +19,7 @@ import re
 import sys
 from pathlib import Path
 
+from . import fast_json
 from .api_answers._base import HAND_WRITTEN
 from .api_contract import MARK, error, ref
 from .api_schemas import SCHEMAS
@@ -476,6 +477,15 @@ def spec(app):
         },
         "security": [{"bearer": []}, {"cookie": []}],
     }
+
+
+def served(app):
+    """`spec(app)` as the bytes the server answers with, built once an app: its routes are fixed once it serves, and
+    every `tico find` asks for them."""
+    body = getattr(app.state, "openapi_v2", None)
+    if body is None:
+        body = app.state.openapi_v2 = fast_json.dumps(spec(app))
+    return body
 
 
 def generate():
