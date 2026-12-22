@@ -170,6 +170,20 @@ def _looser_anywhere(c, bot, scope, key, before_layer, after_layer):
     )
 
 
+def _tightest_before(c, bot, scope, key, layer, candidate):
+    """The value to leave on the bot when its rule cannot go back as it was, since that would loosen it on one mailbox
+    or on sends from no inbox: the tightest that `candidate` gives anywhere and the rule now exceeds, or None. A bot's
+    rule overrides the ones under it, so this is no looser than now on any of them."""
+    if key not in (*ORDER, *HIGHER_LOOSER, *LOWER_LOOSER):
+        return None
+    found = None
+    for box in (*scope, ""):
+        now, was = _effective(c, box, bot, layer)[key], _effective(c, box, bot, candidate)[key]
+        if looser(key, was, now) and (found is None or looser(key, was, found)):
+            found = was
+    return found
+
+
 def _assess(c, bot, address, values, layer):
     """What `values` on the bot layer do from `layer`: the mailboxes they reach, the named mailbox's effective values
     before and after, and the keys they loosen anywhere in that reach. Prepared once, checked again at apply."""
@@ -748,7 +762,7 @@ def decline(c, auth, who, sid):
 
 # ----------------------------------------------------------------------------------------------------- revoke
 def _undo(c, row, actor):
-    """Put back what the setup changed and still holds, never looser than now. Returns {restored, kept_looser,
+    """Put back what the setup changed and still holds, never looser than now or than before it. Returns {restored, kept_looser,
     changed_since}; the last names what a newer setup or a hand holds."""
     content = _content(row)
     bot, box = content["bot"], content["mailbox"]
@@ -789,6 +803,9 @@ def _undo(c, row, actor):
             candidate[key] = value
         if _looser_anywhere(c, bot, scope, key, layer, candidate):
             out["kept_looser"].append(key)
+            tight = _tightest_before(c, bot, scope, key, layer, candidate)
+            if tight is not None:
+                restore[key] = tight
             continue
         restore[key] = value
     if restore:
@@ -803,7 +820,7 @@ def _undo(c, row, actor):
             "settings=excluded.settings,updated_at=excluded.updated_at,updated_by=excluded.updated_by",
             ("bot:" + bot, S.dump(current), H.now(), "mail_setup"),
         )
-        out["restored"] += sorted(restore)
+        out["restored"] += sorted(key for key in restore if key not in out["kept_looser"])
     after = _now_values(c, content)
     ended = {key: (now["policy"][key], after["policy"][key]) for key in content["policy"]}
     if content["access"]:

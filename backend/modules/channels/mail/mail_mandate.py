@@ -410,6 +410,9 @@ def sign(
     if not mine:
         left = " and ".join(_MS.who_can(c, content, part) for part in PARTS if part not in signs)
         raise Refused(row, who, "forbidden", "Only " + left + " may sign this mandate")
+    off = _checks_off(c, content)
+    if off:
+        raise Refused(row, who, "checks_off", off[0].upper() + off[1:], 409)
     now = H.now()
     for part in mine:
         signs[part] = {"by": who.actor, "at": now, "how": how, "content_sha256": row["content_hash"], **said}
@@ -676,11 +679,33 @@ def _asked(c: Any, who: Any, row: dict[str, Any]) -> tuple[dict[str, Any], str]:
     return msg, ""
 
 
+# As the settings pages call them.
+CHECKS = {
+    "second_review": "Second review",
+    "ask_legal_money": "Ask on legal or money",
+    "ask_attachments": "Ask before attachments",
+    "ask_lint": "Ask when a check flags it",
+}
+
+
+def _checks_off(c: Any, content: dict[str, Any]) -> str:
+    """Sending on its own needs every safety check on, for this agent on this mailbox and on sends from no inbox, which
+    its own rule also reaches: why not, naming the ones that are off, or ''."""
+    if content["limits"]["mode"] != "on_their_own":
+        return ""
+    found = [_MS._effective(c, box, content["bot"]) for box in (content["mailbox"]["address"], "")]
+    off = [word for key, word in CHECKS.items() if not all(values[key] for values in found)]
+    return "sending on its own needs these checks on: " + ", ".join(off) if off else ""
+
+
 def _outside_limits(c: Any, row: dict[str, Any], setup: dict[str, Any]) -> str:
     """The first way a prepared setup goes past the mandate's limits, or ''."""
     content, limits = _content(row), _content(row)["limits"]
     if setup["ends_at"] and setup["ends_at"] > content["expires_at"]:
         return "it ends after the mandate does"
+    off = _checks_off(c, content)
+    if off:
+        return off
     for key in setup["policy"]:
         if key not in limits:
             return f"the mandate does not cover {_word(key)}"

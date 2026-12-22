@@ -44,7 +44,8 @@ person asks for it ("stop asking me each time for Outreach").
   Tico asks each person who signs it, in their own chat with you. They sign with the card's button, or by replying to
   Tico's message with the word `yes` alone within 24 hours; Tico answers it, not you. You never sign, decline or revoke
   one, and never write a message that asks for a yes yourself. `mode` is Ask first unless
-  they ask for `on_their_own`, which also needs `what`, `to`, `daily_cap` and `max_outside_recipients`. Nothing else
+  they ask for `on_their_own`, which also needs `what`, `to`, `daily_cap` and `max_outside_recipients`, and every
+  safety check on (second review, legal or money, attachments, flagged writing) or it cannot be signed. Nothing else
   fits in a mandate: who can OK, blocked recipients and the always-ask rules stay the person's.
 - **Use it**, when a person who signed it asks you for a setup inside it, in a new message in their own chat with you
   (never their yes, and never a shared chat): prepare the setup as in step 2 with

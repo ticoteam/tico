@@ -576,3 +576,55 @@ def test_who_reads_it(api, agent_ops):
         row = MM._row(c, mandate["id"])
         assert MM._reads(c, api.app.state.auth, Identity("bot:botops", "bot"), row)
         assert not MM._reads(c, api.app.state.auth, Identity("bot:ops", "bot"), row)
+
+
+# ---------------------------------------------------------------------- checks already off, and a tighter inbox rule
+ALONE = {**LIMITS, "mode": "on_their_own", "max_outside_recipients": 5}
+CHECKS = ("second_review", "ask_legal_money", "ask_attachments", "ask_lint")
+
+
+@pytest.mark.parametrize("scope", ["company", "inbox:" + ANA, "bot:ops"])
+@pytest.mark.parametrize("check", CHECKS)
+def test_sending_on_its_own_is_not_signed_while_a_check_is_off(api, agent_ops, scope, check):
+    mailbox(api)
+    rules(api, scope, **{check: False})
+    draft = drafted(api, agent_ops, terms(ALONE))
+    assert decide(api, draft).json()["error"]["code"] == "checks_off"
+    assert standing(api, draft) == "draft"
+
+
+def test_a_check_on_only_for_the_inbox_is_off_for_sends_from_none(api, agent_ops):
+    mailbox(api)
+    rules(api, "company", ask_lint=False)
+    rules(api, "inbox:" + ANA, ask_lint=True)
+    draft = drafted(api, agent_ops, terms(ALONE))
+    assert decide(api, draft).json()["error"]["code"] == "checks_off"
+
+
+def test_a_mandate_signed_before_a_check_went_off_allows_no_use(api, agent_ops):
+    mailbox(api)
+    mandate = signed(api, agent_ops, terms(ALONE))
+    setup = {"ends_at": None, "policy": {}, "access": None}
+    with api.app.state.store.transaction() as c:
+        row = MM._row(c, mandate["id"])
+        assert MM.CHECKS["second_review"] not in MM._outside_limits(c, row, setup)
+    rules(api, "bot:ops", second_review=False)
+    with api.app.state.store.transaction() as c:
+        assert MM.CHECKS["second_review"] in MM._outside_limits(c, row, setup)
+
+
+def test_sending_on_its_own_applies_with_every_check_on(api, agent_ops):
+    mailbox(api)
+    mandate = signed(api, agent_ops, terms(ALONE))
+    policy = {**OUTREACH, "mode": "on_their_own", "max_outside_recipients": 5}
+    assert used(api, agent_ops, mandate, {**INSIDE, "policy": policy})["state"] == "active"
+
+
+@pytest.mark.parametrize("key, before", [("daily_cap", 5), ("to", "internal")])
+def test_ending_it_leaves_no_value_looser_than_the_inbox_rule_gave(api, agent_ops, key, before):
+    mailbox(api)
+    rules(api, "inbox:" + ANA, **{key: before})
+    mandate = signed(api, agent_ops)
+    used(api, agent_ops, mandate)
+    decide(api, mandate, "revoke")
+    assert _effective(api)[key] == before
