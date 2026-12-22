@@ -47,13 +47,10 @@ from backend.tests.helpers.cloud_machines import (
 
 
 def test_a_comanager_can_choose_a_first_cloud_placement_with_the_owners_default_pool(cloud):
-    from backend import agent_subscriptions
-
     setup(cloud.api)
-    add(cloud.api)
+    add(cloud.api)  # the owner's first plan starts Ops on the owner's pool (backend/first_payer.py)
     with cloud.api.app.state.store.transaction() as c:
         c.execute("UPDATE bot_config SET bot_owners=? WHERE bot='ops'", (json.dumps(["cara"]),))
-        agent_subscriptions.seed_owner_pool(c, "ops", "ana", "human:ana", H.now())
         before = CM.row(c, "ops") or {}
     target = "own" if before.get("placement") != "own" else "shared"
     post(cloud.api, "bots/ops/cloud-machine", {"mode": "cloud", "placement": target}, "cara-test")

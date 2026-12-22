@@ -57,6 +57,22 @@ def test_saving_check_rights_only_for_changed_tools(api):
         assert no_plans.value.code == "wrong_runtime"
 
 
+def test_a_company_key_starts_only_the_agents_whose_owner_could_assign_it(api):
+    """A member's agent can run on the member's own computer, which would then hold the company's key."""
+    setup(api)
+    with api.app.state.store.transaction() as c:
+        for slug, owner in (("ops", "ana"), ("cpo", "ben")):  # ben is an admin
+            c.execute("UPDATE bot_config SET owner_id=? WHERE bot=?", (owner, bot_id(c, slug)))
+    made = post(api, "bots", {"slug": "early", "display_name": "Early"}, "cara-test")
+    body = {"kind": "anthropic_key", "secret": "sk-ant-synthetic-test-key-0000", "owner_id": ""}
+    key = post(api, "model-subscriptions", body)["id"]
+    late = post(api, "bots", {"slug": "late", "display_name": "Late"}, "cara-test")
+    with api.app.state.store.read() as c:
+        for slug in ("ops", "cpo"):
+            assert paid_by.picks(c, bot_id(c, slug))["claude"]["subscription_id"] == key
+        assert paid_by.picks(c, made["id"]) == paid_by.picks(c, late["id"]) == {}
+
+
 def test_picking_the_payer_tico_started_an_agent_on_makes_it_the_persons(api):
     """The same payer picked by a person is a choice: Tico no longer changes it by itself."""
     setup(api)
@@ -125,7 +141,8 @@ def test_pool_uses_next_reset_with_headroom_and_waits_without_falling_back(api):
         paid_by.save(c, auth, owner, bot, {"claude": paid_by.Pick(kind="plan", subscription_id=first)})
         assert paid_by.resolve(c, bot, "claude", "sonnet").subscription["id"] == first
         assert paid_by.resolve(c, bot, "claude", providers.recommended("openai")["id"]).subscription is None
-        assert paid_by.resolve(c, bot, "codex", "") is None
+        # Nobody picked a payer for Codex, and nothing else can run it: the ChatGPT plan pays (first_payer.py).
+        assert paid_by.resolve(c, bot, "codex", "").subscription["name"] == "Another provider"
 
 
 def test_reconnecting_plan_rotates_only_to_eligible_plans_in_its_pool_or_company(api):
@@ -167,10 +184,13 @@ def test_removing_last_plan_confirms_and_clears_exact_and_pool_picks(api):
         bot, other = (bot_id(c, slug) for slug in ("ops", "cpo"))
         paid_by.save(c, auth, owner, bot, {"claude": paid_by.Pick(kind="plan", subscription_id=plan)})
         paid_by.save(c, auth, owner, other, {"claude": paid_by.Pick(kind="pool", person="ana")})
+        # The first plan also started Ana's other agents on her pool (first_payer.saved), so its removal names them too.
+        started = {row[0] for row in c.execute("SELECT bot FROM agent_subscriptions WHERE set_by=?", (H.TICO_ACTOR,))}
+        assert started and not started & {bot, other}
         with pytest.raises(Problem) as refused:
             MS.remove(c, store.settings, owner, plan)
         assert refused.value.status == 409
-        assert {a["bot"] for a in refused.value.extra["agents"]} == {bot, other}
+        assert {a["bot"] for a in refused.value.extra["agents"]} == {bot, other} | started
         MS.remove(c, store.settings, owner, plan, confirm=True)
         assert paid_by.resolve(c, bot, "claude", "sonnet") is None
         assert paid_by.resolve(c, other, "claude", "sonnet") is None
@@ -216,20 +236,21 @@ def test_new_agent_defaults_to_owners_pool_and_leaving_removes_its_providers(api
             "INSERT INTO subscription_connects(login_id,kind,subscription_id) VALUES('ongoing','claude_token',?)",
             (plan,),
         )
+        # Ben's plan had also started the other agents he owns (first_payer.saved), so they lose it too.
+        bens = {row[0] for row in c.execute("SELECT bot FROM agent_subscriptions WHERE person='human:ben'")}
+        assert {bot, coworker} <= bens
     post(api, "humans/ben", {"left": True})
     with store.read() as c:
         assert MS.row(c, plan) is None and MS.row(c, key) is None
         assert MS.row(c, surviving) is not None
         assert not c.execute("SELECT 1 FROM credentials WHERE id='departing-key'").fetchone()
-        assert paid_by.picks(c, bot) == paid_by.picks(c, coworker) == {}
+        assert paid_by.picks(c, bot) == {}
+        assert {p["person"] for p in paid_by.picks(c, coworker).values()} == {"human:ana"}  # her own plan stays
         assert c.execute("SELECT state FROM model_logins WHERE id='ongoing'").fetchone()[0] == "canceled"
         assert not c.execute("SELECT 1 FROM subscription_connects WHERE login_id='ongoing'").fetchone()
         assert {
             row[0] for row in c.execute("SELECT target FROM events WHERE action='agent_subscription.owner_left'")
-        } == {
-            bot,
-            coworker,
-        }
+        } == bens
 
 
 def report(api, computer, bots, *, modern=True, codex=False, signed_in=True):

@@ -54,8 +54,13 @@ success. Otherwise its owner reconnects the plan.
 **Paid by** on an agent's settings picks a person's pool, one plan or one key for each AI tool. The **Paid by**
 column in **Settings → Agents** shows the choice for the agent's current tool. **Last turn** shows the recorded payer
 or the current payer wait with its reason, known reset time and who can fix it. New agents
-start on their human owner's pool for each tool where the owner has a connected plan. The pool's owner or an admin
-can assign it or one of its providers to an agent they manage. Run `tico subscription show <agent>` to read the choice
+start on their human owner's pool for each tool where the owner has a connected plan. When nothing else can run a
+tool (the Gateway is off and no computer is signed in to it), the first plan or API key you save for it also becomes
+**Paid by** for the agents nobody picked a payer for: a person's plan or key for the agents they own, a company key for
+the agents owners and admins own. Their later agents without a pool start on that key too. An admin picks a payer for
+a member's agent. When such a key is removed and still nothing else can run the tool, those agents move to the same
+owner's next key for it. An agent whose **Paid by** a person cleared stays clear. The pool's owner or an admin can assign
+it or one of its providers to an agent they manage. Run `tico subscription show <agent>` to read the choice
 and `tico subscription set <agent> <tool> <pool|plan|key|unset> [person or provider id]` to change it.
 
 On a pool, the next turn uses the compatible plan with the soonest reset and more than 0.5% left. Plans with

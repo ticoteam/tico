@@ -714,9 +714,9 @@ class SettingsAdmin:
             ),
         )
         BS.write(c, bot_id, config, now)
-        from .agent_subscriptions import seed_owner_pool
+        from .first_payer import seed_new
 
-        seed_owner_pool(c, bot_id, operator, who.actor, now)
+        seed_new(c, self.settings, self.auth, bot_id, operator, who.actor, now)
         if body.moved_from.strip():
             from .repositories import note_chosen
 

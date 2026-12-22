@@ -36,7 +36,8 @@ def bot_id(api, slug):
 
 
 def ben_leaves_with_a_plan_and_two_reports(api):
-    """Ben owns a Claude plan that Ops and CPO run on; Cara and Dee report to Ben, and Ben reports to Ana."""
+    """Ben owns a Claude plan that Ops and CPO run on, and that Product Design, his third agent, started on; Cara and
+    Dee report to Ben, and Ben reports to Ana."""
     setup(api)
     company(api)
     plan = add(api, token="ben-test", name="Ben's Claude")["id"]
@@ -50,9 +51,10 @@ def test_the_preview_names_the_plan_its_bots_and_the_reports_and_changes_nothing
     plan = ben_leaves_with_a_plan_and_two_reports(api)
     seen = get(api, "humans/ben/leaving")
     assert [(p["name"], sorted(b["slug"] for b in p["bots"])) for p in seen["plans"]] == [
-        ("Ben's Claude", ["cpo", "ops"])
+        ("Ben's Claude", ["cpo", "ops"]),
+        ("Pooled plans", ["product-design"]),
     ]
-    assert sorted(b["slug"] for b in seen["bots"]) == ["cpo", "ops"]
+    assert sorted(b["slug"] for b in seen["bots"]) == ["cpo", "ops", "product-design"]
     assert sorted(r["id"] for r in seen["reports"]) == ["cara", "dee"] and seen["to"]["id"] == "ana"
     # Nothing moved: the plan, the bots' model and the reports are as they were (Cancel changes nothing).
     with api.app.state.store.read() as c:
@@ -93,7 +95,7 @@ def test_remove_records_the_bots_the_preview_listed(api):
         lost = {r[0] for r in c.execute("SELECT target FROM events WHERE action='agent_subscription.owner_left'")}
     assert set(kept["bots"]) == {b["id"] for b in seen["bots"]} == lost
     assert sorted(kept["reports"]) == ["cara", "dee"] and kept["to"] == "ana"
-    assert [p["name"] for p in kept["plans"]] == ["Ben's Claude"]
+    assert [p["name"] for p in kept["plans"]] == ["Ben's Claude", "Pooled plans"]
     assert manager(api, "cara") == manager(api, "dee") == "ana"
 
 
@@ -117,8 +119,8 @@ def test_restore_moves_the_reports_back_except_one_moved_by_hand_and_names_the_p
     back = post(api, "access/humans/ben", {"left": False})["restored"]
     assert manager(api, "cara") == "ben" and manager(api, "dee") == "cara"
     assert [r["id"] for r in back["reports"]] == ["cara"]
-    assert [p["name"] for p in back["plans"]] == ["Ben's Claude"]
-    assert sorted(b["slug"] for b in back["bots"]) == ["cpo", "ops"]
+    assert [p["name"] for p in back["plans"]] == ["Ben's Claude", "Pooled plans"]
+    assert sorted(b["slug"] for b in back["bots"]) == ["cpo", "ops", "product-design"]
 
 
 def test_restore_after_a_directory_sync_moves_the_reports_back(api):
@@ -200,12 +202,14 @@ def test_restore_names_the_bots_of_each_plan(api):
     assert {p["name"]: [b["slug"] for b in p["bots"]] for p in seen["plans"]} == {
         "Ben's Claude": ["ops"],
         "Ben's other Claude": ["cpo"],
+        "Pooled plans": ["product-design"],
     }
     post(api, "humans/ben", {"left": True})
     back = post(api, "access/humans/ben", {"left": False})["restored"]
     assert {p["name"]: [b["slug"] for b in p["bots"]] for p in back["plans"]} == {
         "Ben's Claude": ["ops"],
         "Ben's other Claude": ["cpo"],
+        "Pooled plans": ["product-design"],
     }
 
 
