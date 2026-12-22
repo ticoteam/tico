@@ -1024,7 +1024,14 @@ def take_snapshot(previous, seconds, version):
             raise
         print("tico-updater: the online snapshot failed (%s); taking it with the server stopped" % exc, flush=True)
         # A failure from here on is the update's: it starts the previous server again (or settles a killed one-off).
-        set_status(message="snapshotting with the server stopped (the online copy failed)")
+        # Saved, because Docker never restarts a server that was stopped: an updater that goes away before the copy
+        # ends (a host restart) starts the previous one when it is back (load_status).
+        set_status(
+            message="snapshotting with the server stopped (the online copy failed)",
+            settle_tag=previous,
+            settle_outcome="the updater stopped while the server was stopped for the database snapshot",
+        )
+        save_status()
         with step("Stopping the server for the snapshot"):
             compose("stop", SERVICE)
         with step("Snapshotting the stopped database"):
@@ -1042,6 +1049,9 @@ def take_snapshot(previous, seconds, version):
                 tag=version,
                 timeout=seconds,
             )
+        # The new release may migrate the database from here on, and the previous one cannot read that.
+        set_status(settle_tag="", settle_outcome="")
+        forget_status()
     return name
 
 
@@ -1082,6 +1092,19 @@ def save_status():
         pass
 
 
+def forget_status():
+    """Removes what save_status saved, for good (synced: a power cut must not bring it back). Needs no free disk."""
+    try:
+        os.remove(os.path.join(PROJECT, STATUS_FILE))
+    except FileNotFoundError:
+        return
+    folder = os.open(PROJECT, os.O_RDONLY)
+    try:
+        os.fsync(folder)
+    finally:
+        os.close(folder)
+
+
 def load_status():
     """After this updater replaced its predecessor, keep answering with the last update's outcome."""
     try:
@@ -1094,10 +1117,11 @@ def load_status():
         "failed",
         "uncertain",
         "restarting",
+        "snapshotting",  # saved only with a settle_tag, while the server is stopped for the copy
     ):
         with lock:
             status.update({k: v for k, v in saved.items() if isinstance(v, (str, bool, int))})
-        if saved.get("state") in ("uncertain", "restarting") and saved.get("settle_tag"):  # settles what the last left
+        if saved.get("state") in ("uncertain", "restarting", "snapshotting") and saved.get("settle_tag"):  # settles what the last left
             threading.Thread(
                 target=settle, args=(saved["settle_tag"], str(saved.get("settle_outcome") or "")), daemon=True
             ).start()
@@ -1179,6 +1203,15 @@ def settle(tag, outcome):
                 tunnel = bool(tunnel_services()) and selected_tunnel()
                 set_status(settle_tunnel=tunnel)
             if one_offs_done(outcome):
+                # An updater that stopped mid-update put neither back; one that rolled back did, and again is harmless.
+                if status.get("settle_image"):
+                    docker_run(
+                        ["docker", "tag", status["settle_image"], IMAGE + ":" + tag],
+                        check=False,
+                        timeout=INSPECT_SECONDS,
+                    )
+                if status.get("settle_bundle"):
+                    restore_bundle()
                 before = {cid for cid, (oneoff, _) in containers_of_service().items() if not oneoff}
                 with step("Starting the previous %s" % SERVICE):
                     compose("up", "-d", "--no-deps", "--force-recreate", "--pull", "never", SERVICE, tag=tag)
@@ -1434,6 +1467,8 @@ def update(version, running=""):
             front_door="",
             settle_caddy=False,
             settle_tunnel=False,
+            settle_image=image_id,
+            settle_bundle=False,
         )
         target = release_name(version)
         # Everything that can refuse the update happens here, before any file or container changes.
@@ -1466,6 +1501,7 @@ def update(version, running=""):
             if BUNDLE != "never":
                 apply_bundle(files, release)
                 bundled = True
+                set_status(settle_bundle=True)
             with step("Reading the server's services"):
                 if bundled:  # listed first: a runner, or a server without the profile, has no cloudflared to ask about
                     tunnel = tunnel_services()

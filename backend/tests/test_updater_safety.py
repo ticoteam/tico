@@ -348,6 +348,87 @@ def test_a_stopped_snapshot_that_does_not_report_back_is_settled(monkeypatch, tm
     assert updater.status["state"] not in ("rolled_back", "failed", "healthy")
 
 
+class Gone(BaseException):
+    """The updater's own container is gone: nothing after this runs."""
+
+
+def stopped_copy(monkeypatch, tmp_path, dies_at):
+    """An update whose online snapshot fails, with the updater gone at the first compose `dies_at`; what it left."""
+    updater = load(monkeypatch, "", tmp_path)
+    docker = Moby(updater, monkeypatch, lambda argv, tag, n: False)
+    run, disk, saved = docker.run, tmp_path / updater.STATUS_FILE, []
+
+    def fake(argv, env=None, **kw):
+        if "exec" in argv and updater.SNAPSHOT_SCRIPT in argv:
+            return type("R", (), {"returncode": 137, "stdout": "", "stderr": ""})()
+        if argv[:2] == ["docker", "compose"] and dies_at in argv:
+            if dies_at == "run":  # the daemon keeps the one-off it was given
+                docker.containers["r1"] = {"tag": "v0.2.0", "running": True, "oneoff": True}
+                docker.restores["r1"] = 8
+            saved.append(disk.read_text() if disk.exists() else "")
+            raise Gone()
+        return run(argv, env=env, **kw)
+
+    monkeypatch.setattr(updater, "docker_run", fake)
+    with pytest.raises(Gone):
+        updater.update("v0.2.0")
+    disk.write_text(saved[0])  # a killed process runs no `finally`: only what it had saved by then is left
+    return docker
+
+
+def restarted_updater(monkeypatch, tmp_path, left):
+    """The next updater over the same install directory and daemon, its settling run to the end in this thread."""
+    from types import SimpleNamespace
+
+    updater = load(monkeypatch, "", tmp_path)
+    docker = Moby(updater, monkeypatch, lambda argv, tag, n: False)
+    docker.containers, docker.restores = left.containers, left.restores
+    monkeypatch.setattr(updater, "healthy", lambda seconds: bool(docker.live()))
+    now = lambda target, args, daemon: SimpleNamespace(start=lambda: target(*args))  # noqa: E731
+    monkeypatch.setattr(updater, "threading", SimpleNamespace(Thread=now))
+    updater.load_status()
+    return updater, docker
+
+
+def test_an_updater_stopped_during_the_stopped_copy_starts_the_server_again(monkeypatch, tmp_path):
+    """The server was stopped for the copy, so Docker does not start it with the host. The next updater waits for the
+    copy still running, then starts the release the database belongs to."""
+    left = stopped_copy(monkeypatch, tmp_path, "run")
+    assert left.live() == []
+    updater, docker = restarted_updater(monkeypatch, tmp_path, left)
+    assert [docker.containers[c]["tag"] for c in docker.live()] == ["v0.1.0"]
+    assert docker.restored == [([], "uncertain")]  # the one-off ended before any server started
+    assert updater.status["state"] == "rolled_back"
+    assert "the updater stopped while the server was stopped for the database snapshot" in updater.status["message"]
+
+
+def test_an_updater_stopped_after_the_stopped_copy_never_starts_the_old_release(monkeypatch, tmp_path):
+    """From the switch on the new release may have migrated the database, which the old one cannot read."""
+    left = stopped_copy(monkeypatch, tmp_path, "up")
+    _, docker = restarted_updater(monkeypatch, tmp_path, left)
+    assert docker.calls == []
+
+
+def test_settling_after_a_restart_puts_the_old_image_and_bundle_back_first(monkeypatch, tmp_path):
+    """The stopped updater had pulled over the old image's tag and installed the new release's compose files."""
+    keep = tmp_path / ".bundle-previous"
+    (keep / "files").mkdir(parents=True)
+    (keep / "files/compose.yaml").write_text("old")
+    (keep / "manifest.json").write_text(json.dumps({"existed": ["compose.yaml"], "added": [], "version_file": None}))
+    (tmp_path / "compose.yaml").write_text("new")
+    updater = load(monkeypatch, "", tmp_path)
+    left = {"state": "snapshotting", "settle_tag": "latest", "settle_outcome": "the updater stopped"}
+    left |= {"settle_image": "sha256:old", "settle_bundle": True, "settle_caddy": False, "settle_tunnel": False}
+    (tmp_path / updater.STATUS_FILE).write_text(json.dumps(left))
+    stopped = Moby(updater, monkeypatch, lambda argv, tag, n: False)
+    stopped.containers["c1"]["running"] = False
+    updater, docker = restarted_updater(monkeypatch, tmp_path, stopped)
+    calls = [argv for argv, _, _ in docker.calls]
+    tagged = calls.index(["docker", "tag", "sha256:old", updater.IMAGE + ":latest"])
+    assert tagged < next(i for i, argv in enumerate(calls) if "up" in argv)
+    assert (tmp_path / "compose.yaml").read_text() == "old" and updater.status["state"] == "rolled_back"
+
+
 def test_the_snapshot_script_reads_a_wal_database_without_writing_it(monkeypatch, tmp_path):
     """The copy holds the commits still in the WAL, and the live files are left exactly as they were: read-only, it
     never checkpoints them (with the server stopped, it would be the last connection to close)."""
