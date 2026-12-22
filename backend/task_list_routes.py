@@ -440,6 +440,8 @@ def tasks(
             # reader may not open.
             filters["leave_out"] = (*LIST_LEAVE_OUT, "acceptance")
 
+        shape = {"brief": brief, "include_links": links}  # how each row is built, never which rows
+
         def candidates_of(restrict=None, more=(), first=None):
             """Every row the filters other than the search and Waiting on leave (all of the view's, or `restrict`'s),
             and the WHERE fragments `more` too: [(id, title, number, status)] in the list's order (the `first` ones)."""
@@ -537,7 +539,7 @@ def tasks(
             if not ranked:
                 return []
             filters["ids"] = ranked
-            found = visible_tasks(c, who, owner, requester, limit=len(ranked), brief=brief, **filters)[0]
+            found = visible_tasks(c, who, owner, requester, limit=len(ranked), **shape, **filters)[0]
             place = {tid: i for i, tid in enumerate(ranked)}
             return sorted(found, key=lambda row: place[row["id"]])
 
@@ -584,9 +586,7 @@ def tasks(
             if kept is not None:
                 changed_ids = [tid for tid in changed_ids if tid in set(kept)]
             rows = (
-                visible_tasks(
-                    c, who, owner, requester, limit=len(changed_ids), ids=changed_ids, brief=brief, **filters
-                )[0]
+                visible_tasks(c, who, owner, requester, limit=len(changed_ids), ids=changed_ids, **shape, **filters)[0]
                 if changed_ids
                 else []
             )
@@ -624,17 +624,17 @@ def tasks(
                     else _stage_row(c, pipeline, stage)["id"]
                 )
                 rows, sorting = _priority_list(
-                    c, visible_tasks, who, owner, requester, stage_id, filters, limit, brief=brief
+                    c, visible_tasks, who, owner, requester, stage_id, filters, limit, **shape
                 )
                 last = next_offset = None
             elif per_stage_limit is not None:
                 rows, last = visible_tasks(
-                    c, who, owner, requester, per_stage_limit=per_stage_limit, brief=brief, **filters
+                    c, who, owner, requester, per_stage_limit=per_stage_limit, **shape, **filters
                 )
                 next_offset = None
             else:
                 rows, last = visible_tasks(
-                    c, who, owner, requester, limit=limit, offset=offset, keyset=True, brief=brief, **filters
+                    c, who, owner, requester, limit=limit, offset=offset, keyset=True, **shape, **filters
                 )
                 next_offset = offset + limit if last is not None else None
             next_after = _keyset_token(last) if last is not None else None
@@ -863,7 +863,7 @@ def _stage_row(c, pipeline, stage):
     return found
 
 
-def _priority_list(c, visible_tasks, who, owner, requester, stage_id, filters, limit, *, brief=False):
+def _priority_list(c, visible_tasks, who, owner, requester, stage_id, filters, limit, **shape):
     """A stage's list in the reader's priority order (backend/stage_order.py), whole in one answer: every row the
     filters select, by id, arranged by the reader's saved order (the person's own only: a delegated read, an
     agent's or a view's has none, and gets the quick rule) and the quick rule, then its first `limit` rows (at most
@@ -875,9 +875,7 @@ def _priority_list(c, visible_tasks, who, owner, requester, stage_id, filters, l
     ordered = stage_order.arrange(c, str(who.actor), selected, held)
     page = ordered[:limit]
     found = (
-        visible_tasks(c, who, owner, requester, limit=len(page), brief=brief, **{**filters, "ids": page})[0]
-        if page
-        else []
+        visible_tasks(c, who, owner, requester, limit=len(page), **shape, **{**filters, "ids": page})[0] if page else []
     )
     by_id = {row["id"]: row for row in found}
     state = stage_order.state(held)
@@ -1324,12 +1322,13 @@ def readers(auth):
             for tag_id, shown in zip(distinct, checked, strict=True)
         }
 
-    def task_views(rows, c, who, visible_sql="1", brief=False):
+    def task_views(rows, c, who, visible_sql="1", brief=False, include_links=True):
         """One task-list page (docs/dev/pipelines-v3-cutover.md, "The task as JSON"): each row's plain fields
         and the engine's brief ones (turn, snoozed), with a fixed number of reads for the whole page. `rows`
         were read on `c` under `visible_sql`, the reader's rule, as every list does. With `brief=True`, skips
         detail-only rollups (requester stats, covers, relations, roles, attachments, children_summary, parts,
-        origin_actor, filer, routine_id, pr_state) that board/list and live-stream callers do not read."""
+        origin_actor, filer, routine_id, pr_state) that board/list and live-stream callers do not read. A brief row
+        with `include_links=False` has no `links`, and they are not read; a whole row's pr_state is made from them."""
         if not rows:
             return []
         H.hydrate_task_tags(c, [row for row in rows if "tags" not in row])  # H.tasks' rows have theirs
@@ -1396,12 +1395,17 @@ def readers(auth):
             filed = SRC.filers(c, ids)
             summaries = H.children_summaries(c, ids, visible_sql)
 
+        with_links = include_links or not brief
         links = {tid: [] for tid in ids}
-        for link in c.execute(
-            f"SELECT id,task_id,kind,url,title,state,added_by,created_at,pr_sha,pr_merged_at,repo,number,branch,"
-            f"computer_id,path,checks,mergeable,review_state,pending_comments,updated_at "
-            f"FROM task_links WHERE task_id IN ({marks}) ORDER BY created_at",
-            ids,
+        for link in (
+            c.execute(
+                f"SELECT id,task_id,kind,url,title,state,added_by,created_at,pr_sha,pr_merged_at,repo,number,branch,"
+                f"computer_id,path,checks,mergeable,review_state,pending_comments,updated_at "
+                f"FROM task_links WHERE task_id IN ({marks}) ORDER BY created_at",
+                ids,
+            )
+            if with_links
+            else ()
         ):
             # Not a link's record, its empty columns or its own write time (a computer's heartbeat rewrites that every
             # minute): the task's read and its /links have them, and every open tab gets each list change.
@@ -1435,7 +1439,8 @@ def readers(auth):
             value.pop("checkpoint", None)  # up to a page of text per task; the full task view carries it
             value["tags"] = [dict(tags[tag["id"]]) for tag in value["tags"]]
             value["parent_id"] = parents.get(tid)
-            value["links"] = links[tid]
+            if with_links:
+                value["links"] = links[tid]
             value["from_person"] = views.person_origin(c, row, visible_sql, who.actor)
             if brief:
                 value.pop("cover", None)
@@ -1489,6 +1494,7 @@ def readers(auth):
         per_stage_limit=None,
         ids_only=False,
         brief=False,
+        include_links=True,
         **more,
     ):
         """A page of the tasks `who` may read. `narrow` is a further WHERE fragment over the task's own columns (a
@@ -1515,15 +1521,14 @@ def readers(auth):
             return H.tasks(c, per_stage=True, **selection)
         if per_stage_limit is not None:
             rows = H.tasks(c, per_stage_limit=per_stage_limit, **selection)
-            return task_views(rows, c, who, visible_sql, brief=brief), None
+            return task_views(rows, c, who, visible_sql, brief=brief, include_links=include_links), None
         if ids_only:
             return [row[0] for row in H.tasks(c, limit=None, keys_only=True, **selection)]
         rows = H.tasks(c, limit=limit + 1, offset=offset, **selection)
         page, has_more = rows[:limit], len(rows) > limit
+        shown = task_views(page, c, who, visible_sql, brief=brief, include_links=include_links)
         if keyset:
-            return task_views(page, c, who, visible_sql, brief=brief), H.task_sort_key(
-                page[-1], order
-            ) if has_more else None
-        return task_views(page, c, who, visible_sql, brief=brief), offset + limit if has_more else None
+            return shown, H.task_sort_key(page[-1], order) if has_more else None
+        return shown, offset + limit if has_more else None
 
     return mover, task_view, task_views, visible_tasks
