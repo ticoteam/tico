@@ -1,9 +1,9 @@
 """Helpers that other tests share, moved out of test_automation_mail_actions.py so they import no test file."""
 
 import json
-from datetime import datetime, timedelta, timezone
+from contextlib import contextmanager
 
-import time_machine
+import pytest
 
 from backend.store import H
 from backend.tests.helpers.api import get, post
@@ -41,5 +41,10 @@ def last_run(api, aid):
     return get(api, f"automations/{aid}/runs")["runs"][0]
 
 
+@contextmanager
 def later(minutes):
-    return time_machine.travel(datetime.now(timezone.utc) + timedelta(minutes=minutes), tick=False)
+    """Advance the mail lease clock without changing the API client's event loop clock."""
+    at = H.shift(H.now(), minutes=minutes)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(H, "now", lambda: at)
+        yield H.parse_ts(at)

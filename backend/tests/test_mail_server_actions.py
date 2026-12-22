@@ -76,8 +76,8 @@ def lose_the_lease(api, mid):
             "UPDATE automation_mail_actions SET state='claimed',claimed_by=?,claimed_at=? WHERE id=?",
             (M.SERVER_MAIL, H.shift(H.now(), minutes=-M.MAIL_LEASE_MINUTES - 1), mid),
         )
-    with later(M.MAIL_LEASE_MINUTES + 1):
-        M.tick(api.app.state.store, drain=False)
+    with later(M.MAIL_LEASE_MINUTES + 1) as at:
+        M.tick(api.app.state.store, at=at, drain=False)
         M.drain_workspace_mail(api.app.state.store)
 
 

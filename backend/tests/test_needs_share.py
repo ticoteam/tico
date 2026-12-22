@@ -179,13 +179,14 @@ def test_a_write_that_adds_an_ask_is_listed_on_the_next_request(api):
     assert sorted(i["task"]["title"] for i in get(api, "needs-you")["items"]) == ["Book the barn", "Renew the domain"]
 
 
-def test_an_ask_whose_snooze_ends_is_listed_five_seconds_later(api, monkeypatch, time_machine):
+def test_an_ask_whose_snooze_ends_is_listed_five_seconds_later(api, monkeypatch):
     """Done-when 3: no write moves the list when a snooze ends by the clock; the kept list is at most TTL old."""
-    from datetime import timedelta
-
     from backend import inbox_marks
 
-    time_machine.move_to(H.parse_ts(H.now()), tick=False)
+    started = H.now()
+    elapsed = 0.0
+    monkeypatch.setattr(H, "now", lambda: H.shift(started, seconds=elapsed))
+    monkeypatch.setattr(needs_share, "clock", lambda: elapsed)
     _ask(api, "Renew the domain")
     item = get(api, "needs-you")["items"][0]
     until = H.shift(H.now(), seconds=1)
@@ -195,9 +196,7 @@ def test_an_ask_whose_snooze_ends_is_listed_five_seconds_later(api, monkeypatch,
     r = api.put("/api/v2/inbox/marks", json=body, headers=headers("ana-test"))
     assert r.status_code == 200, r.text
     assert get(api, "needs-you")["items"] == []
-    time_machine.move_to(H.parse_ts(until) + timedelta(seconds=1), tick=False)
-    at = needs_share.clock()
-    monkeypatch.setattr(needs_share, "clock", lambda: at + needs_share.TTL)
+    elapsed = 5.0
     assert [i["id"] for i in get(api, "needs-you")["items"]] == [item["id"]]
 
 
