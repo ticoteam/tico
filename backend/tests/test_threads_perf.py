@@ -222,11 +222,11 @@ def _one_viewers_answers_never_reach_the_next_stream_of_a_round(api):
         values[("live_meeting_sources",)] = "one viewer's index"
         values[("tico_chosen", "human:ben", "some-bot")] = "one viewer's answer"
         values[("visibility_org_subtree", "human:ben")] = "who reports to one viewer"
-        values[org_chain.CHAINS] = "the chart as stored"
+        values[org_chain.CHART] = "the chart as stored"
         E._between_viewers(c)
         assert ("one", H.CONVERSATION_SQL, (private["id"],)) in values
         assert ("live_meeting_sources",) not in values and ("tico_chosen", "human:ben", "some-bot") not in values
-        assert org_chain.CHAINS in values and ("visibility_org_subtree", "human:ben") not in values
+        assert org_chain.CHART in values and ("visibility_org_subtree", "human:ben") not in values
 
 
 def _a_revoked_member_reads_nothing_more_from_the_next_round(api):

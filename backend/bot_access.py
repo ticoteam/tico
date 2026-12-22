@@ -12,6 +12,7 @@ see, whatever the See list says. The rules that decide a caller live in `Auth.bo
 """
 
 import json
+from functools import lru_cache
 
 from .store import Problem
 
@@ -60,6 +61,14 @@ def document(raw):
 
 def is_open(doc):
     return all(doc[level]["everyone"] for level in LEVELS)
+
+
+@lru_cache(maxsize=1024)
+def limits(raw):
+    """A stored access's three levels, or None when it is Open. Kept by its text, which every reader's check of every
+    bot parses again, so the levels are read only."""
+    doc = document(raw)
+    return None if is_open(doc) else doc
 
 
 def is_private(doc):

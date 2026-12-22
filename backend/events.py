@@ -2507,13 +2507,17 @@ def _status_statements():
     )
 
 
-# The other values a snapshot keeps that are the same for every reader: the chart as stored, the shared tables' counts
-# and what is built from them (row_clock, roster_clock), and whether a usage limit holds a bot's next turn.
+# The other values a snapshot keeps that are the same for every reader: the roster, the bots and the chart as stored,
+# the shared tables' counts and what is built from them (row_clock, roster_clock), and whether a usage limit holds a
+# bot's next turn.
 _NEUTRAL_VALUES = frozenset(
     {
         "threads_legacy_homes",
         "threads_legacy_slugs",
-        org_chain.CHAINS[0],
+        org_chain.CHART[0],
+        "roster",
+        "view_entries",
+        "archived_bots",
         "row_clock",
         "row_clock_val",
         "roster_clock_val",

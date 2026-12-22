@@ -3,7 +3,7 @@
 import pytest
 
 from backend import auth as hub_auth
-from backend import goals, groups, leaving, org_chain, people, task_caps
+from backend import goals, groups, leaving, org_chain, people, task_caps, task_rights
 from backend.tests.helpers.api import get, headers, post, put
 
 
@@ -67,11 +67,6 @@ def test_org_chain_walk_ancestors_is_above_and_subtree(api):
         assert org_chain.is_above(c, "human:ana", "human:ana") is False
         assert org_chain.is_above(c, "human:ana", "bot:sub-bot", roster=roster, entries=entries, archived=()) is True
         assert org_chain.is_above(c, "human:cara", "bot:sub-bot", roster=roster, entries=entries, archived=()) is False
-        assert org_chain.subtree(c, "human:ben", roster=roster, entries=entries, archived=()) == {
-            "human:cara",
-            "bot:ops",
-            "bot:sub-bot",
-        }
         # DB-backed defaults work without pre-loaded roster/entries.
         assert isinstance(org_chain.is_above(c, "human:ana", "bot:ops"), bool)
         assert isinstance(org_chain.subtree(c, "human:ana"), set)
@@ -99,7 +94,9 @@ def test_the_chart_is_walked_once_a_snapshot_and_a_changed_manager_shows_in_the_
     step = people.org_parent
     monkeypatch.setattr(people, "org_parent", lambda kind, one, *a: walked.append((kind, one)) or step(kind, one, *a))
     with store.read_transaction() as c:
-        found = {who: org_chain.subtree(c, who) for who in ("human:ana", "human:ben", "human:cara", "bot:ops")}
+        readers = ("human:ana", "human:ben", "human:cara", "bot:ops")
+        found = {who: org_chain.subtree(c, who) for who in readers}
+        assert all(task_rights.subjects(c, who) == {who} | found[who] for who in readers)
         assert walked and len(walked) == len(set(walked)), "each person and bot is stepped from once"
         assert found["human:ana"] and found == {who: below(c)[who] for who in found}
         assert groups._configs(c) is groups._configs(c)

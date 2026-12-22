@@ -48,6 +48,7 @@ import sqlite3
 from typing import Any, overload
 
 from . import bot_access as A
+from . import org_chain
 from . import people as P
 from . import read_cache
 from . import row_clock
@@ -292,14 +293,24 @@ class _Context:
         self.roster = views.roster(c, shared=True)
         self.entries = views.entries(c, shared=True)
         self.archived = H.archived_bots(c)
-        self.parents = {slug: str(e.get("reports_to") or "") for slug, e in self.entries.items()}
         self.actor = str(getattr(viewer, "actor", "") or "")
         self.me = H.actor_id(self.actor)
         self.role = getattr(viewer, "role", "")
+        self._step = None
         self._stored = None
         self._admin = None
         self._chain = None
         self._leads = None
+
+    def reports_to(self, slug):
+        return str((self.entries.get(slug) or {}).get("reports_to") or "")
+
+    def manages(self, kind, ident):
+        """`people.manages` for the viewer, on the chart every viewer shares."""
+        if self._step is None:
+            self._step = org_chain.chart(self.c)
+        me, key = "p:" + self.me, ("p:" if kind == "person" else "b:") + ident
+        return bool(self.me) and (key == me or me in org_chain.walk(key, self._step))
 
     @property
     def stored(self):
@@ -384,16 +395,6 @@ def is_admin(c, viewer, auth=None):
     return str(getattr(viewer, "email", "") or "").lower() in set(access.owner_and_admin_emails(c))
 
 
-def _above(parents, me, slug):
-    seen, parent = {slug}, parents.get(slug, "")
-    while parent and parent not in seen:
-        if parent == me:
-            return True
-        seen.add(parent)
-        parent = parents.get(parent, "")
-    return False
-
-
 # ----------------------------------------------------------------------------- bots
 def bot_levels(c, viewer, slugs=None, admin=None, auth=None, ctx=None):
     """{slug: {see, read, write}} for this viewer, for `slugs` (default every bot with a configuration). The rules
@@ -410,14 +411,13 @@ def bot_levels(c, viewer, slugs=None, admin=None, auth=None, ctx=None):
     out, unwritable = {}, []
     for slug in wanted if wanted is not None else rows:
         row = rows.get(slug)
-        doc = A.document(row["access"]) if row else None
-        if doc is None or A.is_open(doc):
+        if row is None or (doc := A.limits(row["access"])) is None:
             out[slug] = dict(full)
             continue
         ctx = ctx or _Context(c, viewer, auth)
         if role == "bot":
             me = ctx.me
-            if me == slug or _above(ctx.parents, me, slug):
+            if me == slug or me in org_chain.walk(slug, ctx.reports_to):
                 out[slug] = dict(full)
                 continue
             levels = {level: ctx.names(doc[level]) for level in AUDIENCE_LEVELS}
@@ -427,10 +427,7 @@ def bot_levels(c, viewer, slugs=None, admin=None, auth=None, ctx=None):
             pid = ctx.me
             admin_now = ctx.admin if admin is None else admin
             managed = (
-                admin_now
-                or row["owner_id"] == pid
-                or pid in A.owner_ids(row["bot_owners"])
-                or P.manages(pid, "bot", slug, ctx.roster, ctx.entries, ctx.archived, True)
+                admin_now or row["owner_id"] == pid or pid in A.owner_ids(row["bot_owners"]) or ctx.manages("bot", slug)
             )
             if managed:
                 out[slug] = dict(full)
@@ -464,7 +461,7 @@ def _bot_manage(c, viewer, slug, ctx, config: Any = False):
     )
     if row and (row["owner_id"] == ctx.me or ctx.me in A.owner_ids(row["bot_owners"])):
         return True
-    return P.manages(ctx.me, "bot", slug, ctx.roster, ctx.entries, ctx.archived, True)
+    return ctx.manages("bot", slug)
 
 
 def _system_bots(c):
@@ -478,7 +475,7 @@ def _system_bots(c):
 def _human_levels(ctx, pid):
     if ctx.role == "owner" or ctx.admin:
         return dict(FULL)
-    if ctx.role == "human" and P.manages(ctx.me, "person", pid, ctx.roster, ctx.entries, ctx.archived, True):
+    if ctx.role == "human" and ctx.manages("person", pid):
         return dict(FULL)  # themselves, or someone they report up to
     row = ctx.stored.get(("human", pid))
     doc = _complete(row["access"] if row else None, "human", pid)
