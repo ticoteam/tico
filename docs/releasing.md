@@ -49,7 +49,7 @@ a new line's first release ([A new line](#a-new-line)); urgent fixes use `hotfix
   release that ships closes the issue.
 - **Main is red.** A red Release validation run on main reviews, once per break, each merged pull request that changed
   a file a failing test uses (a review, so Tico routes it to the pull request's owner). With more than three such
-  pull requests and only pytest tests failing, the bisect job on RunsOn runs the failing tests at the commits between
+  pull requests and only pytest tests failing, the bisect job runs the failing tests at the commits between
   the last green run and the red one, twice each, and reviews only the merge where they first fail. A mix of results is
   flaky: nothing is reviewed, and the test is fixed at its root cause the same day or deleted (see Flaky tests). One open `main-red` issue lists
   the suspects, the verdict and the likely flaky tests. The next green run on main closes it. See
@@ -412,7 +412,7 @@ them first on your computer is optional and never waited for: when a heavy slot 
 recent queue timings and diffs from the merge base, so the files kept can differ when the time cap applies), prints a receipt line
 naming the full head sha and the result for the task's review, and marks the draft ready after a pass; without
 `--ready` it only runs and prints. It names what only CI runs (Rust conformance). A change that reaches most of
-the suite (a catalog template, a shared module) selects most of it: with `TICO_HEAVY_REMOTE=1` each part runs on a RunsOn
+the suite (a catalog template, a shared module) selects most of it: with `TICO_HEAVY_REMOTE=1` each part runs on a remote
 VM against the pushed head instead. Mark a pull request ready once:
 each later push runs its checks again. A push to a ready pull request runs the cheap checks on free GitHub-hosted runners:
 lint, the generated UI types, the runner wire contract, the migration names, and shell scripts and workflows. A ready pull request from this repository also runs the tests its plan selects, on GitHub-hosted runners; the required check `checks` aggregates them all. A fork's pull request runs the cheap checks
@@ -438,7 +438,7 @@ ready-for-review run's `checks` must show passing, not skipped. Main has no chec
 change on the merged result, and Release validation runs the whole gate on each candidate. A daily cache run
 (`pr-cache.yml`) keeps the main-branch GitHub caches that PR and queue runs restore from fresh. The repository's caches share 10 GB, and an entry unused for seven days is evicted. A pull request's superseded run is canceled; a queue group is never canceled.
 
-**Runners.** The repository is public, so its Linux jobs run on GitHub-hosted runners first: they are free, start in seconds and have 4 vCPUs. Two things run on RunsOn VMs in Tico's AWS account instead: a remote run that asks for `cpus=8`, and every job in `ci.yml` (release validation), `remote-run.yml`, `main-red.yml` and the desktop asset jobs in `release.yml` while the repository variable `TICO_CI_HOSTED` is `false`. Set it to `false` when GitHub-hosted runners are down or queue for minutes, and delete it afterwards. `pr-checks.yml`, `pr-cache.yml` and anything else a pull request starts always run on GitHub-hosted runners and never read the variable. A hosted job that builds removes the preinstalled .NET, Android and GHC toolchains only when less than 30 GB is free. Its cache is GitHub's own (10 GB per repository, entries unused for 7 days are evicted).
+**Runners.** The repository is public, so its Linux jobs run on GitHub-hosted runners first: they are free, start in seconds and have 4 vCPUs. Two things run on RunsOn VMs in Tico's AWS account instead: a remote run that asks for `cpus=8`, and, while the repository variable `TICO_CI_HOSTED` is `false`, the heavy jobs: those in `ci.yml` (release validation) that build or test, `remote-run.yml`, `main-red.yml`, `self-host-ci.yml` when dispatched and the desktop asset jobs in `release.yml`. Set it to `false` when GitHub-hosted runners are slow or their queue is long, and delete it afterwards. It does not help when they are down: short jobs that others wait for, such as the daily ceiling in `ci.yml`, always run on them. `pr-checks.yml`, `pr-cache.yml` and anything else a pull request starts always run on GitHub-hosted runners and never read the variable. A hosted job that builds removes the preinstalled .NET, Android and GHC toolchains only when less than 30 GB is free. Its cache is GitHub's own (10 GB per repository, entries unused for 7 days are evicted).
 
 Python jobs install no npm packages, browsers or apt packages. The browser job caches Playwright's browser binaries
 (`~/.cache/ms-playwright`, keyed on `package-lock.json`). Its system packages come from `apt-get update` and
@@ -566,8 +566,8 @@ secrets (a fork, a copy of the repository) nothing is sent.
 A validation run is full or [incremental](#incremental-validation); its jobs and their checks are the same gate either way.
 
 Prefer the manual **Release validation** workflow for the full gate so builds and tests do not compete with bots or
-interactive work. Its gate jobs run in parallel on ephemeral RunsOn Linux VMs in Tico's own AWS account (4-vCPU for every
-part), with read-only repository permissions and no production,
+interactive work. Its gate jobs run in parallel on fresh Linux VMs (4-vCPU for every
+part; see [Runners](#tests-on-a-pr)), with read-only repository permissions and no production,
 AWS or provider credentials. It cannot tag, publish or deploy. The one exception is the live git check's GitHub App
 (repository secrets `TICO_GIT_CHECK_APP_ID`, `TICO_GIT_CHECK_PRIVATE_KEY`, `TICO_GIT_CHECK_REPOSITORY`, optional
 `TICO_GIT_CHECK_INSTALLATION_ID`; Contents, Pull requests and Issues: write, as a bot's turn token asks), installed

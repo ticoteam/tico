@@ -47,19 +47,19 @@ Release validation tests each candidate. Agents run the tests they touched local
 ready. The PR checks and the queue fail a change when fewer than 80% of the Python statements it adds to backend/ and
 clients/ run under its selected tests (`scripts/diff_coverage.py`); a line opts out only with `# pragma: no cover - <reason>`
 on that line. A run of up to about 100 Python tests may run locally under `nice -n 19`
-with `-n 2` at most and never `-m slow`; anything bigger goes to RunsOn (`scripts/remote.py`) or PR checks. A newer push cancels a pull request's superseded run. A failed test leg cancels a queue group's whole run, so a failing group
+with `-n 2` at most and never `-m slow`; anything bigger goes to a remote run (`scripts/remote.py`) or PR checks. A newer push cancels a pull request's superseded run. A failed test leg cancels a queue group's whole run, so a failing group
 stops at once; `checks` still runs and reports it. A pull request's legs all finish, so one run reports every failure. PR and queue runs restore GitHub's own caches, which `pr-cache.yml` fills from main. Python groups are sized from the latest successful Release validation
 run's per-file timings (collected counts until timings exist) so each VM finishes in about 150 s
 (`TICO_CI_JOB_SECONDS`, 150), and an interrupted Spot job is rerun automatically. Browser and system-package caches avoid apt
 downloads on warm queue runs; each Install attempt is limited to five minutes, with one retry. The PR job timings check
 on a queue run links the per-job timing receipt. Runner/harness changes also run conformance, including slow tests. The manually dispatched Release validation workflow runs the full release gate across isolated
-RunsOn Linux VMs for an explicit immutable candidate SHA. It never runs on a schedule; the release train dispatches it (docs/releasing.md#the-release-train). The default Python suite runs in parallel in about a minute; `python scripts/release_checks.py` runs it and records
+Linux VMs for an explicit immutable candidate SHA. It never runs on a schedule; the release train dispatches it (docs/releasing.md#the-release-train). The default Python suite runs in parallel in about a minute; `python scripts/release_checks.py` runs it and records
 time and load. On a computer several bots share, start a full suite or a cargo build through
 `scripts/heavy.sh` (`scripts/full-suite.sh` for the Python suite; `release_checks.py` and pytest in a
 bot's turn do it themselves): at most `TICO_HEAVY_SLOTS` (2) such runs at once per box, at low priority, the rest waiting with
 "waiting for heavy-job slot (n holders)", so start them detached. Hosted CI skips it. Release checks run off the
 shared computer: `python3 scripts/remote.py -- <command>` (or `TICO_HEAVY_REMOTE=1` for anything that goes through
-`heavy.sh`) runs it on a fresh RunsOn VM against the pushed HEAD, then prints its last lines and exits with its code: 75 when it never dispatched the run, 76 when the run ended without a result, and 2 for a bad command line (`--help` lists them). At most 8 remote runs of the repository go at once (`TICO_REMOTE_MAX` changes that, 0 for none); a run past the cap waits up to 20 minutes for a slot. A command that names web/ (`bash -c 'cd web && npx vitest run'`) gets web/'s packages installed first.
+`heavy.sh`) runs it on a fresh VM against the pushed HEAD, then prints its last lines and exits with its code: 75 when it never dispatched the run, 76 when the run ended without a result, and 2 for a bad command line (`--help` lists them). At most 8 remote runs of the repository go at once (`TICO_REMOTE_MAX` changes that, 0 for none); a run past the cap waits up to 20 minutes for a slot. A command that names web/ (`bash -c 'cd web && npx vitest run'`) gets web/'s packages installed first.
 It needs `gh` signed in with permission to dispatch workflows; a test file or two you changed still runs locally (in a bot's
 turn with `TICO_HEAVY_REMOTE=1`, a pytest run naming up to three test files stays local and a whole suite goes remote).
 The never-stuck fault rig (`python -m evals.never_stuck.run`, evals/never_stuck/README.md) runs the task engine on a

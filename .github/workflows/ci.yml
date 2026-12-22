@@ -164,7 +164,7 @@ jobs:
   # main writes. Linux builds are static (musl): the images, Linux checkouts and
   # the gate all run these same files. Spot VMs: an interrupted build is rerun automatically and pushes by digest again.
   # The x86_64 build is on the validation's critical path (its images, then the product part, wait for it) and took
-  # 117 s on 4 vCPUs (v0.6.457) where arm64 took 67 s: it builds on 8.
+  # 117 s on 4 vCPUs (v0.6.457) where arm64 took 67 s: on RunsOn it builds on 8.
   native-linux:
     needs: candidate
     strategy:
@@ -368,7 +368,8 @@ jobs:
             ${{ steps.page-assets-base.outputs.arg }}
           outputs: type=image,name=ghcr.io/ticoteam/${{ matrix.image }},push-by-digest=true,name-canonical=true,push=true
           cache-from: type=registry,ref=ghcr.io/ticoteam/tico-build-cache:${{ matrix.image }}-${{ matrix.platform }}
-          cache-to: type=registry,ref=ghcr.io/ticoteam/tico-build-cache:${{ matrix.image }}-${{ matrix.platform }},mode=max,ignore-error=true
+          # Only main writes it: every branch's release check and every pull request reads the same one.
+          cache-to: ${{ github.ref == 'refs/heads/main' && format('type=registry,ref=ghcr.io/ticoteam/tico-build-cache:{0}-{1},mode=max,ignore-error=true', matrix.image, matrix.platform) || '' }}
       - if: matrix.image == 'tico'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

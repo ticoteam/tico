@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run one heavy command on a fresh RunsOn VM (.github/workflows/remote-run.yml) instead of on this computer.
+"""Run one heavy command on a fresh VM (.github/workflows/remote-run.yml) instead of on this computer.
 
     python3 scripts/remote.py [--setup python|browser|rust|all] [--cpus 4|8] [--minutes N] [--ref SHA] -- CMD...
 
@@ -8,9 +8,9 @@ command's last lines and keeps the whole log under .remote-runs/. Every setup in
 command that names web/ (`cd web`, `web/...`, `--prefix web`) gets web/'s packages first (web_ready). The exit code is
 the command's own. `gh` must be signed in with permission to dispatch workflows on the repository. scripts/heavy.sh
 calls it when TICO_HEAVY_REMOTE=1. At most TICO_REMOTE_MAX (8 by default; 0 means no cap) of the repository's remote
-runs go at once: a run past that waits up to 20 minutes for a slot, then exits without dispatching. RunsOn bills by the
-machine-minute, so runs side by side cost what the same runs cost one after another; Tico's CI permit (below) is what
-limits the spend. A failed exit is never 0: see EXIT_CODES (75 when the run was never dispatched, 76 when it was
+runs go at once: a run past that waits up to 20 minutes for a slot, then exits without dispatching. A run
+on 4 CPUs is free on GitHub's runner; one on 8 is billed by the minute, and Tico's CI permit (below) is what limits that
+spend. A failed exit is never 0: see EXIT_CODES (75 when the run was never dispatched, 76 when it was
 dispatched but ended without the command's result).
 
 A builder's run (one started by a Tico bot, which has HUB_TOKEN and HUB_TASK_ID) first asks Tico for a permit
