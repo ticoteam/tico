@@ -85,6 +85,56 @@ def test_a_table_never_analysed_is_found_hourly_and_a_scan_past_its_deadline_let
     s.close()
 
 
+def test_a_scan_inside_one_long_step_lets_go_of_the_lock(tmp_path, monkeypatch):
+    # ANALYZE counts an index's rows in one VM step, however large the index: the check between steps never comes.
+    s = store(tmp_path)
+    with s.transaction() as c:
+        c.execute("CREATE TABLE wide(body TEXT)")
+        c.execute("CREATE INDEX wide_body ON wide(body)")
+        c.execute(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<300000) "
+            "INSERT INTO wide SELECT printf('%0100d', i) FROM n"
+        )
+    monkeypatch.setattr(planner_stats, "STEPS", 1_000_000_000)
+    monkeypatch.setattr(planner_stats, "HOLD_MAX", 0.002)
+    assert planner_stats._analyse(s, "wide", 0) is False
+    monkeypatch.setattr(planner_stats, "HOLD_MAX", 60.0)
+    assert planner_stats._analyse(s, "wide", 0) is True  # the lock is free again, and nothing interrupts this one
+    s.close()
+
+
+def test_a_tables_indexes_are_read_before_its_write_transaction_begins(tmp_path, monkeypatch):
+    # From a cold page cache the disk is waited for while nobody waits for the write lock.
+    s = store(tmp_path)
+    with s.transaction() as c:
+        c.execute("CREATE INDEX t_part ON t(y) WHERE y=5")
+        c.execute("CREATE TABLE keyed(a TEXT PRIMARY KEY) WITHOUT ROWID")
+        c.execute("INSERT INTO keyed VALUES('a')")
+        c.execute("CREATE TABLE bare(z)")
+        c.execute("INSERT INTO bare VALUES(1)")
+    ran, real_read, real_write = [], s.read, s.transaction
+
+    @contextmanager
+    def traced(real, label):
+        with real() as c:
+            c.set_trace_callback(lambda sql: ran.append((label, sql)))
+            yield c
+
+    monkeypatch.setattr(s, "read", lambda: traced(real_read, "read"))
+    monkeypatch.setattr(s, "transaction", lambda: traced(real_write, "write"))
+    assert planner_stats.refresh(s, every=True, min_bytes=0) == 4
+    order = [(label, sql) for label, sql in ran if sql.startswith(("SELECT count(*)", "ANALYZE"))]
+    t = [step for step in order if '"t"' in step[1]]
+    assert sorted(t[:2]) == [
+        ("read", 'SELECT count(*) FROM "t" INDEXED BY "t_x"'),
+        ("read", 'SELECT count(*) FROM "t" INDEXED BY "t_y"'),
+    ]
+    assert t[2:] == [("write", 'ANALYZE main."t"')]
+    for name in ("bare", "keyed"):
+        assert [label for label, sql in order if f'"{name}"' in sql] == ["read", "write"]
+    s.close()
+
+
 def test_a_table_too_big_to_scan_goes_straight_to_the_sample_until_the_weekly_pass(tmp_path, monkeypatch):
     s = store(tmp_path)
     assert planner_stats.refresh(s, every=True, min_bytes=0) == 2
