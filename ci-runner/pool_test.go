@@ -12,6 +12,8 @@ import (
 	"time"
 )
 
+const busy = `{"reason":"busy"}`
+
 // service answers each path with a status and a body, in turn; the last one repeats.
 func service(t *testing.T, answers map[string][]string) (*Pool, *[]map[string]any) {
 	path := filepath.Join(t.TempDir(), "s")
@@ -33,7 +35,9 @@ func service(t *testing.T, answers map[string][]string) (*Pool, *[]map[string]an
 		if len(left) > 1 {
 			answers[r.URL.Path] = left[1:]
 		}
-		if strings.Contains(left[0], "reason") && r.URL.Path != "/v1/reserve" {
+		if left[0] == busy {
+			w.WriteHeader(http.StatusServiceUnavailable)
+		} else if strings.Contains(left[0], "reason") && r.URL.Path != "/v1/reserve" {
 			w.WriteHeader(http.StatusConflict)
 		}
 		_, _ = io.WriteString(w, left[0])
@@ -92,6 +96,14 @@ func TestARunnerIsGivenBackWhateverIsKnownAboutIt(t *testing.T) {
 				t.Fatalf("released %v", last)
 			}
 		})
+	}
+}
+
+func TestABusyServiceIsAskedAgainAtOnce(t *testing.T) {
+	pool, asked := service(t, map[string][]string{"/v1/reserve": {busy, busy, `{"status":"starting","request_id":"r1"}`}})
+	place, err := pool.Want(t.Context(), Runner{Name: "a", QueuedAt: noon, Config: "abc="})
+	if err != nil || place.Request != "r1" || len(*asked) != 3 {
+		t.Fatalf("got %+v, %v after %d requests", place, err, len(*asked))
 	}
 }
 

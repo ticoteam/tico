@@ -3,10 +3,12 @@ package main
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
+	crand "crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"sync"
@@ -57,11 +59,33 @@ type refusal struct {
 
 func (r refusal) Error() string { return "the compute service refused: " + r.Reason }
 
+// The service answers a busy moment with 503. Every runner asks at the same tick, so one that only came back at the next
+// tick could find it busy each time. It tries again within the tick instead.
+const (
+	busyEvery = 200 * time.Millisecond
+	busyFor   = 4 * time.Second
+)
+
+var errBusy = errors.New("the compute service is busy")
+
 func (p *Pool) post(ctx context.Context, path string, body, answer any) error {
 	data, err := json.Marshal(body)
 	if err != nil {
 		return err
 	}
+	for start := time.Now(); ; {
+		err := p.postOnce(ctx, path, data, answer)
+		if !errors.Is(err, errBusy) || time.Since(start) > busyFor {
+			return err
+		}
+		sleep(ctx, busyEvery/2+rand.N(busyEvery))
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+	}
+}
+
+func (p *Pool) postOnce(ctx context.Context, path string, data []byte, answer any) error {
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://compute"+path, bytes.NewReader(data))
 	if err != nil {
 		return err
@@ -75,6 +99,9 @@ func (p *Pool) post(ctx context.Context, path string, body, answer any) error {
 	if err != nil {
 		return fmt.Errorf("read the compute service's answer: %w", err)
 	}
+	if response.StatusCode == http.StatusServiceUnavailable {
+		return errBusy
+	}
 	if response.StatusCode == http.StatusConflict {
 		var no refusal
 		_ = json.Unmarshal(data, &no)
@@ -87,8 +114,11 @@ func (p *Pool) post(ctx context.Context, path string, body, answer any) error {
 }
 
 func (p *Pool) Want(ctx context.Context, runner Runner) (Place, error) {
-	if last, ok := p.asked.Load(runner.Name); ok && runner.Request != "" && time.Since(last.(time.Time)) < checkEvery {
-		return Place{Request: runner.Request}, nil
+	if runner.Request != "" {
+		if last, ok := p.asked.Load(runner.Name); ok && time.Since(last.(time.Time)) < checkEvery {
+			return Place{Request: runner.Request}, nil
+		}
+		p.asked.Store(runner.Name, time.Now())
 	}
 	boot, err := bootScript(runner.Config)
 	if err != nil {
@@ -134,7 +164,7 @@ func (p *Pool) Ready(ctx context.Context, runner Runner) (string, error) {
 func (p *Pool) operate(ctx context.Context, path string, runner Runner) error {
 	var answer struct{}
 	return p.post(ctx, path, map[string]any{
-		"reservation_id": runner.Reservation, "machine_epoch": runner.Name, "operation_id": rand.Text(),
+		"reservation_id": runner.Reservation, "machine_epoch": runner.Name, "operation_id": crand.Text(),
 	}, &answer)
 }
 
