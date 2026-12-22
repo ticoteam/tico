@@ -168,6 +168,7 @@ function AddGoal({ owner, label, quiet, tucked }: { owner: string; label: string
       <li className={tucked ? 'al-add is-tucked' : 'al-add'}>
         <button type="button" className="al-add-quiet" aria-label={`Add goal for ${quiet}`} title="Add goal" onClick={() => setOpen(true)}>
           <Icon name="plus" />
+          <span className="al-add-word">Goal</span>
         </button>
       </li>
     );

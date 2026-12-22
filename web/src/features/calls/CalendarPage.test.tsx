@@ -1,6 +1,6 @@
 import { QueryClientProvider } from '@tanstack/react-query';
 import { createMemoryHistory, createRootRoute, createRoute, createRouter, Outlet, RouterProvider, type AnyRouter } from '@tanstack/react-router';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CalendarEvents, CalendarOccurrence } from '@/api/schema';
 import { ActionsRoot, run } from '@/actions';
@@ -153,6 +153,16 @@ describe('Calendar', () => {
     expect(document.querySelector('.cv-grid')).toBe(grid);
     expect(document.querySelector('.sk')).toBeNull();
     answer();
+  });
+
+  it('names whose calendar did not load', async () => {
+    const r = rangeOf('week', parseDay(DAY) as Date);
+    const read = (refs: string[]) => ({ ...events([]), errors: refs.map((ref) => ({ ref, error: 'refused' })) }) as unknown as CalendarEvents;
+    queryClient.setQueryData(eventsQuery(r.from, r.to).queryKey, read(['Ana']));
+    show(`/calendar?view=week&date=${DAY}`);
+    expect(await screen.findByText("Calendar didn't load: Ana")).toBeTruthy();
+    act(() => void queryClient.setQueryData(eventsQuery(r.from, r.to).queryKey, read(['Ana', 'Bo'])));
+    expect(await screen.findByText("Calendars didn't load: Ana, Bo")).toBeTruthy();
   });
 
   it('opens the event beside the grid and closes it again @s983', async () => {

@@ -341,7 +341,7 @@ function Unread({ unread, reads, past }: Pick<ReturnType<typeof useFeed>, 'unrea
   const again = [...bad, ...(lost ? [lost] : [])];
   return (
     <p className="cal-note" role="status">
-      {unread.length ? `Couldn't read ${unread.join(', ')}` : bad.length ? "Some calendars didn't load" : "Past meetings didn't load"}
+      {unread.length ? `${unread.length === 1 ? 'Calendar' : 'Calendars'} didn't load: ${unread.join(', ')}` : bad.length ? "Some calendars didn't load" : "Past meetings didn't load"}
       {again.length > 0 && (
         <Button variant="quiet" className="btn-sm" onClick={() => again.forEach((r) => void r.refetch())}>
           Try again
