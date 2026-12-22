@@ -75,6 +75,7 @@ LIST_FILTERS = frozenset(
         "exact",
         "link",
         "link_url",
+        "links",
         "entity",
         "claimable",
         "rank",
@@ -225,6 +226,8 @@ router = api_routing.router()
             "compared without case and with or without one trailing slash on its path (not its query). A page "
             "the caller may not open matches nothing. For an item a connection serves, "
             "`link` follows the item itself",
+            "links": "false: leave out each row's `links` (its pull requests, pages and sessions), for a list that "
+            "shows none of them. They are included by default",
             "entity": "A Contacts entity (an id, email or domain you can see; a merged one is the one it went "
             "into): only the tasks for it. One you cannot see is refused (422 entity)",
             "assignee": "Who the tasks are for (a person or a bot; `me` is the caller), which a stage move does not "
@@ -292,6 +295,7 @@ def tasks(
     exact: bool = False,
     link: str | None = None,
     link_url: str | None = None,
+    links: bool = True,
     entity: str | None = None,
     claimable: bool = False,
     rank: str | None = None,
@@ -431,7 +435,7 @@ def tasks(
                 raise Problem("after", "after is a page's start: not with changed_after or offset", 422)
             filters["after"] = _keyset_start(after, sort)
         if brief:
-            # A brief row leaves out its criteria (`brief_rows`): they are not read. Its public text and size stay
+            # A brief row leaves out its criteria (`trim_rows`): they are not read. Its public text and size stay
             # read: files.readable_page_refs hides the whole row when one of its plain fields names a page the
             # reader may not open.
             filters["leave_out"] = (*LIST_LEAVE_OUT, "acceptance")
@@ -537,7 +541,10 @@ def tasks(
             place = {tid: i for i, tid in enumerate(ranked)}
             return sorted(found, key=lambda row: place[row["id"]])
 
-        def brief_rows(rows):
+        def trim_rows(rows):
+            if not links:
+                for row in rows:
+                    row.pop("links", None)
             # A board or a bot's task list polling many tasks needs neither their text nor their criteria.
             if brief:
                 for row in rows:
@@ -631,7 +638,7 @@ def tasks(
                 )
                 next_offset = offset + limit if last is not None else None
             next_after = _keyset_token(last) if last is not None else None
-            brief_rows(rows)
+            trim_rows(rows)
             # The same call as the rows' with the same filters, grouped: the counts and the list cannot select
             # differently. A task in no stage counts in the total only.
             per_stage = visible_tasks(c, who, owner, requester, per_stage=True, **filters) if counts else None
@@ -673,7 +680,7 @@ def tasks(
                 # What was asked for and is not here: unknown, ambiguous, outside the filters or not readable.
                 returned = {row["id"] for row in rows}
                 result["missing"] = [ident for ident in typed if found[ident] not in returned]
-        brief_rows(rows)
+        trim_rows(rows)
         return result
 
 

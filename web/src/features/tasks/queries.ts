@@ -178,6 +178,10 @@ const STAGE_PAGE = 50;
 /** A task list's query (GET /api/v2/tasks), checked against the spec; the same object is the list's query key. */
 export type TaskListParams = NonNullable<OperationInput<'GET /api/v2/tasks'>['query']>;
 
+/** One read of a task list, without its rows' links: no list draws them, and they are half of a busy board's answer.
+    A task's page has them from its own read. */
+const readList = (query: TaskListParams, signal?: AbortSignal) => operation('GET /api/v2/tasks', { query: { ...query, links: false } }, { signal });
+
 export function listParams(pipeline: string, f: Filters): TaskListParams {
   const p: TaskListParams = { pipeline, status: 'open', per_stage_limit: STAGE_PAGE, counts: 'stage', brief: true };
   if (f.owner) p.owner = f.owner;
@@ -227,7 +231,7 @@ export async function refreshLoaded(params: TaskListParams): Promise<void> {
   for (let i = 0; i < ids.length; i += BY_IDS) {
     const part = ids.slice(i, i + BY_IDS);
     // brief: only the status line, turn and Stopped are taken from it, and brief keeps all three
-    const page = await operation('GET /api/v2/tasks', { query: { ids: part.join(','), status: 'all', limit: part.length, brief: true } });
+    const page = await readList({ ids: part.join(','), status: 'all', limit: part.length, brief: true });
     for (const t of page.tasks) fresh.set(t.id, t);
   }
   const state = queryClient.getQueryState(key);
@@ -257,11 +261,11 @@ async function readLoaded(params: TaskListParams, signal: AbortSignal): Promise<
   if (params.per_stage_limit) {
     const fullest = Math.max(0, ...Object.values(perStage(held)));
     const per_stage_limit = Math.min(STAGE_MOST, Math.max(params.per_stage_limit, fullest));
-    return operation('GET /api/v2/tasks', { query: { ...params, per_stage_limit } }, { signal });
+    return readList({ ...params, per_stage_limit }, signal);
   }
-  let page: TaskPage = await operation('GET /api/v2/tasks', { query: params }, { signal });
+  let page: TaskPage = await readList(params, signal);
   while (page.tasks.length < held.length && page.next_after) {
-    const more: TaskPage = await operation('GET /api/v2/tasks', { query: { ...params, after: page.next_after } }, { signal });
+    const more: TaskPage = await readList({ ...params, after: page.next_after }, signal);
     const seen = new Set(page.tasks.map((t) => t.id));
     page = { ...page, tasks: [...page.tasks, ...more.tasks.filter((t) => !seen.has(t.id))], next_after: more.next_after ?? null };
   }
@@ -303,12 +307,12 @@ async function rankedHits(query: TaskListParams, signal: AbortSignal) {
   if (ranks)
     try {
       // `rank` joins the spec with the server's ranking; until then the generated type does not name it
-      return await operation('GET /api/v2/tasks', { query: { ...query, rank: 'search' } as TaskListParams }, { signal });
+      return await readList({ ...query, rank: 'search' } as TaskListParams, signal);
     } catch (e) {
       if (!(e instanceof ApiError && e.status === 422 && (e.code === 'filter' || e.code === 'rank'))) throw e;
       if (e.code === 'filter') ranks = false;
     }
-  return operation('GET /api/v2/tasks', { query }, { signal });
+  return readList(query, signal);
 }
 
 /** Whether the server lists a thread's tasks (`thread`): one from before answers 422 `filter`, and is not asked again in
@@ -324,7 +328,7 @@ export const threadTasksQuery = (thread: string, me: string | undefined) => {
     queryKey: ['tasks', 'thread', params] as const,
     queryFn: async ({ signal }): Promise<TaskPage | null> => {
       try {
-        return await operation('GET /api/v2/tasks', { query: params }, { signal });
+        return await readList(params, signal);
       } catch (e) {
         if (e instanceof ApiError && e.status === 422 && e.code === 'thread') return null;
         throw e;
@@ -365,7 +369,7 @@ export const taskHitsQuery = (words: string, limit: number) => {
       const id = numberIn(params.search);
       const [found, byId] = await Promise.all([
         rankedHits(params, signal),
-        id ? operation('GET /api/v2/tasks', { query: { number: Number(id), limit: 1, brief: true } }, { signal }).catch(() => null) : null,
+        id ? readList({ number: Number(id), limit: 1, brief: true }, signal).catch(() => null) : null,
       ]);
       const exact = byId?.tasks.filter((t) => String(t.number) === id) ?? [];
       return { ...found, tasks: [...exact, ...found.tasks.filter((t) => !exact.some((e) => e.id === t.id))].slice(0, params.limit) };
@@ -420,7 +424,7 @@ async function readPage(
     if (event.query === list && event.type === 'updated' && event.action.type === 'success' && !event.action.manual) reread = true;
   });
   try {
-    const page = await operation('GET /api/v2/tasks', { query });
+    const page = await readList(query);
     if (cache.find({ queryKey: key, exact: true }) !== list) return true;
     const state = list.state;
     if (faultHides({ isError: state.status === 'error', error: state.error, data: state.data })) return true;
@@ -831,7 +835,7 @@ export const shelfCountQuery = (pipeline: string, shelf: Shelf, f: Filters) => {
   const params: TaskListParams = { ...shelfParams(pipeline, shelf, f), limit: 1 };
   return queryOptions({
     queryKey: keys.tasks.shelfCount(params),
-    queryFn: ({ signal }): Promise<TaskPage> => operation('GET /api/v2/tasks', { query: params }, { signal }),
+    queryFn: ({ signal }): Promise<TaskPage> => readList(params, signal),
     select: (page) => page.counts?.total ?? page.tasks.length,
   });
 };
@@ -842,7 +846,7 @@ export const shelfStageCountsQuery = (pipeline: string, shelf: Shelf, f: Filters
   const params: TaskListParams = { ...shelfParams(pipeline, shelf, f), limit: 1 };
   return queryOptions({
     queryKey: keys.tasks.shelfCount(params),
-    queryFn: ({ signal }): Promise<TaskPage> => operation('GET /api/v2/tasks', { query: params }, { signal }),
+    queryFn: ({ signal }): Promise<TaskPage> => readList(params, signal),
     select: (page) => {
       const stage = page.counts?.stage && Object.keys(page.counts.stage).length ? page.counts.stage : perStage(page.tasks);
       return { total: page.counts?.total ?? page.tasks.length, stage };
@@ -1256,7 +1260,7 @@ export const stagePriorityQuery = (pipeline: string, stage: string, f: Filters) 
   const params: TaskListParams = { ...board, stage, sort: 'priority' };
   return queryOptions({
     queryKey: keys.tasks.list(params),
-    queryFn: ({ signal }): Promise<TaskPage & { sorting?: boolean; sorting_until?: string | null }> => operation('GET /api/v2/tasks', { query: params }, { signal }),
+    queryFn: ({ signal }): Promise<TaskPage & { sorting?: boolean; sorting_until?: string | null }> => readList(params, signal),
   });
 };
 

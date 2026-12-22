@@ -425,6 +425,7 @@ def test_every_filter_the_list_takes_still_answers(api):
         "exact": "true",
         "link": "github:pr:acme/app%231",
         "link_url": "https%3A%2F%2Facme.example%2Fcards%2F1",
+        "links": "false",
         "entity": "acme.example",
         "claimable": "true",
         "rank": "search&search=agenda",
@@ -435,6 +436,19 @@ def test_every_filter_the_list_takes_still_answers(api):
     for name, value in values.items():
         r = api.get(f"/api/v2/tasks?{name}={value}", headers=headers())
         assert r.status_code == 200, (name, r.text)
+
+
+def test_links_false_leaves_out_each_rows_links_and_nothing_else(api):
+    """The web's boards and lists show no links, and on a busy board they are nearly half of the answer. Whoever does
+    not ask (an agent's own list) still gets them."""
+    row = post(api, "tasks", {"owner": "ana", "title": "Review the agenda", "body": "Please review."})
+    cursor = tasks(api, ACTIVE)["cursor"]
+    post(api, f"tasks/{row['id']}/links", {"url": "https://docs.acme.example/agenda", "title": "Agenda"})
+    for query in (ACTIVE, ACTIVE + "&brief=true", f"{ACTIVE}&brief=true&changed_after={cursor}"):
+        whole, lean = tasks(api, query), tasks(api, query + "&links=false")
+        assert [link["title"] for t in whole["tasks"] if t["id"] == row["id"] for link in t["links"]] == ["Agenda"]
+        assert lean["tasks"] == [{k: v for k, v in t.items() if k != "links"} for t in whole["tasks"]]
+        assert {k: v for k, v in lean.items() if k != "tasks"} == {k: v for k, v in whole.items() if k != "tasks"}
 
 
 def test_the_filter_list_is_what_the_route_declares(api):

@@ -303,7 +303,7 @@ export const statusOnly = (e: { kind?: string; kinds?: string[] }) => (e.kinds?.
     heartbeat). A link change the task's view shows (a PR's state, checks, head or mergeability) also writes the task
     (backend/github.py), so it comes with `update` and reads the task again. */
 const ROW_KINDS = new Set([...STATUS_KINDS, 'link']);
-/** A change its row carries whole (its status line, its links) and nothing else: a row held takes it in place. */
+/** A change its pushed row carries whole (its status line, its links) and nothing else: a row held takes it in place. */
 const lineOnly = (e: TaskEvent) =>
   !e.gone && !e.bulk && !!e.task && (e.kinds?.length ? e.kinds : [e.kind ?? '']).every((k) => ROW_KINDS.has(k));
 
@@ -336,7 +336,8 @@ const older = (incoming: { version?: number }, held: { version?: number }) =>
 
 /** One read's rows with a frame's status lines put in place and its gone tasks taken out, by id and never by a filter:
     a change the read was made after (its cursor), or a line older than the row held, changes nothing. The same object
-    when nothing changed, and every row that did not change kept, so only changed rows redraw. */
+    when nothing changed, and every row that did not change kept, so only changed rows redraw. A list row holds no links
+    (the web's list reads leave them out), so a change to a link alone redraws no list. */
 function placeRows<L extends TaskList>(list: L, batch: readonly TaskEvent[]): L {
   const at = listSeq(list);
   let tasks: TaskRow[] = list.tasks;
@@ -347,7 +348,10 @@ function placeRows<L extends TaskList>(list: L, batch: readonly TaskEvent[]): L 
     const held = tasks[i];
     if (!held) continue;
     if (e.gone) tasks = tasks.toSpliced(i, 1);
-    else if (e.task && !older(e.task, held) && !same(held, e.task)) tasks = tasks.with(i, e.task);
+    else if (e.task && !older(e.task, held)) {
+      const { links: _links, ...row } = e.task as TaskRow & { links?: unknown };
+      if (!same(held, row)) tasks = tasks.with(i, row);
+    }
   }
   return tasks === list.tasks ? list : { ...list, tasks };
 }

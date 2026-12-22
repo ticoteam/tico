@@ -1212,7 +1212,7 @@ const TASK_PAGES = 50;
  */
 async function taskPages(params: Record<string, string | number>, signal: AbortSignal): Promise<DotTaskList> {
   const read = (after?: string) => {
-    const q = new URLSearchParams(Object.entries(params).map(([k, v]) => [k, String(v)]));
+    const q = new URLSearchParams(Object.entries({ ...params, links: false }).map(([k, v]) => [k, String(v)]));
     if (after) q.set('after', after);
     return api.get<DotTaskList>(`/api/v2/tasks?${q}`, { signal });
   };
@@ -1244,7 +1244,7 @@ export const doneTasksQuery = (role: DotRole, who: string) => {
   return queryOptions({
     queryKey: keys.tasks.list(params),
     queryFn: ({ signal }) => {
-      const q = new URLSearchParams(Object.entries(params).map(([k, v]) => [k, String(v)]));
+      const q = new URLSearchParams(Object.entries({ ...params, links: false }).map(([k, v]) => [k, String(v)]));
       return api.get<DotTaskList>(`/api/v2/tasks?${q}`, { signal });
     },
   });
