@@ -15,7 +15,7 @@ Amount = Annotated[int, Field(ge=0, le=2**63 - 1)]
 
 
 class Contract(BaseModel):
-    model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True, hide_input_in_errors=True)
 
 
 class Resources(Contract):
@@ -61,22 +61,23 @@ class Instance(Contract):
     def terminal(self) -> Self:
         if self.state != "refused" and not self.machine_id:
             raise ValueError("A provisioned machine needs an ID")
-        if self.state == "stopped" and self.charge_microusd is None:
-            raise ValueError("A stopped instance needs its final charge")
         return self
 
 
 class Provider(Protocol):
-    def price(self, profile: str, resources: Resources) -> Quote:
+    # Inventory must be complete. Raise OSError on partial reads or failure.
+    settle_seconds: int
+
+    def price(self, profile: str, resources: Resources) -> Quote | None:
         """Provide an upper bound backed by the profile's enforced lifetime."""
         ...
 
-    def start(self, request_id: str, profile: str, resources: Resources) -> Started | Refused | Unknown:
-        """Use request_id as the provider idempotency key. Never duplicate a launch."""
+    def start(self, request_id: str, profile: str, resources: Resources, boot: str) -> Started | Refused | Unknown:
+        """Use request_id as the provider idempotency key. Never log or persist opaque boot data."""
         ...
 
-    def list(self) -> Sequence[Instance]:
-        """Reconcile by request_id. Absence is inconclusive. Only refused proves no launch."""
+    def machines(self) -> Sequence[Instance]:
+        """Return a complete account inventory tagged by request_id, including any interruption notice."""
         ...
 
     def stop(self, machine_id: str, request_id: str) -> int | None:

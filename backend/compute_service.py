@@ -6,10 +6,13 @@ Only a successful confirm for the same execution_id authorizes that execution.
 """
 
 from collections.abc import Callable, Mapping, Sequence
+from http.server import BaseHTTPRequestHandler
+from pathlib import Path
+from socketserver import UnixStreamServer
 import time
 from typing import Literal, Self
 
-from pydantic import model_validator
+from pydantic import Field, model_validator
 
 from .compute_ledger import Conflict, Ledger
 from .compute_provider import ID, Amount, Contract, Positive, Provider, Refused, Resources, Started, Unknown
@@ -58,6 +61,7 @@ class Reserve(Resources):
     queued_at: Amount
     requires: tuple[ID, ...] = ()
     allowed_runner_ids: tuple[ID, ...] | None = None
+    boot: str = Field(default="", repr=False, exclude=True)
 
     @property
     def required(self) -> set[str]:
@@ -66,6 +70,19 @@ class Reserve(Resources):
 
 class Held(Contract):
     status: Literal["held"] = "held"
+    reservation_id: ID
+    runner_id: ID
+    machine_epoch: ID
+    expires_at: Positive
+
+
+class Ready(Contract):
+    request_id: ID
+    machine_epoch: ID
+
+
+class Confirmed(Contract):
+    status: Literal["confirmed"] = "confirmed"
     reservation_id: ID
     runner_id: ID
     machine_epoch: ID
@@ -128,6 +145,30 @@ class Service:
                 (machine.runner_id, machine.machine_epoch),
             )
         self._machines[machine.runner_id] = machine
+
+    def ready(self, request_id: str, machine_epoch: str) -> Confirmed:
+        """Trusted CI listener observed this one-job runner take its job. Bind the whole rental once."""
+        ready = Ready(request_id=request_id, machine_epoch=machine_epoch)
+        now = int(self.clock())
+        with self.ledger.write(now) as c:
+            launch = self._launch(ready.request_id)
+            work = c.execute("SELECT * FROM work WHERE id=?", (launch["work"],)).fetchone()
+            if work["kind"] != "ci" or launch["state"] not in ("unknown", "started"):
+                raise Conflict("not_a_pending_ci_machine")
+            if work["state"] == "waiting":
+                work = c.execute(
+                    """UPDATE work SET state='confirmed',runner=?,epoch=?,execution=?,expires=?
+                                    WHERE id=? RETURNING *""",
+                    ("rental:" + request_id, machine_epoch, request_id, now + LEASE_SECONDS, work["id"]),
+                ).fetchone()
+            if work["state"] != "confirmed" or work["execution"] != request_id or work["epoch"] != machine_epoch:
+                raise Conflict("already_assigned")
+            return Confirmed(
+                reservation_id=work["id"],
+                runner_id=work["runner"],
+                machine_epoch=work["epoch"],
+                expires_at=work["expires"],
+            )
 
     def confirm(self, op: Confirm) -> Receipt:
         def eligible(row):
@@ -283,7 +324,7 @@ class Service:
                     quotes[entry.entry_id] = None
                 continue
             try:
-                result = provider.start(key, entry.profile, resources)
+                result = provider.start(key, entry.profile, resources, request.boot)
             except OSError:
                 result = Unknown()
             if isinstance(result, Started):
@@ -319,7 +360,7 @@ class Service:
         if provider is None:
             return
         try:
-            matches = [item for item in provider.list() if item.request_id == request_id]
+            matches = [item for item in provider.machines() if item.request_id == request_id]
         except OSError:
             return
         if len(matches) != 1:
@@ -376,3 +417,54 @@ class Service:
             return False
         self._settle(request_id, charge)
         return True
+
+
+def local_socket(service: Service, path: Path) -> UnixStreamServer:
+    """Create the private per-company HTTP socket on demand. Serve on the ledger owner's thread."""
+    import os
+
+    parent = path.parent.stat()
+    if parent.st_uid != os.getuid() or parent.st_mode & 0o077:
+        raise ValueError("The compute socket needs an owner-only directory")
+
+    class Handler(BaseHTTPRequestHandler):
+        timeout = 10
+
+        def log_message(self, format, *args):
+            # Requests may contain one-use boot data. Do not log input or validation details.
+            pass
+
+        def do_POST(self):
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+                if not 0 < size <= 65536:
+                    raise ValueError
+                body = self.rfile.read(size)
+                if self.path == "/v1/ready":
+                    ready = Ready.model_validate_json(body)
+                    result = service.ready(ready.request_id, ready.machine_epoch)
+                elif self.path == "/v1/reserve":
+                    result = service.reserve(Reserve.model_validate_json(body))
+                elif self.path == "/v1/confirm":
+                    result = service.confirm(Confirm.model_validate_json(body))
+                elif self.path == "/v1/renew":
+                    result = service.renew(Operation.model_validate_json(body))
+                elif self.path == "/v1/release":
+                    result = service.release(Operation.model_validate_json(body))
+                else:
+                    self.send_error(404)
+                    return
+                self.reply(200, result.model_dump_json().encode())
+            except Conflict as exc:
+                self.reply(409, Waiting(status="blocked", reason=str(exc)).model_dump_json().encode())
+            except ValueError:
+                self.reply(400, b'{"reason":"invalid_request"}')
+
+        def reply(self, status, data):
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+    return UnixStreamServer(str(path), Handler)

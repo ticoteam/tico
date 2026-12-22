@@ -46,6 +46,8 @@ def op(held, key, execution=None):
 
 
 class Cloud:
+    settle_seconds = 60
+
     def __init__(self):
         self.starts = []
         self.inventory = []
@@ -55,13 +57,13 @@ class Cloud:
     def price(self, profile, resources):
         return Quote(hourly_microusd=50, max_charge_microusd=100, expires_at=200000)
 
-    def start(self, request_id, profile, resources):
+    def start(self, request_id, profile, resources, boot):
         self.starts.append(request_id)
         if isinstance(self.result, Exception):
             raise self.result
         return self.result
 
-    def list(self):
+    def machines(self):
         return self.inventory
 
     def stop(self, machine_id, request_id):
@@ -196,11 +198,11 @@ def test_budget_is_committed_before_start_and_settles_only_on_stop(fleet, monkey
     spot = clouds["spot"]
     start = spot.start
 
-    def launch(key, profile, resources):
+    def launch(key, profile, resources, boot):
         assert not service.ledger.db.in_transaction
         assert service._launch(key)["charge"] == 100
         assert service.reserve(job("second")) == Waiting(status="blocked", reason="daily_limit", retry_at=86400)
-        return start(key, profile, resources)
+        return start(key, profile, resources, boot)
 
     monkeypatch.setattr(spot, "start", launch)
     started = service.reserve(job())
@@ -317,3 +319,52 @@ def test_compute_migration_cannot_run_on_the_hub(tmp_path):
     with pytest.raises(ValueError, match="dedicated compute ledger"):
         Service(hub, [], {})
     assert hub.read_bytes() == before
+
+
+def test_listener_ready_over_private_socket_needs_no_inbound_runner(fleet, monkeypatch, tmp_path):
+    import json
+    from pathlib import Path
+    import socket
+    import tempfile
+
+    from backend.compute_service import local_socket
+
+    open_service, clock, clouds = fleet
+    service = open_service([SPOT])
+    opaque = "opaque-test-input"
+
+    def start(request_id, profile, resources, boot):
+        assert boot == opaque and not service.ledger.db.in_transaction
+        return Started(machine_id="vm")
+
+    monkeypatch.setattr(clouds["spot"], "start", start)
+    assert opaque not in repr(job(boot=opaque))
+    with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+        path = Path(directory) / "compute.sock"
+        with local_socket(service, path) as server:
+
+            def send(route, fields, status=200):
+                data = json.dumps(fields).encode()
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+                    client.settimeout(2)
+                    client.connect(str(path))
+                    client.sendall(f"POST /v1/{route} HTTP/1.0\r\nContent-Length: {len(data)}\r\n\r\n".encode() + data)
+                    server.handle_request()
+                    with client.makefile("rb") as stream:
+                        header, body = stream.read().split(b"\r\n\r\n")
+                assert str(status).encode() in header.splitlines()[0]
+                assert opaque.encode() not in body
+                return json.loads(body)
+
+            pending = send("reserve", {**job().model_dump(), "boot": opaque})
+            ready = dict(request_id=pending["request_id"], machine_epoch="epoch")
+            assigned = send("ready", ready)
+            assert assigned["status"] == "confirmed" and assigned["expires_at"] == clock[0] + 90
+            assert send("ready", ready) == assigned
+            send("ready", {**ready, "machine_epoch": "stale"}, 409)
+            lease = dict(reservation_id=assigned["reservation_id"], machine_epoch="epoch")
+            clock[0] += 30
+            assert send("renew", dict(lease, operation_id="tick"))["expires_at"] == clock[0] + 90
+            assert send("release", dict(lease, operation_id="done"))["status"] == "released"
+            send("ready", ready, 409)
+    assert opaque.encode() not in (tmp_path / "compute.sqlite").read_bytes()
