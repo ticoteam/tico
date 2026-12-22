@@ -203,6 +203,9 @@ class Mail:
     def mandate_yes_lost(self, c: Any, who: Any, message_id: str, text: str, held: bool) -> None:
         _mail_mandate.yes_lost(c, who, message_id, text, held)
 
+    def turned_away(self, store: Any, who: Any, path: str, problem: Any) -> None:
+        _mail_mandate.turned_away(store, who, path, problem)
+
     def mandate_reply_edited(self, c: Any, message: Any) -> None:
         _mail_mandate.edited(c, message)
 

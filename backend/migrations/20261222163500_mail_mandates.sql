@@ -25,14 +25,17 @@ CREATE TABLE mail_mandates(
 );
 CREATE UNIQUE INDEX mail_mandates_one_active ON mail_mandates(bot_id, mailbox_id) WHERE state='active';
 CREATE INDEX mail_mandates_mailbox ON mail_mandates(mailbox_id, state);
--- Each setup applied under a mandate, and the owner's own message that asked for it: one message is used once.
+-- Each setup applied under a mandate, and the owner's own message that asked for it: one message is used once. `lines`
+-- is what its notice says when it replaced one: [{setting, before, after}] across both. The setup's own before values
+-- are the ones it goes back to.
 CREATE TABLE mail_mandate_uses(
     setup_id TEXT PRIMARY KEY,
     mandate_id TEXT NOT NULL,
     message_id TEXT NOT NULL UNIQUE,
     message_sha256 TEXT NOT NULL,
     asked_by TEXT NOT NULL,
-    used_at TEXT NOT NULL
+    used_at TEXT NOT NULL,
+    lines TEXT
 );
 CREATE INDEX mail_mandate_uses_mandate ON mail_mandate_uses(mandate_id, used_at);
 -- A signer's message to the agent a mandate names, noted as it is sent from their own signed-in session: the only kind

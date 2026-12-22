@@ -984,6 +984,7 @@ def view(c, auth, row, *, who, history=False):
         del kept["waiting_sends"]
     from . import mail_mandate  # it reads this module
 
+    mandate = mail_mandate.under(c, row["id"])
     out = {
         "id": row["id"],
         "state": row["state"],
@@ -991,7 +992,7 @@ def view(c, auth, row, *, who, history=False):
         "mailbox": content["mailbox"]["address"],
         "mailbox_kind": content["mailbox"]["kind"],
         "content_sha256": row["content_hash"],
-        "lines": lines,
+        "lines": (mandate and mail_mandate.lines(c, row["id"])) or lines,
         "policy": content["policy"],
         "access": content["access"],
         "loosens": content["loosens"],
@@ -1009,7 +1010,7 @@ def view(c, auth, row, *, who, history=False):
         "may_confirm": waits and any(p not in confirms for p in held),
         "may_decline": waits and bool(held),
         "kept": kept,
-        "mandate": mail_mandate.under(c, row["id"]),
+        "mandate": mandate,
         "expires_at": row["expires_at"],
         "applied_at": row["applied_at"],
         "ended_at": row["ended_at"],
@@ -1125,12 +1126,11 @@ def prepare_route(request: Request, bot: str, body: SetupRequest, deps: Injected
     _who_prepares(who)
 
     def work(c):
-        setup = prepare(c, deps.auth, who, bot, body, post=not body.mandate)
         if not body.mandate:
-            return setup
+            return prepare(c, deps.auth, who, bot, body)
         from . import mail_mandate  # it reads this module
 
-        return mail_mandate.use(c, deps.auth, who, body.mandate, setup["id"], body)
+        return mail_mandate.use(c, deps.auth, who, body.mandate, bot, body)
 
     return deps.mutate(request, body, work)
 

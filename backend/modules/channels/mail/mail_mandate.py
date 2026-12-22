@@ -36,6 +36,7 @@ Agent Ops', under the signers' mandate with its id and hash, never as a person's
 
 import hashlib
 import json
+import re
 from collections.abc import Callable
 from typing import Any
 
@@ -174,6 +175,12 @@ def under(c: Any, sid: str) -> dict[str, Any] | None:
         "SELECT m.* FROM mail_mandate_uses u JOIN mail_mandates m ON m.id=u.mandate_id WHERE u.setup_id=?", (sid,)
     ).fetchone()
     return _named(dict(found)) if found else None
+
+
+def lines(c: Any, sid: str) -> list[dict[str, Any]] | None:
+    """What a setup changed when it replaced another under its mandate, or None: then its own before values say it."""
+    found = c.execute("SELECT lines FROM mail_mandate_uses WHERE setup_id=?", (sid,)).fetchone()
+    return json.loads(found["lines"]) if found and found["lines"] else None
 
 
 def _post(c: Any, card: str, people: list[str], words: str, in_reply_to: str | None = None) -> list[dict[str, Any]]:
@@ -722,12 +729,8 @@ def _outside_limits(c: Any, row: dict[str, Any], setup: dict[str, Any]) -> str:
     return ""
 
 
-def _why_not(c: Any, auth: Any, who: Any, row: dict[str, Any], setup: dict[str, Any]) -> tuple[dict[str, Any], str]:
-    """(message, why not) for a prepared setup under this mandate. One that no longer stands is ended here."""
-    if row["state"] == "active":
-        lapsed = _lapsed(c, auth, row)
-        if lapsed:
-            row = end(c, row, lapsed)
+def _why_not(c: Any, who: Any, row: dict[str, Any], setup: dict[str, Any]) -> tuple[dict[str, Any], str]:
+    """(message, why not) for a prepared setup under this mandate, which `use` ended first if it no longer stands."""
     if row["state"] != "active":
         return {}, "the mandate is " + ("not signed yet" if row["state"] == "draft" else row["state"])
     content = _content(row)
@@ -740,17 +743,22 @@ def _why_not(c: Any, auth: Any, who: Any, row: dict[str, Any], setup: dict[str, 
     return msg, why or _outside_limits(c, row, setup)
 
 
-def use(c: Any, auth: Any, who: Any, mid: str, sid: str, body: Any) -> dict[str, Any]:
-    """Apply a setup Agent Ops just prepared (`sid`, from `body`) under this mandate, and tell its signers. When it is
+def use(c: Any, auth: Any, who: Any, mid: str, bot: str, body: Any) -> dict[str, Any]:
+    """Prepare the setup Agent Ops asks for (`body`), apply it under this mandate, and tell its signers. When it is
     outside the mandate nothing is applied and Tico posts its Confirm card. Returns the setup's view, with `mandate_refused`."""
+    found = c.execute("SELECT * FROM mail_mandates WHERE id=?", (mid,)).fetchone()
+    if found and found["state"] == "active":
+        # Ended before anything is prepared: that undoes its own setup, and a card of the values before would be stale.
+        lapsed = _lapsed(c, auth, dict(found))
+        found = end(c, dict(found), lapsed) if lapsed else found
+    sid = str(_MS.prepare(c, auth, who, bot, body, post=False)["id"])
     who = auth.fresh_identity(c, who)
     setup = _MS._row(c, sid)
     prepared = _MS._content(setup)
-    found = c.execute("SELECT * FROM mail_mandates WHERE id=?", (mid,)).fetchone()
     msg: dict[str, Any] = {}
     why = "there is no such mandate"
     if found:
-        msg, why = _why_not(c, auth, who, dict(found), prepared)
+        msg, why = _why_not(c, who, dict(found), prepared)
     if not why:
         sid, why = _apply(c, auth, who, _row(c, mid), setup, msg, body)
     if not why:
@@ -761,6 +769,19 @@ def use(c: Any, auth: Any, who: Any, mid: str, sid: str, body: Any) -> dict[str,
     return {**_MS.view(c, auth, setup, who=who), "mandate_refused": why}
 
 
+def _applies(c: Any, content: dict[str, Any]) -> dict[str, Any]:
+    """The bot's access to the mailbox and its sending rules there, as they apply now."""
+    box = content["mailbox"]
+    return {
+        **_MS._effective(c, box["address"], content["bot"]),
+        "access": _MS._access_level(c, box["id"], content["bot"]),
+    }
+
+
+def _settings(content: dict[str, Any]) -> set[str]:
+    return {*content["policy"], *(("access",) if content["access"] else ())}
+
+
 def _apply(
     c: Any, auth: Any, who: Any, row: dict[str, Any], setup: dict[str, Any], msg: dict[str, Any], body: Any
 ) -> tuple[str, str]:
@@ -768,6 +789,8 @@ def _apply(
     the mandate is undone first, and this one prepared again on the values that one found. Returns (its id, why not)."""
     first = str(setup["id"])
     replaced = _live_setups(c, row)
+    before = _applies(c, _content(row))
+    was_set = {key for old in replaced for key in _settings(_MS._content(_MS._row(c, old)))}
     c.execute("SAVEPOINT mail_mandate_use")
     try:
         if replaced:
@@ -798,6 +821,15 @@ def _apply(
         if done["state"] != "active":
             c.execute("ROLLBACK TO mail_mandate_use")
             return first, str(json.loads(done["result"])["why"])
+        if replaced:
+            # Every setting this one sets, and any the one before it set that is another now.
+            after, sets = _applies(c, _content(row)), _settings(_MS._content(setup))
+            said = [
+                {"setting": key, "before": before[key], "after": after[key]}
+                for key in sorted(sets | was_set, key=lambda key: (key != "access", key))
+                if key in sets or before[key] != after[key]
+            ]
+            c.execute("UPDATE mail_mandate_uses SET lines=? WHERE setup_id=?", (_S.dump(said), sid))
         used = {"setup": sid, "asked_by": msg["sender_id"], "message": msg["id"]}
         _audit(c, row, "used", "bot:" + row["agent"], {**used, **({"replaced": replaced} if replaced else {})})
         _notice(c, row, done)
@@ -993,6 +1025,23 @@ def _recorded(deps: Injected, call: Callable[[], Any]) -> Any:
             why = {"why": refused.detail, "rule": refused.code}
             _audit(c, _row(c, refused.mid), "refused", refused.actor, why, via=refused.via)
         raise
+
+
+# The routes that decide a mandate, whose refusals are each recorded.
+DECIDES = re.compile(r"/api/v2/mail-mandates/([^/]+)/(?:sign|decline|revoke)/?")
+
+
+def turned_away(store: Any, who: Any, path: str, problem: Problem) -> None:
+    """The request guard refused this caller's request before any route ran: a try at a mandate is recorded, as
+    `_recorded` does for one that reached its route."""
+    asked = DECIDES.fullmatch(path)
+    if not asked:
+        return
+    with store.transaction() as c:
+        found = c.execute("SELECT * FROM mail_mandates WHERE id=?", (asked[1],)).fetchone()
+        if found:
+            why = {"why": problem.detail, "rule": problem.code}
+            _audit(c, dict(found), "refused", str(who.actor), why, via=who.via or None)
 
 
 def _listed(c: Any, auth: Any, who: Any, column: str, value: str) -> dict[str, Any]:

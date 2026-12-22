@@ -176,6 +176,11 @@ class Mail(Protocol):
         """A reply that was not written (`held` by a company rule, or refused): a yes to a mandate's draft is answered."""
         ...
 
+    def turned_away(self, store: Any, who: Any, path: str, problem: Any) -> None:
+        """The request guard refused this caller's write before its route ran: a try at signing or ending a mandate is
+        recorded."""
+        ...
+
     def mandate_reply_edited(self, c: Any, message: Any) -> None:
         """A message was just edited: one that now says yes to a mandate's draft signs nothing, and is told so."""
         ...

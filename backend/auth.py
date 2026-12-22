@@ -243,6 +243,20 @@ def touch(c, sql, args):
 NOBODY = Identity("", "none")
 
 
+def refused(who, problem):
+    """`problem` with the caller it refused, for the request guard to record: `authenticate` returns no identity then."""
+    problem.caller = who
+    return problem
+
+
+@contextlib.contextmanager
+def _gated(who):
+    try:
+        yield
+    except Problem as problem:
+        raise refused(who, problem) from None
+
+
 def standing(c, pid):
     """ "left" when marked as left on the roster (backend/app.py person_update, which also ended their tokens),
     "off" when an owner or admin turned their sign-in off (Settings > Humans), else ""."""
@@ -806,7 +820,8 @@ class Auth:
         if not row or row["revoked_at"] or service_keys.token_ended(c, row["made_with_token"]):
             raise Problem("identity", "Invalid credential", 401)
         if not service_keys.allowed(row["scope"], method, path):
-            raise Problem("forbidden", service_keys.refusal(row["scope"]), 403)
+            who = Identity("service:" + row["id"], "service")
+            raise refused(who, Problem("forbidden", service_keys.refusal(row["scope"]), 403))
         now = H.now()
         if not row["last_used_at"] or row["last_used_at"] < H.shift(now, seconds=-60):
             touch(c, "UPDATE service_keys SET last_used_at=? WHERE id=?", (now, row["id"]))
@@ -823,7 +838,8 @@ class Auth:
         if not row or row["revoked_at"]:
             raise Problem("identity", "Invalid credential", 401)
         if not skill_devices.allowed(method, path):
-            raise Problem("forbidden", skill_devices.REFUSAL, 403)
+            who = Identity("human:" + row["person_id"], "human", via_token=True)
+            raise refused(who, Problem("forbidden", skill_devices.REFUSAL, 403))
         email = str(row["email"] or "").lower()
         role = "owner" if email and email == self.owner_email else "human"
         barred = standing(c, row["person_id"])
@@ -966,7 +982,8 @@ class Auth:
             return None
         person, automation = self._routine(c, attempt)
         if person and mail:
-            routine_principal.gate(method, path)
+            with _gated(person):
+                routine_principal.gate(method, path)
             return person
         return person if person and routine_principal.reads(method, path, automation) else None
 
@@ -996,7 +1013,8 @@ class Auth:
             elif token.startswith(app_view.TOKEN_PREFIX):
                 who = app_view.identity(c, token)
                 if path:  # a stream's re-check passes no path; it was gated when it opened
-                    app_view.gate(path, method)
+                    with _gated(who):
+                        app_view.gate(path, method)
             elif token.startswith("tico_sa_"):
                 who = _support_sessions.identity(c, token, self.settings)
             elif token.startswith(personal_tokens.PREFIX):
@@ -1086,11 +1104,13 @@ class Auth:
             from . import relationship_runs
 
             if who.actor == relationship_runs.ACTOR:
-                relationship_runs.gate(c, self, who, path, method)
+                with _gated(who):
+                    relationship_runs.gate(c, self, who, path, method)
             if who.support:
-                _support_sessions.gate(who, path, method)
+                with _gated(who):
+                    _support_sessions.gate(who, path, method)
             if who.role == "guest" and path and not path.startswith(("/api/v2/live-meetings", "/api/v2/meetings")):
-                raise Problem("forbidden", "Guest access is scoped strictly to Meetings", 403)
+                raise refused(who, Problem("forbidden", "Guest access is scoped strictly to Meetings", 403))
             if action:
                 # The person's own confirmation requires its short-lived secret for the exact method and path
                 # stored on the card (or a step of a bulk card).
@@ -1099,7 +1119,9 @@ class Auth:
                 step_idx: int | None = None
                 if raw_step:
                     if not raw_step.isdigit():
-                        raise Problem("assistant_action", "That assistant action is not being confirmed", 403)
+                        raise refused(
+                            who, Problem("assistant_action", "That assistant action is not being confirmed", 403)
+                        )
                     step_idx = int(raw_step)
                 from .assistant import covers, own_click, person_tap, signed_in_person as tap_session
 
@@ -1118,7 +1140,7 @@ class Auth:
                     or not covers(row, method, path, step=step_idx)
                     or str(row["running_since"] or "") < H.shift(H.now(), seconds=-120)
                 ):
-                    raise Problem("assistant_action", "That assistant action is not being confirmed", 403)
+                    raise refused(who, Problem("assistant_action", "That assistant action is not being confirmed", 403))
                 # Live-recheck caller authority right before running the confirmed action (never trust stale session state).
                 who = self.fresh_identity(c, who)
                 if step_idx is None and own_click(dict(row), path):
@@ -1128,7 +1150,9 @@ class Auth:
                     # Assistant's card for what only they do signed in (assistant.person_tap) runs only from that
                     # signed-in session: never a personal token.
                     if person_tap(dict(row), path) and not tap_session(who):
-                        raise Problem("assistant_action", "That assistant action is not being confirmed", 403)
+                        raise refused(
+                            who, Problem("assistant_action", "That assistant action is not being confirmed", 403)
+                        )
                     return replace(who, confirmed=True, action_id=aid, confirm_hash=secret_hash)
                 # Recorded via whoever proposed it (the Assistant, Agent Ops for what a person asked it for, or a page's
                 # owner bot for a page chat's card: backend/page_chat_cards.py).

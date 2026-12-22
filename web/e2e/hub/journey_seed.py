@@ -388,8 +388,7 @@ def mail_setup(world):
                 mandate=mandate,
             )
             auth = world.app.state.auth
-            made = MS.prepare(c, auth, run, CLAUDE_ID, body, post=False)
-            done = MM.use(c, auth, run, mandate, made["id"], body)
+            done = MM.use(c, auth, run, mandate, CLAUDE_ID, body)
         return JSONResponse({"setup": done["id"], "state": done["state"], "why": done.get("mandate_refused", "")})
 
     def _prepare(policy_only, later, mandate):

@@ -16,9 +16,11 @@ from backend.modules.channels.mail import email_sending as S
 from backend.modules.channels.mail import mail_mandate as MM
 from backend.modules.channels.mail import mail_setup as MS
 from backend.modules.channels.mail import mailbox_access as MA
-from backend.store import H, Problem
+from backend.modules.support import support_access
+from backend.store import H, Problem, digest
 from backend.tests.helpers.agent_ops_parity import act
 from backend.tests.helpers.api import get, headers, post, setup_attempt
+from backend.tests.helpers.assistant import assistant_turn
 from backend.tests.helpers.mail_mandate import (
     INSIDE,
     LIMITS,
@@ -100,6 +102,51 @@ def test_no_bot_token_assistant_support_or_view_signs_and_each_try_is_recorded(a
             write(api, lambda c, who=who: MM.sign(c, api.app.state.auth, who, draft["id"], MM.Sign(**body)))
         assert e.value.code == "own_click", who
     assert standing(api, draft) == "draft"
+
+
+def support_session(api, monkeypatch, tier="full"):
+    monkeypatch.setenv("TICO_SUPPORT_ACCESS", "on")
+    for name in ("TICO_SUPPORT", "TICO_TELEMETRY", "DO_NOT_TRACK"):
+        monkeypatch.delenv(name, raising=False)
+    token = support_access.TOKEN_PREFIX + "made-up"
+    row = ("s1", "t1", tier, "human:ana", H.now(), H.shift(H.now(), hours=1), digest(token))
+    columns = "id, ticket_id, tier, started_by, started_at, expires_at, token_hash"
+    write(api, lambda c: c.execute(f"INSERT INTO support_access({columns}) VALUES(?,?,?,?,?,?,?)", row))
+    return token
+
+
+@pytest.mark.parametrize("what", ["sign", "decline", "revoke"])
+@pytest.mark.parametrize("caller", ["support", "view", "assistant", "other site", "service", "no such card"])
+def test_a_try_the_request_guard_refuses_is_recorded_too(api, agent_ops, monkeypatch, caller, what):
+    """None of these callers reaches the route: its sign-in or the request guard refuses it first."""
+    mailbox(api)
+    draft = drafted(api, agent_ops)
+    extra = {}
+    if caller == "support":
+        token, actor = support_session(api, monkeypatch), support_access.SUPPORT_ACTOR
+    elif caller == "view":
+        post(api, "bots/ops/app-view", {"on": True}, token="ana-test")
+        token, actor = post(api, "app-view", {}, token=setup_attempt(api, "ops")[2]["token"])["token"], "bot:ops"
+    elif caller == "assistant":
+        token, actor = assistant_turn(api, "ana-test")[1]["token"], "human:ana"
+        extra = {"X-Tico-On-Behalf-Of": "turn"}
+    elif caller == "service":
+        made = post(api, "service-keys", {"label": "Acme reporting"})
+        token, actor = made["key"], "service:" + made["id"]
+    elif caller == "no such card":
+        token, actor, extra = "ana-test", "human:ana", {"X-Tico-Assistant-Action": "none.none"}
+    else:
+        token, actor, extra = "ana-test", "human:ana", {"Origin": "https://elsewhere.example"}
+    body = {"content_sha256": draft["content_sha256"]} if what == "sign" else {}
+    path = f"/api/v2/mail-mandates/{draft['id']}/{what}"
+    res = api.post(path, json=body, headers={**headers(token), **extra})
+    assert res.status_code == 403, res.text
+    last = events(api, draft)[1:]
+    assert [(e["event"], e["actor"], e["rule"]) for e in last] == [("refused", actor, res.json()["error"]["code"])]
+    assert last[0]["content_sha256"] == draft["content_sha256"] and last[0]["mandate"] == draft["id"]
+    assert standing(api, draft) == "draft"
+    unknown = api.post(f"/api/v2/mail-mandates/none/{what}", json=body, headers={**headers(token), **extra})
+    assert unknown.status_code == 403 and unknown.json()["error"]["code"] == res.json()["error"]["code"]
 
 
 def test_a_signature_for_other_content_is_refused(api, agent_ops):
@@ -266,12 +313,28 @@ def test_a_new_use_replaces_the_one_before_it_and_keeps_what_that_one_found(api,
     assert state(api)[1]["daily_cap"] == 20
     second = used(api, agent_ops, mandate, {**INSIDE, "policy": {**OUTREACH, "daily_cap": 10}})
     assert second["state"] == "active" and state(api) == ("read_write", {**OUTREACH, "daily_cap": 10})
-    lines = {line["setting"]: line["before"] for line in get(api, "mail-setups/" + second["id"])["lines"]}
-    assert (lines["access"], lines["daily_cap"]) == ("none", 5)
+    lines = {line["setting"]: (line["before"], line["after"]) for line in second["lines"]}
+    assert lines["daily_cap"] == (20, 10) and lines["access"] == ("read_write", "read_write")
     assert get(api, "mail-setups/" + first["id"])["state"] == "revoked" and standing(api, mandate) == "active"
     assert events(api, mandate)[-1]["replaced"] == [first["id"]]
     decide(api, mandate, "revoke")
     assert state(api)[0] == "none" and state(api)[1]["daily_cap"] == 5
+
+
+def test_a_replacing_use_says_what_it_no_longer_sets(api, agent_ops):
+    """Settings only the setup before it changed go back, and the notice says so."""
+    mailbox(api)
+    rules(api, "bot:ops", what="replies_only", to="internal", daily_cap=5)
+    mandate = signed(api, agent_ops)
+    used(api, agent_ops, mandate)
+    second = used(api, agent_ops, mandate, {"mailbox": ANA, "policy": {"daily_cap": 10}})
+    assert second["state"] == "active" and state(api)[0] == "none"
+    assert get(api, "mail-setups/" + second["id"])["lines"] == [
+        {"setting": "access", "before": "read_write", "after": "none"},
+        {"setting": "daily_cap", "before": 20, "after": 10},
+        {"setting": "to", "before": "known_addresses", "after": "internal"},
+        {"setting": "what", "before": "replies_and_new", "after": "replies_only"},
+    ]
 
 
 def test_a_use_that_fails_leaves_the_one_before_it_in_force(api, agent_ops, monkeypatch):
@@ -507,9 +570,29 @@ def test_an_expired_one_allows_nothing_before_the_sweep(api, agent_ops):
     assert standing(api, mandate) == "expired"
 
 
-def two_signers(api, agent_ops):
-    """Ana's mailbox, and Ben the admin who signs the sending rules before her."""
+@pytest.mark.parametrize("why", ["expired", "revoked"])
+def test_the_card_after_a_mandate_ended_unswept_is_of_the_values_it_left(api, agent_ops, why):
+    """The mandate's own setup is undone first, so the setup that then waits can still be confirmed."""
     mailbox(api)
+    rules(api, "bot:ops", daily_cap=5)
+    mandate = two_signers(api, agent_ops, box=False)
+    first = used(api, agent_ops, mandate)
+    if why == "expired":
+        write(api, lambda c: c.execute("UPDATE mail_mandates SET expires_at=?", (H.shift(H.now(), minutes=-1),)))
+    else:
+        post(api, "access/humans/ben", {"role": "member"})
+    setup = used(api, agent_ops, mandate, {**INSIDE, "policy": {**OUTREACH, "daily_cap": 10}})
+    confirm_card(api, mandate, setup, "the mandate is " + why)
+    assert get(api, "mail-setups/" + first["id"])["state"] == "revoked" and state(api)[1]["daily_cap"] == 5
+    assert setup["policy"]["daily_cap"] == {"before": 5, "after": 10}
+    assert confirm(api, setup).json()["state"] == "active"
+    assert state(api)[1]["daily_cap"] == 10
+
+
+def two_signers(api, agent_ops, box=True):
+    """Ana's mailbox, and Ben the admin who signs the sending rules before her."""
+    if box:
+        mailbox(api)
     draft = drafted(api, agent_ops)
     assert decide(api, draft, token="ben-test").json()["state"] == "draft"
     assert decide(api, draft).json()["state"] == "active"

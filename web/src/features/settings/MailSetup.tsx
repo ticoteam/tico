@@ -221,7 +221,7 @@ function UnderMandate({ s }: { s: MailSetup }) {
           <div className="fact" key={l.setting}>
             <span>{settingWord(l.setting)}</span>
             <span className="fact-v">
-              {valueWord(l.setting, l.before)} → {valueWord(l.setting, l.after)}
+              {l.before === l.after ? `${valueWord(l.setting, l.after)}, no change` : `${valueWord(l.setting, l.before)} → ${valueWord(l.setting, l.after)}`}
             </span>
           </div>
         ))}
