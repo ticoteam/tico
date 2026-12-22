@@ -316,6 +316,30 @@ def test_a_refused_start_stays_refused_for_its_lease_even_once_the_task_wants_it
     assert post(api, f"attempts/{fresh}/started", {"thread_id": "t-" + fresh}, token)["started"] is True
 
 
+def test_a_waiting_run_no_longer_wanted_is_told_to_stop_by_a_renewal_that_only_reads(api):
+    """A fresh lease is renewed from a read snapshot. Another write lands after the snapshot began: the renewal still
+    answers stop, where a write of its own there was refused as "database is locked" and the computer got a 503."""
+    from backend import task_engine as E
+    from backend.auth import Identity
+    from backend.tests.helpers.api import assign, claim, post, ready, runner
+
+    machine = runner(api, "ana")
+    assign(api, machine, "ops")
+    ready(api, machine, ["ops"])
+    tid = post(api, "tasks", {"owner": "ops", "title": "Plan the week", "body": "Draft it."})["id"]
+    aid = claim(api, machine)["id"]
+    post(api, f"attempts/{aid}/start-place", {"waiting": "pre-start requirements"}, machine["token"])
+    store, execution = api.app.state.store, api.app.state.execution
+    with store.transaction() as c:
+        E.snooze(c, tid, ANA)
+    who = Identity("runner:" + machine["runner_id"], "runner", runner_id=machine["runner_id"])
+    with store.read_transaction() as c:
+        c.execute("SELECT count(*) FROM jobs").fetchone()  # the snapshot begins
+        with store.transaction() as other:
+            other.execute("UPDATE jobs SET created_at=created_at")
+        assert execution.renew(c, who, aid, if_fresh=True)["stop"] is True
+
+
 def test_a_live_run_on_one_task_never_hides_a_lost_wake_on_another_in_the_same_conversation(c, general):
     """Two open tasks share a conversation. The builder's live run on the footer task is not a run on the launch note:
     the note's wake that never ran is lost, and the never-stuck check wakes the builder for it again."""

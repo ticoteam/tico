@@ -962,8 +962,8 @@ def may_start_decision(conn: "sqlite3.Connection", message: str | Row, attempt: 
     while the task is open and not snoozed, and while its bot has a turn on it (`waiting_on.turns`; a stage rule's tell
     to the owner bot, `STAGE_RULE`, a Monitor's wake of it, `MONITOR`, and the owner's wake that what it filed ended,
     `FILED`, need none). How many runs a task gets is the claim's `task.auto_run` limit (backend/limits.py), which
-    defers a run, never drops it. An engine wake must also be about the task's open visit. When the run is held its queued job is canceled, here, and
-    a message that came after the task ended says so once a day in the task's history (`ended_note`). Admit for a
+    defers a run, never drops it. An engine wake must also be about the task's open visit. When the claim's run is held its queued job is canceled, here,
+    and a message that came after the task ended says so once a day in the task's history (`ended_note`). Admit for a
     person's own message (their words always get an answer) and anything about no task on the engine. A message in a
     person's name they did not type themselves (the Assistant, Agent Ops, a token: hubdb.delegated) gets past a snooze,
     a closed task and the turns, as theirs would; it is still charged to `task.auto_run` and `bot.run`. A quiet message is held like any other once it has a job. The rate limits are the claim's to charge
@@ -1010,10 +1010,11 @@ def may_start_decision(conn: "sqlite3.Connection", message: str | Row, attempt: 
         allowed = _may_start(conn, task, str(found[1] or ""), kind, attempt, H.in_person_name(said))
     if allowed:
         return Admit(str(task["id"]))
-    conn.execute("UPDATE jobs SET state='canceled' WHERE message_id=? AND state='queued'", (message_id,))
     ended = task["status"] in ("done", "closed")
-    if ended:
-        arrived_after_end(conn, task, str(found[5] or ""))
+    if attempt is None:  # a leased run's job is queued no more, and its computer's renewals ask this from a read
+        conn.execute("UPDATE jobs SET state='canceled' WHERE message_id=? AND state='queued'", (message_id,))
+        if ended:
+            arrived_after_end(conn, task, str(found[5] or ""))
     return Refuse("task_ended" if ended else "no_turn", str(task["id"]))
 
 
