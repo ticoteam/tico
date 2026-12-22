@@ -11,7 +11,7 @@ from jsonschema import Draft202012Validator
 from jsonschema.exceptions import SchemaError
 from typing_extensions import TypeAliasType
 
-from backend import fast_json, goals, names, openapi_v2
+from backend import fast_json, goals, names, openapi_v2, runs
 from backend.api_answers._base import ONE_OF, DateTime, answer, hand_written
 from backend.modules.finance.finance import actions as FA
 from backend.tests.helpers.api import headers  # noqa: F401  (the api fixture)
@@ -63,7 +63,7 @@ def test_the_document_is_built_once_for_every_caller(api, monkeypatch):
     monkeypatch.setattr(names, "annotate_json", lambda *a, **kw: pytest.fail("the document names nobody"))
     first = api.get("/api/v2/openapi.json", headers=headers())
     second = api.get("/api/v2/openapi.json", headers=headers("ben-test"))
-    assert first.content == second.content and first.content == fast_json.dumps(real(api.app))
+    assert first.content == second.content and first.content == runs.public_json(fast_json.dumps(real(api.app)))
     assert len(built) == 1
 
 
