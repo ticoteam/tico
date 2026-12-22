@@ -31,6 +31,10 @@ from backend.visibility import readable as vis_readable
 
 
 def _setup_org(api):
+    _seed_org(api.app.state.store)
+
+
+def _seed_org(store):
     """Build a multi-level company org chart:
     - ana (owner, top)
     - ben (admin, reports_to ana)
@@ -39,7 +43,6 @@ def _setup_org(api):
     - eve (peer IC, reports_to ana)
     - departed (offboarded hidden=1, formerly reports_to mgr)
     """
-    store = api.app.state.store
     with store.transaction() as c:
         people = [
             {"id": "ana", "name": "Ana", "email": "ana@acme.example", "reports_to": "", "hidden": False},
@@ -2606,12 +2609,11 @@ def test_a_chain_read_in_a_rolled_back_transaction_is_audited_again_on_retry(api
     assert audits() == 1
 
 
-def _private_tasks(api, count):
+def _private_tasks(store, count):
     """The store, the manager, and `count` of Cara's private tasks only the chain lets the manager read."""
     from dataclasses import replace
 
-    _setup_org(api)
-    store = api.app.state.store
+    _seed_org(store)
     with store.transaction() as c:
         ids = [
             H.task_create(c, "human:cara", f"Cara private {n}", "secret", "human:cara", private=True)["id"]
@@ -2634,7 +2636,7 @@ def _chain_audits(store, ids):
 
 def test_a_snapshots_chain_reads_are_one_write_committed_before_the_answer(api, monkeypatch):
     """Each private item a request opens used to wait for the write lock on its own, inside the request."""
-    store, mgr, ids = _private_tasks(api, 3)
+    store, mgr, ids = _private_tasks(api.app.state.store, 3)
     auth, writes, transaction = api.app.state.auth, [], store.transaction
 
     def counted(*args, **kwargs):
@@ -2654,7 +2656,7 @@ def test_a_snapshots_chain_reads_are_one_write_committed_before_the_answer(api, 
 
 
 def test_a_snapshot_that_ends_in_an_error_still_audits_what_it_read(api):
-    store, mgr, ids = _private_tasks(api, 1)
+    store, mgr, ids = _private_tasks(api.app.state.store, 1)
     with pytest.raises(AuthMod.Problem), store.read_transaction() as c:
         row = api.app.state.auth.task(c, mgr, ids[0])
         raise AuthMod.Problem("ambiguous_id", row["title"], 409)  # an error's text can name what was read
@@ -2664,7 +2666,7 @@ def test_a_snapshot_that_ends_in_an_error_still_audits_what_it_read(api):
 def test_a_snapshot_whose_audit_fails_gives_no_answer(api, monkeypatch):
     from backend import audit_log
 
-    store, mgr, ids = _private_tasks(api, 1)
+    store, mgr, ids = _private_tasks(api.app.state.store, 1)
 
     def answer():
         with store.read_transaction() as c:
@@ -2682,37 +2684,31 @@ def test_a_snapshot_whose_audit_fails_gives_no_answer(api, monkeypatch):
     assert _chain_audits(store, ids) == ["task:" + ids[0]]
 
 
-def test_a_snapshot_that_never_began_leaves_nothing_on_its_connection(api, monkeypatch):
+def test_a_snapshot_that_never_began_leaves_nothing_on_its_connection(company):
     """The connection goes back to the pool: a list left on it would swallow the audits of whoever reads on it next."""
-    store, mgr, ids = _private_tasks(api, 1)
-    store.retire_pool()  # one connection from here on: the one that fails is the one read again
-    taken, take = [], store._take
+    store, mgr, ids = _private_tasks(company, 1)
+    store.retire_pool()
+    with store.read() as connection:
+        # Inject the SQLite failure without registering a caller-owned hook that retires the connection.
+        sqlite3.Connection.set_authorizer(
+            connection,
+            lambda action, operation, *_: (
+                sqlite3.SQLITE_DENY
+                if action == sqlite3.SQLITE_TRANSACTION and operation == "BEGIN"
+                else sqlite3.SQLITE_OK
+            ),
+        )
+    try:
+        with pytest.raises(sqlite3.DatabaseError, match="not authorized"), store.read_transaction():
+            pytest.fail("The snapshot opened despite SQLite denying BEGIN")
+    finally:
+        sqlite3.Connection.set_authorizer(connection, None)
 
-    class NoBegin:
-        def __init__(self, c):
-            object.__setattr__(self, "c", c)
-
-        def __getattr__(self, name):
-            return getattr(self.c, name)
-
-        def __setattr__(self, name, value):
-            setattr(self.c, name, value)
-
-        def execute(self, sql, *args):
-            if sql == "BEGIN":
-                raise sqlite3.OperationalError("disk I/O error")
-            return self.c.execute(sql, *args)
-
-    give = store._give
-    with monkeypatch.context() as m:
-        m.setattr(store, "_take", lambda: taken.append(take()) or NoBegin(taken[-1]))
-        m.setattr(store, "_give", lambda c: give(c.c))
-        with pytest.raises(sqlite3.OperationalError), store.read_transaction():
-            pass
-    assert getattr(taken[0], "_deferred_chain_audits", None) is None
+    assert getattr(connection, "_deferred_chain_audits", None) is None
+    auth = AuthMod.Auth(store)
     with store.read() as c:
-        assert c is taken[0]
-        assert api.app.state.auth.task(c, mgr, ids[0])["id"] == ids[0]
+        assert c is connection
+        assert auth.task(c, mgr, ids[0])["id"] == ids[0]
     assert _chain_audits(store, ids) == ["task:" + ids[0]]
 
 
@@ -2720,7 +2716,7 @@ def test_two_snapshots_that_read_the_same_item_at_once_audit_it_once(api, monkey
     """The second waits for the write lock while the first writes the row: the hour's mark is checked again in it."""
     from contextlib import contextmanager
 
-    store, mgr, ids = _private_tasks(api, 1)
+    store, mgr, ids = _private_tasks(api.app.state.store, 1)
     transaction, other = store.transaction, [True]
 
     def read():
