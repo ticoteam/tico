@@ -492,6 +492,7 @@ class Reads:
         self.flags = {flag: metadata(c, key) for flag, key, *_ in FLAGS}
         self.all_flags = {flag: metadata(c, key) for flag, key in ALL_STORED.items()}
         self._enabled = self._bot_repos = self._all = None
+        self._ticked = {}
 
     def _rows(self, sql, keys):
         """`sql` ends where the key list goes: the marks for `keys` are added after it (no str.format, since the
@@ -523,16 +524,18 @@ class Reads:
 
     def all_ticked(self, org):
         """{lowercase name: owner/name} of the shared repositories All ticked repos reaches: the enabled ones, less
-        bot repositories."""
+        bot repositories. The same for every bot, so it is worked out once and shared: a caller must not change it."""
         from .github_app import repo_of
 
-        repos, shared = self.all_mode()
-        bot_repos = {str(repo_of(repo, org) or '').lower() for repo in repos}
-        return {
-            name.lower(): name
-            for name in shared
-            if name.lower() not in bot_repos and not name.split('/')[1].lower().startswith('bot-')
-        }
+        if org not in self._ticked:
+            repos, shared = self.all_mode()
+            bot_repos = {str(repo_of(repo, org) or '').lower() for repo in repos}
+            self._ticked[org] = {
+                name.lower(): name
+                for name in shared
+                if name.lower() not in bot_repos and not name.split('/')[1].lower().startswith('bot-')
+            }
+        return self._ticked[org]
 
 
 def access(c, bot, org, reads=None):

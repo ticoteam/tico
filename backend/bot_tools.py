@@ -33,7 +33,7 @@ from . import model_subscriptions
 from . import models as M
 from . import agent_subscriptions, google_workspace, providers, read_cache, routines, runner_online
 from .harnesses import EXTERNAL_HARNESSES, resolve_harness
-from .store import H, Problem, encode, readiness_document, repo_url
+from .store import H, Problem, encode, repo_url
 from . import bot_settings as BS
 from . import tool_access as TA
 from .api_contract import api_v2
@@ -446,7 +446,8 @@ def _state(c, settings, bot):
     config = H._json(row["config"], {}) if row else {}
     config = config if isinstance(config, dict) else {}
     runner = one(c, STATE_RUNNER_SQL, (bot,))
-    readiness = readiness_document(runner["readiness"]) if runner else {}
+    # Shared by every bot on the computer: the row built from it copies what it changes.
+    readiness = read_cache.readiness(c, runner["id"], runner["readiness"]) if runner else {}
     report = (readiness.get("bots") or {}).get(bot)
     report = report if isinstance(report, dict) else {}
     label = (runner["label"] if runner else "") or "its computer"
