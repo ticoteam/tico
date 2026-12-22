@@ -140,6 +140,17 @@ describe('the Inbox page', () => {
     expect(screen.queryByRole('button', { name: /^Tidied/ })).toBeNull();
   });
 
+  it('leads to the Google sign-in when Gmail refused the mail, and only says so when Gmail did not answer', async () => {
+    answer = page([item(1, 0.5)], { mail_status: 'refused' });
+    draw();
+    expect((await screen.findByRole('link', { name: 'Reconnect Google' })).getAttribute('href')).toBe('/library/tools?tool=mailbox');
+    cleanup();
+    answer = page([item(1, 0.5)], { mail_status: 'unavailable' });
+    draw();
+    expect(await screen.findByText(/^Gmail didn't answer/)).toBeTruthy();
+    expect(screen.queryByRole('link', { name: 'Reconnect Google' })).toBeNull();
+  });
+
   it('keeps the card on screen when answers land and reorder the list, and says when it is still sorting', async () => {
     answer = page([item(1, 0.5), item(2, 0.5)], { scoring: true });
     const client = draw();
