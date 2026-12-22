@@ -7,12 +7,14 @@ publishes grants only after their opening audit transaction commits, and records
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+import anyio.to_thread
 from fastapi import Request
 
 from . import api_routing
 from . import models as M
 from .api_contract import api_v2, error
 from .deps import Injected
+from .fast_json import answering_json
 from .store import H, Problem
 from .views import human_only
 
@@ -227,14 +229,26 @@ def open_screen(request: Request, rid: str, body: M.ScreenSessionStart, deps: In
 
 
 @router.get("/api/v2/runners/me/screen/sessions")
-def pending_screens(request: Request, deps: Injected):
+async def pending_screens(request: Request, deps: Injected):
     """The screen sessions waiting for this computer to answer: the backup for a missed `screen_open` event."""
+    lanes = request.app.state
+    runner_id = await anyio.to_thread.run_sync(_registered, request, deps, limiter=lanes.runner_threads)
+    # The relay answers over HTTP, so no thread of the computers' other calls waits for it.
+    return await anyio.to_thread.run_sync(
+        answering_json(_pending_screens), request, runner_id, limiter=lanes.screen_threads
+    )
+
+
+def _registered(request: Request, deps: Injected):
     store = deps.store
-    sessions = _services(request).sessions
     execution: Execution = request.app.state.execution
     who = request.state.identity
     with store.read() as c:
         runner = execution.runner(c, who)
         if not runner:
             raise Problem("forbidden", "This computer is no longer registered", 403)
-    return {"sessions": sessions.pending(who.runner_id)}
+    return who.runner_id
+
+
+def _pending_screens(request: Request, runner_id: str):
+    return {"sessions": _services(request).sessions.pending(runner_id)}

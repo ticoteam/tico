@@ -219,6 +219,55 @@ def run_usage(self: "Execution", c: Any, row: Any, body: Any):
     return result
 
 
+def settle_inputs(c: Any, aid: Any, turn_task: Any, actor: str, since: Any, ending: str) -> None:
+    """End the job of each message a run took in, as its turn ends. One about another task that is still open, which
+    `actor` neither noted nor finished since the turn began, goes back to the queue for a run of its own; any other
+    ends as the turn did (`ending`). All of it is read before the first write: a write ends the snapshot the reads
+    share, and each message would then be read on its own while the write lock is held."""
+    from . import execution as E
+
+    taken = [r[0] for r in c.execute("SELECT message_id FROM attempt_inputs WHERE attempt_id=?", (aid,))]
+    if not taken:
+        return
+    E.H.prime_messages(c, taken)
+    messages = [m for mid in taken if (m := E.H.message(c, mid, include_deleted=True))]
+    E.H.prime_conversations(c, [m["conversation_id"] for m in messages if not m["deleted_at"]])
+    about: dict[str, Any] = {
+        m["id"]: E.work_task_id(m, E.H.conversation(c, m["conversation_id"]))  # pyright: ignore[reportUnknownMemberType] - untyped execution.work_task_id
+        for m in messages
+        if not m["deleted_at"]
+    }
+    others = {task for task in about.values() if task and task != turn_task}
+    E.H.prime_tasks(c, others, with_tags=False)
+    still_open = [
+        tid for tid in sorted(others) if (E.H.task_untagged(c, tid) or {}).get("status") in E.H.ACTIVE_STATUSES
+    ]
+    deferred = set(still_open)
+    if still_open:
+        dealt_with = c.execute(
+            "SELECT t.value FROM json_each(?) t WHERE EXISTS(SELECT 1 FROM history_events WHERE subject_type='task' "
+            "AND subject_id=t.value AND actor_id=? AND created_at>=? AND (kind='note' OR (kind='move' AND new IN "
+            "(SELECT id FROM stages WHERE kind IN ('done','closed')))))",
+            (json.dumps(still_open), actor, since),
+        )
+        deferred -= {r[0] for r in dealt_with}
+    ended: list[tuple[str, bool, str, Any]] = []
+    for mid in (m["id"] for m in messages):
+        if mid not in about:
+            # Taken back mid-turn: nothing is left to answer, defer or hold for review, so its job ends with
+            # the turn. A deleted comment's queued job is canceled the same way (H.task_comment_delete).
+            ended.append(("completed" if ending == "completed" else "canceled", False, mid, aid))
+        elif about[mid] in deferred:
+            ended.append(("queued", True, mid, aid))
+        else:
+            ended.append((ending, False, mid, aid))
+    c.executemany(
+        "UPDATE jobs SET state=?,attempt_id=CASE WHEN ? THEN NULL ELSE attempt_id END "
+        "WHERE message_id=? AND attempt_id=?",
+        ended,
+    )
+
+
 def tell_start_failure(c: Any, source: Any, conv: Any, actor: str, reason: str, next_step: str, state: str) -> None:
     """Tell the person who sent the message. A queued retry can fail again without adding another notice."""
     from . import execution as E
@@ -1102,50 +1151,20 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
                 ),
             )
     turn_task = E.work_task_id(msg, conv)  # pyright: ignore[reportUnknownMemberType] - untyped execution.work_task_id
-    for incoming in c.execute(
-        "SELECT i.message_id,m.kind FROM attempt_inputs i JOIN messages m ON m.id=i.message_id WHERE i.attempt_id=?",
-        (aid,),
-    ).fetchall():
-        message = E.H.message(c, incoming["message_id"], include_deleted=True)
-        if message["deleted_at"]:
-            # Taken back mid-turn: nothing is left to answer, defer or hold for review, so its job ends with
-            # the turn. A deleted comment's queued job is canceled the same way (H.task_comment_delete).
-            c.execute(
-                "UPDATE jobs SET state=? WHERE message_id=? AND attempt_id=?",
-                ("completed" if body.outcome == "completed" else "canceled", incoming["message_id"], aid),
-            )
-            continue
-        task_id = E.work_task_id(message, E.H.conversation(c, message["conversation_id"]))  # pyright: ignore[reportUnknownMemberType] - untyped execution.work_task_id and hubdb.message result
-        deferred = False
-        if task_id and task_id != turn_task:
-            task = E.H.task(c, task_id)
-            outcome = c.execute(
-                "SELECT 1 FROM history_events WHERE subject_type='task' AND subject_id=? AND actor_id=? "
-                "AND created_at>=? AND (kind='note' OR (kind='move' AND new IN "
-                "(SELECT id FROM stages WHERE kind IN ('done','closed')))) LIMIT 1",
-                (task_id, actor, row["started_at"] or row["created_at"]),
-            ).fetchone()
-            deferred = bool(task and task["status"] in E.H.ACTIVE_STATUSES and not outcome)
-        state = (
-            "queued"
-            if deferred
-            else "completed"
-            if body.outcome == "completed"
-            else "uncertain"
-            if held_back
-            else "queued"
-            if benched
-            else "canceled"
-            if stopped
-            else "queued"
-            if requeue
-            else "uncertain"
-        )
-        c.execute(
-            "UPDATE jobs SET state=?,attempt_id=CASE WHEN ? THEN NULL ELSE attempt_id END "
-            "WHERE message_id=? AND attempt_id=?",
-            (state, deferred, incoming["message_id"], aid),
-        )
+    ending = (
+        "completed"
+        if body.outcome == "completed"
+        else "uncertain"
+        if held_back
+        else "queued"
+        if benched
+        else "canceled"
+        if stopped
+        else "queued"
+        if requeue
+        else "uncertain"
+    )
+    settle_inputs(c, aid, turn_task, actor, row["started_at"] or row["created_at"], ending)  # pyright: ignore[reportUnknownArgumentType] - untyped attempt row from Execution.attempt
     slotted = E.card_slot.of(c.execute("SELECT slot FROM jobs WHERE id=?", (row["job_id"],)).fetchone())
     if body.outcome == "completed" and not slotted:  # a card slot's run settles its own job alone
         # Notices that queued in this turn's conversation before it was claimed were in the
@@ -1157,13 +1176,15 @@ def complete(self: "Execution", c: Any, who: Any, aid: Any, body: Any, rule_chec
         turn_task = E.work_task_id(msg, conv)  # pyright: ignore[reportUnknownMemberType] - untyped execution.work_task_id
         # A task's turn is more than news: unless this run was one, it keeps its own run (inputs).
         works = E.stage_wake(msg.get("refs"))  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType] - untyped execution.stage_wake
-        for extra in c.execute(
+        extras = c.execute(
             "SELECT j.id,j.message_id FROM jobs j JOIN messages m ON m.id=j.message_id "
             "WHERE j.bot_id=? AND j.state='queued' AND m.kind='notice' AND j.slot IS NULL "
             "AND m.conversation_id=? AND m.created_at<=? AND j.id<>?",
             (row["bot_id"], conv["id"], row["created_at"], row["job_id"]),
-        ).fetchall():
-            queued = E.H.message(c, extra["message_id"])
+        ).fetchall()
+        # Read together, before the first write below ends the snapshot they share.
+        E.H.prime_messages(c, [extra["message_id"] for extra in extras])
+        for extra, queued in [(extra, E.H.message(c, extra["message_id"])) for extra in extras]:
             if E.work_task_id(queued, conv) != turn_task or (E.stage_wake(queued.get("refs")) and not works):  # pyright: ignore[reportUnknownMemberType] - untyped execution.work_task_id result and execution.work_task_id
                 continue
             c.execute("UPDATE jobs SET state='completed',attempt_id=? WHERE id=?", (aid, extra["id"]))

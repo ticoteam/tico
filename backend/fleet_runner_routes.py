@@ -44,6 +44,7 @@ from . import views
 from .api_contract import api_v2, error
 from . import api_routing
 from .deps import Injected
+from .fast_json import answering_json
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
@@ -1115,9 +1116,9 @@ def _claim(request: Request, body: M.Claim, deps: Injected):
         # claim's write then rechecks one job instead of choosing again under the lock (TK-INSRN53V).
         deps.store.write(request.state.identity, request.app.state.execution.maintain)
         selected.clear()
-    with deps.store.read() as c:
-        # A job whose checks raised on this snapshot is held by the write below, which takes the next candidate.
-        if not selected and not failed:
+    # A job whose checks raised on this snapshot is held by the write below, which takes the next candidate.
+    if not selected and not failed:
+        with deps.store.read() as c:
             selected.append(
                 request.app.state.execution.candidate(
                     c,
@@ -1127,10 +1128,10 @@ def _claim(request: Request, body: M.Claim, deps: Injected):
                     failed=failed,
                 )
             )
-        # End any transaction opened during selection before taking the writer lock. The selected
-        # job is checked against current policy in that transaction.
-        if c.in_transaction:
-            c.rollback()
+            # End any transaction opened during selection before taking the writer lock. The selected
+            # job is checked against current policy in that transaction.
+            if c.in_transaction:
+                c.rollback()
 
     fresh_claim = False
     finance_for: list[str] = []
@@ -1210,7 +1211,11 @@ def _claim(request: Request, body: M.Claim, deps: Injected):
             p["runtime"] == "codex" and p["runtime"] != attempt["config"]["runtime"] and p["source"] == "agent"
             for p in attempt.get("subscriptions", [])
         )
-        if primary or shell:
+        burst = attempt.get("burst_repository")
+        if burst and not (primary or shell):
+            with deps.store.read() as c:
+                lease = cloud_machines.burst_lease(c, runner_id)
+        elif primary or shell:
             from . import model_subscriptions
 
             vault, aid = request.app.state.vault, attempt["id"]
@@ -1220,9 +1225,12 @@ def _claim(request: Request, body: M.Claim, deps: Injected):
                 shell_value = model_subscriptions.claim_credential(c, vault, runner_id, aid, "shell") if shell else None
                 return credential, shell_value
 
+            # Read once the header is built, never with the prompt above: the header may take 0.3 s on its own
+            # connection, and a sign-in revoked meanwhile is not handed out.
             with deps.store.read_transaction() as c:
                 credential, shell_value = credentials(c)
                 current = deps.store.plan_exit_current(c)
+                lease = cloud_machines.burst_lease(c, runner_id) if burst else None
             if not current:
                 with deps.store.transaction() as c:
                     credential, shell_value = credentials(c)
@@ -1262,10 +1270,8 @@ def _claim(request: Request, body: M.Claim, deps: Injected):
                 credential = {**(credential or {}), "shell": shell_value}
             if credential:
                 answer = {**answer, "attempt": {**answer["attempt"], "attempt_credential": credential}}
-        if attempt.get("burst_repository"):
-            with deps.store.read() as c:
-                if lease := cloud_machines.burst_lease(c, runner_id):
-                    answer["burst_lease"] = lease
+        if burst and lease:
+            answer["burst_lease"] = lease
         if finance_for:
             answer = _with_finance(request, deps, answer, finance_for[0])
     return answer
@@ -1355,7 +1361,13 @@ def _started(request: Request, aid: str, body: M.Started, deps: Injected):
 
 
 @runner_router.post("/api/v2/attempts/{aid}/thread")
-def attempt_thread(request: Request, aid: str, body: M.AttemptThread, deps: Injected):
+async def attempt_thread(request: Request, aid: str, body: M.AttemptThread, deps: Injected):
+    return await anyio.to_thread.run_sync(
+        answering_json(_attempt_thread), request, aid, body, deps, limiter=request.app.state.runner_threads
+    )
+
+
+def _attempt_thread(request: Request, aid: str, body: M.AttemptThread, deps: Injected):
     return deps.mutate(
         request, body, lambda c: request.app.state.execution.thread(c, request.state.identity, aid, body)
     )
@@ -1393,7 +1405,13 @@ def _events(request: Request, aid: str, body: M.EventBatch, deps: Injected):
 @runner_router.post("/api/v2/attempts/{aid}/capture")
 # Up to 5 MB of a run's raw provider frames, escaped once more as a JSON string.
 @api_routing.guarded(body_limit=api_routing.BodyLimit(12_000_000, roles=("runner",)))
-def keep_capture(request: Request, aid: str, body: M.StreamCapture, deps: Injected):
+async def keep_capture(request: Request, aid: str, body: M.StreamCapture, deps: Injected):
+    return await anyio.to_thread.run_sync(
+        answering_json(_keep_capture), request, aid, body, deps, limiter=request.app.state.output_threads
+    )
+
+
+def _keep_capture(request: Request, aid: str, body: M.StreamCapture, deps: Injected):
     from . import stream_capture
 
     body = scrub_attempt(aid, body)  # a secret set in this run never reaches the record
@@ -1411,7 +1429,13 @@ def keep_capture(request: Request, aid: str, body: M.StreamCapture, deps: Inject
 
 
 @runner_router.post("/api/v2/attempts/{aid}/diagnostics")
-def attempt_diagnostics(request: Request, aid: str, body: M.AttemptStderr, deps: Injected):
+async def attempt_diagnostics(request: Request, aid: str, body: M.AttemptStderr, deps: Injected):
+    return await anyio.to_thread.run_sync(
+        answering_json(_attempt_diagnostics), request, aid, body, deps, limiter=request.app.state.output_threads
+    )
+
+
+def _attempt_diagnostics(request: Request, aid: str, body: M.AttemptStderr, deps: Injected):
     from . import run_diagnostics
 
     body = scrub_attempt(aid, body)
@@ -1433,7 +1457,13 @@ def export_capture(request: Request, aid: str, deps: Injected, full: bool = True
 
 
 @runner_router.post("/api/v2/attempts/{aid}/inputs")
-def inputs(request: Request, aid: str, body: M.Empty, deps: Injected, voice: VoicePhase = "ready"):
+async def inputs(request: Request, aid: str, body: M.Empty, deps: Injected, voice: VoicePhase = "ready"):
+    return await anyio.to_thread.run_sync(
+        answering_json(_inputs), request, aid, body, deps, voice, limiter=request.app.state.runner_threads
+    )
+
+
+def _inputs(request: Request, aid: str, body: M.Empty, deps: Injected, voice: VoicePhase):
     key = request.headers.get("idempotency-key", "")
     phase = {"voice": voice} if voice != "ready" else {}
     if 0 < len(key) <= 200:
@@ -1453,14 +1483,26 @@ def inputs(request: Request, aid: str, body: M.Empty, deps: Injected, voice: Voi
 
 
 @runner_router.post("/api/v2/attempts/{aid}/inputs/{mid}/ack")
-def input_ack(request: Request, aid: str, mid: str, body: M.Empty, deps: Injected):
+async def input_ack(request: Request, aid: str, mid: str, body: M.Empty, deps: Injected):
+    return await anyio.to_thread.run_sync(
+        answering_json(_input_ack), request, aid, mid, body, deps, limiter=request.app.state.runner_threads
+    )
+
+
+def _input_ack(request: Request, aid: str, mid: str, body: M.Empty, deps: Injected):
     return deps.mutate(
         request, body, lambda c: request.app.state.execution.acknowledge_input(c, request.state.identity, aid, mid)
     )
 
 
 @runner_router.post("/api/v2/attempts/{aid}/background-done")
-def background_done(request: Request, aid: str, body: M.BackgroundDone, deps: Injected):
+async def background_done(request: Request, aid: str, body: M.BackgroundDone, deps: Injected):
+    return await anyio.to_thread.run_sync(
+        answering_json(_background_done), request, aid, body, deps, limiter=request.app.state.runner_threads
+    )
+
+
+def _background_done(request: Request, aid: str, body: M.BackgroundDone, deps: Injected):
     body = scrub_attempt(aid, body)  # a secret set in this run never reaches the wake
     return deps.mutate(
         request, body, lambda c: request.app.state.execution.background_done(c, request.state.identity, aid, body)
@@ -1468,7 +1510,13 @@ def background_done(request: Request, aid: str, body: M.BackgroundDone, deps: In
 
 
 @runner_router.post("/api/v2/attempts/{aid}/late-reply")
-def late_reply(request: Request, aid: str, body: M.LateReply, deps: Injected):
+async def late_reply(request: Request, aid: str, body: M.LateReply, deps: Injected):
+    return await anyio.to_thread.run_sync(
+        answering_json(_late_reply), request, aid, body, deps, limiter=request.app.state.runner_threads
+    )
+
+
+def _late_reply(request: Request, aid: str, body: M.LateReply, deps: Injected):
     body = scrub_attempt(aid, body)  # a secret set in this run never reaches the wake
     return deps.mutate(
         request, body, lambda c: request.app.state.execution.late_reply(c, request.state.identity, aid, body)
@@ -1480,19 +1528,39 @@ completion_router = api_routing.router()
 
 @completion_router.post("/api/v2/attempts/{aid}/complete")
 async def complete(request: Request, aid: str, body: M.Completion, deps: Injected):
+    arrived, checked = time.time(), None
+    if _may_check(request, body):
+        checked = await anyio.to_thread.run_sync(
+            _checked, request, aid, body, deps, limiter=request.app.state.rule_check_threads
+        )
     return await anyio.to_thread.run_sync(
-        _complete, request, aid, body, deps, time.time(), limiter=request.app.state.finish_threads
+        _complete, request, aid, body, deps, arrived, checked, limiter=request.app.state.finish_threads
     )
 
 
-def _complete(request: Request, aid: str, body: M.Completion, deps: Injected, arrived):
+def _may_check(request, body) -> bool:
+    """Whether a completion has a reply to check, sent as the write takes one: by a computer, under a key. The write
+    refuses any other, so none takes a check's thread or asks its model."""
+    key = request.headers.get("idempotency-key") or ""
+    return bool(
+        body.outcome == "completed" and body.text and request.state.identity.role == "runner" and 0 < len(key) <= 200
+    )
+
+
+def _checked(request: Request, aid: str, body: M.Completion, deps: Injected):
+    """The completion with any secret set in its run taken out, its rule check, and how long that took (ms). It writes
+    nothing of the completion: a check that raises, or a request that ends here, leaves the runner to send it again."""
     body = scrub_attempt(aid, body)
+    began = time.perf_counter()
+    rc = completion_rule_check(request, deps, aid, body)
+    return body, rc, round((time.perf_counter() - began) * 1000)
+
+
+def _complete(request: Request, aid: str, body: M.Completion, deps: Injected, arrived, checked):
     from . import automations  # the turn's end acts for the turn (automations.for_attempt)
     from .performance import note_timings
 
-    began = time.perf_counter()
-    rc = completion_rule_check(request, deps, aid, body)
-    rule_check_ms = round((time.perf_counter() - began) * 1000)
+    body, rc, rule_check_ms = checked or (scrub_attempt(aid, body), None, 0)
 
     def finish(c):
         with automations.for_attempt(c, aid):
@@ -1518,7 +1586,7 @@ def _complete(request: Request, aid: str, body: M.Completion, deps: Injected, ar
 def completion_rule_check(request, deps, aid, body):
     """The org rule check of a turn's reply, before the completion's write (backend/org_rule_check.py): the reply
     as the completion would post it, to whom it would post it. None when there is nothing to check."""
-    if body.outcome != "completed" or not body.text:
+    if not _may_check(request, body):
         return None
     from .execution import reply_source, reply_target, split_runner_notices, work_task_id
 
@@ -1527,8 +1595,13 @@ def completion_rule_check(request, deps, aid, body):
             return None  # no rule in force: the completion reads nothing more for its check
         if deps.store.saved(c, request.state.identity, request.url.path, request.headers.get("idempotency-key")):
             return None  # a retry answers from its saved result; nothing is checked again
+        # Only a turn the write may still take from this computer. It posts a reply without a check as it is, so what is
+        # left out here must be what it refuses: another computer's turn, a revoked computer, a turn already ended.
         row = c.execute(
-            "SELECT a.bot_id, j.message_id FROM attempts a JOIN jobs j ON j.id=a.job_id WHERE a.id=?", (aid,)
+            "SELECT a.bot_id, j.message_id FROM attempts a JOIN jobs j ON j.id=a.job_id "
+            "JOIN runners r ON r.id=a.runner_id WHERE a.id=? AND a.runner_id=? AND r.revoked_at IS NULL "
+            "AND a.state IN ('leased','running','expired')",
+            (aid, request.state.identity.runner_id),
         ).fetchone()
         msg = (
             H.message(c, row["message_id"], include_deleted=True)
