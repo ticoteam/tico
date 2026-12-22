@@ -12,7 +12,7 @@ pause (`pause_bot`), the same kind of hold on one bot.
 - Separate from a bot's own pause (an open `paused` hold on the bot, `pause_bot`): resuming the company does not lift a
   bot paused on its own. `read` counts those bots. The bot's hold also sets bots.state 'paused', the switch the rest
   of Tico reads (placement, routines, deliveries, its key): the hold keeps who, why and the history.
-- Separate from the billing pause (`company_billing.paused`): this module never reads or writes it.
+- Separate from HQ's billing pause (backend/company_billing.py): this module never reads or writes it.
 - While it is on record no new turn starts: the claim refuses every bot (`company_paused`, read through
   backend/holds.py), queued work waits with a held line on its task, and task cards say the company is paused.
 """

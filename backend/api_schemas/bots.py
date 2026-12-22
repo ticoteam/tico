@@ -619,7 +619,7 @@ SCHEMAS["BotSidebar"] = obj(
 
 SCHEMAS.update(
     {
-        # backend/bot_settings_routes.py bot_pause_state: the pause banner, without billing amounts.
+        # backend/bot_settings_routes.py bot_pause_state.
         "BotPauseState": obj(
             {
                 "state": "s",
@@ -628,16 +628,15 @@ SCHEMAS.update(
                     "description": "Its settings' revision (null with none saved): a pause or resume sends it back",
                 },
                 "can_control": "b",
-                "owner_id": {"type": "string", "description": "Its operator's name (or id) for the banner"},
+                "owner_id": {"type": "string", "description": "Its operator's name (or id)"},
                 "paused_by": {
                     "type": ["object", "null"],
                     "properties": {"name": {"type": "string"}, "at": {"type": "string"}},
                     "description": "The person who paused it and when, or null",
                 },
                 "open_tasks": "i",
-                "company_paused": "b",
             },
-            required=["state", "revision", "can_control", "open_tasks", "company_paused"],
+            required=["state", "revision", "can_control", "open_tasks"],
         ),
         # backend/people_routes.py models: the model catalog (providers.MODEL_CATALOG with harnesses attached) and the
         # harnesses (harnesses.HARNESS_CATALOG).

@@ -1,5 +1,5 @@
 """Wave 12A: tabs that ask for the Inbox count together share one build with the read rate limit on, and a stalled HQ
-holds no thread the database routes share and is asked for the pause bit once."""
+holds no thread the database routes share."""
 
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -72,58 +72,15 @@ def test_a_stalled_hq_leaves_the_database_routes_answering(api, monkeypatch):
         assert release.wait(10)
         return {"state": "paused", "record_only": False}
 
-    monkeypatch.setattr(company_billing, "_pause", {})
     monkeypatch.setattr(company_billing, "read", stall)
     with _one_shared_thread(api), ThreadPoolExecutor(3) as pages:
         try:
-            asked = [pages.submit(api.get, "/api/v2/bots/ops/pause-state", headers=ANA) for _ in range(3)]
-            wait_for(lambda: lane.borrowed_tokens == 3, "three pause banners on the gateway lane")
+            asked = [pages.submit(api.get, "/api/v2/billing", headers=ANA) for _ in range(3)]
+            wait_for(lambda: lane.borrowed_tokens == 3, "three billing pages on the gateway lane")
             assert api.get("/api/v2/company/pause", headers=ANA).status_code == 200
             assert not any(page.done() for page in asked)
         finally:
             release.set()
         answers = [page.result(20) for page in asked]
-    assert [(r.status_code, r.json()["company_paused"]) for r in answers] == [(200, True)] * 3
+    assert [(r.status_code, r.json()["state"]) for r in answers] == [(200, "paused")] * 3
     assert lane.borrowed_tokens == 0
-
-
-def test_callers_who_find_the_pause_bit_expired_ask_hq_once(monkeypatch):
-    now, asked, failing = [1000.0], [], [False]
-
-    def together(callers=8):
-        """`paused` by every caller at once: HQ answers only after each has begun."""
-        arrived = threading.Barrier(callers + 1)
-        begun = threading.Event()
-
-        class Key(str):
-            def encode(self, *args):  # the first thing `paused` does with its key
-                arrived.wait(10)
-                return super().encode(*args)
-
-        def hq(key, base):
-            asked.append(base)
-            assert begun.wait(10)
-            if failing[0]:
-                failing[0] = False
-                raise OSError("HQ went away")
-            return {"state": "paused", "record_only": False}
-
-        monkeypatch.setattr(company_billing, "read", hq)
-        with ThreadPoolExecutor(callers) as pool:
-            calls = [pool.submit(company_billing.paused, Key("k1"), "https://gw.example") for _ in range(callers)]
-            arrived.wait(10)
-            begun.set()
-            return [call.exception(20) or call.result() for call in calls]
-
-    monkeypatch.setattr(company_billing, "_pause", {})
-    monkeypatch.setattr(company_billing, "CLOCK", lambda: now[0])
-    assert together() == [True] * 8 and len(asked) == 1
-    now[0] += company_billing.PAUSE_TTL - 1
-    assert together() == [True] * 8 and len(asked) == 1  # still kept
-    now[0] += 1
-    assert together() == [True] * 8 and len(asked) == 2  # expired: asked once more
-    now[0] += company_billing.PAUSE_TTL
-    failing[0] = True
-    answers = together()  # the one who asked hears the error; the next asks anew and the rest share its answer
-    assert len([a for a in answers if isinstance(a, OSError)]) == 1 and answers.count(True) == 7
-    assert len(asked) == 4
