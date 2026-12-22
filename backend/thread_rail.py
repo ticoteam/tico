@@ -789,19 +789,30 @@ def newest_roots(found_sql):
 
 
 def _flags(c, v, include_held=True, stats=None, open_only=False, settled=None):
-    """({root id: [message ids]}, {root ids}, {root id: count}): the roots that mention the reader, with their open
-    mentions' and asks' messages (Catch up's own rule, OPEN_FOR_READER; ids only, the ATTENTION_SCAN roots with the
-    newest, ATTENTION_EACH of each); the roots of writes held for their review (none with `include_held` False: the
-    Inbox lists a held write once, in its Tasks lane); and the bots' Homes with a reply or mention for them past their
-    mark (`_home_replies`). Every message passes the thread and the per-message check; only one that can hide is read
-    whole. A bot's reply in its own Home is not an open item: it counts while unread (`_home_replies`), so reading it
-    clears it. `stats`, when given, gets `capped`: whether the roots read reached ATTENTION_SCAN. `open_only` keeps only
-    what waits on the reader until they post (OPEN_FOR_READER): the Inbox and the threads sidebar read a message only
-    written to them as unread until read, where Catch up lists it with its mentions. `settled(root ids)`, when given,
-    is those the caller leaves out whatever is in them: none of their messages is checked."""
+    """({root id: [message ids]}, {root ids}, {root id: count}): `_waiting`'s two, with the roots a new message past the
+    reader's mark names them in added to the first, with no ids (`_mentioned`); and the bots' Homes with a reply or
+    mention for them past their mark (`_home_replies`). A bot's reply in its own Home is not an open item: it counts
+    while unread, so reading it clears it. `settled(root ids)`, when given, is those the caller leaves out whatever is
+    in them: none of their messages is checked."""
+    seen = {}
+    mentions, held = _waiting(c, v, seen, include_held, stats, open_only, settled)
+    for root in _mentioned(c, v, seen, mentions, settled):
+        mentions[root] = []
+    return mentions, held, _home_replies(c, v, seen, settled)
+
+
+def _waiting(c, v, seen, include_held=True, stats=None, open_only=False, settled=None):
+    """({root id: [message ids]}, {root ids}): the roots that mention the reader, with their open mentions' and asks'
+    messages (Catch up's own rule, OPEN_FOR_READER; ids only, the ATTENTION_SCAN roots with the newest, ATTENTION_EACH
+    of each); and the roots of writes held for their review (none with `include_held` False: the Inbox lists a held
+    write once, in its Tasks lane). Every message passes the thread and the per-message check (`seen`, as
+    `_readable_rows`); only one that can hide is read whole. `stats`, when given, gets `capped`: whether the roots read
+    reached ATTENTION_SCAN. `open_only` keeps only what waits on the reader until they post (OPEN_FOR_READER): the Inbox
+    and the threads sidebar read a message only written to them as unread until read, where Catch up lists it with its
+    mentions. `settled`, as `_flags`."""
     from . import org_rule_check
 
-    me, seen = v.actor, {}
+    me = v.actor
     found = (
         f"SELECT m.id, m.conversation_id, {PLAIN} AS plain, COALESCE(cv.root_id, cv.id) AS root, m.created_at "
         "FROM message_deliveries d INDEXED BY message_deliveries_addressed CROSS JOIN messages m ON m.id=d.message_id "
@@ -822,8 +833,6 @@ def _flags(c, v, include_held=True, stats=None, open_only=False, settled=None):
     mentions = {}
     for r in _readable_rows(c, v, _unsettled(rows, settled), seen):
         mentions.setdefault(r["root"], []).append(r["id"])
-    for root in _mentioned(c, v, seen, mentions, settled):
-        mentions[root] = []
     held = set()
     # Only a held native post or edit has a place in a thread (`held_thread`), so only those are read: the reader's
     # own candidates, through an index, the oldest ATTENTION_SCAN (org_rule_check.held_for).
@@ -833,7 +842,7 @@ def _flags(c, v, include_held=True, stats=None, open_only=False, settled=None):
         row = T.thread_row(c, place) if place else None
         if row is not None:
             held.add(row.get("root_id") or row["id"])
-    return mentions, held, _home_replies(c, v, seen, settled)
+    return mentions, held
 
 
 def _named_past_mark(c, v):

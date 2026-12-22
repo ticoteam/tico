@@ -1265,7 +1265,7 @@ def items(
 def attention(c, v):
     """{root id: extra row fields} for the threads sidebar's first group (thread_views._attention_roots), read once a
     snapshot: the roots with an open @, reply or ask for the viewer, by a person or a bot, until they post after it
-    (thread_rail._flags with `open_only`: never a message only written to them; on a task's own thread
+    (thread_rail._waiting with `open_only`: never a message only written to them; on a task's own thread
     TASK_MENTIONS_SQL), marked `mentioned`, with `new_at` where
     the oldest is when a sub-thread holds it; the roots a write held for their review would land in; and their unread
     DMs, but a DM with one bot and no one else, whose bot's row in Team counts it (threads.bot_dm_unread). Each copy is
@@ -1278,10 +1278,9 @@ def attention(c, v):
 
 
 def _attention(c, v):
-    # A root Catch up flags only for an @ past the reader's mark (`_mentioned`, no message ids) waits on nothing more
-    # once they have answered it: the sidebar keeps the open ones.
-    flagged, held, _homes = R._flags(c, v, open_only=True)
-    mentions = {root: found for root, found in flagged.items() if found}
+    # Only what still waits on the reader: a root Catch up flags just for an @ past their mark (`_flags`) waits on
+    # nothing more once they have answered it.
+    mentions, held = R._waiting(c, v, {}, open_only=True)
     out = {}
     for r in R._readable_rows(c, v, open_task_mentions(c, v.actor)[0], {}):
         mentions.setdefault(str(r["root"]), []).append(str(r["id"]))
