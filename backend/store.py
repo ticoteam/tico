@@ -150,50 +150,46 @@ def retire_health_rows(c):
         )
 
 
-# Rows the idempotency, delta and token sweeps delete per write transaction, as EVENT_SWEEP_BATCH (below) does for
-# `events`: 5000 held the one writer for seconds on TIDY, and every request queued behind it. Each sweep still counts
-# and caps in its batches of 5000 (`batch`), so a pass deletes the same rows and leaves its mark in the same place, in
-# ten times as many short writes (`_delete_in_writes`).
-SWEEP_BATCH = 500
-# The idempotency sweep's: these rows are wide and cold, up to 5 ms each on TIDY, so 500 held the writer for 1-2 s.
-IDEMPOTENCY_SWEEP_WRITE = 100
+SWEEP_BATCH = 500  # rows a clean-up with its own loop takes per write transaction
+# A clean-up's write holds the one writer and every save queues behind it, so it is bounded by time, not by rows: a
+# deletion is 0.2 ms a row on warm pages and 9 ms on cold ones (six indexes on `events`), and no one row count fits both.
+SWEEP_HOLD = 0.03  # seconds after which a write commits and lets the saves already waiting go first
+SWEEP_STEP = 10  # rows deleted between two looks at the clock
 
 
-def _delete_in_writes(store, sql, args, batch, write=None):
-    """`sql` (a DELETE ending in `LIMIT ?`, `args` without it) for up to `batch` rows, as one write of `batch` rows did,
-    in writes of at most `write` rows; returns how many it deleted. A short write ends it: nothing more matched."""
-    write = write or SWEEP_BATCH
-    removed = 0
-    while removed < batch:
-        step = min(write, batch - removed)
+def delete_rows(store, table, rowids, still="1", args=()):
+    """Delete these rows of `table`, found outside the write lock, where `still` holds, in writes of about SWEEP_HOLD;
+    returns the count."""
+    deleted = at = 0
+    while at < len(rowids):
         with store.transaction() as c:
-            took = c.execute(sql, (*args, step)).rowcount
-        removed += took
-        if took < step:
-            break
-    return removed
+            until = time.perf_counter() + SWEEP_HOLD
+            while True:
+                part = rowids[at : at + SWEEP_STEP]
+                at += len(part)
+                sql = f"DELETE FROM {table} WHERE rowid IN ({','.join('?' * len(part))}) AND {still}"
+                deleted += c.execute(sql, (*part, *args)).rowcount
+                if at >= len(rowids) or time.perf_counter() >= until:
+                    break
+    return deleted
 
 
-def sweep_idempotency(store, now=None, batch=5000):
-    """Delete idempotency rows past the retry window in short transactions; returns the count.
-
-    Each batch is its own write transaction so the API's writers only ever wait for a
-    few hundred deletions, never for the whole backlog.
-    """
-    cutoff = H.shift(now or H.now(), hours=-IDEMPOTENCY_RETENTION_HOURS)
+def delete_where(store, table, where, args, batch=5000):
+    """Delete the rows of `table` that `where` holds for, found `batch` at a time; returns the count."""
     deleted = 0
     while True:
-        removed = _delete_in_writes(
-            store,
-            "DELETE FROM idempotency WHERE rowid IN "
-            "(SELECT rowid FROM idempotency WHERE binding IS NULL AND created_at<? LIMIT ?)",
-            (cutoff,),
-            batch,
-            IDEMPOTENCY_SWEEP_WRITE,
-        )
-        deleted += removed
-        if removed < batch:
+        with store.read() as c:
+            sql = f"SELECT rowid FROM {table} WHERE {where} LIMIT ?"
+            found = [row[0] for row in c.execute(sql, (*args, batch))]
+        deleted += delete_rows(store, table, found, where, args)
+        if len(found) < batch:
             return deleted
+
+
+def sweep_idempotency(store, now=None):
+    """Delete idempotency rows past the retry window; returns the count."""
+    cutoff = H.shift(now or H.now(), hours=-IDEMPOTENCY_RETENTION_HOURS)
+    return delete_where(store, "idempotency", "binding IS NULL AND created_at<?", (cutoff,))
 
 
 DELTA_RETENTION_DAYS = 1
@@ -207,9 +203,9 @@ SWEEP_RUN_PAGE = 200  # runs read per read transaction
 _UNCERTAIN = "EXISTS(SELECT 1 FROM jobs j WHERE j.attempt_id=a.id AND j.state='uncertain')"
 
 
-def _sweep_runs(store, key, ready, wait, delete, created_before, cutoff, at, batch, most):
-    """Delete `delete`'s rows (attempt_events of the runs it names in `%s`, ending in `LIMIT ?`) of every run that
-    `ready` (SQL over `attempts a`, `:cutoff` bound) holds for, in short writes; returns the count.
+def _sweep_runs(store, key, ready, wait, pieces, created_before, cutoff, at, batch, most):
+    """Delete the attempt_events `pieces` (SQL over that table) holds for, of every run that `ready` (SQL over
+    `attempts a`, `:cutoff` bound) holds for; returns the count.
 
     Runs begun before `created_before` are walked in creation order from the mark kept under `key`, so a pass never
     rescans the table. A run passed while `wait` holds (it may still become ready) is kept under `<key>-waiting` and
@@ -232,9 +228,11 @@ def _sweep_runs(store, key, ready, wait, delete, created_before, cutoff, at, bat
         nonlocal deleted
         while ids and deleted < most:
             limit = min(batch, most - deleted)
-            removed = _delete_in_writes(store, delete % ",".join("?" * len(ids)), tuple(ids), limit)
-            deleted += removed
-            if removed < limit:
+            sql = f"SELECT id FROM attempt_events WHERE attempt_id IN ({','.join('?' * len(ids))}) AND {pieces} LIMIT ?"
+            with store.read() as c:
+                found = [row[0] for row in c.execute(sql, (*ids, limit))]
+            deleted += delete_rows(store, "attempt_events", found)
+            if len(found) < limit:
                 return True
         return not ids
 
@@ -303,9 +301,7 @@ def sweep_deltas(store, now=None, batch=5000, most=DELTA_SWEEP_MAX):
         "delta-sweep-mark",
         f"a.finished_at<:cutoff AND {whole} AND NOT {_UNCERTAIN}",
         f"a.finished_at IS NULL OR a.finished_at>=:cutoff OR {_UNCERTAIN}",
-        "DELETE FROM attempt_events WHERE id IN (SELECT id FROM attempt_events WHERE attempt_id IN (%s) "
-        "AND kind='delta' AND CASE WHEN json_valid(payload) THEN "
-        "json_extract(payload,'$.delta_kind') END IS NOT 'thought' LIMIT ?)",
+        "kind='delta' AND CASE WHEN json_valid(payload) THEN json_extract(payload,'$.delta_kind') END IS NOT 'thought'",
         H.shift(at, days=-DELTA_RETENTION_DAYS - 1),  # a run finishing a day after it began is late
         H.shift(at, days=-DELTA_RETENTION_DAYS),
         at,
@@ -333,8 +329,7 @@ def sweep_tokens(store, now=None, batch=5000, most=DELTA_SWEEP_MAX):
         "a.finished_at<:cutoff AND a.settled_at IS NOT NULL "
         f"AND (a.input_tokens IS NOT NULL OR a.usage_reason IS NOT NULL) AND NOT {_UNCERTAIN}",
         f"a.finished_at IS NULL OR a.finished_at>=:cutoff OR a.settled_at IS NULL OR {_UNCERTAIN}",
-        "DELETE FROM attempt_events WHERE id IN (SELECT id FROM attempt_events "
-        "WHERE attempt_id IN (%s) AND kind='tokens' LIMIT ?)",
+        "kind='tokens'",
         H.shift(at, days=-TOKEN_RETENTION_DAYS - 1),  # a run finishing a day after it began is late
         H.shift(at, days=-TOKEN_RETENTION_DAYS),
         at,
@@ -384,9 +379,6 @@ EVENT_LATER_TIERS = (
     ("events-retired-mark", ("visibility.chain_read",), 0),
     ("events-judge-spend-mark", ("judge.spend",), 62),
 )
-# Rows per write transaction. A delete costs 2-4 ms a row on TIDY (six indexes on events, cold pages), so 500 held the
-# one writer for 1-2 s an hour and every request queued behind it. Between two writes the ones already waiting go first.
-EVENT_SWEEP_BATCH = 100
 EVENT_SWEEP_MAX = 20000  # rows one hourly pass deletes at most; a larger backlog drains over later passes
 
 
@@ -396,7 +388,7 @@ EVENT_TIER_SQL = (
 )
 
 
-def sweep_events(store, now=None, batch=EVENT_SWEEP_BATCH, most=EVENT_SWEEP_MAX):
+def sweep_events(store, now=None, batch=1000, most=EVENT_SWEEP_MAX):
     """Delete the bookkeeping rows past their tier's days (EVENT_NOISE_ACTIONS after EVENT_NOISE_RETENTION_DAYS,
     EVENT_SWEEP_ACTIONS after EVENT_RETENTION_DAYS, then EVENT_LATER_TIERS); returns the count. The tiers share no
     action and keep separate marks, so each one's walk is its own. The tiers go in that order within the one `most`
@@ -419,9 +411,8 @@ def _sweep_event_tier(store, key, actions, cutoff, batch, most):
     The scan walks the index from the mark, so a pass reads only the time since the last one (and not the kept rows
     before it again). Each action is read on `events_action_ts(action, created_at)`, which holds all the scan needs
     (the rowid too), so it never reads the wide audit rows nor steps past the actions it keeps; the first `batch` of
-    each action, merged by (created_at, rowid), are the first `batch` of the tier. The scan runs outside the write lock; each batch's delete is its own short transaction, like
-    `sweep_idempotency`. Events are only ever written with the current time, so once a pass has reached the cutoff,
-    nothing older than it is left behind."""
+    each action, merged by (created_at, rowid), are the first `batch` of the tier. Events are only ever written with
+    the current time, so once a pass has reached the cutoff, nothing older than it is left behind."""
     if most <= 0:
         return 0
     with store.read() as c:
@@ -438,10 +429,7 @@ def _sweep_event_tier(store, key, actions, cutoff, batch, most):
         if not rows:
             mark = cutoff
             break
-        with store.transaction() as c:
-            removed = c.execute(
-                f"DELETE FROM events WHERE rowid IN ({','.join('?' * len(rows))})", [row["rowid"] for row in rows]
-            ).rowcount
+        removed = delete_rows(store, "events", [row["rowid"] for row in rows])
         deleted += removed
         mark = rows[-1]["created_at"]
         if len(rows) < size:

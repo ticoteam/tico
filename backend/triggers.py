@@ -65,7 +65,7 @@ from . import trigger_presets as P
 from . import webhook_hooks as WH
 from .models import Contract
 from .slugs import slugify
-from .store import Problem
+from .store import Problem, delete_where
 from .store_hooks import NotRegistered
 from .api_contract import api_v2
 from .deps import Injected
@@ -95,7 +95,6 @@ LOGGED = 50  # deliveries in one trigger's log on the page
 UNHEARD = ("log", "note")
 NOTE_EVERY_HOURS = 1  # a trigger tells its maker at most this often that nothing listened
 REPLAY = ":replay:"  # a re-run delivery is `<delivery>:replay:<n>`
-SWEEP_BATCH = 2000
 MAX_RECOVER_HOURS = 30 * 24  # how far back a recovery may reach (a refused call is kept at most MAX_KEEP_DAYS)
 RECOVER_BATCH = 200  # refused calls one recovery re-runs; `more` says another round waits
 
@@ -1176,24 +1175,11 @@ def read(c, who, trigger_id, delivery, part=1):
     return {**out, "body": raw.decode("utf-8", "replace")}
 
 
-def sweep(store, now=None, batch=SWEEP_BATCH):
-    """Hourly: stored bodies past their keep days go, and delivery ids older than SEEN_DAYS are forgotten, in short
-    transactions so a backlog never holds the writer."""
+def sweep(store, now=None):
+    """Hourly: stored bodies past their keep days go, and delivery ids older than SEEN_DAYS are forgotten."""
     now = now or H.now()
-    for sql, params in (
-        (
-            "DELETE FROM trigger_bodies WHERE rowid IN (SELECT rowid FROM trigger_bodies WHERE expires_at<? LIMIT ?)",
-            (now, batch),
-        ),
-        (
-            "DELETE FROM trigger_seen WHERE rowid IN (SELECT rowid FROM trigger_seen WHERE seen_at<? LIMIT ?)",
-            (H.shift(now, days=-SEEN_DAYS), batch),
-        ),
-    ):
-        while True:
-            with store.transaction() as c:
-                if c.execute(sql, params).rowcount < batch:
-                    break
+    delete_where(store, "trigger_bodies", "expires_at<?", (now,))
+    delete_where(store, "trigger_seen", "seen_at<?", (H.shift(now, days=-SEEN_DAYS),))
 
 
 def wire(app: "FastAPI") -> None:

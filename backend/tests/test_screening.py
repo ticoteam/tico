@@ -542,20 +542,6 @@ def test_sweep_deletes_old_verdicts_in_batches(api):
             (fresh,),
         )
 
-    writes = 0
-    orig_tx = store.transaction
-
-    def counted_tx():
-        nonlocal writes
-        writes += 1
-        return orig_tx()
-
-    store.transaction = counted_tx
-    try:
-        S.sweep(store, now, batch=2)
-    finally:
-        store.transaction = orig_tx
-
-    assert writes == 3  # 2 + 2 + 1
+    S.sweep(store, now)
     with store.read() as c:
         assert [r[0] for r in c.execute("SELECT key FROM screening_verdicts")] == ["fresh"]
