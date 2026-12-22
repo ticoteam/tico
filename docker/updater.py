@@ -134,9 +134,10 @@ errors = collections.deque(maxlen=50)  # the last failures, in memory, for GET /
 def set_status(**fields):
     message = str(fields.get("message") or "")
     if any(word in message.lower() for word in ("no space left", "not enough space", "disk full", "enospc")):
-        fields["message"] = (
-            "Not enough disk space to update. Free space on this computer (Docker: `docker image prune -a`); the update retries when space frees."
-        )
+        if RECOVER not in message:  # a failed restore keeps its own words: nothing retries it when space frees
+            fields["message"] = (
+                "Not enough disk space to update. Free space on this computer (Docker: `docker image prune -a`); the update retries when space frees."
+            )
         try:
             fields["disk_free"] = shutil.disk_usage("/").free
         except OSError:

@@ -147,7 +147,8 @@ def test_a_failed_health_check_restores_the_snapshot_because_migrations_may_have
     assert status["state"] == "rolled_back" and status["restored"] is True and status["snapshot"] in status["message"]
     assert "Went back to v0.1.0" in status["message"] and "Restored the database" in status["message"]
     verbs = docker.verbs()
-    assert verbs[-3:] == ["stop", "run", "up"]  # server stopped, snapshot back, old image up
+    # Server stopped (and what is stopped noted), snapshot back, old image up.
+    assert [verb for verb in verbs if verb != "ps"][-3:] == ["stop", "run", "up"]
     run_call, env = next((a, e) for a, e in docker.calls if "run" in a and a[:2] == ["docker", "compose"])
     assert env["TICO_TAG"] == "v0.1.0" and "--entrypoint" in run_call  # the OLD image puts it back
     assert json.loads((tmp_path / ".updater-status.json").read_text())["restored"] is True
@@ -740,7 +741,8 @@ def test_the_wrong_version_after_the_switch_is_rolled_back(monkeypatch, tmp_path
         status["state"] == "rolled_back" and reason in status["message"] and "Went back to v0.1.0" in status["message"]
     )
     assert ["docker", "tag", "sha256:old", updater.IMAGE + ":v0.1.0"] in [a for a, _ in docker.calls]
-    assert docker.verbs()[-3:] == ["stop", "run", "up"] and docker.calls[-1][1]["TICO_TAG"] == "v0.1.0"
+    assert [verb for verb in docker.verbs() if verb != "ps"][-3:] == ["stop", "run", "up"]
+    assert docker.calls[-1][1]["TICO_TAG"] == "v0.1.0"
     assert "TICO_TAG" not in (tmp_path / ".env").read_text()
 
 
