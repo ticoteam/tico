@@ -7,6 +7,7 @@ Synthetic rows only (backend/tests/helpers/engine.py). The decision model is a f
 """
 
 import json
+from contextlib import contextmanager
 
 import pytest
 
@@ -258,13 +259,48 @@ def test_the_fair_walk_goes_on_from_where_it_stopped_and_wraps_round(store, monk
             return 1
 
         ids = [r["id"] for r in rows]
-        assert TV.fair(c, "test", TV.CHECK_TASKS_SQL, (), visit, 4) == 4
-        assert TV.fair(c, "test", TV.CHECK_TASKS_SQL, (), visit, 4) == 4
+        for _ in range(2):
+            walked = TV.fair(c, "test", TV.CHECK_TASKS_SQL, (), visit, 4)
+            assert len(walked.tasks) == 4
+            TV.keep_place(c, "test", walked)
         assert seen == ids[:4] + ids[4:] + ids[:2], "on from the fifth, round to the first"
         monkeypatch.setattr(TV, "READ_AT_MOST", 1)
         seen.clear()
-        assert TV.fair(c, "test", TV.CHECK_TASKS_SQL, (), lambda task_id: seen.append(task_id) or 0, 4) == 0
+        walked = TV.fair(c, "test", TV.CHECK_TASKS_SQL, (), lambda task_id: seen.append(task_id) or 0, 4)
+        assert walked.tasks == [] and walked.place is not None
         assert seen == ids[2:3]
+
+
+def test_a_beat_looks_for_what_is_owed_before_its_write_and_takes_none_when_nothing_is(store, monkeypatch):
+    row = _task(store, done=False)
+    monkeypatch.setattr(PJ, "ENGINE", _engine(0.95))
+    writes, walks, real, fair = [], [], store.transaction, TV.fair
+
+    @contextmanager
+    def transaction(*args, **kwargs):
+        with real(*args, **kwargs) as c:
+            writes.append(c)
+            yield c
+
+    monkeypatch.setattr(store, "transaction", transaction)
+    monkeypatch.setattr(TV, "fair", lambda c, *args: walks.append(c.write_transaction) or fair(c, *args))
+    TV.run(store, H.shift(H.now(), seconds=1))
+    assert writes == [] and walks == [False], "nothing is ready: the walk held no write"
+    with real() as c:
+        X.say_done(c, E.task(c, row["id"]))
+    assert TV.run(store, H.shift(H.now(), seconds=1)) == 1
+    assert writes and not any(walks)
+
+
+def test_a_task_that_moved_on_after_the_walk_owes_nothing(store):
+    row = _task(store)
+    with store.transaction() as c:
+        c.execute("UPDATE stages SET by_hand=1 WHERE id=?", (SPEC,))
+        found = TV.waiting(c)
+        assert found[0].tasks == [row["id"]]
+        assert c.execute("SELECT count(*) FROM task_verdicts").fetchone()[0] == 0, "looking writes nothing"
+        E.move(c, row["id"], E.CLOSED, X.ANA)
+        assert TV.scan(c, found) == 0
 
 
 def _owed(store, row):

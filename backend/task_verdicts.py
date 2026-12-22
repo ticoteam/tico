@@ -24,6 +24,7 @@ Copy always calls it the decision model.
 import hashlib
 import json
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, cast
 
 from . import read_cache
@@ -236,6 +237,15 @@ def standing(conn: "sqlite3.Connection", task: Row, requirement: Row) -> "R.Stan
 
 
 # ----------------------------------------------------------------------------- owing
+@dataclass
+class Owing:
+    """What a walk (`fair`) found, to be written later: the tasks that owe a verdict, and the cursor its next walk
+    starts from when that moved (None when it did not)."""
+
+    tasks: list[str]
+    place: tuple[str, str] | None = None
+
+
 def fair(
     conn: "sqlite3.Connection",
     name: str,
@@ -243,16 +253,16 @@ def fair(
     args: tuple[Any, ...],
     visit: "Callable[[str], int]",
     want: int = SCAN_AT_MOST,
-) -> int:
+) -> Owing:
     """Walk open visits oldest first from where the last walk named `name` stopped, calling `visit(task_id)` (how many
-    verdicts it owed) until `want` are owed or READ_AT_MOST visits are read, wrapping round once; the next walk goes on
-    from there. So visits that owe nothing (not ready, already judged) never keep a newer one from being read. `sql`
-    selects (task id, entered_at, visit id) and ends in `(v.entered_at, v.id) > (?, ?) ORDER BY v.entered_at, v.id
-    LIMIT ?`. Returns how many were owed."""
-    key = f"fair_scan:{name}"
-    saved = conn.execute("SELECT value FROM registry_metadata WHERE key=?", (key,)).fetchone()
+    verdicts it owes) until `want` are owed or READ_AT_MOST visits are read, wrapping round once; the next walk goes on
+    from there, once `keep_place` has saved it. So visits that owe nothing (not ready, already judged) never keep a
+    newer one from being read. Reads only. `sql` selects (task id, entered_at, visit id) and ends in
+    `(v.entered_at, v.id) > (?, ?) ORDER BY v.entered_at, v.id LIMIT ?`."""
+    saved = conn.execute("SELECT value FROM registry_metadata WHERE key=?", (f"fair_scan:{name}",)).fetchone()
     start = cast("tuple[str, str]", tuple(json.loads(saved[0]))) if saved else ("", "")
     made = read = 0
+    owing: list[str] = []
     cursor, last, lapped = start, start, start == ("", "")
     while made < want and read < READ_AT_MOST:
         rows = [(str(r[0]), (str(r[1]), str(r[2]))) for r in conn.execute(sql, (*args, *cursor, PAGE)).fetchall()]
@@ -267,15 +277,24 @@ def fair(
         for task_id, place in rows:
             read += 1
             last = place
-            made += visit(task_id)
+            found = visit(task_id)
+            if found:
+                owing.append(task_id)
+            made += found
             if made >= want or read >= READ_AT_MOST:
                 break
         cursor = last
-    conn.execute(
-        "INSERT INTO registry_metadata (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-        (key, json.dumps(list(last))),
-    )
-    return made
+    return Owing(owing, last if last != start else None)
+
+
+def keep_place(conn: "sqlite3.Connection", name: str, owing: Owing) -> None:
+    """Save where the next walk named `name` starts."""
+    if owing.place is not None:
+        conn.execute(
+            "INSERT INTO registry_metadata (key, value) VALUES (?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            (f"fair_scan:{name}", json.dumps(list(owing.place))),
+        )
 
 
 # Walk open visits in (entered_at, id) order from the cursor through visits_open_entered and stop at a full page, so
@@ -291,12 +310,13 @@ CHECK_TASKS_SQL = (
 )
 
 
-def _owe_checks(conn: "sqlite3.Connection", task_id: str) -> int:
-    """Owe each check of the task's open visit that is otherwise met and has no verdict for the task as it is now."""
+def _owe_checks(conn: "sqlite3.Connection", task_id: str, write: bool = True) -> int:
+    """Owe each check of the task's open visit that is otherwise met and has no verdict for the task as it is now, or
+    only count them (`write` off)."""
     from . import task_engine as E
 
     task = E.task(conn, task_id)
-    if not task or not task.get("visit"):  # pragma: no cover - the scan read it open on a visit in this transaction
+    if not task or task["status"] != "open" or not task.get("visit"):  # it moved on since the walk read it
         return 0
     made = 0
     for requirement in R.for_visit(conn, task["visit"]):
@@ -308,19 +328,32 @@ def _owe_checks(conn: "sqlite3.Connection", task_id: str) -> int:
         snapshot, digest, rule = key
         args = ("requirement", str(requirement["id"]), str(task["id"]), str(task["visit"]["id"]), digest, rule)
         if get(conn, *args) is None:
-            owe(conn, *args, snapshot)
+            if write:
+                owe(conn, *args, snapshot)
             made += 1
     return made
 
 
-def scan(conn: "sqlite3.Connection") -> int:
-    """Owe what open tasks wait on: each check whose visit is otherwise met and has no verdict for the task as it is
-    now, and each skip a ready task may take (stage_skips.scan), each walked fairly (`fair`). In the caller's write; no
-    model call. Returns how many were owed."""
+def waiting(conn: "sqlite3.Connection") -> tuple[Owing, Owing]:
+    """What open tasks wait on: the tasks with a check whose visit is otherwise met and has no verdict for the task as
+    it is now, and the ready ones that may take a skip (stage_skips.waiting), each walked fairly (`fair`). Reads only:
+    it goes over every open visit and builds the snapshot of each ready task, which no write should wait for."""
     from . import stage_skips
 
-    made = fair(conn, "checks", CHECK_TASKS_SQL, (), lambda task_id: _owe_checks(conn, task_id))
-    made += stage_skips.scan(conn, SCAN_AT_MOST)
+    checks = fair(conn, "checks", CHECK_TASKS_SQL, (), lambda task_id: _owe_checks(conn, task_id, write=False))
+    return checks, stage_skips.waiting(conn, SCAN_AT_MOST)
+
+
+def scan(conn: "sqlite3.Connection", found: tuple[Owing, Owing] | None = None) -> int:
+    """Owe what `waiting` found (looked for now when not given), each task judged again as it is in the caller's write.
+    No model call. Returns how many were owed."""
+    from . import stage_skips
+
+    checks, skips = found if found is not None else waiting(conn)
+    made = sum(_owe_checks(conn, task_id) for task_id in checks.tasks)
+    made += sum(stage_skips.owe_ready(conn, task_id) for task_id in skips.tasks)
+    keep_place(conn, "checks", checks)
+    keep_place(conn, "skips", skips)
     return made
 
 
@@ -471,7 +504,8 @@ def nudge(conn: "sqlite3.Connection", row: Row) -> str:
 
 
 def run(store: Any, now: str | None = None) -> int:
-    """The Heartbeat's step: owe what open tasks wait on (`scan`, one short write), read what is owed and still stands
+    """The Heartbeat's step: look for what open tasks wait on (`waiting`) and owe it (`scan`, one short write, none when
+    there is nothing to save), read what is owed and still stands
     (`job_of`; a row that no longer does is retired), ask the decision model with no transaction held
     (pipeline_judges.judge_many: the Decide cap checked), then record each answer in its own short write, checked again
     against what the task waits on now, and nudge its task (`nudge`). Returns how many verdicts it gave."""
@@ -479,8 +513,11 @@ def run(store: Any, now: str | None = None) -> int:
 
     H = _h()
     at = str(now or H.now())
-    with store.transaction() as c:
-        scan(c)
+    with store.read_transaction() as c:
+        found = waiting(c)
+    if any(owing.tasks or owing.place is not None for owing in found):
+        with store.transaction() as c:
+            scan(c, found)
     jobs: list[tuple[Row, Row, Row]] = []
     gone: list[str] = []
     with store.read() as c:
