@@ -144,11 +144,11 @@ def test_a_machine_ends_itself_and_its_request_is_the_same_each_time():
     assert "InstanceMarketOptions" not in provider._request("job-1", aws.ON_DEMAND, *args[2:])
 
 
-def test_list_says_when_aws_took_a_spot_machine_back(cloud):
+def test_machines_says_when_aws_took_a_spot_machine_back(cloud):
     provider, calls, _ = cloud
     taken = instance("i-2", state="terminated", InstanceLifecycle="spot", StateReason={"Code": aws.RECLAIMED})
     calls.add_response("describe_instances", shown(instance(), taken))
-    first, second = provider.list()
+    first, second = provider.machines()
     assert (first.state, first.reclaimed) == ("running", False)
     assert (second.state, second.reclaimed) == ("gone", True)
 

@@ -5,11 +5,11 @@ A machine here does one job and is gone. `profile` is the market ("spot" or "on-
     start   RunInstances, on the cheapest types that fit, one after another while AWS says it has none. The answer is
             Started, Refused (nothing was made; try the next entry) or Unknown (a machine may exist).
     stop    TerminateInstances. Safe to repeat.
-    list    every machine this provider made that AWS still shows, by the request that asked for it.
+    machines  every machine this provider made that AWS still shows, by the request that asked for it.
     price   the most one hour could cost, in millionths of a dollar.
 
 Repeating a start with one request_id finds the machine the first one made (its tag, then EC2's ClientToken). After
-Unknown, wait SETTLE_S and match `list` on request_id before trying another entry; never settle it with a second start. EC2 can show a new machine late, so
+Unknown, wait SETTLE_S and match `machines` on request_id before trying another entry; never settle it with a second start. EC2 can show a new machine late, so
 two machines can carry one request: keep the oldest and stop the others.
 
 A machine ends itself: shutting down terminates it, and it shuts down after MAX_LIFE_MIN whatever else fails. Boot data can
@@ -148,7 +148,7 @@ class Aws:
             return Refused("bad_setup")
         data = user_data(boot)
         try:
-            made = [one for one in self.list() if one.request_id == request_id]
+            made = [one for one in self.machines() if one.request_id == request_id]
         except ClientError as error:
             return _refusal(error)
         except BotoCoreError:
@@ -179,7 +179,7 @@ class Aws:
             if _code(error) != "InvalidInstanceID.NotFound":
                 raise
 
-    def list(self) -> list[Machine]:
+    def machines(self) -> list[Machine]:
         pages = self.ec2.get_paginator("describe_instances").paginate(
             Filters=[{"Name": "tag:ManagedBy", "Values": [MANAGED_BY]}]
         )
