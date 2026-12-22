@@ -905,8 +905,6 @@ def timeline(
     On a task's thread, `session` (an agent) pages only that agent's session and `comments` only the comments
     (`session_sql`)."""
     T = _T()
-    from . import task_privacy
-
     v = T.viewer(None, v)
     row = T.require(c, v, thread_id)
     limit = max(1, min(int(limit or 50), T.MAX_PAGE))
@@ -920,7 +918,6 @@ def timeline(
             raise Problem("cursor", "Invalid cursor", 422) from None
         if below < 0 or below > (1 << 63) - 1:
             raise Problem("cursor", "Invalid cursor", 422)
-    bot = task_privacy.chat_peer(c, v, row)
     # An old reader of a migrated Home opens only its root, for the history they read: there is no branch for them.
     old_only = T.legacy_reader_only(c, v, row)
     only_old = " AND legacy_audience IS NOT NULL" if old_only else ""
@@ -1001,20 +998,12 @@ def timeline(
         size += bytes_of
         pages.append(rows_of)
     next_cursor = pages[-1][0]["seq"] if more and pages else None
-    activity = []
-    if bot:
-        activity, cutoff = task_privacy.chat_activity(c, v, bot, next_cursor or 0, below)
-        if cutoff is not None:
-            pages = [block_rows for block_rows in pages if block_rows[0]["seq"] >= cutoff]
-            next_cursor = cutoff
     out: dict[str, Any] = {
         "thread": {**T.view(c, v, row), **T._earlier(c, v, row)},
         "breadcrumb": T.breadcrumb(c, v, row),
         "messages": [r for rows_of in reversed(pages) for r in rows_of],
         "next_cursor": next_cursor,
     }
-    if activity:
-        out["task_activity"] = activity
     if flat:
         out["read_marks"] = T.read_marks(c, v, [row["id"], *(r.get("thread_id") for r in out["messages"])])
     if cursor in (None, ""):
