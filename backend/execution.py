@@ -715,7 +715,7 @@ def checkpoint_safe(c, aid, task):
     run, so it holds nothing from these other tasks, and a stale starting point beats none."""
     return not any(
         other and H.task_private(c, other)
-        for other in (H.task(c, tid) for tid in privacy.attempt_tasks(c, aid) if tid != task["id"])
+        for other in (H.task_untagged(c, tid) for tid in privacy.attempt_tasks(c, aid) if tid != task["id"])
     )
 
 

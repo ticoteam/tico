@@ -242,7 +242,7 @@ def state_of(conn, task_row):
 
     try:
         tid = task_row["id"]
-        row = H.task(conn, tid)
+        row = H.task_untagged(conn, tid)
         if not row:
             return None
         parts = {
