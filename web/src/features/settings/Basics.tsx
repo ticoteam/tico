@@ -69,7 +69,7 @@ export function General() {
   // answer cannot move an already visible button just as someone goes to click it.
   const repos = useQuery({ ...repositoriesQuery, retry: false, enabled: !!access.data });
   const link = useCompanyLink(admin);
-  const ownersReady = !access.isLoading && !owners.isLoading;
+  const ownersReady = !config.isLoading && !access.isLoading && !owners.isLoading;
   const reposReady = ownersReady && !repos.isLoading;
   return (
     <>

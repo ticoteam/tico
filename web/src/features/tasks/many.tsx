@@ -38,7 +38,7 @@ function useMany(ids: readonly string[], after?: (remaining: string[]) => void) 
   // A refused action keeps the selection. A partial change leaves just the tasks still to do.
   const done = async (p: Promise<Result>) => {
     const result = await p;
-    if (result.ok) after?.((result.out as Skipped).ids);
+    if (result.ok && result.out) after?.((result.out as Skipped).ids);
   };
   return {
     move: (to: string) => done(move.run({ tasks: [...ids], to })),

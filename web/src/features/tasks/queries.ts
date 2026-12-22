@@ -756,7 +756,7 @@ export interface Skipped {
 const skippedOf = (skipped: readonly { id: string; reason: string }[]): Skipped => ({ ids: skipped.map((s) => s.id), why: skipped[0]?.reason ?? '' });
 
 /** Every key that shows one of `ids`: each changes at once; a skipped task comes back when its list is read again. */
-async function many<T extends { skipped: readonly { reason: string }[] }>(
+async function many<T extends { skipped: readonly { id: string; reason: string }[] }>(
   ids: readonly string[],
   change: (t: TaskItem) => TaskItem | null,
   send: (k: string) => Promise<T>,

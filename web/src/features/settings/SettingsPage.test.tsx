@@ -718,6 +718,22 @@ describe('Settings › General @s1072', () => {
   const companyName = () => (queryClient.getQueryData(['config']) as { company_name: string }).company_name;
   beforeEach(() => queryClient.setQueryData(accessQuery.queryKey, ACCESS));
 
+  it('does not move the version controls when the company link arrives late', async () => {
+    let finish!: (reply: Reply) => void;
+    serve((url) => {
+      if (url === '/api/v2/company/server-connection') return new Promise<Reply>((resolve) => (finish = resolve));
+      if (url.startsWith('/api/v2/repositories')) return ok(REPOS);
+      if (url.startsWith('/api/v2/access')) return ok(ACCESS);
+      return undefined;
+    });
+    show(<General />, '/settings/general');
+    expect(await screen.findByRole('region', { name: 'Repositories' })).toBeTruthy();
+    expect(screen.queryByRole('region', { name: 'Tico' })).toBeNull();
+    await act(async () => finish(ok({ company: null })));
+    expect(await screen.findByRole('region', { name: 'Tico' })).toBeTruthy();
+    expect(screen.getByRole('region', { name: 'Tico company' })).toBeTruthy();
+  });
+
   it('gives the page owner picker only to whoever the server lets change it @4857-S10', async () => {
     const pages = { finance: { bot: 'bot:fo', name: 'Finance', choice: 'bot:fo', default: 'bot:fo' } };
     queryClient.setQueryData(['settings', 'page-owners'], { pages, canChange: false });

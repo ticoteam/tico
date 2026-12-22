@@ -136,7 +136,9 @@ export function NewTask({
 
   // not while it is sent (Cancel, Escape, a press outside): its answer closes it, or keeps the draft
   const close = () => {
-    if (!sending.current) onOpenChange(false);
+    if (sending.current) return;
+    setConfirmDiscard(false);
+    onOpenChange(false);
   };
 
   // The description starts as one line and grows with its words; CSS stops it at three, then it scrolls.
@@ -155,8 +157,9 @@ export function NewTask({
       open={open}
       onOpenChange={(next) => {
         if (sending.current) return;
-        if (!next && unsaved) setConfirmDiscard(true);
-        else onOpenChange(next);
+        if (next) onOpenChange(true);
+        else if (unsaved) setConfirmDiscard(true);
+        else close();
       }}
       title="New task"
       className="new-sheet"
