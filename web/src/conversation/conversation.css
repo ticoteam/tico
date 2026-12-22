@@ -60,6 +60,8 @@ textarea.composer-text::placeholder{color:var(--muted)}
 .composer.is-typing textarea.composer-text{overflow-y:auto}
 /* iPhone Safari zooms into a field under 16px (platforms.md 2) */
 @media (pointer:coarse){textarea.composer-text{font-size:var(--t-md)}}
+/* a phone: the field fills the box, so a tap anywhere in it types */
+html[data-layout="cards"] textarea.composer-text{padding-block:var(--s-3)}
 /* the names after an @: a menu over the box, from its left edge, as wide as a menu and never wider than the box */
 .composer{position:relative}
 .menu.mention-pop{position:absolute;left:0;bottom:calc(100% + var(--s-1h));z-index:var(--z-overlay);width:min(320px,100%);max-height:min(320px,40dvh);overflow-y:auto}

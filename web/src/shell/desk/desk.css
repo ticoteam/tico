@@ -154,6 +154,9 @@ button.desk-mate.is-team{cursor:pointer}
 .desk-ws .desk-org{padding:0 var(--s-3) var(--s-4)}
 .desk-ws .desk-mate{height:36px;font-size:var(--t-base);padding-left:calc(var(--depth,0) * 24px + var(--s-2))}
 .desk-ws .desk-mate.is-team{margin-top:var(--s-2);color:var(--ink);font-weight:var(--w-strong)}
+/* a phone: a row a finger can hit */
+html[data-layout="cards"] .desk-mate{height:var(--row)}
+html[data-layout="cards"] .desk-line{contain-intrinsic-size:var(--row)}
 
 /* a thread under the Assistant, shown while the stage holds something else: lit halfway and not lifted, a selection
    out of focus. The Assistant's own row takes no mark: its press always opens the Assistant. */
