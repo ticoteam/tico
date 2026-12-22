@@ -17,6 +17,7 @@ import {
   recordVisit,
   setRecentHere,
   supportOn,
+  useCompanyName,
   faultedPage,
   useFaultedPage,
   useOpenTask,
@@ -528,7 +529,7 @@ function CallSideBeside({ room }: { room: string }) {
 /** The trail over every page (shell/Trail.tsx), with the names it needs: the company's, as the menu reads it; a
     pipeline's; the teammate `/team/<who>` names; and the open page's own. */
 function useTrailParts(path: string, who: string): TrailPart[] {
-  const { data: config } = useQuery(configQuery);
+  const company = useCompanyName();
   const { data: pipelines } = useQuery(pipelinesQuery);
   const name = useDirectory((d) => (who ? (d.byId[who] ?? d.byId[`human:${who}`])?.name : undefined));
   const head = usePageName();
@@ -536,7 +537,7 @@ function useTrailParts(path: string, who: string): TrailPart[] {
   const room = /^\/call\/([^/]+)/.exec(path)?.[1];
   const call = useQuery({ ...callQuery(room ? decodePart(room) : ''), enabled: !!room, select: (c) => c.title });
   const page = room ? call.data || head : head;
-  return trailOf(path, { company: config?.company_name || config?.app_name || '', pipelines, who: name, page });
+  return trailOf(path, { company, pipelines, who: name, page });
 }
 
 /** Recent views (data/recentViews.ts): whose list it is, which view is open, and each view the person opens, noted as
@@ -634,7 +635,7 @@ function AppTitleBar() {
   const { data: config } = useQuery(configQuery);
   const companies = useCompanies();
   const { mate: meMate, email } = useMeMate();
-  const name = config?.company_name || config?.app_name || '';
+  const name = useCompanyName();
   const can = pageShown(modulesOff(config));
   return (
     <TitleBar
@@ -657,7 +658,7 @@ function AppMenu({ note }: { note: ReactNode }) {
   // the config says support is on.
   const badgesEnabled = usePageOpened() && !!me;
   const shape = useDirectoryShape();
-  const tree = useMemo(() => (shape ? orgTree(shape, me?.id) : undefined), [shape, me?.id]);
+  const tree = useMemo(() => (shape && me?.id ? orgTree(shape, me?.id) : undefined), [shape, me?.id]);
   const org = useMemo(() => tree && menuOrg(tree), [tree]);
   const reveal = useLocation({ select: (l) => word((l.search as Record<string, unknown>).team) });
   const [access, setAccess] = useState<MenuTeam | null>(null);
@@ -668,7 +669,7 @@ function AppMenu({ note }: { note: ReactNode }) {
   const companies = useCompanies();
   const [calling, setCalling] = useState(false);
   const [messaging, setMessaging] = useState(false);
-  const name = config?.company_name || config?.app_name || '';
+  const name = useCompanyName();
   const { mate: meMate } = useMeMate();
   const supportUp = useSupportOpen();
   return (
@@ -715,7 +716,7 @@ function AppMenu({ note }: { note: ReactNode }) {
 function AppTeam({ rail = false }: { rail?: boolean }) {
   const { data: me } = useQuery(meQuery);
   const shape = useDirectoryShape();
-  const org = useMemo(() => (shape ? menuOrg(orgTree(shape, me?.id)) : []), [shape, me?.id]);
+  const org = useMemo(() => (shape && me?.id ? menuOrg(orgTree(shape, me?.id)) : []), [shape, me?.id]);
   const reveal = useLocation({ select: (l) => word((l.search as Record<string, unknown>).team) });
   const [messaging, setMessaging] = useState(false);
   const [calling, setCalling] = useState(false);
