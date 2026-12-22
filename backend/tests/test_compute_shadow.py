@@ -142,13 +142,27 @@ def test_preview_failure_leaves_the_pressure_reading_intact(cloud, monkeypatch, 
     with cloud.store.transaction() as c:
         c.execute("UPDATE runners SET turns_at_once=0 WHERE id=?", (paid["runner_id"],))
 
-    def unavailable(*args):
+    def unavailable(*args, **kwargs):
         raise ValueError("private job details")
 
     monkeypatch.setattr(compute_shadow, "shadow", unavailable)
     at = cloud.at[0] + CM.BURST_WAIT + 61
     cloud.manager.pressure(at)
-    assert "preview unavailable" in caplog.text and "private job details" not in caplog.text
+    assert "preview unavailable (ValueError)" in caplog.text and "private job details" not in caplog.text
     with cloud.store.read() as c:
         assert pressure.ledger(c, at, pid)[-1]["sat"] == 1
+    assert cloud.manager.placement_sample is None
+
+
+def test_live_preview_forgets_a_disabled_pool_and_ignores_an_absent_job(cloud, monkeypatch):
+    pid, _, paid = wave(cloud, monkeypatch)
+    with cloud.store.transaction() as c:
+        c.execute("UPDATE runners SET turns_at_once=0 WHERE id=?", (paid["runner_id"],))
+        assert compute_shadow.observe(c, cloud.execution, {pid: "absent"}, None, 0) is None
+    at = cloud.at[0] + CM.BURST_WAIT + 61
+    cloud.manager.pressure(at)
+    assert cloud.manager.placement_sample
+    with cloud.store.transaction() as c:
+        hubdb_pools.update(c, pid, {"burst_enabled": False})
+    cloud.manager.pressure(at + 60)
     assert cloud.manager.placement_sample is None

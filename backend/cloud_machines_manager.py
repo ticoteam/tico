@@ -215,7 +215,9 @@ class Manager:
         self.pressure_minute = minute
         waiting = self.burst_waiting
         with self.store.read_transaction() as c:
-            ids = [r[0] for r in c.execute("SELECT id FROM compute_pools")]
+            ids = {r[0]: bool(r[1]) for r in c.execute("SELECT id,burst_enabled FROM compute_pools")}
+            if self.placement_sample and not ids.get(self.placement_sample["pool_id"]):
+                self.placement_sample = None
             waits = CM.compute_pool.saturated_jobs(at)
             if waiting and at - waiting[1] >= CM.BURST_WAIT:
                 waits.add(waiting[0][0])
@@ -231,6 +233,7 @@ class Manager:
             if ids:
                 sample: dict[str, str] = {}
                 saturated.update(pressure.queued_at_capacity(c, at, self.execution, sample=sample))
+                sample = {pid: jid for pid, jid in sample.items() if ids.get(pid)}
                 if sample or self.placement_sample:
                     # Keep the probe off the claim and write paths. A bad preview must never skip pressure accounting.
                     try:

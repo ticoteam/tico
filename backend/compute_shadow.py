@@ -152,9 +152,12 @@ def observe(c, executor, sample, previous, minute):
         return None
     candidates = sorted(sample)
     pid = candidates[minute % len(candidates)]
-    if not hubdb_pools.find(c, pid)["burst_enabled"]:
+    report = shadow(c, executor, pid, only=sample[pid])
+    if not report["jobs"]:
         return None
-    return shadow(c, executor, pid, only=sample[pid])
+    row = report["jobs"][0]
+    keep = ("job", "home", "last_start", "destination", "reason")
+    return {"pool_id": pid, "mode": "shadow", "jobs": [{k: row[k] for k in keep}]}
 
 
 def main():
