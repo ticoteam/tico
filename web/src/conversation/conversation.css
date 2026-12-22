@@ -152,6 +152,11 @@ button.quote:hover span{color:var(--ink)}
 .head-face{display:inline-flex;flex:none}
 a.head-name{color:inherit;text-decoration:underline;text-decoration-color:transparent;text-underline-offset:3px;transition:text-decoration-color var(--dur-fast) var(--ease)}
 a.head-name:hover{text-decoration-color:var(--line-strong)}
+/* a phone: the face and the name answer over the head's height; what is drawn stays where it is */
+html[data-layout="cards"] :is(.head-face,a.head-name){position:relative}
+html[data-layout="cards"] :is(.head-face,a.head-name)::before{content:"";position:absolute;inset:-11px}
+html[data-layout="cards"] a.head-name::before{inset:-12px 0}
+html[data-layout="cards"] .head-who>b:only-child:has(>a.head-name){padding-block:var(--s-3);margin-block:calc(-1 * var(--s-3))}
 button.head-name{padding:0;border:0;background:none;font:inherit;color:inherit;cursor:pointer;text-align:left;min-height:44px}
 button.head-name:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap-in)}
 

@@ -242,6 +242,12 @@ html[data-layout="cards"] .tv .pk-head .ib{margin-top:calc((var(--t-fig) * var(-
 .dt-v .faces .av{box-shadow:none}
 .dt-face{display:inline-flex;padding:0;border:0;border-radius:50%;background:none;cursor:pointer}
 .dt-pick{display:inline-flex;align-items:center;gap:var(--s-2)}
+/* a phone: a value answers over its 44px row; what is drawn stays where it is. Sessions that share a line keep their
+   own size, so one never takes a press meant for the next */
+html[data-layout="cards"] .dt-props :is(.dt-name,.dt-val,.dt-face,.dt-sess:only-child,.dt-v>.th-stage){position:relative}
+html[data-layout="cards"] .dt-props :is(.dt-name,.dt-val,.dt-face,.dt-sess:only-child,.dt-v>.th-stage)::before{content:"";position:absolute;inset:-12px 0}
+html[data-layout="cards"] .dt-props .dt-v>.th-stage::before{inset:-10px 0}
+html[data-layout="cards"] .dt-props .dt-sess:only-child::before{inset:-9px 0}
 .dt-meet{grid-template-columns:24px minmax(0,1fr) auto 38px}
 .dt-meet .row-mark .ico{width:15px;height:15px;stroke-width:1.8;color:var(--muted)}
 .dt-meet .row-stage{padding:0 var(--s-3h) 0 var(--s-4)}
