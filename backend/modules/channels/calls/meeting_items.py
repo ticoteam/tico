@@ -461,7 +461,6 @@ router = api_routing.router()
         "MeetingItems",
     ),
 )
-@router.get("/api/meetings/{rid}/items")
 def items(request: Request, rid: str, deps: Injected):
     store: Any = deps.store
     auth: Any = deps.auth
@@ -479,7 +478,6 @@ def items(request: Request, rid: str, deps: Injected):
         "Add a pending item, or upload an already sent item with status=pushed and a result_ref for a task you requested",
     ),
 )
-@router.post("/api/meetings/{rid}/items")
 def create(request: Request, rid: str, body: ItemCreate, deps: Injected):
     auth: Any = deps.auth
     who = request.state.identity
@@ -522,7 +520,6 @@ def create(request: Request, rid: str, body: ItemCreate, deps: Injected):
         "MeetingTaskProposalAccepted",
     ),
 )
-@router.post("/api/meetings/{rid}/items/{iid}/link")
 def accept_link(request: Request, rid: str, iid: str, body: M.Empty, deps: Injected):
     auth: Any = deps.auth
     who = request.state.identity
@@ -557,7 +554,6 @@ def accept_link(request: Request, rid: str, iid: str, body: M.Empty, deps: Injec
         "MeetingItemResult",
     ),
 )
-@router.post("/api/meetings/{rid}/items/{iid}")
 def change(request: Request, rid: str, iid: str, body: ItemEdit, deps: Injected):
     who = request.state.identity
     human_only(who)
@@ -578,7 +574,6 @@ def change(request: Request, rid: str, iid: str, body: ItemEdit, deps: Injected)
         "MeetingItemSent",
     ),
 )
-@router.post("/api/meetings/{rid}/items/{iid}/push")
 def push(request: Request, rid: str, iid: str, body: ItemPush, deps: Injected):
     auth: Any = deps.auth
     settings = deps.store.settings

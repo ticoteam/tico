@@ -564,11 +564,11 @@ class Builder:
                     detail = {"body": quote or text, **detail}
                 items[text] = self.call(
                     "POST",
-                    f"/api/meetings/{result['id']}/items",
+                    f"meetings/{result['id']}/items",
                     {"section": section, "text": text, "detail": detail, "quote": quote, "at_ms": at},
                 )["item"]["id"]
             for text in entry.get("push", ()):
-                self.call("POST", f"/api/meetings/{result['id']}/items/{items[text]}/push", {"force": True})
+                self.call("POST", f"meetings/{result['id']}/items/{items[text]}/push", {"force": True})
             if entry.get("send_to"):
                 sent = self.call("POST", f"/api/meetings/{result['id']}/send", {"bot_id": entry["send_to"]})
                 if entry.get("send_note") and sent.get("task"):

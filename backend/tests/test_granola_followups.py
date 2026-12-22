@@ -143,7 +143,7 @@ def test_regenerated_summary_keeps_human_notes_and_other_fields(api):
     record = api.get("/api/meetings/" + rid, headers=headers()).json()
     original_notes = record["notes"]
     edit = api.post(
-        "/api/meetings/" + rid + "/edit",
+        "/api/v2/meetings/" + rid + "/edit",
         json={"version": record["version"], "title": "Human title", "note": "Human meeting log"},
         headers=headers(),
     )

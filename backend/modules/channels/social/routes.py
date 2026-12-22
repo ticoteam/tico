@@ -192,21 +192,18 @@ def _proxy(
     return {**result, "gateway_connected": True} if path == "status" else result
 
 
-@router.get("/api/social/status")
 @router.get("/api/v2/social/status", **api_v2(TAG, "getSocialStatus", "Social setup status", SocialStatus))
 @outbound_lane.on(outbound_lane.SOCIAL)
 def status(request: Request, deps: Injected) -> dict[str, Any]:
     return _proxy(request, deps, "GET", "status")
 
 
-@router.get("/api/social/accounts")
 @router.get("/api/v2/social/accounts", **api_v2(TAG, "listSocialAccounts", "Connected social accounts", SocialAccounts))
 @outbound_lane.on(outbound_lane.SOCIAL)
 def accounts(request: Request, deps: Injected) -> dict[str, Any]:
     return _proxy(request, deps, "GET", "accounts")
 
 
-@router.post("/api/social/connect")
 @router.post(
     "/api/v2/social/connect",
     **api_v2(
@@ -237,7 +234,6 @@ def connect(request: Request, deps: Injected, body: Connect) -> dict[str, Any]:
     return out
 
 
-@router.delete("/api/social/accounts/{account_id}")
 @router.delete(
     "/api/v2/social/accounts/{account_id}",
     **api_v2(
@@ -257,7 +253,6 @@ def disconnect(request: Request, deps: Injected, account_id: ResourceId) -> dict
     return out
 
 
-@router.get("/api/social/posts")
 @router.get("/api/v2/social/posts", **api_v2(TAG, "listSocialPosts", "Recent and scheduled social posts", SocialPosts))
 @outbound_lane.on(outbound_lane.SOCIAL)
 def posts(
@@ -272,14 +267,12 @@ def posts(
     return _proxy(request, deps, "GET", "posts?" + urlencode(query))
 
 
-@router.get("/api/social/posts/{post_id}")
 @router.get("/api/v2/social/posts/{post_id}", **api_v2(TAG, "getSocialPost", "One social post", SocialPost))
 @outbound_lane.on(outbound_lane.SOCIAL)
 def post(request: Request, deps: Injected, post_id: ResourceId) -> dict[str, Any]:
     return _proxy(request, deps, "GET", f"posts/{post_id}")
 
 
-@router.delete("/api/social/posts/{post_id}")
 @router.delete(
     "/api/v2/social/posts/{post_id}",
     **api_v2(
@@ -321,7 +314,6 @@ def update_post(request: Request, deps: Injected, post_id: ResourceId, body: Soc
     return out
 
 
-@router.post("/api/social/media/presign")
 @router.post(
     "/api/v2/social/media/presign",
     **api_v2(
@@ -338,7 +330,6 @@ def presign(request: Request, deps: Injected, body: Presign) -> dict[str, Any]:
     return _proxy(request, deps, "POST", "media/presign", body=body.model_dump(exclude_none=True))
 
 
-@router.get("/api/social/analytics")
 @router.get("/api/v2/social/analytics", **api_v2(TAG, "getSocialAnalytics", "Social analytics", dict[str, Any]))
 @outbound_lane.on(outbound_lane.SOCIAL)
 def analytics(
