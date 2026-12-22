@@ -61,7 +61,6 @@ export function Privacy() {
         <SwitchLine
           label="Help count active installs"
           target="setting:usage-count"
-          wrap
           checked={count.enabled}
           disabled={heldOff}
           detail={heldOff ? (HELD_OFF[count.off_by] ?? 'Kept off by the server') : undefined}
@@ -77,7 +76,6 @@ export function Privacy() {
           <SwitchLine
             label="Share stats for suggestions"
             target="setting:share_stats_for_suggestions"
-            wrap
             checked={ideas.share_stats_for_suggestions}
             onChange={(on) => (on ? open(ASKS.share) : void act('settings.suggestionPrivacy', { field: 'share_stats_for_suggestions', on }))}
           />
@@ -86,7 +84,6 @@ export function Privacy() {
           <SwitchLine
             label="Report suggestion outcomes"
             target="setting:report_suggestion_outcomes"
-            wrap
             checked={ideas.report_suggestion_outcomes}
             onChange={(on) => void act('settings.suggestionPrivacy', { field: 'report_suggestion_outcomes', on })}
           />

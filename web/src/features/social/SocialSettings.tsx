@@ -68,7 +68,7 @@ export function SocialSettings() {
     {notice && <div className="social-notice" role={notice.error ? 'alert' : 'status'}>{notice.message}</div>}
     <ReadBody read={status} name="Social status">
       {!status.data?.gateway_connected ? <Empty title="Connect the Tico Gateway to use Social" icon="link">
-        <Link href="/settings/providers">Open Providers</Link>
+        <Link className="btn" href="/settings/providers">Open Providers</Link>
       </Empty> : !status.data.configured ? <Empty title="Social is not enabled on Tico Gateway yet" icon="link" /> : <>
         <Row className="social-row" title="Tico Gateway">
           <span className="row-title social-grow">{status.data.profile?.name ?? 'Tico Gateway'}</span>
