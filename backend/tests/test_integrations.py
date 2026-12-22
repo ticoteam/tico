@@ -5,12 +5,15 @@ them is validated here against the frontmatter schema and the section order; the
 parse with unique ids. The API serves them to anyone signed in.
 """
 
+from collections import Counter
+
 import pytest
 
 from backend import integrations as I
 from backend.config import ROOT
 from backend.tests.helpers.api import assign, get, runner  # noqa: F401  (fixtures)
 from backend.tests.helpers.bot_tools import configure, report
+from backend.tests.helpers.task_privacy_reads import traced
 
 # Only outside services Tico has built-in support for ship; a company adds its own pages in its
 # config (<registry>/integrations or TICO_INTEGRATIONS_DIR), layered over these.
@@ -78,6 +81,16 @@ def test_the_tool_list_files_a_bots_alias_under_its_page_with_each_bots_write_le
         row for row in rows.values() if any(c.get("identity", "").endswith("gpt-6-luna") for c in row["connections"])
     )
     assert model["writes"] == "never" and {c["write"] for c in model["connections"]} == {"never"}
+
+
+def test_the_tool_list_reads_what_agents_share_once(api):
+    """Repository access and the roster are the same read for every agent on the page: one of each, not one an agent."""
+    answer, statements = traced(api, lambda: get(api, "tools"))
+    listed = {bot for row in answer["integrations"] for bot in row["bots"]}
+    assert len(listed) > 1
+    assert len([s for s in statements if "FROM bot_repo_access" in s]) == 1
+    repeated = Counter(s for s in statements if s.startswith("SELECT value FROM registry_metadata"))
+    assert max(repeated.values(), default=1) == 1, repeated.most_common(3)
 
 
 def test_write_level_is_the_pages_narrowed_by_the_bots_verbs():
