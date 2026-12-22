@@ -524,8 +524,8 @@ def test_computers_show_which_start_through_the_old_runner_package(api):
         for row in get(api, "computers")["computers"]
     }
     assert starts == {
-        "Old Mac": ("old_package", "Starts through the old runner package"),
-        "New Mac": ("runner_support", "Starts through runner_support"),
+        "Old Mac": ("old_package", "With an old start command"),
+        "New Mac": ("runner_support", "With the current start command"),
         "Before": ("not_reported", "Not reported"),
         "Gone": ("not_reported", "Not reported"),
     }
@@ -578,7 +578,7 @@ def test_a_bot_reads_each_computers_release_and_how_it_starts(api):
     row = next(r for r in get(api, "computers", token=bot)["computers"] if r["id"] == closed["runner_id"])
     assert row["release"] == "0.3.0" and row["version"] == "test"
     assert row["update"]["starts"] == "old_package"
-    assert row["update"]["starts_label"] == "Starts through the old runner package"
+    assert row["update"]["starts_label"] == "With an old start command"
     assert row["update"]["state"] == "current" and row["update"]["update_state"] == "failed"
     assert row["update"]["wanted_release"] == "0.3.0"
     assert "error" not in row["update"]
@@ -720,4 +720,4 @@ def test_computers_explain_the_transitional_step_whenever_a_computer_is_given_it
     assert rows["Silent"]["through"] == "0.6.351"
     assert rows["Silent"]["label"] == "Updating through 0.6.351 first"
     assert rows["Ancient"]["through"] == "0.6.351" and rows["Ancient"]["state"] == "incompatible"
-    assert rows["Ancient"]["label"] == "Incompatible (bots paused); updating through 0.6.351 first"
+    assert rows["Ancient"]["label"] == "Incompatible (agents paused); updating through 0.6.351 first"

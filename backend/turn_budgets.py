@@ -357,7 +357,7 @@ def set_bot(admin, c, who, bot, body, undo_change_id=None):
     admin._manager(c, who, bot, agent_ops=True)
     config = admin._config(c, bot)
     if config["revision"] != body.expected_revision:
-        raise Problem("version_conflict", "Bot configuration changed; refresh before saving", 409)
+        raise Problem("version_conflict", "Agent configuration changed; refresh before saving", 409)
 
     before = own_for_bot(c, bot)
     after = {key: (getattr(body, key) if key in body.model_fields_set else before[key]) for key in KEYS}

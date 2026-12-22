@@ -78,7 +78,7 @@ run on** says which bots ran on something other than what they are set to, for e
 Two bots set to different models for independent work, such as two reviewers, are the same model until then.
 
 When a used-up login has its bots on the Gateway, **Settings → Status → Health** says so in one line, for example "Team box's
-Claude login is used up. Bots are on Tico Gateway until it resets." When the bot's computer can't run Gateway work,
+Claude login is used up. Agents are on Tico Gateway until it resets." When the bot's computer can't run Gateway work,
 Health says the bot stopped and what to do: sign in another login, or add a Docker runner. When the gateway key reaches
 its monthly cap, the Gateway work stops and Health says **Gateway cap reached** ([What the card says](#what-the-card-says)).
 

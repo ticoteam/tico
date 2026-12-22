@@ -830,7 +830,8 @@ def test_a_bot_the_gateway_runs_while_claude_code_is_signed_out_is_not_an_alarm(
     _claude_signed_out_on_an_isolated_computer(api, runner, isolated=True)
     models, logins, signin = alarms()
     assert (
-        models["status"] == "ok" and models["summary"] == "Bots run on Tico AI Gateway until Claude Code is signed in."
+        models["status"] == "ok"
+        and models["summary"] == "Agents run on Tico AI Gateway until Claude Code is signed in."
     )
     assert logins is None and signin is None
 
@@ -994,7 +995,7 @@ def test_models_check_recognises_agent_subscriptions_per_runtime_and_only_for_ac
 
 def test_a_bot_over_the_daily_token_threshold_is_flagged(environment):
     """Uncached input only: cache reads are cheap and would dominate the count. A deleted bot's usage stays after its
-    row is gone, and it is named "Deleted bot", never by its raw id."""
+    row is gone, and it is named "Deleted agent", never by its raw id."""
     api = environment()
     add_bot(api, "loop")
     gone = "01a1cdda-6f96-7593-be09-719b45a9df76"
@@ -1009,7 +1010,7 @@ def test_a_bot_over_the_daily_token_threshold_is_flagged(environment):
     checks = health_of(api)[1]
     summary = checks["tokens"]["summary"]
     assert checks["tokens"]["status"] == "warn" and "1,100 uncached input tokens in 24 h" in summary
-    assert "Deleted bot: 2,000 uncached input tokens in 24 h" in summary and gone not in summary
+    assert "Deleted agent: 2,000 uncached input tokens in 24 h" in summary and gone not in summary
 
 
 def _parked(api, slug, days_ago, created_by="", operator="morgan"):

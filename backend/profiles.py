@@ -457,7 +457,7 @@ def set_profile(admin, c, who, bot, body, undo_change_id=None):
     admin._manager(c, who, bot, agent_ops=True)
     config = admin._config(c, bot)
     if config["revision"] != body.expected_revision:
-        raise Problem("version_conflict", "Bot configuration changed; refresh before saving", 409)
+        raise Problem("version_conflict", "Agent configuration changed; refresh before saving", 409)
     declared = H._json(config["config"], {}) or {}
     before, prior = snapshot(declared), name_of(declared)
     name, given = body.profile, _given(body)
@@ -610,7 +610,7 @@ def migrate(c, tell=True):
             "Tico gave each of your bots a profile, which decides what wakes it and what tasks it takes:\n"
             + "\n".join(lines)
             + more
-            + "\nChange one in Settings > Bots > Edit, or with `tico bot profile <bot> <name>`.",
+            + "\nChange one in Settings > Agents > Edit, or with `tico bot profile <bot> <name>`.",
         )
     return sum(len(v) for v in told.values())
 

@@ -90,7 +90,7 @@ health check and automatic rollback described below.
   | Up to date | on the server's release, or newer |
   | Updating | switching now; it takes no new work until the update ends |
   | Needs update | older than the server but still accepted. It updates as soon as no run is going ([how it waits](#a-mac-or-linux-checkout)), or it says why it cannot (pinned, local changes, no updater, no supervisor) next to the last update error |
-  | Incompatible (bots paused) | older than the minimum, or more than 15 releases behind the server's. It takes no work, and says why, instead of failing runs. Its queued work waits and runs after it updates |
+  | Incompatible (agents paused) | older than the minimum, or more than 15 releases behind the server's. It takes no work, and says why, instead of failing runs. Its queued work waits and runs after it updates |
   | Release not reported | a computer that predates this, or a development build. It is never paused |
 
 - A server that is a development build (no release) has nothing to compare, so computers keep following `main` as
@@ -479,8 +479,8 @@ The Python runner is gone; an `"engine"` setting in `runner.json` or `TICO_RUNNE
 the side jobs (Close calls, meeting importers), the catalog set-up and the update process, from `runner_support/`.
 `python -m runner ...`, the old forwarder that launchd plists and systemd units older installs wrote, is deleted. Since
 v0.6.315 each runner start points those at `python -m runner_support`, and the server keeps a Mac or Linux computer on
-its release until its runner reports starting through runner_support: Computers says "Held on <release>: its runner job
-does not start through runner_support yet". To clear one, run `scripts/tico-computer install` on it (it rewrites and
+its release until its runner reports starting through runner_support: Computers says "Held on <release>: its Tico
+service may still use an old start command". To clear one, run `scripts/tico-computer install` on it (it rewrites and
 reloads the jobs). By hand, make each job start the module `runner_support` where it says `runner` (in a plist, the `<string>runner</string>`
 after `<string>-m</string>`; in a unit, `-m runner`), then reload and restart it:
 
@@ -496,7 +496,7 @@ legacy `runner/` package. Such an image's first boot still runs, on the image's 
 once that boot moves the checkout to a release without it, any later start of the boot unit fails with "No module
 named 'runner'" until the unit is moved: a retry after enrolling fails, or a reboot before the runner's first start.
 The runner's start moves the unit, so a machine whose runner has started since keeps booting. The
-**Starts** line on the computer's page in **Settings > Computers** says "Starts through the old runner package" while the boot unit still names the old module, and also while the last
+**Starts** line on the computer's page in **Settings > Computers** says "With an old start command" while the boot unit still names the old module, and also while the last
 boot's record says it came through the old package and no runner start has recorded the move since: in that second
 case the unit may already be moved, and the next boot or runner start clears it. To recover a machine that does not
 boot, as root: change `-m runner.cloud_machine` to `-m runner_support.cloud_machine` in that file, run

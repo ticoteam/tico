@@ -417,7 +417,7 @@ def validate_identity(c, who):
             # A stable code the connector recognises; `bot` lets Health say the agent is still reporting in.
             raise Problem(
                 "bot_archived",
-                "This bot is archived. Restore it in Settings > Bots, or revoke its credential",
+                "This agent is archived. Restore it in Settings > Agents, or revoke its credential",
                 409,
                 extra={"bot": H.actor_id(who.actor)},
             )

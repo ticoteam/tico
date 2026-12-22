@@ -88,9 +88,9 @@ def check_live_leaf_invariant(c, bot):
     if not cfg:
         return
     if is_private_bot(c, cfg["reports_to"]):
-        raise Problem("private_manager", "A Private bot cannot have direct reports; change its manager first", 422)
+        raise Problem("private_manager", "A Private agent cannot have direct reports; change its manager first", 422)
     if is_private_raw(cfg["access"]) and has_reports(c, bot):
-        raise Problem("private_has_reports", "A Private bot cannot have direct reports; move its reports first", 422)
+        raise Problem("private_has_reports", "A Private agent cannot have direct reports; move its reports first", 422)
 
 
 def has_reports(c, bot):
