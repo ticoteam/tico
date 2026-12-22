@@ -1156,9 +1156,6 @@ def test_a_receipt_that_cannot_read_its_pages_exits_zero_and_says_so(stdin):
     assert out.startswith("| Job | Result | Seconds |") and out.rstrip().endswith(checks.RECEIPT_INCOMPLETE)
 
 
-RUNSON_WORKFLOWS = ("ci.yml", "remote-run.yml")
-
-
 def test_the_main_cache_warm_up_saves_the_keys_pr_checks_restore():
     """Without main pushes, pr-cache.yml keeps main's caches fresh. Each cache it warms is a PR-check cache with the
     same action, key, path or shared key, on the same GitHub-hosted runner image (a key holds the image and arch), and every
@@ -1466,27 +1463,37 @@ def test_a_failed_suite_leg_cancels_its_queue_group_run_and_checks_still_reports
     assert "!cancelled()" in jobs["timings"]["if"]
 
 
-def test_every_runs_on_label_sits_behind_the_hosted_switch_and_stays_the_default():
-    """vars.TICO_CI_HOSTED == 'true' moves a RunsOn job to a GitHub-hosted runner. Unset, each RunsOn label is the
-    default, and only a hosted job frees the preinstalled SDKs."""
+def test_every_linux_job_runs_on_github_first_and_on_our_own_machines_only_behind_the_switch():
+    """The repository is public, so GitHub-hosted runners are free and come first. A RunsOn label is only what
+    TICO_CI_HOSTED=false, or a remote run that needs 8 vCPUs, falls back to; a job a pull request starts never uses one."""
     import yaml
 
-    for name in RUNSON_WORKFLOWS:
-        jobs = yaml.safe_load((ROOT / ".github" / "workflows" / name).read_text())["jobs"]
-        for job_name, job in jobs.items():
+    switched = set()
+    for path in sorted((ROOT / ".github" / "workflows").glob("*.yml")):
+        workflow = yaml.safe_load(path.read_text())
+        events = workflow.get("on", workflow.get(True))  # YAML 1.1 reads a bare `on` key as true
+        from_pr = {"pull_request", "pull_request_target"} & set([events] if isinstance(events, str) else events)
+        for job_name, job in workflow["jobs"].items():
             runner = str(job.get("runs-on", ""))
+            where = (path.name, job_name)
             if "runs-on=" not in runner:
                 continue
-            # The arm64 jobs nest their arch choice inside the switch: "&& (matrix.arch == 'arm64' && ... || ...)".
-            # A release validation's incremental mode (anchor set) is hosted too, so the switch is a hosted-or-mode test.
-            hosted = ("${{ vars.TICO_CI_HOSTED == 'true' && ", "${{ (vars.TICO_CI_HOSTED == 'true' || ")
-            assert runner.startswith(hosted) and "'ubuntu-24.04'" in runner, (name, job_name)
-            assert "format('runs-on={0}/" in runner, (name, job_name)  # the RunsOn label is the fallback, kept verbatim
-            if "arm64" in runner:
-                assert "'ubuntu-24.04-arm'" in runner, (name, job_name)
+            switched.add(path.name)
+            choice, _, own = runner.partition(" || format('runs-on={0}/")
+            assert own, where
+            assert choice.startswith(
+                ("${{ vars.TICO_CI_HOSTED != 'false' && ", "${{ (vars.TICO_CI_HOSTED != 'false' ")
+            ), where
+            assert "'ubuntu-24.04'" in choice and ("arm64" not in own or "'ubuntu-24.04-arm'" in choice), where
+            assert (
+                not from_pr or "(vars.TICO_CI_HOSTED != 'false' || github.event_name == 'pull_request') && " in choice
+            ), where
             for step in job.get("steps", []):
                 if "/opt/ghc" in str(step.get("run", "")):
-                    assert step.get("if", "").startswith("vars.TICO_CI_HOSTED == 'true'"), (name, job_name)
+                    assert step.get("if") == "runner.environment == 'github-hosted'", where
+    assert switched == {"ci.yml", "main-red.yml", "release.yml", "remote-run.yml", "self-host-ci.yml"}
+    remote = yaml.safe_load((ROOT / ".github/workflows/remote-run.yml").read_text())["jobs"]["run"]["runs-on"]
+    assert remote.startswith("${{ (vars.TICO_CI_HOSTED != 'false' && inputs.cpus == '4') && 'ubuntu-24.04' || ")
 
 
 def test_checks_is_the_one_gate_and_fails_on_a_failed_or_cancelled_need_while_skipped_passes(tmp_path):

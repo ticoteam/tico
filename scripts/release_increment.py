@@ -526,7 +526,7 @@ FULL_PYTHON_SHARDS = 64
 # (CI checks this module out with only pr_checks.py beside it, so it cannot import release_checks).
 FULL_NATIVE_SHARDS = 3
 # The full validation's product part runs the journey, the Docker smoke checks and the isolation tests side by side,
-# and is the validation's longest part: it gets 8 vCPUs (the same two pytest workers).
+# and is the validation's longest part: on RunsOn it gets 8 vCPUs (the same two pytest workers).
 PRODUCT_RUNNER = "8cpu-linux-x64"
 
 

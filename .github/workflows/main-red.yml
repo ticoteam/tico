@@ -1,7 +1,7 @@
 # Runs scripts/main_red.py for each Release validation run on main: ci.yml's last job dispatches this workflow with its run
 # id (a workflow_run trigger never fired for the runs the train dispatches with GITHUB_TOKEN), and the alarm waits for
 # that run to finish before reading it. The alarm job reviews up to three
-# suspect pull requests, or hands a red run with more to the bisect job: that one runs on RunsOn, probes the failing
+# suspect pull requests, or hands a red run with more to the bisect job: that one probes the failing
 # tests at the commits between the last green run and the red one, and reviews only the pull request of the first bad
 # commit. A newer bisect job cancels an older one (its group), and a bisect stops itself once a newer validation run has
 # finished.
@@ -61,7 +61,7 @@ jobs:
   bisect:
     needs: alarm
     if: needs.alarm.outputs.bisect == 'true'
-    runs-on: ${{ format('runs-on={0}/volume=30gb:gp3:125mbs:3000iops/runner=4cpu-linux-x64/family=m8+m7+m6+r8+r7/extras=s3-cache', github.run_id) }}
+    runs-on: ${{ vars.TICO_CI_HOSTED != 'false' && 'ubuntu-24.04' || format('runs-on={0}/volume=30gb:gp3:125mbs:3000iops/runner=4cpu-linux-x64/family=m8+m7+m6+r8+r7/extras=s3-cache', github.run_id) }}
     timeout-minutes: 30
     env:
       PYTHONUNBUFFERED: '1'

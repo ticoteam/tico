@@ -1,5 +1,5 @@
-# PR checks and the merge queue run on GitHub-hosted Ubuntu runners (free for this public repository), so they cost no
-# RunsOn minutes. RunsOn runs only release validation (ci.yml) and remote-run.yml.
+# PR checks and the merge queue run on GitHub-hosted Ubuntu runners (free for this public repository), so they cost
+# nothing and never use Tico's own machines.
 # Two tiers. Each push to a pull request runs the cheap checks (plan, static, test collection). A ready pull request
 # from this repository also runs a light plan's tests (scripts/pr_checks.py NARROW, `plan --light`): the Python tests
 # its change reaches directly, the smoke set when that drops any, capped at twenty VMs; the Caddy job only when it
@@ -856,7 +856,7 @@ jobs:
             TICO_VERSION=dev
             TICO_COMMIT=${{ github.sha }}
             TICO_REPOSITORY=${{ github.repository }}
-          cache-from: type=gha,scope=tico-${{ matrix.arch }}
+          cache-from: type=registry,ref=ghcr.io/ticoteam/tico-build-cache:tico-${{ matrix.arch }}
       - name: Install (five minutes per attempt, one retry)
         timeout-minutes: 11
         run: bash scripts/ci_install.sh python
