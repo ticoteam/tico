@@ -154,6 +154,7 @@ html[data-layout="cards"] .money .facts .field{width:104px}
 .money .dlg-error{color:var(--ink);font-size:var(--t-sm)}
 /* The bill, invoice and journal dialogs (BillForms.tsx): a name beside its Add, and a line beside its amounts. */
 .money .dlg-pair{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:var(--s-2);align-items:end}
+.money .dlg-pair:has(.is-date){grid-template-columns:repeat(2,minmax(0,1fr))}
 .money .dlg-line{display:grid;grid-template-columns:minmax(0,2fr) repeat(auto-fit,minmax(0,1fr));gap:var(--s-2);align-items:end}
 .money .t-was{color:var(--ink-2)}
 .money .once{display:grid;gap:var(--s-1)}

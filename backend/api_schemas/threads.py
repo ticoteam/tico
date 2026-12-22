@@ -96,56 +96,6 @@ SCHEMAS.update(
             "description": "Unread in each open DM with one teammate, by that teammate's actor "
             "(first page only; {} after)",
         },
-        "ThreadRail": obj(
-            {
-                "pinned": items(ref("ThreadView")),
-                "threads": items(ref("ThreadView")),
-                "catch_up": {
-                    "type": ["integer", "null"],
-                    "description": "Catch up's count, at most 99 (first page only; null after)",
-                },
-                "catch_up_ids": {
-                    "type": "array",
-                    "items": {"type": "string"},
-                    "description": "The root ids `catch_up` counts, at most 99 (first page only; "
-                    "[] after): a client keeps the set from the live stream",
-                },
-                "unread": items(ref("ThreadRailUnread")),
-                "dms": ref("ThreadDmCounts"),
-                "next_cursor": "n",
-                "seq": {
-                    "type": "integer",
-                    "description": "The live change number this first page is as of (first page only): a stream that "
-                    "resumes from it (`GET /api/v2/events?after=`) carries every change since",
-                },
-            },
-            ["pinned", "threads", "catch_up", "catch_up_ids", "dms", "next_cursor"],
-        ),
-        "ThreadRailUnread": {
-            **obj(
-                {
-                    "id": "s",
-                    "title": "s",
-                    "name": "s",
-                    "audience": "s",
-                    "dm_with": items(obj({"actor": "s", "name": "s"})),
-                    "dm_with_count": "i",
-                    "home_actor": {"type": ["string", "null"], "description": "The bot or person whose Home it is"},
-                    "new_count": "i",
-                    "new_count_partial": {
-                        "type": "boolean",
-                        "description": "new_count stopped at the per-load budget of messages checked: the thread "
-                        "holds at least that many new messages the viewer may read",
-                    },
-                    "mention": "b",
-                    "task_id": {"type": ["string", "null"]},
-                    "last_message_at": {"type": ["string", "null"]},
-                },
-                required=["id", "audience", "new_count", "new_count_partial", "mention"],
-            ),
-            "description": "A Catch up item the rail does not hold (a 1:1 DM, a Home, a task's thread), in Catch up's "
-            "order: mentions first, then newest activity (first page only; [] after)",
-        },
         "ThreadBrowse": obj(
             {"threads": items({"allOf": [ref("ThreadView"), obj({"member_count": "i"})]}), "next_cursor": "n"}
         ),
@@ -409,10 +359,6 @@ SCHEMAS.update(
                 "thread": ref("ThreadView"),
                 "breadcrumb": items(ref("ThreadCrumb")),
                 "messages": items({"type": "object"}),
-                "task_activity": {
-                    **items(ref("ChatTaskActivity")),
-                    "description": "In a person's direct chat with a bot, readable task excerpts in this page's seq window",
-                },
                 "next_cursor": "n",
                 "bot_status": {
                     "type": "array",

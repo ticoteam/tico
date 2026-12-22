@@ -540,7 +540,7 @@ def repo_refresh(api, args):
 
 @tool(
     "tico_repo_claim",
-    "Say the bot repositories Tico leaves alone as made by someone else (Health's Bot history line) are this "
+    "Say the bot repositories Tico leaves alone as made by someone else (Health's Agent history line) are this "
     "company's, as a bot moved from another server's are (the Owner or an admin): Tico uses each from now on. "
     "`bots` limits it to those bots. A repository two bots have as their own is left. "
     "Example: tico repo claim --bot legal-owner",

@@ -29,7 +29,9 @@ from starlette.responses import FileResponse, Response, StreamingResponse
 from .json_response import TAGGED
 
 # Reads that change something when they are read (a "seen" mark, a shown-email record, a stream) are never shared.
-UNSHARED = frozenset({"/api/v2/events", "/api/v2/email/sends/{sid}"})
+# The Inbox count shares its own work (inbox._COUNT_INFLIGHT, _COUNT_CACHE), keyed by the viewer, the access epoch and
+# what it counts; the wait for the next read here would hold a second tab back a second and then count again.
+UNSHARED = frozenset({"/api/v2/events", "/api/v2/email/sends/{sid}", "/api/v2/inbox/count"})
 DEFAULT_SECONDS = 1.0
 SPACING = 10
 

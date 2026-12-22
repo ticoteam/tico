@@ -476,18 +476,7 @@ async fn start_place_wait_releases_capacity_and_needs_an_atomic_grant() {
         crate::state::State::open(&dir.join("state")).unwrap(),
     );
     let turn = json!({"id": "a1", "start_reservation_seconds": 180});
-    let flags = Flags {
-        lost: AtomicBool::new(false),
-        stopped: AtomicBool::new(false),
-        stop_reason: Mutex::new(None),
-        done: AtomicBool::new(false),
-        harness_allocated: Arc::new(AtomicBool::new(false)),
-        start_acknowledged: AtomicBool::new(false),
-        granted: Mutex::new(None),
-        done_notify: Notify::new(),
-        deadline: Mutex::new(Instant::now() + Duration::from_secs(30)),
-        tool_ran: std::sync::atomic::AtomicBool::new(false),
-    };
+    let flags = lease_flags();
     runner
         .active
         .lock()
@@ -547,6 +536,7 @@ fn lease_flags() -> Flags {
     Flags {
         lost: AtomicBool::new(false),
         stopped: AtomicBool::new(false),
+        ended: AtomicBool::new(false),
         stop_reason: Mutex::new(None),
         done: AtomicBool::new(false),
         harness_allocated: Arc::new(AtomicBool::new(false)),
@@ -1165,18 +1155,7 @@ async fn preparation_keeps_a_place_and_only_a_blocked_lane_releases_it() {
         crate::state::State::open(&dir.join("state")).unwrap(),
     );
     let turn = json!({"id": "a1", "start_reservation_seconds": 180});
-    let flags = Flags {
-        lost: AtomicBool::new(false),
-        stopped: AtomicBool::new(false),
-        stop_reason: Mutex::new(None),
-        done: AtomicBool::new(false),
-        harness_allocated: Arc::new(AtomicBool::new(false)),
-        start_acknowledged: AtomicBool::new(false),
-        granted: Mutex::new(None),
-        done_notify: Notify::new(),
-        deadline: Mutex::new(Instant::now() + Duration::from_secs(30)),
-        tool_ran: std::sync::atomic::AtomicBool::new(false),
-    };
+    let flags = lease_flags();
     runner.places.lock().unwrap().insert("a1".into());
     runner
         .pre_start_lock(&turn, &flags, async { Ok(()) })
@@ -1354,6 +1333,46 @@ async fn failed_start_place_release_finishes_inflight_preparation_before_returni
         1,
         "do not reserve after the release failed"
     );
+    std::fs::remove_dir_all(dir).ok();
+}
+
+#[tokio::test]
+async fn a_stop_ends_a_wait_for_the_checkout_and_begins_no_further_preparation() {
+    let (url, seen) = crate::client::tests::serve(vec![(200, r#"{"reserved":false}"#)]).await;
+    let (runner, dir) = lease_runner(&url, "stop-ends-preparation");
+    let turn = json!({"id": "a-stop", "bot": "ops", "lane": "main", "config": {}, "start_reservation_seconds": 180});
+    let flags = lease_flags();
+    let _other_turn = runner.lanes.checkout("ops").lock_owned().await;
+    let work = runner.pre_start_lock(&turn, &flags, async {
+        runner
+            .enter_lanes(&turn, &flags.ended)
+            .await
+            .map_err(Fail::runtime)
+    });
+    let stop = async {
+        while seen.lock().unwrap().is_empty() {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        flags.stop();
+    };
+    let (result, ()) =
+        tokio::time::timeout(Duration::from_secs(10), async { tokio::join!(work, stop) })
+            .await
+            .expect("the wait for the checkout ignored Stop");
+    // Said as a Stop, not as a lost lease, so the turn ends stopped.
+    assert!(start_refusal(&result.err().unwrap()));
+    assert!(
+        runner.lanes.lane("ops", "main").try_lock_owned().is_ok(),
+        "a stopped turn kept its lane"
+    );
+    let began = AtomicBool::new(false);
+    let next = runner
+        .pre_start_lock(&turn, &flags, async {
+            began.store(true, Ordering::SeqCst);
+            Ok(())
+        })
+        .await;
+    assert!(start_refusal(&next.unwrap_err()) && !began.load(Ordering::SeqCst));
     std::fs::remove_dir_all(dir).ok();
 }
 
@@ -5547,18 +5566,8 @@ async fn drain_caps_a_midturn_worker_and_keeps_its_session_for_the_queued_contin
         .save_session("ops", "c-cap", "pi", &th)
         .unwrap();
     let t = host.start_turn(&th, "Wait", None).await.unwrap();
-    let flags = Flags {
-        lost: AtomicBool::new(false),
-        stopped: AtomicBool::new(false),
-        stop_reason: Mutex::new(None),
-        done: AtomicBool::new(false),
-        harness_allocated: Arc::new(AtomicBool::new(false)),
-        start_acknowledged: AtomicBool::new(false),
-        granted: Mutex::new(None),
-        done_notify: Notify::new(),
-        deadline: Mutex::new(Instant::now() + Duration::from_secs(60)),
-        tool_ran: std::sync::atomic::AtomicBool::new(false),
-    };
+    let flags = lease_flags();
+    *flags.deadline.lock().unwrap() = Instant::now() + Duration::from_secs(60);
     let wake = Notify::new();
     let d = Drive {
         aid: "a-cap",
@@ -6532,8 +6541,8 @@ async fn burst_restart_checks_the_checkout_before_recovering_its_record() {
 }
 
 #[tokio::test]
-async fn a_call_turn_on_the_main_lane_pushes_and_reports_memory() {
-    let (_threads, _prompts, completions, _injected, seen, dir) = claude_rig_kept(
+async fn a_call_turn_on_the_main_lane_pushes_its_memory() {
+    let (_threads, _prompts, completions, _injected, _seen, dir) = claude_rig_kept(
         &[json!({"session": "task"})],
         &[],
         &[],
@@ -6569,16 +6578,6 @@ async fn a_call_turn_on_the_main_lane_pushes_and_reports_memory() {
             &["show", "main:memory/learnings.md"]
         ),
         "rewritten"
-    );
-    let (_, _, report) = seen
-        .iter()
-        .find(|(_, path, _)| path.ends_with("/bots/ops/memory/report"))
-        .expect("the call turn must report its memory update");
-    assert_eq!(report["commits"][0]["attempt"], "a-claude-0");
-    assert_eq!(report["commits"][0]["shared"], true);
-    assert_eq!(
-        report["commits"][0]["files"],
-        json!(["memory/learnings.md"])
     );
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -6686,13 +6685,13 @@ async fn a_memory_pass_that_edits_commits_and_fails_is_discarded_before_its_turn
 async fn a_personal_turn_works_in_a_copy_and_leaves_the_shared_checkout_and_remote_as_they_were() {
     // One Assistant serves everyone: its turn in Ana's own room (`personal`, the server's call) writes memory/ and
     // knowledge/ by shell (a commit, its revert, another commit, a push) and by file. None of it reaches the
-    // checkout every other turn reads or the remote, and nothing is reported.
+    // checkout every other turn reads or the remote.
     let base = Arc::new(Mutex::new(String::new()));
     let remote_path = Arc::new(Mutex::new(PathBuf::new()));
     let (base_out, remote_out) = (base.clone(), remote_path.clone());
     let room = json!({"bot": "assistant", "personal": true,
                       "conversation": {"id": "c1", "kind": "chat", "scope": "personal", "owner_actor": "human:ana@acme.example"}});
-    let (_threads, _prompts, completions, _injected, seen, dir) =
+    let (_threads, _prompts, completions, _injected, _seen, dir) =
         claude_rig_kept(&[json!({})], &[], &[], &[], room, move |projects: &Path| {
             let root = projects.parent().unwrap().to_path_buf();
             let checkout = projects.join("bot-assistant");
@@ -6784,12 +6783,6 @@ async fn a_personal_turn_works_in_a_copy_and_leaves_the_shared_checkout_and_remo
             "{repo:?} took the chat's writes"
         );
     }
-    assert!(
-        !seen
-            .iter()
-            .any(|(_, path, _)| path.ends_with("/memory/report")),
-        "a personal turn reported memory"
-    );
     std::fs::remove_dir_all(&dir).ok();
 }
 

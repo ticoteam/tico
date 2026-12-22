@@ -19,6 +19,7 @@ from collections.abc import Callable
 from typing import Any, cast
 
 from .hubdb_identity import writer_refusal
+from .hubdb_core import hub as _H
 
 
 # What hubdb re-exports: the private ones too, which hubdb itself and its callers use.
@@ -83,12 +84,6 @@ __all__ = [
     "number_pipeline",
     "_labels",
 ]
-
-
-def _H() -> Any:
-    from . import hubdb
-
-    return hubdb
 
 
 GENERAL_MANAGER = "bot:general-manager"
@@ -213,10 +208,12 @@ def task_private_readable(conn: Any, actor: Any, row: Any):
         # Its own routine turn is still a page copy's to deny (below), as Auth.task_sql denies it.
         own = kind == "task" and row.get("id") == value
         actor, nobody = str(actor), True
-    from . import counsel, teammate_access
+    from . import counsel
 
     copied = cast(Any, counsel).page_copies(conn).get(row["id"])
     if copied and (not copied["removed"] or copied["page"]["state"] == "deleted"):
+        from . import teammate_access
+
         # Native hub connections autocommit. A read gate must not leave their later writes in a new transaction.
         outside = not conn.in_transaction
         try:

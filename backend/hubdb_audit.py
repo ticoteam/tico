@@ -18,6 +18,7 @@ from collections.abc import Callable
 from typing import Any, NoReturn, cast
 
 from . import sources
+from .hubdb_core import hub as _H
 
 SRC: Any = sources  # untyped: read through Any, as strict modules read it
 
@@ -48,12 +49,6 @@ __all__ = [
     "refuse",
     "_clip",
 ]
-
-
-def _H() -> Any:
-    from . import hubdb
-
-    return hubdb
 
 
 # Who is really acting when a person's own identity is used by the Assistant ("assistant"): set for

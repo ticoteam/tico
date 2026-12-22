@@ -19,7 +19,7 @@ import { toast } from '@/kit/Toast';
 import type { MotionChoice } from '@/motion';
 import { Section } from '@/pagekinds';
 import { THEME_KEY, usePref, type Theme } from '@/prefs';
-import { PendingSection, Repositories, TeamIcon } from './Company';
+import { PendingLine, PendingSection, Repositories, TeamIcon } from './Company';
 import { CompanyLink } from './CompanyLink';
 import { CompanyName } from './CompanyName';
 import { AllTokens, EXPIRES } from './CompanyTokens';
@@ -818,6 +818,9 @@ export function Account() {
             />
           )}
           {mine && <NoticeSwitch on={mine.notify_browser === true} />}
+          {/* these lines arrive after the rest: their places are kept, so Sign out never moves under a press */}
+          {humans.isLoading && [0, 1].map((i) => <PendingLine key={i} />)}
+          {myAssistant.isLoading && [0, 1].map((i) => <PendingLine key={i} />)}
           {askFirst !== undefined && (
             <SwitchLine
               label="Ask before acting"

@@ -2,6 +2,7 @@ import { queryOptions, useQuery, useQueryClient, type QueryClient } from '@tanst
 import { useEffect } from 'react';
 import { api } from '@/api/client';
 import type { GetConfigResponse } from '@/api/schema';
+import { readPref, writePref } from '@/prefs';
 import { quietRoot } from './optimistic';
 
 export interface ReleaseOffer {
@@ -25,6 +26,18 @@ export const configQuery = queryOptions({
   queryFn: ({ signal }) => api.get<Config>(CONFIG, { signal }),
   staleTime: Infinity,
 });
+
+const NAME = 'company-name.v1';
+
+/** The company's name as the title bar, the menu and the trail say it. Until the config is read, the name this device
+    read here last, so they open at their full width and nothing beside them moves a moment later. */
+export function useCompanyName(): string {
+  const { data: name } = useQuery({ ...configQuery, select: (c) => c.company_name || c.app_name || '' });
+  useEffect(() => {
+    if (name && name !== readPref(NAME, '')) writePref(NAME, name);
+  }, [name]);
+  return name ?? readPref(NAME, '');
+}
 
 const MODULES = ['finance'];
 

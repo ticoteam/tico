@@ -318,7 +318,7 @@ impl Runner {
                         if e.api.as_ref().is_some_and(|a| a.code == "stale_lease") {
                             // Refused before the renewer heard: the same lost lease, read out the same way, from now: a
                             // harness found gone further down this pass is waited on, not given up (Dev 242 R1 delta).
-                            d.flags.lost.store(true, Ordering::SeqCst);
+                            d.flags.lose();
                             salvage.get_or_insert_with(|| Instant::now() + SALVAGE);
                         } else if e.api.as_ref().is_none_or(|a| !a.retryable) {
                             return Err(e);
@@ -1205,6 +1205,7 @@ pub(crate) mod tests {
         Flags {
             lost: AtomicBool::new(lost),
             stopped: AtomicBool::new(false),
+            ended: AtomicBool::new(lost),
             stop_reason: Mutex::new(None),
             done: AtomicBool::new(false),
             harness_allocated: Arc::new(AtomicBool::new(false)),

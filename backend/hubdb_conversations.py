@@ -13,6 +13,8 @@ caller.
 
 from typing import Any, cast
 
+from .hubdb_core import hub as _H
+
 
 # What hubdb re-exports: the private ones too, which hubdb itself and its callers use.
 __all__ = [
@@ -21,12 +23,6 @@ __all__ = [
     "_pair_conversation",
     "_opener",
 ]
-
-
-def _H() -> Any:
-    from . import hubdb
-
-    return hubdb
 
 
 def open_conversation(

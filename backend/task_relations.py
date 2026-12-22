@@ -16,7 +16,8 @@ A row says `from_task` stands in `kind` to `to_task`:
   past to's end, until production runs a release that holds to's merged PRs.
 
 `relate` is the only writer of the other three (the task page, `tico task relate` and the MCP tool all come here),
-so the rules live in one place: who may change which end, and a history row on both tasks. A task does not wait on a
+so the rules live in one place: who may write one (anyone who reads both tasks adds a `related`, `duplicate_of` or
+`follow_up`, and takes off their own), and a history row on both tasks. A task does not wait on a
 relation, except `after` in Merge and `depends_on`: what a task waits on is its requirements, the tasks it filed and
 those two (backend/waiting_on.py). Reads filter the other end through the reader's task visibility, so a task someone
 cannot open is never named to them. Goals keep their own `parent_id`; this is tasks only.
@@ -26,6 +27,8 @@ through `_H()`.
 """
 
 import json
+
+from .hubdb_core import hub as _H
 
 KINDS = ("parent", "related", "duplicate_of", "follow_up", "after", "depends_on")
 # The kinds `relate` writes: a parent is set when the task is filed, or by a person through task_merge.set_parent.
@@ -40,12 +43,6 @@ FIELDS = {  # kind -> (history field on from_task, history field on to_task)
     "after": ("after", "before"),
     "depends_on": ("depends_on", "blocks"),
 }
-
-
-def _H():
-    from . import hubdb
-
-    return hubdb
 
 
 # ----------------------------------------------------------------------------- reads
@@ -284,6 +281,16 @@ def _exists(conn, from_id, to_id, kind):
     )
 
 
+def _writer_of(conn, from_id, to_id, kind):
+    """Who wrote this relation, or None when there is none."""
+    if kind == "related":
+        from_id, to_id = sorted((from_id, to_id))
+    found = conn.execute(
+        "SELECT created_by FROM task_relations WHERE from_task=? AND to_task=? AND kind=?", (from_id, to_id, kind)
+    ).fetchone()
+    return found[0] if found else None
+
+
 def _delete(conn, from_id, to_id, kind):
     if kind == "related":
         from_id, to_id = sorted((from_id, to_id))
@@ -363,9 +370,17 @@ def relate(conn, actor, task_id, other_id, kind="related", remove=False, mover=N
     mover = _mover(conn, actor, mover)
     rows = [_task(conn, actor, tid) for tid in (from_id, to_id)]
     # An order or a dependency is the later task's: whoever may change it sets it, and the earlier task need only be
-    # readable (the caller has read it). Every other relation changes both ends.
-    for row in rows[:1] if one_sided else rows:
-        H._task_link_allowed(conn, actor, row, mover)
+    # readable (the caller has read both). The others are notes that hold nothing back: whoever reads both tasks adds
+    # one, and takes off one they wrote. Taking off someone else's changes both tasks.
+    if one_sided:
+        H._task_link_allowed(conn, actor, rows[0], mover)
+    else:
+        note_of_theirs = not remove or _writer_of(conn, from_id, to_id, kind) == actor
+        for row in rows:
+            if note_of_theirs:
+                H._task_private_writer(conn, actor, row)
+            else:
+                H._task_link_allowed(conn, actor, row, mover)
     if kind == "after" and not remove and not _exists(conn, from_id, to_id, kind):
         from . import merge_order
 

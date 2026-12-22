@@ -12,6 +12,7 @@ see, whatever the See list says. The rules that decide a caller live in `Auth.bo
 """
 
 import json
+from functools import lru_cache
 
 from .store import Problem
 
@@ -62,6 +63,14 @@ def is_open(doc):
     return all(doc[level]["everyone"] for level in LEVELS)
 
 
+@lru_cache(maxsize=1024)
+def limits(raw):
+    """A stored access's three levels, or None when it is Open. Kept by its text, which every reader's check of every
+    bot parses again, so the levels are read only."""
+    doc = document(raw)
+    return None if is_open(doc) else doc
+
+
 def is_private(doc):
     """Whether this bot is Private (hidden from people outside its audience): none of see/read/write is everyone."""
     return not (doc["see"]["everyone"] or doc["read"]["everyone"] or doc["write"]["everyone"])
@@ -88,9 +97,9 @@ def check_live_leaf_invariant(c, bot):
     if not cfg:
         return
     if is_private_bot(c, cfg["reports_to"]):
-        raise Problem("private_manager", "A Private bot cannot have direct reports; change its manager first", 422)
+        raise Problem("private_manager", "A Private agent cannot have direct reports; change its manager first", 422)
     if is_private_raw(cfg["access"]) and has_reports(c, bot):
-        raise Problem("private_has_reports", "A Private bot cannot have direct reports; move its reports first", 422)
+        raise Problem("private_has_reports", "A Private agent cannot have direct reports; move its reports first", 422)
 
 
 def has_reports(c, bot):

@@ -130,7 +130,7 @@ def _is_pure_static_route(route):
     return (
         _is_standard_route(route)
         and not route.param_convertors
-        and route.path_regex.pattern == f"^{re.escape(route.path)}$"
+        and route.path_regex.pattern in (f"^{re.escape(route.path)}$", rf"^{re.escape(route.path)}\Z")
     )
 
 

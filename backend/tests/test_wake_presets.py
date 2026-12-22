@@ -334,44 +334,6 @@ def test_a_digest_over_many_rooms_names_the_newest_and_counts_the_rest(api):
     assert tasks[-1]["conversation_id"] in digest and tasks[0]["conversation_id"] not in digest  # newest first
 
 
-def test_a_digest_turn_is_measured_from_each_event_and_split_over_its_tickets(api):
-    """`measures` reads the preset a past job recorded: history only, since new jobs record none."""
-    machine = task_bot(api, lanes=True)
-    lead(api)
-    tasks = [new_task(api, f"report {n}") for n in range(3)]
-    settled(api)
-    since, t0 = H.now(), H.shift(H.now(), hours=-1)
-    for n, task in enumerate(tasks):
-        notice(api, task, f"Finished: part {n}", wake_batch="completion")
-        job = jobs(api, since=since)[-1]
-        at(api, job["id"], H.shift(t0, minutes=10 * n))
-        with api.app.state.store.transaction() as c:
-            c.execute(
-                "UPDATE messages SET created_at=? WHERE id=(SELECT message_id FROM jobs WHERE id=?)",
-                (H.shift(t0, minutes=10 * n), job["id"]),
-            )
-            c.execute("UPDATE jobs SET wake_preset='token_saver' WHERE id=?", (job["id"],))  # as a past job did
-    tick(api, H.now())
-    tick(api, H.shift(t0, days=2))
-    with api.app.state.store.transaction() as c:
-        c.execute("UPDATE jobs SET wake_preset='token_saver' WHERE wake_class='digest' AND bot_id='ops'")
-    attempt = claim(api, machine)
-    finish(api, machine, attempt, usage={"input_tokens": 900, "cached_tokens": 0, "output_tokens": 0, "model": "fake"})
-    with api.app.state.store.transaction() as c:
-        for task in tasks:
-            H.task_update(
-                c, "bot:ops", task["id"], status="done", note="Done", seen_version=H.task(c, task["id"])["version"]
-            )
-    [token_saver] = [
-        p
-        for p in get(api, "wake-presets/measures?since=" + H.shift(t0, minutes=-1))["presets"]
-        if p["preset"] == "token_saver"
-    ]
-    assert token_saver["turns"] == 1 and token_saver["tokens"] == 900 and token_saver["accepted_tickets"] == 3
-    assert token_saver["tokens_per_ticket"] == 300 and token_saver["turns_per_ticket"] == 0.33
-    assert token_saver["pickup_seconds"]["held_p50"] >= 50 * 60  # from each event, not from the digest
-
-
 def stale_comments(api, task, n):
     """Tico's reminders left as comments on the task: news no rule wakes for, so a note that starts no job.
     A stale check that flags the owner's task wakes it at once instead (Dev 543, in test_urgent_news.py), so

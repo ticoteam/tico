@@ -260,17 +260,24 @@ def _gated(who):
 def standing(c, pid):
     """ "left" when marked as left on the roster (backend/app.py person_update, which also ended their tokens),
     "off" when an owner or admin turned their sign-in off (Settings > Humans), else ""."""
+    # A page asks for the same few people on every task and message it checks, so the roster is decoded once a snapshot.
+    return read_cache.value(c, ("auth.standings",), lambda: _standings(c), shared=True).get(pid, "")
+
+
+def _standings(c):
+    """{person id: `standing`} for everyone the stored roster lists; the first entry of an id counts."""
     row = read_cache.metadata(c, "people")
     if not row:
-        return ""
+        return {}
     try:
         people = json.loads(row[0]).get("people") or []
     except (ValueError, AttributeError):
-        return ""
+        return {}
+    found = {}
     for p in people:
-        if isinstance(p, dict) and p.get("id") == pid:
-            return "left" if p.get("hidden") else "off" if p.get("sign_in") is False else ""
-    return ""
+        if isinstance(p, dict) and isinstance(p.get("id"), str):
+            found.setdefault(p["id"], "left" if p.get("hidden") else "off" if p.get("sign_in") is False else "")
+    return found
 
 
 def bot_identity(c, actor, *, attempt_id=""):
@@ -424,7 +431,7 @@ def validate_identity(c, who):
             # A stable code the connector recognises; `bot` lets Health say the agent is still reporting in.
             raise Problem(
                 "bot_archived",
-                "This bot is archived. Restore it in Settings > Bots, or revoke its credential",
+                "This agent is archived. Restore it in Settings > Agents, or revoke its credential",
                 409,
                 extra={"bot": H.actor_id(who.actor)},
             )
@@ -435,8 +442,8 @@ def validate_identity(c, who):
                 409,
             )
         return
-    # Read once a snapshot: the route's own `execution.runner` asks for the same row (a write's SAVEPOINT reads it again).
-    runner = read_cache.one(c, H.RUNNER_SQL, (who.runner_id,))
+    # The base table only: every runner and bot request asks this, and the view adds the large readiness document.
+    runner = read_cache.one(c, "SELECT token_hash FROM runners WHERE id=? AND revoked_at IS NULL", (who.runner_id,))
     from .compute_pool import REVOKING
 
     if not runner or runner["token_hash"].startswith(REVOKING):
@@ -998,6 +1005,7 @@ class Auth:
             # tokens (`via_token=True`) and local owner bearer tokens (`local_bearer=True`).
             headers = {"cookie": self.proxy.cookie + "=" + token[len("tico_st_") :]}
             token = ""
+        live_runner = False
         with self.store.read() as c:
             self.sync_access(c)
             if token in self.settings.test_identities:
@@ -1034,6 +1042,7 @@ class Auth:
                 )
                 if row:
                     who = Identity("runner:" + row["id"], "runner", runner_id=row["id"])
+                    live_runner = True
                 elif agent:
                     who = Identity("bot:" + agent["bot"], "bot", agent=agent["harness"])
                 else:
@@ -1100,7 +1109,9 @@ class Auth:
                     via_proxy=True,
                     direct_human=True,
                 )
-            validate_identity(c, who)
+            # A runner found by its token's hash is not revoked, and a hex hash never carries the REVOKING prefix.
+            if not live_runner:
+                validate_identity(c, who)
             from . import relationship_runs
 
             if who.actor == relationship_runs.ACTOR:

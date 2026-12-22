@@ -813,6 +813,47 @@ test("Health: a check's reason and fix stay whole inside its card at every width
   }
 });
 
+test("An agent's Tools: Remove never covers the uses count, and each tool stays one line inside its row", async ({ browser, hub }) => {
+  // The page's own tools answer is replaced: a long note, a very long name, no uses, and one never listed (no Remove).
+  const tool = (slug: string, name: string, note: string, access: string, uses: number, listed = true) => ({ slug, name, note, access, uses, listed, origin: 'vendor', category: '', last_used_at: null, built: false });
+  const note = 'Reads each campaign and drafts the weekly spend report for the marketing lead to check';
+  const tools = [
+    tool('ads', 'Example ads', note, 'proxy', 128),
+    tool('long', 'A made-up tool with a very long name that can never fit in one narrow sidebar column', note, 'key', 12),
+    tool('unused', 'Plain tool', note, 'none', 0),
+    tool('used', 'Churn report', '', 'proxy', 3, false),
+  ];
+  for (const width of [1024, 1280]) {
+    const page = await open(browser, hub, '/tasks', { viewport: { width, height: 800 } });
+    await page.route(/\/bots\/[^/]+\/tool-guides(\?|$)/, (r) => r.fulfill({ json: { bot: 'x', tool_guides: tools, next: null } }));
+    await page.goto(`${hub.url}/team/engineering-manager`);
+    for (const t of tools) {
+      const row = page.locator(`[data-target^="tool:"][data-target$=":${t.slug}"]`);
+      await expect(row).toBeVisible();
+      await expect(row.getByRole('button')).toHaveCount(t.listed ? 1 : 0);
+      const at = await row.evaluate((el) => {
+        const box = el.getBoundingClientRect();
+        // left to right as drawn: the name, the note, the access mark, Remove, the count's own digits
+        const digits = document.createRange();
+        digits.selectNodeContents(el.querySelector('[title="Uses in 30 days"]')!);
+        const parts = [el.querySelector('a'), el.querySelector('.row-ctx'), el.querySelector('.tool-access'), el.querySelector('button'), digits]
+          .map((p) => p?.getBoundingClientRect())
+          .filter((r) => !!r && r.width > 0)
+          .map((r) => ({ left: r!.left, right: r!.right, height: r!.height }));
+        return { left: box.left, right: box.right, height: box.height, parts };
+      });
+      const say = `${width} ${t.slug}`;
+      expect(at.parts[0]!.left, `${say}: the name starts before its row`).toBeGreaterThanOrEqual(at.left);
+      at.parts.forEach((p, i) => {
+        expect(p.right, `${say}: part ${i} runs into the next one or past the row`).toBeLessThanOrEqual((at.parts[i + 1]?.left ?? at.right) + 0.5);
+        expect(p.height, `${say}: part ${i} is taller than its row`).toBeLessThanOrEqual(at.height);
+      });
+    }
+    clean(page);
+    await page.context().close();
+  }
+});
+
 test('phone: a case shows its page while it loads; Review in Comments opens the email with its Approve button', async ({ browser, hub }) => {
   const { subject, number } = hub.facts.mail;
   const page = await open(browser, hub, '/tasks', PHONE);

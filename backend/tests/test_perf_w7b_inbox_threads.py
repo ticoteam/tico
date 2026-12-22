@@ -101,17 +101,11 @@ def _workspace(api, seed, size=30):
 
 
 # ------------------------------------------------------------------ the reads as they were
-def old_maybe_unread_roots(c, v, *, finished=False):
-    finish = "CASE WHEN t.status='closed' THEN COALESCE(t.closed_at,'') ELSE COALESCE(t.done_at,'') END"
-    pruned = (
-        f"AND (s.task_id IS NULL OR NOT EXISTS (SELECT 1 FROM tasks t WHERE t.id=s.task_id AND t.status IN "
-        f"({threads.FINISHED_TASKS}) AND {finish}<>'' AND NOT EXISTS (SELECT 1 FROM messages m WHERE "
-        f"m.conversation_id=s.id AND m.created_at>{finish} AND m.kind<>'notice' AND m.deleted_at IS NULL)))"
-    )
+def old_maybe_unread_roots(c, v):
     unread = c.execute(
         "SELECT s.root_id FROM conversations s LEFT JOIN thread_followers f ON f.thread_id=s.id AND f.actor=:me "
         f"WHERE {threads._SUBTREE_OPEN} AND s.last_unread_seq>{threads._subtree_mark(c, v)} AND s.root_id IS NOT NULL "
-        f"AND s.last_unread_seq>0 {'' if finished else pruned}",
+        "AND s.last_unread_seq>0",
         {"me": v.actor},
     )
     roots = {row[0] for row in unread}
@@ -291,13 +285,11 @@ def _lists(api, actor):
     who = Identity(actor, READERS[actor])
     reads = {
         "maybe": lambda c, v: threads.maybe_unread_roots(c, v),
-        "maybe, finished too": lambda c, v: threads.maybe_unread_roots(c, v, finished=True),
         "flags": lambda c, v: thread_rail._flags(c, v),
         "mentioned": lambda c, v: thread_rail._mentioned(c, v, {}),
         "walk": lambda c, v: list(thread_rail._walk(c, v, thread_rail._flags(c, v))),
         "count": lambda c, v: thread_rail.catch_up_count(c, v),
         "catch up": lambda c, v: _pages(lambda cursor: thread_rail.catch_up(c, v, cursor=cursor, limit=4)),
-        "rail": lambda c, v: _pages(lambda cursor: thread_rail.rail(c, v, cursor=cursor, limit=5)),
         "sidebar": lambda c, v: _pages(lambda cursor: threads.sidebar(c, v, cursor=cursor, limit=4)),
     }
     if actor.startswith("human:"):
@@ -446,6 +438,29 @@ def test_a_snapshot_reads_the_viewers_deliveries_once(api):
     ran, _ = _work(api, "human:ben", everything)
     assert len([s for s in ran if waiting in s]) == 1
     assert len([s for s in ran if "d.reason<>'addressed'" in s]) == 1
+
+
+def test_the_sidebar_checks_no_message_the_reader_has_answered(api, monkeypatch):
+    """It lists what still waits on them: one they answered is not looked at, though it is past their mark."""
+    with api.app.state.store.transaction() as c:
+        rooms_ = [threads.create(c, "human:ana", title=f"Room {i}", audience="company")["id"] for i in range(9)]
+        sent = [threads.post(c, "human:ana", room, "@ben can you look at this?")["id"] for room in rooms_]
+        for room in rooms_[1:]:
+            threads.post(c, "human:ben", room, "Done.")
+        c.executemany("UPDATE messages SET restricted=1 WHERE id=?", [(mid,) for mid in sent])  # each needs its check
+        c.execute("UPDATE thread_followers SET last_read_seq=0 WHERE actor='human:ben'")
+    checked = []
+    real = threads.message_readable
+    monkeypatch.setattr(
+        threads, "message_readable", lambda c, v, m, **kw: checked.append(m["id"]) or real(c, v, m, **kw)
+    )
+    with api.app.state.store.read_transaction() as c:
+        v = threads.actor_viewer(c, "human:ben")
+        found = inbox_threads.attention(c, v)
+        assert found[rooms_[0]]["mentioned"] and not set(rooms_[1:]) & set(found)
+        assert set(checked) & set(sent) == {sent[0]}
+        # Catch up still asks about them: they are new to him until he reads them.
+        assert set(rooms_) <= set(thread_rail._flags(c, v, open_only=True)[0])
 
 
 def test_a_reader_with_nothing_new_of_theirs_stops_before_the_readable_check(api, monkeypatch):

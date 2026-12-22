@@ -962,6 +962,7 @@ def _mutation(auth, store):
                 with H.refusal_task(task_id):
                     if task_id:
                         H._writer(c, request.state.identity.actor, task_id=task_id)
+                    credential_cards.scrub_words(request.state.identity.attempt_id, request.url.path, body)
                     return fn(c)
             except H.Refused as exc:
                 exc.private = getattr(exc, "private", False) or H.PRIVATE_WRITE.get()

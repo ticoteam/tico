@@ -526,9 +526,7 @@ def _subject_view(c: Any, auth: Auth, settings: Any, who: Identity, raw_actor: s
     }
 
     # Subordinates on the org chart visible to caller
-    sub_actors = sorted(
-        org_chain.subtree(c, actor, roster=roster, entries=entries, archived=archived, bare_people=True)
-    )
+    sub_actors = sorted(org_chain.subtree(c, actor))
     manages: list[dict[str, Any]] = []
     for sub in sub_actors:
         if sub.startswith("human:"):

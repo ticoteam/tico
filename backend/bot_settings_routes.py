@@ -18,8 +18,8 @@ from . import (
     model_login,
     model_subscriptions,
     models as M,
+    outbound_lane,
     task_privacy as privacy,
-    wake_presets,
 )
 from .execution import claim_scope, clear_limits, lift_after_model_change, model_choice, own_login_hold
 from .harnesses import resolve_harness, runtime_of
@@ -107,7 +107,6 @@ def _last_turn(c, settings, auth, who, bot, chosen):
 class Services:
     """What the routes take from create_app besides Deps, as fleet_runner_routes.placement had them."""
 
-    admin_only: Callable[..., Any]
     closed_computer: Callable[..., Any]
     delegated_identity: Callable[..., Any]
     execution: "Execution"
@@ -121,7 +120,6 @@ class Services:
 def wire(
     app: Any,
     *,
-    admin_only: Callable[..., Any],
     closed_computer: Callable[..., Any],
     delegated_identity: Callable[..., Any],
     execution: "Execution",
@@ -132,7 +130,6 @@ def wire(
     reset_bot_sessions: Callable[..., Any],
 ) -> None:
     app.state.bot_settings_routes_services = Services(
-        admin_only=admin_only,
         closed_computer=closed_computer,
         delegated_identity=delegated_identity,
         execution=execution,
@@ -536,18 +533,6 @@ def bot_verbosity(request: Request, bot: str, body: M.BotVerbosity, deps: Inject
     return mutate(request, body, lambda c: settings_admin.set_verbosity(c, request.state.identity, bot, body))
 
 
-@router.get("/api/v2/wake-presets/measures")
-def wake_preset_measures(request: Request, deps: Injected, since: str | None = None, until: str | None = None):
-    """Per wake preset a past job recorded, over jobs queued in [since, until) (the last 7 days by default): turns and
-    tokens per accepted ticket, pickup latency, blocked time and missed actions. History only: the presets are
-    retired and new jobs record none. Owners and admins."""
-    store = deps.store
-    admin_only = services(request).admin_only
-    admin_only(request.state.identity, "sees wake preset measures")
-    with store.read() as c:
-        return wake_presets.measures(c, since or H.shift(H.now(), days=-7), until)
-
-
 @router.post("/api/v2/bots/{bot}/transitions")
 def begin_transition(request: Request, bot: str, body: M.BotTransitionCreate, deps: Injected):
     store = deps.store
@@ -652,6 +637,7 @@ def stop_turn(request: Request, bot: str, body: M.StopTurn, deps: Injected):
         "BotPauseState",
     ),
 )
+@outbound_lane.on(outbound_lane.GATEWAY)
 def bot_pause_state(request: Request, bot: str, deps: Injected):
     """The public pause banner, without billing amounts or unreadable task counts."""
     store = deps.store

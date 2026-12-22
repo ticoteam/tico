@@ -84,12 +84,12 @@ const show = () =>
 const open = (blockers: ModuleBlocker[]) => ({ checked: true, ready: blockers.every((b) => b.count === 0), blockers, warnings: [] });
 
 describe('Settings > Modules: Finance', () => {
-  it('shows the phase as a pill, what stops, what is kept and the VM caps note', async () => {
+  it('shows the phase as a pill, what stops, what is kept and the computer minutes note', async () => {
     show();
     expect(await screen.findByText('On')).toBeTruthy();
     expect(screen.getByText('What stops')).toBeTruthy();
     expect(screen.getByText('What is kept')).toBeTruthy();
-    expect(screen.getByText(/VM-minutes cap still refuses/)).toBeTruthy();
+    expect(screen.getByText(/limit on computer minutes still applies/)).toBeTruthy();
   });
 
   it('starts turning off from the sheet, with live blockers and resolve links, and offers no confirm while one is open', async () => {

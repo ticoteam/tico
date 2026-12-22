@@ -232,7 +232,7 @@ def test_a_stalled_github_leaves_the_database_routes_answering(api, gh, monkeypa
             call.start()
         for _ in calls:
             assert entered.acquire(timeout=10)
-        assert {name: lane.borrowed_tokens for name, lane in lanes.items()} == {"gateway": 0, "social": 0, "github": 3}
+        assert {name: lane.borrowed_tokens for name, lane in lanes.items()} == {**dict.fromkeys(lanes, 0), "github": 3}
         assert api.get("/api/v2/github/app", headers={"Authorization": "Bearer owner-test"}).status_code == 200
         assert answers == []
     finally:

@@ -64,6 +64,7 @@ impl Runner {
         let flags = Arc::new(Flags {
             lost: AtomicBool::new(false),
             stopped: AtomicBool::new(false),
+            ended: AtomicBool::new(false),
             stop_reason: Mutex::new(None),
             done: AtomicBool::new(false),
             harness_allocated: Arc::new(AtomicBool::new(false)),
@@ -126,7 +127,6 @@ impl Runner {
         let mut voice_scope = None;
         let mut capture: Option<Arc<crate::capture::Capture>> = None;
         let mut started_at = String::new();
-        let mut memory_before = String::new();
         let mut segments: Vec<Segment> = vec![];
         let mut carried: BTreeMap<String, Value> = BTreeMap::new();
         // Steers their host has not recorded yet, kept here so no way a drive ends loses them (`settle_steers`).
@@ -199,7 +199,7 @@ impl Runner {
             // A lane runs one turn at a time. A main-lane turn holds the bot's checkout for the whole turn; a task
             // lane works in its own worktree and takes the checkout only to refresh it (sessions.rs).
             let lanes = self.during_drain(&aid, self.pre_start_lock(&attempt, &flags, async {
-                self.enter_lanes(&attempt, &flags.lost).await.map_err(Fail::runtime)
+                self.enter_lanes(&attempt, &flags.ended).await.map_err(Fail::runtime)
             })).await?;
             if let Some(repository) = &burst_repository {
                 if !crate::readiness::burst_checkout_ready(&lanes.main_path, repository).await {
@@ -428,7 +428,7 @@ impl Runner {
                 // Task placement can wait for git, retry its worktree, then wait indefinitely for the checkout.
                 // Keep the delivery lease and all lane/checkout locks, but hold no start place during that wait.
                 self.pre_start_lock(&start_attempt, &flags, async {
-                    self.place_turn(p, &mut attempt, place_env, &flags.lost).await.map_err(Fail::runtime)
+                    self.place_turn(p, &mut attempt, place_env, &flags.ended).await.map_err(Fail::runtime)
                 }).await
             }).await?;
             conv.push_str(placed);
@@ -462,13 +462,10 @@ impl Runner {
                 Ok(false) => {}
                 Err(e) => log(&format!("Tico runner: {bot}: could not bring its instruction file up to date: {e}")),
             }
-            // git off the async threads: it can take a moment on a large checkout.
-            memory_before = {
-                let path = execution_path.clone();
-                tokio::task::spawn_blocking(move || redact::head(&path)).await.unwrap_or_default()
-            };
             if redactor.is_some() {
-                started_at = memory_before.clone();
+                // git off the async threads: it can take a moment on a large checkout.
+                let path = execution_path.clone();
+                started_at = tokio::task::spawn_blocking(move || redact::head(&path)).await.unwrap_or_default();
             }
             let mut cleared = false;
             self.state.fence_session(&bot, &conv, session_fence)?;
@@ -2306,9 +2303,8 @@ impl Runner {
                             .iter()
                             .map(|f| Path::new(f).strip_prefix(&execution_path).map_or_else(|_| f.clone(), |r| r.display().to_string()))
                             .collect();
-                        // A task lane's commits carry their run's trailer; other lanes' commits sit beside them.
-                        let own = !crate::sessions::is_shared(&config) && p.session_path.is_none();
-                        self.after_completed(&attempt, &execution_path, pushed, &relative, &memory_before, own).await;
+                        // Its reports and artifacts as Tico files.
+                        crate::files_publish::after_turn(&self.state, &self.client, &attempt, &execution_path, pushed, &relative).await;
                         if closed {
                             self.drop_place(p, &env).await;
                         }

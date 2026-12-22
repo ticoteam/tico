@@ -381,7 +381,7 @@ export function RuleDialog({ rule, onOpenChange }: { rule?: RuleRow; onOpenChang
       />
       <Select label="Match" options={[...kept, ...matches]} value={to} placeholder="Pick" onValueChange={setTo} />
       <Shares rows={rows} onChange={setRows} />
-      <DatePick label="From" value={from} onValueChange={setFrom} />
+      <DatePick label="From" value={from} onValueChange={setFrom} withTime={false} />
       {rule && <Checkbox label="On" checked={on} onCheckedChange={setOn} />}
     </Ask>
   );

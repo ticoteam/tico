@@ -16,6 +16,7 @@ from contextlib import contextmanager
 from typing import Any, cast
 
 from . import sources
+from .hubdb_core import hub as _H
 
 SRC: Any = sources  # untyped: read through Any, as strict modules read it
 
@@ -41,12 +42,6 @@ __all__ = [
     "mark_delivered",
     "mark_read",
 ]
-
-
-def _H() -> Any:
-    from . import hubdb
-
-    return hubdb
 
 
 NOTICE_DAYS = 14  # how long a notice stays in the inbox

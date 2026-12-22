@@ -1,7 +1,9 @@
 """Tests for canonical backend/org_chain.py and file_library.py private sidebar pin filtering."""
 
+import pytest
+
 from backend import auth as hub_auth
-from backend import goals, leaving, org_chain, people, task_caps
+from backend import goals, groups, leaving, org_chain, people, task_caps, task_rights
 from backend.tests.helpers.api import get, headers, post, put
 
 
@@ -65,11 +67,6 @@ def test_org_chain_walk_ancestors_is_above_and_subtree(api):
         assert org_chain.is_above(c, "human:ana", "human:ana") is False
         assert org_chain.is_above(c, "human:ana", "bot:sub-bot", roster=roster, entries=entries, archived=()) is True
         assert org_chain.is_above(c, "human:cara", "bot:sub-bot", roster=roster, entries=entries, archived=()) is False
-        assert org_chain.subtree(c, "human:ben", roster=roster, entries=entries, archived=()) == {
-            "human:cara",
-            "bot:ops",
-            "bot:sub-bot",
-        }
         # DB-backed defaults work without pre-loaded roster/entries.
         assert isinstance(org_chain.is_above(c, "human:ana", "bot:ops"), bool)
         assert isinstance(org_chain.subtree(c, "human:ana"), set)
@@ -79,6 +76,41 @@ def test_org_chain_walk_ancestors_is_above_and_subtree(api):
 
         chart = automation_access.Chart(c)
         assert chart.above("b:ops") == ["p:ana"]
+
+
+def test_the_chart_is_walked_once_a_snapshot_and_a_changed_manager_shows_in_the_next(api, monkeypatch):
+    store = api.app.state.store
+
+    def below(c):
+        roster, configs, gone = groups._roster(c), groups._configs(c), groups._archived(c)
+        active = ["human:" + p["id"] for p in roster["people"] if not p.get("hidden")]
+        active += ["bot:" + slug for slug in configs if slug not in gone]
+        return {
+            who: {one for one in active if who in org_chain.ancestors(one, roster, configs, gone, bare_people=True)}
+            for who in active
+        }
+
+    walked = []
+    step = people.org_parent
+    monkeypatch.setattr(people, "org_parent", lambda kind, one, *a: walked.append((kind, one)) or step(kind, one, *a))
+    with store.read_transaction() as c:
+        readers = ("human:ana", "human:ben", "human:cara", "bot:ops")
+        found = {who: org_chain.subtree(c, who) for who in readers}
+        assert all(task_rights.subjects(c, who) == {who} | found[who] for who in readers)
+        assert walked and len(walked) == len(set(walked)), "each person and bot is stepped from once"
+        assert found["human:ana"] and found == {who: below(c)[who] for who in found}
+        assert groups._configs(c) is groups._configs(c)
+        with pytest.raises(TypeError):
+            groups._configs(c)["ops"]["reports_to"] = "human:cara"  # every later request reads the same one
+        before = groups._configs(c)["ops"]["reports_to"]
+
+    with store.transaction() as c:
+        c.execute("UPDATE bot_config SET reports_to='human:cara' WHERE bot='ops'")
+        assert groups._configs(c)["ops"]["reports_to"] == "human:cara"
+    assert before != "human:cara"
+    with store.read_transaction() as c:
+        assert groups._configs(c)["ops"]["reports_to"] == "human:cara"
+        assert "bot:ops" in org_chain.subtree(c, "human:cara")
 
 
 def test_file_library_hides_private_bot_sidebar_pins_and_pinned_filter(api):

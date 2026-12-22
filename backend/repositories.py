@@ -16,6 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from . import api_routing
 from . import hubdb as H
+from . import outbound_lane
 from . import read_cache
 from .auth import validate_identity
 from .store import Problem
@@ -168,8 +169,8 @@ ASKED = 'bot-repositories-asked'  # {owner/name lowercased: epoch seconds}: when
 # Why a bot's repository is not used: the App is on chosen repositories only and not this one; or another company has it.
 CHOSEN_ONLY, NOT_OURS = 'chosen_only', 'not_ours'
 HOME_WORDS = {
-    CHOSEN_ONLY: 'Bot history is not backed up to GitHub: the App is installed on chosen repositories only',
-    NOT_OURS: "Bot history is not backed up to GitHub: a repository with the bot's name was already there, "
+    CHOSEN_ONLY: 'Agent history is not backed up to GitHub: the App is installed on chosen repositories only',
+    NOT_OURS: "Agent history is not backed up to GitHub: a repository with the agent's name was already there, "
     'made by someone else, so Tico leaves it alone',
 }
 # GitHub's clock and ours may differ a little, and a person may make a repository just before the bot.
@@ -222,7 +223,7 @@ def note_chosen(c, repo, default_owner=''):
 
 def note_named(c, repo, defaults, default_owner=''):
     """A bot is made with `repo`. When it is not one of the names Tico gives a bot unasked (`defaults`, such as
-    `bot-<slug>`, which a form fills in by itself), someone named it, so it is chosen, as Settings > Bots records a
+    `bot-<slug>`, which a form fills in by itself), someone named it, so it is chosen, as Settings > Agents records a
     repository a person sets there. A default name is not: one GitHub had before the bot may be another company's
     (Homes)."""
     from .github_app import repo_of
@@ -390,8 +391,8 @@ def heal(c, org, listed):
 
 
 def claim(c, org, actor, bots=None):
-    """A person says the repositories Homes leaves out as another company's are this company's (Health's Bot history
-    line, `tico repo claim`): each becomes chosen, as pointing the bot at it in Settings > Bots would. `bots` (ids)
+    """A person says the repositories Homes leaves out as another company's are this company's (Health's Agent history
+    line, `tico repo claim`): each becomes chosen, as pointing the bot at it in Settings > Agents would. `bots` (ids)
     limits it to those. A repository two bots here have as their own is left alone (both would push to it): point one
     elsewhere first. {"claimed": [{bot, repository}], "left": [{bot, repository, why}]}."""
     homes = Homes(c)
@@ -1632,6 +1633,7 @@ def repo_list(request: Request, deps: Injected):
         },
     ),
 )
+@outbound_lane.on(outbound_lane.GITHUB)
 def refresh(request: Request, deps: Injected):
     store = deps.store
     service: GitHubApp = request.app.state.github_app
@@ -1648,8 +1650,8 @@ def refresh(request: Request, deps: Injected):
         "Claim bot repositories made elsewhere",
         "RepositoryClaim",
         description="The Owner or an admin says the bot repositories Tico leaves alone as made by someone else "
-        "(Health's Bot history line) are this company's: each is used from now on, as pointing the bot at it in "
-        "Settings > Bots would. `bots` limits it to those bots. A repository two bots have as their own is left "
+        "(Health's Agent history line) are this company's: each is used from now on, as pointing the bot at it in "
+        "Settings > Agents would. `bots` limits it to those bots. A repository two bots have as their own is left "
         "(`why: shared`).",
         idempotency=KEYLESS,
     ),
@@ -1921,6 +1923,7 @@ def computer_get(request: Request, deps: Injected):
 
 
 @router.post('/api/v2/runners/me/repositories/token')
+@outbound_lane.on(outbound_lane.GITHUB)
 def computer_token(request: Request, deps: Injected):
     store = deps.store
     service: GitHubApp = request.app.state.github_app

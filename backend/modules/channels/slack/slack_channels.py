@@ -228,7 +228,9 @@ def _check_readers(c, readers):
     unknown = [slug for slug, bot_id in zip(readers, ids, strict=True) if not bot_id]
     if unknown:
         raise Problem(
-            "slack_reader", "No bot named " + ", ".join(unknown) + ". Readers are bots' slugs (Settings > Bots).", 422
+            "slack_reader",
+            "No agent named " + ", ".join(unknown) + ". Readers are agents' slugs (Settings > Agents).",
+            422,
         )
     return ids
 

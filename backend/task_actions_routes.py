@@ -488,7 +488,7 @@ def core(
         run_model = None
         if body.model is not None or body.effort or body.harness or body.compact_at:
             if not H.is_bot(owner):
-                raise Problem("owner", "Only a task a bot runs has a model to choose", 422)
+                raise Problem("owner", "Only a task an agent runs has a model to choose", 422)
             if body.model is None and (body.effort or body.harness):
                 raise Problem("model", "Choose a model to pick an effort or harness for it", 422)
             if body.model is None:

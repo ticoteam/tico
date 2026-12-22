@@ -1441,13 +1441,26 @@ def readable_page_refs(c, auth, who, refs, *, task_id=None, cache=None):
             c, ("hidden_page_titles", who.actor, who.role, getattr(who, "task_actor", ""), tid, auth is not None), build
         )
 
+    # Every identity in `refs` that names a denied page, looked up once: `clean` checks each string of a task list (tens
+    # of thousands), and only a value holding one of these needs page_references to say which page it names.
+    aliases = page_identities(c, {candidate for candidate, _ in _names(refs)[1]}) if denied else {}
+    denied_names = {candidate for candidate, ids in aliases.items() if ids & denied.keys()}
+
+    def denied_in(value, file_ids=None):
+        """The denied pages `value` names: page_references(value) & denied, without its lookup when there are none."""
+        if not denied:
+            return set()
+        found, names = _names(value, file_ids)
+        if denied.keys().isdisjoint(found) and denied_names.isdisjoint(candidate for candidate, _ in names):
+            return set()
+        return page_references(value, c, file_ids=file_ids) & denied.keys()
+
     def rejected(value):
-        return _removed_page(value) or bool(page_references(value, c) & denied.keys())
+        return _removed_page(value) or bool(denied_in(value))
 
     # It is handed itself: a function that names itself is a cycle, and would keep this read's rows until the cyclic
     # collector ran.
     def clean(clean, value, parent="", tid=task_id, context=None):
-        direct = page_references(value, c, file_ids=context) & denied.keys() if isinstance(value, str) else set()
         if isinstance(value, dict):
             carried = H._json(value.get("refs"), {}) or {}
             carried = carried if isinstance(carried, dict) else {}
@@ -1468,17 +1481,11 @@ def readable_page_refs(c, auth, who, refs, *, task_id=None, cache=None):
                 and value.get("do") in hidden_titles(tid)
             ):
                 return None if parent == "recommend" else {"removed": True, "label": "A page you can't open"}
-            direct = (
-                page_references(
-                    {k: v for k, v in value.items() if isinstance(v, str) and not v.startswith(("{", "["))},
-                    c,
-                    file_ids=context,
-                )
-                & denied.keys()
-            )
-            if direct:
+            plain = {k: v for k, v in value.items() if isinstance(v, str) and not v.startswith(("{", "["))}
+            if direct := denied_in(plain, context):
                 return {"removed": True, "label": denied[sorted(direct)[0]]}
-            shown = {k: clean(clean, v, k, tid, context) for k, v in value.items()}
+            # The plain strings were all checked just above, in this same context.
+            shown = {k: v if k in plain else clean(clean, v, k, tid, context) for k, v in value.items()}
             if isinstance(value.get("label_sources"), dict):
                 shown["label_sources"] = {
                     qid: {label: source for label, source in sources.items() if not rejected(source)}
@@ -1503,9 +1510,12 @@ def readable_page_refs(c, auth, who, refs, *, task_id=None, cache=None):
             answer = carried.get("answer", {})
             shown_refs = H._json(shown.get("refs"), {}) or {}
             shown_answer = shown_refs.get("answer", {}) if isinstance(shown_refs, dict) else {}
+            # Looked up in full, not by denied_in: JSON after leading spaces is read here but not by the scan behind it.
+            carried_sources = carried.get("body_sources")
             if (
                 rejected(value.get("body_sources"))
-                or rejected(carried.get("body_sources"))
+                or carried_sources
+                and (_removed_page(carried_sources) or page_references(carried_sources, c) & denied.keys())
                 or answer.get("answers") != shown_answer.get("answers")
                 or answer.get("not") != shown_answer.get("not")
             ):
@@ -1517,7 +1527,7 @@ def readable_page_refs(c, auth, who, refs, *, task_id=None, cache=None):
             return [clean(clean, v, parent, tid, context) for v in value]
         if isinstance(value, str) and value.startswith(("{", "[")):
             return readable_page_refs(c, auth, who, value, task_id=tid, cache=cache)
-        if direct:
+        if isinstance(value, str) and (direct := denied_in(value, context)):
             return {"removed": True, "label": denied[sorted(direct)[0]]}
         return value
 

@@ -11,6 +11,8 @@ hubdb's `OWN_HAND_VIA` through `_H()` when it runs.
 
 from typing import Any, cast
 
+from .hubdb_core import hub as _H
+
 # What hubdb re-exports: the private ones too, which hubdb itself and its callers use.
 __all__ = [
     "_task_ref",
@@ -23,12 +25,6 @@ __all__ = [
     "in_person_name_sql",
     "typed_by_person_sql",
 ]
-
-
-def _H() -> Any:
-    from . import hubdb
-
-    return hubdb
 
 
 def _task_ref(value: Any):

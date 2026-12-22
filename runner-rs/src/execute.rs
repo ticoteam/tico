@@ -343,6 +343,8 @@ impl Runner {
 pub(crate) struct Flags {
     pub(crate) lost: AtomicBool,
     pub(crate) stopped: AtomicBool,
+    /// `lost` or `stopped`: a wait for a lane, a checkout or a worktree ends here (sessions.rs).
+    pub(crate) ended: AtomicBool,
     /// Why the hub stopped the turn when it said (a quarantine, Dev 573); a person's Stop gives none.
     pub(crate) stop_reason: Mutex<Option<String>>,
     pub(crate) done: AtomicBool,
@@ -358,6 +360,18 @@ pub(crate) struct Flags {
     /// A tool ran in this turn, on the primary or a hop (set by the drive as it sees one): kept outside the drive's
     /// own result, so a drive that fails after it still keeps the turn from any fallback.
     pub(crate) tool_ran: AtomicBool,
+}
+
+impl Flags {
+    pub(crate) fn stop(&self) {
+        self.stopped.store(true, Ordering::SeqCst);
+        self.ended.store(true, Ordering::SeqCst);
+    }
+
+    pub(crate) fn lose(&self) {
+        self.lost.store(true, Ordering::SeqCst);
+        self.ended.store(true, Ordering::SeqCst);
+    }
 }
 
 pub(crate) struct Drove {
@@ -522,31 +536,6 @@ impl Runner {
     }
 
     /// publish_history with the turn's token, logged when it changes (service.py publish).
-    /// After a completed turn: its reports and artifacts as Tico files, and its memory commits (service.py).
-    async fn after_completed(
-        &self,
-        attempt: &Value,
-        root: &Path,
-        pushed: bool,
-        skipped: &[String],
-        memory_before: &str,
-        own_turn: bool,
-    ) {
-        let bot = text_of(&attempt["bot"]);
-        crate::files_publish::after_turn(&self.state, &self.client, attempt, root, pushed, skipped)
-            .await;
-        crate::memory_history::report(
-            &self.state,
-            &self.client,
-            &bot,
-            root,
-            &text_of(&attempt["id"]),
-            memory_before,
-            own_turn,
-        )
-        .await;
-    }
-
     pub(crate) async fn publish(
         &self,
         bot: &str,

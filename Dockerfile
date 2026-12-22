@@ -21,7 +21,7 @@ ARG NATIVE=compiled
 # The previous release's server image (ghcr.io/ticoteam/tico:vX.Y.Z), whose page files this build carries forward
 # (scripts/carry_web_assets.py). Any other build carries nothing.
 ARG PREVIOUS_RELEASE=no-previous-release
-ARG PYTHON_IMAGE=python:3.15.2-slim-trixie@sha256:65a65fc7b30b06cb6df4930fd4650697cb23f4c2698ab81fc87e4b031bc36928
+ARG PYTHON_IMAGE=python:3.15.3-slim-trixie@sha256:614f36057c9e5cc2d5e0f537d9e6986170e27bc010d05aefe969ab3e11da9f5f
 
 FROM ${PYTHON_IMAGE} AS download
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl xz-utils \
@@ -71,7 +71,7 @@ RUN curl -fsSL --retry 3 -o /tmp/python.tar.xz \
     && find /out/usr/local -type f \( -name '*.so*' -o -name 'python3.*t' \) -exec strip --strip-unneeded '{}' + \
     && rm -rf /tmp/src /tmp/python.tar.xz
 
-FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS python-ft
+FROM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979 AS python-ft
 ENV LANG=C.UTF-8
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates netbase tzdata \
       libbz2-1.0 libffi8 libgdbm-compat4t64 libgdbm6t64 libmpdec4 libncursesw6 libreadline8t64 libsqlite3-0 libssl3t64 \

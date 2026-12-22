@@ -2319,7 +2319,8 @@ impl ClaudeHost {
                     return path;
                 }
                 std::env::temp_dir().join(format!(
-                    "tico-claude-reap-{}",
+                    "{}{}",
+                    crate::temp_names::CLAUDE_REAP,
                     uuid::Uuid::new_v4().simple()
                 ))
             });

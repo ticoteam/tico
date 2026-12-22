@@ -53,6 +53,7 @@ __all__ = [
     "live_tasks",
     "live_lanes",
     "PRIME_QUEUED",
+    "prime_samples",
     "OPEN_SNOOZE_SQL",
     "task_snoozed",
     "job_message_readable",
@@ -1236,6 +1237,32 @@ def prime_job_checks(c: Any, jobs: Any, loads: Any):
     E.reconnects.prime_verify(c, tasks)
 
 
+def prime_samples(c: Any, settings: Any, runners: Any, samples: Any):
+    """Before `queued_reasons` is asked about these bots' sampled jobs, {bot: job ids}: what each ask reads, one table
+    at a time for all of them. Returns the shared claim_loads for the asks, None when there is nothing to share."""
+    E = _E()
+    from .read_cache import cache, prime_rows
+
+    samples = {bot: ids for bot, ids in samples.items() if ids}
+    if not samples or cast(Any, cache)(c) is None:
+        return None
+    loads = E.claim_loads.read(c, settings, dict(runners), list(samples))
+    for part in E.H.chunks(sorted(samples)):
+        jobs = {bot: cast("list[Any]", []) for bot in part}
+        for row in c.execute(
+            E.queued_jobs_sql(part, sampled=True), (*part, json.dumps([i for bot in part for i in samples[bot]]))
+        ):
+            jobs[row["bot_id"]].append(row)
+        cast(Any, prime_rows)(
+            c, E.queued_jobs_sql(sampled=True), {(bot, json.dumps(samples[bot])): jobs[bot] for bot in part}
+        )
+        found = [job for bot in part for job in jobs[bot]]
+        messages = E.H.prime_messages(c, [job["message_id"] for job in found])
+        E.H.prime_conversations(c, [row["conversation_id"] for row in messages.values()])
+        E.prime_job_checks(c, found, loads)
+    return loads
+
+
 def bot_claimable(
     c: Any,
     settings: Any,
@@ -1362,7 +1389,7 @@ def queued_reasons(
     queue = (
         cast(Any, rows)(c, E.queued_jobs_sql(), (bot,))
         if sample is None
-        else c.execute(E.queued_jobs_sql(sampled=True), (bot, json.dumps(sample)))
+        else cast(Any, rows)(c, E.queued_jobs_sql(sampled=True), (bot, json.dumps(sample)))
     )
     if oldest:
         queue = sorted(queue, key=lambda j: (j["created_at"], j["id"]))

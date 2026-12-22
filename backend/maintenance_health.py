@@ -74,7 +74,7 @@ LOG_PATTERNS = (
         BUG,
         re.compile(r"runs in the bot's checkout \(.*permission denied", re.I),
         1,
-        "A task's turn ran in the bot's main checkout because its worktree could not be made (Permission denied)",
+        "A task's turn ran in the agent's main checkout because its worktree could not be made (Permission denied)",
         "Tico bug: the runner could not make a task worktree it owns.",
     ),
     (
@@ -82,9 +82,9 @@ LOG_PATTERNS = (
         SETUP,
         re.compile(r"unpushed commits and push failed", re.I),
         1,
-        "A bot's checkout has commits it cannot push (the branch has diverged)",
+        "An agent's checkout has commits it cannot push (the branch has diverged)",
         "Agent Ops: the runner's own rebase already kept both sides of memory notes, so a real conflict is left (the "
-        "error names its files). On that computer, fetch the bot's repository, rebase its unpushed commits onto the "
+        "error names its files). On that computer, fetch the agent's repository, rebase its unpushed commits onto the "
         "remote branch keeping both sides' facts (or save them on a new branch) and push, so the runner can pull again.",
     ),
     (
@@ -92,8 +92,8 @@ LOG_PATTERNS = (
         SETUP,
         re.compile(r"cannot fetch \S+ onto this computer", re.I),
         REPEATED,
-        "A computer keeps failing to fetch a bot's repository",
-        "Agent Ops: check the bot's repository exists and the GitHub App or credential that computer uses can read it.",
+        "A computer keeps failing to fetch an agent's repository",
+        "Agent Ops: check the agent's repository exists and the GitHub App or credential that computer uses can read it.",
     ),
     # One drop logs "lost" and then, once per runner process, "unavailable" as the reconnect fails: count the drops.
     (
@@ -118,12 +118,12 @@ MEANING = {
     "runner_outdated": "A computer runs an older Tico release than its server, or failed to update.",
     "update_stuck": "A computer has held new work for an update for 45 minutes, or its update made no progress for "
     "15 minutes.",
-    "limited_no_fallback": "A bot's turns stopped on a usage limit and it has no fallback model.",
+    "limited_no_fallback": "An agent's turns stopped on a usage limit and it has no fallback model.",
     "runner_restarting": "A computer has been restarting for over 34 minutes since a person pressed Restart.",
     "default_login_limited": "A computer's default AI login (no subscription) keeps stopping on a usage limit that has "
     "no reset time or has not reset yet.",
-    "stuck_setup": "A bot has been in setup for over an hour while work waits for it.",
-    "computer_silent": "A computer has not checked in for 10 minutes or more while work is queued for its bots.",
+    "stuck_setup": "An agent has been in setup for over an hour while work waits for it.",
+    "computer_silent": "A computer has not checked in for 10 minutes or more while work is queued for its agents.",
     "queue_idle": "Work a claim would hand out stayed queued 15 minutes or more (a person's message: 2) on an online "
     "computer with room and no limit.",
     "worktree_error": "A task worktree failed on its computer.",
@@ -131,18 +131,18 @@ MEANING = {
     "its speed and idle-CPU checks measure nothing.",
     "server_cpu": f"The server averaged {SERVER_CPU:g}% CPU or more for an hour with under {QUIET_REQUESTS} requests.",
     "local_busy": "A process or container on a computer running Tico was busy in two hourly checks in a row while idle.",
-    "run_hold": "Tico stopped a bot after five runs in a row failed within a minute of starting.",
-    "new_sessions": "A bot started more than 2 new sessions in a day because its old one was lost or would not continue.",
-    "turn_budget": "Tico stopped a bot that started more runs in an hour or a day than its budget allows.",
-    "reviewer_holds_tasks": "A bot with the Reviewer profile owns open tasks that are not review or QA requests.",
-    "responder_has_tasks": "A bot with the Responder profile, which takes no tasks, has open tasks.",
+    "run_hold": "Tico stopped an agent after five runs in a row failed within a minute of starting.",
+    "new_sessions": "An agent started more than 2 new sessions in a day because its old one was lost or would not continue.",
+    "turn_budget": "Tico stopped an agent that started more runs in an hour or a day than its budget allows.",
+    "reviewer_holds_tasks": "An agent with the Reviewer profile owns open tasks that are not review or QA requests.",
+    "responder_has_tasks": "An agent with the Responder profile, which takes no tasks, has open tasks.",
     "doer_idle": "A Doer's runs for a week all did nothing: its profile may not fit what it is asked to do.",
-    "org_rules_unchecked": "A fifth or more of today's bot outputs that rules apply to went out without a rule check.",
+    "org_rules_unchecked": "A fifth or more of today's agent outputs that rules apply to went out without a rule check.",
     "automation_failing": "An enabled automation has failed on its last two runs without a successful run or edit since.",
     "check_limited": "A check subtask's turns have stopped on its model's usage limit on every try for hours.",
-    "queue_refused": "A bot's oldest queued job has been refused by its execution gate for over 12 hours.",
-    "claim_failed": "Tico could not start a bot's queued runs: an error happened while it prepared each one.",
-    "claim_check": "Tico's claim check for a bot's queued runs keeps failing, so the claim passes the bot over.",
+    "queue_refused": "An agent's oldest queued job has been refused by its execution gate for over 12 hours.",
+    "claim_failed": "Tico could not start an agent's queued runs: an error happened while it prepared each one.",
+    "claim_check": "Tico's claim check for an agent's queued runs keeps failing, so the claim passes the agent over.",
     "runner_route_latency": "Runner requests to the server wait too long.",
     **{p[0]: p[4] + "." for p in LOG_PATTERNS},
 }
@@ -359,7 +359,7 @@ def _runner_checks(c, settings, stuck=None):
                 f"Computer {x['label']} was last heard from at {(x['last_seen_at'] or '')[:16]}; "
                 f"{x['queued'] + x['dead']} job(s) wait for {', '.join(x['bots'])}.",
                 f"Ask the person who runs {x['label']} to wake it and check Tico there "
-                "(`tico-computer status`; `tico-computer restart` starts it again), or move its bots to an online computer.",
+                "(`tico-computer status`; `tico-computer restart` starts it again), or move its agents to an online computer.",
             )
         )
     starts = None
@@ -524,7 +524,7 @@ def _login_checks(c, settings):
                     "default_login_limited",
                     SETUP,
                     f"{label}'s {login} login is used up",
-                    f"{label}'s {login} login is used up. Bots are on Tico Gateway until it resets.",
+                    f"{label}'s {login} login is used up. Agents are on Tico Gateway until it resets.",
                     f"Sign in another {login} login on {label} in Settings > Computers, or wait for it to reset.",
                 )
                 | _rest(x)
@@ -546,10 +546,10 @@ def _login_checks(c, settings):
                 f"{label}'s default {name} login is out of quota",
                 f"{label}'s default {name} login is out of quota: {x['limits']} turns on it since "
                 f"{x['since'][:16].replace('T', ' ')} UTC stopped on a usage limit and none has completed "
-                f"since{reset}. Bots on {label} "
+                f"since{reset}. Agents on {label} "
                 f"without a subscription that run on {name}, or fall back to it, will fail there.",
                 f"Agent Ops: on {label}, sign the default {name} login in to an account with quota, or top up "
-                "its plan or billing; or give the bots there a subscription with quota (Settings > "
+                "its plan or billing; or give the agents there a subscription with quota (Settings > "
                 "Providers).",
             )
             | _rest(x)
@@ -729,7 +729,7 @@ def _bot_checks(c, settings=None):
                     SETUP,
                     f"{label} stopped on a usage limit and has no fallback model",
                     f"{n} turn(s) of {label} stopped on a subscription or spend limit in the last 24 hours, "
-                    "and the bot has no fallback model to finish them on.",
+                    "and the agent has no fallback model to finish them on.",
                     f"Agent Ops: give {label} a fallback model on another provider (Settings > Agents > {label} > "
                     "Fallback), or raise its limit if the team chose one.",
                 )
@@ -836,14 +836,14 @@ def _profile_checks(c):
                 f"{name} is a Reviewer but owns {n} open task{'s' if n != 1 else ''} that {'are' if n != 1 else 'is'} not review or QA requests",
                 "A Reviewer takes review and QA requests only and does not pull other open tasks by itself, so "
                 "these wait for a person to start them.",
-                f"Agent Ops: give those tasks to a bot that does the work, or change {name}'s profile to Doer.",
+                f"Agent Ops: give those tasks to an agent that does the work, or change {name}'s profile to Doer.",
             )
         ),
         "responder_has_tasks": (
             lambda name, n: (
                 f"{name} is a Responder but has {n} open task{'s' if n != 1 else ''}",
                 "A Responder wakes for people in chat only and never starts a task, so these sit untouched.",
-                f"Agent Ops: give those tasks to a bot that does the work, or change {name}'s profile to Doer.",
+                f"Agent Ops: give those tasks to an agent that does the work, or change {name}'s profile to Doer.",
             )
         ),
         "doer_idle": (
@@ -947,7 +947,7 @@ def _stop_checks(c):
                 f"{name}'s claim check is failing: {error}",
                 f"Tico could not check {name}'s queued runs for a claim: the check raised {error} at "
                 f"{str(failure['failed_at'])[:16]} UTC. The claim passes {name} over, so its runs wait "
-                "while the other bots' runs are unaffected. The server log has the traceback.",
+                "while the other agents' runs are unaffected. The server log has the traceback.",
                 f"Fix the cause in the server log. This finding clears when one of {name}'s runs starts.",
                 subject=error,
                 severity=BAD,

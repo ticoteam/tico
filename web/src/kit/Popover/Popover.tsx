@@ -21,16 +21,18 @@ export type PopoverProps = {
   onOpenChange?: (open: boolean) => void;
   side?: 'top' | 'bottom' | 'left' | 'right';
   align?: 'start' | 'center' | 'end';
+  /** What has focus on open; the first control without it. */
+  initialFocus?: () => HTMLElement | null | undefined;
 };
 
 /** A card that opens from a button, inside the overlay layer. Escape and a click outside close it. */
-export function Popover({ trigger, className, label, children, open, onOpenChange, side = 'bottom', align = 'start' }: PopoverProps) {
+export function Popover({ trigger, className, label, children, open, onOpenChange, side = 'bottom', align = 'start', initialFocus }: PopoverProps) {
   return (
     <BasePopover.Root open={open} onOpenChange={onOpenChange ? (next) => onOpenChange(next) : undefined}>
       <BasePopover.Trigger render={trigger} />
       <BasePopover.Portal>
         <BasePopover.Positioner className={popLayer} side={side} align={align} sideOffset={6}>
-          <BasePopover.Popup ref={backCloses} className={`${className} ${popMotion}`} aria-label={label}>
+          <BasePopover.Popup ref={backCloses} className={`${className} ${popMotion}`} aria-label={label} initialFocus={initialFocus}>
             <FillContext value>{children}</FillContext>
           </BasePopover.Popup>
         </BasePopover.Positioner>

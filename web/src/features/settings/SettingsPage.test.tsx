@@ -439,6 +439,26 @@ describe('Settings › Account › API tokens', () => {
     expect(JSON.stringify(queryClient.getQueryCache().getAll().map((q) => q.state.data))).not.toContain(SECRET);
   });
 
+  it('keeps the places of the lines still being read, so Sign out stays where it is', async () => {
+    const done: Array<() => void> = [];
+    const late = (body: unknown) => new Promise<Reply>((resolve) => done.push(() => resolve(ok(body))));
+    serve((url) => {
+      if (url === '/api/humans') return late({ people: [{ id: 'me', name: 'Ana Sample', email_digest: true, notify_browser: false }] });
+      if (url === '/api/v2/me/assistant') return late({ ask_first: false, inbox_tidy: true });
+      return url.endsWith('/api/v2/me/tokens') ? ok(LIST) : undefined;
+    });
+    queryClient.setQueryData(['me'], { id: 'human:me', email: 'ana@example.test', role: 'person', slug: null });
+    show(<Account />, '/settings/account');
+    const you = await screen.findByRole('region', { name: 'You' });
+    const lines = () => you.querySelectorAll('.fact').length;
+    const before = lines();
+    await waitFor(() => expect(done).toHaveLength(2));
+    await act(async () => done.forEach((d) => d()));
+    expect(await within(you).findByText('Tidy my Inbox daily')).toBeTruthy();
+    expect(within(you).getByText('Daily email summary')).toBeTruthy();
+    expect(lines()).toBe(before);
+  });
+
   it('Revoke asks first, and only Revoke in the question sends it @s706', async () => {
     serve((url) => (url.endsWith('/api/v2/me/tokens') ? { status: 200, body: LIST } : { status: 200, body: { people: [] } }));
     show(<SettingsPage section="account" />, '/settings/account');
@@ -570,14 +590,14 @@ describe('Settings › Providers › a subscription', () => {
   it('Rename saves the name without changing ownership @s747', async () => {
     serve((url, method) => (method === 'POST' ? { status: 200, body: {} } : url.startsWith('/api/v2/access') ? { status: 200, body: ACCESS } : { status: 404, body: { detail: 'not_found' } }));
     const kind = { connect: true, help: '', kind: 'claude_login' as const, label: 'Claude', owned: true, paste: false, runtime: 'claude' as const, secret_label: '' };
-    const plan = listedPlan({ id: 's1', kind: 'claude_login', name: 'Plan One', label: 'Claude', owner_id: 'human:p2', owner_name: 'Ben Sample' });
+    const plan = listedPlan({ id: 's1', kind: 'claude_login', name: 'Plan One', label: 'Claude', preview: 'ben@acme.test', owner_id: 'human:p2', owner_name: 'Ben Sample' });
     queryClient.setQueryData(subscriptionsQuery.queryKey, plansList({ kinds: [kind], subscriptions: [plan] }));
     queryClient.setQueryData(computersQuery.queryKey, []);
     queryClient.setQueryData(accessQuery.queryKey, ACCESS);
     show(<Providers open="s1" />, '/settings/providers?open=s1');
-    fireEvent.click(await screen.findByRole('button', { name: 'More for Plan One' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'More for ben@acme.test' }));
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Rename' }));
-    const edit = await screen.findByRole('dialog', { name: 'Rename Plan One' });
+    const edit = await screen.findByRole('dialog', { name: 'Rename ben@acme.test' });
     expect(within(edit).queryByRole('combobox', { name: 'Held by' })).toBeNull();
     const field = within(edit).getByLabelText('Name');
     const save = within(edit).getByRole<HTMLButtonElement>('button', { name: 'Save' });

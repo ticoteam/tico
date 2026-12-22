@@ -562,13 +562,14 @@ def hand_back(
     }
 
 
-def restore(self: "Execution", c: Any, row: Any):
+def restore(self: "Execution", c: Any, row: Any, reading: bool = False):
     """A running attempt the server let lapse comes back when its runner reports in within
     STALL_MAX, as long as nothing else touched the job: it is still uncertain and on this
     attempt, no review decided it, and no other attempt runs in its lane. The turn on the
     Mac never stopped, so its result is worth more than a review of a phantom interruption. Neither the computer's
     capacity nor the bot's Turns at once is checked: refusing would not stop the turn on the Mac, only discard
-    its result, so a turn claimed while this one lapsed briefly runs beside it."""
+    its result, so a turn claimed while this one lapsed briefly runs beside it. With `reading`, the row as it would come
+    back, and nothing is written."""
     from . import execution as E
     from .run_diagnostics import CAP_EVENT
 
@@ -596,6 +597,8 @@ def restore(self: "Execution", c: Any, row: Any):
     ):
         return None
     until = E.H.shift(now, seconds=self.store.settings.lease_seconds)  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType] - untyped hubdb.shift and Store.settings.lease_seconds
+    if reading:
+        return {**row, "state": "running", "finished_at": None, "lease_until": until}
     c.execute("UPDATE attempts SET state='running',finished_at=NULL,lease_until=? WHERE id=?", (until, row["id"]))
     E.task_reads.run_moved(c, row["id"])
     from . import run_diagnostics

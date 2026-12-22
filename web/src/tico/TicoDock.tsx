@@ -10,19 +10,20 @@ import { pingsOf, useDesk, type Ping } from '@/shell';
 import { useTicoPower } from './power';
 import { asstThreadsQuery, NEW, shownThread, ThreadDock, useOpenThread, type Open } from './threads';
 
-/** Whether Tico's chat is on: set up, turned on, its room read. */
-function useChatting(): boolean {
+/** Whether Tico's chat is on: set up, turned on, its room read. Undefined until that is known. */
+function useChatting(): boolean | undefined {
   const power = useTicoPower();
   const room = useQuery(ticoRoomQuery);
   const owed = useSetupOwed();
-  return !owed && power?.available !== false && !!room.data;
+  if (owed || power?.available === false) return false;
+  return room.isPending ? undefined : !!room.data;
 }
 
 /** The rail's upper half: Search, the Inbox and the person's threads with Tico (tico/threads Dock). Picking one shows
     it in the Assistant (`/`), whatever the stage held. Inbox opens the Inbox (lit while it is there). */
 export function TicoDock() {
   const chatting = useChatting();
-  const threads = useQuery({ ...asstThreadsQuery, enabled: chatting });
+  const threads = useQuery({ ...asstThreadsQuery, enabled: !!chatting });
   const [open, setOpen] = useOpenThread();
   const desk = useDesk();
   const navigate = useNavigate();
@@ -33,7 +34,7 @@ export function TicoDock() {
   };
   return (
     <ThreadDock
-      list={threads.data ?? []}
+      list={threads.data ?? (chatting === false || threads.isError ? [] : undefined)}
       shown={shownThread(threads.data, open)}
       onOpen={onOpen}
       parked={!!desk?.parked}
@@ -54,7 +55,7 @@ export function useThreadPings(): ReadonlyMap<string, Ping> {
   // the thread Tico shows (its sheet resolves it): none for one not started yet
   const pick = useShownThread();
   const thread = pick === NEW ? null : (pick ?? 'main');
-  const read = useThreadTasks(thread, me, chatting);
+  const read = useThreadTasks(thread, me, !!chatting);
   const needs = useNeedsYou();
   const tasks = thread ? read.data?.tasks : undefined;
   // one line per owner, by the id the directory knows them by (an agent's slug or its uuid), so the same pings are the

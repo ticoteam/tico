@@ -157,6 +157,7 @@ html[data-layout=cards] .mc-dialog{height:fit-content;inset:auto 0 calc(var(--mc
 html[data-layout=cards] .mc-dialog :is(.mc-square,form>label input,.mc-save){min-height:44px;font-size:var(--t-field)}
 html[data-layout=cards] .mc-dialog .mc-square{width:44px}
 .mc-chat.vw{align-self:end;position:relative;bottom:calc(var(--mc-keys,0px) - var(--mc-pan,0px));height:min(74dvh,calc(100% - var(--mc-keys,0px) - env(safe-area-inset-top)));border-radius:var(--r-pane);border-bottom-left-radius:0;border-bottom-right-radius:0;overflow:hidden;padding-top:0;gap:0;background:var(--sheet)}
+.mc-chat .composer{--kb:var(--mc-keys,0px)}
 .mc-chat .vw-bar{border-bottom:1px solid var(--line);gap:var(--s-1)}
 .mc-chat.vw.is-sheet .vw-body{border-radius:0;box-shadow:none}
 .mc-chat-body{display:flex;min-width:0;flex-direction:column}

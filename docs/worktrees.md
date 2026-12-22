@@ -102,8 +102,11 @@ anyone. It removes only what nothing can still need, in this order, and stops on
    unpushed work and no ignored files outside build folders.
 3. On Linux: top-level entries of the temp folder untouched for 4 hours when below the low mark (24 hours in the daily
    sweep) that no process holds open, a bot's scratch clone (`/tmp/qa43720/repo/.git`) included, whatever it holds
-   uncommitted: the temp folder is scratch. Never the runner's own `tico*` files, sockets, another user's files, or a
-   clone another worktree outside the entry still uses.
+   uncommitted: the temp folder is scratch. It keeps sockets, another user's files, clones with worktrees outside the
+   entry, system dot entries and temporary entries with the runner's own prefixes. These are `tico-agy-`,
+   `tico-claude-models-`, `tico-claude-reap-`, `tico-config-read-`, `tico-credentials-`, `tico-empty-hooks-`, `tico-git-trust-`, `tico-make-page-`,
+   `tico-merge-attributes-`, `tico-personal-`, `tico-plan-models-`, `tico-plan-usage-`, `tico-screen-`,
+   `tico-sudoers.` and `tico-trust-`.
 4. On Linux: package caches in the home folder that no process holds anything under, largest first, each removed
    whole: `.cache/pip`, `.cache/uv`, `.cache/pypoetry/cache`, `.npm/_cacache`, `.cache/yarn`,
    `.yarn/berry/cache`, `.local/share/pnpm/store`, `.cache/node-gyp`, Cargo's `registry/cache`, `registry/src` and
@@ -138,10 +141,18 @@ named like a credential, key or browser database (`Cookies`, `Login Data`, `Loca
 or key (`*token*`, `id_*`, `*.pem`, `*.key`) keeps the tree too, except where it is a package's own file (in
 `site-packages`, a package under `node_modules`, a crate under Cargo's `registry/src` or uv's unpacked archives, as
 `tokenize.js` and certifi's `cacert.pem` are) or a package archive or build output (`.whl`, `.crate`, `.tgz`, `.tar.gz`,
-`.zip`, `.rlib`, `.rmeta`, `.d`); in the temp folder it does everywhere but inside a git checkout in the entry (a
-scratch clone's `src/token.ts`), so a loose `/tmp/api-token.txt` or `/tmp/priv.pem` always stays. A tree with a folder
-it cannot read, or with more than two million entries, is kept. It never follows a symlink, never removes anything on
-another volume or under a mount point, and never cleans a folder inside the Tico install. Each removal is logged with
+`.zip`, `.rlib`, `.rmeta`, `.d`).
+
+In temp entries, the package exception checks for an npm manifest with the installed package name or a Python wheel
+file list that includes the path. Browser databases such as `Cookies`, `Login Data` and `Local State` keep the entry
+even within an installed package. A checkout can hold token-like names such as `src/token.ts` and `credentials*`
+source, documentation and build files ending in `.py`, `.pyc`, `.ts`, `.rs`, `.md` or `.py.json`. A source
+directory named `credentials` keeps the checkout if it contains files outside those types. Sign-in files
+such as `credentials.json`, a bare `credentials` file, `.credentials.json` or `auth.json` outside verified
+packages keep the whole temp entry. A loose `/tmp/api-token.txt` or `/tmp/priv.pem` stays.
+
+A tree with a folder it cannot read, or with more than two million entries, is kept. It never follows a symlink,
+never removes anything on another volume or under a mount point, and never cleans a folder inside the Tico install. Each removal is logged with
 its kind and size; only space freed on the workspace volume is counted. The computer's readiness report carries the last
 clean-up (`disk_cleanup`: when, free space before and after, count and bytes per kind, `home_cache` for step 4,
 `docker_build_cache` for step 6, and `idle_session_worktree` for step 7, and whether the disk is still low), and Health's disk warning names what it freed.

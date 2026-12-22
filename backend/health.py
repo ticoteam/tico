@@ -434,7 +434,7 @@ def _token_heavy(c, threshold):
 
 
 # A bot removed since its record was written: a person reads this, never the bot's id.
-DELETED_BOT = "Deleted bot"
+DELETED_BOT = "Deleted agent"
 
 
 def _bot_name(c, bot, missing=None):
@@ -644,7 +644,7 @@ def _ran_on_words(row):
 def _named_lines(lines, most=5):
     """The first `most` lines, then how many bots the rest are, in words a person reads."""
     more = len(lines) - most
-    tail = [f"And {more} more bot{'s' if more != 1 else ''}."] if more > 0 else []
+    tail = [f"And {more} more agent{'s' if more != 1 else ''}."] if more > 0 else []
     return " ".join(lines[:most] + tail)
 
 
@@ -689,7 +689,7 @@ def _fallback_lines(c, settings, on, carrying):
         who = (
             ", ".join(who[:-1]) + " and " + who[-1]
             if more <= 0
-            else ", ".join(who) + f" and {more} more bot{'s' if more != 1 else ''}"
+            else ", ".join(who) + f" and {more} more agent{'s' if more != 1 else ''}"
         )
         summary = (
             f"{who} run on {' or '.join(models)}, not the models they are set to: their computers have no {names} "
@@ -767,7 +767,7 @@ def _aged_pr_checks(c, who, auth, full, kind):
                 "aged_prs",
                 "Pull requests not progressing",
                 "warn",
-                _diagnostic_summary("Bot pull requests waiting over 12 hours.", items),
+                _diagnostic_summary("Agent pull requests waiting over 12 hours.", items),
                 items=items,
                 fixes=[_fix("Open tasks", "#/tasks")],
             )
@@ -836,7 +836,7 @@ def _unreviewed_runs(c, who, auth):
             "Stopped runs nobody decided",
             "warn",
             _diagnostic_summary("Held for a check two hours or more; choose Try again or Don't retry.", items),
-            [_fix("Open bots", "#/settings", "bots")],
+            [_fix("Open agents", "#/settings", "bots")],
             items=items,
         )
         if items
@@ -979,7 +979,7 @@ def _never_stuck_check(c, task_sql, *, full, filing):
                     )
             for key, reason in (
                 ("no_one", "has no reader who can move it"),
-                ("idle_bot", "waits for a bot with no active run or queued work"),
+                ("idle_bot", "waits for an agent with no active run or queued work"),
             ):
                 for tid in listed.get(key, []):
                     if tid in still_open and tid in readable:
@@ -1008,7 +1008,7 @@ def _never_stuck_check(c, task_sql, *, full, filing):
     elif at and at < H.shift(H.now(), minutes=-NEVER_STUCK_FRESH_MINUTES):
         summary += f" Read at {_dated(at)}; tasks closed since are left out."
     if counts["idle_bot"]:
-        summary += f" {_plural(counts['idle_bot'], 'task waits', 'tasks wait')} for an idle bot with no queued work."
+        summary += f" {_plural(counts['idle_bot'], 'task waits', 'tasks wait')} for an idle agent with no queued work."
     if counts["no_one"]:
         them = "it" if counts["no_one"] == 1 else "them"
         summary += f" {_plural(counts['no_one'], 'private task has', 'private tasks have')} no one to move {them}."
@@ -1239,7 +1239,11 @@ def view(c, who, settings, auth, github, config, filing=False, updates_stuck=fro
     if running_on := _fallback_lines(c, settings, on_fallback, carrying):
         checks.append(
             _check(
-                "on_fallback", "What bots run on", "info", running_on, [_fix("Open Providers", "#/settings/providers")]
+                "on_fallback",
+                "What agents run on",
+                "info",
+                running_on,
+                [_fix("Open Providers", "#/settings/providers")],
             )
         )
     from . import task_privacy
@@ -1453,10 +1457,10 @@ def view(c, who, settings, auth, github, config, filing=False, updates_stuck=fro
         checks.append(
             _check(
                 "bot_access",
-                "Bot access",
+                "Agent access",
                 "info",
                 str(notice.get("message") or ""),
-                [_fix("Open bots", "#/settings", "bots")],
+                [_fix("Open agents", "#/settings", "bots")],
             )
         )
 
@@ -1478,7 +1482,7 @@ def view(c, who, settings, auth, github, config, filing=False, updates_stuck=fro
                 + ("" if len(pending) <= 3 else f"; and {len(pending) - 3} more")
                 + f". Tico turns each on when its computer has the repository; after {EXPIRY_DAYS} days "
                 "it stops and tells the person who asked.",
-                [_fix("Open bots", "#/settings", "bots")],
+                [_fix("Open agents", "#/settings", "bots")],
             )
         )
     withheld = _withheld(c, settings) if full else {}
@@ -1489,12 +1493,12 @@ def view(c, who, settings, auth, github, config, filing=False, updates_stuck=fro
         checks.append(
             _check(
                 "publish",
-                "Bot history",
+                "Agent history",
                 "warn",
-                "Some bots' history is not on GitHub yet: "
+                "Some agents' history is not on GitHub yet: "
                 + "; ".join(f"{_bot_name(c, bot)} ({why})" for bot, why in unpublished[:3])
                 + ("." if len(unpublished) <= 3 else f"; and {len(unpublished) - 3} more."),
-                [_fix("Open bots", "#/settings", "bots")],
+                [_fix("Open agents", "#/settings", "bots")],
             )
         )
     denied = (_reported(c, DENIED_WARNING) + _reported(c, OLD_DENIED_WARNING)) if full else []
@@ -1506,7 +1510,7 @@ def view(c, who, settings, auth, github, config, filing=False, updates_stuck=fro
                 "warn",
                 "; ".join(f"{_bot_name(c, bot)}: {DENIED_WARNING}{rest}" for bot, rest in denied[:3])
                 + ("." if len(denied) <= 3 else f"; and {len(denied) - 3} more."),
-                [_fix("Open bots", "#/settings", "bots")],
+                [_fix("Open agents", "#/settings", "bots")],
             )
         )
     if full:
@@ -1640,7 +1644,7 @@ def view(c, who, settings, auth, github, config, filing=False, updates_stuck=fro
                 "reserved_credentials",
                 "Credential names",
                 "warn",
-                "Bots run without these credentials, because Tico keeps their variable names for itself: "
+                "Agents run without these credentials, because Tico keeps their variable names for itself: "
                 + "; ".join(f"{name} ({env}) for {_bot_name(c, bot)}" for name, env, bot in reserved[:5])
                 + ("." if len(reserved) <= 5 else f"; and {len(reserved) - 5} more.")
                 + " Give each a variable name that does not start with TICO_, DYLD_ or LD_.",
@@ -1652,15 +1656,15 @@ def view(c, who, settings, auth, github, config, filing=False, updates_stuck=fro
         checks.append(
             _check(
                 "repositories",
-                "Bot repositories",
+                "Agent repositories",
                 "bad",
-                "Bots cannot run because their computer has no repository for them: "
+                "Agents cannot run because their computer has no repository for them: "
                 + "; ".join(
                     f"{_bot_name(c, bot)} on {label}: {why}. {repository_fix(c, bot, label, settings.github_owner, why)[1]}"
                     for bot, label, why in lacking[:3]
                 )
                 + ("." if len(lacking) <= 3 else f"; and {len(lacking) - 3} more."),
-                [_fix("Open bots", "#/settings", "bots")],
+                [_fix("Open agents", "#/settings", "bots")],
             )
         )
     copies = failed_repository_copies(c, online_ids) if full else []
@@ -1670,7 +1674,7 @@ def view(c, who, settings, auth, github, config, filing=False, updates_stuck=fro
                 "repository_copies",
                 "Repository copies",
                 "warn",
-                "A computer could not copy a repository its bots work in: "
+                "A computer could not copy a repository its agents work in: "
                 + "; ".join(f"{repository} on {label}: {why}" for label, repository, why in copies[:3])
                 + ("" if len(copies) <= 3 else f"; and {len(copies) - 3} more")
                 + ". Restart that computer's runner to retry now.",
@@ -1698,7 +1702,7 @@ def view(c, who, settings, auth, github, config, filing=False, updates_stuck=fro
     named_computers = []  # the computers this check says are offline (what a filed finding describes)
     held = [x for x in counted if not x["online"] and x["id"] in credit]
     if not computers:
-        checks.append(_check("computers", "Computers", "bad", "No computer is set up. Bots need one to run.", fixes))
+        checks.append(_check("computers", "Computers", "bad", "No computer is set up. Agents need one to run.", fixes))
     elif held:
         off = [x for x in counted if not x["online"] and not x["resting"] and x["id"] not in credit]
         named_computers = [x["id"] for x in off + held]  # its text names both: a stuck one among them clears it
@@ -1865,9 +1869,9 @@ def view(c, who, settings, auth, github, config, filing=False, updates_stuck=fro
                         "Session worktrees",
                         "warn",
                         f"{computer['label']}: {row['name']} has {row['count']} session worktrees taking "
-                        f"{row['bytes'] / 1024**3:.1f} GB{of_disk}. A bot is meant to hold at most "
+                        f"{row['bytes'] / 1024**3:.1f} GB{of_disk}. An agent is meant to hold at most "
                         f"{SESSION_WORKTREES_MAX}; each is a full checkout of its repository. Finished tasks' worktrees "
-                        "go by themselves; if the count keeps growing, the bot's open tasks are piling up there.",
+                        "go by themselves; if the count keeps growing, the agent's open tasks are piling up there.",
                         [_fix("Open Computers", "#/settings", "devices")],
                     )
                 )
@@ -1921,7 +1925,7 @@ def view(c, who, settings, auth, github, config, filing=False, updates_stuck=fro
                         "Containers",
                         "warn",
                         f"{computer['label']} ({computer['owner_id']}): containers do not start "
-                        f"({container.get('error') or 'failed'}). Restart Docker there; bot container work stalls until then.",
+                        f"({container.get('error') or 'failed'}). Restart Docker there; agent container work stalls until then.",
                         [_fix("Open Computers", "#/settings", "devices")],
                     )
                 )
@@ -1944,7 +1948,7 @@ def view(c, who, settings, auth, github, config, filing=False, updates_stuck=fro
                         "GitHub sign-in",
                         "warn",
                         f"{computer['label']}: GitHub sign-in failed ({computer['github_auth'].get('error') or 'HTTP 401'}). "
-                        "Bots there cannot open pull requests. Check the GitHub connection.",
+                        "Agents there cannot open pull requests. Check the GitHub connection.",
                         [
                             _fix("Open GitHub settings", "#/tools/github"),
                             _fix("Open Computers", "#/settings", "devices"),
@@ -1958,7 +1962,7 @@ def view(c, who, settings, auth, github, config, filing=False, updates_stuck=fro
                         "Browser",
                         "warn",
                         f"{computer['label']}: browser does not start ({computer['browser_launch'].get('error') or 'failed'}). "
-                        "Bots there cannot run browser checks. Update the computer, or install the browser's system libraries.",
+                        "Agents there cannot run browser checks. Update the computer, or install the browser's system libraries.",
                         [_fix("Open Computers", "#/settings", "devices")],
                     )
                 )
@@ -2034,7 +2038,7 @@ def view(c, who, settings, auth, github, config, filing=False, updates_stuck=fro
                     "models",
                     "Models",
                     "ok",
-                    f"Bots run on Tico AI Gateway until {_harness_name(gateway_runs)} is signed in.",
+                    f"Agents run on Tico AI Gateway until {_harness_name(gateway_runs)} is signed in.",
                 )
             )
         elif online and not signed:
@@ -2118,7 +2122,7 @@ def view(c, who, settings, auth, github, config, filing=False, updates_stuck=fro
             "; ".join(
                 f"{computer['label']} / {_harness_name(runtime['name'])}: "
                 + (
-                    "bots depend on an unavailable computer login. "
+                    "agents depend on an unavailable computer login. "
                     + (
                         runtime['login_problem'] + ". Check this tool on an agent’s Computer tab"
                         if runtime['login_problem']
@@ -2131,12 +2135,12 @@ def view(c, who, settings, auth, github, config, filing=False, updates_stuck=fro
             )
             + (f"; and {len(logins) - 5} more." if len(logins) > 5 else "")
             if full
-            else f"{len(logins)} computer login(s) used by bots need attention. Ask a computer operator to check an agent’s Computer tab."
+            else f"{len(logins)} computer login(s) used by agents need attention. Ask a computer operator to check an agent’s Computer tab."
         )
         checks.append(
             _check(
                 "computer_logins",
-                "Computer logins used by bots",
+                "Computer logins used by agents",
                 "bad" if unavailable else "warn",
                 summary,
                 _computer_login_fixes(
@@ -2223,9 +2227,9 @@ def view(c, who, settings, auth, github, config, filing=False, updates_stuck=fro
     checks.append(
         _check(
             "waiting",
-            "Bots waiting",
+            "Agents waiting",
             waiting_status,
-            " ".join(waiting_reasons) if waiting_reasons else "Every active bot has a computer that is up.",
+            " ".join(waiting_reasons) if waiting_reasons else "Every active agent has a computer that is up.",
             ([_fix("Open Computers", "#/settings", "devices")] if full and (waiting_here or cloud) else [])
             + (_credit_fixes(c, kind) if credit_bots else []),
         )
@@ -2269,7 +2273,7 @@ def view(c, who, settings, auth, github, config, filing=False, updates_stuck=fro
         checks.append(
             _check(
                 "queue",
-                "Stuck bots",
+                "Stuck agents",
                 "bad" if bad else "warn",
                 _diagnostic_summary(f"{_plural(len(blocking), 'bot')} with work that is not starting.", items),
                 [_fix("Open Runs", "#/settings", "runs")] if full else [],
@@ -2318,7 +2322,7 @@ def view(c, who, settings, auth, github, config, filing=False, updates_stuck=fro
         checks.append(
             _check(
                 "quarantine",
-                "Quarantined bots",
+                "Quarantined agents",
                 "bad",
                 _diagnostic_summary(
                     f"{_plural(len(quarantined), 'bot')} quarantined; queued work waits until the quarantine clears.",
@@ -2378,11 +2382,11 @@ def view(c, who, settings, auth, github, config, filing=False, updates_stuck=fro
         checks.append(
             _check(
                 "inbox",
-                "Inbox bots",
+                "Inbox agents",
                 "warn",
-                "A computer kept for inbox bots also runs "
+                "A computer kept for inbox agents also runs "
                 + "; ".join(f"{v['label']}: {', '.join(v['others'])}" for v in mixed[:3])
-                + ". The inbox bots' mail key can open every mailbox, so those bots could read it. "
+                + ". The inbox agents' mail key can open every mailbox, so those agents could read it. "
                 "Move them to another computer.",
                 [_fix("Open Computers", "#/settings", "devices")],
             )
@@ -2400,9 +2404,9 @@ def view(c, who, settings, auth, github, config, filing=False, updates_stuck=fro
                 "mail_key",
                 "Mail key",
                 "warn",
-                "The company's Google mail key can be read by every bot on "
+                "The company's Google mail key can be read by every agent on "
                 + ", ".join(exposed[:3])
-                + ". A bot talked into it could read every mailbox. Use a Linux Docker runner with the "
+                + ". An agent talked into it could read every mailbox. Use a Linux Docker runner with the "
                 "current runner.compose.yaml, where the runner keeps the key to itself (docs/mail.md).",
                 [_fix("Open Computers", "#/settings", "devices")],
             )

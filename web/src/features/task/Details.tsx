@@ -271,6 +271,7 @@ function DueEdit({ t, onDone }: { t: TaskData; onDone: () => void }) {
         label="Due"
         labelHidden
         withTime={false}
+        autoFocus
         disabled={busy}
         value={t.due_at ? new Date(t.due_at) : null}
         onValueChange={(d) => void save(day(d))}

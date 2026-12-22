@@ -10,7 +10,7 @@ import { Icon } from '@/kit/Icon';
 import { IconButton } from '@/kit/IconButton';
 import { useCards } from '@/kit/Popover';
 import { Viewer } from '@/kit/Viewer';
-import { changeWords, closeTask, hearPlaces, openOf, othersListed, stuckToBottom, watchKeyboard, type Keys, type Steps } from '@/lib';
+import { changeWords, closeTask, hearPlaces, keepPlace, openOf, othersListed, watchKeyboard, type Keys, type Steps } from '@/lib';
 import { DETAILS } from './model';
 import { taskDetailQuery, taskRefQuery } from './queries';
 import { loadTask } from './routing';
@@ -132,7 +132,8 @@ export function TaskModal() {
   // its bottom (and the toasts' Undo, on its layer) kept above them while something in it is typed in, as the keys or
   // the focus move, its chat kept at its last line (lib keyboard)
   const [box, setBox] = useState<HTMLDivElement | null>(null);
-  // the keys up while something in it is typed in: the head folds to one line, so the message answered stays in sight
+  // the keys up while something under its head is typed in: the head folds to one line, so the message answered stays in
+  // sight. The title being renamed is in the head, and would go with it
   const [typing, setTyping] = useState(false);
   useEffect(() => {
     const layer = box?.closest<HTMLElement>('.vw');
@@ -140,31 +141,33 @@ export function TaskModal() {
     let keys: Keys = { kb: 0, top: 0, up: false };
     let blur = 0;
     let frame = 0;
-    const update = () => {
-      const typing = keys.up && box.contains(document.activeElement);
-      setTyping(typing);
+    const update = (panned: boolean) => {
+      const field = document.activeElement;
+      const typing = keys.up && box.contains(field);
+      setTyping(typing && !field?.closest('.th-title'));
       const kb = `${typing ? Math.max(0, keys.kb - keys.top) : 0}px`;
       if (layer.style.getPropertyValue('--kb') === kb) return;
-      const stuck = stuckToBottom(box);
+      const settle = keepPlace(box, panned);
       layer.style.setProperty('--kb', kb);
       cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(() => stuck.forEach((el) => (el.scrollTop = el.scrollHeight)));
+      frame = requestAnimationFrame(settle);
     };
-    const stop = watchKeyboard((k) => {
+    const stop = watchKeyboard((k, panned) => {
       keys = k;
-      update();
+      update(panned);
     });
+    const focusMoved = () => update(false);
     const later = () => {
       clearTimeout(blur);
-      blur = window.setTimeout(update, 50);
+      blur = window.setTimeout(focusMoved, 50);
     };
-    box.addEventListener('focusin', update);
+    box.addEventListener('focusin', focusMoved);
     box.addEventListener('focusout', later);
     return () => {
       stop();
       clearTimeout(blur);
       cancelAnimationFrame(frame);
-      box.removeEventListener('focusin', update);
+      box.removeEventListener('focusin', focusMoved);
       box.removeEventListener('focusout', later);
       layer.style.removeProperty('--kb');
       setTyping(false);

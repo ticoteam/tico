@@ -307,7 +307,6 @@ def document(request: Request, deps: Injected, id: str = Query(min_length=1, max
 
 
 # `recordings` is the old name of both routes; installed CLIs and MCP clients still call it.
-@router.get("/api/v2/recordings/search", include_in_schema=False)
 @router.get(
     "/api/v2/meetings/search",
     **api_v2("Meetings", "searchMeetings", "Search or list recorded meetings", "MeetingSearch"),
@@ -388,7 +387,6 @@ def meetings_search(
     }
 
 
-@router.get("/api/v2/recordings/transcript", include_in_schema=False)
 @router.get(
     "/api/v2/meetings/transcript",
     **api_v2(

@@ -4,7 +4,7 @@ import pytest
 
 from backend import agent_subscriptions as paid_by
 from backend import model_subscriptions as MS
-from backend import claude_login, providers
+from backend import claude_login, login_holds, providers
 from backend import subscription_refresh as refresh
 from backend.auth import Identity
 from backend.models import Claim
@@ -754,3 +754,65 @@ def test_one_payers_hold_does_not_hide_a_different_review_queue(api, monkeypatch
     assert counts["queued"] == 3, counts
     assert [(w["code"], w["count"]) for w in counts["waits"]] == [("payer_wait", 1)]
     assert claim(api, box)["bot"] == "cpo"
+
+
+@pytest.mark.parametrize(
+    "said, refused",
+    [
+        ("Invalid API key · Fix external API key", True),
+        ("Incorrect API key provided: sk-proj-0000", True),
+        ("unexpected status 401 Unauthorized: invalid_api_key", True),
+        ("API key expired. Please renew the API key.", True),
+        ("Invalid API key · Please run /login", False),
+        ("You've hit your weekly limit · resets 3pm", False),
+    ],
+)
+def test_a_refused_api_key_is_not_called_a_usage_limit(api, said, refused):
+    setup(api)
+    key = add(api, "anthropic_key", "sk-ant-synthetic-test-key-0000", name="Company key")["id"]
+    choose(api, "ops", {"kind": "key", "subscription_id": key})
+    with api.app.state.store.transaction() as c:
+        login_holds.record(c, "", login_holds.subscription_login(key), "claude", H.now(), error=said)
+        wait = paid_by.resolve(c, "ops", "claude", "sonnet")
+    assert wait.subscription is None and wait.until
+    assert ("the provider refused this API key" in wait.reason) is refused, wait.reason
+    assert ("next reset" in wait.reason) is not refused
+
+
+def test_a_computers_queued_work_is_read_together_and_says_the_same_as_job_by_job(api):
+    """The computers page asks why each queued job waits. The jobs' messages, chats, sessions and payers are read once
+    for all of them, so each job more adds its task's two one-row reads and nothing else."""
+    from backend import start_places
+
+    setup(api)
+    company(api)
+    available = add(api)["id"]
+    box = machine(api)
+    assign(api, box, "cpo")
+    for bot in ("ops", "cpo"):
+        on(api, bot, "claude", "claude-sonnet-5-5")
+    choose(api, "ops", {"kind": "pool", "person": "ben"})
+    choose(api, "cpo", {"kind": "plan", "subscription_id": available})
+    report(api, box, ["ops", "cpo"])
+    store = api.app.state.store
+
+    def ask(n):
+        for i in range(n):
+            for bot in ("ops", "cpo"):
+                task = post(api, "tasks", {"title": f"Check {bot} {i} of {n}", "body": "Check.", "owner": bot})["id"]
+                post(api, f"tasks/{task}/comments", {"text": "Please look."})
+        with store.read() as c:
+            alone = start_places.summary(c, box["runner_id"], store.settings)
+        with store.read_transaction() as c:
+            seen = []
+            c.set_trace_callback(seen.append)
+            together = start_places.summary(c, box["runner_id"], store.settings)
+            c.set_trace_callback(None)
+        assert together == alone
+        return together, len(seen)
+
+    ask(1)
+    few, statements = ask(1)
+    many, more = ask(6)
+    assert many["queued"] > few["queued"] and many["waits"][0]["count"] > few["waits"][0]["count"], (few, many)
+    assert more - statements <= 2 * 12 + 2, (statements, more)  # 12 jobs more

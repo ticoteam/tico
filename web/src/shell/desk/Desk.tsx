@@ -10,6 +10,7 @@ import { OpenSheetsContext, SheetContext, StripSlotContext, type SheetControls }
 import { TitleTrail } from '@/shell/TitleBar';
 import { Trail, type TrailPart } from '@/shell/Trail';
 import { DeskContext, type DeskControls } from './context';
+import { useDrawnPath } from './drawn';
 import { isInbox, railPage, sectionOf, sectionPageOf, teammateOf } from './model';
 import { noteTeammate } from './Team';
 import './desk.css';
@@ -173,8 +174,10 @@ export function Desk(p: DeskProps) {
       if (back && !back.closest('[inert]')) back.focus({ preventScroll: true });
     };
   }, [mate]);
-  const section = sectionOf(path)?.id;
-  const openLabel = sectionPageOf(path)?.label;
+  // the strip and the stage's own box go with the page drawn: the old page keeps its place until the new one is there
+  const drawn = useDrawnPath();
+  const section = sectionOf(drawn)?.id;
+  const openLabel = sectionPageOf(drawn)?.label;
   const [stripHost, setStripHost] = useState<HTMLElement | null>(null);
   const stripSlot = useMemo(() => ({ host: stripHost, openLabel, setHost: setStripHost }), [stripHost, openLabel]);
 
@@ -207,7 +210,7 @@ export function Desk(p: DeskProps) {
                   </div>
                 ) : null
               ) : assistant ? null : (
-                <div className="desk-ws" key={thread ? `chat:${p.chatKey ?? ''}` : section ? `section:${section}` : top}>
+                <div className="desk-ws" key={thread ? `chat:${p.chatKey ?? ''}` : section ? `section:${section}` : railPage(drawn)}>
                   {thread ? (
                     <SheetContext value={sheet('chat', () => p.onCloseChat?.())}>{thread}</SheetContext>
                   ) : (

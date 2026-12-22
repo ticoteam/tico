@@ -9,7 +9,6 @@
 }
 
 .lim-bar,
-.lim-sub,
 .lim-card,
 .lim-elsewhere {
   margin-left: var(--page-x);
@@ -23,13 +22,6 @@
   display: flex;
   align-items: center;
   gap: var(--s-2);
-  font-size: var(--t-sm);
-  color: var(--muted);
-}
-
-.lim-sub {
-  margin-top: 0;
-  margin-bottom: 0;
   font-size: var(--t-sm);
   color: var(--muted);
 }

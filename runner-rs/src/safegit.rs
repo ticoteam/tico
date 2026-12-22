@@ -11,7 +11,8 @@ fn hooks() -> &'static Path {
     static DIR: OnceLock<PathBuf> = OnceLock::new();
     DIR.get_or_init(|| {
         let dir = std::env::temp_dir().join(format!(
-            "tico-empty-hooks-{}-{}",
+            "{}{}-{}",
+            crate::temp_names::EMPTY_HOOKS,
             std::process::id(),
             uuid::Uuid::new_v4().simple()
         ));
@@ -619,7 +620,8 @@ fn merge_attributes() -> Option<&'static Path> {
         use std::io::Write;
         use std::os::unix::fs::PermissionsExt;
         let path = std::env::temp_dir().join(format!(
-            "tico-merge-attributes-{}-{}",
+            "{}{}-{}",
+            crate::temp_names::MERGE_ATTRIBUTES,
             std::process::id(),
             uuid::Uuid::new_v4().simple()
         ));

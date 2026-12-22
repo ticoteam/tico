@@ -4,6 +4,8 @@ import { goalsTreeQuery } from '@/features/company/routing';
 import { latestUpdatesQuery } from '@/features/threads/routing';
 import { allPlansQuery } from './queries';
 
+export { allPlansQuery } from './queries';
+
 /* What /alignment reads before its code loads, and its address: no components here (the first load imports this file
    through the routes). */
 

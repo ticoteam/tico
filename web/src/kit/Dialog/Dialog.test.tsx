@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { useState } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { Button, FillContext } from '@/kit/Button';
+import { Field, Search } from '@/kit/Field';
 import { Dialog } from './Dialog';
 
 function Harness({ onDelete = () => {} }) {
@@ -66,5 +67,76 @@ describe('Dialog', () => {
     const dialog = await screen.findByRole('dialog', { name: 'Add webhook' });
     expect(dialog.firstElementChild?.tagName).toBe('H2');
     expect(dialog.lastElementChild?.className).toBe('modal-row');
+  });
+
+  describe('with a field', () => {
+    function Named({ onSave = () => {} }: { onSave?: () => void }) {
+      const [open, setOpen] = useState(false);
+      const [name, setName] = useState('');
+      return (
+        <>
+          <button type="button" onClick={() => setOpen(true)}>
+            Rename
+          </button>
+          {open && (
+            <Dialog open onOpenChange={setOpen} title="Rename Acme" actions={<Button variant="primary" disabled={!name} onClick={onSave}>Save</Button>}>
+              <Field label="Name" value={name} onValueChange={setName} autoFocus />
+              <Field label="Notes" area />
+              <Search label="Find" value="" onValueChange={() => {}} />
+            </Dialog>
+          )}
+        </>
+      );
+    }
+    const outside = () => {
+      const page = document.querySelector('.kit-viewport')!;
+      fireEvent.pointerDown(page, { pointerType: 'mouse' });
+      fireEvent.mouseDown(page);
+      fireEvent.click(page);
+    };
+    const openIt = async () => {
+      const opener = screen.getByRole('button', { name: 'Rename' });
+      opener.focus();
+      fireEvent.click(opener);
+      const name = await screen.findByLabelText('Name');
+      await waitFor(() => expect(document.activeElement).toBe(name));
+      return { opener, name };
+    };
+
+    it('presses its filled button on Enter in a one-line field, once it can be pressed', async () => {
+      const onSave = vi.fn();
+      render(<Named onSave={onSave} />);
+      const { name } = await openIt();
+      fireEvent.keyDown(name, { key: 'Enter' });
+      expect(onSave).not.toHaveBeenCalled();
+      fireEvent.input(name, { target: { value: 'Acme' } });
+      fireEvent.keyDown(name, { key: 'Enter', isComposing: true });
+      fireEvent.keyDown(name, { key: 'Enter', repeat: true });
+      fireEvent.keyDown(screen.getByLabelText('Notes'), { key: 'Enter' });
+      fireEvent.keyDown(screen.getByLabelText('Find'), { key: 'Enter' });
+      expect(onSave).not.toHaveBeenCalled();
+      fireEvent.keyDown(name, { key: 'Enter' });
+      expect(onSave).toHaveBeenCalledOnce();
+    });
+
+    it('closes on a press outside until something is typed, and on Escape always', async () => {
+      render(<Named />);
+      await openIt();
+      outside();
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+      const { name } = await openIt();
+      fireEvent.input(name, { target: { value: 'Acme' } });
+      outside();
+      expect(screen.getByLabelText('Name')).toBe(name);
+      fireEvent.keyDown(name, { key: 'Escape' });
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    });
+
+    it('gives focus back to its opener though the field took it first', async () => {
+      render(<Named />);
+      const { opener, name } = await openIt();
+      fireEvent.keyDown(name, { key: 'Escape' });
+      await waitFor(() => expect(document.activeElement).toBe(opener));
+    });
   });
 });

@@ -32,7 +32,7 @@ at all (backend/rules.py `default_note`).
 One release check, `tick`, runs in the scheduler's write transaction every tick: it plans each newly held job's Due
 (`hold_until`) and lets go of what is due. A release is an UPDATE of `held`, which tells the bot's computer there is
 work. The wake presets (Token saver, Performance) and the profiles' wake numbers that this replaces are gone: past runs
-keep the preset they recorded (`jobs.wake_preset`, `measures`), and nothing new writes it.
+keep the preset they recorded (`jobs.wake_preset`), and nothing new writes it.
 
 A job whose message repeats another of the bot's in the same conversation (same sender, kind, text, refs and reply) is
 dropped as a duplicate, so a duplicated event wakes the bot once: while the first is queued or being worked, and for
@@ -52,13 +52,6 @@ RUN_TOKENS = "coalesce(a.input_tokens,0)+coalesce(a.cached_tokens,0)+coalesce(a.
 # A turn that reached the model, and so warmed the cache: the idle clock and the forked session both count only these.
 WARMED = f"({RUN_TOKENS})>0"
 
-# The labels past runs recorded (`jobs.wake_preset`, `attempts.wake.preset`): history only, never written now.
-CURRENT = "current"
-TOKEN_SAVER = "token_saver"
-PERFORMANCE = "performance"
-CHOICES = (CURRENT, TOKEN_SAVER, PERFORMANCE)
-LABELS = {CURRENT: "Immediate (legacy)", TOKEN_SAVER: "Token saver", PERFORMANCE: "Performance"}
-
 # The built-in waits (spec v4): a nonblocking notice waits 5 minutes; a routine's next run starts at least 15 minutes
 # after its last one started.
 NOTICE_SECONDS = 5 * 60
@@ -71,8 +64,6 @@ RUN, SKIP = "run", "skip"
 FRESH, FORK = "fresh", "fork"
 ROUTINE = "routine"
 RELEASE_KINDS = (ROUTINE, "dream")
-# An immediate wake not picked up within this long counts as a missed action in `measures`.
-MISSED_AFTER_SECONDS = 5 * 60
 # How long after a turn ends an identical event still counts as the same one (a retried webhook, a double send).
 DUPLICATE_SECONDS = 2 * 60
 # Nonblocking notices Tico marks with refs.wake_batch.
@@ -706,111 +697,3 @@ def record(c, job, message, bot=None, forked=False):
 def _seconds(start, end):
     a, b = H.parse_ts(start), H.parse_ts(end)
     return max(0.0, (b - a).total_seconds()) if a and b else None
-
-
-def _pct(values_, q):
-    if not values_:
-        return None
-    ordered = sorted(values_)
-    return round(ordered[min(len(ordered) - 1, int(round(q * (len(ordered) - 1))))], 1)
-
-
-def measures(c, since, until=None, limit=20000):
-    """Per preset, over jobs queued in [since, until): turns and tokens per accepted task (a task that ended done),
-    pickup latency from the event to the turn that acts on it, and missed actions (an immediate wake not picked up within MISSED_AFTER_SECONDS). Bounded by `limit` jobs.
-
-    A notice a batch carried (`wake_carrier`: the batch's newest, or its digest) is picked up when its carrier is, so
-    its wait runs from its own event; the carrier's own message is not an event and adds no wait. A carrier's turns
-    and tokens are split evenly over the tickets it carried, so each is counted once."""
-    until = until or H.now()
-    rows = c.execute(
-        "SELECT j.id,j.state,j.wake_preset,j.wake_class,j.wake_carrier,m.created_at AS event_at,m.refs FROM jobs j "
-        "JOIN messages m ON m.id=j.message_id "
-        "WHERE j.created_at>=? AND j.created_at<? AND j.wake_preset IS NOT NULL ORDER BY j.created_at LIMIT ?",
-        (since, until, limit),
-    ).fetchall()
-    runs = _runs(c, {r["id"] for r in rows} | {r["wake_carrier"] for r in rows if r["wake_carrier"]})
-    carried = {}
-    for row in rows:
-        if row["wake_carrier"]:
-            task = H._task_ref((H._json(row["refs"], {}) or {}).get("task"))
-            carried.setdefault(row["wake_carrier"], set()).update([task] if task else [])
-    out = {}
-    for name in CHOICES:
-        out[name] = {
-            "preset": name,
-            "label": LABELS[name],
-            "jobs": 0,
-            "turns": 0,
-            "tokens": 0,
-            "accepted_tickets": 0,
-            "turns_per_ticket": None,
-            "tokens_per_ticket": None,
-            "pickup_seconds": {"immediate_p50": None, "immediate_p90": None, "held_p50": None, "held_p90": None},
-            "missed_actions": 0,
-            "held": 0,
-            "duplicates": 0,
-        }
-    pickups, tickets = {n: {"immediate": [], "held": []} for n in CHOICES}, {n: {} for n in CHOICES}
-    for row in rows:
-        name = row["wake_preset"] if row["wake_preset"] in out else CURRENT
-        bucket = out[name]
-        bucket["jobs"] += 1
-        held = row["wake_class"] in (*HELD_CLASSES, "digest", "sweep")
-        bucket["held"] += 1 if held else 0
-        if row["wake_class"] == "duplicate":
-            bucket["duplicates"] += 1
-            continue
-        if row["wake_carrier"]:
-            claimed = (runs.get(row["wake_carrier"]) or {}).get("claimed")
-            if claimed and _seconds(row["event_at"], claimed) is not None:
-                pickups[name]["held"].append(_seconds(row["event_at"], claimed))
-            continue
-        run = runs.get(row["id"]) or {}
-        wait = _seconds(row["event_at"], run.get("claimed") or (until if row["state"] == "queued" else None))
-        if run.get("claimed"):
-            bucket["turns"] += run["turns"]
-            bucket["tokens"] += run["tokens"]
-            shared = sorted((carried.get(row["id"]) or set()) | ({run["task"]} if run["task"] else set()))
-            for task in shared:
-                seen = tickets[name].setdefault(task, [0, 0])
-                seen[0], seen[1] = seen[0] + run["turns"] / len(shared), seen[1] + run["tokens"] / len(shared)
-            if wait is not None and row["wake_class"] != "digest":
-                pickups[name]["held" if held else "immediate"].append(wait)
-        if not held and wait is not None and wait > MISSED_AFTER_SECONDS and row["state"] != "canceled":
-            bucket["missed_actions"] += 1
-    for name, bucket in out.items():
-        accepted = [
-            tid
-            for tid in tickets[name]
-            if (H.task(c, tid) or {}).get("status") in ("done", "closed") and (H.task(c, tid) or {}).get("done_at")
-        ]
-        bucket["accepted_tickets"] = len(accepted)
-        if accepted:
-            bucket["turns_per_ticket"] = round(sum(tickets[name][t][0] for t in accepted) / len(accepted), 2)
-            bucket["tokens_per_ticket"] = round(sum(tickets[name][t][1] for t in accepted) / len(accepted))
-        for kind in ("immediate", "held"):
-            bucket["pickup_seconds"][kind + "_p50"] = _pct(pickups[name][kind], 0.5)
-            bucket["pickup_seconds"][kind + "_p90"] = _pct(pickups[name][kind], 0.9)
-    return {
-        "since": since,
-        "until": until,
-        "missed_after_seconds": MISSED_AFTER_SECONDS,
-        "presets": [out[name] for name in CHOICES],
-    }
-
-
-def _runs(c, job_ids):
-    """Each job's first claim, and its turns' count, tokens and task."""
-    out, ids = {}, sorted(i for i in job_ids if i)
-    for n in range(0, len(ids), 500):
-        part = ids[n : n + 500]
-        for row in c.execute(
-            "SELECT a.job_id,min(a.created_at) AS claimed,count(a.trigger) AS turns,"
-            f"coalesce(sum({RUN_TOKENS}),0) AS tokens,"
-            "max(a.task_id) AS task FROM attempts a "
-            f"WHERE a.job_id IN ({','.join('?' * len(part))}) GROUP BY a.job_id",
-            part,
-        ):
-            out[row["job_id"]] = dict(row)
-    return out

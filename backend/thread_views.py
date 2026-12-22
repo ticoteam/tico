@@ -379,8 +379,8 @@ def view(
             out["new_at"] = summary["new_at"]
         if out["audience"] in ("personal", "participants") and not row.get("parent_id"):
             out.update(dm or T.dm_with(c, v, [root]).get(root["id"]) or {})
-        # The rail hides a root its finished task hides; a single view says so, for the live stream to match the list.
-        # A list's rows are the rail's own, already filtered, so they are not asked again (summary is set).
+        # Catch up hides a root its finished task hides; a single view says so, for the live stream to match it. A
+        # list's rows (summary is set) are not asked.
         if summary is None and root is not None and root.get("task_id") and T.task_hidden(c, v, root["id"]):
             out["task_hidden"] = True
     return out
@@ -905,8 +905,6 @@ def timeline(
     On a task's thread, `session` (an agent) pages only that agent's session and `comments` only the comments
     (`session_sql`)."""
     T = _T()
-    from . import task_privacy
-
     v = T.viewer(None, v)
     row = T.require(c, v, thread_id)
     limit = max(1, min(int(limit or 50), T.MAX_PAGE))
@@ -920,7 +918,6 @@ def timeline(
             raise Problem("cursor", "Invalid cursor", 422) from None
         if below < 0 or below > (1 << 63) - 1:
             raise Problem("cursor", "Invalid cursor", 422)
-    bot = task_privacy.chat_peer(c, v, row)
     # An old reader of a migrated Home opens only its root, for the history they read: there is no branch for them.
     old_only = T.legacy_reader_only(c, v, row)
     only_old = " AND legacy_audience IS NOT NULL" if old_only else ""
@@ -1001,20 +998,12 @@ def timeline(
         size += bytes_of
         pages.append(rows_of)
     next_cursor = pages[-1][0]["seq"] if more and pages else None
-    activity = []
-    if bot:
-        activity, cutoff = task_privacy.chat_activity(c, v, bot, next_cursor or 0, below)
-        if cutoff is not None:
-            pages = [block_rows for block_rows in pages if block_rows[0]["seq"] >= cutoff]
-            next_cursor = cutoff
     out: dict[str, Any] = {
         "thread": {**T.view(c, v, row), **T._earlier(c, v, row)},
         "breadcrumb": T.breadcrumb(c, v, row),
         "messages": [r for rows_of in reversed(pages) for r in rows_of],
         "next_cursor": next_cursor,
     }
-    if activity:
-        out["task_activity"] = activity
     if flat:
         out["read_marks"] = T.read_marks(c, v, [row["id"], *(r.get("thread_id") for r in out["messages"])])
     if cursor in (None, ""):
@@ -1349,42 +1338,30 @@ def _to_viewer_roots(c: Any, v: Any):
     )
 
 
-def maybe_unread_roots(c: Any, v: Any, *, finished: bool = False) -> list[Any]:
+def maybe_unread_roots(c: Any, v: Any) -> list[Any]:
     """The roots unread_terms can hold true for, and some more: a root with a delivery still open for the viewer
     (its second half, exactly), or with an open thread whose `last_unread_seq` is past the viewer's mark in it (what
     the first half asks of a thread before it seeks a person's message there). A list that names these ids first reads
     a few hundred roots by id, not every root, and loses none unread_terms admits. The threads come from the index of
     those with something unread at all (migration 20261120004800_unread_threads): the mark is never below 0, nor below
     what the threads migration carried over (`_backfill_floor`), so the index is read from there on and every thread
-    stamped before the migration is passed over without being read. A finished task's thread with no message after the
-    task finished cannot come back in a list that hides finished tasks (task_open_sql), so it is skipped; a list that
-    shows them (the sidebar) asks for them with `finished`."""
+    stamped before the migration is passed over without being read. A finished task's thread is among them: a list that
+    hides those (task_open_sql) asks about the few that are the viewer's own, not about every task in the company."""
     T = _T()
     v = T.viewer(None, v)
     floor = max(0, int(T._backfill_floor(c, v)))
     to_viewer = to_viewer_ids(c, v)
-    finish = "CASE WHEN t.status='closed' THEN COALESCE(t.closed_at,'') ELSE COALESCE(t.done_at,'') END"
-    revivable = (
-        f"(s.task_id IS NULL OR NOT EXISTS (SELECT 1 FROM tasks t WHERE t.id=s.task_id AND t.status IN "
-        f"({T.FINISHED_TASKS}) AND {finish}<>'' AND NOT EXISTS (SELECT 1 FROM messages m INDEXED BY "
-        f"messages_conversation WHERE m.conversation_id=s.id AND m.created_at>{finish} "
-        "AND m.kind<>'notice' AND m.deleted_at IS NULL)))"
-    )
     # Two statements, not a UNION: SQLite plans the UNION's deliveries half worse than the same query alone. `>0` is
     # the partial index's own term, which SQLite needs written to use it. The index holds root_id, so a root the
     # deliveries already name is passed over without reading its row.
     unread_sql = (
-        "SELECT s.root_id, s.id, s.task_id FROM conversations s INDEXED BY conversations_unread_threads "
+        "SELECT s.root_id FROM conversations s INDEXED BY conversations_unread_threads "
         "LEFT JOIN thread_followers f "
         f"ON f.thread_id=s.id AND f.actor=:me WHERE {T._SUBTREE_OPEN} AND s.last_unread_seq>0 "
         "AND s.last_unread_seq>:floor AND s.root_id IS NOT NULL "
         "AND s.root_id NOT IN (SELECT value FROM json_each(:to_viewer)) "
         f"AND s.last_unread_seq>{T._subtree_mark(c, v)}"
     )
-    if not finished:
-        # Materialized, so only the threads past the viewer's mark are asked about their task: SQLite would otherwise
-        # ask it of every thread first, read or not.
-        unread_sql = f"WITH unread AS MATERIALIZED ({unread_sql}) SELECT s.root_id FROM unread s WHERE {revivable}"
     unread = c.execute(unread_sql, {"me": v.actor, "floor": floor, "to_viewer": json.dumps(sorted(to_viewer))})
     return sorted(to_viewer.union(row[0] for row in unread))
 
@@ -1437,7 +1414,7 @@ def _sidebar_page(c: Any, v: Any, cursor: Any, limit: Any, sort: Any) -> dict[st
     # The roots either list can show, read once: most open roots are tasks' threads with nothing unread, and looking
     # for a person's message in each one, for both lists, read the whole company's threads from disk. The lists then
     # test only these ids, by the exact rules.
-    args["unread"] = json.dumps(T.maybe_unread_roots(c, v, finished=True))
+    args["unread"] = json.dumps(T.maybe_unread_roots(c, v))
     args["listable"] = json.dumps(
         [
             row[0]

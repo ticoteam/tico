@@ -37,6 +37,15 @@ describe('DatePick', () => {
     await waitFor(() => expect(screen.queryByText('December 2026')).toBeNull());
   });
 
+  it('opens with the chosen day focused, so the arrows move from it', async () => {
+    render(<DatePick label="Due" value={NOV_24} onValueChange={() => {}} />);
+    fireEvent.click(screen.getByRole('button', { name: /Due/ }));
+    const day = await screen.findByRole('button', { name: 'Tuesday, November 24' });
+    await waitFor(() => expect(document.activeElement).toBe(day));
+    fireEvent.keyDown(day, { key: 'ArrowRight' });
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Wednesday, November 25' }));
+  });
+
   it('does not open while disabled', () => {
     render(<DatePick label="Due" value={null} placeholder="No date" disabled onValueChange={() => {}} />);
     fireEvent.click(screen.getByRole('button', { name: /Due/ }));

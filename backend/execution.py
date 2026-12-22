@@ -266,6 +266,7 @@ from .execution_claims import (
     live_tasks as live_tasks,
     live_lanes as live_lanes,
     PRIME_QUEUED as PRIME_QUEUED,
+    prime_samples as prime_samples,
     OPEN_SNOOZE_SQL as OPEN_SNOOZE_SQL,
     task_snoozed as task_snoozed,
     job_message_readable as job_message_readable,
@@ -959,13 +960,15 @@ class Execution:
                 "rehearsal", what + " are off in a rehearsal: this server is a copy of real data and runs no bots", 409
             )
 
-    def runner(self, c, who):
+    def require_runner(self, who):
         self.refuse_in_rehearsal()
         if who.role != "runner":
             raise Problem("identity", "A registered runner is required", 403)
+
+    def runner(self, c, who):
+        self.require_runner(who)
         from .read_cache import one
 
-        # Once a snapshot: validate_identity reads the same row (a write's SAVEPOINT in between reads it again).
         return one(c, H.RUNNER_SQL, (who.runner_id,))
 
     # In backend/execution_machines.py since task 4997 (M-2b): the same functions, bound here.
@@ -2437,12 +2440,14 @@ class Execution:
             bot, exc = failed.new_bots.pop(0)
             bot_stops.check_failed(c, bot, exc, failed.open_holds.get((holds.CLAIM_ERROR, "bot", bot, bot)))
 
-    def attempt(self, c, who, aid, active=True, final=False, arrived=None, voice_control=False):
+    def attempt(self, c, who, aid, active=True, final=False, arrived=None, voice_control=False, reading=False):
         """`final` is a runner handing in the result of a turn it has finished. That result
         exists nowhere else, so a lapsed lease must not be grounds for refusing it: ownership
         still decides, the clock does not. `arrived` is when a renewal reached the server: a
-        lease that was live then lapsed only while the renewal waited for the lock."""
-        self.runner(c, who)
+        lease that was live then lapsed only while the renewal waited for the lock. `reading` is a caller on a read
+        connection: a quarantine's Stop, or a lapsed lease's return, is on the row it gets and is not recorded. The
+        next call that writes records it."""
+        self.require_runner(who)
         self.record_contact(H.now())
 
         def read():
@@ -2485,10 +2490,14 @@ class Execution:
         ):
             # A quarantine stops this turn the way a person's Stop does, rather than refusing its runner as if the
             # computer were lost (Dev 573): the renewal answers stop, and the turn ends with the quarantine's reason.
-            row = quarantine_stops.stop(c, row)
+            row = (
+                {**row, "stop_requested_at": row["stop_requested_at"] or H.TICO_ACTOR}
+                if reading
+                else quarantine_stops.stop(c, row)
+            )
         current = self.current_owner(c, who, row)
         if active and current and row["state"] == "expired":
-            row = self.restore(c, row) or row
+            row = self.restore(c, row, reading) or row
         if final and row["state"] == "expired":
             return row
         place = c.execute("SELECT start_until FROM start_places WHERE attempt_id=?", (aid,)).fetchone()
@@ -2614,10 +2623,12 @@ class Execution:
 
     def renew(self, c, who, aid, *, if_fresh=False, arrived=None):
         if if_fresh:
-            lease = c.execute("SELECT lease_until FROM attempts WHERE id=?", (aid,)).fetchone()
+            lease = c.execute("SELECT lease_until,stop_requested_at FROM attempts WHERE id=?", (aid,)).fetchone()
             if not lease or lease[0] < H.shift(H.now(), seconds=max(20, self.store.settings.lease_seconds * 2 / 3)):
                 return None
-        row = self.attempt(c, who, aid, active=not if_fresh, arrived=arrived, voice_control=True)
+        row = self.attempt(c, who, aid, active=not if_fresh, arrived=arrived, voice_control=True, reading=if_fresh)
+        if if_fresh and row["stop_requested_at"] != lease[1]:
+            return None  # a quarantine's Stop that is not recorded yet: the renewal that writes records it
         now = H.now()
         seconds = self.store.settings.lease_seconds
         if row["stop_requested_at"] and CH.calls().closed_attempt(c, aid):

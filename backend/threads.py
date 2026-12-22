@@ -602,7 +602,6 @@ LEGACY_HOMES_SQL = (
 def _legacy_homes(c):
     """{thread id: (root id, owner)} for every thread of a migrated Home that still holds shared-room history: one
     query per snapshot (read_cache), so a page of messages checks each against a dict."""
-    from . import read_cache
 
     def build():
         return {r[0]: (r[1], r[2]) for r in c.execute(LEGACY_HOMES_SQL)}
@@ -616,8 +615,6 @@ def legacy_home(c, conversation_id):
     found = _legacy_homes(c).get(conversation_id)
     if found is None:
         return None
-    from . import read_cache
-
     slugs = read_cache.value(
         c,
         ("threads_legacy_slugs", found[0]),

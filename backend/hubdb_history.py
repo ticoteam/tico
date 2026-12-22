@@ -14,6 +14,7 @@ import json
 from typing import Any
 
 from . import sources
+from .hubdb_core import hub as _H
 
 SRC: Any = sources  # untyped: bound as Any, as strict modules read it
 
@@ -26,12 +27,6 @@ __all__ = [
     "_task_event",
     "task_history",
 ]
-
-
-def _H() -> Any:
-    from . import hubdb
-
-    return hubdb
 
 
 HISTORY_SUBJECTS = ("task", "goal", "company")

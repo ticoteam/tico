@@ -54,8 +54,9 @@
 .composer.is-typing{align-items:flex-end;padding-bottom:var(--s-1h);padding-top:var(--s-1h)}
 .composer.is-typing .composer-text{white-space:normal;overflow:visible;line-height:1.4;padding:var(--s-1h) 0;align-self:center}
 
-/* the message box is a textarea that grows with what is typed (the mock draws it as text) */
-textarea.composer-text{border:0;outline:0;background:none;padding:0;font-family:inherit;font-size:var(--t-chat);font-weight:inherit;font-feature-settings:inherit;line-height:inherit;color:var(--ink);resize:none;field-sizing:content;max-height:40dvh;overflow-y:auto;scrollbar-width:none}
+/* the message box is a textarea that grows with what is typed (the mock draws it as text), to a share of what a phone's
+   keyboard (--kb) leaves in sight, so its Send stays above the keys */
+textarea.composer-text{border:0;outline:0;background:none;padding:0;font-family:inherit;font-size:var(--t-chat);font-weight:inherit;font-feature-settings:inherit;line-height:inherit;color:var(--ink);resize:none;field-sizing:content;max-height:calc((100dvh - var(--kb,0px))*.4);overflow-y:auto;scrollbar-width:none}
 textarea.composer-text::placeholder{color:var(--muted)}
 .composer.is-typing textarea.composer-text{overflow-y:auto}
 /* iPhone Safari zooms into a field under 16px (platforms.md 2) */
@@ -64,7 +65,7 @@ textarea.composer-text::placeholder{color:var(--muted)}
 html[data-layout="cards"] textarea.composer-text{padding-block:var(--s-3)}
 /* the names after an @: a menu over the box, from its left edge, as wide as a menu and never wider than the box */
 .composer{position:relative}
-.menu.mention-pop{position:absolute;left:0;bottom:calc(100% + var(--s-1h));z-index:var(--z-overlay);width:min(320px,100%);max-height:min(320px,40dvh);overflow-y:auto}
+.menu.mention-pop{position:absolute;left:0;bottom:calc(100% + var(--s-1h));z-index:var(--z-overlay);width:min(320px,100%);max-height:min(320px,(100dvh - var(--kb,0px))*.5);overflow-y:auto}
 .composer input[type=file]{display:none}
 /* the files waiting to go: a picture or video as its own small tile, any other file as its name; a press removes it */
 .composer-drop{display:contents}
@@ -74,7 +75,7 @@ html[data-layout="cards"] textarea.composer-text{padding-block:var(--s-3)}
    still opens, and 26px (--reach) past it above and to the right. The tray keeps that much room above, to the right
    and between tiles, so no picture paints over another's X and no X over the next picture. A full tray (25 files)
    scrolls inside at most two rows and a peek of the third, so the box and Send stay on a short phone's screen. */
-.composer-tray{--reach:calc(var(--s-6) + var(--s-0));display:flex;flex-wrap:wrap;align-items:center;gap:calc(var(--reach));max-width:100%;padding:calc(var(--reach)) calc(var(--reach)) 0 0;max-height:min(calc(var(--reach) * 3 + 56px * 2 + var(--s-5)),30dvh);overflow-y:auto;overscroll-behavior:contain}
+.composer-tray{--reach:calc(var(--s-6) + var(--s-0));display:flex;flex-wrap:wrap;align-items:center;gap:calc(var(--reach));max-width:100%;padding:calc(var(--reach)) calc(var(--reach)) 0 0;max-height:min(calc(var(--reach) * 3 + 56px * 2 + var(--s-5)),(100dvh - var(--kb,0px))*.3);overflow-y:auto;overscroll-behavior:contain}
 .composer-tray .file{margin-top:0;border:0}
 .composer-file{max-width:100%;padding-right:var(--s-1)}
 .composer-file .ico{flex:none}
@@ -347,7 +348,7 @@ button.stream-ev:hover .stream-ev-text{color:var(--ink)}
 /* the row a jump or a deep link landed on, lit for a moment */
 .vl-item.is-lit{border-radius:var(--r-ctl);animation:lit 2.4s var(--ease)}
 @keyframes lit{from{background:var(--well-2)}to{background:transparent}}
-@media (prefers-reduced-motion:reduce){.vl-item.is-lit{animation:none;background:var(--well)}}
+[data-motion="off"] .vl-item.is-lit{animation:none;background:var(--well)}
 
 /* whom a task's Comments box writes to: a chip at the start of the box, × takes it away (paradigms v3.2 composer token) */
 .composer-aim{flex:none;display:inline-flex;align-items:center;gap:var(--s-0);max-width:60%;height:24px;margin-right:var(--s-1h);padding:0 var(--s-0) 0 var(--s-1h);border-radius:var(--r-chip);background:var(--raised);box-shadow:inset 0 0 0 1px var(--line);color:var(--ink);font-size:var(--t-sm);white-space:nowrap}

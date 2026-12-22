@@ -147,6 +147,19 @@ it('draws the head it will have while a board’s tasks are read, so its name do
   expect(await screen.findByRole('heading', { name: 'Engineering' })).toBeTruthy();
 });
 
+it('waits with a column for each stage of the pipeline', async () => {
+  seed([]);
+  show(<TasksPending />, '/tasks/eng');
+  await waitFor(() => expect(document.querySelectorAll('.board.is-loading .col')).toHaveLength(PIPE.stages.length));
+});
+
+it('waits for All tasks as the list it is, never a board', async () => {
+  seed([]);
+  show(<TasksPending />, '/tasks/all');
+  const page = await screen.findByRole('main', { name: 'Tasks' });
+  expect(page.className).toContain('pk-list');
+});
+
 it('names the agents with an ask waiting on the person, not those with tasks, pauses or requests @4857-S9', async () => {
   serve(() => ({
     status: 200,

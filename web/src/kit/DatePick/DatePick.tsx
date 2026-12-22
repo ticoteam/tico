@@ -15,13 +15,14 @@ export type DatePickProps = {
   placeholder?: string;
   disabled?: boolean;
   error?: boolean;
+  autoFocus?: boolean;
 };
 
 const WEEK = ['S', 'M', 'T', 'W', 'T', 'F', 'S'];
 const STEP: Record<string, number> = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -7, ArrowDown: 7 };
 
 /** A date field that opens a month to pick a day from, with a time under it. */
-export function DatePick({ label, labelHidden = false, value, onValueChange, withTime = true, placeholder, disabled = false, error = false }: DatePickProps) {
+export function DatePick({ label, labelHidden = false, value, onValueChange, withTime = true, placeholder, disabled = false, error = false, autoFocus }: DatePickProps) {
   const [open, setOpen] = useState(false);
   const [month, setMonth] = useState(() => startOfMonth(value ?? new Date()));
   const [draft, setDraft] = useState<Date | null>(value);
@@ -31,11 +32,12 @@ export function DatePick({ label, labelHidden = false, value, onValueChange, wit
   const grid = useRef<HTMLDivElement>(null);
   const moved = useRef(false);
   const ids = useId();
+  const dayInGrid = () => grid.current?.querySelector<HTMLElement>('[tabindex="0"]');
 
   useEffect(() => {
     if (!moved.current) return;
     moved.current = false;
-    grid.current?.querySelector<HTMLElement>('[tabindex="0"]')?.focus();
+    dayInGrid()?.focus();
   });
 
   const onOpenChange = (next: boolean) => {
@@ -89,6 +91,7 @@ export function DatePick({ label, labelHidden = false, value, onValueChange, wit
       type="button"
       className={['field is-date', error && 'is-error', disabled && 'is-disabled'].filter(Boolean).join(' ')}
       disabled={disabled}
+      autoFocus={autoFocus}
       aria-labelledby={`${ids}l ${ids}v`}
     >
       <Icon name="calendar" />
@@ -103,7 +106,7 @@ export function DatePick({ label, labelHidden = false, value, onValueChange, wit
       <span id={`${ids}l`} className="f-label" hidden={labelHidden}>
         {label}
       </span>
-      <Popover trigger={trigger} className="date-pick" label={label} open={open} onOpenChange={onOpenChange}>
+      <Popover trigger={trigger} className="date-pick" label={label} open={open} onOpenChange={onOpenChange} initialFocus={dayInGrid}>
         <div className="date-pick-head">
           <span>{monthName(month)}</span>
           <span className="grow" />

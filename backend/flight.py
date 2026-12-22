@@ -1349,8 +1349,8 @@ SCHEMA = (
     "route TEXT NOT NULL, n INTEGER NOT NULL, hist TEXT NOT NULL, PRIMARY KEY(created_at, span, metric, route)) "
     "WITHOUT ROWID",
 )
-# A new file takes the server database's recorder rows from these last seconds (the hour before an update, which the
-# release comparison reads, with room), two days of the hourly size samples (Health's 24-hour growth), and every start.
+# A new file takes the server database's recorder rows from these last seconds (what the release comparison
+# reads, or most of it), two days of the hourly size samples (Health's 24-hour growth), and every start.
 SEED_SECONDS = 6 * 3600
 SEED_LONGER = {"flight_db": 2 * 86400}
 SEED_BATCH = 1000
@@ -1479,7 +1479,7 @@ def _ensure(target, hub_path=None, timeout=30.0):
 def _seed(target, hub_path, now=None, timeout=30.0):
     """A new flight database starts with the server database's recorder rows from the last SEED_SECONDS (SEED_LONGER
     for the size samples), and every start event, read once from the tables the recorder used before it had its own
-    file. The release comparison (`speed`) then still has the hour before the update, and Health its starts. Nothing
+    file. The release comparison (`speed`) then still has the hours before the update, and Health its starts. Nothing
     when the server's database has no such tables; a failure leaves the new file empty (the comparison reads an empty
     baseline) and is logged."""
     now = int(now or _now())
@@ -2520,19 +2520,21 @@ def _db(c, now):
     }
 
 
-# GET /api/v2/system/update/speed: each route's requests and p95 since this server took its release, its first
-# SPEED_WARMUP seconds (cold caches, every open page reloading) left out, against the last hour it ran the `base` release
-# (default the one before). Route templates and timings only, never who made a request. The release train compares
-# the two (scripts/release_train.py `speed_check`).
+# GET /api/v2/system/update/speed: each route's requests, p50 and p95 since this server took its release, its first
+# SPEED_WARMUP seconds (cold caches, every open page reloading) left out, against the day up to when it last ran the
+# `base` release (default the one before). A day, not an hour: a quiet hour has too few requests to compare most routes,
+# and makes a busy one after it read as a slowdown. Route templates and timings only, never who made a request. The
+# release train compares the two (scripts/release_train.py `speed_check`).
 SPEED_PATH = "/api/v2/system/update/speed"
-SPEED_BEFORE = 3600
+SPEED_BEFORE = 24 * 3600
 SPEED_WARMUP = 120
 SPEED_ROUTES = 10_000  # every route: a cut per window would drop a route from one side of the comparison
 
 
 def speed(c, since, end, now, warmup=SPEED_WARMUP):
-    """[{route, before: {n, p95}, after: {n, p95}}]: the hour before `end` (only minutes wholly before it) against
-    `since` + `warmup` to `now` (epoch seconds), busiest after first. Empty when the flight database cannot be read."""
+    """[{route, before: {n, p50, p95}, after: {n, p50, p95}}]: the day before `end` (only minutes wholly before it)
+    against `since` + `warmup` to `now` (epoch seconds), busiest after first. Empty when the flight database cannot be
+    read."""
     windows = _read(
         c,
         {"before": [], "after": []},
@@ -2544,8 +2546,9 @@ def speed(c, since, end, now, warmup=SPEED_WARMUP):
     out = {}
     for name, rows in windows.items():
         for r in rows:
-            out.setdefault(r["route"], {"route": r["route"], "before": {"n": 0, "p95": 0}, "after": {"n": 0, "p95": 0}})
-            out[r["route"]][name] = {"n": r["n"], "p95": r["p95"]}
+            none = {"n": 0, "p50": 0, "p95": 0}
+            out.setdefault(r["route"], {"route": r["route"], "before": none, "after": none})
+            out[r["route"]][name] = {k: r[k] for k in none}
     return sorted(out.values(), key=lambda r: (-r["after"]["n"], r["route"]))
 
 
@@ -2810,7 +2813,7 @@ def system_metrics(
 
 @router.get(SPEED_PATH)
 def update_speed(request: Request, deps: Injected, base: str | None = None):
-    """How this server's routes answer since it took its release, against the last hour it ran `base` (`speed`):
+    """How this server's routes answer since it took its release, against the day before it left `base` (`speed`):
     an `update` service key (the release train, docs/service-keys.md), the owner and the admins."""
     from . import releases
 
@@ -2828,7 +2831,7 @@ def update_speed(request: Request, deps: Injected, base: str | None = None):
         since, end, ran = found
         routes = speed(c, since, end, now)
         out = {"release": releases.version(), "since": since, "now": now, "base": ran, "routes": routes}
-        # Nothing recorded for the hour before: say so, rather than let every route read as new.
+        # Nothing recorded for the day before: say so, rather than let every route read as new.
         if not any(r["before"]["n"] for r in routes):
             out["baseline"] = "empty"
         if (found_state := state(c)) != "ok":

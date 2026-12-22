@@ -46,6 +46,8 @@ This module imports nothing from hubdb at load, so hubdb can import it.
 
 import json
 
+from .hubdb_core import hub as _H
+
 WAKE_REF = "reconnected"
 CARD_REF = "reconnect"
 RECENT_S = 900  # a bot's task worked this recently is the one a connector failure stops
@@ -55,12 +57,6 @@ OWED = "fixed_at IS NOT NULL AND woke_at IS NULL AND ended IN ('fixed','canceled
 def secret_key(bot, env):
     """A credential's card key: per bot, since the grant is the bot's (Agent Ops may ask for two bots' on one task)."""
     return f"secret:{bot}:{env}"
-
-
-def _H():
-    from . import hubdb
-
-    return hubdb
 
 
 def _present(c):

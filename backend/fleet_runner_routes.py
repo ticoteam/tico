@@ -352,7 +352,6 @@ def placement(
     api_routing.include(app, after_go_live_router)
     bot_settings_routes.wire(
         app,
-        admin_only=admin_only,
         closed_computer=closed_computer,
         delegated_identity=delegated_identity,
         execution=execution,
@@ -868,7 +867,7 @@ def owners(request: Request, bot: str, body: M.BotOwners, deps: Injected):
         if not config:
             raise Problem("not_found", "Bot not found", 404)
         if config["revision"] != body.expected_revision:
-            raise Problem("version_conflict", "Bot configuration changed; refresh before saving owners", 409)
+            raise Problem("version_conflict", "Agent configuration changed; refresh before saving owners", 409)
         owner_ids = list(dict.fromkeys(body.owners))
         rows = [H.human(c, owner) for owner in owner_ids]
         missing = [owner for owner, row in zip(owner_ids, rows, strict=False) if not row]
@@ -1390,7 +1389,9 @@ def _events(request: Request, aid: str, body: M.EventBatch, deps: Injected):
     # permissions again, and only reuses this graph while its source clock matches.
     with deps.store.read_transaction() as c:
         if not deps.store.saved(c, request.state.identity, request.url.path, request.headers.get("idempotency-key")):
-            request.app.state.execution.attempt(c, request.state.identity, aid, active=False, voice_control=True)
+            request.app.state.execution.attempt(
+                c, request.state.identity, aid, active=False, voice_control=True, reading=True
+            )
     from . import skill_runtime
 
     def ingest(c):

@@ -310,7 +310,7 @@ export function ConnectKeyDialog({ provider, onOpenChange }: { provider: KeyProv
           <Select label="Level" options={LEVELS} value={level} onValueChange={setLevel} />
         </>
       )}
-      <DatePick label="History from" value={since} onValueChange={setSince} />
+      <DatePick label="History from" value={since} onValueChange={setSince} withTime={false} />
       {provider === 'mercury' && <Field label="Approver email" type="email" value={approver} onValueChange={setApprover} autoComplete="off" />}
     </Ask>
   );

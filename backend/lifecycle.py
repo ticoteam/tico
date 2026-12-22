@@ -220,12 +220,12 @@ def _reports_to(c, value, seat_id=""):
     slug = _bot_slug(value) or value
     bot = H.resolve_bot(c, slug) if slug else None
     if not bot or bot.get("state") == "archived":
-        raise Problem("not_found", "Reports-to bot was not found", 404)
+        raise Problem("not_found", "Reports-to agent was not found", 404)
     from . import bot_access as BA
 
     parent_access = c.execute("SELECT access FROM bot_config WHERE bot=?", (bot["id"],)).fetchone()
     if parent_access and BA.is_private_raw(parent_access["access"]):
-        raise Problem("private_manager", "A private bot cannot have direct reports", 422)
+        raise Problem("private_manager", "A private agent cannot have direct reports", 422)
     return bot["id"]
 
 

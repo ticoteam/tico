@@ -166,9 +166,7 @@ html[data-layout="cards"] .desk-line{contain-intrinsic-size:var(--row)}
 
 /* arriving: a short way in from the right and a fade (none of the way with motion off: --move is 0 there) */
 @keyframes desk-in{from{opacity:0;transform:translateX(var(--move))}to{opacity:1;transform:none}}
-@media (prefers-reduced-motion:reduce){
-  .desk-tico,.desk-ws,.desk-modal{animation-name:fade-in}
-}
+[data-motion="off"] :is(.desk-tico,.desk-ws,.desk-modal){animation-name:fade-in}
 @keyframes fade-in{from{opacity:0}to{opacity:1}}
 @keyframes desk-pop{from{opacity:0;transform:translateY(var(--move)) scale(.985)}to{opacity:1;transform:none}}
 

@@ -17,6 +17,12 @@ This starts the server and a computer that runs your bots. It needs no Tico acco
 | `--no-runner` | install the server alone and add computers later |
 | `--offline` | turn off Tico Support, the anonymous install count and update checks |
 
+Rather have your AI agent do it? Paste this into Claude Code, Codex or another agent with a shell:
+
+```
+Install Tico on this computer for me. Follow https://github.com/ticoteam/tico/blob/main/docs/install-with-an-agent.md
+```
+
 **2. Get your first agent working.** Open the sign-in link the installer prints. In [the setup chat](#the-setup-chat),
 connect Claude, ChatGPT or Gemini, or paste an API key. Then press **Team → + → New agent**, open its DM and give it a
 job. [Your first result](#your-first-result) has a brief you can paste.
@@ -170,7 +176,7 @@ like the one above.
 a Claude sign-in for Claude Code, or an API key ([Harnesses](harnesses.md)). No GitHub account, outside Tool or real company data.
 
 1. **Check the AI provider is ready** before any real work. Open **Settings > Status > Health > Details**: **Models** should read "Codex is signed
-   in." (or Claude Code), or "Bots run on Tico AI Gateway until Claude Code is signed in." while the Gateway runs the bots
+   in." (or Claude Code), or "Agents run on Tico AI Gateway until Claude Code is signed in." while the Gateway runs the bots
    meanwhile. "No AI provider is chosen yet" or "No online computer is signed in to your model" means stop and follow
    [First-result recovery](#first-result-recovery). Runs cost what your provider charges; [Usage](usage.md) shows the estimate.
    With no spending limit set (the default) there is no cap. A bot that reaches an hourly, daily, weekly or monthly limit (its own, its group's or the team's) takes no new work

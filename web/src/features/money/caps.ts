@@ -74,7 +74,8 @@ export function tabShown(tab: FinanceTab, caps: Caps, acc: AccessList | null | u
 }
 
 /** The viewer's caps (the teammate's, while the owner reads as one). Until the list says, every tab shows and each
-    read's own answer decides (a refusal is the page's no-access state). */
+    read's own answer decides (a refusal is the page's no-access state). `pending`: no answer yet, not even a failed one.
+    A page that mounts reads a failed list again: were that pending too, the page would leave and come back for ever. */
 export function useCaps() {
   const me = useQuery(meQuery).data?.id;
   const q = useQuery(accessQuery);
@@ -83,5 +84,5 @@ export function useCaps() {
   const who = as && acc?.can_view_as ? as : me;
   const caps = who ? capsOf(acc, who) : null;
   const viewing = !!as && who !== me;
-  return { acc, me, caps, pending: q.isPending, shown: (tab: FinanceTab) => !caps || tabShown(tab, caps, acc, viewing) };
+  return { acc, me, caps, pending: !q.isFetched, shown: (tab: FinanceTab) => !caps || tabShown(tab, caps, acc, viewing) };
 }

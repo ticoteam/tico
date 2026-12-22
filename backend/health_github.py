@@ -84,15 +84,15 @@ def _history_check(c: Any, withheld: Any):
     taken = sorted(HE._bot_name(c, bot) for bot, why in withheld.items() if why != CHOSEN_ONLY)
     if taken:
         said.append(
-            "Bot history is not backed up to GitHub for "
+            "Agent history is not backed up to GitHub for "
             + ", ".join(taken[:3])
             + (f" and {len(taken) - 3} more" if len(taken) > 3 else "")
-            + ": a repository with the bot's name was already there, made by someone else, so Tico leaves it alone"
+            + ": a repository with the agent's name was already there, made by someone else, so Tico leaves it alone"
         )
     # The line is the owner's and admins' (`full`): Claim says those repositories are this company's after all, as a
     # bot moved from another server's are (POST /api/v2/repositories/claim, `tico repo claim`).
     claim = [{**HE._fix("Claim"), "claim": True}] if taken else []
-    return HE._check("bot_history", "Bot history", "info", ". ".join(said) + ".", claim)
+    return HE._check("bot_history", "Agent history", "info", ". ".join(said) + ".", claim)
 
 
 def missing_repositories(c: Any, online_ids: Any):
@@ -114,7 +114,7 @@ def missing_repositories(c: Any, online_ids: Any):
         if isinstance(report, dict) and cast(Any, report).get("repository_present") is False:
             why = next(
                 (p for p in cast(Any, report).get("problems") or cast("list[Any]", []) if "repositor" in p.lower()),
-                "Missing bot repository",
+                "Missing agent repository",
             )
             out.append((r["bot"], r["label"], why))
     return out
@@ -237,7 +237,7 @@ def _github(c: Any, github: Any, settings: Any):
             "github",
             "GitHub",
             "warn" if bots else "info",
-            "Not connected. Bots' files and memory are only on their computers, with no backup.",
+            "Not connected. Agents' files and memory are only on their computers, with no backup.",
             [HE._fix("Connect GitHub", "#/tools/github")],
         )
     if not row["installation_id"]:
@@ -253,7 +253,7 @@ def _github(c: Any, github: Any, settings: Any):
             "github",
             "GitHub",
             "bad",
-            "GitHub would not give a bot a token in the last day"
+            "GitHub would not give an agent a token in the last day"
             + (": " + failure["message"] if failure["message"] else "."),
             [fix],
         )
@@ -285,9 +285,9 @@ def _github_repo_create(c: Any, github: Any):
     if cast(Any, account_kind)(row) == PERSONAL and row["administration"] and not github.user_authorized(c):
         return HE._check(
             "github_repo_create",
-            "GitHub can't create bot repositories",
+            "GitHub can't create agent repositories",
             "warn",
-            f"Tico can't create bot repositories on {row['org']} until you authorize it.",
+            f"Tico can't create agent repositories on {row['org']} until you authorize it.",
             [HE._fix("Authorize Tico", "#/tools/github")],
         )
     if row["administration"]:
@@ -295,14 +295,14 @@ def _github_repo_create(c: Any, github: Any):
 
     word = "account" if cast(Any, account_kind)(row) == PERSONAL else "organisation"
     summary = (
-        "Bots Agent Ops builds cannot get a GitHub repository: the GitHub App lacks Administration (write). "
+        "Agents that Agent Ops builds cannot get a GitHub repository: the GitHub App lacks Administration (write). "
         f"Let Agent Ops create repositories (turn on Administration for the app, then accept it for the {word}), "
-        "or create each bot's repository yourself as an empty private repository."
+        "or create each agent's repository yourself as an empty private repository."
     )
     create_url = "https://github.com/new?" + urlencode({"owner": row["org"], "visibility": "private"})
     return HE._check(
         "github_repo_create",
-        "GitHub can't create bot repositories",
+        "GitHub can't create agent repositories",
         "warn",
         summary,
         [
@@ -324,9 +324,9 @@ def _github_workflows(c: Any, github: Any):
     if waiting := cast(Any, workflows_waiting)(c) if connected else cast("list[Any]", []):
         return HE._check(
             "github_workflows",
-            "Bots can't run workflows yet",
+            "Agents can't run workflows yet",
             "warn",
-            "These bots may run workflows but get only the ordinary write token: the GitHub App's Actions "
+            "These agents may run workflows but get only the ordinary write token: the GitHub App's Actions "
             "permission is not Read and write on the installation. Set it in the App's permissions, then "
             "accept it for the organisation. Waiting: "
             + ", ".join(waiting[:3])
@@ -342,7 +342,7 @@ def _github_workflows(c: Any, github: Any):
             "github_workflows",
             "GitHub refused workflow tokens",
             "warn",
-            "These bots may run workflows but get only the ordinary write token: GitHub refused a token "
+            "These agents may run workflows but get only the ordinary write token: GitHub refused a token "
             "with Actions: write although the installation reports it. Tico asks again after a minute; "
             "if this stays, check the installation's repository access and the organisation's Actions "
             "policy on GitHub. Refused: "
@@ -477,9 +477,9 @@ def _github_workflow_edits(c: Any, github: Any):
     if waiting := cast(Any, workflows_waiting)(c, 'edit_workflows') if connected else cast("list[Any]", []):
         return HE._check(
             "github_workflow_edits",
-            "Bots can't edit workflow files yet",
+            "Agents can't edit workflow files yet",
             "warn",
-            "These bots may edit workflow files but get only the ordinary write token: the GitHub App's "
+            "These agents may edit workflow files but get only the ordinary write token: the GitHub App's "
             "Workflows permission is not Read and write on the installation. Set it in the App's "
             "permissions, then accept it for the organisation. Waiting: "
             + ", ".join(waiting[:3])
@@ -494,7 +494,7 @@ def _github_workflow_edits(c: Any, github: Any):
             "github_workflow_edits",
             "GitHub refused workflow-editing tokens",
             "warn",
-            "These bots may edit workflow files but get only the ordinary write token: GitHub refused a "
+            "These agents may edit workflow files but get only the ordinary write token: GitHub refused a "
             "token with Workflows: write although the installation reports it. Tico asks again after a "
             "minute; if this stays, check the installation's repository access on GitHub. Refused: "
             + ", ".join(refused[:3])
@@ -558,14 +558,22 @@ WRITE_VERBS = {"write", "pull_requests", "issues"}
 def harness_denies(c: Any, settings: Any, unread: list[Any] | None = None) -> Any:
     """(bot, command, repositories) for each GitHub write in GITHUB_WRITES (a push) a bot's access allows on a
     repository other than its own but its Claude Code settings deny. Its own repository is left out, so a bot that
-    only reads keeps its denies. A bot whose tools could not be read is skipped, and added to `unread` when given."""
+    only reads keeps its denies. A bot that denies no such write is not asked for its tools; one that does and whose
+    tools could not be read is skipped, and added to `unread` when given."""
     HE = _HE()
     from .bot_tools import listing, prime_state  # pyright: ignore[reportUnknownVariableType] - untyped module
     from .github_app import repo_of  # pyright: ignore[reportUnknownVariableType] - untyped module
     from .repositories import Reads
 
-    reported = HE._reported(c, HE.DENIES_WARNING, limit=500)
-    bots = sorted({bot for bot, _ in reported})
+    denied: list[Any] = []  # (bot, its denied writes)
+    for bot, rest in HE._reported(c, HE.DENIES_WARNING, limit=500):
+        prefixes = [p.strip() for p in rest.split(",") if p.strip()]
+        writes = [w for w in HE.GITHUB_WRITES if any(w[0] == p or w[0].startswith(p + " ") for p in prefixes)]
+        if writes:
+            denied.append((bot, writes))
+    if not denied:
+        return []
+    bots = sorted({bot for bot, _ in denied})
     # Every bot's configuration, computer, pending requests and tool access, read once for all of them. A failure
     # here falls back to the per-bot path, where each bot's own failure is skipped as it was before.
     try:
@@ -583,8 +591,7 @@ def harness_denies(c: Any, settings: Any, unread: list[Any] | None = None) -> An
             )
         )
     out: list[Any] = []
-    for bot, rest in reported:
-        prefixes = [p.strip() for p in rest.split(",") if p.strip()]
+    for bot, writes in denied:
         try:
             tools = cast(Any, listing)(c, settings, bot, reads=reads)["tools"]
         except Exception:
@@ -621,9 +628,7 @@ def harness_denies(c: Any, settings: Any, unread: list[Any] | None = None) -> An
         # Write on every repository ('all', write by default) says nothing about this bot; a repository a person
         # chose for it with write does. A bot.yaml declaring no GitHub write means its denies are intended.
         granted = [t for t in github if t in declared or mode == "chosen" or not reads_only]
-        for command, verbs in HE.GITHUB_WRITES:
-            if not any(command == p or command.startswith(p + " ") for p in prefixes):
-                continue
+        for command, verbs in writes:
             repos = sorted(
                 {
                     str((t.get("scope") or cast("dict[Any, Any]", {})).get("repo") or t.get("identity") or "")
@@ -653,7 +658,7 @@ def _harness_denies_checks(c: Any, settings: Any) -> list[Any]:
                 "Harness permissions",
                 "unknown",
                 f"Could not read the tools of {who}.",
-                [HE._fix("Open bots", "#/settings", "bots")],
+                [HE._fix("Open agents", "#/settings", "bots")],
             )
         )
     if denies := _harness_denies_check(c, rows):
@@ -682,5 +687,5 @@ def _harness_denies_check(c: Any, rows: Any):
         + ("" if len(lines) <= 3 else f"; and {len(lines) - 3} more")
         + ". Its work stops there. Remove the deny from .claude/settings.json in its repository, "
         "or take away the access.",
-        [HE._fix("Open bots", "#/settings", "bots")],
+        [HE._fix("Open agents", "#/settings", "bots")],
     )

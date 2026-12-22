@@ -3,6 +3,7 @@ import { createMemoryHistory, createRootRoute, createRoute, createRouter, Outlet
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { keys, queryClient, type Directory } from '@/data';
+import { Route as accessRoute } from '@/routes/permissions';
 import { CompanyDefaults } from './CompanyDefaults';
 import { PermissionsPage } from './PermissionsPage';
 import { capsSearch, loadPermissions, permissionsSearch } from './routing';
@@ -211,6 +212,11 @@ describe('PermissionsPage', () => {
     await loadPermissions(queryClient, { tab: 'caps' });
     expect(reads).toContain('/limits');
     expect(reads).not.toContain('/permissions/me');
+  });
+
+  it('opens at once: its address starts the reads and waits for none', () => {
+    const loader = accessRoute.options.loader as (o: object) => unknown;
+    expect(loader({ context: { queryClient }, deps: { tab: 'caps' } })).toBeUndefined();
   });
 
   it('shares the read its loader just made', async () => {

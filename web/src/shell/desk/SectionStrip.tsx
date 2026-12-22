@@ -4,6 +4,7 @@ import { Icon } from '@/kit/Icon';
 import { Menu, MenuItem } from '@/kit/Menu';
 import { useCards } from '@/kit/Popover';
 import { useStripSlot } from '@/shell/Sheet';
+import { useDrawnPath } from './drawn';
 import { sectionOf, sectionPageOf, type SectionPage } from './model';
 import { fitTabs, scrollTabFor } from './stripFit';
 
@@ -15,13 +16,15 @@ export interface SectionStripProps {
 }
 
 /** The open section's strip of pages over each of them (model.ts SECTIONS), its open page marked; nothing outside a
-    section or in one with a single page (Calendar). A phone draws it over every page (Frame). */
+    section or in one with a single page (Calendar). A phone draws it over every page (Frame). It comes and goes with
+    the page it stands over; inside the section the tab clicked is marked at once. */
 export function SectionStrip({ can = () => true }: SectionStripProps) {
   const path = useLocation({ select: (l) => at(l.pathname) });
-  const section = sectionOf(path);
+  const drawn = useDrawnPath();
+  const section = sectionOf(drawn);
   const pages = section?.pages.filter((k) => can(k.id)) ?? [];
   if (!section || pages.length < 2) return null;
-  const open = sectionPageOf(path);
+  const open = sectionPageOf(sectionOf(path) === section ? path : drawn);
   return <Row items={pages} open={open?.to} label={`${section.label} pages`} cls={`is-${section.id}`} />;
 }
 

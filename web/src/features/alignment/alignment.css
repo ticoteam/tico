@@ -80,9 +80,7 @@ html[data-layout="cards"] .al .al-risk::before{content:"";position:absolute;inse
 .al-plan-pop{--surface:var(--raised);display:flex;flex-direction:column;gap:var(--s-2);width:288px;max-width:calc(100vw - 2 * var(--s-4));padding:var(--s-3);border-radius:var(--r-card);background:var(--raised);box-shadow:var(--lift-3)}
 .al-plan-pop .al-plan-new{justify-content:center;width:100%}
 .al-plan-or{margin-top:var(--s-1);padding-top:var(--s-3);border-top:1px solid var(--line);font-size:var(--t-xs);font-weight:var(--w-strong);color:var(--muted)}
-.al-plan-find{width:100%;height:28px;padding:0 var(--s-2);border:0;border-radius:var(--r-ctl);background:var(--well);font:inherit;font-size:var(--t-sm);color:var(--ink)}
-.al-plan-find::placeholder{color:var(--muted)}
-.al-plan-find:focus-visible{outline:var(--focus-ring)}
+.al-plan-pop .search-wide{margin:0}
 .al-plan-list{display:flex;flex-direction:column;max-height:200px;margin:0;padding:0;overflow-y:auto;list-style:none}
 .al-plan-list:empty{display:none}
 .al-plan-pick{display:flex;align-items:center;gap:var(--s-2);width:100%;min-height:30px;padding:0 var(--s-2);border:0;border-radius:var(--r-row);background:none;color:var(--ink);font-size:var(--t-sm);text-align:left;cursor:pointer}
@@ -191,3 +189,4 @@ html[data-layout="cards"] .al .al-risk::before{content:"";position:absolute;inse
 :root[data-layout="cards"] .al .al-latest::before{content:"";position:absolute;inset:-4px 0 -12px}
 :root[data-layout="cards"] .al .al-add.is-tucked{position:static;opacity:1}
 :root[data-layout="cards"] .al-peek{display:none}
+:root[data-layout="cards"] .al-plan-pick{min-height:var(--tap)}

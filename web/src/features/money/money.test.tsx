@@ -162,6 +162,19 @@ describe('Finance @s398 @s403 @s399', () => {
     expect(inbox).toBe(1);
   });
 
+  it('lands on P&L when the access list cannot be read, and does not read it for ever', async () => {
+    const reads: string[] = [];
+    serve((url) => {
+      reads.push(url);
+      return url.includes('/finance/access') ? { status: 500, body: { error: { code: 'internal', detail: 'Boom' } } } : url.includes('/finance/pnl') ? ok(PNL([COL('2026-07-01', 'past')], [ROW('acc_soft', 'Software', 'expense', 'operating', '6100', [120000])])) : ok({});
+    });
+    show('/company/finance');
+    expect(await screen.findByRole('link', { name: 'Software' })).toBeTruthy();
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(screen.getByRole('link', { name: 'Software' })).toBeTruthy();
+    expect(reads.filter((u) => u.includes('/finance/access')).length).toBeLessThan(4);
+  });
+
   it('offers Connect source on P&L when no rows exist and no sources are connected', async () => {
     serve((url) => {
       if (url.endsWith('/finance/access')) return ok(OWNER);

@@ -426,7 +426,7 @@ describe('Alignment', () => {
     const pop = await screen.findByRole('dialog', { name: 'Add a plan' });
     await within(pop).findByRole('button', { name: /Winter menu/ });
     expect(within(pop).queryByRole('button', { name: /Read-only notes/ })).toBeNull();
-    fireEvent.change(within(pop).getByRole('searchbox', { name: 'Search pages' }), { target: { value: 'q4' } });
+    fireEvent.change(within(pop).getByRole('textbox', { name: 'Search pages' }), { target: { value: 'q4' } });
     expect(within(pop).queryByRole('button', { name: /Winter menu/ })).toBeNull();
     fireEvent.click(within(pop).getByRole('button', { name: /Bo Q4 Plan/ }));
     await waitFor(() => expect(posts).toContainEqual({ path: '/pages/f-bo/links', body: { target: 'human:bo', role: 'plan' } }));

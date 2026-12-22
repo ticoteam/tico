@@ -91,7 +91,8 @@ def old_mention_after(c, v, thresholds):
     return thread_rail._by_root(r for r in rows if int(r["seq"] or 0) > thresholds[str(r["root"])])
 
 
-def old_maybe_unread_roots(c, v, *, finished=False):
+def old_maybe_unread_roots(c, v):
+    """Every unread thread in the company asked whether its finished task came back, the reader's own or not."""
     finish = "CASE WHEN t.status='closed' THEN COALESCE(t.closed_at,'') ELSE COALESCE(t.done_at,'') END"
     revivable = (
         f"AND (s.task_id IS NULL OR NOT EXISTS (SELECT 1 FROM tasks t WHERE t.id=s.task_id AND t.status IN "
@@ -105,7 +106,7 @@ def old_maybe_unread_roots(c, v, *, finished=False):
         f"ON f.thread_id=s.id AND f.actor=:me WHERE {threads._SUBTREE_OPEN} AND s.last_unread_seq>0 "
         "AND s.last_unread_seq>:floor AND s.root_id IS NOT NULL "
         "AND s.root_id NOT IN (SELECT value FROM json_each(:to_viewer)) "
-        f"AND s.last_unread_seq>{threads._subtree_mark(c, v)} {'' if finished else revivable}",
+        f"AND s.last_unread_seq>{threads._subtree_mark(c, v)} {revivable}",
         {"me": v.actor, "floor": max(0, threads._backfill_floor(c, v)), "to_viewer": json.dumps(sorted(to_viewer))},
     )
     return sorted(to_viewer.union(row[0] for row in unread))
@@ -190,7 +191,7 @@ def workspace(c, seed):
 @pytest.mark.parametrize("seed", [1, 2, 3])
 def test_the_three_reads_answer_as_before(api, monkeypatch, seed):
     pick = random.Random(seed)
-    hits = {"mention": 0, "none": 0, "flags": 0}
+    hits = {"mention": 0, "none": 0, "flags": 0, "walk": 0}
     with api.app.state.store.transaction() as c:
         roots = workspace(c, seed)
 
@@ -216,14 +217,13 @@ def test_the_three_reads_answer_as_before(api, monkeypatch, seed):
         )
         hits["mention"] += len(found)
         hits["none"] += len(asked) - len(found)
-    some = both("maybe_unread_roots", lambda c, v: threads.maybe_unread_roots(c, v), threads, old_maybe_unread_roots)
-    every = both(
+    walked = both(
         "maybe_unread_roots",
-        lambda c, v: threads.maybe_unread_roots(c, v, finished=True),
+        lambda c, v: list(thread_rail._walk(c, v, thread_rail._flags(c, v))),
         threads,
         old_maybe_unread_roots,
     )
-    assert set(some) < set(every)  # a finished task's quiet thread is in the second alone
+    hits["walk"] += len(walked)
     for open_only in (False, True):
         mentions, _, _ = both(
             "newest_roots",
@@ -232,7 +232,7 @@ def test_the_three_reads_answer_as_before(api, monkeypatch, seed):
             old_newest_roots,
         )
         hits["flags"] += len(mentions)
-    assert hits["mention"] > 3 and hits["none"] > 3 and hits["flags"] > 3
+    assert all(n > 3 for n in hits.values()), hits
 
 
 # ------------------------------------------------------------------ the steps they take
@@ -281,26 +281,29 @@ def test_a_mention_check_reads_the_roots_asked_for_and_not_every_delivery(api):
             assert after * 5 < before
 
 
-def test_a_read_task_thread_is_not_asked_whether_it_came_back(api):
+def test_catch_up_asks_nothing_about_other_peoples_tasks(api, monkeypatch):
     with api.app.state.store.transaction() as c:
         for i in range(150):
-            task = H.task_create(c, "human:ana", f"Old {i}", "", "human:ana", lint=False)["id"]
-            H.task_done(c, "human:ana", task, "Done.", seen_version=H.task(c, task)["version"])
-        c.execute("UPDATE conversations SET last_unread_seq=MAX(last_seq,1) WHERE task_id IS NOT NULL")
-        c.execute("DELETE FROM thread_followers WHERE actor=?", (ME,))
-        c.execute(
-            "INSERT INTO thread_followers(thread_id,actor,last_read_seq,reason,created_at,updated_at) "
-            "SELECT id, ?, last_unread_seq, 'x', ?, ? FROM conversations WHERE task_id IS NOT NULL",
-            (ME, AT, AT),
-        )
+            task = H.task_create(c, "human:ana", f"Hers {i}", "", "human:ana", lint=False)
+            H.task_done(c, "human:ana", task["id"], "Done.", seen_version=H.task(c, task["id"])["version"])
+            threads.post(c, "human:ana", task["conversation_id"], "One more thing")
+        mine = H.task_create(c, "human:ana", "For Ben", "", ME, lint=False)["conversation_id"]
+        threads.post(c, "human:ana", mine, "Can you start on this?")
+    asked = []
     with api.app.state.store.read_transaction() as c:
         v = threads.actor_viewer(c, ME)
-        old_maybe_unread_roots(c, v)  # the viewer's own reads are done before counting
-        old, before = steps(c, lambda: old_maybe_unread_roots(c, v))
-        new, after = steps(c, lambda: threads.maybe_unread_roots(c, v))
-    print(f"maybe_unread_roots: {before} -> {after} steps")
-    assert new == old
-    assert after * 1.5 < before
+
+        def walk():
+            return list(thread_rail._walk(c, v, ({}, set(), {}), settled=lambda ids: asked.append(set(ids)) or set()))
+
+        walk()  # the viewer's own reads are done before counting
+        new, after = steps(c, walk)
+        monkeypatch.setattr(threads, "maybe_unread_roots", old_maybe_unread_roots)
+        old, before = steps(c, walk)
+    print(f"_walk: {before} -> {after} steps")
+    assert new == old and [item["row"]["id"] for item in new] == [mine]
+    assert asked[0] == {mine}  # which of them the Inbox leaves out is worked out for the reader's own roots alone
+    assert after * 1.2 < before
 
 
 # ------------------------------------------------------------------ webhooks with nothing to save

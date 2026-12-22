@@ -156,6 +156,14 @@ def require_mailbox_read(c, who, mailbox):
     return addr, was_personal
 
 
+def live_read(store, who, mailbox):
+    """Before a live read: (the mailbox, whether it was personal, the company's domains, its Gmail access). The
+    connection is given back before Gmail is asked: the access takes its place in the gmail_live readers."""
+    with store.read() as c:
+        addr, was_personal = require_mailbox_read(c, who, mailbox)
+        return addr, was_personal, mailbox_access.company_domains(c), gmail_live.Held(c, addr)
+
+
 def _is_personal_read(c, who, addr, *, box=None):
     """Capture personal-mailbox classification at authorization time (BEFORE fetching Gmail bytes — Blocker 4)."""
     if not getattr(who, "attempt_id", ""):
@@ -1012,17 +1020,16 @@ def messages(
     reader(who)
     cap = min(LIMIT_MAX, max(1, int(limit or LIMIT_DEFAULT)))
     since_epoch, until_epoch = epoch_bound(since, "since"), epoch_bound(until, "until")
-    with store.read() as c:
-        if not mailbox:
+    if not mailbox:
+        with store.read() as c:
             if not usable_addresses(c, who):
                 return {"messages": [], "next_cursor": None, "q": q}
-            raise Problem("mailbox", "Choose a mailbox to read live from Gmail", 422)
-        addr, was_personal = require_mailbox_read(c, who, mailbox)
-        query = gmail_query(q, label, since_epoch, until_epoch, has_attachment)
-        page = gmail_live.list(c, addr, query, page_token=cursor, limit=min(cap, gmail_live.LIMIT_MAX))
-        domains = mailbox_access.company_domains(c)
-        listed = [live_message_public(addr, item, domains) for item in page["messages"]]
-        out = {**page, "messages": with_draft_ids(c, addr, listed)}
+        raise Problem("mailbox", "Choose a mailbox to read live from Gmail", 422)
+    addr, was_personal, domains, gmail = live_read(store, who, mailbox)
+    query = gmail_query(q, label, since_epoch, until_epoch, has_attachment)
+    page = gmail_live.list(gmail, addr, query, page_token=cursor, limit=min(cap, gmail_live.LIMIT_MAX))
+    listed = [live_message_public(addr, item, domains) for item in page["messages"]]
+    out = {**page, "messages": with_draft_ids(gmail, addr, listed)}
     _taint_if_personal(store, who, addr, personal=was_personal)
     return out
 
@@ -1037,11 +1044,9 @@ def thread(request: Request, thread_id: str, deps: Injected, mailbox: str = ""):
         raise Problem("thread", "thread_id is required", 422)
     # The thread is read outside the write lock; the audit event is written, in a short transaction, before
     # anything is returned.
-    with store.read() as c:
-        addr, was_personal = require_mailbox_read(c, who, mailbox)
-        domains = mailbox_access.company_domains(c)
-        items = [live_message_public(addr, item, domains, body=True) for item in gmail_live.thread(c, addr, tid)]
-        out = {"mailbox": addr, "thread_id": tid, "messages": with_draft_ids(c, addr, items)}
+    addr, was_personal, domains, gmail = live_read(store, who, mailbox)
+    items = [live_message_public(addr, item, domains, body=True) for item in gmail_live.thread(gmail, addr, tid)]
+    out = {"mailbox": addr, "thread_id": tid, "messages": with_draft_ids(gmail, addr, items)}
     with store.transaction() as c:
         H.event(c, who.actor, "mail.read", tid, {"mailbox": addr, "kind": "thread", "messages": len(items)})
         if was_personal:
@@ -1060,15 +1065,12 @@ def message(request: Request, msg_id: str, deps: Injected, mailbox: str = ""):
     mid = str(msg_id or "").strip()
     if not mid:
         raise Problem("message", "msg_id is required", 422)
-    with store.read() as c:
-        addr, was_personal = require_mailbox_read(c, who, mailbox)
-        domains = mailbox_access.company_domains(c)
-        if DRAFT_ID.fullmatch(mid):
-            out = draft_public(addr, read_draft(c, addr, mid), domains, body=True)
-        else:
-            out = with_draft_ids(c, addr, [live_message_public(addr, gmail_live.message(c, addr, mid), domains, True)])[
-                0
-            ]
+    addr, was_personal, domains, gmail = live_read(store, who, mailbox)
+    if DRAFT_ID.fullmatch(mid):
+        out = draft_public(addr, read_draft(gmail, addr, mid), domains, body=True)
+    else:
+        found = live_message_public(addr, gmail_live.message(gmail, addr, mid), domains, True)
+        out = with_draft_ids(gmail, addr, [found])[0]
     with store.transaction() as c:
         H.event(c, who.actor, "mail.read", mid, {"mailbox": addr, "kind": "message", "thread_id": out["thread_id"]})
         if was_personal:
@@ -1094,18 +1096,16 @@ def drafts(
     store = deps.store
     who = request.state.identity
     reader(who)
-    with store.read() as c:
-        addr, was_personal = require_mailbox_read(c, who, mailbox)
-        page = gmail_live.drafts(
-            c,
-            addr,
-            q.strip(),
-            thread.strip(),
-            cursor,
-            min(max(1, int(limit or LIMIT_DEFAULT)), gmail_live.LIMIT_MAX),
-        )
-        domains = mailbox_access.company_domains(c)
-        out = {**page, "mailbox": addr, "drafts": [draft_public(addr, d, domains) for d in page["drafts"]]}
+    addr, was_personal, domains, gmail = live_read(store, who, mailbox)
+    page = gmail_live.drafts(
+        gmail,
+        addr,
+        q.strip(),
+        thread.strip(),
+        cursor,
+        min(max(1, int(limit or LIMIT_DEFAULT)), gmail_live.LIMIT_MAX),
+    )
+    out = {**page, "mailbox": addr, "drafts": [draft_public(addr, d, domains) for d in page["drafts"]]}
     _taint_if_personal(store, who, addr, personal=was_personal)
     return out
 
@@ -1117,9 +1117,8 @@ def draft_read(request: Request, draft_id: str, deps: Injected, mailbox: str = "
     who = request.state.identity
     reader(who)
     did = str(draft_id or "").strip()
-    with store.read() as c:
-        addr, was_personal = require_mailbox_read(c, who, mailbox)
-        out = draft_public(addr, read_draft(c, addr, did), mailbox_access.company_domains(c), body=True)
+    addr, was_personal, domains, gmail = live_read(store, who, mailbox)
+    out = draft_public(addr, read_draft(gmail, addr, did), domains, body=True)
     with store.transaction() as c:
         H.event(c, who.actor, "mail.read", out["msg_id"], {"mailbox": addr, "kind": "draft", "draft": out["draft_id"]})
         if was_personal:
@@ -1439,12 +1438,11 @@ def attachments(request: Request, msg_id: str, deps: Injected, mailbox: str = ""
     who = request.state.identity
     reader(who)
     mid = str(msg_id or "").strip()
-    with store.read() as c:
-        addr, was_personal = require_mailbox_read(c, who, mailbox)
-        found = [
-            {k: item[k] for k in ("ref", "name", "type", "size", "part_id", "attachment_id")}
-            for item in _attachments(c, addr, mid)
-        ]
+    addr, was_personal, _, gmail = live_read(store, who, mailbox)
+    found = [
+        {k: item[k] for k in ("ref", "name", "type", "size", "part_id", "attachment_id")}
+        for item in _attachments(gmail, addr, mid)
+    ]
     with store.transaction() as c:
         H.event(c, who.actor, "mail.read", mid, {"mailbox": addr, "kind": "attachments", "count": len(found)})
         if was_personal:
@@ -1461,9 +1459,8 @@ def attachment(request: Request, msg_id: str, ref: str, deps: Injected, mailbox:
     who = request.state.identity
     reader(who)
     mid = str(msg_id or "").strip()
-    with store.read() as c:
-        addr, was_personal = require_mailbox_read(c, who, mailbox)
-        item, data = attachment_bytes(c, addr, mid, ref)
+    addr, was_personal, _, gmail = live_read(store, who, mailbox)
+    item, data = attachment_bytes(gmail, addr, mid, ref)
     with store.transaction() as c:
         H.event(
             c,
@@ -1505,9 +1502,8 @@ def attachment_to_file(request: Request, msg_id: str, ref: str, body: Attachment
     who = request.state.identity
     reader(who)
     mid = str(msg_id or "").strip()
-    with store.read() as c:
-        addr, was_personal = require_mailbox_read(c, who, body.mailbox)
-        item, data = attachment_bytes(c, addr, mid, ref)
+    addr, was_personal, _, gmail = live_read(store, who, body.mailbox)
+    item, data = attachment_bytes(gmail, addr, mid, ref)
     # Guard S1 + Blocker 3/4: commit taint BEFORE publishing personal attachment bytes into Tico Files!
     _taint_if_personal(store, who, addr, personal=was_personal)
     fields = {k: v for k, v in {"title": body.title, "task": body.task, "scope": body.scope}.items() if v}
@@ -1550,9 +1546,8 @@ def original(request: Request, msg_id: str, deps: Injected, mailbox: str = "", r
     who = request.state.identity
     reader(who)
     mid = str(msg_id or "").strip()
-    with store.read() as c:
-        addr, was_personal = require_mailbox_read(c, who, mailbox)
-        data = gmail_live.raw_message(c, addr, mid)
+    addr, was_personal, _, gmail = live_read(store, who, mailbox)
+    data = gmail_live.raw_message(gmail, addr, mid)
     if raw and len(data) > 6 * 1024 * 1024:
         raise Problem("too_large", "This message is over 6 MB; open its original in Gmail", 413)
     parsed = BytesHeaderParser().parsebytes(data)
@@ -1586,9 +1581,8 @@ def mail_labels(request: Request, deps: Injected, mailbox: str = ""):
     store = deps.store
     who = request.state.identity
     reader(who)
-    with store.read() as c:
-        addr, was_personal = require_mailbox_read(c, who, mailbox)
-        out = {"mailbox": addr, "labels": gmail_live.labels_counted(c, addr)}
+    addr, was_personal, _, gmail = live_read(store, who, mailbox)
+    out = {"mailbox": addr, "labels": gmail_live.labels_counted(gmail, addr)}
     _taint_if_personal(store, who, addr, personal=was_personal)
     return out
 

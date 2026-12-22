@@ -268,7 +268,8 @@ describe("An agent's Tools", () => {
             : undefined,
     );
     const tools = await screen.findByRole('region', { name: 'Tools' });
-    expect(within(tools).getByText('Crash triage')).toBeTruthy();
+    // the row cuts a long note, so the note carries its whole words
+    expect(within(tools).getByText('Crash triage').title).toBe('Crash triage');
     expect(within(tools).getByRole('img', { name: 'Tico holds the key' })).toBeTruthy();
     expect(within(tools).getByRole('img', { name: 'Built by Ana' })).toBeTruthy();
     expect(within(tools).getByText('Raygun').closest('a')?.getAttribute('href')).toBe('/library/tools?tool=vendor%3Araygun');

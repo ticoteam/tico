@@ -12,7 +12,7 @@ moved ones too) through `_H()` when it runs, so a test that patches `H.hydrate_t
 from typing import Any, cast
 
 from . import hubdb_core
-from .hubdb_core import TICO_ACTOR
+from .hubdb_core import TICO_ACTOR, hub as _H
 
 _core: Any = hubdb_core  # its actor helpers are untyped: bound as Any, as strict modules read them
 is_bot = _core.is_bot
@@ -37,12 +37,6 @@ __all__ = [
     "_held_labels",
     "_create_labels",
 ]
-
-
-def _H() -> Any:
-    from . import hubdb
-
-    return hubdb
 
 
 def tag(conn: Any, ident: Any):

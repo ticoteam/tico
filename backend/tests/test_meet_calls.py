@@ -264,8 +264,7 @@ def test_a_non_reader_cannot_see_ring_or_join_a_call_or_its_mark(google, meet):
         )
         assert r.status_code == 404, (path, r.text)
     assert get(meet, "calls/ringing", token="cara-test")["calls"] == []
-    rail = get(meet, "threads/rail", token="cara-test")
-    assert all(t["id"] != cid for t in rail["pinned"] + rail["threads"])
+    assert cid not in str(get(meet, "threads", token="cara-test"))
     assert meet.get(f"/api/v2/threads/{cid}", headers=headers("cara-test")).status_code == 404
     shown = get(meet, f"threads/{cid}", token="ben-test")
     assert shown["live_call"] == {"id": call["id"], "live_count": 0}
@@ -303,10 +302,9 @@ def test_polls_set_who_is_in_the_call_and_write_one_update_per_change(google, me
     assert view["live_count"] == 3 and view["status_source"] == "google" and view["seen_at"]
     assert {p["actor"]: p["in_call"] for p in view["participants"]} == {"human:ana": True, "human:ben": True}
     assert view["ring"] is False  # seen in the Meet: answered
-    rail = get(meet, "threads/rail", token="ben-test")
-    assert [t["live_call"] for t in rail["pinned"] + rail["threads"] if t["id"] == cid] == [
-        {"id": call["id"], "live_count": 3}
-    ]
+    page = get(meet, "threads", token="ben-test")
+    listed = [t["live_call"] for t in page["threads"] + page["dms"] if t["id"] == cid]
+    assert listed == [{"id": call["id"], "live_count": 3}]
     shown = get(meet, f"threads/{cid}", token="ben-test")
     assert shown["live_call"] == {"id": call["id"], "live_count": 3}
     google.now(space, "conferenceRecords/c1", "Ana Alvarez")

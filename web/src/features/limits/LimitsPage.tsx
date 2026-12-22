@@ -1,4 +1,4 @@
-import { useQuery } from '@tanstack/react-query';
+import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import { refusal } from '@/actions';
 import { run } from '@/actions/run';
@@ -7,6 +7,7 @@ import { Button } from '@/kit/Button';
 import { Dialog } from '@/kit/Dialog';
 import { Link } from '@/kit/Link';
 import { Select } from '@/kit/Select';
+import { SkeletonRows } from '@/kit/Skeleton';
 import { Switch } from '@/kit/Switch';
 import { toast } from '@/kit/Toast';
 import { fmtMoney } from '@/lib';
@@ -38,8 +39,10 @@ function originTag(origin: LimitOrigin, show: boolean) {
     address that hosts it. */
 export function LimitsBody({ search, onSearch }: { search: LimitsSearch; onSearch: (next: LimitsSearch) => void }) {
   const scope = search.scope;
-  const q = useQuery(limitsCatalogQuery(scope));
-  const data = q.data;
+  // the last scope's answer keeps the list of scopes while the next one is read, never its budgets
+  const q = useQuery({ ...limitsCatalogQuery(scope), placeholderData: keepPreviousData });
+  const data = q.isPlaceholderData ? undefined : q.data;
+  const scopes = q.data?.scopes;
   const people = useDirectory(peopleOf) ?? NO_PEOPLE;
   const [editing, setEditing] = useState<DrawerEdit | null>(null);
   const [dismissedLink, setDismissedLink] = useState<string>('');
@@ -79,8 +82,8 @@ export function LimitsBody({ search, onSearch }: { search: LimitsSearch; onSearc
 
   const scopeOptions = [
     { value: 'company', label: 'Company' },
-    ...(data?.scopes.teams.map((t) => ({ value: `team:${t.id}`, label: `Team: ${t.name}` })) ?? []),
-    ...(data?.scopes.agents.map((a) => ({
+    ...(scopes?.teams.map((t) => ({ value: `team:${t.id}`, label: `Team: ${t.name}` })) ?? []),
+    ...(scopes?.agents.map((a) => ({
       value: `bot:${a.slug}`,
       label: a.own_count > 0 ? `${a.name} (${a.own_count} own)` : a.name,
     })) ?? []),
@@ -149,7 +152,7 @@ export function LimitsBody({ search, onSearch }: { search: LimitsSearch; onSearc
         <span>Showing</span>
         <Select label="Showing" labelHidden look="quiet" value={scope ?? 'company'} options={scopeOptions} onValueChange={onScopeChange} />
       </div>
-      {q.isPending && <p className="lim-sub" role="status">Loading budgets</p>}
+      {!data && !q.isError && <SkeletonRows label="Loading budgets" />}
       {q.isError && !data && <ReadFault what="Budgets" reads={[q]} inline />}
       {data && (
         <>
@@ -238,6 +241,7 @@ export function LimitsBody({ search, onSearch }: { search: LimitsSearch; onSearc
                   </div>
                   <Switch
                     label="Count plan runs"
+                    labelHidden
                     checked={data.money.count_subscription}
                     disabled={!data.money.can_toggle_subscription || busyId === 'count_subscription'}
                     onCheckedChange={(v) => void toggleSubscription(v)}

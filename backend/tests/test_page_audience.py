@@ -967,7 +967,6 @@ def test_restricted_page_leak_matrix_across_stored_shapes_transports_and_deletio
         "bots/ops/turns",
         "bots/finance/turns",
         "threads/catch-up",
-        "threads/rail",
         "threads/browse",
         "threads/home/bot:finance",
     ]

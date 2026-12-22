@@ -4,6 +4,8 @@ Your own external agent (Grok, Muse, Claude, Cursor, Codex or any other that spe
 as you: read and act on your tasks, goals, docs and bots, with your rights and no more. It connects
 to Tico's MCP server with a personal token.
 
+No Tico yet? Your agent can install one: [Install Tico with an agent](install-with-an-agent.md).
+
 This page covers an agent outside Tico that comes in to use it. When a bot in Tico needs a service that runs
 elsewhere, such as a cleaning company's MCP server, give the bot a Tool instead:
 [Work with a specialist outside Tico](connect-tools.md#work-with-a-specialist-outside-tico).

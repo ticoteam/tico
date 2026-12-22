@@ -128,7 +128,7 @@ SERVER_IMAGE = "ghcr.io/ticoteam/tico"
 # The same pinned images compose.yaml uses for the single-company front doors (a test keeps them equal).
 ROUTER_IMAGE = "caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0"
 TUNNEL_IMAGE = (
-    "cloudflare/cloudflared:2026.11.1@sha256:e613aadbc2d9511785d2e67a86b0c8ac18dd63a3f9af0d06faf04cbfdcb35f2d"
+    "cloudflare/cloudflared:2026.12.2@sha256:1984c699f48667554b8249e4f4953bf3d217ec20a9f6974a3770fb79712087e4"
 )
 # Tico Meet's media server, the same pinned image as compose.yaml's `livekit` (a test keeps them equal).
 MEET_IMAGE = "livekit/livekit-server:v1.13.11@sha256:25cd902de7cacbd5f1f779f6a6ac1eae20ba8f56b0935934ce6b0ab80d1e3d20"
