@@ -219,12 +219,13 @@ def test_budget_is_committed_before_start_and_settles_only_on_stop(fleet, monkey
     assert len(spot.starts) == 2
 
 
-def test_definitive_refusal_allows_immediate_fallback(fleet):
-    open_service, _, clouds = fleet
+def test_definitive_refusal_allows_fallback_on_first_inventory(fleet):
+    open_service, clock, clouds = fleet
     service = open_service()
     spot = clouds["spot"]
     spot.result = Unknown()
     key = service.reserve(job()).request_id
+    clock[0] += 15
     spot.inventory = [Instance(request_id=key, state="refused", market="spot")]
     assert service.reserve(job()).entry_id == "backup"
     assert service._launch(key)["charge"] == 0
@@ -359,6 +360,8 @@ def test_listener_ready_over_private_socket_needs_no_inbound_runner(fleet, monke
                 assert opaque.encode() not in body
                 return json.loads(body)
 
+            send("reserve", {**job().model_dump(), "boot": [opaque]}, 400)
+            assert not clouds["spot"].starts
             pending = send("reserve", {**job().model_dump(), "boot": opaque})
             ready = dict(request_id=pending["request_id"], machine_epoch="epoch")
             assigned = send("ready", ready)
@@ -530,3 +533,76 @@ def test_superseded_unknown_is_stopped_when_provider_finally_finds_it(fleet):
     service.reconcile()
     assert spot.stops == [("vm", key)]
     assert service.reserve(job()) == held
+
+
+def test_boot_limit_is_in_utf8_bytes_and_errors_hide_input():
+    script = "é" * 8192
+    request = job(boot=script)
+    assert request.boot == script and "boot" not in request.model_dump()
+    with pytest.raises(ValueError, match="16384") as error:
+        job(boot=script + "x")
+    assert "é" not in str(error.value)
+
+
+def test_unknown_waits_fifteen_seconds_before_inventory_even_across_restart(fleet, monkeypatch):
+    open_service, clock, clouds = fleet
+    spot = clouds["spot"]
+    spot.result = Unknown()
+    calls = []
+
+    def machines():
+        calls.append(clock[0])
+        return spot.inventory
+
+    monkeypatch.setattr(spot, "machines", machines)
+    service = open_service()
+    pending = service.reserve(job(boot="once"))
+    service.close()
+    clock[0] += 14
+    service = open_service()
+    assert service.reserve(job(boot="once")) == pending
+    assert not calls
+    spot.inventory = [Instance(request_id=pending.request_id, machine_id="vm", state="running", market="spot")]
+    service.reconcile()
+    assert service._launch(pending.request_id)["state"] == "unknown"
+    clock[0] += 1
+    assert service.reserve(job(boot="once")) == pending
+    assert calls[-1] == clock[0]
+    assert service._launch(pending.request_id)["machine"] == "vm"
+    assert spot.starts == [pending.request_id] and not clouds["backup"].starts
+
+
+@pytest.mark.parametrize("result", [Unknown(), Started(machine_id="newer")])
+def test_keep_oldest_live_machine_and_stop_only_distinct_duplicates(fleet, result):
+    open_service, clock, clouds = fleet
+    spot = clouds["spot"]
+    spot.result = result
+    service = open_service()
+    pending = service.reserve(job())
+    key = pending.request_id
+    clock[0] += 15
+    oldest = Instance(request_id=key, machine_id="oldest", started_at=116, state="running", market="spot")
+    spot.inventory = [
+        oldest.model_copy(update={"machine_id": "newer", "started_at": 117}),
+        oldest.model_copy(update={"machine_id": "gone", "state": "stopped", "started_at": 115}),
+        oldest,
+        oldest,
+    ]
+    assert service.reserve(job()) == pending
+    assert service._launch(key)["machine"] == "oldest"
+    assert spot.stops == [("newer", key)]
+    assert spot.starts == [key]
+
+
+def test_older_duplicate_discovered_after_ready_cannot_displace_running_job(fleet):
+    open_service, _, clouds = fleet
+    service = open_service()
+    key = service.reserve(job()).request_id
+    receipt = service.ready(key, "live")
+    cloud = clouds["spot"]
+    active = Instance(request_id=key, machine_id="m1", state="running", market="spot", started_at=115)
+    cloud.inventory = [active.model_copy(update={"machine_id": "late", "started_at": 114}), active]
+    service.reconcile()
+    assert cloud.stops == [("late", key)]
+    assert service._launch(key)["machine"] == "m1"
+    assert service.renew(op(receipt, "tick")).status == "confirmed"

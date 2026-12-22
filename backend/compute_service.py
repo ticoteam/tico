@@ -14,12 +14,14 @@ from socketserver import UnixStreamServer
 import time
 from typing import Literal, Self
 
-from pydantic import Field, model_validator
+from pydantic import Field, field_validator, model_validator
 
 from .compute_ledger import Conflict, Ledger
 from .compute_provider import ID, Amount, Contract, Positive, Provider, Refused, Resources, Started, Unknown
 
 RENT_WAIT = 15
+UNKNOWN_WAIT = 15
+MAX_BOOT_BYTES = 16_384
 HOLD_SECONDS = 180
 RENEW_SECONDS = 30
 LEASE_SECONDS = 90
@@ -67,6 +69,13 @@ class Reserve(Resources):
     requires: tuple[ID, ...] = ()
     allowed_runner_ids: tuple[ID, ...] | None = None
     boot: str = Field(default="", repr=False, exclude=True)
+
+    @field_validator("boot")
+    @classmethod
+    def check_boot(cls, script: str) -> str:
+        if len(script.encode("utf-8")) > MAX_BOOT_BYTES:
+            raise ValueError(f"Boot script exceeds {MAX_BOOT_BYTES} UTF-8 bytes")
+        return script
 
     @property
     def required(self) -> set[str]:
@@ -420,9 +429,19 @@ class Service:
             raise Conflict("unknown_request")
         return row
 
+    @staticmethod
+    def _await_inventory(launch, now):
+        # A superseded start can be cleaned up immediately. It cannot receive work.
+        return launch["state"] == "unknown" and not launch["refusal"] and now < launch["requested_at"] + UNKNOWN_WAIT
+
     def reconcile(self, request_id: str | None = None):
         """One complete inventory per provider. Call without an ID on a timer, including when the queue is idle."""
-        selected = self._launch(request_id)["provider"] if request_id else None
+        selected = None
+        if request_id:
+            launch = self._launch(request_id)
+            if self._await_inventory(launch, int(self.clock())):
+                return
+            selected = launch["provider"]
         for name, provider in self.providers.items():
             if selected is not None and name != selected:
                 continue
@@ -449,7 +468,7 @@ class Service:
                 row = self.ledger.db.execute(
                     "SELECT * FROM launches WHERE request=? AND provider=?", (key, name)
                 ).fetchone()
-                if row is None:
+                if row is None or self._await_inventory(row, now):
                     continue
                 candidates = by_key.get(key, [])
                 if row["state"] in ("refused", "stopped"):
@@ -479,19 +498,28 @@ class Service:
         age = now - launch["requested_at"]
         settle = provider.settle_seconds
         work = self.ledger.db.execute("SELECT * FROM work WHERE id=?", (launch["work"],)).fetchone()
+        # Before binding, prefer the oldest live instance over the start reply.
+        # After binding, a late duplicate must never displace the active execution.
+        bound = launch["machine"] if work["state"] != "waiting" or launch["state"] == "stopping" else None
         matches = sorted(
             items,
             key=lambda item: (
-                item.machine_id != launch["machine"] if launch["machine"] else False,
+                bound is not None and item.machine_id != bound,
                 item.state in ("stopped", "refused"),
+                item.state == "stopping" or item.interruption_at is not None,
+                item.started_at is None,
                 item.started_at or 0,
                 item.machine_id or "",
             ),
         )
         item = matches[0] if matches else None
-        for extra in matches[1:]:
-            self._discard(provider, launch, extra)
-        if item and launch["machine"] and item.machine_id != launch["machine"]:
+        if item:
+            seen = {item.machine_id}
+            for extra in matches[1:]:
+                if extra.machine_id not in seen:
+                    self._discard(provider, launch, extra)
+                    seen.add(extra.machine_id)
+        if item and bound and item.machine_id != bound:
             self._discard(provider, launch, item)
             item = None
         if item is None:
@@ -592,7 +620,8 @@ def local_socket(service: Service, path: Path) -> UnixStreamServer:
         def do_POST(self):
             try:
                 size = int(self.headers.get("Content-Length", "0"))
-                if not 0 < size <= 65536:
+                # A JSON escape may take six bytes for one byte of script.
+                if not 0 < size <= 65536 + 6 * MAX_BOOT_BYTES:
                     raise ValueError
                 body = self.rfile.read(size)
                 if self.path == "/v1/ready":

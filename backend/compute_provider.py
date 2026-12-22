@@ -73,7 +73,9 @@ class Provider(Protocol):
         ...
 
     def start(self, request_id: str, profile: str, resources: Resources, boot: str) -> Started | Refused | Unknown:
-        """Use request_id as the provider idempotency key. Never log or persist opaque boot data."""
+        """Use request_id for idempotency. Never log or persist the opaque boot script (up to 16 KiB UTF-8).
+        Return a fixed refusal code if provider framing exceeds a smaller user-data budget.
+        """
         ...
 
     def machines(self) -> Sequence[Instance]:
