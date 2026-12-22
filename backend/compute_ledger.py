@@ -1,41 +1,45 @@
 """Single-company compute ledger. No hub tables, provider calls or wall clock inside a write."""
 
 from contextlib import contextmanager
+from pathlib import Path
 import sqlite3
 from uuid import uuid4
 
-SCHEMA = """
-CREATE TABLE IF NOT EXISTS work(
- id TEXT PRIMARY KEY, kind TEXT NOT NULL, work_id TEXT NOT NULL, generation INTEGER NOT NULL,
- payload TEXT NOT NULL, state TEXT NOT NULL, runner TEXT, epoch TEXT, expires INTEGER, execution TEXT,
- cpu INTEGER NOT NULL, memory INTEGER NOT NULL, disk INTEGER NOT NULL,
- UNIQUE(kind, work_id, generation));
-CREATE UNIQUE INDEX IF NOT EXISTS active_work ON work(kind,work_id)
- WHERE state NOT IN ('released','expired');
-CREATE INDEX IF NOT EXISTS capacity ON work(runner,state);
-CREATE INDEX IF NOT EXISTS deadlines ON work(expires) WHERE state IN ('held','confirmed');
-CREATE TABLE IF NOT EXISTS operations(
- work TEXT, op_id TEXT, action TEXT, payload TEXT, PRIMARY KEY(work,op_id));
-CREATE TABLE IF NOT EXISTS launches(
- request TEXT PRIMARY KEY, work TEXT NOT NULL, pool TEXT NOT NULL, entry TEXT NOT NULL,
- provider TEXT NOT NULL, machine TEXT, state TEXT NOT NULL, day INTEGER NOT NULL, charge INTEGER NOT NULL,
- refusal TEXT);
-CREATE UNIQUE INDEX IF NOT EXISTS one_launch ON launches(work) WHERE state!='refused';
-CREATE INDEX IF NOT EXISTS launches_by_work ON launches(work);
-CREATE INDEX IF NOT EXISTS open_launches ON launches(pool,entry) WHERE state NOT IN ('refused','stopped');
-CREATE INDEX IF NOT EXISTS budget ON launches(pool,entry,day) WHERE state='stopped';
-"""
+from . import migrations
+
+COMPUTE_MIGRATIONS = migrations.DIRECTORY / "compute"
+APPLICATION_ID = 0x54494343  # TICC
 
 
 class Conflict(ValueError):
     """The caller must reconcile or use a new generation, never start on a rejected operation."""
 
 
+def _new_file(c):
+    application = c.execute("PRAGMA application_id").fetchone()[0]
+    if application == APPLICATION_ID:
+        return False
+    if application or c.execute("SELECT 1 FROM sqlite_schema LIMIT 1").fetchone():
+        raise ValueError("Expected a new file or a dedicated compute ledger")
+    return True
+
+
 class Ledger:
     def __init__(self, path, now, lease_seconds):
+        # Even a read-write open followed by close can checkpoint a hub's WAL.
+        path = Path(path)
+        if path.is_file() and path.stat().st_size:
+            with migrations.read_only(path) as existing:
+                _new_file(existing)
         self.db = sqlite3.connect(path, isolation_level=None)
         self.db.row_factory = sqlite3.Row
-        self.db.executescript(SCHEMA)
+        try:
+            if _new_file(self.db):
+                self.db.execute(f"PRAGMA application_id={APPLICATION_ID}")
+            migrations.apply(self.db, directory=COMPUTE_MIGRATIONS)
+        except BaseException:
+            self.db.close()
+            raise
         # The service could have been offline longer than the entire heartbeat window.
         self.db.execute("UPDATE work SET expires=? WHERE state='confirmed'", (now + lease_seconds,))
 

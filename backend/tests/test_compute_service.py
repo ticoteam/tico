@@ -301,3 +301,19 @@ def test_rental_limits_do_not_defer_an_owned_machine_until_midnight(fleet):
     assert service.reserve(job("second")) == Waiting(status="blocked", reason="daily_limit", retry_at=86400)
     service.report(machine())
     assert service.reserve(job("second")).runner_id == "laptop"
+
+
+def test_compute_migration_cannot_run_on_the_hub(tmp_path):
+    from backend import migrations
+    from backend.compute_ledger import COMPUTE_MIGRATIONS
+    from backend.config import Settings
+    from backend.store import Store
+
+    versions = {m.version for m in migrations.files(COMPUTE_MIGRATIONS)}
+    assert versions and versions.isdisjoint(m.version for m in migrations.files())
+    hub = tmp_path / "hub.sqlite"
+    Store(Settings(db_path=hub)).initialize()
+    before = hub.read_bytes()
+    with pytest.raises(ValueError, match="dedicated compute ledger"):
+        Service(hub, [], {})
+    assert hub.read_bytes() == before
