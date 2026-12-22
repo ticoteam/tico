@@ -1328,21 +1328,22 @@ def _marked(value):
     return False
 
 
+def _removed_page(value):
+    if isinstance(value, dict):
+        return (
+            value.get("removed") is True
+            and value.get("label") in REMOVED_LABELS
+            or any(_removed_page(v) for v in value.values())
+        )
+    return isinstance(value, list) and any(_removed_page(v) for v in value)
+
+
 def readable_page_refs(c, auth, who, refs, *, task_id=None, cache=None):
     """Remove the entire metadata object of a denied page, even on undecorated message transports. `cache` is
     file_visible's, for one read by `who`."""
     original = refs
     refs = H._json(refs, {}) if isinstance(refs, str) else refs
     denied = page_ref_denials(c, auth, who, refs, cache)
-
-    def removed_page(value):
-        if isinstance(value, dict):
-            return (
-                value.get("removed") is True
-                and value.get("label") in REMOVED_LABELS
-                or any(removed_page(v) for v in value.values())
-            )
-        return isinstance(value, list) and any(removed_page(v) for v in value)
 
     if not denied and not _marked(refs):
         return original
@@ -1395,9 +1396,11 @@ def readable_page_refs(c, auth, who, refs, *, task_id=None, cache=None):
         )
 
     def rejected(value):
-        return removed_page(value) or bool(page_references(value, c) & denied.keys())
+        return _removed_page(value) or bool(page_references(value, c) & denied.keys())
 
-    def clean(value, parent="", tid=task_id, context=None):
+    # It is handed itself: a function that names itself is a cycle, and would keep this read's rows until the cyclic
+    # collector ran.
+    def clean(clean, value, parent="", tid=task_id, context=None):
         direct = page_references(value, c, file_ids=context) & denied.keys() if isinstance(value, str) else set()
         if isinstance(value, dict):
             carried = H._json(value.get("refs"), {}) or {}
@@ -1429,7 +1432,7 @@ def readable_page_refs(c, auth, who, refs, *, task_id=None, cache=None):
             )
             if direct:
                 return {"removed": True, "label": denied[sorted(direct)[0]]}
-            shown = {k: clean(v, k, tid, context) for k, v in value.items()}
+            shown = {k: clean(clean, v, k, tid, context) for k, v in value.items()}
             if isinstance(value.get("label_sources"), dict):
                 shown["label_sources"] = {
                     qid: {label: source for label, source in sources.items() if not rejected(source)}
@@ -1465,14 +1468,14 @@ def readable_page_refs(c, auth, who, refs, *, task_id=None, cache=None):
                         shown[key] = "A page you can't open"
             return shown
         if isinstance(value, list):
-            return [clean(v, parent, tid, context) for v in value]
+            return [clean(clean, v, parent, tid, context) for v in value]
         if isinstance(value, str) and value.startswith(("{", "[")):
             return readable_page_refs(c, auth, who, value, task_id=tid, cache=cache)
         if direct:
             return {"removed": True, "label": denied[sorted(direct)[0]]}
         return value
 
-    shown = clean(refs)
+    shown = clean(clean, refs)
     return encode(shown) if isinstance(original, str) else shown
 
 

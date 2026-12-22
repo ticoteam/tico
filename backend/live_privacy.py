@@ -2,7 +2,6 @@
 
 import hashlib
 import json
-from functools import lru_cache
 
 from .store import H, Problem
 from . import read_cache
@@ -46,17 +45,40 @@ def member(c, actor, meeting):
     return visibility.live_meeting_readable(c, actor, meeting)
 
 
+KEPT = 4096  # answers one Sources keeps of each kind
+
+
+def _keep(kept, key, found):
+    if len(kept) >= KEPT:
+        kept.clear()
+    kept[key] = found
+    return found
+
+
 class Sources:
-    """One read snapshot only; caches contain identifiers, never customer text."""
+    """One read snapshot only; caches contain identifiers, never customer text. They are plain dicts: an lru_cache of
+    its own method would hold this object in a cycle, with every row it reaches, until the cyclic collector ran."""
 
     def __init__(self, c):
         self.c = c
         self.messages = {}
-        self.room = lru_cache(maxsize=4096)(self._room)
-        self.conversation = lru_cache(maxsize=4096)(self._conversation)
-        self.attempt = lru_cache(maxsize=4096)(self._attempt)
+        self.rooms = {}
+        self.conversations = {}
+        self.attempts = {}
         self.primed = {}
         self.primed_rooms = {}
+
+    def room(self, cid):
+        found = self.rooms.get(cid)
+        return _keep(self.rooms, cid, self._room(cid)) if found is None else found
+
+    def conversation(self, cid):
+        found = self.conversations.get(cid)
+        return _keep(self.conversations, cid, self._conversation(cid)) if found is None else found
+
+    def attempt(self, aid):
+        found = self.attempts.get(aid)
+        return _keep(self.attempts, aid, self._attempt(aid)) if found is None else found
 
     def _room(self, cid):
         # The stored row as H.conversation reads it, so a page that read its rooms together does not read each again.
@@ -213,9 +235,7 @@ class Sources:
         if aid and include_run:
             ids.update(self.attempt(aid))
         if root:
-            if len(self.messages) >= 4096:
-                self.messages.clear()
-            self.messages[cache_key] = (frozenset(ids), frozenset(seen))
+            _keep(self.messages, cache_key, (frozenset(ids), frozenset(seen)))
         return ids
 
     def _attempt(self, aid):
