@@ -59,10 +59,13 @@ def test_seed(seed: int) -> None:
 
 def test_wal_maintenance_leaves_the_armed_fault_for_the_rig() -> None:
     with world.World(1) as w:
+        # With no worker, SQLite's own checkpoint inside a commit is what keeps the rig's WAL small.
+        assert w.read(lambda c: c.execute("PRAGMA wal_autocheckpoint").fetchone()[0]) == 1000
         with w.store.transaction() as c:
             c.execute("CREATE TABLE checkpoint_probe(payload BLOB)")
             c.execute("INSERT INTO checkpoint_probe VALUES (zeroblob(?))", (WAL_CHECKPOINT_BYTES,))
             c.after_commit.append(hold_writer(lambda: world.METER.arm(0)))
+        # The rig starts no worker. If one comes back, wait for it, so this fails every time and not only when it wins.
         checkpointer = w.store._checkpointer
         if checkpointer is not None:
             checkpointer.join()
