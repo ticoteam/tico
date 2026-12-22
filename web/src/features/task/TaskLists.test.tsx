@@ -237,7 +237,7 @@ describe("a teammate's list", () => {
     await waitFor(() => expect(titles()).toEqual(['Shipped the fix', 'Bulk edit stock']));
     expect(head().textContent).toBe('QA Agent');
     const read = new URL(calls.find((c) => c.includes('owner='))!, 'http://x').searchParams;
-    expect(Object.fromEntries(read)).toEqual({ owner: 'bot:qa', status: 'open', brief: 'true', exact: 'true', limit: '200' });
+    expect(Object.fromEntries(read)).toEqual({ owner: 'bot:qa', status: 'open', brief: 'true', exact: 'true', limit: '200', links: 'false' });
     expect(calls.filter((c) => c.includes('owner='))).toHaveLength(1);
     expect(nextInList('t12', 'bot:qa')).toBe('7');
   });
