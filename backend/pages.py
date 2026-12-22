@@ -136,6 +136,23 @@ def page_list_filters(c, *, kind="", stale=False):
     return where, args
 
 
+def _primed_versions(c, rows):
+    """list_marks's version rows from the ones prime_views kept in this snapshot, or None when any is not there. A file
+    with no version row is left out, as the join in list_marks's own query leaves it out."""
+    primed, found = read_cache.cache(c) or {}, {}
+    for r in rows:
+        if not r["current_version"]:
+            continue
+        key = ("one", VIEW_VERSION_SQL, (r["id"], r["current_version"]))
+        if key not in primed or not {"cadence", "live", "live_version"}.issubset(r.keys()):
+            return None
+        if (v := primed[key]) is not None:
+            live = r["live_version"] == v["version"] and r["live"]
+            marks = {"cadence": r["cadence"], "live": live, "has_app": v["app"] is not None}
+            found[r["id"]] = {**dict(v), "file_id": r["id"], **marks}
+    return found
+
+
 def list_marks(c, who, rows):
     """Version marks for rows the caller already may read."""
     from . import file_reviews
@@ -143,8 +160,9 @@ def list_marks(c, who, rows):
     current = sorted({r["id"] for r in rows if r["current_version"]})
     if not current:
         return {}
-    version_data = {}
-    for part in H.chunks(current):
+    primed = _primed_versions(c, rows)
+    version_data = primed or {}
+    for part in H.chunks(current if primed is None else []):
         marks = ",".join("?" * len(part))
         version_data.update(
             (v["file_id"], v)
@@ -170,7 +188,10 @@ def list_marks(c, who, rows):
     }
 
 
-VIEW_VERSION_SQL = "SELECT version,actor,created_at,app FROM bot_file_versions WHERE file_id=? AND version=?"
+VIEW_VERSION_SQL = (
+    "SELECT version,actor,created_at,app,COALESCE(source_digest,digest) AS digest "
+    "FROM bot_file_versions WHERE file_id=? AND version=?"
+)
 REPLACED_FILE_COLUMNS = (
     "id,bot_id,scope,identity,title,kind,locator,current_version,state,task_id,conversation_id,archived"
 )
@@ -189,8 +210,9 @@ def prime_views(c, rows):
     for part in H.chunks(sorted(current)):
         marks = ",".join("?" * len(part))
         for v in c.execute(
-            "SELECT v.file_id,v.version,v.actor,v.created_at,v.app FROM bot_file_versions v JOIN bot_files f "
-            "ON f.id=v.file_id AND f.current_version=v.version WHERE v.file_id IN (%s)" % marks,
+            "SELECT v.file_id,v.version,v.actor,v.created_at,v.app,COALESCE(v.source_digest,v.digest) AS digest "
+            "FROM bot_file_versions v JOIN bot_files f ON f.id=v.file_id AND f.current_version=v.version "
+            "WHERE v.file_id IN (%s)" % marks,
             part,
         ):
             found[v["file_id"]] = v
@@ -511,21 +533,19 @@ class Pages:
             "(p.archived=1 OR f.archived=1)" if archived else "p.archived=0 AND f.archived=0",
         ]
         params = []
-        if bot:
-            with self.store.read() as c:
-                bot = (H.resolve_bot(c, H.actor_id(bot)) or {}).get("id", H.actor_id(bot))
-            where.append(
-                "f.id IN (SELECT id FROM bot_files WHERE bot_id=? UNION SELECT page_id FROM page_links WHERE target=?)"
-            )
-            params += [bot, "bot:" + bot]
-        if task:
-            with self.store.read() as c:
-                task = self.auth.resolve_task(c, who, task)
-            where.append("f.id IN (" + page_links.TASK_FILE_IDS + ")")
-            params += [task, "task:" + task, "task:" + task]
         with self.store.read_transaction() as c:
+            if bot:
+                bot = (H.resolve_bot(c, H.actor_id(bot)) or {}).get("id", H.actor_id(bot))
+                where.append(
+                    "f.id IN (SELECT id FROM bot_files WHERE bot_id=? "
+                    "UNION SELECT page_id FROM page_links WHERE target=?)"
+                )
+                params += [bot, "bot:" + bot]
             if task:
-                self.auth.task(c, who, task)
+                task = self.auth.resolve_task(c, who, task)
+                self.auth.task(c, who, task, tags=False)
+                where.append("f.id IN (" + page_links.TASK_FILE_IDS + ")")
+                params += [task, "task:" + task, "task:" + task]
             cache = {}
             predicates, values = page_list_filters(c, kind=page_kind, stale=stale)
             where.extend(predicates)
@@ -536,8 +556,8 @@ class Pages:
             with page_links.visible_filters(c, self.auth, who, linked, role, writer) as (sql, args):
                 found, nxt = scan(
                     c,
-                    "SELECT f.*,p.cadence,p.as_of,p.replaced_by_id,p.audience,p.own_permissions,p.archived AS page_archived "
-                    "FROM pages p JOIN bot_files f ON f.id=p.file_id",
+                    "SELECT f.*,p.cadence,p.as_of,p.replaced_by_id,p.audience,p.own_permissions,p.archived AS page_archived,"
+                    "p.live,p.live_version FROM pages p JOIN bot_files f ON f.id=p.file_id",
                     [*where, *sql],
                     [*params, *args],
                     limit,
