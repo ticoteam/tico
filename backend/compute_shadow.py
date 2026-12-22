@@ -56,7 +56,9 @@ def shadow(c, executor, pool_ref, order=None, *, only=None):
         if compute_pool.slot_admission(c, executor, worker, burst=True) is not False:
             return False
         return (
-            compute_pool.candidate(c, executor, worker, job=dict(job), demand=demand, company_paid=True, open_slot=True)
+            compute_pool.candidate(
+                c, executor, worker, job=dict(job), demand=demand, company_paid=True, open_slot=True, preview=True
+            )
             is not None
         )
 

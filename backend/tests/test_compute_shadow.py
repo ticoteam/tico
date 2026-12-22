@@ -166,3 +166,28 @@ def test_live_preview_forgets_a_disabled_pool_and_ignores_an_absent_job(cloud, m
         hubdb_pools.update(c, pid, {"burst_enabled": False})
     cloud.manager.pressure(at + 60)
     assert cloud.manager.placement_sample is None
+
+
+@pytest.mark.parametrize("scope", ["bot", "job"])
+def test_preview_peer_error_does_not_log_claim_details(cloud, monkeypatch, caplog, scope):
+    from backend import execution
+
+    pid, peer, paid = wave(cloud, monkeypatch)
+    with cloud.store.transaction() as c:
+        c.execute("UPDATE runners SET turns_at_once=0 WHERE id=?", (paid["runner_id"],))
+
+    original = execution.claim_refusal
+
+    def check(c, settings, runner, *args, **kwargs):
+        if runner["id"] == peer:
+            raise ValueError("private peer details")
+        return original(c, settings, runner, *args, **kwargs)
+
+    if scope == "bot":
+        monkeypatch.setattr(execution, "claim_refusal", check)
+    else:
+        monkeypatch.setattr(compute_pool, "_offer", check)
+    cloud.manager.pressure(cloud.at[0] + CM.BURST_WAIT + 61)
+    assert "preview unavailable (ValueError)" in caplog.text
+    assert "private peer details" not in caplog.text and peer not in caplog.text
+    assert cloud.manager.placement_sample is None
