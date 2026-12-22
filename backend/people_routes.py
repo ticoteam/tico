@@ -508,7 +508,7 @@ def messages(
             chat=(deps.auth, room),
             **views.page_options(limit, max_bytes),
         )
-        turn_work.annotate(c, deps.auth, request.state.identity, page["messages"])
+        turn_work.annotate(c, deps.auth, request.state.identity, page["messages"], filtered=True)
         services(request).visual_view(c, request.state.identity, page["messages"])
         known = teammate_access.Known(c, request.state.identity, deps.auth)  # people the reader may not see
         return {

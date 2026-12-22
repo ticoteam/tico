@@ -1233,12 +1233,12 @@ def task(request: Request, tid: str, deps: Injected, view: Literal["detail"] | N
             for t in child_rows
         ]
         from .chat_goals import may_direct
-        from .task_reads import comment_rights
+        from .task_reads import refuse_comment
         from .task_calls import can_work
         from .views import task_wait
 
         try:
-            comment_rights(c, auth, who, tid)
+            refuse_comment(c, auth, who, row)  # comment_rights, on the row auth.task already gave this reader
             can_comment = True
         except Problem:
             can_comment = False
@@ -1269,7 +1269,7 @@ def task(request: Request, tid: str, deps: Injected, view: Literal["detail"] | N
         parent = None
         if parent_id := shown_task["parent_id"]:
             try:
-                parent_row = auth.task(c, who, parent_id)
+                parent_row = auth.task(c, who, parent_id, tags=False)
             except Problem:
                 parent_row = None
             if parent_row:
@@ -1302,7 +1302,9 @@ def task(request: Request, tid: str, deps: Injected, view: Literal["detail"] | N
             "comments": []
             if slim
             else s.visual_view(
-                c, who, turn_work.annotate(c, auth, who, H.task_comments(c, tid, actor=privacy.actor(who)))
+                c,
+                who,
+                turn_work.annotate(c, auth, who, H.task_comments(c, tid, actor=privacy.actor(who)), filtered=True),
             ),
             "execution": None if slim else task_execution(c, auth, settings, who, row),
             # Each agent on the task with its own session view (one row per agent, `session=` on the timeline).
