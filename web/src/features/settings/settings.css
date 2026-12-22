@@ -233,7 +233,6 @@ html[data-layout="cards"] .g-fleet>.fl-more{display:inline-grid;justify-self:end
 .g-cpool-base.is-quiet .row-title,.g-cpool-base.is-quiet .row-cell,.g-cpool-base.is-quiet .row-fig{color:var(--muted)}
 .g-cpool-base .row-cell{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s-1)}
 .row.g-cpool-base{height:auto;min-height:var(--row);padding-block:var(--s-1)}
-.cpool-badge{border-radius:var(--r-pill);background:var(--well-2);padding:0 var(--s-1);font-size:var(--t-sm);color:var(--ink)}
 .cpool-name{display:grid;grid-template-columns:minmax(0,1fr) 104px;align-items:baseline;gap:var(--s-2);min-width:0}
 .cpool-name>.row-title:only-child{grid-column:1 / -1}
 .cpool-live{color:var(--ink)}
@@ -251,7 +250,8 @@ html[data-layout="cards"] .g-fleet>.fl-more{display:inline-grid;justify-self:end
 .cpool-foot.is-readonly{display:flex;align-items:center;justify-content:space-between;padding:var(--s-2) var(--s-3)}
 .cpool-settings-body{padding:var(--s-2) var(--s-3) var(--s-3);border-top:1px solid var(--line);background:var(--well)}
 .cpool-settings-body .fact-v{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s-1) var(--s-2)}
-.cpool-subhead{margin:0 0 var(--s-1);font-size:var(--t-sm);font-weight:var(--w-strong);color:var(--muted)}
+/* under a computer's Pool: read whole, not beside the value where it squeezed the label out */
+.cpool-note{margin:0;padding-inline:var(--s-2);white-space:normal}
 @container cpool (max-width:560px){
   .cpool-settings-body .facts .fact{grid-template-columns:minmax(0,1fr);gap:var(--s-1)}
   .cpool-meter{width:32px}

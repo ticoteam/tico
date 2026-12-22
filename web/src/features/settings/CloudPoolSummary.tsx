@@ -10,9 +10,11 @@ import { Field } from '@/kit/Field';
 import { Ago } from '@/kit/Ago';
 import { Icon } from '@/kit/Icon';
 import { Facts } from '@/kit/LabelValue';
+import { Pill } from '@/kit/Pill';
+import { SectionHead } from '@/kit/SectionHead';
 import { Segmented } from '@/kit/Segmented';
 import { Select } from '@/kit/Select';
-import { Line, SwitchLine, Verb, Word, act, useAdmin } from './parts';
+import { Line, SwitchLine, Verb, Word, act, agentsWord, useAdmin } from './parts';
 import { burstAutoscaleQuery, cloudMachinesQuery, pooledIds, poolsQuery, type CloudCluster, type CloudPool, type CloudPoolBase, type HybridCloud } from './queries';
 
 const STATES: Record<string, string> = {
@@ -47,8 +49,6 @@ function RowName({ title, provider, runtime }: { title: string; provider?: strin
   );
 }
 
-const plural = (n: number, word: string) => `${n} ${n === 1 ? word : `${word}s`}`;
-
 const MODES = [
   { value: 'off', label: 'Off' },
   { value: 'auto', label: 'Automatic' },
@@ -76,7 +76,7 @@ function MachineRow({ b, selected, draining }: { b: CloudPoolBase; selected: boo
       <RowName title={machineLabel(b.label || 'Tico machine')} provider={b.provider} runtime={b.runtime} />
       <span className={quiet ? 'row-cell' : 'row-cell cpool-live'}>
         {stateLabel}
-        {draining && <span className="cpool-badge">Draining</span>}
+        {draining && <Pill flag>Draining</Pill>}
       </span>
       <span className={warn ? 'cpool-disk is-warn' : 'cpool-disk'}>
         {hasDisk && !b.problem && (
@@ -85,9 +85,9 @@ function MachineRow({ b, selected, draining }: { b: CloudPoolBase; selected: boo
           </span>
         )}
         <span className="cpool-disk-text">{diskText}</span>
-        {b.low_disk && <span className="cpool-badge">Low disk</span>}
+        {b.low_disk && <Pill flag>Low disk</Pill>}
       </span>
-      <span className="row-fig">{plural(b.bots, 'agent')}</span>
+      <span className="row-fig">{agentsWord(b.bots)}</span>
       {b.runner_id ? <Icon name="panel" /> : <span />}
     </>
   );
@@ -121,7 +121,7 @@ function SandboxRow({ sandboxes: s }: { sandboxes: NonNullable<CloudCluster['san
       <span className="cpool-disk">
         <span className="cpool-disk-text">{`${s.awake} awake / ${s.asleep} asleep`}</span>
       </span>
-      <span className="row-fig">{plural(s.total, 'agent')}</span>
+      <span className="row-fig">{agentsWord(s.total)}</span>
       <span />
     </div>
   );
@@ -342,7 +342,7 @@ export function CloudPoolSummary({ open }: { open?: string }) {
   const bases = new Map(shared?.bases.map((b) => [b.runner_id, b]));
   return (
     <>
-      <div className="cpool-head"><h3 className="cpool-subhead">Pools</h3>{admin && <NewPool />}</div>
+      <SectionHead name="Pools" actions={admin && <NewPool />} />
       {admin && data?.hybrid && <HybridNote hybrid={data.hybrid} />}
       {standaloneCluster && (
         <section className="cpool-card" aria-label="Tico machines" data-target="setting:cloud-pool">
@@ -374,7 +374,7 @@ export function CloudPoolSummary({ open }: { open?: string }) {
             <div className="cpool-list">
               <div className="cpool-head">
                 <span className="row-sub">Your machines</span>
-                {admin && <Select label="Add machine" labelHidden look="quiet" placeholder="+ Add machine" value={null}
+                {admin && <Select label="Add machine" labelHidden look="quiet" placeholder="Add machine" value={null}
                   disabled={!available.length} options={available.map((c) => ({ value: c.id, label: machineLabel(c.label || c.id) }))}
                   onValueChange={(computer) => void act('settings.addPoolMember', { pool: pool.id, computer })} />}
               </div>
