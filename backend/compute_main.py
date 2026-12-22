@@ -1,16 +1,19 @@
 """Runs one company's compute service from a settings file, on a computer of its own: `python -m backend.compute_main FILE`.
 
     {"directory": "/var/lib/tico-ci/acme/compute",
-     "aws": {"region": "us-east-1", "subnets": ["subnet-1"], "security_group": "sg-1", "most_minutes": 120},
+     "aws": {"region": "us-east-1", "subnets": ["subnet-1"], "security_group": "sg-1", "owner": "acme-ci",
+             "most_minutes": 120},
      "entries": [{"pool_id": "ci", "entry_id": "spot", "position": 0, "provider_id": "aws", "profile": "spot",
                   "capabilities": ["isolation=vm", "arch=x64"], "max_machines": 20, "boot_seconds": 1800,
                   "daily_limit_microusd": 70000000}]}
 
+`owner` is this service's own name on its machines in AWS: never change it, and never give it to a second service.
 The entries are tried in the order of `position`. AWS access comes from the process, never from this file. It needs only
 pydantic and boto3, not the rest of the hub.
 """
 
 import json
+import re
 import signal
 import sys
 from pathlib import Path
@@ -34,8 +37,8 @@ def read(text: str) -> tuple[Path, Setup, list[Entry]]:
             raise ValueError(f"{one.entry_id}: this service rents from aws only")
         if one.daily_limit_microusd is None or one.max_machines is None:
             raise ValueError(f"{one.entry_id}: set daily_limit_microusd and max_machines")
-    if not entries or not setup.subnets:
-        raise ValueError("entries and subnets cannot be empty")
+    if not entries or not setup.subnets or not re.fullmatch(r"[a-z0-9-]+", setup.owner):
+        raise ValueError("entries and subnets cannot be empty, and owner is lowercase letters, digits and hyphens")
     return Path(directory), setup, entries
 
 

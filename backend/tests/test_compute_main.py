@@ -15,7 +15,7 @@ ENTRY = {
     "boot_seconds": 1800,
     "daily_limit_microusd": 70_000_000,
 }
-AWS = {"region": "us-east-1", "subnets": ["subnet-1"], "security_group": "sg-1"}
+AWS = {"region": "us-east-1", "subnets": ["subnet-1"], "security_group": "sg-1", "owner": "acme-ci"}
 
 
 def settings(entry=None, **more):
@@ -37,6 +37,7 @@ def test_the_settings_file_becomes_entries_and_a_setup():
         settings({"provider_id": "other"}),
         settings(entries=[]),
         settings(aws=AWS | {"subnets": []}),
+        settings(aws=AWS | {"owner": ""}),
     ],
 )
 def test_a_missing_or_misspelled_limit_stops_the_start(text):

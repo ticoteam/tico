@@ -24,6 +24,7 @@ from .compute_provider import Instance, Quote, Refused, Resources, Started, Unkn
 Market = Literal["spot", "on-demand"]
 SPOT, ON_DEMAND = "spot", "on-demand"
 MANAGED_BY = "tico-compute"
+OWNER_TAG = "tico-owner"
 REQUEST_TAG = "tico-request"
 RATE_TAG = "tico-rate"  # what an hour of this machine costs, so its bill can be worked out once it is gone
 STOP_MIN = 10  # from the deadline to the end of the bill
@@ -82,11 +83,16 @@ class Need:
 
 @dataclass(frozen=True)
 class Setup:
-    """Where machines run and what they start from. `image_names` is the name pattern for each arch."""
+    """Where machines run and what they start from. `image_names` is the name pattern for each arch.
+
+    `owner` names one compute service and never changes. Services can share an AWS account: each lists and ends only the
+    machines with its own name, so two of them with the same name would end each other's.
+    """
 
     region: str
     subnets: tuple[str, ...]
     security_group: str
+    owner: str
     instance_profile: str = ""
     image_owner: str = IMAGE_OWNER
     image_names: dict[str, str] = field(default_factory=IMAGE_NAMES.copy)
@@ -247,7 +253,11 @@ class Aws:
     def _instances(self) -> list[Instance]:
         pages = self._pages(
             "describe_instances",
-            Filters=[{"Name": "tag:ManagedBy", "Values": [MANAGED_BY]}, {"Name": "tag-key", "Values": [REQUEST_TAG]}],
+            Filters=[
+                {"Name": "tag:ManagedBy", "Values": [MANAGED_BY]},
+                {"Name": f"tag:{OWNER_TAG}", "Values": [self.setup.owner]},
+                {"Name": "tag-key", "Values": [REQUEST_TAG]},
+            ],
         )
         return [self._instance(one) for page in pages for group in page["Reservations"] for one in group["Instances"]]
 
@@ -309,6 +319,7 @@ class Aws:
         tags = [
             {"Key": "Name", "Value": MANAGED_BY},
             {"Key": "ManagedBy", "Value": MANAGED_BY},
+            {"Key": OWNER_TAG, "Value": self.setup.owner},
             {"Key": REQUEST_TAG, "Value": request},
         ]
         if rate is not None:
@@ -318,7 +329,9 @@ class Aws:
             "InstanceType": type_,
             "MinCount": 1,
             "MaxCount": 1,
-            "ClientToken": hashlib.sha256(f"{request}/{market}/{type_}/{subnet}".encode()).hexdigest(),
+            "ClientToken": hashlib.sha256(
+                f"{self.setup.owner}/{request}/{market}/{type_}/{subnet}".encode()
+            ).hexdigest(),
             "UserData": data,
             "SubnetId": subnet,
             "SecurityGroupIds": [self.setup.security_group],
