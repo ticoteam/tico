@@ -169,25 +169,25 @@ def test_the_lookup_for_a_bots_open_review_leaves_finished_tasks_unread(api):
 
     def filed(c, bot, done=True):
         body = "Read its runs.\n\n" + H.BOT_REVIEW_ID.format(id=bot)
-        title = TITLE if bot == "ops" else "Review another's runs"
+        title = H.HELD_REVIEW_TITLE.format(bot=bot)
         made = H.task_create(c, H.TICO_ACTOR, title, body, owner, deduplicate=False, lint=False)["id"]
         if done:
             H.task_close(c, H.TICO_ACTOR, made, "Settled.")
         return made
 
     with api.app.state.store.transaction() as c:
-        assert H.last_bot_review(c, "ops", owner, TITLE) is None
+        assert H.last_bot_review(c, "ops", owner, H.HELD_REVIEW_TITLE, "ops") is None
         finished = [filed(c, "ops") for _ in range(2)]
         for n, tid in enumerate(finished):
             c.execute("UPDATE tasks SET created_at=? WHERE id=?", (H.shift(H.now(), minutes=n - 90), tid))
         for _ in range(51):  # a whole page of newer ones about another bot
             filed(c, "other")
-        assert H.bot_review_tasks(c, "ops", owner, TITLE) == []
-        last = H.last_bot_review(c, "ops", owner, TITLE)
+        assert H.bot_review_tasks(c, "ops", owner, H.HELD_REVIEW_TITLE, "ops") == []
+        last = H.last_bot_review(c, "ops", owner, H.HELD_REVIEW_TITLE, "ops")
         assert (last["id"], last["status"]) == (finished[1], "closed"), "the newest finished one, to reopen"
         still_open = filed(c, "ops", done=False)
-        assert [t["id"] for t in H.bot_review_tasks(c, "ops", owner, TITLE)] == [still_open]
-        assert H.last_bot_review(c, "ops", owner, TITLE)["id"] == still_open
+        assert [t["id"] for t in H.bot_review_tasks(c, "ops", owner, H.HELD_REVIEW_TITLE, "ops")] == [still_open]
+        assert H.last_bot_review(c, "ops", owner, H.HELD_REVIEW_TITLE, "ops")["id"] == still_open
 
 
 def test_the_next_bot_to_take_a_renamed_bots_slug_gets_a_review_of_its_own(api):
@@ -898,6 +898,49 @@ def test_a_saved_choice_closes_the_operators_review_of_a_private_held_run(api):
     assert statuses() == ['done']
     with api.app.state.store.read() as c:
         assert c.execute("SELECT status FROM tasks WHERE id=?", (own['id'],)).fetchone()[0] == 'open'
+
+
+def test_deciding_the_held_runs_finishes_their_review_and_not_the_task_for_work_that_cannot_start(api):
+    """Both tasks are Agent Ops's and name the bot's id. Closing the second also lets the work it holds start again."""
+    from backend import bot_stops
+
+    _, _, attempt = held(api)
+    with api.app.state.store.transaction() as c:
+        job = dict(c.execute("SELECT * FROM jobs WHERE id=?", (attempt['job_id'],)).fetchone())
+        cannot_start = bot_stops.cant_start(c, {**job, 'job_id': job['id'], 'task_id': None}, 'no checkout', 'Test Mac')
+    [review] = reviews(api)
+    post(
+        api,
+        f"jobs/{attempt['job_id']}/reconcile",
+        {
+            'run_id': attempt['id'],
+            'decision': 'dismiss',
+            'note': 'The pull request is merged; nothing to repeat.',
+            'acknowledge_uncertain_effects': True,
+        },
+    )
+    with api.app.state.store.read() as c:
+        assert H.task(c, review['id'])['status'] == 'done'
+        assert H.task(c, cannot_start)['status'] == 'open'
+
+
+def test_an_open_review_of_held_runs_keeps_no_other_kind_of_task_from_agent_ops(api):
+    from backend import cloud_machine_health
+
+    _, _, attempt = held(api)
+    with api.app.state.store.transaction() as c:
+        job = dict(c.execute("SELECT * FROM jobs WHERE id=?", (attempt['job_id'],)).fetchone())
+        for _ in range(2):  # one open task of each kind, not one per try
+            cloud_machine_health.file_card(c, 'ops', 'no capacity', 0.0)
+            api.app.state.execution._tell_maintainer(c, job, None)
+        titles = [
+            r['title']
+            for r in c.execute(
+                "SELECT title FROM tasks WHERE owner_id=? AND status='open' ORDER BY title",
+                (H.bot_actor(H.FLEET_MAINTAINER),),
+            )
+        ]
+    assert titles == ["Check ops's cloud machine", "Find why ops's runs keep stopping", TITLE]
 
 
 def test_health_reads_no_held_run_of_a_bot_the_reader_may_not_read(api):
