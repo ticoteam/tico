@@ -814,7 +814,7 @@ Timeline messages: the existing message view plus `thread_id`, `root_id`, `seq`,
 `{"id": "more:<thread id>", "thread_id", "depth", "collapsed": true, "count", "cursor", "unread"}`.
 `/api/v2/conversations/*` stay as aliases for one release. Every list is paged and byte-capped.
 
-### 10.1 Pins, the rail, Browse and Catch up (`backend/thread_rail.py`)
+### 10.1 Pins, Browse and Catch up (`backend/thread_rail.py`)
 
 Schema (migration 0063): `thread_pins(id, thread_id, actor, pinned, created_at, updated_at)`, unique `(thread_id,
 actor)`; `pinned` 1 pins a root for that actor, 0 unpins it for them over a pin for everyone. `conversations.
@@ -828,40 +828,25 @@ a sub-thread shows its root's.
 | `DELETE /api/v2/threads/{id}/pin` | `thread_rail.unpin(...)` → thread view: a row with `pinned` 0 when the root is pinned for everyone, else the row goes |
 | `PATCH /api/v2/threads/{id} {"pinned_for_everyone": bool}` | `thread_rail.set_pinned_for_everyone(c, principal, thread_id, value)`: managers only (`can_manage`, 403); 422 `pin_everyone` on a 1:1 DM, a Home, a task's or a meeting's thread. Taking it off drops the rows with `pinned` 0 |
 | `POST /api/v2/threads {..., "pin_for_members": true}` | `threads.create(..., pin_for_members=True)`: a pin row for the starter and every `human:` member |
-| `GET /api/v2/threads/rail?cursor=&limit=100` | `thread_rail.rail(c, viewer, cursor=None, limit=100)` → `{"pinned": [view], "threads": [view], "catch_up": 7, "catch_up_ids": [root id], "unread": [item], "dms": {actor: unread}, "next_cursor"}` |
 | `GET /api/v2/threads/browse?q=&cursor=&limit=50` | `thread_rail.browse(c, viewer, q=None, cursor=None, limit=50)` → `{"threads": [view + "member_count"], "next_cursor"}` |
 | `GET /api/v2/threads/catch-up?cursor=&limit=20` | `thread_rail.catch_up(c, viewer, cursor=None, limit=20)` → `{"items": [{"thread": view, "new_count": 4, "new_count_partial": false, "mention": true, "messages": [timeline message], "more": 0}], "count": 7, "next_cursor"}` |
-| `GET /api/v2/threads/catch-up/count` | `thread_rail.catch_up_count(c, viewer)` → `{"count": 7, "ids": [root id]}`: Catch up's `count` and the roots it counts, in its order (the rail's `catch_up` and `catch_up_ids`), with no card or message to show |
+| `GET /api/v2/threads/catch-up/count` | `thread_rail.catch_up_count(c, viewer)` → `{"count": 7, "ids": [root id]}`: Catch up's `count` and the roots it counts, in its order, with no card or message to show |
 
-Rail. Candidates are open roots the viewer reads (`readable_sql`, then `thread_readable`) with audience company, team
-or members, or a DM with two or more others (`_dm_members`); never a 1:1 DM, a Home, a task's thread or a meeting. The
-viewer is in one as its starter, a member (or in a member group), a follower of it or of any thread under it, a
-participant, or by a pin. `pinned` (at most 200 a page, a quarter of the page's bytes) is every candidate pinned for
-the viewer, a pin for everyone on a thread they never joined included; `threads` (half the page's bytes) the rest they
-are in. Both are ordered by title, case-insensitively, unnamed last, then id, and each goes on through the same
-opaque `next_cursor` until both are done (null then), so a row past either cap is on a later page.
-Rows are list rows: `me.unread` and `me.activity` sum the open subtree, as in the sidebar, plus `activity_seq`.
-`catch_up` (Catch up's `count`), `catch_up_ids` (the roots it counts, at most 99) and `dms` (`threads.one_dm_unread`:
-`{actor: unread}` for each open, followed, unmuted DM with exactly one other person or bot) are on the first page only:
-later pages have `null`, `[]` and `{}`. The sidebar's first page has the same DM counts apart: `bot_dms` and
-`person_dms`. `unread` (first page only, `[]` after) is each Catch up item the rail does not hold (a 1:1 DM, a Home, a
-task's thread, a thread the viewer is in only by a mention), in Catch up's order, from the same walk as `catch_up` and
-`catch_up_ids`, so the rows and the badge agree: `{id, title, name, audience, dm_with, dm_with_count, home_actor,
-new_count, new_count_partial, mention, task_id, last_message_at}`. A client lists them under Threads while they are in its Catch up set.
-
-Live updates. A client reads the rail whole on first load, on `reset`, on `needs` and on a safety poll every few
+Live updates. A client reads its thread list (`GET /api/v2/threads`) whole on first load, on `reset`, on `needs` and on a safety poll every few
 minutes, and patches it from the `threads` topic in between. One `activity` event stands for every activity row of
 that thread in its batch: `message_id` is the newest of them the viewer reads, `unread_count` how many of them pass
 `threads.unread_message_sql` for the viewer past their mark (a person's message not their own, or a delivery to them
 that counts under the task rule; one indexed lookup a row) and `unread` whether any does, so the row's `me.unread` goes
-up by `unread_count` and its root joins `catch_up_ids` without a read; the viewer's own `read` clears them; `created`, `members`, `audience`, `archived` and
+up by `unread_count` and its root joins the Catch up count's `ids` without a read; the viewer's own `read` clears them; `created`, `members`, `audience`, `archived` and
 `unarchived` carry the thread view; an `activity` event carries the thread's title, name, audience and, for a DM,
-`dm_with`, so a list adds a row it does not hold without a read; `pinned` moves the row (a thread not on the rail is read
+`dm_with`, so a list adds a row it does not hold without a read; `pinned` moves the row (a thread the list does not hold is read
 alone, `GET /api/v2/threads/{id}`).
 
-Browse. Open company and team roots the viewer reads and is not in (as above, pins aside), newest activity first
+Browse. Open company and team roots the viewer reads and is not in, newest activity first
 (the newest `last_seq` in the open subtree), `q` a case-insensitive LIKE on the title. `member_count` counts the root's
-members and followers once each. Joining is `PUT .../follow`, which puts the thread in the rail.
+members and followers once each. The
+viewer is in one as its starter, a member (or in a member group), a follower of it or of any thread under it, or a
+participant; a pin alone does not count. Joining is `PUT .../follow`.
 
 Catch up. An item is an open root the viewer reads with at least one new message over its subtree that they may read
 (the thread check for each sub-thread and the per-message check for each message; bot activity alone is never unread,
@@ -878,13 +863,13 @@ holds an open attention item for them (`_flags` in `thread_rail`, which runs its
 mention the viewer (an open mention, or a new message delivered to them as a mention or assignment; an old `ask` row counts too) first,
 then newest activity, then id (newest first). Roots are read and checked 100 at a time (batched read checks and
 subtree counts), at most 1,000 over all the pages: the cursor carries how many came before it, so the pages, `count`
-and `catch_up_ids` hold the same items. Counting stops at 99 and reads no message text. Whether a root has something
+and the count route's `ids` hold the same items. Counting stops at 99 and reads no message text. Whether a root has something
 new needs only one message the viewer may read: a plain message counts in SQL; a restricted one or a migrated Home's old
 history is read whole for its check, each root's oldest first in rounds of 1, 4 and 16 a sub-thread, so every root has its
 turn before any has more, at most 2,000 over the whole walk (`CATCH_UP_HIDDEN`; a root still unproved past that is left
 out and logged as `catch_up_unchecked`). `new_count` is how many new messages of the subtree the viewer may read, or 1 for
-an attention item alone. It is counted whole only for the items a load shows (a Catch up page's cards, the rail's
-`unread` rows), at most 2,000 messages read for their check a load, shared evenly over their sub-threads
+an attention item alone. It is counted whole only for the items a load shows (a Catch up page's
+cards), at most 2,000 messages read for their check a load, shared evenly over their sub-threads
 (`CATCH_UP_COUNTED`); an item whose count stops there keeps what was found, with `new_count_partial` true (shown as
 "180+"), never 0. The sidebar's `me.unread`
 still counts before the per-message check (follow-up). `messages` are the new messages (past the viewer's mark in each thread, under the unread rule)
@@ -908,7 +893,7 @@ people and bots in it and its groups, the viewer left out, sorted by name, the f
 `You` when nobody else is in it; `Thread` when the viewer may not see anyone in it. A reader who is not a member is
 told only of the people they may see. Nothing is stored: a rename wins, an empty title brings the names back, and a
 change of members changes the name. A DM keeps its other person's name. Where a name is shown, it is `name` (the thread
-view, list and rail rows, the breadcrumb's `title` and a search hit's `title` for a thread with none, and the
+view, list rows, the breadcrumb's `title` and a search hit's `title` for a thread with none, and the
 Catch up, Needs you, digest and attention items; `threads.shown_name` and `threads.shown_names` for the rest). A
 thread's stored `title` is still what the Name field and the title sort use.
 

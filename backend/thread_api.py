@@ -32,7 +32,6 @@ from pydantic import BaseModel, Field
 from . import (
     audit_log,
     delivery,
-    events,
     flight,
     org_rule_check,
     rule_breaks,
@@ -527,7 +526,7 @@ def _match(c, v, actors):
     whose members, the viewer left out, are exactly `actors`, newest activity first, at most MATCH_LIMIT; `dm` is the id
     of the viewer's open DM with the one person or bot named, when there is one (it is never in `threads`). A teammate
     the server does not know matches nothing. The candidates are one query driven by the first teammate's membership
-    rows (`thread_members_actor`), then each passes the same read check as the rail."""
+    rows (`thread_members_actor`), then each passes the same read check as Browse."""
     if not actors:
         raise Problem("actor", "Name at least one teammate", 422)
     if len(actors) > MATCH_ACTORS:
@@ -805,38 +804,17 @@ def search(request: Request, deps: Injected, q: str = "", before: str | None = N
 
 
 @router.get(
-    "/api/v2/threads/rail",
-    **api_v2(
-        "Threads",
-        "listThreadRail",
-        "The threads the viewer is in, by title: `pinned` (at most 200 a page) and `threads`, each going on through `next_cursor` until both are done; `catch_up`, `catch_up_ids`, `unread` (each chat Catch up counts that the rail does not list) and `dms` on the first page. Company, team and members threads and group DMs; never a 1:1 DM, a Home, a task's thread or a meeting",
-        "ThreadRail",
-    ),
-)
-def rail(request: Request, deps: Injected, cursor: str | None = None, limit: int | None = None):
-    """The threads the viewer is in, by title: `pinned` (first page), then `threads`, paged. Never a 1:1 DM, a Home,
-    a task's thread or a meeting. The first page also has Catch up's count and the unread in each one-teammate DM,
-    and `seq`: the change number it is as of (read first, in the same snapshot), so a live stream that resumes from
-    it (`GET /api/v2/events?after=`) misses nothing since and the page need not read the rail again when it connects."""
-    v = threads.viewer(deps.auth, request.state.identity)
-    with deps.store.read_transaction() as c:
-        seq = None if cursor else events.latest(c)
-        page = thread_rail.rail(c, v, cursor=cursor, limit=limit if limit is not None else thread_rail.RAIL_LIMIT)
-        return page if seq is None else {**page, "seq": seq}
-
-
-@router.get(
     "/api/v2/threads/browse",
     **api_v2(
         "Threads",
         "browseThreads",
-        "Company and team threads the viewer may read and is not in, newest activity first; `q` matches the title. Following one puts it in the rail",
+        "Company and team threads the viewer may read and is not in, newest activity first; `q` matches the title. Following one takes it off this list",
         "ThreadBrowse",
     ),
 )
 def browse(request: Request, deps: Injected, q: str | None = None, cursor: str | None = None, limit: int | None = None):
     """Company and team threads the viewer may read and is not in, newest activity first, `q` matching the title.
-    Following one (PUT .../follow) puts it in the rail."""
+    Following one (PUT .../follow) takes it off this list."""
     v = threads.viewer(deps.auth, request.state.identity)
     with deps.store.read_transaction() as c:
         return thread_rail.browse(c, v, q=q, cursor=cursor, limit=limit or thread_rail.BROWSE_LIMIT)

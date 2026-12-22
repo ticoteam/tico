@@ -379,8 +379,8 @@ def view(
             out["new_at"] = summary["new_at"]
         if out["audience"] in ("personal", "participants") and not row.get("parent_id"):
             out.update(dm or T.dm_with(c, v, [root]).get(root["id"]) or {})
-        # The rail hides a root its finished task hides; a single view says so, for the live stream to match the list.
-        # A list's rows are the rail's own, already filtered, so they are not asked again (summary is set).
+        # Catch up hides a root its finished task hides; a single view says so, for the live stream to match it. A
+        # list's rows (summary is set) are not asked.
         if summary is None and root is not None and root.get("task_id") and T.task_hidden(c, v, root["id"]):
             out["task_hidden"] = True
     return out
