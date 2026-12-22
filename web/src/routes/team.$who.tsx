@@ -1,5 +1,5 @@
 import { createFileRoute } from '@tanstack/react-router';
-import { TeamWho } from '@/features/team/exports';
+import { TeammatePending, TeamWho } from '@/features/team/exports';
 import { pageSearch } from '@/lib';
 import { loadWho, validateTeamSearch } from '@/features/team/routing';
 
@@ -9,6 +9,7 @@ export const Route = createFileRoute('/team/$who')({
   validateSearch: validateTeamSearch,
   loaderDeps: ({ search }) => ({ tab: search.tab, add: search.add }),
   loader: ({ params: { who }, deps: { tab, add }, context: { queryClient } }) => loadWho(queryClient, who, tab, add),
+  pendingComponent: TeammatePending,
   component: TeamWhoRoute,
 });
 
