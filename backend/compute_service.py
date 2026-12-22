@@ -170,6 +170,8 @@ class Service:
         self.entries = sorted(entries, key=lambda e: e.position)
         self.providers = providers
         self._machines: dict[str, Machine] = {}
+        self.max_starting: int | None = None
+        self.starting: set[str] = set()  # host is still awaiting the original provider call
         self._last_scan: dict[str, float] = {}
         if len({(e.pool_id, e.entry_id) for e in entries}) != len(entries):
             raise ValueError("Duplicate entry in Pool")
@@ -414,6 +416,10 @@ class Service:
                 if self._earlier(c, request, now, entry):
                     waits.append("earlier_work")
                     continue
+                # Backpressure only on a fresh launch. A retry must recover a lost
+                # request ID even when every provider worker is busy.
+                if self.max_starting is not None and len(self.starting) >= self.max_starting:
+                    return Busy()  # commit fences and queue position before replying 503
                 if entry.entry_id not in quotes:
                     return entry, None
                 quote = quotes[entry.entry_id]
@@ -456,6 +462,8 @@ class Service:
                     reason=str(exc),
                     retry_at=now + RENT_WAIT if str(exc) == "work_outstanding" else None,
                 )
+            if isinstance(plan, Busy):
+                raise plan
             if isinstance(plan, Starting) and plan.request_id not in checked:
                 checked.add(plan.request_id)
                 self._poll(plan.request_id)
@@ -477,11 +485,38 @@ class Service:
                 result = provider.start(key, entry.profile, resources, request.boot)
             except OSError:
                 result = Unknown()
+            if key in self.starting:
+                return Starting(entry_id=entry.entry_id, request_id=key)
             if isinstance(result, Started):
                 self._started(key, result.machine_id)
                 checked.add(key)
             elif isinstance(result, Refused):
                 self._refused(key, result.reason)
+
+    def finish_start(self, key, result):
+        """Only the ledger owner applies a delayed reply. Cancellation or pickup may have won."""
+        self.starting.remove(key)
+        if isinstance(result, Started):
+            self._started(key, result.machine_id)
+            row = self._launch(key)
+            work = self.ledger.db.execute("SELECT state FROM work WHERE id=?", (row["work"],)).fetchone()
+            if row["refusal"] or work["state"] in ("released", "expired"):
+                self.stop(key)
+        elif isinstance(result, Refused):
+            self._refused(key, result.reason)
+
+    def finish_stop(self, key, machine, charge):
+        # A duplicate's disposal must never settle the live machine for the same request.
+        row = self._launch(key)
+        if charge is None or row["machine"] != machine:
+            return
+        if row["state"] == "stopping":
+            self._settle(key, charge)
+        elif row["state"] == "stopped" and row["refusal"]:
+            # A fallback may already own the unique active launch. Keep the late
+            # arrival terminal and replace its conservative debit with the bill.
+            with self.ledger.write(int(self.clock())) as c:
+                c.execute("UPDATE launches SET charge=? WHERE request=?", (charge, key))
 
     def _started(self, key, machine):
         with self.ledger.write(int(self.clock())) as c:
@@ -492,7 +527,8 @@ class Service:
     def _refused(self, key, reason):
         with self.ledger.write(int(self.clock())) as c:
             c.execute(
-                "UPDATE launches SET state='refused',charge=0,refusal=? WHERE request=? AND state='unknown'",
+                """UPDATE launches SET state='refused',charge=0,refusal=? WHERE request=? AND state='unknown'
+                   AND NOT EXISTS(SELECT 1 FROM work WHERE id=launches.work AND rental=launches.request)""",
                 (reason, key),
             )
 
@@ -510,6 +546,8 @@ class Service:
     def _poll(self, request_id: str):
         # Apply one scan across all pending launches. Reuse the resulting ledger state,
         # never a cached absence evaluated at a later time.
+        if request_id in self.starting:
+            return
         launch = self._launch(request_id)
         now = self.clock()
         if self._await_inventory(launch, now):
@@ -554,7 +592,7 @@ class Service:
                     )
                 }
             # A late arrival may belong to a finished request, even after a fallback on another market.
-            for key in keys | by_key.keys():
+            for key in (keys | by_key.keys()) - self.starting:
                 row = self.ledger.db.execute(
                     "SELECT * FROM launches WHERE request=? AND provider=?", (key, name)
                 ).fetchone()
@@ -568,6 +606,9 @@ class Service:
                     self._observe(provider, row, candidates, inventory is not None, now)
 
     def _discard(self, provider, launch, item):
+        if item.state == "stopped" and launch["state"] == "stopped" and launch["refusal"]:
+            if item.charge_microusd is not None and item.charge_microusd != launch["charge"]:
+                self.finish_stop(launch["request"], item.machine_id, item.charge_microusd)
         if item.state not in ("starting", "running"):
             return
         try:
@@ -624,7 +665,10 @@ class Service:
                     self._settle(key, None)
                 return
         elif item.state == "refused":
-            self._refused(key, "provider_refused")
+            if work["rental"] == key and work["state"] == "released":
+                self._settle(key, None)
+            else:
+                self._refused(key, "provider_refused")
             return
         elif item.state == "stopped":
             self._settle(key, item.charge_microusd)
@@ -771,6 +815,6 @@ def local_socket(service: Service, path: Path, *, dispatch=None) -> UnixStreamSe
                 self.wfile.write(data)
 
     class Server(UnixStreamServer):
-        request_queue_size = 64
+        request_queue_size = 256  # concurrent runner sets plus renewals and teardown
 
     return Server(str(path), Handler)

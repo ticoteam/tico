@@ -731,6 +731,7 @@ def test_host_recovers_dead_socket_and_reaps_late_machine_while_idle(monkeypatch
     from pathlib import Path
     import socket
     import tempfile
+    from time import monotonic
 
     from backend import compute_host
 
@@ -747,15 +748,21 @@ def test_host_recovers_dead_socket_and_reaps_late_machine_while_idle(monkeypatch
         def refresh(service):
             passes.append(True)
             if len(passes) == 1:
-                assert service.reserve(job()).reason == "quota"
+                assert isinstance(service.reserve(job()), Starting)
                 with pytest.raises(BlockingIOError):
                     compute_host.serve(home, [], {}, stopping=lambda: True)
+            elif len(passes) == 2 and service.starting:
+                passes.pop()
             elif len(passes) == 2:
+                assert service.reserve(job()).reason == "quota"
                 spot.inventory = [
                     Instance(request_id=spot.starts[0], machine_id="late", state="running", market="spot")
                 ]
 
-        compute_host.serve(home, [SPOT], {"spot": spot}, stopping=lambda: len(passes) >= 2, refresh=refresh)
+        deadline = monotonic() + 5
+        compute_host.serve(
+            home, [SPOT], {"spot": spot}, stopping=lambda: bool(spot.stops) or monotonic() > deadline, refresh=refresh
+        )
         assert spot.stops == [("late", spot.starts[0])]
         assert not path.exists()
         path.write_text("unrelated")
@@ -1025,3 +1032,222 @@ def test_host_renews_while_provider_inventory_is_blocked(monkeypatch, caplog):
                 done.set()
             future.result(timeout=5)
         assert not path.exists()
+
+
+class ProviderCalls:
+    """Manual executor for controlling when a cloud call finishes."""
+
+    def __init__(self):
+        self.calls = []
+
+    def submit(self, method, *args):
+        from concurrent.futures import Future
+
+        result = Future()
+        self.calls.append((result, method, args))
+        return result
+
+    def complete(self):
+        for future, method, args in self.calls:
+            future.set_result(method(*args))
+        self.calls.clear()
+
+
+def test_parallel_host_charges_before_start_and_isolates_teardown():
+    """45 rentals on a fake clock, including a retry while all start slots are full."""
+    from backend import compute_host
+
+    class Slots(Cloud):
+        def start(self, request_id, profile, resources, boot):
+            self.starts.append(request_id)
+            return Started(machine_id="m-" + request_id)
+
+    from tempfile import TemporaryDirectory
+    from pathlib import Path
+
+    clock = [100]
+    cloud = Slots()
+    starts, stops = ProviderCalls(), ProviderCalls()
+    adapter = compute_host._Provider(cloud, lambda method, *args: method(*args), starts, stops)
+    first = SPOT.model_copy(update={"position": 0, "entry_id": "first", "max_machines": 1})
+    overflow = SPOT.model_copy(update={"daily_limit_microusd": 4400})
+    with TemporaryDirectory() as tmp, ExitStack() as stack:
+        service = Service(Path(tmp) / "db", [first, overflow], {"spot": adapter}, clock=lambda: clock[0])
+        stack.callback(service.close)
+        adapter.service = service
+        decisions = []
+        while len(decisions) < 45:
+            for number in range(len(decisions), min(45, len(decisions) + compute_host.STARTS)):
+                request = job(str(number))
+                decision = service.reserve(request)
+                assert isinstance(decision, Starting)
+                assert service.reserve(request) == decision
+                assert decision.entry_id == ("spot" if number else "first")
+                decisions.append(decision)
+            assert len(service.starting) == len(starts.calls)
+            clock[0] += 7
+            starts.complete()
+            adapter.collect()
+            if not stops.calls:
+                held = service.ready(decisions[1].request_id, "runner")
+                service.release(op(held, "stop"))
+                assert len(stops.calls) == 1
+            clock[0] += 3  # retries at five second intervals
+        assert clock[0] - 3 - 100 <= 30
+        assert len(set(cloud.starts)) == len(cloud.starts) == 45
+        assert service.reserve(job("over")).reason == "machine_limit"
+        assert service.ledger.db.execute("SELECT sum(charge) FROM launches").fetchone()[0] == 4500
+        service.finish_stop(decisions[1].request_id, "duplicate", 0)
+        assert service._launch(decisions[1].request_id)["state"] == "stopping"
+        stops.complete()
+        adapter.collect()
+        assert service._launch(decisions[1].request_id)["charge"] == cloud.final
+
+
+def test_host_handles_cancel_and_unknown_while_launching(tmp_path, caplog):
+    from backend import compute_host
+
+    cloud = Cloud()
+    pool = ProviderCalls()
+    adapter = compute_host._Provider(cloud, lambda method, *args: method(*args), pool, pool)
+    clock = [100]
+    service = Service(tmp_path / "test.db", [SPOT], {"spot": adapter}, clock=lambda: clock[0])
+    adapter.service = service
+    try:
+        request = job()
+        key = service.reserve(request).request_id
+        clock[0] += 90
+        service.reconcile()
+        assert service.reserve(request).request_id == key and len(pool.calls) == 1
+        assert service.cancel(Cancel(kind="ci", work_id=request.work_id, generation=1)).status == "stopping"
+        pool.calls[0][0].set_result(Started(machine_id="late"))
+        adapter.collect()
+        service.stop(key)
+        assert len(pool.calls) == 2
+        assert pool.calls[1][1:] == (cloud.stop, ("late", key))
+        pool.calls[1][0].set_result(0)
+        adapter.collect()
+        assert service._launch(key)["state"] == "stopped"
+        second = service.reserve(job("second"))
+        pool.calls[2][0].set_exception(RuntimeError("private input"))
+        adapter.collect()
+        assert "private input" not in caplog.text
+        assert service._launch(second.request_id)["state"] == "unknown"
+        clock[0] += 61
+        service.reconcile()
+        assert service.reserve(job("second")).reason == "not_seen"
+        cloud.inventory = [Instance(request_id=second.request_id, machine_id="late", state="running", market="spot")]
+        service.reconcile()
+        assert service._launch(second.request_id)["charge"] == 100
+        pool.calls[-1][0].set_result(25)
+        adapter.collect()
+        assert service._launch(second.request_id)["charge"] == 25
+        cloud.inventory = [cloud.inventory[0].model_copy(update={"state": "stopped", "charge_microusd": 28})]
+        service.reconcile()
+        assert service._launch(second.request_id)["charge"] == 28
+    finally:
+        service.close()
+
+
+def test_socket_launches_concurrently_during_a_stuck_stop_and_renews(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    import json
+    from pathlib import Path
+    import socket
+    from tempfile import TemporaryDirectory
+    from threading import Event
+
+    from backend import compute_host
+
+    monkeypatch.setattr(compute_host, "STARTS", 2)
+    done, listening, stopped, both = Event(), Event(), Event(), Event()
+
+    class Blocked(Cloud):
+        def machines(self):
+            listening.set()
+            return []
+
+        def start(self, request_id, profile, resources, boot):
+            if boot == "slow":
+                self.starts.append(request_id)
+                if len(self.starts) == 2:
+                    both.set()
+                assert done.wait(10)
+            return Started(machine_id=request_id)
+
+        def stop(self, machine_id, request_id):
+            stopped.set()
+            assert done.wait(10)
+            return None
+
+    with TemporaryDirectory(dir="/tmp") as tmp, ThreadPoolExecutor(max_workers=1) as host:
+        home = Path(tmp)
+
+        def post(action, payload, status=200):
+            data = json.dumps(payload).encode()
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+                client.settimeout(3)
+                client.connect(str(home / "compute.sock"))
+                client.sendall(f"POST /v1/{action} HTTP/1.0\r\nContent-Length: {len(data)}\r\n\r\n".encode() + data)
+                response = client.makefile("rb").read()
+            assert response.startswith(f"HTTP/1.0 {status}".encode()), response
+            return json.loads(response.split(b"\r\n\r\n")[1])
+
+        entry = SPOT.model_copy(update={"daily_limit_microusd": 300})
+        task = host.submit(compute_host.serve, home, [entry], {"spot": Blocked()}, stopping=done.is_set)
+        try:
+            assert listening.wait(3)
+            first = post("reserve", job().model_dump())
+            grant = post("ready", dict(request_id=first["request_id"], machine_epoch="one"))
+            post("release", dict(reservation_id=grant["reservation_id"], machine_epoch="one", operation_id="end"))
+            assert stopped.wait(3)
+            a, b = [post("reserve", dict(job(n).model_dump(), boot="slow")) for n in (2, 3)]
+            assert both.wait(3) and a["request_id"] != b["request_id"]
+            assert post("reserve", dict(job(2).model_dump(), boot="slow")) == a
+            assert post("reserve", job(4).model_dump(), 503)["reason"] == "busy"
+            second = post("ready", dict(request_id=a["request_id"], machine_epoch="two"))
+            lease = dict(reservation_id=second["reservation_id"], machine_epoch="two", operation_id="keep")
+            assert post("renew", lease)["status"] == "confirmed"
+        finally:
+            done.set()
+            task.result(timeout=5)
+
+
+@pytest.mark.parametrize("refusal_in_inventory", [True, False])
+def test_listener_pickup_precedes_late_refusal(fleet, refusal_in_inventory):
+    open_service, clock, clouds = fleet
+    service = open_service([SPOT, FALLBACK])
+    clouds["spot"].result = Unknown()
+    key = service.reserve(job()).request_id
+    service.starting.add(key)
+    grant = service.ready(key, "ci-runner")
+    service.finish_start(key, Refused(reason="quota"))
+    assert service._launch(key)["charge"] == 100
+    assert service.ready(key, "ci-runner") == grant
+    clock[0] += 61
+    service.reconcile()
+    assert service.reserve(job()).reason == "confirmed"
+    assert not clouds["backup"].starts
+    service.release(op(grant, "released"))
+    if refusal_in_inventory:
+        clouds["spot"].inventory = [Instance(request_id=key, state="refused", market="spot")]
+    service.reconcile()
+    assert service._launch(key)["state"] == "stopped"
+
+
+def test_launch_backpressure_keeps_queue_age_and_fences_expired_leases(fleet):
+    from backend.compute_service import Busy
+
+    open_service, clock, _ = fleet
+    service = open_service([LOCAL, SPOT])
+    service.report(machine())
+    held = service.reserve(job("active"))
+    service.confirm(op(held, "start", "active"))
+    clock[0] += 100
+    service.max_starting = 1
+    service.starting.add("other")
+    with pytest.raises(Busy):
+        service.reserve(job("pending"))
+    rows = service.ledger.db.execute("SELECT state,polled_at FROM work ORDER BY work_id").fetchall()
+    assert rows[0]["state"] == "fenced"
+    assert rows[1]["state"] == "waiting" and rows[1]["polled_at"] == clock[0]
