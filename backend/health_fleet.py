@@ -151,7 +151,7 @@ def _login_dependencies(c: Any, settings: Any) -> Any:
     }
     login_needed: set[Any] = set()
     paid_active: set[Any] = set()
-    for row in HE.read_cache.rows(c, HE.ACTIVE_CONFIGS_SQL):
+    for row in HE.active_configs(c):
         config = HE.providers.fill(
             record, cast(Any, follow)(c, row['bot'], HE.H._json(row['config'], {}) or cast("dict[Any, Any]", {}))
         )
@@ -184,7 +184,7 @@ def _gateway_covered(c: Any, settings: Any, documents: Any) -> Any:
     from .shared_bots import follow  # pyright: ignore[reportUnknownVariableType] - untyped module
 
     record, covered = HE.providers.load(c, settings), cast("dict[Any, Any]", {})
-    for row in HE.read_cache.rows(c, HE.ACTIVE_CONFIGS_SQL):
+    for row in HE.active_configs(c):
         config = HE.providers.fill(
             record, cast(Any, follow)(c, row['bot'], HE.H._json(row['config'], {}) or cast("dict[Any, Any]", {}))
         )

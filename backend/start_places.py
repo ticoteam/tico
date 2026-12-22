@@ -684,7 +684,7 @@ def _summaries(c, runner_ids, settings, default=None, classify=True):
         else:
             out[rid]['queued'] += 1
     from . import read_cache
-    from . import runner_versions, wait_reasons
+    from . import roster_clock, runner_versions, wait_reasons
     from .execution import claim_refusal, continuation_run, people_only, prime_samples, queued_reasons
 
     runners = {
@@ -732,14 +732,19 @@ def _summaries(c, runner_ids, settings, default=None, classify=True):
         bots = [row['bot_id'] for row in queued if row['oldest'] < late]
         return {bot: seen for bot, seen in states(c, bots).items() if seen.get('observed_at', '') >= fresh}
 
+    # Each bot's declaration comes from the roster's shared map; a connection that cannot share it builds them here.
+    configs = roster_clock.configs(c)
+    declared, join = (BS.CONFIG, BS.JOIN) if configs is None else ("NULL", "")
     queued_rows = c.execute(
-        f"SELECT a.runner_id,j.bot_id,j.held,count(*) n,min(j.created_at) oldest,{BS.CONFIG} AS config,"
+        f"SELECT a.runner_id,j.bot_id,j.held,count(*) n,min(j.created_at) oldest,{declared} AS config,"
         "b.state bot_state,EXISTS (SELECT 1 FROM agent_subscriptions p WHERE p.bot=j.bot_id) has_payer "
         "FROM jobs j JOIN assignments a ON a.bot=j.bot_id JOIN bots b ON b.id=j.bot_id "
-        f"JOIN bot_config bc ON bc.bot=j.bot_id {BS.JOIN} WHERE a.runner_id IN (" + marks + ") AND j.state='queued' "
+        f"JOIN bot_config bc ON bc.bot=j.bot_id {join} WHERE a.runner_id IN (" + marks + ") AND j.state='queued' "
         "GROUP BY a.runner_id,j.bot_id,j.held",
         runner_ids,
     ).fetchall()
+    if configs is not None:
+        queued_rows = [{**dict(r), "config": configs[r["bot_id"]]} for r in queued_rows if r["bot_id"] in configs]
     asked = {
         (row['runner_id'], row['bot_id'])
         for row in queued_rows
