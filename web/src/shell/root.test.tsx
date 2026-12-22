@@ -579,7 +579,8 @@ describe('the root', () => {
   });
 
   it('a teammate opened from Team leaves its list where it was scrolled, behind their view', async () => {
-    people(MAYA, { id: 'bot:em', kind: 'agent', name: 'Engineering Manager', slug: 'em', reportsTo: 'human:maya' });
+    const em = { id: 'bot:em', kind: 'agent', name: 'Engineering Manager', slug: 'em', reportsTo: 'human:maya' };
+    people(MAYA, em);
     const router = show('/team');
     const list = (await screen.findByRole('complementary', { name: 'Team' })).querySelector('.desk-org')!;
     list.scrollTop = 900;
