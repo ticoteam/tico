@@ -652,15 +652,21 @@ def tasks(
     for fragment, values in match:
         where.append("(" + fragment + ")")
         args += list(values)
+    wanted = [status] if status and isinstance(status, str) else list(status or ())
     if q and q.strip():
         query = q.strip()[:1000]
         if re.fullmatch(r"#\d+", query):
             where.append("number=?")
             args.append(int(query[1:]) if len(query) <= 10 else -1)
         else:
-            for word in query.split():
-                where.append("instr(lower(title),lower(?))>0")
-                args.append(word)
+            # Titles are read from tasks_title_search alone, never from the wide rows; the status narrows that read.
+            words = query.split()
+            inner = ["title IS NOT NULL"]  # the index's own condition: SQLite uses it only for a read that has it
+            if wanted:
+                inner.append(f"status IN ({','.join('?' * len(wanted))})")
+            inner += ["instr(lower(title),lower(?))>0"] * len(words)
+            where.append(f"id IN (SELECT id FROM tasks WHERE {' AND '.join(inner)})")
+            args += [*wanted, *words]
     if member:
         where.append(H.TRo.member_sql(role))
         args += [member] + ([role] if role else [])
@@ -700,7 +706,6 @@ def tasks(
         )
         args.append(str(label).strip().lower())
     if status:
-        wanted = [status] if isinstance(status, str) else list(status)
         # The finished list's hot path uses a matching partial index (tasks_finished_lane_time). The values are fixed
         # constants, while every other caller remains parameterized.
         if tuple(wanted) == ("done", "closed"):

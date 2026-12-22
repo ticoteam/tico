@@ -590,6 +590,7 @@ def tasks(
                 if changed_ids
                 else []
             )
+            trim_rows(rows)
             gone = reads.gone(c, visible_sql, was, {row["id"] for row in rows})
             result = {"tasks": rows, "gone": gone, "cursor": cursor, "next_offset": None}
         else:
@@ -680,7 +681,6 @@ def tasks(
                 # What was asked for and is not here: unknown, ambiguous, outside the filters or not readable.
                 returned = {row["id"] for row in rows}
                 result["missing"] = [ident for ident in typed if found[ident] not in returned]
-        trim_rows(rows)
         return result
 
 
