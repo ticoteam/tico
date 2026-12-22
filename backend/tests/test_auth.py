@@ -1,3 +1,4 @@
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -132,3 +133,36 @@ def test_cookies_are_read_leniently_so_a_neighbor_cannot_hide_the_sign_in():
     assert jar["tico_local_session_abc"] == "secret"  # the first of a name wins
     assert jar["quoted"] == "v"
     assert cookies({}) == {}
+
+
+def test_who_may_sign_in_is_read_once_a_snapshot_and_again_after_a_change(api, monkeypatch):
+    """A page asks about the same few people for each task it checks; a change in the same transaction counts at once."""
+    from backend import auth
+
+    def save(c, people):
+        c.execute("UPDATE registry_metadata SET value=? WHERE key='people'", (json.dumps({"people": people}),))
+
+    decoded = []
+    real = json.loads
+    monkeypatch.setattr(
+        auth, "json", SimpleNamespace(loads=lambda text: decoded.append(1) or real(text), dumps=json.dumps)
+    )
+    roster = [
+        {"id": "here"},
+        {"id": "gone", "hidden": True, "sign_in": False},
+        {"id": "off", "sign_in": False},
+        {"id": "off"},  # a second entry of an id is never read
+        {"name": "No id"},
+        "not a person",
+    ]
+    with api.app.state.store.transaction() as c:
+        save(c, roster)
+        for _ in range(20):
+            words = {pid: auth.standing(c, pid) for pid in ("here", "gone", "off", "unknown", "")}
+            assert words == {"here": "", "gone": "left", "off": "off", "unknown": "", "": ""}
+        assert len(decoded) == 1
+        save(c, [{"id": "here", "sign_in": False}])
+        assert (auth.standing(c, "here"), auth.standing(c, "gone")) == ("off", "")
+        c.execute("UPDATE registry_metadata SET value='not json' WHERE key='people'")
+        assert auth.standing(c, "here") == ""
+        save(c, roster)

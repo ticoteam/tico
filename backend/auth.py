@@ -246,17 +246,24 @@ NOBODY = Identity("", "none")
 def standing(c, pid):
     """ "left" when marked as left on the roster (backend/app.py person_update, which also ended their tokens),
     "off" when an owner or admin turned their sign-in off (Settings > Humans), else ""."""
+    # A page asks for the same few people on every task and message it checks, so the roster is decoded once a snapshot.
+    return read_cache.value(c, ("auth.standings",), lambda: _standings(c), shared=True).get(pid, "")
+
+
+def _standings(c):
+    """{person id: `standing`} for everyone the stored roster lists; the first entry of an id counts."""
     row = read_cache.metadata(c, "people")
     if not row:
-        return ""
+        return {}
     try:
         people = json.loads(row[0]).get("people") or []
     except (ValueError, AttributeError):
-        return ""
+        return {}
+    found = {}
     for p in people:
-        if isinstance(p, dict) and p.get("id") == pid:
-            return "left" if p.get("hidden") else "off" if p.get("sign_in") is False else ""
-    return ""
+        if isinstance(p, dict) and isinstance(p.get("id"), str):
+            found.setdefault(p["id"], "left" if p.get("hidden") else "off" if p.get("sign_in") is False else "")
+    return found
 
 
 def bot_identity(c, actor, *, attempt_id=""):
