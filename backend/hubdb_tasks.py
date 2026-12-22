@@ -714,7 +714,7 @@ def task_ancestor_party(conn: Any, actor: Any, row: Any):
     if not H.task_private_readable(conn, actor, row):
         return False
     for parent_id in H.TR.ancestors(conn, row["id"]):
-        parent = H.task(conn, parent_id)
+        parent = H.task_untagged(conn, parent_id)
         if not parent:
             break
         if H.task_participant(conn, actor, parent):

@@ -1372,7 +1372,7 @@ def require_readers(c, who, task_id, readers, shared, owner=None):
     from . import reach
 
     if owner is None and task_id:
-        owner = (H.task(c, task_id) or {}).get("owner_id")
+        owner = (H.task_untagged(c, task_id) or {}).get("owner_id")
     for reader in readers:
         reach.check(c, who, reader, "task", task_id=shared, owner=owner)
 

@@ -120,7 +120,9 @@ def status_set(request: Request, bot: str, body: M.StatusUpdate, deps: Injected)
             auth.task(c, who, body.task_id)
         if not body.task_id and privacy.private_execution(c, who):
             # A private run's focus names its private task, so only that task's readers see it (privacy.status).
-            sources = [tid for tid in privacy.attempt_tasks(c, who.attempt_id) if H.task_private(c, H.task(c, tid))]
+            sources = [
+                tid for tid in privacy.attempt_tasks(c, who.attempt_id) if H.task_private(c, H.task_untagged(c, tid))
+            ]
             body.task_id = sources[0] if sources else None
         return H.status_set(c, who.actor, bot, state=body.state, focus=body.focus, task_id=body.task_id)
 
