@@ -17,8 +17,10 @@ anti-leak scoping:
 
 from __future__ import annotations
 
+import itertools
 import json
 import sqlite3
+from collections.abc import Iterator
 from typing import Any
 from urllib.parse import quote
 
@@ -475,6 +477,23 @@ def _tool_level_and_source(
     return ("none", "Tool admin") if can_manage else ("none", "Visible")
 
 
+def _pages_both_open(
+    c: Any, auth: Auth, who: Identity, subj: Identity, rows: list[dict[str, Any]]
+) -> Iterator[dict[str, Any]]:
+    """The pages of `rows`, in order, that the caller and the subject may both open. What the checks read is read a list's
+    length at a time, so a list that fills up early never reads the rest of the company's pages."""
+    caller_cache: dict[str, Any] = {}
+    subj_cache: dict[str, Any] = {}
+    for part in H.chunks(rows, PAGE_LIST_LIMIT):
+        files.prime_visible(c, part)
+        page_links.prime(c, part)
+        for row in part:
+            if files.file_visible(c, auth, who, row, caller_cache) and files.file_visible(
+                c, auth, subj, row, subj_cache
+            ):
+                yield row
+
+
 def _subject_view(c: Any, auth: Auth, settings: Any, who: Identity, raw_actor: str) -> dict[str, Any]:
     actor, kind, meta, inspected_via, chain_only = _authorize_subject(c, auth, who, raw_actor)
     subj = _subject_identity(c, auth, actor, caller=who)
@@ -686,31 +705,20 @@ def _subject_view(c: Any, auth: Auth, settings: Any, who: Identity, raw_actor: s
         ]
     except sqlite3.OperationalError:
         page_rows = []
-    if page_rows:
-        files.prime_visible(c, page_rows)
-        page_links.prime(c, page_rows)
-        caller_cache: dict[str, Any] = {}
-        subj_cache: dict[str, Any] = {}
-        for prow in page_rows:
-            if len(pages_out) >= PAGE_LIST_LIMIT:
-                break
-            if not files.file_visible(c, auth, who, prow, caller_cache):
-                continue
-            if not files.file_visible(c, auth, subj, prow, subj_cache):
-                continue
-            can_manage = bool(pages.may_manage(c, auth, subj, prow))
-            can_write = bool(page_links.may_write(c, auth, subj, prow))
-            pages_out.append(
-                {
-                    "id": prow["id"],
-                    "title": prow.get("title") or prow["id"],
-                    "bot": prow["bot_id"],
-                    "can_read": True,
-                    "can_write": can_write,
-                    "can_manage": can_manage,
-                    "source": "Page maintainer" if can_manage else ("Page writer" if can_write else "Readable page"),
-                }
-            )
+    for prow in itertools.islice(_pages_both_open(c, auth, who, subj, page_rows), PAGE_LIST_LIMIT):
+        can_manage = bool(pages.may_manage(c, auth, subj, prow))
+        can_write = bool(page_links.may_write(c, auth, subj, prow))
+        pages_out.append(
+            {
+                "id": prow["id"],
+                "title": prow.get("title") or prow["id"],
+                "bot": prow["bot_id"],
+                "can_read": True,
+                "can_write": can_write,
+                "can_manage": can_manage,
+                "source": "Page maintainer" if can_manage else ("Page writer" if can_write else "Readable page"),
+            }
+        )
 
     # Mailboxes via Core channel_hooks (no core-imports-module!) + caller-side visibility gate
     mailboxes_out: list[dict[str, Any]] = []
