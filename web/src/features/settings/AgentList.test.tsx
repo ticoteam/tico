@@ -258,7 +258,10 @@ describe('Settings › Providers', () => {
 
   it('takes an OpenRouter key, says it is connected, and changes or removes it', async () => {
     let connected = false;
-    serve((url, method) => {
+    let answer = () => {};
+    const removed = new Promise<void>((resolve) => (answer = resolve));
+    serve(async (url, method) => {
+      if (method === 'DELETE') await removed;
       if (url === '/api/v2/providers/openrouter') connected = method === 'POST';
       if (url === '/api/v2/providers' || url === '/api/v2/providers/openrouter') return ok({ enabled: [], default: {}, revision: 1, openrouter_connected: connected });
       return undefined;
@@ -281,9 +284,18 @@ describe('Settings › Providers', () => {
     fireEvent.click(section.getByRole('button', { name: 'Change' }));
     await paste('Change', 'sk-or-another');
     fireEvent.click(section.getByRole('button', { name: 'Remove' }));
-    fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Remove' }));
+    const ask = within(await screen.findByRole('alertdialog'));
+    fireEvent.click(ask.getByRole('button', { name: 'Remove' }));
     await waitFor(() => expect(sent.at(-1)).toMatchObject({ url: '/api/v2/providers/openrouter', method: 'DELETE' }));
+    // on its way: nothing presses it twice or closes the question
+    const deletes = () => sent.filter((s) => s.method === 'DELETE').length;
+    await waitFor(() => expect((ask.getByRole('button', { name: 'Cancel' }) as HTMLButtonElement).disabled).toBe(true));
+    fireEvent.click(ask.getByRole('button', { name: 'Remove' }));
+    fireEvent.keyDown(screen.getByRole('alertdialog'), { key: 'Escape' });
+    expect(screen.getByRole('alertdialog')).toBeTruthy();
+    answer();
     await waitFor(() => expect(screen.queryByRole('region', { name: 'OpenRouter' })).toBeNull());
+    expect(deletes()).toBe(1);
   });
 
   it('offers a member no way to add, change or remove the OpenRouter key', async () => {

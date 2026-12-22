@@ -661,7 +661,7 @@ SECURITY_PREFIX_DENIALS: tuple[RoutePolicy, ...] = (
     _p(None, r"service-keys(?:/.*)?", support_cap="none"),
     _p(None, rf"api-tools(?:/{_S}(?:/(?:keys|paste|settings)(?:/.*)?)?)?", stores_secret=True),
     _p(None, rf"website-tools/{_S}/accounts/{_S}/browser(?:/.*)?", assistant="person"),
-    _p(None, r"providers/openrouter", assistant="person", stores_secret=True),
+    _p(None, r"providers/openrouter", support_cap="none", assistant="person", stores_secret=True),
     _p(None, r"providers(?:/.*)?", stores_secret=True),
     _p(None, r"subscriptions(?:/.*)?", assistant="card"),
     _p(None, r"runner-subscription-refreshes(?:/.*)?", assistant="card"),

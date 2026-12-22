@@ -660,6 +660,14 @@ def gateway_data_job(job_id: str, request: Request, deps: Injected):
     return _read_data_job(base, key, job_id, headers)
 
 
+def _openrouter_admin(auth, c, who):
+    """`who` as they stand under the write's lock: an owner or admin demoted since the request began changes nothing."""
+    live = auth.fresh_identity(c, who)
+    validate_identity(c, live)
+    openrouter_key.require_admin(auth, live)
+    return live
+
+
 @router.post("/api/v2/providers/openrouter")
 def openrouter_save(request: Request, body: openrouter_key.OpenRouterKey, deps: Injected):
     """Paste the company's OpenRouter key, or a new one in its place. The key is sealed at once and never in an answer."""
@@ -673,8 +681,8 @@ def openrouter_save(request: Request, body: openrouter_key.OpenRouterKey, deps: 
         request.url.path,
         request.headers.get("idempotency-key"),
         body,
-        lambda c, live: openrouter_key.require_admin(auth, live),
-        lambda c: openrouter_key.save(c, who, vault, assistant, body),
+        lambda c, w: _openrouter_admin(auth, c, w),
+        lambda c: openrouter_key.save(c, auth.fresh_identity(c, who), vault, assistant, body),
     )
 
 
@@ -686,9 +694,7 @@ def openrouter_remove(request: Request, deps: Injected):
     auth.domain(who)
     vault: Vault = request.app.state.vault
     with deps.store.transaction(notify=True) as c:  # a key that goes tells the computers
-        validate_identity(c, who)
-        openrouter_key.require_admin(auth, who)
-        return openrouter_key.remove(c, who, vault, assistant)
+        return openrouter_key.remove(c, _openrouter_admin(auth, c, who), vault, assistant)
 
 
 @router.put("/api/v2/providers/gateway")

@@ -16,8 +16,8 @@ import { History, type HistoryWho } from './HistoryViews';
 import { Account, General, People, Security } from './Basics';
 import { AddPersonButton } from './People';
 import { AddComputer, Agents, Computers, Monitor, Providers, SocialSettings, mainQuery } from './main';
-import { NO_ACCESS, isForbidden } from './parts';
-import { accessQuery, settingsCatalogQuery, type MonitorSearch, type SettingHit } from './queries';
+import { NO_ACCESS, isForbidden, useAdmin } from './parts';
+import { accessQuery, gatewayQuery, settingsCatalogQuery, type MonitorSearch, type SettingHit } from './queries';
 import { companyLinkQuery } from './serverLink';
 import { NAV, sectionName, type SectionId, type StatusView } from './sections';
 import './settings.css';
@@ -55,12 +55,15 @@ const HEAD: Partial<Record<SectionId, ReactNode>> = {
   computers: <AddComputer />,
 };
 
-/** Billing is Tico Cloud's: a company's own server lists it once linked to its Tico company, and not before that is known. */
+/** A company's own server lists Billing once it is linked to its Tico company or connected to Tico Gateway, and not before
+    that is known. Only an owner or admin may read the link. */
 function useBilling(): boolean {
   const { data: config } = useQuery(configQuery);
   const own = selfHosted(config);
-  const { data: link } = useQuery({ ...companyLinkQuery, enabled: own });
-  return !!config && (!own || !!link?.company);
+  const admin = useAdmin();
+  const { data: link } = useQuery({ ...companyLinkQuery, enabled: own && admin });
+  const { data: gateway } = useQuery({ ...gatewayQuery, retry: false, enabled: own });
+  return !!config && (!own || !!link?.company || !!gateway?.connected);
 }
 
 function Nav({ current }: { current: SectionId }) {

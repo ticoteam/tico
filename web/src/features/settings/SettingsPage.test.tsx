@@ -163,25 +163,44 @@ describe('Settings', () => {
     expect((await screen.findByRole('link', { name: 'Open Providers' })).getAttribute('href')).toBe('/settings/providers');
   });
 
+  const LINKED = { company: { id: 'c1', name: 'Acme' } };
+  const ALONE = { company: null };
   it.each([
-    ['a company\u2019s own server that is not linked', {}, { company: null }, false],
-    ['its own server linked to its Tico company', {}, { company: { id: 'c1', name: 'Acme' } }, true],
-    ['a server Tico runs', { hosted: 'cloud' }, { company: null }, true],
-  ])('lists Billing by where it applies: %s', async (_name, config, link, listed) => {
-    let answer = (_: Reply) => {};
-    const linked = new Promise<Reply>((resolve) => (answer = resolve));
-    serve((url) => (url === '/api/v2/company/server-connection' ? linked : url.startsWith('/api/v2/billing') ? ok({ state: 'no_gateway' }) : undefined));
+    ['its own server, neither linked nor on Tico Gateway', {}, ALONE, false, false],
+    ['its own server on Tico Gateway', {}, ALONE, true, true],
+    ['its own server linked to its Tico company', {}, LINKED, false, true],
+    ['a server Tico runs', { hosted: 'cloud' }, ALONE, false, true],
+  ])('lists Billing by where it applies: %s', async (_name, config, link, connected, listed) => {
+    let answer = () => {};
+    const known = new Promise<void>((resolve) => (answer = resolve));
+    serve(async (url) => {
+      if (url === '/api/v2/company/server-connection') return known.then(() => ok(link));
+      if (url === '/api/v2/providers/gateway') return known.then(() => ok({ connected }));
+      return ok(url.startsWith('/api/v2/billing') ? { state: 'no_gateway' } : {});
+    });
     queryClient.setQueryData(['config'], { ...CONFIG, ...config });
     show(<SettingsPage section="billing" />, '/settings/billing');
     // its address opens cleanly either way
     expect(await screen.findByText('Billing is not set up here')).toBeTruthy();
     const own = !('hosted' in config);
     expect(screen.queryByRole('link', { name: 'Link company' })?.getAttribute('href')).toBe(own ? '/settings/general' : undefined);
-    // nothing flashes in the list while the link is unknown
+    // nothing flashes in the list while neither is known
     expect(!!screen.queryByRole('link', { name: 'Billing' })).toBe(!own);
-    await act(async () => answer(ok(link)));
-    await waitFor(() => expect(!!screen.queryByRole('link', { name: 'Billing' })).toBe(listed));
+    await act(async () => answer());
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    expect(!!screen.queryByRole('link', { name: 'Billing' })).toBe(listed);
     expect(screen.getByRole('link', { name: 'General' })).toBeTruthy();
+  });
+
+  it('asks nothing of the company link for a member, who may not read it', async () => {
+    serve((url) => (url === '/api/v2/access' ? ok({ ...ACCESS, you: 'member' }) : url === '/api/v2/providers/gateway' ? ok({ connected: false }) : undefined));
+    queryClient.setQueryData(['me'], { id: 'human:p2', email: 'ben@example.test', role: 'human', slug: null });
+    show(<SettingsPage section="changelog" />, '/settings/changelog');
+    await waitFor(() => expect(read).toContain('/api/v2/providers/gateway'));
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    expect(read).toContain('/api/v2/access');
+    expect(read).not.toContain('/api/v2/company/server-connection');
+    expect(screen.queryByRole('link', { name: 'Billing' })).toBeNull();
   });
 
   it('ignores results for the previous search while new words settle', async () => {

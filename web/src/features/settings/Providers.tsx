@@ -127,7 +127,16 @@ function OpenRouterDialog({ connected, onClose }: { connected: boolean; onClose:
 
 function OpenRouter({ admin, onChange }: { admin: boolean; onChange: () => void }) {
   const [removing, setRemoving] = useState(false);
+  const [busy, setBusy] = useState(false);
   const close = () => setRemoving(false);
+  const remove = async () => {
+    setBusy(true);
+    try {
+      if (await act('settings.removeOpenRouter', {})) close();
+    } finally {
+      setBusy(false);
+    }
+  };
   return (
     <Section name="OpenRouter" target="setting:openrouter">
       <Facts label="OpenRouter">
@@ -139,14 +148,14 @@ function OpenRouter({ admin, onChange }: { admin: boolean; onChange: () => void 
       </Facts>
       <Dialog
         open={removing}
-        onOpenChange={(o) => !o && close()}
+        onOpenChange={(o) => !o && !busy && close()}
         alert
         title="Remove OpenRouter key?"
         description="Tico and every other agent that uses this key lose it."
         actions={
           <>
-            <Button variant="quiet" onClick={close}>Cancel</Button>
-            <Button variant="primary" onClick={async () => { if (await act('settings.removeOpenRouter', {})) close(); }}>Remove</Button>
+            <Button variant="quiet" disabled={busy} onClick={close}>Cancel</Button>
+            <Button variant="primary" busy={busy} onClick={remove}>Remove</Button>
           </>
         }
       />
