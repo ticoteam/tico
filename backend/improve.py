@@ -1571,15 +1571,17 @@ def unused_rules(c: Any, now: str) -> list[dict[str, Any]]:
         }
         idle = {k: rule for k, rule in idle.items() if k not in broken and rule["file_id"] not in read_files}
     if idle:
-        # GLOB, not LIKE: only it is a range of events_action_target, which also gives the order without a sort.
+        # GLOB, not LIKE: only it is a range of events_action_target, which also gives newest-first order with no sort.
         checks = c.execute(
-            "SELECT j.value FROM events e, json_each(e.detail, '$.rules') j WHERE e.action='judge.call' "
-            "AND e.target GLOB 'rule-check@*' AND e.created_at>=? AND json_valid(e.detail) "
-            "ORDER BY e.target DESC, e.created_at DESC",
+            "SELECT detail FROM events WHERE action='judge.call' AND target GLOB 'rule-check@*' AND created_at>=? "
+            "AND json_valid(detail) ORDER BY target DESC, created_at DESC, rowid DESC",
             (cutoff,),
         )
-        for (rule_id,) in checks:
-            idle.pop(rule_id, None)
+        for r in checks:
+            detail = _loads(r["detail"], None)
+            named = detail.get("rules") if isinstance(detail, dict) else None
+            for rule_id in named if isinstance(named, list) else ():
+                idle.pop(rule_id, None)
             if not idle:
                 break
         checks.close()
