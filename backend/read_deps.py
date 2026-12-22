@@ -276,16 +276,18 @@ def _unwalked(conn, table, prefix, after, top, span):
             yield [prefix + r[0] for r in found]
             after += span
         return
-    last = ""
+    past, last = ">=", ""  # the first page takes every id, an empty one too
     while True:
         end = conn.execute(
-            f"SELECT max(id) FROM (SELECT id FROM {table} WHERE id>? ORDER BY id LIMIT ?)", (last, span)
+            f"SELECT max(id) FROM (SELECT id FROM {table} WHERE id{past}? ORDER BY id LIMIT ?)", (last, span)
         ).fetchone()[0]
         if end is None:
             return
-        found = conn.execute(f"SELECT id FROM {table} t WHERE id>? AND id<=? AND {missing} ORDER BY id", (last, end))
+        found = conn.execute(
+            f"SELECT id FROM {table} t WHERE id{past}? AND id<=? AND {missing} ORDER BY id", (last, end)
+        )
         yield [prefix + r[0] for r in found]
-        last = end
+        past, last = ">", end
 
 
 def sweep(conn, batch=BATCH, span=SPAN, stop=None, gate=None, searched=None):
