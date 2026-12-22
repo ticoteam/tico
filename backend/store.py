@@ -159,15 +159,21 @@ SWEEP_BATCH = 500  # rows a clean-up with its own loop takes per write transacti
 # deletion is 0.2 ms a row on warm pages and 9 ms on cold ones (six indexes on `events`), and no one row count fits both.
 SWEEP_HOLD = 0.03  # seconds after which a write commits and lets the saves already waiting go first
 SWEEP_STEP = 10  # rows deleted between two looks at the clock
+# Then it rests. Back to back, a clean-up's writes keep the backup (Litestream) from checkpointing until the last one is
+# done: about 27,000 pages were waiting by then on TIDY, and one checkpoint wrote them all while holding the writer for
+# 3-5 s, every hour. Resting in proportion keeps that backlog small on a slow disk too.
+SWEEP_REST = 3  # times as long as a write took, commit included
+SWEEP_REST_MAX = 1.0  # seconds
 
 
 def delete_rows(store, table, rowids, still="1", args=()):
-    """Delete these rows of `table`, found outside the write lock, where `still` holds, in writes of about SWEEP_HOLD;
-    returns the count."""
+    """Delete these rows of `table`, found outside the write lock, where `still` holds, in writes of about SWEEP_HOLD
+    with a rest after each; returns the count."""
     deleted = at = 0
     while at < len(rowids):
         with store.transaction() as c:
-            until = time.perf_counter() + SWEEP_HOLD
+            began = time.perf_counter()
+            until = began + SWEEP_HOLD
             while True:
                 part = rowids[at : at + SWEEP_STEP]
                 at += len(part)
@@ -175,6 +181,7 @@ def delete_rows(store, table, rowids, still="1", args=()):
                 deleted += c.execute(sql, (*part, *args)).rowcount
                 if at >= len(rowids) or time.perf_counter() >= until:
                     break
+        _sleep(min(SWEEP_REST * (time.perf_counter() - began), SWEEP_REST_MAX))
     return deleted
 
 
