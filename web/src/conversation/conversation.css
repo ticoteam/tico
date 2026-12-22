@@ -347,7 +347,7 @@ button.stream-ev:hover .stream-ev-text{color:var(--ink)}
 /* the row a jump or a deep link landed on, lit for a moment */
 .vl-item.is-lit{border-radius:var(--r-ctl);animation:lit 2.4s var(--ease)}
 @keyframes lit{from{background:var(--well-2)}to{background:transparent}}
-@media (prefers-reduced-motion:reduce){.vl-item.is-lit{animation:none;background:var(--well)}}
+[data-motion="off"] .vl-item.is-lit{animation:none;background:var(--well)}
 
 /* whom a task's Comments box writes to: a chip at the start of the box, × takes it away (paradigms v3.2 composer token) */
 .composer-aim{flex:none;display:inline-flex;align-items:center;gap:var(--s-0);max-width:60%;height:24px;margin-right:var(--s-1h);padding:0 var(--s-0) 0 var(--s-1h);border-radius:var(--r-chip);background:var(--raised);box-shadow:inset 0 0 0 1px var(--line);color:var(--ink);font-size:var(--t-sm);white-space:nowrap}

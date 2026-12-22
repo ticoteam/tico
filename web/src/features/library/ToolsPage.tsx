@@ -22,6 +22,7 @@ import { GithubConnection } from '@/features/start/exports';
 import { RequestCard } from '@/features/task/exports';
 import { flowQuery, type FlowRequest } from '@/features/tasks/exports';
 import { BrowserDialog } from '@/features/team/exports';
+import { motionLevel } from '@/motion';
 import { FilterRow, ListAndItem, PageMore, Section } from '@/pagekinds';
 import { AddAccountDialog, AddDialog, ConnectDialog, ReplaceLoginDialog, type Adding } from './AddTool';
 import { CodeDialog, Confirm, EditApiDialog, ExpiryDialog, PasteDialog, RevealDialog, SettingDialog, SitesDialog } from './ToolDialogs';
@@ -547,7 +548,7 @@ function ApiToolView({ id, row }: { id: string; row: ToolIndexRow | undefined })
   };
   const showList = () => {
     setAllNames(true);
-    document.querySelector(`[data-target="tool-can:api:${id}"]`)?.scrollIntoView({ behavior: 'smooth' });
+    document.querySelector(`[data-target="tool-can:api:${id}"]`)?.scrollIntoView({ behavior: motionLevel() === 'off' ? 'auto' : 'smooth' });
   };
 
   // One tap where the server signs in for us; a key otherwise.
