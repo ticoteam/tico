@@ -14,6 +14,7 @@ import random
 import pytest
 
 from backend import answers, never_stuck, pipeline_settings, task_engine, task_requirements, task_wakes, waiting_on
+from backend.store import WAL_CHECKPOINT_BYTES, hold_writer
 from evals.never_stuck import perf
 from evals.never_stuck import run as rig_run
 from evals.never_stuck import scenarios as SC
@@ -54,6 +55,22 @@ def test_seed(seed: int) -> None:
     report = rig_run.one(seed)
     assert report["ok"], f"seed {seed} step {report.get('step')}: {report.get('what')}"
     assert report["runs"] > 0 and report["most_unchanged_runs"] <= 7
+
+
+def test_wal_maintenance_leaves_the_armed_fault_for_the_rig() -> None:
+    with world.World(1) as w:
+        # With no worker, SQLite's own checkpoint inside a commit is what keeps the rig's WAL small.
+        assert w.read(lambda c: c.execute("PRAGMA wal_autocheckpoint").fetchone()[0]) == 1000
+        with w.store.transaction() as c:
+            c.execute("CREATE TABLE checkpoint_probe(payload BLOB)")
+            c.execute("INSERT INTO checkpoint_probe VALUES (zeroblob(?))", (WAL_CHECKPOINT_BYTES,))
+            c.after_commit.append(hold_writer(lambda: world.METER.arm(0)))
+        # The rig starts no worker. If one comes back, wait for it, so this fails every time and not only when it wins.
+        checkpointer = w.store._checkpointer
+        if checkpointer is not None:
+            checkpointer.join()
+        with pytest.raises(world.Crash, match="SELECT payload"):
+            w.read(lambda c: c.execute("SELECT payload FROM checkpoint_probe"))
 
 
 def test_sim_people_can_act_on_asks_and_own_work() -> None:

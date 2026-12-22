@@ -941,8 +941,9 @@ SHOWN_ONCE_AT = {"/api/v2/me/tokens": ("token",)}
 
 
 class Store:
-    def __init__(self, settings, recorder=None):
+    def __init__(self, settings, recorder=None, *, background_checkpoints=True):
         self.settings = settings
+        self._background_checkpoints = background_checkpoints
         path = getattr(settings, "db_path", None)
         # The server's file reader, set by the app once it has one (backend/media.py); None until then.
         self.blobs = None
@@ -1039,13 +1040,14 @@ class Store:
         c.execute("PRAGMA mmap_size=268435456")
         # The WAL file is cut back to this size after a checkpoint; a large write (a migration) otherwise keeps its peak.
         c.execute(f"PRAGMA journal_size_limit={H.WAL_SIZE_LIMIT}")
-        # A commit that checkpoints does it inside the writer gate; `_checkpoint_soon` does it outside instead.
-        c.execute("PRAGMA wal_autocheckpoint=0")
+        # Live stores checkpoint outside the writer gate. A deterministic offline replay uses SQLite's default
+        # of 1000 pages to keep maintenance in the caller's commit.
+        c.execute(f"PRAGMA wal_autocheckpoint={0 if self._background_checkpoints else 1000}")
 
     def _checkpoint_soon(self, run):
         """After a write of the store's `run` has left the writer gate: start a checkpoint on its own thread when the
         WAL has grown enough and none is running. A run closed since starts none: close() has already waited for it."""
-        if time.monotonic() < self._checkpoint_due:
+        if not self._background_checkpoints or time.monotonic() < self._checkpoint_due:
             return
         with self._checkpoint_lock:
             if run != self.fence():
