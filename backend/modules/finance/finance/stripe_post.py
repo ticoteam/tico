@@ -12,13 +12,14 @@ overriding it. A kind Finance does not map posts to Stripe suspense, so the bala
 per Stripe account and kind (_ask_kind), never row by row; a posting rule that covers it takes the rows after it. Called
 from banking's settle step and from the sync worker, inside the caller's transaction."""
 
-from collections.abc import Mapping, Sequence
-from dataclasses import replace
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, replace
 from datetime import timedelta
 from typing import Any, cast
 
 from . import banking, documents, posting, posting_rules
 from .context import Ctx
+from .core import ap as AP
 from .core import dates
 from .core import feeds as F
 from .core import ledger as L
@@ -26,6 +27,7 @@ from .core.errors import invalid
 from .core.org import SYSTEM
 from .store import ap as SAP
 from .store import banking as SK
+from .store import budgets as SB
 from .store import ledger as SL
 
 INCOME_CODE = "4000"
@@ -123,43 +125,126 @@ def resettle(ctx: Ctx, money: Any) -> None:
             SK.withdraw_asks(ctx.c, banking.CATEGORY_EVENT, str(row["id"]))
 
 
-def stale(ctx: Ctx) -> None:
+@dataclass(frozen=True)
+class Overdue:
+    """What `overdue` found for `stale` to do: feed rows by id, the payouts and deposits with their day, and the rows
+    waiting for their sale or payout by Stripe money account (an account with none may still have a summary to post)."""
+
+    payouts: list[tuple[str, str]]
+    deposits: list[tuple[str, str]]
+    waiting: dict[str, list[str]]
+
+    def __bool__(self) -> bool:
+        return bool(self.payouts or self.deposits or self.waiting)
+
+
+def overdue(ctx: Ctx) -> Overdue:
+    """What waited past STALE_DAYS and still wants an ask or an entry: the search `stale` acts on, over every unposted row
+    and payout. It writes nothing, so a sync runs it before its write transaction and no other writer waits for it. An
+    item already asked about, or a refund whose sale is held, is left out: most passes find nothing."""
+    cutoff = _cutoff(ctx)
+
+    def unasked(rows: Sequence[Any]) -> list[tuple[str, str]]:
+        return [(str(r["txn_date"]), str(r["id"])) for r in rows if not _asked_stale(ctx, str(r["id"]))]
+
+    book, waiting = ctx.book.id, dict[str, list[str]]()
+    for m in SK.money_accounts(ctx.c, book):
+        cut = _cut_history(ctx, m)
+        if cut is None:
+            continue
+        mid = str(m["id"])
+        ids = [
+            str(r["id"])
+            for r in SK.stripe_waiting(ctx.c, mid, WAITING, WAITING_MOST)
+            if str(r["txn_date"]) <= cutoff
+            and not (_sale_held(ctx, mid, _txn(r)) if cut else _asked_stale(ctx, str(r["id"])))
+        ]
+        if ids or (cut and SK.stripe_summary_rows(ctx.c, mid)):
+            waiting[mid] = ids
+    return Overdue(
+        unasked(SK.stripe_transit(ctx.c, book, start=FAR_PAST, end=cutoff, amount=None, most=WAITING_MOST)),
+        unasked(SK.stripe_deposits(ctx.c, book, start=FAR_PAST, end=cutoff, amount=None, most=WAITING_MOST)),
+        waiting,
+    )
+
+
+def stale(ctx: Ctx, found: Overdue) -> None:
     """Asks about Stripe items that waited past STALE_DAYS: a payout with no deposit, a Stripe-looking deposit with no
     payout, and a refund, dispute or returned payout with nothing to reverse. Each is asked once. While a connection's
     backfill runs, a refund waiting for its older sale is expected and not asked about. Once a backfill that started at
     `history_from` has ended, a row whose sale or payout was never taken in is about one before that day: a refund,
     dispute or restore posts against Revenue (its sale is in the opening balance), and a returned payout to Stripe
-    suspense, asked about once per kind. One whose sale is here but held waits for it."""
-    cutoff = (dates.day(ctx.today) - timedelta(days=STALE_DAYS)).isoformat()
-    for r in SK.stripe_transit(ctx.c, ctx.book.id, start=FAR_PAST, end=cutoff, amount=None, most=WAITING_MOST):
-        _ask(ctx, str(r["id"]), "its payout has no bank deposit", "stale")
-    for r in SK.stripe_deposits(ctx.c, ctx.book.id, start=FAR_PAST, end=cutoff, amount=None, most=WAITING_MOST):
-        _ask(ctx, str(r["id"]), "a Stripe deposit has no payout", "stale")
-    for m in SK.money_accounts(ctx.c, ctx.book.id):
-        if str(m["kind"]) != "stripe":
+    suspense, asked about once per kind. One whose sale is here but held waits for it. `found` was read before this
+    transaction (overdue), so each item is checked again here: one that posted, cleared or changed since is left alone,
+    and one that came since is the next pass's."""
+    for fid in _still(ctx, SK.stripe_transit, found.payouts):
+        _ask(ctx, fid, "its payout has no bank deposit", "stale")
+    for fid in _still(ctx, SK.stripe_deposits, found.deposits):
+        _ask(ctx, fid, "a Stripe deposit has no payout", "stale")
+    cutoff = _cutoff(ctx)
+    for m in SK.money_accounts(ctx.c, ctx.book.id) if found.waiting else ():
+        mid = str(m["id"])
+        cut = _cut_history(ctx, m)
+        if mid not in found.waiting or cut is None:
             continue
-        conn = SK.get(ctx.c, "fin_connections", str(m["connection_id"] or "")) if m["connection_id"] else None
-        conf = SK.loads(conn["settings"]) if conn is not None else {}
-        if conn is not None and not conf.get("backfilled"):
-            continue
-        cut = bool(conf.get("history_from"))
-        for r in SK.stripe_waiting(ctx.c, str(m["id"]), WAITING, WAITING_MOST):
-            if str(r["txn_date"]) > cutoff:
+        for fid in found.waiting[mid]:
+            r = SK.get(ctx.c, "fin_feed_txns", fid)
+            if r is None or str(r["status"]) != "new" or r["entry_id"] or str(r["kind"]) not in WAITING:
+                continue
+            if str(r["money_account_id"]) != mid or str(r["txn_date"]) > cutoff:
                 continue
             if not cut:
-                _ask(ctx, str(r["id"]), "it has no sale or payout to post against", "stale")
+                _ask(ctx, fid, "it has no sale or payout to post against", "stale")
                 continue
             t = _txn(r)
             gross, _ = F.stripe_parts(t.raw)
-            link = str(t.raw.get("link") or "")
+            if _sale_held(ctx, mid, t):
+                continue
             if t.kind in F.STRIPE_UNWINDS:
-                if link and SK.stripe_source(ctx.c, str(m["id"]), F.STRIPE_CHARGES, link) is not None:
-                    continue  # its sale is here but held (asked, or waiting for its invoice): it waits for that sale
                 _ordinary(ctx, r, m, t, gross, _income(ctx))
             else:
                 _ordinary(ctx, r, m, t, gross, _line(ctx, m, SUSPENSE_LINE), unmapped=True)
         if cut:
             _summarize(ctx, m)
+
+
+def _cutoff(ctx: Ctx) -> str:
+    return (dates.day(ctx.today) - timedelta(days=STALE_DAYS)).isoformat()
+
+
+def _asked_stale(ctx: Ctx, fid: str) -> bool:
+    return SB.event_sent(ctx.c, banking.CATEGORY_EVENT, fid, "stale")
+
+
+def _cut_history(ctx: Ctx, money: Any) -> bool | None:
+    """Whether this Stripe money account's history starts at a `history_from`; None for another kind of account, and
+    while its connection's backfill still runs."""
+    if str(money["kind"]) != "stripe":
+        return None
+    conn = SK.get(ctx.c, "fin_connections", str(money["connection_id"] or "")) if money["connection_id"] else None
+    conf = SK.loads(conn["settings"]) if conn is not None else {}
+    if conn is not None and not conf.get("backfilled"):
+        return None
+    return bool(conf.get("history_from"))
+
+
+def _sale_held(ctx: Ctx, money_id: str, t: F.FeedTxn) -> bool:
+    """Whether a refund's or dispute's sale is here but held (asked, or waiting for its invoice): it waits for it."""
+    link = str(t.raw.get("link") or "")
+    if t.kind not in F.STRIPE_UNWINDS or not link:
+        return False
+    return SK.stripe_source(ctx.c, money_id, F.STRIPE_CHARGES, link) is not None
+
+
+def _still(ctx: Ctx, find: Callable[..., list[Any]], found: Sequence[tuple[str, str]]) -> list[str]:
+    """The (day, id) rows of `found` that `find` (stripe_transit or stripe_deposits) still answers, in order. It reads
+    only their days, each once and whole."""
+    live: dict[str, set[str]] = {}
+    for day, _ in found:
+        if day not in live:
+            rows = find(ctx.c, ctx.book.id, start=day, end=day, amount=None, most=-1)
+            live[day] = {str(r["id"]) for r in rows}
+    return [fid for day, fid in found if fid in live[day]]
 
 
 def fee_of(row: Any) -> int:
@@ -224,7 +309,7 @@ def _ordinary(
     asked about once (_ask_kind)."""
     fid = str(row["id"])
     facts = {"amount": gross, "counterparty": t.counterparty, "description": t.description, "kind": t.kind}
-    rule = posting_rules.first_for(ctx, posting_rules.feed_facts(facts, money))
+    rule = AP.first_match(_rules(ctx), posting_rules.feed_facts(facts, money))
     if rule is None:
         if unmapped:
             _ask_kind(ctx, row, money, t.kind)
@@ -243,6 +328,14 @@ def _ordinary(
         _ask(ctx, fid, "a posting rule asks a person about this row")
         return
     _to_summary(ctx, row, counter)
+
+
+def _rules(ctx: Ctx) -> list[AP.PostingRule]:
+    """The posting rules, read once per Ctx: a batch settles many rows, and none of them writes a rule."""
+    rules: list[AP.PostingRule] | None = ctx.memo.get("stripe:rules")
+    if rules is None:
+        rules = ctx.memo["stripe:rules"] = posting_rules.rules(ctx)
+    return rules
 
 
 def _other(ctx: Ctx, row: Any, money: Any, t: F.FeedTxn, gross: int) -> None:
