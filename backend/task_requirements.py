@@ -343,8 +343,8 @@ def for_visit(conn: "sqlite3.Connection", visit: Row) -> list[Row]:
 
 
 def get(conn: "sqlite3.Connection", requirement_id: str) -> Row | None:
-    rows = _rows(conn.execute("SELECT * FROM requirements WHERE id=?", (requirement_id,)))
-    return _loaded(rows[0]) if rows else None
+    row: Row | None = read_cache.one_dict(conn, "SELECT * FROM requirements WHERE id=?", (requirement_id,))
+    return _loaded(row) if row else None
 
 
 def newest_answers(conn: "sqlite3.Connection", visit_id: str) -> dict[str, Row]:
