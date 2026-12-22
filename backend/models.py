@@ -2049,7 +2049,7 @@ class ServiceKeyCreate(Contract):
 class InboundTask(Contract):
     """What one piece of another system's work should look like now (POST /api/v2/inbound/tasks).
     `owner`, `title` and `body` are needed only when the call files the task; anything left out
-    stays as it is."""
+    stays as it is. With `create_only` a call files the task or, when `key` has one already, changes nothing."""
 
     key: str = Field(min_length=1, max_length=200)  # the other system's own id for the work
     owner: ID | None = None  # human:<id>, bot:<slug> or a person's email
@@ -2059,6 +2059,7 @@ class InboundTask(Contract):
     links: list[str] = Field(default_factory=list, max_length=20)
     due: str | None = None
     close: bool = False
+    create_only: bool = False
     note: str | None = Field(default=None, max_length=200_000)
 
 

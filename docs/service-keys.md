@@ -39,6 +39,7 @@ returning its secret again; the retry cache stores only metadata. There is no Se
 | `due` | ISO 8601 with a timezone. |
 | `close` | `true` when the work is done over there. |
 | `note` | What a close says. |
+| `create_only` | `true` to file the task once and never change it. Default `false`. Not with `close`. |
 
 Each call says what the work looks like now, and the route makes the task match it. It is idempotent and
 order-independent: no call depends on an earlier one, the same call twice changes nothing the second time, and the last
@@ -50,6 +51,10 @@ call wins. No `Idempotency-Key` header is needed.
 - `"close": true` closes the task, with `note`. On a closed task it does nothing. For a `key` that never had a task it
   files nothing.
 - A call without `close` on a closed task reopens it in the stage it was last in, and applies the rest.
+- With `"create_only": true` a call for a `key` that has a task changes nothing, whatever the task's state and whatever
+  else the call says: no reopen, no new owner, no words. It answers with that task and `created` and `changed` both
+  `false`. With no task yet it files one as usual. Use it when you retry a webhook, so a late retry never undoes what
+  people did with the task. A deleted task no longer counts: the next call files a new one.
 - The task is filed in General ([Pipelines and stages](tasks.md#pipelines-and-stages)).
 
 The answer is `{"task": {...}, "created": true|false, "changed": true|false}`, with only `{"id": "..."}` acknowledging the task, or
@@ -126,6 +131,8 @@ as made by Tico.
   availability key on the slots and bookings of the endpoints that list it. Anywhere else that needs a sign-in it is refused with `403`, the
   SQL page, MCP and the service key routes included. A tasks key is told only a task id and write flags; task contents, comments, links and attachments are never returned.
 - A task marked private is refused with `403` before any update, reopen or close, even when this key filed it.
+  A `create_only` call changes nothing, so it gets its usual answer: the id the key was given when it filed the task,
+  with `created` and `changed` both `false`, and nothing that says the task is private.
 - Tico keeps a hash of the key, never the key; SQL cannot read either.
 - Revoking a key stops it at once. The tasks it filed stay. A new key has its own `key`s: work filed with the old key is
   not found with the new one, so close those tasks first, or let people close them.
