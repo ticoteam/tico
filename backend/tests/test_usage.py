@@ -5,6 +5,7 @@ only the bots they run or own. Subscription runs are counted apart from API spen
 import json
 import sqlite3
 from contextlib import closing
+from datetime import date
 
 import pytest
 
@@ -846,6 +847,23 @@ def test_every_grouping_reads_the_windows_runs_once(api, monkeypatch):
     whole, one = usage(api, group="day"), usage(api, group="day", model="claude-opus-5")
     assert 0 < one["totals"]["runs"] == sum(r["runs"] for r in one["rows"]) < whole["totals"]["runs"]
     assert one["dimensions"] == whole["dimensions"]
+
+
+def test_a_windows_runs_are_read_without_their_wide_rows(api):
+    """An attempts row holds the run's answer: the page's few columns of it come from attempts_bot_created alone."""
+    from backend.usage import runs_in
+
+    seed(api)
+    with api.app.state.store.read() as c:
+        runs, args = runs_in({"ops", "cpo"}, date.fromisoformat(DAY), date.fromisoformat(DAY))
+        plan = [step[3] for step in c.execute("EXPLAIN QUERY PLAN " + runs, args)]
+        found = c.execute(runs, args).fetchall()
+        kept = c.execute(
+            f"SELECT a.* FROM attempts a WHERE id IN ({','.join('?' * len(found))})", [r["id"] for r in found]
+        )
+        rows = {row["id"]: row for row in kept}
+    assert any(step.startswith("SEARCH a USING COVERING INDEX attempts_bot_created") for step in plan), plan
+    assert found and all(r["did_nothing"] == rows[r["id"]]["did_nothing"] for r in found)
 
 
 def test_dates_still_mean_whole_days(api):
