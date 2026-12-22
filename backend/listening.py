@@ -343,47 +343,49 @@ def source_view(row, now):
     }
 
 
-def sources_of(c, aid, now=None):
-    now = now or H.now()
-    rows = c.execute(
-        "SELECT * FROM listening_sources WHERE automation_id=? AND deleted_at IS NULL ORDER BY created_at, key", (aid,)
-    ).fetchall()
-    return [source_view(r, now) for r in rows]
-
-
 def summary(c, row, flow, now=None):
-    """What the list and the editor show of a listening beside its flow: when it last sent and sends next, how many
-    kept items wait, each source's state, and one dot. Hollow: no source yet, a source that is not being read, or
-    posts waiting unscored (decisions are off, or the spend cap is reached)."""
-    if not H._has_table(c, "listening_sources"):
-        return None
+    """What the list and the editor show of one listening beside its flow (`summaries`), or None before its tables."""
+    return summaries(c, [(row, flow)], now).get(row["id"])
+
+
+def summaries(c, pairs, now=None):
+    """{automation id: summary} for these (row, flow) pairs, two reads for all of them: when each last sent and sends
+    next, how many kept items wait, each source's state, and one dot. Hollow: no source yet, a source that is not being
+    read, or posts waiting unscored (decisions are off, or the spend cap is reached)."""
+    if not pairs or not H._has_table(c, "listening_sources"):
+        return {}
     now = now or H.now()
-    aid = row["id"]
-    sources = sources_of(c, aid, now)
-    counts = {
-        r[0]: r[1]
+    stalled = H.shift(now, minutes=-STALLED_MINUTES)
+    sources, items = {}, {}
+    for ids in H.chunks(row["id"] for row, _ in pairs):
+        marks = ",".join("?" * len(ids))
         for r in c.execute(
-            "SELECT status, count(*) FROM listening_items WHERE automation_id=? AND status IN ('new','kept') "
-            "GROUP BY status",
-            (aid,),
-        ).fetchall()
-    }
-    waiting_long = c.execute(
-        "SELECT 1 FROM listening_items WHERE automation_id=? AND status='new' AND created_at<? LIMIT 1",
-        (aid, H.shift(now, minutes=-STALLED_MINUTES)),
-    ).fetchone()
-    last = c.execute(
-        "SELECT max(sent_at) FROM listening_items WHERE automation_id=? AND status='sent'", (aid,)
-    ).fetchone()[0]
-    filled = bool(sources) and all(s["dot"] == "filled" for s in sources) and not waiting_long
-    return {
-        "dot": "filled" if filled else "hollow",
-        "last_sent_at": last,
-        "next_send_at": row["next_due_at"] if flow.get("enabled") and not F.ended(flow, now) else None,
-        "waiting": counts.get("kept", 0),
-        "unscored": counts.get("new", 0),
-        "sources": sources,
-    }
+            f"SELECT * FROM listening_sources WHERE automation_id IN ({marks}) AND deleted_at IS NULL "
+            "ORDER BY created_at, key",
+            ids,
+        ):
+            sources.setdefault(r["automation_id"], []).append(source_view(r, now))
+        for r in c.execute(
+            "SELECT automation_id, status, count(*) AS n, min(created_at) AS oldest, max(sent_at) AS sent_at "
+            f"FROM listening_items WHERE automation_id IN ({marks}) AND status IN ('new','kept','sent') "
+            "GROUP BY automation_id, status",
+            ids,
+        ):
+            items.setdefault(r["automation_id"], {})[r["status"]] = r
+    out = {}
+    for row, flow in pairs:
+        mine, found = sources.get(row["id"], []), items.get(row["id"], {})
+        new, kept, sent = (found.get(status) for status in ("new", "kept", "sent"))
+        filled = mine and all(s["dot"] == "filled" for s in mine) and not (new and new["oldest"] < stalled)
+        out[row["id"]] = {
+            "dot": "filled" if filled else "hollow",
+            "last_sent_at": sent["sent_at"] if sent else None,
+            "next_send_at": row["next_due_at"] if flow.get("enabled") and not F.ended(flow, now) else None,
+            "waiting": kept["n"] if kept else 0,
+            "unscored": new["n"] if new else 0,
+            "sources": mine,
+        }
+    return out
 
 
 def worst(c):
