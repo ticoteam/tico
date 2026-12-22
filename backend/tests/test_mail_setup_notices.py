@@ -43,8 +43,10 @@ def notices(api, sid):
 @pytest.mark.parametrize("ending", ["revoke", "expiry", "archive", "stop", "leave"])
 def test_each_ending_notifies_every_admin_once_and_leaves_confirmed_choices(api, monkeypatch, ending):
     store = api.app.state.store
-    address = "cara@acme.example" if ending == "leave" else ANA
-    box = mailbox(api, address, person="cara" if ending == "leave" else "ana")
+    address = "ben@acme.example" if ending == "leave" else ANA
+    box = mailbox(api, address, person="ben" if ending == "leave" else "ana")
+    if ending == "leave":
+        post(api, "access/humans/cara", {"role": "admin"})
     previous = {"approvers": ["ana"], "who_can_ok": "inbox_admins", "owner_handles": []}
     put(api, POLICY, previous)
     end_date = MS.H.shift(MS.H.now(), days=1)
@@ -68,7 +70,7 @@ def test_each_ending_notifies_every_admin_once_and_leaves_confirmed_choices(api,
         with store.transaction() as c:
             MA.stop(c, "human:ana", box["id"])
     else:
-        post(api, "humans/cara", {"left": True})
+        post(api, "humans/ben", {"left": True})
 
     with store.read() as c:
         after = MS._row(c, sid)
@@ -82,7 +84,7 @@ def test_each_ending_notifies_every_admin_once_and_leaves_confirmed_choices(api,
     assert ended["kept_looser"] == result["result"]["kept_looser"]
 
     found = notices(api, sid)
-    assert [recipient for recipient, _, _ in found] == ["human:ana", "human:ben"]
+    assert [recipient for recipient, _, _ in found] == ["human:ana", "human:cara" if ending == "leave" else "human:ben"]
     for _, body, cards in found:
         assert cards == ["mail_setup:" + sid]
         assert f"{bot_name}'s mail setup on {address} ended." in body

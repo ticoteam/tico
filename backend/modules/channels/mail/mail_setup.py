@@ -739,7 +739,7 @@ def revoke(c, auth, who, sid, *, why=""):
     )
     event = "expired" if expired else "revoked"
     _audit(c, row, event, actor, {**result, "kept_sends": len(kept)}, via=None if why else (who.via or None))
-    _flag_kept_choices(c, sid, content, result["kept_looser"])
+    _flag_kept_choices(c, sid, content, result["kept_looser"], why)
     return view(c, auth, row) if auth else None
 
 
@@ -791,7 +791,7 @@ def _choice_words(c, key, value):
     return ", ".join(value) or "none"
 
 
-def _flag_kept_choices(c, sid, content, kept):
+def _flag_kept_choices(c, sid, content, kept, why):
     """Tell each admin about the approval choices this setup changed and still held when it ended."""
     keys = [key for key in UNORDERED if key in kept]
     if not keys:
@@ -821,8 +821,10 @@ def _flag_kept_choices(c, sid, content, kept):
     )
     refs = {"notice": "mail_setup", "setup": sid, "shows": ["mail_setup:" + sid]}
     facts = MA._Facts(c)
+    # The departure ends setups before the roster marks the mailbox's person as left.
+    leaving = content["mailbox"]["person_id"] if why == PERSON_LEFT else None
     for pid in facts.people:
-        if not facts.is_admin(pid):
+        if pid == leaving or not facts.is_admin(pid):
             continue
         # A failed notice must leave the ending and the other admins' notices intact.
         c.execute("SAVEPOINT mail_setup_notice")
