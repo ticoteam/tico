@@ -4,7 +4,7 @@ import pytest
 
 from backend import agent_subscriptions as paid_by
 from backend import model_subscriptions as MS
-from backend import claude_login, providers
+from backend import claude_login, login_holds, providers
 from backend import subscription_refresh as refresh
 from backend.auth import Identity
 from backend.models import Claim
@@ -71,6 +71,25 @@ def test_a_company_key_starts_only_the_agents_whose_owner_could_assign_it(api):
         for slug in ("ops", "cpo"):
             assert paid_by.picks(c, bot_id(c, slug))["claude"]["subscription_id"] == key
         assert paid_by.picks(c, made["id"]) == paid_by.picks(c, late["id"]) == {}
+
+
+def test_picking_the_payer_tico_started_an_agent_on_makes_it_the_persons(api):
+    """The same payer picked by a person is a choice: Tico no longer changes it by itself."""
+    setup(api)
+    body = {"kind": "anthropic_key", "secret": "sk-ant-synthetic-test-key-0000", "owner_id": ""}
+    key = post(api, "model-subscriptions", body)["id"]
+    store, auth = api.app.state.store, api.app.state.auth
+    pick = {"claude": paid_by.Pick(kind="key", subscription_id=key)}
+    with store.transaction() as c:
+        bot = bot_id(c, "ops")
+        paid_by.save(c, auth, Identity("human:ana", "owner"), bot, pick)
+        c.execute("UPDATE agent_subscriptions SET set_by=? WHERE bot=?", (H.TICO_ACTOR, bot))
+        c.execute("UPDATE bot_config SET owner_id='cara' WHERE bot='ops'")
+        member = Identity("human:cara", "human", email="cara@acme.example")
+        paid_by.save(c, auth, member, bot, pick)  # a member may not assign a company key
+        assert paid_by.picks(c, bot)["claude"]["set_by"] == H.TICO_ACTOR
+        paid_by.save(c, auth, Identity("human:ana", "owner"), bot, pick)
+        assert paid_by.picks(c, bot)["claude"]["set_by"] == "human:ana"
 
 
 def reading(c, sid, used, reset):
@@ -775,6 +794,29 @@ def test_one_payers_hold_does_not_hide_a_different_review_queue(api, monkeypatch
     assert counts["queued"] == 3, counts
     assert [(w["code"], w["count"]) for w in counts["waits"]] == [("payer_wait", 1)]
     assert claim(api, box)["bot"] == "cpo"
+
+
+@pytest.mark.parametrize(
+    "said, refused",
+    [
+        ("Invalid API key · Fix external API key", True),
+        ("Incorrect API key provided: sk-proj-0000", True),
+        ("unexpected status 401 Unauthorized: invalid_api_key", True),
+        ("API key expired. Please renew the API key.", True),
+        ("Invalid API key · Please run /login", False),
+        ("You've hit your weekly limit · resets 3pm", False),
+    ],
+)
+def test_a_refused_api_key_is_not_called_a_usage_limit(api, said, refused):
+    setup(api)
+    key = add(api, "anthropic_key", "sk-ant-synthetic-test-key-0000", name="Company key")["id"]
+    choose(api, "ops", {"kind": "key", "subscription_id": key})
+    with api.app.state.store.transaction() as c:
+        login_holds.record(c, "", login_holds.subscription_login(key), "claude", H.now(), error=said)
+        wait = paid_by.resolve(c, "ops", "claude", "sonnet")
+    assert wait.subscription is None and wait.until
+    assert ("the provider refused this API key" in wait.reason) is refused, wait.reason
+    assert ("next reset" in wait.reason) is not refused
 
 
 def test_a_computers_queued_work_is_read_together_and_says_the_same_as_job_by_job(api):

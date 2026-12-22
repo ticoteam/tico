@@ -18,6 +18,12 @@ HELD = "held for review instead of running again"
 REVIEW = H.HELD_REVIEW_TITLE.format(bot='ops')
 
 
+@pytest.fixture
+def quarantine_clock(monkeypatch):
+    # Keep the cooldown on one UTC day while the API client's event loop uses real time.
+    monkeypatch.setattr(H, "now", lambda: "2026-10-26T12:00:00.000000Z")
+
+
 def working(api, *, start=True, safe=False):
     """ops mid-turn: started, and it has used a shell (the kind of run the sweep holds when it is cut off), or, `safe`,
     only read on a host that reports each call (the kind it runs again by itself)."""
@@ -74,7 +80,6 @@ def lift(api):
 def quarantine(api, reason="10 refusals today", context=None):
     with api.app.state.store.transaction() as c:
         H.quarantine(c, 'ops', reason, context=context)
-        return H.quarantine_resumes(c, 'ops')['resumes_at']
 
 
 def end_reason(api, attempt):
@@ -82,14 +87,12 @@ def end_reason(api, attempt):
         return run_diagnostics.metadata(c, attempt['id'])['end_reason']
 
 
-def test_a_quarantine_stops_a_turn_that_used_a_shell_and_requeues_it_with_a_note_when_it_lifts(api, time_machine):
+def test_a_quarantine_stops_a_turn_that_used_a_shell_and_requeues_it_with_a_note_when_it_lifts(api, quarantine_clock):
     """A shell is no outside action by itself, so the run goes back in the queue as a restart's does, not held. Its
     resume note says a quarantine stopped it and to check what it already did before repeating anything."""
-    # Keep the one-hour cooldown on the same UTC date as the expected stop reason.
-    time_machine.move_to("2026-10-26T12:00:00Z", tick=False)
     machine, message, attempt = working(api)
-    resumes = quarantine(api)
-    line = f"Quarantined: 10 refusals today, resumes about {resumes[11:16]} UTC"
+    quarantine(api)
+    line = "Quarantined: 10 refusals today, resumes about 13:00 UTC"
     # The renewal is answered, not refused: a Stop carrying the quarantine's reason.
     renewed = post(api, f"attempts/{attempt['id']}/renew", {}, machine['token'])
     assert renewed['stop'] is True and renewed['stop_reason'] == line
@@ -122,10 +125,9 @@ def test_a_quarantine_stops_a_turn_that_used_a_shell_and_requeues_it_with_a_note
     assert 'interrupted at' in body and 'by a quarantine' in body and 'Check what already happened first' in body
 
 
-def test_a_quarantine_stopped_turn_with_a_named_merge_is_held_for_review(api, time_machine):
+def test_a_quarantine_stopped_turn_with_a_named_merge_is_held_for_review(api, quarantine_clock):
     """A merge may already have happened, so lifting the quarantine must not run it a second time: its job is held, and
     Agent Ops's review names the merge."""
-    time_machine.move_to("2026-10-26T12:00:00Z", tick=False)
     machine, message, attempt = working(api)
     quarantine(api)
     post(
@@ -155,10 +157,9 @@ def test_a_quarantine_stopped_turn_with_a_named_merge_is_held_for_review(api, ti
     assert claim(api, machine) is None
 
 
-def test_a_quarantine_stopped_shell_run_held_before_this_rule_is_resumed_by_the_sweep(api, time_machine):
+def test_a_quarantine_stopped_shell_run_held_before_this_rule_is_resumed_by_the_sweep(api, quarantine_clock):
     """A run a quarantine held before requeues judged it this way is resumed by the sweep, once it is old enough, with
     the same note, so it does not wait for Agent Ops."""
-    time_machine.move_to("2026-10-26T12:00:00Z", tick=False)
     machine, message, attempt = working(api)
     quarantine(api)
     post(api, f"attempts/{attempt['id']}/renew", {}, machine['token'])
@@ -175,12 +176,10 @@ def test_a_quarantine_stopped_shell_run_held_before_this_rule_is_resumed_by_the_
     assert 'by a quarantine' in body and 'Check what already happened first' in body
 
 
-def test_a_quarantine_stopped_turn_that_only_read_runs_again_when_it_lifts(api, time_machine):
-    # Keep the one-hour cooldown on the same UTC date as the expected stop reason.
-    time_machine.move_to("2026-10-26T12:00:00Z", tick=False)
+def test_a_quarantine_stopped_turn_that_only_read_runs_again_when_it_lifts(api, quarantine_clock):
     machine, message, attempt = working(api, safe=True)
-    resumes = quarantine(api)
-    line = f"Quarantined: 10 refusals today, resumes about {resumes[11:16]} UTC"
+    quarantine(api)
+    line = "Quarantined: 10 refusals today, resumes about 13:00 UTC"
     assert post(api, f"attempts/{attempt['id']}/renew", {}, machine['token'])['stop_reason'] == line
     post(api, f"attempts/{attempt['id']}/complete", {'outcome': 'interrupted', 'last_seq': 3}, machine['token'])
     assert end_reason(api, attempt) == line
@@ -242,8 +241,7 @@ def test_a_quarantine_stopped_turn_that_used_up_an_approval_is_held(api):
     assert job_state(api, attempt['job_id']) == 'uncertain'
 
 
-def test_an_automatic_safety_quarantine_names_its_expiry_without_refused_words(api, time_machine):
-    time_machine.move_to("2026-10-26T12:00:00Z", tick=False)
+def test_an_automatic_safety_quarantine_names_its_expiry_without_refused_words(api, quarantine_clock):
     machine, message, attempt = working(api, safe=True)
     quarantine(
         api,

@@ -106,7 +106,6 @@ def test_each_tools_first_key_pays_and_a_removed_key_gives_way_to_the_next(envir
     openai = {"kind": "openai_key", "secret": "sk-proj-" + "a" * 40, "owner_id": ""}
     codex = call(api, "POST", "model-subscriptions", openai)["id"]
     second = connect(api, "key")["id"]
-    pay(api, "agent-ops", None)
     pay(api, "agent-ops", {"kind": "key", "subscription_id": first})  # the same key, now a person's choice
     assert set(paid(api).values()) == {("key", first)} and set(paid(api, "codex").values()) == {("key", codex)}
     call(api, "DELETE", f"model-subscriptions/{first}?confirm=1")

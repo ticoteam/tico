@@ -406,7 +406,7 @@ def test_sweep_deltas_drops_a_finished_runs_text_pieces_after_a_day_only(tmp_pat
                     "INSERT INTO attempt_events(attempt_id,seq,kind,payload,created_at) VALUES(?,?,?,?,?)",
                     (aid, seq, kind, payload, created),
                 )
-    assert sweep_deltas(s, now, batch=1) == 4  # batch=1: one row per transaction, the pass still drains
+    assert sweep_deltas(s, now, batch=1) == 4  # batch=1: found one row at a time, the pass still drains
     with s.read() as c:
         left = {(r[0], r[1]) for r in c.execute("SELECT attempt_id,seq FROM attempt_events")}
     everything = {(a, n) for a in runs for n in range(1, 6)}
@@ -478,8 +478,10 @@ def test_a_run_the_sweeps_passed_before_it_could_go_is_swept_once_it_can(tmp_pat
     assert (sweep_deltas(s, later), sweep_tokens(s, later)) == (0, 0)
 
 
-def test_sweep_events_deletes_at_most_a_hundred_rows_per_write(tmp_path, monkeypatch):
-    """Every save waits while one of its writes holds the lock: 500 rows held it for 1-2 s on a busy host."""
+def test_sweep_events_lets_waiting_saves_in_once_a_write_has_held_the_lock_long_enough(tmp_path, monkeypatch):
+    """Every save waits while one of its writes holds the lock, so each write is bounded by time: with none left after
+    the first few rows it commits, and the pass goes on in the next one."""
+    from backend import store as store_module
     from backend.store import EVENT_NOISE_ACTIONS, H, sweep_events
 
     s = store(tmp_path)
@@ -498,8 +500,9 @@ def test_sweep_events_deletes_at_most_a_hundred_rows_per_write(tmp_path, monkeyp
             left.append(c.execute("SELECT count(*) FROM events").fetchone()[0])
 
     monkeypatch.setattr(s, "transaction", counted)
+    monkeypatch.setattr(store_module, "SWEEP_HOLD", 0)
     assert sweep_events(s) == 450 and left[-1] == 0
-    assert max(before - after for before, after in zip(left, left[1:], strict=False)) <= 100
+    assert max(before - after for before, after in zip(left, left[1:], strict=False)) <= store_module.SWEEP_STEP
 
 
 def test_sweep_events_drops_each_tier_past_its_days_in_bounded_passes(tmp_path):

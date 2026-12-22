@@ -187,8 +187,8 @@ def test_a_loop_a_dependency_on_an_ended_task_and_on_itself_are_refused(c):
 def test_a_bot_with_only_its_own_task_may_make_it_wait_on_another_owners_main_red_task(c):
     """Nov 13: the Builder, Reviewer, QA Owner and Release Owner templates tell a bot whose checks fail only because main
     is red to make its own task depend on the one open "Main red:" task, which another bot owns. A dependency is the
-    waiting task's alone, so that bot may write it; relating the two any other way changes the main-red task too and is
-    refused, which is why the templates say to comment on it instead."""
+    waiting task's alone, so that bot may write it, and it may say the two are related, since it can read both. Making
+    the main-red task wait on its own is refused: that changes when somebody else's work starts."""
     build(c)
     fixer = X.bot(c, "release-owner")
     main_red = X.new_task(c, X.ANA, "Main red: inboxes.cts, since #3335", "general", assignee=fixer)["id"]
@@ -196,13 +196,10 @@ def test_a_bot_with_only_its_own_task_may_make_it_wait_on_another_owners_main_re
     assert E.task(c, mine)["owner_id"] == B and E.task(c, main_red)["owner_id"] == fixer
     assert TR.relate(c, B, mine, main_red, "depends_on") is True
     assert D.blocked(c, mine)
-    for other_way in (
-        lambda: TR.relate(c, B, mine, main_red, "related"),
-        lambda: TR.relate(c, B, main_red, mine, "depends_on"),
-    ):
-        with pytest.raises(H.Refused) as refused:
-            other_way()
-        assert refused.value.rule == "identity"
+    assert TR.relate(c, B, mine, main_red, "related") is True
+    with pytest.raises(H.Refused) as refused:
+        TR.relate(c, B, main_red, mine, "depends_on")
+    assert refused.value.rule == "identity"
 
 
 def later(minutes):

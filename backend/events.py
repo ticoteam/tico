@@ -66,11 +66,12 @@ from fastapi import FastAPI, Request
 from fastapi.responses import StreamingResponse
 
 from . import api_routing
+from . import org_chain
 from . import runs
 from . import read_cache
 from . import visuals as V
 from . import web_routes
-from .store import H, Problem, encode
+from .store import H, Problem, delete_where, encode
 from .api_answers.conversations import RunStepPage
 from .api_contract import api_v2, error, ref as schema_ref
 from .deps import Injected
@@ -212,9 +213,8 @@ TABLE = [
     "CREATE TABLE IF NOT EXISTS changes(seq INTEGER PRIMARY KEY AUTOINCREMENT, topic TEXT NOT NULL, "
     "kind TEXT, subject_id TEXT, ref TEXT, conversation_id TEXT, bot TEXT, actor TEXT, created_at TEXT NOT NULL)",
     "CREATE INDEX IF NOT EXISTS changes_at ON changes(created_at)",
-    # A task list's version and its delta read only the tasks rows (backend/task_reads.py), among
-    # far more run output.
-    "CREATE INDEX IF NOT EXISTS changes_topic ON changes(topic, seq)",
+    # RUNNER_NEWS names this one, so it is here too. The table's other indexes are the migrations' alone.
+    "CREATE INDEX IF NOT EXISTS changes_runner_seq ON changes(seq, subject_id) WHERE topic='runner'",
 ]
 
 
@@ -370,10 +370,10 @@ def claim(c, since, actor):
 
 
 # The newest `runner` row of each computer past a change number: what a write logged for them (claim), or what another
-# process wrote since the last look (RunnerDoorbell). On changes_topic, so it reads only the rows past that number: the
-# planner would otherwise walk all of changes_runner for the grouping it is ordered by.
+# process wrote since the last look (RunnerDoorbell). On changes_runner_seq, so it reads only the entries past that
+# number and never the table: the planner would otherwise walk all of changes_runner for the grouping it is ordered by.
 RUNNER_NEWS = (
-    "SELECT subject_id, MAX(seq) FROM changes INDEXED BY changes_topic WHERE topic='runner' AND seq>? "
+    "SELECT subject_id, MAX(seq) FROM changes INDEXED BY changes_runner_seq WHERE topic='runner' AND seq>? "
     "GROUP BY subject_id"
 )
 
@@ -416,18 +416,9 @@ def oldest(c):
     return row[0] if row and row[0] is not None else None
 
 
-def sweep(store, now=None, batch=5000):
-    """Drop changes older than the log keeps, in short transactions."""
-    cutoff = H.shift(now or H.now(), hours=-KEEP_HOURS)
-    deleted = 0
-    while True:
-        with store.transaction() as c:
-            removed = c.execute(
-                "DELETE FROM changes WHERE seq IN (SELECT seq FROM changes WHERE created_at<? LIMIT ?)", (cutoff, batch)
-            ).rowcount
-        deleted += removed
-        if removed < batch:
-            return deleted
+def sweep(store, now=None):
+    """Drop changes older than the log keeps."""
+    return delete_where(store, "changes", "created_at<?", (H.shift(now or H.now(), hours=-KEEP_HOURS),))
 
 
 _polls, _polls_lock = None, threading.Lock()
@@ -696,7 +687,8 @@ class RunnerDoorbell(Doorbell):
     def _news(self, c):
         found = dict(c.execute(RUNNER_NEWS, (self._looked,)).fetchall())
         if found:
-            self._looked = max(self._looked, *found.values())
+            with self._lock:  # a ring meanwhile may have moved it further
+                self._looked = max(self._looked, *found.values())
         return found
 
     def _prune_subjects(self):
@@ -725,6 +717,9 @@ class RunnerDoorbell(Doorbell):
         with self._lock:
             if seq is not None and seq > self._everyone:
                 self._everyone = seq
+            # Every stream behind `seq` is due now, so the shared reader has nothing to find up to it.
+            if seq is not None and seq > self._looked:
+                self._looked = seq
         super().ring(seq)
 
     def ring_for(self, newest):
@@ -2479,7 +2474,7 @@ def _within_budget(c, rows, sizes=None):
 
 def _between_viewers(c):
     """Before the next stream of a round reads in this snapshot: of what the last one left in the connection's read
-    cache, only stored rows named here stay, and no one's answers: threads' rows and the roster, read for everyone."""
+    cache, only what `_neutral` names stays, and no one's answers: stored rows, and what is the same for every reader."""
     values = read_cache.cache(c)
     if values:
         for key in [key for key in values if key != "changes" and not _neutral(key)]:
@@ -2506,15 +2501,34 @@ def _status_statements():
     )
 
 
+# The other values a snapshot keeps that are the same for every reader: the roster, the bots and the chart as stored,
+# the shared tables' counts and what is built from them (row_clock, roster_clock), and whether a usage limit holds a
+# bot's next turn.
+_NEUTRAL_VALUES = frozenset(
+    {
+        "threads_legacy_homes",
+        "threads_legacy_slugs",
+        org_chain.CHART[0],
+        "roster",
+        "view_entries",
+        "archived_bots",
+        "row_clock",
+        "row_clock_val",
+        "roster_clock_val",
+        "holds.cooling_off",
+    }
+)
+
+
 def _neutral(key):
     from .execution import LAST_STOP
 
     return (
-        key[0] == "one"
+        key[0] in _NEUTRAL_VALUES
+        or key[0] == "one"
         and (key[1] == H.CONVERSATION_SQL or key[1] in _status_statements())
         or key[0] == read_cache.METADATA
         and str(key[1][0]).startswith(LAST_STOP)
-        or key[0] in ("threads_legacy_homes", "threads_legacy_slugs")
         or key == ("SELECT value FROM registry_metadata WHERE key=?", ("people",))
     )
 

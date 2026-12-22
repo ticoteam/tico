@@ -1394,10 +1394,13 @@ def _events(request: Request, aid: str, body: M.EventBatch, deps: Injected):
             )
     from . import skill_runtime
 
+    has_skill_calls = bool(skill_runtime.skill_calls(body.events))  # read before the write lock; most batches have none
+
     def ingest(c):
-        before = skill_runtime.last_seq(c, aid)  # events after it are new: a resent batch counts nothing
+        # Events after it are new: a resent batch counts nothing.
+        before = skill_runtime.last_seq(c, aid) if has_skill_calls else None
         acked = request.app.state.execution.events(c, request.state.identity, aid, body)
-        if not (acked["historical"] and calls().closed_attempt(c, aid)):
+        if has_skill_calls and not (acked["historical"] and calls().closed_attempt(c, aid)):
             skill_runtime.record_runner_usage(
                 c, aid, body.events, after_seq=before
             )  # a Skill call's name, scrubbed above

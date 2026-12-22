@@ -1,5 +1,5 @@
 import type { QueryClient } from '@tanstack/react-query';
-import { directoryQuery } from '@/data';
+import { directoryQuery, meQuery } from '@/data';
 import { goalsTreeQuery } from '@/features/company/routing';
 import { latestUpdatesQuery } from '@/features/threads/routing';
 import { allPlansQuery } from './queries';
@@ -51,10 +51,11 @@ export function fromGoals(panel: string | undefined): { to: '/alignment'; search
   return { to: '/alignment', search: goal ? { goal } : {} };
 }
 
-/** The goal tree is the page; prefetch updates, plans, and directory in parallel so the page draws populated. */
-export function loadAlignment(qc: QueryClient) {
+/** The goal tree is the page, and who is signed in decides which rows have an Add line: drawn before that is known,
+    every row grew when it came. Updates, plans and the directory load alongside. */
+export async function loadAlignment(qc: QueryClient) {
   void qc.prefetchQuery(latestUpdatesQuery);
   void qc.prefetchQuery(allPlansQuery);
   void qc.prefetchQuery(directoryQuery);
-  return qc.ensureQueryData(goalsTreeQuery);
+  await Promise.all([qc.ensureQueryData(goalsTreeQuery), qc.ensureQueryData(meQuery).catch(() => undefined)]);
 }

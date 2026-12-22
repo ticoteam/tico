@@ -162,14 +162,16 @@ class ReadIndex:
             }
             self.meeting_rooms = set(self.bound_rooms)
             if c.execute("SELECT 1 FROM live_meeting_turns LIMIT 1").fetchone():
-                # The legacy Tico inputs live_privacy.Sources reads room by room, for every room at once.
+                # The legacy Tico inputs live_privacy.Sources reads room by room, for every room at once. Through the
+                # index of the messages that name a meeting turn, as there: the sender index is every Tico message ever.
                 self.meeting_rooms.update(
                     row[0]
                     for row in c.execute(
-                        "SELECT DISTINCT m.conversation_id FROM messages m JOIN live_meeting_turns t "
-                        "ON t.id=json_extract(m.refs,'$.live_meeting.turn_id') "
+                        "SELECT DISTINCT m.conversation_id FROM messages m INDEXED BY messages_live_meeting_input "
+                        "JOIN live_meeting_turns t ON t.id=json_extract(m.refs,'$.live_meeting.turn_id') "
                         "AND t.meeting_id=json_extract(m.refs,'$.live_meeting.meeting_id') "
-                        "WHERE m.sender_id=? AND m.recipient_id='bot:'||t.bot",
+                        "WHERE json_extract(m.refs,'$.live_meeting.turn_id') IS NOT NULL "
+                        "AND m.sender_id=? AND m.recipient_id='bot:'||t.bot",
                         (H.TICO_ACTOR,),
                     )
                 )

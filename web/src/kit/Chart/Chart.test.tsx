@@ -19,4 +19,18 @@ describe('BarChart', () => {
     const { y, before } = lastLabel([...Array.from({ length: 29 }, () => 2800), 683]);
     expect(y).toBeCloseTo(before - 6, 1);
   });
+
+  const lastDate = (days: number) => {
+    const xLabels = [[0, 'Dec 1'] as const, [days - 1, 'Dec 22'] as const];
+    const { container } = render(<BarChart points={Array<number>(days).fill(100)} width={350} max={200} ticks={[]} fmt={(v) => `$${v}`} xLabels={xLabels} label="Spend by day" />);
+    return [...container.querySelectorAll('text')].at(-1)!;
+  };
+
+  it('keeps a week’s last date under its own bar, clear of the date before', () => {
+    expect(lastDate(7).getAttribute('text-anchor')).toBe('middle');
+  });
+
+  it('ends a month’s last date with its bar, inside the chart', () => {
+    expect(lastDate(30).getAttribute('text-anchor')).toBe('end');
+  });
 });

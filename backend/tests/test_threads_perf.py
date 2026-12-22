@@ -12,7 +12,7 @@ import pytest
 
 from backend.tests.slug_ids import bot_ids_are_their_slugs  # noqa: F401  (each bot's id is its slug)
 from backend import events as E
-from backend import read_cache, threads
+from backend import org_chain, read_cache, threads
 from backend.store import H, Problem, encode
 from backend.tests.helpers.api import headers  # noqa: F401  (the fixture and its helper)
 from backend.tests.helpers.thread_events import cursor, new_thread, say, who
@@ -221,9 +221,12 @@ def _one_viewers_answers_never_reach_the_next_stream_of_a_round(api):
         values[("one", H.CONVERSATION_SQL, (private["id"],))] = "a stored row"
         values[("live_meeting_sources",)] = "one viewer's index"
         values[("tico_chosen", "human:ben", "some-bot")] = "one viewer's answer"
+        values[("visibility_org_subtree", "human:ben")] = "who reports to one viewer"
+        values[org_chain.CHART] = "the chart as stored"
         E._between_viewers(c)
         assert ("one", H.CONVERSATION_SQL, (private["id"],)) in values
         assert ("live_meeting_sources",) not in values and ("tico_chosen", "human:ben", "some-bot") not in values
+        assert org_chain.CHART in values and ("visibility_org_subtree", "human:ben") not in values
 
 
 def _a_revoked_member_reads_nothing_more_from_the_next_round(api):

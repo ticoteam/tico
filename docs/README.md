@@ -21,6 +21,7 @@ To pin a release, download `https://github.com/ticoteam/tico/releases/download/v
 [Install the server for your team](install.md#install-the-server-for-your-team), or the
 [Tailscale recipe](install.md#private-team-access-with-tailscale) for a small private team.
 
+- Have your AI agent do it: give it [Install Tico with an agent](install-with-an-agent.md).
 - [Try Tico in a minute](demo.md) with a made-up company, then [First-run setup](onboarding.md) on your own.
 - [Build your team](onboarding-guide.md), [Team chart](org-chart.md) and [People](people.md).
 - [Choose and set up bots](creating-bots.md), with [Bot templates](starter-bots.md).

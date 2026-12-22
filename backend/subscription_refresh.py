@@ -425,7 +425,7 @@ def runner_refreshes(request: Request, deps: Injected):
     who = request.state.identity
 
     def refreshes(c):
-        request.app.state.execution.runner(c, who)
+        request.app.state.execution.require_runner(who)
         vault = request.app.state.vault
         exits = plan_exits.selections(c)
         # A plan's read gets its token here, for this poll only (`plan_with_value`); nothing stores it.
@@ -451,5 +451,5 @@ def report_refresh(request: Request, rid: str, body: Report, deps: Injected):
     return mutate(
         request,
         body,
-        lambda c: (request.app.state.execution.runner(c, who), report(c, who.runner_id, rid, body))[1],
+        lambda c: (request.app.state.execution.require_runner(who), report(c, who.runner_id, rid, body))[1],
     )

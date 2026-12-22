@@ -7,7 +7,7 @@ from dataclasses import replace
 
 import pytest
 
-from backend import read_cache, threads
+from backend import history_log, read_cache, threads
 from backend.auth import Identity
 from backend.config import Settings
 from backend.history_log import CHANGES
@@ -17,9 +17,11 @@ from backend.tests.helpers.api import get, setup_attempt
 from backend.tests.helpers.files import publish, turn
 from backend.tests.helpers.statement_scope import measuring, recorder
 
+OTHERS = 1000  # moves, and runs, of teammates a filter does not ask for
 STEP = 10  # SQLite calls the progress handler once every this many virtual machine steps
 BOB = Identity("human:bob", "human")  # may not read Ana's private task
 ANA = Identity("human:ana", "human")
+CARA = Identity("human:cara", "human")
 
 
 def at(minute, micro=0):
@@ -278,6 +280,86 @@ def test_a_page_of_event_checks_does_not_read_the_whole_run_history(history):
     assert later <= few * 1.2, (few, later)
 
 
+# What each room holds: the name of the room, then the message in it. The rooms a meeting put a turn in are the first
+# four; the rest look alike and are not.
+MEETING_INPUTS = {
+    "asked": {"turn": "t-ops"},
+    "message-deleted": {"turn": "t-ops", "deleted_at": at(9)},
+    "message-hidden": {"turn": "t-ops", "hidden_at": at(9)},
+    "turn-skipped": {"turn": "t-desk", "to": "bot:desk"},
+    "ordinary-notice": {},
+    "turn-deleted": {"turn": "t-gone"},
+    "turn-null": {"turn": None},
+    "another-meeting": {"turn": "t-ops", "meeting": "other"},
+    "another-bot": {"turn": "t-ops", "to": "bot:desk"},
+    "said-by-a-person": {"turn": "t-ops", "from": "human:ana"},
+}
+
+
+def test_the_rooms_a_meeting_put_a_turn_in_are_the_same_through_the_meeting_index(store):
+    """The messages that name a meeting turn are read through their own index, never every message Tico sent, and the
+    rooms found are the ones that whole read found."""
+    whole = (
+        "SELECT DISTINCT m.conversation_id FROM messages m JOIN live_meeting_turns t "
+        "ON t.id=json_extract(m.refs,'$.live_meeting.turn_id') "
+        "AND t.meeting_id=json_extract(m.refs,'$.live_meeting.meeting_id') "
+        "WHERE m.sender_id=? AND m.recipient_id='bot:'||t.bot"
+    )
+    with store.transaction() as c:
+        for mid in ("call", "other"):
+            c.execute(
+                "INSERT INTO live_meetings(id,owner_actor,title,state,window_ms,created_at,updated_at,started_at,"
+                "visibility) VALUES(?,'human:ana','Call','live',30000,?,?,?,'private')",
+                (mid, at(0), at(0), at(0)),
+            )
+        for tid, bot, status in (
+            ("t-ops", "ops", "replied"),
+            ("t-desk", "desk", "skipped"),
+            ("t-gone", "ops", "replied"),
+        ):
+            c.execute(
+                "INSERT INTO live_meeting_turns(id,meeting_id,bot,source_key,status,created_at) VALUES(?,'call',?,?,?,?)",
+                (tid, bot, tid, status, at(1)),
+            )
+        for room in (*MEETING_INPUTS, "bound"):
+            c.execute(
+                "INSERT INTO conversations(id,kind,subject,audience,room_key,created_at) VALUES(?,'chat','x','company',?,?)",
+                (room, "live-meeting:call" if room == "bound" else None, at(0)),
+            )
+        for room, says in MEETING_INPUTS.items():
+            refs = {"live_meeting": {"turn_id": says.get("turn"), "meeting_id": says.get("meeting", "call")}}
+            c.execute(
+                "INSERT INTO messages(id,conversation_id,sender_id,recipient_id,kind,body,refs,created_at,deleted_at,"
+                "hidden_at) VALUES(?,?,?,?,'say','x',?,?,?,?)",
+                (
+                    "in-" + room,
+                    room,
+                    says.get("from", H.TICO_ACTOR),
+                    says.get("to", "bot:ops"),
+                    json.dumps(refs if "turn" in says else {}),
+                    at(2),
+                    says.get("deleted_at"),
+                    says.get("hidden_at"),
+                ),
+            )
+        c.execute("DELETE FROM live_meeting_turns WHERE id='t-gone'")
+
+    def found(c):
+        ran = []
+        c.set_trace_callback(ran.append)
+        index = ReadIndex(c, BOB, rooms=True)
+        c.set_trace_callback(None)
+        [statement] = [s for s in ran if "JOIN live_meeting_turns" in s]
+        plan = [row[3] for row in c.execute("EXPLAIN QUERY PLAN " + statement)]
+        before = {row[0] for row in c.execute(whole, (H.TICO_ACTOR,))}
+        return index.bound_rooms, index.meeting_rooms, before, plan
+
+    bound, rooms, before, plan = snapshot(store, found)
+    assert bound == {"bound"}
+    assert rooms - bound == before == set(list(MEETING_INPUTS)[:4])
+    assert [line for line in plan if " m " in line + " "] == ["SCAN m USING INDEX messages_live_meeting_input"], plan
+
+
 # The Log
 
 
@@ -406,6 +488,112 @@ def test_a_full_page_stops_the_kinds_still_to_read_at_its_own_last_row_not_the_r
     assert [item["at"] for item in shown["items"]] == page[::-1] and shown["next"]
     assert after in checked and tied in checked and not set(between) & set(checked)
     assert walk(log, "ana", query, 5) == get(log, "history?limit=200" + query)["items"]
+
+
+def test_everyones_filtered_log_is_those_rows_of_what_they_may_read(log):
+    """A filter only narrows. Whoever reads, and whoever they ask for, the answer is the whole Log they may read, less
+    the rows that are neither by nor about one of those asked for: a private task's moves stay with who may read it."""
+    store, auth = log.app.state.store, log.app.state.auth
+    pick = random.Random(7)
+    people = ("human:ana", "human:ben", "human:cara", "bot:ops", "bot:inbox")
+    with store.transaction() as c:
+        for i in range(12):
+            asker, owner = pick.choice(people[:3]), pick.choice(people)
+            made = H.task_create(c, asker, f"Task {i}", "", owner, lint=False, private=i % 3 == 0)["id"]
+            c.executemany(
+                "INSERT INTO history_events(id,subject_type,subject_id,kind,actor_id,data,created_at) "
+                "VALUES(?,'task',?,'move',?,'{\"move\":\"forward\"}',?)",
+                [(f"move-{i}-{n}", made, pick.choice(people), at(pick.randrange(30))) for n in range(8)],
+            )
+
+    def read(who, actors, limit):
+        rows, before = [], ""
+        while True:
+            with store.read() as c:
+                page, more = history_log._read(
+                    log.app, store, auth, c, who, list(history_log.KINDS), actors, "", "", before, limit
+                )
+            rows += page
+            if not more:
+                return rows
+            before = f"{page[-1]['at']}|{page[-1]['rid']}"
+
+    sizes = set()
+    for who in (ANA, Identity("human:ben", "human"), CARA, Identity("bot:ops", "bot"), Identity("bot:inbox", "bot")):
+        whole = read(who, None, 2000)
+        sizes.add(len(whole))
+        for actors in (
+            {"bot:inbox"},
+            {"human:ben"},
+            {"bot:ops", "human:cara"},
+            {"bot:inbox", "human:ana", "human:ben"},
+        ):
+            theirs = [row for row in whole if {row["actor"], row["about"]} & actors]
+            assert theirs, (who, actors)
+            assert read(who, actors, 2000) == read(who, actors, 23) == theirs
+    assert len(sizes) > 3  # these readers may not all read the same rows
+
+
+def test_a_teams_log_passes_over_everybody_elses_moves_and_runs_inside_the_index(log, monkeypatch):
+    """Whose rows a filter asks for is settled by the index that orders them: nobody else's row is read or checked for
+    who may see it, and the page is the whole Log's rows of theirs, a task they own that somebody else moved too."""
+    store, auth = log.app.state.store, log.app.state.auth
+    with store.transaction() as c:
+        task = c.execute("SELECT id FROM tasks WHERE title='Pricing page'").fetchone()[0]
+        mine = H.task_create(c, "human:ana", "Inbox rules", "", "bot:inbox", lint=False, private=False)["id"]
+        c.executemany(
+            "INSERT INTO history_events(id,subject_type,subject_id,kind,actor_id,data,created_at) "
+            "VALUES(?,'task',?,'move',?,'{\"move\":\"forward\"}',?)",
+            [(f"theirs-{i}", task, "human:ana", at(i)) for i in range(OTHERS)]
+            + [("done-by-it", task, "bot:inbox", at(5)), ("of-its-task", mine, "human:ana", at(6))],
+        )
+        c.execute(
+            "INSERT INTO runners(id,label,owner_id,token_hash,created_at) VALUES('box','Box','ana','box',?)", (at(0),)
+        )
+        c.execute(
+            "INSERT INTO conversations(id,kind,subject,audience,created_at) VALUES('room','chat','x','company',?)",
+            (at(0),),
+        )
+        add_runs(c, short_runs(0, OTHERS))
+    connect, steps, checked = history_log.sql.connect, [0], []
+
+    def tick():
+        steps[0] += STEP
+
+    def counted(*args, **kwargs):
+        conn = connect(*args, **kwargs)
+        limit = conn.set_progress_handler
+
+        def handler(*_):
+            del conn.set_progress_handler  # a pooled connection goes back as it came
+            limit(tick, STEP)
+
+        conn.set_progress_handler = handler
+        return conn
+
+    def content(self, parts, _real=ReadIndex.content):
+        checked.append(parts)
+        return _real(self, parts)
+
+    monkeypatch.setattr(history_log.sql, "connect", counted)
+    monkeypatch.setattr(ReadIndex, "content", content)
+
+    def read(kind, actors):
+        steps[0], checked[:] = 0, []
+        with store.read() as c:
+            rows, more = history_log._read(log.app, store, auth, c, ANA, [kind], actors, "", "", None, 5000)
+        assert not more
+        return rows, steps[0], len(checked)
+
+    team = {"bot:inbox", "human:ben"}
+    for kind in ("task", "run"):
+        whole, _, _ = read(kind, None)
+        rows, few, checks = read(kind, team)
+        assert rows and rows == [row for row in whole if {row["actor"], row["about"]} & team]
+        assert len(whole) - len(rows) >= OTHERS
+        assert checks <= len(rows)
+        # A row passed over in the index alone; reading its task, or its run, to know whose it is takes 30 and more.
+        assert few < OTHERS * 27, (kind, few)
 
 
 # Files

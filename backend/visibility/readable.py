@@ -11,7 +11,7 @@ import weakref
 from collections.abc import Callable, Iterable, Mapping
 from typing import Any
 
-from .. import read_cache
+from .. import read_cache, row_clock
 from ..store import H
 from .viewer import Viewer, guest_email, is_direct_human, is_guest_actor, viewer_for
 
@@ -525,18 +525,11 @@ def _meeting_task_index(c: Any) -> tuple[dict[str, set[str]], dict[str, list[tup
 
 
 def _private_task_meta(c: Any) -> dict[str, dict[str, Any]]:
-    """Snapshot-cached projection of private tasks' chain columns so partial task rows avoid N+1 lookups."""
-    from .. import read_cache
-
-    def _build() -> dict[str, dict[str, Any]]:
-        return {
-            str(r["id"]): dict(r)
-            for r in c.execute(
-                "SELECT id, owner_id, requester_id, assignee_id, live_meeting_id FROM tasks WHERE private IS NOT 0"
-            )
-        }
-
-    return read_cache.value(c, ("visibility_private_task_meta",), _build, shared=True)
+    """Private tasks' chain columns by id, so partial task rows avoid N+1 lookups: row_clock's rows, shared between
+    requests until one changes, which the caller must not mutate."""
+    return read_cache.value(
+        c, ("visibility_private_task_meta",), lambda: {str(r["id"]): r for r in row_clock.parties(c)}, shared=True
+    )
 
 
 def _task_meeting_contained(c: Any, v: Viewer, task_id: str, live_meeting_id: Any = None) -> bool:

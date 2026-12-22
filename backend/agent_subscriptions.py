@@ -109,6 +109,16 @@ def plan_runtimes() -> set[str]:
     return {spec["runtime"] for spec in MS.KINDS.values() if spec["billing"] == "subscription"}
 
 
+def _own(c: Connection, auth: Any, who: Identity, had: Row) -> None:
+    """A person who picks the payer Tico had already started the agent on (first_payer.py) makes it their own choice."""
+    if had["set_by"] != H.TICO_ACTOR or not can_assign(auth, who, had["person"]):
+        return
+    c.execute(
+        "UPDATE agent_subscriptions SET set_by=? WHERE bot=? AND runtime=?", (who.actor, had["bot"], had["runtime"])
+    )
+    H.event(c, who.actor, "agent_subscription.changed", had["bot"], {"runtime": had["runtime"], "kind": had["kind"]})
+
+
 def save(c: Connection, auth: Any, who: Identity, bot: str, changes: dict[str, Pick | None]) -> dict[str, Row]:
     """Patch only the supplied tools, with permission checked on each changed payer."""
     MS._reader(who)
@@ -132,10 +142,12 @@ def save(c: Connection, auth: Any, who: Identity, bot: str, changes: dict[str, P
                 "human:" + pid if pid and (":" not in pick.person or pick.person.strip().startswith("human:")) else ""
             )
             if had and had["kind"] == "pool" and had["person"] == person:
+                _own(c, auth, who, had)
                 continue
             person = MS.owner_of(c, pick.person)
         else:
             if had and had["kind"] == pick.kind and had["subscription_id"] == pick.subscription_id:
+                _own(c, auth, who, had)
                 continue
             sub = MS.row(c, pick.subscription_id)
             if not sub:
@@ -781,6 +793,8 @@ def resolve(
         limited = ""
         if HOLD.payment(hold.get("error")):
             reason = f"payment past due, retry at {when}"
+        elif HOLD.key_refused(hold.get("error")):
+            reason = f"the provider refused this API key. Replace it in Settings > Providers, or retry at {when}"
         elif hold.get("capacity"):
             reason = f"busy until {when}"
         else:

@@ -435,6 +435,11 @@
 .ibx-act .ibx-foot {
   padding: 0;
 }
+/* Until what a card asks has loaded, its buttons are not drawn: they would slide out from under the pointer. */
+.ibx-deck:has(.ibx-ask-bone, .ibx-req-bone) .ibx-act {
+  opacity: 0;
+  pointer-events: none;
+}
 /* the quiet top line: the kind's chip and where it stands, who, the date at its end */
 .ibx-head {
   display: flex;

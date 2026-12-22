@@ -18,6 +18,7 @@ from . import (
     model_login,
     model_subscriptions,
     models as M,
+    outbound_lane,
     task_privacy as privacy,
 )
 from .execution import claim_scope, clear_limits, lift_after_model_change, model_choice, own_login_hold
@@ -636,6 +637,7 @@ def stop_turn(request: Request, bot: str, body: M.StopTurn, deps: Injected):
         "BotPauseState",
     ),
 )
+@outbound_lane.on(outbound_lane.GATEWAY)
 def bot_pause_state(request: Request, bot: str, deps: Injected):
     """The public pause banner, without billing amounts or unreadable task counts."""
     store = deps.store

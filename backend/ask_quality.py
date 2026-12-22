@@ -35,9 +35,10 @@ def _at(stamp: str) -> datetime:
 def per_bot(c: Any, start: str, end: str) -> list[dict[str, Any]]:
     """[{bot, name, asks, badly_written, share, refused, stuck}] for every bot that asked a person or was refused in
     [start, end), most asks first. `share` is None with no asks."""
-    asks: dict[str, list[str]] = {}
+    asks: dict[str, list[datetime]] = {}
     for bot, created in c.execute(ASKS, (start, end)):
-        asks.setdefault(str(bot), []).append(str(created))
+        asks.setdefault(str(bot), []).append(_at(str(created)))
+    made = {bot: len(got) for bot, got in asks.items()}
     badly: dict[str, int] = {}
     for bot, n in c.execute(
         "SELECT bot_id, COUNT(*) FROM feedbacks WHERE subject_type='ask' AND rating='down' AND reason LIKE ? "
@@ -54,28 +55,26 @@ def per_bot(c: Any, start: str, end: str) -> list[dict[str, Any]]:
     ):
         refused.setdefault(str(bot), []).append(str(created))
     # An ask that got through within a day after a refusal may fall after the window's end: read up to a day past it.
-    later: dict[str, list[datetime]] = {}
     until = (_at(end) + DAY).strftime("%Y-%m-%dT%H:%M:%S.%f") + "Z"
-    for bot, created in c.execute(ASKS, (start, until)):
-        later.setdefault(str(bot), []).append(_at(str(created)))
+    for bot, created in c.execute(ASKS, (end, until)) if refused else ():
+        asks.setdefault(str(bot), []).append(_at(str(created)))
     out: list[dict[str, Any]] = []
-    for bot in sorted(set(asks) | set(refused) | set(badly)):
-        made = len(asks.get(bot, []))
+    for bot in sorted(set(made) | set(refused) | set(badly)):
         stuck = 0
         for when in refused.get(bot, []):
             at = _at(when)
             if at + DAY > _at(end):
                 continue  # too recent to tell
-            if not any(at < got <= at + DAY for got in later.get(bot, [])):
+            if not any(at < got <= at + DAY for got in asks.get(bot, [])):
                 stuck += 1
         sent_back = badly.get(bot, 0)
         out.append(
             {
                 "bot": bot,
                 "name": H.actor_name(c, bot) or H.actor_id(bot),
-                "asks": made,
+                "asks": made.get(bot, 0),
                 "badly_written": sent_back,
-                "share": round(sent_back / made, 4) if made else None,
+                "share": round(sent_back / made[bot], 4) if bot in made else None,
                 "refused": len(refused.get(bot, [])),
                 "stuck": stuck,
             }
