@@ -42,16 +42,17 @@ export const financeHead = { title: 'Finance', path: FIN, className: 'money', ta
 export function useFinanceHead(active?: FinanceTab) {
   const as = useViewAs();
   const who = useActorIdentity(as ?? null);
-  const { shown, caps } = useCaps();
+  const { shown, caps, pending } = useCaps();
   const inbox = useQuery({ ...inboxQuery(as), enabled: !!caps?.sees });
   const counts = new Map<FinanceTab, number>();
-  for (const it of inbox.data?.items ?? []) {
-    const dest = KIND_TAB[it.kind];
-    if (dest) counts.set(dest, (counts.get(dest) ?? 0) + 1);
+  for (const [kind, n] of Object.entries(inbox.data?.counts ?? {})) {
+    const dest = KIND_TAB[kind];
+    if (dest) counts.set(dest, (counts.get(dest) ?? 0) + n);
   }
   const tabs: PageTab[] = [];
   FINANCE_TABS.forEach(([id], i) => {
-    if (!shown(id)) return;
+    // My budget is the one tab most viewers do not have: it waits for the access list, so it never shows and goes.
+    if (!shown(id) || (pending && id === 'mine' && id !== active)) return;
     const base = FINANCE_PAGE_TABS[i]!;
     const count = counts.get(id);
     const on = active ? id === active : undefined;

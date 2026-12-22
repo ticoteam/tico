@@ -6,6 +6,7 @@ import { run } from '@/actions';
 // eslint-disable-next-line no-restricted-imports -- the test lends its router to dispatch, as the shell's ActionsRoot does
 import { bind } from '@/actions/bind';
 import { queryClient, type Actor } from '@/data';
+import { CardsContext } from '@/kit/Popover';
 import { Toasts } from '@/kit/Toast';
 import './actions';
 import { FinancePage } from './Finance';
@@ -43,12 +44,14 @@ function serve(reads: [string | RegExp, unknown][], decide: (body: Posted) => un
   return { posted, got };
 }
 
-function show(at: string) {
+function show(at: string, phone = false) {
   const Finance = () => <FinancePage search={validateFinanceSearch(useSearch({ strict: false }))} />;
   const router = createRouter({ routeTree: createRootRoute({ component: Finance }), history: createMemoryHistory({ initialEntries: [at] }) });
   render(
     <QueryClientProvider client={queryClient}>
-      <RouterProvider router={router} />
+      <CardsContext value={phone}>
+        <RouterProvider router={router} />
+      </CardsContext>
       <Toasts />
     </QueryClientProvider>,
   );
@@ -412,6 +415,15 @@ describe('Cards @s411', () => {
 describe('Balance sheet @s408', () => {
   const acct = (name: string, code: string, balance: number) => ({ account_id: `acc_${code}`, name, code, balance });
   const sheet = (as_of: string, cash: number) => ({ as_of, assets: [acct('Checking', '1000', cash)], liabilities: [acct('Card', '2000', 100000)], equity: [acct('Retained', '3000', cash - 100000)] });
+
+  it('on a phone the day is picked in the More menu, not beside the title', async () => {
+    serve([[/balance-sheet/, sheet(today, 600000)]]);
+    const router = show('/company/finance?tab=balance', true);
+    fireEvent.click(await screen.findByRole('button', { name: 'More' }));
+    expect(screen.queryByRole('button', { name: 'Month end' })).toBeNull();
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Month end' }));
+    await waitFor(() => expect(router.state.location.search).toMatchObject({ tab: 'balance', asof: 'month' }));
+  });
 
   it('shows month end beside the month end before it, and the choice lands in the address @s408', async () => {
     const now = new Date();

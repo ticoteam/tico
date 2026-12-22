@@ -123,12 +123,7 @@ describe('Finance @s398 @s403 @s399', () => {
         return ok(PNL([COL('2026-11-01', 'current')], [ROW('acc_rev', 'Subscriptions', 'income', 'revenue', '4000', [250000])]));
       }
       if (url.includes('/finance/inbox')) {
-        return ok({
-          items: [
-            { kind: 'uncategorized', id: 't1', label: 'Stripe payout' },
-            { kind: 'bill_due', id: 'b1', label: 'AWS' },
-          ],
-        });
+        return ok({ items: [{ kind: 'uncategorized', id: 't1', label: 'Stripe payout' }], counts: { uncategorized: 4, missing_receipt: 37, bill_due: 1 } });
       }
       return ok({});
     });
@@ -138,11 +133,33 @@ describe('Finance @s398 @s403 @s399', () => {
     expect(screen.queryByRole('link', { name: 'Overview' })).toBeNull();
     expect(screen.getByRole('link', { name: 'P&L' }).getAttribute('aria-current')).toBe('page');
     expect(document.querySelector('.widgets')).toBeNull();
-    // Wait counts badge the matching tabs.
+    // Wait counts badge the matching tabs: all that wait, not the items the answer carries.
     await waitFor(() => {
-      expect(screen.getByRole('link', { name: /Transactions/ }).textContent).toContain('1');
+      expect(screen.getByRole('link', { name: /Transactions/ }).textContent).toContain('41');
       expect(screen.getByRole('link', { name: /Payables/ }).textContent).toContain('1');
     });
+  });
+
+  it('does not show My budget and take it away while the access list reads; the wait counts are read once', async () => {
+    let answer!: (r: { status: number; body: unknown }) => void;
+    const access = new Promise<{ status: number; body: unknown }>((resolve) => (answer = resolve));
+    let inbox = 0;
+    serve((url) => {
+      if (url.endsWith('/finance/access')) return access;
+      if (url.includes('/finance/pnl')) return ok(PNL([COL('2026-11-01', 'current')], []));
+      if (url.includes('/finance/inbox')) {
+        inbox += 1;
+        return ok({ items: [], counts: { bill_due: 2 } });
+      }
+      return ok({});
+    });
+    show('/company/finance');
+    expect(await screen.findByRole('link', { name: 'Payables' })).toBeTruthy();
+    expect(screen.queryByRole('link', { name: 'My budget' })).toBeNull();
+    answer(ok(OWNER));
+    expect(await screen.findByRole('link', { name: /Payables.*2/ })).toBeTruthy();
+    expect(screen.queryByRole('link', { name: 'My budget' })).toBeNull();
+    expect(inbox).toBe(1);
   });
 
   it('offers Connect source on P&L when no rows exist and no sources are connected', async () => {
