@@ -47,6 +47,7 @@ from . import files as F
 from . import hubdb as H
 from . import org_rules as O
 from . import people as P
+from . import read_cache, row_clock
 from . import screening
 from .auth import Identity
 from .blobs import register
@@ -548,7 +549,6 @@ def page_copies(c):
     """Read copied-page provenance once, without loading document text into the authorization snapshot. Shared
     between requests until a rule read, its file, whether that file is a page, or its task changes (row_clock), as
     every privacy-checked request asks for it; callers must not change it."""
-    from . import read_cache, row_clock
 
     def build(conn):
         import sqlite3
@@ -611,8 +611,6 @@ def page_copy_readable(c, read, viewer=None, auth=None):
 
 
 def denied_page_copies(c, viewer, auth=None):
-    from . import read_cache
-
     return read_cache.value(
         c,
         ("denied_page_copies", viewer.actor, getattr(viewer, "task_actor", ""), auth is not None),

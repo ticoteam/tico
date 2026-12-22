@@ -1,8 +1,22 @@
-"""Who is acting: the actor helpers the hub modules share. Imports nothing from the hub."""
+"""Who is acting: the actor helpers the hub modules share, and `hub`, how those modules reach hubdb, which imports
+them. Imports nothing from the hub when it is itself imported."""
 
 from typing import Any
 
 TICO_ACTOR = "keeper"
+
+_hubdb: Any = None
+
+
+def hub() -> Any:
+    """backend.hubdb, imported at the first call and kept. A long task read calls this about 2,000 times, and an import
+    statement there costs a call into importlib and reference counts on objects every request thread shares."""
+    global _hubdb
+    if _hubdb is None:
+        from . import hubdb
+
+        _hubdb = hubdb
+    return _hubdb
 
 
 def bot_actor(slug):

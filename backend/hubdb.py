@@ -66,6 +66,7 @@ from typing import Any, Literal, get_args
 
 from .batch_work import isolated as isolated
 from . import idempotency_messages as idempotency_messages
+from . import read_cache
 from . import task_relations as TR  # noqa: F401  (moved task code reads it as H.TR)
 from .task_rights import (
     represents as task_represents,  # noqa: F401
@@ -992,9 +993,7 @@ def _rows(cur):
 
 
 def _one(conn, sql, args=()):
-    from .read_cache import one_dict
-
-    return one_dict(conn, sql, args)
+    return read_cache.one_dict(conn, sql, args)
 
 
 # ----------------------------------------------------------------------------- messages

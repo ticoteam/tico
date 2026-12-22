@@ -18,7 +18,7 @@ from collections.abc import Callable
 from typing import Any
 
 from . import hubdb_core
-from .hubdb_core import TICO_ACTOR
+from .hubdb_core import TICO_ACTOR, hub as _H
 
 _core: Any = hubdb_core  # its actor helpers are untyped: bound as Any, as strict modules read them
 actor_id = _core.actor_id
@@ -48,12 +48,6 @@ __all__ = [
     "task_run_now",
     "_wake",
 ]
-
-
-def _H() -> Any:
-    from . import hubdb
-
-    return hubdb
 
 
 def parked_bots(conn: Any) -> set[str]:
