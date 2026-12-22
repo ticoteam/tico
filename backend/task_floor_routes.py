@@ -132,12 +132,18 @@ def _save_entry(
     return f"{who} updated check wording to the new default" + (f" on {_and(where)}" if where else ""), []
 
 
+def _readable(visible_sql: str) -> str:
+    """The reader may read task `t`. Asked of each task a query reaches: `t.id IN (SELECT id FROM tasks WHERE ...)`
+    asks it of every task the company ever had before the first row comes back."""
+    return f"EXISTS (SELECT 1 FROM tasks WHERE tasks.id=t.id AND ({visible_sql}))"
+
+
 def log(c: Any, pipeline_id: str, visible_sql: str) -> list[dict[str, Any]]:
     """The manager rail's Log (S10): each push past out of a stage of this pipeline, each snooze a bot made with no end
     date on one of its tasks, and each save of the pipeline (`pipeline.save`, written to events with the pipeline as its
     target), and each change a person made to a rule in force on it (`pipeline.rule`), newest first. Tasks by title; a
     task the reader may not read is left out."""
-    t_visible = f"t.id IN (SELECT id FROM tasks WHERE {visible_sql})"
+    t_visible = _readable(visible_sql)
     pushed_rows = c.execute(
         "SELECT v.left_at, v.by_id, t.title, s.name, v.why, t.id FROM visits v JOIN stages s ON s.id=v.stage_id "
         "JOIN tasks t ON t.id=v.task_id "
@@ -244,7 +250,7 @@ def visits(
     does not move the cursor. Most leaves enter the task's next visit here, but a move to another pipeline leaves
     this one with nothing new in it, and an undone close or a reopen can change a visit entered earlier. A client
     that tracks open visits reads again from its oldest open visit's entered_at (`since`) now and then."""
-    where, args = ["s.pipeline_id=?", f"t.id IN (SELECT id FROM tasks WHERE {visible_sql})"], [pipeline_id]
+    where, args = ["s.pipeline_id=?", _readable(visible_sql)], [pipeline_id]
     if after is not None:
         where.append("(v.entered_at, v.id) > (?, ?)")
         args += after
@@ -465,7 +471,7 @@ def events(
         where.append(f"e.subject_id IN ({tmarks})")
         args.extend(task_ids)
     if visible_sql != "1":
-        where.append(f"t.id IN (SELECT id FROM tasks WHERE {visible_sql})")
+        where.append(_readable(visible_sql))
     if after is not None:
         where.append("(e.created_at, e.id) > (?, ?)")
         args.extend(after)
