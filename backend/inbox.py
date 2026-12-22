@@ -1766,10 +1766,20 @@ def _answer(
     }
 
 
-_COUNT_TTL = 3.0
+_COUNT_TTL = 30.0
 _COUNT_MAX = 256
 _COUNT_LOCK = threading.Lock()
 _COUNT_CACHE: "OrderedDict[tuple[Any, ...], tuple[float, dict[str, Any]]]" = OrderedDict()
+
+
+class _CountFlight:
+    def __init__(self) -> None:
+        self.done = threading.Event()
+        self.answer: dict[str, Any] | None = None
+        self.error: BaseException | None = None
+
+
+_COUNT_INFLIGHT: dict[tuple[Any, ...], _CountFlight] = {}
 
 
 def _count_cache_key(
@@ -1788,11 +1798,14 @@ def _count_cache_key(
     if at is None:
         return None
     held = inbox_marks.marks(c, me)
+    now = H.now()
     marks_sig = tuple(
         (
             ref,
             row.get("state"),
             row.get("until"),
+            # A thread's or mail's snooze ends with no write to move the mark (next_end covers only asks).
+            str(row.get("until") or "") > now,
             row.get("at_version"),
             bool(row.get("pinned")),
             row.get("kept_version"),
@@ -1852,47 +1865,78 @@ def get_inbox_count(request: Request, deps: Injected) -> dict[str, Any]:
     who = request.state.identity
     me = inbox_marks.person(who)
     prefetched = _prefetch_mail(store, who, me, lane="all", refresh=False)
-    with store.read_transaction() as c:
-        saved = rules_of(c, me)
-        rules = saved["rules"]
-        rewrite_on = bool(saved["rewrite"]["enabled"])
-        engine = inbox_cache.engine_for(store, c, me) if rules.strip() else None
-        mail = channel_hooks.mail().inbox_mail_finish(c, *prefetched) if prefetched is not None else None
-        key = _count_cache_key(c, who, store, me, rules, engine is not None, prefetched_mail=mail)
-        now = time.monotonic()
-        if key is not None:
-            with _COUNT_LOCK:
-                for old in [k for k, (began, _) in _COUNT_CACHE.items() if now - began >= _COUNT_TTL]:
-                    del _COUNT_CACHE[old]
-                hit = _COUNT_CACHE.get(key)
-                if hit is not None:
-                    _COUNT_CACHE.move_to_end(key)
-                    return {**hit[1], "lanes": dict(hit[1]["lanes"])}
-        # Always use count_only=True; with rules, apply kept verdicts from inbox_cache without rebuilding scoring inputs.
-        built = build(c, auth, who, store, count_only=True, prefetched_mail=mail)
-        if engine is not None:
-            versions = {ref: str(cd.get("item_version") or "") for ref, cd in built.by_ref.items()}
-            moved = inbox_cache.CACHE.moved(me, rules, versions)
-            if moved:
-                # A message came since a read wanted an answered item: match the answers by Decide's input, as the list
-                # does (its version alone cannot tell whether that input changed). One the list no longer wants (out of
-                # its top, or now hidden as the person's own) is forgotten, as the list applies it no answer, so the next
-                # count does not build again.
-                built = build(c, auth, who, store, prefetched_mail=mail)
-                asked = wanted(c, built)
-                inbox_cache.want(me, rules, asked, include_clarity=rewrite_on)
-                inbox_cache.CACHE.forget(me, moved - {w.item_ref for w in asked[: inbox_cache.TOP]})
-                versions = {ref: str(cd.get("item_version") or "") for ref, cd in built.by_ref.items()}
-            apply(built, inbox_cache.rank_cached(me, rules, versions, engine))
-            _fold(built, inbox_folds.cached(me, versions))
-        answer: dict[str, Any] = {**counts(built), "mail_status": built.mail_status}
-        if key is not None:
-            with _COUNT_LOCK:
-                _COUNT_CACHE[key] = (time.monotonic(), {**answer, "lanes": dict(cast(dict[str, Any], answer["lanes"]))})
-                _COUNT_CACHE.move_to_end(key)
-                while len(_COUNT_CACHE) > _COUNT_MAX:
-                    _COUNT_CACHE.popitem(last=False)
-        return answer
+    while True:
+        wait_on: _CountFlight | None = None
+        leader_flight: _CountFlight | None = None
+        key: tuple[Any, ...] | None = None
+        with store.read_transaction() as c:
+            saved = rules_of(c, me)
+            rules = saved["rules"]
+            rewrite_on = bool(saved["rewrite"]["enabled"])
+            engine = inbox_cache.engine_for(store, c, me) if rules.strip() else None
+            mail = channel_hooks.mail().inbox_mail_finish(c, *prefetched) if prefetched is not None else None
+            key = _count_cache_key(c, who, store, me, rules, engine is not None, prefetched_mail=mail)
+            now = time.monotonic()
+            if key is not None:
+                with _COUNT_LOCK:
+                    for old in [k for k, (began, _) in _COUNT_CACHE.items() if now - began >= _COUNT_TTL]:
+                        del _COUNT_CACHE[old]
+                    hit = _COUNT_CACHE.get(key)
+                    if hit is not None:
+                        _COUNT_CACHE.move_to_end(key)
+                        return {**hit[1], "lanes": dict(hit[1]["lanes"])}
+                    existing = _COUNT_INFLIGHT.get(key)
+                    if existing is not None:
+                        wait_on = existing
+                    else:
+                        leader_flight = _CountFlight()
+                        _COUNT_INFLIGHT[key] = leader_flight
+            if wait_on is None:
+                try:
+                    # Always use count_only=True; with rules, apply kept verdicts from inbox_cache without rebuilding scoring inputs.
+                    built = build(c, auth, who, store, count_only=True, prefetched_mail=mail)
+                    if engine is not None:
+                        versions = {ref: str(cd.get("item_version") or "") for ref, cd in built.by_ref.items()}
+                        moved = inbox_cache.CACHE.moved(me, rules, versions)
+                        if moved:
+                            # A message came since a read wanted an answered item: match the answers by Decide's input, as the list
+                            # does (its version alone cannot tell whether that input changed). One the list no longer wants (out of
+                            # its top, or now hidden as the person's own) is forgotten, as the list applies it no answer, so the next
+                            # count does not build again.
+                            built = build(c, auth, who, store, prefetched_mail=mail)
+                            asked = wanted(c, built)
+                            inbox_cache.want(me, rules, asked, include_clarity=rewrite_on)
+                            inbox_cache.CACHE.forget(me, moved - {w.item_ref for w in asked[: inbox_cache.TOP]})
+                            versions = {ref: str(cd.get("item_version") or "") for ref, cd in built.by_ref.items()}
+                        apply(built, inbox_cache.rank_cached(me, rules, versions, engine))
+                        _fold(built, inbox_folds.cached(me, versions))
+                    answer: dict[str, Any] = {**counts(built), "mail_status": built.mail_status}
+                    if key is not None and leader_flight is not None:
+                        cached = {**answer, "lanes": dict(cast(dict[str, Any], answer["lanes"]))}
+                        with _COUNT_LOCK:
+                            _COUNT_CACHE[key] = (time.monotonic(), cached)
+                            _COUNT_CACHE.move_to_end(key)
+                            while len(_COUNT_CACHE) > _COUNT_MAX:
+                                _COUNT_CACHE.popitem(last=False)
+                        leader_flight.answer = cached
+                    return answer
+                except BaseException as exc:
+                    if leader_flight is not None:
+                        leader_flight.error = exc
+                    raise
+                finally:
+                    # Whatever happened, those waiting are let go and the next caller builds anew.
+                    if key is not None and leader_flight is not None:
+                        with _COUNT_LOCK:
+                            if _COUNT_INFLIGHT.get(key) is leader_flight:
+                                del _COUNT_INFLIGHT[key]
+                        leader_flight.done.set()
+        # Wait outside read_transaction so followers hold no SQLite snapshot while coalescing on the leader's build.
+        wait_on.done.wait()
+        if wait_on.answer is not None:
+            return {**wait_on.answer, "lanes": dict(wait_on.answer["lanes"])}
+        if wait_on.error is not None:
+            raise wait_on.error
 
 
 def _hiding(store: Any, c: Any, person: str, rules: str) -> dict[str, Any]:

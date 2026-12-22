@@ -32,7 +32,7 @@ import tempfile
 from contextlib import closing
 from pathlib import Path
 
-from . import backup, custody_hooks
+from . import backup, custody_hooks, read_deps
 from .hubdb import now, shift
 
 # Emptied, never pruned: one surviving row is one thing the copy could do.
@@ -857,7 +857,8 @@ def prune(c, days, keep_automations=False):
                 c.execute("UPDATE task_trash SET rows=? WHERE task_id=?", (json.dumps(snapshot), task_id))
     if "registry_metadata" in present:
         # The Web Push key pair is the live install's; the copy makes its own on first need.
-        c.execute("DELETE FROM registry_metadata WHERE key='web_push_vapid'")
+        # How far history was searched for read dependencies goes with the rows it stands for (read_deps, emptied above).
+        c.execute("DELETE FROM registry_metadata WHERE key IN ('web_push_vapid', ?)", (read_deps.SEARCHED_KEY,))
     # Each module makes its tables inert itself (its custody, backend/custody_hooks.py), whether or not it runs: Finance's
     # pending actions, undrained events, links to emptied holds, and the rows that move money or call a provider (its
     # dev_copy_emptied). Any of a module's tables present means its scrub runs: a copy missing one table still has the
