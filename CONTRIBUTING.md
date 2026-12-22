@@ -26,12 +26,25 @@ review and merge process; you can skip it.
   to a pull request.
 - Report security problems privately, as described in `SECURITY.md`.
 
+## Run from source
+
+```bash
+scripts/dev_setup.sh                           # once per clone; needs Python 3.15 or uv, and Node 24.15 or later
+.venv/bin/python -m backend.demo               # the server with demo data, on port 8765
+(cd web && npm run dev)                        # in a second terminal: the web app with live reload, on port 5173
+```
+
+Open <http://127.0.0.1:8765> once: it signs you in as the demo's owner, and says "Not found" until you build the web app.
+Then work at <http://127.0.0.1:5173>, at that same address, since the sign-in belongs to `127.0.0.1`. The first demo start
+compiles the screen relay, which needs Rust 1.92 or later on your PATH. [docs/demo.md](docs/demo.md) says what the demo
+does and does not do.
+
 ## Running the tests
 
 ```bash
-scripts/dev_setup.sh                           # .venv, node_modules and the pre-push hook; quick when done
+scripts/dev_setup.sh                           # .venv, node_modules, web/node_modules and the pre-push hook; quick when done
 .venv/bin/python -m pytest -q                  # the default Python suite, in parallel (about a minute)
-(cd web && npm ci && npx vitest run)           # the web app's tests (npm run typecheck and npm run lint beside them)
+(cd web && npx vitest run)                     # the web app's tests (npm run typecheck and npm run lint beside them)
 ```
 
 `scripts/dev_setup.sh` does only what is missing or stale, so run it again after a pull; `--rust` adds the Rust toolchain
@@ -126,8 +139,7 @@ uv pip compile backend/requirements-dev.in --python-version 3.15 -o backend/requ
 ```
 
 Upgrade a small compatible group with `--upgrade-package NAME` on the first command, then regenerate
-the development lock. Keep major migrations separate. The desktop GLib backport and its provenance checks are
-documented in `app/vendor/README.md`; retain them when updating Cargo locks.
+the development lock. Keep major migrations separate.
 
 ### Advisory scan
 

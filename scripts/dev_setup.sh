@@ -4,7 +4,7 @@
 # Run it once per clone or worktree, and again after a pull: it does only what is missing or stale, so a run with
 # nothing to do takes about a second and prints one line. It needs no root and runs no tests.
 #   scripts/dev_setup.sh             the pre-push hook on; .venv with the images' Python, backend/requirements-dev.txt
-#                                    and uv; node_modules (npm ci)
+#                                    and uv; node_modules and web/node_modules (npm ci)
 #   scripts/dev_setup.sh --rust      also the Rust toolchain check.sh's cargo fmt uses (rustup, in your home); on by
 #                                    itself when your branch touches a Rust crate
 #   scripts/dev_setup.sh --browser   for the browser scripts: Google Chrome when it is on PATH, else Playwright's Chromium
@@ -79,18 +79,28 @@ if sqlite3.sqlite_version_info < tuple(map(int, want.split("."))):
     sys.exit(f"dev_setup: .venv's sqlite3 is SQLite {sqlite3.sqlite_version}; the images run {want} (docker/versions.env)")
 PY
 
-# 3. node_modules, from package-lock.json (Biome, tsc, esbuild and Playwright's scripts).
+# 3. node_modules, from package-lock.json (Biome, tsc, esbuild and Playwright's scripts), and web/'s from its own.
 # Node 22.18 is the first 22 that strips types by default (the .cts scripts); package.json engines says the same.
 command -v node >/dev/null 2>&1 || fail "needs Node 22.18 or later on PATH"
 node_major=$(node -p 'process.versions.node.split(".")[0]')
 node_minor=$(node -p 'process.versions.node.split(".")[1]')
 { [ "$node_major" -gt 22 ] || { [ "$node_major" -eq 22 ] && [ "$node_minor" -ge 18 ]; }; } ||
   fail "needs Node 22.18 or later; this is $(node --version)"
-node_stamp=$(stamp_of "node $node_major" "lock $(git hash-object package-lock.json)")
-if ! { [ -f node_modules/.dev-setup ] && [ "$(cat node_modules/.dev-setup)" = "$node_stamp" ]; }; then
-  npm ci --no-audit --no-fund --update-notifier=false --prefer-offline --loglevel=error >/dev/null
-  printf '%s\n' "$node_stamp" > node_modules/.dev-setup
-  done_list+=("node_modules")
+# npm ci in folder $1 ("" or "web/"), unless the stamp in its node_modules matches its lock file.
+npm_install() {
+  local stamp modules=$1node_modules
+  stamp=$(stamp_of "node $node_major" "lock $(git hash-object "$1package-lock.json")")
+  if [ -f "$modules/.dev-setup" ] && [ "$(cat "$modules/.dev-setup")" = "$stamp" ]; then return 0; fi
+  (cd "./$1" && npm ci --no-audit --no-fund --update-notifier=false --prefer-offline --loglevel=error >/dev/null)
+  printf '%s\n' "$stamp" > "$modules/.dev-setup"
+  done_list+=("$modules")
+}
+npm_install ""
+# web/ needs a newer Node (its package.json engines, which web/.npmrc enforces). An older one still gets the rest.
+if [ "$node_major" -gt 24 ] || { [ "$node_major" -eq 24 ] && [ "$node_minor" -ge 15 ]; }; then
+  npm_install web/
+else
+  say "warning: web/node_modules skipped: the web app needs Node 24.15 or later; this is $(node --version)"
 fi
 
 # 4. Rust, for check.sh's cargo fmt: when asked, or when this branch touches a crate scripts/rust_checks.sh formats.

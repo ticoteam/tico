@@ -6,7 +6,9 @@ in the chat:
 
 1. **Welcome.** "Hi, I'm Tico. I help companies win, with a team of AI agents."
 2. **Connect your plan.** **Connect** beside Claude, ChatGPT or Gemini starts a sign-in to that subscription, or **API
-   key** takes an Anthropic or OpenAI key. This step has no Skip: setup goes on once the server says a plan or key is ready.
+   key** takes an Anthropic or OpenAI key. Setup goes on once the server says a plan or key is ready.
+   **Skip** opens Tico right away, without the email and tools steps. Connect a Claude, ChatGPT or Gemini plan or an API key anytime
+   in **Settings > Providers**; OpenRouter and local models connect through a computer in **Settings > Computers**.
    While no computer is online to sign in on, the card says it is waiting for one, links to **Settings > Computers** and
    still takes a key (on Tico Cloud, Connect starts the company's own machine instead).
    A sign-in that fails offers Try again or its token pasted instead, and the other provider and the key stay offered.

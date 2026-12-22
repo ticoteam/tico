@@ -5,7 +5,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Using Tico? **Help > Contact support** can attach redacted diagnostics, so you may not need to fill this in by hand.
+        Using Tico? The **?** button in the app opens a chat with Tico support and can attach redacted diagnostics, so you may not need to fill this in by hand.
 
         Security problem? Do not file it here: [report it privately](https://github.com/ticoteam/tico/security/advisories/new).
         Never paste a password, token, key or real customer data.
@@ -14,7 +14,7 @@ body:
     attributes:
       label: Version
       description: Shown in Settings, or `TICO_VERSION`, or `git describe --tags` in a checkout.
-      placeholder: v0.2.17
+      placeholder: v0.6.577
     validations:
       required: true
   - type: dropdown
@@ -25,6 +25,7 @@ body:
         - Docker server
         - Docker runner
         - Mac runner
+        - Windows (WSL2)
         - Other (say which below)
     validations:
       required: true

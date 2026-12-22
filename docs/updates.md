@@ -467,8 +467,8 @@ saved before v0.6.315 said `python -m runner.cloud_machine boot`, and that modul
 legacy `runner/` package. Such an image's first boot still runs, on the image's own checkout, which has the package;
 once that boot moves the checkout to a release without it, any later start of the boot unit fails with "No module
 named 'runner'" until the unit is moved: a retry after enrolling fails, or a reboot before the runner's first start.
-The runner's start moves the unit, so a machine whose runner has started since keeps booting. Computers shows
-"Starts through the old runner package" while the boot unit still names the old module, and also while the last
+The runner's start moves the unit, so a machine whose runner has started since keeps booting. The
+**Starts** line on the computer's page in **Settings > Computers** says "Starts through the old runner package" while the boot unit still names the old module, and also while the last
 boot's record says it came through the old package and no runner start has recorded the move since: in that second
 case the unit may already be moved, and the next boot or runner start clears it. To recover a machine that does not
 boot, as root: change `-m runner.cloud_machine` to `-m runner_support.cloud_machine` in that file, run

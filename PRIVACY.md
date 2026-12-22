@@ -45,7 +45,7 @@ GET https://updates.tico.team/v1/latest?install_id=6f1c2a9e-3b7d-4c58-9a10-2d4e8
 | `version` | The Tico release you run, for example `0.2.15`. |
 | `active_people` | `true` if at least one human used Tico in the last 7 days, otherwise `false`. |
 | `active_bots` | `true` if at least one bot run finished in the last 7 days, otherwise `false`. |
-| `first_result` | `true` once a run of one of your own bots has ever finished on this install (the built-in Assistant, Agent Ops, Librarian and Strategy Owner do not count), otherwise `false`. It lets the project measure how long a new install takes to reach its first working bot. |
+| `first_result` | `true` once a run of one of your own bots has ever finished on this install (the built-in Assistant, Agent Ops, Librarian, General Manager, Finance Owner, Design Owner, Rules Owner, Updates Owner, Automations Owner, Tools Owner and Loop Agent do not count), otherwise `false`. It lets the project measure how long a new install takes to reach its first working bot. |
 
 That is all. No team name, domain, email address, humans, bot names, counts, content, hostnames or file names. Your
 IP address is unavoidably seen by any server you connect to (GitHub sees it today), and HQ handles it as described below.
@@ -102,9 +102,9 @@ before, with no ID and no flags.
 3. **The standard:** `DO_NOT_TRACK=1` in your environment ([consoledonottrack.com](https://consoledonottrack.com/)).
 4. **The command line:** `docker compose exec server python -m backend.manage usage-count /data/hub.sqlite off`.
 
-Other controls: **Reset install ID** in Settings > General (or `... usage-count /data/hub.sqlite reset-id`) makes a new
+Other controls: **Reset ID** in Settings > General > Privacy (or `... usage-count /data/hub.sqlite reset-id`) makes a new
 random ID, so the old one no longer connects to your install; do it when you clone a server.
-In the app, **Reset install ID** asks you to confirm first. **Cancel** keeps the current ID. `TICO_UPDATE_CHECK=off`
+In the app, **Reset ID** asks you to confirm first. **Cancel** keeps the current ID. `TICO_UPDATE_CHECK=off`
 stops the update check altogether, and with it the count. `TICO_HQ_URL` points the check at your own HQ.
 
 At each start of a release image, the server also asks GitHub which commit that release's tag names
@@ -126,6 +126,13 @@ None. Setup no longer builds a team chart or suggests bots, so your server never
 (`POST /v1/recruit`). Your setup answers stay in your own database, so the bots you create can read them.
 
 `TICO_HQ_URL` points your server at another HQ, such as one you run yourself.
+
+## The address check in the setup wizard
+
+When you run the setup wizard on the server itself and choose Caddy, it asks `https://api.ipify.org` for the server's
+public IPv4 address, to suggest what your domain should point at. The request carries nothing about you or your team, but
+ipify, which Tico does not run, sees the address it comes from. You confirm or change the suggestion. A `--dry-run` or a
+Cloudflare tunnel makes no such request. The code is `_public_ip` in `setup/wizard.py`.
 
 ## The setup page on tico.team
 

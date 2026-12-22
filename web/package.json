@@ -1,6 +1,7 @@
 {
   "name": "tico-web",
   "private": true,
+  "license": "Apache-2.0",
   "type": "module",
   "sideEffects": [
     "*.css",
