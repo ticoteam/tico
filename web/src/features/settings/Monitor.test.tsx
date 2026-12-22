@@ -1,6 +1,6 @@
 import { QueryClientProvider } from '@tanstack/react-query';
 import { RouterProvider, createMemoryHistory, createRootRoute, createRoute, createRouter } from '@tanstack/react-router';
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { meQuery, queryClient } from '@/data';
 import { SettingsPage } from './SettingsPage';
@@ -151,5 +151,26 @@ describe('Settings › Monitor', () => {
       fireEvent.click(screen.getByRole('tab', { name: /Refusals/ }));
     });
     expect(await screen.findByText('soft:false_no_access')).toBeTruthy();
+  });
+
+  it('opens a trace under its row on a phone, and closes it on a second tap', async () => {
+    routeReply = (url) => {
+      const decoded = decodeURIComponent(url);
+      if (decoded.startsWith('/api/v2/debug/activity/m1:sales')) return ok(DETAIL);
+      if (decoded.startsWith('/api/v2/debug/activity')) return ok(ACTIVITY);
+      return ok({});
+    };
+    document.documentElement.dataset.layout = 'cards';
+    try {
+      show();
+      const row = (await screen.findByText('Pull stalled deals from Close CRM')).closest('button')!;
+      expect(screen.queryByTestId('monitor-trace')).toBeNull();
+      fireEvent.click(row);
+      expect((await screen.findByTestId('monitor-trace')).previousElementSibling).toBe(row);
+      fireEvent.click(row);
+      await waitFor(() => expect(screen.queryByTestId('monitor-trace')).toBeNull());
+    } finally {
+      delete document.documentElement.dataset.layout;
+    }
   });
 });
