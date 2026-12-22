@@ -423,6 +423,5 @@ html[data-layout="cards"] .provider-more{grid-area:more}
 .hl-rule-main{display:grid;gap:var(--s-0);min-width:0}
 .hl-rule-top{font-weight:var(--w-strong);color:var(--ink)}
 .hl-rule-if{color:var(--muted);overflow-wrap:anywhere}
-.hl-rule-if.is-free{color:var(--faint)}
 .hl-rule-edit{display:grid;gap:var(--s-2);padding:var(--s-2h);border-radius:var(--r-ctl);background:var(--well);font-size:var(--t-sm)}
 .hl-rule-acts{display:flex;justify-content:flex-end;gap:var(--s-2)}

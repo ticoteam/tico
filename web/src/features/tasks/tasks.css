@@ -152,7 +152,7 @@ html[data-layout="cards"] .sp-pp-facts>:is(.sp-s2,.sp-s3,.sp-s4){grid-column:spa
 .sp-ln-lock .ico{width:14px;height:14px}
 :where(html:not([data-layout="cards"])) .sp-tb{width:24px;height:24px}
 .sp-tb .ico{width:14px;height:14px}
-.sp-tnote{margin:0;font-size:var(--t-xs);line-height:1.45;color:var(--faint)}
+.sp-tnote{margin:0;font-size:var(--t-xs);line-height:1.45;color:var(--muted)}
 .sp-confirm{margin:var(--s-3) var(--s-4) 0;padding:var(--s-3);border-radius:var(--r-card);background:var(--raised);box-shadow:var(--lift-ctl);display:grid;gap:var(--s-2h);font-size:var(--t-sm)}
 .sp-confirm p{margin:0}
 .sp-confirm-acts{display:flex;gap:var(--s-2);justify-content:flex-end}
@@ -174,7 +174,7 @@ html[data-layout="cards"] .sp-pp-facts>:is(.sp-s2,.sp-s3,.sp-s4){grid-column:spa
 .sp-ps-row:hover{background:var(--hover)}
 .sp-ps-name{font-weight:var(--w-strong);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .sp-ps-n{font-size:var(--t-sm);color:var(--muted);font-variant-numeric:tabular-nums}
-.sp-ps-sub{font-size:var(--t-xs);color:var(--faint);white-space:nowrap}
+.sp-ps-sub{font-size:var(--t-xs);color:var(--muted);white-space:nowrap}
 .sp-ps-tools{display:inline-flex;opacity:0}
 .sp-ps-row:hover .sp-ps-tools,.sp-ps-row:focus-within .sp-ps-tools,.sp-ps.is-new .sp-ps-tools{opacity:1}
 @media (hover:none){.sp-ps-tools{opacity:1}}
@@ -216,7 +216,7 @@ html[data-layout="cards"] .sp-pp-facts>:is(.sp-s2,.sp-s3,.sp-s4){grid-column:spa
 .sf-x:hover{background:var(--hover);color:var(--ink)}
 .sf-x:focus-visible,.sf-add:focus-visible,.sf-try:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap-in)}
 .sf-x .ico{width:12px;height:12px}
-.sf-none{margin:0;color:var(--faint);font-size:var(--t-sm)}
+.sf-none{margin:0;color:var(--muted);font-size:var(--t-sm)}
 .sf-add,.sf-try{display:inline-flex;align-items:center;gap:var(--s-1h);height:var(--ctl-sm);padding:0 var(--s-2) 0 var(--s-1h);border:0;border-radius:var(--r-ctl);background:none;font:inherit;font-size:var(--t-sm);color:var(--muted);cursor:pointer;justify-self:start}
 .sf-add:hover,.sf-try:hover{background:var(--hover);color:var(--ink)}
 .sf-add .ico,.sf-try .ico{width:14px;height:14px}
@@ -241,7 +241,7 @@ html[data-layout="cards"] .sp-pp-facts>:is(.sp-s2,.sp-s3,.sp-s4){grid-column:spa
 .sp-test .sf-try{margin-left:calc(var(--s-1h) * -1)}
 .sp-test .sf-drawer{display:grid;gap:var(--s-2h);padding-top:var(--s-1h)}
 .sp-test .sf-drawer[hidden]{display:none}
-.sp-kind{font-size:var(--t-xs);color:var(--faint);margin-right:var(--s-0)}
+.sp-kind{font-size:var(--t-xs);color:var(--muted);margin-right:var(--s-0)}
 html[data-layout="cards"] .sf-row{grid-template-columns:minmax(0,1fr)}
 html[data-layout="cards"] .sf-verdicts{justify-content:flex-start}
 
@@ -313,18 +313,17 @@ html[data-layout="cards"] .new-chips{flex-basis:100%}
 .snz-head:hover{background:var(--hover);color:var(--ink)}
 .snz-head>.ico{width:12px;height:12px;stroke-width:2;transition:transform var(--dur-fast) var(--ease)}
 .snz-head[aria-expanded="false"]>.ico{transform:rotate(-90deg)}
-.snz-head>.stage-n{color:var(--faint);top:0}
+.snz-head>.stage-n{top:0}
 .snz-row{display:flex;align-items:center;gap:var(--s-2);min-height:30px;padding:0 var(--s-1h);border-radius:var(--r-row);color:var(--muted);font-size:var(--t-sm)}
 .snz-row:hover{background:var(--hover);color:var(--ink-2)}
 .snz-row>.ico{flex:none;width:14px;height:14px}
 .snz-title{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.snz-row>time{flex:none;color:var(--faint);font-variant-numeric:tabular-nums}
+.snz-row>time{flex:none;color:var(--muted);font-variant-numeric:tabular-nums}
 /* in the list view it starts on the page's edge, and its dates end where the rows' do */
 .pk-sec .snz{margin-left:var(--page-x);margin-right:var(--s-0)}
 
 /* A stage with nothing in it stays a thin column, in lighter type */
 .col.is-fold.is-quiet .sec-name{color:var(--muted);font-weight:var(--w-text)}
-.col.is-quiet .stage-n{color:var(--faint)}
 /* Done and Closed: thin and quieter still, at the board's far right after a rule */
 .col.is-shelf{position:relative}
 .col.is-done{margin-left:auto}

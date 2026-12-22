@@ -158,7 +158,7 @@ html[data-layout="cards"] .perm .perm-views {
   flex-shrink: 0;
   font-size: var(--t-md);
   line-height: 1;
-  color: var(--faint);
+  color: var(--muted);
 }
 
 .perm-row:hover .perm-row-go {

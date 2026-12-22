@@ -788,7 +788,7 @@ function WakeRulesSection({ slug, name, manage }: { slug: string; name: string; 
             <div key={r.id} className={r.enabled ? 'wake-card' : 'wake-card is-off'}>
               <div className="wake-main">
                 <span className="wake-top">{`${wakeEventLine(r.event)} → ${wakeOutcomeLine(r.outcome, name)}`}</span>
-                <span className={r.ask ? 'wake-if' : 'wake-if is-free'}>{r.ask || 'Always runs'}</span>
+                <span className="wake-if">{r.ask || 'Always runs'}</span>
               </div>
               {manage && r.canEdit && (
                 <span className="wake-tools">

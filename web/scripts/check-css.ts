@@ -1,4 +1,4 @@
-// Guard CSS animations against main-thread layout/paint thrash and unguarded infinite loops.
+// Guard CSS animations against main-thread layout/paint thrash and unguarded infinite loops, and words against --faint.
 import { globSync, readFileSync } from 'node:fs';
 
 const BAD_KEYFRAME_PROP = /\b(width|height|top|left|right|bottom|margin(?:-[a-z]+)?|padding(?:-[a-z]+)?|filter|box-shadow|background-position)\s*:/i;
@@ -46,6 +46,13 @@ for (const file of globSync('src/**/*.css')) {
       console.log(`${file}:${i + 1}: infinite animation without --loop or reduced-motion override`);
     }
   });
+
+  // 3. --faint is for marks (3 to 1, styles/tokens.css): a rule that sizes type is about words, and those need --muted.
+  for (const rule of css.matchAll(/\{[^{}]*\}/g)) {
+    if (!/font-size\s*:/.test(rule[0]) || !/(?<![-\w])color\s*:\s*var\(--faint\)/.test(rule[0])) continue;
+    bad++;
+    console.log(`${file}:${css.slice(0, rule.index).split('\n').length}: words in --faint are too light to read; use --muted`);
+  }
 }
 
 process.exit(bad ? 1 : 0);

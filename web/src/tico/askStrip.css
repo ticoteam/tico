@@ -9,5 +9,5 @@
 /* a dot going: it shrinks and fades in its spot; once it is gone the dots after it glide in (AskStrip useArrivals) */
 .as-dot.is-leaving,.as-on.is-leaving{transform:scale(.6);opacity:0;transition:transform 220ms var(--ease),opacity 200ms var(--ease)}
 [data-motion="off"] .as-dot.is-leaving,[data-motion="off"] .as-on.is-leaving{transform:none;transition:opacity var(--dur-fast) linear}
-.as-more{margin-left:var(--s-0);font-size:var(--t-xs);font-weight:var(--w-strong);color:var(--faint);font-variant-numeric:tabular-nums}
+.as-more{margin-left:var(--s-0);font-size:var(--t-xs);font-weight:var(--w-strong);color:var(--muted);font-variant-numeric:tabular-nums}
 

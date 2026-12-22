@@ -106,7 +106,7 @@ export function TaskRulesPanel({ t, onClose }: { t: TaskData; onClose: () => voi
                         <Icon name="rules" />
                         <div className="tr-row-main">
                           <span className="tr-row-top">{`${whenWords(m)} → ${doWords(m)}`}</span>
-                          <span className={ask ? 'tr-row-if' : 'tr-row-if is-free'}>{ask || 'Always runs'}</span>
+                          <span className="tr-row-if">{ask || 'Always runs'}</span>
                           <div className="tr-row-foot">
                             <span className="tr-row-cost">{m.cost === 'free' ? 'Free' : 'Decision model'}</span>
                             {href ? (
