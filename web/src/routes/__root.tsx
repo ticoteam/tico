@@ -718,7 +718,7 @@ function AppTeam({ rail = false }: { rail?: boolean }) {
   const { data: me } = useQuery(meQuery);
   const shape = useDirectoryShape();
   const fault = useDirectoryFault();
-  const org = useMemo(() => (shape && me?.id ? menuOrg(orgTree(shape, me.id)) : undefined), [shape, me?.id]);
+  const org = useMemo(() => (shape && me?.id ? menuOrg(orgTree(shape, me?.id)) : undefined), [shape, me?.id]);
   const reveal = useLocation({ select: (l) => word((l.search as Record<string, unknown>).team) });
   const [messaging, setMessaging] = useState(false);
   const [calling, setCalling] = useState(false);
