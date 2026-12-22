@@ -67,14 +67,16 @@
 }
 @container page (width <= 480px){
   .cal-page .pk-title{display:none}
-  .cal-page .cal-when{flex:0 1 auto;min-width:0}
+  /* seven buttons and the dates share the row: the steps take the room it has left, up to a full button */
+  .cal-page .cal-when{flex:1 1 auto;min-width:0}
+  .cal-page .cal-when .ib{flex:1 0 var(--s-6);width:auto;max-width:var(--ctl)}
   .cal-range{flex:0 1 auto;min-width:0;padding:0 var(--s-1) 0 0;font-size:var(--t-sm);overflow:hidden;text-overflow:ellipsis}
   .cal-page .pk-head{gap:0}
   .cal-tools{flex:none;gap:0}
   .is-finding .cal-tools{flex:1}
   .cal-results{right:auto;left:0}
-  .cal-tools>.ib{width:var(--s-8)}
-  .cal-tools>.cal-fbtn{gap:var(--s-1);padding:0 var(--s-1h);margin:0 var(--s-0)}
+  .cal-tools>.ib{width:clamp(var(--s-8),9.2cqw,var(--ctl))}
+  .cal-tools>.cal-fbtn{min-width:clamp(var(--s-8),9.2cqw,var(--ctl));justify-content:center;gap:var(--s-1);padding:0 var(--s-1h);margin:0 var(--s-0)}
   .cal-tools>.cal-fbtn:not(.is-set,[data-popup-open]){background:none}
 }
 
@@ -473,6 +475,7 @@ button.act-text{padding:0;border:0;background:none;color:inherit;font-family:inh
   .cl-until{display:none}
   .cl-ev>:nth-child(4):not(.cl-join){display:none}
   .cal-page .pk-head{gap:var(--s-0)}
+  .cal-page .pk-head>.call-more:last-child{margin-right:calc(var(--s-1) - var(--page-x))} /* as every head's last button */
   .cal-hr{grid-template-columns:minmax(0,1fr) auto}
   .cal-hr>.cal-track{display:none}
   .cal-hr-more{grid-template-columns:minmax(0,1fr);padding-left:0}

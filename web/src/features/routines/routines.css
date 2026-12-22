@@ -41,17 +41,6 @@
 /* ---------- Company: who on the left, what applies to them on the right ---------- */
 .rr .split{flex:none;min-height:auto;grid-template-columns:calc(var(--s-18) * 3 + var(--s-3)) minmax(0,1fr);box-shadow:none}
 .rr .split>*{overflow:visible}
-.rr .scope-col{position:sticky;top:0;align-self:start;padding:var(--s-2h) var(--s-2) calc(var(--s-6) + var(--s-1)) var(--s-3);border-right:1px solid var(--line)}
-.rr .scope-main{min-width:0;padding-top:var(--s-1h)}
-.rr .scope-row{grid-template-columns:var(--av-sm) minmax(0,1fr) auto;column-gap:var(--s-2);padding:0 var(--s-2h) 0 var(--s-1h)}
-.rr .scope-row.is-kid{padding-left:var(--s-6)}
-.rr .scope-row.is-selected .row-title{font-weight:var(--w-strong)}
-.rr .scope-ico{display:grid;place-items:center;color:var(--muted)}
-.rr .scope-ico .ico{width:var(--ico);height:var(--ico)}
-.rr .scope-ico.is-chev{color:var(--faint)}
-.rr .scope-ico.is-chev .ico{width:var(--ico-sm);height:var(--ico-sm);stroke-width:2.2}
-.rr .scope-ico.is-open .ico{transform:rotate(90deg)}
-.rr .scope-select{display:none}
 .rr .sets{--set-w:calc(var(--s-18) + var(--s-10) + var(--s-1));padding-bottom:var(--s-1h)}
 .rr .set{min-height:var(--s-10);display:flex;align-items:center;gap:var(--s-2h);padding:0 var(--s-2) 0 var(--s-8)}
 .rr .set-from{margin-left:auto;color:var(--muted);font-size:var(--t-sm);white-space:nowrap}
@@ -140,48 +129,19 @@
 .ps-moments .rule-new{margin:var(--s-1) calc(var(--s-5) + var(--s-0)) var(--s-2) calc(var(--s-4) + var(--s-0))}
 .ps-moments .rule-new-foot{display:flex;gap:var(--s-2)}
 
-/* ---------- a stage's rules as one column, in the order a task meets them: skip, hard gates, ready to leave, test ---------- */
-.sf{display:grid;gap:0;margin-top:var(--s-2)}
-.sf-step{position:relative;padding:0 0 var(--s-3) calc(var(--ctl-sm) + var(--s-2))}
-/* the line from one step's node to the next */
-.sf-step:not(:last-of-type)::before{content:"";position:absolute;left:calc(var(--ctl-sm) / 2 - .75px);top:var(--ctl-sm);bottom:0;width:1.5px;background:var(--line)}
-.sf-head{min-height:var(--ctl-sm);display:flex;align-items:center;gap:var(--s-2)}
-.sf-node{position:absolute;left:0;top:0;width:var(--ctl-sm);height:var(--ctl-sm);display:grid;place-items:center;border-radius:50%;background:var(--surface);box-shadow:inset 0 0 0 1.5px var(--line-strong);color:var(--muted)}
-.sf-node .ico{width:var(--ico-xs);height:var(--ico-xs);stroke-width:var(--ico-xs-stroke)}
-.sf-head h3{margin:0;font-size:var(--t-sm);font-weight:var(--w-strong);color:var(--ink-2)}
-.sf-note{font-size:var(--t-xs);color:var(--faint)}
-.sf-body{display:grid;gap:var(--s-2);min-width:0;padding-top:var(--s-1)}
-.sf-body .f{justify-items:stretch}
-.sf-body textarea{min-height:calc(var(--t-base) * 4)}
-.sf-locked{display:flex;align-items:flex-start;gap:var(--s-2);margin:0;padding:var(--s-2) var(--s-2h);border-radius:var(--r-ctl);background:var(--well);color:var(--muted);font-size:var(--t-sm)}
-.sf-locked .ico{flex:none;width:var(--ico-xs);height:var(--ico-xs);margin-top:var(--s-0)}
-.sf-also{display:grid}
-.sf-sub{height:var(--ctl-sm);display:flex;align-items:center;gap:var(--s-1h);color:var(--faint);font-size:var(--t-xs)}
-.sf-sub>.ico{width:var(--ico-xs);height:var(--ico-xs)}
-.sf-sub .ib{margin-left:auto}
-.sf-chips{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s-1h)}
+/* ---------- a stage's rules: their chips, and the test tray ---------- */
 .sf-chip{display:inline-flex;align-items:center;gap:var(--s-1);max-width:100%;height:var(--ctl-sm);padding:0 var(--s-1) 0 var(--s-2);border-radius:var(--r-chip);box-shadow:inset 0 0 0 1px var(--line-strong);font-size:var(--t-sm);color:var(--ink-2)}
 .sf-chip:not(:has(.sf-x)){padding-right:var(--s-2)}
 .sf-chip>span{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .sf-chip>.ico{flex:none;width:var(--ico-xs);height:var(--ico-xs);color:var(--muted)}
 .sf-x{flex:none;width:20px;height:20px;display:grid;place-items:center;padding:0;border:0;border-radius:var(--r-key);background:none;color:var(--faint);cursor:pointer}
 .sf-x:hover{background:var(--hover);color:var(--ink)}
-.sf-x:focus-visible,.sf-add:focus-visible,.sf-fold:focus-visible,.sf-try:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap-in)}
+.sf-x:focus-visible,.sf-add:focus-visible,.sf-try:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap-in)}
 .sf-x .ico{width:12px;height:12px}
 .sf-none{margin:0;color:var(--faint);font-size:var(--t-sm)}
-.sf-check{display:flex;align-items:flex-start;gap:var(--s-2)}
-.sf-check .f{flex:1;min-width:0}
-.sf-file{max-width:280px}
-.sf-add,.sf-fold,.sf-try{display:inline-flex;align-items:center;gap:var(--s-1h);height:var(--ctl-sm);padding:0 var(--s-2) 0 var(--s-1h);border:0;border-radius:var(--r-ctl);background:none;font:inherit;font-size:var(--t-sm);color:var(--muted);cursor:pointer;justify-self:start}
-.sf-add:hover,.sf-fold:hover,.sf-try:hover{background:var(--hover);color:var(--ink)}
-.sf-add .ico,.sf-fold .ico,.sf-try .ico{width:14px;height:14px}
-.sf-fold .ico{transition:transform var(--dur) var(--spring)}
-.sf-fold[aria-expanded="true"] .ico{transform:rotate(90deg)}
-.sf-disc{display:grid;gap:var(--s-1)}
-.sf-reads{padding:var(--s-2) var(--s-3);border-radius:var(--r-ctl);background:var(--well);font-size:var(--t-sm);color:var(--ink-2)}
-.sf-reads p{margin:0}
-.sf-reads ul{margin:var(--s-1) 0 var(--s-2);padding-left:var(--s-4)}
-.sf-reads ul:last-child{margin-bottom:0}
+.sf-add,.sf-try{display:inline-flex;align-items:center;gap:var(--s-1h);height:var(--ctl-sm);padding:0 var(--s-2) 0 var(--s-1h);border:0;border-radius:var(--r-ctl);background:none;font:inherit;font-size:var(--t-sm);color:var(--muted);cursor:pointer;justify-self:start}
+.sf-add:hover,.sf-try:hover{background:var(--hover);color:var(--ink)}
+.sf-add .ico,.sf-try .ico{width:14px;height:14px}
 .sf-try{margin-left:calc(var(--s-1h) * -1);padding-left:var(--s-1h);font-weight:var(--w-strong);color:var(--ink-2)}
 .sf-try .ico:last-child{transition:transform var(--dur) var(--spring)}
 .sf-try[aria-expanded="true"] .ico:last-child{transform:rotate(180deg)}
@@ -228,8 +188,6 @@
   .rr .verb::before{content:"";position:absolute;inset:calc(-1 * var(--s-2)) calc(-1 * var(--s-1))}
 
   .rr .split{display:block}
-  .rr .scope-col{display:none}
-  .rr .scope-select{display:block;padding:var(--s-2h) var(--s-2) var(--s-1h)}
   .rr .set-from{display:none}
   .rr .sets{--set-w:calc(var(--s-18) + var(--s-8))}
 
