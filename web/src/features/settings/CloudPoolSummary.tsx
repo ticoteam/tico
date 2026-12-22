@@ -12,8 +12,8 @@ import { Icon } from '@/kit/Icon';
 import { Facts } from '@/kit/LabelValue';
 import { Segmented } from '@/kit/Segmented';
 import { Select } from '@/kit/Select';
-import { Line, SwitchLine, Word, act, useAdmin } from './parts';
-import { cloudMachinesQuery, pooledIds, poolsQuery, type CloudCluster, type CloudPool, type CloudPoolBase, type HybridCloud } from './queries';
+import { Line, SwitchLine, Verb, Word, act, useAdmin } from './parts';
+import { burstAutoscaleQuery, cloudMachinesQuery, pooledIds, poolsQuery, type CloudCluster, type CloudPool, type CloudPoolBase, type HybridCloud } from './queries';
 
 const STATES: Record<string, string> = {
   running: 'Running',
@@ -179,7 +179,8 @@ function reading(m: PoolComputer, computer?: Computer): CloudPoolBase {
 
 const counts = Array.from({ length: 9 }, (_, i) => ({ value: String(i), label: String(i) }));
 
-function PoolLines({ pool, cloud }: { pool: PoolDetail; cloud?: CloudPool | null }) {
+function PoolLines({ pool, cloud, linked }: { pool: PoolDetail; cloud?: CloudPool | null; linked: boolean }) {
+  const { data: burst } = useQuery({ ...burstAutoscaleQuery, enabled: linked, retry: false });
   const mode = pool.tico_machines_mode;
   const auto = mode === 'auto';
   const count = auto ? pool.tico_machines_min : pool.tico_machines_count;
@@ -200,6 +201,13 @@ function PoolLines({ pool, cloud }: { pool: PoolDetail; cloud?: CloudPool | null
         detail={pool.always_on ? '24/7 awake' : `Pauses after ${pool.pause_minutes ?? 30}m idle`}
         onChange={(always_on) => save({ always_on })} />
       <SwitchLine label="Burst overflow" checked={pool.burst_enabled} onChange={(burst_enabled) => save({ burst_enabled })} />
+      {/* On a linked server the switch turns on what overflow needs; one set before that, or undone from the CLI, borrows nothing. */}
+      {linked && pool.burst_enabled && burst?.enabled === false && (
+        <Line label="Overflow machines">
+          <Word>Off for the company</Word>
+          <Verb onClick={() => save({ burst_enabled: true })}>Turn on</Verb>
+        </Line>
+      )}
       {cloud?.last_change && (
         <Line label="Last change">
           <span>{cloud.last_change.summary} · <Ago at={new Date(cloud.last_change.at * 1000)} /></span>
@@ -216,8 +224,9 @@ function poolSummary(pool: PoolDetail) {
   return auto ? `Automatic · min ${count}` : mode === 'fixed' ? `Fixed · ${count}` : 'Off';
 }
 
-function PoolSettings({ pool, cloud, cluster, admin }: {
+function PoolSettings({ pool, cloud, cluster, admin, mode }: {
   pool?: PoolDetail;
+  mode?: HybridCloud['mode'];
   cloud?: CloudPool | null;
   cluster?: CloudCluster | null;
   admin: boolean;
@@ -226,8 +235,11 @@ function PoolSettings({ pool, cloud, cluster, admin }: {
   const [confirm, setConfirm] = useState(false);
   const body = useId();
   const multi = cluster && choosable(cluster).length > 1 ? cluster : null;
-  if (!pool && !multi) return null;
-  const summary = [multi && `Default: ${PROVIDERS[multi.default_provider]}`, pool && poolSummary(pool)].filter(Boolean).join(' · ');
+  // With no company linked there are no Tico machines to set: only an empty Pool still has something here, its removal.
+  const machines = mode === 'standalone' ? undefined : pool;
+  const removable = !!pool && !pool.is_default && !pool.bot_count && !pool.members.length;
+  if (!machines && !multi && !(admin && removable)) return null;
+  const summary = [multi && `Default: ${PROVIDERS[multi.default_provider]}`, machines && poolSummary(machines)].filter(Boolean).join(' · ');
   if (!admin) return <div className="cpool-foot is-readonly"><span>Tico machines</span><span>{summary}</span></div>;
   return (
     <div className="cpool-settings">
@@ -237,11 +249,13 @@ function PoolSettings({ pool, cloud, cluster, admin }: {
       </button>
       {open && (
         <div id={body} className="cpool-settings-body">
-          <Facts label="Settings">
-            {multi && <ClusterLines cluster={multi} />}
-            {pool && <PoolLines pool={pool} cloud={cloud} />}
-          </Facts>
-          {pool && !pool.is_default && !pool.bot_count && !pool.members.length && (
+          {(multi || machines) && (
+            <Facts label="Settings">
+              {multi && <ClusterLines cluster={multi} />}
+              {machines && <PoolLines pool={machines} cloud={cloud} linked={mode === 'hybrid'} />}
+            </Facts>
+          )}
+          {pool && removable && (
             <>
               <Button onClick={() => setConfirm(true)}>Delete pool</Button>
               <Dialog open={confirm} onOpenChange={setConfirm} alert title={`Delete ${pool.name}?`}
@@ -387,7 +401,7 @@ export function CloudPoolSummary({ open }: { open?: string }) {
               })}
               {pool.is_default && sandboxes && <SandboxRow sandboxes={sandboxes} />}
             </div>
-            <PoolSettings pool={pool} admin={admin} cloud={cloud} cluster={pool.is_default ? cluster : null} />
+            <PoolSettings pool={pool} admin={admin} mode={data?.hybrid?.mode} cloud={cloud} cluster={pool.is_default ? cluster : null} />
           </section>
         );
       })}

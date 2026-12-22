@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
 import { Link, useNavigate } from '@tanstack/react-router';
-import { agentsQuery, computerStarts, computersQuery, machineLabel } from '@/features/team/routing';
+import { agentsQuery, computersQuery, machineLabel } from '@/features/team/routing';
 import { Empty } from '@/kit/Empty';
 import { Icon } from '@/kit/Icon';
 import { ComputerPanel, agentsOnComputer, computerKind, computerState } from './ComputerPanel';
@@ -20,17 +20,10 @@ export function ComputerList({ open }: { open?: string }) {
   const taken = pooledIds(pools ?? [], cloud?.shared?.pool);
   const shown = live.filter((c) => !taken.has(c.id) && !(pool && c.overflow));
   if (!live.length) return <Empty icon="computer" title="No computers yet" />;
-  // runner/ (the old runner package) can be deleted only once the first and last counts are 0.
-  const count = (s: string) => live.filter((c) => computerStarts(c) === s).length;
   const activeOverflow = pool ? 0 : live.filter((c) => c.overflow && (c.online || (c.bots?.length ?? 0) > 0)).length;
   return (
     <div className="computer-list">
       {pool && shown.length > 0 && <h3 className="cpool-subhead">Your computers</h3>}
-      {!pool && (
-        <p className="set-cmd-note" role="status" aria-label="How computers start">
-          Starts through the old runner package: {count('old_package')} · through runner_support: {count('runner_support')} · not reported: {count('not_reported')}
-        </p>
-      )}
       {activeOverflow > 0 && (
         <p className="set-cmd-note" role="status">
           Overflow: {activeOverflow} running (auto)

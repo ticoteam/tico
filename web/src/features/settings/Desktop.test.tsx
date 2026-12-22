@@ -1,6 +1,6 @@
 import { QueryClientProvider } from '@tanstack/react-query';
 import { createMemoryHistory, createRootRoute, createRouter, RouterProvider } from '@tanstack/react-router';
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ActionsRoot } from '@/actions';
@@ -9,7 +9,7 @@ import { queryClient } from '@/data';
 import { Toasts } from '@/kit/Toast';
 import { TicoSection } from './Desktop';
 import { GatewayLines } from './Gateway';
-import { gatewayQuery } from './queries';
+import { gatewayQuery, providersQuery } from './queries';
 
 vi.mock('@/search', () => ({ SearchDialog: () => null }));
 vi.mock('@/tico/dot', () => ({ Dot: () => null, dot: { set: vi.fn(() => () => {}), clear: vi.fn(), el: () => null } }));
@@ -167,5 +167,36 @@ describe('Settings › Tico Gateway @s710', () => {
       { url: 'https://new.example.test', expected_revision: 2 },
       { url: 'https://new.example.test', credentials: 'keep', expected_revision: 2 },
     ]);
+  });
+
+  const GATEWAY = { connected: true, source: 'settings', automatic: false, url: '', default_url: 'https://default.example.test', editable: true, preview: 'abc…xyz', revision: 2 };
+
+  it('clears a pasted key only once confirmed, and reads the providers again', async () => {
+    const calls: string[] = [];
+    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+      calls.push(`${init?.method ?? 'GET'} ${url}`);
+      return Response.json({ ...GATEWAY, connected: false, source: '', preview: '', revision: 3 });
+    });
+    queryClient.setQueryData(['me'], { id: 'human:p1', email: 'owner@example.test', role: 'owner', slug: null });
+    queryClient.setQueryData(gatewayQuery.queryKey, GATEWAY);
+    queryClient.setQueryData(providersQuery.queryKey, { enabled: [], default: {}, revision: 1 } as never);
+    show(<GatewayLines />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Clear key' }));
+    const dialog = await screen.findByRole('alertdialog');
+    expect(calls.filter((c) => c.startsWith('DELETE'))).toEqual([]);
+    await act(async () => fireEvent.click(within(dialog).getByRole('button', { name: 'Clear key' })));
+    expect(calls.filter((c) => c.startsWith('DELETE'))).toEqual(['DELETE /api/v2/providers/gateway']);
+    expect(await screen.findByText('None')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Clear key' })).toBeNull();
+    expect(queryClient.getQueryState(providersQuery.queryKey)?.isInvalidated).toBe(true);
+  });
+
+  it('offers no clearing of a key nobody pasted', async () => {
+    vi.stubGlobal('fetch', async () => Response.json({ ...GATEWAY, automatic: true }));
+    queryClient.setQueryData(['me'], { id: 'human:p1', email: 'owner@example.test', role: 'owner', slug: null });
+    queryClient.setQueryData(gatewayQuery.queryKey, { ...GATEWAY, automatic: true });
+    show(<GatewayLines />);
+    await screen.findByRole('button', { name: 'Change' });
+    expect(screen.queryByRole('button', { name: 'Clear key' })).toBeNull();
   });
 });

@@ -4,7 +4,7 @@ from typing import Literal
 from fastapi import Query, Request
 from pydantic import Field
 
-from . import api_routing, cloud_machines as CM, hubdb_pools as pools
+from . import api_routing, cloud_machines as CM, compute_pool, hubdb_pools as pools
 from .api_contract import api_v2
 from .api_answers.pools import PoolSummary, PoolList, PoolDetail, PoolMembership, PoolDeleted
 from .store import encode
@@ -61,7 +61,7 @@ def list_pools(request: Request, deps: Injected, offset: int = Query(0, ge=0), l
 @router.post("/api/v2/pools", **api_v2("Computers", "createPool", "Create a Pool", PoolSummary))
 def create_pool(request: Request, body: PoolCreate, deps: Injected):
     def run(c):
-        pool = pools.create(c, body.name.strip(), body.slug)
+        pool = pools.create(c, body.name.strip(), body.slug, deps.settings)
         if pool["is_default"] and CM.row(c, CM.SHARED):
             pools.sync_default(c)
             return pools.find(c, "default")
@@ -117,6 +117,8 @@ def update_pool(request: Request, pool: str, body: PoolChange, deps: Injected):
                 body.tico_machines_min,
             )
             pools.sync_default(c, mode)
+        if body.burst_enabled is not None:
+            compute_pool.follow_pool(c, deps, request.state.identity, body.burst_enabled)
         return pools.find(c, pool)
 
     return write(request, deps, body, run)

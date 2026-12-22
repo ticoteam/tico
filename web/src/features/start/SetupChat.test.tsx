@@ -152,6 +152,23 @@ describe('Setup in Tico’s chat, for a company started here', () => {
     expect(wentLive(renderHook(() => useSetupTranscript()).result.current)).toBe(false);
   });
 
+  it('with no plan to connect, Skip goes live at once and says where a model is connected later', async () => {
+    serve(FRESH, NONE);
+    answers['POST /api/v2/setup/complete'] = refusal(409, 'busy', 'Setup is busy');
+    show();
+    skipIn(await waitFor(() => cardUnder(/^Connect your own Claude/)));
+    await waitFor(() => expect(sent('POST', '/api/v2/setup/complete')).toHaveLength(1));
+    expect(sent('POST', '/api/v2/setup/complete')[0]!.body).toEqual({ hand_off: true });
+    // a finish that fails is not a dead end either
+    answers['POST /api/v2/setup/complete'] = { body: { ...FRESH, completed: 'now', needed: false } };
+    fireEvent.click(await screen.findByRole('button', { name: 'Try again' }));
+    await waitFor(() => expect(sent('POST', '/api/v2/setup/complete')).toHaveLength(2));
+    const later = cardUnder(/OpenRouter and local models/);
+    expect(within(later).getAllByRole('link').map((a) => a.getAttribute('href'))).toEqual(['/settings/providers', '/settings/computers']);
+    expect(log().queryByText(/Connect Gmail/)).toBeNull();
+    expect(sent('POST', '/api/v2/model-subscriptions')).toHaveLength(0);
+  });
+
   it.each([
     ['a company key unless the owner says otherwise', true, { owner_id: '' }],
     ['the owner’s own key once unticked', false, {}],

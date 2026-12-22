@@ -12,7 +12,9 @@ import {
   addPerson,
   addSubscription,
   cancelSignIn,
+  clearGateway,
   createToken,
+  dismissUsageNotice,
   sendSignInCode,
   enrollComputer,
   labelComputer,
@@ -22,6 +24,7 @@ import {
   removeComputer,
   removePerson,
   removeSubscription,
+  resetInstallId,
   setDefaultLimit,
   setCountPlanRuns,
   setGatewayFallback,
@@ -59,6 +62,8 @@ import {
   addPoolMember,
   removePoolMember,
   setSleep,
+  setSuggestionPrivacy,
+  setUsageCount,
   startServer,
   transferOwner,
   contactTypeQuery,
@@ -1131,6 +1136,18 @@ export const gatewaySave = defineAction({
   target: () => setting('gateway'),
 });
 
+export const gatewayClear = defineAction({
+  id: 'settings.clearGateway',
+  title: 'Clear the pasted Tico Gateway key',
+  kind: 'change',
+  input: z.strictObject({}),
+  // The key cannot be read back, and agents on Tico models stop without it.
+  tico: false,
+  run: () => clearGateway(),
+  did: () => 'Key cleared',
+  target: () => setting('gateway'),
+});
+
 // ---------------------------------------------------------------- the desktop app (this person's own computer)
 
 const onDesktop = () => desktopApp() !== null;
@@ -1452,4 +1469,54 @@ export const companyRename = defineAction({
   run: (_ctx, { name }) => renameCompany(name),
   did: ({ name }) => `Renamed to ${name}`,
   target: () => setting('companyName'),
+});
+
+// ---------------------------------------------------------------- privacy (owner)
+
+export const usageCount = defineAction({
+  id: 'settings.usageCount',
+  title: 'Send the anonymous install count',
+  kind: 'change',
+  input: z.strictObject({ on: z.boolean() }),
+  // Sending anything outside the company is the person's own press; stopping it stays Tico's.
+  can: (ctx, { on }) => !(on && ctx.via === 'tico'),
+  run: (_ctx, { on }) => setUsageCount(on),
+  did: ({ on }) => (on ? 'Turned on' : 'Turned off'),
+  target: () => setting('usage-count'),
+});
+
+export const usageNotice = defineAction({
+  id: 'settings.usageNotice',
+  title: 'Accept the install count notice',
+  kind: 'change',
+  input: z.strictObject({}),
+  // The count starts once a person has seen what it sends.
+  tico: false,
+  run: () => dismissUsageNotice(),
+  did: () => 'Saved',
+  target: () => setting('usage-count'),
+});
+
+export const newInstallId = defineAction({
+  id: 'settings.resetInstallId',
+  title: 'Reset the install ID',
+  kind: 'change',
+  input: z.strictObject({}),
+  // The old ID cannot be brought back.
+  tico: false,
+  run: () => resetInstallId(),
+  did: () => 'New install ID',
+  target: () => setting('usage-count'),
+});
+
+export const suggestionPrivacy = defineAction({
+  id: 'settings.suggestionPrivacy',
+  title: 'Change what suggestions may share',
+  kind: 'change',
+  input: z.strictObject({ field: z.enum(['share_stats_for_suggestions', 'report_suggestion_outcomes']), on: z.boolean() }),
+  // Sharing more outside the company is the person's own press; sharing less stays Tico's.
+  can: (ctx, { on }) => !(on && ctx.via === 'tico'),
+  run: (_ctx, { field, on }) => setSuggestionPrivacy(field, on),
+  did: ({ on }) => (on ? 'Turned on' : 'Turned off'),
+  target: ({ field }) => setting(field),
 });

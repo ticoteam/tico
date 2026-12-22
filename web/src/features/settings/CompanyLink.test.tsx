@@ -77,6 +77,8 @@ describe('Settings › General › Tico company', () => {
     serve((method) => (method === 'GET' ? { body: { company: null } } : { status: 409, body: { error: { code: 'code_used', detail } } }));
     show();
     await screen.findByLabelText('Server code');
+    // where a new code is made is one press away
+    expect(screen.getByRole('link', { name: 'app.tico.dev' }).getAttribute('href')).toBe('https://app.tico.dev');
     type(CODE);
     fireEvent.click(screen.getByRole('button', { name: 'Preview' }));
     expect((await screen.findByRole('alert')).textContent).toMatch(/already used/);
@@ -97,6 +99,33 @@ describe('Settings › General › Tico company', () => {
     show();
     expect(await screen.findByText('No credit yet')).toBeTruthy();
     expect(screen.queryByText('$0.00')).toBeNull();
+  });
+
+  it.each([
+    [false, 'No card', 'Add card'],
+    [true, 'Card on file', 'Manage billing'],
+  ])('linked with a card on file: %s, says so and opens its billing page', async (has_payment_method, words, link) => {
+    serve(() => ({ body: { ...LINKED, has_payment_method, billing_url: 'https://app.tico.dev/billing' } }));
+    show();
+    expect(await screen.findByText(words)).toBeTruthy();
+    expect(screen.getByRole('link', { name: link }).getAttribute('href')).toBe('https://app.tico.dev/billing');
+  });
+
+  it.each(['javascript:alert(1)', 'http://app.tico.dev/billing', 'https://ana@app.tico.dev/', 'billing', null])(
+    'never links a billing address of %s',
+    async (billing_url) => {
+      serve(() => ({ body: { ...LINKED, has_payment_method: false, billing_url } }));
+      show();
+      await screen.findByText('No card');
+      expect(screen.queryByRole('link', { name: 'Add card' })).toBeNull();
+    },
+  );
+
+  it('says nothing of a card before Tico Cloud has', async () => {
+    serve(() => ({ body: { ...LINKED, has_payment_method: null, cloud_burst_eligible: null, billing_url: null } }));
+    show();
+    await screen.findByText('$12.50');
+    expect(screen.queryByText('Payment method')).toBeNull();
   });
 
   it('a disconnect in flight keeps its dialog; refused, it closes and the company stays linked', async () => {

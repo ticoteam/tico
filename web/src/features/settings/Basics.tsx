@@ -27,6 +27,7 @@ import { TicoSection } from './Desktop';
 import { NoticeSwitch } from './Notices';
 import { leavingQuery, movesAnything, otherLines, removeLabel } from './leaving';
 import { Joining, LeftPeople, RetiredRuleOverrides } from './People';
+import { Privacy } from './Privacy';
 import { ScreeningMore, SupportAccess } from './SecurityMore';
 import { Foot, Line, SwitchLine, Verb, act, useAgentFaces, useFaces } from './parts';
 import {
@@ -90,6 +91,7 @@ export function General() {
       {pages.length > 0 && <PageOwners pages={pages} canChange={owners.data?.canChange === true} />}
       {access.data && <Repositories admin={admin} owner={access.data.you === 'owner'} />}
       {admin && <CompanyLink />}
+      {access.data?.you === 'owner' && <Privacy />}
       <TicoSection version={c?.version} update={c?.update} owner={me.data?.role === 'owner'} />
     </>
   );

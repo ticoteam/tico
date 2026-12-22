@@ -51,6 +51,11 @@ def linked(c: Any, settings: Any = None) -> bool:
     return cloud_access.state(c) is None and self_hosted(c, settings)
 
 
+def hosted(c: Any, settings: Any = None) -> bool:
+    """Whether Tico runs this server or its company is on Tico Cloud."""
+    return cloud_access.state(c) is not None or cloud_access.strict_cell() or bool(getattr(settings, "hosted", ""))
+
+
 def address(settings: Any) -> str | None:
     """The https address HQ checks and a cloud machine calls, or None."""
     from . import company_server
@@ -200,7 +205,7 @@ def status(c: Any, settings: Any) -> dict[str, Any]:
     linked) or standalone; `reason` says why cloud machines wait ('' when nothing does)."""
     from . import company_server
 
-    if cloud_access.state(c) is not None or cloud_access.strict_cell() or getattr(settings, "hosted", ""):
+    if hosted(c, settings):
         return {"mode": "hosted", "reason": "", "billing_url": None, "linked": company_server.linked(c, settings)}
     if not linked(c, settings):
         return {"mode": "standalone", "reason": "", "billing_url": None, "linked": False}

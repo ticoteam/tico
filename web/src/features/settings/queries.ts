@@ -38,7 +38,7 @@ import type { LimitPeriod } from './routing';
 /* Settings and Usage have no live topic: both are read again after the person's own writes, on reconnect, and when a
    section opens with data older than a minute. Model sign-ins and provider holds also refresh while they wait.
    A call whose route is in the v2 contract goes through `operation` (src/api/client.ts), typed by it. Outside the
-   contract, so on `api` and typed here: people and access (kept internal on purpose, test_openapi_v2) with everyone's
+   contract, so on `api` and typed here: the privacy choices; people and access (kept internal on purpose, test_openapi_v2) with everyone's
    tokens, the roster's notice switches, Tico updates, page owners, billing, the settings history, a hand-written
    product update, plan sign-ins and their codes, a plan's usage refresh and try-now, the computers list, revoke,
    Gateway fallback and enrollment, the providers and the Gateway connection, an agent's restore, co-owners, mail
@@ -733,6 +733,12 @@ export const cloudMachinesQuery = queryOptions({
   queryFn: ({ signal }) => api.get<CloudMachines>('/api/v2/cloud-machines', { signal }),
 });
 
+/** Whether overflow machines may start at all: the company settings a Pool's Burst overflow needs (admins). */
+export const burstAutoscaleQuery = queryOptions({
+  queryKey: ['settings', 'burst-autoscale'],
+  queryFn: ({ signal }) => operation('GET /api/v2/settings/burst-autoscale', {}, { signal }),
+});
+
 export const poolQuery = (pool: string) => queryOptions({
   queryKey: ['settings', 'pools', pool],
   queryFn: ({ signal }) => operation('GET /api/v2/pools/{pool}', { path: { pool } }, { signal }),
@@ -763,7 +769,7 @@ export function pooledIds(pools: PoolDetail[], cloud?: CloudPool | null) {
 
 async function changePool<T>(request: Promise<T>) {
   const answer = await request;
-  await Promise.all([poolsQuery.queryKey, cloudMachinesQuery.queryKey, ['team', 'computers']].map(
+  await Promise.all([poolsQuery.queryKey, cloudMachinesQuery.queryKey, burstAutoscaleQuery.queryKey, ['team', 'computers']].map(
     (queryKey) => queryClient.invalidateQueries({ queryKey }),
   ));
   return answer;
@@ -1081,6 +1087,9 @@ export interface GatewayView {
   default_url: string;
   /** false: set by the server's environment, not here. */
   editable: boolean;
+  source?: string;
+  /** The key came with the install or the company link; nobody pasted it. */
+  automatic?: boolean;
   preview?: string;
   revision?: number;
 }
@@ -1095,9 +1104,21 @@ export const gatewayQuery = queryOptions({
 export async function saveGateway(change: { url: string; key?: string; credentials?: DestinationChoice }): Promise<GatewayView> {
   const before = queryClient.getQueryData<GatewayView>(gatewayQuery.queryKey);
   const saved = await api.put<GatewayView>('/api/v2/providers/gateway', { ...change, expected_revision: before?.revision ?? 0 });
-  queryClient.setQueryData(gatewayQuery.queryKey, saved);
-  void queryClient.invalidateQueries({ queryKey: providersQuery.queryKey }); // Decide asks the Gateway first
+  gatewayChanged(saved);
   return saved;
+}
+
+/** Forgets a pasted key. The server refuses one its environment sets. */
+export async function clearGateway(): Promise<GatewayView> {
+  const left = await api.delete<GatewayView>('/api/v2/providers/gateway');
+  gatewayChanged(left);
+  return left;
+}
+
+/* Decide asks the Gateway first, its key lists the cloud machines on offer, and suggestions are shared over it. */
+function gatewayChanged(view: GatewayView) {
+  queryClient.setQueryData(gatewayQuery.queryKey, view);
+  for (const { queryKey } of [providersQuery, cloudMachinesQuery, suggestionsQuery]) void queryClient.invalidateQueries({ queryKey });
 }
 
 /** What an agent's tasks run on, as the agent row carries it (`reasoning_effort`; the write takes `effort`). */
@@ -1107,6 +1128,62 @@ export type TaskModel = TaskModelSetting;
     that sends, spends or publishes, in plain words; it still saves. */
 export const setTaskModel = (bot: string, pick: BotTaskChoice | null, revision: number) =>
   operation('POST /api/v2/bots/{bot}/task-model', { path: { bot }, body: { task_model: pick, expected_revision: revision } });
+
+// ---------------------------------------------------------------- privacy (owner; backend/census.py, backend/suggestions.py)
+
+export interface UsageCountView {
+  enabled: boolean;
+  /** Why nothing is sent: "setting" when it was turned off here, else what outside this page keeps it off. */
+  off_by: string;
+  install_id: string;
+  /** '' until the owner has seen what is counted: a self-run server sends nothing before that. */
+  notice: '' | 'shown' | 'dismissed';
+}
+
+const COUNT = '/api/v2/system/usage-count';
+
+export const usageCountQuery = queryOptions({
+  queryKey: ['settings', 'usage-count'],
+  queryFn: ({ signal }) => api.get<UsageCountView>(COUNT, { signal }),
+});
+
+export const setUsageCount = (enabled: boolean) =>
+  write({
+    key: usageCountQuery.queryKey,
+    optimistic: (v: UsageCountView | undefined) => v && { ...v, enabled, off_by: enabled ? '' : 'setting', notice: v.notice || 'dismissed' },
+    send: (idempotencyKey) => api.put(COUNT, { enabled }, { idempotencyKey }),
+  });
+
+export const dismissUsageNotice = () =>
+  write({
+    key: usageCountQuery.queryKey,
+    optimistic: (v: UsageCountView | undefined) => v && { ...v, notice: 'dismissed' as const },
+    send: (idempotencyKey) => api.post(`${COUNT}/notice`, { state: 'dismissed' }, { idempotencyKey }),
+  });
+
+/** The new ID is the server's to make, so it shows once the server has answered. */
+export const resetInstallId = async () => {
+  queryClient.setQueryData(usageCountQuery.queryKey, await api.post<UsageCountView>(`${COUNT}/reset`, {}));
+};
+
+export interface SuggestionPrivacy {
+  share_stats_for_suggestions: boolean;
+  report_suggestion_outcomes: boolean;
+  /** Sharing goes over Tico Gateway: false on a server without it. */
+  available: boolean;
+}
+
+export const suggestionsQuery = queryOptions({
+  queryKey: ['settings', 'suggestions'],
+  queryFn: ({ signal }) => api.get<SuggestionPrivacy>('/api/v2/system/suggestions', { signal }),
+});
+
+export const setSuggestionPrivacy = (field: 'share_stats_for_suggestions' | 'report_suggestion_outcomes', on: boolean) =>
+  write({
+    key: suggestionsQuery.queryKey,
+    optimistic: (v: SuggestionPrivacy | undefined) => v && { ...v, [field]: on },
+    send: (idempotencyKey) => api.put('/api/v2/system/suggestions', { [field]: on }, { idempotencyKey }),
+  });
 
 // ---------------------------------------------------------------- computers: sleep when idle, hosted servers
 
@@ -1661,8 +1738,6 @@ export const billingFor = (month = '') =>
 
 /** What the owner sees of the Gateway connection besides the key's preview: the last check's word. */
 export interface GatewayStatus extends GatewayView {
-  source?: string;
-  automatic?: boolean;
   state?: string;
   working?: boolean;
   message?: string;

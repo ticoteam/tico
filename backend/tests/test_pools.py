@@ -75,6 +75,17 @@ def test_pool_controls_and_access(api):
     get(api, "pools/dev-pool", expected=404)
 
 
+def test_a_new_pool_borrows_paid_machines_only_on_a_hosted_server(api, monkeypatch):
+    assert not post(api, "pools", {"name": "Own"})["burst_enabled"]
+    # With no company linked, the switch is the Pool's alone.
+    assert change(api, "PATCH", "pools/own", {"burst_enabled": True})["burst_enabled"]
+    monkeypatch.setattr(api.app.state.deps.settings, "hosted", "managed")
+    assert post(api, "pools", {"name": "Hosted"})["burst_enabled"]
+    change(api, "PATCH", "pools/hosted", {"burst_enabled": True})
+    for setting in ("burst-rehome", "burst-autoscale"):
+        assert get(api, "settings/" + setting) == {"enabled": False}
+
+
 def test_pool_placement_drain_and_standalone(cloud):
     api = cloud.api
     post(api, "pools", {"name": "Default"})
