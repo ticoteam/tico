@@ -35,6 +35,7 @@ from .api_contract import KEYLESS, api_v2, error
 TRANSPORT = None  # tests' fake HQ, never a live company database
 RETENTION = 90 * 86400  # bodies and codes; metadata stays
 PURGE_EVERY = 600  # reads refuse expired content before the next purge
+SYNCED_EVERY = 60  # the time of the last sync is written this often while nothing arrives
 CONNECTION_TIMEOUT = 15  # includes headers and a slow-drip response, not just each socket read
 
 
@@ -143,6 +144,9 @@ def without(column, hidden):
     if not hidden:
         return '1', []
     return column + ' NOT IN (' + ','.join('?' for _ in hidden) + ')', sorted(hidden)
+
+
+INBOX_SHARED = ('name', 'address', 'state', 'period_end', 'cancel_pending')  # what HQ may change on a saved inbox
 
 
 def save_inbox(c, item):
@@ -709,7 +713,24 @@ class Inbound:
             (self.purged_at - RETENTION,),
         ).rowcount
 
-    def ingest(self, page):
+    def news(self, page, inboxes):
+        """Whether a pull changes anything here: a delivery, a gap, an inbox's shared fields or the last error. The time
+        of the last sync alone is written once a minute, so a quiet pass takes no write lock."""
+        with self.store.read() as c:
+            sync = sync_state(c)
+            saved = {
+                r['inbox_id']: tuple(r[k] for k in INBOX_SHARED) for r in c.execute('SELECT * FROM inbound_inboxes')
+            }
+        return bool(
+            page.get('deliveries')
+            or page.get('gaps')
+            or page['cursor'] != sync['cursor']
+            or sync['error']
+            or time.time() - (sync['last_synced_at'] or 0) >= SYNCED_EVERY
+            or any(saved.get(i['inbox_id']) != tuple(i.get(k) for k in INBOX_SHARED) for i in inboxes)
+        )
+
+    def ingest(self, page, inboxes=()):
         deliveries = page.get('deliveries', [])
         if len(deliveries) > 50 or len(encode(page).encode()) > 1024 * 1024:
             raise ValueError('invalid_delivery_page')
@@ -718,6 +739,8 @@ class Inbound:
 
         kicked = False
         with self.store.transaction() as c:
+            for item in inboxes:
+                save_inbox(c, item)
             sync = sync_state(c)
             cursor = sync['cursor']
             through = page['cursor']
@@ -779,12 +802,10 @@ class Inbound:
         if self.off or not self.sync_lock.acquire(blocking=False):
             return
         try:
-            after = ''
+            after, inboxes = '', []
             for _ in range(100):
                 result = self.remote('GET', 'inboxes' + ('?after=' + after if after else ''))
-                with self.store.transaction() as c:
-                    for item in result['inboxes']:
-                        save_inbox(c, item)
+                inboxes += result['inboxes']
                 after = result.get('next')
                 if not after:
                     break
@@ -793,7 +814,8 @@ class Inbound:
             with self.store.read() as c:
                 cursor = sync_state(c)['cursor']
             page = self.remote('POST', 'pull', {'cursor': cursor, 'wait': 0})
-            self.ingest(page)
+            if self.news(page, inboxes):
+                self.ingest(page, inboxes)
             # A previous lost ack is retried even when there was no new delivery on this pull.
             self.remote('POST', 'ack', {'through_hq_seq': page['cursor']})
         except Exception:
