@@ -505,6 +505,31 @@ def test_sweep_events_lets_waiting_saves_in_once_a_write_has_held_the_lock_long_
     assert max(before - after for before, after in zip(left, left[1:], strict=False)) <= store_module.SWEEP_STEP
 
 
+def test_a_clean_up_rests_after_each_write_with_the_lock_free(tmp_path, monkeypatch):
+    """The backup checkpoints between a clean-up's writes, or the pages they changed pile up into one long checkpoint."""
+    from backend import store as store_module
+    from backend.store import delete_rows
+
+    s = store(tmp_path)
+    with s.transaction() as c:
+        c.execute("CREATE TABLE old(id INTEGER PRIMARY KEY)")
+        c.execute("CREATE TABLE saved(left_over INTEGER)")
+        c.executemany("INSERT INTO old VALUES(?)", [(n,) for n in range(25)])
+    rests = []
+
+    def another_save(seconds):
+        rests.append(seconds)
+        with s.transaction() as c:
+            c.execute("INSERT INTO saved SELECT count(*) FROM old")
+
+    monkeypatch.setattr(store_module, "SWEEP_HOLD", 0)
+    monkeypatch.setattr(store_module, "_sleep", another_save)
+    assert delete_rows(s, "old", list(range(25))) == 25
+    assert all(0 < rest <= store_module.SWEEP_REST_MAX for rest in rests)
+    with s.read() as c:
+        assert [row[0] for row in c.execute("SELECT left_over FROM saved ORDER BY rowid")] == [15, 5, 0]
+
+
 def test_sweep_events_drops_each_tier_past_its_days_in_bounded_passes(tmp_path):
     from backend.store import EVENT_LATER_TIERS, EVENT_NOISE_ACTIONS, EVENT_SWEEP_ACTIONS, H, sweep_events
 
