@@ -30,6 +30,7 @@ from typing import TYPE_CHECKING, Any
 from fastapi.responses import Response
 
 from . import events as E
+from . import read_cache
 
 if TYPE_CHECKING:
     import sqlite3
@@ -384,7 +385,7 @@ def brief(c, rows, visible_sql="1", viewer=None):
     named by neither its title nor its id in a turn's line, as in the task's own read (waiting_on.unnamed). A snoozed
     turn's line is the snooze's why, which may be any length: a row clips it to SNOOZE_LINE_BYTES, and the task's own read
     keeps it whole."""
-    from . import cloud_machines, read_cache
+    from . import cloud_machines
     from . import waiting_on as W
     from .store import H
 
@@ -838,12 +839,25 @@ COVERS_SQL = (
 
 
 def covers(c, task_ids):
-    """The newest picture of each task, one query for a page of tasks."""
-    if not task_ids:
+    """The newest picture of each task, one query for a page of tasks. A cover is the same for every reader, so one read
+    snapshot keeps it, "none" too, and a round of streams shares it (events._neutral)."""
+    ids = list(dict.fromkeys(str(t) for t in task_ids if t))
+    values = read_cache.cache(c)
+    if values is None:
+        return _covers(c, ids)
+    missing = [tid for tid in ids if ("task_cover", tid) not in values]
+    found = _covers(c, missing)
+    values.update({("task_cover", tid): found.get(tid) for tid in missing})
+    # Each caller gets its own copy: a changed cover must not change the snapshot's.
+    return {tid: dict(cover) for tid in ids if (cover := values[("task_cover", tid)]) is not None}
+
+
+def _covers(c, ids):
+    if not ids:
         return {}
-    marks = ",".join("?" * len(task_ids))
+    marks = ",".join("?" * len(ids))
     out = {}
-    for row in c.execute(COVERS_SQL.format(marks=marks), (*task_ids, *task_ids)):
+    for row in c.execute(COVERS_SQL.format(marks=marks), (*ids, *ids)):
         suffix = "/poster" if row["mime"].startswith("video/") else "/thumb" if row["thumb_blob_id"] else ""
         out[row["task_id"]] = {
             "url": f"/api/v2/files/{row['id']}{suffix}?v={row['version']}",
