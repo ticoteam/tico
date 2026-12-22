@@ -523,7 +523,7 @@ def stage_read(conn: "sqlite3.Connection", task_id: str, stage_row: Row) -> None
     """The history line of a private task that enters a stage whose named bot reads it only while it holds the stage:
     "Reviewer 1 can read this while it holds Review 1". Who can see does not change."""
     H = _h()
-    row = H.task(conn, task_id)
+    row = H.task_untagged(conn, task_id)
     bot = row.get("owner_id") if row else None
     if not row or not H.task_private(conn, row) or not names(stage_row, bot) or not H.stage_read_only(conn, bot, row):
         return

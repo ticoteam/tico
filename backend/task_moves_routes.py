@@ -238,7 +238,7 @@ def _work(m: _Moves, request: Request, tid: str, body: Any, call: Callable[[Any,
     def write(c: Any) -> dict[str, Any]:
         who = _acting(m, c, caller, body)
         task_id = cast(str, auth.resolve_task(c, who, tid))  # pyright: ignore[reportUnknownMemberType] - untyped Auth.resolve_task
-        auth.task(c, who, task_id)  # pyright: ignore[reportUnknownMemberType] - untyped Auth.task
+        auth.task(c, who, task_id, tags=False)  # pyright: ignore[reportUnknownMemberType] - untyped Auth.task
         # A person's comment lent through a bot: checked again under the write's lock (backend/comment_lend.py).
         comment_lend.recheck(
             c,
@@ -418,9 +418,8 @@ def _replays(m: _Moves) -> None:
             body = spec["model"].model_validate(data["body"])
             who = _acting(m, c, bot, body)
             task_id = cast(str, auth.resolve_task(c, who, data["task"]))  # pyright: ignore[reportUnknownMemberType] - untyped Auth.resolve_task
-            auth.task(c, who, task_id)  # pyright: ignore[reportUnknownMemberType] - untyped Auth.task
-            row = H.task_untagged(c, task_id)
-            if row and getattr(body, "version", None) is not None:
+            row = cast(Row, auth.task(c, who, task_id, tags=False))  # pyright: ignore[reportUnknownMemberType] - untyped Auth.task
+            if getattr(body, "version", None) is not None:
                 body = body.model_copy(update={"version": row["version"]})
             decided = org_rule_check.decided(gate)
             listed = getattr(body, "closes_too", None)  # a held close keeps its card's list (as `_work` does)
@@ -437,7 +436,7 @@ def _replays(m: _Moves) -> None:
 
         def audience(c: Any, bot: Any, data: Any) -> Any:
             body = spec["model"].model_validate(data["body"])
-            row = cast(Row, auth.task(c, bot, auth.resolve_task(c, bot, data["task"])))  # pyright: ignore[reportUnknownMemberType] - untyped Auth.task and Auth.resolve_task
+            row = cast(Row, auth.task(c, bot, auth.resolve_task(c, bot, data["task"]), tags=False))  # pyright: ignore[reportUnknownMemberType] - untyped Auth.task and Auth.resolve_task
             also = _reached(spec, data.get("params"))
             return task_rules.audience(c, bot, row, spec["to"](body), also)
 
@@ -626,15 +625,15 @@ def _many(m: _Moves, c: Any, who: Any, body: Any, batch: str, one: Callable[[str
     try:
         for task_id in ids:
             try:
-                auth.task(c, who, task_id)  # pyright: ignore[reportUnknownMemberType] - untyped Auth.task
+                # Read here, after the tasks before it are written: one of them may have changed this one.
+                current = cast(Row, auth.task(c, who, task_id, tags=False))  # pyright: ignore[reportUnknownMemberType] - untyped Auth.task
             except Problem as exc:
                 skipped.append({"code": exc.code, "reason": exc.detail})  # not named: not theirs to read
                 continue
             c.execute("SAVEPOINT tasks_many_one")
             before = len(c.after_commit)
             try:
-                current: Any = H.task_untagged(c, task_id)
-                done = one(task_id, current["version"] if current else None)
+                done = one(task_id, current["version"])
             except H.Refused as exc:
                 del c.after_commit[before:]
                 problem = store_module.refused(c, who, exc, savepoint="tasks_many_one")
@@ -703,31 +702,26 @@ def tasks_move(request: Request, body: M.TaskMoveMany, deps: Injected):
     batch = H.new_id()
     said = [("Why", body.why or "")]
 
-    def readable(c: Any, who: Any) -> list[str]:
+    def readable(c: Any, who: Any) -> list[Row]:
         """The named tasks `who` reads: one they don't is skipped by the move, so it names no rule audience and
         gets no refusal record."""
         ids, _ = _many_ids(m, c, who, body)
-        out: list[str] = []
+        out: list[Row] = []
         for task_id in ids:
             try:
-                auth.task(c, who, task_id)  # pyright: ignore[reportUnknownMemberType] - untyped Auth.task
+                out.append(cast(Row, auth.task(c, who, task_id, tags=False)))  # pyright: ignore[reportUnknownMemberType] - untyped Auth.task
             except Problem:
                 continue
-            out.append(task_id)
         return out
 
     if body.why and task_text_keys.found(body.why):
         with cast("AbstractContextManager[sqlite3.Connection]", store.read()) as c:
-            selected = readable(c, _acting(m, c, caller, body))
+            selected = [row["id"] for row in readable(c, _acting(m, c, caller, body))]
         task_text_keys.refuse_text(store, str(caller.actor), selected, {"why": body.why})
 
     def reached(c: Any) -> list[tuple[Any, list[str]]]:
-        out: list[tuple[Any, list[str]]] = []
-        for task_id in readable(c, _acting(m, c, caller, body)):
-            row: Any = H.task_untagged(c, task_id)
-            if row:
-                out.append((row, [a for a in (row["owner_id"], row["requester_id"]) if a]))
-        return out
+        rows = readable(c, _acting(m, c, caller, body))
+        return [(row, [a for a in (row["owner_id"], row["requester_id"]) if a]) for row in rows]
 
     def reach(c: Any) -> list[str]:
         return list(dict.fromkeys(a for _, people in reached(c) for a in people))
@@ -802,7 +796,7 @@ def _write_many(
         people = [task_rules.rule_target(c, caller, new_owner)] if new_owner else []
         for task_id in ids:
             try:
-                row = cast(Row, auth.task(c, who, task_id))  # pyright: ignore[reportUnknownMemberType] - untyped Auth.task
+                row = cast(Row, auth.task(c, who, task_id, tags=False))  # pyright: ignore[reportUnknownMemberType] - untyped Auth.task
             except Problem:
                 continue
             people += [row["owner_id"], row["requester_id"]]
@@ -951,7 +945,7 @@ def _owner_verdict(m: _Moves, who: Any, tid: str, body: Any, owner: Any = None) 
         return None
     with cast("AbstractContextManager[sqlite3.Connection]", store.read()) as c:
         try:
-            row = cast(Row, auth.task(c, who, auth.resolve_task(c, who, tid)))  # pyright: ignore[reportUnknownMemberType] - untyped Auth.task and Auth.resolve_task
+            row = cast(Row, auth.task(c, who, auth.resolve_task(c, who, tid), tags=False))  # pyright: ignore[reportUnknownMemberType] - untyped Auth.task and Auth.resolve_task
         except Problem:
             return None
     if row["owner_id"] != who.actor:
@@ -1127,7 +1121,7 @@ def _snooze_over_refused(m: _Moves, request: Request, tid: str, body: M.TaskSnoo
         with cast("AbstractContextManager[sqlite3.Connection]", store.read()) as c:
             who = _acting(m, c, request.state.identity, body)
             task_id = cast(str, auth.resolve_task(c, who, tid))  # pyright: ignore[reportUnknownMemberType] - untyped Auth.resolve_task
-            auth.task(c, who, task_id)  # pyright: ignore[reportUnknownMemberType] - untyped Auth.task
+            auth.task(c, who, task_id, tags=False)  # pyright: ignore[reportUnknownMemberType] - untyped Auth.task
             over = task_engine.snooze_over(c, task_id, who.actor, until)
     except (Problem, H.Refused):
         return  # the write itself says why
@@ -1452,7 +1446,7 @@ def task_page_rounds(request: Request, tid: str, requirement_id: str, deps: Inje
     who = request.state.identity
     with cast("AbstractContextManager[sqlite3.Connection]", store.read()) as c:
         task_id = cast(str, auth.resolve_task(c, who, tid))  # pyright: ignore[reportUnknownMemberType] - untyped Auth.resolve_task
-        auth.task(c, who, task_id)  # pyright: ignore[reportUnknownMemberType] - untyped Auth.task
+        auth.task(c, who, task_id, tags=False)  # pyright: ignore[reportUnknownMemberType] - untyped Auth.task
         return {
             "rounds": page_rounds.rounds(c, task_id, requirement_id),
             "notices": page_rounds.notices(c, task_id, requirement_id),
@@ -1493,7 +1487,7 @@ def _ok_task(m: _Moves, c: Any, who: Any, requirement_id: str) -> str:
     if not task_id:
         raise Problem("not_found", "No such OK", 404)
     try:
-        auth.task(c, who, task_id)  # pyright: ignore[reportUnknownMemberType] - untyped Auth.task
+        auth.task(c, who, task_id, tags=False)  # pyright: ignore[reportUnknownMemberType] - untyped Auth.task
     except Problem:
         raise Problem("not_found", "No such OK", 404) from None
     return task_id
@@ -1544,7 +1538,7 @@ def task_give_ok(request: Request, tid: str, requirement_id: str, body: M.TaskOk
 
     def write(c: Any) -> dict[str, Any]:
         task_id = cast(str, auth.resolve_task(c, who, tid))  # pyright: ignore[reportUnknownMemberType] - untyped Auth.resolve_task
-        auth.task(c, who, task_id)  # pyright: ignore[reportUnknownMemberType] - untyped Auth.task
+        auth.task(c, who, task_id, tags=False)  # pyright: ignore[reportUnknownMemberType] - untyped Auth.task
         if task_asks.task_of(c, requirement_id) != task_id or not task_asks.grant(c, requirement_id):
             raise Problem("not_found", "No such OK on this task", 404)
         answer_id = task_asks.give_ok(
@@ -1669,7 +1663,7 @@ def answer_undo(request: Request, answer_id: str, body: M.Empty, deps: Injected)
         ).fetchone()
         if not found:
             raise Problem("not_found", "No such answer", 404)
-        auth.task(c, who, found[0])  # pyright: ignore[reportUnknownMemberType] - untyped Auth.task
+        auth.task(c, who, found[0], tags=False)  # pyright: ignore[reportUnknownMemberType] - untyped Auth.task
         # Undoing a bound or shared OK uses the same identity check as giving it.
         own = task_asks.own_click(who, c)
         bound = c.execute(
@@ -1705,7 +1699,7 @@ def approval_undo(request: Request, message_id: str, body: M.Empty, deps: Inject
         found = c.execute("SELECT task_id FROM approval_replies WHERE message_id=?", (message_id,)).fetchone()
         if not found:
             raise Problem("not_found", approval_asks.NOT_COUNTED_REPLY, 404)
-        auth.task(c, who, found[0])  # pyright: ignore[reportUnknownMemberType] - untyped Auth.task
+        auth.task(c, who, found[0], tags=False)  # pyright: ignore[reportUnknownMemberType] - untyped Auth.task
         approval_asks.undo(c, who.actor, str(found[0]), message_id)
         return _answer(m, c, who, found[0])
 

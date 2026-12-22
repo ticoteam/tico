@@ -169,7 +169,7 @@ def note_first(
     line goes before the task's note, which stays whole. Returns the version to send the write itself with."""
     if not (gate and gate.get("warn")):
         return version
-    row: Row = H.task(c, task_id) or {}
+    row: Row = H.task_untagged(c, task_id) or {}
     H.task_update(
         c,
         who.actor,
@@ -178,7 +178,7 @@ def note_first(
         mover=mover,
         seen_version=version,
     )
-    after: Row = H.task(c, task_id) or {}
+    after: Row = H.task_untagged(c, task_id) or {}
     return after.get("version") if version is not None else None
 
 
@@ -268,7 +268,7 @@ class TaskRules:
                     # (`apply`): a rule that came into force since is a new check, never skipped.
                     return {"outcome": "no_rules", "none_in_force": True, "asking": ask}
                 try:
-                    row: Row = self.auth.task(c, who, self.auth.resolve_task(c, who, tid))
+                    row: Row = self.auth.task(c, who, self.auth.resolve_task(c, who, tid), tags=False)
                 except Problem as exc:
                     return org_rule_check.refused(exc)
                 words = str(H.task_words(c, row["id"])) if hands_over else ""
@@ -323,7 +323,7 @@ class TaskRules:
             return None
         if "refused" in verdict:
             raise verdict["refused"]
-        row: Row | None = H.task(c, task_id)
+        row: Row | None = H.task_untagged(c, task_id)
         if "applied" not in verdict:
             obj_now = org_rule_check.current_obj(c, verdict.get("obj")) if verdict.get("obj") else None
             audience_now = self.audience(c, who, row, to, also)
