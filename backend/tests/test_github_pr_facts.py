@@ -506,10 +506,10 @@ def test_s7_file_summaries_read_merged_pr_and_legacy_cache_independently(company
 
 
 def test_facts_are_read_in_their_own_step_after_the_merge_queue_not_in_the_metadata_reread(company, monkeypatch):
-    """S8: a slow facts read never delays the PR re-read or the queue's calls."""
+    """S8: a slow facts read is no part of the PR re-read, and never delays the queue's calls (another lane)."""
     keys = [step.key for step in HB.STEPS]
     assert keys.index("pr_facts") == keys.index("source_actions") + 1
-    assert HB.BY_KEY["pr_facts"].lane == HB.GITHUB
+    assert HB.BY_KEY["pr_facts"].lane == HB.READS != HB.BY_KEY["source_actions"].lane
 
     def never(*args, **kwargs):
         raise AssertionError("facts read inside the metadata re-read")
