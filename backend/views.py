@@ -1013,14 +1013,14 @@ def me(request: Request, deps: Injected):
     auth = deps.auth
     who = request.state.identity
     person_or_view(who)
-    with store.read() as c:
+    with store.read_transaction() as c:
         r = roster(c)
         person = P.person(H.actor_id(who.actor), r) or {}
         # Sign-in needs chat choices, not every bot's routines, machine and setup state.
         access = auth.bot_accesses(c, who)
         bots = [
             row["id"]
-            for row in H.bots(c)
+            for row in H.bot_roster(c)
             if row["state"] != "archived"
             and row["id"] != store.settings.assistant_bot
             and access.get(row["id"], auth.FULL)["see"]
@@ -1053,7 +1053,7 @@ def me(request: Request, deps: Injected):
             "config": {**config_view(c, store.settings, who), "features": client_features(request.app)},
             "credential_admin": administrator(c, who, admins),
             # The SQL page: the owner's, and the Admins' unless the owner's rule says otherwise.
-            "can_see_sql": who.role == "owner" or (auth.bot_admin(who) and team_rules.load(c)["admin_sql"]),
+            "can_see_sql": who.role == "owner" or (auth.bot_admin(who) and rules["admin_sql"]),
             "can_create_tokens": personal_tokens.can_create(c, auth, who),
             "has_tokens": personal_tokens.has_live(c, who),
             "proxy_session": who.via_proxy,
@@ -1091,7 +1091,7 @@ def people(request: Request, deps: Injected):
     auth = deps.auth
     who = request.state.identity
     person_or_view(who)
-    with store.read() as c:
+    with store.read_transaction() as c:
         r, configs = roster(c), entries(c)
         from . import people_photos
 
@@ -1573,13 +1573,14 @@ def changelog(
     auth = deps.auth
     who = request.state.identity
     human_only(who)
-    with store.read() as c:
+    with store.read_transaction() as c:
         read = CL.read_ids(c, who.actor)
         products = [{**row, "unread": row["id"] not in read} for row in CL.products(c, store.settings)]
         entries = []
         # Newest readable bot-owned done tasks with a long enough note: what the owner said when it said done (its
         # standing answer to the stage's "owner says done"), else the task's last note. Filter with task_sql in
-        # one pass (not auth.task per candidate); 120 is the activity cap beside product updates.
+        # one pass (not auth.task per candidate); 120 is the activity cap beside product updates. MATERIALIZED, because
+        # SQLite flattens a plain subquery and then works `said` out twice, for the length test and for the note.
         said = (
             "COALESCE((SELECT a.notes FROM answers a JOIN visits v ON v.id=a.visit_id "
             "JOIN requirements r ON r.id=a.requirement_id WHERE v.task_id=tasks.id AND r.kind='owner_done' "
@@ -1590,8 +1591,9 @@ def changelog(
             [
                 dict(r)
                 for r in c.execute(
-                    f"SELECT id,title,owner_id,{said} AS note,done_at,updated_at FROM tasks WHERE status='done' "
-                    f"AND substr(owner_id,1,4)='bot:' AND length({said})>=20 AND ({auth.task_sql(c, who)}) "
+                    f"WITH finished AS MATERIALIZED (SELECT id,title,owner_id,{said} AS note,done_at,updated_at "
+                    f"FROM tasks WHERE status='done' AND substr(owner_id,1,4)='bot:' AND ({auth.task_sql(c, who)})) "
+                    "SELECT * FROM finished WHERE length(note)>=20 "
                     "ORDER BY COALESCE(NULLIF(done_at,''),updated_at) DESC LIMIT 120"
                 )
             ]

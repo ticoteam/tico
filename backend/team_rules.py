@@ -21,6 +21,7 @@ is still enforced AND surfaced as a visible removable row (`retired_overrides`) 
 import json
 import os
 
+from . import read_cache
 from .store import H, Problem
 
 KEY = "rules"
@@ -143,7 +144,7 @@ def default_of(name):
 
 
 def _stored(c):
-    row = c.execute("SELECT value FROM registry_metadata WHERE key=?", (KEY,)).fetchone()
+    row = read_cache.metadata(c, KEY)  # once a snapshot; a write in it reads again
     try:
         stored = json.loads(row[0]) if row else {}
     except ValueError:
