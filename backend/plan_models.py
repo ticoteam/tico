@@ -2,7 +2,8 @@
 """Template agents follow their owner's connected Claude and ChatGPT plans.
 
 Each agent nobody set by hand runs on the set for its owner's plans (Claude only, ChatGPT only, or both).
-With no plan, or with Paid by set for its current tool, the model stays where it is.
+With no plan, or with Paid by set for its current tool, the model stays where it is. The payer Tico itself started an
+agent on (first_payer.py) is no such choice.
 
 - A bot a person set stays: one with a model change in its settings history that is not undone (`settings_changes`,
   field `model`, written by Settings, `POST /api/v2/bots/{bot}/model`, a manager bot or the Assistant). Undoing that
@@ -194,7 +195,8 @@ def follow(
         config: dict[str, Any] = json.loads(row["config"] or "{}")
         if config.get("shared_from"):
             continue
-        if str(P.bot_choice(c, settings, config)[0]) in picks(c, bot):
+        chosen = picks(c, bot).get(str(P.bot_choice(c, settings, config)[0]))
+        if chosen and chosen["set_by"] != H.TICO_ACTOR:
             continue
         role = role_of(template, bot == second)
         if set_by_person(c, bot):

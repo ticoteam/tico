@@ -291,6 +291,8 @@ def test_maintenance_credentials_stop_when_the_computer_loses_the_pick(api, chan
     other = computer(api, label="Other box")
     refreshing = add(api, "claude_login", full(minutes=30))["id"]
     usage = add(api, "claude_login", full("other@acme.example"))["id"]
+    with api.app.state.store.transaction() as c:
+        c.execute("DELETE FROM agent_subscriptions")  # Ana's other agents on the computer started on her pool too
     pick(api, "ops", "claude", person="ana")
     answer = poll(api, m)
     [lease] = answer["refreshes"]

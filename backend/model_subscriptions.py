@@ -2328,6 +2328,9 @@ def _save(c, vault, settings, auth, who, body, sid=None, *, completing_login_id=
     if body.kind == "claude_login" or codex_upkeep:
         claude_login.read_soon(c, sid)
     _follow(c, settings, who.actor, owner)
+    from . import first_payer
+
+    first_payer.saved(c, settings, auth, row(c, sid), who.actor, now)
     return view(c, row(c, sid))
 
 
@@ -2380,7 +2383,7 @@ def _provider_attempts(c, sid, picks):
 
 def remove(c, settings, who, sid, confirm=False, *, auth=None):
     """Delete a provider, clear exact picks or emptied pools, and restart the affected turns."""
-    from . import agent_subscriptions, claude_login, login_holds, quarantine_stops
+    from . import agent_subscriptions, claude_login, first_payer, login_holds, quarantine_stops
     from .execution import lift_limited_on_computer
 
     sub = row(c, sid) or _retired_row(c, "id", sid)
@@ -2411,6 +2414,7 @@ def remove(c, settings, who, sid, confirm=False, *, auth=None):
     # A computer given the owner's plans keeps them: its set moves on at the next turn (`settle`).
     c.execute("DELETE FROM computer_subscriptions WHERE subscription_id=? AND person=''", (sid,))
     c.execute("UPDATE computer_subscriptions SET subscription_id='' WHERE subscription_id=?", (sid,))
+    picks = first_payer.next_key(c, sub, picks, who.actor, H.now())
     agent_subscriptions.unset_removed(c, who.actor, picks)
     c.execute("DELETE FROM model_subscriptions WHERE id=?", (sid,))
 
@@ -2777,11 +2781,12 @@ def before_delete(c, who, credential_id):
         "SELECT runner_id, runtime FROM computer_subscriptions WHERE subscription_id=? AND person=''", (sub["id"],)
     ).fetchall()
     c.execute("DELETE FROM computer_subscriptions WHERE subscription_id=? AND person=''", (sub["id"],))
-    from . import agent_subscriptions, quarantine_stops
+    from . import agent_subscriptions, first_payer, quarantine_stops
 
     picks = agent_subscriptions.for_removal(c, sub)
     for attempt in _provider_attempts(c, sub["id"], picks):
         quarantine_stops.restart(c, attempt, "The model key was removed")
+    picks = first_payer.next_key(c, sub, picks, who.actor, H.now())
     agent_subscriptions.unset_removed(c, who.actor, picks)
     c.execute("DELETE FROM model_subscriptions WHERE id=?", (sub["id"],))
     from . import claude_login
