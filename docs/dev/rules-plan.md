@@ -206,7 +206,7 @@ ahead of time so it doesn't try.
   an output before delivery, so it isn't the model. No engine call inside `store.transaction()`.
   - **Bounded:** at most `TICO_RULE_CHECK_CONCURRENCY` checks (default 24 per pool) run at once. A task write that finds them all
     busy goes through with a warning at once (reason `busy`). A task check that times out also warns. After 5 timeouts or errors in a row, checks
-    stop for 60 s (reason `breaker`); the first one after that is a probe. Both are per process.
+    stop for 15 s (reason `breaker`); the first one after that is a probe. Both are per process.
   - No active rule at all: one `SELECT ... LIMIT 1` and nothing else, no roster read and no engine.
 - **One gate helper** judges every bot-authored string a teammate or the public will read. The HTTP routes, the hubdb
   writers and the automation writers all call it. A write is a bot's when the actor is a bot, or when `task_actor` is
