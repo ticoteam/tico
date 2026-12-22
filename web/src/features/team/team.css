@@ -443,6 +443,7 @@ html:not([data-layout="cards"]) .rec.is-col .task .av-gap{width:0}
 
 /* ---------- Settings ownership links, Wake rules, and Triggers ---------- */
 .fact-links{display:flex;flex-wrap:wrap;gap:var(--s-1) var(--s-2)}
+.fact-links>.verb{flex:0 1 auto;min-width:0;height:auto;white-space:normal;overflow-wrap:anywhere}
 .wake-calm{margin:0 0 var(--s-2);font-size:var(--t-sm);color:var(--muted)}
 .wake-none{margin:0;font-size:var(--t-sm);color:var(--faint)}
 .wake-list{display:grid;gap:var(--s-2);grid-template-columns:minmax(0,1fr)}
