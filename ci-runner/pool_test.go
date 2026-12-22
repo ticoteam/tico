@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net"
@@ -8,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // service answers each path with a status and a body, in turn; the last one repeats.
@@ -102,5 +104,52 @@ func TestALapsedLeaseIsNoTroubleAndRenewalsArePaced(t *testing.T) {
 	}
 	if len(*asked) != 1 {
 		t.Fatalf("asked %d times", len(*asked))
+	}
+}
+
+func TestAReleaseThatGetsNoAnswerHoldsUpNoRunningJob(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "s")
+	socket, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	asked, stuck := make(chan struct{}), make(chan struct{})
+	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/release" {
+			close(asked)
+			<-stuck
+		}
+		_, _ = io.WriteString(w, `{"reservation_id":"a"}`)
+	})}
+	go func() { _ = server.Serve(socket) }()
+	defer server.Close()
+	pool := newPool("ci", path, Shape{CPUs: 2, MemoryGB: 8, DiskGB: 30})
+	ended := make(chan error, 1)
+	go func() {
+		_, err := pool.End(t.Context(), Runner{Name: "old", Reservation: "x"})
+		ended <- err
+	}()
+	<-asked
+	kept := make(chan error, 2)
+	ctx, done := context.WithTimeout(t.Context(), 10*time.Second)
+	defer done()
+	go func() { kept <- pool.Renew(ctx, Runner{Name: "busy", Reservation: "a"}) }()
+	go func() {
+		_, err := pool.Ready(ctx, Runner{Name: "new", Request: "r"})
+		kept <- err
+	}()
+	for range 2 {
+		select {
+		case err := <-kept:
+			if err != nil {
+				t.Error(err)
+			}
+		case <-ctx.Done():
+			t.Fatal("a running job waited for the release")
+		}
+	}
+	close(stuck)
+	if err := <-ended; err != nil {
+		t.Fatal(err)
 	}
 }

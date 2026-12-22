@@ -1,0 +1,21 @@
+# The compute service of one company, %i: it starts and stops machines, and keeps the ledger of what they cost.
+[Unit]
+Description=Tico CI compute for %i
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=tico-ci-%i
+StateDirectory=tico-ci-%i
+StateDirectoryMode=0700
+WorkingDirectory=/opt/tico-ci
+ExecStart=/opt/tico-ci/venv/bin/python -m backend.compute_main /etc/tico-ci/%i/compute.json
+Restart=always
+RestartSec=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

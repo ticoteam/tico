@@ -1,6 +1,7 @@
 """The AWS provider against botocore's Stubber, which checks each request against AWS's own API model."""
 
 import json
+from dataclasses import replace
 from datetime import datetime, timezone
 from itertools import chain, repeat
 
@@ -15,7 +16,7 @@ from backend.compute_provider import Refused, Resources, Started, Unknown
 NEED = aws.Need(arch="x64", cpus=2, memory_gb=8, disk_gb=30)
 ASKED = Resources(cpu_millis=2000, memory_bytes=8 * 2**30, disk_bytes=30 * 2**30)
 EXTRAS = aws.ADDRESS_HOUR + 30 * aws.DISK_GB_HOUR
-SETUP = aws.Setup("us-east-1", ("subnet-a",), "sg-1")
+SETUP = aws.Setup("us-east-1", ("subnet-a",), "sg-1", "acme-ci")
 LAUNCHED = datetime(2026, 12, 22, tzinfo=timezone.utc)
 PRICES = {"m7i.large": "0.04", "m7a.large": "0.03", "m6i.large": "0.05", "m6a.large": "0.02"}
 
@@ -134,7 +135,7 @@ def test_a_refusal_of_a_repeated_launch_is_unknown_because_the_first_may_have_wo
 
 def test_a_shortage_everywhere_gives_up_after_a_few_tries_in_different_zones(cloud):
     provider, calls, _ = cloud
-    provider.setup = aws.Setup("us-east-1", ("a", "b", "c"), "sg-1")
+    provider.setup = aws.Setup("us-east-1", ("a", "b", "c"), "sg-1", "acme-ci")
     spot_prices(calls)
     images(calls)
     calls.add_response("describe_instances", shown())
@@ -242,6 +243,45 @@ def test_a_machine_still_there_after_its_time_is_ended_and_its_whole_life_is_cha
     gone["Tags"].append({"Key": aws.RATE_TAG, "Value": "60000"})
     calls.add_response("describe_instances", shown(gone))
     assert provider.machines()[0].charge_microusd == 240_000
+
+
+class SharedAccount:
+    """EC2 with every company's machines in it. A list gives the ones whose tags pass all its filters, as AWS does."""
+
+    def __init__(self):
+        self.machines, self.ended = [], []
+
+    def add(self, provider, id_):
+        args = (aws.SPOT, "m6a.large", "subnet-a", "ami-1", NEED, "", 60_000)
+        asked = provider._request("job-1", *args)
+        self.machines.append(instance(id_) | {"Tags": asked["TagSpecifications"][0]["Tags"]})
+        return asked["ClientToken"]
+
+    def get_paginator(self, _):
+        return self
+
+    def paginate(self, Filters):
+        def passes(tags, one):
+            name = one["Name"].removeprefix("tag:")
+            return one["Values"][0] in tags if name == "tag-key" else tags.get(name) in one["Values"]
+
+        tagged = [(one, {tag["Key"]: tag["Value"] for tag in one["Tags"]}) for one in self.machines]
+        yield shown(*(one for one, tags in tagged if all(passes(tags, wanted) for wanted in Filters)))
+
+    def terminate_instances(self, InstanceIds):
+        self.ended += InstanceIds
+
+
+def test_two_companies_in_one_account_never_see_or_end_each_others_machines():
+    """Acme's machines live 30 minutes and Bolt's two hours. After an hour only Acme's is late."""
+    account = SharedAccount()
+    acme, bolt = (
+        aws.Aws(account, None, replace(SETUP, owner=owner, most_minutes=most), now=lambda: LAUNCHED.timestamp() + 3600)
+        for owner, most in (("acme-ci", 30), ("bolt-ci", 120))
+    )
+    assert account.add(acme, "i-acme") != account.add(bolt, "i-bolt")  # one token would give both the same machine
+    assert [one.machine_id for one in bolt.machines()] == ["i-bolt"] and account.ended == []
+    assert [one.machine_id for one in acme.machines()] == ["i-acme"] and account.ended == ["i-acme"]
 
 
 def test_a_list_or_a_stop_that_aws_did_not_answer_is_an_error_and_never_an_empty_list(cloud):
