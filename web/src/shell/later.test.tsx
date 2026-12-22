@@ -1,6 +1,6 @@
 import { CatchBoundary } from '@tanstack/react-router';
 import { act, render, screen } from '@testing-library/react';
-import { Suspense, useState } from 'react';
+import { Suspense, useState, type ReactNode } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { Toasts } from '@/kit/Toast';
 import { lazyRetry } from '@/kit/lazyRetry';
@@ -13,8 +13,10 @@ describe('lazyRetry and Later', () => {
     let attempts = 0;
     const Flaky = lazyRetry(() => {
       attempts++;
-      if (shouldFail) return Promise.reject(new Error('Failed to fetch dynamically imported module'));
-      return Promise.resolve({ default: () => <div>Loaded task</div> });
+      // over a network the failure comes after React has shown the fallback, not in the same turn
+      return new Promise<{ default: () => ReactNode }>((resolve, reject) =>
+        setTimeout(() => (shouldFail ? reject(new Error('Failed to fetch dynamically imported module')) : resolve({ default: () => <div>Loaded task</div> })), 10),
+      );
     });
 
     function Host() {
@@ -35,13 +37,12 @@ describe('lazyRetry and Later', () => {
 
     render(<Host />);
     expect(await screen.findByText('Load failed')).toBeTruthy();
-    const afterFirstFail = attempts;
-    expect(afterFirstFail).toBeGreaterThanOrEqual(1);
+    expect(attempts).toBe(1);
 
     shouldFail = false;
     act(() => screen.getByRole('button', { name: 'Next' }).click());
     expect(await screen.findByText('Loaded task')).toBeTruthy();
-    expect(attempts).toBeGreaterThan(afterFirstFail);
+    expect(attempts).toBe(2);
     errSpy.mockRestore();
   });
 

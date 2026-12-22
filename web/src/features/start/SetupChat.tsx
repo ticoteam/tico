@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import { Suspense, lazy, useEffect, useEffectEvent, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { Suspense, useEffect, useEffectEvent, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { reasonIn, useAction } from '@/actions';
 import { Message, MessageBones, type ChatMessage } from '@/conversation';
 import { meQuery } from '@/data';
@@ -14,6 +14,7 @@ import { Field } from '@/kit/Field';
 import { Icon } from '@/kit/Icon';
 import { Link } from '@/kit/Link';
 import { Select } from '@/kit/Select';
+import { lazyRetry } from '@/kit/lazyRetry';
 import { ReadFault } from '@/pagekinds';
 import { setupQuery, type KeyKind, type SetupRecord } from './queries';
 import { ToolsPick } from './ToolsPick';
@@ -29,8 +30,8 @@ import './start.css';
    record instead. A company given a brief (its goal, owners and plans, from the site) opens on connecting its AI and
    skips the tools: the brief named them. */
 
-const ConnectPlan = lazy(() => import('@/features/settings/exports').then((m) => ({ default: m.ConnectPlan })));
-const ConnectGoogle = lazy(() => import('@/features/library/exports').then((m) => ({ default: m.ConnectGoogle })));
+const ConnectPlan = lazyRetry(() => import('@/features/settings/exports').then((m) => ({ default: m.ConnectPlan })));
+const ConnectGoogle = lazyRetry(() => import('@/features/library/exports').then((m) => ({ default: m.ConnectGoogle })));
 
 const TICO = 'bot:tico';
 const WELCOME = "Hi, I'm Tico. I help companies win, with a team of AI agents.";

@@ -1,7 +1,7 @@
 import { createPortal } from 'react-dom';
 import { useQuery } from '@tanstack/react-query';
 import { CatchBoundary, useLocation, type ErrorComponentProps } from '@tanstack/react-router';
-import { Suspense, lazy, useEffect, useRef, useState } from 'react';
+import { Suspense, useEffect, useRef, useState } from 'react';
 // the folded parts alone: the chat's code (its messages, Markdown and composer) loads with TicoChat
 import { MessageBones } from '@/conversation/Bones';
 import { ticoRoomQuery } from '@/conversation/queries';
@@ -15,6 +15,7 @@ import { useSetupOwed, useSetupTranscript, wentLive } from '@/features/start/rou
 import { Button } from '@/kit/Button';
 import { Fault } from '@/kit/Fault';
 import { useKeyboardHold } from '@/kit/KeyboardHold';
+import { lazyRetry } from '@/kit/lazyRetry';
 import { isComposing } from '@/lib/keyboard';
 import { passing, useReadFault } from '@/live';
 import { clearShownThread, publishShownThread } from '@/prefs';
@@ -31,7 +32,7 @@ import { ThreadFaces } from './ThreadFaces';
 import { TicoOff } from './TicoOff';
 import type * as TicoChatModuleNS from './TicoChat';
 
-const SetupChat = lazy(() => import('@/features/start/exports').then((m) => ({ default: m.SetupChat })));
+const SetupChat = lazyRetry(() => import('@/features/start/exports').then((m) => ({ default: m.SetupChat })));
 type TicoChatModule = typeof TicoChatModuleNS;
 let loadedChatModule: TicoChatModule | null = null;
 
@@ -53,16 +54,20 @@ let loadedChatModule: TicoChatModule | null = null;
    (TicoDock); on a phone a sheet of them comes up from the head's title or Tico's mark on the bar, and the faces of who
    the thread pings sit under the title (ThreadFaces). */
 export function TicoSheet() {
+  // another thread picked is drawn afresh: only the one that broke stays failed
+  const [open] = useOpenThread();
   return (
-    <CatchBoundary getResetKey={() => 0} errorComponent={SheetFailed}>
+    <CatchBoundary getResetKey={() => open ?? ''} errorComponent={SheetFailed}>
       <TicoSheetBody />
     </CatchBoundary>
   );
 }
 
 /** Tico's sheet that broke while drawing (one bad message, say) fails alone: the page and the menu stay, and Try
-    again draws it afresh. */
+    again draws it afresh. The open thread is remembered across reloads and a phone picks threads inside the sheet, so
+    a side thread that broke offers the way back to Main. */
 function SheetFailed({ error, reset }: ErrorComponentProps) {
+  const [open, setOpen] = useOpenThread();
   useEffect(() => reportError(error, { source: 'tico_sheet' }), [error]);
   return (
     <Sheet kind="tico" label="Tico">
@@ -76,6 +81,7 @@ function SheetFailed({ error, reset }: ErrorComponentProps) {
             <p>Could not load Tico</p>
             <div className="q-row">
               <Button onClick={reset}>Try again</Button>
+              {open !== null && <Button onClick={() => setOpen(null)}>Open Main</Button>}
             </div>
           </div>
         </div>

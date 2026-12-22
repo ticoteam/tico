@@ -47,6 +47,11 @@ describe('pointerOf', () => {
     expect(() => at('/team/%ZZ')).not.toThrow();
   });
 
+  it('reads an address on this app with doubled slashes as its page, never throwing', () => {
+    expect(at(`${HERE}//`)).toMatchObject({ kind: 'app', to: '/' });
+    expect(at('/next//team/qa')).toMatchObject({ kind: 'app', to: '/team/qa', what: 'teammate' });
+  });
+
   it('leaves what is neither alone', () => {
     expect(at('mailto:ana@fernhill.example')).toBeNull();
     expect(at('/api/v2/me')).toBeNull();
