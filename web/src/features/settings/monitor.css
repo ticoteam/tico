@@ -134,11 +134,6 @@
   width: 190px;
 }
 
-.mon-search:focus {
-  outline: none;
-  border-color: var(--line-strong);
-}
-
 .mon-split {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
@@ -474,6 +469,18 @@
   border-bottom: 1px solid var(--line);
 }
 
+/* the words of a row that opens */
+.mon-open {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-weight: var(--w-strong);
+  text-align: left;
+  cursor: pointer;
+}
+
 .mon-table tbody tr:last-child td {
   border-bottom: 0;
 }
@@ -496,4 +503,35 @@
   display: flex;
   justify-content: center;
   border-top: 1px solid var(--line);
+}
+
+/* Phone: the trace opens under its row, a long list of agents stops at three lines, and every control is a full tap */
+html[data-layout="cards"] .mon-split > .mon-card + .mon-card {
+  order: -1;
+}
+
+html[data-layout="cards"] .mon-card .mon-card {
+  border-width: 0 0 1px;
+  border-radius: 0;
+}
+
+html[data-layout="cards"] :is(.mon-tab, .mon-pill) {
+  min-height: var(--tap);
+}
+
+html[data-layout="cards"] .mon-tools-right {
+  width: 100%;
+}
+
+html[data-layout="cards"] .mon-search {
+  flex: 1;
+  min-width: 0;
+}
+
+html[data-layout="cards"] .mon-agents {
+  display: -webkit-box;
+  min-width: 13rem;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
 }

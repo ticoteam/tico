@@ -1,11 +1,12 @@
 import { keepPreviousData, useQueries, useQuery } from '@tanstack/react-query';
 import { useNavigate } from '@tanstack/react-router';
-import { useCallback, useEffect, useState } from 'react';
+import { Fragment, useCallback, useEffect, useState } from 'react';
 import type { MonitorActivityDetail, MonitorActivityItem } from '@/api/schema';
 import { Ago } from '@/kit/Ago';
 import { Button } from '@/kit/Button';
 import { Empty } from '@/kit/Empty';
 import { Link as To } from '@/kit/Link';
+import { useCards } from '@/kit/Popover';
 import { Segmented } from '@/kit/Segmented';
 import { Select } from '@/kit/Select';
 import { toast } from '@/kit/Toast';
@@ -186,6 +187,7 @@ function TracePanel({ itemId }: { itemId: string | undefined }) {
 
 export function Monitor({ search }: { search: MonitorSearch }) {
   const admin = useAdminAccess();
+  const cards = useCards();
   const navigate = useNavigate();
 
   const tab: MonitorTab = search.tab ?? 'activity';
@@ -274,7 +276,9 @@ export function Monitor({ search }: { search: MonitorSearch }) {
   const counts = activeCounts ?? firstActivity?.counts ?? peopleQ.data?.counts ?? refusalsQ.data?.counts;
   const botOptions = firstActivity?.bots ?? [];
   const nextCursor = lastActivity?.data?.next ?? null;
-  const selectedId = open || items[0]?.id;
+  // a phone has no room beside the list: the trace opens under its row, or over the list for one that is not in it
+  const selectedId = open || (cards ? undefined : items[0]?.id);
+  const traceInList = cards && (!open || !!activityPages[0]?.isPending || items.some((i) => i.id === open));
   const selectedPersonName = person ? items.find((i) => i.person_id === person)?.person_name ?? person.replace(/^human:/, '') : '';
 
   const capMark = counts?.capped ? '+' : '';
@@ -391,30 +395,34 @@ export function Monitor({ search }: { search: MonitorSearch }) {
                 <>
                   {items.map((it) => {
                     const tone = toneOf(it.status);
+                    const on = it.id === selectedId;
                     return (
-                      <button
-                        type="button"
-                        key={it.id}
-                        className={`mon-row${it.id === selectedId ? ' is-selected' : ''}`}
-                        onClick={() => setSearch({ open: it.id })}
-                      >
-                        <div className="mon-row-top">
-                          <div className="mon-actors">
-                            <span className="mon-who">{it.person_name}</span>
-                            <span className="mon-muted">→</span>
-                            <span className="mon-bot">{it.bot_name}</span>
+                      <Fragment key={it.id}>
+                        <button
+                          type="button"
+                          aria-expanded={cards ? on : undefined}
+                          className={`mon-row${on ? ' is-selected' : ''}`}
+                          onClick={() => setSearch({ open: cards && on ? undefined : it.id })}
+                        >
+                          <div className="mon-row-top">
+                            <div className="mon-actors">
+                              <span className="mon-who">{it.person_name}</span>
+                              <span className="mon-muted">→</span>
+                              <span className="mon-bot">{it.bot_name}</span>
+                            </div>
+                            <div className="mon-row-meta">
+                              {it.status === 'ok' ? (
+                                <span className="mon-dot is-ok" title="OK" />
+                              ) : (
+                                <span className={`mon-tag is-${tone}`}>{it.status_label}</span>
+                              )}
+                              <Ago at={it.at} />
+                            </div>
                           </div>
-                          <div className="mon-row-meta">
-                            {it.status === 'ok' ? (
-                              <span className="mon-dot is-ok" title="OK" />
-                            ) : (
-                              <span className={`mon-tag is-${tone}`}>{it.status_label}</span>
-                            )}
-                            <Ago at={it.at} />
-                          </div>
-                        </div>
-                        <div className="mon-query">{it.query}</div>
-                      </button>
+                          <div className="mon-query">{it.query}</div>
+                        </button>
+                        {cards && on ? <TracePanel itemId={it.id} /> : null}
+                      </Fragment>
                     );
                   })}
                   {nextCursor ? (
@@ -431,7 +439,7 @@ export function Monitor({ search }: { search: MonitorSearch }) {
               )}
             </div>
 
-            <TracePanel itemId={selectedId} />
+            {traceInList ? null : <TracePanel itemId={selectedId} />}
           </div>
         </>
       ) : null}
@@ -463,7 +471,10 @@ export function Monitor({ search }: { search: MonitorSearch }) {
                     className="is-click"
                     onClick={() => setSearch({ tab: 'activity', filter: 'all', person: p.person_id, open: undefined })}
                   >
-                    <td className="mon-who">{p.name}</td>
+                    <td>
+                      {/* its click is the row's; the button is what a keyboard reaches */}
+                      <button type="button" className="mon-open mon-who">{p.name}</button>
+                    </td>
                     <td className="mon-muted">
                       <Ago at={p.last_active} />
                     </td>
@@ -519,10 +530,16 @@ export function Monitor({ search }: { search: MonitorSearch }) {
                       </span>
                     </td>
                     <td>
-                      <div className="mon-strong">{r.description}</div>
+                      {r.sample_id ? (
+                        <button type="button" className="mon-open mon-strong">{r.description}</button>
+                      ) : (
+                        <div className="mon-strong">{r.description}</div>
+                      )}
                       <div className="mon-mono mon-muted">{r.rule}</div>
                     </td>
-                    <td className="mon-muted">{r.bots.join(', ') || '—'}</td>
+                    <td className="mon-muted">
+                      <div className="mon-agents">{r.bots.join(', ') || '—'}</div>
+                    </td>
                     <td className="is-num mon-strong">{r.count}</td>
                     <td>
                       {r.stuck > 0 ? <span className="mon-tag is-warn">{r.stuck} stuck</span> : <span className="mon-muted">—</span>}
