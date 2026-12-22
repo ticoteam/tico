@@ -969,6 +969,7 @@ def test_blockers_3_4_5_10_and_sf2_s1_taint_surfaces_fail_closed_redaction_and_g
     from backend.modules.channels.mail import mail as mail_mod
 
     monkeypatch.setattr(mail_mod, "usable_addresses", lambda c, who: ["mgr@acme.example"])
+    monkeypatch.setattr(mail_mod.gmail_live.google_tokens, "token", lambda c, mailbox, service, write=False: "t")
 
     def _flip_then_bytes(c, addr, mid, ref):
         # Simulate concurrent share/conversion while Gmail fetch is in flight!
