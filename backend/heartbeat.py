@@ -1178,7 +1178,9 @@ def record(store: "Store", at: datetime, ran: list[Ran], total_ms: int) -> None:
 
 
 def prune(c: "sqlite3.Connection", at: datetime) -> None:
-    c.execute("DELETE FROM heartbeat_beats WHERE coalesce(last_repeated_at, started_at)<?", (S.stamp(at - KEEP),))
+    # A repeat is never before the start, so `started_at` finds the few to go in its index, not every beat's row.
+    old = S.stamp(at - KEEP)
+    c.execute("DELETE FROM heartbeat_beats WHERE started_at<? AND coalesce(last_repeated_at, started_at)<?", (old, old))
     c.execute(
         "DELETE FROM heartbeat_beats WHERE id IN (SELECT id FROM heartbeat_beats ORDER BY started_at DESC, id DESC "
         "LIMIT -1 OFFSET ?)",

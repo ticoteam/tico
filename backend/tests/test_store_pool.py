@@ -5,7 +5,7 @@ import json
 import os
 import sqlite3
 import weakref
-from contextlib import ExitStack, closing
+from contextlib import ExitStack, closing, contextmanager
 
 import pytest
 
@@ -476,6 +476,30 @@ def test_a_run_the_sweeps_passed_before_it_could_go_is_swept_once_it_can(tmp_pat
     assert left() == {("stale", "delta"), ("stale", "tokens")}
     assert waiting("delta-sweep-mark-waiting") == waiting("tokens-sweep-mark-waiting") == set()
     assert (sweep_deltas(s, later), sweep_tokens(s, later)) == (0, 0)
+
+
+def test_sweep_events_deletes_at_most_a_hundred_rows_per_write(tmp_path, monkeypatch):
+    """Every save waits while one of its writes holds the lock: 500 rows held it for 1-2 s on a busy host."""
+    from backend.store import EVENT_NOISE_ACTIONS, H, sweep_events
+
+    s = store(tmp_path)
+    old = H.shift(H.now(), days=-400)
+    with s.transaction() as c:
+        c.execute("CREATE TABLE events(id TEXT PRIMARY KEY, created_at TEXT, action TEXT)")
+        c.execute("CREATE INDEX events_action_ts ON events(action, created_at)")
+        c.execute("CREATE TABLE registry_metadata(key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        c.executemany("INSERT INTO events VALUES(?,?,?)", [(str(n), old, EVENT_NOISE_ACTIONS[0]) for n in range(450)])
+    left, transaction = [450], s.transaction
+
+    @contextmanager
+    def counted(*args, **kwargs):
+        with transaction(*args, **kwargs) as c:
+            yield c
+            left.append(c.execute("SELECT count(*) FROM events").fetchone()[0])
+
+    monkeypatch.setattr(s, "transaction", counted)
+    assert sweep_events(s) == 450 and left[-1] == 0
+    assert max(before - after for before, after in zip(left, left[1:], strict=False)) <= 100
 
 
 def test_sweep_events_drops_each_tier_past_its_days_in_bounded_passes(tmp_path):

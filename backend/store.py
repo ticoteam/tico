@@ -155,6 +155,8 @@ def retire_health_rows(c):
 # and caps in its batches of 5000 (`batch`), so a pass deletes the same rows and leaves its mark in the same place, in
 # ten times as many short writes (`_delete_in_writes`).
 SWEEP_BATCH = 500
+# The idempotency sweep's: these rows are wide and cold, up to 5 ms each on TIDY, so 500 held the writer for 1-2 s.
+IDEMPOTENCY_SWEEP_WRITE = 100
 
 
 def _delete_in_writes(store, sql, args, batch, write=None):
@@ -187,6 +189,7 @@ def sweep_idempotency(store, now=None, batch=5000):
             "(SELECT rowid FROM idempotency WHERE binding IS NULL AND created_at<? LIMIT ?)",
             (cutoff,),
             batch,
+            IDEMPOTENCY_SWEEP_WRITE,
         )
         deleted += removed
         if removed < batch:
@@ -381,9 +384,9 @@ EVENT_LATER_TIERS = (
     ("events-retired-mark", ("visibility.chain_read",), 0),
     ("events-judge-spend-mark", ("judge.spend",), 62),
 )
-# Rows per write transaction. A delete costs about 2 ms a row on TIDY (six indexes on events, cold pages), so 5000
-# held the one writer for 6-10 s and every request queued behind it; 500 holds it for about one second.
-EVENT_SWEEP_BATCH = 500
+# Rows per write transaction. A delete costs 2-4 ms a row on TIDY (six indexes on events, cold pages), so 500 held the
+# one writer for 1-2 s an hour and every request queued behind it. Between two writes the ones already waiting go first.
+EVENT_SWEEP_BATCH = 100
 EVENT_SWEEP_MAX = 20000  # rows one hourly pass deletes at most; a larger backlog drains over later passes
 
 
