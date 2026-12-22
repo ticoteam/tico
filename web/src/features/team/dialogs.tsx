@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
-import { useAction } from '@/actions';
+import { thenClose, useAction } from '@/actions';
 import type { Audience } from '@/api/schema';
 import { Button } from '@/kit/Button';
 import { Checkbox } from '@/kit/Checkbox';
@@ -38,10 +38,7 @@ export function WorksForDialog({ open, onOpenChange, slug, name, now }: Open & {
           <Button
             variant="primary"
             disabled={!pick.length || same}
-            onClick={() => {
-              onOpenChange(false);
-              void save.run({ slug, people: pick });
-            }}
+            onClick={() => thenClose(save.run({ slug, people: pick }), onOpenChange)}
           >
             Save
           </Button>
@@ -122,10 +119,7 @@ export function GiveTaskDialog({ open, onOpenChange, person, name }: Open & { pe
   const give = useAction('people.giveTask');
   const [title, setTitle] = useState('');
   const [message, setMessage] = useState('');
-  const send = () => {
-    onOpenChange(false);
-    void give.run({ person, title: title.trim(), ...(message.trim() ? { message: message.trim() } : {}) });
-  };
+  const send = () => thenClose(give.run({ person, title: title.trim(), ...(message.trim() ? { message: message.trim() } : {}) }), onOpenChange);
   return (
     <Dialog
       open={open}
@@ -179,10 +173,7 @@ export function AccessDialog({ open, onOpenChange, kind, id, name, now }: Open &
           <Button onClick={() => onOpenChange(false)}>Cancel</Button>
           <Button
             variant="primary"
-            onClick={() => {
-              onOpenChange(false);
-              void save.run({ kind, id, ...draft });
-            }}
+            onClick={() => thenClose(save.run({ kind, id, ...draft }), onOpenChange)}
           >
             Save
           </Button>
@@ -289,10 +280,7 @@ export function ArchiveDialog({ open, onOpenChange, slug, name, row }: Open & { 
           <Button onClick={() => onOpenChange(false)}>Cancel</Button>
           <Button
             variant="primary"
-            onClick={() => {
-              onOpenChange(false);
-              void archive.run({ slug, ...(heir === OPERATOR ? {} : { successor: heir }) });
-            }}
+            onClick={() => thenClose(archive.run({ slug, ...(heir === OPERATOR ? {} : { successor: heir }) }), onOpenChange)}
           >
             Archive
           </Button>

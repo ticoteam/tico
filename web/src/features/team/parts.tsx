@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
 import { useEffect, useState, type ReactNode } from 'react';
-import { useAction } from '@/actions';
+import { thenClose, useAction } from '@/actions';
 import type { Actor } from '@/data';
 import { firstPipeline, pipelinesQuery } from '@/features/tasks/routing';
 import { Avatar } from '@/kit/Avatar';
@@ -144,10 +144,7 @@ export function EditDialog({
 }) {
   const [text, setText] = useState(value);
   const save = useAction(action);
-  const send = () => {
-    onOpenChange(false);
-    void save.run(input(text.trim()));
-  };
+  const send = () => thenClose(save.run(input(text.trim())), onOpenChange);
   return (
     <Dialog
       open={open}

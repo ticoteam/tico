@@ -213,9 +213,8 @@ export function ComputerPanel({ id, onClose }: { id: string; onClose: () => void
             <Button
               variant="primary"
               disabled={!name.trim()}
-              onClick={() => {
-                setAsking(null);
-                void act('settings.nameComputer', { computer: c.id, name: name.trim() });
+              onClick={async () => {
+                if (await act('settings.nameComputer', { computer: c.id, name: name.trim() })) setAsking(null);
               }}
             >
               Rename
