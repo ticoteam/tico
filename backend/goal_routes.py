@@ -74,10 +74,10 @@ def hidden_goal_ids(c, auth, who, goal_ids):
     }
 
 
-def readable_goals(c, auth, who, rows):
+def readable_goals(c, auth, who, rows, hidden=None):
     """A bot's goals are its work: a caller sees them only when they may Read the bot (People's goals stay the
-    team's, as before)."""
-    hidden = _hidden_owners(c, auth, who)
+    team's, as before). `hidden`: this caller's `_hidden_owners`, when it is already worked out."""
+    hidden = _hidden_owners(c, auth, who) if hidden is None else hidden
     return [row for row in rows if row["owner_id"] not in hidden] if hidden else list(rows)
 
 
@@ -141,10 +141,12 @@ def _goal_rights(c, who, rows):
         roster, entries, archived = org_shape(c)
         for owner in set(owners.values()):
             above[owner] = who.actor in G.above(owner, roster, entries, archived, True)
+    # A parent outside `rows` still counts: its owner may change the goals that serve it.
+    unread = G.goals_by_ids(c, {row.get("parent_id") for row in rows} - owners.keys())
+    owners.update((gid, goal["owner_id"]) for gid, goal in unread.items())
     out = {}
     for row in rows:
-        parent = row.get("parent_id")
-        parent_owner = owners.get(parent) if parent in owners else _parent_owner(c, row)
+        parent_owner = owners.get(row.get("parent_id"))
         over = above.get(row["owner_id"], False)
         out[row["id"]] = {
             "may_edit": who.actor in (row["owner_id"], parent_owner) or over,
@@ -201,55 +203,100 @@ def _goal_or_404(c, goal_id):
     return row
 
 
+def _live_statuses(c, bots):
+    """{bot: its H.status_live row} for those of `bots` that have one, in the same four statements for any number of
+    them: the rows, then what H.status_counts counts, per bot."""
+    out, live = {}, H.ACTIVE_STATUSES
+    open_now = f"IN ({','.join('?' * len(live))})"
+    counts = lambda sql, args: {row[0]: row[1] for row in c.execute(sql, args)}
+    for part in H.chunks(bots):
+        actors, marks = [H.bot_actor(bot) for bot in part], ",".join("?" * len(part))
+        owned = counts(
+            f"SELECT owner_id, COUNT(*) FROM tasks WHERE owner_id IN ({marks}) AND status {open_now} GROUP BY owner_id",
+            (*actors, *live),
+        )
+        waits = counts(
+            f"SELECT requester_id, COUNT(*) FROM tasks WHERE requester_id IN ({marks}) AND status {open_now} "
+            "AND owner_id LIKE 'human:%' GROUP BY requester_id",
+            (*actors, *live),
+        )
+        asks = counts(
+            "SELECT r.added_by_id, COUNT(*) FROM requirements r JOIN visits v ON v.id = r.visit_id "
+            "AND v.left_at IS NULL JOIN tasks t ON t.id = v.task_id AND t.status = 'open' "
+            f"WHERE r.added_by_id IN ({marks}) AND r.withdrawn_at IS NULL AND r.person_id LIKE 'human:%' "
+            "AND NOT EXISTS (SELECT 1 FROM answers a WHERE a.requirement_id = r.id AND a.visit_id = v.id "
+            "AND a.undone_at IS NULL AND a.answer NOT IN ('give', 'again')) GROUP BY r.added_by_id",
+            actors,
+        )
+        for row in H._rows(c.execute(f"SELECT * FROM bot_status WHERE bot IN ({marks})", part)):
+            actor = H.bot_actor(row["bot"])
+            row["open_tasks"], row["needs_human"] = owned.get(actor, 0), waits.get(actor, 0) + asks.get(actor, 0)
+            out[row["bot"]] = row
+    return out
+
+
 def _owner_names(c, settings, rows):
+    owners = dict.fromkeys(row["owner_id"] for row in rows)
+    slugs = [H.actor_id(owner) for owner in owners if H.is_bot(owner)]
+    bots = {bot["id"]: bot for bot in H.bot_roster(c)} if slugs else {}
+    statuses = _live_statuses(c, slugs)
+    humans = {}
+    for part in H.chunks(H.actor_id(owner) for owner in owners if owner != G.COMPANY and not H.is_bot(owner)):
+        humans.update(
+            (r["id"], r["name"])
+            for r in c.execute(f"SELECT id, name FROM humans WHERE id IN ({','.join('?' * len(part))})", part)
+        )
     names = {}
-    for row in rows:
-        owner = row["owner_id"]
-        if owner in names:
-            continue
+    for owner in owners:
+        ident = H.actor_id(owner)
         if owner == G.COMPANY:
             names[owner] = {"kind": "company", "id": G.COMPANY, "name": settings.company_name or "Company"}
         elif H.is_bot(owner):
-            bot = H.bot(c, H.actor_id(owner)) or {}
+            bot = bots.get(ident) or {}
             names[owner] = {
                 "kind": "bot",
-                "id": H.actor_id(owner),
-                "name": bot.get("display_name") or bot.get("slug") or H.actor_id(owner),
-                "status": H.status_live(c, H.actor_id(owner)),
+                "id": ident,
+                "name": bot.get("display_name") or bot.get("slug") or ident,
+                "status": statuses.get(ident),
             }
         else:
-            human = H.human(c, H.actor_id(owner)) or {}
-            names[owner] = {
-                "kind": "person",
-                "id": H.actor_id(owner),
-                "name": human.get("name") or H.actor_id(owner),
-            }
+            names[owner] = {"kind": "person", "id": ident, "name": humans.get(ident) or ident}
     return names
 
 
-def _decider(c, auth, who, item, turn=False):
+def _decider(c, auth, who, item, turn=False, rights=None):
     """Whether this person may confirm the proposal: a person's own decision, by whoever owns what changes (or `turn`:
-    their own "no" in their Assistant chat)."""
+    their own "no" in their Assistant chat). `rights`: `_goal_rights` over the proposals' goals, for a list of them."""
     if who.role not in ("owner", "human") or (who.via and not turn):
         return False
+    if rights is not None:
+        return rights.get(item["goal_id"], {}).get("may_edit", False)
     goal = G.goal(c, item["goal_id"]) if item["goal_id"] else None
     return bool(goal) and _may_colour(c, who, goal)
 
 
-def _reason_hidden(c, p, hidden):
+def _proposal_goals(c, who, proposals):
+    """({id: goal}, `_goal_rights`) of the goals these proposals are about, read together. The rights are read only for
+    a caller who may decide any (`_decider`)."""
+    goals = G.goals_by_ids(c, (p["goal_id"] for p in proposals))
+    decides = who.role in ("owner", "human") and not who.via
+    return goals, _goal_rights(c, who, goals.values()) if decides and goals else {}
+
+
+def _reason_hidden(c, p, hidden, known=None):
     """Whether a turned-down suggestion's reason is kept from this reader: one who may not read the bot whose goal it
-    is about."""
-    if not hidden:
+    is about. `known`: as G.card takes it."""
+    if not hidden or not p["goal_id"]:
         return False
-    goal = G.goal(c, p["goal_id"]) if p["goal_id"] else None
+    goal = known.get(p["goal_id"]) if known is not None else G.goal(c, p["goal_id"])
     return bool(goal) and goal["owner_id"] in hidden
 
 
-def _reason_view(c, who, p, hidden):
+def _reason_view(c, who, p, hidden, known=None):
     """A suggestion as this reader may read its reason: none from a bot they may not read (a note typed with a yes
     neither), and `may_reason`, whether
     they may still add one (the person who turned it down, on their own click, while it has none)."""
-    kept = p["status"] != "pending" and _reason_hidden(c, p, hidden)
+    kept = p["status"] != "pending" and _reason_hidden(c, p, hidden, known)
     may = (
         p["status"] == "rejected"
         and not p.get("decision_note")
@@ -393,7 +440,7 @@ def goals_list(
     who = request.state.identity
     auth.domain(who)
     due = []
-    with store.read() as c:
+    with store.read_transaction() as c:
         if all:
             statuses = tuple(status.split(",")) if status else None
             whose = _goal_owner(c, auth, who, owner) if owner else None
@@ -403,8 +450,9 @@ def goals_list(
         roster, entries, archived = org_shape(c)
         out = G.for_actor(c, actor, roster, entries, archived)
         # Every group under the same Read rule as the tree: a See-only bot named as `owner` shows nothing of its goals.
+        hidden = _hidden_owners(c, auth, who)
         for key in ("goals", "chain", "reports", "company"):
-            out[key] = readable_goals(c, auth, who, out[key])
+            out[key] = readable_goals(c, auth, who, out[key], hidden)
         if who.role == "bot" and actor == who.actor:
             due = G.reads_due(c, who.actor, [g["id"] for g in out["goals"] + out["chain"]])
     _mark_read(store, who, due)
@@ -427,8 +475,9 @@ def goals_tree(request: Request, deps: Injected):
     store = deps.store
     who = request.state.identity
     auth.domain(who)
-    with store.read() as c:
-        rows = readable_goals(c, auth, who, G.goals(c, live_only=False))
+    with store.read_transaction() as c:
+        hidden = _hidden_owners(c, auth, who)
+        rows = readable_goals(c, auth, who, G.goals(c, live_only=False), hidden)
         names = _owner_names(c, settings, rows)
         # Counted over the tasks this caller may read, so a hidden bot's work adds nothing.
         readable = auth.task_sql(c, who)
@@ -445,7 +494,6 @@ def goals_tree(request: Request, deps: Injected):
             "WHERE goal_id=k.goal_id)"
         ):
             said[row["goal_id"]] = dict(row)
-        hidden = _hidden_owners(c, auth, who)
         rights = _goal_rights(c, who, rows)
         for row in rows:
             row["open_tasks"] = open_counts.get(row["id"], 0)
@@ -459,14 +507,15 @@ def goals_tree(request: Request, deps: Injected):
             )
         }
         unaligned = {owner: n for owner, n in unaligned.items() if owner not in hidden}
-        visible = {r["id"] for r in rows}
+        visible = {r["id"]: r for r in rows}
         pending = [p for p in G.proposals(c, "pending") if not p["goal_id"] or p["goal_id"] in visible]
         return {
             "goals": rows,
             "owners": names,
             "unaligned": unaligned,
             "proposals": [
-                {**p, "card": G.card(c, p, hidden), "may_decide": _decider(c, auth, who, p)} for p in pending
+                {**p, "card": G.card(c, p, hidden, visible), "may_decide": _decider(c, auth, who, p, rights=rights)}
+                for p in pending
             ],
         }
 
@@ -486,16 +535,18 @@ def goals_needs_you(request: Request, deps: Injected):
     store = deps.store
     who = request.state.identity
     auth.domain(who)
-    with store.read() as c:
+    with store.read_transaction() as c:
         items = []
         hidden = _hidden_owners(c, auth, who)
-        for p in G.proposals(c, "pending"):
-            # A Why waits on its goal, not here.
-            if p["kind"] != "goal_why" and _decider(c, auth, who, p):
-                goal = G.goal(c, p["goal_id"]) if p["goal_id"] else None
+        # A Why waits on its goal, not here.
+        pending = [p for p in G.proposals(c, "pending") if p["kind"] != "goal_why"]
+        goals, rights = _proposal_goals(c, who, pending)
+        for p in pending:
+            if _decider(c, auth, who, p, rights=rights):
+                goal = goals.get(p["goal_id"])
                 if goal and goal["owner_id"] in hidden:
                     continue
-                items.append(_need(c, p, goal, G.card(c, p, hidden)))
+                items.append(_need(c, p, goal, G.card(c, p, hidden, goals)))
         return {"actor": who.actor, "items": items}
 
 
@@ -928,7 +979,7 @@ def goal_show(request: Request, gid: str, deps: Injected):
     store = deps.store
     who = request.state.identity
     auth.domain(who)
-    with store.read() as c:
+    with store.read_transaction() as c:
         row = _goal_or_404(c, gid)
         if not readable_goals(c, auth, who, [row]):
             raise Problem("not_found", "Unknown goal", 404)
@@ -1217,19 +1268,21 @@ def proposal_list(request: Request, deps: Injected, status: str = "pending", goa
     store = deps.store
     who = request.state.identity
     auth.domain(who)
-    with store.read() as c:
+    with store.read_transaction() as c:
         hidden = _hidden_owners(c, auth, who)
         rows = []
-        for p in G.proposals(c, status if status != "all" else None, goal_id):
-            goal = G.goal(c, p["goal_id"]) if p["goal_id"] else None
+        proposals = G.proposals(c, status if status != "all" else None, goal_id)
+        goals, rights = _proposal_goals(c, who, proposals)
+        for p in proposals:
+            goal = goals.get(p["goal_id"])
             if goal and goal["owner_id"] in hidden:
                 continue
             rows.append(
                 {
-                    **_reason_view(c, who, p, hidden),
+                    **_reason_view(c, who, p, hidden, goals),
                     "goal_title": goal and goal["title"],
-                    "card": G.card(c, p, hidden),
-                    "may_decide": _decider(c, auth, who, p),
+                    "card": G.card(c, p, hidden, goals),
+                    "may_decide": _decider(c, auth, who, p, rights=rights),
                 }
             )
         return {"proposals": rows}
