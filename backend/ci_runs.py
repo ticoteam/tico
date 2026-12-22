@@ -19,6 +19,7 @@ Its spend is what posted to 6150 today plus the holds placed on it (source "ci")
 import math
 import re
 import sqlite3
+import time
 from collections.abc import Callable
 from contextlib import AbstractContextManager
 from datetime import datetime, timedelta
@@ -47,6 +48,8 @@ EXTENSION_PERCENT = 50  # one extension of this share of the ticket's minutes
 RESERVE_HOURS = 12  # a permit's reserve frees itself when its run never reports back
 SWEEP_HOURS = 6  # the runs created this far back are listed each sweep
 PAGES = 5  # 100 runs a page
+SWEEP_SECONDS = 30.0  # a pass reads jobs no longer than this: the merge queue's calls wait for it on the same worker
+SWEEP_FAILURES = 3  # after this many failed job reads GitHub is in trouble: the rest wait for the next pass
 REMOTE_TITLE = re.compile(r"Remote run ([0-9a-f]{12})")
 REMOTE_ID = re.compile(r"[0-9a-f]{12}")
 CPU_LABEL = re.compile(r"(\d+)cpu")
@@ -412,18 +415,21 @@ def _record(c: sqlite3.Connection, run: dict[str, Any], jobs: list[dict[str, Any
         area_hooks.finance().ci_release(c, str(row["hold_id"]), at)  # a run that cost nothing frees its estimate now
 
 
+def _unposted(c: sqlite3.Connection) -> list[sqlite3.Row]:
+    return c.execute(
+        "SELECT * FROM ci_runs WHERE seen_at != '' AND entry_id = '' AND cost_cents > 0 AND github_run_id != '' "
+        "ORDER BY id LIMIT 500"
+    ).fetchall()
+
+
 def post_unposted(c: sqlite3.Connection, at: str) -> int:
     """Post every priced run that has no entry yet (a run priced before Finance was set up posts once it is). Each run's
     cost goes to CI (6150) against Accrued expenses (2100) in Finance, absorbing its permit's hold."""
     book = area_hooks.finance().ci_book(c)
     if book is None:
         return 0
-    rows = c.execute(
-        "SELECT * FROM ci_runs WHERE seen_at != '' AND entry_id = '' AND cost_cents > 0 AND github_run_id != '' "
-        "ORDER BY id LIMIT 500"
-    ).fetchall()
     posted = 0
-    for row in rows:
+    for row in _unposted(c):
         entry_id = area_hooks.finance().ci_post_run(
             c,
             book,
@@ -440,18 +446,34 @@ def post_unposted(c: sqlite3.Connection, at: str) -> int:
 
 
 def sweep_fetch(
-    github_app: "GitHubApp | None", repo: str, at: str, known: set[str]
-) -> list[tuple[dict[str, Any], list[dict[str, Any]]]]:
-    """The finished runs of the repository in the window that are not priced yet, with their jobs. Outside any write."""
+    github_app: "GitHubApp | None",
+    repo: str,
+    at: str,
+    known: set[str],
+    clock: Callable[[], float] = time.monotonic,
+) -> tuple[list[tuple[dict[str, Any], list[dict[str, Any]]]], list[Exception]]:
+    """The finished runs of the repository in the window that are not priced yet, with their jobs, newest first, and the
+    failures of the runs whose jobs could not be read. One run GitHub will not answer for never costs the others their
+    price; it and what the pass had no time for are asked again on the next one. Outside any write."""
     stamp_at = _parse_ts(at)
     if not repo or github_app is None or stamp_at is None:
-        return []
+        return [], []
+    begun = clock()
     since = (stamp_at - timedelta(hours=SWEEP_HOURS)).strftime("%Y-%m-%dT%H:%M:%SZ")
     token = cast(str, cast(Any, github_app).mint([repo], {"actions": "read"})[0])
     headers = {"Authorization": "Bearer " + token, "Accept": "application/vnd.github+json"}
-    runs = _list_runs(github_app, repo, since, headers)
-    todo = [run for run in runs if run.get("status") == "completed" and str(run.get("id")) not in known]
-    return [(run, _jobs(github_app, repo, run["id"], headers)) for run in todo]
+    read: list[tuple[dict[str, Any], list[dict[str, Any]]]] = []
+    failed: list[Exception] = []
+    for run in _list_runs(github_app, repo, since, headers):
+        if run.get("status") != "completed" or str(run.get("id")) in known:
+            continue
+        if len(failed) >= SWEEP_FAILURES or clock() - begun > SWEEP_SECONDS:
+            break
+        try:
+            read.append((run, _jobs(github_app, repo, run["id"], headers)))
+        except (Problem, RuntimeError, ValueError) as exc:  # unreachable, refused, or not JSON
+            failed.append(exc)
+    return read, failed
 
 
 def sweep_known(c: sqlite3.Connection) -> set[str]:
@@ -478,19 +500,24 @@ def _write(store: "Store") -> AbstractContextManager[sqlite3.Connection]:
 
 def sweep(store: "Store", github_app: "GitHubApp | None", repo: str, rate: float, at: str) -> tuple[str, bool]:
     """One heartbeat pass: list and price the repository's recent runs (outside the write lock), then record and post in
-    one short transaction. Returns (words, quiet) for the heartbeat."""
+    one short transaction, or none when there is nothing to write. Returns (words, quiet) for the heartbeat."""
     if not repo or github_app is None:
         return "No repository to sweep", True
     with _read(store) as c:
         known = sweep_known(c)
-    fetched = sweep_fetch(github_app, repo, at, known)
-    if not fetched:
+    fetched, failed = sweep_fetch(github_app, repo, at, known)
+    with _read(store) as c:
+        waiting = bool(_unposted(c))
+    done = {"recorded": 0, "posted": 0}
+    if fetched or waiting:
         with _write(store) as c:
-            posted = post_unposted(c, at)
-        return ("Nothing new" if not posted else f"{posted} posted"), not posted
-    with _write(store) as c:
-        done = sweep_record(c, fetched, rate, at)
-    return f"{done['recorded']} recorded, {done['posted']} posted", False
+            done = sweep_record(c, fetched, rate, at)
+    if failed and not fetched:
+        raise failed[-1]
+    if not any(done.values()):
+        return "Nothing new", True
+    unread = f", {len(failed)} could not be read" if failed else ""
+    return f"{done['recorded']} recorded, {done['posted']} posted{unread}", False
 
 
 # ---------------------------------------------------------------------------------------------------- Rules
