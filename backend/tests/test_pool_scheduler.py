@@ -501,6 +501,7 @@ def test_busy_pool_member_keeps_claiming_until_quiet_or_the_notice_deadline(clou
     version(api, spare)
     assert wanted(api, spare) == "0.6.501"
     version(api, spare, "0.6.501")
+    ready(api, busy, ["ops", "finance"])
     second = claim(api, busy)
     assert second and second["id"] != first["id"]
     version(api, busy)
