@@ -1,6 +1,5 @@
 // Teammates, teams and computers. The only file other code imports from this feature.
 export { TeamWho } from './TeamWho';
-export { TeammatePending } from './Pending';
 export { validateTeamSearch, type TeamSearch } from './routing';
 export { TeammateChat, AgentChat } from './TeammateChat';
 export { AgentPage } from './AgentPage';
