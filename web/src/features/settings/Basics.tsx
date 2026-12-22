@@ -19,7 +19,7 @@ import { toast } from '@/kit/Toast';
 import type { MotionChoice } from '@/motion';
 import { Section } from '@/pagekinds';
 import { THEME_KEY, usePref, type Theme } from '@/prefs';
-import { Repositories, TeamIcon } from './Company';
+import { PendingSection, Repositories, TeamIcon } from './Company';
 import { CompanyLink } from './CompanyLink';
 import { CompanyName } from './CompanyName';
 import { AllTokens, EXPIRES } from './CompanyTokens';
@@ -69,6 +69,7 @@ export function General() {
       <Section name="Company" target="setting:company">
         <Facts label="Company">
           {access.data?.you === 'owner' && c ? <CompanyName name={c.company_name} /> : <LabelValue label="Name">{c?.company_name}</LabelValue>}
+          {access.isLoading && <Line label="Icon" target="setting:icon">…</Line>}
           {access.data && <TeamIcon owner={access.data.you === 'owner'} />}
           {c?.public_url && (
             <Line label="Address">
@@ -77,6 +78,8 @@ export function General() {
           )}
         </Facts>
       </Section>
+      {/* Version and update are known from config. Keep them above the optional sections that arrive later. */}
+      <TicoSection version={c?.version} update={c?.update} owner={me.isLoading ? null : me.data?.role === 'owner'} />
       {access.data && supportOn(c) && (
         <Section name="Agents" target="setting:reports">
           <Facts label="Agents">
@@ -89,11 +92,11 @@ export function General() {
           </Facts>
         </Section>
       )}
+      {owners.isLoading && <PendingSection />}
       {pages.length > 0 && <PageOwners pages={pages} canChange={owners.data?.canChange === true} />}
       {access.data && <Repositories admin={admin} owner={access.data.you === 'owner'} />}
       {admin && <CompanyLink />}
       {access.data?.you === 'owner' && <Privacy />}
-      <TicoSection version={c?.version} update={c?.update} owner={me.data?.role === 'owner'} />
     </>
   );
 }

@@ -34,6 +34,8 @@ from . import read_cache
 if TYPE_CHECKING:
     import sqlite3
 
+    from . import task_verdicts as TV
+
 Row = dict[str, Any]
 
 HOPS_AT_MOST = 1
@@ -271,10 +273,10 @@ def heads_of(conn: "sqlite3.Connection", row: Row) -> dict[str, str]:
 
 
 # ----------------------------------------------------------------------------- owing and holding (writes, no model)
-def owe(conn: "sqlite3.Connection", row: Row) -> Assessment | None:
+def owe(conn: "sqlite3.Connection", row: Row, write: bool = True) -> Assessment | None:
     """For a task whose next stage carries a Skip this stage when no check in code stops: its verdict, owed (pending)
-    when there is none for the task as it is now. In the caller's write; never asks the model. None when the next
-    stage has no such rule."""
+    when there is none for the task as it is now. In the caller's write (`write` off: only what it would owe);
+    never asks the model. None when the next stage has no such rule."""
     from . import task_verdicts as TV
 
     nxt: Row | None = _E().plain_next(conn, row)
@@ -283,7 +285,7 @@ def owe(conn: "sqlite3.Connection", row: Row) -> Assessment | None:
     found = assess(conn, row, nxt)
     if found.state == NONE:
         return None
-    if found.state == PENDING and found.rule is not None and found.verdict is None:
+    if write and found.state == PENDING and found.rule is not None and found.verdict is None:
         TV.owe(
             conn,
             "stage_rule",
@@ -319,24 +321,25 @@ READY_SQL = (
 )
 
 
-def _owe_ready(conn: "sqlite3.Connection", task_id: str) -> int:
-    """Owe the skip verdict of one task when it is ready (everything its stage asks is met). A snooze holds it, but the
-    one its owner bot set on its own task does not: that ends once the stage is met (task_engine.move_on_past_own_snooze),
-    and the verdict must be owed for it to go on."""
+def owe_ready(conn: "sqlite3.Connection", task_id: str, write: bool = True) -> int:
+    """Owe the skip verdict of one open task when it is ready (everything its stage asks is met), or only count it
+    (`write` off). A snooze holds it, but the one its owner bot set on its own task does not: that ends once the stage
+    is met (task_engine.move_on_past_own_snooze), and the verdict must be owed for it to go on."""
     from . import task_requirements as R
 
     E = _E()
     row = E.task(conn, task_id)
-    if not row or (row.get("snooze") and not E.own_snooze(row)) or R.unmet(conn, {**row, "snooze": None}):
+    if not row or row["status"] != "open" or (row.get("snooze") and not E.own_snooze(row)):
         return 0
-    had = conn.execute("SELECT count(*) FROM task_verdicts WHERE task_id=?", (task_id,)).fetchone()[0]
-    owe(conn, row)
-    return int(conn.execute("SELECT count(*) FROM task_verdicts WHERE task_id=?", (task_id,)).fetchone()[0] - had)
+    if R.unmet(conn, {**row, "snooze": None}):
+        return 0
+    found = owe(conn, row, write)
+    return int(found is not None and found.state == PENDING and found.rule is not None and found.verdict is None)
 
 
-def scan(conn: "sqlite3.Connection", limit: int) -> int:
-    """Owe the skip verdicts of ready tasks in the stage before a skip rule's, walked fairly (task_verdicts.fair).
-    Returns how many were owed."""
+def waiting(conn: "sqlite3.Connection", limit: int) -> "TV.Owing":
+    """The ready tasks in the stage before a skip rule's that owe a skip verdict, walked fairly (task_verdicts.fair).
+    Reads only."""
     from . import task_verdicts as TV
 
     E = _E()
@@ -346,9 +349,9 @@ def scan(conn: "sqlite3.Connection", limit: int) -> int:
         ids = [str(s["id"]) for s in work]
         before += [ids[ids.index(s) - 1] for s in rule["stages"] if s in ids and ids.index(s) > 0]
     if not before:
-        return 0
+        return TV.Owing([])
     stages = json.dumps(sorted(set(before)))
-    return TV.fair(conn, "skips", READY_SQL, (stages,), lambda task_id: _owe_ready(conn, task_id), limit)
+    return TV.fair(conn, "skips", READY_SQL, (stages,), lambda task_id: owe_ready(conn, task_id, write=False), limit)
 
 
 # ----------------------------------------------------------------------------- what a move writes

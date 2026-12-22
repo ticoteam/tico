@@ -99,6 +99,38 @@ def test_a_later_pass_searches_only_past_the_rows_already_searched_and_still_set
     assert searches and all(f"rowid>{top} " in s for s in searches)
 
 
+def test_the_first_pass_after_a_start_finds_unwalked_history_from_the_id_index_alone(api):
+    """History an older server wrote is in no queue: a first pass finds it whatever page it falls in, without opening
+    the messages it passes over."""
+    store = api.app.state.store
+    backlog(store, 7)
+    with store.transaction() as c:
+        c.execute(
+            "INSERT INTO messages(id,conversation_id,sender_id,recipient_id,kind,body,created_at,refs) "
+            "SELECT '',conversation_id,sender_id,recipient_id,kind,body,created_at,refs FROM messages WHERE id='old-0'"
+        )
+    with store.read() as c:
+        read_deps.sweep(c)
+    missed = ["m:", "m:old-0", "m:old-3", "m:old-6"]  # the first id a page can hold is an empty one
+    with store.transaction() as c:
+        for table in ("read_deps", "read_index", "read_dirty"):
+            c.executemany(f"DELETE FROM {table} WHERE key=?", [(key,) for key in missed])
+    statements, searched = [], {}
+    with store.read() as c:
+        c.set_trace_callback(statements.append)
+        walked = read_deps.sweep(c, span=2, searched=searched)
+        c.set_trace_callback(None)
+        settled = [r[0] for r in c.execute("SELECT key FROM read_index WHERE key LIKE 'm:old-%' ORDER BY key")]
+        assert walked == 4 and settled == [f"m:old-{i}" for i in range(7)]
+        assert c.execute("SELECT 1 FROM read_index WHERE key='m:'").fetchone()
+        assert searched["messages"] == c.execute("SELECT max(rowid) FROM messages").fetchone()[0]
+        searches = [s for s in statements if "FROM read_deps d WHERE d.key='m:'" in s]
+        assert len(searches) >= 4
+        for search in searches:
+            plan = [r[3] for r in c.execute("EXPLAIN QUERY PLAN " + search)]
+            assert plan[0].startswith("SEARCH t USING COVERING INDEX"), plan
+
+
 def test_a_run_is_walked_once_per_write_and_every_message_naming_it_still_depends_on_it(api, monkeypatch):
     """Every message of a turn names its run, and the run's state changes re-queue them all: the run's events are read
     once for the write, not once per message, and each message still records the run's nodes."""

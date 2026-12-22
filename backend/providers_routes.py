@@ -22,6 +22,7 @@ import hashlib
 import hmac
 import json
 from . import model_login
+from . import outbound_lane
 from . import releases
 import sqlite3
 import threading
@@ -45,6 +46,7 @@ class Services:
 
 
 def wire(app: Any, *, updater_only: Callable[..., Any], gateway_image_slots: int) -> None:
+    outbound_lane.wire(app)
     app.state.image_slots = threading.BoundedSemaphore(gateway_image_slots)
     app.state.providers_routes_services = Services(
         updater_only=updater_only, data_slots=threading.BoundedSemaphore(gateway_image_slots)
@@ -198,6 +200,7 @@ def gateway_catalog(request: Request, deps: Injected, query: str = ""):
 
 
 @router.post("/api/v2/gateway/search")
+@outbound_lane.on(outbound_lane.GATEWAY)
 def gateway_search(request: Request, body: M.GatewaySearch, deps: Injected):
     """Web search through the Tico AI Gateway (`tico_gateway_search`), asked with the company's gateway key and, for a
     bot, as that bot. Whoever may call the API may ask; the Gateway meters it."""
@@ -231,6 +234,7 @@ def gateway_search(request: Request, body: M.GatewaySearch, deps: Injected):
 
 
 @router.post("/api/v2/gateway/fetch")
+@outbound_lane.on(outbound_lane.GATEWAY)
 def gateway_fetch(request: Request, body: M.GatewayFetch, deps: Injected):
     """Read a web page or PDF through the Tico AI Gateway (`tico_gateway_fetch`), asked with the company's gateway key
     and, for a bot, as that bot. Whoever may call the API may ask; the Gateway meters it."""
@@ -264,6 +268,7 @@ def gateway_fetch(request: Request, body: M.GatewayFetch, deps: Injected):
 
 
 @router.post("/api/v2/gateway/digest")
+@outbound_lane.on(outbound_lane.GATEWAY)
 def gateway_digest(request: Request, body: M.GatewayDigest, deps: Injected):
     """Group many items into one digest through the Tico AI Gateway (`tico_gateway_digest`), asked with the company's
     gateway key and, for a bot, as that bot. Whoever may call the API may ask; the Gateway meters it."""
@@ -297,6 +302,7 @@ def gateway_digest(request: Request, body: M.GatewayDigest, deps: Injected):
 
 
 @router.post("/api/v2/gateway/images")
+@outbound_lane.on(outbound_lane.GATEWAY)
 def gateway_images(request: Request, body: M.GatewayImage, deps: Injected):
     """Make an image through the Tico AI Gateway (`tico_gateway_image`), asked with the company's gateway key and, for a
     bot, as that bot. Whoever may call the API may ask; the Gateway meters it."""
@@ -385,6 +391,7 @@ def _video_budget_refusal(store, telemetry, who, what):
 
 
 @router.post("/api/v2/gateway/videos", status_code=202)
+@outbound_lane.on(outbound_lane.GATEWAY, status_code=202)
 def gateway_video(request: Request, body: M.GatewayVideo, deps: Injected):
     """Start a video through the Tico AI Gateway (`tico_gateway_video`), asked with the company's gateway key and, for a
     bot, as that bot. The answer is the job, queued: its id is checked with `GET /api/v2/gateway/videos/{id}`."""
@@ -468,6 +475,7 @@ def shots_reconcile(tid: str, request: Request, body: M.ShotsReconcile, deps: In
 
 
 @router.get("/api/v2/gateway/videos/{job_id}")
+@outbound_lane.on(outbound_lane.GATEWAY)
 def gateway_video_status(job_id: str, request: Request, deps: Injected):
     """A video job's state, and its price once it is done (`tico_gateway_video_status`)."""
     store = deps.store
@@ -486,6 +494,7 @@ def gateway_video_status(job_id: str, request: Request, deps: Injected):
 
 
 @router.get("/api/v2/gateway/videos/{job_id}/content")
+@outbound_lane.on(outbound_lane.GATEWAY)
 def gateway_video_content(job_id: str, request: Request, deps: Injected):
     """The MP4 of a done video, read through the server (`tico_gateway_video_status` saves it). HQ keeps none."""
     store = deps.store
@@ -578,6 +587,7 @@ def _read_data_job(base, key, job_id, headers, *, replay=False):
 
 
 @router.post("/api/v2/gateway/data/{service}")
+@outbound_lane.on(outbound_lane.GATEWAY)
 def gateway_data(service: str, request: Request, body: M.GatewayData, deps: Injected):
     """Run a paid lookup. The same caller and operation can only submit once within the retry window."""
     store = deps.store
@@ -629,6 +639,7 @@ def gateway_data(service: str, request: Request, body: M.GatewayData, deps: Inje
 
 
 @router.get("/api/v2/gateway/data/jobs/{job_id}")
+@outbound_lane.on(outbound_lane.GATEWAY)
 def gateway_data_job(job_id: str, request: Request, deps: Injected):
     """Read a data job with the same company's Gateway key."""
     store = deps.store

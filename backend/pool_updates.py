@@ -33,12 +33,35 @@ def _planned(row, server, kind=""):
     )
 
 
+def _grant(rid, release):
+    # After a successful upgrade the previous holder must earn its next turn again.
+    return f"{rid}/{release}"
+
+
+def _busy(c, rid):
+    # A single long-running bot alone still gets the ordinary update. Avoid stopping
+    # all starts behind it when the same computer is also serving other work.
+    live = c.execute(
+        "SELECT 1 FROM attempts WHERE runner_id=? AND state IN ('leased','running') AND lease_until>? LIMIT 2",
+        (rid, H.now()),
+    ).fetchall()
+    if len(live) != 1:
+        return bool(live)
+    return bool(
+        c.execute(
+            """SELECT 1 FROM assignments a JOIN jobs j ON j.bot_id=a.bot
+            WHERE a.runner_id=? AND j.state='queued' AND j.held=0 LIMIT 1""",
+            (rid,),
+        ).fetchone()
+    )
+
+
 def wait(c, rid, row, server, kind):
     # Never delay a required compatibility update or cancel an update already in flight.
     if row["update_state"] in DRAINING or not _planned(row, server, kind):
         return False
     place = _place(c, rid)
-    return bool(place and place["holder"] != rid)
+    return bool(place and place["holder"] != _grant(rid, row["release"]))
 
 
 def heartbeat(c, rid, release):
@@ -55,7 +78,8 @@ def heartbeat(c, rid, release):
     peers = [
         dict(r)
         for r in c.execute(
-            """SELECT v.runner_id,v.release,v.kind,v.update_state,v.reported_at,e.entry,s.last_seen_at
+            """SELECT v.runner_id,v.release,v.kind,v.update_state,v.reported_at,e.entry,s.last_seen_at,
+                v.outdated_for,v.outdated_since,s.restart_requested_at
             FROM compute_pool_members m JOIN runners_with_state s ON s.id=m.runner_id
             JOIN runner_versions v ON v.runner_id=m.runner_id LEFT JOIN runner_entries e ON e.runner_id=m.runner_id
             WHERE m.pool_id=? AND s.revoked_at IS NULL AND (v.reported_at>? OR s.last_seen_at>?)""",
@@ -64,11 +88,20 @@ def heartbeat(c, rid, release):
     ]
     if any(p["update_state"] in DRAINING for p in peers):
         return
-    candidates = {p["runner_id"] for p in peers if p["update_state"] not in DEFERRED and _planned(p, server)}
-    if place["holder"] in candidates or rid not in candidates:
+    candidates = [p for p in peers if p["update_state"] not in DEFERRED and _planned(p, server)]
+    if any(_grant(p["runner_id"], p["release"]) == place["holder"] for p in candidates):
         return
+    here = next((p for p in candidates if p["runner_id"] == rid), None)
+    if not here:
+        return
+    # A compatible update can wait for the queue to ease until the usual owner
+    # notification. A direct restart request does not wait for a quieter queue.
+    since = here["outdated_since"] if here["outdated_for"] == server else None
+    if not here["restart_requested_at"] and (not since or H.shift(since, seconds=versions.NUDGE_AFTER_S) > H.now()):
+        if _busy(c, rid):
+            return
     c.execute(
         """INSERT INTO registry_metadata(key,value) VALUES(?,?)
         ON CONFLICT(key) DO UPDATE SET value=excluded.value""",
-        ("pool-update:" + place["pool_id"], rid),
+        ("pool-update:" + place["pool_id"], _grant(rid, release)),
     )

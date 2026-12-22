@@ -1,8 +1,10 @@
 """Contact support (PRIVACY.md, "Support tickets"): the form's request is forwarded to HQ, only on submit and never in demo
 mode, and a person sees their own tickets and HQ's replies, and no one else's."""
 
+import base64
 import json
 import logging
+import uuid
 
 import httpx
 import pytest
@@ -908,3 +910,269 @@ def test_a_reply_says_whether_ai_or_a_person_wrote_it_and_never_who(environment,
         ("Odd", None),
     ]
     assert "chris@tico.team" not in json.dumps(listed)
+
+
+PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 24
+JPEG = b"\xff\xd8\xff\xe0" + b"\x00" * 24
+
+
+def picture(raw=PNG, kind="image/png", name="shot.png"):
+    return {"name": name, "type": kind, "data": base64.b64encode(raw).decode()}
+
+
+def _write(api, ticket, headers, key="", **body):
+    """A message on `ticket`, under `key` or a new Idempotency-Key."""
+    headers = {**headers, "Idempotency-Key": key or str(uuid.uuid4())}
+    return api.post(f"/api/v2/support/tickets/{ticket}/messages", json={"message": "", **body}, headers=headers)
+
+
+def test_images_go_to_hq_after_the_ticket_and_come_back_with_their_ids(environment, hq):
+    """A new ticket goes to HQ in words only; its images follow as a message with no words, over the 2 MB a plain send
+    may be, and HQ's ids for them come back on it. A follow-up's words and images are one message."""
+    api = environment()
+    riley = as_person(api, "riley")
+    assert file(api, riley, images=[picture()]).status_code == 422  # a ticket carries no images
+    r = file(api, riley)
+    assert r.status_code == 200, r.text
+    assert "images" not in json.loads(hq.seen[-1].content)
+    ticket = r.json()["id"]
+    big = b"\x89PNG\r\n\x1a\n" + b"\x01" * (3 * 1024 * 1024)  # 4 MB as base64: over the guard's 2 MB
+    r = _write(api, ticket, riley, images=[picture(name="C:\\Users\\riley\\shot.png"), picture(big, name="big.png")])
+    assert r.status_code == 200, r.text
+    assert json.loads(hq.seen[-2].content) == {
+        "message": "",
+        "images": [picture(name="shot.png"), picture(big, name="big.png")],
+    }
+    (message,) = r.json()["messages"]
+    assert message["body"] == "" and [(i["name"], i["type"], i["size"]) for i in message["images"]] == [
+        ("shot.png", "image/png", len(PNG)),
+        ("big.png", "image/png", len(big)),
+    ]
+    assert all(support.IMAGE_ID.fullmatch(i["id"]) for i in message["images"])
+
+    r = _write(api, ticket, riley, message="And the error", images=[picture(JPEG, "image/jpeg", "err.jpg")])
+    assert r.status_code == 200, r.text
+    assert json.loads(hq.seen[-2].content) == {
+        "message": "And the error",
+        "images": [picture(JPEG, "image/jpeg", "err.jpg")],
+    }
+    assert [(i["name"], i["type"]) for i in r.json()["messages"][-1]["images"]] == [("err.jpg", "image/jpeg")]
+    # No words and no images is no message; a message without images says nothing of them, to HQ or the page.
+    mark = len(hq.seen)
+    assert _write(api, ticket, riley).status_code == 422 and len(hq.seen) == mark
+    _write(api, ticket, riley, message="Thanks")
+    assert json.loads(hq.seen[-2].content) == {"message": "Thanks"}
+    assert "images" not in api.get("/api/v2/support/tickets", headers=riley).json()["tickets"][0]["messages"][-1]
+
+
+def test_images_hq_keeps_on_a_tickets_opening_message_are_shown_on_it(environment, hq):
+    api = environment()
+    riley = as_person(api, "riley")
+    file(api, riley)
+    image = {"id": "im_" + "a" * 24, "name": "shot.png", "type": "image/png", "size": len(PNG)}
+    next(iter(hq.tickets.values()))["images"] = [image]
+    api.post("/api/v2/support/tickets/refresh", headers=riley)
+    (listed,) = api.get("/api/v2/support/tickets", headers=riley).json()["tickets"]
+    assert listed["images"] == [image]
+
+
+@pytest.mark.parametrize(
+    "images",
+    [
+        [picture(kind="image/svg+xml")],  # not one of the four types
+        [picture(JPEG, "image/png")],  # the bytes are a JPEG's
+        [picture(b"RIFF\x00\x00\x00\x00WAVE" + b"\x00" * 8, "image/webp")],  # RIFF, but not WebP
+        [{"name": "x.png", "type": "image/png", "data": "not base64!"}],
+        [picture(b"\x89PNG\r\n\x1a\n" + b"\x00" * (5 * 1024 * 1024), name="huge.png")],  # over 5 MiB decoded
+        [picture()] * 5,  # over 4 to a message
+    ],
+)
+def test_images_that_break_the_limits_are_refused_before_anything_reaches_hq(environment, hq, images):
+    api = environment()
+    riley = as_person(api, "riley")
+    ticket = file(api, riley).json()["id"]
+    reached = len(hq.seen)
+    r = _write(api, ticket, riley, message="Hi", images=images)
+    assert r.status_code == 422 and r.json()["error"]["detail"] == support.IMAGES_REFUSED, r.text
+    assert len(hq.seen) == reached
+
+
+def test_images_come_only_from_a_persons_own_browser(environment, hq):
+    """A personal API token, the local owner token, the Assistant or Agent Ops never send images, and keep the guard's
+    2 MB; only a person's own session may send more. Someone else's ticket is not found before any image is read."""
+    api = environment()
+    riley = as_person(api, "riley")
+    settings = api.app.state.store.settings
+    settings.test_identities["riley-token"] = Identity(
+        "human:riley", "human", email="riley@acme.example", via_token=True
+    )
+    settings.test_identities["riley-ops"] = Identity(
+        "human:riley", "human", email="riley@acme.example", via="botops", confirmed=True
+    )
+    ticket = file(api, riley).json()["id"]
+    mark = len(hq.seen)
+    for headers in (signed_in("riley-token"), signed_in("riley-ops"), _assistant(api)):
+        r = _write(api, ticket, headers, message="Hi", images=[picture()])
+        assert r.status_code == 403, r.text
+    big = [picture(b"\x89PNG\r\n\x1a\n" + b"\x01" * (2 * 1024 * 1024), name="big.png")]
+    assert _write(api, ticket, signed_in("riley-token"), message="Hi", images=big).status_code == 413
+    assert len(hq.seen) == mark
+    # The local owner token is a bearer too; and another's ticket is not found, its images never checked.
+    owners = file(api).json()["id"]
+    mark = len(hq.seen)
+    assert _write(api, owners, signed_in(), message="Hi", images=[picture()]).status_code == 403
+    r = _write(api, ticket, signed_in(), message="Hi", images=[{"name": "x.png", "type": "image/png", "data": "!"}])
+    assert r.status_code == 404 and len(hq.seen) == mark
+
+
+@pytest.mark.parametrize(
+    ("status", "answer", "code"),
+    [
+        (413, {"error": "too_large"}, "images_rejected"),
+        (422, {"error": "invalid", "field": "images"}, "images_rejected"),  # HQ's checks, or a ticket it holds as spam
+        (409, {"error": "too_many_images"}, "too_many_images"),
+        (429, {"error": "busy"}, "support_busy"),
+        (429, {"error": "images_busy"}, "support_busy"),
+    ],
+)
+def test_hq_refusing_the_images_is_said_and_they_are_never_dropped(environment, hq, status, answer, code):
+    """HQ's refusal of a message's images is said as such and nothing is sent again without them; busy may be tried
+    again later."""
+    api = environment()
+    riley = as_person(api, "riley")
+    ticket = file(api, riley).json()["id"]
+    mark = len(hq.seen)
+    hq.write_answer = (status, answer)
+    r = _write(api, ticket, riley, message="Hi", images=[picture()])
+    assert r.status_code == {413: 422}.get(status, status) and r.json()["error"]["code"] == code, r.text
+    assert bool(r.json()["error"].get("retryable")) is (status == 429)
+    assert len(hq.seen) == mark + 1
+
+
+def test_an_hq_from_before_images_refusing_them_is_said(environment, hq):
+    api = environment()
+    riley = as_person(api, "riley")
+    ticket = file(api, riley).json()["id"]
+    hq.knows_images = False
+    r = _write(api, ticket, riley, message="Hi", images=[picture()])
+    assert r.status_code == 422 and r.json()["error"]["code"] == "images_rejected"
+    assert all(not t["messages"] for t in hq.tickets.values())
+
+
+def test_a_message_sent_again_under_its_key_goes_to_hq_once(environment, hq):
+    """The same Idempotency-Key again (an answer lost on the way) is answered as before, not sent twice; the key on a
+    different message is refused. A send HQ refused keeps nothing, so the same key goes through once it can."""
+    api = environment()
+    riley = as_person(api, "riley")
+    ticket = file(api, riley).json()["id"]
+    first = _write(api, ticket, riley, "send-1", images=[picture()])
+    mark = len(hq.seen)
+    again = _write(api, ticket, riley, "send-1", images=[picture()])
+    assert first.status_code == again.status_code == 200 and again.json() == first.json()
+    assert len(hq.seen) == mark and len(next(iter(hq.tickets.values()))["messages"]) == 1
+    r = _write(api, ticket, riley, "send-1", message="Other")
+    assert r.status_code == 409 and r.json()["error"]["code"] == "idempotency_conflict"
+    hq.write_answer = (429, {"error": "busy"})
+    assert _write(api, ticket, riley, "send-2", message="Later").status_code == 429
+    hq.write_answer = None
+    assert _write(api, ticket, riley, "send-2", message="Later").status_code == 200
+    assert len(next(iter(hq.tickets.values()))["messages"]) == 2
+
+
+def test_a_ticket_sent_again_while_the_first_is_on_its_way_is_filed_once(environment, hq, monkeypatch):
+    import threading
+
+    class Watched:
+        """The key's lock, saying when a second send is at it."""
+
+        def __init__(self):
+            self.lock, self.second, self.at = threading.Lock(), threading.Event(), 0
+
+        def __enter__(self):
+            self.at += 1
+            if self.at == 2:
+                self.second.set()
+            self.lock.acquire()
+
+        def __exit__(self, *_):
+            self.lock.release()
+
+    api = environment()
+    who = Identity("human:riley", "human", email="riley@acme.example")
+    as_person(api, "riley")
+    started, release = threading.Event(), threading.Event()
+
+    def slow(request):
+        if request.url.path == "/v1/support":
+            started.set()
+            release.wait(5)
+        return hq(request)
+
+    monkeypatch.setattr(support, "TRANSPORT", httpx.MockTransport(slow))
+    answers, lock = [], Watched()
+    api.app.state.support.keyed[("file", who.actor, "idem:k1")] = (lock, 0)
+    body = support.SupportTicket(message="The board will not load")
+
+    def send():
+        answers.append(api.app.state.support.file(who, body, "idem:k1"))
+
+    first, second = threading.Thread(target=send), threading.Thread(target=send)
+    first.start()
+    assert started.wait(5)
+    second.start()
+    assert lock.second.wait(5)  # the second is waiting on the first
+    release.set()
+    first.join(5)
+    second.join(5)
+    assert len(answers) == 2 and answers[0]["id"] == answers[1]["id"]
+    assert sum(1 for r in hq.seen if r.method == "POST" and r.url.path == "/v1/support") == 1
+
+
+def test_only_image_metadata_that_reads_right_is_kept():
+    good = {"id": "im_" + "a" * 24, "name": "a/b/shot.png", "type": "image/png", "size": 10}
+    kept = support._messages(
+        [
+            {
+                "id": 1,
+                "from": "staff",
+                "body": "See this",
+                "images": [
+                    good,
+                    {**good, "id": "im_short"[:6]},  # too short
+                    {**good, "id": "im_../../secrets"},  # not url-safe
+                    {**good, "id": 7},
+                    {**good, "type": "image/svg+xml"},
+                    {**good, "size": 6 * 1024 * 1024},
+                    {**good, "size": "10"},
+                    "im_" + "b" * 24,
+                ],
+            },
+            {"id": 2, "from": "person", "body": "No images", "images": "lots"},
+        ]
+    )
+    assert kept[0]["images"] == [{**good, "name": "shot.png"}]
+    assert "images" not in kept[1]
+
+
+def test_an_image_is_served_to_the_tickets_owner_only_as_the_type_it_is(environment, hq):
+    api = environment()
+    riley, morgan = as_person(api, "riley"), as_person(api, "morgan")
+    ticket = file(api, riley).json()
+    (image,) = _write(api, ticket["id"], riley, images=[picture(name="shot.png")]).json()["messages"][0]["images"]
+    url = f"/api/v2/support/tickets/{ticket['id']}/images/{image['id']}"
+    r = api.get(url, headers=riley)
+    assert r.status_code == 200 and r.content == PNG
+    assert r.headers["content-type"] == "image/png"
+    assert r.headers["x-content-type-options"] == "nosniff"
+    assert r.headers["cache-control"] == "private, max-age=3600"
+    assert r.headers["content-disposition"] == 'inline; filename="shot.png"'
+    # Another person, an id HQ could not have made, and one it does not have: not found, the last asked of HQ only.
+    mark = len(hq.seen)
+    assert api.get(url, headers=morgan).status_code == 404
+    assert api.get(f"/api/v2/support/tickets/{ticket['id']}/images/..%2Fx", headers=riley).status_code == 404
+    assert len(hq.seen) == mark
+    missing = f"/api/v2/support/tickets/{ticket['id']}/images/im_{'z' * 24}"
+    assert api.get(missing, headers=riley).status_code == 404
+    # Bytes HQ sends that are not what their type says are not passed on.
+    hq.images[image["id"]]["data"] = b"<svg onload=alert(1)>"
+    assert api.get(url, headers=riley).status_code == 502

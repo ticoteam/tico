@@ -8,6 +8,7 @@ import { Empty } from '@/kit/Empty';
 import { Field } from '@/kit/Field';
 import { Facts, LabelValue } from '@/kit/LabelValue';
 import { Select } from '@/kit/Select';
+import { Skeleton, useDelayed } from '@/kit/Skeleton';
 import { toast } from '@/kit/Toast';
 import { Section } from '@/pagekinds';
 import { Foot, Line, Verb, Word, act } from './parts';
@@ -18,6 +19,19 @@ import {
 } from './queries';
 
 /* General's cards from the old app (ui/app/settings.ts, settings-repositories.ts): the team icon and Repositories. Each reads its own call and stays away when the server says it is not yours. */
+
+/** Reserve the section head and the usual single row immediately. Only slow reads show the bars. */
+export function PendingSection() {
+  const show = useDelayed();
+  return (
+    <section className="stage pk-sec is-skeleton" aria-hidden="true">
+      <header className="stage-head">{show && <Skeleton className="sk-head" width={18} />}</header>
+      <div className="facts">
+        <div className="fact">{show && <Skeleton width={60} />}</div>
+      </div>
+    </section>
+  );
+}
 
 // ---------------------------------------------------------------- the team icon (owner changes it)
 
@@ -166,6 +180,7 @@ export function Repositories({ admin, owner }: { admin: boolean; owner: boolean 
   const [find, setFind] = useState('');
   const [making, setMaking] = useState(false);
   const v = q.data;
+  if (q.isLoading) return <PendingSection />;
   if (!Array.isArray(v?.repositories)) return null;
   if (!v.github_connected)
     return (

@@ -40,8 +40,11 @@ class InboxRewrite(TypedDict):
 @answer
 class InboxRewriteConfig(TypedDict):
     enabled: bool
+    """False is off, whatever `summarize_all` says"""
     model: str
     pool: str
+    summarize_all: NotRequired[bool]
+    """While enabled, true summarizes every eligible main-list item; absent (or false) only the unclear ones"""
 
 
 InboxRewriteOutcome = Literal["kept", "abstain", "rejected", "no_result"]
@@ -133,7 +136,8 @@ class InboxItem(TypedDict):
     folded_into: NotRequired[str]
     """On a Hidden item that is a duplicate: the `item_ref` of the main-list card it is folded under (Pin brings it back)"""
     rewrite: NotRequired[InboxRewrite]
-    """Optional grounded one-shot ask clarification for unclear free-text asks when opted in"""
+    """Optional grounded one-shot summary, when opted in: of unclear free-text asks, or of every eligible item with
+    `summarize_all` (then `ask` is a plain statement when nothing is asked of you)"""
 
 
 @answer
@@ -232,6 +236,9 @@ class InboxRules(TypedDict):
     rewrite: InboxRewriteConfig
     rewrite_models: list[InboxRewriteChoice]
     rewrite_pools: list[InboxRewriteChoice]
+    rewrite_unset: NotRequired[bool]
+    """True only while you have never saved a `rewrite` setting (`rewrite` is then the default); omitted once you have,
+    off included"""
     rewrite_status: NotRequired[InboxRewriteStatus]
     """On GET /api/v2/inbox/rules only: recent personal-plan rewrite completion counts for your current model/config;
     omitted on PUT or when inactive or empty."""

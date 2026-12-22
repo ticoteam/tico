@@ -1,5 +1,5 @@
 import { Link, useLocation, useNavigate, useRouter, type LinkProps } from '@tanstack/react-router';
-import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { CardsContext } from '@/kit/Popover';
 import { Icon } from '@/kit/Icon';
 import { IconButton } from '@/kit/IconButton';
@@ -144,6 +144,26 @@ export function Desk(p: DeskProps) {
     tucked: [],
   });
   const mate = center === 'teammate';
+  // the view takes the focus as it opens (what opened it goes inert under it), unless something in it has it already,
+  // and gives it back as it closes: to that same link, or the one like it if the list was drawn again
+  const modal = useRef<HTMLDivElement>(null);
+  const opener = useRef<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    if (!mate || modal.current?.contains(document.activeElement)) return;
+    opener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    modal.current?.focus({ preventScroll: true });
+  }, [mate]);
+  useEffect(() => {
+    if (!mate) return;
+    return () => {
+      const el = opener.current;
+      if (!el || (document.activeElement && document.activeElement !== document.body)) return;
+      opener.current = null;
+      const link = el.getAttribute('href');
+      const back = el.isConnected ? el : link && document.querySelector<HTMLElement>(`.desk-row a[href="${CSS.escape(link)}"]`);
+      if (back && !back.closest('[inert]')) back.focus({ preventScroll: true });
+    };
+  }, [mate]);
   const section = sectionOf(path)?.id;
   const openLabel = sectionPageOf(path)?.label;
   const [stripHost, setStripHost] = useState<HTMLElement | null>(null);
@@ -204,7 +224,7 @@ export function Desk(p: DeskProps) {
               {mate ? (
                 <>
                   <div className="desk-scrim" aria-hidden="true" onClick={leaveMate} />
-                  <div className="ly desk-modal" role="dialog" aria-modal="true" aria-label="Teammate" data-split={p.split ? '' : undefined}>
+                  <div ref={modal} tabIndex={-1} className="ly desk-modal" role="dialog" aria-modal="true" aria-label="Teammate" data-split={p.split ? '' : undefined}>
                     {p.split && (
                       <header className="desk-modal-head">
                         <div className="desk-modal-who">

@@ -57,6 +57,21 @@ describe('Menu', () => {
     expect(await screen.findByLabelText('Search menu')).toBeTruthy();
   });
 
+  it('returns focus on Escape even when new actions made the next menu searchable', async () => {
+    const actions = (count: number) => (
+      <Menu trigger={<button>More</button>}>
+        {Array.from({ length: count }, (_, i) => <MenuItem key={i} label={String(i)} onSelect={() => {}} />)}
+      </Menu>
+    );
+    const { rerender } = render(actions(6));
+    fireEvent.click(screen.getByRole('button', { name: 'More' }));
+    const menu = await screen.findByRole('menu');
+    rerender(actions(7));
+    fireEvent.keyDown(menu, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'More' }));
+  });
+
   it('closes with Escape and gives focus back to its button', async () => {
     render(<TaskMenu />);
     const more = screen.getByRole('button', { name: 'More' });

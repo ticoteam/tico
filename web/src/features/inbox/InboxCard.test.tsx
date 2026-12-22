@@ -302,6 +302,96 @@ describe('a task’s card', () => {
   });
 });
 
+describe('a card’s summary', () => {
+  const FREE: InboxItem = { ...ASK, needs_id: 'v1:r2', requirement_id: 'r2', rewrite: { ask: 'Can the launch note go out today?', context: 'Ana finished the draft.' } };
+  const need = { requirement_id: 'r2', kind: 'ok', line: 'OK the launch note?', met: false, may: ['ok', 'no'] };
+  const task = (over: object = {}) => ({ id: 'k1', version: 3, request: { text: 'Draft it for the owners.' }, to_leave: [{ ...need, ...over }] });
+  const noGrant = (url: string) => (url.includes('/api/v2/oks/') ? new Response('{}', { status: 404, headers: { 'Content-Type': 'application/json' } }) : {});
+
+  it('heads a thread with its FYI statement as written, over its own title and messages', async () => {
+    draw(<InboxCard item={{ ...THREAD, rewrite: { ask: 'The lease was renewed until June.', context: 'Ben signed it.' } }} triage={triage()} />);
+    expect(await screen.findByRole('heading', { name: 'The lease was renewed until June.' })).toBeTruthy();
+    expect(screen.getAllByRole('heading')).toHaveLength(1);
+    expect(screen.getByText('Ben signed it.')).toBeTruthy();
+    expect(screen.getByText('Lease')).toBeTruthy();
+    expect(screen.getByTestId('chat')).toBeTruthy();
+    expect(screen.queryByRole('button')).toBeNull();
+  });
+
+  it('heads a free-text task ask with its question and keeps its title, sender, request, link and decision', async () => {
+    reads = noGrant;
+    draw(<InboxCard item={FREE} triage={triage()} />, task());
+    expect(await screen.findByRole('heading', { name: 'Can the launch note go out today?' })).toBeTruthy();
+    expect(screen.getByText('Ana finished the draft.')).toBeTruthy();
+    expect(screen.getByText('Write the launch note')).toBeTruthy();
+    expect(document.querySelector('.ibx-askb .ibx-from')).toBeTruthy();
+    expect(screen.getByText('Draft it for the owners.')).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Open task' }).getAttribute('href')).toBe('/task/7');
+    expect(screen.getByLabelText('decision r2')).toBeTruthy();
+  });
+
+  it('never says the ask or the title twice when the summary repeats them', async () => {
+    draw(<InboxCard item={{ ...THREAD, rewrite: { ask: 'Lease', context: 'Lease' } }} triage={triage()} />);
+    await screen.findByTestId('chat');
+    expect(screen.getAllByText('Lease')).toHaveLength(1);
+    cleanup();
+
+    reads = noGrant;
+    draw(<InboxCard item={{ ...FREE, rewrite: { ask: FREE.line, context: 'Ana finished the draft.' } }} triage={triage()} />, task());
+    expect(await screen.findByText('Ana finished the draft.')).toBeTruthy();
+    expect(screen.getByRole('heading', { name: 'Write the launch note' })).toBeTruthy();
+    expect(screen.getAllByText('Write the launch note')).toHaveLength(1);
+    expect(screen.queryByText(FREE.line)).toBeNull();
+  });
+
+  it('never swaps a late summary in while the card is read; the next version shows it', async () => {
+    let show: (next: InboxItem) => void = () => undefined;
+    const Host = () => {
+      const [item, setItem] = useState<InboxItem>(THREAD);
+      show = setItem;
+      return <InboxCard item={item} triage={triage()} />;
+    };
+    draw(<Host />);
+    expect(await screen.findByRole('heading', { name: 'Lease' })).toBeTruthy();
+    const rewrite = { ask: 'The lease was renewed until June.' };
+    act(() => show({ ...THREAD, rewrite }));
+    expect(screen.getByRole('heading', { name: 'Lease' })).toBeTruthy();
+    act(() => show({ ...THREAD, item_version: '42', rewrite }));
+    expect(screen.getByRole('heading', { name: rewrite.ask })).toBeTruthy();
+  });
+
+  it('never heads mail, a held write or a request', async () => {
+    const rewrite = { ask: 'Made-up summary' };
+    const access: InboxItem = { ...HOLD, item_ref: 'access:a1', kind: 'access', needs_id: 'a1', title: 'Repository access' };
+    for (const item of [MAIL, HOLD, access]) {
+      draw(<InboxCard item={{ ...item, rewrite }} triage={triage()} />);
+      expect(await screen.findByRole('heading', { name: item.title })).toBeTruthy();
+      expect(screen.queryByText(rewrite.ask)).toBeNull();
+      cleanup();
+    }
+  });
+
+  it('never heads an ask that shows an email, or one whose OK is bound by a grant', async () => {
+    reads = noGrant;
+    draw(<InboxCard item={FREE} triage={triage()} />, task({ shows: ['email:e1'] }));
+    expect(await screen.findByLabelText('decision r2')).toBeTruthy();
+    expect(screen.getByRole('heading', { name: 'Write the launch note' })).toBeTruthy();
+    cleanup();
+
+    let asked = 0;
+    reads = (url) => {
+      if (!url.includes('/api/v2/oks/')) return {};
+      asked += 1;
+      return { subject: 'webhook:w1', shown_hash: 'h1', content: {} };
+    };
+    draw(<InboxCard item={FREE} triage={triage()} />, task());
+    await waitFor(() => expect(asked).toBe(1));
+    await act(async () => undefined);
+    expect(screen.getByRole('heading', { name: 'Write the launch note' })).toBeTruthy();
+    expect(screen.queryByText('Can the launch note go out today?')).toBeNull();
+  });
+});
+
 describe('answered on the card', () => {
   const APPROVAL: InboxItem = { ...ASK, item_ref: 'ask:v1:r2', needs_id: 'v1:r2', requirement_id: 'r2', title: 'Approve the launch note' };
   const TASK: InboxItem = { ...base, item_ref: 'k1', lane: 'tasks', kind: 'task', needs_id: 'k1', task_id: 'k1', task_number: 7, title: 'Ship the launch note' };

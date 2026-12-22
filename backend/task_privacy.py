@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Any
 
 from .store import H, Problem
 from . import read_cache
-from .live_privacy import ATTEMPT_MESSAGES_SQL
+from .live_privacy import attempt_messages
 from .live_privacy import sources as meeting_sources
 
 if TYPE_CHECKING:
@@ -303,10 +303,7 @@ def attempt_tasks(c, aid, memo=None):
 
 def _attempt_tasks(c, aid):
     ids = set()
-    rows = c.execute(
-        ATTEMPT_MESSAGES_SQL,
-        (aid, aid),
-    ).fetchall()
+    rows = attempt_messages(c, aid)
     _prime_inputs(c, rows)
     for row in rows:
         ids.update(message_tasks(c, row, include_run=False, current=True))
@@ -337,13 +334,14 @@ def carried_tasks(c, aid):
     """The tasks a run carries the text of: attempt_tasks without the ids an assignment notice names only in its
     `reconcile` list (the requester's other open tasks with this bot: id, title and status, never their bodies)."""
     snapshot(c)
+    from . import provenance_clock
+
+    return provenance_clock.cached(c, ("carried_tasks", aid), lambda: _carried_tasks(c, aid))
+
+
+def _carried_tasks(c, aid):
     ids = set()
-    rows = c.execute(
-        ATTEMPT_MESSAGES_SQL,
-        (aid, aid),
-    ).fetchall()
-    for row in rows:
-        row = dict(row)
+    for row in attempt_messages(c, aid):
         refs = H._json(row.get("refs"), {}) or {}
         if isinstance(refs, dict) and "reconcile" in refs:
             refs = {key: value for key, value in refs.items() if key != "reconcile"}
@@ -1198,12 +1196,17 @@ def attempt_readable(c, actor, aid, memo=None):
 def prime_attempt_messages(c, aids):
     """Read the job message and inputs of many runs in one query per 250, for the attempt_pages_readable checks that
     follow in this snapshot: the same rows and key prime_attempts keeps, without the rest of the runs' provenance, for
-    a page that checks many bot replies but reads no run's tasks (the Threads rail)."""
+    a page that checks many bot replies but reads no run's tasks (the Threads rail). A run whose pages are shared at
+    this count (_attempt_pages) needs no rows."""
     values = read_cache.cache(c)
     if values is None:
         return
+    from . import provenance_clock
+
     wanted = sorted(
-        {aid for aid in aids if isinstance(aid, str) and aid} - {k[1] for k in values if k[:1] == ("attempt_messages",)}
+        aid
+        for aid in {aid for aid in aids if isinstance(aid, str) and aid}
+        if ("attempt_messages", aid) not in values and not provenance_clock.known(c, ("attempt_pages", aid))
     )
     for start in range(0, len(wanted), 250):
         chunk = wanted[start : start + 250]
@@ -1219,31 +1222,56 @@ def prime_attempt_messages(c, aids):
             values[("attempt_messages", aid)] = found[aid]
 
 
+# In _attempt_pages: a message or a reply chain of the run cannot be authorized, whoever reads it. No JSON text is empty.
+REFUSED = ""
+
+
+def _attempt_pages(c, aid):
+    """What a run's job message and inputs, and the messages they reply to, say of pages: each message's
+    PAGE_MESSAGE_KEYS values as JSON text, those that could name a page only, or REFUSED alone. Stored references and
+    never an answer about a reader, all from provenance_clock's sources, so runs share it while those are unchanged."""
+    # The count and the rows shared under it come from one snapshot: a write between them would be shared as older.
+    snapshot(c)
+    from . import files, provenance_clock
+
+    def build():
+        messages = attempt_messages(c, aid)
+        parents, out = reply_chain_rows(c, messages), set()
+        for message in messages:
+            seen = set()
+            while message:
+                refs = H._json(message.get("refs"), {}) or {}
+                if not isinstance(refs, dict):
+                    return {REFUSED}
+                payload = [refs.get(key) for key in PAGE_MESSAGE_KEYS]
+                if any(files._names(payload)):
+                    out.add(json.dumps(payload))
+                mid = message.get("in_reply_to")
+                if not mid or mid in seen:
+                    break
+                if len(seen) + 1 >= REPLY_CHAIN_LIMIT:
+                    return {REFUSED}
+                seen.add(mid)
+                message = parents.get(mid)
+        return out
+
+    return read_cache.value(
+        c,
+        ("attempt_pages", aid),
+        lambda: [
+            text if text == REFUSED else json.loads(text)
+            for text in sorted(provenance_clock.cached(c, ("attempt_pages", aid), build))
+        ],
+        shared=True,
+    )
+
+
 def attempt_pages_readable(c, actor, aid):
     """A run's job message and inputs keep their own file refusal and that of the messages they reply to (the same
-    rule as ReadIndex.attempt_pages). The reply chains are read one query per level for all of them together, so a
-    run with many inputs costs no more statements than one with a few."""
-    values = read_cache.cache(c)
-    messages = values.get(("attempt_messages", aid)) if values is not None else None
-    if messages is None:
-        messages = [
-            dict(row)
-            for row in c.execute(
-                ATTEMPT_MESSAGES_SQL,
-                (aid, aid),
-            ).fetchall()
-        ]
-    parents = reply_chain_rows(c, messages)
-    return all(
-        page_message_readable(c, actor, H._json(message.get("refs"), {}) or {})
-        and reply_pages_readable(
-            c,
-            actor,
-            message,
-            lookup=lambda mid: parents[mid] if mid in parents else H.message(c, mid, include_deleted=True),
-        )
-        for message in messages
-    )
+    rule as ReadIndex.attempt_pages), each message's checked on its own against what this reader may read now. The
+    reply chains are read one query per level for all of them together, so a run with many inputs costs no more
+    statements than one with a few."""
+    return all(payload != REFUSED and page_content_readable(c, actor, payload) for payload in _attempt_pages(c, aid))
 
 
 def run_pages_readable(c, actor, refs):

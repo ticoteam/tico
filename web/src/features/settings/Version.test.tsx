@@ -67,6 +67,24 @@ afterEach(() => {
 });
 
 describe('Company updates', () => {
+  it('keeps owner controls and update requests off until the role is known', () => {
+    const request = vi.fn(async () => json({}));
+    vi.stubGlobal('fetch', request);
+    const row = (owner: boolean | null) => (
+      <QueryClientProvider client={client}>
+        <Version update={{ ...offer, available: false, latest: '' }} owner={owner} />
+      </QueryClientProvider>
+    );
+    const view = render(row(null));
+    expect(screen.queryByText(/Only the owner/)).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Check now' })).toBeNull();
+    view.rerender(row(false));
+    expect(screen.getByText('Only the owner can check for updates.')).toBeTruthy();
+    expect(request).not.toHaveBeenCalled();
+    view.rerender(row(true));
+    expect(screen.getByRole('button', { name: 'Check now' })).toBeTruthy();
+  });
+
   it('refreshes an empty release offer at 30 seconds and two minutes', async () => {
     vi.useFakeTimers();
     let update = { ...offer, latest: '', available: false };
