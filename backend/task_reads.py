@@ -229,16 +229,27 @@ def readable_history(c, auth, who, history, visible_sql):
         ]
     named = sorted({str(e[k]) for e in history for k in ("old", "new") if e.get(k)})
     if named:
-        # The named tasks that exist and that the reader may not read, in one statement.
-        hidden = {
+        # The named tasks that exist, and of those the ones the reader may not read. Most histories name none (a status,
+        # a stage), and then the reader's whole rule is not prepared.
+        tasks = [
             r[0]
             for r in c.execute(
-                "SELECT id FROM tasks WHERE id IN (SELECT value FROM json_each(?)) AND NOT coalesce(("
-                + visible_sql
-                + "),0)",
-                (json.dumps(named),),
+                "SELECT id FROM tasks WHERE id IN (SELECT value FROM json_each(?))", (json.dumps(named),)
             )
-        }
+        ]
+        hidden = (
+            {
+                r[0]
+                for r in c.execute(
+                    "SELECT id FROM tasks WHERE id IN (SELECT value FROM json_each(?)) AND NOT coalesce(("
+                    + visible_sql
+                    + "),0)",
+                    (json.dumps(tasks),),
+                )
+            }
+            if tasks
+            else set()
+        )
         # A deleted one (a blocker's id stays in the history of the task it blocked) as kept words name it: only if it
         # was not private and is not purged. The reader's rule may name columns the trash does not keep.
         hidden |= {

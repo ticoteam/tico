@@ -656,7 +656,14 @@ def _task_meeting_contained_sql(c: Any, v: Viewer, alias: str = "") -> str:
         from .. import threads
 
         no_chain_who = _strip_direct_human(v.who)
-        direct_thread_sql = threads.readable_sql(c, Viewer(v.auth, no_chain_who), alias="cf_r")
+        # Once a snapshot: it asks what this person may read of every teammate, and one page asks for this several times.
+        direct_thread_sql = read_cache.value(
+            c,
+            # The Admins too: another request's access change replaces them on this same Auth (Auth.sync_access).
+            ("direct_thread_sql", v.auth, frozenset(getattr(v.auth, "bot_admins", ())), no_chain_who),
+            lambda: threads.readable_sql(c, Viewer(v.auth, no_chain_who), alias="cf_r"),
+            shared=True,
+        )
         lm_cf_ok = live_meeting_sql(_q(v.actor), table="lm_cf")
         clauses.append(
             "NOT EXISTS ("

@@ -290,10 +290,14 @@ def attempt_tasks(c, aid, memo=None):
     snapshot(c)
     from . import provenance_clock
 
-    return read_cache.value(
-        c,
-        ("attempt_tasks", aid),
-        lambda: provenance_clock.cached(c, ("attempt_tasks", aid), lambda: _attempt_tasks(c, aid)),
+    # A set of ids: the caller's own copy is a new set, which costs a small part of value's deep copy.
+    return set(
+        read_cache.value(
+            c,
+            ("attempt_tasks", aid),
+            lambda: provenance_clock.cached(c, ("attempt_tasks", aid), lambda: _attempt_tasks(c, aid)),
+            shared=True,
+        )
     )
 
 

@@ -122,6 +122,11 @@ def rename_bot(conn: Any, bot_id: Any, new_slug: Any):
 def bots(conn: Any, state: Any = None):
     """Every bot, or those in `state`, ordered by slug: each a dict of the caller's own. Every bot's row is shared
     between requests until a bot changes (row_clock.bots), and a state is picked from it."""
+    return [dict(row) for row in _bot_rows(conn) if not state or row["state"] == state]
+
+
+def _bot_rows(conn: Any) -> Any:
+    """Every bot's shared row, never to be changed."""
     H = _H()
     from .read_cache import cache, prime, rows  # pyright: ignore[reportUnknownVariableType]
     from .row_clock import BOTS
@@ -132,7 +137,7 @@ def bots(conn: Any, state: Any = None):
         # Every bot, once a snapshot: each bot() lookup that follows reads none.
         cast(Any, prime)(conn, H.BOT_SQL, {(row["id"],): row for row in found})
         values[("bots primed",)] = True
-    return [dict(row) for row in found if not state or row["state"] == state]
+    return found
 
 
 def bot_roster(conn: Any) -> list[dict[str, Any]]:
@@ -148,8 +153,16 @@ def bot_roster(conn: Any) -> list[dict[str, Any]]:
 
 def archived_bots(conn: Any) -> frozenset[str]:
     """The archived bots' ids, picked from H.bots' shared rows: a page that asks reads every bot's row anyway (and its
-    bot() lookups come from them), so its own read of the archived ones was one statement more."""
-    return frozenset(bot["id"] for bot in bots(conn, state="archived"))
+    bot() lookups come from them), so its own read of the archived ones was one statement more. Picked once a snapshot:
+    a permission check over every bot asks it once per bot (Auth.manages)."""
+    from .read_cache import value
+
+    return value(
+        conn,
+        ("archived_bots",),
+        lambda: frozenset(row["id"] for row in _bot_rows(conn) if row["state"] == "archived"),
+        shared=True,
+    )
 
 
 # The Tico account a person signed in with (backend/oidc.py `person`): matched by the sign-in only, never sent out.

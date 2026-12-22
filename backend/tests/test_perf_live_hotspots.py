@@ -3,11 +3,13 @@
 - `attempts_expired_unsettled_bot_runner` covering index for `execution_claims.source_idle`
 - Scoped `row_clock` `page_identities` triggers (no rebuild on unrelated non-page files)
 - `row_clock.bot_owners` caching in `teammate_access.levels_many`
+- Archived bots and a person's thread SQL worked out once a snapshot; a run's task ids copied as a set
 - Cached table checks (`H._has_table` / `pipeline_seats._has_seats`) avoiding `sqlite_master`
 - `web_routes` in-memory byte cache + async static handlers and async `/api/v2/me` on `auth_pool`
 """
 
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from datetime import datetime, timezone
 import inspect
 from pathlib import Path
@@ -18,12 +20,15 @@ from backend import (
     account_routes,
     execution_claims,
     files,
+    hubdb_reads,
     pipeline_seats,
     privacy_index,
     row_clock,
     system_routines as SR,
     task_privacy,
+    task_relations,
     teammate_access,
+    threads,
     web_routes,
 )
 from backend.modules.channels.calls import meeting_audience
@@ -192,6 +197,84 @@ def test_bot_owners_row_clock_caches_and_invalidates(api):
     with store.read() as c:
         updated = row_clock.bot_owners(c)
         assert updated["ops"]["owner_id"] == "ben"
+
+
+def test_a_check_over_every_bot_picks_the_archived_ones_once(api, monkeypatch):
+    store, auth = api.app.state.store, api.app.state.auth
+    with store.transaction() as c:
+        slugs = [row[0] for row in c.execute("SELECT id FROM bots")]
+    calls = []
+    rows = hubdb_reads._bot_rows
+    monkeypatch.setattr(hubdb_reads, "_bot_rows", lambda c: calls.append(1) or rows(c))
+    with store.read_transaction() as c:
+        who = auth.identity_for_actor(c, "human:cara")
+        for _ in range(3):
+            for slug in slugs:
+                auth.manages(c, who, "bot", slug)
+    assert len(slugs) > 1 and len(calls) == 1
+
+    # A bot archived in the same transaction counts at once.
+    with store.transaction() as c:
+        assert "ops" not in H.archived_bots(c)
+        c.execute("UPDATE bots SET state='archived' WHERE id='ops'")
+        assert "ops" in H.archived_bots(c)
+
+
+def test_a_runs_task_ids_are_the_callers_own_set(api, monkeypatch):
+    monkeypatch.setattr(task_privacy, "_attempt_tasks", lambda _c, _aid: {"task-1"})
+    with api.app.state.store.read_transaction() as c:
+        first = task_privacy.attempt_tasks(c, "attempt-own-set")
+        first.add("task-2")
+        assert task_privacy.attempt_tasks(c, "attempt-own-set") == {"task-1"}
+
+
+def test_task_sql_works_out_the_call_thread_rule_once_a_snapshot(api, monkeypatch):
+    store, auth = api.app.state.store, api.app.state.auth
+    calls = []
+    build = threads.readable_sql
+    monkeypatch.setattr(threads, "readable_sql", lambda *a, **k: calls.append(a[1].actor) or build(*a, **k))
+    with store.transaction() as c:
+        ana = replace(auth.identity_for_actor(c, "human:ana"), direct_human=True)
+        ben = replace(auth.identity_for_actor(c, "human:ben"), direct_human=True)
+        first = auth.task_sql(c, ana)
+        assert auth.task_sql(c, ana) == first
+        assert calls == ["human:ana"]
+        # Another person's rule is their own, and any write in the transaction works it out again.
+        assert auth.task_sql(c, ben) != first
+        assert calls == ["human:ana", "human:ben"]
+        c.execute("UPDATE bots SET state='archived' WHERE id='ops'")
+        auth.task_sql(c, ana)
+        assert calls == ["human:ana", "human:ben", "human:ana"]
+        # So does another request's change to the Admins, which the same Auth holds.
+        monkeypatch.setattr(auth, "bot_admins", {"someone@acme.example"})
+        auth.task_sql(c, ben)
+        auth.task_sql(c, ben)
+        assert calls == ["human:ana", "human:ben", "human:ana", "human:ben"]
+
+
+def test_a_task_with_no_relations_never_prepares_the_readers_rule_for_them(api):
+    store, auth = api.app.state.store, api.app.state.auth
+    with store.transaction() as c:
+        lone, parent, child = (
+            H.task_create(c, "human:ana", title, "", "human:ana", lint=False)["id"]
+            for title in ("Lone", "Parent", "Child")
+        )
+        c.execute(
+            "INSERT INTO task_relations(from_task,to_task,kind,created_at) VALUES(?,?,'parent','now')", (child, parent)
+        )
+    with store.read_transaction() as c:
+        visible = auth.task_sql(c, auth.identity_for_actor(c, "human:ana"))
+        ran = []
+        c.set_trace_callback(ran.append)
+        try:
+            assert task_relations.grouped(c, [lone], visible) == {lone: {}}
+            assert set(H.children_summary(c, lone, visible).values()) == {0}
+        finally:
+            c.set_trace_callback(None)
+        assert ran and not any("SELECT 1 FROM tasks WHERE tasks.id=" in sql for sql in ran), ran
+        both = H.children_summaries(c, [lone, parent], visible)
+        assert (both[lone]["total"], both[parent]["total"], both[parent]["open"]) == (0, 1, 1)
+        assert task_relations.grouped(c, [child, lone], visible)[child]["parent"][0]["id"] == parent
 
 
 def test_hot_table_checks_do_not_requery_sqlite_master(api):
