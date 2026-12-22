@@ -259,7 +259,11 @@ pub fn trusting(env: &Env, dirs: &[&Path]) -> Env {
             ));
         }
     }
-    let folder = std::env::temp_dir().join(format!("tico-trust-{}", std::process::id()));
+    let folder = std::env::temp_dir().join(format!(
+        "{}{}",
+        crate::temp_names::TRUST,
+        std::process::id()
+    ));
     let _ = std::fs::create_dir_all(&folder);
     let path = folder.join(format!(
         "{}.gitconfig",
@@ -1843,7 +1847,8 @@ async fn repository_format(
         }
     }
     let snapshot = Snapshot(std::env::temp_dir().join(format!(
-        "tico-config-read-{}",
+        "{}{}",
+        crate::temp_names::CONFIG_READ,
         uuid::Uuid::new_v4().simple()
     )));
     {

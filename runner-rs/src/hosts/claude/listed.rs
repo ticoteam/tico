@@ -159,7 +159,11 @@ pub async fn read(exe: &Path, env: Option<&Env>, as_runner: bool) -> Option<Vec<
     if managed(env) {
         return None;
     }
-    let dir = std::env::temp_dir().join(format!("tico-claude-models-{}", uuid::Uuid::new_v4()));
+    let dir = std::env::temp_dir().join(format!(
+        "{}{}",
+        crate::temp_names::CLAUDE_MODELS,
+        uuid::Uuid::new_v4()
+    ));
     if as_runner {
         std::fs::DirBuilder::new().mode(0o700).create(&dir).ok()?;
     } else {

@@ -579,7 +579,8 @@ async fn plan_models(sid: &str, token: &str) -> Option<Vec<Value>> {
     }
     let version = crate::hosts::claude::stamp(&["claude".to_string()]).unwrap_or_default();
     let home = std::env::temp_dir().join(format!(
-        "tico-plan-models-{}",
+        "{}{}",
+        crate::temp_names::PLAN_MODELS,
         uuid::Uuid::new_v4().simple()
     ));
     {

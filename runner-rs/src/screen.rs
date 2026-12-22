@@ -534,7 +534,11 @@ fn children() -> Vec<Proc> {
 /// A new directory only this runner's user can enter: `/tmp/tico-screen-<random>`, 0700, never one that existed.
 fn private_dir() -> std::io::Result<PathBuf> {
     use std::os::unix::fs::DirBuilderExt;
-    let dir = std::env::temp_dir().join(format!("tico-screen-{}", uuid::Uuid::new_v4().simple()));
+    let dir = std::env::temp_dir().join(format!(
+        "{}{}",
+        crate::temp_names::SCREEN,
+        uuid::Uuid::new_v4().simple()
+    ));
     std::fs::DirBuilder::new().mode(0o700).create(&dir)?;
     Ok(dir)
 }

@@ -139,7 +139,9 @@ pub fn scratch_root() -> PathBuf {
 
 fn scratch_root_in(base: &Path) -> PathBuf {
     // SAFETY: geteuid cannot fail.
-    base.join(format!("tico-agy-{}", unsafe { libc::geteuid() }))
+    base.join(format!("{}{}", crate::temp_names::AGY, unsafe {
+        libc::geteuid()
+    }))
 }
 
 /// The scratch root, made if missing: a folder (never a link) this runner's user owns, which others may pass through
