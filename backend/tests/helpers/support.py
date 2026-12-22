@@ -22,6 +22,7 @@ class FakeHQ:
         self.refuse_field = None  # refuses every ticket, naming this field as the wrong one
         self.images = {}  # image id -> {ticket, name, type, data}: what HQ keeps of the images it took
         self.knows_images = True  # False: an HQ from before images, which refuses them as an unknown field
+        self.write_answer = None  # (status, json): every message's answer instead of keeping it (413, 429 ...)
 
     def take_images(self, tid, body):
         """HQ's check of a message's images (the same limits as the install's), then kept: their metadata, or a 422."""
@@ -49,17 +50,14 @@ class FakeHQ:
             if self.status_override:
                 return httpx.Response(self.status_override, json={"error": "x"})
             body = json.loads(request.content)
+            if "images" in body:  # an install's images go after its ticket, as a message (docs/support.md)
+                return httpx.Response(422, json={"error": "invalid", "field": "images"})
             if self.refuse_field:
                 return httpx.Response(422, json={"error": "invalid", "field": self.refuse_field})
             if self.fields is not None and set(body) - self.fields:
                 return httpx.Response(422, json={"error": "invalid", "field": "fields"})
             tid = self.new_ticket_id()
-            images = self.take_images(tid, body)
-            if isinstance(images, httpx.Response):
-                return images
             self.tickets[tid] = {"secret": self.new_secret(), "status": "open", "input": body, "messages": []}
-            if images:
-                self.tickets[tid]["images"] = images
             return httpx.Response(201, json={"ticket_id": tid, "secret": self.tickets[tid]["secret"], "status": "open"})
         parts = path.strip("/").split("/")
         ticket = self.tickets.get(parts[2]) if len(parts) > 2 else None
@@ -97,7 +95,11 @@ class FakeHQ:
             del self.tickets[parts[2]]
             return httpx.Response(200, json={"deleted": True})
         if parts[-1] == "messages":
+            if self.write_answer:
+                return httpx.Response(self.write_answer[0], json=self.write_answer[1])
             body = json.loads(request.content)
+            if not body.get("images") and not body["message"].strip():
+                return httpx.Response(422, json={"error": "invalid", "field": "message"})
             images = self.take_images(parts[2], body)
             if isinstance(images, httpx.Response):
                 return images

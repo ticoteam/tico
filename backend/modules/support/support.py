@@ -29,6 +29,7 @@ import os
 import re
 import secrets
 import threading
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Annotated, Any, Literal, cast
 
@@ -102,9 +103,23 @@ MAX_IMAGES = 4
 MAX_IMAGE_NAME = 200
 IMAGE_ID = re.compile(r"im_[A-Za-z0-9_-]{8,64}")
 IMAGES_REFUSED = "Images only: PNG, JPEG, WebP or GIF, up to 4 of 5 MB each."
-# A send with images: 4 x 5 MiB in base64 and the message, over the guard's 2 MB. A person's own only (the routes
-# refuse anyone else); a bot keeps 2 MB.
-SEND_LIMIT = api_routing.BodyLimit(28 * 1024 * 1024, roles=("human", "owner"))
+IMAGES_BYTES = 28 * 1024 * 1024  # 4 x 5 MiB in base64 and the message
+WRITE_ONCE = "support_write"  # the idempotency table's operation for a follow-up kept under its Idempotency-Key
+
+
+def in_session(who):
+    """A person at their own signed-in browser: not a personal API token, the server's local owner token (a bearer like
+    one, assistant.signed_in_person), their Assistant or Agent Ops. Only they attach images (`write`)."""
+    return who.is_person_self() and not (who.via_token or who.local_bearer)
+
+
+def _images_limit(request, settings):
+    who = getattr(request.state, "identity", None)
+    return IMAGES_BYTES if who is not None and in_session(who) else 2_000_000
+
+
+# A follow-up with images is over the guard's 2 MB: only from a person's own browser session; anyone else keeps 2 MB.
+SEND_LIMIT = api_routing.BodyLimit(_images_limit, roles=("human", "owner"))
 
 
 class SupportImage(Contract):
@@ -130,7 +145,6 @@ class SupportTicket(Contract):
     # Agent Ops' `tico support file` says `agent-ops`, kept only when Agent Ops makes the request. It sorts tickets at HQ and
     # grants nothing.
     source: Literal["person", "botops"] = "person"
-    images: list[SupportImage] = Field(default_factory=list, max_length=20)
 
 
 class FeedbackAnswer(Contract):
@@ -154,7 +168,8 @@ class SupportRefresh(Contract):
 
 
 class SupportMessage(Contract):
-    message: str = Field(min_length=1, max_length=MAX_MESSAGE)
+    # Empty only with images: the images a new ticket's words went ahead of (docs/support.md).
+    message: str = Field(default="", max_length=MAX_MESSAGE)
     diagnostics: str = Field(default="", max_length=64)
     images: list[SupportImage] = Field(default_factory=list, max_length=20)
 
@@ -371,6 +386,7 @@ def _answer(response, success):
         except ValueError:
             pass
     if response.status_code == 429:
+        # HQ's `busy` (a moment) and `images_busy` (an hour of images used up) alike: a retry may go through later.
         raise Problem("support_busy", "Too many requests just now. Try again later.", 429, retryable=True)
     if response.status_code == 404:
         raise Problem("not_found", "Ticket not found", 404)
@@ -571,6 +587,7 @@ class Support:
         self.store, self.settings, self.census, self.vault = store, settings, census, vault
         self.previews = diagnostics.Previews()
         self.sending = threading.Lock()  # one OK is used once, even when two calls race
+        self.keyed, self.keyed_guard = {}, threading.Lock()  # one send at a time per Idempotency-Key (_one_at_a_time)
         self.app = None  # set by `install`
 
     # ------------------------------------------------------------------ for Core
@@ -691,7 +708,31 @@ class Support:
             raise Problem("diagnostics_stale", "This preview expired. Refresh diagnostics and review again.", 409)
         return bundle
 
-    def file(self, who, body, key="", on_filed=None, source="", idem="", asker=None, before_send=None, checked=UNSET):
+    def file(self, who, body, key="", **options):
+        """`_file`, one at a time for one key: a retry sent while the first is still on its way waits for it and answers
+        with its ticket, never a second one."""
+        if not key:
+            return self._file(who, body, key, **options)
+        with self._one_at_a_time("file", who.actor, key):
+            return self._file(who, body, key, **options)
+
+    @contextmanager
+    def _one_at_a_time(self, *name):
+        with self.keyed_guard:
+            lock, users = self.keyed.get(name, (threading.Lock(), 0))
+            self.keyed[name] = (lock, users + 1)
+        try:
+            with lock:
+                yield
+        finally:
+            with self.keyed_guard:
+                lock, users = self.keyed[name]
+                if users == 1:
+                    del self.keyed[name]
+                else:
+                    self.keyed[name] = (lock, users - 1)
+
+    def _file(self, who, body, key="", on_filed=None, source="", idem="", asker=None, before_send=None, checked=UNSET):
         """Send the ticket to HQ, then keep HQ's id and secret. Nothing is kept when HQ refuses or cannot be reached.
         `on_filed(c, ticket_id)` runs in the transaction that keeps it (an approval spent with it). `source` is who
         filed it, as HQ's queue sorts tickets (one of SOURCES; the body's own when not given). `idem` is an OK already
@@ -702,7 +743,6 @@ class Support:
         `checked`: that check, made already by a caller that holds the lock `sending` (no judge call is made under it);
         None from such a caller means it found no delivery, so one made after all is recorded unchecked."""
         message, email = clean_message(body.message), clean_email(body.email)
-        images = clean_images(body.images)
         with self.store.read() as c:
             if key:
                 again = c.execute(
@@ -742,8 +782,6 @@ class Support:
             payload.update(sent)
         if body.diagnostics:
             payload["diagnostics"] = self.attachment(who, body.diagnostics)
-        if images:
-            payload["images"] = images
         if body.kind != "support":
             payload["kind"] = sent["kind"] = body.kind
         said = f"A {body.kind or 'support'} request to Tico support"
@@ -758,9 +796,6 @@ class Support:
         base = hq_url()
         proof = _install_key(self.store, self.vault, self.settings, base) if payload.get("install_id") else ""
         answer = _ask_hq("POST", "/v1/support", body=payload, idem=idem, base=base, install_key=proof)
-        if images and answer.status_code == 422 and _refused_field(answer) in ("images", "fields"):
-            # HQ refused the images, or is from before them (every field but images is older): never sent without them.
-            raise _images_rejected()
         if answer.status_code == 422 and _refused_field(answer) == "fields":
             # An HQ from before source refuses it as an unknown field: the ticket goes again without it, keeping the
             # rest (Agent Ops' and the Health Monitor's messages start with their name, which is how such an HQ reads it).
@@ -824,13 +859,7 @@ class Support:
             if on_filed:
                 on_filed(c, ticket_id)
             rule_links.record(c, found)  # one ticket, one event: with the row it makes
-            row = c.execute("SELECT * FROM support_tickets WHERE id=?", (ticket_id,)).fetchone()
-        if images:
-            # HQ's answer names no image: the ticket read once now carries their ids, so the page shows them.
-            self._pull(row)
-            with self.store.read() as c:
-                row = c.execute("SELECT * FROM support_tickets WHERE id=?", (ticket_id,)).fetchone()
-        return view(row)
+            return view(c.execute("SELECT * FROM support_tickets WHERE id=?", (ticket_id,)).fetchone())
 
     def _link_check(self, asker, said):
         """The support link's check of an agent's write (backend/rule_links.py), outside any write and never under the
@@ -1140,13 +1169,44 @@ class Support:
             checked=checked,
         )
 
-    def write(self, who, ticket_id, text, attachment="", asker=None, images=()):
+    def write(self, who, ticket_id, text, attachment="", asker=None, images=(), key=""):
         """Add a message to one of the person's own tickets (the chat's; a bot's ticket is not theirs to write on).
         `asker`: the agent writing it for the person (their Assistant or Agent Ops), checked on the support link before it
-        goes and logged once it went. `images`: the ones the person attached (`clean_images`)."""
-        text = clean_message(text)
-        cleaned = clean_images(list(images))
-        row = self._own(who, ticket_id)
+        goes and logged once it went. `images`: the ones the person attached at their own browser (`clean_images`,
+        `in_session`); with them the words may be empty. `key`: the send's Idempotency-Key: the same key again is
+        answered as the first was (kept two days, store.sweep_idempotency), and a repeat sent while the first is on its way
+        waits for it, so a lost answer never makes a second message."""
+        images = list(images)
+        text = "" if images and not str(text or "").strip() else clean_message(text)
+        row = self._own(who, ticket_id)  # theirs, before any image is read
+        if images and not in_session(who):
+            raise Problem("forbidden", "Only you can attach images, from your own browser.", 403)
+        if not key:
+            return self._write(who, row, text, attachment, asker, images)
+        hashed = hashlib.sha256(
+            encode([ticket_id, text, attachment, [[i.name, i.type, i.data] for i in images]]).encode()
+        ).hexdigest()
+        with self._one_at_a_time(WRITE_ONCE, who.actor, key):
+            with self.store.read() as c:
+                prior = c.execute(
+                    "SELECT request_hash FROM idempotency WHERE actor=? AND operation=? AND key=?",
+                    (who.actor, WRITE_ONCE, key),
+                ).fetchone()
+            if prior:
+                if prior["request_hash"] != hashed:
+                    raise Problem("idempotency_conflict", "This Idempotency-Key belongs to a different message.", 409)
+                return self.one(who, ticket_id)  # sent already: the answer is the ticket as it is now
+            answer = self._write(who, row, text, attachment, asker, images)
+            with self.store.transaction() as c:
+                c.execute(
+                    "INSERT INTO idempotency(actor,operation,key,request_hash,response,created_at) VALUES(?,?,?,?,?,?)",
+                    (who.actor, WRITE_ONCE, key, hashed, encode({"ticket": ticket_id}), H.now()),
+                )
+            return answer
+
+    def _write(self, who, row, text, attachment, asker, images):
+        cleaned = clean_images(images)
+        ticket_id = row["id"]
         found = self._link_check(asker, "A message on a Tico support request")
         payload = {"message": text}
         if attachment:
@@ -1154,7 +1214,11 @@ class Support:
         if cleaned:
             payload["images"] = cleaned
         answer = _ask_hq("POST", f"/v1/support/{row['hq_id']}/messages", body=payload, secret=self.secret(row))
-        if cleaned and answer.status_code == 422 and _refused_field(answer) in ("images", "fields"):
+        if cleaned and (
+            answer.status_code == 413 or answer.status_code == 422 and _refused_field(answer) in ("images", "fields")
+        ):
+            # HQ refused the images (too large, not as their type says, a ticket it holds as spam) or is from before
+            # them: said, never sent again without them.
             raise _images_rejected()
         if answer.status_code == 422 and attachment:
             raise Problem(
@@ -1419,7 +1483,6 @@ def support_edit_diagnostics(request: Request, deps: Injected, body: Diagnostics
 
 
 @router.post("/api/v2/support/tickets")
-@api_routing.guarded(body_limit=SEND_LIMIT)
 def support_file(request: Request, deps: Injected, body: SupportTicket):
     store = deps.store
     settings = deps.settings
@@ -1518,7 +1581,13 @@ def support_write(request: Request, deps: Injected, ticket_id: str, body: Suppor
     who = _person(request)
     require_on(settings)
     return support.write(
-        who, ticket_id, body.message, body.diagnostics, asker=rule_links.agent_of(store, who), images=body.images
+        who,
+        ticket_id,
+        body.message,
+        body.diagnostics,
+        asker=rule_links.agent_of(store, who),
+        images=body.images,
+        key=(request.headers.get("idempotency-key") or "")[:200],
     )
 
 

@@ -252,17 +252,92 @@ describe('Tico support › images', () => {
     fireEvent.change(input, { target: { files } });
   };
 
-  it('an attached image goes as base64 in images, with a short message when the box is empty', async () => {
+  it('an image goes with the message to the open ticket, as base64, its name cut to 200', async () => {
+    show();
+    await screen.findByText('We see it. Try the new key.');
+    await attach(new File([PNG], `${'a'.repeat(240)}.png`, { type: 'image/png' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    await waitFor(() => expect(posts().find((c) => c.url.endsWith('/messages'))).toBeTruthy());
+    expect(posts().find((c) => c.url.endsWith('/messages'))!.body).toEqual({
+      message: '',
+      diagnostics: '',
+      images: [{ name: 'a'.repeat(200), type: 'image/png', data: base64(PNG) }],
+    });
+  });
+
+  it('a new conversation goes in words first, its images after as a message of their own', async () => {
+    list = CLOSED;
+    reply = (url, method) =>
+      url === '/api/v2/support/tickets' && method === 'POST'
+        ? { status: 200, body: { id: 't2', status: 'open', message: 'Image attached', created_at: at(5), unread: 0, messages: [] } }
+        : undefined;
+    show();
+    await screen.findByText('We see it. Try the new key.');
+    await waitFor(() => expect(calls.some((c) => c.url === '/api/v2/support/compose')).toBe(true));
+    await attach(new File([PNG], 'shot.png', { type: 'image/png' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    await waitFor(() => expect(posts().find((c) => c.url.endsWith('/t2/messages'))).toBeTruthy());
+    const made = posts().find((c) => c.url === '/api/v2/support/tickets')!;
+    const images = posts().find((c) => c.url.endsWith('/t2/messages'))!;
+    expect(made.body).toEqual({ message: 'Image attached', email: 'ana@example.test', include_ids: true, diagnostics: '' });
+    expect(images.body).toEqual({ message: '', diagnostics: '', images: [{ name: 'shot.png', type: 'image/png', data: base64(PNG) }] });
+    expect(images.key).toBe(`${made.key}-images`);
+  });
+
+  it('images that fail after their ticket was filed wait as not sent, and Retry sends only them', async () => {
+    list = CLOSED;
+    let busy = true;
+    reply = (url, method) =>
+      url === '/api/v2/support/tickets' && method === 'POST'
+        ? { status: 200, body: { id: 't2', status: 'open', message: 'Image attached', created_at: at(5), unread: 0, messages: [] } }
+        : url.endsWith('/t2/messages') && busy
+          ? { status: 429, body: { error: { code: 'support_busy', detail: 'Too many requests just now. Try again later.', retryable: true } } }
+          : undefined;
     show();
     await screen.findByText('We see it. Try the new key.');
     await attach(new File([PNG], 'shot.png', { type: 'image/png' }));
     fireEvent.click(screen.getByRole('button', { name: 'Send' }));
-    await waitFor(() => expect(posts().find((c) => c.url.endsWith('/messages'))).toBeTruthy());
-    expect(posts().find((c) => c.url.endsWith('/messages'))!.body).toEqual({
-      message: 'Image attached',
-      diagnostics: '',
-      images: [{ name: 'shot.png', type: 'image/png', data: base64(PNG) }],
+    expect(await screen.findByText('Images not sent. Too many requests just now.')).toBeTruthy();
+    // the box is clear: the images wait in the chat, a bubble of their own
+    expect(screen.queryByRole('button', { name: 'Remove shot.png' })).toBeNull();
+    expect(document.querySelector('.bubble.sup-only img')).toBeTruthy();
+    busy = false;
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(posts().filter((c) => c.url.endsWith('/t2/messages'))).toHaveLength(2));
+    const [first, again] = posts().filter((c) => c.url.endsWith('/t2/messages'));
+    expect(again!.key).toBe(first!.key);
+    expect(again!.body).toEqual(first!.body);
+    expect(posts().filter((c) => c.url === '/api/v2/support/tickets')).toHaveLength(1);
+  });
+
+  it('a send with images that fails keeps its words and images in the box, with the reason', async () => {
+    reply = (url) =>
+      url.endsWith('/messages') ? { status: 422, body: { error: { code: 'images_rejected', detail: 'Tico support could not take those images.' } } } : undefined;
+    show();
+    await screen.findByText('We see it. Try the new key.');
+    await attach(new File([PNG], 'shot.png', { type: 'image/png' }));
+    const box = screen.getByRole('textbox', { name: 'Message Tico support' });
+    fireEvent.change(box, { target: { value: 'The label' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    expect(await screen.findByText('Not sent. Tico support could not take those images.')).toBeTruthy();
+    await waitFor(() => expect((box as HTMLTextAreaElement).readOnly).toBe(false));
+    expect((box as HTMLTextAreaElement).value).toBe('The label');
+    expect(screen.getByRole('button', { name: 'Remove shot.png' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+  });
+
+  it('an image that cannot be read keeps the box as it was', async () => {
+    const read = vi.spyOn(FileReader.prototype, 'readAsDataURL').mockImplementation(function (this: FileReader) {
+      this.onerror?.(new ProgressEvent('error') as ProgressEvent<FileReader>);
     });
+    show();
+    await screen.findByText('We see it. Try the new key.');
+    await attach(new File([PNG], 'shot.png', { type: 'image/png' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    expect(await screen.findByText('Not sent. Could not read the image.')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Remove shot.png' })).toBeTruthy();
+    expect(posts().filter((c) => !c.url.endsWith('/read'))).toHaveLength(0);
+    read.mockRestore();
   });
 
   it('a file that is not an image is refused with a note, and nothing is sent', async () => {

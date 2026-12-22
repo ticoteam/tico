@@ -19,7 +19,7 @@ import { SUPPORT_CHAT } from './actions';
 import { Diagnostics, type Attached } from './Diagnostics';
 import {
   composeQuery,
-  IMAGE_ONLY,
+  forgetUnsent,
   IMAGE_TYPES,
   IMAGES_NOTE,
   imageSrc,
@@ -106,6 +106,15 @@ function Pictures({ pics, mine }: { pics: Pic[]; mine: boolean }) {
   );
 }
 
+const onlyPics = (row: Row) => !row.m.body?.trim() && row.pics.length > 0;
+
+/** A message of images alone: your own in a bubble of thumbnails. */
+function PicsOnly({ row }: { row: Row }) {
+  const mine = row.m.sender_id === YOU;
+  const pics = <Pictures pics={row.pics} mine={mine} />;
+  return mine ? <div className="bubble sup-only">{pics}</div> : pics;
+}
+
 /** Every ticket's messages as one conversation, oldest first; a ticket's first message is the person's. */
 function linesOf(list: SupportList): Item[] {
   const rows: (Row & { i: number })[] = [];
@@ -189,8 +198,9 @@ export function SupportChat() {
     }
   }, [unreadIds]);
 
-  /* A retry goes again with its own key, to where it went first: a new conversation sent again stays one. */
-  const send = async (text: string, files: readonly File[], retry?: Retry) => {
+  /* A retry goes again with its own key, to where it went first: a new conversation sent again stays one. A send with
+     images answers whether the box may clear: one that failed keeps its words and images there, with the reason. */
+  const send = async (text: string, files: readonly File[], retry?: Retry): Promise<boolean> => {
     setError('');
     setRefused(false);
     const key = retry?.key ?? newId();
@@ -203,13 +213,13 @@ export function SupportChat() {
         images = await readImages(files);
       } catch {
         setError('Not sent. Could not read the image.');
-        return;
+        return false;
       }
     }
+    const message = text;
+    if (!message && !images.length) return true;
+    const had = attached;
     if (!retry) setAttached(null);
-    // words are required with images too: a message of images alone says so
-    const message = text || (images.length ? IMAGE_ONLY : '');
-    if (!message) return;
     const r = images.length
       ? await press('support.sendImages', { message, key, images, ...(ticket && { ticket }), ...(diagnostics && { diagnostics }), ...(edited !== undefined && { edited }) })
       : diagnostics
@@ -217,7 +227,17 @@ export function SupportChat() {
       : ticket === 'new'
         ? await press('support.newTicket', { message, key })
         : await press('support.send', { message, key, ...(ticket && { ticket }) });
-    if (!r.ok) setError(`Not sent. ${reasonIn(r) ?? 'Try again.'}`);
+    if (r.ok) return true;
+    if (r.error?.startsWith('images_unsent')) {
+      // the words went; the images wait in the chat as not sent, with Retry
+      setError(`Images not sent. ${reasonIn(r) ?? 'Try again.'}`);
+      return true;
+    }
+    setError(`Not sent. ${reasonIn(r) ?? 'Try again.'}`);
+    if (retry || !files.length) return true;
+    forgetUnsent(key);
+    setAttached(had);
+    return false;
   };
 
   const head = (
@@ -302,8 +322,10 @@ export function SupportChat() {
                   me={YOU}
                   cont={it.cont}
                   onRetry={it.row.retry ? (m) => void send(m.body ?? '', [], it.row.retry) : undefined}
+                  // images and no words: the thumbnails are the message
+                  card={onlyPics(it.row) ? () => <PicsOnly row={it.row} /> : undefined}
                 />
-                {it.row.pics.length > 0 && <Pictures pics={it.row.pics} mine={it.row.m.sender_id === YOU} />}
+                {!onlyPics(it.row) && it.row.pics.length > 0 && <Pictures pics={it.row.pics} mine={it.row.m.sender_id === YOU} />}
                 {it.row.diag && <small className="sup-note sup-sent">Diagnostics attached</small>}
               </>
             )
@@ -371,7 +393,7 @@ export function SupportChat() {
           fill={fill}
           // Tico support reads it, not the teammates an @ would name
           mentions={false}
-          onSend={(text, files) => void send(text, files)}
+          onSend={(text, files) => (files.length ? send(text, files) : void send(text, files))}
         />
       </footer>
       <Diagnostics open={reviewing} onOpenChange={setReviewing} attached={attached} onAttach={setAttached} />

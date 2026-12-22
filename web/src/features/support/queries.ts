@@ -18,8 +18,10 @@ export type ImageType = (typeof IMAGE_TYPES)[number];
 export const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 export const MAX_IMAGES = 4;
 export const IMAGES_NOTE = 'Images only: PNG, JPEG, WebP or GIF, up to 4 of 5 MB each';
-/** What a message with images and no words says. */
+/** A new conversation's words when it was only images: Tico support files a ticket in words, its images after. */
 export const IMAGE_ONLY = 'Image attached';
+/** The longest name an image is sent with (support.py MAX_IMAGE_NAME). */
+const MAX_IMAGE_NAME = 200;
 
 /** An image as Tico support keeps it: its id names it on the image route (imageSrc). */
 export interface SupportImage {
@@ -56,7 +58,7 @@ export function readImages(files: readonly File[]): Promise<ImageUpload[]> {
       (f) =>
         new Promise<ImageUpload>((resolve, reject) => {
           const reader = new FileReader();
-          reader.onload = () => resolve({ name: f.name || 'image', type: f.type as ImageType, data: String(reader.result).slice(String(reader.result).indexOf(',') + 1) });
+          reader.onload = () => resolve({ name: (f.name || 'image').slice(0, MAX_IMAGE_NAME), type: f.type as ImageType, data: String(reader.result).slice(String(reader.result).indexOf(',') + 1) });
           reader.onerror = () => reject(reader.error ?? new Error('Could not read the image'));
           reader.readAsDataURL(f);
         }),
@@ -255,6 +257,8 @@ interface Sent {
   ticket: SupportTicket;
   /** The ticket a refused follow-up was meant for: closed now. */
   closed?: string;
+  /** A new ticket was filed: its images, if any, go after it. */
+  made?: boolean;
 }
 
 /* What the person reads under the box: a refusal goes on as the server's own error (the action layer reads its words,
@@ -265,9 +269,24 @@ function said(e: unknown): unknown {
   return e;
 }
 
-/** A message to Tico support: shown at once, sent after; refused, it stays in the list as not sent, with Retry. */
+/** A message to Tico support: shown at once, sent after; refused, it stays in the list as not sent, with Retry.
+    Tico support files a new ticket in words only (docs/support.md): its images follow at once as a message of their
+    own, under the send's key and `-images`. When only they fail, the ticket stands and they wait as not sent, with a
+    Retry that sends them alone; the error's code starts `images_unsent`. */
 export function sendToSupport(o: Send): Promise<Sent> {
-  return sendOnce(o).catch((e: unknown) => Promise.reject(said(e)));
+  return sendOnce(o).then(
+    async (sent) => {
+      if (!sent.made || !o.images?.length) return sent;
+      try {
+        return await sendOnce({ message: '', to: sent.ticket.id, key: `${o.key}-images`.slice(0, 200), images: o.images });
+      } catch (e) {
+        const why = said(e);
+        const reason = (why instanceof Error && why.message) || 'Try again';
+        throw Object.assign(new Error('Images not sent'), { code: `images_unsent: ${reason}` });
+      }
+    },
+    (e: unknown) => Promise.reject(said(e)),
+  );
 }
 
 function sendOnce({ message, to, key, diagnostics, edited, images }: Send): Promise<Sent> {
@@ -277,12 +296,14 @@ function sendOnce({ message, to, key, diagnostics, edited, images }: Send): Prom
   const at = new Date().toISOString();
   const retry: Retry = { to: target || 'new', key, ...(diagnostics && { diagnostics }), ...(edited !== undefined && { edited }), ...(images?.length && { images }) };
   const withImages = images?.length ? { images } : {};
+  // a new ticket is never only images: these words go first, the images after (sendToSupport)
+  const opening = message || IMAGE_ONLY;
   return write<Sent>({
     key: ticketsQuery.queryKey,
     optimistic: (v: SupportList | undefined) => {
       const base = dropRow(v ?? { enabled: true, tickets: [], unread: 0 }, row);
       if (!target) {
-        const t: SupportTicket = { id: row, status: 'open', message, created_at: at, messages: [], pending: 'sending', retry, ...(diagnostics && { sent: { diagnostics: true } }) };
+        const t: SupportTicket = { id: row, status: 'open', message: opening, created_at: at, messages: [], pending: 'sending', retry, ...(diagnostics && { sent: { diagnostics: true } }) };
         return { ...base, tickets: [t, ...base.tickets] };
       }
       const m: SupportMessage = { id: row, from: 'person', body: message, created_at: at, pending: 'sending', retry, has_diagnostics: !!diagnostics };
@@ -293,14 +314,14 @@ function sendOnce({ message, to, key, diagnostics, edited, images }: Send): Prom
       if (attach && edited !== undefined) attach = (await api.post<DiagnosticsBundle>('/api/v2/support/diagnostics', { id: attach, text: edited })).id;
       const fresh = (k: string) => {
         const email = queryClient.getQueryData(composeQuery.queryKey)?.email || queryClient.getQueryData(meQuery.queryKey)?.email || '';
-        return api.post<SupportTicket>('/api/v2/support/tickets', { message, email, include_ids: true, diagnostics: attach, ...withImages }, { idempotencyKey: k });
+        return api.post<SupportTicket>('/api/v2/support/tickets', { message: opening, email, include_ids: true, diagnostics: attach }, { idempotencyKey: k });
       };
-      if (!target) return { ticket: await fresh(key) };
+      if (!target) return { ticket: await fresh(key), made: true };
       try {
         return { ticket: await api.post<SupportTicket>(`/api/v2/support/tickets/${enc(target)}/messages`, { message, diagnostics: attach, ...withImages }, { idempotencyKey: key }) };
       } catch (e) {
         if (!refused(e)) throw e;
-        return { ticket: await fresh(`${key}-new`.slice(0, 200)), closed: target };
+        return { ticket: await fresh(`${key}-new`.slice(0, 200)), closed: target, made: true };
       }
     },
     settle: (v: SupportList | undefined, { ticket, closed }: Sent) => {
@@ -312,6 +333,11 @@ function sendOnce({ message, to, key, diagnostics, edited, images }: Send): Prom
     },
     revert: (v: SupportList | undefined) => v && markRow(v, row, 'failed'),
   });
+}
+
+/** A send that failed before it was ever sent again is dropped from the list: its words and images went back to the box. */
+export function forgetUnsent(key: string) {
+  queryClient.setQueryData<SupportList>(ticketsQuery.queryKey, (v) => v && dropRow(v, `tmp:${key}`));
 }
 
 /** Every reply on a ticket read: the chat shows them all. */

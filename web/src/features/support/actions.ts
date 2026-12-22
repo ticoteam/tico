@@ -97,7 +97,8 @@ export const sendImages = defineAction({
   // Images the person picked, pasted or dropped: only their own press sends them.
   tico: false,
   input: z.strictObject({
-    message,
+    // no words with them: the images alone (a new conversation's go after its words, queries.ts sendToSupport)
+    message: z.string().check(z.maxLength(4000), z.describe('the message, or nothing')),
     images: z.array(
       z.strictObject({
         name: z.string().check(z.minLength(1), z.maxLength(200)),

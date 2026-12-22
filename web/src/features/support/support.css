@@ -26,6 +26,8 @@
 .sup-pics{display:flex;flex-wrap:wrap;gap:var(--s-1);margin:0 0 var(--s-2)}
 .sup-pics.is-mine{justify-content:flex-end}
 .sup-pics button{border:0;padding:0;background:none;cursor:zoom-in;border-radius:var(--r-ctl)}
+/* a message of images alone: the thumbnails are its bubble */
+.sup-only .sup-pics{margin-bottom:0}
 .sup-pics img{display:block;width:72px;height:72px;object-fit:cover;border:1px solid var(--line);border-radius:var(--r-ctl);background:var(--well-2)}
 .sup-diag textarea{min-height:240px;font-family:var(--font-code);font-size:var(--t-sm)}
 /* the starters step away once the person is in the box (Composer's data-in) or has words there, as Tico's asks do */

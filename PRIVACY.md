@@ -474,7 +474,7 @@ with the message and, unless the draft says otherwise, the version and install I
 | `version`, `install_id` | Only while "Include version and install ID" is ticked, which it is by default. The install ID is the same random ID as the count's; it is made for a ticket if the count never made one. |
 | `kind` | `setup` when you started from **Want help setting up?**, `feedback` when you answered **How is Tico working for you?**; left out for an ordinary request. |
 | `diagnostics` | Only while "@diagnostics" is ticked: on by default for new requests, off for replies. **Review and edit** shows the exact attachment; edits are validated and redacted again before use. |
-| `images` | Only the images you attach to a message yourself (paste, drop or the paperclip): up to 4, PNG, JPEG, WebP or GIF, at most 5 MB each, with their file names (no folders). Nothing reads them on the way: they go as you picked them, and a screenshot holds whatever was on screen. |
+| `images` | Only the images you attach to a message yourself, signed in at your own browser (paste, drop or the paperclip): never from a personal API token, your Assistant or Agent Ops. Up to 4, PNG, JPEG, WebP or GIF, at most 5 MB each, with their file names (no folders, cut to 200 characters). They go on a message, never on a new ticket: a new conversation is filed first and its images follow at once as a message of their own. Nothing reads them on the way: they go as you picked them, and a screenshot holds whatever was on screen. |
 
 When the install ID is included and the Gateway and HQ share an HTTPS origin, the server uses its Gateway key in the
 authorization header to verify the install. That request bypasses environment proxies. HQ can use the proof to link the
