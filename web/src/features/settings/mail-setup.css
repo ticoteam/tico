@@ -1,9 +1,10 @@
 /* A bot's mail setup as one line of facts (MailSetup.tsx): its words wrap over two or three lines, with History and
-   Revoke, or Confirm and Decline while it waits, at the line's end, on Settings > Agents and on a mailbox's page alike. */
+   Revoke, or Confirm and Decline while it waits, at the line's end, or under the words where a phone has no room beside
+   them, on Settings > Agents and on a mailbox's page alike. */
 .facts .fact.setup-line{height:auto;min-height:30px;align-items:start;padding-top:var(--s-1h);padding-bottom:var(--s-1h)}
 .facts .fact.setup-line>span:first-child{line-height:1.4}
-.setup-v{display:flex;align-items:start;gap:var(--s-2);min-width:0}
-.setup-words{display:grid;gap:var(--s-0);flex:1;min-width:0;line-height:1.4;white-space:normal;overflow-wrap:anywhere}
+.setup-v{display:flex;flex-wrap:wrap;align-items:start;gap:var(--s-2);min-width:0}
+.setup-words{display:grid;gap:var(--s-0);flex:1 1 220px;min-width:0;line-height:1.4;white-space:normal;overflow-wrap:anywhere}
 .setup-words>span:not(:first-child):not([role]){color:var(--ink-2)}
 .setup-history{list-style:none;padding:0;display:grid;gap:var(--s-2)}
 .setup-history span{color:var(--ink-2)}

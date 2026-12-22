@@ -505,6 +505,19 @@ describe('Conversation', () => {
     expect(chat.pages()).toBeLessThanOrEqual(most + 11);
   }, 20_000);
 
+  it('waits for the last page to be drawn before it says a linked message is not there', async () => {
+    // a busy computer: the list draws what a read brought some frames after the read ends
+    notifyManager.setScheduler((cb) => void setTimeout(cb, 100));
+    try {
+      longChat(71, () => ({ status: 200, body: {} }));
+      linked('m1');
+      await waitFor(() => expect(screen.getByText('Words 1').closest('.vl-item')?.classList.contains('is-lit')).toBe(true));
+      expect(screen.queryByText('That message is not in this chat')).toBeNull();
+    } finally {
+      notifyManager.setScheduler((cb) => cb());
+    }
+  });
+
   it('stops at an older page that does not load on the way to a linked message, and does not ask for it again by itself', async () => {
     let reads = 0;
     serve((url) => (url.includes('cursor=7') ? (reads++, { status: 500, body: { error: { code: 'internal', detail: 'Broken' } } }) : { status: 200, body: {} }));

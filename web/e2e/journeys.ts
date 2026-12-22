@@ -1403,6 +1403,13 @@ test('mail setup: Agent Ops prepares one for Dana and Tico posts her its card, a
   const phone = await open(browser, hub, '/tasks', PHONE);
   await landed(phone);
   await phone.screenshot({ path: test.info().outputPath('mail-setup-old-link-390.png') });
+  // On a phone the waiting line's buttons go under its words: beside them they squeezed the words to a letter or two a row.
+  await phone.goto(`${hub.url}/settings/agents?open=builder-claude`);
+  const onPhone = target(phone, `mail-setup:${setup}`);
+  await expect(onPhone.getByRole('button', { name: 'Confirm' })).toBeVisible();
+  await expect(onPhone.getByRole('button', { name: 'Decline' })).toBeVisible();
+  expect((await onPhone.boundingBox())!.height).toBeLessThan(600);
+  await phone.screenshot({ path: test.info().outputPath('mail-setup-bot-390.png') });
   clean(phone);
   const page = await open(browser, hub, '/tasks');
   await landed(page);
@@ -1467,7 +1474,7 @@ test('mail setup: Agent Ops prepares one for Dana and Tico posts her its card, a
   const waiting = target(page, `mail-setup:${capOnly}`);
   await expect(waiting).toContainText("builder-claude's setup");
   await expect(waiting).toContainText('Waiting for confirm');
-  await expect(waiting).toContainText('10 a day');
+  await expect(waiting).toContainText('20 → 10');
   await waiting.scrollIntoViewIfNeeded();
   await expect(waiting.getByRole('button', { name: 'Confirm' })).toBeVisible();
   await page.screenshot({ path: test.info().outputPath('mail-setup-inbox-policy-only-1440.png') });

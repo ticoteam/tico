@@ -688,6 +688,12 @@ export function Conversation({ id, variant, title, actor, session, visibility, t
   // Listened for once the first page is in (the list is drawn then, even for an empty page with older ones behind
   // it): a jump that waited for this chat pages back from there.
   const drawn = !!data;
+  const pagesDrawn = useRef(0);
+  const pageCount = data?.pages.length ?? 0;
+  useLayoutEffect(() => {
+    pagesDrawn.current = pageCount;
+  }, [pageCount]);
+  const undrawn = useEffectEvent(() => pagesDrawn.current < (queryClient.getQueryData<typeof timeline.data>(timelineQuery(id, view).queryKey)?.pages.length ?? 0));
   useEffect(() => {
     if (!drawn) return;
     let live = true;
@@ -717,7 +723,9 @@ export function Conversation({ id, variant, title, actor, session, visibility, t
           // a page that failed is said by the read's own line; the jump does not ask for it again and again
           if (!active() || faultHides(r) || r.isFetchNextPageError) return;
           older = r.data?.pages.at(-1)?.next_cursor ?? null;
-          await frame();
+          // a busy computer draws the page some frames after its read: until then its rows are not there to go to
+          do await frame();
+          while (active() && undrawn());
           if (!active()) return;
           if (!r.hasNextPage && !(await reach())) break;
         }
