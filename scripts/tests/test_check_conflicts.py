@@ -176,3 +176,40 @@ def test_failed_checks_stop_the_push_before_the_conflict_check(remotes):
     assert done.returncode != 0, done.stdout + done.stderr
     assert "scripts/check.sh failed" in done.stderr
     assert git(origin, "ls-remote", ".", "refs/heads/feature").stdout == ""
+
+
+def test_remote_hook_checks_the_outgoing_tip_and_stops_on_failure(remotes, tmp_path):
+    origin, _, dev = remotes
+    install_hook(dev)
+    shutil.copy2(ROOT / "scripts" / "pre_push_remote.py", dev / "scripts")
+    git(dev, "config", "tico.prePushRepo", "example/project")
+    base = git(dev, "rev-parse", "HEAD").stdout.strip()
+    git(dev, "checkout", "-q", "-b", "feature")
+    commit(dev, "b.txt", "outgoing\n", "new tip")
+    head = git(dev, "rev-parse", "HEAD").stdout.strip()
+    git(dev, "checkout", "-q", "main")
+    (dev / "b.txt").write_text("private\n")
+    worker = tmp_path / "worker"
+    git(tmp_path, "clone", "-q", str(origin), str(worker))
+    (worker / "scripts").mkdir()
+    (worker / "scripts/check.sh").write_text('grep -qx outgoing b.txt && echo checked > result\nexit 1\n')
+    (dev / "scripts/remote.py").write_text(
+        """import os, subprocess
+def git(*args):
+    return subprocess.check_output(['git', *args], text=True).strip()
+def run(command, **kwargs):
+    return subprocess.run(command, cwd=os.environ['WORKER']).returncode, None
+"""
+    )
+    done = subprocess.run(
+        ["bash", ".githooks/pre-push", "origin", "https://github.com/example/project.git"],
+        input=f"refs/heads/feature {head} refs/heads/feature {base}\n",
+        cwd=dev,
+        env={**os.environ, **GIT_ENV, "WORKER": str(worker)},
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert done.returncode and "remote checks failed" in done.stderr, done.stderr
+    assert (worker / "result").read_text() == "checked\n"
+    assert git(worker, "rev-parse", "HEAD").stdout.strip() == head
