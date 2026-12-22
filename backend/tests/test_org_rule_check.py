@@ -976,9 +976,11 @@ def test_sql_masks_exactly_the_live_runs_the_python_rule_hides_without_reading_e
     for bot in ("ops", "cpo"):
         for state in (*K.UNSETTLED, "completed", "failed", None):
             with api.app.state.store.transaction() as c:
+                # A run with no state is one recorded with no lease, so it has no job either.
                 c.execute(
-                    "UPDATE attempts SET bot_id=?, state=?, final_text=?, result=?, summary=? WHERE id=?",
-                    (bot, state, said, json.dumps(result), said, aid),
+                    "UPDATE attempts SET bot_id=?, state=?, job_id=CASE WHEN ? IS NOT NULL THEN job_id END, "
+                    "final_text=?, result=?, summary=? WHERE id=?",
+                    (bot, state, state, said, json.dumps(result), said, aid),
                 )
                 hides = K.hides_run(c, dict(c.execute("SELECT * FROM attempts WHERE id=?", (aid,)).fetchone()))
             hidden += hides
