@@ -57,6 +57,25 @@ def test_saving_check_rights_only_for_changed_tools(api):
         assert no_plans.value.code == "wrong_runtime"
 
 
+def test_picking_the_payer_tico_started_an_agent_on_makes_it_the_persons(api):
+    """The same payer picked by a person is a choice: Tico no longer changes it by itself."""
+    setup(api)
+    body = {"kind": "anthropic_key", "secret": "sk-ant-synthetic-test-key-0000", "owner_id": ""}
+    key = post(api, "model-subscriptions", body)["id"]
+    store, auth = api.app.state.store, api.app.state.auth
+    pick = {"claude": paid_by.Pick(kind="key", subscription_id=key)}
+    with store.transaction() as c:
+        bot = bot_id(c, "ops")
+        paid_by.save(c, auth, Identity("human:ana", "owner"), bot, pick)
+        c.execute("UPDATE agent_subscriptions SET set_by=? WHERE bot=?", (H.TICO_ACTOR, bot))
+        c.execute("UPDATE bot_config SET owner_id='cara' WHERE bot='ops'")
+        member = Identity("human:cara", "human", email="cara@acme.example")
+        paid_by.save(c, auth, member, bot, pick)  # a member may not assign a company key
+        assert paid_by.picks(c, bot)["claude"]["set_by"] == H.TICO_ACTOR
+        paid_by.save(c, auth, Identity("human:ana", "owner"), bot, pick)
+        assert paid_by.picks(c, bot)["claude"]["set_by"] == "human:ana"
+
+
 def reading(c, sid, used, reset):
     key = refresh.plan_key(sid)
     now = H.now()
