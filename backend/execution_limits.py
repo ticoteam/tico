@@ -502,15 +502,15 @@ def empty_fallback_interruption(c: Any, settings: Any, row: Any, result: Any):
     """An acknowledged terminal interruption with complete telemetry, before any output or effects."""
     E = _E()
     field = E.login_holds.field
-    hold = E.own_login_hold(c, settings, row['bot_id'])
     if not (
-        hold.get('reset')
-        and field(result, 'outcome') == 'interrupted'
+        field(result, 'outcome') == 'interrupted'
         and field(result, 'primary_held')
         and field(result, 'fallback')
         and not field(result, 'text')
-        and (hold.get('until') or '') > E.H.now()
     ):
+        return False
+    hold = E.own_login_hold(c, settings, row['bot_id'])
+    if not hold.get('reset') or (hold.get('until') or '') <= E.H.now():
         return False
     job = c.execute("SELECT * FROM jobs WHERE id=?", (row['job_id'],)).fetchone()
     facts = E.retry_facts(c, job, row['started_at'], E.H.now())
