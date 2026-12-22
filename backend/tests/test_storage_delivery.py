@@ -452,7 +452,9 @@ def test_s3_head_skips_upload_without_request_verification(tmp_path):
     assert 'team/files/' + storage.key(digest) in s3.objects
     s3.get_object = lambda **kw: pytest.fail('verification read in request')
     assert storage.put(b'content') == digest
-    assert len(s3.calls) == 1 and len(s3.head_calls) == 2
+    # A small file is sent without asking; the second send is refused (412), and one HEAD checks what is stored.
+    assert len(s3.calls) == 2 and len(s3.head_calls) == 1
+    assert list(s3.objects.values()) == [b'content']
     assert storage.location == 'private/team/files'
 
 

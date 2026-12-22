@@ -38,6 +38,8 @@ Target = collections.namedtuple("Target", "generation settings sources s3")
 # Bytes written here this recently are never purged (backend/file_library.py `drain`): every writer stores the bytes
 # first and adds their `blobs` row in a later write, and a copy or a move lands them again after a purge looked.
 FRESH_SECONDS = 120
+# An upload larger than this first asks whether the bucket has the file; a smaller one costs less to send than to ask.
+ASK_FIRST_BYTES = 1024**2
 
 
 class Blobs:
@@ -320,7 +322,12 @@ class Blobs:
         upload_id = None
         try:
             s3 = s3 if s3 is not None else sources.client_for(kind)
-            if self._matches_s3(digest, size, settings, bucket, sources):
+            # A small new file is sent without asking first: S3 refuses a key it holds (IfNoneMatch), checked below.
+            edge = self.edge
+            sent_before = bool(edge) and (edge["location"], digest) in self._landed
+            if (size > ASK_FIRST_BYTES or at is not None or sent_before) and self._matches_s3(
+                digest, size, settings, bucket, sources
+            ):
                 self._landing(digest, settings, at)
                 return
             if size <= 8 * 1024**2 or whole:
@@ -349,12 +356,18 @@ class Blobs:
                 with contextlib.suppress(Exception):
                     s3.abort_multipart_upload(Bucket=bucket, Key=key, UploadId=upload_id)
             if getattr(exc, "response", {}).get("Error", {}).get("Code") in ("PreconditionFailed", "412"):
-                if not self._matches_s3(digest, size, settings, bucket, sources):
-                    raise Problem("blob_integrity", "Stored file failed its integrity check", 503) from exc
-            else:
-                raise Problem(
-                    "blob_storage", blob_s3.write_error(exc, bucket) + "; retry without discarding your file", 503, True
-                ) from exc
+                try:
+                    held = self._matches_s3(digest, size, settings, bucket, sources)
+                except Exception as failed:  # noqa: BLE001 - S3 verify failure is reported as blob_storage below
+                    exc = failed
+                else:
+                    if not held:
+                        raise Problem("blob_integrity", "Stored file failed its integrity check", 503) from exc
+                    self._landing(digest, settings, at)
+                    return
+            raise Problem(
+                "blob_storage", blob_s3.write_error(exc, bucket) + "; retry without discarding your file", 503, True
+            ) from exc
 
     def _matches_s3(self, digest, size, settings=None, bucket=None, sources=None):
         options = dict(Bucket=bucket or self.bucket, Key=self.s3_key(digest, settings), ChecksumMode="ENABLED")
