@@ -475,6 +475,7 @@ button.act-text{padding:0;border:0;background:none;color:inherit;font-family:inh
   .cl-until{display:none}
   .cl-ev>:nth-child(4):not(.cl-join){display:none}
   .cal-page .pk-head{gap:var(--s-0)}
+  .cal-pre button,.cal-pick>[role="checkbox"],.cal-pick>.cal-only{height:var(--tap)}
   .cal-page .pk-head>.call-more:last-child{margin-right:calc(var(--s-1) - var(--page-x))} /* as every head's last button */
   .cal-hr{grid-template-columns:minmax(0,1fr) auto}
   .cal-hr>.cal-track{display:none}

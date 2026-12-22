@@ -6,6 +6,7 @@ import { queryClient } from '@/data';
 import { FileLink } from '@/conversation/FileLink';
 import { Ago } from '@/kit/Ago';
 import { Button } from '@/kit/Button';
+import { Search } from '@/kit/Field';
 import { Icon } from '@/kit/Icon';
 import { Popover } from '@/kit/Popover';
 import { toast } from '@/kit/Toast';
@@ -136,14 +137,7 @@ export function PlanChip({
         New plan
       </Button>
       <div className="al-plan-or">Or attach an existing page</div>
-      <input
-        type="search"
-        className="al-plan-find"
-        placeholder="Search pages…"
-        aria-label="Search pages"
-        value={words}
-        onChange={(e) => setWords(e.target.value)}
-      />
+      <Search label="Search pages" placeholder="Search pages" value={words} onValueChange={setWords} wide />
       <ul className="al-plan-list" aria-label="Pages">
         {list.map((p) => (
           <li key={p.file_id}>
