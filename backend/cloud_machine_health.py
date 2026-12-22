@@ -24,9 +24,9 @@ def file_card(c: sqlite3.Connection, bot: str, tried: str | None, at: float) -> 
         return None
     info = cast(dict[str, Any], H.bot(c, bot) or {})
     name = str(info.get("slug") or bot)
-    title = f"Check {name}'s cloud machine"[:200]
+    title = str(H.CLOUD_MACHINE_TITLE.format(bot=name))[:200]
     owner = cast(str, H.bot_actor(maintainer))
-    if H.bot_review_tasks(c, bot, owner, title):
+    if H.bot_review_tasks(c, bot, owner, H.CLOUD_MACHINE_TITLE, name):
         return None
     when = datetime.fromtimestamp(at, timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     outcome = (

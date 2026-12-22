@@ -294,22 +294,14 @@ def _finish_recovery_review(self: Any, c: Any, bot: Any):
         (bot,),
     ).fetchone():
         found = E.H.bot(c, bot) or cast("dict[Any, Any]", {})
-        title = E.H.HELD_REVIEW_TITLE.format(bot=found.get("slug", bot))
-        reviews = list(E.H.bot_review_tasks(c, bot, E.H.bot_actor(E.H.FLEET_MAINTAINER), title))
+        slug = found.get('slug') or bot
+        maintainer = E.H.bot_actor(E.H.FLEET_MAINTAINER)
+        reviews = list(E.H.bot_review_tasks(c, bot, maintainer, E.H.HELD_REVIEW_TITLE, slug))
         # A private held run's review went to its operator (`_hand_to_operator`): it ends with the choices too.
         operator = self._operator(c, bot)
         if operator:
-            named = found.get('display_name') or found.get('slug') or bot
-            mine = E.H.HELD_OPERATOR_REVIEW_TITLE.format(display_name=named)
-            # Only the ones Tico filed: a task the operator filed under the same title is theirs to finish.
-            filed = {
-                r[0]
-                for r in c.execute(
-                    "SELECT id FROM tasks WHERE owner_id=? AND title=? AND requester_id=?",
-                    (operator, mine, E.H.TICO_ACTOR),
-                )
-            }
-            reviews += [t for t in E.H.bot_review_tasks(c, bot, operator, mine) if t['id'] in filed]
+            named = found.get('display_name') or slug
+            reviews += E.H.bot_review_tasks(c, bot, operator, E.H.HELD_OPERATOR_REVIEW_TITLE, named)
         for task in reviews:
             E.H.attempt(
                 c,
@@ -1219,7 +1211,7 @@ def _hand_to_maintainer(
     about = f" on the task \"{task['title']}\" (owner {E.owner_name(c, task['owner_id'])})" if task else ""
     # last_bot_review decides whose review this is, so the create below skips the same-title refusal: a new bot that
     # takes a renamed bot's slug files its own review under the same title.
-    review = E.H.last_bot_review(c, row['bot_id'], E.H.bot_actor(maintainer), title)
+    review = E.H.last_bot_review(c, row['bot_id'], E.H.bot_actor(maintainer), E.H.HELD_REVIEW_TITLE, label)
     if review:
         if review['status'] in ('done', 'closed'):
             why = "Stopped runs are still held with no recovery decision."
@@ -1309,7 +1301,7 @@ def _hand_to_operator(self: Any, c: Any, row: Any, msg: Any, again: Any = False)
         return
     display_name = bot.get('display_name') or bot.get('slug') or row['bot_id']
     title = E.H.HELD_OPERATOR_REVIEW_TITLE.format(display_name=display_name)
-    tasks = E.H.bot_review_tasks(c, row['bot_id'], owner, title)
+    tasks = E.H.bot_review_tasks(c, row['bot_id'], owner, E.H.HELD_OPERATOR_REVIEW_TITLE, display_name)
     boundary = (
         "Tico cannot show Agent Ops this interrupted run because only the bot's owner or operator can inspect "
         "interrupted-run details. Agent Ops has made no recovery decision. Review the run through the bot's "
@@ -1356,8 +1348,8 @@ def _tell_maintainer(self: Any, c: Any, row: Any, msg: Any):
     if row['bot_id'] == maintainer or not E.H.bot(c, maintainer):
         return
     label = (E.H.bot(c, row['bot_id']) or cast("dict[Any, Any]", {})).get('slug', row['bot_id'])
-    title = f"Find why {label}'s runs keep stopping"
-    if E.H.bot_review_tasks(c, row['bot_id'], E.H.bot_actor(maintainer), title):
+    title = E.H.KEEPS_STOPPING_TITLE.format(bot=label)
+    if E.H.bot_review_tasks(c, row['bot_id'], E.H.bot_actor(maintainer), E.H.KEEPS_STOPPING_TITLE, label):
         return
     # The request's words stay out, as in _hand_to_maintainer: its attempts hold them behind the usual reads.
     try:
