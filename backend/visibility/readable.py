@@ -604,82 +604,124 @@ def _task_meeting_contained(c: Any, v: Viewer, task_id: str, live_meeting_id: An
     return True
 
 
-def _task_meeting_contained_sql(c: Any, v: Viewer, alias: str = "") -> str:
-    """SQL twin of `_task_meeting_contained` (Blocker 9)."""
-    # Always qualify outer `tasks` columns inside correlated EXISTS subqueries (`meeting_items`/`meetings` also have `id`).
-    x = (alias + ".") if alias else "tasks."
-    clauses: list[str] = []
-    saved_private = (
-        "(coalesce(json_extract(m.metadata,'$.private'),0)<>0 "
-        "OR lower(coalesce(json_extract(m.metadata,'$.audience'),'')) IN ('participants','private'))"
-    )
-    saved_ok = _saved_meeting_match_sql(v, table="m", allow_owner_bypass=False)
+# More ids than this cost more as statement text than reading them once in the statement.
+_ID_LIST_MAX = 500
 
-    if H._has_table(c, "live_meetings"):
-        lm_ok = live_meeting_sql(_q(v.actor), table="lm_c")
-        lm_imported_block = ""
-        if H._has_table(c, "meetings"):
-            lm_imported_block = (
-                " OR (lm_c.imported_meeting_id IS NOT NULL AND EXISTS ("
-                f"SELECT 1 FROM meetings m WHERE m.id=lm_c.imported_meeting_id AND {saved_private} AND NOT ({saved_ok})"
-                "))"
-            )
-        clauses.append(
-            f"({x}live_meeting_id IS NULL OR NOT EXISTS ("
-            f"SELECT 1 FROM live_meetings lm_c WHERE lm_c.id={x}live_meeting_id AND ("
-            f"(lower(coalesce(lm_c.visibility,'private')) NOT IN ('company','team') AND NOT ({lm_ok}))"
-            f"{lm_imported_block}"
-            ")))"
+
+def _blocked_live_meetings_sql(c: Any, v: Viewer) -> str:
+    """The live meetings whose tasks stay out of `v`'s chain reads, as a SELECT of their ids ("" with no such table)."""
+    if not H._has_table(c, "live_meetings"):
+        return ""
+    imported = ""
+    if H._has_table(c, "meetings"):
+        imported = (
+            " OR (lm_c.imported_meeting_id IS NOT NULL AND EXISTS ("
+            f"SELECT 1 FROM meetings m WHERE m.id=lm_c.imported_meeting_id AND {_saved_meeting_blocked_sql(v)}))"
         )
-    if H._has_table(c, "meeting_items") and H._has_table(c, "meetings"):
-        clauses.append(
-            "NOT EXISTS ("
-            "SELECT 1 FROM meeting_items mi_c JOIN meetings m ON m.id=mi_c.meeting_id "
-            f"WHERE mi_c.result_ref={x}id AND mi_c.status='pushed' AND {saved_private} AND NOT ({saved_ok})"
-            ")"
+    return (
+        "SELECT lm_c.id FROM live_meetings lm_c WHERE "
+        "(lower(coalesce(lm_c.visibility,'private')) NOT IN ('company','team') "
+        f"AND NOT ({live_meeting_sql(_q(v.actor), table='lm_c')})){imported}"
+    )
+
+
+def _saved_meeting_blocked_sql(v: Viewer) -> str:
+    """Over `meetings m`: a private saved meeting `v` is not in the audience of."""
+    return (
+        "(coalesce(json_extract(m.metadata,'$.private'),0)<>0 "
+        "OR lower(coalesce(json_extract(m.metadata,'$.audience'),'')) IN ('participants','private')) "
+        f"AND NOT ({_saved_meeting_match_sql(v, table='m', allow_owner_bypass=False)})"
+    )
+
+
+def _blocked_linked_tasks_sql(c: Any, v: Viewer) -> str:
+    """The tasks a saved meeting or a call made that stay out of `v`'s chain reads, as a SELECT of their ids ("" when
+    nothing links one). It reads the link tables alone: a deleted task's remaining links still name it."""
+    selects: list[str] = []
+    links = [
+        f"SELECT {task} AS task_id, meeting_id FROM {table} WHERE {task} IS NOT NULL{only}"
+        for table, task, only in (
+            ("meeting_items", "result_ref", " AND status='pushed'"),
+            ("meeting_task_links", "task_id", " AND kind='sent'"),
+            ("meeting_deliveries", "task_id", ""),
         )
-    if H._has_table(c, "meeting_task_links") and H._has_table(c, "meetings"):
-        clauses.append(
-            "NOT EXISTS ("
-            "SELECT 1 FROM meeting_task_links ml_c JOIN meetings m ON m.id=ml_c.meeting_id "
-            f"WHERE ml_c.task_id={x}id AND ml_c.kind='sent' AND {saved_private} AND NOT ({saved_ok})"
-            ")"
+        if H._has_table(c, table)
+    ]
+    if links and H._has_table(c, "meetings"):
+        linked = " UNION ".join(links)
+        # A meeting makes several tasks: its audience is worked out once, and never for a meeting that made none.
+        selects.append(
+            f"SELECT task_id FROM ({linked}) WHERE meeting_id IN (SELECT m.id FROM meetings m "
+            f"WHERE m.id IN (SELECT meeting_id FROM ({linked})) AND {_saved_meeting_blocked_sql(v)})"
         )
-    if H._has_table(c, "meeting_deliveries") and H._has_table(c, "meetings"):
-        clauses.append(
-            "NOT EXISTS ("
-            "SELECT 1 FROM meeting_deliveries md_c JOIN meetings m ON m.id=md_c.meeting_id "
-            f"WHERE md_c.task_id={x}id AND {saved_private} AND NOT ({saved_ok})"
-            ")"
-        )
-    if H._has_table(c, "call_follow_ups") and H._has_table(c, "calls"):
+    if (
+        H._has_table(c, "call_follow_ups")
+        and H._has_table(c, "calls")
+        and read_cache.one(c, "SELECT 1 FROM call_follow_ups LIMIT 1")
+    ):
         from .. import threads
 
-        no_chain_who = _strip_direct_human(v.who)
-        # Once a snapshot: it asks what this person may read of every teammate, and one page asks for this several times.
-        direct_thread_sql = read_cache.value(
-            c,
-            # The owner and Admins too: another request's access change replaces them on this same Auth (sync_access).
-            (
-                "direct_thread_sql",
-                v.auth,
-                getattr(v.auth, "owner_email", ""),
-                frozenset(getattr(v.auth, "bot_admins", ())),
-                no_chain_who,
-            ),
-            lambda: threads.readable_sql(c, Viewer(v.auth, no_chain_who), alias="cf_r"),
-            shared=True,
-        )
-        lm_cf_ok = live_meeting_sql(_q(v.actor), table="lm_cf")
-        clauses.append(
-            "NOT EXISTS ("
-            "SELECT 1 FROM call_follow_ups cf_c JOIN calls cl_c ON cl_c.id=cf_c.call_id "
+        # What this person may read of every teammate goes into it, so it is built only once a call has a follow-up.
+        direct_thread_sql = threads.readable_sql(c, Viewer(v.auth, _strip_direct_human(v.who)), alias="cf_r")
+        selects.append(
+            "SELECT cf_c.task_id FROM call_follow_ups cf_c JOIN calls cl_c ON cl_c.id=cf_c.call_id "
             "LEFT JOIN conversations cf_r ON cf_r.id=cl_c.thread_id "
             "LEFT JOIN live_meetings lm_cf ON lm_cf.id=cl_c.live_meeting_id "
-            f"WHERE cf_c.task_id={x}id AND ("
-            f"(cf_r.id IS NOT NULL AND NOT ({direct_thread_sql})) "
-            f"OR (cf_r.id IS NULL AND lm_cf.id IS NOT NULL AND lower(coalesce(lm_cf.visibility,'private')) NOT IN ('company','team') AND NOT ({lm_cf_ok}))"
-            "))"
+            f"WHERE cf_c.task_id IS NOT NULL AND ((cf_r.id IS NOT NULL AND NOT ({direct_thread_sql})) "
+            "OR (cf_r.id IS NULL AND lm_cf.id IS NOT NULL "
+            "AND lower(coalesce(lm_cf.visibility,'private')) NOT IN ('company','team') "
+            f"AND NOT ({live_meeting_sql(_q(v.actor), table='lm_cf')})))"
+        )
+    return " UNION ".join(selects)
+
+
+def _task_meeting_contained_sql(c: Any, v: Viewer, alias: str = "") -> str:
+    """SQL twin of `_task_meeting_contained` (Blocker 9). What it blocks is a handful of ids that do not depend on the
+    task read, so they are worked out once a snapshot instead of for every task: "1" when there are none.
+
+    It reads only the row's `id`: `live_meeting_id` is in no covering index, and one mention of it made each task list
+    read every row whole."""
+
+    def build() -> tuple[str, str]:
+        def listed(select: str) -> str:
+            found = sorted(str(r[0]) for r in c.execute(select)) if select else []
+            return (_qlist(found) if len(found) <= _ID_LIST_MAX else f"({select})") if found else ""
+
+        return listed(_blocked_live_meetings_sql(c, v)), listed(_blocked_linked_tasks_sql(c, v))
+
+    meetings, linked = read_cache.value(
+        c,
+        # The owner and Admins too: another request's access change replaces them on this same Auth (sync_access).
+        # A principal compares as its actor alone, so its role and email are named beside it.
+        (
+            "task_meeting_blocked",
+            v.auth,
+            getattr(v.auth, "owner_email", ""),
+            frozenset(getattr(v.auth, "bot_admins", ())),
+            v.who,
+            v.role,
+            v.email,
+        ),
+        build,
+        shared=True,
+    )
+    # Qualified: the subqueries below have an `id` of their own.
+    task = f"{alias or 'tasks'}.id"
+    clauses: list[str] = []
+    if linked:
+        clauses.append(f"{task} NOT IN {linked}")
+    if meetings:
+        # From the stored task, else its copy in the trash: a deleted task is judged too (task_reads._could_read,
+        # task_delete.READABLE), and its meeting must still keep it out.
+        trashed = (
+            "(SELECT coalesce(json_extract(tt_c.rows,'$.rows.tasks[0].live_meeting_id'),"
+            "json_extract(tt_c.rows,'$.tasks[0].live_meeting_id')) "
+            f"FROM task_trash tt_c WHERE tt_c.task_id={task}),"
+            if H._has_table(c, "task_trash")
+            else ""
+        )
+        clauses.append(
+            f"coalesce((SELECT t_c.live_meeting_id FROM tasks t_c WHERE t_c.id={task}),{trashed}'') NOT IN {meetings}"
         )
     return "(" + " AND ".join(clauses) + ")" if clauses else "1"
 
@@ -739,12 +781,12 @@ def task_chain_sql(c: Any, v: Viewer, alias: str = "") -> str:
     """SQL boolean over a `tasks` row: readable via No-Privacy-Sanctuary chain/Owner/Admin authority."""
     if not (v.direct_human and v.in_good_standing()):
         return "0"
-    contained = _task_meeting_contained_sql(c, v, alias=alias)
     if v.chain_all:
-        return contained
+        return _task_meeting_contained_sql(c, v, alias=alias)
     sub = v.org_subtree
     if not sub:
         return "0"
+    contained = _task_meeting_contained_sql(c, v, alias=alias)
     x = (alias + ".") if alias else ""
     qsub = _qlist(sorted(sub))
     departed = _departed_humans(c)
