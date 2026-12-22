@@ -29,6 +29,8 @@ from backend import channel_hooks
 from backend.routine_principal import VIA as ROUTINE_VIA
 from backend.store import H, Problem
 
+from . import mail_values
+
 LEVELS = ("none", "read", "read_write")
 GRANT_LEVELS = ("read", "read_write")
 RANK = {level: n for n, level in enumerate(LEVELS)}
@@ -493,9 +495,17 @@ def _require_row(c, mailbox_id):
     return row
 
 
-def grant(c, actor, mailbox_id, grantee_type, grantee_id, level):
+def _written(c, by, row, bot, before, level, setup=""):
+    """Record a write of a bot's access (mail_values), whoever made it."""
+    event = mail_values.APPLIED if setup else mail_values.CHANGED
+    mail_values.record(
+        c, by, bot, mail_values.ACCESS, before or "none", level, mailbox_id=row["id"], setup=setup, event=event
+    )
+
+
+def grant(c, actor, mailbox_id, grantee_type, grantee_id, level, setup=""):
     """Give a person or a bot `level` on a mailbox (or change the level it has). Only the mailbox's person, or an
-    admin for a shared inbox. Returns the access row."""
+    admin for a shared inbox. `setup` is the mail setup being applied, when one gives it. Returns the access row."""
     row = _require_row(c, mailbox_id)
     p, facts = _manager(c, actor, row, "share this mailbox")
     if row["status"] != "active":
@@ -542,6 +552,7 @@ def grant(c, actor, mailbox_id, grantee_type, grantee_id, level):
         {"address": row["address"], "grantee": f"{grantee_type}:{ident}", "level": level, "before": before},
     )
     if grantee_type == "bot":
+        _written(c, by, row, ident, before, level, setup)
         sync_directory_visibility(c, row["id"])
     return dict(c.execute("SELECT * FROM mailbox_accesses WHERE id=?", (access_id,)).fetchone())
 
@@ -557,6 +568,7 @@ def revoke(c, actor, mailbox_id, access_id):
         raise Problem("not_found", "Access not found", 404)
     c.execute("DELETE FROM mailbox_accesses WHERE id=?", (found["id"],))
     if found["grantee_type"] == "bot":
+        _written(c, _actor_ref(actor), row, found["grantee_id"], found["level"], "none")
         sync_directory_visibility(c, row["id"])
     H.event(
         c,
@@ -790,6 +802,8 @@ def give(c, mailbox, grantee_type, grantee_id, level, granted_by):
                 "UPDATE mailbox_accesses SET level=?, granted_by=?, updated_at=? WHERE id=?",
                 (level, granted_by, now, found["id"]),
             )
+            if grantee_type == "bot":
+                _written(c, granted_by, row, grantee_id, found["level"], level)
         if grantee_type == "bot":
             sync_directory_visibility(c, row["id"])
         return found["id"]
@@ -800,6 +814,7 @@ def give(c, mailbox, grantee_type, grantee_id, level, granted_by):
         (access_id, row["id"], grantee_type, grantee_id, level, granted_by, now, now),
     )
     if grantee_type == "bot":
+        _written(c, granted_by, row, grantee_id, "none", level)
         sync_directory_visibility(c, row["id"])
     return access_id
 
@@ -830,10 +845,11 @@ def message_bot_changed(c, person, old_bot, old_address, bot):
     if old_bot and (old_bot, _addr(old_address)) != (bot, address):
         old = _row(c, old_address)
         if old:
-            c.execute(
-                "DELETE FROM mailbox_accesses WHERE mailbox_id=? AND grantee_type='bot' AND grantee_id=?",
+            gone = c.execute(
+                "DELETE FROM mailbox_accesses WHERE mailbox_id=? AND grantee_type='bot' AND grantee_id=? RETURNING level",
                 (old["id"], old_bot),
-            )
+            ).fetchone()
+            _written(c, "message_bot", old, old_bot, gone and gone[0], "none")
             sync_directory_visibility(c, old["id"])
     if not bot:
         return None
