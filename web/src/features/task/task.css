@@ -96,6 +96,8 @@ html[data-layout="cards"] .tv .pk-head .ib{margin-top:calc((var(--t-fig) * var(-
 .dt-props{display:grid;grid-template-columns:96px minmax(0,1fr);column-gap:var(--s-3);row-gap:0;padding:var(--s-1) var(--s-2) var(--s-2)}
 .dt-props>.dt-kv{grid-column:1/-1;grid-template-columns:subgrid;align-items:center;min-height:var(--row);padding:var(--s-1) 0;border-radius:0}
 .dt-props>.dt-kv:hover{background:none}
+/* a value with a line under it (Waiting on): the key sits by its first line */
+.dt-props>.dt-kv:has(>.dt-v>*+small){align-items:baseline}
 .dt-props>.dt-kv>.dt-k{grid-column:1}
 .dt-props>.dt-kv>.dt-v{grid-column:2/-1;min-height:20px}
 .dt-props>.dt-kv.is-edit .dt-v{margin:calc(var(--s-1) * -1) 0}
@@ -116,6 +118,8 @@ html[data-layout="cards"] .tv .pk-head .ib{margin-top:calc((var(--t-fig) * var(-
 .dt-done .dt-mark>.ico{width:15px;height:15px;padding:var(--s-0);border-radius:50%;background:var(--ink-2);color:var(--sheet);stroke-width:3}
 /* with no row to review, who must do it sits at the row's end, under the + (the place Review › keeps is not held) */
 :where(html:not([data-layout="cards"])) .dt-done:not(:has(.dt-go)) .dt-line:not(.is-new){grid-template-columns:24px minmax(0,1fr) var(--av-sm)}
+/* with one, the other rows keep its width, so every face is in one column */
+:where(html:not([data-layout="cards"])) .dt-done:has(.dt-go) .dt-line:not(.is-new,.is-link){grid-template-columns:24px minmax(0,1fr) var(--av-sm) 61px}
 
 /* Sessions, a property: the agents as pills that wrap, the open one washed, a new one's name strong */
 .dt-sessions>.dt-v{gap:var(--s-1)}
@@ -467,4 +471,4 @@ html[data-layout="cards"] .li{padding-block:calc(var(--s-3) + 1px)}
 .li.is-on .li-title{color:var(--ink);font-weight:var(--w-strong)}
 .li.is-done .li-title{color:var(--muted)}
 .li-who{display:flex;align-items:center;gap:var(--s-1h);margin:calc(-1 * var(--s-0)) 0}
-.li-who .row-age{font-size:var(--t-xs);min-width:27px}
+.li-who .row-age{font-size:var(--t-xs);min-width:40px}   /* holds "Nov 26", so the faces line up */
