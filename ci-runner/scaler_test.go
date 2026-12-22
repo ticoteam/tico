@@ -28,9 +28,9 @@ func (f *fakeCompute) call(what, name string) error {
 	f.calls = append(f.calls, what+" "+name)
 	return f.fail[what+" "+name]
 }
-func (f *fakeCompute) Want(_ context.Context, r Runner) error       { return f.call("want", r.Name) }
-func (f *fakeCompute) Ready(_ context.Context, name string) error   { return f.call("ready", name) }
-func (f *fakeCompute) Renew(_ context.Context, name string) error   { return f.call("renew", name) }
+func (f *fakeCompute) Want(_ context.Context, r Runner) error     { return f.call("want", r.Name) }
+func (f *fakeCompute) Ready(_ context.Context, name string) error { return f.call("ready", name) }
+func (f *fakeCompute) Renew(_ context.Context, name string) error { return f.call("renew", name) }
 func (f *fakeCompute) End(_ context.Context, name string) (bool, error) {
 	return f.gone, f.call("end", name)
 }
