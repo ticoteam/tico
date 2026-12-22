@@ -1128,9 +1128,10 @@ def _answers(c: Any, thread_id: Any, bot: Any, person: Any, before: Any, own_pla
 
 
 def unsolicited_today(c: Any, author: Any, person: Any):
-    """The unsolicited posts by `author` that reached `person` today, counted per delivery."""
+    """The unsolicited posts by `author` that reached `person` today, counted per delivery. CROSS JOIN: the person's few
+    deliveries first, or it reads every message `author` ever wrote, inside the write."""
     return c.execute(
-        "SELECT COUNT(*) FROM message_deliveries d JOIN messages m ON m.id=d.message_id "
+        "SELECT COUNT(*) FROM message_deliveries d CROSS JOIN messages m ON m.id=d.message_id "
         "WHERE d.recipient=? AND d.created_at>=? AND d.unsolicited=1 AND m.sender_id=?",
         (person, H.now()[:10], author),
     ).fetchone()[0]
