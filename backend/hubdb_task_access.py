@@ -845,9 +845,16 @@ def free_bot_folder(conn: Any, slug: Any, bot_id: Any):
     raise ValueError(f"no free folder for {slug}")
 
 
+_RUNNER_BOTS_SQL = "SELECT b.id, b.slug FROM assignments a JOIN bots b ON b.id=a.bot WHERE a.runner_id=?"
+
+
 def folder_clash(conn: Any, bot_id: Any, runner_id: Any):
     """The slug of another bot on this computer whose checkout would be this bot's folder, or None. A branch of a bot
-    with branches works in its original's checkout by design (shared_from), so it neither clashes nor is clashed with."""
+    with branches works in its original's checkout by design (shared_from), so it neither clashes nor is clashed with.
+    A pool computer's claim asks it for every queued job, so the declarations come from the roster's shared map and the
+    computer's bots are read once a snapshot. A connection that cannot share the map builds them in the statement."""
+    from . import read_cache, roster_clock
+
     H = _H()
 
     def declared(raw: Any) -> dict[str, Any]:
@@ -857,17 +864,27 @@ def folder_clash(conn: Any, bot_id: Any, runner_id: Any):
             value = {}
         return cast("dict[str, Any]", value) if isinstance(value, dict) else {}
 
-    mine = H._one(conn, H.BS.ONE_SQL, (bot_id,))
-    config = declared(mine["config"] if mine else None)
+    configs = cast(Any, roster_clock).configs(conn)
+    if configs is None:
+        mine = H._one(conn, H.BS.ONE_SQL, (bot_id,))
+        config = declared(mine["config"] if mine else None)
+    else:
+        config = declared(configs.get(bot_id))
     if config.get("shared_from"):
         return None
     folder = H.bot_folder(bot_id, config).lower()
-    for row in conn.execute(
-        f"SELECT b.id, b.slug, {H.BS.CONFIG} AS config FROM assignments a JOIN bots b ON b.id=a.bot "
-        f"LEFT JOIN bot_config bc ON bc.bot=a.bot {H.BS.JOIN} WHERE a.runner_id=? AND a.bot<>?",
-        (runner_id, bot_id),
-    ):
-        other = declared(row["config"])
+    if configs is None:
+        rows = conn.execute(
+            f"SELECT b.id, b.slug, {H.BS.CONFIG} AS config FROM assignments a JOIN bots b ON b.id=a.bot "
+            f"LEFT JOIN bot_config bc ON bc.bot=a.bot {H.BS.JOIN} WHERE a.runner_id=? AND a.bot<>?",
+            (runner_id, bot_id),
+        )
+    else:
+        rows = cast(Any, read_cache).rows(conn, _RUNNER_BOTS_SQL, (runner_id,))
+    for row in rows:
+        if row["id"] == bot_id:
+            continue
+        other = declared(row["config"] if configs is None else configs.get(row["id"]))
         if not other.get("shared_from") and H.bot_folder(row["id"], other).lower() == folder:
             return row["slug"]
     return None

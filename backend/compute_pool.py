@@ -27,7 +27,9 @@ from . import (
     models_preset,
     plan_exits,
     providers,
+    read_cache,
     readiness,
+    roster_clock,
     runner_online,
     store,
     task_reads,
@@ -55,6 +57,7 @@ _gateway: Any = gateway_connection
 _manifests: Any = harness_manifests
 _presets: Any = models_preset
 _provider_settings: Any = providers
+_roster: Any = roster_clock
 _runner_readiness: Any = readiness
 _harnesses: Any = harnesses
 _store: Any = store
@@ -392,15 +395,18 @@ def _candidate_on(
     from . import relationship_runs
     from .models import Claim
 
+    # Each bot's declaration comes from the roster's shared map; a connection that cannot share it builds them here.
+    configs: dict[str, str] | None = _roster.configs(c)
+    config, join = (BS.CONFIG, BS.JOIN) if configs is None else ("NULL", "")
     bots: Row = {
-        row["bot"]: row
+        row["bot"]: row if configs is None else {**dict(row), "config": configs[row["bot"]]}
         for row in c.execute(
-            f"""SELECT a.bot,a.runner_id,b.slug,{BS.CONFIG} AS config
+            f"""SELECT a.bot,a.runner_id,b.slug,{config} AS config
         FROM assignments a
         LEFT JOIN cloud_machines p ON p.bot=a.bot
         LEFT JOIN bot_pools intent ON intent.bot=a.bot
         JOIN bots b ON b.id=a.bot AND b.state='active'
-        JOIN bot_config bc ON bc.bot=a.bot {BS.JOIN}
+        JOIN bot_config bc ON bc.bot=a.bot {join}
         WHERE a.runner_id=? AND a.bot<>? AND (? IS NULL OR a.bot=?)
           AND ((? IS NULL AND p.mode='cloud' AND p.placement='shared') OR intent.pool_id=?)
           AND NOT EXISTS (SELECT 1 FROM cloud_machines own WHERE own.bot=a.bot AND own.mode='cloud' AND own.placement='own')
@@ -414,6 +420,7 @@ def _candidate_on(
                 base["pool_id"],
             ),
         )
+        if configs is None or row["bot"] in configs  # outside a snapshot the map can be older than this read
     }
     document: Row = _runner_readiness.local_sign_ins(readiness_document(runner["readiness"]))
     prepare_after: str | None = None
@@ -474,26 +481,25 @@ def _candidate_on(
 def _offer(
     c: Connection, settings: "Settings", runner: Any, document: Row, job: Any, *, company_paid: bool = False
 ) -> Row | None:
-    from . import agent_subscriptions, browser_commands, execution, inbox_isolation, shared_bots, views
+    from . import agent_subscriptions, execution, shared_bots
 
     work: Any = execution
-    isolation: Any = inbox_isolation
     shares: Any = shared_bots
-    people: Any = views
 
     rid = runner["id"]
     bot, base = job["bot_id"], job["runner_id"]
+    declared: Row = _H._json(job["config"], {}) or {}  # pyright: ignore[reportUnknownMemberType, reportPrivateUsage] - uses the same stored JSON decoder as Base
+    # Cheapest first, as every queued job of a busy Base is asked: what the job itself says, then the two computers'
+    # answer (the same for all of them, so kept for the snapshot), then what is read for each job.
     if (
-        not work.source_idle(c, base, bot)
-        or fresh_recovery(job)
+        fresh_recovery(job)
+        or shares.source_of(declared)
+        or not read_cache.value(c, ("burst_placement", base, rid), lambda: placement_allowed(c, base, rid))
+        or not work.source_idle(c, base, bot)
         or work.continuation_run(c, job["id"])
         or H.folder_clash(c, bot, rid)
-        or browser_commands.host_id(c) in (base, rid)
-        or {base, rid} & isolation.inbox_only(c, people.roster(c))
+        or not (repo := work.runner_repository(c, settings, bot))
     ):
-        return None
-    declared: Row = _H._json(job["config"], {}) or {}  # pyright: ignore[reportUnknownMemberType, reportPrivateUsage] - uses the same stored JSON decoder as Base
-    if shares.source_of(declared) or not (repo := work.runner_repository(c, settings, bot)):
         return None
     _, report = work._reported(c, base, bot)
     if report.get("published") is not True or (
