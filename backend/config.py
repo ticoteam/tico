@@ -114,6 +114,11 @@ def _gateway_key():
     return _secret("TICO_GATEWAY_KEY", "TICO_GATEWAY_SECRET_ARN", "/etc/tico/gateway-key")
 
 
+def _decide_api_key():
+    """The key for the team's own decision model (backend/decide_own.py), asked only without the two above."""
+    return _secret("TICO_DECIDE_API_KEY", "TICO_DECIDE_SECRET_ARN", "/etc/tico/decide-api-key")
+
+
 def _gateway_url():
     """Where the Gateway's decisions endpoint is: `TICO_GATEWAY_URL`, else Tico HQ's (`TICO_HQ_URL`)."""
     url = os.environ.get("TICO_GATEWAY_URL", "").strip()
@@ -297,10 +302,15 @@ class Settings:
     # Which install a server error report comes from (backend/observability.py); unset: the company name.
     instance_name: str = ""
     # Decide's providers, in order (backend/judge.py): the Tico AI Gateway with its key, then a customer's own TypeSafe
-    # key (never set by default), then the team's own LLM; with none of them Decide is off.
+    # key (never set by default), then, with neither, the team's own model (backend/decide_own.py): the one named here,
+    # else the company's saved API key. With none of them Decide is off.
     gateway_key: str = field(default="", repr=False)
     gateway_url: str = ""
     typesafe_api_key: str = field(default="", repr=False)
+    decide_provider: str = ""  # anthropic, openai, google, openrouter, xai, or openai-compatible / local with a URL
+    decide_model: str = ""
+    decide_base_url: str = ""  # an OpenAI-compatible server, such as http://127.0.0.1:11434/v1
+    decide_api_key: str = field(default="", repr=False)
     # CI build time (backend/ci_runs.py): the VM-minutes of remote test runs one dev ticket's builder may start (one
     # extension of half of it is a manager's to grant), and the USD a job-minute costs on a 4-vCPU runner (scaled by
     # vCPUs; hosted runners cost 0). The company's daily CI share is the Finance budget "CI", not a setting here.
@@ -617,6 +627,10 @@ class Settings:
             gateway_key="" if rehearsal else _gateway_key(),
             gateway_url=_gateway_url(),
             typesafe_api_key="" if rehearsal else _typesafe_key(),
+            decide_provider=os.environ.get("TICO_DECIDE_PROVIDER", "").strip(),
+            decide_model=os.environ.get("TICO_DECIDE_MODEL", "").strip(),
+            decide_base_url=os.environ.get("TICO_DECIDE_BASE_URL", "").strip(),
+            decide_api_key="" if rehearsal else _decide_api_key(),
             ci_minutes_per_ticket=max(0, int(os.environ.get("TICO_CI_MINUTES_PER_TICKET", "") or 120)),
             ci_rate_per_job_minute=max(0.0, float(os.environ.get("TICO_CI_RATE_PER_JOB_MINUTE", "") or 0.0016)),
             decisions_monthly_usd=max(0.0, float(os.environ.get("TICO_DECISIONS_MONTHLY_USD", "") or 50.0)),

@@ -580,6 +580,7 @@ export const removeSubscription = (id: string) =>
     send: (idempotencyKey) => operation('DELETE /api/v2/model-subscriptions/{sid}', { path: { sid: id }, query: { confirm: true } }, { idempotencyKey }),
   }).then((result) => {
     void queryClient.invalidateQueries({ queryKey: keys.team.paidBy() });
+    void queryClient.invalidateQueries({ queryKey: providersQuery.queryKey }); // Decide may have used it
     return result;
   });
 
@@ -601,9 +602,9 @@ export const editSubscription = (id: string, change: { name?: string; owner_id?:
       operation('POST /api/v2/model-subscriptions/{sid}', { path: { sid: id }, body: change }, { idempotencyKey }),
   });
 
-/** A key or a token: the secret goes to the server once and is never read back. */
+/** A key or a token: the secret goes to the server once and is never read back. An empty `owner` is the company. */
 export const addSubscription = (kind: string, secret: string, name?: string, owner?: string) =>
-  operation('POST /api/v2/model-subscriptions', { body: { kind, secret, ...(name && { name }), ...(owner && { owner_id: owner }) } });
+  operation('POST /api/v2/model-subscriptions', { body: { kind, secret, ...(name && { name }), ...(owner !== undefined && { owner_id: owner }) } });
 
 export const replaceSubscriptionSecret = (id: string, secret: string, confirm?: boolean) =>
   operation('POST /api/v2/model-subscriptions/{sid}', { path: { sid: id }, body: { secret, confirm } });
@@ -867,6 +868,8 @@ export interface ProvidersView {
   default: { runtime?: string; model?: string };
   revision: number;
   meeting_model?: string;
+  /** Which provider answers Decide now, in the server's words; an older server sends none. */
+  decide?: { mode: 'gateway' | 'typesafe' | 'byo_env' | 'byo_key' | 'off'; label: string };
 }
 
 export const providersQuery = queryOptions({
@@ -1093,6 +1096,7 @@ export async function saveGateway(change: { url: string; key?: string; credentia
   const before = queryClient.getQueryData<GatewayView>(gatewayQuery.queryKey);
   const saved = await api.put<GatewayView>('/api/v2/providers/gateway', { ...change, expected_revision: before?.revision ?? 0 });
   queryClient.setQueryData(gatewayQuery.queryKey, saved);
+  void queryClient.invalidateQueries({ queryKey: providersQuery.queryKey }); // Decide asks the Gateway first
   return saved;
 }
 

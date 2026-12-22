@@ -3,7 +3,7 @@ import { ApiError, api, operation } from '@/api/client';
 import type { GetConfigResponse, GitHubApp, GitHubAppFinished, GitHubAppSetup } from '@/api/schema';
 import { configQuery, keys, meQuery, queryClient, quietRoot, write } from '@/data';
 import { ticoRoomQuery } from '@/conversation';
-import { addSubscription, subscriptionsQuery } from '@/features/settings/routing';
+import { addSubscription, providersQuery, subscriptionsQuery } from '@/features/settings/routing';
 
 /* ---------------------------------------------------------------- where a person lands */
 
@@ -131,9 +131,10 @@ export function saveTools(named: { id: string; name: string; row: ToolRow }[], s
 
 export type KeyKind = 'anthropic_key' | 'openai_key';
 
-/** A pasted API key goes to the same list as a connected plan. */
-export async function saveKey(kind: KeyKind, secret: string): Promise<void> {
-  await addSubscription(kind, secret);
+/** A pasted API key goes to the same list as a connected plan: the company's own (Decide uses it too), or the owner's. */
+export async function saveKey(kind: KeyKind, secret: string, company?: boolean): Promise<void> {
+  await addSubscription(kind, secret, undefined, company ? '' : undefined);
+  void queryClient.invalidateQueries({ queryKey: providersQuery.queryKey });
   await queryClient.invalidateQueries({ queryKey: subscriptionsQuery.queryKey });
 }
 

@@ -99,7 +99,7 @@ The jobs that must happen within seconds (due times, recovery and outside polls)
 | **Skill usage** | Folds skill uses into daily counts for Library › Skills and deletes raw uses, and the daily counts of skills outside the directory, older than 90 days. | Hourly | |
 | **Tasks reading** | Checks the rules that hold at all times over every open task (each waits on something, each bot's turn has a run, a wake or a next try) and counts the tasks on a retry, with a manager, with a person or unable to run, for Health. Plain code: no model, no wake. | Hourly | |
 | **Production checks** | Reads a few production invariants in plain code and shows each failing one on Health. | Every 15 minutes | |
-| **Skill screening** (AI) | Screens each proposed skill and update with plain-code patterns and Decide High before an admin can approve it, a few a pass, oldest first. Mandatory: no switch, and no other model answers in its place. See [Skills](skills.md#screening). | As skills are proposed | a skill proposal |
+| **Skill screening** (AI) | Screens each proposed skill and update with plain-code patterns and Decide High before an admin can approve it, a few a pass, oldest first. With no Gateway, the team's own model screens. Mandatory: no switch, and no other model answers when it fails. See [Skills](skills.md#screening). | As skills are proposed | a skill proposal |
 | **Tico company heartbeat** | Tells app.tico.dev this server's version once a day. | Daily | a linked Tico company |
 | **Scheduled update** | Updates a hosted server to the release Tico support scheduled, once no bot turn runs. | Every minute | a hosted server |
 | **Outside text check** | Screens outside text a restart left waiting. | Every 10 seconds | |

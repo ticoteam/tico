@@ -120,6 +120,28 @@ describe('Tico support', () => {
     await waitFor(() => expect(posts().map((c) => c.url)).toContain('/api/v2/support/tickets/t1/read'));
   });
 
+  it('names who wrote each reply: Tico AI, a person on the team, or the team when support did not say', async () => {
+    list = {
+      ...OPEN,
+      tickets: [{ ...OPEN.tickets[0]!, messages: [
+        { id: 1, from: 'staff', by: 'ai', body: 'An answer from the AI', created_at: at(2) },
+        { id: 2, from: 'staff', by: 'human', body: 'Chris here, looking now', created_at: at(3) },
+        { id: 3, from: 'staff', body: 'An older reply', created_at: at(4) },
+      ] }],
+    };
+    show();
+    const said = async (body: string) => {
+      const row = (await screen.findByText(body)).closest('.msg');
+      expect(row).toBeTruthy();
+      return row!;
+    };
+    expect((await said('An answer from the AI')).textContent).toContain('Tico AI');
+    expect((await said('Chris here, looking now')).textContent).toContain('Tico team');
+    const older = await said('An older reply');
+    expect(older.textContent).toContain('Tico support');
+    expect(older.textContent).not.toContain('Tico team');
+  });
+
   it('its × closes the popover', async () => {
     setSupportOpen(true);
     show();
@@ -203,6 +225,20 @@ describe('Tico support', () => {
     expect(await screen.findByRole('button', { name: 'An agent is stuck' })).toBeTruthy();
     queryClient.setQueryData(['support', 'tickets'], { enabled: false, unread: 0, tickets: [] });
     expect(await screen.findByText('Tico support is off on this server')).toBeTruthy();
+  });
+
+  it('offers setup help on a server the company runs, and the bill on one Tico hosts', async () => {
+    list = { enabled: true, unread: 0, tickets: [] };
+    queryClient.setQueryData(['config'], { company_name: 'Acme', hosted: '' });
+    show();
+    fireEvent.click(await screen.findByRole('button', { name: 'Help me set up my server' }));
+    expect(((await screen.findByRole('textbox', { name: 'Message Tico support' })) as HTMLTextAreaElement).value).toBe('Help me set up my server');
+    expect(screen.queryByRole('button', { name: 'A question about my bill' })).toBeNull();
+    act(() => {
+      queryClient.setQueryData(['config'], { company_name: 'Acme', hosted: 'invited' });
+    });
+    expect(await screen.findByRole('button', { name: 'A question about my bill' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Help me set up my server' })).toBeNull();
   });
 });
 

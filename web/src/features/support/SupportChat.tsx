@@ -2,7 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
 import { reasonIn, run } from '@/actions';
 import { Composer, Message, type ChatMessage } from '@/conversation';
-import { configQuery, meQuery } from '@/data';
+import { configQuery, meQuery, selfHosted } from '@/data';
 import { Button } from '@/kit/Button';
 import { Dialog } from '@/kit/Dialog';
 import { Empty } from '@/kit/Empty';
@@ -22,7 +22,18 @@ import './support.css';
 const NAME = 'Tico support';
 /* The conversation's Message tells the person's own rows by this id: support's list says "from person", not who. */
 const YOU = 'support:you';
-const STARTERS = ['An agent is stuck', 'Something on this page looks wrong', 'A question about my bill'];
+/* Who wrote a reply, as Tico support marks it (`by`): its AI, drawn as an agent, or a person on the team, drawn as a
+   person. A reply it didn't mark keeps the team's name and is drawn as an agent too: never shown as a person's. The ids
+   are this chat's own (`bot:` is what draws an agent, Message whoOf). */
+const STAFF = {
+  ai: { sender_id: 'bot:tico-support-ai', sender_name: 'Tico AI' },
+  human: { sender_id: 'support:human', sender_name: 'Tico team' },
+  unknown: { sender_id: 'bot:tico-support', sender_name: NAME },
+} as const;
+const STARTERS = ['An agent is stuck', 'Something on this page looks wrong'];
+/* The last starter: a team on its own server asks about setup; one Tico hosts has a bill. */
+const SETUP = 'Help me set up my server';
+const BILL = 'A question about my bill';
 
 const press = (id: string, input: unknown = {}) => run(id, input, { via: 'click' });
 
@@ -61,7 +72,7 @@ function linesOf(list: SupportList): Item[] {
       const mine = m.from !== 'staff';
       rows.push({
         i: rows.length,
-        m: { id: `m:${t.id}:${m.id}`, sender_id: mine ? YOU : 'support', sender_name: NAME, body: m.body, created_at: m.created_at, ...(m.pending && { pending: m.pending }) },
+        m: { id: `m:${t.id}:${m.id}`, ...(mine ? { sender_id: YOU, sender_name: NAME } : STAFF[m.by ?? 'unknown']), body: m.body, created_at: m.created_at, ...(m.pending && { pending: m.pending }) },
         diag: mine && !!m.has_diagnostics,
         open,
         ...(m.retry && { retry: m.retry }),
@@ -173,13 +184,14 @@ export function SupportChat() {
     return (
       <>
         {head}
-        <Empty icon="offline" title="Tico support is off on this server" />
+        <Empty icon="offline" title="Tico support is off on this server" text="Everything else works without it." />
       </>
     );
   }
 
   const company = config?.company_name || config?.app_name;
   const version = compose.data?.version;
+  const own = selfHosted(config);
   // the reply email a new ticket carries (queries.ts sendOnce); without one, replies show only here
   const email = compose.data?.email || me?.email;
   return (
@@ -225,8 +237,13 @@ export function SupportChat() {
       ) : (
         <div className="chat-body">
           <div className="starters">
+            {own && (
+              <p className="sup-note">
+                Welcome. Help with setup and configuration is free, on your own server too. Nothing you write here goes out until you send it.
+              </p>
+            )}
             <ul>
-              {STARTERS.map((s) => (
+              {[...STARTERS, own ? SETUP : BILL].map((s) => (
                 <li key={s}>
                   <button className="starter" type="button" onClick={() => setFill({ text: s })}>
                     <span>{s}</span>

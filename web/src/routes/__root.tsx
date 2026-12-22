@@ -16,6 +16,7 @@ import {
   pageShown,
   recordVisit,
   setRecentHere,
+  supportOn,
   faultedPage,
   useFaultedPage,
   useOpenTask,
@@ -653,7 +654,8 @@ function AppTitleBar() {
 function AppMenu({ note }: { note: ReactNode }) {
   const { data: me } = useQuery(meQuery);
   const { data: config } = useQuery(configQuery);
-  // Support reads a whole feed. Give the first page's loader the connection before warming its cache.
+  // Support reads a whole feed. Give the first page's loader the connection before warming its cache, and ask only once
+  // the config says support is on.
   const badgesEnabled = usePageOpened() && !!me;
   const shape = useDirectoryShape();
   const tree = useMemo(() => (shape ? orgTree(shape, me?.id) : undefined), [shape, me?.id]);
@@ -661,7 +663,7 @@ function AppMenu({ note }: { note: ReactNode }) {
   const reveal = useLocation({ select: (l) => word((l.search as Record<string, unknown>).team) });
   const [access, setAccess] = useState<MenuTeam | null>(null);
   const { data: pipelines } = useQuery(pipelinesQuery);
-  const { data: support } = useQuery({ ...supportUnreadQuery, enabled: badgesEnabled });
+  const { data: support } = useQuery({ ...supportUnreadQuery, enabled: badgesEnabled && !!config && supportOn(config) });
   // the Inbox's main list, as its page counts it ("99+" past the cap): a count alone, no sender or subject
   const { data: inbox } = useQuery({ ...inboxCountQuery, enabled: badgesEnabled, select: (d) => (d.main ? countText(d.main, d.capped) : undefined) });
   const companies = useCompanies();
@@ -685,7 +687,7 @@ function AppMenu({ note }: { note: ReactNode }) {
             // a module the company runs off has no page in the menu (Company › Finance)
             can={pageShown(modulesOff(config))}
             note={note}
-            onHelp={press(supportUp ? 'support.close' : 'support.open')}
+            onHelp={supportOn(config) ? press(supportUp ? 'support.close' : 'support.open') : undefined}
             helpOpen={supportUp}
             onMessage={() => setMessaging(true)}
             onCall={() => setCalling(true)}
@@ -772,13 +774,13 @@ function AppRail({ note }: { note: ReactNode }) {
   const { data: me } = useQuery(meQuery);
   const { data: config } = useQuery(configQuery);
   const opened = usePageOpened() && !!me;
-  const { data: support } = useQuery({ ...supportUnreadQuery, enabled: opened });
+  const { data: support } = useQuery({ ...supportUnreadQuery, enabled: opened && !!config && supportOn(config) });
   const supportUp = useSupportOpen();
   return (
     <DeskRail
       can={pageShown(modulesOff(config))}
       counts={{ support: some(support) }}
-      onHelp={press(supportUp ? 'support.close' : 'support.open')}
+      onHelp={supportOn(config) ? press(supportUp ? 'support.close' : 'support.open') : undefined}
       helpOpen={supportUp}
       note={note}
       team={<AppTeam rail />}

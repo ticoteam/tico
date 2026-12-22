@@ -178,8 +178,9 @@ version. A template can start a bot on another level: its `bot.yaml` may hold
 `gateway: {level: low, fast: true}` (level `xlow`, `low`, `medium`, `high` or `xhigh`) ([Creating bots](creating-bots.md#7-harness-model-effort-and-fallback)).
 
 Decide, rule checks, pipeline judges, automation Decide steps, and Slack routing use the current decision model on
-`tico-decide-low`. A server can also use its own TypeSafe key as a fallback. Skill screening uses Decide High
-([Skills](skills.md)).
+`tico-decide-low`. A server can also use its own TypeSafe key as a fallback, and a server with neither can use a
+[model of its own](configuration.md) (`TICO_DECIDE_PROVIDER`). Skill screening uses Decide High,
+or on a server with no Gateway the team's own language model ([Skills](skills.md#screening)).
 
 Before promoting a new Decide Low version, run the repository's labeled comparison with the current version pinned.
 Dispatch **Decide Low evaluation** from `main` with the deployed pin and candidate. The workflow uses the existing

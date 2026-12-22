@@ -31,6 +31,7 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
+from typing import NoReturn
 import uuid
 
 
@@ -71,7 +72,7 @@ EXIT_CODES = """exit codes:
 """
 
 
-def fail(code, message):
+def fail(code, message) -> NoReturn:
     """Say why remote.py stopped on stderr, and exit with `code` (see EXIT_CODES)."""
     print(f'remote: {message}', file=sys.stderr, flush=True)
     raise SystemExit(code)
@@ -325,7 +326,7 @@ def permit(run_id, cpus, minutes, environ=os.environ):
     return ' '.join(str(answer.get('message') or 'Remote run refused').split())
 
 
-def run(command, *, setup=None, cpus='4', minutes=50, ref=None, echo=True):
+def run(command, *, setup=None, cpus='4', minutes=50, ref=None, echo=True, pre_push_head=None):
     """Run `command` on a fresh VM against the pushed `ref` (HEAD) and wait for it: (exit code, the run's log folder).
     The code is None when the VM never ran the command to the end (setup failed, canceled, timed out, or the Spot
     VM was reclaimed). `echo` prints the command's last lines here, as `remote.py` itself does. A stop before the
@@ -340,8 +341,9 @@ def run(command, *, setup=None, cpus='4', minutes=50, ref=None, echo=True):
     command = portable(command)
     run_id = uuid.uuid4().hex[:12]
     setup = setup or setup_for(command)
+    label = f'pre-push checks for {pre_push_head}' if pre_push_head else shlex.join(command)
     print(
-        f'remote: {shlex.join(command)} at {ref[:7]} on {cpus} vCPUs ({setup} setup), id {run_id}',
+        f'remote: {label} at {ref[:7]} on {cpus} vCPUs ({setup} setup), id {run_id}',
         file=sys.stderr,
         flush=True,
     )
@@ -416,6 +418,9 @@ def run(command, *, setup=None, cpus='4', minutes=50, ref=None, echo=True):
         print(f'remote: no exit code in the log ({text[:40]!r}); see {found["url"]}', file=sys.stderr, flush=True)
         return None, logs
     code = int(text)
+    if pre_push_head and conclusion != 'success' and code == 0:
+        print(f'remote: workflow ended with {conclusion} despite command success', file=sys.stderr)
+        return None, logs
     print(f'remote: exit code {code}; full log {output.relative_to(ROOT)}; {found["url"]}', file=sys.stderr)
     return code, logs
 

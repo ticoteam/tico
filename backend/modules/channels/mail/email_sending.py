@@ -25,6 +25,7 @@ from fastapi import Request, Response
 from urllib.parse import quote
 from pydantic import Field
 
+from . import mail_values
 from . import mailbox_access as access
 from backend import outbound_email as OE
 from backend import api_routing, area_hooks
@@ -227,7 +228,8 @@ def listed(values, address):
     )
 
 
-def update_policy(c, who, scope, body):
+def update_policy(c, who, scope, body, setup=""):
+    """Write one scope's rules. `setup` is the mail setup being applied, when one writes them (mail_setup)."""
     values = body.model_dump(exclude_none=True)
     inherit = values.pop("inherit")
     for key in values.keys() & CAP_SCOPES.keys():
@@ -246,6 +248,8 @@ def update_policy(c, who, scope, body):
             values[key] = entries(values[key])
     if any(not access._Facts(c).person(pid) for pid in values.get("approvers", [])):
         raise Problem("policy", "Approvers must be people on the team", 422)
+    kind, _, ref = scope.partition(":")
+    before = saved(c, scope)
     if inherit:
         c.execute("DELETE FROM email_sending_policies WHERE scope=?", (scope,))
     else:
@@ -258,6 +262,11 @@ def update_policy(c, who, scope, body):
             "settings=excluded.settings,updated_at=excluded.updated_at,updated_by=excluded.updated_by",
             (scope, dump({**current, **values}), H.now(), who.actor),
         )
+    if kind == "bot":
+        after = saved(c, scope)
+        event = mail_values.APPLIED if setup else mail_values.CHANGED
+        for key in values if setup else DEFAULTS:
+            mail_values.record(c, who.actor, ref, key, before.get(key), after.get(key), setup=setup, event=event)
     H.event(c, who.actor, "email.policy", scope, {"fields": sorted(values), "inherit": inherit})
 
 

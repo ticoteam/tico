@@ -24,6 +24,9 @@
 //! Between the low mark and 35% free, steps 3 (with the 24-hour temp cutoff) and 4 alone run at most once a day
 //! (`sweep_mark`), so the temp folder and the caches do not grow until the volume is low.
 //!
+//! Independently of disk pressure, an assignment loss and the daily retry check old generated caches
+//! inside unassigned scratch checkouts. A checkout always prevents removing its whole bot data folder.
+//!
 //! Never touched: an open task's folder under `tasks/`, a folder the server lists nothing for, a home-folder cache
 //! outside HOME_CACHES, a git checkout outside the temp folder, bot repositories, Docker containers/volumes/images,
 //! and anything on another
@@ -156,6 +159,7 @@ pub enum Class {
     Tmp,
     FinishedTaskCache,
     OrphanedBotData,
+    MigratedCache,
     HomeCache,
     Git,
     DockerBuildCache,
@@ -168,6 +172,7 @@ impl Class {
             Class::Tmp => "tmp",
             Class::FinishedTaskCache => "finished_task_cache",
             Class::OrphanedBotData => "orphaned_bot_data",
+            Class::MigratedCache => "migrated_cache",
             Class::HomeCache => "home_cache",
             Class::Git => "git",
             Class::DockerBuildCache => "docker_build_cache",
@@ -388,6 +393,7 @@ struct Tree {
     unread: bool,
     /// It has more than WALK_MAX_ENTRIES entries: the walk stopped, and what it holds is unknown.
     capped: bool,
+    hardlinked: bool,
     /// A sign-in or credential may be in it (`Guard`): an entry named like one, or a symlink into a denied folder.
     secret: bool,
 }
@@ -475,6 +481,8 @@ fn walk_capped(root: &Path, dev: u64, guard: Option<Guard>, cap: u64) -> Tree {
         } else if kind.is_file() {
             if meta.nlink() <= 1 {
                 tree.bytes += meta.blocks() * 512;
+            } else {
+                tree.hardlinked = true;
             }
         } else if kind.is_dir() {
             let Ok(entries) = std::fs::read_dir(&path) else {
@@ -914,7 +922,7 @@ pub fn plan(scope: &Scope) -> Vec<Candidate> {
                         loose: Loose::Checkouts,
                     }),
                 );
-                if !tree.plain_tmp() || tree.foreign || tree.newest >= cutoff {
+                if !tree.plain() || tree.foreign || tree.newest >= cutoff {
                     continue;
                 }
                 found.push(Candidate {
@@ -1046,6 +1054,10 @@ fn roots(scope: &Scope, dev: u64) -> Vec<PathBuf> {
 
 /// Remove one planned candidate after checking it again; the bytes freed on the workspace volume.
 pub fn remove(c: &Candidate, scope: &Scope) -> u64 {
+    remove_if(c, scope, || true)
+}
+
+fn remove_if(c: &Candidate, scope: &Scope, still_idle: impl FnOnce() -> bool) -> u64 {
     let Some((ws, dev)) = workspace_device(scope) else {
         return 0;
     };
@@ -1060,6 +1072,15 @@ pub fn remove(c: &Candidate, scope: &Scope) -> u64 {
                     .and_then(real_root)
                     .is_some_and(|h| home_caches(&h, dev).contains(&c.path))
         }
+        Class::MigratedCache => c.checkout.as_ref().is_some_and(|project| {
+            c.path.parent() == Some(project.as_path())
+                && generated_project(project, &c.path)
+                && project
+                    .strip_prefix(&ws)
+                    .ok()
+                    .and_then(|r| r.iter().next())
+                    .is_some_and(|dir| unassigned(&ws.join(dir), scope))
+        }),
         Class::OrphanedBotData => {
             scope.held.is_some()
                 && scope.assigned_dirs.as_ref().is_some_and(|assigned| {
@@ -1081,9 +1102,9 @@ pub fn remove(c: &Candidate, scope: &Scope) -> u64 {
     if deny.refuses(&c.path) || scope.held.as_ref().is_some_and(|h| held_under(&c.path, h)) {
         return 0;
     }
-    // Nothing in it became a checkout (a temp/orphaned-data entry: one another worktree uses), a live file, a mount
+    // Nothing in it became a checkout (in a temp entry, one another worktree uses), a live file, a mount
     // point or a credential since it was planned.
-    let checkout_ok = matches!(c.class, Class::Tmp | Class::OrphanedBotData);
+    let checkout_ok = c.class == Class::Tmp;
     let guard = Guard {
         deny: &deny,
         loose: if checkout_ok {
@@ -1103,8 +1124,13 @@ pub fn remove(c: &Candidate, scope: &Scope) -> u64 {
             c.class,
             Class::Tmp | Class::HomeCache | Class::OrphanedBotData
         ) && tree.foreign)
-        || (c.class == Class::OrphanedBotData && tree.newest >= scope.now - ORPHAN_DATA_AGE)
+        || (c.class == Class::MigratedCache && (tree.hardlinked || tree.foreign))
+        || (matches!(c.class, Class::OrphanedBotData | Class::MigratedCache)
+            && tree.newest >= scope.now - ORPHAN_DATA_AGE)
     {
+        return 0;
+    }
+    if !still_idle() {
         return 0;
     }
     let meta = match c.path.symlink_metadata() {
@@ -1234,6 +1260,7 @@ impl Sweep {
 pub struct DiskClean {
     last: Mutex<Option<Instant>>,
     last_sweep: Mutex<Option<Instant>>,
+    last_generated: Mutex<Option<Instant>>,
     task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     report: Mutex<Option<Value>>,
     /// Live set of workspace folder names (`bot-*` / `emp-*`) currently assigned or active on this computer, updated
@@ -1248,7 +1275,13 @@ impl DiskClean {
 
     /// Update the live set of bot workspace folder names kept on this computer.
     pub fn set_assigned_dirs(&self, dirs: Option<HashSet<String>>) {
-        *self.assigned_dirs.lock().unwrap() = dirs;
+        let mut assigned = self.assigned_dirs.lock().unwrap();
+        if let (Some(old), Some(new)) = (&*assigned, &dirs) {
+            if !old.is_subset(new) {
+                *self.last_generated.lock().unwrap() = None;
+            }
+        }
+        *assigned = dirs;
     }
 
     /// The last clean-up, for readiness `disk_cleanup`.
@@ -1295,15 +1328,23 @@ impl DiskClean {
         if task.as_ref().is_some_and(|t| !t.is_finished()) {
             return;
         }
-        let Some(sweep) = self.due(total, free_now, Instant::now()) else {
-            return;
-        };
+        let now = Instant::now();
+        let sweep = self.due(total, free_now, now);
+        if sweep.is_none() {
+            // Revisit after the age grace period, including after an offline move or restart.
+            let mut last = self.last_generated.lock().unwrap();
+            if last.is_some_and(|at| now.duration_since(at) < SWEEP_EVERY) {
+                return;
+            }
+            *last = Some(now);
+        }
         let low = low_mark(total);
         let (me, workspace, client) = (self.clone(), workspace.to_path_buf(), client.clone());
         let live_assigned = self.assigned_dirs.clone();
         *task = Some(tokio::spawn(async move {
             let report = match sweep {
-                Sweep::Low => Some(
+                None => migrated(&workspace, keep, live_assigned, low, free_now).await,
+                Some(Sweep::Low) => Some(
                     run(
                         &workspace,
                         keep,
@@ -1317,7 +1358,7 @@ impl DiskClean {
                     )
                     .await,
                 ),
-                Sweep::Daily => {
+                Some(Sweep::Daily) => {
                     daily_sweep(
                         &workspace,
                         keep,
@@ -1444,6 +1485,160 @@ fn clean_sweep(
         }
     }
     tally
+}
+
+/// The assignment list includes bots still leased or running here. A missing list or
+/// process snapshot is not evidence that the old checkout is idle.
+fn unassigned(data: &Path, scope: &Scope) -> bool {
+    orphan_data_stem(data).is_some_and(|stem| {
+        scope
+            .assigned_dirs
+            .as_ref()
+            .is_some_and(|a| !a.contains(stem))
+            && scope.held.as_ref().is_some_and(|h| !held_under(data, h))
+    })
+}
+
+fn generated_project(project: &Path, path: &Path) -> bool {
+    let file = |p: PathBuf| p.symlink_metadata().is_ok_and(|m| m.is_file());
+    project
+        .join(".git")
+        .symlink_metadata()
+        .is_ok_and(|m| m.is_file() || m.is_dir())
+        && file(project.join("package.json"))
+        && file(project.join("package-lock.json"))
+        && match path.file_name().and_then(|s| s.to_str()) {
+            Some("node_modules") => file(path.join(".package-lock.json")),
+            Some(".next") => file(path.join("BUILD_ID")) && file(path.join("build-manifest.json")),
+            _ => false,
+        }
+}
+
+/// Scratch projects live directly in bot-*.data or one or two folders below it.
+/// Look for installed dependencies and Next builds, never descending into either.
+fn migrated_candidates(scope: &Scope) -> Vec<Candidate> {
+    let Some((ws, dev)) = workspace_device(scope) else {
+        return vec![];
+    };
+    let deny = Deny::of(scope);
+    let mut out = vec![];
+    let mut shared = HashSet::new();
+    for base in std::iter::once(&ws).chain(scope.home.iter()) {
+        let Ok(entries) = std::fs::read_dir(base) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let data = entry.path();
+            if orphan_data_stem(&data).is_none() || !entry.file_type().is_ok_and(|t| t.is_dir()) {
+                continue;
+            }
+            let eligible = base == &ws && unassigned(&data, scope);
+            let mut stack = vec![(data, 0)];
+            while let Some((project, depth)) = stack.pop() {
+                if device(&project) != Some(dev) || deny.refuses(&project) {
+                    continue;
+                }
+                let Ok(entries) = std::fs::read_dir(&project) else {
+                    continue;
+                };
+                for e in entries.flatten() {
+                    let path = e.path();
+                    let Ok(kind) = e.file_type() else { continue };
+                    if kind.is_symlink() {
+                        if let Ok(target) = path.canonicalize() {
+                            shared.insert(target);
+                        }
+                    } else if kind.is_dir()
+                        && (e.file_name() == "node_modules" || e.file_name() == ".next")
+                    {
+                        if eligible
+                            && device(&path) == Some(dev)
+                            && generated_project(&project, &path)
+                        {
+                            out.push(Candidate {
+                                class: Class::MigratedCache,
+                                path,
+                                checkout: Some(project.clone()),
+                                folder: None,
+                                bytes: 0,
+                                newest: 0.0,
+                            });
+                        }
+                    } else if depth < 2
+                        && kind.is_dir()
+                        && !e.file_name().as_encoded_bytes().starts_with(b".")
+                    {
+                        stack.push((path, depth + 1));
+                    }
+                }
+            }
+        }
+    }
+    out.retain(|c| {
+        !shared
+            .iter()
+            .any(|link| link.starts_with(&c.path) || c.path.starts_with(link))
+    });
+    out
+}
+
+async fn migrated(
+    workspace: &Path,
+    keep: Vec<PathBuf>,
+    assigned: Arc<Mutex<Option<HashSet<String>>>>,
+    low: u64,
+    before: u64,
+) -> Option<Value> {
+    if !cfg!(target_os = "linux") || crate::repo_safety::outside_installation(workspace).is_err() {
+        return None;
+    }
+    let names = assigned.lock().unwrap().clone()?;
+    let workspace = workspace.to_path_buf();
+    let (scope, candidates) = tokio::task::spawn_blocking(move || {
+        let mut scope = sweep_scope(&workspace, resolved(keep), vec![], home_dir(), held_paths());
+        scope.assigned_dirs = Some(names);
+        let candidates = migrated_candidates(&scope);
+        (scope, candidates)
+    })
+    .await
+    .ok()?;
+    let env = crate::env::process_environment();
+    let mut tally = Tally::default();
+    for candidate in candidates {
+        if !git_clear(&candidate, &env).await {
+            continue;
+        }
+        let original = scope.clone();
+        let live = assigned.clone();
+        let bytes = tokio::task::spawn_blocking(move || {
+            // Scanning a dependency install can take minutes. Recheck the live assignment,
+            // open files and shared links after the walk, immediately before removal.
+            remove_if(&candidate, &original, || {
+                let fresh = Scope {
+                    held: held_paths(),
+                    assigned_dirs: live.lock().unwrap().clone(),
+                    ..original.clone()
+                };
+                migrated_candidates(&fresh)
+                    .iter()
+                    .any(|now| now.path == candidate.path)
+            })
+        })
+        .await
+        .ok()?;
+        if bytes > 0 {
+            tally.add(Class::MigratedCache, bytes);
+        }
+    }
+    (!tally.classes.is_empty()).then(|| {
+        report(
+            &tally,
+            before,
+            free(&scope.workspace),
+            low,
+            crate::util::epoch_s(),
+        )
+    })
 }
 
 /// The daily sweep of old temp entries, orphaned bot `.data` folders and home package caches while the volume is
@@ -3391,6 +3586,59 @@ mod tests {
         assert_eq!(r["at"], "1970-01-01T00:00:00+00:00");
     }
 
+    #[tokio::test]
+    async fn migrated_project_only_loses_old_private_generated_folders() {
+        let (_g, root) = temp("migrated");
+        let mut s = scope(&root);
+        let project = s.workspace.join("bot-qa.data/task/head");
+        pushed_checkout(&root, &project);
+        let deps = project.join("node_modules");
+        let build = project.join(".next");
+        std::fs::write(project.join(".gitignore"), "node_modules/\n.next/\n").unwrap();
+        file(&project.join("package.json"), 64);
+        file(&project.join("package-lock.json"), 64);
+        git(&project, &["add", "."]);
+        git(&project, &["commit", "-qm", "project"]);
+        git(&project, &["push", "-q", "origin", "main"]);
+        file(&deps.join(".package-lock.json"), 4096);
+        file(&build.join("BUILD_ID"), 16);
+        file(&build.join("build-manifest.json"), 4096);
+        let active = HashSet::from(["bot-qa".to_owned()]);
+        let cleaner = DiskClean::new();
+        cleaner.set_assigned_dirs(Some(active.clone()));
+        *cleaner.last_generated.lock().unwrap() = Some(Instant::now());
+        cleaner.set_assigned_dirs(Some(HashSet::new()));
+        assert!(cleaner.last_generated.lock().unwrap().is_none());
+        assert!(migrated_candidates(&s).is_empty());
+        s.assigned_dirs = Some(HashSet::new());
+        let candidates = migrated_candidates(&s);
+        assert_eq!(candidates.len(), 2);
+        let node = candidates.iter().find(|c| c.path == deps).unwrap();
+        let next = candidates.iter().find(|c| c.path == build).unwrap();
+        assert!(git_clear(node, &env()).await);
+        assert_eq!(remove(node, &s), 0); // Recent.
+        age_tree(&deps, ORPHAN_DATA_AGE + 600.);
+        age_tree(&build, ORPHAN_DATA_AGE + 600.);
+        s.assigned_dirs = Some(active);
+        assert_eq!(remove(node, &s), 0); // Returned after planning.
+        s.assigned_dirs = Some(HashSet::new());
+        s.held = Some(HashSet::from([project.clone()]));
+        assert_eq!(remove(next, &s), 0);
+        s.held = Some(HashSet::new());
+        let other = s.workspace.join("bot-active.data");
+        std::fs::create_dir_all(&other).unwrap();
+        std::os::unix::fs::symlink(&deps, other.join("node_modules")).unwrap();
+        assert!(migrated_candidates(&s).iter().all(|c| c.path != deps));
+        git(&project, &["add", "-f", "node_modules/.package-lock.json"]);
+        assert!(!git_clear(node, &env()).await);
+        git(&project, &["reset", "-q", "HEAD"]);
+        assert!(git_clear(next, &env()).await);
+        assert_eq!(remove_if(next, &s, || false), 0);
+        assert!(remove(next, &s) > 0);
+        assert!(project.join("package.json").exists() && deps.exists() && !build.exists());
+        assert_eq!(remove(next, &s), 0);
+    }
+
     #[test]
     fn orphaned_bot_data_is_removed_only_when_unassigned_old_unheld_and_safe() {
         let (_g, root) = temp("orphan-data");
@@ -3409,10 +3657,13 @@ mod tests {
         file(&recent.join("scratch/f.bin"), 4096);
         age_tree(&recent, fresh);
 
-        // Unassigned bot's .data (>24h old, with scratch git checkout + src/token.ts): goes.
+        // Old unassigned scratch data can go, but never discard a checkout wholesale.
         let moved = ws.join("bot-moved.data");
-        file(&moved.join("q123/.git/HEAD"), 32);
-        file(&moved.join("q123/src/token.ts"), 4096);
+        let project = ws.join("bot-with-work.data/q123");
+        file(&project.join(".git/HEAD"), 32);
+        file(&project.join("src/work.ts"), 4096);
+        age_tree(project.parent().unwrap(), old);
+        file(&moved.join("cache.bin"), 4096);
         age_tree(&moved, old);
 
         // Unassigned legacy emp-*.data (>24h old): goes.
@@ -3471,6 +3722,7 @@ mod tests {
         assert!(remove(&planned[1], &s) >= 4096);
         assert!(!legacy.exists());
         assert!(!moved.exists());
+        assert!(project.join("src/work.ts").exists());
         assert!(active.exists());
         assert!(recent.exists());
         assert!(secret.exists());

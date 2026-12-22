@@ -368,8 +368,9 @@ The check has four layers. Two of them can be switched off in the same card:
   request), through the model and shows which it got right. Each sample counts against the person's decision budget.
 
 Skills are screened separately, by the skill screening job, before an admin can approve one. That screen is mandatory
-and has no off switch. It never fails open: with no answer from Decide High, the proposal is not screened and cannot be
-approved. See [Skills: Screening](skills.md#screening).
+and has no off switch. It never fails open: with no answer from the model that screens, the proposal is not screened and
+cannot be approved. Only on a server with no model connected at all can an owner or admin approve it unscreened, on their own
+acknowledged review; the audit records that. See [Skills: Screening](skills.md#screening).
 
 ## Outgoing webhooks
 

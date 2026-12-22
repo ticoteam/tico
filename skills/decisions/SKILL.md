@@ -10,9 +10,11 @@ You have a second model that cannot write: a decision model. It takes a JSON sta
 questions (`noul` for yes/no, `choice`, `score`; the same format as OpenRouter's Decisions API)
 and answers each one with a probability, in one round trip of about two hundred milliseconds.
 It invents nothing, because it produces nothing but numbers. Tico holds the key; you call it
-with the credential you already have. The model is Jev and only Jev: the server asks the Tico AI Gateway (`tico-decide-low`), then the owner's own TypeSafe
+with the credential you already have. The model is Jev: the server asks the Tico AI Gateway (`tico-decide-low`), then the owner's own TypeSafe
 key if they set one. No other model answers in its place: when Jev fails the call fails, and you treat that as no
-answer (a person decides, or the item waits), never as a yes. With neither, Decide is off, and you carry on without it.
+answer (a person decides, or the item waits), never as a yes. A server with neither may ask one language model of the
+team's own instead: slower, and its probabilities are its own estimate, not calibrated, so lean on them less. With none
+of these, Decide is off, and you carry on without it.
 
 The split to keep in your head: **code owns the workflow, the decision model supplies the
 decision.** Rules, arithmetic, lookups, date math and the action itself stay in your own hands;
@@ -209,9 +211,9 @@ the cookbook nearest your shape (`cookbooks/rerank_typesafe.md`, `hierarchical_c
 
 - Tico's audit keeps each call's label, question ids, the value and confidence per answer,
   token usage, latency, cost (`cost_usd`, when the price is known), the provider and model that answered
-  (`Tico AI Gateway` / `tico-decide-low`, or `TypeSafe`) and `fallback` with the first
+  (`Tico AI Gateway` / `tico-decide-low`, `TypeSafe`, or the team's own, such as `Anthropic` or `Local endpoint`) and `fallback` with the first
   failure's code when TypeSafe answered after the Gateway failed, never the state. For the week at a glance, `tico decision readout` (`tico_decision_readout`): per
-  question set, calls, cost, how many Jev answered (a Tico Decide answer counts as Jev), fell back or failed, the spread of answers, and the month's spend
+  question set, calls, cost, how many Jev answered (a Tico Decide answer counts as Jev), another model answered (counted as fell back, a team's own model included) or failed, the spread of answers, and the month's spend
   against the cap (`--days N` for another window, up to 31).
 - A 422 is the request's shape, not its content: an unknown key on a question, a criteria map with
   one option, levels outside two to ten. `clients/judge.py` refuses these before sending. A provider that refuses

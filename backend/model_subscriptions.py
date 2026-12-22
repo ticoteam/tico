@@ -132,7 +132,8 @@ DEFAULT_MAX_LIVE_TURNS = 20
 
 class SubscriptionWrite(Contract):
     """Add a provider to your pool, reconnect it with a new `secret`, or rename it. If supplied, `owner_id` must match
-    the provider's owner. `confirm` accepts that a reconnect stops and restarts the live runs on computers given it."""
+    the provider's owner. An empty `owner_id` is the company itself: only an owner or admin may save one, and only an API
+    key. `confirm` accepts that a reconnect stops and restarts the live runs on computers given it."""
 
     name: str | None = Field(default=None, max_length=MAX_NAME)
     owner_id: str | None = Field(default=None, max_length=120)
@@ -1897,6 +1898,14 @@ def owner_of(c, value):
 
 
 def _default_owner(c, auth, who, body):
+    """Who a new provider belongs to: whoever adds it, or whom an owner or admin names. The company ('') is named only by
+    an explicit empty `owner_id`, for an API key: it pays for the whole team, so no key becomes one by default."""
+    if body.owner_id == "":
+        if body.kind not in API_KINDS:
+            raise Problem("owner", "Only an API key can belong to the company; a plan belongs to a person", 422)
+        auth.sync_access(c)
+        _admin(auth, who)
+        return ""
     mine = owner_of(c, who.actor)
     owner = mine if body.owner_id is None else owner_of(c, body.owner_id)
     if owner != mine:
@@ -1904,6 +1913,12 @@ def _default_owner(c, auth, who, body):
         if not _may_manage(auth, who):
             raise Problem("owner", "Add providers to your own pool", 422)
     return owner
+
+
+def _keeps_owner(c, sub, value):
+    """Refuse an `owner_id` that is not the saved provider's own (None says nothing about it)."""
+    if value is not None and value != sub["owner_id"] and (value == "" or owner_of(c, value) != sub["owner_id"]):
+        raise Problem("owner", "A provider keeps its owner", 422)
 
 
 # ------------------------------------------------------------------------------------------------ restarts
@@ -2150,8 +2165,8 @@ def _save(c, vault, settings, auth, who, body, sid=None, *, completing_login_id=
     sub = _manage_provider(c, auth, who, sid) if sid else None
     admin = _may_manage(auth, who)
     owner = _default_owner(c, auth, who, body) if sub is None else sub["owner_id"]
-    if sub and body.owner_id is not None and owner_of(c, body.owner_id) != owner:
-        raise Problem("owner", "A provider keeps its owner", 422)
+    if sub:
+        _keeps_owner(c, sub, body.owner_id)
     now = H.now()
     if sub and not body.kind and body.secret is not None and sub["kind"] == "claude_login":
         if not body.secret.get_secret_value().lstrip().startswith("{"):
@@ -3286,8 +3301,8 @@ def connect(c, settings, auth, who, body):
         raise Problem("limit", f"The company has {MAX_SUBSCRIPTIONS} subscriptions; remove one first", 422)
     # A reconnect keeps its owner; a new one is checked now, before anyone signs in.
     owner = sub["owner_id"] if sub else _default_owner(c, auth, who, body)
-    if sub and body.owner_id is not None and owner_of(c, body.owner_id) != owner:
-        raise Problem("owner", "A provider keeps its owner", 422)
+    if sub:
+        _keeps_owner(c, sub, body.owner_id)
     route = plan_exits.routed(c, sub or {"owner_id": owner, "kind": kind})
     if route and route.runner_id is None:
         raise Problem(
@@ -3585,11 +3600,13 @@ def list_subscriptions(request: Request, deps: Injected):
     **api_v2(
         "Model subscriptions",
         "addModelSubscription",
-        "Save a plan or API key in your pool. Owners and admins can specify another person. The value is required and never returned.",
+        "Save a plan or API key in your pool. Owners and admins can specify another person, or an empty `owner_id` to save an API key for the company. "
+        "The value is required and never returned.",
         "ModelSubscription",
         responses={
             "403": error(
-                'forbidden: a person saves their own subscription; a bot, Agent Ops, support or a run saves none'
+                "forbidden: a person saves their own subscription; a bot, Agent Ops, support or a run saves none, and "
+                "only an owner or admin saves one for the company"
             ),
         },
     ),

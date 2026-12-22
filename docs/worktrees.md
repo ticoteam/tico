@@ -76,6 +76,16 @@ The runner confirms worktrees through `PATCH /api/v2/tasks/{id}/links/{link_id}`
 
 ## Low disk
 
+When a bot leaves a Linux computer, the runner checks its old scratch projects on a full heartbeat, even
+with plenty of disk space. It also checks at startup and daily so a move while offline and files still fresh
+at migration get another look. It skips bots still assigned, leased or running there.
+
+In a Git checkout up to two folders below `bot-*.data` or `emp-*.data` in the workspace, only Git-ignored
+`node_modules` and `.next` folders with npm lockfiles and install or build markers qualify. They must have
+been untouched for 24 hours. The checkout must be clean and published. Active files, detected shared links,
+hard links and protected files keep the folder. A checkout prevents removal of the enclosing data folder.
+Reinstall dependencies or rebuild the site when needed. The cleanup report calls this `migrated_cache`.
+
 When free space on the workspace volume drops below 15% of the volume or 10 GB, whichever is larger (at most a quarter
 of the volume and at most 40 GB), the computer cleans up by itself, at most once every 30 minutes, without asking
 anyone. It removes only what nothing can still need, in this order, and stops once it is 5 GB above that mark:

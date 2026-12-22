@@ -17,19 +17,22 @@ has replied to one of your requests and you haven't seen it.
   reading further up, it doesn't move you. Your messages are dark bubbles on the right, the team's are on the left, with
   a small name above them when the sender changes (the person who wrote it, else **Tico support**). Lines with the day
   (Today, Yesterday, a date) sit where the day changes. Each message's time shows on hover.
-- With nothing sent yet, the chat is just the box: "Message Tico support".
+- With nothing sent yet, the chat offers a few ways to start over the box, "Message Tico support". On a server you run
+  yourself it also says that setup and configuration help is free.
 - **Enter** sends and **Shift+Enter** adds a new line; the round arrow button (labelled Send) does the same. While a
   message is sending the box is locked. If it fails, **Not sent** and the reason appear under the box and the message
   stays in it; nothing has reached Tico support. A sent message appears in the chat at once. Once it has reached Tico
   support, and until a reply comes, a line under the chat says so and that replies usually take under 10 minutes,
   here and by email when your account has one. It is only on screen: it is not a message and adds nothing unread.
+- Each reply says who wrote it: **Tico AI** (drawn as an agent) when Tico support's AI answered, **Tico team** when a
+  person did. A reply from before HQ recorded that reads **Tico support** and is never shown as a person's. The staff
+  member's email stays at HQ.
 - Your email, the version and the install ID go with each message on their own; there is no form.
 - The trash icon in the header, left of Close, is **Delete chat history**. It asks first, inside the chat ("Delete chat
   history?", Delete or Cancel); Delete removes every one of your tickets and their attachments at HQ and the local
   ticket records, and leaves the empty chat.
-- When support is off on the server (demo, rehearsal or `TICO_SUPPORT=off`) **Help** stays: it, and a `#/support` link,
-  say messages to Tico support are off and offer the help Tico has without the team: Ask the Assistant, Take the tour and
-  Read the docs.
+- When support is off on the server (demo, rehearsal or `TICO_SUPPORT=off`) there is no **Help** in the sidebar, the menu or
+  search, and Settings leaves out **Reports to Tico support**. An old link to the chat says support is off on this server.
 
 Behind the chat, messages are still tickets at HQ, so the team can work them: a message goes to your newest ticket that is
 not closed or removed, and starts a new one when there is none. The chat shows every ticket's messages together in time

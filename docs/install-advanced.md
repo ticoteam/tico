@@ -258,6 +258,11 @@ The wizard sets up Caddy (automatic HTTPS) or a Cloudflare Tunnel, and the sign-
 Tico verifies who the proxy says the human is; the email must still be on the roster. Every option and its exact
 behaviour is in [environments](environments.md#sign-in-options).
 
+- **Your own HTTPS proxy, or Tailscale, with Tico's built-in sign-in:** `TICO_AUTH_PROXY=oidc`, the `TICO_OIDC_*` settings and
+  `TICO_DOMAIN=<your hostname>`, with neither `caddy` nor `cloudflared` in `COMPOSE_PROFILES`. The proxy ends TLS and forwards to
+  `127.0.0.1:8765` on the same server. It carries traffic only: Tico does not trust a username or email header from it.
+  Steps for a small team: [Private team access with Tailscale](install.md#private-team-access-with-tailscale). To keep a
+  rate limit per visitor, see [client addresses behind a proxy](configuration.md#client-addresses-behind-a-proxy).
 - **Cloudflare Access in front of the tunnel:** `TICO_AUTH_PROXY=cloudflare`, `TICO_ACCESS_ISSUER`, `TICO_ACCESS_AUDIENCE`.
   Steps: [Cloudflare Tunnel](install.md#cloudflare-tunnel).
 - **An AWS Application Load Balancer with Cognito:** run the server from the same compose file with no Caddy or tunnel profile
