@@ -378,7 +378,7 @@ class Service:
 
             if not rentals:
                 return Waiting(reason="no_capacity", retry_at=now + RENT_WAIT)
-            if now < request.queued_at + RENT_WAIT:
+            if warm_possible and now < request.queued_at + RENT_WAIT:
                 return Waiting(reason="rent_delay", retry_at=request.queued_at + RENT_WAIT)
             refused = {row["entry"]: row["refusal"] or "stopped" for row in launches}
             waits = []

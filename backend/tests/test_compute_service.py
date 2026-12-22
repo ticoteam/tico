@@ -100,15 +100,28 @@ def fleet(tmp_path):
         yield open_service, clock, clouds
 
 
+@pytest.mark.parametrize("owned", [False, True])
+def test_ci_rents_immediately_when_no_owned_runner_can_isolate_it(fleet, owned):
+    open_service, clock, clouds = fleet
+    service = open_service([LOCAL, SPOT] if owned else [SPOT])
+    if owned:
+        service.report(machine(capabilities=()))
+    request = job(queued_at=clock[0])
+    started = service.reserve(request)
+    assert isinstance(started, Starting)
+    assert service.reserve(request) == started
+    assert clouds["spot"].starts == [started.request_id]
+
+
 def test_ci_requires_vm_and_uses_the_original_queue_time(fleet):
     open_service, clock, clouds = fleet
     service = open_service()
-    service.report(machine(capabilities=()))
+    service.report(machine())
     clock[0] = 101
+    assert service.reserve(job(kind="bot")).runner_id == "laptop"
     request = Reserve.model_validate_json(job().model_dump_json())
     assert service.reserve(request) == Waiting(reason="rent_delay", retry_at=115)
     assert service.reserve(request.model_copy(update={"queued_at": 101})).reason == "request_changed"
-    assert service.reserve(job(kind="bot")).runner_id == "laptop"
     clock[0] = 115
     clouds["spot"].result = Refused(reason="capacity")
     started = service.reserve(request)
