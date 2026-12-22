@@ -2,6 +2,7 @@
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from itertools import batched, islice
 from typing import Any
 
 from . import access as Access
@@ -311,25 +312,30 @@ def person_slack(request: Request, pid: str, deps: Injected):
         raise Problem("forbidden", "Bots read Slack through their own conversations", 403)
     if not (who.role == "owner" or H.actor_id(who.actor) == pid):
         raise Problem("forbidden", "This Slack thread belongs to another person", 403)
-    with deps.store.read() as c:
+    from . import threads as threads_mod
+
+    with deps.store.read_transaction() as c:
         actor = "human:" + pid
         threads = []
-        for row in c.execute(
-            "SELECT t.bot,t.channel,t.thread_ts,t.conversation_id,t.last_routed_at,t.created_at "
-            "FROM slack_threads t JOIN conversations v ON v.id=t.conversation_id "
+        rows = c.execute(
+            "SELECT t.bot,t.channel,t.thread_ts,t.conversation_id,t.last_routed_at,t.created_at,v.root_id "
+            "FROM slack_threads t JOIN conversations v ON v.id=t.conversation_id AND v.closed_at IS NULL "
             "WHERE t.thread_ts='' AND v.participants LIKE ? "
             "ORDER BY COALESCE(t.last_routed_at, t.created_at) DESC",
             ('%"' + actor + '"%',),
-        ).fetchall():
-            conv = H.conversation(c, row["conversation_id"])
-            if not conv or conv.get("closed_at"):
-                continue
+        ).fetchall()
+        if rows:
+            ids = [row["conversation_id"] for row in rows]
+            privacy.prime_rooms(c, ids)
+            threads_mod.prime_members(c, who, ids, roots={row["root_id"] or row["conversation_id"] for row in rows})
+        bots = {bot["id"]: bot for bot in H.bot_roster(c)} if rows else {}
+        for row in rows:
             try:
-                deps.auth.conversation(c, who, conv["id"])
+                conv = deps.auth.conversation(c, who, row["conversation_id"])
             except Problem:
                 continue
             messages = services(request).visual_view(c, who, privacy.page(c, who, conv["id"])["messages"])
-            bot = H.bot(c, row["bot"]) or {}
+            bot = bots.get(row["bot"]) or {}
             threads.append(
                 {
                     "bot": row["bot"],
@@ -523,23 +529,37 @@ def outline(request: Request, cid: str, deps: Injected):
     """The humans' prompts in a chat, oldest first, for the Outline list: id, time, a short excerpt and the task
     it names. It reaches past the loaded pages, so each row passes the same message and task checks a page does."""
     who = request.state.identity
-    with deps.store.read() as c:
-        deps.auth.conversation(c, who, cid)
-        prompts = []
-        for row in c.execute(
-            "SELECT * FROM messages WHERE conversation_id=? AND sender_id LIKE 'human:%' "
-            "AND deleted_at IS NULL ORDER BY rowid DESC",
-            (cid,),
-        ):
+    reader = privacy.actor(who)
+
+    def prompts_of(rows):
+        for row in rows:
             refs = H._json(row["refs"], {}) or {}
-            if (
-                refs.get("goal_action")
-                or refs.get("maintenance")
-                or not privacy.message_readable(c, privacy.actor(who), row)
-            ):
-                continue
+            if not (refs.get("goal_action") or refs.get("maintenance")):
+                yield row, refs
+
+    with deps.store.read_transaction() as c:
+        deps.auth.conversation(c, who, cid)
+        kept = []
+        for batch in batched(
+            prompts_of(
+                c.execute(
+                    "SELECT * FROM messages WHERE conversation_id=? AND sender_id LIKE 'human:%' "
+                    "AND deleted_at IS NULL ORDER BY rowid DESC",
+                    (cid,),
+                )
+            ),
+            500,
+        ):
+            privacy.prime_messages(c, [row for row, _ in batch])
+            readable = (item for item in batch if privacy.message_readable(c, reader, item[0], current=True))
+            kept += islice(readable, 500 - len(kept))
+            if len(kept) >= 500:
+                break
+        H.prime_tasks(c, {H.refs_task_id(refs) for _, refs in kept}, with_tags=False)
+        prompts = []
+        for row, refs in kept:
             task, tid = None, H.refs_task_id(refs)
-            if tid and (t := H.task(c, tid)) and privacy.task_readable(c, who, t):
+            if tid and (t := H.task_untagged(c, tid)) and privacy.task_readable(c, who, t):
                 task = {"id": tid, "title": t["title"]}
             text = " ".join(str(row["body"] or "").split())
             prompts.append(
@@ -550,8 +570,6 @@ def outline(request: Request, cid: str, deps: Injected):
                     "text": text if len(text) <= 140 else text[:139].rstrip() + "…",
                 }
             )
-            if len(prompts) >= 500:
-                break
         return {"prompts": prompts[::-1]}
 
 
