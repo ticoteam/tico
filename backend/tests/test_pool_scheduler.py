@@ -447,12 +447,14 @@ def test_planned_update_keeps_one_pool_member_accepting_work(cloud, monkeypatch)
     ready(api, a, ["ops"])
     turn = claim(api, a)
     assert turn
+    post(api, f"attempts/{turn['id']}/started", {"thread_id": "long-release"}, a["token"])
     monkeypatch.setenv("TICO_VERSION", "0.6.501")
     version(api, a)
     version(api, b)
     assert wanted(api, a) == "0.6.501"
     assert wanted(api, b) == "0.6.500"
     version(api, a, state="waiting")
+    assert post(api, f"attempts/{turn['id']}/renew", {}, a["token"])["lease_until"] > H.now()
     with cloud.store.read() as c:
         assert [r["id"] for r in scheduler.options(c, pid, "ops")] == [b["runner_id"]]
         member = scheduler.fleet(c, pid, cloud.at[0])[a["runner_id"]]
@@ -467,6 +469,9 @@ def test_planned_update_keeps_one_pool_member_accepting_work(cloud, monkeypatch)
     post(api, "chat/finance", {"text": "Independent check"})
     ready(api, b, ["finance"])
     assert claim(api, b)
+    post(
+        api, f"attempts/{turn['id']}/complete", {"outcome": "completed", "text": "Finished", "last_seq": 0}, a["token"]
+    )
     version(api, a, "0.6.501", "updating")
     version(api, b)
     assert wanted(api, b) == "0.6.500"
@@ -556,9 +561,7 @@ def test_preview_limits_independent_checks_without_moving_the_bot_or_creating_at
         before = c.total_changes
         plan = pool_preview.preview(c, cloud.execution, "ops", approvals)
         assert c.total_changes == before
-        assert [j["reason"] for j in plan["jobs"]] == ["would_offer", "would_offer", "bot_limit"], plan["jobs"][
-            0
-        ].items()
+        assert [j["reason"] for j in plan["jobs"]] == ["would_offer", "would_offer", "bot_limit"]
         assert [j["destination"] for j in plan["jobs"]] == [paid["runner_id"], paid["runner_id"], None]
     assert where(cloud.api) == local["runner_id"]
     assert not cloud.hq.actions()
@@ -600,3 +603,22 @@ def test_preview_works_on_a_readonly_snapshot(cloud, monkeypatch, capsys, tmp_pa
     plan = json.loads(capsys.readouterr().out)
     assert plan["mode"] == "preview"
     assert plan["jobs"][0]["destination"] == paid["runner_id"], plan
+
+
+def test_siblings_need_independent_sessions_even_when_both_are_approved(cloud):
+    from backend import bot_settings, pool_preview
+
+    local, paid, approvals, initial = preview_wave(cloud)
+    parent, first, second = (row["task"] for row in initial["jobs"])
+    del approvals[initial["jobs"][0]["job"]]
+    with cloud.store.transaction() as c:
+        for child in (first, second):
+            c.execute(
+                "INSERT INTO task_relations(from_task,to_task,kind,created_by,created_at) VALUES(?,?,'parent','human:ana',?)",
+                (child, parent, H.now()),
+            )
+        together = pool_preview.preview(c, cloud.execution, "ops", approvals)
+        assert [j["reason"] for j in together["jobs"][1:]] == ["shared_session"] * 2
+        bot_settings.update(c, "ops", {"subtask_session": "own"})
+        separate = pool_preview.preview(c, cloud.execution, "ops", approvals)
+        assert [j["destination"] for j in separate["jobs"][1:]] == [paid["runner_id"]] * 2
