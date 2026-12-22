@@ -292,6 +292,8 @@ html[data-layout="cards"] .g-cpool-base .row-cell{grid-column:2;grid-row:1;text-
 html[data-layout="cards"] .g-cpool-base .cpool-disk{grid-column:1;grid-row:2}
 html[data-layout="cards"] .g-cpool-base .row-fig{grid-column:2;grid-row:2}
 html[data-layout="cards"] .g-cpool-base>.ico{grid-column:3;grid-row:1 / span 2}
+/* The owner’s Change button needs this height even while access is loading. */
+html[data-layout="cards"] .facts [data-target="setting:icon"]{min-height:var(--ctl)}
 html[data-layout="cards"] .verb{min-height:var(--ctl);display:inline-flex;align-items:center}
 html[data-layout="cards"] .open-foot{flex-wrap:wrap;gap:0 calc(var(--s-6) + var(--s-0))}
 html[data-layout="cards"] .g-person{--g:var(--av-sm) minmax(0,1fr) auto;grid-template-areas:"av name role" ". sub seen"}
