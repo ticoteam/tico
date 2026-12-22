@@ -643,8 +643,8 @@ class Gateway:
     # ------------------------------------------------------------------ start-up
     @property
     def judge(self):
-        """Jev (backend/judge.py `primary_engine`): the Tico AI Gateway, then an own TypeSafe key, and no other model;
-        None with neither. One short try each per pass: the gateway's own retry (RETRY_SECONDS, up to
+        """The decision model (backend/judge.py `primary_engine`): Jev on the Tico AI Gateway, then on an own TypeSafe
+        key; with neither, the team's own model, else None. One short try each per pass: the gateway's own retry (RETRY_SECONDS, up to
         ROUTE_GIVE_UP_SECONDS) is the only retry, so an outage costs one HTTP attempt a minute per provider, not three,
         and never blocks the loop long."""
         from backend.judge import live, ordered, primary_engine
@@ -694,7 +694,7 @@ class Gateway:
             )
         if self.judge is None:
             LOG.warning(
-                "No decision model (TypeSafe key or a provider API key): every message routes to %s until one is configured",
+                "No decision model (Tico AI Gateway, a TypeSafe key or TICO_DECIDE_PROVIDER): every message routes to %s until one is configured",
                 self.settings.assistant_bot,
             )
         return {"team_id": team, "app_id": app, "bot_user_id": self.bot_user_id, "missing_scopes": missing}
@@ -1128,17 +1128,24 @@ class Gateway:
         the team's monthly spend cap (backend/judge.py `metered`), which writes down its cost as it returns and
         refuses `spend_cap` before a call that would not fit under the cap, so a big fleet stops there too."""
         questions = self.questions(fleet)
-        from backend.judge import metered, step_models
+        from backend.judge import free_steps, metered, step_models
 
         judge = self.judge
-        asks_as = step_models(getattr(judge, "steps", None) or [judge])
+        steps = getattr(judge, "steps", None) or [judge]
+        asks_as, free = step_models(steps), free_steps(steps)
         answers, self.last_model, self.last_usage, self.last_cost, self.last_provider = {}, "", [], 0.0, ""
         self.last_calls = 0
         for batch in J.split(state, questions):
             self.last_calls += 1
             try:
                 result = metered(
-                    self.store, asks_as, state, batch, JUDGE_LABEL, lambda batch=batch: judge(state, batch, JUDGE_LABEL)
+                    self.store,
+                    asks_as,
+                    state,
+                    batch,
+                    JUDGE_LABEL,
+                    lambda batch=batch: judge(state, batch, JUDGE_LABEL),
+                    free=free,
                 )
             except J.JudgeError as exc:  # unusable answers before the failure were paid for too
                 self.last_cost += getattr(exc, "cost_usd", 0.0)

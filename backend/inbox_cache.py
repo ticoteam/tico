@@ -392,7 +392,7 @@ def _reserving(store: Any, person: str, step: Any) -> Callable[..., Any]:
                 judge.release_call(store, taken)
             raise
 
-    for name in ("saved", "model", "provider"):
+    for name in ("saved", "own", "free", "model", "provider"):
         if hasattr(step, name):
             setattr(attempt, name, getattr(step, name))
     return attempt

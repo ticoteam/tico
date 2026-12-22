@@ -754,6 +754,46 @@ describe('Settings › Providers', () => {
     expect(screen.getByText('20')).toBeTruthy();
   });
 
+  it('names the provider that answers Decide, and leaves the line out when an older server sends none', async () => {
+    const catalog = plansList({ subscriptions: [], kinds: [] });
+    let decide: unknown = { mode: 'byo_env', label: 'Local endpoint (llama3.3)' };
+    serve((url) => url === '/api/v2/model-subscriptions' ? ok(catalog)
+      : url === '/api/v2/providers' ? ok({ enabled: [], default: {}, revision: 1, ...(decide ? { decide } : {}) }) : undefined);
+    show(<SettingsPage section="providers" />, '/settings/providers');
+    const line = (await screen.findByText('Local endpoint (llama3.3)')).closest('.fact')!;
+    expect(line.textContent).toBe('DecideLocal endpoint (llama3.3)');
+    decide = undefined;
+    await act(() => queryClient.invalidateQueries({ queryKey: providersQuery.queryKey }));
+    await waitFor(() => expect(screen.queryByText('Decide')).toBeNull());
+    expect(screen.getByText('Gateway limit')).toBeTruthy();
+  });
+
+  it.each(['owner', 'human'])('offers a company key to owners and admins only, and names the new Decide provider at once (%s)', async (role) => {
+    queryClient.setQueryData(['me'], { id: 'human:p1', email: 'ana@example.test', role, slug: null });
+    const catalog = plansList({ subscriptions: [], kinds: [{ kind: 'anthropic_key' as const, runtime: 'claude' as const, label: 'Anthropic API key', secret_label: 'API key', connect: false, help: '', owned: false, paste: true }] });
+    let label = 'Off';
+    queryClient.setQueryData(subscriptionsQuery.queryKey, catalog);
+    serve((url, method) => {
+      if (url === '/api/v2/providers') return ok({ enabled: [], default: {}, revision: 1, decide: { mode: 'off', label } });
+      if (url !== '/api/v2/model-subscriptions') return undefined;
+      if (method !== 'POST') return ok(catalog);
+      label = 'Own Anthropic key';
+      return ok({ id: 'key' });
+    });
+    show(<SettingsPage section="providers" />, '/settings/providers');
+    expect(await screen.findByText('Off')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Add' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: /Anthropic key/ }));
+    const dialog = within(await screen.findByRole('dialog', { name: 'Add API key' }));
+    fireEvent.change(dialog.getByLabelText('API key'), { target: { value: 'made-up-api-key' } });
+    const box = dialog.queryByRole('checkbox', { name: /^Company key/ });
+    expect(!!box).toBe(role === 'owner');
+    if (box) fireEvent.click(box);
+    fireEvent.click(dialog.getByRole('button', { name: 'Add' }));
+    expect(await screen.findByText('Own Anthropic key')).toBeTruthy();
+    expect(sent.map((s) => s.body)).toEqual([{ kind: 'anthropic_key', secret: 'made-up-api-key', ...(role === 'owner' && { owner_id: '' }) }]);
+  });
+
   it('shows the empty state inside Your pool and holds Add while the key is saving', async () => {
     const catalog = plansList({ subscriptions: [], kinds: [{ kind: 'anthropic_key' as const, runtime: 'claude' as const, label: 'Anthropic API key', secret_label: 'API key', connect: false, help: '', owned: false, paste: true }] });
     let finish!: (reply: Reply) => void;

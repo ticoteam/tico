@@ -5,6 +5,7 @@ import { reasonIn, run } from '@/actions';
 import type { PlanExit } from '@/api/schema';
 import { meQuery } from '@/data';
 import { Button } from '@/kit/Button';
+import { Checkbox } from '@/kit/Checkbox';
 import { Dialog } from '@/kit/Dialog';
 import { Field } from '@/kit/Field';
 import { IconButton } from '@/kit/IconButton';
@@ -20,7 +21,7 @@ import { ConnectPlan } from './ConnectPlan';
 import { GatewayLines } from './Gateway';
 import { Line, Meter, act, agentsWord, usd, useAdmin } from './parts';
 import { limitReset, atUsageLimit, needsReconnect, providerBadge } from './providerStatus';
-import { accessQuery, planExitQuery, SIGN_IN_KINDS, subscriptionsQuery, type SignInKind, type Subscription } from './queries';
+import { accessQuery, planExitQuery, providersQuery, SIGN_IN_KINDS, subscriptionsQuery, type SignInKind, type Subscription } from './queries';
 
 const isPlan = (kind: string): kind is SignInKind => (SIGN_IN_KINDS as readonly string[]).includes(kind);
 const DEFAULT_PLAN_NAME = /^(?:.+?'s )?(?:Claude|ChatGPT|Antigravity) plan(?: \d+)?$/i;
@@ -47,6 +48,8 @@ type Change = 'reconnect' | 'replace' | 'rename' | 'limit' | 'remove';
 
 function KeyDialog({ kind, label, subscription, owner, onClose }: { kind: string; label: string; subscription?: Subscription; owner?: Owner; onClose: () => void }) {
   const [secret, setSecret] = useState('');
+  const [company, setCompany] = useState(false);
+  const mayShare = useAdmin() && !subscription && !owner;
   const [restart, setRestart] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -54,7 +57,7 @@ function KeyDialog({ kind, label, subscription, owner, onClose }: { kind: string
     setBusy(true);
     try {
       if (!subscription) {
-        if (await act('settings.addKey', { kind, secret: secret.trim(), ...(owner && { owner: owner.id }) })) onClose();
+        if (await act('settings.addKey', { kind, secret: secret.trim(), ...(owner && { owner: owner.id }), ...(mayShare && company && { company: true }) })) onClose();
         return;
       }
       const result = await run('settings.pastePlan', { subscription: subscription.id, secret: secret.trim(), ...(confirm && { confirm: true }) }, { via: 'click' });
@@ -85,6 +88,7 @@ function KeyDialog({ kind, label, subscription, owner, onClose }: { kind: string
       }
     >
       {!restart && <Field label={label} type="password" value={secret} onValueChange={setSecret} disabled={busy} autoComplete="off" autoFocus />}
+      {mayShare && <Checkbox label="Company key (shared with team and Decide)" checked={company} onCheckedChange={setCompany} disabled={busy} />}
     </Dialog>
   );
 }
@@ -479,6 +483,7 @@ function Pool({
 export function Providers({ open }: { open?: string }) {
   const { data } = useQuery(subscriptionsQuery);
   const { data: me } = useQuery(meQuery);
+  const decide = useQuery(providersQuery).data?.decide;
   const admin = useAdmin();
   const { data: access } = useQuery({ ...accessQuery, retry: false, enabled: admin });
   const [adding, setAdding] = useState<Adding | null>(null);
@@ -534,6 +539,7 @@ export function Providers({ open }: { open?: string }) {
       <Section name="Tico Gateway" target="setting:fallback">
         <Facts label="Tico Gateway">
           <GatewayLines />
+          {decide && <Line label="Decide">{decide.label}</Line>}
           <Line label="Gateway limit"><Link className="verb" to="/permissions" search={{ tab: 'caps' }}>Access & Budgets</Link></Line>
         </Facts>
       </Section>

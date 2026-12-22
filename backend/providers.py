@@ -691,6 +691,10 @@ def with_compact_default(config):
 #              $0.60 out, the list price the Gateway's meeting row marks up
 #              mercury-3 (2026-10-29): $0.20 in / $0.70 out, cache reads at 10% of input. Withdrawn from OpenRouter
 #              (2026-11) and no longer offered: kept so a run on it that completes after the upgrade is still priced
+#              gemini-3.5-flash-lite ($0.30 / $0.03 / $2.50) read 2026-12-21
+#   Own-key Decide (backend/decide_own.py): gpt-4o, gpt-4o-mini, gpt-4.1-mini, gpt-5-mini and gpt-5-nano from
+#              OpenRouter's public list of OpenAI's rates, read 2026-12-21. Never offered: priced so a team that sets
+#              one as its decision model is not counted at the dearest price.
 PRICES_AS_OF = "2026-09-29"
 
 
@@ -746,9 +750,15 @@ PRICES = _Priced(
         "gpt-5.6-sol": (4.0, 0.40, 20.0),
         "gpt-5.6-terra": (2.0, 0.20, 12.0),
         "gpt-5.6-luna": (0.20, 0.02, 1.20),
+        "gpt-4o": (2.5, 1.25, 10.0),
+        "gpt-4o-mini": (0.15, 0.075, 0.60),
+        "gpt-4.1-mini": (0.40, 0.10, 1.60),
+        "gpt-5-mini": (0.25, 0.03, 2.0),
+        "gpt-5-nano": (0.05, 0.01, 0.40),
         "gemini-4-neon": (3.0, 0.15, 15.0),
         "gemini-helium": (1.5, 0.075, 7.5),
         "gemini-4-hydrogen": (1.5, 0.075, 7.5),
+        "gemini-3.5-flash-lite": (0.30, 0.03, 2.50),
         "gemini-3.8-flash": (0.75, 0.075, 3.75),  # retired with the Gemini CLI: priced for runs already on it
         "grok-4.6": (2.0, 0.50, 6.0),  # retired with Grok Build: priced for runs already on it
         "deepseek-v4.1-flash": (0.30, 0.006, 1.20),
@@ -784,8 +794,8 @@ LONG_PROMPT = _Priced(
     gateway_tiers.long_prompt_for,
 )
 # The models whose long-prompt tier is billed per request in a metered call (backend/judge.py `metered`): each call is
-# one request, and its prompt pays the tier when over the limit. Decisions are Jev's alone, so no judge call is on
-# these; a person's update draft on the company's own model can be. Claude Haiku 5.5 is not listed: its calls are
+# one request, and its prompt pays the tier when over the limit: a person's update draft on the company's own model, or
+# a decision on a team's own key. Claude Haiku 5.5 is not listed: its calls are
 # priced request by request from the runner's counts.
 PER_REQUEST_LONG_TIER = frozenset({"gpt-6.1-terra"})
 
