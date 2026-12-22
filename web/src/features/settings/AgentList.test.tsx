@@ -32,7 +32,7 @@ vi.mock('@/tico/dot', () => ({ Dot: () => null, dot: { set: vi.fn(() => () => {}
 type Reply = { status: number; body: unknown };
 let sent: { url: string; method: string; body: unknown }[] = [];
 /** Anything `reply` leaves (undefined) answers 200 with {} or the default idle view. */
-function serve(reply: (url: string, method: string) => Reply | Promise<Reply> | undefined = () => undefined) {
+function serve(reply: (url: string, method: string) => Reply | Promise<Reply | undefined> | undefined = () => undefined) {
   vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
     const method = init?.method ?? 'GET';
     if (method !== 'GET') sent.push({ url: String(url), method, body: typeof init?.body === 'string' ? JSON.parse(init.body) : init?.body });
