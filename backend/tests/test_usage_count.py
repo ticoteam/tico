@@ -26,6 +26,10 @@ def clean(monkeypatch):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("TICO_UPDATE_CHECK", "on")
     monkeypatch.setenv("TICO_VERSION", "0.2.13")
+    # Config reads the cached release. These tests run their release checks synchronously against a fake transport.
+    checker = releases.Checker()
+    checker.checked = checker.clock()
+    monkeypatch.setattr(releases, "CHECKER", checker)
 
 
 def counting(api):
