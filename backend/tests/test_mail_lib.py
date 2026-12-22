@@ -321,6 +321,23 @@ def test_a_body_reads_right_when_its_header_names_the_wrong_charset(charset, dat
     assert gm.normalize(message(parts=[part("text/plain", data, charset=charset)]))["body"] == text
 
 
+def test_a_plain_part_that_runs_lines_together_takes_its_line_breaks_from_the_html():
+    page = """<p>Hi Ana,</p><p>Your GitHub plan renews in May.</p><div>Sam V.<br>Plan Advisor - 2165</div>
+    <table><tr><td>Want to chat? Call me.</td><td>Acme | Plans for all</td></tr></table>"""
+    glued = "Hi Ana,\r\n\r\nYour GitHub plan renews in May.\r\n\r\nSam V.Plan Advisor - 2165Want to chat? Call me.Acme | Plans for all"
+    m = gm.normalize(message(parts=[part("text/plain", glued), part("text/html", page)]))
+    assert m["body"].replace("\r", "") == (
+        "Hi Ana,\n\nYour GitHub plan renews in May.\n\n"
+        "Sam V.\nPlan Advisor - 2165\nWant to chat? Call me.\nAcme | Plans for all"
+    )
+
+
+def test_a_plain_part_stays_as_sent_where_the_html_has_no_line_break():
+    text = "Open GitHub at https://acme.example/a.Bc or see v2.Beta.\nBye"
+    page = "<p>Open GitHub at <a href='https://acme.example/a.Bc'>Acme</a> or see v2.Beta.</p><p>Bye</p>"
+    assert gm.normalize(message(parts=[part("text/plain", text), part("text/html", page)]))["body"] == text
+
+
 def test_a_long_body_is_cut_to_the_limit_note_included():
     m = gm.normalize(message(body="x" * (MAX_BODY + 50)))
     assert m["body_truncated"] and len(m["body"]) == MAX_BODY and m["body"].endswith("characters ...]")
