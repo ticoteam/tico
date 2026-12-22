@@ -70,12 +70,14 @@ export function ThreadHead({ id }: { id: string }) {
       {t && (
         <div className="conv-about">
           <div className="ab-row">
-            <button type="button" className="faces ab-people" aria-label="People" title="People" onClick={() => setOpen('people')}>
-              {people.slice(0, FACES).map((a) => (
-                <Face key={a} actor={a} />
-              ))}
-              {people.length > FACES && <Count n={people.length - FACES} className="ab-n" label={`${people.length - FACES} more`} />}
-            </button>
+            {people.length > 0 && (
+              <button type="button" className="faces ab-people" aria-label="People" title="People" onClick={() => setOpen('people')}>
+                {people.slice(0, FACES).map((a) => (
+                  <Face key={a} actor={a} />
+                ))}
+                {people.length > FACES && <Count n={people.length - FACES} className="ab-n" label={`${people.length - FACES} more`} />}
+              </button>
+            )}
             {t.task_id && <TaskChip task={String(t.task_id)} />}
             {visibility && <VisibilityChip label={visibility} tainted={Boolean(t.personal_tainted)} />}
           </div>
