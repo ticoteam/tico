@@ -413,7 +413,7 @@ def test_a_new_mailbox_the_bot_uses_since_it_was_prepared_voids_it(api, agent_op
     setup = prepared(api, agent_ops, {"mailbox": ANA, "policy": {"daily_cap": 20}})
     grant_ops(api)
     res = confirm(api, setup)
-    assert res.status_code == 409 and "mailboxes the bot uses" in res.json()["error"]["detail"], res.text
+    assert res.status_code == 409 and "mailboxes the agent uses" in res.json()["error"]["detail"], res.text
     assert state(api) == ("none", {})
 
 

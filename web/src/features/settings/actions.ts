@@ -974,7 +974,7 @@ export const mail = defineAction({
 
 export const confirmMailSetupAction = defineAction({
   id: 'settings.confirmMailSetup',
-  title: "Confirm a bot's mail setup",
+  title: "Confirm an agent's mail setup",
   kind: 'change',
   tico: false,
   input: z.strictObject({ setup: id('a mail setup id'), sha: id('the content_sha256 the card showed') }),
@@ -985,7 +985,7 @@ export const confirmMailSetupAction = defineAction({
 
 export const declineMailSetupAction = defineAction({
   id: 'settings.declineMailSetup',
-  title: "Decline a bot's mail setup",
+  title: "Decline an agent's mail setup",
   kind: 'change',
   tico: false,
   input: z.strictObject({ setup: id('a mail setup id') }),
@@ -996,7 +996,7 @@ export const declineMailSetupAction = defineAction({
 
 export const revokeMailSetupAction = defineAction({
   id: 'settings.revokeMailSetup',
-  title: "Revoke a bot's mail setup",
+  title: "Revoke an agent's mail setup",
   kind: 'change',
   input: z.strictObject({ setup: id('a mail setup id') }),
   run: (_ctx, { setup }) => revokeMailSetup(setup),

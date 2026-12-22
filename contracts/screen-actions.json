@@ -7467,7 +7467,7 @@
     },
     {
       "id": "settings.revokeMailSetup",
-      "title": "Revoke a bot's mail setup",
+      "title": "Revoke an agent's mail setup",
       "kind": "change",
       "input": {
         "type": "object",
@@ -12249,7 +12249,7 @@
     },
     {
       "id": "updates.setCadence",
-      "title": "Set how often a bot writes its update",
+      "title": "Set how often an agent writes its update",
       "kind": "change",
       "input": {
         "type": "object",

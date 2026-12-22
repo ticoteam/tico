@@ -109,12 +109,12 @@ describe('the Confirm card', () => {
       ['Mailbox access', 'None → Read and write'],
       ['What it may send', 'Replies only → Replies and new'],
       ['To', 'Anyone → Known addresses'],
-      ['Daily cap (bot)', '50 → 20'],
+      ['Daily cap (agent)', '50 → 20'],
     ] as const) {
       const step = within(card).getByText(title).closest('li')!;
       expect(step.textContent).toContain(detail);
     }
-    expect(card.textContent).toContain('Kept as they are: 2 sends waiting to send, 1 blocked recipient, Never rules above the bot.');
+    expect(card.textContent).toContain('Kept as they are: 2 sends waiting to send, 1 blocked recipient, Never rules above the agent.');
     expect(card.textContent).toContain('Ends 31 Jan 2027, or when it is revoked.');
     expect(card.textContent).toContain("Prepared by Agent Ops at Ana's request.");
     expect(card.textContent).toContain('Still to confirm: mailbox access, by an admin; sending, by an admin who manages outreach.');
@@ -225,7 +225,7 @@ describe('the Confirm card', () => {
     show(<MailSetupCard id="s1" />);
     const step = (await screen.findByText('Sending')).closest('li')!;
     expect(step.textContent).toContain('Never → Never');
-    expect(step.textContent).toContain('Saved for this bot: Ask first → On its own');
+    expect(step.textContent).toContain('Saved for this agent: Ask first → On its own');
   });
 
   it('is never pressed by Tico: Confirm and Decline are the person’s own click', async () => {
@@ -283,10 +283,10 @@ describe('Current setup', () => {
     const dialog = await screen.findByRole('dialog', { name: "Revoke Outreach's setup for sales@acme.example?" });
     fireEvent.click(within(dialog).getByRole('button', { name: 'Revoke' }));
     const done = await within(dialog).findByRole('status');
-    expect(done.textContent).toBe('Revoked. Put back: Mailbox access, What it may send, To. Left as changed since: Daily cap (bot).');
+    expect(done.textContent).toBe('Revoked. Put back: Mailbox access, What it may send, To. Left as changed since: Daily cap (agent).');
     // The list reads again and the setup leaves it; what Revoke did stays on screen until Done.
     await waitFor(() => expect(screen.queryByText('Mail setup')).toBeNull());
-    expect(screen.getByRole('dialog', { name: "Revoke Outreach's setup for sales@acme.example?" }).textContent).toContain('Left as changed since: Daily cap (bot).');
+    expect(screen.getByRole('dialog', { name: "Revoke Outreach's setup for sales@acme.example?" }).textContent).toContain('Left as changed since: Daily cap (agent).');
     fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Done' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     expect(sent.map((s) => s.url)).toEqual(['/api/v2/mail-setups/s1/revoke']);
@@ -311,7 +311,7 @@ describe('Current setup', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: 'Revoke' }));
     await within(dialog).findByRole('status');
     await waitFor(() => expect(screen.queryByText("Outreach's setup")).toBeNull());
-    expect(screen.getByRole('status').textContent).toBe('Revoked. Put back: Daily cap (bot).');
+    expect(screen.getByRole('status').textContent).toBe('Revoked. Put back: Daily cap (agent).');
   });
 
   /* A waiting setup's line on Outreach's Settings: `decide` answers the click; the list then holds what it left. */
@@ -332,8 +332,8 @@ describe('Current setup', () => {
 
   it('a waiting setup has Confirm and Decline on its line, says each value before and after, and Confirm sends the hash it showed', async () => {
     const line = await waiting(PROPOSED, () => ok(ACTIVE), [ACTIVE]);
-    expect(line.textContent).toContain('Mailbox access: None → Read and write · What it may send: Replies only → Replies and new · To: Anyone → Known addresses · Daily cap (bot): 50 → 20');
-    expect(line.textContent).toContain('Kept as they are: 2 sends waiting to send, 1 blocked recipient, Never rules above the bot.');
+    expect(line.textContent).toContain('Mailbox access: None → Read and write · What it may send: Replies only → Replies and new · To: Anyone → Known addresses · Daily cap (agent): 50 → 20');
+    expect(line.textContent).toContain('Kept as they are: 2 sends waiting to send, 1 blocked recipient, Never rules above the agent.');
     expect(line.textContent).toContain('Ends 31 Jan 2027, or when it is revoked.');
     expect(line.textContent).toContain("Prepared by Agent Ops at Ana's request.");
     expect(within(line).getByRole('button', { name: 'Decline' })).toBeTruthy();
@@ -348,7 +348,7 @@ describe('Current setup', () => {
       { ...PROPOSED, never_stays: true, kept: { ...PROPOSED.kept, never: 'company' }, lines: [{ setting: 'mode', before: 'never', after: 'never' }], policy: { mode: { before: 'ask_first', after: 'on_their_own' } } },
       () => ok(ACTIVE),
     );
-    expect(line.textContent).toContain('Sending: Never → Never. Saved for this bot: Ask first → On its own');
+    expect(line.textContent).toContain('Sending: Never → Never. Saved for this agent: Ask first → On its own');
     expect(line.textContent).toContain('A Never set by the company wins over this setup.');
   });
 

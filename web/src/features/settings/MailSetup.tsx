@@ -28,7 +28,7 @@ const SETTING: Record<string, string> = {
   mode: 'Sending',
   what: 'What it may send',
   to: 'To',
-  daily_cap: 'Daily cap (bot)',
+  daily_cap: 'Daily cap (agent)',
   max_outside_recipients: 'Outside recipients per email',
   pacing_seconds: 'Wait between sends',
   undo_seconds: 'Undo window',
@@ -57,7 +57,7 @@ const VALUE: Record<string, string> = {
   anyone: 'Anyone',
   known_addresses: 'Known addresses',
   internal: 'Inside the company',
-  bot_managers: "The bot's managers",
+  bot_managers: "The agent's managers",
   inbox_admins: 'Inbox admins',
   named_people: 'Named people',
 };
@@ -91,7 +91,7 @@ export function keptWords(s: Pick<MailSetup, 'kept'>): string {
   const parts = [
     waiting > 0 ? `${waiting} ${waiting === 1 ? 'send' : 'sends'} waiting to send` : 'sends waiting to send',
     k.blocked_recipients > 0 ? `${k.blocked_recipients} blocked ${k.blocked_recipients === 1 ? 'recipient' : 'recipients'}` : 'blocked recipients',
-    k.never ? `the Never set by ${neverWord(k.never)}` : 'Never rules above the bot',
+    k.never ? `the Never set by ${neverWord(k.never)}` : 'Never rules above the agent',
   ];
   return `Kept as they are: ${parts.join(', ')}.`;
 }
@@ -176,7 +176,7 @@ const lineStep =
     const saved = l.setting === 'access' ? undefined : s.policy?.[l.setting];
     const applies = `${valueWord(l.setting, l.before)} → ${valueWord(l.setting, l.after)}`;
     const differs = saved && (saved.after !== l.after || (saved.before ?? l.before) !== l.before);
-    const said = differs ? `. Saved for this bot: ${saved.before == null ? 'Not set' : valueWord(l.setting, saved.before)} → ${valueWord(l.setting, saved.after)}; a setting above the bot decides.` : '';
+    const said = differs ? `. Saved for this agent: ${saved.before == null ? 'Not set' : valueWord(l.setting, saved.before)} → ${valueWord(l.setting, saved.after)}; a setting above the agent decides.` : '';
     return { icon: l.setting === 'access' ? 'lock' : 'send', title: settingWord(l.setting), detail: applies + said };
   };
 
