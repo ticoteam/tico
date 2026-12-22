@@ -1337,7 +1337,14 @@ def _to_viewer_roots(c: Any, v: Any):
     )
 
 
-def maybe_unread_roots(c: Any, v: Any, *, walk_filter: str | None = None, walk_args: dict[str, Any] | None = None):
+def maybe_unread_roots(
+    c: Any,
+    v: Any,
+    *,
+    walk_filter: str | None = None,
+    walk_args: dict[str, Any] | None = None,
+    finished: bool = False,
+):
     """The roots unread_terms can hold true for, and some more: a root with a delivery still open for the viewer
     (its second half, exactly), or with an open thread whose `last_unread_seq` is past the viewer's mark in it (what
     the first half asks of a thread before it seeks a person's message there). A list that names these ids first reads
@@ -1345,7 +1352,8 @@ def maybe_unread_roots(c: Any, v: Any, *, walk_filter: str | None = None, walk_a
     those with something unread at all (migration 20261120004800_unread_threads): the mark is never below 0, nor below
     what the threads migration carried over (`_backfill_floor`), so the index is read from there on and every thread
     stamped before the migration is passed over without being read. Finished tasks whose thread has no message after
-    the task finished cannot revive and are skipped here; when `walk_filter` is given (Catch up's walk), threads the
+    the task finished cannot revive and are skipped here, unless `finished` keeps them for a list that shows a finished
+    task's unread thread too; when `walk_filter` is given (Catch up's walk), threads the
     viewer is neither in nor pinned on are excluded too."""
     T = _T()
     v = T.viewer(None, v)
@@ -1373,11 +1381,11 @@ def maybe_unread_roots(c: Any, v: Any, *, walk_filter: str | None = None, walk_a
             {"me": v.actor, "floor": floor, **(walk_args or {})},
         )
     else:
+        kept = "" if finished else f"AND (s.task_id IS NULL OR {unrevived.format(task_id='s.task_id')})"
         unread = c.execute(
             f"SELECT s.root_id FROM conversations s INDEXED BY conversations_unread_threads LEFT JOIN thread_followers f "
             f"ON f.thread_id=s.id AND f.actor=:me WHERE {T._SUBTREE_OPEN} AND s.last_unread_seq>0 "
-            f"AND s.last_unread_seq>:floor AND s.last_unread_seq>{T._subtree_mark(c, v)} AND s.root_id IS NOT NULL "
-            f"AND (s.task_id IS NULL OR {unrevived.format(task_id='s.task_id')})",
+            f"AND s.last_unread_seq>:floor AND s.last_unread_seq>{T._subtree_mark(c, v)} AND s.root_id IS NOT NULL {kept}",
             {"me": v.actor, "floor": floor},
         )
     roots = {row[0] for row in unread}
@@ -1388,7 +1396,6 @@ def maybe_unread_roots(c: Any, v: Any, *, walk_filter: str | None = None, walk_a
 def _sidebar_page(c: Any, v: Any, cursor: Any, limit: Any, sort: Any) -> dict[str, Any]:
     T = _T()
     limit = max(1, min(int(limit or 50), T.MAX_PAGE))
-    readable = T.readable_sql(c, v, "r")
     names = v.member_names(c)
     needing = T._attention_roots(c, v)
     history = T._history_only_roots(c, v)
@@ -1422,18 +1429,33 @@ def _sidebar_page(c: Any, v: Any, cursor: Any, limit: Any, sort: Any) -> dict[st
     is_mentioned = "r.id IN (SELECT value FROM json_each(:mentioned))"
     from . import rooms
 
-    where = [
-        "r.parent_id IS NULL",
-        "r.archived_at IS NULL",
-        "r.closed_at IS NULL",
-        f"NOT {rooms.side_assistant_sql('r.id')}",  # the Assistant's own list's, before the page is cut
-        f"(NOT {is_task} OR {by_person} OR {to_viewer} OR {is_mentioned})",
+    open_root = "r.parent_id IS NULL AND r.archived_at IS NULL AND r.closed_at IS NULL"
+    theirs = (
         f"(r.audience IN ('company','team') OR r.owner_id=:me OR {is_needing} OR EXISTS (SELECT 1 FROM "
         f"thread_members m WHERE m.thread_id=r.id AND m.actor IN ({marks})) OR r.id IN (SELECT s.root_id FROM "
         f"thread_followers f JOIN conversations s ON s.id=f.thread_id WHERE f.actor=:me AND f.following=1 "
         f"AND {T._SUBTREE_OPEN} AND s.root_id IS NOT NULL) OR EXISTS (SELECT 1 FROM "
-        f"{T._PARTICIPANTS.format(r='r')} WHERE value=:me))",
-        readable,
+        f"{T._PARTICIPANTS.format(r='r')} WHERE value=:me))"
+    )
+    # The roots either list can show, read once: most open roots are tasks' threads with nothing unread, and looking
+    # for a person's message in each one, for both lists, read the whole company's threads from disk. The lists then
+    # test only these ids, by the exact rules.
+    args["unread"] = json.dumps(T.maybe_unread_roots(c, v, finished=True))
+    args["listable"] = json.dumps(
+        [
+            row[0]
+            for row in c.execute(
+                f"SELECT r.id FROM conversations r WHERE {open_root} AND (NOT {is_task} "
+                f"OR r.id IN (SELECT value FROM json_each(:unread)) OR {is_mentioned}) AND {theirs}",
+                args,
+            )
+        ]
+    )
+    where = [
+        open_root,
+        f"NOT {rooms.side_assistant_sql('r.id')}",  # the Assistant's own list's, before the page is cut
+        f"(NOT {is_task} OR {by_person} OR {to_viewer} OR {is_mentioned})",
+        T.readable_sql(c, v, "r", per_row=True),
     ]
     positions = T._sidebar_positions(cursor)
     is_dm = "COALESCE(r.audience,'participants') IN ('personal','participants')"
@@ -1451,7 +1473,7 @@ def _sidebar_page(c: Any, v: Any, cursor: Any, limit: Any, sort: Any) -> dict[st
             )
         sql = (
             f"SELECT * FROM (SELECT r.*, {rank} AS rank FROM (SELECT r.*, {activity} AS activity, {place} AS place "
-            "FROM conversations r WHERE "
+            "FROM json_each(:listable) l CROSS JOIN conversations r ON r.id=l.value WHERE "
             + " AND ".join([*where, test])
             + f") r) {after}ORDER BY rank, activity DESC, id DESC LIMIT :fetch"
         )
