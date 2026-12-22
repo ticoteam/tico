@@ -795,6 +795,23 @@ def test_an_exact_window_sums_only_its_runs_in_every_group_and_a_bots_detail(api
     assert [(r["day"], r["runs"]) for r in rest["rows"]] == [(DAY, 3)]
 
 
+def test_every_grouping_reads_the_windows_runs_once(api, monkeypatch):
+    """The rows, the totals and the filter menus come from one read of the runs, and a filter narrows the first two only."""
+    from backend.tests.helpers.health_reads import counted
+    from backend.usage import GROUPS
+
+    seed(api)
+    path = f"/api/v2/usage?from={DAY}&to=2026-09-21&group="
+    for group in GROUPS:
+        statements: list[str] = []
+        counted(api, monkeypatch, path + group, trace=statements)
+        reads = len([sql for sql in statements if "f.metered_at AS finished_at" in sql])
+        assert reads == (2 if group == "bot" else 1), group  # a bot's row also says its limits' spend this month
+    whole, one = usage(api, group="day"), usage(api, group="day", model="claude-opus-5")
+    assert 0 < one["totals"]["runs"] == sum(r["runs"] for r in one["rows"]) < whole["totals"]["runs"]
+    assert one["dimensions"] == whole["dimensions"]
+
+
 def test_dates_still_mean_whole_days(api):
     seed(api)
     got = usage(api, group="day")
