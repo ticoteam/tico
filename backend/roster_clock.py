@@ -171,8 +171,8 @@ def configs(c, *, populate=True):
             return hit[1]
         if row_hit is not None and row_hit[0] == clock:
             built = MappingProxyType({row["bot"]: row["config"] for row in row_hit[1]})
-            if not writing:
-                _publish(store, CONFIGS, clock, built)
+            # Built only from rows already shared at this count, so a writer shares it too: its next lookup finds it.
+            _publish(store, CONFIGS, clock, built)
             return built
         return None
     return shared(c, CONFIGS, lambda: MappingProxyType({row["bot"]: row["config"] for row in rows(c, BS.ROW_SQL)}))

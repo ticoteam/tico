@@ -79,6 +79,7 @@ def test_a_write_reads_the_shared_rows_until_it_changes_the_roster_itself(api):
         c.execute("INSERT INTO registry_metadata VALUES('roster-test','1')")
         before = reports_to(c)
         assert BS.one(c, bot)["config"] == c.execute(BS.ONE_SQL, (bot,)).fetchone()[0]
+        assert roster_clock.configs(c) is roster_clock.configs(c)  # built once for every agent this write looks up
         c.execute("UPDATE registry_metadata SET value='2' WHERE key='roster-test'")
         assert reports_to(c) == before and ran == []
         c.execute("SAVEPOINT change")
