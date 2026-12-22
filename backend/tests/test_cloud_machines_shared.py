@@ -1846,3 +1846,39 @@ def test_a_new_bot_never_goes_on_a_base_being_deleted_or_stuck_unmade(cloud):
         assert CM.roomiest_base(c, at=cloud.at[0]) == "_shared:2"
         CM.intend_delete(c, CM.row(c, "_shared:2"))
         assert CM.roomiest_base(c, at=cloud.at[0]) == CM.SHARED
+
+
+def test_claim_budget_uses_fresh_disk_points_and_ignores_the_previous_boot(cloud):
+    computer = base_computer(cloud, CM.SHARED, 60)
+    rid = computer["runner_id"]
+    start = (int(cloud.at[0]) // 60 - 3) * 60
+
+    def send(at, free):
+        point = sample(at)
+        point["disk"] = [{"volume": "state", "total_bytes": 40 * 1024**3, "free_bytes": free * 1024**3}]
+        post(cloud.api, "runners/performance", {"samples": [point]}, token=computer["token"])
+
+    send(start, 9)  # Above the percentage floor, below the absolute reserve.
+    with cloud.store.transaction() as c:
+        assert "disk" in CM.held(c, rid)
+        CM.save(c, CM.SHARED, woke_at=start + 30)
+        assert not CM.held(c, rid)
+    send(start + 60, 9)
+    with cloud.store.read() as c:
+        assert "disk" in CM.held(c, rid)
+    send(start + 120, 10)
+    with cloud.store.read() as c:
+        assert not CM.held(c, rid)
+
+
+def test_cloud_waits_to_bind_a_bot_until_the_only_base_has_room(cloud):
+    adopt(cloud, "ops", "shared")
+    machine = base_computer(cloud, CM.SHARED, 12)
+    with cloud.store.transaction() as c:
+        assert not CM.first_home(c, "ops")
+        assert not CM.bind(c, cloud.execution, "ops")
+        assert not c.execute("SELECT 1 FROM assignments WHERE bot='ops'").fetchone()
+    disk(cloud, machine, 20)
+    with cloud.store.transaction() as c:
+        assert CM.bind(c, cloud.execution, "ops")
+        assert c.execute("SELECT runner_id FROM assignments WHERE bot='ops'").fetchone()[0] == machine["runner_id"]

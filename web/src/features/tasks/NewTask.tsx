@@ -5,11 +5,9 @@ import { useIdentities } from '@/data';
 import { Button } from '@/kit/Button';
 import { Dialog } from '@/kit/Dialog';
 import { Field } from '@/kit/Field';
-import { useCards } from '@/kit/Popover';
 import { Select } from '@/kit/Select';
 import { toast } from '@/kit/Toast';
 import { newId } from '@/lib';
-import { watchKeyboard } from '@/lib/keyboard';
 import { taskHref } from './parts';
 import { holdsNew, listParams, type Filters, type Pipeline, type TaskItem } from './queries';
 import './tasks.css';
@@ -148,18 +146,6 @@ export function NewTask({
     if (el.scrollHeight) el.style.height = `${el.scrollHeight}px`;
   }, [about]);
 
-  // A phone's keyboard: the sheet rides on it, its foot (the chips and Add) kept above the keys (--kb, tasks.css).
-  const cards = useCards();
-  const [sheet, setSheet] = useState<HTMLElement | null>(null);
-  useEffect(() => {
-    if (!cards || !sheet) return;
-    const stop = watchKeyboard((k) => sheet.style.setProperty('--kb', `${k.up ? Math.max(0, k.kb - k.top) : 0}px`));
-    return () => {
-      stop();
-      sheet.style.removeProperty('--kb');
-    };
-  }, [cards, sheet]);
-
   const stages = chosen?.stages ?? [];
   return (
     <Dialog
@@ -169,7 +155,6 @@ export function NewTask({
       className="new-sheet"
     >
       <form
-        ref={(el) => setSheet(el?.closest<HTMLElement>('.new-sheet') ?? null)}
         className="new-form"
         onSubmit={(e) => {
           e.preventDefault();

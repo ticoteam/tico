@@ -20,6 +20,7 @@ export function faultReason(err: unknown): string {
   if (err.status === 503 && err.code === 'starting') return 'server restarting';
   if (err.status === 503 && err.code === 'busy') return 'server busy';
   if (err.status >= 500) return 'server error';
+  if (err.status === 429) return 'too many requests';
   if (err.status === 401) return 'signed out';
   if (err.status === 403) return 'no access';
   if (err.status === 404) return 'not found';

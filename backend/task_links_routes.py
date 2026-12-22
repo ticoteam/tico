@@ -93,10 +93,10 @@ def deleted_tasks(request: Request, deps: Injected):
     person_only = _services(request).person_only
     who = request.state.identity
     person_only(who, "sees deleted tasks")
-    from .task_delete import trash
+    from .task_delete import audience_sql, trash
 
     with store.read() as c:
-        return {"tasks": trash(c, None if mover(c, who) else who.actor, audience=auth.task_sql(c, who))}
+        return {"tasks": trash(c, None if mover(c, who) else who.actor, audience=audience_sql(c, auth, who))}
 
 
 @router.post(
@@ -118,9 +118,9 @@ def task_restore(request: Request, tid: str, body: M.Empty, deps: Injected):
     person_only(who, "restores a task")
 
     def work(c):
-        from .task_delete import restore_tasks, trashed
+        from .task_delete import audience_sql, restore_tasks, trashed
 
-        row = trashed(c, tid, audience=auth.task_sql(c, who))
+        row = trashed(c, tid, audience=audience_sql(c, auth, who))
         if not row or row["deleted_by"] != who.actor and row["requester_id"] != who.actor and not mover(c, who):
             raise Problem("not_found", "No deleted task " + str(tid) + " you may restore", 404)
         report = restore_tasks(c, [row["task_id"]], actor=who.actor)

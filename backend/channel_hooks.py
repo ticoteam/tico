@@ -158,6 +158,10 @@ class Mail(Protocol):
         """Whether `who` may put a mail setup's Confirm card in a message (`refs.shows`, backend/connect_cards.py)."""
         ...
 
+    def has_setup_card(self, c: Any, setup_id: str, actor: str) -> bool:
+        """Whether Tico already posted this setup's Confirm card to `actor`."""
+        ...
+
     def action_refusal(
         self, c: Any, owner: Any, mailbox: str, action: str, args: Any = None, *, queued: bool = False
     ) -> str | None:

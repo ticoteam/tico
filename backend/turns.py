@@ -581,7 +581,19 @@ def annotate(c, auth, who, messages):
         )
 
     did = {aid: [] for aid in turns}
-    for row in within(c, f"SELECT * FROM {H.TASKS} tasks WHERE", "requester_id", "created_at"):
+    # Each kind of row is checked on its own by the reader's rules; what those checks read (the tasks, the rooms, the
+    # messages and what they reply to) is read together first, as a long run files and sends dozens.
+    filed = list(within(c, f"SELECT * FROM {H.TASKS} tasks WHERE", "requester_id", "created_at"))
+    links = list(
+        within(
+            c,
+            "SELECT l.*,t.owner_id,t.requester_id,t.id AS tid FROM task_links l JOIN tasks t ON t.id=l.task_id WHERE",
+            "l.added_by",
+            "l.created_at",
+        )
+    )
+    H.prime_tasks(c, {row["id"] for row in filed} | {row["tid"] for row in links})
+    for row in filed:
         aid = owner_of(row["requester_id"], row["created_at"])
         if aid and readable(lambda row=row: auth.task_row(c, who, dict(row))):
             did[aid].append(
@@ -593,16 +605,12 @@ def annotate(c, auth, who, messages):
                     "at": row["created_at"],
                 }
             )
-    for row in within(
-        c,
-        "SELECT l.*,t.owner_id,t.requester_id,t.id AS tid FROM task_links l JOIN tasks t ON t.id=l.task_id WHERE",
-        "l.added_by",
-        "l.created_at",
-    ):
+    for row in links:
         aid = owner_of(row["added_by"], row["created_at"])
         if aid and readable(lambda row=row: auth.task(c, who, row["tid"])):
             did[aid].append({"kind": "link", "url": row["url"], "title": row["title"] or "", "at": row["created_at"]})
     rooms_of = {aid: replies[aid]["conversation_id"] for aid in turns}
+    sent = []
     for row in within(
         c,
         "SELECT id,conversation_id,sender_id,recipient_id,kind,body,created_at FROM messages "
@@ -613,9 +621,14 @@ def annotate(c, auth, who, messages):
         aid = owner_of(row["sender_id"], row["created_at"])
         if not aid or row["conversation_id"] == rooms_of[aid] or row["recipient_id"] == row["sender_id"]:
             continue
-        if readable(lambda row=row: auth.conversation(c, who, row["conversation_id"])) and privacy.message_readable(
-            c, privacy.actor(who), row
-        ):
+        sent.append((aid, row))
+    privacy.prime_rooms(c, {row["conversation_id"] for _, row in sent})
+    sent = [
+        (aid, row) for aid, row in sent if readable(lambda row=row: auth.conversation(c, who, row["conversation_id"]))
+    ]
+    privacy.prime_messages(c, list(H.prime_messages(c, {row["id"] for _, row in sent}).values()))
+    for aid, row in sent:
+        if privacy.message_readable(c, privacy.actor(who), row):
             did[aid].append(
                 {
                     "kind": row["kind"],

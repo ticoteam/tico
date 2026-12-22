@@ -59,6 +59,8 @@ for the same skill replaces their pending one.
 Every new skill and every update is screened before it can be approved. An admin approves or declines it. Approval is one
 step against the exact bundle that was screened and the version it was based on. If either has changed since, approval is
 refused until it is screened again (`not_screened`, `stale`). A high-risk or unsafe screen needs the admin to acknowledge it.
+On a server with no model to screen with, an owner or admin can approve what they have read themselves ([No model](#screening)).
+Only the owner or admin themselves can approve: never a bot, an external agent on their token, their Assistant or Tico support.
 Approval makes the next version of the skill. Declining takes a reason of up to 300 characters.
 
 ## Screening
@@ -66,14 +68,18 @@ Approval makes the next version of the skill. Declining takes a reason of up to 
 The **Skill screening** job (`backend/skill_screening.py`) screens each pending proposal, a few each scheduler pass, oldest
 first. It claims a proposal with a conditional update, so two passes never screen the same one. Each screen writes a
 `skill_screenings` row and sets the proposal's `screen_status`. It is mandatory: there is no switch, and no other model
-answers in place of Decide High.
+answers when the one asked fails.
 
 - **Patterns.** Plain code checks every file and records each hit as `{file, line, pattern}`. It looks for hidden Unicode
   (zero-width, bidi and tag characters), HTML comments, long base64 or hex blobs, and URLs (each one listed). It also
   looks for `curl` or `wget` piped to a shell, reads of secrets, env or the keychain, and writes to `.claude/settings*`,
   hooks, other skills' folders or `AGENTS.md`/`CLAUDE.md`. It flags network calls in scripts and the injection phrases
   that outside-text screening uses. A hit is a hint for the model and the admin, never a verdict on its own.
-- **The model.** Decide High answers the `skill-screen` question set (`questions/skill-screen.json`) with evidence. The
+- **The model.** While the Gateway is connected, Decide High screens, alone. On a server with no Gateway, the team's own
+  language model does: the one `TICO_DECIDE_*` names, else the company API key saved in Settings > Providers
+  ([configuration](configuration.md)). It has up to 90 seconds, and a model server of your own needs room for the whole
+  120,000 characters. A TypeSafe key cannot screen. A screen your own model made has the question set `skill-screen@1+own`,
+  and the Gateway never reuses it. The model answers the `skill-screen` question set (`questions/skill-screen.json`) with evidence. The
   state is the skill's name, its description and every file, fenced. For an update it also holds the diff against its
   base, plus the pattern hits. The model reads the skill as data and judges intent and hiding, not whether it contains
   commands. It answers a verdict (`safe`, `review` or `unsafe`), a risk (`low`, `medium` or `high`) and five concerns.
@@ -83,15 +89,20 @@ answers in place of Decide High.
 - **Big changes.** An update whose state with its diff is over 120,000 characters is screened on the whole new skill
   without its diff.
 - **Not screened.** If the state is still over 120,000 characters, the row is `not_screened` with the reason `oversize`. With
-  no Gateway, the reason is `unavailable`. At the monthly spend cap it is `cap`, a call that does not answer in time is
+  no model connected, or one that refused its key, the reason is `unavailable`. At the monthly spend cap it is `cap`, a call that does not answer in time is
   `timeout`, and any other failure is `error`. A proposal is never marked screened without the model's answer, so it
   cannot be approved. **Re-run** (`POST skills/proposals/{id}/rescreen`) sends it back to the queue.
   Every proposal in the API carries the reason as `screen_reason`, what to do about it as `screen_action`, how many
   screens in a row were not screened as `screen_failures`, and the last screen's `judge_call_id` (also on `screening`).
   The Skills page shows them on the proposal: `oversize` means make the skill smaller and propose it again; `cap` means
-  raise the spend cap or wait for it to reset, then Re-run; `unavailable` means connect the Gateway or check its key, then Re-run;
+  raise the spend cap or wait for it to reset, then Re-run; `unavailable` means connect the Gateway or add a company API key (or check its key), then Re-run;
   `timeout` means Re-run; `error` means Re-run, and if it fails again, send support the judge call id when there is one. After **Re-run**
   the page watches for about a minute and says "Still not screened" with the reason when it fails again.
+- **No model.** With no Gateway and no model of the team's own, an owner or admin can approve an `unavailable` proposal
+  unscreened: the first **Approve** warns that nothing screened it, and the second sends `acknowledged`. The page lists the
+  hidden characters, secret reads and piped downloads the plain checks found. The `skill.approved` event then has
+  `screened: false` and the number of pattern hits. It isn't open while a model is connected but failed or at the spend cap
+  (`can_approve_unscreened` on the proposal says which).
 - **Cache.** A bundle already screened with the same sha, base and question set version reuses that answer.
 - **A new question set version** sends every pending proposal screened under an older version back to the queue.
 - **Audit.** Each model call is one `judge.call` row labelled `skill-screen@1`. Each screen is one `skill.screened` event

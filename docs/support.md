@@ -24,6 +24,9 @@ has replied to one of your requests and you haven't seen it.
   stays in it; nothing has reached Tico support. A sent message appears in the chat at once. Once it has reached Tico
   support, and until a reply comes, a line under the chat says so and that replies usually take under 10 minutes,
   here and by email when your account has one. It is only on screen: it is not a message and adds nothing unread.
+- Each reply says who wrote it: **Tico AI** (drawn as an agent) when Tico support's AI answered, **Tico team** when a
+  person did. A reply from before HQ recorded that reads **Tico support** and is never shown as a person's. The staff
+  member's email stays at HQ.
 - Your email, the version and the install ID go with each message on their own; there is no form.
 - The trash icon in the header, left of Close, is **Delete chat history**. It asks first, inside the chat ("Delete chat
   history?", Delete or Cancel); Delete removes every one of your tickets and their attachments at HQ and the local

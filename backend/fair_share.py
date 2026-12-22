@@ -6,10 +6,15 @@ waiting 6.5 s and people's Needs you 14 s behind it, and writes failing `busy`. 
 service key, one bot or one person's Assistant; each has a budget of requests running at once and requests in any
 60 seconds. Past either one the request is refused at once with 429 `rate_limited`, a `Retry-After` header and the
 same seconds in `retry_after`, before it reads anything, so the burst costs the company almost nothing. Clients
-retry 429 with backoff (clients/tico.py, ui/app/api.ts).
+retry 429 with backoff (clients/tico.py, web/src/api/client.ts).
 
-Runners (heartbeats, claims, a run's events) and people in the app (a browser sign-in, a frontend's bearer session,
-Tico support, a bot's read-only view of the app) have no budget: they are what the budgets protect. A wait on another
+A person's own sign-in (the app, a frontend's bearer session) has a ceiling far above what the app sends, across all
+their tabs: it stops a page that polls in a loop, not a person. The event stream, `/api/v2/me` and the small pictures a
+page draws (an `<img>` cannot send a refused read again) do not count toward it. Reading a whole task (GET
+/api/v2/tasks/{tid} without `?view=detail`) has a budget of its own, for every client, on top of the client's.
+
+Runners (heartbeats, claims, a run's events), Tico support and a bot's read-only view of the app have no budget: they
+are what the budgets protect. A wait on another
 system that holds no database time (a browser command, a Gateway image or video) takes no concurrency slot; each has
 its own cap, and a browser command is sent once, so a refusal would lose it. It still counts toward the minute. An MCP
 call counts as the API requests it makes.
@@ -25,6 +30,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import NoReturn, Self
+from urllib.parse import parse_qs
 
 from .auth import Identity
 from .config import Settings
@@ -33,10 +39,19 @@ from .store import Problem
 WINDOW = 60.0
 # Requests that wait on another system, not on the database (clients/tico.py LONG_POSTS, VIDEO_CONTENT).
 WAITS = re.compile(r"/api/v2/(?:browser/commands|gateway/images|gateway/videos/[^/]+/content)")
+# Full task detail read (without ?view=detail): loads all comments, messages, and runs.
+# `latest` and `labels` are routes of their own (task_latest_routes, task_list_routes), not task ids.
+FULL_TASK = re.compile(r"/api/v2/tasks/(?!(?:latest|labels)$)[^/]+")
 # The MCP server's own request (backend/mcp.py): each tool call comes back through the same middleware as ordinary
 # requests with the caller's credential, and those are what count. Counting both would spend two slots per call.
 RELAYS = ("/api/v2/mcp",)
+# Interactive session paths excluded from the session safety ceiling (SSE stream, lightweight auth check, health).
+SESSION_EXEMPT = ("/api/v2/events", "/api/v2/me", "/api/v2/mcp", "/healthz")
+# Pictures an `<img>` loads, dozens at once on a page of files: a refused one shows broken, as nothing sends it again.
+SESSION_PICTURES = re.compile(r"/api/v2/(?:files/[^/]+/(?:thumb|poster)|team/icon)")
 SWEEP_EVERY = 1000  # admissions between sweeps of clients that went quiet
+
+Ticket = str | tuple[str, ...]
 
 
 @dataclass(frozen=True)
@@ -68,7 +83,24 @@ def _named(who: Identity) -> str:
         return f"The API token “{who.token_label}”" if who.token_label else "This API token"
     if who.role == "service":
         return "This service key"
+    if who.role in ("owner", "human"):
+        return "This client"
     return "This bot"
+
+
+def _is_full_task_read(path: str, query: str, method: str) -> bool:
+    if method != "GET" or not FULL_TASK.fullmatch(path):
+        return False
+    return parse_qs(query, keep_blank_values=False).get("view") != ["detail"]
+
+
+def _session_client(who: Identity, path: str) -> tuple[str, str] | None:
+    if who.support or who.view:
+        return None
+    if who.role in ("owner", "human") and not who.via_token and who.via != "assistant":
+        if path.startswith("/api/") and path not in SESSION_EXEMPT and not SESSION_PICTURES.fullmatch(path):
+            return "session", "session:" + who.actor
+    return None
 
 
 class FairShare:
@@ -86,64 +118,100 @@ class FairShare:
             {
                 "token": Budget(settings.fair_share_token_concurrent, settings.fair_share_token_per_minute),
                 "bot": Budget(settings.fair_share_bot_concurrent, settings.fair_share_bot_per_minute),
+                "session": Budget(settings.fair_share_session_concurrent, settings.fair_share_session_per_minute),
+                "full_task": Budget(settings.fair_share_full_task_concurrent, settings.fair_share_full_task_per_minute),
             }
         )
 
-    def admit(self, who: Identity | None, path: str) -> str | None:
+    def _applicable(self, who: Identity, path: str, query: str, method: str) -> list[tuple[str, str, Budget, bool]]:
+        """Every active (kind, key, budget, holds_slot) that applies to this caller and request."""
+        if who.role == "runner" or who.view or who.support:
+            return []
+        checks: list[tuple[str, str, Budget, bool]] = []
+        primary = client(who) or _session_client(who, path)
+        if primary is not None:
+            kind, key = primary
+            budget = self.budgets.get(kind)
+            if budget is not None and (budget.concurrent or budget.per_minute):
+                holds = bool(budget.concurrent) and not WAITS.fullmatch(path)
+                checks.append((kind, key, budget, holds))
+        if _is_full_task_read(path, query, method):
+            ft_budget = self.budgets.get("full_task")
+            if ft_budget is not None and (ft_budget.concurrent or ft_budget.per_minute):
+                base_key = primary[1] if primary is not None else "session:" + who.actor
+                checks.append(("full_task", "full_task:" + base_key, ft_budget, bool(ft_budget.concurrent)))
+        return checks
+
+    def admit(self, who: Identity | None, path: str, *, query: str = "", method: str = "GET") -> Ticket | None:
         """A ticket for `done` when the request may run (None when it has no budget or takes no slot); else raises
         429 `rate_limited`, which counts toward nothing."""
         if who is None or path in RELAYS:
             return None
-        found = client(who)
-        if found is None:
+        checks = self._applicable(who, path, query, method)
+        if not checks:
             return None
-        kind, key = found
-        budget = self.budgets.get(kind)
-        if budget is None or not budget.concurrent and not budget.per_minute:
-            return None
-        holds = bool(budget.concurrent) and not WAITS.fullmatch(path)
         now = self.clock()
+        held_keys: list[str] = []
         with self.lock:
-            window = self.started.setdefault(key, collections.deque[float]())
-            while window and window[0] <= now - WINDOW:
-                window.popleft()
-            if holds and self.running[key] >= budget.concurrent:
-                self._refuse(
-                    who,
-                    1,
-                    f"already has {budget.concurrent} requests running, its limit at once",
-                    {"limit": budget.concurrent, "window": "concurrent"},
-                )
-            if budget.per_minute and len(window) >= budget.per_minute:
-                wait = max(1, math.ceil(window[0] + WINDOW - now))
-                self._refuse(
-                    who,
-                    wait,
-                    f"made {budget.per_minute} requests in the last minute, its limit",
-                    {"limit": budget.per_minute, "window": "minute"},
-                )
-            if budget.per_minute:
-                window.append(now)
-            if holds:
-                self.running[key] += 1
+            windows: list[collections.deque[float]] = []
+            # Validate every applicable budget before mutating any window or slot count so a refusal leaks nothing.
+            for kind, key, budget, holds in checks:
+                window = self.started.setdefault(key, collections.deque[float]())
+                while window and window[0] <= now - WINDOW:
+                    window.popleft()
+                windows.append(window)
+                if holds and self.running[key] >= budget.concurrent:
+                    self._refuse(
+                        who,
+                        1,
+                        f"already has {budget.concurrent} requests running, its limit at once",
+                        {"limit": budget.concurrent, "window": "concurrent"},
+                        full_task=kind == "full_task",
+                    )
+                if budget.per_minute and len(window) >= budget.per_minute:
+                    wait = max(1, math.ceil(window[0] + WINDOW - now))
+                    self._refuse(
+                        who,
+                        wait,
+                        f"made {budget.per_minute} requests in the last minute, its limit",
+                        {"limit": budget.per_minute, "window": "minute"},
+                        full_task=kind == "full_task",
+                    )
+            for (_kind, key, budget, holds), window in zip(checks, windows, strict=True):
+                if budget.per_minute:
+                    window.append(now)
+                if holds:
+                    self.running[key] += 1
+                    held_keys.append(key)
             self.admitted += 1
             if self.admitted % SWEEP_EVERY == 0:
                 self._sweep(now)
-        return key if holds else None
+        if not held_keys:
+            return None
+        return held_keys[0] if len(held_keys) == 1 else tuple(held_keys)
 
-    def done(self, ticket: str | None) -> None:
+    def done(self, ticket: Ticket | None) -> None:
         if ticket is None:
             return
+        keys = (ticket,) if isinstance(ticket, str) else ticket
         with self.lock:
-            self.running[ticket] -= 1
-            if self.running[ticket] <= 0:
-                del self.running[ticket]
+            for key in keys:
+                self.running[key] -= 1
+                if self.running[key] <= 0:
+                    del self.running[key]
 
-    def _refuse(self, who: Identity, wait: int, what: str, extra: dict[str, int | str]) -> NoReturn:
+    def _refuse(
+        self, who: Identity, wait: int, what: str, extra: dict[str, int | str], *, full_task: bool = False
+    ) -> NoReturn:
+        hint = (
+            "Pass ?view=detail and follow /api/v2/events instead of polling full task reads."
+            if full_task
+            else "follow /api/v2/events instead of reading the same thing again."
+        )
+        prefix = f"Retry in {wait} s. " if full_task else f"Retry in {wait} s, and "
         raise Problem(
             "rate_limited",
-            f"{_named(who)} {what}, so other work in the company is not held up. Retry in {wait} s, and "
-            "follow /api/v2/events instead of reading the same thing again.",
+            f"{_named(who)} {what}, so other work in the company is not held up. {prefix}{hint}",
             429,
             retryable=True,
             extra={**extra, "retry_after": wait},

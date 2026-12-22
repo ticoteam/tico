@@ -369,6 +369,58 @@ def test_a_private_deleted_task_stays_hidden_from_who_could_not_open_it(api):
     assert [t["title"] for t in get(api, "deleted-tasks", token="ben-test")["tasks"]] == ["Secret salary review"]
 
 
+def _in_browser(api, name, role="human"):
+    """`name` signed in as themselves in a browser, who reads down the org chart (an API token here does not)."""
+    from backend.auth import Identity
+
+    token = name + "-browser"
+    api.app.state.store.settings.test_identities[token] = Identity(
+        "human:" + name, role, name + "@acme.example", via_proxy=True, direct_human=True
+    )
+    return token
+
+
+def test_the_owner_and_managers_list_and_restore_deleted_tasks_from_a_browser(api):
+    def deleted():
+        ticket = post(
+            api,
+            "tasks",
+            {"owner": "priya", "title": "Fix the signup page", "body": "x", "private": True},
+            token="priya-test",
+        )
+        post(api, f"tasks/{ticket['id']}/delete", {}, token="priya-test")
+        return ticket["id"]
+
+    for name, role in (("ana", "owner"), ("ben", "human")):  # the Owner, then an Admin
+        first, token = deleted(), _in_browser(api, name, role)
+        assert [t["id"] for t in get(api, "deleted-tasks", token=token)["tasks"]] == [first]
+        assert post(api, f"tasks/{first}/restore", {}, token=token)["restored"] == first
+    with api.app.state.store.transaction() as c:  # then Ben as Priya's manager, no longer an Admin
+        c.execute("UPDATE registry_metadata SET value=? WHERE key='access'", (json.dumps({"admins": []}),))
+        people = json.loads(c.execute("SELECT value FROM registry_metadata WHERE key='people'").fetchone()[0])
+        people["people"][2]["reports_to"] = "human:ben"
+        c.execute("UPDATE registry_metadata SET value=? WHERE key='people'", (json.dumps(people),))
+    second = deleted()
+    assert get(api, "deleted-tasks", token="ben-browser")["tasks"] == []  # he neither deleted nor asked for it
+    post(api, f"tasks/{second}/restore", {}, token="ben-browser", expected=404)
+
+
+def test_a_deleted_task_from_a_private_meeting_shows_only_to_its_parties(api):
+    store = api.app.state.store
+    ticket = post(
+        api, "tasks", {"owner": "priya", "title": "Talk to the bank", "body": "x", "private": True}, token="ben-test"
+    )
+    post(api, f"tasks/{ticket['id']}/delete", {}, token="ben-test")
+    with store.transaction() as c:
+        saved = json.loads(c.execute("SELECT rows FROM task_trash WHERE task_id=?", (ticket["id"],)).fetchone()[0])
+        saved["rows"]["meeting_task_links"] = [{"meeting_id": "m1", "task_id": ticket["id"], "kind": "sent"}]
+        c.execute("UPDATE task_trash SET rows=? WHERE task_id=?", (json.dumps(saved), ticket["id"]))
+    owner = _in_browser(api, "ana", "owner")
+    assert get(api, "deleted-tasks", token=owner)["tasks"] == []
+    post(api, f"tasks/{ticket['id']}/restore", {}, token=owner, expected=404)
+    assert [t["id"] for t in get(api, "deleted-tasks", token="ben-test")["tasks"]] == [ticket["id"]]
+
+
 def test_a_purged_tasks_number_is_never_given_out_again(api):
     from backend.task_delete import purge_trash
 

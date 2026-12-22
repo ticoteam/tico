@@ -28,6 +28,7 @@ __all__ = [
     "_audited",
     "edit_message",
     "delete_message",
+    "take_back",
     "withdraw_mentions",
     "apply_revision",
 ]
@@ -283,6 +284,27 @@ def delete_message(c: Any, principal: Any, message_id: Any):
         {"deleted": True, "revision": revision},
     )
     return {"id": message_id, "deleted": True, "revision": revision}
+
+
+def take_back(c: Any, message_id: Any):
+    """Tico takes back a notice of its own that a newer one replaces: gone as a deleted message is, from its chat, its
+    reader's Inbox and any run not started. Only a module that posted it calls this; no request names the message."""
+    T = _T()
+    message = H.message(c, message_id)
+    if not message or message.get("sender_id") != H.TICO_ACTOR or message.get("kind") != "notice":
+        raise Problem("forbidden", "Tico takes back only its own notices", 403)
+    if message.get("deleted_at"):
+        return
+    revision, _, _ = T._revise(c, message, H.TICO_ACTOR, deleted=True)
+    changed = {"thread": message["conversation_id"], "revision": revision}
+    T._event(c, H.TICO_ACTOR, "message.deleted", message_id, changed)
+    T._audit(
+        c,
+        H.TICO_ACTOR,
+        "message:" + message_id,
+        T._audited(message, message.get("revision")),
+        {"deleted": True, "revision": revision},
+    )
 
 
 # The deliveries that make a message wait on a person until they post (thread_rail._flags, inbox_threads): an @, a reply

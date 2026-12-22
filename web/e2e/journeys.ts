@@ -1371,18 +1371,51 @@ test('short phone: a full tray of 25 pictures scrolls inside, Send stays on scre
   clean(page);
 });
 
-test('mail setup: Agent Ops prepares one for Dana, she confirms it on its card, sees it on the bot and the inbox, revokes it there, and the inbox lists a setup that grants no access', async ({ browser, hub }) => {
+test('mail setup: Agent Ops prepares one for Dana and Tico posts her its card, an old link opens on it on desktop and phone, she confirms it there, sees it on the bot and the inbox, revokes it there, and declines one that grants no access on its line on the inbox', async ({ browser, hub }) => {
   const setupOf = async (id: string) => (await sql<{ state: string }>(hub, `SELECT state FROM mail_setups WHERE id='${id}'`))[0]?.state;
   const access = async () =>
     (await sql<{ level: string }>(hub, `SELECT a.level FROM mailbox_accesses a JOIN mailboxes m ON m.id=a.mailbox_id WHERE m.address='dana@acme.example' AND a.grantee_type='bot' AND a.grantee_id='builder-claude'`))[0]?.level ?? 'none';
-  const r = await fetch(`${hub.url}/_e2e/mail-setup`, { method: 'POST', headers: { Authorization: `Bearer ${hub.tokens.dana}` } });
+  const r = await fetch(`${hub.url}/_e2e/mail-setup?later=70`, { method: 'POST', headers: { Authorization: `Bearer ${hub.tokens.dana}` } });
   expect(r.ok, await r.clone().text()).toBe(true);
   const { setup } = (await r.json()) as { setup: string };
   // Preparing changed nothing: Builder Claude has no access to Dana's inbox yet.
   expect(await access()).toBe('none');
 
+  // Tico itself posted the one card, to Dana, in words that name nothing of the setup.
+  const cards = await sql<{ id: string; conversation_id: string; sender_id: string; recipient_id: string; body: string }>(
+    hub,
+    `SELECT id, conversation_id, sender_id, recipient_id, body FROM messages m WHERE EXISTS (SELECT 1 FROM json_each(m.refs,'$.shows') WHERE value='mail_setup:${setup}')`,
+  );
+  expect(cards.map((m) => m.sender_id)).toEqual(['keeper']);
+  expect(cards[0]!.body).not.toMatch(/dana|builder|acme/i);
+
+  // The card is older than the chat's newest page (50), so only the link brings it on screen: nothing here scrolls
+  // before that is checked, on a phone and on a desktop.
+  const after = await sql<{ n: number }>(hub, `SELECT count(*) AS n FROM messages WHERE conversation_id='${cards[0]!.conversation_id}' AND seq>(SELECT seq FROM messages WHERE id='${cards[0]!.id}')`);
+  expect(after[0]!.n).toBe(70);
+  const old = `/#/thread/${cards[0]!.conversation_id}?m=${cards[0]!.id}`;
+  const landed = async (on: Page) => {
+    await on.goto(hub.url + old);
+    await expect(on).toHaveURL(new RegExp(`/threads/${cards[0]!.conversation_id}\\?m=${cards[0]!.id}`));
+    await expect(target(on, `mail-setup:${setup}`)).toBeInViewport({ ratio: 0.3 });
+    await expect(on.getByText('Later note 70', { exact: true })).not.toBeInViewport();
+  };
+  const phone = await open(browser, hub, '/tasks', PHONE);
+  await landed(phone);
+  await phone.screenshot({ path: test.info().outputPath('mail-setup-old-link-390.png') });
+  // On a phone the waiting line's buttons go under its words: beside them they squeezed the words to a letter or two a row.
+  await phone.goto(`${hub.url}/settings/agents?open=builder-claude`);
+  const onPhone = target(phone, `mail-setup:${setup}`);
+  await expect(onPhone.getByRole('button', { name: 'Confirm' })).toBeVisible();
+  await expect(onPhone.getByRole('button', { name: 'Decline' })).toBeVisible();
+  expect((await onPhone.boundingBox())!.height).toBeLessThan(600);
+  await phone.screenshot({ path: test.info().outputPath('mail-setup-bot-390.png') });
+  clean(phone);
+  const page = await open(browser, hub, '/tasks');
+  await landed(page);
+  await page.screenshot({ path: test.info().outputPath('mail-setup-old-link-1440.png') });
+
   // The card in Dana's chat with Agent Ops: each setting before → after, what it keeps, the end date.
-  const page = await open(browser, hub, '/team/botops');
   const card = target(page, `mail-setup:${setup}`);
   await expect(card.getByRole('button', { name: 'Confirm setup' })).toBeVisible();
   await expect(card).toContainText('Mailbox access');
@@ -1441,8 +1474,12 @@ test('mail setup: Agent Ops prepares one for Dana, she confirms it on its card, 
   const waiting = target(page, `mail-setup:${capOnly}`);
   await expect(waiting).toContainText("builder-claude's setup");
   await expect(waiting).toContainText('Waiting for confirm');
-  await expect(waiting).toContainText('10 a day');
+  await expect(waiting).toContainText('20 → 10');
   await waiting.scrollIntoViewIfNeeded();
+  await expect(waiting.getByRole('button', { name: 'Confirm' })).toBeVisible();
   await page.screenshot({ path: test.info().outputPath('mail-setup-inbox-policy-only-1440.png') });
+  await waiting.getByRole('button', { name: 'Decline' }).click();
+  await expect(page.getByRole('status', { name: 'Mail setup' })).toContainText('Declined by Dana. Nothing changed.');
+  expect(await setupOf(capOnly)).toBe('declined');
   clean(page);
 });

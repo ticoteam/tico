@@ -20,11 +20,12 @@ passed HOLD_MAX, in which case the next one goes straight to the sample (the wee
 again). A table given up on, even from the sample, is not tried again for RECHECK (a day), whatever made it stale: on
 the hosted TIDY company (8.7 GB, Dec 18) audit_log (1.2M rows) was scanned on every pass and each start (dozens a day
 while the server was being killed for memory), a full scan and then a sample, holding the write lock 8.5 s and 5.5-8 s.
-The scan checks its deadline every STEPS VM steps, but ANALYZE begins each index by counting its rows, from a sample
-too, and that count is one step that reads the whole index: on the hosted TIDY company it held the write lock 18-28 s
-on events from a cold page cache, and the table was given up on every day. So the deadline also interrupts the
-connection from a thread (`_interrupted_after`), which stops a scan inside a step, and the table's indexes are read
-once before the write begins (`_warm`), so the disk is waited for while nobody waits for the lock.
+The scan checks its deadline every STEPS VM steps: at 10,000 steps the check came seconds late on a cold page cache,
+where each step can wait on the disk. ANALYZE begins each index by counting its rows, from a sample too, and that count
+is one step that reads the whole index: on the hosted TIDY company it held the write lock 18-28 s on events from a cold
+page cache. So the deadline also interrupts the connection from a thread (`_interrupted_after`), which stops a scan
+inside a step. The table is not read ahead of the write: that would push the pages requests use out of the cache of a
+server short of memory.
 
 PRAGMA optimize judges a table's size from its first pages (the b-tree's leftmost path), so a table whose oldest rows
 are wide is named every hour though its statistics are fresh: audit_log, whose first rows keep whole objects (2-6 KB)
@@ -58,8 +59,11 @@ _LISTED = re.compile(r'ANALYZE "main"\."((?:[^"]|"")+)"')
 # wait: past it the scan is interrupted and the table is analysed again from a sample of LIMITED rows per index.
 HOLD_MAX = 3.0
 LIMITED = 1000
-STEPS = 1_000  # SQLite VM steps between deadline checks
+STEPS = 250  # SQLite VM steps between deadline checks
 INTERRUPT_EVERY = 0.05  # seconds between interrupts past the deadline: one sent between two statements stops nothing
+# Tables already known to exceed this row count skip the unbounded full scan and go straight to a bounded sample, so
+# million-row tables (events, audit_log, attempt_events) never hold the single write lock for tens of seconds.
+LARGE_TABLE_ROWS = 200_000
 # When the last full pass finished (registry_metadata), so a release does not start one.
 FULL_KEY = "planner_stats.full_at"
 FULL_EVERY = timedelta(days=7)
@@ -201,17 +205,6 @@ def _interrupted_after(c: sqlite3.Connection, seconds: float) -> Generator[None]
         thread.join()
 
 
-def _warm(store: Store, name: str) -> None:
-    """Read what ANALYZE will read of a table into the file's page cache, holding no lock: each whole-table index, or the
-    table when it has none. One read each, so no snapshot keeps the WAL from resetting for the whole table's time. A
-    partial index is left to the ANALYZE: it is small, and reading it takes its WHERE."""
-    with store.read() as c:
-        whole = [str(row[1]) for row in c.execute(f"PRAGMA index_list({_quote(name)})") if not row[4]]
-    for source in [f" INDEXED BY {_quote(index)}" for index in whole] or [" NOT INDEXED"]:
-        with store.read() as c:
-            c.execute(f"SELECT count(*) FROM {_quote(name)}{source}").fetchone()
-
-
 def _analyse(store: Store, name: str, limit: int, at: str = "", before: tuple[str | None, int] | None = None) -> bool:
     """ANALYZE one table in its own write transaction, rolled back HOLD_MAX after it began; False when it was. With
     `at`, the table's pass is kept (`_mark`) in the same transaction. With `before` (the row count of a table taken
@@ -265,14 +258,17 @@ def refresh(store: Store, every: bool = False, min_bytes: int = MIN_BYTES, *, st
         every = every or (not start and _full_due(c, now))
         names, listed = _stale(c, every, now)
         before = {name: _rows(c, name) for name in listed}
+        has_stat1 = bool(c.execute("SELECT 1 FROM sqlite_schema WHERE name='sqlite_stat1'").fetchone())
+        known_rows = {name: (r[1] if (r := _rows(c, name)) else 0) for name in names} if has_stat1 else {}
         kept = passes(c)
     done, at = 0, now.isoformat()
     try:
         for name in names:
-            # The weekly pass tries a full scan again: a table can shrink, and a warm cache can finish one.
-            full = every or not (kept.get(name) or {}).get("sampled")
+            # Tables past LARGE_TABLE_ROWS go straight to a bounded sample so ANALYZE never stalls writers for tens of
+            # seconds; smaller tables still try a full scan (and retry full on the weekly pass).
+            too_large = known_rows.get(name, 0) >= LARGE_TABLE_ROWS
+            full = not too_large and (every or not (kept.get(name) or {}).get("sampled"))
             was = before.get(name)
-            _warm(store, name)
             if (full and _analyse(store, name, 0, at, was)) or _analyse(store, name, LIMITED, at, was):
                 done += 1
                 continue

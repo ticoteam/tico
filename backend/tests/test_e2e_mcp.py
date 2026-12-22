@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 
+from backend.fair_share import Budget, FairShare
 from backend.tests import refusal_records
 from backend.tests.live import block_outside_network
 from backend.tests.helpers.api import get, post  # noqa: F401
@@ -185,6 +186,11 @@ def outcome(api, name, args, statuses):
 def test_every_remote_tool_answers_a_generated_call_as_its_recorded_refusal_or_success(
     api, no_outside_network, statuses
 ):
+    # This smoke test walks 600+ MCP tools in a few seconds as one owner session: turn off fair-share budgets here so
+    # each tool reaches its route (backend/tests/test_fair_share.py and test_perf_throttle_and_locks.py cover them).
+    api.app.state.fair_share = FairShare(
+        {"token": Budget(0, 0), "bot": Budget(0, 0), "session": Budget(0, 0), "full_task": Budget(0, 0)}
+    )
     seeds = seeded(api)
     problems, observed = [], {}
     tools = call_order(hubtools.listing(kind="owner"))

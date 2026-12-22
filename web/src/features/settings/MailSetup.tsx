@@ -9,11 +9,13 @@
 import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import { useAction } from '@/actions';
+import { ApiError } from '@/api/client';
 import { useActorIdentity } from '@/data';
 import { Button } from '@/kit/Button';
 import { ConfirmCard, type ConfirmStep } from '@/kit/ConfirmCard';
 import { Dialog } from '@/kit/Dialog';
 import { Facts } from '@/kit/LabelValue';
+import { ReadFault } from '@/pagekinds';
 import { Dot } from '@/tico/dot';
 import { Verb } from './parts';
 import './mail-setup.css';
@@ -80,11 +82,14 @@ const day = (at: string) => new Date(at).toLocaleDateString('en-GB', { day: 'num
 /** A Never above the bot, by where it is set: "company" or the inbox's scope. */
 const neverWord = (scope: string) => (scope === 'company' ? 'the company' : 'this inbox');
 
+const neverWins = (s: Pick<MailSetup, 'kept'>) => `A Never set by ${neverWord(s.kept.never ?? 'company')} wins over this setup.`;
+
 /** What a setup keeps as it is, in one sentence, or null. */
 export function keptWords(s: Pick<MailSetup, 'kept'>): string {
   const k = s.kept;
+  const waiting = k.waiting_sends ?? 0;
   const parts = [
-    k.waiting_sends > 0 ? `${k.waiting_sends} ${k.waiting_sends === 1 ? 'send' : 'sends'} waiting to send` : 'sends waiting to send',
+    waiting > 0 ? `${waiting} ${waiting === 1 ? 'send' : 'sends'} waiting to send` : 'sends waiting to send',
     k.blocked_recipients > 0 ? `${k.blocked_recipients} blocked ${k.blocked_recipients === 1 ? 'recipient' : 'recipients'}` : 'blocked recipients',
     k.never ? `the Never set by ${neverWord(k.never)}` : 'Never rules above the bot',
   ];
@@ -175,18 +180,46 @@ const lineStep =
     return { icon: l.setting === 'access' ? 'lock' : 'send', title: settingWord(l.setting), detail: applies + said };
   };
 
+/** Who prepared it, and who asked: said before every Confirm. */
+const preparedWords = (s: Pick<MailSetup, 'prepared_by' | 'requested_by'>, name: (actor: string) => string) =>
+  s.prepared_by === s.requested_by ? `Prepared by ${name(s.prepared_by)}.` : `Prepared by ${name(s.prepared_by)} at ${name(s.requested_by)}'s request.`;
+
+/** Why a waiting setup has no Confirm for its reader, before the words that say who confirmed what and who still has to;
+    '' when it has one. A part they hold may have been confirmed by someone else, so it never says they did. */
+const notYours = (s: Pick<MailSetup, 'may_confirm' | 'may_decline'>) => (s.may_confirm ? '' : s.may_decline ? 'Nothing here is left for you to confirm. ' : 'You can’t confirm this one. ');
+
+/** Confirm and Decline for one waiting setup, on its card and on its line: `run` gives the setup as the click left it,
+    and `said` holds why a click was refused. */
+function useAnswer(s: MailSetup | undefined) {
+  const yes = useAction('settings.confirmMailSetup');
+  const no = useAction('settings.declineMailSetup');
+  const [said, setSaid] = useState<string | null>(null);
+  const take = (r: { ok: boolean; why?: string; error?: string; out?: unknown }) => {
+    setSaid(r.ok ? null : (r.why ?? r.error ?? 'Not done'));
+    return r.ok ? (r.out as MailSetup | undefined) : undefined;
+  };
+  return {
+    said,
+    busy: yes.pending || no.pending,
+    confirm: s?.may_confirm ? () => yes.run({ setup: s.id, sha: s.content_sha256 }).then(take) : undefined,
+    decline: s?.may_decline ? () => no.run({ setup: s.id }).then(take) : undefined,
+  };
+}
+
 /* ---------------------------------------------------------------- the Confirm card */
 
+/** One line for a setup that is gone and for one that is not the reader's, the same words, so it tells neither. */
+const UNAVAILABLE = 'You can’t open this setup, or it no longer exists.';
+
 /** The Confirm card for one setup, in the chat of the person it asks (a message's `refs.shows: ["mail_setup:<id>"]`).
-    Someone who may not read it sees nothing. */
+    One its reader cannot load says so in one line. */
 export function MailSetupCard({ id }: { id: string }) {
   const q = useQuery({ ...mailSetupQuery(id), retry: false });
   const s = q.data;
   const name = useNamer(s);
-  const yes = useAction('settings.confirmMailSetup');
-  const no = useAction('settings.declineMailSetup');
-  const [said, setSaid] = useState<string | null>(null);
-  if (!s) return null;
+  const { said, busy, confirm, decline } = useAnswer(s);
+  if (q.error instanceof ApiError && (q.error.status === 404 || q.error.status === 403)) return <p className="ask-said">{UNAVAILABLE}</p>;
+  if (!s) return q.isError ? <ReadFault what="This mail setup" reads={[q]} inline /> : null;
   const bot = name(s.bot);
   const target = `mail-setup:${s.id}`;
   if (s.state !== 'proposed') {
@@ -198,26 +231,24 @@ export function MailSetupCard({ id }: { id: string }) {
       </div>
     );
   }
-  const answer = (r: { ok: boolean; why?: string; error?: string }) => setSaid(r.ok ? null : (r.why ?? r.error ?? 'Not done'));
   const steps: ConfirmStep[] = [
     ...s.lines.map(lineStep(s)),
-    ...(s.never_stays ? [{ icon: 'alert' as const, title: 'Sending stays Never', detail: `A Never set by ${neverWord(s.kept.never ?? 'company')} wins over this setup.` }] : []),
+    ...(s.never_stays ? [{ icon: 'alert' as const, title: 'Sending stays Never', detail: neverWins(s) }] : []),
     { icon: 'check', title: keptWords(s) },
     { icon: 'calendar', title: endsWords(s) },
   ];
-  const prepared = s.prepared_by === s.requested_by ? `Prepared by ${name(s.prepared_by)}.` : `Prepared by ${name(s.prepared_by)} at ${name(s.requested_by)}'s request.`;
   return (
     <div data-target={target}>
       <ConfirmCard
         mark={<Dot state="wait" size={12} />}
         question={`Set up ${bot} on ${s.mailbox}?`}
         steps={steps}
-        note={`${prepared} Nothing changes until it is confirmed. ${partsWords(s, name)}`}
+        note={`${preparedWords(s, name)} Nothing changes until it is confirmed. ${notYours(s)}${partsWords(s, name)}`}
         act="Confirm setup"
         notNow="Decline"
-        busy={yes.pending || no.pending}
-        onAct={() => yes.run({ setup: s.id, sha: s.content_sha256 }).then(answer)}
-        onNotNow={() => no.run({ setup: s.id }).then(answer)}
+        busy={busy}
+        onAct={confirm}
+        onNotNow={decline}
       />
       {said && (
         <p className="ask-said" role="alert">
@@ -241,22 +272,40 @@ function confirmedWords(s: MailSetup, name: (a: string) => string): string {
   return `Confirmed by ${by || 'nobody yet'}${on}, prepared by ${name(s.prepared_by)}. ${endsWords(s)}`;
 }
 
+/** What a waiting setup's line says beside its Confirm: every value before → after, what stays, and its end date. */
+function waitingWords(s: MailSetup): string[] {
+  const step = lineStep(s);
+  const said = [s.lines.map(step).map((l) => `${l.title}: ${l.detail}`).join(' · ')];
+  if (s.never_stays) said.push(`Sending stays Never. ${neverWins(s)}`);
+  return [...said, `${keptWords(s)} ${endsWords(s)}`];
+}
+
 type Open = { kind: 'history' | 'revoke'; s: MailSetup } | null;
 
-function OneSetup({ s, onMailbox, onOpen }: { s: MailSetup; onMailbox: boolean; onOpen: (o: Open) => void }) {
+function OneSetup({ s, onMailbox, onOpen, onAnswered }: { s: MailSetup; onMailbox: boolean; onOpen: (o: Open) => void; onAnswered: (s: MailSetup | null) => void }) {
   const name = useNamer(s);
+  const { said, busy, confirm, decline } = useAnswer(s);
+  // what the click left, said by the list once the setup is no longer on it
+  const answer = (act: () => Promise<MailSetup | undefined>) => {
+    if (busy) return;
+    onAnswered(null);
+    void act().then((left) => left && onAnswered(left));
+  };
   const live = s.state === 'active';
   // On the mailbox's page the line names the bot; on the bot's Settings, the mailbox.
   const label = onMailbox ? `${name(s.bot)}'s setup` : 'Mail setup';
-  const first = live ? confirmedWords(s, name) : `Waiting for confirm. Prepared by ${name(s.prepared_by)}. ${partsWords(s, name)}`;
+  const first = live ? confirmedWords(s, name) : `Waiting for confirm. ${preparedWords(s, name)} ${notYours(s)}${partsWords(s, name)}`;
   return (
     <div className="fact setup-line" data-target={`mail-setup:${s.id}`}>
       <span>{label}</span>
       <span className="fact-v setup-v">
         <span className="setup-words">
           <span>{onMailbox ? first : `${s.mailbox}. ${first}`}</span>
-          <span>{summaryWords(s)}</span>
+          {live ? <span>{summaryWords(s)}</span> : waitingWords(s).map((w) => <span key={w}>{w}</span>)}
+          {said && <span role="alert">{said}</span>}
         </span>
+        {confirm && <Verb onClick={() => answer(confirm)}>Confirm</Verb>}
+        {decline && <Verb onClick={() => answer(decline)}>Decline</Verb>}
         <Verb onClick={() => onOpen({ kind: 'history', s })}>History</Verb>
         {live && <Verb onClick={() => onOpen({ kind: 'revoke', s })}>Revoke</Verb>}
       </span>
@@ -271,16 +320,24 @@ function OneSetup({ s, onMailbox, onOpen }: { s: MailSetup; onMailbox: boolean; 
 export function CurrentSetup({ bot, mailbox }: { bot?: string; mailbox?: string }) {
   const q = useQuery({ ...(mailbox ? mailboxMailSetupsQuery(mailbox) : botMailSetupsQuery(bot ?? '')), retry: false, enabled: !!(mailbox || bot) });
   const [open, setOpen] = useState<Open>(null);
+  const [left, setLeft] = useState<MailSetup | null>(null);
+  const name = useNamer(left ?? undefined);
   const setups = q.data ?? [];
+  const over = left && left.state !== 'proposed' && left.state !== 'active' ? left : null;
   const close = () => setOpen(null);
   return (
     <>
       {setups.length > 0 && (
         <Facts label="Current setup">
           {setups.map((s) => (
-            <OneSetup key={s.id} s={s} onMailbox={!!mailbox} onOpen={setOpen} />
+            <OneSetup key={s.id} s={s} onMailbox={!!mailbox} onOpen={setOpen} onAnswered={setLeft} />
           ))}
         </Facts>
+      )}
+      {over && (
+        <p className="ask-said" role="status" aria-label="Mail setup">
+          {mailbox ? name(over.bot) : over.mailbox}: {stateWords(over, name, over.ended_by)}
+        </p>
       )}
       {open?.kind === 'history' && <History id={open.s.id} onClose={close} />}
       {open?.kind === 'revoke' && <Revoke s={open.s} onClose={close} />}

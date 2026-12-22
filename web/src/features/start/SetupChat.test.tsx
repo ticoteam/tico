@@ -152,6 +152,24 @@ describe('Setup in Tico’s chat, for a company started here', () => {
     expect(wentLive(renderHook(() => useSetupTranscript()).result.current)).toBe(false);
   });
 
+  it.each([
+    ['a company key unless the owner says otherwise', true, { owner_id: '' }],
+    ['the owner’s own key once unticked', false, {}],
+  ])('saves a pasted key as %s', async (_name, company, owner) => {
+    serve(FRESH, NONE);
+    answers['POST /api/v2/model-subscriptions'] = { body: { id: 's1', name: 'Anthropic key' } };
+    show();
+    const card = within((await screen.findByText('Gemini')).closest('.setup-card') as HTMLElement);
+    fireEvent.click(await card.findByRole('button', { name: 'API key' }));
+    const box = card.getByRole('checkbox', { name: 'Company key (shared with team and Decide)' });
+    expect(box.getAttribute('aria-checked')).toBe('true');
+    if (!company) fireEvent.click(box);
+    fireEvent.change(card.getByLabelText('Key'), { target: { value: 'sk-ant-made-up' } });
+    fireEvent.click(card.getAllByRole('button', { name: 'Connect' }).at(-1)!);
+    await waitFor(() => expect(sent('POST', '/api/v2/model-subscriptions')).toHaveLength(1));
+    expect(sent('POST', '/api/v2/model-subscriptions')[0]!.body).toEqual({ kind: 'anthropic_key', secret: 'sk-ant-made-up', ...owner });
+  });
+
   it('offers Gemini, signed in through Antigravity', async () => {
     serve(FRESH, NONE);
     answers['POST /api/v2/model-subscriptions/connect'] = refusal(409, 'runner_version', 'Update the computer');

@@ -1024,7 +1024,7 @@ class _Guard:
         request.state.identity = who
         # One API client's burst waits its turn, not the company's (backend/fair_share.py): refused before it
         # reads anything else.
-        held.share = app.state.fair_share.admit(who, request.url.path)
+        held.share = app.state.fair_share.admit(who, request.url.path, query=request.url.query, method=request.method)
         app.state.sleep_idle.seen(who, request.url.path)
         # A locked Tico Cloud company (backend/cloud_access.py): people reach only billing and the download.
         cloud_access.gate(store, who, request.url.path)

@@ -1846,14 +1846,17 @@ class Auth:
             if entries:
                 visibility.record_chain_reads(self.store, c, visibility.viewer_for(c, self, who), entries)
 
-        if TASK_PREFIX_MIN <= len(ident) < 36:
+        if TASK_PREFIX_MIN <= len(ident) < 36 and "\x00" not in ident:
+            # A literal GLOB prefix lets SQLite seek the binary id index. Ordering by
+            # +created_at keeps it from walking the creation index until 50 matches.
+            prefix = ident.lower().translate(str.maketrans({"*": "[*]", "?": "[?]", "[": "[[]"}))
             rows = readable(
                 H._rows(
                     c.execute(
                         "SELECT id,title,owner_id,requester_id,assignee_id,live_meeting_id FROM tasks "
-                        "WHERE substr(id,1,?)=? AND (" + visible + ") "
-                        "ORDER BY created_at LIMIT 50",
-                        (len(ident), ident.lower()),
+                        "WHERE id GLOB ? AND (" + visible + ") "
+                        "ORDER BY +created_at LIMIT 50",
+                        (prefix + "*",),
                     )
                 )
             )

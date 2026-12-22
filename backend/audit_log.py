@@ -79,7 +79,7 @@ def rows(c, obj=None, actor=None, limit=LIMIT, before=None, versions=False, who=
 
         # A person's read state and the instruction authorizing it are private, even on a shared thread.
         sql += (
-            " AND NOT (actor<>? AND object GLOB 'thread:*' AND via IS 'assistant'"
+            " AND NOT (object GLOB 'thread:*' AND via IS 'assistant' AND actor<>?"
             " AND coalesce(json_extract(after,'$.action'), '') IN ('read','read-all'))"
         )
         args.append(who.actor)

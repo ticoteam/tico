@@ -1095,6 +1095,8 @@ def _prime_claims(c, settings=None):
     if cache(c) is not None:
         prime_bot_rows(c, slugs)
         prime(c, RUNNER_SQL, {(rid,): row for rid, row in runners.items()})
+        versions = {row["runner_id"]: row for row in c.execute(runner_versions.VERSION_ROWS)}
+        prime(c, runner_versions.VERSION_SQL, {(rid,): versions.get(rid) for rid in runners})
     return claim_loads.read(c, settings, runners, slugs)
 
 
@@ -1771,7 +1773,8 @@ def view(c, who, settings, auth, github, config, filing=False, updates_stuck=fro
     computer_loads = load_statuses(c, [computer["id"] for computer in computers])  # one read for every computer
     rows = hold_rows(c, [computer["id"] for computer in computers])  # and their runner rows, once
     for computer in computers:
-        if full or kind == "bot":
+        # A stuck updater already has a finding with this queue and the specific recovery.
+        if (full or kind == "bot") and computer["id"] not in updates_stuck:
             # A wait over TURNS_WAIT_MINUTES is a look, not Fine (#3967), with its oldest wait's own fix.
             late = turns_late(computer["turn_counts"])
             where = wait_reasons.say(late["code"])[1] if late and late.get("code") else COMPUTERS

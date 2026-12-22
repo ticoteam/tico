@@ -31,6 +31,20 @@ cloud machines pause and your own computers keep working.
 Overflow machines also follow two company settings, off by default: `tico settings burst-rehome on` and
 `tico settings burst-autoscale on`. The Pool's **Burst overflow** switch alone does not turn them on.
 
+### Using your computers with cloud capacity
+
+For a new Pool assignment, Tico looks for compatible online machines with disk space and room to start work.
+It prefers your computers when they have room. If they are busy, a Tico machine that is already running can
+take the assignment. When all online choices are busy, Tico queues on one of them before waking a sleeping
+machine. With no suitable online machine, it can wake a configured Tico machine.
+
+For agents that already have a home, [overflow](#overflow-computers) checks each home separately. Work that
+can run at home can prepare on an idle worker, but it cannot trigger a launch or hide a busy home’s queue.
+If capacity returns before the launch, the wait resets. A disconnected computer follows a different rule.
+After ten minutes offline, a published agent with eligible queued work can move to another machine in its
+Pool. On recovery, Tico moves eligible idle agents back from paid machines at most once per receiving
+computer every 30 minutes, subject to disk space and capacity.
+
 ## Machine status
 
 Machine status follows live runner contact: a runner seen within the normal online window shows **Running** when
@@ -123,10 +137,14 @@ this.
   - **Auto takes back a Base HQ will not make** at once, whatever the cooldowns: when the Base it last added has no
     computer and HQ refused its create, it never enrolled, or the company is out of credit, its bot goes back and its
     row is deleted (`create_failed`). No bot is placed on such a Base meanwhile.
-  - **Placement.** Tico prefers a running computer with enough disk over one below 15% or 10 GB free.
-    A named Pool still prefers a low but noncritical local computer over waking a paid machine. It avoids a
-    critically low disk when another compatible computer is available. Among otherwise equal choices, computers
-    within 10 GB of the most free space compete on least turn time this past week, then fewest bots.
+  - **Placement.** A pool skips computers reporting less than 15% or 10 GiB free, even if every computer
+    is low. A compatible sleeping machine with space can wake. If none qualify, placement waits.
+    Among otherwise equal choices, computers within 10 GiB of the most free space compete on least turn
+    time this past week, then fewest bots.
+  - **New turns.** The same reserve applies to claims on cloud and pool computers, including bots already
+    assigned there. Running turns finish. Queued jobs can be claimed once space recovers. The newest recent
+    disk sample since boot takes priority over the readiness report. A missing reading alone does not hold work.
+    The old computer also checks for [generated files left after moves](worktrees.md#low-disk).
   - **Moves.** A nearly full computer gives up at most one eligible bot an hour. Below 8% or 8 GB free it can
     move one every five minutes. The next check uses the current disk reading and the last successful move.
     An existing destination must have over 25% or at least 25 GB free and clear both low disk thresholds.

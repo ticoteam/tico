@@ -380,6 +380,6 @@ LABEL org.opencontainers.image.version=${TICO_VERSION} \
       org.opencontainers.image.licenses=Apache-2.0
 EXPOSE 8765
 USER 10001:10001
-HEALTHCHECK --interval=15s --timeout=5s --start-period=40s --start-interval=2s --retries=4 CMD curl -fsS --max-time 4 http://127.0.0.1:8765/healthz >/dev/null
+HEALTHCHECK --interval=15s --timeout=5s --start-period=240s --start-interval=2s --retries=4 CMD curl -fsS --max-time 4 http://127.0.0.1:8765/healthz >/dev/null
 ENTRYPOINT ["tico-entrypoint"]
 CMD ["server"]

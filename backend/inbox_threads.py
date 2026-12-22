@@ -468,10 +468,10 @@ def _raisers(c, v, roots, opened, seen):
     """{root id: (the bot that alone raised it, when)} of `roots`. What raises a root is its open @s, replies and asks
     of the reader (`opened`: {root id: [(message id, sender, created_at)]}, each already checked) and the new messages
     of its open subtree past the reader's mark (thread_reads._subtree_unread_sql), the newest RAISER_TRIES of a person's
-    and RAISER_TRIES of anyone else's, each through the thread and per-message check (`seen`, as
-    thread_rail._readable_rows): never a message the reader already read, nor one they may not read. A bot alone raised
-    it when none of those is a person's and the newest is that bot's; `when` is that message's time. Also the roots a
-    person (not the reader) raised."""
+    and RAISER_TRIES of anyone else's, through the thread and per-message check (`seen`, as
+    thread_rail._readable_rows) until one settles the root: never a message the reader already read, nor one they may
+    not read. A bot alone raised it when none of those is a person's and the newest is that bot's; `when` is that
+    message's time. Also the roots a person (not the reader) raised."""
     found = {rid: list(opened.get(rid, ())) for rid in roots}
     need_sql = [rid for rid, raised in found.items() if not any(H.is_human(s) and s != v.actor for _, s, _ in raised)]
     rows = []
@@ -487,8 +487,12 @@ def _raisers(c, v, roots, opened, seen):
                 {**args, "tries": RAISER_TRIES},
             )
         ]
-    for r in R._readable_rows(c, v, rows, seen):
-        found[str(r["root"])].append((str(r["id"]), str(r["sender_id"] or ""), str(r["created_at"] or "")))
+    # Other people's first, then the rest, each newest first: one readable message of a person's settles its root, and
+    # without one the newest readable of the rest does, so the check stops at the first that passes.
+    rows.sort(key=lambda r: (str(r["created_at"] or ""), str(r["id"])), reverse=True)
+    rows.sort(key=lambda r: not (H.is_human(str(r["sender_id"] or "")) and r["sender_id"] != v.actor))
+    for rid, passed in R._first_readable(c, v, R._by_root(rows), seen).items():
+        found[rid] += [(str(r["id"]), str(r["sender_id"] or ""), str(r["created_at"] or "")) for r in passed]
     out, people = {}, set()
     for rid, raised in found.items():
         if any(H.is_human(s) and s != v.actor for _, s, _ in raised):
@@ -741,7 +745,7 @@ def _has_mention_after(c, v, thresholds, seen):
         )
     ]
     rows = [r for r in rows if int(r["seq"] or 0) > thresholds.get(str(r["root"]), 0)]
-    return {str(r["root"]) for r in R._readable_rows(c, v, rows, seen)}
+    return set(R._first_readable(c, v, R._by_root(rows), seen))
 
 
 def _source_roots(c, root_ids):

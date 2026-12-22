@@ -1763,7 +1763,15 @@ export interface MailSetup {
   requested_by: string;
   parts: MailSetupPart[];
   /** What it never touches: sends waiting on this mailbox, its blocked recipients, a Never above the bot (its scope). */
-  kept: { waiting_sends: number; blocked_recipients: number; never: string | null };
+  kept: {
+    /** Left out for a reader who may neither confirm nor revoke it. */
+    waiting_sends?: number;
+    blocked_recipients: number;
+    never: string | null;
+  };
+  /** Which of Confirm and Decline are the reader's own; both false once it no longer waits. */
+  may_confirm: boolean;
+  may_decline: boolean;
   expires_at: string;
   applied_at: string | null;
   ended_at: string | null;
