@@ -207,6 +207,8 @@ def _configure_app(
     app.state.finish_threads = anyio.CapacityLimiter(2)
     app.state.claim_threads = anyio.CapacityLimiter(4)
     app.state.start_threads = anyio.CapacityLimiter(2)
+    # Grant delivery can write. Keep it independent of both task reads and start acknowledgements.
+    app.state.grant_threads = anyio.CapacityLimiter(2)
     api_routing.include(app, environment_router)
 
     updater_only = _wire_updates(
