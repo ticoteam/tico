@@ -16,6 +16,7 @@ class Window(BaseModel):
 
     model_config = ConfigDict(strict=True, extra="forbid", allow_inf_nan=False)
     start_utc_seconds: int = Field(ge=0)
+    duration_seconds: int = Field(gt=0)
     work_class: str = Field(min_length=1)
     cap: int = Field(gt=0)
     at_cap_seconds: int = Field(ge=0, le=1800)
@@ -59,13 +60,6 @@ def decision(baseline: Window, current: Window):
         return {"action": "disable_remote", "reason": "safety_or_budget"}
     if current.cap not in STEPS or baseline.cap != STEPS[max(0, STEPS.index(current.cap) - 1)]:
         return {"action": "hold", "reason": "unverified_stage"}
-    if (
-        current.work_class != baseline.work_class
-        or current.start_utc_seconds < baseline.start_utc_seconds + 1800
-        or baseline.unsafe()
-        or any(w.eligible < 100 or not w.at_cap_seconds or not w.completed for w in (baseline, current))
-    ):
-        return {"action": "hold", "reason": "insufficient_comparable_demand"}
     problems = []
     if current.api_p95_ms > 2000 or current.claim_or_renew_timeouts or current.sustained_db_wait_ms > 2000:
         problems.append("hub")
@@ -76,6 +70,18 @@ def decision(baseline: Window, current: Window):
         or current.infrastructure_failures * baseline.eligible > baseline.infrastructure_failures * current.eligible
     ):
         problems.append("reliability")
+    if (
+        current.work_class != baseline.work_class
+        or current.start_utc_seconds < baseline.start_utc_seconds + 1800
+        or baseline.unsafe()
+        or any(
+            w.duration_seconds != 1800 or w.eligible < 100 or not w.at_cap_seconds or not w.completed
+            for w in (baseline, current)
+        )
+    ):
+        if problems:
+            return {"action": "rollback", "cap": baseline.cap, "reasons": problems}
+        return {"action": "hold", "reason": "insufficient_comparable_demand"}
     if current.cost_micros * baseline.completed * 10 > baseline.cost_micros * current.completed * 11:
         problems.append("cost")
     if current.queue_p95_seconds > 60 or not (

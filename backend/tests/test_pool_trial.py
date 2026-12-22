@@ -5,6 +5,7 @@ def sample(**values):
     return Window.model_validate(
         dict(
             start_utc_seconds=0,
+            duration_seconds=1800,
             work_class="qa_report",
             cap=24,
             at_cap_seconds=90,
@@ -38,6 +39,7 @@ def test_each_trial_requires_fresh_evidence_and_stops_at_48():
     assert decision(sample(cap=40), sample(start_utc_seconds=1800, cap=48, completed=115))["reason"] == "target_reached"
     for problem in (
         {"eligible": 99},
+        {"duration_seconds": 300},
         {"at_cap_seconds": 0},
         {"start_utc_seconds": 1200},
         {"work_class": "review"},
@@ -65,3 +67,4 @@ def test_a_faster_queue_cannot_mask_bad_renewals_cost_or_lost_work():
         "reasons": ["hub", "capacity", "reliability", "cost"],
     }
     assert decision(sample(), sample(duplicate_starts=1, eligible=1))["action"] == "disable_remote"
+    assert decision(sample(), sample(cap=32, eligible=1, claim_or_renew_timeouts=1))["action"] == "rollback"
