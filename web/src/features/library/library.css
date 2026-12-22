@@ -45,6 +45,7 @@
 .lib .star-btn{width:24px;height:24px;display:inline-flex;align-items:center;justify-content:center;border:0;border-radius:var(--r-row);background:none;color:var(--muted);font-size:var(--t-base);line-height:1;cursor:pointer;transition:color var(--dur-fast) var(--ease),background var(--dur-fast) var(--ease)}
 .lib .star-btn:hover{background:var(--hover);color:var(--ink)}
 .lib .star-btn.is-on{color:var(--ink)}
+html[data-layout="cards"] .lib .star-btn::before{content:"";position:absolute;inset:-10px}
 /* the lead is 24 so a title starts at 8 + 24, on the section name's edge (parts.css .stage-head, 32) */
 .lib .srow{grid-template-columns:32px minmax(0,1fr) auto 92px var(--av-sm) 52px}
 :is(.lib,.pnl) .hrow{grid-template-columns:32px minmax(0,1fr) auto 52px}
