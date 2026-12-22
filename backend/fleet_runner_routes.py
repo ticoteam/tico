@@ -1339,8 +1339,12 @@ async def start_place(request: Request, aid: str, body: M.StartPlace, deps: Inje
 
 
 def _start_place(request: Request, aid: str, body: M.StartPlace, deps: Injected):
+    # The answer is a grant, its time or what the start waits for: it names nothing to check after the commit.
     return deps.mutate(
-        request, body, lambda c: request.app.state.execution.start_place(c, request.state.identity, aid, body)
+        request,
+        body,
+        lambda c: request.app.state.execution.start_place(c, request.state.identity, aid, body),
+        checked=True,
     )
 
 
@@ -1356,7 +1360,8 @@ def _started(request: Request, aid: str, body: M.Started, deps: Injected):
         with automations.for_attempt(c, aid):
             return request.app.state.execution.started(c, request.state.identity, aid, body)
 
-    out = deps.mutate(request, body, begin)
+    # The answer is a flag, or a refusal's code and why it waits: it names nothing to check after the commit.
+    out = deps.mutate(request, body, begin, checked=True)
     # A refused start is kept with the write (request.app.state.execution.refuse_start), then answered as the wait it is.
     if isinstance(out, dict) and out.get("refused"):
         raise Problem(out["refused"]["code"], out["refused"]["detail"], 409)
@@ -1371,8 +1376,12 @@ async def attempt_thread(request: Request, aid: str, body: M.AttemptThread, deps
 
 
 def _attempt_thread(request: Request, aid: str, body: M.AttemptThread, deps: Injected):
+    # The answer repeats the session id this runner sent: it names nothing to check after the commit.
     return deps.mutate(
-        request, body, lambda c: request.app.state.execution.thread(c, request.state.identity, aid, body)
+        request,
+        body,
+        lambda c: request.app.state.execution.thread(c, request.state.identity, aid, body),
+        checked=True,
     )
 
 
@@ -1477,6 +1486,16 @@ async def inputs(request: Request, aid: str, body: M.Empty, deps: Injected, voic
     )
 
 
+def _empty_poll(c, idle: dict) -> bool:
+    """Whether an idle poll's answer has nothing left to check: it carries no words, and Execution.attempt read the
+    run's access in this snapshot. That read is as the bot, so a run of the shared Assistant is still checked as the
+    person it works for (privacy.require_payload), whose lost access ends the turn."""
+    if idle.get("messages") or idle.get("call_voice") not in (None, {"closed": True}):
+        return False
+    row = c.execute("SELECT bot_id FROM attempts WHERE id=?", (idle.get("attempt_id"),)).fetchone()
+    return row is None or "bot:" + row["bot_id"] != H.assistant_actor(c)
+
+
 def _inputs(request: Request, aid: str, body: M.Empty, deps: Injected, voice: VoicePhase):
     key = request.headers.get("idempotency-key", "")
     phase = {"voice": voice} if voice != "ready" else {}
@@ -1489,7 +1508,8 @@ def _inputs(request: Request, aid: str, body: M.Empty, deps: Injected, voice: Vo
             ).fetchone():
                 idle = request.app.state.execution.idle_inputs(c, request.state.identity, aid, **phase)
                 if idle is not None:
-                    privacy.require_payload(c, request.state.identity, idle)
+                    if not _empty_poll(c, idle):
+                        privacy.require_payload(c, request.state.identity, idle)
                     return idle
     return deps.mutate(
         request, body, lambda c: request.app.state.execution.inputs(c, request.state.identity, aid, **phase)
@@ -1504,8 +1524,12 @@ async def input_ack(request: Request, aid: str, mid: str, body: M.Empty, deps: I
 
 
 def _input_ack(request: Request, aid: str, mid: str, body: M.Empty, deps: Injected):
+    # The answer is one flag: it names nothing to check after the commit.
     return deps.mutate(
-        request, body, lambda c: request.app.state.execution.acknowledge_input(c, request.state.identity, aid, mid)
+        request,
+        body,
+        lambda c: request.app.state.execution.acknowledge_input(c, request.state.identity, aid, mid),
+        checked=True,
     )
 
 
@@ -1518,8 +1542,12 @@ async def background_done(request: Request, aid: str, body: M.BackgroundDone, de
 
 def _background_done(request: Request, aid: str, body: M.BackgroundDone, deps: Injected):
     body = scrub_attempt(aid, body)  # a secret set in this run never reaches the wake
+    # The answer is whether the bot was woken, never the notice: it names nothing to check after the commit.
     return deps.mutate(
-        request, body, lambda c: request.app.state.execution.background_done(c, request.state.identity, aid, body)
+        request,
+        body,
+        lambda c: request.app.state.execution.background_done(c, request.state.identity, aid, body),
+        checked=True,
     )
 
 
@@ -1532,8 +1560,12 @@ async def late_reply(request: Request, aid: str, body: M.LateReply, deps: Inject
 
 def _late_reply(request: Request, aid: str, body: M.LateReply, deps: Injected):
     body = scrub_attempt(aid, body)  # a secret set in this run never reaches the wake
+    # The answer is whether the bot was woken, never the notice: it names nothing to check after the commit.
     return deps.mutate(
-        request, body, lambda c: request.app.state.execution.late_reply(c, request.state.identity, aid, body)
+        request,
+        body,
+        lambda c: request.app.state.execution.late_reply(c, request.state.identity, aid, body),
+        checked=True,
     )
 
 

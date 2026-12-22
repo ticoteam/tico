@@ -888,7 +888,7 @@ def verify_waits(c, task_id, *, runtime="", payer=None):
     if not failures:
         return False
     since = max(failures)
-    task = H.task(c, task_id)
+    task = H.task_untagged(c, task_id)
     if not task or not task.get("conversation_id"):
         return True
     # Only a message about this task: assistant tasks can share a person's chat (hubdb MESSAGE_TASK_SQL).
