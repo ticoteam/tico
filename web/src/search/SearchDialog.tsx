@@ -8,10 +8,10 @@ import { useCards } from '@/kit/Popover';
 import { Skeleton } from '@/kit/Skeleton';
 import { useTopLayer } from '@/kit/Toast';
 import { Dot } from '@/tico/dot';
-import { columnsNow, GO_TO, isSubPage, moveIn, resultColumns, type Column } from './columns';
+import { columnsNow, GO_TO, isSubPage, MAX_COLS, moveIn, resultColumns, type Column } from './columns';
 import * as copy from './copy';
 import { loaded, loadProviders, providers, type Lead, type SearchHit, type SearchProvider } from './providers';
-import { bestFirst, gather, highlight, isExact, isViewHit, pillsOf, remember, sharedTitles, shownTitle, showsAside, type Group } from './results';
+import { bestFirst, gather, highlight, isExact, isViewHit, pillsOf, remember, runKey, sharedTitles, shownTitle, showsAside, steady, type Group } from './results';
 import './search.css';
 import { caught, clearSearchOpener, closeSearch, released, searchOpener, useSearchState } from './state';
 
@@ -93,14 +93,20 @@ function Palette({ n, opened, grow }: { n: number; opened: string; grow: boolean
     from: readonly SearchProvider[] | null;
     actions: ReadonlyMap<string, AnyAction> | null;
     groups: Group[];
+    drawn: Group[];
     done: boolean;
   }>({
     query: opened,
     from: null,
     actions: null,
     groups: [],
+    drawn: [],
     done: false,
   });
+  // the pointer has moved over the palette, or the arrows over its rows, since the words changed: a slower kind that
+  // answers now goes after what is on screen (results.ts steady), so no row moves away from under them
+  const held = useRef(false);
+  const onScreen = useRef<Group[]>([]);
   // the row the pointer or the arrows are on; only one the arrows moved to is Enter's
   const [selected, setSelected] = useState<{ key: string; keys: boolean }>();
   // the pill picked; none is All
@@ -172,7 +178,7 @@ function Palette({ n, opened, grow }: { n: number; opened: string; grow: boolean
     const stop = new AbortController();
     const show = (g: Group[], done: boolean) => {
       if (stop.signal.aborted) return;
-      setResults({ query: q, from, actions, groups: g, done });
+      setResults({ query: q, from, actions, groups: g, drawn: steady(held.current ? onScreen.current : [], g), done });
     };
     void gather(q, from, (actions ?? registry).values(), ctxFor('search'), stop.signal, (g) => show(g, false)).then((g) => show(g, true));
     return () => stop.abort();
@@ -183,17 +189,21 @@ function Palette({ n, opened, grow }: { n: number; opened: string; grow: boolean
   const blank = !words;
   const cols = useMemo(() => (under && blank ? columnsNow() : null), [under, blank]);
   const groups = results.query === q ? results.groups : [];
+  const drawn = results.query === q ? results.drawn : [];
+  useLayoutEffect(() => {
+    onScreen.current = drawn;
+  });
   const loading = !ready || !actions || results.query !== q || results.from !== from || results.actions !== actions || !results.done;
   const ask = words && actions?.has('tico.ask') ? words : '';
 
   // Words typed: All, then one pill a kind. All is the kinds that found something side by side on a computer
-  // (resultColumns), and every hit best first with its kind on a phone; a pill picked is that kind alone. Nothing
-  // typed: Recent views and Recent, by their names.
-  const pills = words ? pillsOf(groups) : [];
+  // (resultColumns), in a palette as wide for one kind as for three, so none shifts as the next arrives; and every hit
+  // best first with its kind on a phone. A pill picked is that kind alone. Nothing typed: Recent views and Recent, by
+  // their names.
+  const pills = words ? pillsOf(drawn) : [];
   const pill = pills.find((p) => p.group === picked);
   const best = words && !pill ? bestFirst(groups, q) : [];
-  const typed = words && under && !pill ? resultColumns(pills, groups) : [];
-  const shown: Column[] | null = words ? (typed.length > 1 ? typed : null) : cols?.length ? cols.map((g) => ({ ...g, parts: [g] })) : null;
+  const shown: Column[] | null = words ? (under && !pill ? resultColumns(drawn) : null) : cols?.length ? cols.map((g) => ({ ...g, parts: [g] })) : null;
   const columned = !!shown;
   const lists: { name: string; hits: SearchHit[] }[] = shown ?? (words ? [{ name: pill?.label ?? copy.all, hits: pill ? pill.hits : best.map((b) => b.hit) }] : groups);
   // a row's kind, said on it in the one best-first list
@@ -202,7 +212,8 @@ function Palette({ n, opened, grow }: { n: number; opened: string; grow: boolean
   // field never reach Tico, and never add a task from there, unless one is pressed
   const hits = lists.flatMap((g) => g.hits);
   // a row's id for the arrows and Enter: the same thing can be in two columns (a teammate in Recent and in Team)
-  const ids = columned ? lists.flatMap((g) => g.hits.map((h) => `${g.name}:${h.key}`)) : hits.map((h) => h.key);
+  // (by its own kind, not the column's name: that changes as another kind joins the stack)
+  const ids = shown ? shown.flatMap((c) => c.parts.flatMap((p) => p.hits.map((h) => `${p.name}:${h.key}`))) : hits.map((h) => h.key);
   const count = hits.length;
   const starts = lists.map((_, g) => lists.slice(0, g).reduce((sum, x) => sum + x.hits.length, 0));
   const shared = sharedTitles(hits, q);
@@ -212,15 +223,17 @@ function Palette({ n, opened, grow }: { n: number; opened: string; grow: boolean
   const opens = !!words && !!top && isExact(top, q);
   // the row lit: the one the pointer or the arrows are on, else the exact match Enter opens, else none
   const at = selected ? ids.indexOf(selected.key) : -1;
-  const on = at >= 0 ? at : opens ? hits.indexOf(top!) : -1;
+  const on = at >= 0 ? at : opens ? hits.findIndex((h) => runKey(h) === runKey(top!)) : -1;
 
   const changeQuery = (value: string) => {
     setQ(value);
     setSelected(undefined);
+    held.current = false;
     waiting.current = undefined;
   };
   const select = (i: number, keys: boolean) => {
     const key = ids[i];
+    held.current = true;
     setSelected(key ? { key, keys } : undefined);
   };
   const choose = (hit: SearchHit | undefined) => {
@@ -334,7 +347,10 @@ function Palette({ n, opened, grow }: { n: number; opened: string; grow: boolean
       ref={popup}
       className={['pal is-drop', under && 'is-under', under && grow && 'is-grow', columned && 'is-cols'].filter(Boolean).join(' ')}
       aria-label={copy.label}
-      style={drop.under && cards ? undefined : ({ ...drop.style, ...(columned && { '--cols': lists.length }) } as CSSProperties)}
+      style={drop.under && cards ? undefined : ({ ...drop.style, ...(columned && { '--cols': words ? MAX_COLS : lists.length }) } as CSSProperties)}
+      onPointerMove={() => {
+        held.current = true;
+      }}
       initialFocus={field}
       finalFocus={() => (!acted.current && restore?.isConnected && !restore.closest('[inert]') ? restore : false)}
     >
@@ -396,12 +412,12 @@ function Palette({ n, opened, grow }: { n: number; opened: string; grow: boolean
             ? shown.map((c, ci) => {
                 let next = starts[ci] ?? 0;
                 return (
-                  <div key={c.name} className="pal-col">
-                    {c.parts.map((g) => {
+                  <div key={ci} className="pal-col">
+                    {c.parts.map((g, pi) => {
                       const from = next;
                       next += g.hits.length;
                       return (
-                        <div key={g.name} role="group" aria-label={g.name} className="pal-set">
+                        <div key={pi} role="group" aria-label={g.name} className="pal-set">
                           <div className="pal-group t-label">{g.name}</div>
                           {words ? rows(g.hits, from) : g.hits.map((h, k) => (g.name === GO_TO ? goRow(h, from + k) : row(h, from + k)))}
                         </div>
@@ -420,7 +436,7 @@ function Palette({ n, opened, grow }: { n: number; opened: string; grow: boolean
                   {rows(g.hits, starts[gi] ?? 0)}
                 </div>
               ))}
-          {words && !columned && loading && (!count || !pill) && (
+          {words && loading && (!count || (!columned && !pill)) && (
             <div className="sr pal-wait" role="status" aria-label={copy.finding}>
               <Skeleton className="sk-av" />
               <Skeleton width={62} />

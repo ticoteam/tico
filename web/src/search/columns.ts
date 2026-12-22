@@ -5,7 +5,7 @@ import type { IconName } from '@/kit/Icon';
 import * as copy from './copy';
 import type { SearchHit } from './define';
 import { faceOf } from './helpers';
-import { empty, PEOPLE, readRecent, type Group, type Pill } from './results';
+import { empty, finishedLast, labelOf, readRecent, type Group } from './results';
 
 /* Search on a computer (under the title bar's search) shows columns to click through, not one list. With nothing
    typed: Recent (Recent views, then Search's own Recent, each view once), Go to (the menu's pages, a section's pages
@@ -75,20 +75,27 @@ export interface Column {
 }
 
 /** The most columns side by side. */
-const MAX_COLS = 3;
+export const MAX_COLS = 3;
 
-/** With words typed, under All: People first when a teammate is found, then the other kinds by their best answer. Up
-    to three kinds get a column each; past that, the first two keep theirs and the rest stack in the third, each under
-    its name, so every kind that found something is in sight. */
-export function resultColumns(pills: readonly Pill[], groups: readonly Group[]): Column[] {
-  const by = new Map(pills.filter((p) => p.hits.length).map((p) => [p.group, p]));
-  const order = [...(by.has(PEOPLE) ? [PEOPLE] : []), ...groups.map((g) => g.name).filter((n) => n !== PEOPLE && by.has(n))];
-  const part = (n: string): Group => ({ name: by.get(n)!.label, hits: by.get(n)!.hits });
-  const own = order.length > MAX_COLS ? order.slice(0, MAX_COLS - 1) : order;
-  const cols: Column[] = own.map((n) => ({ ...part(n), parts: [part(n)] }));
-  const rest = order.slice(own.length).map(part);
-  if (rest.length) cols.push({ name: rest.map((r) => r.name).join(', '), hits: rest.flatMap((r) => r.hits), parts: rest });
-  return cols;
+/** With words typed, under All: the kinds in the order given (results.ts steady). Up to three get a column each; past
+    that, the first two keep theirs and the rest stack in the third, each under its name, so every kind that found
+    something is in sight. A kind's late rows go at the end of its own column, or of the stack. */
+export function resultColumns(groups: readonly Group[]): Column[] {
+  const names = [...new Set(groups.map((g) => g.name))];
+  const own = names.length > MAX_COLS ? names.slice(0, MAX_COLS - 1) : names;
+  const column = (from: readonly Group[]): Column => {
+    const parts: Group[] = [];
+    for (const g of from) {
+      const name = labelOf(g.name);
+      const last = parts.at(-1);
+      if (last?.name === name) last.hits = [...last.hits, ...finishedLast(g.hits)];
+      else parts.push({ name, hits: finishedLast(g.hits) });
+    }
+    return { name: [...new Set(parts.map((p) => p.name))].join(', '), hits: parts.flatMap((p) => p.hits), parts };
+  };
+  const cols = own.map((n) => column(groups.filter((g) => g.name === n)));
+  const rest = groups.filter((g) => !own.includes(g.name));
+  return rest.length ? [...cols, column(rest)] : cols;
 }
 
 const teams = new WeakMap<readonly Actor[], SearchHit[]>();
