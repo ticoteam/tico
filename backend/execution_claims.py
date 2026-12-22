@@ -328,6 +328,17 @@ def queued_task_sql():
     return "coalesce(" + ",".join(refs) + f",nullif(trim(cv.task_id,{whitespace}),''))"
 
 
+def _job_message_id(c: Any, row: Any) -> Any:
+    """The id of the message an attempt's job answers: joined on the row `Execution.attempt` gives, else read once a
+    snapshot."""
+    if "job_message_id" in row.keys():
+        return row["job_message_id"]
+    from .read_cache import one
+
+    job = one(c, "SELECT message_id FROM jobs WHERE id=?", (row["job_id"],))
+    return job[0] if job else None
+
+
 def finished_before_start(c: Any, row: Any):
     """Whether a turn that has not started (it waits before it starts: start_places) is for a task
     that was marked done or closed after the message that started it: it is skipped rather than run. A person's own
@@ -335,9 +346,7 @@ def finished_before_start(c: Any, row: Any):
     E = _E()
     if row["state"] != "leased":
         return False
-    msg = E.H.message(
-        c, c.execute("SELECT message_id FROM jobs WHERE id=?", (row["job_id"],)).fetchone()[0], include_deleted=True
-    )
+    msg = E.H.message(c, _job_message_id(c, row), include_deleted=True)
     if msg and E.H.in_person_name(msg):
         return False
     task_id = E.H.message_task_id(msg, E.H.conversation(c, msg["conversation_id"])) if msg else None
@@ -391,8 +400,8 @@ def held_before_start(c: Any, row: Any):
         return True
     from . import task_wakes
 
-    message = c.execute("SELECT message_id FROM jobs WHERE id=?", (row["job_id"],)).fetchone()
-    return bool(message) and not task_wakes.may_start(c, message[0], attempt=row["id"])
+    message = _job_message_id(c, row)
+    return bool(message) and not task_wakes.may_start(c, message, attempt=row["id"])
 
 
 def claim_refusal(

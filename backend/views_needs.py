@@ -185,7 +185,7 @@ def recent_bots(c: Any, auth: Any, who: Any, since: Any, limit: Any, needs: Any)
             "ORDER BY updated_at DESC LIMIT 5",
             (actor, me, me, actor),
         ).fetchall()
-        current = H.task(c, status["task_id"]) if status.get("task_id") else None
+        current = H.task_untagged(c, status["task_id"]) if status.get("task_id") else None
         out.append(
             {
                 "bot": slug,

@@ -1975,7 +1975,7 @@ def actor_reads_task(c, actor, row):
     try:
         policy = Auth.read_policy(c)
         if opened and row:
-            row = H.task(c, row["id"])
+            row = H.task_untagged(c, row["id"])
         who = read_cache.value(c, ("task_read_identity", actor), lambda: teammate_access._viewer_for(c, actor))
         if who is None:
             return False
