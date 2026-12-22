@@ -41,6 +41,26 @@ export const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 export const agentWords = (s: string) =>
   s.replace(/\b([Bb])ots?\b/g, (w, b: string) => (b === 'B' ? 'Agent' : 'agent') + (w.endsWith('s') ? 's' : '')).replace(/\ba agent/g, 'an agent').replace(/\bA agent/g, 'An agent');
 
+const clockAt = (h: number, m: number) => `${h % 12 || 12}:${String(m).padStart(2, '0')} ${h < 12 ? 'AM' : 'PM'}`;
+
+/** Several minutes of each hour ("every hour at :17 and :47"), or some hours of the day, first run to last ("every 15
+    minutes, 6:00 AM to 9:45 PM"); null for any other. */
+function hourWords(mi: string, hr: string): string | null {
+  if (hr === '*' && /^\d+(,\d+)+$/.test(mi)) {
+    const at = mi.split(',').map(Number).sort((a, b) => a - b).map((m) => `:${String(m).padStart(2, '0')}`);
+    return `every hour at ${at.slice(0, -1).join(', ')} and ${at.at(-1)}`;
+  }
+  const span = /^(\d+)-(\d+)(?:\/(\d+))?$/.exec(hr);
+  if (!span) return null;
+  const [from, to, step] = [Number(span[1]), Number(span[2]), Number(span[3] ?? 1)];
+  if (from >= to || to > 23 || !step) return null;
+  const each = /^\*\/(\d+)$/.exec(mi);
+  if (each && step === 1 && +each[1]! > 0 && +each[1]! < 60)
+    return `every ${+each[1]!} minutes, ${clockAt(from, 0)} to ${clockAt(to, 59 - (59 % +each[1]!))}`;
+  if (!/^\d+$/.test(mi)) return null;
+  return `every ${step > 1 ? `${step} hours` : 'hour'}, ${clockAt(from, +mi)} to ${clockAt(to - ((to - from) % step), +mi)}`;
+}
+
 /** "every day at 9 AM", "weekdays at 3:30 PM", "every 15 minutes"; anything else comes back as the cron (format.ts:110). */
 export function cronWords(expr: string): string {
   const f = expr.trim().split(/\s+/);
@@ -50,11 +70,13 @@ export function cronWords(expr: string): string {
     if (/^\*\/\d+$/.test(mi) && hr === '*') return `every ${mi.slice(2)} minutes`;
     if (/^\d+$/.test(mi) && hr === '*') return +mi ? `every hour at :${mi.padStart(2, '0')}` : 'every hour';
     if (/^\d+$/.test(mi) && /^\*\/\d+$/.test(hr)) return `every ${hr.slice(2)} hours` + (+mi ? ` at :${mi.padStart(2, '0')}` : '');
+    const some = hourWords(mi, hr);
+    if (some) return some;
   }
   const month = /^\d{1,2}$/.test(mon) ? MONTHS[+mon - 1] : undefined;
   if (!/^\d+$/.test(mi) || (mon !== '*' && !month)) return expr;
   // "7:00 AM"; several read "1:30 AM, 9:30 AM and 5:30 PM" (rules.md: times like 10:15 AM)
-  const clock = (h: number) => `${h % 12 || 12}:${mi.padStart(2, '0')} ${h < 12 ? 'AM' : 'PM'}`;
+  const clock = (h: number) => clockAt(h, +mi);
   const all = hr.split(',').every((h) => /^\d+$/.test(h)) ? hr.split(',').map((h) => clock(+h)) : null;
   const times = all && (all.length > 1 ? `${all.slice(0, -1).join(', ')} and ${all.at(-1)}` : all[0]);
   if (!times) return expr;
@@ -90,7 +112,7 @@ export function cronWords(expr: string): string {
 export function scheduleWords(cron: string): string {
   const f = cron.trim().split(/\s+/);
   const [mi = '', hr = '', dom = '', mon = '', dow = ''] = f;
-  if (f.length === 5 && dom === '*' && mon === '*' && /^[\d,-]+$/.test(dow) && /^(\*|\*\/\d+)$/.test(hr) && /^(\d+|\*\/\d+)$/.test(mi)) {
+  if (f.length === 5 && dom === '*' && mon === '*' && /^[\d,-]+$/.test(dow) && /^(\*|\*\/\d+|\d+-\d+(\/\d+)?)$/.test(hr) && /^(\d+(,\d+)*|\*\/\d+)$/.test(mi)) {
     const each = cronWords(`${mi} ${hr} * * *`);
     const days = cronWords(`0 0 * * ${dow}`).replace(/ at 12:00 AM$/, '').replace(/^every /, '');
     if (each !== `${mi} ${hr} * * *` && !days.includes('*')) return `${each}, ${days}`;
