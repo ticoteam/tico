@@ -113,6 +113,8 @@ def _step(store: Any, rid: str, waited: float, wait: float) -> dict[str, Any] | 
             str(error.get("code") or "slack_failed"),
             str(error.get("detail") or "Slack did not answer"),
             int(error.get("status") or 502),
+            retryable="retry_after" in error,
+            extra={"retry_after": error["retry_after"]} if "retry_after" in error else None,
         )
     if (state == "pending" and waited >= CLAIM_SECONDS) or waited >= wait:
         with store.transaction() as c:
@@ -228,6 +230,11 @@ def answer(gateway: Any, row: Any) -> None:
         code = str(getattr(exc, "code", "") or type(exc).__name__)
         state, result_text = "failed", None
         error = HISTORY_REFUSALS.get(code) if row["kind"] == "history" and isinstance(exc, SlackError) else None
+        if isinstance(exc, SlackError) and code == "ratelimited":
+            # Slack's limit is one for the whole company: said with its wait, so nobody asks again sooner.
+            seconds = int(exc.retry_after or SE.RATE_LIMIT_DEFAULT)
+            detail = f"Slack limits how often Tico may ask. Wait {seconds} s. For history, read one long time range, not many short ones."
+            error = {"code": "slack_rate_limited", "detail": detail, "status": 429, "retry_after": seconds}
         if error is None:
             error = {"code": "slack_failed", "detail": f"Slack refused or could not be reached ({code})", "status": 502}
             LOG.warning("Slack %s request for %s failed: %s", row["kind"], row["bot"], code)

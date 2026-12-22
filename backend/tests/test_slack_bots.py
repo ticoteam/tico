@@ -270,6 +270,18 @@ def test_history_reports_slack_channel_refusals(slack, monkeypatch, method, slac
     assert "invite @tico" in error["detail"].lower()
 
 
+def test_slacks_own_limit_says_how_long_to_wait(slack, monkeypatch):
+    """Not a 502, which every client sends again at once and so asks a limited Slack four times over."""
+
+    def limited(*_args):
+        raise SG.SlackError("conversations.history", "ratelimited", retry_after=30)
+
+    monkeypatch.setattr(slack.fake, "history_range", limited)
+    error = call(slack, "GET", "slack/history", 429, params={"channel": "#general", "oldest": 0}).json()
+    assert (error["code"], error["retryable"], error["retry_after"]) == ("slack_rate_limited", True, 30)
+    assert "Wait 30 s" in error["detail"]
+
+
 def test_a_channel_is_authorized_on_its_id_never_on_the_name_beside_it(slack):
     """Codex P1-1: `<#C...|general>` names #quiet's id beside an allowed name. The id decides: refused, and nothing is
     asked of Slack. A name is sent to the gateway as the listed channel's id."""
