@@ -327,8 +327,32 @@ export function onlyIfOf(d: OnlyIfDraft): OnlyIf | null {
   return Number.isInteger(n) && n >= 1 && n <= 1000 ? { read, at_least: n } : null;
 }
 
-/** The About row: "Release ready has a task", "app has a PR idle 48h", otherwise the read; `none` "… is empty". */
-export function onlyIfWords(o: OnlyIf, stageName: (id: string) => string | undefined = () => undefined): string {
+/** Open tasks narrowed by stage, owner, label or search, in words: "2 open tasks in Triage for Quinn labelled “bug”
+    with “refund”". Undefined for any other read, or an owner nobody here is: its row shows the read itself. */
+function taskReadWords(o: OnlyIf, stageName: (id: string) => string | undefined, who: (id: string) => string | undefined): string | undefined {
+  const [path, query = ''] = o.read.split('?');
+  const params = [...new URLSearchParams(query)];
+  const by = new Map(params);
+  if (path !== 'tasks' || by.size !== params.length || by.get('status') !== 'open') return undefined;
+  if (params.some(([k, v]) => !v || !['status', 'stage', 'owner', 'label', 'q'].includes(k))) return undefined;
+  const [stage, owner, label, q] = ['stage', 'owner', 'label', 'q'].map((k) => by.get(k));
+  const name = owner && who(owner);
+  if (owner && !name) return undefined;
+  const n = o.at_least ?? 1;
+  return [
+    o.none ? 'No open tasks' : n === 1 ? 'An open task' : `${n} open tasks`,
+    stage && `in ${stageName(stage) ?? stage}`,
+    name && `for ${name}`,
+    label && `labelled “${label}”`,
+    q && `with “${q}”`,
+  ]
+    .filter(Boolean)
+    .join(' ');
+}
+
+/** The About row: "Release ready has a task", "app has a PR idle 48h", "An open task labelled “bug”", otherwise the
+    read; `none` "… is empty". */
+export function onlyIfWords(o: OnlyIf, stageName: (id: string) => string | undefined = () => undefined, who: (id: string) => string | undefined = () => undefined): string {
   const s = onlyIfSource(o.read);
   const n = o.at_least ?? 1;
   if (s.kind === 'tasks') {
@@ -339,7 +363,7 @@ export function onlyIfWords(o: OnlyIf, stageName: (id: string) => string | undef
     const idle = s.idle !== undefined ? ` idle ${s.idle}h` : '';
     return o.none ? `${s.repo} PRs${idle} is empty` : n === 1 ? `${s.repo} has a PR${idle}` : `${s.repo} has ${n} PRs${idle}`;
   }
-  return o.none ? `${o.read} is empty` : `${o.read} has at least ${n}`;
+  return taskReadWords(o, stageName, who) ?? (o.none ? `${o.read} is empty` : `${o.read} has at least ${n}`);
 }
 
 /** A watch's limits: "10 a day". */

@@ -9,6 +9,7 @@ import { LabelValue } from '@/kit/LabelValue';
 import { IconButton } from '@/kit/IconButton';
 import { Link } from '@/kit/Link';
 import { Pill } from '@/kit/Pill';
+import { useCards } from '@/kit/Popover';
 import { Row } from '@/kit/Row';
 import { Segmented } from '@/kit/Segmented';
 import { Select } from '@/kit/Select';
@@ -158,6 +159,7 @@ function WatchPage({ id, tab, match }: { id: string; tab?: 'sources'; match?: st
     if (unread && hasNextPage && !isFetching && !isFetchNextPageError) void fetchNextPage();
   }, [unread, hasNextPage, isFetching, isFetchNextPageError, fetchNextPage]);
   const w = one.data ?? listed;
+  const phone = useCards();
   const [adding, setAdding] = useState(false);
   const [editing, setEditing] = useState(false);
   const remove = useConfirmRemove();
@@ -190,9 +192,13 @@ function WatchPage({ id, tab, match }: { id: string; tab?: 'sources'; match?: st
           <span className="rr-phone" data-phone>
             <HeadSwitch label={w.ended ? endedWords(w) : on ? 'On' : 'Paused'} checked={on} disabled={tmp || !!w.ended} onChange={(next) => void press(next ? 'listening.resume' : 'listening.pause', { watch: id })} />
           </span>
-          <Button variant="primary" onClick={() => setAdding(true)}>
-            Add source
-          </Button>
+          {phone ? (
+            <IconButton icon="plus" label="Add source" onClick={() => setAdding(true)} data-phone />
+          ) : (
+            <Button variant="primary" onClick={() => setAdding(true)}>
+              Add source
+            </Button>
+          )}
           <AddSource watch={id} open={adding} onOpenChange={setAdding} />
           {editing && <WatchSettings w={w} onClose={() => setEditing(false)} />}
           {remove.node}
