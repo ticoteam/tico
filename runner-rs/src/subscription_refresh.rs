@@ -237,7 +237,11 @@ pub async fn read_claude_plan(token: &str, canceled: &AtomicBool) -> Value {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or_default();
-    let home = std::env::temp_dir().join(format!("tico-plan-usage-{}-{nanos}", std::process::id()));
+    let home = std::env::temp_dir().join(format!(
+        "{}{}-{nanos}",
+        crate::temp_names::PLAN_USAGE,
+        std::process::id()
+    ));
     if std::fs::create_dir_all(&home).is_err() {
         return json!({"state": "failed"});
     }

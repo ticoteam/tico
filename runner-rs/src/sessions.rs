@@ -2420,8 +2420,11 @@ impl TurnScratch {
     }
 
     pub(crate) fn make_page(attempt: &str) -> Result<Self, String> {
-        let path =
-            std::env::temp_dir().join(format!("tico-make-page-{}", uuid::Uuid::new_v4().simple()));
+        let path = std::env::temp_dir().join(format!(
+            "{}{}",
+            crate::temp_names::MAKE_PAGE,
+            uuid::Uuid::new_v4().simple()
+        ));
         std::fs::create_dir(&path)
             .map_err(|e| format!("cannot create Make page scratch directory: {e}"))?;
         let scratch = Self(path);
@@ -2492,7 +2495,11 @@ impl PersonalCopy {
     }
 
     pub(crate) fn path_for(projects: &Path, attempt: &Value) -> PathBuf {
-        std::env::temp_dir().join(format!("tico-personal-{}", Self::key(projects, attempt)))
+        std::env::temp_dir().join(format!(
+            "{}{}",
+            crate::temp_names::PERSONAL,
+            Self::key(projects, attempt)
+        ))
     }
 
     /// Clone `main` (already refreshed for this turn) into the room's path, replacing a copy a stopped turn left. A
@@ -2763,7 +2770,9 @@ impl PersonalCopy {
                 Ok(made) if !made.is_empty() => PathBuf::from(std::ffi::OsString::from_vec(made)),
                 _ => std::env::temp_dir().join(&name),
             };
-            if name.to_string_lossy().starts_with("tico-personal-")
+            if name
+                .to_string_lossy()
+                .starts_with(crate::temp_names::PERSONAL)
                 && path.is_absolute()
                 && path.file_name() == Some(name.as_os_str())
                 && copies()

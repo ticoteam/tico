@@ -32,12 +32,11 @@
 //! and anything on another
 //! volume or under a mount point. Before any removal, a path that is, holds or sits inside the runner's state,
 //! configuration or subscription profiles, or a sign-in, credential or browser profile in the home folder
-//! (HOME_DENY) is refused, and so is a tree with a file named like a credential or browser database in it (one named
-//! like a token or key, too, unless it is a package's own file, as `tokenize.js` or certifi's `cacert.pem` are, or,
-//! in the temp folder, a file inside a scratch clone, as its `src/token.ts` is), or a symlink into one of those
-//! (`Guard`, checked in the same walk that sizes it). Nothing is followed through a symlink, and every path is
-//! checked again just before it goes. Each removal is logged with its class and size, and the last run rides on the
-//! readiness report (`disk_cleanup`). What is left is for the machine's disk to grow (cloud machines do it on their
+//! (HOME_DENY) is refused. Credential-like names in the tree are checked in the same walk that sizes it.
+//! Temp entries allow source files named `credentials*` inside scratch checkouts and files inside installed
+//! packages. Symlinks into protected locations still keep the tree. Nothing is followed through a symlink,
+//! and every path is checked again just before it goes. Each removal is logged with its class and size,
+//! and the last run rides on the readiness report (`disk_cleanup`). What is left is for the machine's disk to grow (cloud machines do it on their
 //! own) or for a person.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -410,24 +409,21 @@ impl Tree {
     }
 }
 
-/// What a walk ahead of a removal also looks for (`Tree::secret`): entries named like a sign-in or credential
-/// (`secret_name` everywhere; `loose_secret_name` outside what `loose` exempts) and symlinks whose target `deny`
-/// refuses.
+/// What a walk ahead of a removal also looks for: sign-in and credential names and denied symlink targets.
 #[derive(Clone, Copy)]
 struct Guard<'a> {
     deny: &'a Deny,
-    loose: Loose,
+    context: SecretContext,
 }
 
-/// Where a file named like a token or key (`loose_secret_name`) does not keep its tree.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Loose {
-    /// A package's own files (`in_package`): rebuildable folders and home caches.
-    Packages,
-    /// A git checkout inside the walked entry (`in_checkout`): the temp folder, where a scratch clone's own source
-    /// (`src/token.ts`) is no token, but a loose `api-token.txt` or `cert.pem`, or one in a package outside any
-    /// clone, may be a real one.
-    Checkouts,
+enum SecretContext {
+    /// Rebuildable folders and home caches keep sign-in names even inside packages.
+    Cache,
+    /// An orphaned bot data folder can still hold personal files.
+    Orphan,
+    /// Temp entries allow installed package contents and a scratch checkout's credential-related source.
+    Temp,
 }
 
 fn mtime(meta: &std::fs::Metadata) -> f64 {
@@ -687,29 +683,34 @@ fn loose_secret_name(name: &str) -> bool {
             || n.ends_with(".key"))
 }
 
-/// Whether the file at `path` sits inside a published package's own files under `root`: below `site-packages` or
-/// `dist-packages`, a package under `node_modules`, a crate under Cargo's `registry/src/<index>`, or an unpacked
-/// archive under uv's `archive-v0`. Read from `root`'s last two names and the folders between it and the file.
-fn in_package(root: &Path, path: &Path) -> bool {
+/// Temp entries recognize installed Python and npm packages wholly within the entry. Cache walks also
+/// recognize Cargo and uv caches and can start below a package container.
+fn in_package(root: &Path, path: &Path, context: SecretContext) -> bool {
     let Ok(rest) = path.strip_prefix(root) else {
         return false;
     };
-    let mut parts: Vec<String> = root
+    if rest.as_os_str().is_empty() {
+        return false;
+    }
+    let parts: Vec<_> = root
         .components()
         .rev()
-        .take(2)
+        .take(if context == SecretContext::Temp { 1 } else { 2 })
         .collect::<Vec<_>>()
         .into_iter()
         .rev()
         .chain(rest.parent().into_iter().flat_map(|p| p.components()))
-        .map(|c| c.as_os_str().to_string_lossy().to_lowercase())
+        .map(|c| c.as_os_str().to_string_lossy().to_ascii_lowercase())
         .collect();
-    parts.retain(|p| !p.is_empty());
     let n = parts.len();
     (0..n).any(|i| match parts[i].as_str() {
-        "site-packages" | "dist-packages" => true,
-        "node_modules" | "archive-v0" => i + 1 < n,
-        "registry" => parts.get(i + 1).is_some_and(|p| p == "src") && i + 3 < n,
+        "site-packages" | "dist-packages" => context == SecretContext::Cache || i + 1 < n,
+        "node_modules" if context == SecretContext::Cache => i + 1 < n,
+        "node_modules" => parts
+            .get(i + 1)
+            .is_some_and(|p| !p.starts_with('.') && (!p.starts_with('@') || i + 2 < n)),
+        "archive-v0" => context == SecretContext::Cache && i + 1 < n,
+        "registry" => context == SecretContext::Cache && i + 3 < n && parts[i + 1] == "src",
         _ => false,
     })
 }
@@ -736,11 +737,27 @@ fn secret_in(root: &Path, path: &Path, kind: &std::fs::FileType, g: Guard) -> bo
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let exempt = || match g.loose {
-        Loose::Packages => in_package(root, path),
-        Loose::Checkouts => in_checkout(root, path),
-    };
-    if secret_name(&name) || (!kind.is_dir() && loose_secret_name(&name) && !exempt()) {
+    let packages = || g.context != SecretContext::Orphan && in_package(root, path, g.context);
+    let temp = g.context == SecretContext::Temp;
+    if secret_name(&name) {
+        let n = name.to_ascii_lowercase();
+        let credential_source = n.starts_with("credentials")
+            && ((kind.is_dir() && n == "credentials")
+                || (kind.is_file()
+                    && [".py", ".pyc", ".ts", ".rs", ".md", ".py.json"]
+                        .iter()
+                        .any(|ext| n.ends_with(ext))));
+        if !(temp
+            && !kind.is_symlink()
+            && (packages() || (credential_source && in_checkout(root, path))))
+        {
+            return true;
+        }
+    } else if !kind.is_dir()
+        && loose_secret_name(&name)
+        && !packages()
+        && !(temp && in_checkout(root, path))
+    {
         return true;
     }
     if kind.is_symlink() {
@@ -751,6 +768,14 @@ fn secret_in(root: &Path, path: &Path, kind: &std::fs::FileType, g: Guard) -> bo
         return g.deny.refuses(&to);
     }
     false
+}
+
+/// The runner's own temp entries and system dot entries are kept.
+fn protected_temp_name(name: &str) -> bool {
+    name.starts_with('.')
+        || crate::temp_names::PROTECTED
+            .iter()
+            .any(|prefix| name.starts_with(prefix))
 }
 
 /// Each HOME_CACHES folder under `home` that is there, reached through no symlink, on volume `dev`.
@@ -828,7 +853,7 @@ pub fn plan(scope: &Scope) -> Vec<Candidate> {
                         dev,
                         Some(Guard {
                             deny: &deny,
-                            loose: Loose::Packages,
+                            context: SecretContext::Cache,
                         }),
                     );
                     if !tree.plain() {
@@ -864,9 +889,7 @@ pub fn plan(scope: &Scope) -> Vec<Candidate> {
             for entry in entries.flatten() {
                 let name = entry.file_name().to_string_lossy().into_owned();
                 let path = entry.path();
-                // The runner's own temp files (`tico-*`) and the system's dot folders are not leftovers.
-                if name.starts_with("tico")
-                    || name.starts_with('.')
+                if protected_temp_name(&name)
                     || is_symlink(&path)
                     || deny.refuses(&path)
                     || held_under(&path, held)
@@ -878,7 +901,7 @@ pub fn plan(scope: &Scope) -> Vec<Candidate> {
                     dev,
                     Some(Guard {
                         deny: &deny,
-                        loose: Loose::Checkouts,
+                        context: SecretContext::Temp,
                     }),
                 );
                 if !tree.plain_tmp() || tree.foreign || tree.newest >= cutoff {
@@ -919,7 +942,7 @@ pub fn plan(scope: &Scope) -> Vec<Candidate> {
                     dev,
                     Some(Guard {
                         deny: &deny,
-                        loose: Loose::Checkouts,
+                        context: SecretContext::Orphan,
                     }),
                 );
                 if !tree.plain() || tree.foreign || tree.newest >= cutoff {
@@ -950,7 +973,7 @@ pub fn plan(scope: &Scope) -> Vec<Candidate> {
                 dev,
                 Some(Guard {
                     deny: &deny,
-                    loose: Loose::Packages,
+                    context: SecretContext::Cache,
                 }),
             );
             if !tree.plain() || tree.foreign || tree.bytes == 0 {
@@ -1064,6 +1087,17 @@ fn remove_if(c: &Candidate, scope: &Scope, still_idle: impl FnOnce() -> bool) ->
     // Still where it was planned: not a symlink, nothing on the way resolved elsewhere, inside a root (a home cache:
     // one of HOME_CACHES itself, and only while what processes hold is known).
     let inside = match c.class {
+        Class::Tmp => {
+            scope.held.is_some()
+                && c.path
+                    .file_name()
+                    .is_some_and(|n| !protected_temp_name(&n.to_string_lossy()))
+                && scope
+                    .temps
+                    .iter()
+                    .filter_map(|root| real_root(root))
+                    .any(|root| c.path.parent() == Some(root.as_path()))
+        }
         Class::HomeCache => {
             scope.held.is_some()
                 && scope
@@ -1107,10 +1141,10 @@ fn remove_if(c: &Candidate, scope: &Scope, still_idle: impl FnOnce() -> bool) ->
     let checkout_ok = c.class == Class::Tmp;
     let guard = Guard {
         deny: &deny,
-        loose: if checkout_ok {
-            Loose::Checkouts
-        } else {
-            Loose::Packages
+        context: match c.class {
+            Class::Tmp => SecretContext::Temp,
+            Class::OrphanedBotData => SecretContext::Orphan,
+            _ => SecretContext::Cache,
         },
     };
     let tree = walk(&c.path, dev, Some(guard));
@@ -1120,6 +1154,7 @@ fn remove_if(c: &Candidate, scope: &Scope, still_idle: impl FnOnce() -> bool) ->
         tree.plain()
     };
     if !plain
+        || (checkout_ok && tree.newest >= scope.now - scope.sweep.tmp_age())
         || (matches!(
             c.class,
             Class::Tmp | Class::HomeCache | Class::OrphanedBotData
@@ -3003,6 +3038,160 @@ mod tests {
         assert!(!clone.exists());
     }
 
+    fn tico_scratch_clone(entry: &Path) {
+        scratch_clone(entry);
+        for rel in [
+            "backend/credentials.py",
+            "backend/__pycache__/credentials.cpython-315.pyc",
+            "baselines/ruff/backend/credentials.py.json",
+            "docs/credentials.md",
+            "src/credentials.ts",
+            "src/credentials.rs",
+            "src/credentials/mod.rs",
+        ] {
+            file(&entry.join("repo").join(rel), 4096);
+        }
+        age_tree(entry, 5.0 * 3600.0);
+    }
+
+    #[test]
+    fn low_disk_removes_old_tico_checkouts_with_credential_source() {
+        let (_g, root) = temp("tico-checkouts");
+        let s = Scope {
+            sweep: Sweep::Low,
+            ..scope(&root)
+        };
+        let clones = ["tico-qa-1.abc", "qa-1.abc"].map(|name| root.join("tmp").join(name));
+        for clone in &clones {
+            tico_scratch_clone(clone);
+        }
+        let tally = clean_sweep(&s, &|| false, &|| Some(HashSet::new()), &|| None);
+        assert_eq!(tally.classes[&Class::Tmp].0, 2);
+        assert!(clones.iter().all(|p| !p.exists()));
+    }
+
+    fn assert_tico_scratch_sign_in_stays(rel: &str) {
+        let (_g, root) = temp("tico-sign-in");
+        let s = Scope {
+            sweep: Sweep::Low,
+            ..scope(&root)
+        };
+        let entry = root.join("tmp/tico-qa-1.abc");
+        tico_scratch_clone(&entry);
+        let planned = plan(&s).into_iter().find(|c| c.path == entry).unwrap();
+        let credential = entry.join("repo").join(rel);
+        file(&credential, 4096);
+        age_tree(&entry, 5.0 * 3600.0);
+        assert!(plan(&s).iter().all(|c| c.path != entry));
+        assert_eq!(remove(&planned, &s), 0);
+        assert!(credential.exists() && entry.join("repo/backend/credentials.py").exists());
+    }
+
+    #[test]
+    fn an_untracked_credentials_json_keeps_a_tico_checkout() {
+        assert_tico_scratch_sign_in_stays("backend/credentials.json");
+    }
+
+    #[test]
+    fn a_bare_credentials_file_keeps_a_tico_checkout() {
+        assert_tico_scratch_sign_in_stays("backend/credentials");
+    }
+
+    #[test]
+    fn a_dot_credentials_json_keeps_a_tico_checkout() {
+        assert_tico_scratch_sign_in_stays("backend/.credentials.json");
+    }
+
+    #[test]
+    fn an_auth_json_keeps_a_tico_checkout() {
+        assert_tico_scratch_sign_in_stays("src/credentials/auth.json");
+    }
+
+    #[test]
+    fn old_runner_temp_names_are_kept() {
+        let (_g, root) = temp("runner-temp-names");
+        let s = scope(&root);
+        for prefix in crate::temp_names::PROTECTED {
+            let path = root.join("tmp").join(format!("{prefix}old"));
+            file(&path, 4096);
+            age(&path, 2.0 * TMP_AGE);
+            assert!(plan(&s).iter().all(|c| c.path != path), "{prefix}");
+            assert_eq!(remove(&forged(Class::Tmp, &path), &s), 0, "{prefix}");
+            assert!(path.exists(), "{prefix}");
+        }
+    }
+
+    #[test]
+    fn temp_checkouts_and_standalone_virtual_envs_with_installed_packages_go() {
+        let (_g, root) = temp("temp-packages");
+        let s = Scope {
+            sweep: Sweep::Low,
+            ..scope(&root)
+        };
+        let entry = root.join("tmp/tico-qa-1.abc");
+        let venv = root.join("tmp/old-venv");
+        tico_scratch_clone(&entry);
+        for rel in [
+            "repo/node_modules/undici/lib/web/cookies/index.js",
+            "repo/node_modules/@scope/package/lib/credentials.json",
+            "repo/.venv/lib/python3.15/site-packages/botocore/credentials.py",
+            "repo/.venv/lib/python3.15/dist-packages/pkg/auth.json",
+        ] {
+            file(&entry.join(rel), 4096);
+        }
+        file(
+            &venv.join("lib/python3.15/site-packages/botocore/tokens.py"),
+            4096,
+        );
+        file(
+            &venv.join("lib/python3.15/site-packages/certifi/cacert.pem"),
+            4096,
+        );
+        for path in [&entry, &venv] {
+            age_tree(path, 5.0 * 3600.0);
+        }
+        let tally = clean_sweep(&s, &|| false, &|| Some(HashSet::new()), &|| None);
+        assert_eq!(tally.classes[&Class::Tmp].0, 2);
+        assert!(!entry.exists() && !venv.exists());
+    }
+
+    #[test]
+    fn a_browser_profile_keeps_an_old_temp_entry() {
+        let (_g, root) = temp("temp-browser");
+        let s = scope(&root);
+        let entry = root.join("tmp/old-profile");
+        for rel in ["Default/Cookies", "Default/Login Data", "Local State"] {
+            file(&entry.join(rel), 4096);
+        }
+        age_tree(&entry, 2.0 * TMP_AGE);
+        assert!(plan(&s).iter().all(|c| c.path != entry));
+        assert_eq!(remove(&forged(Class::Tmp, &entry), &s), 0);
+        assert!(entry.join("Default/Cookies").exists());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_tico_checkout_opened_after_planning_stays() {
+        let (_g, root) = temp("tico-open");
+        let s = Scope {
+            sweep: Sweep::Low,
+            ..scope(&root)
+        };
+        let entry = root.join("tmp/tico-qa-1.abc");
+        tico_scratch_clone(&entry);
+        assert!(plan(&s).iter().any(|c| c.path == entry));
+        let source = entry.join("repo/backend/credentials.py");
+        let _open_file = std::fs::File::open(&source).unwrap();
+        let held = || {
+            let paths = held_paths().expect("process paths are available on Linux");
+            assert!(paths.contains(&source));
+            Some(paths)
+        };
+        let tally = clean_sweep(&s, &|| false, &held, &|| None);
+        assert!(!tally.classes.contains_key(&Class::Tmp));
+        assert!(entry.exists());
+    }
+
     #[test]
     fn a_scratch_clone_holding_a_sign_in_or_a_link_into_a_denied_folder_stays() {
         let (_g, root) = temp("scratch-secret");
@@ -3050,8 +3239,8 @@ mod tests {
     fn a_fresh_held_or_still_linked_scratch_clone_stays() {
         let (_g, root) = temp("scratch-live");
         let mut s = scope(&root);
-        let clone = root.join("tmp/qa43720");
-        scratch_clone(&clone);
+        let clone = root.join("tmp/tico-qa-1.abc");
+        tico_scratch_clone(&clone);
         // Touched within the day.
         file(&clone.join("repo/src/new.ts"), 10);
         assert!(plan(&s).iter().all(|c| c.path != clone));
@@ -3354,13 +3543,6 @@ mod tests {
         file(&modules.join("server.pem"), 10);
         assert!(plan(&s).iter().all(|c| c.path != modules));
         assert_eq!(remove(&forged(Class::FinishedTaskCache, &modules), &s), 0);
-        // In the temp folder the loose names keep an entry even inside a package's files, outside a scratch clone.
-        let old = root.join("tmp/old-env");
-        file(&old.join("lib/site-packages/certifi/cacert.pem"), 4096);
-        age_tree(&old, 2.0 * 86400.0);
-        assert!(plan(&s).iter().all(|c| c.path != old));
-        assert_eq!(remove(&forged(Class::Tmp, &old), &s), 0);
-        assert!(old.join("lib/site-packages/certifi/cacert.pem").exists());
     }
 
     #[test]

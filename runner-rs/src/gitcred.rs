@@ -253,7 +253,8 @@ impl CredentialSocket {
         let (dir, path) = match named {
             None if !crate::isolation::enabled() => {
                 let dir = PathBuf::from("/tmp").join(format!(
-                    "tico-credentials-{}",
+                    "{}{}",
+                    crate::temp_names::CREDENTIALS,
                     uuid::Uuid::new_v4().simple()
                 ));
                 std::fs::create_dir(&dir)?;
