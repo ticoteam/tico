@@ -18,7 +18,8 @@ div.tk-end{height:1px}
 .tk-item>.card~.tk-more{top:6px;right:6px;margin-top:0}
 /* a one-line card's "⋯" sits left of its face and date, with Snooze and Done before it */
 .tk-item{--card-end:calc(var(--s-2h) + var(--av-sm) + var(--s-1h) + 46px + var(--s-1))}
-.tk-item>.card.is-line~.tk-more{top:var(--s-1h);right:var(--card-end)}
+.tk-item:has(.card-faces){--card-end:calc(var(--s-2h) + 2*var(--av-sm) + var(--s-0) + var(--s-1h) + 46px + var(--s-1))}
+.tk-item>.card.is-line~.tk-more{top:auto;bottom:var(--s-1h);right:var(--card-end)}
 .tk-item:hover>.tk-more,.tk-item>.tk-more:focus-visible,.tk-item>.tk-more[aria-expanded="true"]{opacity:1;pointer-events:auto}
 /* a touch screen has no pointer to hover with: there it always shows, as a stage head's do */
 @media (hover:none){.tk-item>.tk-more{opacity:1;pointer-events:auto}}
@@ -267,25 +268,25 @@ html[data-layout="cards"] .new-chips{flex-basis:100%}
 .sw:has(.tk-item){--sw-end:calc(var(--ctl-sm) + var(--s-1))}
 .sw-missing{margin:0;padding-inline-start:var(--s-5);color:var(--muted)}
 
-/* The board's card: one line when its title fits (title, face, date), the title wrapping when it is long. Its state is a
-   mark before the title (the Dot, the pause sign) or the ring on the owner's face; its pills take a second line only
-   when it has any. */
-.card.is-line{grid-template-columns:minmax(0,1fr) auto;align-items:start;gap:var(--s-1h) var(--s-2);padding:var(--s-2h) var(--s-2h) var(--s-2h) var(--s-3)}
-.card.is-line>.card-title{line-height:var(--av-sm)}
-.card.is-line>.card-end{margin-left:0;min-height:var(--av-sm)}
+/* The board's card: one line when its title fits (title, face, date). A longer title takes the card's whole width, and
+   the face and date go under it, beside its pills when it has any. Its state is a mark before the title (the Dot, the
+   pause sign) or the ring on the owner's face. */
+.card.is-line{display:flex;flex-wrap:wrap;align-items:flex-start;gap:var(--s-1h) var(--s-2);padding:var(--s-2h) var(--s-2h) var(--s-2h) var(--s-3)}
+.card.is-line>.card-title{min-width:0;max-width:100%;line-height:var(--av-sm)}
+.card.is-line:has(>.card-marks)>.card-title{flex-basis:100%}
+.card.is-line>.card-end{order:1;min-height:var(--av-sm)}
 /* the owner and, beside it, the person it is assigned to (parts.tsx Faces) */
 .card-faces{display:inline-flex;align-items:center;gap:var(--s-0)}
-.card.is-line>.card-marks{grid-column:1/-1;min-height:0}
-/* as wide as a row's: it holds "Nov 17" */
-.card.is-line .row-age{width:46px;min-width:0;text-align:right;line-height:var(--av-sm)}
+.card.is-line>.card-marks{min-height:0}
+.card.is-line .row-age{width:auto;min-width:0;line-height:var(--av-sm)}
 .card-mark{display:inline-flex;align-items:center;height:var(--av-sm);margin-right:var(--s-2);vertical-align:top}
 .card-mark>.stuck{width:auto;height:auto}
 .card-mark>.check{display:inline-flex}
 .card.is-arch>.card-title{color:var(--ink-2)}
 
-/* Under a pointer: Snooze and Done, then "⋯", over the title's end. A touch screen has no Snooze and Done; a phone
+/* Under a pointer: Snooze and Done, then "⋯", on the card's last line. A touch screen has no Snooze and Done; a phone
    swipes and long-presses instead, a wide touch screen keeps "⋯". */
-.tk-item>.card-quick{position:absolute;top:var(--s-1h);right:calc(var(--card-end) + var(--ctl-sm) + var(--s-0));display:flex;gap:var(--s-0);opacity:0;pointer-events:none}
+.tk-item>.card-quick{position:absolute;bottom:var(--s-1h);right:calc(var(--card-end) + var(--ctl-sm) + var(--s-0));display:flex;gap:var(--s-0);opacity:0;pointer-events:none}
 .tk-item:hover>.card-quick,.tk-item>.card-quick:focus-within{opacity:1;pointer-events:auto}
 .card-quick>.ib:not(:hover),.tk-item>.card.is-line~.tk-more:not(:hover){background:var(--raised-pressed)}
 @media (hover:none){
