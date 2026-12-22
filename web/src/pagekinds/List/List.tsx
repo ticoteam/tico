@@ -44,7 +44,7 @@ export function pendingTitle(path: string): string {
   if (tab) return tab.label;
   const [, area = '', step = ''] = path.split('/');
   if ((area === 'library' || area === 'threads') && NAMED.has(step)) return word(step);
-  return area ? word(area) : 'Tico';
+  return area === 'fleet' ? 'Home' : area ? word(area) : 'Tico';
 }
 
 /** The router's page while a new page's reads are on their way. The router holds the old page for 150 ms first
