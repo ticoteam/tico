@@ -1202,6 +1202,23 @@ def last_used(c, cid):
     }
 
 
+def last_used_each(c, cids):
+    """{credential id: `last_used`} for many credentials in one read, each newest use picked through its own
+    (credential, time) index. A credential never used is left out."""
+    slugs = {b['id']: b['slug'] for b in H.bot_roster(c)}
+    return {
+        row['credential_id']: {
+            'last_used_at': row['used_at'],
+            'last_used_by': slugs.get(H.actor_id(row['bot'])) or row['bot'] or '',
+        }
+        for row in c.execute(
+            'SELECT u.credential_id,u.used_at,u.bot FROM json_each(?) t JOIN credential_uses u ON u.rowid='
+            '(SELECT n.rowid FROM credential_uses n WHERE n.credential_id=t.value ORDER BY n.used_at DESC LIMIT 1)',
+            (json.dumps(cids),),
+        )
+    }
+
+
 def same_value(c, cipher, env, value):
     """The id of the oldest stored credential under `env` holding exactly `value`, for the computer file migration to
     share by grant instead of storing a copy; None when there is none. Not a login, not a key of an Only listed tool
@@ -1515,7 +1532,7 @@ def inventory(request: Request, deps: Injected, on_behalf_of: str = ''):
     store = deps.store
     vault = _services(request).vault
     who = _acting(request, None, on_behalf_of) if on_behalf_of else request.state.identity
-    with cast("AbstractContextManager[sqlite3.Connection]", store.read()) as c:
+    with cast("AbstractContextManager[sqlite3.Connection]", store.read_transaction()) as c:
         if who.role == 'bot' and not on_behalf_of and str(who.actor).startswith('bot:'):
             # A bot sees the names and env names of what it is granted or may remove, with no preview or grants.
             ids = granted(c, who.actor)
@@ -1550,12 +1567,27 @@ def inventory(request: Request, deps: Injected, on_behalf_of: str = ''):
 
         hidden = api_tools.hidden_keys(c, who, vault.admins, vault.auth)  # keys of tools this person may not see
         # A website account is listed on its website tool (backend/website_tools.py), never here.
-        for row in c.execute("SELECT * FROM credentials WHERE kind NOT IN ('login','service') ORDER BY lower(name),id"):
-            if row['id'] in hidden:
-                continue
+        visible = [
+            row
+            for row in c.execute(
+                "SELECT * FROM credentials WHERE kind NOT IN ('login','service') ORDER BY lower(name),id"
+            )
+            if row['id'] not in hidden
+        ]
+        # `permitted` for every row at once: the hidden keys are gone, so a grant or an administrator decides.
+        held = explicitly_granted(c, who.actor)
+        listed = [row['id'] for row in visible if admin or row['id'] in held or row['id'] in own]
+        used, shared = last_used_each(c, listed), {cid: [] for cid in listed}
+        for g in c.execute(
+            'SELECT credential_id,id,subject,granted_by,created_at FROM credential_grants WHERE revoked_at IS NULL '
+            'AND credential_id IN (SELECT value FROM json_each(?)) ORDER BY credential_id,subject',
+            (json.dumps(listed),),
+        ):
+            shared[g['credential_id']].append({k: g[k] for k in ('id', 'subject', 'granted_by', 'created_at')})
+        for row in visible:
             # A credential this person added is listed for sharing (its grants too), never revealed unless granted.
             mine = row['id'] in own
-            revealable = open_vault and permitted(c, who, row['id'], vault.admins)
+            revealable = open_vault and (admin or row['id'] in held)
             remove = admin or adder_may_remove(c, who, row, vault.admins, vault.auth)
             if not (revealable or mine):
                 if remove:
@@ -1576,22 +1608,18 @@ def inventory(request: Request, deps: Injected, on_behalf_of: str = ''):
             item = (
                 vault.brief(row)
                 | {'can_reveal': revealable, 'can_remove': remove, 'tool_id': row['tool_id']}
-                | last_used(c, row['id'])
+                | used.get(row['id'], {'last_used_at': None, 'last_used_by': ''})
             )
             item['grants'] = [
-                dict(g)
+                g
                 | {
                     'can_revoke': admin
                     or TA.may_change_access(
                         c, who, TA.key(row['id'], g), action=TA.REVOKE, admins=vault.admins, auth=vault.auth
                     )
                 }
-                for g in c.execute(
-                    'SELECT id,subject,granted_by,created_at FROM credential_grants WHERE credential_id=? AND revoked_at IS NULL',
-                    (row['id'],),
-                )
-                if effective_grant(c, row['id'], g['subject'])
-                and (admin or mine or g['subject'] == who.actor or g['granted_by'] == who.actor)
+                for g in shared[row['id']]
+                if admin or mine or g['subject'] == who.actor or g['granted_by'] == who.actor
             ]
             rows.append(item)
         if not rows and not open_vault:
