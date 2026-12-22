@@ -1354,9 +1354,10 @@ def task_execution_read(request: Request, tid: str, deps: Injected, agent: str |
 # agent woken there by an @mention or a reply (its deliveries, on messages not deleted), every agent with a run on
 # the task or a job waiting on its thread. `last_seq` is the newest message its session view shows
 # (threads.session_sql: stamped for it, or an @mention of it), NULL when it shows none yet. Each part reads by index
-# (messages_session_agent covers the first; message_deliveries_thread, attempts_task, and jobs_queued first:
-# the waiting jobs are few, the thread's messages many, so CROSS JOIN keeps that order).
-SESSIONS_SQL = (
+# (messages_session_agent covers the first; message_deliveries_thread and attempts_task). The waiting jobs come
+# from the queue while it is short (jobs_queued), and else from the thread's messages, each one's job by its message
+# (views.queue_is_long); CROSS JOIN, INDEXED BY and `+` hold each order.
+_SESSIONS_SQL = (
     "SELECT agent, MAX(seq), MIN(n) FROM ("
     "SELECT session_agent_id AS agent, MAX(seq) AS seq, 1 AS n FROM messages WHERE conversation_id=? "
     "AND session_agent_id IS NOT NULL AND deleted_at IS NULL GROUP BY session_agent_id "
@@ -1364,10 +1365,15 @@ SESSIONS_SQL = (
     "JOIN messages m ON m.id=d.message_id WHERE d.thread_id=? AND d.recipient LIKE 'bot:%' "
     "AND d.reason IN ('mention','reply') AND m.deleted_at IS NULL GROUP BY d.recipient "
     "UNION ALL SELECT DISTINCT 'bot:'||bot_id, NULL, 1 FROM attempts WHERE task_id=? "
-    "UNION ALL SELECT DISTINCT 'bot:'||j.bot_id, NULL, 1 FROM jobs j CROSS JOIN messages m ON m.id=j.message_id "
-    "WHERE j.state='queued' AND m.conversation_id=? "
+    "UNION ALL SELECT DISTINCT 'bot:'||j.bot_id, NULL, 1 FROM {waiting} AND m.conversation_id=? "
     "UNION ALL SELECT ?, NULL, 0 WHERE ? LIKE 'bot:%'"
     ") GROUP BY agent ORDER BY MIN(n), MAX(seq) DESC, agent"
+)
+SESSIONS_SQL = _SESSIONS_SQL.format(
+    waiting="jobs j INDEXED BY jobs_queued CROSS JOIN messages m ON m.id=j.message_id WHERE j.state='queued'"
+)
+SESSIONS_LONG_QUEUE_SQL = _SESSIONS_SQL.format(
+    waiting="messages m CROSS JOIN jobs j ON j.message_id=m.id WHERE +j.state='queued'"
 )
 
 
@@ -1378,7 +1384,8 @@ def task_sessions(c, auth, who, row):
     if not cid:
         return []
     owner = row["owner_id"] or ""
-    found = [(r[0], r[1]) for r in c.execute(SESSIONS_SQL, (cid, cid, row["id"], cid, owner, owner))]
+    sql = SESSIONS_LONG_QUEUE_SQL if views.queue_is_long(c) else SESSIONS_SQL
+    found = [(r[0], r[1]) for r in c.execute(sql, (cid, cid, row["id"], cid, owner, owner))]
     unseen = teammate_access.Known(c, who, auth).unseen_of([a for a, _ in found])
     return [{"agent": a, "last_seq": seq} for a, seq in found if a not in unseen]
 
