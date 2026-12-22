@@ -921,6 +921,35 @@ def test_the_sweep_prices_a_finished_run_and_posts_it_to_ci_against_accrued_expe
     assert again[1] is True  # nothing new: the run is priced once and posts once
 
 
+def test_a_run_github_will_not_answer_for_does_not_cost_the_others_their_price(books, monkeypatch):
+    """One run's jobs that time out on every pass must not throw away what the pass read of the others."""
+
+    class OneRunTimesOut(FakeGitHub):
+        def _call(self, method, path, headers=None, params=None):
+            if path.endswith("/runs/3001/jobs"):
+                raise Problem("github_unreachable", "GitHub could not be reached; try again shortly", 502)
+            return super()._call(method, path, headers, params)
+
+    done = {"status": "completed", "path": ".github/workflows/ci.yml", "event": "push", "display_title": "CI"}
+    jobs = [job("2026-10-15T11:00:00Z", "2026-10-15T11:50:00Z", ["runs-on=1/runner=4cpu-linux-x64"])]
+    github = OneRunTimesOut([{"id": n, **done} for n in (3002, 3001, 3000)], {3000: jobs, 3002: jobs})
+    words, quiet = ci_runs.sweep(books, github, "ticoteam/tico", 0.0016, AT)
+    assert (words, quiet) == ("2 recorded, 2 posted, 1 could not be read", False)
+    with pytest.raises(Problem):  # only the bad run is left: the pass says it failed
+        ci_runs.sweep(books, github, "ticoteam/tico", 0.0016, AT)
+    github.runs = [run for run in github.runs if run["id"] != 3001]
+    monkeypatch.setattr(books, "transaction", lambda *a, **k: pytest.fail("a pass with nothing to write took the lock"))
+    assert ci_runs.sweep(books, github, "ticoteam/tico", 0.0016, AT) == ("Nothing new", True)
+
+
+def test_a_sweep_stops_reading_jobs_when_its_time_is_up_and_keeps_what_it_read(books):
+    done = {"status": "completed", "path": ".github/workflows/ci.yml", "event": "push", "display_title": "CI"}
+    github = FakeGitHub([{"id": n, **done} for n in range(4000, 4010)], {n: [] for n in range(4000, 4010)})
+    times = iter([0.0, 10.0, 20.0, ci_runs.SWEEP_SECONDS + 1])
+    read, failed = ci_runs.sweep_fetch(github, "ticoteam/tico", AT, set(), clock=lambda: next(times))
+    assert [run["id"] for run, _ in read] == [4000, 4001] and not failed
+
+
 def test_a_builder_run_absorbs_its_permit_hold_when_it_posts(books):
     with books.transaction() as c:
         set_ci_amount(c, 3_100)
