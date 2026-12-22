@@ -254,6 +254,7 @@ html:not([data-layout="cards"]) .modal.sk-edit{width:var(--measure)}
 .tools .tool .fact{display:grid;grid-template-columns:128px minmax(0,1fr);justify-content:start;gap:0;height:var(--row);padding:0 var(--s-2);border-radius:var(--r-row)}
 .tools .tool .fact>span:first-child{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;padding-right:var(--s-3)}
 .tools .tool .fact-v{min-width:0;max-width:100%;justify-self:start}
+.tools .tool .fact-t>.btn{padding:0;background:none} /* its words start where the other values do */
 .tools .tool .fact-t>.av{margin-right:var(--s-1h);vertical-align:middle}
 .lib .fact-code{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-family:var(--font-code);font-size:var(--t-xs);color:var(--ink-2)}
 .lib .fact-n{color:var(--muted);font-size:var(--t-sm);white-space:nowrap}

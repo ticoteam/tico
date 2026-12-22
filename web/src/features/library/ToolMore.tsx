@@ -266,7 +266,13 @@ export function ServiceView({ row }: { row: ToolIndexRow }) {
         ...[...people].map((p) => <WhoRow key={p} actor={p} name={subjectName(p, vault, known)} level={WRITE[s?.writes ?? 'never']} />),
       ]}
       whoCount={agents.size + people.size}
-      can={body && <Markdown text={body} />}
+      can={
+        body && (
+          <div className="tool-read read">
+            <Markdown text={body} />
+          </div>
+        )
+      }
     >
       {storing && <RotateDialog env={{ env: storing, name: s?.title || row.name, service }} onClose={() => setStoring(null)} />}
     </ToolPage>
