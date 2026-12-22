@@ -1,7 +1,8 @@
 """Company-scoped compute v1. The wire format is the JSON form of these models.
 
-The trusted listener excludes fork PRs and uses owner/repo:runner-request-id as
-the CI work_id. Retry reserve with exactly the same fields, including queued_at.
+The trusted listener excludes fork PRs and uses a unique runner name for
+CI work_id and machine_epoch, with generation zero. GitHub may assign the
+runner a different job. Keep the original queued_at when retrying reserve.
 An owned runner requires confirm for its execution_id. The listener reports
 an accepted CI rental with ready(request_id, machine_epoch) instead. Pass boot
 on each reserve that can launch. The ledger never stores it.
@@ -9,6 +10,7 @@ on each reserve that can launch. The ledger never stores it.
 
 from collections.abc import Callable, Mapping, Sequence
 from http.server import BaseHTTPRequestHandler
+import json
 from pathlib import Path
 from socketserver import UnixStreamServer
 import time
@@ -21,6 +23,7 @@ from .compute_provider import ID, Amount, Contract, Positive, Provider, Refused,
 
 RENT_WAIT = 15
 UNKNOWN_WAIT = 15
+POLL_SECONDS = 3
 MAX_BOOT_BYTES = 16_384
 HOLD_SECONDS = 180
 RENEW_SECONDS = 30
@@ -118,6 +121,25 @@ class Waiting(Contract):
 Decision = Held | Starting | Waiting
 
 
+class Cancel(Contract):
+    kind: Literal["ci", "bot"]
+    work_id: ID
+    generation: Amount
+
+
+class ReleaseRequired(Conflict):
+    """Recover a lost receipt for teardown without granting or renewing a lease."""
+
+    def __init__(self, reservation_id: str, machine_epoch: str):
+        super().__init__("release_required")
+        self.reservation_id = reservation_id
+        self.machine_epoch = machine_epoch
+
+
+class Cancellation(Contract):
+    status: Literal["stopping", "released"]
+
+
 class Operation(Contract):
     reservation_id: ID
     machine_epoch: ID
@@ -143,6 +165,7 @@ class Service:
         self.entries = sorted(entries, key=lambda e: e.position)
         self.providers = providers
         self._machines: dict[str, Machine] = {}
+        self._last_scan: dict[str, float] = {}
         if len({(e.pool_id, e.entry_id) for e in entries}) != len(entries):
             raise ValueError("Duplicate entry in Pool")
         self.ledger = Ledger(path, int(clock()), LEASE_SECONDS)
@@ -208,6 +231,38 @@ class Service:
             self.stop(row["rental"])
         return Receipt(status="released")
 
+    def cancel(self, op: Cancel) -> Cancellation:
+        """Withdraw unconfirmed demand even when the caller lost its reserve reply."""
+        key = (op.kind, op.work_id, op.generation)
+        with self.ledger.write(int(self.clock())) as c:
+            work = c.execute(
+                "SELECT id,state,epoch FROM work WHERE kind=? AND work_id=? AND generation=?", key
+            ).fetchone()
+            if work and work["state"] in ("confirmed", "fenced"):
+                raise ReleaseRequired(work["id"], work["epoch"])
+            # A retry with different queue metadata must never bring this generation back.
+            c.execute(
+                "INSERT OR IGNORE INTO cancelled(kind,work_id,generation,reason) VALUES(?,?,?,?)",
+                (*key, "released" if work else "cancelled"),
+            )
+            if not work:
+                return Cancellation(status="released")
+            c.execute("UPDATE work SET state='released' WHERE id=?", (work["id"],))
+            launch = c.execute(
+                """UPDATE launches SET refusal='cancelled' WHERE work=? AND state NOT IN ('refused','stopped')
+                   RETURNING request,state""",
+                (work["id"],),
+            ).fetchone()
+        if launch:
+            request_id = launch["request"]
+            if launch["state"] == "started":
+                self.stop(request_id)
+            else:
+                self._poll(request_id)
+            if self._launch(request_id)["state"] not in ("refused", "stopped"):
+                return Cancellation(status="stopping")
+        return Cancellation(status="released")
+
     def lost(self, runner_id: str, epoch: str):
         """Fencing blocks replacement even after the missing host comes back."""
         with self.ledger.write(int(self.clock())) as c:
@@ -240,7 +295,7 @@ class Service:
     def _earlier(self, c, request, now, entry, machine=None):
         """Only an older, recently polled request that could use this entry gets priority."""
         rows = c.execute(
-            """SELECT payload, (SELECT entry FROM launches l WHERE l.work=w.id
+            """SELECT kind,payload, (SELECT entry FROM launches l WHERE l.work=w.id
                    AND l.state NOT IN ('refused','stopped')) AS pending
                FROM work w WHERE state='waiting'
                AND json_extract(payload,'$.pool_id')=? AND json_extract(payload,'$.queued_at')<?
@@ -250,10 +305,14 @@ class Service:
         )
         for row in rows:
             if row["pending"]:
-                # The older work can still switch to an owned host ahead of its pending rental.
-                if not machine or not any(
-                    e.pool_id == entry.pool_id and e.entry_id == row["pending"] and e.position > entry.position
-                    for e in self.entries
+                # Only bot work can switch to a warm host after launching a rental.
+                if (
+                    row["kind"] == "ci"
+                    or not machine
+                    or not any(
+                        e.pool_id == entry.pool_id and e.entry_id == row["pending"] and e.position > entry.position
+                        for e in self.entries
+                    )
                 ):
                     continue
             older = Reserve.model_validate_json(row["payload"])
@@ -269,9 +328,14 @@ class Service:
     def _plan(self, request, quotes, now, checked):
         """Return a wire decision or one provider action to run after committing."""
         with self.ledger.write(now) as c:
+            self.ledger.check_terminal(c, request)
+            if request.queued_at > now:
+                return Waiting(status="blocked", reason="future_queue_time", retry_at=request.queued_at)
             work = self.ledger.work(c, request)
             if work["state"] == "held":
                 return self._held(work)
+            if work["state"] == "confirmed":
+                return Waiting(reason="confirmed", retry_at=now + RENEW_SECONDS)
             if work["state"] != "waiting":
                 return Waiting(status="blocked", reason=work["state"])
             c.execute("UPDATE work SET polled_at=? WHERE id=?", (now, work["id"]))
@@ -282,7 +346,9 @@ class Service:
             for entry in self.entries:
                 if entry.pool_id != request.pool_id:
                     continue
-                if active and entry.entry_id == active["entry"]:
+                # GitHub can dispatch a job before the listener reports ready. The CI
+                # runner now owns that offer until explicit cancellation or settlement.
+                if active and (request.kind == "ci" or entry.entry_id == active["entry"]):
                     break
                 if entry.runner_id:
                     if request.allowed_runner_ids is not None and entry.runner_id not in request.allowed_runner_ids:
@@ -318,7 +384,7 @@ class Service:
 
             if not rentals:
                 return Waiting(reason="no_capacity", retry_at=now + RENT_WAIT)
-            if now < request.queued_at + RENT_WAIT:
+            if warm_possible and now < request.queued_at + RENT_WAIT:
                 return Waiting(reason="rent_delay", retry_at=request.queued_at + RENT_WAIT)
             refused = {row["entry"]: row["refusal"] or "stopped" for row in launches}
             waits = []
@@ -377,15 +443,17 @@ class Service:
         checked = set()
         while True:
             now = int(self.clock())
-            if request.queued_at > now:
-                return Waiting(status="blocked", reason="future_queue_time", retry_at=request.queued_at)
             try:
                 plan = self._plan(request, quotes, now, checked)
             except Conflict as exc:
-                return Waiting(status="blocked", reason=str(exc))
+                return Waiting(
+                    status="blocked",
+                    reason=str(exc),
+                    retry_at=now + RENT_WAIT if str(exc) == "work_outstanding" else None,
+                )
             if isinstance(plan, Starting) and plan.request_id not in checked:
                 checked.add(plan.request_id)
-                self.reconcile(plan.request_id)
+                self._poll(plan.request_id)
                 continue
             if not isinstance(plan, tuple):
                 return plan
@@ -434,9 +502,23 @@ class Service:
         # A superseded start can be cleaned up immediately. It cannot receive work.
         return launch["state"] == "unknown" and not launch["refusal"] and now < launch["requested_at"] + UNKNOWN_WAIT
 
-    def reconcile(self, request_id: str | None = None):
-        """One complete inventory per provider. Call without an ID on a timer, including when the queue is idle."""
-        selected = None
+    def _poll(self, request_id: str):
+        # Apply one scan across all pending launches. Reuse the resulting ledger state,
+        # never a cached absence evaluated at a later time.
+        launch = self._launch(request_id)
+        now = self.clock()
+        if self._await_inventory(launch, now):
+            return
+        name = launch["provider"]
+        last = self._last_scan.get(name)
+        if last is not None and 0 <= now - last < POLL_SECONDS:
+            if launch["state"] != "unknown" or last >= launch["requested_at"] + UNKNOWN_WAIT:
+                return
+        self.reconcile(provider_id=name)
+
+    def reconcile(self, request_id: str | None = None, *, provider_id: str | None = None):
+        """A fresh inventory per provider. Call without arguments on a timer, including when idle."""
+        selected = provider_id
         if request_id:
             launch = self._launch(request_id)
             if self._await_inventory(launch, int(self.clock())):
@@ -451,6 +533,9 @@ class Service:
             except OSError:
                 # A failed/partial inventory is never evidence of absence.
                 inventory = None
+            if request_id is None:
+                # Pace failed reads too. They give no evidence of absence.
+                self._last_scan[name] = self.clock()
             by_key = {}
             for item in inventory or ():
                 by_key.setdefault(item.request_id, []).append(item)
@@ -549,6 +634,9 @@ class Service:
                 )
                 if stopping:
                     c.execute("UPDATE work SET state='expired' WHERE rental=? AND state='held'", (key,))
+            if item.state == "stopping":
+                # The provider already acknowledged teardown. Poll for the final charge.
+                return
             launch = self._launch(key)
         if launch["refusal"] or work["state"] in ("expired", "released"):
             self.stop(key)
@@ -633,12 +721,23 @@ def local_socket(service: Service, path: Path) -> UnixStreamServer:
                     result = service.confirm(Confirm.model_validate_json(body))
                 elif self.path == "/v1/renew":
                     result = service.renew(Operation.model_validate_json(body))
+                elif self.path == "/v1/cancel":
+                    result = service.cancel(Cancel.model_validate_json(body))
                 elif self.path == "/v1/release":
                     result = service.release(Operation.model_validate_json(body))
                 else:
                     self.send_error(404)
                     return
                 self.reply(200, result.model_dump_json().encode())
+            except ReleaseRequired as exc:
+                # Recover both parts of the lost receipt. Only release attests teardown.
+                error = Waiting(status="blocked", reason=str(exc)).model_dump()
+                self.reply(
+                    409,
+                    json.dumps(
+                        {**error, "reservation_id": exc.reservation_id, "machine_epoch": exc.machine_epoch}
+                    ).encode(),
+                )
             except Conflict as exc:
                 self.reply(409, Waiting(status="blocked", reason=str(exc)).model_dump_json().encode())
             except ValueError:

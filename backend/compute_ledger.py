@@ -58,6 +58,15 @@ class Ledger:
                 raise
 
     @staticmethod
+    def check_terminal(c, request):
+        terminal = c.execute(
+            "SELECT reason FROM cancelled WHERE kind=? AND work_id=? AND generation=?",
+            (request.kind, request.work_id, request.generation),
+        ).fetchone()
+        if terminal:
+            raise Conflict(terminal["reason"])
+
+    @staticmethod
     def work(c, request):
         key = (request.kind, request.work_id)
         row = c.execute(
@@ -71,12 +80,11 @@ class Ledger:
                 return row
             if row["generation"] > request.generation:
                 raise Conflict("stale_generation")
-            if (
-                row["state"] == "waiting"
-                and not c.execute(
-                    "SELECT 1 FROM launches WHERE work=? AND state NOT IN ('refused','stopped')", (row["id"],)
-                ).fetchone()
-            ):
+            if c.execute(
+                "SELECT 1 FROM launches WHERE work=? AND state NOT IN ('refused','stopped')", (row["id"],)
+            ).fetchone():
+                raise Conflict("work_outstanding")
+            if row["state"] == "waiting":
                 c.execute("UPDATE work SET state='expired' WHERE id=?", (row["id"],))
             elif row["state"] not in ("released", "expired"):
                 raise Conflict("work_outstanding")
@@ -156,6 +164,8 @@ class Ledger:
             elif action == "release" and row["state"] in ("held", "confirmed", "fenced", "released"):
                 expires = None
                 c.execute("UPDATE work SET state='released' WHERE id=?", (row["id"],))
+                # Released leases cannot renew again. Keep the release receipt for retries.
+                c.execute("DELETE FROM operations WHERE work=? AND action='renew'", (row["id"],))
             else:
                 raise Conflict("invalid_transition")
             c.execute("INSERT INTO operations VALUES(?,?,?,?)", (*key, action, op.model_dump_json()))
