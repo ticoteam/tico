@@ -4,6 +4,8 @@
 .facts{display:grid;grid-template-columns:minmax(0,1fr)}
 .facts .fact{display:grid;grid-template-columns:minmax(120px,34%) minmax(0,1fr);justify-content:start;align-items:center;gap:0;height:auto;
   min-height:30px;padding:0 var(--s-2);border-radius:var(--r-row);color:var(--ink)}
+/* in a dialog the labels start where its title does; the line keeps its padding for its hover */
+.modal>.facts{margin-inline:calc(var(--s-2) * -1)}
 .facts .fact>span:first-child{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;padding-right:var(--s-3);color:var(--muted)}
 .facts .fact-v{min-width:0;gap:var(--s-1h)}
 .fact-t{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
