@@ -71,7 +71,7 @@ function setup(options: { url?: string; who?: 'admin' | 'member'; cached?: boole
     const data: unknown = typeof init?.body === 'string' ? JSON.parse(init.body) : init?.body;
     calls.push({ path: rawPath, method, body: data, key: new Headers(init?.headers).get('Idempotency-Key') });
     let result: unknown = fixtures.get(rawPath.slice(path.length)) ?? fixtures.get(name) ?? {};
-    if (name === 'social/accounts') result = { accounts, profile_id: 'profile-1' };
+    if (name === 'social/accounts') result = fixtures.get(name) ?? { accounts, profile_id: 'profile-1' };
     if (method === 'DELETE' && name === 'social/accounts/acct-1') {
       accounts = [];
       result = { disconnected: true, account_id: 'acct-1' };
@@ -113,6 +113,17 @@ describe('Social in Settings', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: 'Disconnect' }));
     await within(accounts).findByText('No social accounts connected');
     expect(write('social/accounts/acct-1', 'DELETE')?.key).toBeTruthy();
+  });
+
+  it("shows an account's initials when its picture does not load", async () => {
+    const picture = 'https://social.example.test/expired.jpg';
+    setup({ fixtures: { 'social/accounts': { accounts: [{ ...ACCOUNT, profile_picture: picture }], profile_id: 'profile-1' } } });
+    const row = await screen.findByTitle('Acme Lights');
+    const image = row.querySelector('img')!;
+    expect(image.src).toBe(picture);
+    fireEvent.error(image);
+    expect(row.querySelector('img')).toBeNull();
+    expect(within(row).getByText('AL')).toBeTruthy();
   });
 
   it('lets a member read accounts without management buttons', async () => {
