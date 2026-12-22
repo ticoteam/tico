@@ -582,7 +582,7 @@ def person_origin(c, row, visible_sql, me=None):
 
 
 # Every live attempt, newest first. `+created_at` keeps it on attempts_live_lease, the few live ones, even before
-# ANALYZE: ordered by attempts_created it walked every attempt ever made.
+# ANALYZE: ordered by attempts_created_id it walked every attempt ever made.
 LIVE_ATTEMPTS_SQL = (
     "SELECT id,bot_id,state,started_at,lease_until,created_at FROM attempts "
     "WHERE state IN ('leased','running') AND lease_until>? ORDER BY +created_at DESC"

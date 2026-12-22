@@ -383,8 +383,8 @@ EVENT_SWEEP_MAX = 20000  # rows one hourly pass deletes at most; a larger backlo
 
 
 EVENT_TIER_SQL = (
-    "SELECT rowid,created_at FROM events INDEXED BY events_action_ts WHERE action=? "
-    "AND created_at>=? AND created_at<? ORDER BY created_at,rowid LIMIT ?"
+    "SELECT rowid,id,created_at FROM events INDEXED BY events_action_created_id WHERE action=? "
+    "AND created_at>=? AND created_at<? ORDER BY created_at,id LIMIT ?"
 )
 
 
@@ -409,10 +409,11 @@ def _sweep_event_tier(store, key, actions, cutoff, batch, most):
     under `key`; returns the count.
 
     The scan walks the index from the mark, so a pass reads only the time since the last one (and not the kept rows
-    before it again). Each action is read on `events_action_ts(action, created_at)`, which holds all the scan needs
-    (the rowid too), so it never reads the wide audit rows nor steps past the actions it keeps; the first `batch` of
-    each action, merged by (created_at, rowid), are the first `batch` of the tier. Events are only ever written with
-    the current time, so once a pass has reached the cutoff, nothing older than it is left behind."""
+    before it again). Each action is read on `events_action_created_id(action, created_at, id)`, in its order, which
+    holds all the scan needs (the rowid too), so it never sorts, reads the wide audit rows nor steps past the actions it
+    keeps; the first `batch` of each action, merged by (created_at, id), are the first `batch` of the tier. Events are
+    only ever written with the current time, so once a pass has reached the cutoff, nothing older than it is left
+    behind."""
     if most <= 0:
         return 0
     with store.read() as c:
@@ -425,7 +426,7 @@ def _sweep_event_tier(store, key, actions, cutoff, batch, most):
             found = []
             for action in actions:
                 found += c.execute(EVENT_TIER_SQL, (action, mark, cutoff, size)).fetchall()
-        rows = sorted(found, key=lambda row: (row["created_at"], row["rowid"]))[:size]
+        rows = sorted(found, key=lambda row: (row["created_at"], row["id"]))[:size]
         if not rows:
             mark = cutoff
             break

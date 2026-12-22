@@ -1022,7 +1022,7 @@ def retention_plans(c, run):
 class TestRetentionIndexes:
     """Reads that run on every wake or every pass seek their own rows: a computer's stream reads only that computer's
     `runner` rows (changes_runner), the minute diagnostics sweep finds week-old failed-tool summaries on their index, and
-    the event retention sweep reads its candidates from events_action_ts alone, never the wide audit rows."""
+    the event retention sweep reads its candidates from events_action_created_id alone, never the wide audit rows."""
 
     @pytest.fixture
     def c(self, booted, tmp_path):
@@ -1059,8 +1059,8 @@ class TestRetentionIndexes:
 
     def test_the_event_retention_scan_is_covered_by_the_action_index(self, c):
         plan = " | ".join(r[3] for r in c.execute("EXPLAIN QUERY PLAN " + EVENT_TIER_SQL, ("sql.query", "", "z", 500)))
-        assert (
-            plan == "SEARCH events USING COVERING INDEX events_action_ts (action=? AND created_at>? AND created_at<?)"
+        assert plan == (
+            "SEARCH events USING COVERING INDEX events_action_created_id (action=? AND created_at>? AND created_at<?)"
         )
 
 
@@ -1068,7 +1068,6 @@ class TestRetentionIndexes:
 # own action's rows, so the planner rates the action and actor indexes above them unless a read names them.
 SPEND_STATS = [
     ("events", "events_action_created_id", "779695 63 1 1"),
-    ("events", "events_action_ts", "779695 63 1"),
     ("events", "events_action_target", "779695 63 1 1"),
     ("events", "events_task_origin", "779695 251 44 6 1"),
     ("events", "events_actor_action_created", "779695 251 44 1"),
@@ -1319,7 +1318,7 @@ class TestHotAndSweepIndexes:
 ORIGIN_FLEET_STATS = [
     *HOT_SWEEP_STATS,
     ("attempts", None, "600000"),
-    ("attempts", "attempts_created", "600000 1"),
+    ("attempts", "attempts_created_id", "600000 1 1 1"),
     ("attempts", "attempts_live_lease", "40 1 1"),
 ]
 
@@ -1327,7 +1326,7 @@ ORIGIN_FLEET_STATS = [
 class TestOriginAndFleetSeeks:
     """ "Why is this here?" counts an automation's or a rule's tasks by seeking its refs index (a LIKE on refs read every
     message in the window), and the fleet snapshot's live attempts read attempts_live_lease even before ANALYZE (ordered
-    by attempts_created it walked every attempt ever made)."""
+    by attempts_created_id it walked every attempt ever made)."""
 
     @pytest.fixture(params=[None, ORIGIN_FLEET_STATS], ids=["no-stats", "large-stats"])
     def c(self, booted, tmp_path, request):

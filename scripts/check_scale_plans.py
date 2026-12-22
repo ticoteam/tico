@@ -599,8 +599,8 @@ def checks() -> list[Check]:
         Check(
             "store._sweep_event_tier (EVENT_TIER_SQL)",
             event_tier,
-            lambda s: "FROM events INDEXED BY events_action_ts" in s,
-            need=["COVERING INDEX events_action_ts"],
+            lambda s: "FROM events INDEXED BY events_action_created_id" in s,
+            need=["COVERING INDEX events_action_created_id"],
         ),
         Check(
             "threads._legacy_homes",
