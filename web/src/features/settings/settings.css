@@ -46,6 +46,9 @@ html[data-layout="cards"] .pk .set-body .pk-figs{padding-left:var(--s-2)}
 
 /* dense rows: one line each, cells on the section's grid (--g) */
 .pk-settings .row[class*="g-"],.pk-dashboard .row[class*="g-"]{column-gap:var(--s-3);grid-template-columns:var(--g)}
+/* rows of words alone: their two sizes share one baseline */
+.pk-settings :is(.g-hl,.row.g-computer){align-content:center;align-items:baseline}
+.g-computer>.ico{align-self:center}
 .row-sub{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;color:var(--muted);font-size:var(--t-sm)}
 .row-cell{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;color:var(--ink-2);font-size:var(--t-sm)}
 .row-fig{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap;font-size:var(--t-sm);color:var(--ink-2)}
@@ -74,7 +77,7 @@ div.row{cursor:default}
 .g-person{--g:var(--av-sm) minmax(0,1fr) minmax(0,1.1fr) 62px 86px}
 .g-tok{--g:minmax(0,1fr) 96px 120px 68px}
 .g-chg{--g:var(--av-sm) minmax(0,1fr) 160px}
-.g-hl{--g:120px minmax(0,1fr) auto 92px;grid-template-areas:"name sub fixes word"}
+.g-hl{--g:120px minmax(0,1fr) auto auto;grid-template-areas:"name sub fixes word"}
 /* Needs a look rows (and any check with a fix) stack as on a phone so neither the name nor the reason is cut to one line;
    Fine rows without a fix stay on their single line. */
 .g-hl:where(.is-bad),.g-hl:where(:has(.hl-act)){--g:minmax(0,1fr) auto;grid-template-areas:"name word" "sub sub";height:auto;min-height:var(--row);padding-block:var(--s-2);row-gap:var(--s-0)}
@@ -129,6 +132,9 @@ div.row{cursor:default}
 /* Add computer: a command, its note above, its copy button at the right */
 .set-cmd{display:grid;gap:var(--s-1)}
 .set-cmd-note{font-size:var(--t-sm);color:var(--ink-2)}
+/* straight under a section's name it starts where the name does */
+.stage-head+p.set-cmd-note,.pk-sec>div>p.set-cmd-note{padding:0 var(--s-2) var(--s-2)}
+html[data-layout="cards"] .stage-head+p.set-cmd-note{padding-top:var(--s-2)}
 .set-version{display:grid;gap:var(--s-1);padding-block:var(--s-1)}
 .set-version-actions{display:flex;align-items:center;flex-wrap:wrap;min-height:var(--ctl);gap:var(--s-1)}
 /* alone, its words start where the values do */
@@ -344,6 +350,7 @@ html[data-layout="cards"] .g-bots{--g:16px var(--av-sm) minmax(0,1fr) auto}
 html[data-layout="cards"] .g-bots>:nth-child(n+4):not(:last-child,.c-paid-by){display:none}
 html[data-layout="cards"] .row.g-fleet>.c-paid-by:empty{display:none}
 html[data-layout="cards"] .row.g-fleet>.c-paid-by{grid-column:3;grid-row:2;margin-top:calc(var(--s-2h) * -1)}
+html[data-layout="cards"] .row.g-fleet>.c-paid-by>.paid-by-tool::before{content:"Paid by";color:var(--muted);font-size:var(--t-sm)}
 html[data-layout="cards"] .g-mod{--g:minmax(0,1fr) auto}
 html[data-layout="cards"] .g-mod>:nth-child(n+2):not(.is-strong){display:none}
 html[data-layout="cards"] .g-lim{--g:var(--av-sm) minmax(0,1fr) auto auto;grid-template-areas:"av name used of" "bar bar bar per"}

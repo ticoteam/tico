@@ -8,6 +8,7 @@ import { Dialog } from '@/kit/Dialog';
 import { Field } from '@/kit/Field';
 import { IconButton } from '@/kit/IconButton';
 import { Facts, LabelValue } from '@/kit/LabelValue';
+import { Markdown } from '@/kit/Markdown';
 import { Menu, MenuItem } from '@/kit/Menu';
 import { Row } from '@/kit/Row';
 import { Select } from '@/kit/Select';
@@ -140,7 +141,9 @@ function RoutineView({ id, onClose }: { id: string; onClose: () => void }) {
       {step?.prompt && (
         <section className="rail-sec">
           <h3>Instruction</h3>
-          <p className="inst t-read">{step.prompt}</p>
+          <div className="inst t-read">
+            <Markdown text={step.prompt} compact />
+          </div>
         </section>
       )}
       {board && <BoardView routine={r} board={board} onOpen={setItem} />}

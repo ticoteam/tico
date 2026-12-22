@@ -11,7 +11,7 @@
 .lim-bar,
 .lim-card,
 .lim-elsewhere {
-  margin-left: var(--page-x);
+  margin-inline: var(--page-x);
 }
 
 :where(html:not([data-layout="cards"])) :is(.lim-card, .lim-elsewhere) {
@@ -139,7 +139,6 @@
 
 .lim-origin {
   display: inline-block;
-  margin-left: var(--s-1h);
   padding: var(--s-0) var(--s-2);
   border-radius: var(--r-pill);
   border: 1px solid var(--line);

@@ -362,7 +362,7 @@ button.act-text{padding:0;border:0;background:none;color:inherit;font-family:inh
 .call-rec time{font-size:var(--t-sm);color:var(--muted);font-variant-numeric:tabular-nums}
 
 /* ---------- the call window: what it is, the stage, what is said, the controls ---------- */
-.pane.cw{--surface:var(--sheet);min-width:0;min-height:0;display:flex;flex-direction:column;overflow:hidden}
+.pane.cw{--surface:var(--sheet);min-width:0;min-height:0;display:flex;flex-direction:column}
 .cw-head{flex:none;display:flex;align-items:center;gap:var(--s-1h);padding:var(--s-3h) var(--s-2h) var(--s-1) calc(var(--s-4) + var(--s-0))}
 .cw-t{min-width:0;display:grid;gap:calc(var(--s-0) + 1px)}
 .cw-t h1{font-family:var(--font-text);font-size:var(--t-md);font-weight:var(--w-title);line-height:var(--lh-tight);overflow:hidden;white-space:nowrap;text-overflow:ellipsis}

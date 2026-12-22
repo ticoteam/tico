@@ -277,7 +277,11 @@ function LetterPart({ l }: { l: Letter }) {
       <div className="msg-meta">
         <Avatar kind="person" name={from} className="is-out" size={16} decorative />
         <b>{from}</b>
-        {!!l.to?.length && <span className="lt-to">to {l.to.join(', ')}</span>}
+        {!!l.to?.length && (
+          <span className="lt-to" title={l.to.join(', ')}>
+            to {l.to.join(', ')}
+          </span>
+        )}
         {draft ? <Pill>Draft</Pill> : at && <time dateTime={at.toISOString()}>{stamp(at)}</time>}
       </div>
       <div className="lt-body">{l.body ?? l.snippet}</div>

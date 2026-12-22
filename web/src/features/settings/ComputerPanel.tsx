@@ -158,6 +158,7 @@ export function ComputerPanel({ id, onClose }: { id: string; onClose: () => void
             {typeof c.gateway_fallback === 'boolean' && (
               <SwitchLine
                 label="Fall back to Tico Gateway"
+                wrap
                 checked={c.gateway_fallback}
                 disabled={!admin}
                 onChange={(v) => void act('settings.gatewayFallback', { computer: c.id, on: v })}
