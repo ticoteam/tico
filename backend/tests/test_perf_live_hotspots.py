@@ -373,3 +373,20 @@ def test_me_uses_auth_pool_when_present(api, monkeypatch):
     fake_deps = SimpleNamespace(store=api.app.state.store, auth=api.app.state.auth)
     out = asyncio.run(account_routes.me(fake_req, fake_deps))  # type: ignore[arg-type]
     assert out["actor"] == "human:ana"
+
+
+def test_priming_runs_looks_each_up_and_never_walks_the_snapshots_whole_cache(api, monkeypatch):
+    """An Inbox count primes runs a batch at a time while its snapshot keeps tens of thousands of other values."""
+    walks = []
+
+    class Values(dict):
+        def __iter__(self):
+            walks.append(1)
+            return super().__iter__()
+
+    with api.app.state.store.read_transaction() as c:
+        values = Values({("attempt_tasks", "known"): {"kept"}})
+        monkeypatch.setattr(task_privacy.read_cache, "cache", lambda _c: values)
+        task_privacy.prime_attempts(c, ["known", "new", "", None])
+    assert walks == []
+    assert values[("attempt_tasks", "known")] == {"kept"} and ("attempt_tasks", "new") in values

@@ -104,8 +104,6 @@ html:has(.phone),html:has(.phone) body{height:100%;overflow:hidden;overscroll-be
 .phone .composer{min-height:48px;font-size:var(--t-md)}
 .phone .did{min-height:28px}
 .phone .msg:not(.is-live) :is(p,ul,ol){font-size:var(--t-chat)}
-/* fields are 16px on touch so iOS does not zoom on focus (platforms.md 2.4) */
-@media (pointer:coarse){.phone input,.phone textarea,.phone select,.phone [contenteditable]{font-size:max(16px,1em)}}
 /* a call's head is the page's top: it keeps the status bar's room */
 .phone>.pg .cw-head{padding-top:calc(var(--sat) + var(--s-2h))}
 

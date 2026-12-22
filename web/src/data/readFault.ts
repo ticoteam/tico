@@ -1,8 +1,9 @@
 import { ApiError } from '@/api/client';
 
-/** Whether reading again may answer differently: no answer, or the server's own failure (not a stopped company). A
-    refusal (4xx) or the app's own error would only fail again; Try again stays for those. */
-export const passing = (err: unknown) => err instanceof ApiError && (err.status === 0 || err.status >= 500) && err.code !== 'stopped';
+/** Whether reading again may answer differently: no answer, too many requests just now (429), or the server's own
+    failure (not a stopped company). Any other refusal (4xx) or the app's own error would only fail again; Try again
+    stays for those. */
+export const passing = (err: unknown) => err instanceof ApiError && (err.status === 0 || err.status === 429 || err.status >= 500) && err.code !== 'stopped';
 
 /**
  * Whether a read's fault takes the place of its rows. A refusal (any failure `passing` rules out: 401, 403, 404, a

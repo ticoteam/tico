@@ -350,7 +350,7 @@ const InlineGoogleConnect = lazy(() => import('@/features/library/exports').then
 
 /** The mail setups whose Confirm card a message shows its reader (`refs.shows`, `mail_setup:<id>`,
     backend/connect_cards.py): to any person who reads it but its sender, until it is deleted. Each card reads the
-    setup with the reader's own rights, so one they may not read shows nothing. */
+    setup with the reader's own rights, so one they may not read says in one line that it cannot be opened. */
 export function mailSetupsShown(m: Pick<ChatMessage, 'refs' | 'deleted' | 'sender_id'>, me: string | undefined): string[] {
   const shows: unknown = m.refs?.shows;
   if (m.deleted || !me?.startsWith('human:') || m.sender_id === me || !Array.isArray(shows)) return [];

@@ -337,28 +337,26 @@ def thread(world):
 
 def mail_setup(world):
     """POST /_e2e/mail-setup: Agent Ops, asked by Dana, prepares one setup of Builder Claude on her inbox (read and
-    write, replies and new, known addresses, 20 a day, ending 31 Jan 2027) and shows Dana its Confirm card in its
-    chat with her (`refs.shows`, backend/connect_cards.py). With `?policy_only=1` the setup only sets its daily cap
-    to 10 and grants no access. Only the mail setup journey calls it; it answers the setup's id."""
+    write, replies and new, known addresses, 20 a day, ending 31 Jan 2027). The product posts Dana its Confirm card
+    (mail_setup.post_cards): the fixture never does, so a product that stops posting fails the journey. With
+    `?policy_only=1` the setup only sets its daily cap to 10 and grants no access. Only the mail setup journey calls
+    it; it answers the setup's id. `later` puts that many newer messages from Agent Ops under the card."""
     from backend.auth import Identity
     from backend.store import H
 
     from backend.modules.channels.mail import mail_setup as MS
 
     agent_ops = Identity("human:" + DANA_ID, "owner", email=BOX, via="botops")
-    world.app.state.auth.settings.test_identities["botops-test"] = Identity(
-        "bot:" + H.FLEET_MAINTAINER, "bot", agent="test"
-    )
 
-    def prepare(policy_only: bool = False):
+    def prepare(policy_only: bool = False, later: int = 0):
         from backend.store import Problem
 
         try:
-            return _prepare(policy_only)
+            return _prepare(policy_only, later)
         except (RuntimeError, Problem, sqlite3.Error) as e:  # said to the journey, which prints it with its failure
             return JSONResponse({"error": repr(e)}, status_code=500)
 
-    def _prepare(policy_only):
+    def _prepare(policy_only, later):
         with world.store.transaction() as c:
             if not c.execute("SELECT 1 FROM bots WHERE id=?", (H.FLEET_MAINTAINER,)).fetchone():
                 c.execute(
@@ -366,11 +364,6 @@ def mail_setup(world):
                     (H.FLEET_MAINTAINER, H.FLEET_MAINTAINER),
                 )
                 c.execute("INSERT INTO bot_config(bot,owner_id) VALUES(?,?)", (H.FLEET_MAINTAINER, DANA_ID))
-                # the agent credential its test token stands for, as the world's own bots have (harness.py)
-                c.execute(
-                    "INSERT INTO agents(bot,harness,token_hash,created_at,created_by) VALUES(?,?,?,?,?)",
-                    (H.FLEET_MAINTAINER, "test", "x-" + H.FLEET_MAINTAINER, H.now(), "human:" + DANA_ID),
-                )
         body = {
             "mailbox": BOX,
             "access": "read_write",
@@ -382,12 +375,13 @@ def mail_setup(world):
         # Agent Ops acting for Dana, as its turn's own token is (part 1's tests cover that route's way in).
         with world.store.transaction() as c:
             setup = MS.prepare(c, world.app.state.auth, agent_ops, CLAUDE_ID, MS.SetupRequest(**body))
-        card = {
-            "to": "human:" + DANA_ID,
-            "text": "Here is the mail setup you asked for. Nothing changes until you confirm it.",
-            "refs": {"shows": ["mail_setup:" + setup["id"]]},
-        }
-        _ok(world.api("post", "/api/v2/messages", card, who="botops-test"), "the card")
+            card = c.execute(
+                "SELECT conversation_id FROM messages WHERE sender_id=? AND json_extract(refs,'$.shows[0]')=?",
+                (H.TICO_ACTOR, "mail_setup:" + setup["id"]),
+            ).fetchone()
+            for n in range(later):
+                text = f"Later note {n + 1}"
+                H.say(c, "bot:" + H.FLEET_MAINTAINER, "human:" + DANA_ID, text, conversation_id=card["conversation_id"])
         return JSONResponse({"setup": setup["id"]})
 
     _route(world, "/_e2e/mail-setup", prepare, ["POST"])

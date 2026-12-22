@@ -155,10 +155,10 @@ def _has_table(conn: Any, name: Any):
 
 def _queue_end(conn: Any, owner: Any, top: Any = False):
     """The rank that puts a task at the bottom (or the top) of this owner's queue."""
-    H = _H()
-    marks = ",".join("?" * len(H.ACTIVE_STATUSES))
+    # `status='open'` (hubdb.ACTIVE_STATUSES) is written out: a bound status cannot use the partial index that holds
+    # these ranks (tasks_open_pair_rank), and every open task's row is read for its rank instead.
     lo, hi = conn.execute(
-        f"SELECT MIN(rank), MAX(rank) FROM tasks WHERE owner_id=? AND status IN ({marks})", (owner, *H.ACTIVE_STATUSES)
+        "SELECT MIN(rank), MAX(rank) FROM tasks WHERE owner_id=? AND status='open'", (owner,)
     ).fetchone()
     if top:
         return (lo if lo is not None else 1.0) - 1.0
@@ -2084,13 +2084,18 @@ def task_create(
         # in its prompt, so the bot can reuse or reconcile overlapping work without merging distinct deliverables.
         related = []
         if reconcile_related and H.is_bot(target):
-            marks = ",".join("?" * len(H.ACTIVE_STATUSES))
+            # Each direction stops at its first eight on tasks_open_pair_rank: an OR of the two reads and sorts every open
+            # task between them. UNION, not UNION ALL: a bot that files for itself has one direction, named twice.
+            pair = (
+                "SELECT * FROM (SELECT id,title,status,owner_id,requester_id,rank,private,created_at FROM tasks "
+                "WHERE owner_id=? AND requester_id=? AND status='open' AND id<>? "
+                "ORDER BY (rank IS NULL),rank,created_at LIMIT 8)"
+            )
             related = H._rows(
                 conn.execute(
-                    "SELECT id,title,status,owner_id,requester_id,rank,private FROM tasks WHERE id<>? "
-                    f"AND status IN ({marks}) AND ((owner_id=? AND requester_id=?) OR (owner_id=? AND requester_id=?)) "
+                    f"SELECT id,title,status,owner_id,requester_id,rank,private FROM ({pair} UNION {pair}) "
                     "ORDER BY (rank IS NULL),rank,created_at LIMIT 8",
-                    (row["id"], *H.ACTIVE_STATUSES, target, actor, actor, target),
+                    (target, actor, row["id"], actor, target, row["id"]),
                 )
             )
             # The wake lands in this task's conversation. A private task its readers can't read is left out: listed

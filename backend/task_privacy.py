@@ -368,10 +368,8 @@ def prime_attempts(c, aids):
     from . import provenance_clock
 
     meetings = meeting_sources(c)
-    wanted = sorted(
-        {aid for aid in aids if isinstance(aid, str) and aid}
-        - {key[1] for key in values if isinstance(key, tuple) and key[:1] == ("attempt_tasks",)}
-    )
+    # Each run's key is looked up: a page primes many batches, and its cache holds tens of thousands of other keys.
+    wanted = sorted({aid for aid in aids if isinstance(aid, str) and aid and ("attempt_tasks", aid) not in values})
     for start in range(0, len(wanted), 250):
         chunk = wanted[start : start + 250]
         marks = ",".join("?" * len(chunk))

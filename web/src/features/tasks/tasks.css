@@ -258,9 +258,10 @@ html[data-layout="cards"] .sf-verdicts{justify-content:flex-start}
 .new-foot{display:flex;flex-wrap:wrap;justify-content:flex-end;align-items:center;gap:var(--s-2);margin-top:var(--s-1)}
 .new-chips{flex:1 1 235px;min-width:0;display:flex;flex-wrap:wrap;align-items:center;gap:var(--s-1);margin-left:0}
 .new-chips .dd{margin:0;max-width:100%;background:var(--well-2)}
-/* a phone: the sheet's handle (its hidden title cannot carry it), and its foot above the keyboard (--kb, NewTask) */
+/* a phone: the sheet's handle (its hidden title cannot carry it), and the chips on their own line, so Cancel and Add
+   stay side by side */
 html[data-layout="cards"] .modal.new-sheet::before{content:""}
-html[data-layout="cards"] .modal.new-sheet{margin-bottom:calc(var(--sheet-gap) + var(--kb,0px))}
+html[data-layout="cards"] .new-chips{flex-basis:100%}
 
 /* Swipe (swipe.tsx): a stage row's ← → sit before its "⋯"; Move anyway lists what the stage still needs */
 .sw:has(.tk-item){--sw-end:calc(var(--ctl-sm) + var(--s-1))}

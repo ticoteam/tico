@@ -14,20 +14,22 @@ export interface ThreadsPageProps {
   /** What the page holds: the thread `thread` (the list of every thread is the Inbox's All threads). */
   pane: 'thread';
   thread: string;
+  /** The message a link names (`?m=`): the thread opens on it. */
+  message?: string;
 }
 
 /** Threads: one open conversation; every thread is listed in the Inbox's All threads (`/threads` lands there). */
-export function ThreadsPage({ thread }: ThreadsPageProps) {
+export function ThreadsPage({ thread, message }: ThreadsPageProps) {
   return (
     <ThreadPane>
       <ThreadHead key={thread} id={thread} />
-      <ThreadConversation id={thread} />
+      <ThreadConversation id={thread} message={message} />
     </ThreadPane>
   );
 }
 
 /** A team's thread draws its updates and meetings as cards; a thread from outside has a box only to its agent. */
-function ThreadConversation({ id }: { id: string }) {
+function ThreadConversation({ id, message }: { id: string; message?: string }) {
   const { data } = useQuery(threadQuery(id));
   const title = useTitle(data);
   // A thread with an agent shows what it asked you to approve, as cards among its messages; a card's page opens
@@ -38,12 +40,13 @@ function ThreadConversation({ id }: { id: string }) {
   const team = data && teamOf(data);
   // 1:1 chat with an agent
   const agent = dmAgentOf(data, me);
-  if (team) return <TeamThread who={team} />;
+  if (team) return <TeamThread who={team} message={message} />;
   const outside = outsideOf(data);
   return (
     <Conversation
       id={id}
       variant="page"
+      focus={message}
       title={title || undefined}
       card={(m) => approvalCard(m) ?? callCard(m)}
       extra={done.length ? [...approvals, ...done] : approvals}

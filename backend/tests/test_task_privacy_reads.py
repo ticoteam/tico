@@ -702,7 +702,8 @@ def test_task_page_reads_a_fixed_number_of_statements_and_hides_private_provenan
 
 def test_what_a_run_did_elsewhere_is_read_together_and_hides_private_work(api):
     """A task's run says whom its agent messaged, and which tasks and links it filed, while it worked. An agent that
-    did a lot elsewhere costs what one that did little does, and what it did on a private task stays off the page."""
+    did a lot elsewhere costs what one that did little does, and what it did on a private task stays off the page.
+    Tasks it only filed cost nothing more: their rows are read whole with the list."""
     store = api.app.state.store
     with store.transaction() as c:
         hidden = H.task_create(c, "human:cara", "Private plan", "Secret", "human:cara", private=True, lint=False)
@@ -710,9 +711,9 @@ def test_what_a_run_did_elsewhere_is_read_together_and_hides_private_work(api):
             "INSERT INTO runners(id,label,owner_id,token_hash,created_at) VALUES('rn','Mac','ana','th',?)", (H.now(),)
         )
 
-    def task_with(size):
+    def task_with(size, ago, sent=True):
         now = H.now()
-        start, during, end = (H.shift(now, minutes=-size - m) for m in (9, 5, 1))
+        start, during, end = (H.shift(now, minutes=-ago - m) for m in (9, 5, 1))
         with store.transaction() as c:
             work = H.task_create(c, "human:ana", f"Release {size}", "Checklist", "bot:ops", lint=False)
             asked = H.task_comment(c, "human:ana", work["id"], "Please do", wake=False)
@@ -730,7 +731,9 @@ def test_what_a_run_did_elsewhere_is_read_together_and_hides_private_work(api):
             for n in range(size):
                 other = H.task_create(c, "human:ana", f"Other {size}-{n}", "x", "human:ben", lint=False)
                 names = {"see": "task:" + hidden["id"]} if n == 1 else None
-                for at, words, refs in ((other["id"], f"Told {n}", names), (hidden["id"], f"Secret {n}", None)):
+                for at, words, refs in (
+                    () if not sent else ((other["id"], f"Told {n}", names), (hidden["id"], f"Secret {n}", None))
+                ):
                     if at == hidden["id"] and n:
                         continue
                     said = H.task_comment(c, "human:cara", at, words, wake=False, extra_refs=refs)
@@ -740,6 +743,8 @@ def test_what_a_run_did_elsewhere_is_read_together_and_hides_private_work(api):
                     )
                 filed = H.task_create(c, "bot:ops", f"Filed {size}-{n}", "x", "human:cara", private=n == 2, lint=False)
                 c.execute("UPDATE tasks SET created_at=? WHERE id=?", (during, filed["id"]))
+                if not sent:
+                    continue
                 c.execute(
                     "INSERT INTO task_links(id,task_id,kind,url,title,added_by,created_at) "
                     "VALUES(?,?,'link','https://acme.example/x',?,'bot:ops',?)",
@@ -755,7 +760,7 @@ def test_what_a_run_did_elsewhere_is_read_together_and_hides_private_work(api):
 
     counts = {}
     for size in (3, 30):
-        tid = task_with(size)
+        tid = task_with(size, ago=10 * size)
         (ana, counts[size, "ana"]), (cara, counts[size, "cara"]) = (
             traced_get(api, "tasks/" + tid, "ana-test"),
             traced_get(api, "tasks/" + tid, "cara-test"),
@@ -769,6 +774,12 @@ def test_what_a_run_did_elsewhere_is_read_together_and_hides_private_work(api):
         private = {"Secret 0", "Told 1", f"Filed {size}-2", "Link 2"}
         assert did(ana) == {kind: [name for name in names if name not in private] for kind, names in every.items()}
     assert counts[30, "ana"] <= counts[3, "ana"] + 5 and counts[30, "cara"] <= counts[3, "cara"] + 5, counts
+
+    (_, none), (page, filed) = (
+        traced_get(api, "tasks/" + task_with(n, ago=100 + 10 * n, sent=False), "cara-test") for n in (0, 4)
+    )
+    assert did(page) == {"say": [], "task": [f"Filed 4-{n}" for n in range(4)], "link": []}
+    assert filed == none
 
 
 def test_needs_you_reads_a_fixed_number_of_statements_and_hides_private_items(api):

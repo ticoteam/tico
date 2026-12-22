@@ -135,6 +135,8 @@ html[data-layout="cards"] .money .pnl-head-menu{display:inline-grid}
 .money .ptrace .row-sub{white-space:normal;line-height:1.35}
 .money .facts .field{width:84px;height:var(--ctl-sm);padding:0 var(--s-2);font-size:var(--t-sm)}
 .money .facts .field input{text-align:right;font-variant-numeric:tabular-nums}
+/* a phone types at 16px, so $125,000 needs more room */
+html[data-layout="cards"] .money .facts .field{width:104px}
 
 /* a dialog's fields, the approver a decision waits for, values shown once */
 .money .dlg-form{display:grid;gap:var(--s-4)}

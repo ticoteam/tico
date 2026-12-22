@@ -2,7 +2,7 @@ import type { RefObject } from 'react';
 import { Combobox as BaseCombobox } from '@base-ui/react/combobox';
 import { Icon } from '@/kit/Icon';
 import { measureMenu, MenuItemBody } from '@/kit/Menu';
-import { sheetScrim, usePlacement } from '@/kit/Popover';
+import { rideKeys, sheetScrim, usePlacement } from '@/kit/Popover';
 // The quiet look is the value button's `.dd`: one rule set for both.
 import '@/kit/ValueButton/ValueButton.css';
 
@@ -86,7 +86,7 @@ export function Select<V extends string>({
       <BaseCombobox.Portal container={container}>
         {at.sheet && <BaseCombobox.Backdrop className={sheetScrim} />}
         <BaseCombobox.Positioner className={at.layer} style={at.style} align="start" sideOffset={6}>
-          <BaseCombobox.Popup className={`menu is-select has-search ${at.look}`}>
+          <BaseCombobox.Popup ref={rideKeys} className={`menu is-select has-search ${at.look}`}>
             <label className="search menu-search">
               <Icon name="search" />
               <BaseCombobox.Input ref={measureMenu} aria-label={`Search ${label}`} placeholder="Search" />

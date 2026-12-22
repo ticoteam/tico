@@ -10,6 +10,7 @@ describe('read retries', () => {
     expect(retry(0, new ApiError(504, 'http_504', 'Gateway Timeout', true))).toBe(false);
     expect(retry(0, new ApiError(503, 'starting', 'Tico is starting', true))).toBe(false);
     expect(retry(0, new ApiError(0, 'network', 'The server did not answer', true))).toBe(false);
+    expect(retry(0, new ApiError(429, 'rate_limited', 'Too many requests', true))).toBe(false);
   });
 
   it('retries once a server error the client sent only once, never a refusal', () => {

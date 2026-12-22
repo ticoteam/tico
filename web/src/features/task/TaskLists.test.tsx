@@ -1,6 +1,6 @@
 import { QueryClientProvider } from '@tanstack/react-query';
 import { createMemoryHistory, createRootRoute, createRouter, RouterProvider } from '@tanstack/react-router';
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { queryClient } from '@/data';
 import { Toasts } from '@/kit/Toast';
@@ -160,6 +160,31 @@ describe("a pipeline's list", () => {
     expect(await screen.findByText("These tasks didn't load · server error")).toBeTruthy();
     // a server error is read again by itself once the stream is back
     expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
+  });
+});
+
+describe("the open task's row", () => {
+  it('is brought into view when its list opens with it far down, and stays put for one already in view', async () => {
+    const many = Array.from({ length: 40 }, (_, i) => row(i + 1, `Task ${i + 1}`, 'review'));
+    tasks = () => ({ tasks: many });
+    // a box 400 high, its rows 34 each
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+      const at = [...document.querySelectorAll('.li')].indexOf(this);
+      const box = document.querySelector('.li-body');
+      return at < 0 ? new DOMRect(0, 0, 300, 400) : new DOMRect(0, at * 34 - (box?.scrollTop ?? 0), 300, 34);
+    });
+    try {
+      show({ list: 'eng', open: '30', current: cur(many[29]!) });
+      await waitFor(() => expect(titles()).toHaveLength(40));
+      // the 30th row, 986 down, in the middle of the box
+      expect(document.querySelector('.li-body')!.scrollTop).toBe(986 - 183);
+      cleanup();
+      show({ list: 'bot:qa', open: '3', current: cur(many[2]!) });
+      await waitFor(() => expect(titles()).toHaveLength(40));
+      expect(document.querySelector('.li-body')!.scrollTop).toBe(0);
+    } finally {
+      vi.restoreAllMocks();
+    }
   });
 });
 
