@@ -140,7 +140,18 @@ def _login_dependencies(c: Any, settings: Any) -> Any:
     ``{runner_id: {runtime: set(bots)}}``, *subscription_runtimes* is the
     frozenset of runtimes where every active bot that would need a computer
     login has an ``agent_subscriptions`` row instead (at least one bot does).
+
+    One Health page asks up to three times, so a snapshot computes it once and shares it: callers must not change it.
     """
+    return _HE().read_cache.value(
+        c,
+        ("health.login_dependencies", id(settings)),
+        lambda: _read_login_dependencies(c, settings),
+        shared=True,
+    )
+
+
+def _read_login_dependencies(c: Any, settings: Any) -> Any:
     HE = _HE()
     from .harnesses import harness_caps, normalize_fallback, resolve_harness  # pyright: ignore[reportUnknownVariableType] - untyped module
     from .shared_bots import follow  # pyright: ignore[reportUnknownVariableType] - untyped module
@@ -1164,23 +1175,16 @@ def _stuck(c: Any, rows: Any, online_ids: Any, who: Any, full: Any, auth: Any = 
     from .read_cache import prime
     from .auth import OPERATOR_SQL
 
-    for part in HE.H.chunks(sorted({row["bot"] for row in rows})):
-        marks = ",".join("?" * len(part))
-        found = {
-            r["bot"]: r
-            for r in c.execute(
-                f"SELECT bot,{HE.BS.CONFIG} AS config,owner_id FROM bot_config bc {HE.BS.JOIN} WHERE bot IN ({marks})",
-                part,
-            )
+    stuck = {row["bot"] for row in rows}
+    found = {r["bot"]: r for r in HE.read_cache.configs(c) if r["bot"] in stuck}
+    cast(Any, prime)(c, cast(Any, readiness).CONFIG_SQL, {(s,): found.get(s) for s in stuck})
+    cast(Any, prime)(c, OPERATOR_SQL, {(s,): found.get(s) for s in stuck})
+    configured.update(
+        {
+            bot: (HE.H._json(r["config"], {}) or cast("dict[Any, Any]", {})).get("runtime") or ""
+            for bot, r in found.items()
         }
-        cast(Any, prime)(c, cast(Any, readiness).CONFIG_SQL, {(s,): found.get(s) for s in part})
-        cast(Any, prime)(c, OPERATOR_SQL, {(s,): found.get(s) for s in part})
-        configured.update(
-            {
-                bot: (HE.H._json(r["config"], {}) or cast("dict[Any, Any]", {})).get("runtime") or ""
-                for bot, r in found.items()
-            }
-        )
+    )
     out: list[Any] = []
     for row in rows:
         label, reason = row["computer"], row["reason"]

@@ -60,11 +60,9 @@ def _withheld(c: Any, settings: Any) -> Any:
     from .execution import _github_app, _repository_of  # pyright: ignore[reportPrivateUsage, reportUnknownVariableType] - untyped module
     from .repositories import Homes
 
-    configs = {
-        r["bot"]: r
-        for r in c.execute(f"SELECT bot,{HE.BS.CONFIG} AS config,repo FROM bot_config bc {HE.BS.JOIN}")  # read once
-    }
-    bots = [r["id"] for r in c.execute("SELECT id FROM bots WHERE state<>'archived' ORDER BY id")]
+    configs = {r["bot"]: r for r in HE.read_cache.configs(c)}
+    # `state` may be NULL, which is no state to back up either.
+    bots = sorted(b["id"] for b in HE.H.bots(c) if b["state"] not in (None, "archived"))
     app, homes, out = (cast(Any, _github_app)(c),), cast(Any, Homes)(c), cast("dict[Any, Any]", {})
     for bot in bots:
         repository, owner = cast(Any, _repository_of)(c, settings, bot, configs.get, app)
@@ -581,15 +579,7 @@ def harness_denies(c: Any, settings: Any, unread: list[Any] | None = None) -> An
         reads = Reads(c, bots)
     except Exception:
         reads = None
-    configs: dict[Any, Any] = {}
-    for part in HE.H.chunks(bots):
-        configs.update(
-            (r["bot"], r)
-            for r in c.execute(
-                f"SELECT bot,repo,{HE.BS.CONFIG} AS config FROM bot_config bc {HE.BS.JOIN} WHERE bot IN ({','.join('?' * len(part))})",
-                part,
-            )
-        )
+    configs: dict[Any, Any] = {r["bot"]: r for r in HE.read_cache.configs(c)}
     out: list[Any] = []
     for bot, writes in denied:
         try:
