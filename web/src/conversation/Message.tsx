@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type ReactElement, type ReactNode } from 'react';
+import { Suspense, useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type ReactElement, type ReactNode } from 'react';
 import { useAction } from '@/actions';
 import { meQuery, useActorIdentity } from '@/data';
 import { copyText } from '@/lib/clipboard';
@@ -13,6 +13,7 @@ import { IconButton } from '@/kit/IconButton';
 import { ContextMenu, MenuItem } from '@/kit/Menu';
 import { useCards } from '@/kit/Popover';
 import { SkeletonRows } from '@/kit/Skeleton';
+import { lazyRetry } from '@/kit/lazyRetry';
 import { toast } from '@/kit/Toast';
 import { DidLine } from '@/kit/DidLine';
 import { FlowMark } from '@/kit/FlowMark';
@@ -314,7 +315,7 @@ export function browsersOf(m: Pick<ChatMessage, 'refs' | 'deleted'>, me: string 
 }
 
 // Loaded when first opened: the live view is the team feature's, and the chat never imports a feature up front.
-const BrowserDialog = lazy(() => import('@/features/team/exports').then((m) => ({ default: m.BrowserDialog })));
+const BrowserDialog = lazyRetry(() => import('@/features/team/exports').then((m) => ({ default: m.BrowserDialog })));
 
 /** Open the live browser a message asks the person to use, in place. */
 function Browsers({ m, me }: { m: ChatMessage; me: string | undefined }) {
@@ -346,7 +347,7 @@ export function connectsGoogle(m: Pick<ChatMessage, 'refs' | 'deleted' | 'sender
 }
 
 // Loaded when first shown: the card is the library feature's, and the chat never imports a feature up front.
-const InlineGoogleConnect = lazy(() => import('@/features/library/exports').then((m) => ({ default: m.InlineGoogleConnect })));
+const InlineGoogleConnect = lazyRetry(() => import('@/features/library/exports').then((m) => ({ default: m.InlineGoogleConnect })));
 
 /** The mail setups whose Confirm card a message shows its reader (`refs.shows`, `mail_setup:<id>`,
     backend/connect_cards.py): to any person who reads it but its sender, until it is deleted. Each card reads the
@@ -358,7 +359,7 @@ export function mailSetupsShown(m: Pick<ChatMessage, 'refs' | 'deleted' | 'sende
 }
 
 // Loaded when first shown, as the Google card is: the card is the settings feature's.
-const MailSetupCard = lazy(() => import('@/features/settings/exports').then((m) => ({ default: m.MailSetupCard })));
+const MailSetupCard = lazyRetry(() => import('@/features/settings/exports').then((m) => ({ default: m.MailSetupCard })));
 
 /** The Connect Google card a message shows, in place. */
 function ConnectCards({ m, me }: { m: ChatMessage; me: string | undefined }) {

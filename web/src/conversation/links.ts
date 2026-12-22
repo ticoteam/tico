@@ -112,7 +112,8 @@ export function pointerOf(href: string, origin: string): Pointer | null {
     const f = fileAt(u.pathname, u.searchParams);
     if (f) return f;
     if (u.pathname.startsWith('/api/')) return null;
-    return appAt(u.pathname.replace(/^\/next(?=\/|$)/, '') + u.search);
+    // one slash first: `//` would name a host, and an address with none throws while the message draws
+    return appAt(u.pathname.replace(/^\/next(?=\/|$)/, '').replace(/^\/+/, '/') + u.search);
   }
   return webAt(u);
 }
