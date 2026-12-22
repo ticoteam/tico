@@ -162,6 +162,34 @@ def test_a_bot_renamed_while_its_review_is_open_gets_no_second_review(api):
     assert naming(api, review['id'], 'job-after-the-rename')
 
 
+def test_the_lookup_for_a_bots_open_review_leaves_finished_tasks_unread(api):
+    """Every sweep asks inside its write for each held run, and Agent Ops keeps every task Tico ever filed to it."""
+    agent_ops(api)
+    owner = H.bot_actor(H.FLEET_MAINTAINER)
+
+    def filed(c, bot, done=True):
+        body = "Read its runs.\n\n" + H.BOT_REVIEW_ID.format(id=bot)
+        title = TITLE if bot == "ops" else "Review another's runs"
+        made = H.task_create(c, H.TICO_ACTOR, title, body, owner, deduplicate=False, lint=False)["id"]
+        if done:
+            H.task_close(c, H.TICO_ACTOR, made, "Settled.")
+        return made
+
+    with api.app.state.store.transaction() as c:
+        assert H.last_bot_review(c, "ops", owner, TITLE) is None
+        finished = [filed(c, "ops") for _ in range(2)]
+        for n, tid in enumerate(finished):
+            c.execute("UPDATE tasks SET created_at=? WHERE id=?", (H.shift(H.now(), minutes=n - 90), tid))
+        for _ in range(51):  # a whole page of newer ones about another bot
+            filed(c, "other")
+        assert H.bot_review_tasks(c, "ops", owner, TITLE) == []
+        last = H.last_bot_review(c, "ops", owner, TITLE)
+        assert (last["id"], last["status"]) == (finished[1], "closed"), "the newest finished one, to reopen"
+        still_open = filed(c, "ops", done=False)
+        assert [t["id"] for t in H.bot_review_tasks(c, "ops", owner, TITLE)] == [still_open]
+        assert H.last_bot_review(c, "ops", owner, TITLE)["id"] == still_open
+
+
 def test_the_next_bot_to_take_a_renamed_bots_slug_gets_a_review_of_its_own(api):
     """The two bots' reviews share a title, and the id in their instructions tells them apart."""
     machine, message, first = held(api)

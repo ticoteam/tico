@@ -10,6 +10,7 @@ unchanged. This module imports nothing from hubdb at load, so hubdb can import i
 (`now`, `new_id`, `refuse`, `event`...) through `_H()` when it runs, so a test that patches `H.now` patches them too.
 """
 
+import json
 import re
 import functools
 import sqlite3
@@ -41,6 +42,7 @@ __all__ = [
     "BOT_REVIEW_ID",
     "_BOT_REVIEW_ID",
     "bot_review_tasks",
+    "last_bot_review",
     "task_run_now",
     "_wake",
 ]
@@ -164,20 +166,44 @@ BOT_REVIEW_ID = "Bot id: {id}."
 _BOT_REVIEW_ID = re.compile(r"^Bot id: (\S+)\.$", re.M)
 
 
-def bot_review_tasks(conn: Any, bot_id: Any, owner: Any, title: Any):
-    """The tasks `owner` holds about this bot, the ones still open first and then newest first: those whose words
-    (`task_words`, given as `body`) name its id, and one filed before they did under the title the bot has now, unless
-    its words name another bot."""
+def _about_bot(conn: Any, bot_id: Any, owner: Any, title: Any, which: str, *args: Any):
     H = _H()
     rows = conn.execute(
-        "SELECT id,status FROM tasks WHERE owner_id=? AND "
-        f"(title=? OR (requester_id=? AND {H.TASK_SAYS_SQL})) "
-        "ORDER BY (status='open') DESC,created_at DESC",
-        (owner, title, TICO_ACTOR, BOT_REVIEW_ID.format(id=bot_id)),
+        f"SELECT id,status FROM tasks WHERE owner_id=? AND {which} AND "
+        f"(title=? OR (requester_id=? AND {H.TASK_SAYS_SQL})) ORDER BY created_at DESC",
+        (owner, *args, title, TICO_ACTOR, BOT_REVIEW_ID.format(id=bot_id)),
     ).fetchall()
     found = [{**dict(row), "body": H.task_words(conn, row["id"])} for row in rows]
     named = ((row, _BOT_REVIEW_ID.search(row["body"])) for row in found)
     return [row for row, mark in named if not mark or mark.group(1) == bot_id]
+
+
+def bot_review_tasks(conn: Any, bot_id: Any, owner: Any, title: Any):
+    """The open tasks `owner` holds about this bot, newest first: those whose words (`task_words`, given as `body`)
+    name its id, and one filed before they did under the title the bot has now, unless its words name another bot.
+    Every sweep asks this inside its write for each held run, so it never reads the words of finished tasks: Agent Ops
+    keeps well over a thousand of those."""
+    return _about_bot(conn, bot_id, owner, title, "status='open'")
+
+
+def last_bot_review(conn: Any, bot_id: Any, owner: Any, title: Any):
+    """The newest open one of `bot_review_tasks`, else the newest finished task about this bot, or None. Finished ones
+    are read a page at a time, newest first, and no further back than the first found."""
+    if found := bot_review_tasks(conn, bot_id, owner, title):
+        return found[0]
+    ids = [
+        row[0]
+        for row in conn.execute(
+            "SELECT id FROM tasks WHERE owner_id=? AND status<>'open' AND (title=? OR requester_id=?) "
+            "ORDER BY created_at DESC",
+            (owner, title, TICO_ACTOR),
+        )
+    ]
+    for start in range(0, len(ids), 50):
+        page = json.dumps(ids[start : start + 50])
+        if found := _about_bot(conn, bot_id, owner, title, "id IN (SELECT value FROM json_each(?))", page):
+            return found[0]
+    return None
 
 
 def _private_task_write[**P, R](fn: Callable[P, R]) -> Callable[P, R]:
