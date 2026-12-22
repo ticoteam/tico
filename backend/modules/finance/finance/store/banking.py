@@ -1637,9 +1637,12 @@ def recipient_paid(c: sqlite3.Connection, recipient_id: str) -> bool:
 
 
 def stripe_source(c: sqlite3.Connection, money_account_id: str, kinds: Sequence[str], link: str) -> Any:
-    """The Stripe row of these kinds whose link is this id (a sale, or a payout), the first one taken in."""
+    """The Stripe row of these kinds whose link is this id (a sale, or a payout), the first one taken in. It names the
+    link's index: with no statistics the planner walks the account by day instead, which gives the order without a sort,
+    and reads every row's raw copy for each waiting refund, in a Stripe sync's write transactions."""
     return c.execute(
-        f"SELECT * FROM fin_feed_txns WHERE money_account_id=? AND kind IN ({_marks(kinds)}) AND "
+        "SELECT * FROM fin_feed_txns INDEXED BY fin_feed_txns_stripe_link WHERE money_account_id=? AND "
+        f"kind IN ({_marks(kinds)}) AND "
         "json_extract(raw, '$.link')=? ORDER BY txn_date, id LIMIT 1",
         (money_account_id, *kinds, link),
     ).fetchone()
@@ -1711,10 +1714,11 @@ def refunds_of(c: sqlite3.Connection, original_id: str) -> list[Any]:
     ).fetchall()
 
 
-# The reads below run in a Stripe sync's write transactions (stripe_post.batch_done, stripe_post.stale), over a feed that
-# only grows and rows that each carry the provider's whole answer. They name the partial index of the rows they are
-# about: without it the planner walks the account's every row by day, or takes `entry_id IS NULL` or `card_id IS NULL`
-# for a narrow seek (as in waiting_credits), and every other writer waits for all of it.
+# The reads below run in a Stripe sync's write transactions (stripe_post.batch_done), or just before one
+# (stripe_post.overdue), over a feed that only grows and rows that each carry the provider's whole answer. They name the
+# partial index of the rows they are about: without it the planner walks the account's every row by day, or takes
+# `entry_id IS NULL` or `card_id IS NULL` for a narrow seek (as in waiting_credits), and every other writer waits for
+# all of it.
 def stripe_summary_rows(c: sqlite3.Connection, money_account_id: str) -> list[Any]:
     """Stripe rows marked for their day's summary entry that have not posted yet."""
     return c.execute(
