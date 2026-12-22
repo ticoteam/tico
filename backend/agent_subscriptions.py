@@ -781,6 +781,8 @@ def resolve(
         limited = ""
         if HOLD.payment(hold.get("error")):
             reason = f"payment past due, retry at {when}"
+        elif HOLD.key_refused(hold.get("error")):
+            reason = f"the provider refused this API key. Replace it in Settings > Providers, or retry at {when}"
         elif hold.get("capacity"):
             reason = f"busy until {when}"
         else:

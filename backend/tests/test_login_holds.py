@@ -1028,6 +1028,10 @@ def test_a_refused_request_flagged_with_the_logins_limit_says_it_was_refused(api
         assert "plan usage limit" not in focus
     assert login_holds.window("You've hit your limit") == "plan usage limit"
     assert login_holds.window("") == "plan usage limit"
+    refused = login_holds.window("Invalid API key · Fix external API key")
+    assert refused == "refused the request (Invalid API key · Fix external API key)"
+    source = {"kind": refused, "runtime": "claude", "role": "primary"}
+    assert login_holds.failure_line({"limit_source": source}) == "failed: request refused (Claude, primary)"
 
 
 def test_a_limited_turn_the_runner_says_needs_a_claude_code_update_is_a_refused_request(api, monkeypatch):
