@@ -20,6 +20,7 @@ import { FiguresStrip, ReadFault, Section } from '@/pagekinds';
 import { StateBody } from '@/pagekinds';
 import { placeMonitorsQuery, saveMonitor, type PlaceMonitor } from '@/features/routines/exports';
 import { fixHref } from './fixes';
+import { PendingSection } from './Company';
 import { Foot, NO_ACCESS, Verb, Word, act, isForbidden, micros } from './parts';
 import { billingFor, changelogQuery, healthQuery, type BillingMonth, type HealthFix, type SessionWorktrees } from './queries';
 import type { ChangelogEntry, ChangelogList } from '@/api/schema';
@@ -344,7 +345,7 @@ function HealthRules() {
   const [conflict, setConflict] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  if (q.isPending) return null;
+  if (q.isLoading) return <PendingSection />;
 
   const startEdit = () => {
     if (!rule) return;
