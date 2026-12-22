@@ -146,9 +146,7 @@ this.
     under a hard floor: less than 5% or 5 GiB free (`HOLD_FREE_PCT`, `HOLD_FREE_GB`), well under the 15% or
     10 GiB placement and grow line, so a full Large machine that cannot grow still runs the work that frees space.
     Running turns finish. Queued jobs can be claimed once space recovers. The newest recent disk sample since boot
-    takes priority over the readiness report. A missing reading alone does not hold work. Health names the hold
-    on each waiting bot ("… is low on disk space (N GB, N% free). Free space or add a computer.") instead of
-    "Not started after 15 min". The old computer also checks for
+    takes priority over the readiness report. A missing reading alone does not hold work. The old computer also checks for
     [generated files left after moves](worktrees.md#low-disk).
   - **Moves.** A nearly full computer gives up at most one eligible bot an hour. Below 8% or 8 GB free it can
     move one every five minutes. The next check uses the current disk reading and the last successful move.

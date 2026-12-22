@@ -1895,25 +1895,10 @@ def test_a_full_large_base_still_takes_turns_until_the_hard_floor(cloud):
     with cloud.store.read() as c:
         assert CM.low_disk(CM.computer_disk(c, rid, CM.row(c, CM.SHARED)))
         assert CM.disk_holds_work(c, rid, CM.row(c, CM.SHARED))  # placement and binding still pass it over
-        assert not CM.held(c, rid) and CM.claim_disk(c, rid) is None
+        assert not CM.held(c, rid)
     for free in (4, 0):  # under 5%
         disk(cloud, machine, free, ("ops",))
         with cloud.store.read() as c:
             assert CM.held(c, rid) == CM.DISK_HELD
-            assert CM.claim_disk(c, rid)["free_bytes"] == free * GB
     assert CM.out_of_disk({"free_bytes": 4 * GB, "total_bytes": 40 * GB})  # 10% free, but under 5 GiB
     assert not CM.out_of_disk({"free_bytes": 6 * GB, "total_bytes": 100 * GB})
-
-    # Health names the disk, not "Not started after 15 min".
-    disk(cloud, machine, 4, ("ops",))
-    work(cloud)
-    with cloud.store.transaction() as c:
-        c.execute(
-            "UPDATE jobs SET created_at=? WHERE bot_id='ops' AND state='queued'",
-            (H.shift(H.now(), minutes=-16),),
-        )
-    body = get(cloud.api, "health")
-    queue = next(row for row in body["checks"] if row["id"] == "queue")
-    assert "low on disk space (4.0 GB, 4% free)" in queue["summary"], queue
-    assert "Free space or add a computer" in queue["summary"]
-    assert "Not started after" not in queue["summary"]

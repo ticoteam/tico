@@ -2598,15 +2598,6 @@ def disk_holds_claims(c, runner_id, machine):
     return disk if out_of_disk(disk) else None
 
 
-def claim_disk(c, runner_id):
-    """The disk reading holding new turns on computer `runner_id` when that is why the claim gives it none (Health
-    names it), else None."""
-    if claim_status(c, runner_id)[0] != DISK_HELD:
-        return None
-    found = c.execute("SELECT woke_at FROM cloud_machines WHERE runner_id=? LIMIT 1", (runner_id,)).fetchone()
-    return disk_holds_claims(c, runner_id, dict(found) if found else None)
-
-
 def claim_status(c, runner_id):
     """Why the claim gives computer `runner_id` no new turn, or "": it is a cloud machine reserved for a stop
     (`reserve`, until its reservation lapses), awaiting reconciliation of an unanswered manual deletion, one HQ
