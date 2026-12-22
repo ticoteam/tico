@@ -1841,6 +1841,8 @@ def message_sender(app, auth, may_reference, routed_message, visual_view):
         check_refs(c, who, body.refs)
         body = recipient_gate.require_recipient(c, who, body.to, body=body, auth=auth)
         to, refs, conversation_id, way = body.to, body.refs, body.conversation_id, body.delivery
+        # A mail setup's card Tico already posted to them is not shown to them twice.
+        refs = connect_cards.without_posted(refs, lambda sid: channel_hooks.mail().has_setup_card(c, sid, to))
         # A message to an agent in a task's own thread is that agent's session message, as the task's route writes one
         # (task_comments_routes.session_target): a person must be one who may direct the task, and it is stamped.
         # Send anyway's replay writes through here too.

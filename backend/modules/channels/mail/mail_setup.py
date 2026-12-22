@@ -3,7 +3,8 @@ sending setup for one bot", spec of 21 Dec 2026, with the Security Owner's autho
 
 Agent Ops, asked by a person (or the person themselves), prepares one setup for one bot and one mailbox: the bot's
 access level on that mailbox and values for the bot's own sending policy layer (`bot:<id>`), with an optional end
-date. Preparing changes nothing. The setup is applied only when every part of it has been confirmed by a person who
+date. Preparing changes nothing but this: in the same write, Tico itself posts the setup's Confirm card to each person
+who must confirm a part (`post_cards`), and with nobody to ask nothing is prepared. The setup is applied only when every part of it has been confirmed by a person who
 holds that right today, by their own click while signed in to Tico:
 
 - the access part: the mailbox's own person for a personal mailbox, an admin for a shared inbox
@@ -37,6 +38,8 @@ from pydantic import Field
 
 from backend import api_routing
 from backend import audit_log
+from backend import connect_cards
+from backend import threads
 from backend.deps import Injected
 from backend.models import Contract, Empty
 from backend.store import H, Problem
@@ -439,10 +442,16 @@ def prepare(c, auth, who, bot, body):
         "parts": [part for part, needed in (("access", access), ("policy", values)) if needed],
     }
     now = H.now()
-    # A new proposal for the same bot and mailbox replaces one still waiting.
-    for old in c.execute(
+    waiting = c.execute(
         "SELECT * FROM mail_setups WHERE bot_id=? AND mailbox_id=? AND state='proposed'", (bot, box["id"])
-    ).fetchall():
+    ).fetchall()
+    for old in waiting:
+        # The same call again (a retry): the setup that waits, its card already posted.
+        if old["content_hash"] == _hash(content) and not _lapsed(c, dict(old)) and _posted(c, old["id"]):
+            return view(c, auth, dict(old), who=requester_who)
+    asked = _to_ask(auth, c, content)
+    # A new proposal for the same bot and mailbox replaces one still waiting.
+    for old in waiting:
         _audit(c, _set(c, old["id"], state="voided", result=S.dump({"why": "replaced"})), "voided", preparer)
     sid = H.new_id()
     c.execute(
@@ -466,7 +475,67 @@ def prepare(c, auth, who, bot, body):
     )
     row = _row(c, sid)
     _audit(c, row, "proposed", preparer, via="botops" if preparer != requester else None)
-    return view(c, auth, row)
+    post_cards(c, row, asked)
+    return view(c, auth, row, who=requester_who)
+
+
+# --------------------------------------------------------------------------------------------- the Confirm card
+# The words of the message that carries the card: they reach notifications and search as text, so they name nothing of
+# the setup. The card says it all, read with its reader's own rights.
+CARD_WORDS = "A mail setup waits for you. Nothing changes until it is confirmed."
+
+
+def _to_ask(auth, c, content):
+    """Who gets the Confirm card: for each part, the person who asked for the setup when they hold it, else everyone
+    who holds it today (`holds`). A part nobody can confirm refuses the setup."""
+    requester = content["requested_by"]
+    asked = []
+    for part in content["parts"]:
+        found = [requester] if holds(auth, c, content, part, requester) else []
+        if not found:
+            people = (H.human_actor(pid) for pid in sorted(MA._Facts(c).people))
+            found = [actor for actor in people if holds(auth, c, content, part, actor)]
+        if not found:
+            raise Problem(
+                "nobody_to_confirm",
+                "Nobody can confirm this setup: it needs " + who_can(c, content, part) + ", signed in to Tico",
+                409,
+            )
+        asked += [actor for actor in found if actor not in asked]
+    return asked
+
+
+def post_cards(c, row, people):
+    """Tico's message with the setup's Confirm card, one to each of `people`, in the caller's transaction: a card that
+    cannot be posted undoes the setup too. It goes in their private chat with Agent Ops, read by them alone (never a
+    bot's shared Home); without an Agent Ops bot, in Tico's own notices to them."""
+    refs = {"shows": [connect_cards.MAIL_SETUP + row["id"]]}
+    agent_ops = H.bot(c, AGENT_OPS)
+    for actor in people:
+        room = None
+        if agent_ops and agent_ops.get("state") != "archived":
+            room = threads.dm(c, actor, [H.bot_actor(AGENT_OPS)], private=True)["id"]
+        H.say(c, H.TICO_ACTOR, actor, CARD_WORDS, conversation_id=room, kind="notice", refs=refs)
+
+
+def _posted(c, sid, actor=""):
+    """Whether Tico's card for this setup stands in a chat (`actor`'s own, when given)."""
+    row = _row(c, sid)
+    return bool(
+        c.execute(
+            "SELECT 1 FROM messages m WHERE m.sender_id=? AND m.kind='notice' AND m.created_at>=? "
+            "AND m.deleted_at IS NULL "
+            "AND (?='' OR m.recipient_id=?) "
+            "AND EXISTS (SELECT 1 FROM json_each(m.refs,'$.shows') WHERE value=?) LIMIT 1",
+            (H.TICO_ACTOR, row["created_at"], actor, actor, connect_cards.MAIL_SETUP + sid),
+        ).fetchone()
+    )
+
+
+def has_card(c, sid, actor):
+    """Whether `actor` already has this setup's card from Tico, so a message to them that shows it again (Agent Ops's,
+    say) carries none (thread_api's send)."""
+    return _posted(c, sid, actor)
 
 
 # ---------------------------------------------------------------------------------------------------- confirm
@@ -546,7 +615,7 @@ def confirm(c, auth, who, sid, body):
     _audit(c, row, "confirmed", who.actor, {"parts": mine})
     if all(p in confirms for p in content["parts"]):
         row = _apply(c, auth, row)
-    return view(c, auth, row)
+    return view(c, auth, row, who=who)
 
 
 def _apply(c, auth, row):
@@ -629,7 +698,7 @@ def decline(c, auth, who, sid):
         raise refuse(c, row, who, Problem("forbidden", "Only a person who may confirm it declines it", 403))
     row = _set(c, sid, state="declined", ended_at=H.now(), ended_by=who.actor)
     _audit(c, row, "declined", who.actor)
-    return view(c, auth, row)
+    return view(c, auth, row, who=who)
 
 
 # ----------------------------------------------------------------------------------------------------- revoke
@@ -737,7 +806,7 @@ def revoke(c, auth, who, sid, *, why=""):
     )
     event = "expired" if expired else "revoked"
     _audit(c, row, event, actor, {**result, "kept_sends": len(kept)}, via=None if why else (who.via or None))
-    return view(c, auth, row) if auth else None
+    return view(c, auth, row, who=who) if auth else None
 
 
 def end_for(c, why, *, bot="", mailbox_id="", person_id=""):
@@ -824,7 +893,9 @@ def sweep(store, at=None):
 
 
 # ------------------------------------------------------------------------------------------------------- view
-def view(c, auth, row, *, history=False):
+def view(c, auth, row, *, who, history=False):
+    """The whole record as `who` reads it: `may_confirm` and `may_decline` say which of the card's buttons are theirs
+    (a part they hold that still waits; any part they hold)."""
     content = _content(row)
     confirms = json.loads(row["confirms"] or "{}")
     lines = []
@@ -834,6 +905,9 @@ def view(c, auth, row, *, history=False):
         change = content["effective"].get(key) or {}
         lines.append({"setting": key, "before": change.get("before"), "after": change.get("after")})
     eff_mode = content["effective"]["mode"]
+    held = []
+    if row["state"] == "proposed":
+        held = [p for p in content["parts"] if holds(auth, c, content, p, who.actor)]
     out = {
         "id": row["id"],
         "state": row["state"],
@@ -856,6 +930,8 @@ def view(c, auth, row, *, history=False):
             {"part": p, "who_can": who_can(c, content, p), "confirmed_by": (confirms.get(p) or {}).get("by")}
             for p in content["parts"]
         ],
+        "may_confirm": any(p not in confirms for p in held),
+        "may_decline": bool(held),
         "kept": _kept(c, content),
         "expires_at": row["expires_at"],
         "applied_at": row["applied_at"],
@@ -905,7 +981,7 @@ def shown(c, auth, who, row, *, history=False):
     """A setup as `who` may read it: the whole record (with its history when asked) for a person who may confirm,
     revoke or asked for it; the resulting settings for the bot itself; None for anyone else."""
     if _readers(auth, c, who, row):
-        return view(c, auth, row, history=history)
+        return view(c, auth, row, who=who, history=history)
     if _the_bot(who, row):
         return _bot_view(row)
     return None
@@ -1006,7 +1082,7 @@ def mailbox_list_route(request: Request, mid: str, deps: Injected):
             "ORDER BY created_at DESC LIMIT 50",
             (box["id"],),
         ).fetchall()
-        return {"setups": [view(c, deps.auth, dict(r)) for r in rows if _readers(deps.auth, c, who, dict(r))]}
+        return {"setups": [view(c, deps.auth, dict(r), who=who) for r in rows if _readers(deps.auth, c, who, dict(r))]}
 
 
 @router.get("/api/v2/mail-setups/{sid}")
