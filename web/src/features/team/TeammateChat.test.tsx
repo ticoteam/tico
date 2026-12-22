@@ -8,6 +8,7 @@ import { NO_SIDEBAR_SKILL, TeammateChat } from './TeammateChat';
 vi.mock('@/conversation', async () => ({
   timelineQuery: (await import('@/conversation/queries')).timelineQuery,
   useDoneLines: () => [],
+  MessageBones: () => <div role="status" aria-label="Loading messages" />,
   Conversation: ({
     id,
     mentionOnly,
@@ -92,6 +93,7 @@ describe('TeammateChat', () => {
       await Promise.resolve();
     });
     expect(asked.some((u) => u.includes('/threads/dm'))).toBe(false);
+    expect(screen.queryByRole('status')).toBeNull();
     await act(async () => {
       answerMe();
       await new Promise((r) => setTimeout(r, 0));
@@ -105,10 +107,13 @@ describe('TeammateChat', () => {
   it('opens the direct thread with a teammate once it knows who I am @s604', async () => {
     show('ana');
     expect(asked.some((u) => u.includes('/threads/dm'))).toBe(false);
+    // an agent is never me: its chat shows as loading meanwhile, not an empty pane
+    expect(screen.getByRole('status', { name: 'Loading messages' })).toBeTruthy();
     await act(async () => {
       answerMe();
     });
     const chat = await screen.findByTestId('conversation');
+    expect(screen.queryByRole('status')).toBeNull();
     expect(chat.textContent).toBe('th-1');
     expect(asked.find((u) => u.includes('/threads/dm'))).toContain('with=bot%3A0190-ana');
     // every message reaches the agent: its box has no @ list
