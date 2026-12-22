@@ -256,6 +256,46 @@ describe('Settings › Providers', () => {
 
   const payerPath = '/api/v2/bots/a1/subscriptions';
 
+  it('takes an OpenRouter key, says it is connected, and changes or removes it', async () => {
+    let connected = false;
+    serve((url, method) => {
+      if (url === '/api/v2/providers/openrouter') connected = method === 'POST';
+      if (url === '/api/v2/providers' || url === '/api/v2/providers/openrouter') return ok({ enabled: [], default: {}, revision: 1, openrouter_connected: connected });
+      return undefined;
+    });
+    show(<SettingsPage section="providers" />, '/settings/providers');
+    const paste = async (button: string, secret: string) => {
+      const dialog = within(await screen.findByRole('dialog'));
+      fireEvent.change(dialog.getByLabelText('OpenRouter API key'), { target: { value: secret } });
+      fireEvent.click(dialog.getByRole('button', { name: button }));
+      await waitFor(() => expect(sent.at(-1)).toEqual({ url: '/api/v2/providers/openrouter', method: 'POST', body: { secret } }));
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    };
+    await waitFor(() => expect(queryClient.getQueryData(['settings', 'providers'])).toBeTruthy());
+    fireEvent.click(await screen.findByRole('button', { name: 'Add' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: /OpenRouter key/ }));
+    await paste('Add', 'sk-or-made-up');
+    const section = within(await screen.findByRole('region', { name: 'OpenRouter' }));
+    expect(section.getByText(/Connected/)).toBeTruthy();
+    expect(section.getByRole('link', { name: 'Library › Apps' }).getAttribute('href')).toBe('/library/tools');
+    fireEvent.click(section.getByRole('button', { name: 'Change' }));
+    await paste('Change', 'sk-or-another');
+    fireEvent.click(section.getByRole('button', { name: 'Remove' }));
+    fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Remove' }));
+    await waitFor(() => expect(sent.at(-1)).toMatchObject({ url: '/api/v2/providers/openrouter', method: 'DELETE' }));
+    await waitFor(() => expect(screen.queryByRole('region', { name: 'OpenRouter' })).toBeNull());
+  });
+
+  it('offers a member no way to add, change or remove the OpenRouter key', async () => {
+    queryClient.setQueryData(['me'], { id: 'human:p2', email: 'ben@example.test', role: 'human', slug: null });
+    serve((url) => (url === '/api/v2/providers' ? ok({ enabled: [], default: {}, revision: 1, openrouter_connected: true }) : undefined));
+    show(<SettingsPage section="providers" />, '/settings/providers');
+    const section = within(await screen.findByRole('region', { name: 'OpenRouter' }));
+    expect(section.getByText(/Connected/)).toBeTruthy();
+    expect(section.queryByRole('button', { name: 'Change' })).toBeNull();
+    expect(section.queryByRole('button', { name: 'Remove' })).toBeNull();
+  });
+
   it('keeps foreign picks visible and disabled, and saves the chosen tool or Not set immediately', async () => {
     const mine = { ...plan, owner_name: 'Zoe', can_assign: true };
     const catalog = plansList({ kinds: [claude], subscriptions: [

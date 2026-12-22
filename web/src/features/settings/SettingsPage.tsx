@@ -1,7 +1,7 @@
 import { useQuery, type UseQueryOptions } from '@tanstack/react-query';
 import { Link, useNavigate } from '@tanstack/react-router';
 import { Suspense, useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
-import { meQuery } from '@/data';
+import { configQuery, meQuery, selfHosted } from '@/data';
 import { ModulesSettings } from '@/features/modules/exports';
 import { IssueSyncSettings } from '@/features/sync/exports';
 import { AddAgentButton } from '@/features/team/exports';
@@ -18,6 +18,7 @@ import { AddPersonButton } from './People';
 import { AddComputer, Agents, Computers, Monitor, Providers, SocialSettings, mainQuery } from './main';
 import { NO_ACCESS, isForbidden } from './parts';
 import { accessQuery, settingsCatalogQuery, type MonitorSearch, type SettingHit } from './queries';
+import { companyLinkQuery } from './serverLink';
 import { NAV, sectionName, type SectionId, type StatusView } from './sections';
 import './settings.css';
 
@@ -54,10 +55,19 @@ const HEAD: Partial<Record<SectionId, ReactNode>> = {
   computers: <AddComputer />,
 };
 
+/** Billing is Tico Cloud's: a company's own server lists it once linked to its Tico company, and not before that is known. */
+function useBilling(): boolean {
+  const { data: config } = useQuery(configQuery);
+  const own = selfHosted(config);
+  const { data: link } = useQuery({ ...companyLinkQuery, enabled: own });
+  return !!config && (!own || !!link?.company);
+}
+
 function Nav({ current }: { current: SectionId }) {
+  const billing = useBilling();
   return (
     <>
-      {NAV.map((n, i) =>
+      {NAV.filter((n) => billing || n?.[0] !== 'billing').map((n, i) =>
         n ? (
           <Link
             key={n[0]}

@@ -46,6 +46,7 @@ DELETE /api/v2/pools/{pool}
 DELETE /api/v2/pools/{pool}/members/{runner_id}
 DELETE /api/v2/postal/addresses/{address_id}/grants/{grantee_type}/{grantee_id}
 DELETE /api/v2/providers/gateway
+DELETE /api/v2/providers/openrouter
 DELETE /api/v2/push/subscriptions
 DELETE /api/v2/reach/lines/{line_id}
 DELETE /api/v2/skills/devices/{device_id}
@@ -510,6 +511,7 @@ POST /api/v2/proposals/{pid}/decide
 POST /api/v2/proposals/{pid}/note
 POST /api/v2/providers/gateway/automatic
 POST /api/v2/providers/gateway/check
+POST /api/v2/providers/openrouter
 POST /api/v2/push/subscriptions
 POST /api/v2/reach/lines
 POST /api/v2/reach/lines/{line_id}

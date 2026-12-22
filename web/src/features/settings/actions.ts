@@ -46,6 +46,7 @@ import {
   providersQuery,
   purgeQueue,
   reconcileRun,
+  removeOpenRouter,
   restoreAgent,
   setBotAccess,
   setBotMail,
@@ -80,6 +81,7 @@ import {
   newScimToken,
   previewDirectory,
   saveDirectory,
+  saveOpenRouter,
   syncDirectory,
   saveGateway,
   withDestination,
@@ -558,6 +560,29 @@ export const addKey = defineAction({
   },
   did: () => 'Key added',
   target: (_input, out) => (out ? sub(out.id) : setting('subscriptions')),
+});
+
+export const connectOpenRouter = defineAction({
+  id: 'settings.saveOpenRouter',
+  title: 'Save the OpenRouter key',
+  kind: 'change',
+  input: z.strictObject({ secret: z.string().check(z.minLength(8), z.maxLength(4096), z.describe('the key')) }),
+  tico: false,
+  run: (_ctx, { secret }) => saveOpenRouter(secret),
+  did: () => 'OpenRouter connected',
+  target: () => setting('openrouter'),
+});
+
+export const disconnectOpenRouter = defineAction({
+  id: 'settings.removeOpenRouter',
+  title: 'Remove the OpenRouter key',
+  kind: 'change',
+  input: z.strictObject({}),
+  // The key is gone for every agent given it: the person's own press (the page asks first).
+  tico: false,
+  run: () => removeOpenRouter(),
+  did: () => 'Removed',
+  target: () => setting('subscriptions'),
 });
 
 export const removeSub = defineAction({

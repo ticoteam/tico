@@ -93,6 +93,67 @@ function KeyDialog({ kind, label, subscription, owner, onClose }: { kind: string
   );
 }
 
+/** Tico's own OpenRouter key: pasted once here, given to other agents in Library › Apps. */
+function OpenRouterDialog({ connected, onClose }: { connected: boolean; onClose: () => void }) {
+  // As it was when opened: the words hold still while the save lands.
+  const [replacing] = useState(connected);
+  const [secret, setSecret] = useState('');
+  const [busy, setBusy] = useState(false);
+  const save = async () => {
+    setBusy(true);
+    try {
+      if (await act('settings.saveOpenRouter', { secret: secret.trim() })) onClose();
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Dialog
+      open
+      onOpenChange={(o) => !o && !busy && onClose()}
+      title={replacing ? 'Change OpenRouter key' : 'Add OpenRouter API key'}
+      description={replacing ? 'Every agent that uses the old key gets the new one.' : 'Tico uses this key. You can give it to other agents in Library › Apps.'}
+      actions={
+        <>
+          <Button variant="quiet" disabled={busy} onClick={onClose}>Cancel</Button>
+          <Button variant="primary" busy={busy} disabled={secret.trim().length < 8} onClick={save}>{replacing ? 'Change' : 'Add'}</Button>
+        </>
+      }
+    >
+      <Field label="OpenRouter API key" type="password" value={secret} onValueChange={setSecret} disabled={busy} autoComplete="off" autoFocus />
+    </Dialog>
+  );
+}
+
+function OpenRouter({ admin, onChange }: { admin: boolean; onChange: () => void }) {
+  const [removing, setRemoving] = useState(false);
+  const close = () => setRemoving(false);
+  return (
+    <Section name="OpenRouter" target="setting:openrouter">
+      <Facts label="OpenRouter">
+        <Line label="API key">
+          Connected
+          {admin && <> <button type="button" className="verb" onClick={onChange}>Change</button> <button type="button" className="verb" onClick={() => setRemoving(true)}>Remove</button></>}
+        </Line>
+        <Line label="Used by">Tico. Give it to other agents in <Link className="verb" to="/library/tools">Library › Apps</Link></Line>
+      </Facts>
+      <Dialog
+        open={removing}
+        onOpenChange={(o) => !o && close()}
+        alert
+        title="Remove OpenRouter key?"
+        description="Tico and every other agent that uses this key lose it."
+        actions={
+          <>
+            <Button variant="quiet" onClick={close}>Cancel</Button>
+            <Button variant="primary" onClick={async () => { if (await act('settings.removeOpenRouter', {})) close(); }}>Remove</Button>
+          </>
+        }
+      />
+    </Section>
+  );
+}
+
 function RenameDialog({ s, onClose }: { s: Subscription; onClose: () => void }) {
   const [name, setName] = useState(s.name);
   const [busy, setBusy] = useState(false);
@@ -483,11 +544,14 @@ function Pool({
 export function Providers({ open }: { open?: string }) {
   const { data } = useQuery(subscriptionsQuery);
   const { data: me } = useQuery(meQuery);
-  const decide = useQuery(providersQuery).data?.decide;
+  const providers = useQuery(providersQuery).data;
+  const decide = providers?.decide;
+  const openRouter = !!providers?.openrouter_connected;
   const { data: gateway } = useQuery({ ...gatewayQuery, retry: false });
   const admin = useAdmin();
   const { data: access } = useQuery({ ...accessQuery, retry: false, enabled: admin });
   const [adding, setAdding] = useState<Adding | null>(null);
+  const [pasting, setPasting] = useState(false);
   if (!data) return null;
   const exits = new Map(data.plan_exits?.map((exit) => [`human:${exit.person_id}`, exit]));
   const mine: Subscription[] = [];
@@ -516,6 +580,7 @@ export function Providers({ open }: { open?: string }) {
   const add = (
     <Menu trigger={<Button icon="plus" variant="primary">Add</Button>}>
       {addKinds()}
+      {admin && providers && !openRouter && <MenuItem label="OpenRouter key" meta="Paste" onSelect={() => setPasting(true)} />}
       {people.length > 0 && (
         <>
           <MenuRule />
@@ -537,6 +602,7 @@ export function Providers({ open }: { open?: string }) {
         {ownerless.length > 0 && <Pool name="No owner" list={ownerless} admin={admin} open={open} />}
         {company.length > 0 && <Pool name="Company keys" list={company} admin={admin} open={open} />}
       </div>
+      {openRouter && <OpenRouter admin={admin} onChange={() => setPasting(true)} />}
       {decide && (
         <Section name="Decide" target="setting:decide">
           <Facts label="Decide">
@@ -552,6 +618,7 @@ export function Providers({ open }: { open?: string }) {
           </Facts>
         </Section>
       )}
+      {pasting && <OpenRouterDialog connected={openRouter} onClose={() => setPasting(false)} />}
       {adding && 'sign' in adding && <ConnectPlan kind={adding.sign} owner={adding.owner} onClose={() => setAdding(null)} />}
       {adding && 'key' in adding && <KeyDialog kind={adding.key} label={adding.label} owner={adding.owner} onClose={() => setAdding(null)} />}
     </>

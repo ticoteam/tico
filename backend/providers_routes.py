@@ -22,6 +22,7 @@ import hashlib
 import hmac
 import json
 from . import model_login
+from . import openrouter_key
 from . import outbound_lane
 from . import releases
 import sqlite3
@@ -77,9 +78,14 @@ def system_update(request: Request, body: M.SystemUpdate, deps: Injected):
 
 
 def _providers_answer(request, c, record, settings):
-    """The company's providers, and which provider answers Decide now (`decide`: its mode and a label, never a key)."""
+    """The company's providers, and which provider answers Decide now (`decide`: its mode and a label, never a key)
+    and whether the Assistant holds an OpenRouter key."""
     view = Providers.view(record, Providers.accepted(c))
-    return {**view, "decide": decide.summary(request.app.state.judge, c, settings)}
+    return {
+        **view,
+        "decide": decide.summary(request.app.state.judge, c, settings),
+        "openrouter_connected": openrouter_key.connected(c, settings.assistant_bot),
+    }
 
 
 @router.get("/api/v2/providers")
@@ -652,6 +658,37 @@ def gateway_data_job(job_id: str, request: Request, deps: Injected):
         raise Problem("rehearsal", "Data lookups are off in rehearsal mode", 503)
     key, base, headers = _gateway_for(store, vault, settings, who)
     return _read_data_job(base, key, job_id, headers)
+
+
+@router.post("/api/v2/providers/openrouter")
+def openrouter_save(request: Request, body: openrouter_key.OpenRouterKey, deps: Injected):
+    """Paste the company's OpenRouter key, or a new one in its place. The key is sealed at once and never in an answer."""
+    auth = deps.auth
+    assistant = deps.settings.assistant_bot
+    who = request.state.identity
+    auth.domain(who)
+    vault: Vault = request.app.state.vault
+    return vault.change(
+        who,
+        request.url.path,
+        request.headers.get("idempotency-key"),
+        body,
+        lambda c, live: openrouter_key.require_admin(auth, live),
+        lambda c: openrouter_key.save(c, who, vault, assistant, body),
+    )
+
+
+@router.delete("/api/v2/providers/openrouter")
+def openrouter_remove(request: Request, deps: Injected):
+    auth = deps.auth
+    assistant = deps.settings.assistant_bot
+    who = request.state.identity
+    auth.domain(who)
+    vault: Vault = request.app.state.vault
+    with deps.store.transaction(notify=True) as c:  # a key that goes tells the computers
+        validate_identity(c, who)
+        openrouter_key.require_admin(auth, who)
+        return openrouter_key.remove(c, who, vault, assistant)
 
 
 @router.put("/api/v2/providers/gateway")

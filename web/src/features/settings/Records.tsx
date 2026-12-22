@@ -1,7 +1,7 @@
 import { keepPreviousData, useQueries, useQuery } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
 import { ApiError } from '@/api/client';
-import { queryClient } from '@/data';
+import { configQuery, queryClient, selfHosted } from '@/data';
 import { Button } from '@/kit/Button';
 import { Dialog } from '@/kit/Dialog';
 import { Empty } from '@/kit/Empty';
@@ -148,6 +148,7 @@ function billingPlan(b: BillingMonth): string {
 export function Billing() {
   const [month, setMonth] = useState('');
   const billing = useQuery({ ...billingFor(month), placeholderData: keepPreviousData });
+  const { data: config } = useQuery(configQuery);
   const b = billing.data as BillingMonth | undefined;
   if (!b) {
     if (!billing.isError) return null;
@@ -167,7 +168,16 @@ export function Billing() {
         </a>
       </Empty>
     );
-  if (!['active', 'low', 'paused', 'grace'].includes(b.state) || !Array.isArray(b.usage)) return <Empty icon="lock" title={NOT_OK[b.state] ?? 'Billing is not set up here'} />;
+  if (!['active', 'low', 'paused', 'grace'].includes(b.state) || !Array.isArray(b.usage))
+    return (
+      <Empty icon="lock" title={NOT_OK[b.state] ?? 'Billing is not set up here'}>
+        {b.state === 'no_gateway' && selfHosted(config) && (
+          <To className="verb" href="/settings/general">
+            Link company
+          </To>
+        )}
+      </Empty>
+    );
   const total = b.usage.reduce((n, u) => n + u.total_micros, 0);
   const credits = b.credits.filter((c) => c.left_micros > 0 || c.current);
   return (

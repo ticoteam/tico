@@ -163,6 +163,27 @@ describe('Settings', () => {
     expect((await screen.findByRole('link', { name: 'Open Providers' })).getAttribute('href')).toBe('/settings/providers');
   });
 
+  it.each([
+    ['a company\u2019s own server that is not linked', {}, { company: null }, false],
+    ['its own server linked to its Tico company', {}, { company: { id: 'c1', name: 'Acme' } }, true],
+    ['a server Tico runs', { hosted: 'cloud' }, { company: null }, true],
+  ])('lists Billing by where it applies: %s', async (_name, config, link, listed) => {
+    let answer = (_: Reply) => {};
+    const linked = new Promise<Reply>((resolve) => (answer = resolve));
+    serve((url) => (url === '/api/v2/company/server-connection' ? linked : url.startsWith('/api/v2/billing') ? ok({ state: 'no_gateway' }) : undefined));
+    queryClient.setQueryData(['config'], { ...CONFIG, ...config });
+    show(<SettingsPage section="billing" />, '/settings/billing');
+    // its address opens cleanly either way
+    expect(await screen.findByText('Billing is not set up here')).toBeTruthy();
+    const own = !('hosted' in config);
+    expect(screen.queryByRole('link', { name: 'Link company' })?.getAttribute('href')).toBe(own ? '/settings/general' : undefined);
+    // nothing flashes in the list while the link is unknown
+    expect(!!screen.queryByRole('link', { name: 'Billing' })).toBe(!own);
+    await act(async () => answer(ok(link)));
+    await waitFor(() => expect(!!screen.queryByRole('link', { name: 'Billing' })).toBe(listed));
+    expect(screen.getByRole('link', { name: 'General' })).toBeTruthy();
+  });
+
   it('ignores results for the previous search while new words settle', async () => {
     serve((url) => (url === '/api/v2/directory' ? undefined : ok(ACCESS)));
     queryClient.setQueryData(accessQuery.queryKey, ACCESS);
