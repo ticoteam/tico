@@ -76,3 +76,7 @@ export function DeliveryFeedback({ action, error }: { action?: OutboundAction; e
   if (!action) return null;
   return <p role={deliveryProblem(action) ? 'alert' : 'status'}>{deliveryMessage(action)}</p>;
 }
+
+export function More({ read }: { read: { hasNextPage: boolean; isFetchingNextPage: boolean; fetchNextPage: () => unknown } }) {
+  return read.hasNextPage ? <Button busy={read.isFetchingNextPage} onClick={() => { void read.fetchNextPage(); }}>Load more</Button> : null;
+}

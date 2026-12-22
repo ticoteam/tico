@@ -54,6 +54,7 @@ class SocialMediaUpload(TypedDict):
 class SocialPosts(TypedDict):
     profile_id: str | None
     posts: list[dict[str, Any]]
+    next_cursor: NotRequired[str | None]
 
 
 class SocialPost(TypedDict):

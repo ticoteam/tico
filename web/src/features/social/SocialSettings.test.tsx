@@ -257,6 +257,22 @@ describe('Social in Settings', () => {
     expect(within(table).getByRole('cell', { name: '&lt;' }).textContent).toBe('&lt;');
   });
 
+  it('loads the posts past the first page and stops at the last one', async () => {
+    const page = (id: string, content: string, next_cursor: string | null) => ({
+      posts: [{ post_id: id, content, status: 'scheduled', platforms: [{ platform: 'twitter', account_id: 'acct-1' }] }], next_cursor,
+    });
+    setup({ fixtures: {
+      'social/posts?limit=50': page('post-1', 'Out next month', 'next+page'),
+      'social/posts?limit=50&cursor=next%2Bpage': page('post-2', 'Out tomorrow', null),
+    } });
+    const posts = await screen.findByRole('region', { name: 'Recent and scheduled posts' });
+    await within(posts).findByText('Out next month');
+    fireEvent.click(within(posts).getByRole('button', { name: 'Load more' }));
+    expect(await within(posts).findByText('Out tomorrow')).toBeTruthy();
+    expect(within(posts).getByText('Out next month')).toBeTruthy();
+    expect(within(posts).queryByRole('button', { name: 'Load more' })).toBeNull();
+  });
+
   it('loads another comments page with pagination.cursor and stops at the last page', async () => {
     const { calls } = setup();
     fireEvent.click(await screen.findByRole('button', { name: 'Inbox & Reviews' }));

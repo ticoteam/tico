@@ -17,9 +17,11 @@ export const policyQuery = queryOptions({
   queryKey: [...socialKey, 'policy'],
   queryFn: ({ signal }) => operation('GET /api/v2/outbound-actions/policy', {}, { signal }),
 });
-export const postsQuery = queryOptions({
+export const postsQuery = infiniteQueryOptions({
   queryKey: [...socialKey, 'posts'],
-  queryFn: ({ signal }) => operation('GET /api/v2/social/posts', { query: { limit: 50 } }, { signal }),
+  initialPageParam: undefined as string | undefined,
+  queryFn: ({ signal, pageParam }) => operation('GET /api/v2/social/posts', { query: { limit: 50, cursor: pageParam } }, { signal }),
+  getNextPageParam: (page) => page.next_cursor || undefined,
 });
 export const actionsQuery = queryOptions({
   queryKey: [...socialKey, 'actions'],

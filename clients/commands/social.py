@@ -108,11 +108,20 @@ def _queue(api, args, operation, payload):
 
 @tool(
     "tico_social_posts",
-    "List recent and scheduled social posts.",
-    {"status": _s("Filter by post status"), "limit": {**LIMIT, "maximum": 50}},
+    "List social posts, the latest scheduled time first. For what goes out next, use status scheduled with sort "
+    "scheduled-asc. When next_cursor is set there are more: pass it as cursor with the same filters.",
+    {
+        "status": _s("Filter by post status"),
+        "from_date": _s("Only posts from this time: YYYY-MM-DD, or an ISO time with its offset"),
+        "to_date": _s("Only posts up to this time: YYYY-MM-DD, or an ISO time with its offset"),
+        "sort": _s("Order", enum=["scheduled-desc", "scheduled-asc", "created-desc", "created-asc"]),
+        "cursor": _s("next_cursor from the page before"),
+        "limit": {**LIMIT, "maximum": 50},
+    },
 )
 def social_posts(api, args):
-    return api.get("social/posts", **{field: args[field] for field in ("status", "limit") if field in args})
+    fields = ("status", "from_date", "to_date", "sort", "cursor", "limit")
+    return api.get("social/posts", **{field: args[field] for field in fields if field in args})
 
 
 @tool(

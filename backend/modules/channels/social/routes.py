@@ -40,6 +40,7 @@ AccountQuery = Annotated[str, Query(min_length=1, max_length=200)]
 PlatformQuery = Annotated[str, Query(min_length=1, max_length=50)]
 CursorQuery = Annotated[str, Query(max_length=2048)]
 PageLimit = Annotated[int, Query(ge=1, le=LIMIT)]
+PostSort = Literal["scheduled-desc", "scheduled-asc", "created-desc", "created-asc"]
 ADMIN_ERRORS = {"403": error("An owner or admin must make this request in person")}
 MANAGER_ERRORS = {
     "403": error("An owner or admin in person, or a bot that may post on its own, must make this request"),
@@ -259,11 +260,22 @@ def posts(
     request: Request,
     deps: Injected,
     status: str | None = Query(default=None, max_length=50),
+    from_date: str | None = Query(default=None, max_length=40),
+    to_date: str | None = Query(default=None, max_length=40),
+    sort: PostSort | None = None,
+    cursor: CursorQuery | None = None,
     limit: int = Query(default=LIMIT, ge=1, le=LIMIT),
 ) -> dict[str, Any]:
     query = {"limit": str(limit)}
-    if status is not None:
-        query["status"] = status
+    for name, value in (
+        ("status", status),
+        ("from_date", from_date),
+        ("to_date", to_date),
+        ("sort", sort),
+        ("cursor", cursor),
+    ):
+        if value is not None:
+            query[name] = value
     return _proxy(request, deps, "GET", "posts?" + urlencode(query))
 
 
