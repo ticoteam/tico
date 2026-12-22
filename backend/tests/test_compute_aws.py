@@ -2,6 +2,7 @@
 
 import json
 from datetime import datetime, timezone
+from itertools import chain, repeat
 
 import boto3
 import pytest
@@ -130,6 +131,38 @@ def test_a_shortage_everywhere_gives_up_after_a_few_tries_in_different_zones(clo
     order = ["m6a.large", "m7a.large", "m7i.large", "m6i.large"]
     for type_, subnet in zip(order * 2, ["a", "b", "c", "a", "b", "c", "a", "b"], strict=True):
         runs(calls, type_, subnet, code="InsufficientInstanceCapacity")
+    assert provider.start("job-1", aws.SPOT, ASKED, "echo hi") == Refused(reason="no_room")
+
+
+def clock(*times):
+    """One time for each look, then the last one again."""
+    return chain(times, repeat(times[-1])).__next__
+
+
+def test_slow_answers_end_an_operation_in_time_for_the_next_lease_renewal(cloud):
+    provider, calls, price_calls = cloud
+    provider.clock = clock(0, 1, 2, 3, 21)
+    spot_prices(calls)
+    images(calls)
+    assert provider.start("job-1", aws.SPOT, ASKED, "echo hi") == Unknown()  # it may already have a machine
+    calls.add_response("describe_instances", shown())
+    provider.clock = clock(0, 1, 21)
+    with pytest.raises(OSError):  # a list that is cut short is an error, never a shorter list
+        provider.machines()
+    types = aws.types_for(NEED)
+    price_calls.add_response("get_products", {"PriceList": []})
+    provider.clock = clock(0, 1, 21)
+    assert len(types) > 1 and provider.price(aws.ON_DEMAND, ASKED) is None
+
+
+def test_a_start_that_ran_out_of_time_between_tries_made_nothing(cloud):
+    provider, calls, _ = cloud
+    spot_prices(calls)
+    images(calls)
+    calls.add_response("describe_instances", shown())
+    assert provider._cheapest(aws.SPOT, NEED) and provider._image("x64")  # kept, so only the list and tries are asked
+    runs(calls, "m6a.large", code="InsufficientInstanceCapacity")
+    provider.clock = clock(0, 1, 2, 3, 21)
     assert provider.start("job-1", aws.SPOT, ASKED, "echo hi") == Refused(reason="no_room")
 
 

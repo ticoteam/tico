@@ -12,7 +12,7 @@ import hashlib
 import math
 import re
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from itertools import islice
@@ -31,6 +31,9 @@ IMAGE_GB = 30
 ADDRESS_HOUR, DISK_GB_HOUR = 5_000, 110
 MOST_TYPES, MOST_TRIES = 6, 8  # a try takes about a second
 PRICE_FOR_S = 600
+# An operation asks AWS nothing new after ASK_FOR_S, and one call takes 23 seconds at most (`connect`), so none lasts
+# longer than 43: the compute service renews leases between them and has 60 seconds to spare.
+ASK_FOR_S = 20
 IMAGE_FOR_S = 3600
 USER_DATA_MOST = 16_384  # EC2's limit, before base64
 
@@ -113,7 +116,9 @@ class Aws:
     pricing: Any  # the Price List API, which AWS serves from us-east-1
     setup: Setup
     now: Callable[[], float] = time.time
+    clock: Callable[[], float] = time.monotonic
     settle_seconds: int = 60
+    _until: float = math.inf
     _images: dict[str, tuple[float, str]] = field(default_factory=dict)
     _prices: dict[tuple[str, tuple[str, ...]], tuple[float, dict[str, int]]] = field(default_factory=dict)
 
@@ -123,7 +128,7 @@ class Aws:
         import boto3
         from botocore.config import Config
 
-        config = Config(connect_timeout=5, read_timeout=20, retries={"mode": "standard", "total_max_attempts": 2})
+        config = Config(connect_timeout=3, read_timeout=8, retries={"mode": "standard", "total_max_attempts": 2})
         return cls(
             boto3.client("ec2", region_name=setup.region, config=config),
             boto3.client("pricing", region_name="us-east-1", config=config),
@@ -132,6 +137,7 @@ class Aws:
 
     def price(self, profile: str, resources: Resources) -> Quote | None:
         """None when AWS gives no price: with a daily limit set, do not rent what cannot be counted."""
+        self._until = self.clock() + ASK_FOR_S
         asked = _asked(profile, resources)
         if not asked:
             return None
@@ -150,6 +156,7 @@ class Aws:
     def start(self, request_id: str, profile: str, resources: Resources, boot: str) -> Started | Refused | Unknown:
         from botocore.exceptions import BotoCoreError, ClientError
 
+        self._until = self.clock() + ASK_FOR_S
         asked, data = _asked(profile, resources), user_data(boot, self.setup.most_minutes)
         if len(data.encode()) > USER_DATA_MOST:
             return Refused(reason="boot_too_large")
@@ -173,6 +180,8 @@ class Aws:
             return Refused(reason="bad_setup")
         prices = self._priced(market, types_for(need))
         for type_, subnet in islice(_spread(types, self.setup.subnets), MOST_TRIES):
+            if self.clock() >= self._until:
+                break
             rate = _rate(prices[type_], need) if type_ in prices else None
             try:
                 found = self.ec2.run_instances(
@@ -190,6 +199,7 @@ class Aws:
     def machines(self) -> list[Instance]:
         from botocore.exceptions import BotoCoreError, ClientError
 
+        self._until = self.clock() + ASK_FOR_S
         try:
             return self._instances()
         except (BotoCoreError, ClientError) as error:
@@ -208,9 +218,22 @@ class Aws:
             raise OSError("AWS did not stop the machine") from error
         return None
 
+    def _in_time(self) -> None:
+        from botocore.exceptions import ReadTimeoutError
+
+        if self.clock() >= self._until:
+            raise ReadTimeoutError(endpoint_url="AWS")
+
+    def _pages(self, call: str, **asked: Any) -> Iterator[dict[str, Any]]:
+        self._in_time()
+        for page in self.ec2.get_paginator(call).paginate(**asked):
+            yield page
+            self._in_time()
+
     def _instances(self) -> list[Instance]:
-        pages = self.ec2.get_paginator("describe_instances").paginate(
-            Filters=[{"Name": "tag:ManagedBy", "Values": [MANAGED_BY]}, {"Name": "tag-key", "Values": [REQUEST_TAG]}]
+        pages = self._pages(
+            "describe_instances",
+            Filters=[{"Name": "tag:ManagedBy", "Values": [MANAGED_BY]}, {"Name": "tag-key", "Values": [REQUEST_TAG]}],
         )
         return [self._instance(one) for page in pages for group in page["Reservations"] for one in group["Instances"]]
 
@@ -254,6 +277,7 @@ class Aws:
             {"Name": "state", "Values": ["available"]},
         ]
         try:
+            self._in_time()
             found = self.ec2.describe_images(Owners=[self.setup.image_owner], Filters=filters)["Images"]
         except (BotoCoreError, ClientError):
             if kept:
@@ -325,8 +349,11 @@ class Aws:
 
     def _spot_prices(self, types: list[str]) -> dict[str, int]:
         """The dearest zone's price now for each type."""
-        pages = self.ec2.get_paginator("describe_spot_price_history").paginate(
-            InstanceTypes=types, ProductDescriptions=["Linux/UNIX"], StartTime=self.now()
+        pages = self._pages(
+            "describe_spot_price_history",
+            InstanceTypes=types,
+            ProductDescriptions=["Linux/UNIX"],
+            StartTime=self.now(),
         )
         return _highest((row["InstanceType"], row["SpotPrice"]) for page in pages for row in page["SpotPriceHistory"])
 
@@ -343,6 +370,7 @@ class Aws:
                 "tenancy": "Shared",
                 "capacitystatus": "Used",
             }
+            self._in_time()
             page = self.pricing.get_products(
                 ServiceCode="AmazonEC2",
                 Filters=[{"Type": "TERM_MATCH", "Field": name, "Value": value} for name, value in wanted.items()],
