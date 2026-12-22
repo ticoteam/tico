@@ -45,10 +45,12 @@ order.
 | Diagnostics | Off by default. The paperclip (Attach diagnostics) opens **Review and edit**; once attached, a **Diagnostics** line above the box has **Review** and **×** to remove it. Report this attaches them on its own. |
 | Computer performance | In Review and edit: how much of each computer's performance history goes with the diagnostics: None, 1 day (the default), 7 days or 14 days. Computers and bots are relabelled as everywhere else in the bundle. |
 | Review and edit | Inspect the exact JSON, remove sections, or edit fields. **Check edits** validates and redacts again; **Use diagnostics** attaches the reviewed result. |
+| Images | Paste, drop or pick (the paperclip in the box) up to 4 images a message: PNG, JPEG, WebP or GIF, at most 5 MB each (HQ holds a ticket to 20). Anything else stays out, with "Images only: PNG, JPEG, WebP or GIF, up to 4 of 5 MB each" over the box. A message of images alone says "Image attached". Images show as thumbnails under their message, yours and the team's; a delivered one opens full size, and one still sending shows from your own copy. Your Tico checks the type, the bytes and the size again before anything goes. |
 
 Nothing leaves for HQ until Send. If a capture
 expires, the message stays intact and sending fails visibly; use Review and edit → Refresh capture to explicitly replace it.
-If HQ refuses an attachment, remove it yourself to send just the message; it is never silently omitted. Each message can carry
+If HQ refuses an attachment, remove it yourself to send just the message; it is never silently omitted. Images too: HQ
+refusing them (or an HQ from before them) is "Tico support could not take those images", never a message sent without them. Each message can carry
 its own fresh, edited diagnostics without replacing an earlier one.
 
 Diagnostics contain redacted versions, health, computer readiness and last heartbeat, capped server/runner/updater failures,
@@ -283,8 +285,8 @@ server cannot tell one is connected. One list in `backend/beta.py` drives all of
 ## What is sent and kept
 
 The request is `POST <TICO_HQ_URL>/v1/support` with `message`, and, only if present, `email`, `version`, `install_id`, `app_version` (the
-desktop app's, when sent from it) and `diagnostics` (up to 256 KB). The answer is a ticket ID and a **secret for that ticket alone**. Your Tico keeps the ticket, the ID and the secret; the secret
-never reaches a browser. HQ keeps the message, the email, the version and install ID and diagnostics if sent, a hash of the secret, the status,
+desktop app's, when sent from it), `diagnostics` (up to 256 KB) and `images` (up to 4, each `{name, type, data}` in base64). The answer is a ticket ID and a **secret for that ticket alone**. Your Tico keeps the ticket, the ID and the secret; the secret
+never reaches a browser. HQ keeps the message, the email, the version and install ID, diagnostics and images if sent, a hash of the secret, the status,
 the times, and the thread. It keeps no IP address and no log of a request. Tickets are **kept until someone deletes them**: you,
 with **Delete chat history**, or the team when you ask (say so in the chat, or open an issue). The 13 month rule is for
 the anonymous install rows only. The reference for HQ's routes is in [telemetry.md](telemetry.md#support-tickets).
@@ -413,6 +415,7 @@ spam check held, `POST /v1/staff/tickets/{id}/verdict` to correct it.
 ## Compatibility
 
 An HQ from before `app_version` refuses it as an unknown field; the server then sends the ticket again without it, so a
-request from the app never fails for it. Deploy the HQ update before the client update to enable follow-up attachments. Older HQs reject that optional field; the app
+request from the app never fails for it. An HQ from before images refuses `images` as unknown; the app says so and sends
+nothing without them. Deploy the HQ update before the client update to enable follow-up attachments. Older HQs reject that optional field; the app
 shows the failure and keeps the draft, allowing an explicit message-only retry. The attachment limit remains 256 KiB. There is
 no new continuous export, persistent log journal, or verbose logging mode.

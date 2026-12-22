@@ -20,6 +20,8 @@ with no OK (`report`, through the same send).
 `TICO_SUPPORT=off` removes the feature (an air-gapped install); PRIVACY.md and docs/support.md describe it.
 """
 
+import base64
+import binascii
 import hashlib
 import json
 import logging
@@ -34,6 +36,7 @@ import httpx
 
 from clients import gateway
 from fastapi import Request
+from fastapi.responses import Response
 from pydantic import Field
 
 from backend import api_routing, diagnostics, rule_links, task_asks, team_rules
@@ -86,6 +89,30 @@ TRANSPORT = None  # tests replace it with an httpx.MockTransport: nothing reache
 CONTROL = CONTROL_CHARS
 EMAIL = re.compile(r"[^@\s<>\",;()\[\]\\]{1,64}@[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?\.[A-Za-z]{2,24}")
 VERSION = re.compile(r"[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}(?:-[0-9A-Za-z][0-9A-Za-z.-]{0,31})?")
+# Images a person attaches to a message (HQ's limits too; docs/support.md): the four types, each one's bytes starting as
+# its type says, at most 5 MiB decoded and 4 to a message (HQ holds a ticket to 20). They go as standard base64 in JSON.
+IMAGE_MAGIC = {
+    "image/png": (b"\x89PNG\r\n\x1a\n",),
+    "image/jpeg": (b"\xff\xd8\xff",),
+    "image/gif": (b"GIF87a", b"GIF89a"),
+    "image/webp": (b"RIFF",),  # and WEBP at byte 8 (_image_bytes_ok)
+}
+MAX_IMAGE_BYTES = 5 * 1024 * 1024
+MAX_IMAGES = 4
+MAX_IMAGE_NAME = 200
+IMAGE_ID = re.compile(r"im_[A-Za-z0-9_-]{8,64}")
+IMAGES_REFUSED = "Images only: PNG, JPEG, WebP or GIF, up to 4 of 5 MB each."
+# A send with images: 4 x 5 MiB in base64 and the message, over the guard's 2 MB. A person's own only (the routes
+# refuse anyone else); a bot keeps 2 MB.
+SEND_LIMIT = api_routing.BodyLimit(28 * 1024 * 1024, roles=("human", "owner"))
+
+
+class SupportImage(Contract):
+    """One image as the page sends it; `clean_images` holds it to the limits (a refusal names them)."""
+
+    name: str = Field(default="image", max_length=1000)
+    type: str = Field(max_length=100)
+    data: str = Field(min_length=1, max_length=8_000_000)  # base64; 5 MiB is 6,990,508 characters
 
 
 class SupportTicket(Contract):
@@ -103,6 +130,7 @@ class SupportTicket(Contract):
     # Agent Ops' `tico support file` says `agent-ops`, kept only when Agent Ops makes the request. It sorts tickets at HQ and
     # grants nothing.
     source: Literal["person", "botops"] = "person"
+    images: list[SupportImage] = Field(default_factory=list, max_length=20)
 
 
 class FeedbackAnswer(Contract):
@@ -128,6 +156,7 @@ class SupportRefresh(Contract):
 class SupportMessage(Contract):
     message: str = Field(min_length=1, max_length=MAX_MESSAGE)
     diagnostics: str = Field(default="", max_length=64)
+    images: list[SupportImage] = Field(default_factory=list, max_length=20)
 
 
 class BrowserFailure(Contract):
@@ -232,6 +261,41 @@ def clean_message(value):
     return value.strip()
 
 
+def _image_name(value):
+    """A file's name without its folders or control characters, at most MAX_IMAGE_NAME characters; `image` when none."""
+    name = CONTROL.sub("", str(value or "").replace("\\", "/").rsplit("/", 1)[-1]).strip()
+    return name[:MAX_IMAGE_NAME].strip() or "image"
+
+
+def _image_bytes_ok(kind, raw):
+    if not 0 < len(raw) <= MAX_IMAGE_BYTES or kind not in IMAGE_MAGIC:
+        return False
+    if not raw.startswith(IMAGE_MAGIC[kind]):
+        return False
+    return kind != "image/webp" or raw[8:12] == b"WEBP"
+
+
+def clean_images(images):
+    """The images a person attached, as HQ takes them ([{name, type, data}]), or a Problem before anything goes: at
+    most MAX_IMAGES, each one of the four types, its bytes starting as that type does, at most 5 MiB decoded."""
+    if len(images) > MAX_IMAGES:
+        raise Problem("validation", IMAGES_REFUSED, 422)
+    out = []
+    for image in images:
+        try:
+            raw = base64.b64decode(image.data, validate=True)
+        except (binascii.Error, ValueError):
+            raise Problem("validation", IMAGES_REFUSED, 422) from None
+        if not _image_bytes_ok(image.type, raw):
+            raise Problem("validation", IMAGES_REFUSED, 422)
+        out.append({"name": _image_name(image.name), "type": image.type, "data": image.data})
+    return out
+
+
+def _images_rejected():
+    return Problem("images_rejected", "Tico support could not take those images.", 422)
+
+
 def clean_email(value):
     value = str(value or "").strip()
     if not value:
@@ -311,6 +375,12 @@ def _answer(response, success):
     if response.status_code == 404:
         raise Problem("not_found", "Ticket not found", 404)
     if response.status_code == 409:
+        try:
+            full = response.json().get("error") == "too_many_images"
+        except (ValueError, AttributeError):
+            full = False
+        if full:
+            raise Problem("too_many_images", "This conversation has all the images it can take.", 409)
         raise Problem("support_closed", "This request is closed.", 409)
     if response.status_code == 422:
         raise Problem("validation", "Tico support did not accept that. Check the message and email.", 422)
@@ -325,9 +395,24 @@ def _by(item):
     return kind if kind in ("ai", "human") else None
 
 
+def _images(value):
+    """HQ's list of a message's images ([{id, name, type, size}]) cut down to the ones that read right: an id HQ makes
+    (`im_` and url-safe characters), one of the four types, a size within the limit. Anything else is left out."""
+    out = []
+    for item in value if isinstance(value, list) else []:
+        if not isinstance(item, dict) or not isinstance(item.get("id"), str) or not IMAGE_ID.fullmatch(item["id"]):
+            continue
+        size = item.get("size")
+        if item.get("type") not in IMAGE_MAGIC or type(size) is not int or not 0 < size <= MAX_IMAGE_BYTES:
+            continue
+        out.append({"id": item["id"], "name": _image_name(item.get("name")), "type": item["type"], "size": size})
+    return out[:MAX_IMAGES]
+
+
 def _messages(value):
     """HQ's message list cut down to the fields the page shows, whatever HQ sent. HQ calls a message's time `created`;
-    the hub keeps it as `created_at`. A staff reply carries `by` when HQ says who wrote it (`_by`)."""
+    the hub keeps it as `created_at`. A staff reply carries `by` when HQ says who wrote it (`_by`); a message with
+    images carries their `images` (`_images`)."""
     out = []
     for item in (value if isinstance(value, list) else [])[:200]:
         if isinstance(item, dict) and isinstance(item.get("id"), int):
@@ -341,6 +426,8 @@ def _messages(value):
             }
             if staff and (by := _by(item)):
                 message["by"] = by
+            if images := _images(item.get("images")):
+                message["images"] = images
             out.append(message)
     return out
 
@@ -372,8 +459,10 @@ def _source(row, sent):
 
 
 def view(row):
-    """A ticket as the page sees it. The HQ secret and id are not in it."""
+    """A ticket as the page sees it. The HQ secret and id are not in it. `images`: the opening message's, as HQ last
+    said (kept in `sent`, `_pull`)."""
     messages, sent = _stored_messages(row), json.loads(row["sent"] or "{}")
+    opening = {"images": sent["images"]} if isinstance(sent.get("images"), list) and sent["images"] else {}
     return {
         "id": row["id"],
         "created_at": row["created_at"],
@@ -384,6 +473,7 @@ def view(row):
         "source": _source(row, sent),
         "messages": messages,
         "unread": sum(1 for m in messages if m["from"] == "staff" and m["id"] > row["seen_id"]),
+        **opening,
     }
 
 
@@ -612,6 +702,7 @@ class Support:
         `checked`: that check, made already by a caller that holds the lock `sending` (no judge call is made under it);
         None from such a caller means it found no delivery, so one made after all is recorded unchecked."""
         message, email = clean_message(body.message), clean_email(body.email)
+        images = clean_images(body.images)
         with self.store.read() as c:
             if key:
                 again = c.execute(
@@ -651,6 +742,8 @@ class Support:
             payload.update(sent)
         if body.diagnostics:
             payload["diagnostics"] = self.attachment(who, body.diagnostics)
+        if images:
+            payload["images"] = images
         if body.kind != "support":
             payload["kind"] = sent["kind"] = body.kind
         said = f"A {body.kind or 'support'} request to Tico support"
@@ -665,6 +758,9 @@ class Support:
         base = hq_url()
         proof = _install_key(self.store, self.vault, self.settings, base) if payload.get("install_id") else ""
         answer = _ask_hq("POST", "/v1/support", body=payload, idem=idem, base=base, install_key=proof)
+        if images and answer.status_code == 422 and _refused_field(answer) in ("images", "fields"):
+            # HQ refused the images, or is from before them (every field but images is older): never sent without them.
+            raise _images_rejected()
         if answer.status_code == 422 and _refused_field(answer) == "fields":
             # An HQ from before source refuses it as an unknown field: the ticket goes again without it, keeping the
             # rest (Agent Ops' and the Health Monitor's messages start with their name, which is how such an HQ reads it).
@@ -728,7 +824,13 @@ class Support:
             if on_filed:
                 on_filed(c, ticket_id)
             rule_links.record(c, found)  # one ticket, one event: with the row it makes
-            return view(c.execute("SELECT * FROM support_tickets WHERE id=?", (ticket_id,)).fetchone())
+            row = c.execute("SELECT * FROM support_tickets WHERE id=?", (ticket_id,)).fetchone()
+        if images:
+            # HQ's answer names no image: the ticket read once now carries their ids, so the page shows them.
+            self._pull(row)
+            with self.store.read() as c:
+                row = c.execute("SELECT * FROM support_tickets WHERE id=?", (ticket_id,)).fetchone()
+        return view(row)
 
     def _link_check(self, asker, said):
         """The support link's check of an agent's write (backend/rule_links.py), outside any write and never under the
@@ -1038,17 +1140,22 @@ class Support:
             checked=checked,
         )
 
-    def write(self, who, ticket_id, text, attachment="", asker=None):
+    def write(self, who, ticket_id, text, attachment="", asker=None, images=()):
         """Add a message to one of the person's own tickets (the chat's; a bot's ticket is not theirs to write on).
         `asker`: the agent writing it for the person (their Assistant or Agent Ops), checked on the support link before it
-        goes and logged once it went."""
+        goes and logged once it went. `images`: the ones the person attached (`clean_images`)."""
         text = clean_message(text)
+        cleaned = clean_images(list(images))
         row = self._own(who, ticket_id)
         found = self._link_check(asker, "A message on a Tico support request")
         payload = {"message": text}
         if attachment:
             payload["diagnostics"] = self.attachment(who, attachment)
+        if cleaned:
+            payload["images"] = cleaned
         answer = _ask_hq("POST", f"/v1/support/{row['hq_id']}/messages", body=payload, secret=self.secret(row))
+        if cleaned and answer.status_code == 422 and _refused_field(answer) in ("images", "fields"):
+            raise _images_rejected()
         if answer.status_code == 422 and attachment:
             raise Problem(
                 "diagnostics_rejected",
@@ -1061,6 +1168,31 @@ class Support:
                 rule_links.record(c, found)
         self._pull(row)
         return self.one(who, ticket_id)
+
+    def image(self, who, ticket_id, image_id):
+        """One image on one of the person's own tickets, from HQ with the ticket's secret: (bytes, type, name). An id
+        HQ could not have made, or one HQ does not have on this ticket, is not found; bytes not of an allowed type, or
+        not as their type says, are not passed on."""
+        row = self._own(who, ticket_id)
+        if not IMAGE_ID.fullmatch(image_id):
+            raise Problem("not_found", "Image not found", 404)
+        answer = _ask_hq("GET", f"/v1/support/{row['hq_id']}/images/{image_id}", secret=self.secret(row))
+        if answer.status_code == 404:
+            raise Problem("not_found", "Image not found", 404)
+        if answer.status_code != 200:
+            _answer(answer, ())
+        kind = answer.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+        if not _image_bytes_ok(kind, answer.content):
+            raise Problem(
+                "support_unreachable", "Could not reach Tico support. Try again in a moment.", 502, retryable=True
+            )
+        kept = next(
+            (i["name"] for m in _stored_messages(row) for i in m.get("images") or () if i["id"] == image_id),
+            next(
+                (i["name"] for i in json.loads(row["sent"] or "{}").get("images") or () if i["id"] == image_id), "image"
+            ),
+        )
+        return answer.content, kind, kept
 
     def note(self, row, text):
         """Tell HQ that a ticket this install filed has changed, such as a request withdrawn (backend/cloud_agents.py) or
@@ -1119,7 +1251,7 @@ class Support:
         except Problem:
             return False
         if answer.status_code == 404:
-            status, messages = "gone", None  # deleted at HQ: stop asking
+            status, messages, opening = "gone", None, []  # deleted at HQ: stop asking
         elif answer.status_code == 200:
             try:
                 data = answer.json()
@@ -1127,6 +1259,7 @@ class Support:
                 return False
             status = data.get("status") if data.get("status") in ("open", "answered", "closed") else row["status"]
             messages = _messages(data.get("messages"))
+            opening = _images(data.get("images"))  # the opening message's: the ticket's own
         else:
             return False
         with self.store.transaction() as c:
@@ -1134,6 +1267,12 @@ class Support:
                 "UPDATE support_tickets SET status=?, messages=COALESCE(?,messages), checked_at=? WHERE id=?",
                 (status, encode(messages) if messages is not None else None, H.now(), row["id"]),
             )
+            if messages is not None and opening:
+                sent = json.loads(c.execute("SELECT sent FROM support_tickets WHERE id=?", (row["id"],)).fetchone()[0])
+                if sent.get("images") != opening:
+                    c.execute(
+                        "UPDATE support_tickets SET sent=? WHERE id=?", (encode({**sent, "images": opening}), row["id"])
+                    )
         return True
 
     def refresh(self, who, ticket=""):
@@ -1280,6 +1419,7 @@ def support_edit_diagnostics(request: Request, deps: Injected, body: Diagnostics
 
 
 @router.post("/api/v2/support/tickets")
+@api_routing.guarded(body_limit=SEND_LIMIT)
 def support_file(request: Request, deps: Injected, body: SupportTicket):
     store = deps.store
     settings = deps.settings
@@ -1370,13 +1510,35 @@ def support_refresh(request: Request, deps: Injected, body: SupportRefresh | Non
 
 
 @router.post("/api/v2/support/tickets/{ticket_id}/messages")
+@api_routing.guarded(body_limit=SEND_LIMIT)
 def support_write(request: Request, deps: Injected, ticket_id: str, body: SupportMessage):
     store = deps.store
     settings = deps.settings
     support = request.app.state.support
     who = _person(request)
     require_on(settings)
-    return support.write(who, ticket_id, body.message, body.diagnostics, asker=rule_links.agent_of(store, who))
+    return support.write(
+        who, ticket_id, body.message, body.diagnostics, asker=rule_links.agent_of(store, who), images=body.images
+    )
+
+
+@router.get("/api/v2/support/tickets/{ticket_id}/images/{image_id}", response_class=Response)
+def support_image(request: Request, deps: Injected, ticket_id: str, image_id: str):
+    """One image on the person's own ticket, from HQ: only the four types, never sniffed, kept by the browser an hour."""
+    support = request.app.state.support
+    who = _person(request)
+    require_on(deps.settings)
+    data, kind, name = support.image(who, ticket_id, image_id)
+    quoted = re.sub(r"[^A-Za-z0-9 ._-]", "_", name)  # a header is ASCII: the name as a download names it
+    return Response(
+        data,
+        media_type=kind,
+        headers={
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "private, max-age=3600",
+            "Content-Disposition": f'inline; filename="{quoted}"',
+        },
+    )
 
 
 @router.post("/api/v2/support/tickets/{ticket_id}/read")

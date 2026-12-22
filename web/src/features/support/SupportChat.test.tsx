@@ -242,6 +242,59 @@ describe('Tico support', () => {
   });
 });
 
+describe('Tico support › images', () => {
+  const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
+  const base64 = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes));
+  const attach = async (...files: File[]) => {
+    await screen.findByRole('textbox', { name: 'Message Tico support' });
+    const input = document.querySelector<HTMLInputElement>('.chat-foot input[type="file"]')!;
+    expect(input.accept).toBe('image/png,image/jpeg,image/webp,image/gif');
+    fireEvent.change(input, { target: { files } });
+  };
+
+  it('an attached image goes as base64 in images, with a short message when the box is empty', async () => {
+    show();
+    await screen.findByText('We see it. Try the new key.');
+    await attach(new File([PNG], 'shot.png', { type: 'image/png' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    await waitFor(() => expect(posts().find((c) => c.url.endsWith('/messages'))).toBeTruthy());
+    expect(posts().find((c) => c.url.endsWith('/messages'))!.body).toEqual({
+      message: 'Image attached',
+      diagnostics: '',
+      images: [{ name: 'shot.png', type: 'image/png', data: base64(PNG) }],
+    });
+  });
+
+  it('a file that is not an image is refused with a note, and nothing is sent', async () => {
+    show();
+    await screen.findByText('We see it. Try the new key.');
+    await attach(new File(['hello'], 'notes.txt', { type: 'text/plain' }));
+    expect(await screen.findByText('Images only: PNG, JPEG, WebP or GIF, up to 4 of 5 MB each')).toBeTruthy();
+    expect((screen.getByRole('button', { name: 'Send' }) as HTMLButtonElement).disabled).toBe(true);
+    // over 5 MB, and a fifth image: left out the same way
+    await attach(new File([new Uint8Array(5 * 1024 * 1024 + 1)], 'big.png', { type: 'image/png' }));
+    expect((screen.getByRole('button', { name: 'Send' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(posts().filter((c) => !c.url.endsWith('/read'))).toHaveLength(0);
+  });
+
+  it('images in messages show as thumbnails from the image route', async () => {
+    const image = (id: string, name: string) => ({ id, name, type: 'image/png', size: 10 });
+    list = {
+      ...OPEN,
+      tickets: [{
+        ...OPEN.tickets[0]!,
+        images: [image('im_open12345678', 'opening.png')],
+        messages: [{ id: 1, from: 'staff', by: 'human', body: 'Is this it?', created_at: at(2), images: [image('im_reply1234567', 'reply.png')] }],
+      }],
+    };
+    show();
+    const reply = (await screen.findByRole('img', { name: 'reply.png' })) as HTMLImageElement;
+    expect(reply.getAttribute('src')).toBe('/api/v2/support/tickets/t1/images/im_reply1234567');
+    expect(screen.getByRole('img', { name: 'opening.png' }).getAttribute('src')).toBe('/api/v2/support/tickets/t1/images/im_open12345678');
+    expect(screen.getByText('Is this it?')).toBeTruthy();
+  });
+});
+
 describe('Tico support › waiting for a reply', () => {
   const NOTE = 'Sent to Tico support. Replies usually take under 10 minutes and show up here and by email.';
   const mine = { id: 2, from: 'person' as const, body: 'Still failing after the new key', created_at: at(3) };
@@ -330,10 +383,11 @@ describe('Tico support starters @s3597', () => {
 });
 
 describe('Tico support actions', () => {
-  it('Tico may write to support but never send diagnostics or delete the history', async () => {
+  it('Tico may write to support but never send diagnostics or images or delete the history', async () => {
     const ids = actionsCatalog(await loadAllActions()).map((a) => a.id);
     expect(ids).toEqual(expect.arrayContaining(['support.open', 'support.send', 'support.newTicket', 'support.markRead']));
     expect(ids).not.toContain('support.sendDiagnostics');
+    expect(ids).not.toContain('support.sendImages');
     expect(ids).not.toContain('support.deleteHistory');
     const r = await run('support.sendDiagnostics', { message: 'Hi', diagnostics: 'd'.repeat(64) }, { via: 'tico' });
     expect(r).toEqual({ ok: false, error: 'not_allowed' });

@@ -11,6 +11,62 @@ quietRoot('support');
 
 const enc = encodeURIComponent;
 
+/* Images on a message (backend/modules/support/support.py clean_images): the four types, each at most 5 MiB, 4 to a
+   message. Anything else is refused before it is sent, with IMAGES_NOTE near the box. */
+export const IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'] as const;
+export type ImageType = (typeof IMAGE_TYPES)[number];
+export const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+export const MAX_IMAGES = 4;
+export const IMAGES_NOTE = 'Images only: PNG, JPEG, WebP or GIF, up to 4 of 5 MB each';
+/** What a message with images and no words says. */
+export const IMAGE_ONLY = 'Image attached';
+
+/** An image as Tico support keeps it: its id names it on the image route (imageSrc). */
+export interface SupportImage {
+  id: string;
+  name: string;
+  type: string;
+  size: number;
+}
+
+/** An image as it is sent: base64 in `data`. */
+export interface ImageUpload {
+  name: string;
+  type: ImageType;
+  data: string;
+}
+
+const isImage = (f: File) => (IMAGE_TYPES as readonly string[]).includes(f.type) && f.size > 0 && f.size <= MAX_IMAGE_BYTES;
+
+/** `adding` after `current`: only images within the limits join; `refused` says whether anything was left out. */
+export function takeImages(current: readonly File[], adding: readonly File[]): { files: File[]; refused: boolean } {
+  const files = [...current];
+  let refused = false;
+  for (const f of adding) {
+    if (isImage(f) && files.length < MAX_IMAGES) files.push(f);
+    else refused = true;
+  }
+  return { files, refused };
+}
+
+/** The files as they are sent: each read as base64. */
+export function readImages(files: readonly File[]): Promise<ImageUpload[]> {
+  return Promise.all(
+    files.map(
+      (f) =>
+        new Promise<ImageUpload>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve({ name: f.name || 'image', type: f.type as ImageType, data: String(reader.result).slice(String(reader.result).indexOf(',') + 1) });
+          reader.onerror = () => reject(reader.error ?? new Error('Could not read the image'));
+          reader.readAsDataURL(f);
+        }),
+    ),
+  );
+}
+
+/** Where a kept image is read: the server fetches it from Tico support for the ticket's owner only. */
+export const imageSrc = (ticket: string, image: string) => `/api/v2/support/tickets/${enc(ticket)}/images/${enc(image)}` as const;
+
 export interface SupportMessage {
   id: number | string;
   from: 'person' | 'staff';
@@ -19,6 +75,7 @@ export interface SupportMessage {
   body: string;
   created_at: string;
   has_diagnostics?: boolean;
+  images?: SupportImage[];
   /** Local only: a send not answered yet, or refused. */
   pending?: 'sending' | 'failed';
   /** Local only: what a Retry sends again with. */
@@ -34,6 +91,8 @@ export interface SupportTicket {
   created_at: string;
   unread?: number;
   sent?: { diagnostics?: unknown };
+  /** The opening message's images. */
+  images?: SupportImage[];
   messages?: SupportMessage[];
   pending?: 'sending' | 'failed';
   retry?: Retry;
@@ -69,6 +128,8 @@ export interface Retry {
   key: string;
   diagnostics?: string;
   edited?: string;
+  /** Sent again as they were; shown from here while the message is not delivered. */
+  images?: ImageUpload[];
 }
 
 // ---------------------------------------------------------------- reads
@@ -186,6 +247,8 @@ export interface Send {
   diagnostics?: string;
   /** The preview's text as the person edited it: checked and redacted again by the server before it goes. */
   edited?: string;
+  /** The images the person attached, as base64. */
+  images?: ImageUpload[];
 }
 
 interface Sent {
@@ -207,12 +270,13 @@ export function sendToSupport(o: Send): Promise<Sent> {
   return sendOnce(o).catch((e: unknown) => Promise.reject(said(e)));
 }
 
-function sendOnce({ message, to, key, diagnostics, edited }: Send): Promise<Sent> {
+function sendOnce({ message, to, key, diagnostics, edited, images }: Send): Promise<Sent> {
   const held = queryClient.getQueryData(ticketsQuery.queryKey);
   const target = to === 'new' ? '' : to === 'latest' ? (latestOpen(held)?.id ?? '') : to;
   const row = `tmp:${key}`;
   const at = new Date().toISOString();
-  const retry: Retry = { to: target || 'new', key, ...(diagnostics && { diagnostics }), ...(edited !== undefined && { edited }) };
+  const retry: Retry = { to: target || 'new', key, ...(diagnostics && { diagnostics }), ...(edited !== undefined && { edited }), ...(images?.length && { images }) };
+  const withImages = images?.length ? { images } : {};
   return write<Sent>({
     key: ticketsQuery.queryKey,
     optimistic: (v: SupportList | undefined) => {
@@ -229,11 +293,11 @@ function sendOnce({ message, to, key, diagnostics, edited }: Send): Promise<Sent
       if (attach && edited !== undefined) attach = (await api.post<DiagnosticsBundle>('/api/v2/support/diagnostics', { id: attach, text: edited })).id;
       const fresh = (k: string) => {
         const email = queryClient.getQueryData(composeQuery.queryKey)?.email || queryClient.getQueryData(meQuery.queryKey)?.email || '';
-        return api.post<SupportTicket>('/api/v2/support/tickets', { message, email, include_ids: true, diagnostics: attach }, { idempotencyKey: k });
+        return api.post<SupportTicket>('/api/v2/support/tickets', { message, email, include_ids: true, diagnostics: attach, ...withImages }, { idempotencyKey: k });
       };
       if (!target) return { ticket: await fresh(key) };
       try {
-        return { ticket: await api.post<SupportTicket>(`/api/v2/support/tickets/${enc(target)}/messages`, { message, diagnostics: attach }, { idempotencyKey: key }) };
+        return { ticket: await api.post<SupportTicket>(`/api/v2/support/tickets/${enc(target)}/messages`, { message, diagnostics: attach, ...withImages }, { idempotencyKey: key }) };
       } catch (e) {
         if (!refused(e)) throw e;
         return { ticket: await fresh(`${key}-new`.slice(0, 200)), closed: target };

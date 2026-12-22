@@ -1,5 +1,6 @@
 """Helpers that other tests share, moved out of test_support.py so they import no test file."""
 
+import base64
 import json
 import re
 import secrets
@@ -19,6 +20,25 @@ class FakeHQ:
         self.read_status = None  # answers every ticket read with this status (429: HQ asking us to slow down)
         self.fields = None  # an older HQ: refuses a ticket carrying a field beyond these
         self.refuse_field = None  # refuses every ticket, naming this field as the wrong one
+        self.images = {}  # image id -> {ticket, name, type, data}: what HQ keeps of the images it took
+        self.knows_images = True  # False: an HQ from before images, which refuses them as an unknown field
+
+    def take_images(self, tid, body):
+        """HQ's check of a message's images (the same limits as the install's), then kept: their metadata, or a 422."""
+        items = body.get("images")
+        if items is None:
+            return []
+        if not self.knows_images:
+            return httpx.Response(422, json={"error": "invalid", "field": "fields"})
+        kept = []
+        for item in items:
+            raw = base64.b64decode(item["data"], validate=True)
+            if item["type"] not in support.IMAGE_MAGIC or not support._image_bytes_ok(item["type"], raw):
+                return httpx.Response(422, json={"error": "invalid", "field": "images"})
+            image_id = "im_" + secrets.token_urlsafe(18)
+            self.images[image_id] = {"ticket": tid, "name": item["name"], "type": item["type"], "data": raw}
+            kept.append({"id": image_id, "name": item["name"], "type": item["type"], "size": len(raw)})
+        return kept
 
     def __call__(self, request):
         self.seen.append(request)
@@ -34,7 +54,12 @@ class FakeHQ:
             if self.fields is not None and set(body) - self.fields:
                 return httpx.Response(422, json={"error": "invalid", "field": "fields"})
             tid = self.new_ticket_id()
+            images = self.take_images(tid, body)
+            if isinstance(images, httpx.Response):
+                return images
             self.tickets[tid] = {"secret": self.new_secret(), "status": "open", "input": body, "messages": []}
+            if images:
+                self.tickets[tid]["images"] = images
             return httpx.Response(201, json={"ticket_id": tid, "secret": self.tickets[tid]["secret"], "status": "open"})
         parts = path.strip("/").split("/")
         ticket = self.tickets.get(parts[2]) if len(parts) > 2 else None
@@ -42,6 +67,20 @@ class FakeHQ:
             return httpx.Response(404, json={"error": "not_found"})
         if request.method == "GET" and self.read_status:
             return httpx.Response(self.read_status, json={"error": "rate_limited"})
+        if request.method == "GET" and len(parts) == 5 and parts[3] == "images":
+            image = self.images.get(parts[4])
+            if not image or image["ticket"] != parts[2]:
+                return httpx.Response(404, json={"error": "not_found"})
+            return httpx.Response(
+                200,
+                content=image["data"],
+                headers={
+                    "Content-Type": image["type"],
+                    "Content-Disposition": f'inline; filename="{image["name"]}"',
+                    "X-Content-Type-Options": "nosniff",
+                    "Cache-Control": "private, max-age=3600",
+                },
+            )
         if request.method == "GET":
             return httpx.Response(
                 200,
@@ -51,18 +90,24 @@ class FakeHQ:
                     "created": "x",
                     "updated": "y",
                     "messages": ticket["messages"],
+                    **({"images": ticket["images"]} if ticket.get("images") else {}),
                 },
             )
         if request.method == "DELETE":
             del self.tickets[parts[2]]
             return httpx.Response(200, json={"deleted": True})
         if parts[-1] == "messages":
+            body = json.loads(request.content)
+            images = self.take_images(parts[2], body)
+            if isinstance(images, httpx.Response):
+                return images
             ticket["messages"].append(
                 {
                     "id": len(ticket["messages"]) + 1,
                     "created": "z",
                     "from": "person",
-                    "body": json.loads(request.content)["message"],
+                    "body": body["message"],
+                    **({"images": images} if images else {}),
                 }
             )
             ticket["status"] = "open"

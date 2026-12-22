@@ -4,7 +4,7 @@ import { configQuery, supportOn } from '@/data';
 import { newId } from '@/lib';
 import { SUPPORT_CHAT } from './address';
 import { setSupportOpen, supportOpen } from './open';
-import { deleteHistory, markTicketRead, sendToSupport } from './queries';
+import { deleteHistory, IMAGE_TYPES, markTicketRead, MAX_IMAGES, sendToSupport } from './queries';
 
 export { SUPPORT_CHAT } from './address';
 
@@ -83,6 +83,40 @@ export const sendDiagnostics = defineAction({
       to: i.ticket ?? 'latest',
       key: i.key ?? newId(),
       diagnostics: i.diagnostics,
+      ...(i.edited !== undefined && { edited: i.edited }),
+    });
+  },
+  did: () => 'Sent to Tico support',
+  target: here,
+});
+
+export const sendImages = defineAction({
+  id: 'support.sendImages',
+  title: 'Message Tico support with images',
+  kind: 'change',
+  // Images the person picked, pasted or dropped: only their own press sends them.
+  tico: false,
+  input: z.strictObject({
+    message,
+    images: z.array(
+      z.strictObject({
+        name: z.string().check(z.minLength(1), z.maxLength(200)),
+        type: z.enum(IMAGE_TYPES),
+        data: z.string().check(z.minLength(1), z.maxLength(7_000_000)),
+      }),
+    ).check(z.minLength(1), z.maxLength(MAX_IMAGES), z.describe('images as base64')),
+    diagnostics: z.optional(z.string().check(z.minLength(1), z.maxLength(64))),
+    edited: z.optional(z.string().check(z.maxLength(300_000))),
+    ticket,
+    key,
+  }),
+  run: async (_ctx, i) => {
+    await sendToSupport({
+      message: i.message,
+      to: i.ticket ?? 'latest',
+      key: i.key ?? newId(),
+      images: i.images,
+      ...(i.diagnostics && { diagnostics: i.diagnostics }),
       ...(i.edited !== undefined && { edited: i.edited }),
     });
   },

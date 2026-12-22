@@ -1,6 +1,7 @@
 """Contact support (PRIVACY.md, "Support tickets"): the form's request is forwarded to HQ, only on submit and never in demo
 mode, and a person sees their own tickets and HQ's replies, and no one else's."""
 
+import base64
 import json
 import logging
 
@@ -865,3 +866,152 @@ def test_a_reply_says_whether_ai_or_a_person_wrote_it_and_never_who(environment,
         ("Odd", None),
     ]
     assert "chris@tico.team" not in json.dumps(listed)
+
+
+PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 24
+JPEG = b"\xff\xd8\xff\xe0" + b"\x00" * 24
+
+
+def picture(raw=PNG, kind="image/png", name="shot.png"):
+    return {"name": name, "type": kind, "data": base64.b64encode(raw).decode()}
+
+
+def test_images_go_to_hq_with_the_message_and_come_back_with_their_ids(environment, hq):
+    """A person's images go to HQ as sent (base64, the name without its folders), over the 2 MB a plain send may be;
+    HQ's ids for them come back on the ticket's opening message and on a follow-up."""
+    api = environment()
+    big = b"\x89PNG\r\n\x1a\n" + b"\x01" * (3 * 1024 * 1024)  # 4 MB as base64: over the guard's 2 MB
+    r = file(api, images=[picture(name="C:\\Users\\ana\\shot.png"), picture(big, name="big.png")])
+    assert r.status_code == 200, r.text
+    sent = json.loads(hq.seen[0].content)
+    assert sent["images"] == [picture(name="shot.png"), picture(big, name="big.png")]
+    opening = r.json()["images"]
+    assert [(i["name"], i["type"], i["size"]) for i in opening] == [
+        ("shot.png", "image/png", len(PNG)),
+        ("big.png", "image/png", len(big)),
+    ]
+    assert all(support.IMAGE_ID.fullmatch(i["id"]) for i in opening)
+
+    ticket = r.json()["id"]
+    r = api.post(
+        f"/api/v2/support/tickets/{ticket}/messages",
+        json={"message": "And the error", "images": [picture(JPEG, "image/jpeg", "err.jpg")]},
+        headers=signed_in(),
+    )
+    assert r.status_code == 200, r.text
+    assert json.loads(hq.seen[-2].content) == {
+        "message": "And the error",
+        "images": [picture(JPEG, "image/jpeg", "err.jpg")],
+    }
+    (message,) = r.json()["messages"]
+    assert [(i["name"], i["type"]) for i in message["images"]] == [("err.jpg", "image/jpeg")]
+    # A message without images says nothing of them, to HQ or the page.
+    api.post(f"/api/v2/support/tickets/{ticket}/messages", json={"message": "Thanks"}, headers=signed_in())
+    assert json.loads(hq.seen[-2].content) == {"message": "Thanks"}
+    assert "images" not in api.get("/api/v2/support/tickets", headers=signed_in()).json()["tickets"][0]["messages"][-1]
+
+
+@pytest.mark.parametrize(
+    "images",
+    [
+        [picture(kind="image/svg+xml")],  # not one of the four types
+        [picture(JPEG, "image/png")],  # the bytes are a JPEG's
+        [picture(b"RIFF\x00\x00\x00\x00WAVE" + b"\x00" * 8, "image/webp")],  # RIFF, but not WebP
+        [{"name": "x.png", "type": "image/png", "data": "not base64!"}],
+        [picture(b"\x89PNG\r\n\x1a\n" + b"\x00" * (5 * 1024 * 1024), name="huge.png")],  # over 5 MiB decoded
+        [picture()] * 5,  # over 4 to a message
+    ],
+)
+def test_images_that_break_the_limits_are_refused_before_anything_reaches_hq(environment, hq, images):
+    api = environment()
+    ticket = file(api).json()["id"]
+    reached = len(hq.seen)
+    for r in (
+        file(api, images=images),
+        api.post(
+            f"/api/v2/support/tickets/{ticket}/messages", json={"message": "Hi", "images": images}, headers=signed_in()
+        ),
+    ):
+        assert r.status_code == 422 and r.json()["error"]["detail"] == support.IMAGES_REFUSED, r.text
+    assert len(hq.seen) == reached
+
+
+def test_hq_refusing_the_images_is_said_and_they_are_never_dropped(environment, hq):
+    """HQ answering 422 on `images`, or an HQ from before images refusing the field, is `images_rejected`: nothing is
+    sent again without them, and no ticket is kept."""
+    api = environment()
+    hq.refuse_field = "images"
+    r = file(api, images=[picture()])
+    assert r.status_code == 422 and r.json()["error"]["code"] == "images_rejected"
+    assert len(hq.seen) == 1 and not api.get("/api/v2/support/tickets", headers=signed_in()).json()["tickets"]
+
+    hq.refuse_field, hq.knows_images = None, False
+    r = file(api, images=[picture()])
+    assert r.status_code == 422 and r.json()["error"]["code"] == "images_rejected" and len(hq.seen) == 2
+    ticket = file(api).json()["id"]
+    mark = len(hq.seen)
+    r = api.post(
+        f"/api/v2/support/tickets/{ticket}/messages", json={"message": "Hi", "images": [picture()]}, headers=signed_in()
+    )
+    assert r.status_code == 422 and r.json()["error"]["code"] == "images_rejected"
+    assert len(hq.seen) == mark + 1 and all(not t["messages"] for t in hq.tickets.values())
+
+
+def test_hq_holding_a_ticket_to_its_images_is_not_a_closed_ticket(environment, hq, monkeypatch):
+    api = environment()
+    ticket = file(api).json()["id"]
+    monkeypatch.setattr(hq, "take_images", lambda tid, body: httpx.Response(409, json={"error": "too_many_images"}))
+    r = api.post(
+        f"/api/v2/support/tickets/{ticket}/messages", json={"message": "Hi", "images": [picture()]}, headers=signed_in()
+    )
+    assert r.status_code == 409 and r.json()["error"]["code"] == "too_many_images"
+
+
+def test_only_image_metadata_that_reads_right_is_kept():
+    good = {"id": "im_" + "a" * 24, "name": "a/b/shot.png", "type": "image/png", "size": 10}
+    kept = support._messages(
+        [
+            {
+                "id": 1,
+                "from": "staff",
+                "body": "See this",
+                "images": [
+                    good,
+                    {**good, "id": "im_short"[:6]},  # too short
+                    {**good, "id": "im_../../secrets"},  # not url-safe
+                    {**good, "id": 7},
+                    {**good, "type": "image/svg+xml"},
+                    {**good, "size": 6 * 1024 * 1024},
+                    {**good, "size": "10"},
+                    "im_" + "b" * 24,
+                ],
+            },
+            {"id": 2, "from": "person", "body": "No images", "images": "lots"},
+        ]
+    )
+    assert kept[0]["images"] == [{**good, "name": "shot.png"}]
+    assert "images" not in kept[1]
+
+
+def test_an_image_is_served_to_the_tickets_owner_only_as_the_type_it_is(environment, hq):
+    api = environment()
+    riley = as_person(api, "riley")
+    ticket = file(api, images=[picture(name="shot.png")]).json()
+    (image,) = ticket["images"]
+    url = f"/api/v2/support/tickets/{ticket['id']}/images/{image['id']}"
+    r = api.get(url, headers=signed_in())
+    assert r.status_code == 200 and r.content == PNG
+    assert r.headers["content-type"] == "image/png"
+    assert r.headers["x-content-type-options"] == "nosniff"
+    assert r.headers["cache-control"] == "private, max-age=3600"
+    assert r.headers["content-disposition"] == 'inline; filename="shot.png"'
+    # Another person, an id HQ could not have made, and one it does not have: not found, the last asked of HQ only.
+    mark = len(hq.seen)
+    assert api.get(url, headers=riley).status_code == 404
+    assert api.get(f"/api/v2/support/tickets/{ticket['id']}/images/..%2Fx", headers=signed_in()).status_code == 404
+    assert len(hq.seen) == mark
+    missing = f"/api/v2/support/tickets/{ticket['id']}/images/im_{'z' * 24}"
+    assert api.get(missing, headers=signed_in()).status_code == 404
+    # Bytes HQ sends that are not what their type says are not passed on.
+    hq.images[image["id"]]["data"] = b"<svg onload=alert(1)>"
+    assert api.get(url, headers=signed_in()).status_code == 502

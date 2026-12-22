@@ -10,13 +10,30 @@ import { Icon } from '@/kit/Icon';
 import { IconButton } from '@/kit/IconButton';
 import { Facts, LabelValue } from '@/kit/LabelValue';
 import { Menu, MenuItem, MenuRule } from '@/kit/Menu';
+import { PictureViewer } from '@/kit/PictureViewer';
 import { SkeletonRows } from '@/kit/Skeleton';
 import { VirtualList } from '@/kit/VirtualList';
 import { fmtDate, newId } from '@/lib';
 import { ReadFault } from '@/pagekinds';
 import { SUPPORT_CHAT } from './actions';
 import { Diagnostics, type Attached } from './Diagnostics';
-import { composeQuery, isOpen, refreshEvery, refreshQuery, ticketsQuery, type Retry, type SupportList } from './queries';
+import {
+  composeQuery,
+  IMAGE_ONLY,
+  IMAGE_TYPES,
+  IMAGES_NOTE,
+  imageSrc,
+  isOpen,
+  readImages,
+  refreshEvery,
+  refreshQuery,
+  takeImages,
+  ticketsQuery,
+  type ImageUpload,
+  type Retry,
+  type SupportImage,
+  type SupportList,
+} from './queries';
 import './support.css';
 
 const NAME = 'Tico support';
@@ -46,15 +63,48 @@ export function SupportFace({ size }: { size: 22 | 28 }) {
   );
 }
 
+/** A message's image as drawn: from the image route once delivered, from the bytes it was sent with until then. */
+interface Pic {
+  src: string;
+  name: string;
+}
+
 interface Row {
   m: ChatMessage;
   diag: boolean;
+  pics: Pic[];
   /** Its ticket is still open (queries.ts isOpen). */
   open: boolean;
   retry?: Retry;
 }
 
 type Item = { k: 'day'; key: string; label: string } | { k: 'msg'; key: string; row: Row; cont: boolean };
+
+/** Delivered, from the image route; not yet, from what the send holds to retry with. */
+const picsOf = (ticket: string, kept: SupportImage[] | undefined, retry: Retry | undefined, pending: boolean): Pic[] =>
+  pending
+    ? (retry?.images ?? []).map((i: ImageUpload) => ({ src: `data:${i.type};base64,${i.data}`, name: i.name }))
+    : (kept ?? []).map((i) => ({ src: imageSrc(ticket, i.id), name: i.name }));
+
+/** A message's images as thumbnails; a delivered one opens full size over the page. */
+function Pictures({ pics, mine }: { pics: Pic[]; mine: boolean }) {
+  const [at, setAt] = useState<number | null>(null);
+  const local = pics.some((p) => p.src.startsWith('data:'));
+  return (
+    <div className={mine ? 'sup-pics is-mine' : 'sup-pics'}>
+      {pics.map((p, i) =>
+        local ? (
+          <img key={p.src.slice(-32) + i} src={p.src} alt={p.name} />
+        ) : (
+          <button key={p.src} type="button" aria-label={p.name} onClick={() => setAt(i)}>
+            <img src={p.src} alt={p.name} loading="lazy" />
+          </button>
+        ),
+      )}
+      {!local && <PictureViewer pictures={pics} at={at} onAtChange={setAt} />}
+    </div>
+  );
+}
 
 /** Every ticket's messages as one conversation, oldest first; a ticket's first message is the person's. */
 function linesOf(list: SupportList): Item[] {
@@ -65,6 +115,7 @@ function linesOf(list: SupportList): Item[] {
       i: rows.length,
       m: { id: `t:${t.id}`, sender_id: YOU, body: t.message, created_at: t.created_at, ...(t.pending && { pending: t.pending }) },
       diag: !!t.sent?.diagnostics,
+      pics: picsOf(t.id, t.images, t.retry, !!t.pending),
       open,
       ...(t.retry && { retry: t.retry }),
     });
@@ -74,6 +125,7 @@ function linesOf(list: SupportList): Item[] {
         i: rows.length,
         m: { id: `m:${t.id}:${m.id}`, ...(mine ? { sender_id: YOU, sender_name: NAME } : STAFF[m.by ?? 'unknown']), body: m.body, created_at: m.created_at, ...(m.pending && { pending: m.pending }) },
         diag: mine && !!m.has_diagnostics,
+        pics: picsOf(t.id, m.images, m.retry, !!m.pending),
         open,
         ...(m.retry && { retry: m.retry }),
       });
@@ -114,6 +166,13 @@ export function SupportChat() {
   const [asking, setAsking] = useState(false);
   const [error, setError] = useState('');
   const [fill, setFill] = useState<{ text: string } | null>(null);
+  // a file that is not an image within the limits was left out of the box
+  const [refused, setRefused] = useState(false);
+  const takeFiles = (current: readonly File[], adding: readonly File[]) => {
+    const { files, refused: out } = takeImages(current, adding);
+    setRefused(out);
+    return files;
+  };
 
   // Every reply on screen is read; one that could not be marked waits for the chat to open again.
   const tried = useRef(new Set<string>());
@@ -131,14 +190,29 @@ export function SupportChat() {
   }, [unreadIds]);
 
   /* A retry goes again with its own key, to where it went first: a new conversation sent again stays one. */
-  const send = async (message: string, retry?: Retry) => {
+  const send = async (text: string, files: readonly File[], retry?: Retry) => {
     setError('');
+    setRefused(false);
     const key = retry?.key ?? newId();
     const diagnostics = retry ? retry.diagnostics : attached?.bundle.id;
     const edited = retry ? retry.edited : attached?.edited;
     const ticket = retry?.to;
+    let images: ImageUpload[] = retry?.images ?? [];
+    if (!retry && files.length) {
+      try {
+        images = await readImages(files);
+      } catch {
+        setError('Not sent. Could not read the image.');
+        return;
+      }
+    }
     if (!retry) setAttached(null);
-    const r = diagnostics
+    // words are required with images too: a message of images alone says so
+    const message = text || (images.length ? IMAGE_ONLY : '');
+    if (!message) return;
+    const r = images.length
+      ? await press('support.sendImages', { message, key, images, ...(ticket && { ticket }), ...(diagnostics && { diagnostics }), ...(edited !== undefined && { edited }) })
+      : diagnostics
       ? await press('support.sendDiagnostics', { message, key, diagnostics, ...(ticket && { ticket }), ...(edited !== undefined && { edited }) })
       : ticket === 'new'
         ? await press('support.newTicket', { message, key })
@@ -227,8 +301,9 @@ export function SupportChat() {
                   variant="side"
                   me={YOU}
                   cont={it.cont}
-                  onRetry={it.row.retry ? (m) => void send(m.body ?? '', it.row.retry) : undefined}
+                  onRetry={it.row.retry ? (m) => void send(m.body ?? '', [], it.row.retry) : undefined}
                 />
+                {it.row.pics.length > 0 && <Pictures pics={it.row.pics} mine={it.row.m.sender_id === YOU} />}
                 {it.row.diag && <small className="sup-note sup-sent">Diagnostics attached</small>}
               </>
             )
@@ -281,16 +356,22 @@ export function SupportChat() {
             {error}
           </p>
         )}
+        {refused && (
+          <p className="sup-note" role="status">
+            {IMAGES_NOTE}
+          </p>
+        )}
         <Composer
           id={SUPPORT_CHAT}
-          // support takes words only; its send refuses files
-          attach={false}
+          // images only (queries.ts takeImages); anything else stays out with the note above
+          accept={IMAGE_TYPES.join(',')}
+          takeFiles={takeFiles}
           me={me?.id ?? YOU}
           to={NAME}
           fill={fill}
           // Tico support reads it, not the teammates an @ would name
           mentions={false}
-          onSend={(text) => void send(text)}
+          onSend={(text, files) => void send(text, files)}
         />
       </footer>
       <Diagnostics open={reviewing} onOpenChange={setReviewing} attached={attached} onAttach={setAttached} />
