@@ -777,6 +777,12 @@ def _person(subject, name):
     return {"kind": kind, "id": H.actor_id(subject), "name": name, "initials": _initials(name)}
 
 
+# A caller's newest call to a tool, one index seek each however long the history is. A call counts for its `bot`, or for
+# its `actor` when it names none; SQLite uses either partial index only when the query repeats its condition on `bot`.
+BOT_LAST_CALL_SQL = "SELECT max(created_at) FROM tool_calls WHERE bot=? AND tool_id=? AND bot<>''"
+ACTOR_LAST_CALL_SQL = "SELECT max(created_at) FROM tool_calls WHERE actor=? AND tool_id=? AND bot=''"
+
+
 def access_rows(c, who, tool_id, admins, auth=None, usage=True):
     """Who can use the tool: one row per subject with an effective grant, its level and (`usage`) last use. Anyone but
     an administrator (or the Tools page's owner bot, `tools_reader`) sees only their own row and the grants they made.
@@ -809,16 +815,14 @@ def access_rows(c, who, tool_id, admins, auth=None, usage=True):
         subject = "bot:" + row["bot"] if row["bot"] else row["actor"]
         if row["used_at"] > used.get(subject, ""):
             used[subject] = row["used_at"]
-    for row in (
-        c.execute(
-            "SELECT actor, bot, max(created_at) AS at FROM tool_calls WHERE tool_id=? GROUP BY actor, bot", (tool_id,)
-        )
-        if usage
-        else ()
-    ):
-        subject = "bot:" + row["bot"] if row["bot"] else row["actor"]
-        if (row["at"] or "") > used.get(subject, ""):
-            used[subject] = row["at"]
+    for subject in found if usage else ():
+        seeks = [(ACTOR_LAST_CALL_SQL, subject)]
+        if subject.startswith("bot:"):
+            seeks.append((BOT_LAST_CALL_SQL, subject[4:]))
+        for sql, caller in seeks:
+            at = c.execute(sql, (caller, tool_id)).fetchone()[0]
+            if (at or "") > used.get(subject, ""):
+                used[subject] = at
     tool = _tool(c, tool_id)
     on_computers = tool is not None and tool["delivery"] != "proxy"
     out = []
