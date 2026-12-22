@@ -778,9 +778,9 @@ ADDRESSED = "d.reason IN ('mention','ask','assign','addressed','reply') AND d.st
 def newest_roots(found_sql):
     """SQL over `found_sql` (rows with `id`, `root` and `created_at`): its rows of the roots with the newest rows, at
     most `?` roots, and of each root its newest `?` rows, newest first. One busy root then takes one place of the cap,
-    never every place."""
+    never every place. Materialized: both readers of `found` share one run of it, which SQLite would otherwise do twice."""
     return (
-        f"WITH found AS ({found_sql}), roots AS (SELECT root FROM found GROUP BY root "
+        f"WITH found AS MATERIALIZED ({found_sql}), roots AS (SELECT root FROM found GROUP BY root "
         "ORDER BY MAX(created_at) DESC, root DESC LIMIT ?) SELECT * FROM (SELECT f.*, ROW_NUMBER() OVER "
         "(PARTITION BY f.root ORDER BY f.created_at DESC, f.id DESC) AS k FROM found f "
         "WHERE f.root IN (SELECT root FROM roots)) WHERE k<=? ORDER BY created_at DESC, id DESC"

@@ -894,8 +894,10 @@ def test_done_task_threads_are_checked_for_a_newer_at_only_when_needed_and_in_on
         body, by_list = statements(api, monkeypatch, "/api/v2/inbox?lane=threads", "ben-test")
         count, by_count = statements(api, monkeypatch, "/api/v2/inbox/count", "ben-test")
         assert count["lanes"]["threads"] == len(body["items"])
-        # Told by its text, which no other read shares: the reasons that name the person, then the Done watermark.
-        scans.append([sum("'assign') AND m.seq>" in sql for sql in ran) for ran in (by_list, by_count)])
+        # Told by its text, which no other read shares: the Done watermark join in _mentions_after.
+        scans.append(
+            [sum("ON m.conversation_id=t.id AND m.seq>t.done" in sql for sql in ran) for ran in (by_list, by_count)]
+        )
         versions = {i["thread_id"]: int(i["item_version"]) for i in body["items"]}
         return {name: versions[root] for name, root in roots.items() if root in versions}
 

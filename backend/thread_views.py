@@ -1365,7 +1365,7 @@ def maybe_unread_roots(c: Any, v: Any, *, finished: bool = False) -> list[Any]:
     to_viewer = to_viewer_ids(c, v)
     finish = "CASE WHEN t.status='closed' THEN COALESCE(t.closed_at,'') ELSE COALESCE(t.done_at,'') END"
     revivable = (
-        f"AND (s.task_id IS NULL OR NOT EXISTS (SELECT 1 FROM tasks t WHERE t.id=s.task_id AND t.status IN "
+        f"(s.task_id IS NULL OR NOT EXISTS (SELECT 1 FROM tasks t WHERE t.id=s.task_id AND t.status IN "
         f"({T.FINISHED_TASKS}) AND {finish}<>'' AND NOT EXISTS (SELECT 1 FROM messages m INDEXED BY "
         f"messages_conversation WHERE m.conversation_id=s.id AND m.created_at>{finish} "
         "AND m.kind<>'notice' AND m.deleted_at IS NULL)))"
@@ -1373,14 +1373,19 @@ def maybe_unread_roots(c: Any, v: Any, *, finished: bool = False) -> list[Any]:
     # Two statements, not a UNION: SQLite plans the UNION's deliveries half worse than the same query alone. `>0` is
     # the partial index's own term, which SQLite needs written to use it. The index holds root_id, so a root the
     # deliveries already name is passed over without reading its row.
-    unread = c.execute(
-        "SELECT s.root_id FROM conversations s INDEXED BY conversations_unread_threads LEFT JOIN thread_followers f "
+    unread_sql = (
+        "SELECT s.root_id, s.id, s.task_id FROM conversations s INDEXED BY conversations_unread_threads "
+        "LEFT JOIN thread_followers f "
         f"ON f.thread_id=s.id AND f.actor=:me WHERE {T._SUBTREE_OPEN} AND s.last_unread_seq>0 "
         "AND s.last_unread_seq>:floor AND s.root_id IS NOT NULL "
         "AND s.root_id NOT IN (SELECT value FROM json_each(:to_viewer)) "
-        f"AND s.last_unread_seq>{T._subtree_mark(c, v)} {'' if finished else revivable}",
-        {"me": v.actor, "floor": floor, "to_viewer": json.dumps(sorted(to_viewer))},
+        f"AND s.last_unread_seq>{T._subtree_mark(c, v)}"
     )
+    if not finished:
+        # Materialized, so only the threads past the viewer's mark are asked about their task: SQLite would otherwise
+        # ask it of every thread first, read or not.
+        unread_sql = f"WITH unread AS MATERIALIZED ({unread_sql}) SELECT s.root_id FROM unread s WHERE {revivable}"
+    unread = c.execute(unread_sql, {"me": v.actor, "floor": floor, "to_viewer": json.dumps(sorted(to_viewer))})
     return sorted(to_viewer.union(row[0] for row in unread))
 
 
