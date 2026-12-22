@@ -291,7 +291,14 @@ def _query(source, actors, first, last, before, limit, people, hidden=(), *, ide
         where.append(f"{column}<=:at AND ({column}<:at OR rid<:rid)")
     if actors is not None:
         match = f"{actor} IN (SELECT value FROM json_each(:actors))"
-        if about:
+        if kind == "task":
+            # Their tasks as one list, not each move's task joined first: the scope is then two columns of the index
+            # that orders the moves, so only their moves are checked for who may read them.
+            match += (
+                " OR e.subject_id IN (SELECT id FROM tasks WHERE owner_id IN (SELECT value FROM json_each(:actors)))"
+            )
+            match = f"({match})"
+        elif about:
             match = f"({match} OR {about} IN (SELECT value FROM json_each(:actors)))"
         elif len(actors) == 1:
             # One actor by equality, through an index that starts with it: nobody else's rows are read and checked for
