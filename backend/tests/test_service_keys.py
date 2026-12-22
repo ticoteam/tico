@@ -248,9 +248,9 @@ def test_an_update_key_reads_each_routes_speed_since_the_release_and_no_other_me
         history = [{"version": "0.1.0", "since": "2026-01-01T00:00:00Z"}, {"version": "0.2.0", "since": stamp}]
         c.execute("INSERT OR REPLACE INTO registry_metadata VALUES('release-history',?)", (json.dumps(history),))
     with flight.tables(api.app.state.store, write=True) as c:
-        # Before the release (in its last hour), the minute it started in (part old, part new: in neither window), in its
-        # warm-up (left out), and after it.
-        for at, ms in ((since - 600, 100.0), (since, 7000.0), (since + 60, 9000.0), (since + 600, 400.0)):
+        # Before the release (hours before, as when its last hour was quiet), the minute it started in (part old, part
+        # new: in neither window), in its warm-up (left out), and after it.
+        for at, ms in ((since - 5 * 3600, 100.0), (since, 7000.0), (since + 60, 9000.0), (since + 600, 400.0)):
             hist = {}
             for _ in range(40):
                 flight._add(hist, ms)
