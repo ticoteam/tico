@@ -477,16 +477,8 @@ def test_the_heartbeat_jobs_schedule_follows_the_interval(api):
 
 
 # ----------------------------------------------------------------------------- the outside polls' own worker (P07)
-OUTSIDE = [
-    "github_sync",
-    "ci_sweep",
-    "repository_waits",
-    "item_metadata",
-    "source_actions",
-    "pr_facts",
-    "jira_items",
-    "close_items",
-]
+GITHUB = ["github_sync", "repository_waits", "source_actions"]
+READS = ["ci_sweep", "item_metadata", "pr_facts", "jira_items", "close_items"]
 
 
 def outside_of(api, scheduler, **kw):
@@ -497,15 +489,15 @@ def outside_of(api, scheduler, **kw):
 
 def test_the_github_steps_run_on_their_own_worker_and_the_beat_runs_the_rest(api, fake):
     ran, _ = fake
-    assert [s.key for s in HB.STEPS if s.lane == HB.GITHUB] == OUTSIDE
+    assert [s.key for s in HB.STEPS if s.lane == HB.GITHUB] == GITHUB
     scheduler = scheduler_of(api)
     worker = outside_of(api, scheduler)
     beat(api, scheduler, AT)
-    assert ran == [k for k in ORDER if k not in OUTSIDE], "the beat leaves them to the worker"
+    assert ran == [k for k in ORDER if k not in GITHUB], "the beat leaves them to the worker"
     ran.clear()
     worker.wake(AT)
     result = worker.pass_once()
-    assert ran == OUTSIDE and result["ran"] == OUTSIDE, "in the beat's order, each due on a first pass"
+    assert ran == GITHUB and result["ran"] == GITHUB, "in the beat's order, each due on a first pass"
     (state,) = rows(api, "SELECT beats_count FROM heartbeat_states WHERE id=1")
     assert state["beats_count"] == 1, "the worker's pass is not a beat"
 
@@ -548,7 +540,7 @@ def test_a_slow_github_never_holds_up_a_due_run_and_one_pass_runs_at_a_time(api,
         # Had a beat waited on GitHub, it could not have answered while the first pass is still held.
         assert ran.count("deferred") == 30 and ran.count("stall_marks") == 5, "AC-2"
         assert worker.passes == 0 and worker.running, "one pass, still waiting on GitHub; no second beside it"
-        assert ran.count("github_sync") == 0 and "ci_sweep" not in ran
+        assert ran.count("github_sync") == 0 and "source_actions" not in ran
         release.set()
         assert second.wait(10), "the wake the stuck pass missed never started its pass"
         worker.halt(5)  # joins: the second pass has finished, and no pass starts after this
@@ -560,6 +552,7 @@ def test_a_slow_github_never_holds_up_a_due_run_and_one_pass_runs_at_a_time(api,
 
 
 LANES = {
+    **dict.fromkeys(READS, HB.READS),
     "call_sweeps": HB.CALLS,
     "call_prep": HB.CALLS,
     "jev_verdicts": HB.MODELS,
@@ -571,18 +564,18 @@ LANES = {
 }
 
 
-def test_a_hung_livekit_sweep_or_model_call_never_holds_up_the_beat_or_another_lane(api, fake, monkeypatch):
-    """A LiveKit sweep and a Related input model call that hang (here: until released) each hold their own lane only:
-    every beat still runs its recovery and due steps, GitHub's lane keeps polling, and each stuck lane runs one pass,
-    never a second beside it. Released and halted, every lane's thread ends."""
+def test_a_hung_re_read_livekit_sweep_or_model_call_never_holds_up_the_beat_or_another_lane(api, fake, monkeypatch):
+    """A pull request re-read, a LiveKit sweep and a Related input model call that hang (here: until released) each
+    hold their own lane only: every beat still runs its recovery and due steps, GitHub's lane keeps waking agents and
+    calling the merge queue, and each stuck lane runs one pass, never a second beside it. Released and halted, every lane's thread ends."""
     import threading
 
     ran, answers = fake
     assert {s.key: s.lane for s in HB.STEPS if s.lane and s.lane != HB.GITHUB} == LANES
     release = threading.Event()
-    stuck = {key: threading.Event() for key in ("call_sweeps", "related_input")}
+    stuck = {key: threading.Event() for key in ("item_metadata", "call_sweeps", "related_input")}
     gh_ran = threading.Event()
-    real = {key: HB.BY_KEY[key].run for key in (*stuck, "github_sync")}
+    real = {key: HB.BY_KEY[key].run for key in (*stuck, "source_actions")}
 
     def hang(key):
         def run(ctx):
@@ -594,14 +587,14 @@ def test_a_hung_livekit_sweep_or_model_call_never_holds_up_the_beat_or_another_l
 
     def mark_gh(ctx):
         try:
-            return real["github_sync"](ctx)
+            return real["source_actions"](ctx)
         finally:
             gh_ran.set()
 
     steps = [
         dataclasses.replace(s, run=hang(s.key))
         if s.key in stuck
-        else (dataclasses.replace(s, run=mark_gh) if s.key == "github_sync" else s)
+        else (dataclasses.replace(s, run=mark_gh) if s.key == "source_actions" else s)
         for s in HB.STEPS
     ]
     monkeypatch.setattr(HB, "STEPS", steps)
@@ -609,10 +602,10 @@ def test_a_hung_livekit_sweep_or_model_call_never_holds_up_the_beat_or_another_l
     answers["deferred"] = ("1 deferred run started", False)
     scheduler = scheduler_of(api)
     worker = outside_of(api, scheduler).start()
-    calls, models = worker.lanes
+    reads, calls, models = worker.lanes
     try:
-        assert (calls.lane, models.lane) == (HB.CALLS, HB.MODELS)
-        assert worker.held() == {HB.GITHUB, HB.CALLS, HB.MODELS}
+        assert (reads.lane, calls.lane, models.lane) == (HB.READS, HB.CALLS, HB.MODELS)
+        assert worker.held() == set(HB.LANES)
         for i in range(6):
             at = AT + timedelta(seconds=10 * i)
             worker.wake(at)
@@ -622,16 +615,16 @@ def test_a_hung_livekit_sweep_or_model_call_never_holds_up_the_beat_or_another_l
             assert {"deferred", "run_housekeeping"} <= set(result["ran"]), at
             assert not set(LANES) & set(result["ran"]), "the beat leaves them to their lanes"
         assert ran.count("deferred") == 6 and ran.count("run_housekeeping") == 6
-        assert calls.running and models.running and calls.passes == 0 and models.passes == 0, "one stuck pass each"
+        assert all(w.running and w.passes == 0 for w in worker.lanes), "one stuck pass each"
         assert "call_prep" not in ran, "behind its own lane's stuck sweep only"
         assert ran.count("jev_verdicts") == 1, "ahead of the stuck call, once"
-        assert gh_ran.wait(5), "GitHub's lane ran while both other lanes stayed held"
-        assert ran.count("github_sync") >= 1, "GitHub's lane is not held up by either"
+        assert gh_ran.wait(5), "GitHub's lane ran while the other lanes stayed held"
+        assert "github_sync" in ran and "source_actions" in ran, "GitHub's lane is not held up by any"
     finally:
         release.set()
         worker.halt(10)
     assert ran.count("call_sweeps") >= 1 and ran.count("related_input") >= 1
-    assert not any(w.thread.is_alive() for w in (worker, calls, models)), "halt ends every lane"
+    assert not any(w.thread.is_alive() for w in (worker, *worker.lanes)), "halt ends every lane"
 
 
 def test_a_dead_lane_hands_its_steps_back_to_the_beat(api, fake):
@@ -640,11 +633,11 @@ def test_a_dead_lane_hands_its_steps_back_to_the_beat(api, fake):
     ran, _ = fake
     scheduler = scheduler_of(api)
     worker = outside_of(api, scheduler).start()
-    calls, models = worker.lanes
+    reads, calls, models = worker.lanes
     try:
         calls.halt(5)  # stopped by itself: its thread ends
         calls.stop.clear()  # ...as a crash outside a pass would end it, not a shutdown
-        assert worker.held() == {HB.GITHUB, HB.MODELS}
+        assert worker.held() == {HB.GITHUB, HB.READS, HB.MODELS}
         beat(api, scheduler, AT)
         assert [k for k in ran if k in LANES] == ["call_sweeps", "call_prep"], "the beat runs the dead lane's steps"
         dead = threading.Thread(target=lambda: None)
@@ -665,7 +658,7 @@ def test_a_dead_lane_hands_its_steps_back_to_the_beat(api, fake):
         ]
     finally:
         worker.halt(5)
-    assert worker.held() == {HB.GITHUB, HB.CALLS, HB.MODELS}, "stopping lanes keep their steps out of the beat"
+    assert worker.held() == set(HB.LANES), "stopping lanes keep their steps out of the beat"
 
 
 def test_with_github_quick_each_poll_keeps_todays_cadence_and_none_runs_faster(api, fake):
@@ -676,10 +669,13 @@ def test_with_github_quick_each_poll_keeps_todays_cadence_and_none_runs_faster(a
         ran.clear()
         scheduler = scheduler_of(api)
         worker = outside_of(api, scheduler)
+        reads = HB.Outside(scheduler, app=api.app, lane=HB.READS)
+        worker.lanes = [reads]
         for i in range(300 // seconds):
             at = AT + timedelta(seconds=seconds * i)
             worker.wake(at)
             worker.pass_once()
+            reads.pass_once()
             beat(api, scheduler, at)
         assert 27 <= ran.count("github_sync") <= 30, seconds
         assert ran.count("repository_waits") == ran.count("github_sync")
@@ -688,17 +684,17 @@ def test_with_github_quick_each_poll_keeps_todays_cadence_and_none_runs_faster(a
         assert ran.count("deferred") == 300 // seconds, "the beat keeps its own interval"
 
 
-def test_a_failing_github_step_shows_on_its_row_and_reaches_the_schedulers_health(api, fake):
+def test_a_failing_outside_step_shows_on_its_row_and_reaches_the_schedulers_health(api, fake):
     """AC-5: as when it ran in the beat: its row on the Heartbeat screen, a beat-log row, telemetry, and the next
     scheduler pass's health row."""
     ran, answers = fake
     answers["item_metadata"] = RuntimeError("GitHub said no")
     telemetry = Telemetry()
     scheduler = scheduler_of(api)
-    worker = outside_of(api, scheduler, telemetry=telemetry)
+    worker = outside_of(api, scheduler, telemetry=telemetry, lane=HB.READS)
     worker.wake(AT)
     result = worker.pass_once()
-    assert result["failed"] == ["item_metadata"] and ran == OUTSIDE, "the steps after it still ran"
+    assert result["failed"] == ["item_metadata"] and ran == READS, "the steps after it still ran"
     assert telemetry.seen == [("scheduler", "RuntimeError")]
     screen = get(api, "heartbeat")
     row = next(s for s in screen["steps"] if s["key"] == "item_metadata")
@@ -742,15 +738,15 @@ def test_a_worker_whose_thread_died_hands_the_github_steps_back_to_the_beat(api,
     scheduler = scheduler_of(api)
     worker = outside_of(api, scheduler).start()
     beat(api, scheduler, AT)
-    assert not set(OUTSIDE) & set(ran), "a live worker takes them"
+    assert not set(GITHUB) & set(ran), "a live worker takes them"
     worker.halt(5)
     assert not worker.alive() and worker.is_set()
     ran.clear()
     beat(api, scheduler, AT + timedelta(minutes=5))
-    assert not set(OUTSIDE) & set(ran), "a stopping worker keeps them: no GitHub call inline during a shutdown"
+    assert not set(GITHUB) & set(ran), "a stopping worker keeps them: no GitHub call inline during a shutdown"
     worker.stop.clear()  # a thread that ended without being stopped, as a crash outside a pass would end it
     beat(api, scheduler, AT + timedelta(minutes=10))
-    assert [k for k in ran if k in OUTSIDE] == OUTSIDE, "the beat runs them again, in its order"
+    assert [k for k in ran if k in GITHUB] == GITHUB, "the beat runs them again, in its order"
 
 
 def test_a_dead_worker_hands_the_release_check_back_to_the_loops_rest_pass():

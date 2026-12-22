@@ -655,8 +655,8 @@ def _lifespan(auth, execution, flight, onboarding, recorder, get_screen_sessions
                 stopping=stop.is_set,
             ).start()
             scheduler.drains = drain
-            # The steps that call GitHub, and the release check and update feeds, on a worker of their own beside
-            # this loop (backend/heartbeat.py `Outside`): a slow GitHub never holds up a due time or a recovery.
+            # The steps that call GitHub, calls and models, and the release check and update feeds, on workers of their
+            # own beside this loop (backend/heartbeat.py `Outside`): a slow one never holds up a due time or a recovery.
             from . import heartbeat
 
             outside = heartbeat.Outside(
