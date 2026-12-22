@@ -1286,6 +1286,16 @@ def test_update_snapshots_online_before_stopping_and_rolls_back_real_wal_db(read
     assert not (d / "data" / "hub.sqlite-wal").exists() or (d / "data" / "hub.sqlite-wal").stat().st_size == 0
 
 
+# Each pause of the copy is told to the test, which writes to the database before it lets the copy go on.
+HELD_PAUSES = """
+import sys, time
+def held(seconds):
+    print(seconds, flush=True)
+    sys.stdin.readline()
+time.sleep = held
+"""
+
+
 def test_the_online_snapshot_keeps_to_its_rate_and_holds_what_was_written_while_it_ran(tmp_path):
     """cell.ONLINE_SNAPSHOT_SCRIPT against a real WAL database that another connection writes to and checkpoints."""
     import sqlite3
@@ -1296,35 +1306,32 @@ def test_the_online_snapshot_keeps_to_its_rate_and_holds_what_was_written_while_
     writer.execute("CREATE TABLE log(id INTEGER PRIMARY KEY, val BLOB)")
     writer.executemany("INSERT INTO log VALUES(?, zeroblob(1048576))", [(i,) for i in range(12)])
     writer.execute("PRAGMA wal_checkpoint(TRUNCATE)")  # the next commit starts the WAL again, under the copy
-    script = cell.ONLINE_SNAPSHOT_SCRIPT.replace('"/data/hub.sqlite"', repr(str(db)))
-    began = time.monotonic()
-    copy = subprocess.Popen(
-        [sys.executable, "-c", script, str(part), "30", str(8 << 20)], stderr=subprocess.PIPE, text=True
-    )
-    try:
-        while not part.exists():
-            assert copy.poll() is None, copy.stderr.read()
-            time.sleep(0.005)
-        row = in_copy = 12
-        while copy.poll() is None:
-            writer.execute("INSERT INTO log VALUES(?, 'written during the copy')", (row,))
-            writer.execute("PRAGMA wal_checkpoint(PASSIVE)")
-            row += 1
-            if not Path(f"{part}-wal").exists():  # the WAL is copied last: this commit is in it
-                in_copy = row
-            time.sleep(0.005)
-        assert copy.returncode == 0, copy.stderr.read()
-        assert time.monotonic() - began >= 1.5  # 12 MB at 8 MB a second
-    finally:
-        copy.kill()
-        copy.communicate()
-        writer.close()
+    script = HELD_PAUSES + cell.ONLINE_SNAPSHOT_SCRIPT.replace('"/data/hub.sqlite"', repr(str(db)))
+    pauses, row = [], 12
+    with subprocess.Popen(
+        [sys.executable, "-c", script, str(part), "60", "1024"],  # 1 KB a second: over an hour for each 4 MB
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    ) as copy:
+        try:
+            for line in copy.stdout:
+                pauses.append(float(line))
+                writer.execute("INSERT INTO log VALUES(?, 'written during the copy')", (row,))
+                writer.execute("PRAGMA wal_checkpoint(PASSIVE)")
+                row += 1
+                copy.stdin.write("\n")
+                copy.stdin.flush()
+            assert copy.wait() == 0, copy.stderr.read()
+        finally:
+            copy.kill()
+            writer.close()
+    assert len(pauses) >= 3 and min(pauses) > 4000  # 12 MB in steps of 4 MB, each 4096 s long at this rate
     check = sqlite3.connect(part)  # with the WAL beside it, as a rollback puts them back
     assert check.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
-    ids = [i for (i,) in check.execute("SELECT id FROM log ORDER BY id")]
+    assert [i for (i,) in check.execute("SELECT id FROM log ORDER BY id")] == list(range(row))
     check.close()
-    assert ids == list(range(len(ids)))
-    assert 12 < in_copy <= len(ids) <= row
 
 
 def _cores(host, *names, fresh=()):
