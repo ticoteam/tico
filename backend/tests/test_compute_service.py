@@ -335,7 +335,8 @@ def test_compute_migration_cannot_run_on_the_hub(tmp_path):
     assert hub.read_bytes() == before
 
 
-def test_listener_ready_over_private_socket_needs_no_inbound_runner(fleet, monkeypatch, tmp_path):
+@pytest.mark.parametrize("lost_after_expiry", [False, True])
+def test_listener_ready_over_private_socket_needs_no_inbound_runner(fleet, monkeypatch, tmp_path, lost_after_expiry):
     import json
     from pathlib import Path
     import socket
@@ -378,7 +379,23 @@ def test_listener_ready_over_private_socket_needs_no_inbound_runner(fleet, monke
             assigned = send("ready", ready)
             assert assigned["status"] == "confirmed" and assigned["expires_at"] == clock[0] + 90
             assert send("ready", ready) == assigned
-            send("cancel", dict(kind="ci", work_id=job().work_id, generation=1), 409)
+            key = dict(kind="ci", work_id=job().work_id, generation=1)
+            if lost_after_expiry:
+                clock[0] += 91
+                send("ready", ready, 409)
+            recovery = send("cancel", key, 409)
+            assert recovery["reason"] == "release_required"
+            assert recovery["reservation_id"] == assigned["reservation_id"]
+            assert "machine_epoch" not in recovery
+            if lost_after_expiry:
+                lease = dict(reservation_id=recovery["reservation_id"], machine_epoch="epoch")
+                send("renew", dict(lease, operation_id="too-late"), 409)
+                send("release", dict(lease, machine_epoch="wrong", operation_id="no"), 409)
+                assert not clouds["spot"].stops
+                assert send("release", dict(lease, operation_id="done"))["status"] == "released"
+                assert send("cancel", key)["status"] == "released"
+                assert clouds["spot"].stops == [("vm", pending["request_id"])]
+                return
             send("ready", {**ready, "machine_epoch": "stale"}, 409)
             lease = dict(reservation_id=assigned["reservation_id"], machine_epoch="epoch")
             clock[0] += 30

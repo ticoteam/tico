@@ -9,6 +9,7 @@ on each reserve that can launch. The ledger never stores it.
 
 from collections.abc import Callable, Mapping, Sequence
 from http.server import BaseHTTPRequestHandler
+import json
 from pathlib import Path
 from socketserver import UnixStreamServer
 import time
@@ -124,6 +125,14 @@ class Cancel(Contract):
     generation: Amount
 
 
+class ReleaseRequired(Conflict):
+    """Recover a lost receipt for teardown without granting or renewing a lease."""
+
+    def __init__(self, reservation_id: str):
+        super().__init__("release_required")
+        self.reservation_id = reservation_id
+
+
 class Cancellation(Contract):
     status: Literal["stopping", "released"]
 
@@ -224,7 +233,7 @@ class Service:
         with self.ledger.write(int(self.clock())) as c:
             work = c.execute("SELECT id,state FROM work WHERE kind=? AND work_id=? AND generation=?", key).fetchone()
             if work and work["state"] in ("confirmed", "fenced"):
-                raise Conflict("release_required")
+                raise ReleaseRequired(work["id"])
             if not work:
                 c.execute("INSERT OR IGNORE INTO cancelled(kind,work_id,generation) VALUES(?,?,?)", key)
                 return Cancellation(status="released")
@@ -677,6 +686,10 @@ def local_socket(service: Service, path: Path) -> UnixStreamServer:
                     self.send_error(404)
                     return
                 self.reply(200, result.model_dump_json().encode())
+            except ReleaseRequired as exc:
+                # The caller must still attest teardown and supply the original epoch.
+                error = Waiting(status="blocked", reason=str(exc)).model_dump()
+                self.reply(409, json.dumps({**error, "reservation_id": exc.reservation_id}).encode())
             except Conflict as exc:
                 self.reply(409, Waiting(status="blocked", reason=str(exc)).model_dump_json().encode())
             except ValueError:
