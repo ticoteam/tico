@@ -113,7 +113,7 @@ def test_a_commit_never_checkpoints_and_a_thread_outside_the_gate_does(store, pa
     frames, copied = _frames(store)
     assert frames == copied > 1000
     size = _wal(store)
-    _write(store, 100)
+    _write(store, 100, row=99)
     assert _frames(store)[0] < 100 and _wal(store) == size  # the next write starts the WAL over, in the same file
 
 
@@ -121,7 +121,7 @@ def test_a_large_file_with_little_left_to_copy_is_left_alone(store, passes):
     _write(store, 5 * MB)
     _settle(store)
     first = store._checkpointer
-    _write(store, 100)
+    _write(store, 100, row=99)
     _settle(store)
     assert store._checkpointer is not first and _wal(store) > S.WAL_CHECKPOINT_BYTES  # it looked
     assert passes.gated == [False]  # and did not copy
@@ -134,7 +134,7 @@ def test_writes_beside_every_checkpoint_do_not_grow_the_wal_without_end(store, p
     for turn in range(12):
         passes.before.clear()
         passes.after.clear()
-        _write(store, 5 * MB)
+        _write(store, 5 * MB, row=100 + turn)
         assert passes.entered.wait(10)
         passes.entered.clear()
         with store.read() as c:
