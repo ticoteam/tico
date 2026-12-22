@@ -1,15 +1,16 @@
 # pyright: strict
-"""A rate limit on one person's identical reads: at most one computation a second, and never an old answer.
+"""A rate limit on one person's identical reads: a slow one at most once a second, and never an old answer.
 
 Nov 19, the hosted TIDY company: one person with the app open on ten computers and tabs sent ten identical GETs on
 every live event, each seconds of SQL, and the server fell behind. Here a GET under /api/ by one caller, with the same
-path, query and validators, is computed at most once per READ_RATE_SECONDS (TICO_READ_RATE_SECONDS, default 1; below
-0 turns the limit off, as in tests):
+path, query and validators, has at most one computation running, and the next begins SPACING times as long after it
+began as it took, READ_RATE_SECONDS at most (TICO_READ_RATE_SECONDS, default 1; below 0 turns the limit off, as in
+tests). So one key takes about a tenth of one thread at most until a read is slower than a tenth of a second, and a read
+of a few milliseconds (GET /api/v2/me) is never held back for a second:
 
 - The first request computes at once.
-- A request that arrives while that computation runs, or within the second after it began, waits for the next one,
-  which begins when the running one ends and no sooner than a second after it began. Every request waiting then gets
-  its answer. A request never takes an answer whose read began before the request arrived, so nothing is kept and
+- A request that arrives while that computation runs, or before the next may begin, waits for the next one. Every
+  request waiting then gets its answer. A request never takes an answer whose read began before the request arrived, so nothing is kept and
   nothing is stale.
 - Never across callers: the key holds the caller's whole identity (actor, role, token, scope, view, ...).
 - Each request gets its own copy of the answer, then its own validators and wire encoding (backend/json_response.py).
@@ -30,6 +31,7 @@ from .json_response import TAGGED
 # Reads that change something when they are read (a "seen" mark, a shown-email record, a stream) are never shared.
 UNSHARED = frozenset({"/api/v2/events", "/api/v2/email/sends/{sid}"})
 DEFAULT_SECONDS = 1.0
+SPACING = 10
 
 clock: Callable[[], float] = time.monotonic
 
@@ -88,13 +90,14 @@ def copy(response: Response) -> Response:
 
 
 class _Slot:
-    """One key's computation under way (`running`, begun at `began`) and the one queued behind it (`next`)."""
+    """One key's computation under way (`running`), the one queued behind it (`next`), and when a new one may begin
+    (`free_at`, set as the running one ends)."""
 
-    __slots__ = ("running", "began", "next")
+    __slots__ = ("running", "free_at", "next")
 
     def __init__(self) -> None:
         self.running: asyncio.Task[Response] | None = None
-        self.began = float("-inf")
+        self.free_at = float("-inf")
         self.next: asyncio.Task[Response] | None = None
 
 
@@ -113,9 +116,9 @@ class SharedReads:
         slot = self._slots.get(key)
         if slot is None:
             slot = self._slots[key] = _Slot()
-        if slot.running is None and slot.next is None and clock() - slot.began >= seconds:
+        if slot.running is None and slot.next is None and clock() >= slot.free_at:
             self.computed += 1
-            return await self._share(self._begin(key, slot, compute()), compute, owner=True)
+            return await self._share(self._begin(key, slot, compute(), seconds), compute, owner=True)
         creator = slot.next is None
         if creator:
             slot.next = loop.create_task(self._later(key, slot, compute, seconds))
@@ -124,33 +127,36 @@ class SharedReads:
         self.joined += 1
         return await self._share(next_read, compute, owner=creator)
 
-    def _begin(self, key: tuple[Any, ...], slot: _Slot, read: Coroutine[Any, Any, Response]) -> asyncio.Task[Response]:
-        task = asyncio.get_running_loop().create_task(read)
-        slot.running, slot.began = task, clock()
-        task.add_done_callback(lambda done: self._ended(key, slot, done))
-        return task
+    def _begin(
+        self, key: tuple[Any, ...], slot: _Slot, read: Coroutine[Any, Any, Response], seconds: float
+    ) -> asyncio.Task[Response]:
+        began = clock()
+
+        def ended(_: asyncio.Task[Response]) -> None:
+            slot.running = None
+            slot.free_at = began + min(seconds, SPACING * (clock() - began))
+            if slot.next is None:
+                # Idle: the slot may go once its second has passed; a later request starts a new one.
+                asyncio.get_running_loop().call_later(DEFAULT_SECONDS * 2, self._drop, key, slot)
+
+        slot.running = asyncio.get_running_loop().create_task(read)
+        slot.running.add_done_callback(ended)
+        return slot.running
 
     async def _later(self, key: tuple[Any, ...], slot: _Slot, compute: Compute, seconds: float) -> Response:
-        """The queued computation: after the running one ends, and no sooner than `seconds` after it began. Requests
-        that arrive until it begins join it, so its read begins after every one of them arrived."""
+        """The queued computation: after the running one ends, and no sooner than `free_at`. Requests that arrive until
+        it begins join it, so its read begins after every one of them arrived."""
         if slot.running is not None:
             await asyncio.wait({slot.running})
-        wait = slot.began + seconds - clock()
+        wait = slot.free_at - clock()
         if wait > 0:
             await asyncio.sleep(wait)
         slot.next = None
-        return await self._begin(key, slot, compute())
-
-    def _ended(self, key: tuple[Any, ...], slot: _Slot, task: asyncio.Task[Response]) -> None:
-        if slot.running is task:
-            slot.running = None
-        if slot.running is None and slot.next is None and self._slots.get(key) is slot:
-            # Idle: the slot may go once its second has passed; a later request starts a new one.
-            loop = asyncio.get_running_loop()
-            loop.call_later(DEFAULT_SECONDS * 2, self._drop, key, slot)
+        return await self._begin(key, slot, compute(), seconds)
 
     def _drop(self, key: tuple[Any, ...], slot: _Slot) -> None:
-        if slot.running is None and slot.next is None and self._slots.get(key) is slot:
+        # A later read may have moved `free_at` on since this timer was set; that read's own timer drops the slot then.
+        if slot.running is None and slot.next is None and clock() >= slot.free_at and self._slots.get(key) is slot:
             del self._slots[key]
 
     async def _share(self, task: asyncio.Task[Response], compute: Compute, owner: bool) -> Response:
