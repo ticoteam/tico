@@ -1141,8 +1141,8 @@ def still_asked(store: Any, auth: Any, who: Any, person: str) -> inbox_cache.Che
             saved = rules_of(c, person)
             rules = saved["rules"]
             rewrite_on = bool(saved["rewrite"]["enabled"])
-            if not rules.strip() and not rewrite_on:
-                return set()
+            if not rules.strip() and (not rewrite_on or saved["rewrite"].get("summarize_all")):
+                return set()  # Summarize all needs no clarity answers, so with no rules nothing is left to ask
             expected_label = inbox_cache.label_for(rewrite_on)
             current = [k for k in keys if k[1] == inbox_cache.digest(rules) and k[2] == expected_label]
             found = readable(c, auth, who, {k[3] for k in current}) if current else set()
@@ -1462,8 +1462,8 @@ def page(c: Any, built: Built, section: str, cursor: str | None, limit: int, lan
 
 
 def rules_of(c: Any, actor: str) -> dict[str, Any]:
-    """{rules, previous_rules, rewrite}: the person's Inbox Rules, the text they replaced (what Revert puts back), and
-    their opt-in ask rewrite setting."""
+    """{rules, previous_rules, rewrite, rewrite_unset}: the person's Inbox Rules, the text they replaced (what Revert
+    puts back), their opt-in ask rewrite setting, and whether that is only the default because they never chose one."""
     row = c.execute("SELECT value FROM preferences WHERE actor=? AND key=?", (actor, RULES_PREF)).fetchone()
     try:
         found = json.loads(row[0]) if row else {}
@@ -1475,6 +1475,7 @@ def rules_of(c: Any, actor: str) -> dict[str, Any]:
         "rules": str(found.get("text") or ""),
         "previous_rules": previous if isinstance(previous, str) else None,
         "rewrite": inbox_rewrite.normalize_config(found.get("rewrite")),
+        "rewrite_unset": not isinstance(found.get("rewrite"), dict),
     }
 
 
@@ -1645,6 +1646,32 @@ def _select_rewrite_candidates(
     return cands, cards
 
 
+def _rewrite_modes(cfg: dict[str, Any], section: str, lane: str) -> tuple[bool, bool]:
+    """(unclear_page, summarize_page): which rewrite mode this page is read in, at most one of them. Summarize all
+    takes every eligible card and never Decide's clarity; neither applies when off, outside main or on mail alone."""
+    on = bool(cfg["enabled"]) and section == "main" and lane != "mail"
+    every = bool(cfg.get("summarize_all"))
+    return on and not every, on and every
+
+
+def _summaries(
+    store: Any,
+    c: Any,
+    auth: Any,
+    who: Any,
+    me: str,
+    cfg: dict[str, Any],
+    shown: list[tuple[dict[str, Any], rank_.Ranked]],
+    *,
+    ask: bool,
+    vault: Any,
+) -> dict[str, dict[str, str]]:
+    """Summarize all: the page's kept summaries. Every eligible card on the page is passed, past MAX_ITEMS_PER_READ too:
+    attach_and_schedule bounds the new jobs, so the later cards get theirs on the next reads."""
+    cands, _ = _select_rewrite_candidates(c, shown, limit=len(shown))
+    return inbox_rewrite.attach_and_schedule(store, c, auth, who, me, cfg, cands, {}, ask=ask, vault=vault)
+
+
 @router.get(
     "/api/v2/inbox",
     **api_v2(
@@ -1696,7 +1723,7 @@ def get_inbox(
         has_rules = bool(rules["rules"].strip())
         rewrite_cfg = rules["rewrite"]
         rewrite_on = bool(rewrite_cfg["enabled"])
-        rewrite_page = rewrite_on and section == "main" and lane != "mail"
+        rewrite_page, summarize_page = _rewrite_modes(rewrite_cfg, section, lane)
         engine = inbox_cache.engine_for(store, c, me) if (has_rules or rewrite_page) else None
         mail = channel_hooks.mail().inbox_mail_finish(c, *prefetched) if prefetched is not None else None
         # With rules, every lane is built and ranked: which items are asked about and which are hidden is the whole
@@ -1737,8 +1764,11 @@ def get_inbox(
                     built,
                     inbox_cache.rank(store, me, rules["rules"], [], engine, c=c, include_clarity=rewrite_on),
                 )
-                shown = page(c, built, section, cursor, size, lane)
-            elif rewrite_page and engine is not None:
+            if summarize_page:
+                rows, final_shown, reset = _page_rows(built, section, cursor, size, lane)
+                built.rewrites = _summaries(store, c, auth, who, me, rewrite_cfg, final_shown, ask=True, vault=vault)
+                shown = _render_page(c, built, rows, final_shown, reset)
+            elif not has_rules and rewrite_page and engine is not None:
                 shown = _render_page(c, built, page_rows, shown_rows, page_reset)
             else:
                 shown = page(c, built, section, cursor, size, lane)
@@ -1779,7 +1809,9 @@ def get_inbox(
         clarity_by_ref = {ref: v.clarity for ref, v in built.verdicts.items()} if rewrite_page else {}
         with store.read_transaction() as c:
             rows, final_shown, reset = _page_rows(built, section, cursor, size, lane)
-            if rewrite_page and clarity_by_ref:
+            if summarize_page:
+                built.rewrites = _summaries(store, c, auth, who, me, rewrite_cfg, final_shown, ask=True, vault=vault)
+            elif rewrite_page and clarity_by_ref:
                 page_cands, _ = _select_rewrite_candidates(
                     c, final_shown, clarity_by_ref=clarity_by_ref, reuse=cand_by_ref
                 )
@@ -1861,7 +1893,7 @@ def _quick(
         has_rules = bool(rules["rules"].strip())
         rewrite_cfg = rules["rewrite"]
         rewrite_on = bool(rewrite_cfg["enabled"])
-        rewrite_page = rewrite_on and section == "main" and lane != "mail"
+        rewrite_page, summarize_page = _rewrite_modes(rewrite_cfg, section, lane)
         engine = inbox_cache.engine_for(store, c, me) if (has_rules or rewrite_page) else None
         mail = channel_hooks.mail().inbox_mail_finish(c, *prefetched) if prefetched is not None else None
         built = build(c, auth, who, store, lane=lane, prefetched_mail=mail, threads=False)
@@ -1937,6 +1969,8 @@ def _quick(
                             ask=False,
                             vault=vault,
                         )
+        if summarize_page:
+            built.rewrites = _summaries(store, c, auth, who, me, rewrite_cfg, shown_rows, ask=False, vault=vault)
         shown = _render_page(c, built, rows, shown_rows, reset)
     built.partial = True
     return {**_answer(store, who, built, {**shown, "next_cursor": None}, section, lane, rules), "quick": True}
@@ -2181,7 +2215,8 @@ def _hiding(store: Any, c: Any, person: str, rules: str) -> dict[str, Any]:
         "Your Inbox Rules alone, without reading the Inbox: the text, the text the last save replaced "
         "(`previous_rules`, what Revert or undo saves again), `hiding` and, when it is false, `hiding_off`: no_rules, off "
         "(no Decide provider), cap (the month's Decide spend), limit (your hour or day of Inbox Decide calls, until "
-        "`hiding_resumes_at`) or unavailable. Only you, or your own Assistant",
+        "`hiding_resumes_at`) or unavailable. `rewrite_unset` is true only until you first save a `rewrite` setting, "
+        "off included. Only you, or your own Assistant",
         answers.InboxRules,
     ),
 )
@@ -2205,6 +2240,8 @@ def get_inbox_rules(request: Request, deps: Injected) -> dict[str, Any]:
         "rewrite_models": rewrite_models,
         "rewrite_pools": rewrite_pools,
     }
+    if found["rewrite_unset"]:
+        out["rewrite_unset"] = True
     if rewrite_status is not None:
         out["rewrite_status"] = rewrite_status
     return out
@@ -2214,12 +2251,16 @@ class InboxRewritePatch(Contract):
     enabled: bool | None = None
     model: str | None = Field(default=None, max_length=120)
     pool: str | None = Field(default=None, max_length=120)
+    # While enabled: true summarizes every eligible item, false only the unclear ones. Omitted keeps the saved mode.
+    summarize_all: bool | None = None
 
 
 class InboxRewriteExpected(Contract):
     enabled: bool
     model: str = Field(max_length=120)
     pool: str = Field(max_length=120)
+    # Omitted means false, so a client that does not know Summarize all conflicts instead of saving over it.
+    summarize_all: bool | None = None
 
 
 class InboxRulesBody(Contract):
@@ -2228,9 +2269,13 @@ class InboxRulesBody(Contract):
     # older read (an Assistant card confirmed later, backend/assistant.py) never overwrites them.
     expected_revision: str | None = Field(default=None, max_length=64)
     rewrite: InboxRewritePatch | None = None
-    # Full `{enabled, model, pool}` rewrite config this edit began from: if another session changed rewrite settings
-    # since, the write is refused with 409 `revision` so stale edits never re-enable or override a provider.
+    # Full `{enabled, model, pool, summarize_all?}` rewrite config this edit began from: if another session changed
+    # rewrite settings since, the write is refused with 409 `revision` so stale edits never re-enable or override a
+    # provider or mode.
     expected_rewrite: InboxRewriteExpected | None = None
+    # The `rewrite_unset` this edit began from (absent there is false). A first explicit Off equals the default config,
+    # so `expected_rewrite` alone cannot tell that another session has since made that choice.
+    expected_rewrite_unset: bool | None = None
 
 
 def rules_revision(text: str) -> str:
@@ -2252,9 +2297,11 @@ def _stored_rewrite(cfg: dict[str, Any]) -> dict[str, Any]:
         "Inbox",
         "setInboxRules",
         "Save your Inbox Rules and/or opt-in ask rewrite settings (`rewrite`). Partial updates preserve omitted "
-        "`rules` text or omitted `rewrite` fields. The text replaced by a rules update is kept (`previous_rules`), "
-        "so Revert is saving it again; `changed` is false when neither text nor rewrite settings changed; `hiding`, "
-        "`hiding_off`, `rewrite`, `rewrite_models` and `rewrite_pools` as getInboxRules",
+        "`rules` text or omitted `rewrite` fields. With `rewrite.enabled`, `rewrite.summarize_all` true summarizes "
+        "every eligible item and false only the unclear ones; `enabled` false is off and keeps the mode. The text "
+        "replaced by a rules update is kept (`previous_rules`), so Revert is saving it again; `changed` is false when "
+        "neither text nor rewrite settings changed (a first `rewrite` choice is a change, off included); `hiding`, "
+        "`hiding_off`, `rewrite`, `rewrite_unset`, `rewrite_models` and `rewrite_pools` as getInboxRules",
         answers.InboxRulesSaved,
     ),
 )
@@ -2272,6 +2319,7 @@ def put_inbox_rules(request: Request, body: InboxRulesBody, deps: Injected) -> d
         before_rewrite = cur["rewrite"]
         if body.expected_revision is not None and body.expected_revision != rules_revision(before_text):
             raise Problem("revision", "Your Inbox Rules changed since this was written: read them again", 409)
+        rewrite_stale = body.expected_rewrite_unset is not None and body.expected_rewrite_unset != cur["rewrite_unset"]
         if body.expected_rewrite is not None:
             exp_model = (
                 str(gateway_tiers.new_id(body.expected_rewrite.model.strip()))
@@ -2279,22 +2327,27 @@ def put_inbox_rules(request: Request, body: InboxRulesBody, deps: Injected) -> d
                 else ""
             )
             exp_pool = body.expected_rewrite.pool.strip()
-            if (
-                body.expected_rewrite.enabled != before_rewrite["enabled"]
+            rewrite_stale = (
+                rewrite_stale
+                or body.expected_rewrite.enabled != before_rewrite["enabled"]
                 or exp_model != before_rewrite["model"]
                 or exp_pool != before_rewrite["pool"]
-            ):
-                raise Problem(
-                    "revision",
-                    "Your LLM rewrite settings changed in another session: reopen Inbox rules and try again",
-                    409,
-                )
+                or bool(body.expected_rewrite.summarize_all) != bool(before_rewrite.get("summarize_all"))
+            )
+        if rewrite_stale:
+            raise Problem(
+                "revision",
+                "Your LLM rewrite settings changed in another session: reopen Inbox rules and try again",
+                409,
+            )
         next_text = before_text if body.rules is None else body.rules.strip()
         text_changed = body.rules is not None and next_text != before_text
         if body.rewrite is None:
             next_rewrite = dict(before_rewrite)
         else:
             next_enabled = before_rewrite["enabled"] if body.rewrite.enabled is None else bool(body.rewrite.enabled)
+            asked_all = body.rewrite.summarize_all
+            next_all = bool(before_rewrite.get("summarize_all")) if asked_all is None else asked_all
             raw_model = before_rewrite["model"] if body.rewrite.model is None else body.rewrite.model
             raw_pool = before_rewrite["pool"] if body.rewrite.pool is None else body.rewrite.pool
             norm_model = str(gateway_tiers.new_id(raw_model.strip())) if raw_model.strip() else ""
@@ -2313,27 +2366,35 @@ def put_inbox_rules(request: Request, body: InboxRulesBody, deps: Injected) -> d
                 )
             else:
                 norm_model = norm_model or inbox_rewrite.DEFAULT_MODEL
-            if next_enabled:
+            if next_enabled and not next_all:
+                # Only the unclear mode reads Decide's clarity; Summarize all runs on the chosen model alone.
                 from . import judge
 
                 if not judge.live(judge.primary_engine(deps.store.settings, deps.store), c, deps.store.settings):
                     raise Problem(
                         "rewrite",
-                        "Inbox ask rewrites require Decide to be configured "
+                        "Summarizing only unclear items requires Decide to be configured "
                         "(connect Tico AI Gateway, or set a TypeSafe key or TICO_DECIDE_PROVIDER)",
                         422,
                     )
             next_rewrite = {"enabled": next_enabled, "model": norm_model, "pool": norm_pool}
-        rewrite_changed = next_rewrite != before_rewrite
+            if next_all:
+                next_rewrite["summarize_all"] = True
+        # Choosing the default (off) for the first time is still a choice to keep; a patch that names no field is not.
+        chose_rewrite = body.rewrite is not None and bool(body.rewrite.model_dump(exclude_none=True))
+        still_unset = cur["rewrite_unset"] and not chose_rewrite
+        rewrite_changed = next_rewrite != before_rewrite or (cur["rewrite_unset"] and chose_rewrite)
         changed = text_changed or rewrite_changed
         next_prev = before_text if text_changed else before_prev
         hiding = _hiding(deps.store, c, me, next_text)
         if changed:
-            value = json.dumps({"text": next_text, "previous": next_prev, "rewrite": _stored_rewrite(next_rewrite)})
+            stored: dict[str, Any] = {"text": next_text, "previous": next_prev}
+            if not still_unset:
+                stored["rewrite"] = _stored_rewrite(next_rewrite)
             c.execute(
                 "INSERT INTO preferences(actor,key,value,updated_at) VALUES(?,?,?,?) "
                 "ON CONFLICT(actor,key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
-                (me, RULES_PREF, value, H.now()),
+                (me, RULES_PREF, json.dumps(stored), H.now()),
             )
             if text_changed:
                 # The rules are the person's own words: the company's audit (events, read by its owner) says only
@@ -2350,10 +2411,11 @@ def put_inbox_rules(request: Request, body: InboxRulesBody, deps: Injected) -> d
                         "enabled": next_rewrite["enabled"],
                         "model": next_rewrite["model"],
                         "pool": next_rewrite["pool"],
+                        "summarize_all": bool(next_rewrite.get("summarize_all")),
                     },
                 )
                 inbox_rewrite.forget_viewer(deps.store, me, c=c)
-        return {
+        out: dict[str, Any] = {
             "rules": next_text,
             "previous_rules": next_prev,
             "can_revert": next_prev is not None,
@@ -2363,6 +2425,9 @@ def put_inbox_rules(request: Request, body: InboxRulesBody, deps: Injected) -> d
             "rewrite_models": inbox_rewrite.models_for(c, auth, who, deps.store.settings),
             "rewrite_pools": inbox_rewrite.pools_for(c, auth, who, deps.store.settings),
         }
+        if still_unset:
+            out["rewrite_unset"] = True
+        return out
 
     return deps.mutate(request, body, run)
 

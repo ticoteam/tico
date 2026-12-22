@@ -27,11 +27,11 @@ from clients import judge as J
 from backend import claude_login
 from backend import decide_groups as DG
 from backend import hubdb as H
+from backend import inbox, judge, limits, plan_exits, runner_online
 from backend import inbox_cache as C
 from backend import inbox_plans as IP
 from backend import inbox_rewrite as RW
 from backend import inbox_rewrite_jobs as JOBS
-from backend import judge, limits, plan_exits, runner_online
 from backend.tests.helpers.api import get, post, put, runner
 from backend.tests.helpers.claude_login import access, full, refresh
 from backend.tests.helpers.credentials import setup as setup_vault
@@ -1831,3 +1831,49 @@ def test_runner_plan_rewrites_survive_restart_and_handle_db_errors(api, env, mon
     with store.read() as c:
         assert AS.live_turns(c, [sub["id"]]) == {}
     assert "rewrite_status" not in get(api, "inbox/rules", token="ben-test")
+
+
+def test_personal_plan_claim_uses_the_mode_prompt_and_drops_jobs_from_the_other_mode(api, env, monkeypatch):
+    setup_vault(api)
+    _connect_typesafe(api, monkeypatch)
+    _add_personal_claude_plan(api, token="ben-test", email="ben@acme.example", n=11)
+    box = _online_personal_runner(api, operator="ben", label="Ben Mac")
+    monkeypatch.setattr(RW, "writer_for_choice", lambda *a, **k: pytest.fail("HTTP writer called for a plan"))
+    unclear = {"enabled": True, "model": "claude-haiku-5-5", "pool": IP.PLAN_POOL}
+    every = {**unclear, "summarize_all": True}
+
+    def read_inbox() -> dict[str, dict]:
+        items = get(api, "inbox", token="ben-test")["items"]
+        assert C.idle(10) and RW.idle(10)
+        return {it["title"]: it for it in items}
+
+    # Summarize all hands a plain update to the plan with the summary prompt, whatever its clarity.
+    assert put(api, "inbox/rules", {"rewrite": every}, token="ben-test")["rewrite"] == every
+    env.clarity_map["Deploy"] = ("clear", 0.96)
+    deploy = members_thread(api, members=(ANA, BEN), title="Deploy")
+    say(api, deploy, "@ben FYI the deploy finished and all checks passed.", actor=ANA)
+    assert "rewrite" not in read_inbox()["Deploy"]
+    job = _claim(api, box)["job"]
+    assert job["system"] == RW.SUMMARY_PROMPT
+    assert json.loads(job["source"])["title"] == "Deploy"
+    assert _complete(api, box, job["id"], '{"ask": "The deploy finished and all checks passed."}') == {}
+
+    env.clarity_map["Backup"] = ("buried", 0.92)
+    backup = members_thread(api, members=(ANA, BEN), title="Backup")
+    say(api, backup, "@ben FYI the backup finished.", actor=ANA)
+    assert read_inbox()["Deploy"]["rewrite"] == {"ask": "The deploy finished and all checks passed."}
+    assert JOBS.pending_for(api.app.state.store, BEN) == 1
+
+    # Saved past the rules route, which would clear the queue itself: the claim's own recheck must drop the job.
+    with api.app.state.store.transaction() as c:
+        c.execute(
+            "UPDATE preferences SET value=? WHERE actor=? AND key=?",
+            (json.dumps({"text": "", "rewrite": unclear}), BEN, inbox.RULES_PREF),
+        )
+    assert _claim(api, box) == {}
+
+    # The new mode asks with its own prompt.
+    read_inbox()
+    job = _claim(api, box)["job"]
+    assert job["system"] == RW.SYSTEM_PROMPT
+    assert json.loads(job["source"])["title"] == "Backup"

@@ -516,6 +516,18 @@
   height: 16px;
   transform: rotate(-45deg);
 }
+/* under a summary's heading: its context, then the item's own title, quietly, over the original */
+.ibx-sum,
+.ibx-title-was {
+  margin: 0;
+  color: var(--ink-2);
+  line-height: var(--lh-read);
+  overflow-wrap: anywhere;
+}
+.ibx-title-was {
+  color: var(--muted);
+  font-size: var(--t-sm);
+}
 /* what it asks: one block with the ask's accent at its left, who asks on its first line, then the ask, a little
    larger; never a card of its own (its card is drawn flat in it, its face and mark said by the block) */
 .ibx-askb {
@@ -795,15 +807,11 @@
   padding-top: var(--s-3);
   border-top: 1px solid var(--line);
 }
-.ibx-rewrite-toggle {
+.ibx-rewrite-mode {
   display: flex;
   flex-direction: column;
-  gap: var(--s-0);
-}
-.ibx-rewrite-toggle .opt {
-  color: var(--ink);
-  font-size: var(--t-sm);
-  font-weight: var(--w-strong);
+  gap: var(--s-1h);
+  min-width: 0;
 }
 .ibx-rewrite-note,
 .ibx-rewrite-err {

@@ -295,6 +295,7 @@ def test_inbox_rules_keep_the_text_they_replaced_for_revert(api):
         "hiding_off": "off",
         "hiding_resumes_at": None,
         "rewrite": {"enabled": False, "model": "tico-low-1.0", "pool": "default"},
+        "rewrite_unset": True,
         "rewrite_models": [],
         "rewrite_pools": [],
     }
@@ -354,6 +355,7 @@ def test_the_rules_read_alone_say_whether_they_can_hide_anything_now_and_why_not
         "hiding_off": "no_rules",
         "hiding_resumes_at": None,
         "rewrite": {"enabled": False, "model": "tico-low-1.0", "pool": "default"},
+        "rewrite_unset": True,
         "rewrite_models": [],
         "rewrite_pools": [],
     }

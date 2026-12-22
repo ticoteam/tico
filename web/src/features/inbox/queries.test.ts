@@ -86,6 +86,24 @@ describe('Inbox reads and a rules save', () => {
     expect((await readRules()).read_seq).toBeGreaterThan(saved.after_read);
   });
 
+  it('keeps a never-set-up mark through a rules save and drops it once a summary setting is saved', async () => {
+    const rewrite = { enabled: false, model: 'tico-low-1.0', pool: 'default' };
+    const baseRules = { previous_rules: null, can_revert: false, hiding: true, hiding_off: null, hiding_resumes_at: null };
+    queryClient.setQueryData<InboxRulesRead>(inboxKeys.rules, {
+      rules: '', ...baseRules, rewrite, rewrite_unset: true, rewrite_models: [], rewrite_pools: [], read_seq: 1,
+    });
+    const unset = () => queryClient.getQueryData<InboxRulesRead>(inboxKeys.rules)?.rewrite_unset;
+    vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(json({ rules: 'New.', ...baseRules, rewrite, rewrite_unset: true, changed: true }))
+      .mockResolvedValueOnce(json({ rules: 'New.', ...baseRules, rewrite, changed: true }));
+    await saveRules('New.', { reread: false });
+    expect(unset()).toBe(true);
+    const firstOff = { rewrite: { ...rewrite, summarize_all: false }, expected_rewrite: rewrite, expected_rewrite_unset: true as const };
+    await saveRules(undefined, firstOff);
+    expect(JSON.parse(String(vi.mocked(fetch).mock.lastCall?.[1]?.body))).toEqual(firstOff);
+    expect(unset()).toBeUndefined();
+  });
+
   it('omits rules key on settings-only PUT, sends expected_rewrite, and invalidates rules cache on 409 conflict', async () => {
     const prior = { enabled: true, model: 'tico-low-1.0', pool: 'default' };
     const updated = { enabled: true, model: 'claude-sonnet-4-5', pool: 'human:u1' };
@@ -110,8 +128,9 @@ describe('Inbox reads and a rules save', () => {
     expect(sent[0]).toEqual({ rewrite: updated, expected_rewrite: prior });
 
     await expect(
-      saveRules('New.', { reread: false, rewrite: updated, expected_rewrite: prior }),
+      saveRules('New.', { reread: false, rewrite: { ...updated, summarize_all: false }, expected_rewrite: { ...prior, summarize_all: true } }),
     ).rejects.toMatchObject({ status: 409, code: 'revision' });
+    expect(sent[1]).toEqual({ rules: 'New.', rewrite: { ...updated, summarize_all: false }, expected_rewrite: { ...prior, summarize_all: true } });
     expect(queryClient.getQueryState(inboxKeys.rules)?.isInvalidated).toBe(true);
   });
 });

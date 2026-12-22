@@ -44,10 +44,10 @@ vi.mock('./HiddenDrawer', () => ({ HiddenDrawer: () => null }));
 vi.mock('./TidiedDrawer', () => ({ TidiedDrawer: ({ open }: { open: boolean }) => (open ? <p>tidied list</p> : null) }));
 // what the page hands the rules sheet (RulesSheet.test.tsx tests the sheet itself)
 const sheetGot = vi.hoisted(() => ({
-  props: null as null | { rules: string; readSeq: number; onSaved?: () => void; onResort?: () => void },
+  props: null as null | { rules: string; readSeq: number; rewriteUnset?: boolean; onSaved?: () => void; onResort?: () => void },
 }));
 vi.mock('./RulesSheet', () => ({
-  RulesSheet: (props: { rules: string; readSeq: number; onSaved?: () => void; onResort?: () => void }) => (
+  RulesSheet: (props: { rules: string; readSeq: number; rewriteUnset?: boolean; onSaved?: () => void; onResort?: () => void }) => (
     (sheetGot.props = props),
     null
   ),
@@ -284,6 +284,15 @@ describe('the Inbox page', () => {
     const seqs = client.getQueryData<{ pages: (Inbox & { read_seq?: number })[] }>(['inbox', 'list', 'all', 'main'])!.pages.map((p) => p.read_seq);
     expect(seqs[1]).toBeGreaterThan(seqs[0]!);
     expect(sheetGot.props!.readSeq).toBe(seqs[1]);
+  });
+
+  it('tells the rules sheet when no summary setting was ever saved, from the rules read the open sheet makes', async () => {
+    answer = page([item(1, 0.5)], { rewrite_unset: true } as Partial<Inbox>);
+    draw();
+    await screen.findByTestId('card');
+    expect(sheetGot.props?.rewriteUnset).toBe(false);
+    fireEvent.click(screen.getByRole('button', { name: 'Inbox filters' }));
+    await waitFor(() => expect(sheetGot.props?.rewriteUnset).toBe(true));
   });
 
   it('a next page that failed is not read again by itself: it says so quietly, and Retry reads it', async () => {
