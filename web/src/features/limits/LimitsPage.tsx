@@ -241,6 +241,7 @@ export function LimitsBody({ search, onSearch }: { search: LimitsSearch; onSearc
                   </div>
                   <Switch
                     label="Count plan runs"
+                    labelHidden
                     checked={data.money.count_subscription}
                     disabled={!data.money.can_toggle_subscription || busyId === 'count_subscription'}
                     onCheckedChange={(v) => void toggleSubscription(v)}
