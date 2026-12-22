@@ -11,6 +11,7 @@ def project(c, pool, order=None):
     keys = [by_runner[r["runner_id"]] for r in hubdb_pools.members(c, pid) if r["runner_id"] in by_runner]
     keys.extend(sorted(fleet.keys() - set(keys)))
     if order is not None:
+        order = list(order)
         if sorted(order) != sorted(keys):
             raise ValueError("Order must name every machine in this Pool exactly once")
         keys = order

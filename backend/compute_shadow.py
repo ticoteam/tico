@@ -17,7 +17,7 @@ from . import compute_order, compute_pool, hubdb_pools, org_turns, plan_exits, p
 from .auth import Auth
 from .cloud_machines_manager import Manager
 from .config import Settings
-from .execution import Execution
+from .execution import Execution, capability_set
 from .store import H
 
 
@@ -50,7 +50,7 @@ def shadow(c, executor, pool_ref, order=None):
                 or worker["doc"].get("trust") == "cloud_machine"
                 and worker["tier"] == 1
             )
-            or compute_pool.PREPARATION not in json.loads(worker["capabilities"])
+            or compute_pool.PREPARATION not in capability_set(worker["capabilities"])
         ):
             return False
         if compute_pool.slot_admission(c, executor, worker, burst=True) is not False:
@@ -84,7 +84,7 @@ def shadow(c, executor, pool_ref, order=None):
         if bot in placed:
             row["reason"] = "next_round"
         elif home not in workers:
-            row["reason"] = "outside_pool"
+            row["reason"] = "outside_warm_fleet" if home else "unassigned"
         elif not free:
             row["reason"] = "company_limit"
         else:

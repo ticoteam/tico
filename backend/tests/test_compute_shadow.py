@@ -29,7 +29,7 @@ def wave(cloud, monkeypatch, bots=("ops",)):
             hubdb_pools.set_bot(c, bot, pid, "human:ana")
             bot_settings.write(c, bot, models_preset.on_gateway(bot_settings.read(c, bot)))
             c.execute("UPDATE bot_config SET repo=? WHERE bot=?", ("acme/" + bot, bot))
-        c.execute("UPDATE runners SET turns_at_once=1 WHERE id=?", (local["runner_id"],))
+
         CM.put_meta(c, compute_pool.SETTING, "true")
         CM.put_meta(c, compute_pool.AUTOSCALE, "true")
     for machine in (paid, local):
@@ -82,12 +82,13 @@ def test_shadow_skips_draining_machine_and_compares_starts(cloud, monkeypatch, c
     assert json.loads(capsys.readouterr().out)["jobs"][0]["observed_runner"] == paid["runner_id"]
 
 
-def test_two_bots_cannot_spend_the_same_slot_or_borrow_after_opt_out(cloud, monkeypatch):
-    pid, local, paid = wave(cloud, monkeypatch, ("ops", "finance"))
+def test_bots_cannot_spend_the_same_slot_or_borrow_after_opt_out(cloud, monkeypatch):
+    pid, local, paid = wave(cloud, monkeypatch, ("ops", "finance", "cpo"))
     with cloud.store.transaction() as c:
+        c.execute("UPDATE runners SET turns_at_once=2 WHERE id=?", (local,))
         result = compute_shadow.shadow(c, cloud.execution, pid)
-        assert [r["destination"] for r in result["jobs"]] == [local, paid["runner_id"]], result
-        assert result["jobs"][1]["skipped"] == {local: "no_room"}
+        assert [r["destination"] for r in result["jobs"]] == [local, local, paid["runner_id"]], result
+        assert result["jobs"][2]["skipped"] == {local: "no_room"}
         hubdb_pools.update(c, pid, {"burst_enabled": False})
         result = compute_shadow.shadow(c, cloud.execution, pid)
         assert len(result["entries"]) == 2
@@ -95,11 +96,15 @@ def test_two_bots_cannot_spend_the_same_slot_or_borrow_after_opt_out(cloud, monk
         assert all(r["destination"] != local for r in result["jobs"])
 
 
-def test_pin_cannot_overflow_even_when_it_is_the_only_machine_with_room(cloud, monkeypatch):
+def test_pin_prevents_overflow_when_only_the_other_machine_has_room(cloud, monkeypatch):
     pid, local, paid = wave(cloud, monkeypatch)
     with cloud.store.transaction() as c:
+        c.execute(
+            "UPDATE runner_states SET readiness=json_set(readiness,'$.disk.free_bytes',0) WHERE runner_id=?",
+            (paid["runner_id"],),
+        )
+        assert compute_shadow.shadow(c, cloud.execution, pid)["jobs"][0]["destination"] == local
         c.execute("INSERT INTO assignment_pins(bot) VALUES('ops')")
-        c.execute("UPDATE compute_pool_members SET draining=1 WHERE runner_id=?", (paid["runner_id"],))
         result = compute_shadow.shadow(c, cloud.execution, pid)
         assert result["jobs"][0]["skipped"] == {local: "ineligible", paid["runner_id"]: "no_room"}
         assert result["jobs"][0]["destination"] is None
