@@ -4,10 +4,55 @@ person who administers the company saves or removes it, and no answer or list ev
 import pytest
 
 from backend.tests.helpers.fresh_install import booted, environment, machine, rows, signed_in  # noqa: F401
-from backend.tests.test_setup_goes_live import OPENROUTER, first_run_finished, hand_offs, handed, openrouter_key, owes
 
 PATH = "/api/v2/providers/openrouter"
+OPENROUTER = "sk-or-v1-" + "a" * 32
 SECOND = "sk-or-v1-" + "b" * 32
+
+
+def hand_offs(api):
+    return rows(
+        api,
+        "SELECT m.sender_id,m.recipient_id FROM messages m JOIN conversations v ON v.id=m.conversation_id "
+        "WHERE m.body='Set up my company.' AND v.scope='personal'",
+    )
+
+
+def owes(api):
+    return api.get("/api/v2/setup", headers=signed_in()).json()["hand_off_owed"]
+
+
+def first_run_finished(api):
+    done = api.post("/api/v2/setup/complete", json={"hand_off": True}, headers=signed_in())
+    assert done.status_code == 200, done.text
+    return done.json()
+
+
+def openrouter_key(api, bot="assistant", **tool):
+    """An OpenRouter key as Library > Apps stores it: an API app, its key, then who can use it (at Read)."""
+    made = api.post("/api/v2/api-tools", json={"name": "OpenRouter", **tool}, headers=signed_in())
+    assert made.status_code == 200, made.text
+    path = "/api/v2/api-tools/" + made.json()["id"]
+    key = api.post(path + "/keys", json={"name": "Key", "value": OPENROUTER}, headers=signed_in())
+    assert key.status_code == 200, key.text
+    given = api.put(f"{path}/access/bot:{bot}", json={"level": "read"}, headers=signed_in())
+    assert given.status_code == 200, given.text
+    return path
+
+
+def handed(api, computer):
+    """What the Assistant's own run gets on its computer, by variable: the value its harness signs in with."""
+    bearer = {"Authorization": "Bearer " + computer["token"]}
+    bot = rows(api, "SELECT id FROM bots WHERE slug='assistant'")[0]["id"]
+    ready = {"version": "test", "platform": "test", "readiness": {bot: True}}
+    beat = api.post("/api/v2/runners/heartbeat", json=ready, headers={**signed_in(), **bearer})
+    assert beat.status_code == 200, beat.text
+    claimed = api.post("/api/v2/jobs/claim", json={"bot": bot, "start_places": True}, headers={**signed_in(), **bearer})
+    assert claimed.status_code == 200 and claimed.json()["attempt"], claimed.text
+    run = {"Authorization": "Bearer " + claimed.json()["attempt"]["token"]}
+    answer = api.get("/api/v2/credential-runtime", headers=run)
+    assert answer.status_code == 200, answer.text
+    return {item["env"]: item["value"] for item in answer.json()["credentials"]}
 
 
 def paste(api, secret=OPENROUTER, headers=None):
