@@ -17,7 +17,7 @@ import { Message } from './Message';
 import { dot } from '@/tico/dot';
 import { TicoDot } from './TicoDot';
 import { showPageName } from '@/tico/pageName';
-import { liveKey, markRead, seedRun, waitsQuery, type Timeline } from './queries';
+import { liveKey, markRead, runActivityQuery, seedRun, waitsQuery, type Timeline } from './queries';
 import { feedLines } from '@/tico/feed';
 import { doneLines } from './taskDots';
 import type { ChatMessage } from './types';
@@ -1819,6 +1819,9 @@ describe("a live reply's status and controls", () => {
     expect(list.textContent).toContain('Thinking');
     expect(document.querySelector('.live-steps-head')?.textContent).toMatch(/^1 step · last activity \d.* ago$/);
     expect(gets.find((u) => u.includes('/steps'))).toContain('/api/v2/runs/r1/steps?after=0&limit=200');
+    // one missed read keeps the list on screen
+    act(() => queryClient.getQueryCache().find({ queryKey: runActivityQuery('r1').queryKey })!.setState({ status: 'error', error: new Error('502') }));
+    expect(screen.getByRole('list').textContent).toContain('Reading a task');
   });
 
   it("stops a DM's running turn by its run, busy while it stops, and says a refusal", async () => {

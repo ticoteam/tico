@@ -904,8 +904,7 @@ function RunSteps({ run }: { run: string }) {
       return status === 403 || status === 404 ? false : STEPS_EVERY_MS;
     },
   });
-  if (isError) return <p className="live-steps-none">Its steps can't be read here</p>;
-  if (!data) return <p className="live-steps-none">Reading its steps…</p>;
+  if (!data) return <p className="live-steps-none">{isError ? "Its steps can't be read here" : 'Reading its steps…'}</p>;
   const lastAt = data.lastAt ?? data.lines[data.lines.length - 1]?.at;
   return (
     <div className="live-steps">
@@ -914,14 +913,16 @@ function RunSteps({ run }: { run: string }) {
         {lastAt && <Ticker since={lastAt} before=" · last activity " after=" ago" />}
       </p>
       {data.lines.length > 0 && (
-        <ol>
-          {data.lines.map((l) => (
-            <li key={l.seq} className={l.failed ? 'is-failed' : undefined}>
-              {l.what}
-              {l.failed && ' · failed'}
-            </li>
-          ))}
-        </ol>
+        <div className="live-steps-box">
+          <ol>
+            {data.lines.map((l) => (
+              <li key={l.seq} className={l.failed ? 'is-failed' : undefined}>
+                {l.what}
+                {l.failed && ' · failed'}
+              </li>
+            ))}
+          </ol>
+        </div>
       )}
     </div>
   );
