@@ -107,6 +107,7 @@ const CARD: Record<string, [SectionId, string]> = {
   'settings-defaults': ['agents', 'setting:defaults'],
   'settings-company': ['general', 'setting:company'],
   'settings-team': ['general', 'setting:reports'],
+  'settings-privacy': ['general', 'setting:privacy'],
   'set-repos': ['general', 'setting:repositories'],
   'tico-version': ['general', 'setting:version'],
 };

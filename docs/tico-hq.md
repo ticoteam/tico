@@ -15,7 +15,12 @@ live in the private ticoteam/tico-services repository.
 | `POST /v1/recruit` | Bot suggestions for the retired team builder; an install of this release never calls it ([below](#post-v1recruit)) | Nothing |
 | `GET /v1/onboarding/health`, `POST /v1/onboarding/event` | The setup page on tico.dev/setup: whether the assistant can answer, and the page's download count ([below](#the-setup-page-v1onboarding)) | With counts switched on, one row of counts per planning session; no text |
 | `PUT`, `GET /v1/onboarding/draft`, `POST /v1/onboarding/turn` | The setup page's saved draft and its chat, while the header says Connected to Tico ([below](#the-setup-page-v1onboarding)) | The draft and the chat's text for 30 days after the draft's last update, unless claimed by a hosted sign-up; see PRIVACY.md |
-| `/v1/support/...`, `/v1/staff/...` | Support tickets ([routes](telemetry.md#support-tickets), [support.md](support.md#what-is-sent-and-kept)) and support access, below | The tickets; access sessions and their request log |
+| `/v1/support/...`, `/v1/staff/...` | Support tickets ([routes](telemetry.md#support-tickets), [support.md](support.md#what-is-sent-and-kept)) and support access, below. A bot's or Health Monitor's report comes the same way, after a person's OK or while the owner lets them go without one (off by default on a self-hosted server) | The tickets; access sessions and their request log |
+| `POST /v1/portal/server-connection` | Links a self-run server to a Tico company, when its owner or an admin pastes a one-time code: `{code, proof, public_url, version, install_id, preview}`. `preview: true` answers which company the code is for and spends nothing | The link: which company the server belongs to. The `install_id` it is sent is the usage count's, so the count is not anonymous while linked ([PRIVACY.md](../PRIVACY.md#linking-to-a-tico-company-optional)) |
+| `GET /v1/portal/server` | A linked server reads its company's credit, billing page, payment method (yes or no) and whether it may borrow cloud machines | Nothing |
+| `POST /v1/portal/server/heartbeat` | A linked server's version, once a day and soon after an update | The server's version |
+| `POST /v1/portal/server/gateway` | A linked server with no Gateway key gets one billed to its company: `{install, secret}`, the Gateway ID and secret it made | The key it gave |
+| `DELETE /v1/portal/server` | Disconnect: ends the link and cancels the Gateway key it gave | Removes the link |
 | `GET /healthz` | Liveness | Nothing |
 
 Across every endpoint, HQ also counts the requests it answered per route group (support, support access, recruit, other)

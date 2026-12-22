@@ -148,6 +148,7 @@ def providers_save(request: Request, body: M.ProvidersUpdate, deps: Injected):
                 },
             },
         )
+        request.app.state.onboarding.hand_off(c)  # the company's model may be what makes the Assistant ready
         return _providers_answer(request, c, after, settings)
 
     return mutate(request, body, work, check=lambda c: _require_owner_live(auth, c, who))

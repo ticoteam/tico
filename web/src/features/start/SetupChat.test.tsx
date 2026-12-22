@@ -163,8 +163,9 @@ describe('Setup in Tico’s chat, for a company started here', () => {
     answers['POST /api/v2/setup/complete'] = { body: { ...FRESH, completed: 'now', needed: false } };
     fireEvent.click(await screen.findByRole('button', { name: 'Try again' }));
     await waitFor(() => expect(sent('POST', '/api/v2/setup/complete')).toHaveLength(2));
-    const later = cardUnder(/OpenRouter and local models/);
-    expect(within(later).getAllByRole('link').map((a) => a.getAttribute('href'))).toEqual(['/settings/providers', '/settings/computers']);
+    const later = cardUnder(/once I have a model/);
+    const links = within(later).getAllByRole('link').map((a) => a.getAttribute('href'));
+    expect(links.filter((href) => href?.startsWith('/'))).toEqual(['/settings/providers', '/library/tools', '/settings/agents', '/settings/computers']);
     expect(log().queryByText(/Connect Gmail/)).toBeNull();
     expect(sent('POST', '/api/v2/model-subscriptions')).toHaveLength(0);
   });

@@ -48,8 +48,8 @@ it prints, never a path on this computer or an `s3://` URI. Never use `gh issue`
 
 To report a Tico bug to the Tico maintainers, run `tico support report --message "..."` (or `--file`) with a
 self-contained report: what failed, since when, the exact error, what you tried. No secrets, customer data or
-tokens. It is sent at once, unless the team turned that off: then it waits for a person's OK in Needs you, and goes
-only on that OK. Don't hand the person a copy-and-paste task instead.
+tokens. On a self-hosted Tico it waits for a person's OK in Needs you and goes only on that OK, unless the owner turned
+on direct reports; then it is sent at once. The command says which happened. Don't hand the person a copy-and-paste task instead.
 
 ## Threads (`tico thread`)
 Your conversations are threads: your Home is your public thread, a DM is private with one person, and a sub-thread is

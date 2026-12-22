@@ -8,7 +8,8 @@ A tool default-reads only where Read is enforceable, because "read" must never h
   `proxy`): the run gets a proxy token, and the proxy lets only reads through (GET, HEAD, OPTIONS and MCP reads).
 A tool with only a Read and write key that goes to computers with no address the proxy can call (a database URL, an
 SSH key, a file) never default-reads; neither does an Only listed tool, a website tool (a login is never held to
-reads), or a key someone holds as their own.
+reads), or a key someone holds as their own. Nor does a key a bot's own runs sign their model in with (OPENROUTER_API_KEY) on a tool
+whose keys go to computers: it reaches a run as it is, so each bot that uses it is given it.
 
 What a bot reads by default reaches its runs exactly as a grant at Read does: `credentials.granted` adds these keys
 (credential-runtime, the watcher, MCP servers, the tool's settings), `api_tools._held` counts them at Read (the
@@ -64,7 +65,9 @@ def _proxy_reaches(tool: Row) -> bool:
 
 def _pick(keys: list[Row]) -> Row | None:
     """The key a bot reads with by default among one variable's keys (or one tool's): its stored Read key, else its
-    Read and write key when the proxy can hold it to reads."""
+    Read and write key when the proxy can hold it to reads; none for a key that signs a model in as it is."""
+    harnesses: Any = importlib.import_module(".harnesses", __package__)
+    keys = [k for k in keys if k["delivery"] == "proxy" or not harnesses.bot_key_runtime(k["env"])]
     read = next((k for k in keys if k["access_level"] == "read"), None)
     full = next((k for k in keys if k["access_level"] == "read_write"), None)
     if read is not None:

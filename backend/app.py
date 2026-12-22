@@ -115,6 +115,7 @@ def create_app(settings=None):
     settings_admin = SettingsAdmin(store, auth, execution, MODEL_BY_ID, reset_bot_sessions)
     onboarding = Onboarding(store, auth, settings_admin, execution, MODEL_BY_ID)
     execution.runner_enrolled = onboarding.on_runner_enrolled
+    settings_admin.first_run = onboarding
 
     lifespan = _lifespan(
         auth, execution, flight, onboarding, recorder, lambda: screen_sessions, settings, store, telemetry

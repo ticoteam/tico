@@ -1,8 +1,10 @@
 # Privacy
 
 What a Tico install sends outside your own server, and what the receiving side keeps: the anonymous usage count,
-Maintenance suggestions and, only when you press Send, a support ticket.
-Each has its own switch.
+Maintenance suggestions, a support ticket when you press Send, and
+[reports from bots and Health Monitor](#health-monitor-reports), which on a self-hosted server wait for a person's OK
+unless the owner lets them go on their own. Each has its own switch.
+[Linking your server to a Tico company](#linking-to-a-tico-company-optional) is optional and sends more, listed below.
 Tico Cloud machines also come with support access, on by default, which the owner can turn off
 ([below](#tico-support-on-cloud-machines)).
 The setup page on tico.team, which you use before installing, has its own section ([below](#the-setup-page-on-ticoteam)).
@@ -53,9 +55,8 @@ IP address is unavoidably seen by any server you connect to (GitHub sees it toda
 ### When
 
 Only while counting is on, only from a real install (never in demo mode, never from a source checkout that reports
-`dev`), and only after the owner has been shown the notice. A new install shows it in the installer and once in the web app, on the
-first page after the setup wizard (never over the wizard or the screen after **Create**); an existing install shows it in the web app when it updates to 0.2.15, and nothing is
-sent before the owner has seen it. A server our team hosts for a company (`TICO_HOSTED`) shows no notice and counts by
+`dev`), and only after the owner has been shown the notice. A new install shows it in the installer, and the web app shows it to
+the owner in **Settings > General > Privacy**; nothing is sent before the owner has seen it. A server our team hosts for a company (`TICO_HOSTED`) shows no notice and counts by
 default, since the company signed up for hosting; its owner can still switch it off.
 
 ### What HQ stores
@@ -97,7 +98,7 @@ Tico's goal of 100 teams trying it and 100 still using it after 30 days.
 Any one of these is enough. When counting is off, the update check still works: it asks GitHub directly, exactly as
 before, with no ID and no flags.
 
-1. **In the app:** Settings > General, switch off "Help count active installs" (the owner).
+1. **In the app:** Settings > General > Privacy, switch off "Help count active installs" (the owner).
 2. **Environment:** `TICO_TELEMETRY=off` in your `.env`.
 3. **The standard:** `DO_NOT_TRACK=1` in your environment ([consoledonottrack.com](https://consoledonottrack.com/)).
 4. **The command line:** `docker compose exec server python -m backend.manage usage-count /data/hub.sqlite off`.
@@ -119,6 +120,56 @@ At each start of a release image, the server also asks GitHub which commit that 
   (`backend/tests/test_usage_count.py`) fails if the request carries any field beyond these five.
 
 More on why it is built this way: [docs/telemetry.md](docs/telemetry.md).
+
+## Linking to a Tico company (optional)
+
+A server you run yourself can be linked to a company at Tico, for its credit and billing and for borrowing cloud
+machines. Nothing here is sent until the owner or an admin pastes a code in **Settings > General > Tico company**.
+
+**Linking makes the usage count no longer anonymous.** It sends the same `install_id` as
+[the anonymous usage count](#the-anonymous-usage-count), so while you are linked Tico HQ can tell which company that count
+belongs to. Checking the code sends it too, before you confirm. After you disconnect, press **Reset ID** in
+**Settings > General > Privacy** for a new random ID that was never tied to your company; disconnecting does not do that
+for you, and HQ has already seen the old one.
+
+**When you check the code, and again when you connect**, your server sends HQ exactly these fields
+(`POST /v1/portal/server-connection`):
+
+| Field | What it is |
+|---|---|
+| `code` | The one-time code you pasted |
+| `proof` | A random value made for this attempt. HQ may ask your server's public address for its hash, to check the address is yours |
+| `public_url` | Your server's address, only when it is a public HTTPS one; otherwise empty |
+| `version` | The Tico release you run |
+| `install_id` | The same random ID as the usage count's |
+| `preview` | Whether you are only checking the code |
+
+HQ answers with the company's name and a key for this server, which your server keeps encrypted.
+
+**While linked**, with that key, your server also sends or asks for:
+
+- **A heartbeat** once a day, and soon after an update: the version you run, nothing else.
+- **The company's status**: its credit, whether a payment method is on file, its billing page and whether it may borrow
+  cloud machines. Read when someone opens the page or your server manages borrowed machines; nothing about your team goes
+  with it.
+- **A Tico Gateway key**, when the server has none: the Gateway ID and secret your server made for itself, so the key can be
+  billed to the company. What requests through the Gateway carry is [below](#tico-models-through-tico-hq).
+- **Requests for cloud machines**, only if you turn on borrowing them: an ID and size for each machine, your server's
+  address and a one-time code the machine joins with.
+
+As with any request, HQ sees the address it comes from.
+
+**Disconnect** stops all of these: HQ ends the link and cancels the Gateway key it gave, and your server deletes its key,
+the link and that Gateway key, and stops borrowing machines. A Gateway key you pasted yourself stays. It does not stop
+the usage count, which has [its own switch](#turn-it-off), and it does not change your `install_id`. HQ has to be
+reachable: if it is not, Disconnect says so and the link stays. The sending code is `backend/company_server.py`.
+
+## Release and template updates for bots
+
+Off until someone turns it on for a bot, under **Subscribe to updates** in its settings. While a bot subscribes, your server reads Tico's
+releases from GitHub or the bot's template feed from tico.team. The requests carry no ID and nothing about your team or
+the bot, except that a template feed's address names the template. `TICO_UPDATE_CHECK=off` stops both and
+`TICO_TEMPLATE_FEED=off` the template feed ([Subscribe to updates](docs/creating-bots.md#subscribe-to-updates)).
 
 ## Suggestions while you build your team chart
 
@@ -463,14 +514,40 @@ digits and `._+-`, never its arguments, path, environment or owner. The server k
 ten-minute points after that, and deletes everything 14 days old, or at once on **Delete history**. Every person and bot
 of the company can read it. The computer's operator or an admin turns it off per computer; an off computer reports nothing.
 
+## Health Monitor reports
+
+Health Monitor checks your install for problems. When one looks like a bug in Tico itself, it can report it to the Tico
+team as a support ticket; a problem with your own setup is never reported.
+
+**On a self-hosted server nothing is sent on its own.** Each report waits in **Needs you**, and goes only after a person
+reads the whole message and approves it. The owner can let them go without waiting with **Reports to Tico support**
+in **Settings > General**, under Agents (the same switch as bots' reports). It is off until the owner turns it on, and on by default only on
+a server the Tico team runs. `TICO_SUPPORT=off` stops reports altogether.
+
+**What is sent:** a message written from the check alone: which check failed and what that means in fixed words, a
+signature that groups the same problem, the Tico version, when it was first seen, and how often and in how many places.
+A busy process is named only when it is one of Tico's own. The version and install ID go with it. A report sent without waiting
+also attaches the diagnostics bundle with secrets removed; one a person approves is the message they read, without it. Task text, chat
+messages and people's words are never sent, nor are your bots' and computers' names in the message.
+
+**How often:** one ticket per problem, and at most 5 new tickets a day. If the problem returns, a "Seen again" message
+goes on the same ticket. HQ keeps these like any [support ticket](#support-tickets). More in
+[docs/health-monitor.md](docs/health-monitor.md).
+
 ## Support tickets
 
 The **?** beside Search (the Tico team chat) sends the Tico team a message. It is separate from the count, and it works whether counting is on or
-off: it is a message you write and send yourself, never automatic, never in demo mode, and only from a signed-in human's own
-browser (not a token, the Assistant or a bot). A bot, the Assistant or a person's token may instead draft a report as an
-approval: it is sent only after a person reads the whole message in Needs you and approves it, then is filed as that person,
-with the message and, unless the draft says otherwise, the version and install ID (never an email or diagnostics;
-[docs/support.md](docs/support.md#a-bots-report-after-a-persons-yes)). `TICO_SUPPORT=off` removes both from an install.
+off: it is a message you write and send yourself, never in demo mode, and only from a signed-in human's own
+browser (not a token, the Assistant or a bot).
+
+**A bot's report.** A bot, the Assistant or a person's token may draft a report about a Tico bug. On a self-hosted server
+it waits in **Needs you**: it is sent only after a person reads the whole message and approves it, then is filed as that
+person. The owner can let reports go without waiting with **Reports to Tico support** in **Settings > General**, under
+Agents; that is off until they turn it on, and on by default only on a server the Tico team runs. A report carries the message
+and, unless the draft says otherwise, the version and install ID, never an email or diagnostics
+([docs/support.md](docs/support.md#a-bots-report)).
+
+`TICO_SUPPORT=off` removes support, bots' reports and [Health Monitor's](#health-monitor-reports) from an install.
 
 **What is sent**, shown in one line on the form before you press Send, and only these fields:
 
@@ -480,7 +557,7 @@ with the message and, unless the draft says otherwise, the version and install I
 | `email` | Only if you leave one in the field, so the team can reply by email. It is prefilled from your account and you can clear it. |
 | `version`, `install_id` | Only while "Include version and install ID" is ticked, which it is by default. The install ID is the same random ID as the count's; it is made for a ticket if the count never made one. |
 | `kind` | `setup` when you started from **Want help setting up?**, `feedback` when you answered **How is Tico working for you?**; left out for an ordinary request. |
-| `diagnostics` | Only while "@diagnostics" is ticked: on by default for new requests, off for replies. **Review and edit** shows the exact attachment; edits are validated and redacted again before use. |
+| `diagnostics` | Only when you attach it: off in the **?** chat until you choose **Attach diagnostics**, and already attached when you open Support with **Report this** on a problem. You can remove it before sending. **Review and edit** shows the exact attachment; edits are validated and redacted again before use. |
 | `images` | Only the images you attach to a message yourself, signed in at your own browser (paste, drop or the paperclip): never from a personal API token, your Assistant or Agent Ops. Up to 4, PNG, JPEG, WebP or GIF, at most 5 MB each, with their file names (no folders, cut to 200 characters). They go on a message, never on a new ticket: a new conversation is filed first and its images follow at once as a message of their own. Nothing reads them on the way: they go as you picked them, and a screenshot holds whatever was on screen. |
 
 When the install ID is included and the Gateway and HQ share an HTTPS origin, the server uses its Gateway key in the

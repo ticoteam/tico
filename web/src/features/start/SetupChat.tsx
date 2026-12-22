@@ -40,8 +40,13 @@ const FAILED = 'That did not go through. Try again.';
 const PLANQ = "Connect your own Claude, ChatGPT or Gemini subscription (or an API key) so your agents' model calls run on your subscription.";
 const EMAILQ = 'Connect Gmail so agents can read and draft your mail.';
 const TOOLSQ = 'What tools do you use?';
-const LATERQ =
-  'Connect a Claude, ChatGPT or Gemini plan or an API key anytime in [Settings › Providers](/settings/providers). OpenRouter and local models connect through a computer in [Settings › Computers](/settings/computers).';
+const GUIDES = 'https://github.com/ticoteam/tico/blob/main/docs';
+const LATERQ = [
+  'I start setting up your company once I have a model. Connect one of these anytime:',
+  '- **A plan or key:** a Claude, ChatGPT or Gemini plan, or an Anthropic or OpenAI API key, in [Settings › Providers](/settings/providers).',
+  '- **OpenRouter:** in [Library › Apps](/library/tools), add an API named OpenRouter and leave Base URL empty. Add your key on its page, then add Tico to the people and agents who use it. Change its model anytime in [Settings › Agents](/settings/agents).',
+  `- **A local model:** run it in an OpenClaw or Hermes agent on your computer, then pair that agent with Tico ([OpenClaw](${GUIDES}/openclaw-agents.md), [Hermes](${GUIDES}/hermes-agents.md)). Your Tico address is in [Settings › Computers](/settings/computers), under Add computer.`,
+].join('\n');
 const BRIEFQ = 'Your team is ready. Connect your AI so it can start.';
 const TOUCHQ = ['I’ll reach you in the ', 'desktop app', ' when you’re needed. Change it anytime.'] as const;
 
@@ -302,7 +307,7 @@ function PlanCard({ onSkip }: { onSkip: () => void }) {
             </Button>
             <Button onClick={onSkip}>Skip</Button>
           </div>
-          <span className="setup-hint">Using OpenRouter or a local model? Skip opens Tico now; connect one anytime in Settings.</span>
+          <span className="setup-hint">Using OpenRouter or a local model? Skip opens Tico now; connect one anytime later.</span>
         </>
       )}
     </div>

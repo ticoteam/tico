@@ -382,6 +382,8 @@ export interface Model {
   efforts?: string[];
   default_effort?: string;
   deprecated?: boolean;
+  /** A provider the company turned on runs it, which need not be its maker: OpenRouter runs every pi model. */
+  served?: boolean;
   /** A Codex model's oldest Codex (backend/providers.py MODEL_CATALOG): an older one cannot run it. */
   codex_min_version?: string;
 }

@@ -184,14 +184,15 @@ export function modelName(label: string | null | undefined): string {
 const EFFORT: Record<string, string> = { xhigh: 'XHigh' };
 export const effortLabel = (e: string | null | undefined) => (e ? (EFFORT[e] ?? cap(e)) : 'Default');
 
-type PickModel = { id: string; provider?: string; harnesses?: readonly string[]; deprecated?: boolean };
+type PickModel = { id: string; provider?: string; harnesses?: readonly string[]; deprecated?: boolean; served?: boolean };
 type PickHarness = { id: string; offered?: boolean; external?: boolean };
 
 /**
- * What a model picker offers from GET /api/v2/models: models not deprecated whose provider is on (or names none) and
- * that a listed harness runs, and the harnesses that run at least one of them. A harness the team no longer offers
- * (`offered: false`) is listed only as `keep.harness`, the one the agents being changed are already on; `keep.model`
- * stays listed too. `managed` leaves out external harnesses, for picks that move agents Tico runs.
+ * What a model picker offers from GET /api/v2/models: models not deprecated that a provider the team turned on runs
+ * (`served`; an older server says only which providers are on) and that a listed harness runs, and the harnesses that
+ * run at least one of them. A harness the team no longer offers (`offered: false`) is listed only as `keep.harness`,
+ * the one the agents being changed are already on; `keep.model` stays listed too. `managed` leaves out external
+ * harnesses, for picks that move agents Tico runs.
  */
 export function pickable<M extends PickModel, H extends PickHarness>(
   data: { models?: readonly M[]; harnesses?: readonly H[]; enabled_providers?: readonly string[] } | undefined,
@@ -201,7 +202,7 @@ export function pickable<M extends PickModel, H extends PickHarness>(
   const listed = (data?.harnesses ?? []).filter((h) => (h.offered !== false || h.id === keep.harness) && !(keep.managed && h.external));
   const runs = (m: M) => !m.harnesses || m.harnesses.some((h) => listed.some((x) => x.id === h));
   const models = (data?.models ?? []).filter(
-    (m) => m.id === keep.model || (!m.deprecated && (!on || !m.provider || on.includes(m.provider)) && runs(m)),
+    (m) => m.id === keep.model || (!m.deprecated && (m.served ?? (!on || !m.provider || on.includes(m.provider))) && runs(m)),
   );
   const harnesses = listed.filter((h) => models.some((m) => !m.harnesses || m.harnesses.includes(h.id)));
   return { models, harnesses };

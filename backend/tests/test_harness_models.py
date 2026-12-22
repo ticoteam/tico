@@ -143,7 +143,8 @@ def antigravity_computer(api, listed_models=None, runtime="antigravity"):
 
 
 def models(api):
-    return {m["id"]: m for m in get(api, "models")["models"]}
+    # `served` tracks company provider enablement, which the computer helpers change; these tests check the model table.
+    return {m["id"]: {k: v for k, v in m.items() if k != "served"} for m in get(api, "models")["models"]}
 
 
 def revision(api):

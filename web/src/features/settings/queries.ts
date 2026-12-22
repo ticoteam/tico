@@ -191,11 +191,11 @@ export const changeOwnerEmail = (email: string, again: string) =>
     confirm: true,
   });
 
-export const setRule = (rule: string, value: boolean) =>
+export const setRules = (rules: Record<string, boolean>) =>
   write({
     key: accessQuery.queryKey,
-    optimistic: (v: AccessView | undefined) => v && { ...v, rules: { ...v.rules, [rule]: value } },
-    send: (idempotencyKey) => api.put('/api/v2/access/rules', { [rule]: value }, { idempotencyKey }),
+    optimistic: (v: AccessView | undefined) => v && { ...v, rules: { ...v.rules, ...rules } },
+    send: (idempotencyKey) => api.put('/api/v2/access/rules', rules, { idempotencyKey }),
   });
 
 export const clearRetiredOverride = (key: string) =>

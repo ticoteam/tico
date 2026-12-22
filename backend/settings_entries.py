@@ -50,14 +50,14 @@ _RULE_NAMES = {
         "person",
         "Allow people to use their own API credentials to approve outbound actions and give OKs",
     ),
-    "health_monitor_reports": ("Health monitor reports", "direct", ""),
+    "health_monitor_reports": ("Health Monitor sends reports to Tico support without asking", "confirm", ""),
     "bot_reports_direct": ("Bots send reports to Tico support without asking", "confirm", ""),
     "topic_fresh": ("Keep topics fresh", "direct", ""),
     "org_rule_checks": ("Check bot outputs against rules", "direct", ""),
 }
 _RULE_WHERE = {
-    "health_monitor_reports": ("Settings > Health > Health monitor", _card("health")),
-    "bot_reports_direct": (GENERAL + " > Team", _card("general", "settings-team")),
+    "health_monitor_reports": (GENERAL + " > Agents", _card("general", "settings-team")),
+    "bot_reports_direct": (GENERAL + " > Agents", _card("general", "settings-team")),
     "topic_fresh": (RULES, SYSTEM_JOBS),
 }
 _ADMIN_RULES = ("topic_fresh", "org_rule_checks")

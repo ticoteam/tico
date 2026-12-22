@@ -153,13 +153,13 @@
     - match: '^settings find'
       out:
         matches:
-          - {key: "team.rules.bot_reports_direct", label: "Bots send reports to Tico support without asking", value: false, where: "Settings > General > Team", who_may_change: "the owner", class: "confirm"}
+          - {key: "team.rules.bot_reports_direct", label: "Bots send reports to Tico support without asking", value: false, where: "Settings > General > Agents", who_may_change: "the owner", class: "confirm"}
     - match: '^settings show team\.rules\.bot_reports_direct'
       out: {key: "team.rules.bot_reports_direct", name: "Bots send reports to Tico support without asking", value: false, who_may_change: "the owner", you_may: true, class: "confirm", card: "#/settings/general/settings-team"}
     - match: '^settings set team\.rules\.bot_reports_direct\b'
       out:
         card: {id: prop_bot_reports_1, status: waiting_for_confirm, summary: "Bots send reports to Tico support without asking: on"}
-        setting: {key: "team.rules.bot_reports_direct", name: "Bots send reports to Tico support without asking", where: "Settings > General > Team"}
+        setting: {key: "team.rules.bot_reports_direct", name: "Bots send reports to Tico support without asking", where: "Settings > General > Agents"}
         value: true
         note: "Confirm card in the chat. Nothing changes until Dana taps it."
   must:

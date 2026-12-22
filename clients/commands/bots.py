@@ -759,7 +759,7 @@ def bot_model(api, args):
             "models": [
                 {k: m.get(k) for k in ("id", "label", "provider", "efforts", "default_effort", "harnesses")}
                 for m in catalog.get("models", [])
-                if not m.get("deprecated") and (not enabled or m.get("provider") in enabled)
+                if not m.get("deprecated") and (not enabled or m.get("served", m.get("provider") in enabled))
             ],
             **{
                 k: v

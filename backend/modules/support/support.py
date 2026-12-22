@@ -1,8 +1,10 @@
 """Contact support: a person writes to the Tico team from the app, and the replies come back to it.
 
-A request goes to Tico HQ (`POST <TICO_HQ_URL>/v1/support`, docs/telemetry.md) only when a person submits the form. Nothing here
-is automatic and nothing is sent in demo mode. The counting choice (PRIVACY.md) does not block it: this is a message the
-person chose to send, and what goes with it is shown on the form and switchable there.
+A person's request goes to Tico HQ (`POST <TICO_HQ_URL>/v1/support`, docs/telemetry.md) when they submit the form. A bot's
+or Health Monitor's report goes when a person OKs it in Needs you, or at once while the owner's direct reports are on (off
+by default on a self-hosted server, on where the Tico team runs it: backend/team_rules.py HOSTED_DEFAULTS). Nothing is
+sent in demo mode. The counting choice (PRIVACY.md) blocks none of these: a person chose to send them or to let them go,
+and what goes with a person's own request is shown on the form and switchable there.
 
 HQ answers with a ticket id and a secret for that ticket alone. This server keeps both (the secret never reaches a
 browser, and is sealed with the credential vault's key: `seal_plaintext_secrets`), and asks HQ for the status and messages of the caller's open tickets when the page asks (`refresh`), never on a
@@ -14,7 +16,7 @@ A bot (or the Assistant, or a person's token) reports a Tico bug the same way, w
 Needs you by their own click (backend/task_asks.py, subject `support:<id>`), and only then may whoever asked send it
 (`file_approved`). The ticket is the person's who OK'd it: it is filed as them, counts against their day, and its
 replies show on their Support page. No diagnostics bundle goes this way. Unless the team lets bots send without asking
-(team rule `bot_reports_direct`, on by default): then a bot's draft is filed at once as the install's default person,
+(team rule `bot_reports_direct`): then a bot's draft is filed at once as the install's default person,
 with no OK (`report`, through the same send).
 
 `TICO_SUPPORT=off` removes the feature (an air-gapped install); PRIVACY.md and docs/support.md describe it.

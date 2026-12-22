@@ -105,6 +105,7 @@ class SettingsAdmin:
         self.store, self.auth, self.execution = store, auth, execution
         self.models, self.reset_sessions = models, reset_sessions
         self.settings = store.settings
+        self.first_run = None  # the app's Onboarding (backend/app.py): the Assistant's model may start its hand-off
 
     @staticmethod
     def _owner(who):
@@ -1344,6 +1345,8 @@ class SettingsAdmin:
             "VALUES(?,?,?,?,?,?,?,?,?)",
             (change_id, bot, field, encode(before), encode(after), actor, transition_id, H.now(), H.VIA.get() or None),
         )
+        if field == "model" and self.first_run is not None:
+            self.first_run.model_changed(c, bot)
         return change_id
 
     @staticmethod

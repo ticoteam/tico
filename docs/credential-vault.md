@@ -126,7 +126,8 @@ run (its key or proxy token, its settings, its MCP server), while the tool's swi
 use it is on: on for every tool by default, a credential administrator turns it off (event `tool.everyone_reads_changed`).
 Only where Read can be held to reads: the tool has a stored Read key, or the proxy can call it. A tool with only a Read
 and write key on computers and no API address (a database URL, an SSH key, a file) never reads by default, and has no
-Everyone row; nor does an Only listed tool, a website login, or the Tools page's owner. An explicit grant always wins:
+Everyone row; nor does an Only listed tool, a website login, or the Tools page's owner. Nor is an OpenRouter key on computers
+ever given this way: it pays for a bot's model, so only the bots granted it get it. An explicit grant always wins:
 a bot granted the tool uses that grant, and a variable an explicit grant gives is never given again by default. A
 variable several such tools would give (two PostHog projects) is given by none of them: the bot's Tools tab lists it
 as several to choose from until a person grants one. The bot's Tools tab marks a tool it reads this way

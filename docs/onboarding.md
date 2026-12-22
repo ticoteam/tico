@@ -7,8 +7,8 @@ in the chat:
 1. **Welcome.** "Hi, I'm Tico. I help companies win, with a team of AI agents."
 2. **Connect your plan.** **Connect** beside Claude, ChatGPT or Gemini starts a sign-in to that subscription, or **API
    key** takes an Anthropic or OpenAI key. Setup goes on once the server says a plan or key is ready.
-   **Skip** opens Tico right away, without the email and tools steps. Connect a Claude, ChatGPT or Gemini plan or an API key anytime
-   in **Settings > Providers**; OpenRouter and local models connect through a computer in **Settings > Computers**.
+   **Skip** opens Tico right away, without the email and tools steps, and says how to
+   [connect a model later](#connecting-a-model-after-skip).
    While no computer is online to sign in on, the card says it is waiting for one, links to **Settings > Computers** and
    still takes a key (on Tico Cloud, Connect starts the company's own machine instead).
    A sign-in that fails offers Try again or its token pasted instead, and the other provider and the key stay offered.
@@ -23,12 +23,33 @@ in the chat:
    computer's browser, linked to the app's download). Notifications are in **Settings > Account**; on a phone, add
    Tico to the home screen for [push](push.md). What email sends depends on the install ([the thread digest](thread-helper.md)).
 6. **Live.** As soon as every step is done or skipped, the app says "Going live" and finishes by itself. The finish (`POST /api/v2/setup/complete` with `hand_off`) makes the built-ins and owes the owner's "Set up
-   my company." to Tico (`hand_off_owed`). It is said in their chat, once, as soon as the Assistant is active and the
-   company has a plan or key that can run it (never Tico Gateway): checked at the end of the finish, at every start, when
-   a computer enrolls, on a move onto cloud machines and when a plan or key is saved. A reload or a lost answer never
+   my company." to Tico (`hand_off_owed`). It is said in their chat, once, as soon as the Assistant is active and has
+   a model of the company's own (never Tico Gateway alone): a plan or API key, an OpenRouter key given to it with a model
+   that runs on it, or its own OpenClaw or Hermes agent paired. That is checked at the end of the finish, at every start, when
+   a computer enrolls, on a move onto cloud machines, and when a plan or key is saved, a key is given to the Assistant,
+   its model or the company's providers change, or its agent is paired. A reload or a lost answer never
    loses it. Tico takes the setup over in its chat, winning first: what winning looks like, the company and its website,
    the chart, each owner's goal under the company's, then their first drafts in the Inbox, and the owner's
    feedback becomes rules (`templates/catalog/assistant/skills/set-up-the-company/`).
+
+### Connecting a model after Skip
+
+Tico starts setting the company up as soon as one of these is done:
+
+- **A Claude, ChatGPT or Gemini plan, or an Anthropic or OpenAI API key:** connect it in **Settings > Providers**.
+- **OpenRouter:** in **Library > Apps**, press **Add tool**, choose **API**, name it `OpenRouter` and leave **Base URL** empty.
+  On its page, add your key, then add Tico, the Assistant, to who can use it. When an admin does that, OpenRouter is
+  turned on too, and an Assistant with no model yet, or on Tico Gateway by default, runs on its recommended model. In a
+  company that already chose another provider, pick a `pi` model for the Assistant (**Settings > Agents**).
+  Every other agent that should run on OpenRouter needs the key too: its runs get the key itself, not one behind Tico's
+  proxy, so **Everyone can read** never gives it out. From a terminal, the same is
+  `tico credential add OPENROUTER_API_KEY --env OPENROUTER_API_KEY --from-env OPENROUTER_API_KEY`, then
+  `tico credential grant OPENROUTER_API_KEY --to assistant`.
+- **A local model:** Tico runs none itself; an [OpenClaw](openclaw-agents.md) or [Hermes](hermes-agents.md) agent on your
+  own computer brings it. Set the Assistant's model to OpenClaw's or Hermes's own model in **Settings > Agents**, run the
+  `pair` command from that guide on the computer, and approve its code with
+  `tico agent pair approve <code> --bot assistant`. The Tico address the command needs is in **Settings > Computers**,
+  under **Add computer**.
 
 ### From a brief
 

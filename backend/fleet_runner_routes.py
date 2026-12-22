@@ -717,6 +717,7 @@ def agent_credential(request: Request, bot: str, body: M.Empty, deps: Injected):
         if not H.bot(c, bot):
             raise Problem("not_found", "Bot not found", 404)
         issued = agents.issue_credential(c, who, bot)
+        request.app.state.onboarding.hand_off(c)  # the Assistant's own agent may be what the first run waits for
         if who.via == "botops":
             # A token never reaches Agent Ops's model. The old one has stopped; the profile pairs again and the
             # person's approval (Agent Ops can give it) hands the new one to the profile.
@@ -840,11 +841,13 @@ def agent_pairing_approve(request: Request, body: M.AgentPairingApprove, deps: I
     who = request.state.identity
     personal_tokens.no_minting(who, "Approve a pairing")
     request.app.state.execution.refuse_in_rehearsal("Agent pairings")
-    return deps.mutate(
-        request,
-        body,
-        lambda c: agents.approve_pairing(c, who, services(request).settings_admin._manager, body.code, body.bot),
-    )
+
+    def work(c):
+        paired = agents.approve_pairing(c, who, services(request).settings_admin._manager, body.code, body.bot)
+        request.app.state.onboarding.hand_off(c)  # the Assistant's own agent may be what the first run waits for
+        return paired
+
+    return deps.mutate(request, body, work)
 
 
 @after_go_live_router.post("/api/v2/agents/pairings/decline")

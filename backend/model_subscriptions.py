@@ -2064,22 +2064,28 @@ def _confirm(plan, extra=None):
 
 
 # ------------------------------------------------------------------------------------------------ writes
-def _tick_provider(c, settings, actor, kind):
-    """Saving a subscription turns its provider on in the company's providers, so its models are offered."""
+def tick_provider(c, settings, actor, runtime, why, keep_default=False):
+    """Turn on the provider of `runtime` in the company's providers, so its models are offered: a saved subscription's,
+    or the one a bot's own key pays (Onboarding.key_granted). A company on Tico Gateway alone has no default of its own
+    saved, so it gets one on the new provider; `keep_default` saves the Gateway's instead, for a key only one bot holds:
+    every other bot goes on running where it does."""
     from . import providers
 
-    provider = providers.runtime_provider(KINDS[kind]["runtime"])
+    provider = providers.runtime_provider(runtime)
     record = providers.load(c, settings)
     if not provider or provider in record["enabled"]:
         return
+    runtime, model = record["runtime"], record["model"]
+    if keep_default and record["enabled"]:
+        runtime, model = providers.resolve(record)
     before, after = providers.save(
         c,
         actor,
         {
             "expected_revision": record["revision"],
             "enabled": [*record["enabled"], provider],
-            "runtime": record["runtime"],
-            "model": record["model"],
+            "runtime": runtime,
+            "model": model,
         },
         H.now(),
         settings,
@@ -2089,7 +2095,7 @@ def _tick_provider(c, settings, actor, kind):
         actor,
         "providers.updated",
         "",
-        {"before": {"enabled": before["enabled"]}, "after": {"enabled": after["enabled"]}, "why": "subscription"},
+        {"before": {"enabled": before["enabled"]}, "after": {"enabled": after["enabled"]}, "why": why},
     )
 
 
@@ -2125,7 +2131,7 @@ def default_name(c, kind, owner=""):
 def plan_ready(c):
     """Whether the company has a plan or API key that can sign a turn in now, as the app's first run counts one
     (web/src/features/settings/providerStatus.ts providerReady): no problem to fix and `available`. Tico Gateway is not
-    a plan here. The first run's hand-off to Tico waits for it (onboarding.hand_off)."""
+    a plan here. One of what the first run's hand-off to Tico waits for (onboarding.assistant_ready)."""
     if not _present(c):
         return False
     return any(
@@ -2318,7 +2324,7 @@ def _save(c, vault, settings, auth, who, body, sid=None, *, completing_login_id=
         claude_login.stamp_codex(c, sid, value)
     H.event(c, who.actor, "subscription.created", sid, {"kind": body.kind})
     if admin:
-        _tick_provider(c, settings, who.actor, body.kind)
+        tick_provider(c, settings, who.actor, KINDS[body.kind]["runtime"], "subscription")
     if body.kind == "claude_login" or codex_upkeep:
         claude_login.read_soon(c, sid)
     _follow(c, settings, who.actor, owner)

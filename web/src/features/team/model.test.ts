@@ -175,6 +175,18 @@ describe('what a model picker offers', () => {
     expect(ids(models)).toEqual(['opus', 'neon']);
   });
 
+  it('offers what OpenRouter runs, whoever made it', () => {
+    const { models } = pickable({
+      enabled_providers: ['openrouter'],
+      harnesses: [{ id: 'pi' }, { id: 'claude' }],
+      models: [
+        { id: 'deepseek', provider: 'deepseek', harnesses: ['pi'], served: true },
+        { id: 'opus', provider: 'anthropic', harnesses: ['claude'], served: false },
+      ],
+    });
+    expect(ids(models)).toEqual(['deepseek']);
+  });
+
   it('routes a pick to the first harness still offered, or nowhere when the agent can stay', () => {
     expect(routeTo(['gemini', 'antigravity'], 'claude', data.harnesses)).toBe('antigravity');
     expect(routeTo(['gemini', 'antigravity'], 'gemini', data.harnesses)).toBeUndefined();

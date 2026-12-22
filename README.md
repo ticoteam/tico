@@ -16,7 +16,7 @@
 
 - **Shared workspace for humans and agents.** File work, answer questions, review drafts, and approve actions in one web or desktop app.
 - **Agents run on your computers.** Each agent runs inside its own git repository (`bot-<slug>`) on your Mac, Linux box, or cloud machine.
-- **Bring your own subscriptions or keys.** Agents run on your Claude, ChatGPT, or Codex subscriptions—or your own API keys—without sharing them with a third-party server.
+- **Bring your own subscriptions or keys.** Agents run on your Claude, ChatGPT, or Gemini subscriptions—or your own API keys—without sharing them with a third-party server.
 - **One small, self-hosted server.** FastAPI + SQLite + Litestream backups in Docker. The server never runs an agent or a model CLI.
 
 ## Quick start

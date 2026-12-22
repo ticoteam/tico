@@ -654,6 +654,10 @@ SCHEMAS.update(
                 "recommended": "b",
                 "harnesses": items("s"),
                 "compact_default": {"type": ["integer", "null"]},
+                "served": {
+                    "type": "boolean",
+                    "description": "A provider the company turned on runs it (OpenRouter runs every pi model)",
+                },
                 "maker": "s",
                 "description": "s",
                 "meeting": {"type": "boolean", "description": "Meetings may reply on it"},

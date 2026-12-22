@@ -97,7 +97,7 @@ HUB_MIGRATION = 'credential-file-migration-v2-hub'
 
 def model_env(name, kind, env=''):
     name = name.strip()
-    return env or (name if name in providers.MODEL_KEY_NAMES and kind in ('api_key', 'token') else '')
+    return env or (name if name in providers.RUNTIME_KEY_NAMES and kind in ('api_key', 'token') else '')
 
 
 def relationship_model_key(row):
@@ -802,6 +802,8 @@ class CredentialCipher:
 class Vault:
     def __init__(self, store, cipher=None, auth=None):
         self.store, self.auth = store, auth
+        # The app's Onboarding, set by `wire`: a key given to the Assistant may start its hand-off.
+        self.first_run = None
         self.cipher = cipher or CredentialCipher.for_settings(store.settings)
 
     @property
@@ -977,7 +979,13 @@ class Vault:
                 c, who, cid
             )  # the Tools owner never holds a key dropped in its chat, Replace included
         api_tools.ensure_tool(c, who, cid, value=secret)  # a tool's key shows on Tools however it was stored
-        return self.brief(self.row(c, cid))
+        row = self.row(c, cid)
+        if old and secret is not None and self.first_run is not None:
+            # A bot given this credential before it had a value holds a key from now on.
+            bot = self.first_run.settings.assistant_bot
+            if effective_grant(c, cid, 'bot:' + bot):
+                self.first_run.key_granted(c, who, bot, row['env'])
+        return self.brief(row)
 
     def grant(self, c, who, cid, subject):
         row = self.row(c, cid)
@@ -1081,6 +1089,8 @@ class Vault:
             from . import access_requests
 
             access_requests.settled(c, who, subject=subject)
+            if self.first_run is not None:
+                self.first_run.key_granted(c, who, H.actor_id(subject), row['env'])
         return {'id': gid, 'subject': subject, 'credential': row['name'], 'env': row['env']}
 
     def reveal_login(self, c, who, row):
@@ -1299,6 +1309,7 @@ def wire(
 ) -> None:
     """The app's Vault, made here once (app.state.vault and the store's credential_vault), and the routes' Services."""
     vault = app.state.vault = Vault(store, auth=getattr(app.state, 'auth', None))
+    vault.first_run = getattr(app.state, 'onboarding', None)
     store.credential_vault = vault  # pyright: ignore[reportAttributeAccessIssue] - set on the Store here, as the old install did
     app.state.credentials_services = Services(vault=vault, delegate=delegate, propose=propose)
 

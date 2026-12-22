@@ -141,7 +141,8 @@ The first run is a short chat with Tico, the same on every install ([First-run s
 1. **Welcome.** "Hi, I'm Tico. I help companies win, with a team of AI agents."
 2. **Connect your plan.** **Connect** beside Claude, ChatGPT or Gemini signs a computer in to that subscription; **API
    key** takes an Anthropic or OpenAI key instead. **Skip** opens Tico right away, and you connect a
-   model later in **Settings > Providers** or **Settings > Computers**. A sign-in needs an online computer: the quick
+   model later: a plan or key in **Settings > Providers**, an OpenRouter key in **Library > Apps**, or a local model through an
+   OpenClaw or Hermes agent ([how to do each](onboarding.md#connecting-a-model-after-skip)). A sign-in needs an online computer: the quick
    start has one (*Server computer*), and the card waits for it while it starts. After `--no-runner`, add one first under
    **Settings > Computers > Add computer** (choose *A Linux or cloud server (Docker)* and run the line it shows on this
    computer; it joins the server's own Docker network, so it needs no domain), or paste an API key.
