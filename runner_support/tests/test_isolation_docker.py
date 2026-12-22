@@ -560,6 +560,34 @@ class Stack:
             if f"{aid}.json" in listed
         }
 
+    def run_probes(self, table):
+        completions = {}
+        for harness in table:
+            # A probe can move a sibling's checkout. The previous turn must finish its Git work before the
+            # next probe starts or the test restarts the container. The hub gets the result before that work.
+            (aid,) = self.queue([harness])
+            completions.update(self.completions([aid]))
+            if aid not in completions:
+                raise AssertionError(f"{aid}: no completion\nrunner log:\n{self.logs()}")
+            try:
+                wait_for(
+                    lambda: self.turn_ended(aid),
+                    f"runner to finish local work for {aid}",
+                    seconds=WAIT_SECONDS,
+                    every=0.1,
+                )
+            except AssertionError as error:
+                raise AssertionError(f"{aid}: {error}\nrunner log:\n{self.logs()}") from None
+        return completions
+
+    def turn_ended(self, aid):
+        flight = self.must("exec", self.runner, "cat", "/home/runner/state-r1/flight.ndjson")
+        # The writer may be appending the last record while Docker reads it.
+        return any(
+            record.get("kind") == "runner.turn" and record.get("attempt") == aid
+            for record in map(json.loads, flight.rpartition("\n")[0].splitlines())
+        )
+
     def logs(self):
         done = docker("logs", "--tail", "120", self.runner)
         return (done.stdout + done.stderr)[-6000:]
@@ -697,11 +725,11 @@ def test_every_harness_takes_task_turns_as_the_bot_user_and_the_session_stays_th
     stack.seed(IMAGE, registration(bots))
 
     stack.start_runner(IMAGE, table)
-    problems = probe_problems(table, stack.completions(stack.queue(table)), stack.logs())
+    problems = probe_problems(table, stack.run_probes(table), stack.logs())
     assert not problems, "\n".join(problems)
 
     stack.must("restart", "-t", "20", stack.runner)
-    problems = probe_problems(table, stack.completions(stack.queue(table)), stack.logs())
+    problems = probe_problems(table, stack.run_probes(table), stack.logs())
     assert not problems, "the first round passed, then after a restart:\n" + "\n".join(problems)
 
     stack.must("stop", "-t", "20", stack.runner)
