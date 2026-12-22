@@ -1328,6 +1328,10 @@
     gap: var(--s-1);
     padding-inline: var(--s-4) var(--s-2);
   }
+  /* in a row of their own the notes start on the title's edge */
+  .ibx-rail .ibx-notes > .btn {
+    padding-inline: 0;
+  }
   .ibx .ibx-pager {
     gap: 0;
     margin-left: var(--s-1);
