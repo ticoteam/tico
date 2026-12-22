@@ -27,9 +27,19 @@ export function PendingSection() {
     <section className="stage pk-sec is-skeleton" aria-hidden="true">
       <header className="stage-head">{show && <Skeleton className="sk-head" width={18} />}</header>
       <div className="facts">
-        <div className="fact">{show && <Skeleton width={60} />}</div>
+        <PendingLine />
       </div>
     </section>
+  );
+}
+
+/** One line's place inside a section already drawn. */
+export function PendingLine() {
+  const show = useDelayed();
+  return (
+    <div className="fact" aria-hidden="true">
+      {show && <Skeleton width={60} />}
+    </div>
   );
 }
 
