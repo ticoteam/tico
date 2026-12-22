@@ -376,7 +376,23 @@ no one-off container of the server is still running (one that was created but ne
 server stays stopped and the status message says it is waiting for the one-off. Any running one-off server container
 holds it, a restore you started by hand included. A restore normally takes seconds; if one has run for many minutes,
 `docker ps --filter label=com.docker.compose.oneoff=True` shows it, `docker logs <id>` shows where it is, and stopping
-it (`docker stop <id>`) lets the updater go on. The restore copies the migrated database into a
+it (`docker stop <id>`) lets the updater go on: it asks for the restore again, which changes nothing if it was done.
+
+If the snapshot cannot be put back (a full disk, for example), the updater never starts the old release on the changed
+database. The server stays stopped and the status says `failed`, why, and how to go on. The app is down then, so read
+it with `docker compose logs updater`. Fix the cause, then run one command in the install folder:
+
+```
+docker compose restart updater
+```
+
+It puts the snapshot back, then starts the old release; if the restore fails again, the server stays stopped and the
+command can be run again. A restart of the computer does the same. Do not run `docker compose up -d` before that: `.env`
+can still name the old release, which would start on the changed database. If you started a server by hand meanwhile,
+the updater leaves it and its database alone and says so. If the snapshot itself is damaged, put an earlier one back by
+hand (Rolling back, below).
+
+The restore copies the migrated database into a
 `hub.sqlite.failed-update-*` folder before it removes anything and puts the snapshot in place with one rename at the
 end. Stopped before that rename, `/data/hub.sqlite` is the migrated database without its newest commits (the `-wal`
 file is already removed; those commits are in the folder's `recovery.sqlite`), so check which one it is before the

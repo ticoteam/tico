@@ -38,7 +38,7 @@ class Fake:
             verb = next(x for x in argv[argv.index("--project-directory") + 2 :] if not x.startswith("-"))
             code = 1 if verb in self.fail else 0
             out = "updater-1\n" if "ps" in argv else json.dumps(self.config) if verb == "config" else ""
-        elif argv[:2] == ["docker", "inspect"]:
+        elif argv[:2] == ["docker", "inspect"] and argv[2] != "--format":
             out = json.dumps([self.container(argv[2])])
         return type("R", (), {"returncode": code, "stdout": out, "stderr": "boom" if code else ""})()
 
@@ -202,12 +202,13 @@ def test_a_killed_snapshot_restore_ends_before_the_server_is_started_again(monke
     """The restore is a `compose run` one-off: killing its client leaves the container to the daemon, still putting
     the snapshot in place. The old server starts only after it has ended, and the hold lasts until then."""
     updater = load(monkeypatch, "", tmp_path)
-    docker = Moby(updater, monkeypatch, lambda argv, tag, n: "run" in argv, lag=8)
+    docker = Moby(updater, monkeypatch, lambda argv, tag, n: "run" in argv and not docker.restored, lag=8)
     monkeypatch.setattr(
         updater, "healthy", lambda seconds: any(docker.containers[c]["tag"] == "v0.1.0" for c in docker.live())
     )
     updater.update("v0.2.0")
-    assert docker.restored == [([], "uncertain")]  # the database was replaced under no live server
+    # Replaced under no live server, then asked once more: the script changes nothing when it is already done.
+    assert docker.restored == [([], "uncertain")] * 2
     assert updater.status["state"] == "rolled_back" and docker.ended == [("rolled_back", [])]
     assert (
         "may or may not have put" in updater.status["message"]
@@ -219,27 +220,181 @@ def test_a_killed_snapshot_restore_ends_before_the_server_is_started_again(monke
     assert len([i for i in waits if i < recreate]) > 2  # it waited, asking more than once
 
 
-def test_a_server_stop_that_runs_over_is_not_called_a_restore(monkeypatch, tmp_path):
+def failing_restore(updater, docker, monkeypatch, verbs=("run",), times=99, stderr="No space left on device"):
+    """The next `times` compose calls of `verbs` exit 1 with `stderr`; every other call goes to the daemon."""
+    run, left = docker.run, [times]
+
+    def fake(argv, env=None, **kw):
+        if argv[:2] == ["docker", "compose"] and left[0] and any(verb in argv for verb in verbs):
+            left[0] -= 1
+            docker.calls.append((argv, (env or {}).get("TICO_TAG"), updater.status["state"]))
+            return type("R", (), {"returncode": 1, "stdout": "", "stderr": stderr})()
+        return run(argv, env=env, **kw)
+
+    monkeypatch.setattr(updater, "docker_run", fake)
+
+
+def failed_restore(monkeypatch, tmp_path, verbs=("run",)):
+    """An update whose new release never comes up and whose snapshot cannot be put back."""
     updater = load(monkeypatch, "", tmp_path)
-    docker = Moby(updater, monkeypatch, lambda argv, tag, n: "stop" in argv)
+    docker = Moby(updater, monkeypatch, lambda argv, tag, n: False)
+    failing_restore(updater, docker, monkeypatch, verbs)
     monkeypatch.setattr(
         updater, "healthy", lambda seconds: any(docker.containers[c]["tag"] == "v0.1.0" for c in docker.live())
     )
-    original = docker.run
+    updater.update("v0.2.0")
+    return updater, docker
+
+
+def started(docker):
+    return [tag for argv, tag, _ in docker.calls if "up" in argv]
+
+
+def test_a_failed_snapshot_restore_never_starts_the_old_release_on_the_changed_database(monkeypatch, tmp_path):
+    updater, docker = failed_restore(monkeypatch, tmp_path)
+    assert started(docker) == ["v0.2.0"] and docker.live() == []  # the server stays stopped
+    status = json.loads((tmp_path / ".updater-status.json").read_text())
+    assert status["state"] == "failed" and status["restored"] is False
+    message = status["message"]
+    assert "did not come up healthy" in message and "No space left on device" in message
+    assert "The server is stopped" in message and status["snapshot"] in message
+    assert message.count("`docker compose restart updater`") == 1 and "did not start either" not in message
+
+
+def test_restarting_the_updater_after_a_failed_restore_restores_and_starts_the_old_release(monkeypatch, tmp_path):
+    _, left = failed_restore(monkeypatch, tmp_path)
+    updater, docker = restarted_updater(monkeypatch, tmp_path, left)
+    assert [docker.containers[c]["tag"] for c in docker.live()] == ["v0.1.0"]
+    assert docker.restored == [([], "uncertain")]  # the snapshot went back under no live server, before the start
+    assert updater.status["state"] == "rolled_back" and updater.status["restored"] is True
+    assert "Restored the database" in updater.status["message"]
+    again, docker = restarted_updater(monkeypatch, tmp_path, docker)  # and the record is gone
+    assert docker.calls == [] and again.status["settle_restore"] == ""
+
+
+def test_restarting_the_updater_while_the_restore_still_fails_keeps_the_server_stopped(monkeypatch, tmp_path):
+    _, left = failed_restore(monkeypatch, tmp_path)
+    updater, docker = restarted_updater(
+        monkeypatch, tmp_path, left, lambda updater, docker: failing_restore(updater, docker, monkeypatch)
+    )
+    assert started(docker) == [] and docker.live() == []
+    assert updater.status["state"] == "failed" and "`docker compose restart updater`" in updater.status["message"]
+    assert updater.status["message"].count("No space left on device") == 1  # said once, however often it is retried
+    _, docker = restarted_updater(monkeypatch, tmp_path, docker)  # the record is kept, so the command works again
+    assert [docker.containers[c]["tag"] for c in docker.live()] == ["v0.1.0"]
+
+
+@pytest.mark.parametrize("by_hand", ["the stopped container", "another release", "the old release"])
+def test_a_server_started_by_hand_after_a_failed_restore_keeps_its_database(monkeypatch, tmp_path, by_hand):
+    _, left = failed_restore(monkeypatch, tmp_path)
+    if by_hand == "the stopped container":
+        (cid,) = left.containers
+        left.containers[cid].update(running=True, started="later")
+    else:
+        tag = "v0.3.0" if by_hand == "another release" else "v0.1.0"
+        left.containers = {"c9": {"tag": tag, "running": True}}
+    before = json.loads(json.dumps(left.containers))
+    updater, docker = restarted_updater(monkeypatch, tmp_path, left)
+    assert docker.containers == before and docker.restored == []
+    assert updater.status["state"] == "failed" and "started since" in updater.status["message"]
+
+
+def test_a_server_that_cannot_be_stopped_for_the_restore_is_not_called_stopped(monkeypatch, tmp_path):
+    updater, docker = failed_restore(monkeypatch, tmp_path, verbs=("stop",))
+    assert started(docker) == ["v0.2.0"] and docker.restored == []
+    assert [docker.containers[c]["tag"] for c in docker.live()] == ["v0.2.0"]
+    message = updater.status["message"]
+    assert updater.status["state"] == "failed" and "The server is stopped" not in message
+    assert "could not be confirmed stopped" in message and "`docker compose restart updater`" in message
+
+
+def test_an_updater_stopped_during_the_restore_finishes_it_before_the_old_release_starts(monkeypatch, tmp_path):
+    updater = load(monkeypatch, "", tmp_path)
+    docker = Moby(updater, monkeypatch, lambda argv, tag, n: False)
+    monkeypatch.setattr(updater, "healthy", lambda seconds: False)
+    run, disk, saved = docker.run, tmp_path / updater.STATUS_FILE, []
+
+    def fake(argv, env=None, **kw):
+        if argv[:2] == ["docker", "compose"] and "run" in argv:
+            saved.append(disk.read_text())
+            raise Gone()
+        return run(argv, env=env, **kw)
+
+    monkeypatch.setattr(updater, "docker_run", fake)
+    with pytest.raises(Gone):
+        updater.update("v0.2.0")
+    disk.write_text(saved[0])
+    updater, docker = restarted_updater(monkeypatch, tmp_path, docker)
+    assert docker.restored == [([], "uncertain")] and updater.status["state"] == "rolled_back"
+    assert [docker.containers[c]["tag"] for c in docker.live()] == ["v0.1.0"]
+
+
+def test_a_server_stop_that_runs_over_restores_the_snapshot_before_the_old_release_starts(monkeypatch, tmp_path):
+    updater = load(monkeypatch, "", tmp_path)
+    docker = Moby(updater, monkeypatch, lambda argv, tag, n: False)
+    monkeypatch.setattr(
+        updater, "healthy", lambda seconds: any(docker.containers[c]["tag"] == "v0.1.0" for c in docker.live())
+    )
+    original, stops = docker.run, []
 
     def run(argv, env=None, timeout=None, **kw):
-        if "stop" in argv:
-            docker.calls.append((argv, None, updater.status["state"]))
+        if "stop" in argv and len(stops) < 2:  # the settle's own first stop runs over too
+            stops.append(argv)
             raise docker.expired(argv, timeout)
         return original(argv, env=env, timeout=timeout, **kw)
 
     monkeypatch.setattr(updater, "docker_run", run)
     updater.update("v0.2.0")
-    assert (
-        updater.status["state"] == "rolled_back"
-        and "Could not restore the database snapshot" in updater.status["message"]
-    )
-    assert not any("run" in argv for argv, _, _ in docker.calls)
+    assert docker.restored == [([], "uncertain")] and started(docker) == ["v0.2.0", "v0.1.0"]
+    assert updater.status["state"] == "rolled_back" and updater.status["restored"] is True
+    assert "stopping the server" in updater.status["message"].lower()
+
+
+def test_a_restore_that_fails_leaves_the_database_alone_and_no_partial_copies(monkeypatch, tmp_path):
+    """Out of disk is the likely cause: what the failed try copied must not keep the disk full for the next one."""
+    import sqlite3, subprocess, sys
+
+    updater = load(monkeypatch, "", tmp_path)
+    for name in ("snap.sqlite", "hub.sqlite"):
+        db = sqlite3.connect(tmp_path / name)
+        db.execute("CREATE TABLE t(v)")
+        db.commit()
+        db.close()
+    before = {p.name: p.read_bytes() for p in tmp_path.iterdir() if p.is_file()}
+    full = """
+import os, tempfile
+make = tempfile.mkdtemp
+def full(*args, **kw):
+    made = make(*args, **kw)
+    def fsync(fd):
+        raise OSError(28, "No space left on device")
+    os.fsync = fsync
+    return made
+tempfile.mkdtemp = full
+"""
+    argv = [sys.executable, "-c", full + updater.RESTORE_SCRIPT, str(tmp_path / "snap.sqlite")]
+    ended = subprocess.run([*argv, str(tmp_path / "hub.sqlite")], capture_output=True, text=True)
+    assert ended.returncode and ended.stderr.strip().endswith("No space left on device")
+    assert {p.name: p.read_bytes() for p in tmp_path.iterdir() if p.is_file()} == before
+    assert not list(tmp_path.glob("hub.sqlite.failed-update-*"))
+
+
+def test_a_restore_already_done_is_not_done_again(monkeypatch, tmp_path):
+    """A restore whose client was killed can still finish: asked again, the script sees that and changes nothing."""
+    import sqlite3, subprocess, sys
+
+    updater = load(monkeypatch, "", tmp_path)
+    for name, value in (("snap.sqlite", "before"), ("hub.sqlite", "migrated")):
+        with sqlite3.connect(tmp_path / name) as db:
+            db.execute("CREATE TABLE t(v)")
+            db.execute("INSERT INTO t VALUES(?)", (value,))
+        db.close()
+    argv = [sys.executable, "-c", updater.RESTORE_SCRIPT, str(tmp_path / "snap.sqlite"), str(tmp_path / "hub.sqlite")]
+    subprocess.run(argv, check=True)
+    inode = (tmp_path / "hub.sqlite").stat().st_ino
+    subprocess.run(argv, check=True)
+    assert (tmp_path / "hub.sqlite").stat().st_ino == inode
+    assert len(list(tmp_path.glob("hub.sqlite.failed-update-*"))) == 1
 
 
 def test_settling_removes_a_restore_that_never_started_and_leaves_an_ended_one(monkeypatch, tmp_path):
@@ -376,7 +531,7 @@ def stopped_copy(monkeypatch, tmp_path, dies_at):
     return docker
 
 
-def restarted_updater(monkeypatch, tmp_path, left):
+def restarted_updater(monkeypatch, tmp_path, left, before=None):
     """The next updater over the same install directory and daemon, its settling run to the end in this thread."""
     from types import SimpleNamespace
 
@@ -386,6 +541,8 @@ def restarted_updater(monkeypatch, tmp_path, left):
     monkeypatch.setattr(updater, "healthy", lambda seconds: bool(docker.live()))
     now = lambda target, args, daemon: SimpleNamespace(start=lambda: target(*args))  # noqa: E731
     monkeypatch.setattr(updater, "threading", SimpleNamespace(Thread=now))
+    if before:
+        before(updater, docker)
     updater.load_status()
     return updater, docker
 
@@ -706,7 +863,8 @@ def test_rollback_keeps_wal_commits_and_all_prior_recovery_evidence(monkeypatch,
     assert read_values(recovered) == ["before", "after snapshot"]
     assert read_values(db) == ["before"]
     assert not (tmp_path / "hub.sqlite-wal").exists()
-    subprocess.run([sys.executable, "-c", updater.RESTORE_SCRIPT, str(snapshot), str(db)], check=True)
+    later = snapshot.rename(tmp_path / "later.sqlite")  # another update's snapshot, rolled back too
+    subprocess.run([sys.executable, "-c", updater.RESTORE_SCRIPT, str(later), str(db)], check=True)
     assert len(list(tmp_path.glob("hub.sqlite.failed-update-*/recovery.sqlite"))) == 2
     assert read_values(recovered) == ["before", "after snapshot"]
     assert old.read_bytes() == b"prior evidence"

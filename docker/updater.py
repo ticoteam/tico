@@ -124,7 +124,10 @@ SETTLED = {  # nothing left for the next updater to put back (settle)
     "settle_bundle": False,
     "settle_caddy": False,
     "settle_tunnel": False,
+    "settle_restore": "",  # the snapshot to put back before settle_tag may start: the database may be migrated
+    "settle_seen": "",  # the server's containers and starts when it was stopped for that (server_starts)
 }
+RECOVER = "docker compose restart updater"  # load_status() then puts settle_restore back and starts settle_tag
 errors = collections.deque(maxlen=50)  # the last failures, in memory, for GET /diagnostics
 
 
@@ -923,38 +926,51 @@ def copy(source, target):
     with open(source, "rb") as src, open(target, "wb") as dst:
         shutil.copyfileobj(src, dst)
         dst.flush(); os.fsync(dst.fileno())
+# A restore whose client was killed can still finish; asked again, it is done. Nothing starts the server in between.
+done = db + ".restored"
+if os.path.exists(done) and open(done).read() == os.path.basename(snapshot):
+    sys.exit(0)
 with closing(readonly(snapshot)) as source:
     if source.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
         sys.exit("the snapshot fails its integrity check")
-# The copy is finished on disk before the database is touched, so a crash leaves the migrated one, never none.
-copy(snapshot, db + ".restoring")
 folder = os.path.dirname(os.path.abspath(db))
-# Writers (including Litestream) are stopped by restore_snapshot. Read WAL commits into a
-# separate backup before deleting anything; never overwrite evidence from an earlier rollback.
-if any(os.path.exists(db + suffix) for suffix in ("", "-wal", "-shm")):
-    failed = tempfile.mkdtemp(prefix=os.path.basename(db) + ".failed-update-", dir=folder)
-    recovered = os.path.join(failed, "recovery.sqlite")
-    try:
-        with closing(readonly(db)) as source, closing(sqlite3.connect(recovered)) as target:
-            source.backup(target)
-            if target.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
-                raise sqlite3.DatabaseError("failed database is not readable")
-        with open(recovered, "rb") as saved:
-            os.fsync(saved.fileno())
-    except sqlite3.Error:
-        # An unreadable database still has forensic value. Keep its main file and sidecars
-        # together under their original names; this is not a validated single-file backup.
-        raw = os.path.join(failed, "raw")
-        os.mkdir(raw)
-        for suffix in ("", "-wal", "-shm"):
-            if os.path.exists(db + suffix):
-                copy(db + suffix, os.path.join(raw, os.path.basename(db) + suffix))
-        sync_dir(raw)
-        for suffix in ("", "-wal", "-shm"):
-            if os.path.exists(recovered + suffix):
-                os.remove(recovered + suffix)
-    sync_dir(failed)
-    sync_dir(folder)
+failed = ""
+try:
+    # The copy is finished on disk before the database is touched, so a crash leaves the migrated one, never none.
+    copy(snapshot, db + ".restoring")
+    # Writers (including Litestream) are stopped by restore_snapshot. Read WAL commits into a
+    # separate backup before deleting anything; never overwrite evidence from an earlier rollback.
+    if any(os.path.exists(db + suffix) for suffix in ("", "-wal", "-shm")):
+        failed = tempfile.mkdtemp(prefix=os.path.basename(db) + ".failed-update-", dir=folder)
+        recovered = os.path.join(failed, "recovery.sqlite")
+        try:
+            with closing(readonly(db)) as source, closing(sqlite3.connect(recovered)) as target:
+                source.backup(target)
+                if target.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+                    raise sqlite3.DatabaseError("failed database is not readable")
+            with open(recovered, "rb") as saved:
+                os.fsync(saved.fileno())
+        except sqlite3.Error:
+            # An unreadable database still has forensic value. Keep its main file and sidecars
+            # together under their original names; this is not a validated single-file backup.
+            raw = os.path.join(failed, "raw")
+            os.mkdir(raw)
+            for suffix in ("", "-wal", "-shm"):
+                if os.path.exists(db + suffix):
+                    copy(db + suffix, os.path.join(raw, os.path.basename(db) + suffix))
+            sync_dir(raw)
+            for suffix in ("", "-wal", "-shm"):
+                if os.path.exists(recovered + suffix):
+                    os.remove(recovered + suffix)
+        sync_dir(failed)
+        sync_dir(folder)
+except BaseException:
+    # Nothing was replaced yet. What was copied goes, or a full disk stays full and each new try adds to it.
+    if failed:
+        shutil.rmtree(failed, ignore_errors=True)
+    if os.path.exists(db + ".restoring"):
+        os.remove(db + ".restoring")
+    raise
 # Any preservation failure exits before sidecar removal, tracking removal or database replacement.
 # Litestream's record of the file it followed is the migrated database's; left in place it would treat the
 # restored file as a break and could upload it as the newest copy. Removed, it starts from what is on disk.
@@ -964,6 +980,8 @@ for extra in ("-wal", "-shm"):
         os.remove(db + extra)
 os.replace(db + ".restoring", db)
 sync_dir(folder)
+with open(done, "w") as note:
+    note.write(os.path.basename(snapshot))
 """
 
 
@@ -1062,11 +1080,31 @@ def take_snapshot(previous, seconds, version, image_id, bundled):
     return name
 
 
+def server_starts():
+    """{"<id>@<when it last started>": image} for each container of the server that ever started."""
+    ids = [cid for cid, (oneoff, _) in containers_of_service().items() if not oneoff]
+    if not ids:
+        return {}
+    result = docker_run(
+        ["docker", "inspect", "--format", "{{.Id}} {{.State.StartedAt}} {{.Image}}", *ids],
+        capture_output=True,
+        text=True,
+        timeout=INSPECT_SECONDS,
+    )
+    if result.returncode:
+        raise RuntimeError("could not read the %s containers" % SERVICE)
+    rows = [line.split() for line in result.stdout.splitlines()]
+    return {"%s@%s" % (cid, at): image for cid, at, image in rows if not at.startswith("0001-")}
+
+
 def restore_snapshot(name, previous):
     """Server stopped (and Litestream with it, which runs inside the server container), the old image's own container
     puts the snapshot back in place of the migrated database and clears Litestream's tracking directory."""
     with step("Stopping the server for the snapshot restore"):
         compose("stop", SERVICE)
+    # Saved while it is stopped: a server started by hand after this has a database of its own (settle).
+    set_status(settle_seen=" ".join(server_starts()) or "none")
+    save_status()
     try:
         with step("Restoring the database snapshot"):
             compose(
@@ -1085,6 +1123,41 @@ def restore_snapshot(name, previous):
     except Unsettled as exc:  # the one-off may still be putting the snapshot back
         exc.restoring = True
         raise
+    set_status(restored=True, settle_restore="")  # from here on the old release may start
+    save_status()
+    return (
+        " Restored the database from the snapshot taken before the update (%s); changes made since then are not in it."
+        % name
+    )
+
+
+def not_restored(tag, outcome, why):
+    """The snapshot is not back: the old release cannot read a database the new one migrated, so nothing starts it.
+    What is left to do stays saved (settle_restore), and restarting the updater does it."""
+    snapshot = status["settle_restore"]
+    set_status(
+        state="failed",
+        settle_outcome=outcome,
+        message="%s. The database snapshot %s could not be put back (%s). %s, because the new release may have changed "
+        "the database and %s cannot read that. Do not run `docker compose up -d` first: it can start %s. Fix what stopped "
+        "the restore, then run `%s` in "
+        "the install folder: it puts the snapshot back and starts %s. The snapshot is in %s."
+        % (
+            outcome.rstrip("."),
+            snapshot,
+            why,
+            "The server is stopped"
+            if status.get("settle_seen")
+            else "The server could not be confirmed stopped and was not moved back",
+            tag,
+            tag,
+            RECOVER,
+            tag,
+            SNAPSHOTS,
+        ),
+    )
+    print("tico-updater: " + status["message"], flush=True)  # the server is down, so this log is where it is read
+    save_status()
 
 
 def save_status():
@@ -1137,8 +1210,9 @@ def load_status():
     ):
         with lock:
             status.update({k: v for k, v in saved.items() if isinstance(v, (str, bool, int))})
-        # Settles what the last one left.
-        if saved.get("state") in ("uncertain", "restarting", "snapshotting") and saved.get("settle_tag"):
+        # Settles what the last one left; a failed snapshot restore is tried again (not_restored).
+        unfinished = saved.get("state") in ("uncertain", "restarting", "snapshotting") or saved.get("settle_restore")
+        if unfinished and saved.get("settle_tag"):
             threading.Thread(
                 target=settle, args=(saved["settle_tag"], str(saved.get("settle_outcome") or "")), daemon=True
             ).start()
@@ -1218,7 +1292,8 @@ def settle(tag, outcome):
     holding work while this says `uncertain`. Settled means: no one-off of the service still running (a killed
     snapshot restore), then a recreate of the service that did report back, and exactly one container for it, made
     by that recreate. An earlier request can act only on the containers it was given, and that recreate removed
-    them. Until then this keeps trying, saying why."""
+    them. Until then this keeps trying, saying why. With a snapshot still to put back (settle_restore), that comes
+    first: a restore that fails ends this with the server stopped (not_restored)."""
     caddy = status.get("settle_caddy") if MODE == "server" else False
     tunnel = status.get("settle_tunnel") if MODE == "server" else False
     set_status(
@@ -1237,22 +1312,39 @@ def settle(tag, outcome):
                 tunnel = bool(tunnel_services()) and selected_tunnel()
                 set_status(settle_tunnel=tunnel)
             if one_offs_done(outcome):
-                image = status.get("settle_image")  # the server was stopped for the copy; no new release ran yet
+                image, seen = status.get("settle_image"), status.get("settle_seen")
+                restore = status.get("settle_restore")
+                by_hand = ""  # someone started a server since, and its database is not this update's to replace
+                if seen:  # stopped for the restore; once that is done, the old release may have been started
+                    known = seen.split()
+                    if any(at not in known and (restore or of != image) for at, of in server_starts().items()):
+                        by_hand = "started"
+                elif image and not restore and server_replaced(image):  # stopped for the copy; no new release ran yet
+                    by_hand = "replaced"
+                if by_hand:
+                    set_status(
+                        state="failed",
+                        message="%s. The %s container was %s since, so it was left as it is."
+                        % (outcome.rstrip("."), SERVICE, by_hand),
+                        **SETTLED,
+                    )
+                    save_status()
+                    return
                 if image:
-                    if server_replaced(image):
-                        set_status(
-                            state="failed",
-                            message="%s. The %s container was replaced since, so it was left as it is."
-                            % (outcome, SERVICE),
-                            **SETTLED,
-                        )
-                        save_status()
-                        return
                     if docker_run(["docker", "tag", image, IMAGE + ":" + tag], timeout=INSPECT_SECONDS).returncode:
                         raise RuntimeError("could not put the old image back as %s" % tag)
                     if status.get("settle_bundle"):
                         restore_bundle()
                         set_status(settle_bundle=False)
+                if restore:
+                    try:
+                        outcome = outcome.rstrip(".") + "." + restore_snapshot(restore, tag)
+                    except Unsettled:
+                        raise  # it may still act: wait for it, then ask again
+                    except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
+                        not_restored(tag, outcome, exc)
+                        return
+                    set_status(settle_outcome=outcome)
                 before = {cid for cid, (oneoff, _) in containers_of_service().items() if not oneoff}
                 with step("Starting the previous %s" % SERVICE):
                     compose("up", "-d", "--no-deps", "--force-recreate", "--pull", "never", SERVICE, tag=tag)
@@ -1273,7 +1365,7 @@ def settle(tag, outcome):
                         state="rolled_back" if back else "failed",
                         **SETTLED,
                         message="%s. Docker then confirmed the %s on %s%s."
-                        % (outcome, SERVICE, tag, "" if back else ", but it did not come up healthy"),
+                        % (outcome.rstrip("."), SERVICE, tag, "" if back else ", but it did not come up healthy"),
                     )
                     save_status()
                     return
@@ -1503,8 +1595,7 @@ def update(version, running=""):
             snapshot="",
             restored=False,
             front_door="",
-            settle_caddy=False,
-            settle_tunnel=False,
+            **SETTLED,
         )
         target = release_name(version)
         # Everything that can refuse the update happens here, before any file or container changes.
@@ -1608,9 +1699,19 @@ def update(version, running=""):
                 start_after_healthy(notes, "the tunnel did not start", "Starting the tunnel", reconcile_tunnel, version)
         except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
             unsettled = isinstance(exc, Unsettled)
-            restoring = False
-            # The old image is still on disk; point its tag back at it and start it again, with the old bundle.
             restored = ""
+            if switched and snapshot:
+                # The new version may have migrated the database, so the old one starts only once the copy taken just
+                # before is back. Saved first: an updater that goes away before then does it when it is back.
+                set_status(
+                    settle_tag=previous,
+                    settle_outcome=str(exc),
+                    settle_image=image_id,
+                    settle_bundle=bundled,
+                    settle_restore=snapshot,
+                )
+                save_status()
+            # The old image is still on disk; point its tag back at it and start it again, with the old bundle.
             try:
                 with step("Putting the old image back"):
                     docker_run(
@@ -1620,44 +1721,32 @@ def update(version, running=""):
                     restore_bundle()
                     set_status(settle_bundle=False)
                 if switched and snapshot:
-                    # The new version may have migrated the database; put back the copy taken just before.
-                    try:
-                        restore_snapshot(snapshot, previous)
-                        restored = (
-                            " Restored the database from the snapshot taken before the update (%s); changes made since then are not in it."
-                            % snapshot
-                        )
-                        set_status(restored=True)
-                    except (RuntimeError, OSError, subprocess.SubprocessError) as snap_exc:
-                        restoring = isinstance(snap_exc, Unsettled)  # a killed stop or restore may still act
-                        unsettled = unsettled or restoring
-                        restored = (
-                            " The database snapshot restore did not report back (%s), so it may or may not have put %s back; it is in %s."
-                            if getattr(snap_exc, "restoring", False)
-                            else " Could not restore the database snapshot %s (%s); it is in %s."
-                        ) % (
-                            (snap_exc, snapshot, SNAPSHOTS)
-                            if getattr(snap_exc, "restoring", False)
-                            else (snapshot, snap_exc, SNAPSHOTS)
-                        )
+                    restored = restore_snapshot(snapshot, previous)
                     print("tico-updater: rollback:" + restored, flush=True)
-                back = False
-                if not restoring:  # else settle() starts the old server once no restore can still act
-                    with step("Starting the previous %s" % SERVICE):
-                        compose("up", "-d", "--no-deps", "--pull", "never", SERVICE, tag=previous)
-                    back = healthy(HEALTH_SECONDS)
-                    if back and caddy and not unsettled:
-                        with step("Starting the front door"):
-                            reconcile_caddy(previous)
-                    if back and tunnel and not unsettled:
-                        with step("Starting the tunnel"):
-                            reconcile_tunnel(previous)  # the restored bundle's route: unchanged unless it had moved
+                with step("Starting the previous %s" % SERVICE):
+                    compose("up", "-d", "--no-deps", "--pull", "never", SERVICE, tag=previous)
+                back = healthy(HEALTH_SECONDS)
+                if back and caddy and not unsettled:
+                    with step("Starting the front door"):
+                        reconcile_caddy(previous)
+                if back and tunnel and not unsettled:
+                    with step("Starting the tunnel"):
+                        reconcile_tunnel(previous)  # the restored bundle's route: unchanged unless it had moved
             except (RuntimeError, OSError, subprocess.SubprocessError) as rollback_exc:
-                unsettled = unsettled or isinstance(rollback_exc, Unsettled)
                 back = False
-                restored += " Could not confirm rollback (%s)." % rollback_exc
+                late = isinstance(rollback_exc, Unsettled)  # a killed stop, restore or start may still act
+                if status.get("settle_restore") and not late:
+                    not_restored(previous, str(exc), rollback_exc)
+                    return
+                unsettled = unsettled or late
+                restored += (
+                    " The database snapshot restore did not report back (%s), so it may or may not have put %s back; it is in %s."
+                    % (rollback_exc, snapshot, SNAPSHOTS)
+                    if getattr(rollback_exc, "restoring", False)
+                    else " Could not confirm rollback (%s)." % rollback_exc
+                )
             if unsettled:
-                settle(previous, str(exc) + restored)
+                settle(previous, str(exc) + ("." + restored if restored else ""))
                 return
             set_status(
                 state="rolled_back" if back else "failed",
