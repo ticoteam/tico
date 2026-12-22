@@ -214,9 +214,9 @@ def _cached(conn: "sqlite3.Connection", what: str, sql: str, column: str, key: s
     return [dict(row) for row in found]
 
 
-def prime(conn: "sqlite3.Connection", tasks: Iterable[Row]) -> None:
+def prime(conn: "sqlite3.Connection", tasks: Iterable[Row], *, reviews: bool = False) -> None:
     """Read the requirements and answers of many tasks' open visits (`task_engine.task()` shapes) together, for the
-    `standings` of each that follow in this snapshot: a list costs what one task does."""
+    `standings` of each that follow in this snapshot: a list costs what one task does. `reviews`: `_prime_pages`."""
     values = read_cache.cache(conn)
     if values is None:
         return
@@ -233,7 +233,7 @@ def prime(conn: "sqlite3.Connection", tasks: Iterable[Row]) -> None:
         unread = sorted(key for key in keys if (what, key) not in values)
         for key, rows in _by(conn, sql, column, unread).items():
             values.setdefault((what, key), rows)
-    _prime_pages(conn, tasks)
+    _prime_pages(conn, tasks, reviews=reviews)
     _prime_linked_done(conn, tasks)
 
 
@@ -248,10 +248,11 @@ def prime_stages(conn: "sqlite3.Connection", stage_ids: Iterable[str]) -> None:
         values.setdefault(("requirements_on_stage", key), rows)
 
 
-def _prime_pages(conn: "sqlite3.Connection", tasks: list[Row]) -> None:
+def _prime_pages(conn: "sqlite3.Connection", tasks: list[Row], *, reviews: bool = False) -> None:
     """What a page requirement's standing (`_page`, `_one_page`) reads of each of these tasks, together: the pages
     attached on its open visit, Jev's verdict on each, its newest send back on the visit, the task's PRs and its visits
-    (`_carried_ok`). A few statements however many pages, where each page read them one by one."""
+    (`_carried_ok`). A few statements however many pages, where each page read them one by one. `reviews`: also what
+    the PRs' reviews covered (`prime_reviews`), of the tasks whose standing can read it."""
     from . import page_verdicts as V
     from . import task_pages as P
     from .item_sources import github as F
@@ -298,6 +299,16 @@ def _prime_pages(conn: "sqlite3.Connection", tasks: list[Row]) -> None:
     V.prime(conn, [(str(p["file_id"]), int(p["version"]), V.key_now(conn, p)) for p in found])
     prime_sent_back(conn, pairs)
     cast("Any", F).prime_prs(conn, paged)
+    if reviews:
+        # `_new_heads` is asked only for a page someone OKs that is not a review (`_one_page`'s signoff), and reads the
+        # reviews only when a linked PR has a commit.
+        signoffs = {
+            task_id
+            for task_id, _, requirement_id in of_task
+            if (named(loaded[requirement_id]) or people_only(loaded[requirement_id]))
+            and not loaded[requirement_id]["settings"].get("at_head")
+        }
+        prime_reviews(conn, [task_id for task_id in signoffs if heads_now(conn, {"id": task_id})])
     # Only a page with none on this visit, that names who OKs it, looks back over the task's visits (`page_for`).
     looks_back = {
         task_id
@@ -1249,16 +1260,19 @@ NEW_REVIEWED_MANY_SQL = _of_tasks(NEW_REVIEWED_SQL, "SELECT a.by_id")
 
 def prime_reviews(conn: "sqlite3.Connection", task_ids: "Iterable[str]") -> None:
     """Read what `_new_heads` reads of each task (its reviewed heads, and the commits a bot OK'd after them) for many
-    tasks in one statement each, for the reads that follow in this snapshot. Nothing outside a snapshot."""
+    tasks in one statement each, for the reads that follow in this snapshot. Nothing outside a snapshot. A task with no
+    reviewed head is kept with no OK after it, unread: `_new_heads` stops before it asks."""
     values = read_cache.cache(conn)
     if values is None:
         return
+    ids = sorted({str(t) for t in task_ids if t})
     for one, many in ((REVIEWED_SQL, REVIEWED_MANY_SQL), (NEW_REVIEWED_SQL, NEW_REVIEWED_MANY_SQL)):
-        wanted = sorted({str(t) for t in task_ids if t and (one, (str(t),)) not in values})
+        wanted = [t for t in ids if (one, (t,)) not in values]
         if not wanted:
             continue
         found: dict[tuple[Any, ...], list[tuple[Any, ...]]] = {(task_id,): [] for task_id in wanted}
-        for row in conn.execute(many, (json.dumps(wanted),)):
+        read = [t for t in wanted if one == REVIEWED_SQL or values[(REVIEWED_SQL, (t,))]]
+        for row in conn.execute(many, (json.dumps(read),)) if read else ():
             found[(str(row[0]),)].append(tuple(row)[1:])
         read_cache.prime_rows(conn, one, found)
 

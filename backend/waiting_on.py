@@ -925,13 +925,16 @@ def _prime_engine_rows(conn: "sqlite3.Connection", task_ids: Iterable[str]) -> N
 
 
 _PRIMED = ("waiting_on.prime",)  # the tasks whose waits this snapshot has read already
+_PRIMED_REVIEWS = ("waiting_on.prime.reviews",)  # those of them read with `reviews`
 
 
-def prime(conn: "sqlite3.Connection", task_ids: Iterable[str], *, slim: bool = False) -> dict[str, Row]:
+def prime(
+    conn: "sqlite3.Connection", task_ids: Iterable[str], *, slim: bool = False, reviews: bool = False
+) -> dict[str, Row]:
     """Read many tasks as `task_engine.task()` and `task_requirements.standings` read each one, a few statements in
     all, for the reads of each task that follow in this snapshot: a list of waits costs what one task's does. Gives
     the tasks it read, by id (none where nothing is kept for the snapshot). `slim=True` reads only SLIM_TASK_COLUMNS
-    for unread tasks and reuses any already-primed full or slim row."""
+    for unread tasks and reuses any already-primed full or slim row. `reviews`: task_requirements._prime_pages."""
     import sqlite3
 
     values = read_cache.cache(conn)
@@ -974,11 +977,19 @@ def prime(conn: "sqlite3.Connection", task_ids: Iterable[str], *, slim: bool = F
     primed: set[str] = values.setdefault(_PRIMED, set())
     fresh = [row for row in rows if str(row["id"]) not in primed]
     returned = {str(row["id"]): row for row in rows}
+    # A task primed without `reviews` has only those left to read: R.prime reads nothing the snapshot already keeps.
+    primed_reviews: set[str] = values.setdefault(_PRIMED_REVIEWS, set())
+    again = (
+        [row for row in rows if str(row["id"]) in primed and str(row["id"]) not in primed_reviews] if reviews else []
+    )
+    if fresh or again:
+        R.prime(conn, [*fresh, *again], reviews=reviews)
+    if reviews:
+        primed_reviews.update(returned)
     rows = fresh
     ids = [str(row["id"]) for row in rows]
     if not ids:
         return returned
-    R.prime(conn, rows)
     task_wakes.prime_holds(conn, ids)  # each task's worktree wait and held run: a bot's turn may be Paused on it
     task_depends.prime(conn, ids)  # the tasks each depends on that are still open
     # Whether a task filed each person's request in a by-hand stage that moves requests on (task_engine.not_held_by_hand).
@@ -1714,12 +1725,10 @@ def _lists(
     from . import approval_asks
 
     cards = paid_renders.cards(conn) if shots else {}
-    # What each task's linked PRs' reviews covered (task_requirements._new_heads, which a page's ask reads): Needs you's
-    # lists alone, where every candidate is read; a pass that reads no page would pay for it.
-    R.prime_reviews(conn, task_ids)
     # The engine's slim rows: no body, acceptance or checkpoint, which no wait reads. An entry names its task by number
-    # and title, read beside them in one statement.
-    read = prime(conn, task_ids, slim=True)
+    # and title, read beside them in one statement. `reviews`: what the linked PRs' reviews covered, which a page's ask
+    # reads (task_requirements._new_heads); a pass that reads no page would pay for it.
+    read = prime(conn, task_ids, slim=True, reviews=True)
     names = _numbers_and_titles(conn, task_ids)
     # Each Paused entry's bots and tasks, as sets beside its ordered lists: a cause many tasks share is looked up once.
     members: dict[tuple[str, str], tuple[set[str], set[str]]] = {}
