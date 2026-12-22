@@ -11,7 +11,10 @@ retry 429 with backoff (clients/tico.py, web/src/api/client.ts).
 A person's own sign-in (the app, a frontend's bearer session) has a ceiling far above what the app sends, across all
 their tabs: it stops a page that polls in a loop, not a person. The event stream, `/api/v2/me` and the small pictures a
 page draws (an `<img>` cannot send a refused read again) do not count toward it. Reading a whole task (GET
-/api/v2/tasks/{tid} without `?view=detail`) has a budget of its own, for every client, on top of the client's.
+/api/v2/tasks/{tid} without `?view=detail`) has a budget of its own, for every client, on top of the client's. So do
+the social routes: each request is a call to HQ on the company's one key, which HQ allows 300 calls a minute for
+everything. One agent reading posts one at a time used them all, so rule checks were refused and other agents' writes
+were held.
 
 Runners (heartbeats, claims, a run's events), Tico support and a bot's read-only view of the app have no budget: they
 are what the budgets protect. A wait on another
@@ -42,6 +45,13 @@ WAITS = re.compile(r"/api/v2/(?:browser/commands|gateway/images|gateway/videos/[
 # Full task detail read (without ?view=detail): loads all comments, messages, and runs.
 # `latest` and `labels` are routes of their own (task_latest_routes, task_list_routes), not task ids.
 FULL_TASK = re.compile(r"/api/v2/tasks/(?!(?:latest|labels)$)[^/]+")
+SOCIAL = "/api/v2/social/"  # each request is a call to HQ on the company's key (backend/modules/channels/social)
+# What each budget's refusal calls the requests it counts, and what to do instead.
+COUNTED = {"social": "social requests"}
+HINTS = {
+    "full_task": "Pass ?view=detail and follow /api/v2/events instead of polling full task reads.",
+    "social": "Read a page of posts (?limit=50) instead of one post at a time.",
+}
 # The MCP server's own request (backend/mcp.py): each tool call comes back through the same middleware as ordinary
 # requests with the caller's credential, and those are what count. Counting both would spend two slots per call.
 RELAYS = ("/api/v2/mcp",)
@@ -120,6 +130,7 @@ class FairShare:
                 "bot": Budget(settings.fair_share_bot_concurrent, settings.fair_share_bot_per_minute),
                 "session": Budget(settings.fair_share_session_concurrent, settings.fair_share_session_per_minute),
                 "full_task": Budget(settings.fair_share_full_task_concurrent, settings.fair_share_full_task_per_minute),
+                "social": Budget(0, settings.fair_share_social_per_minute),  # its lane bounds how many run at once
             }
         )
 
@@ -135,11 +146,11 @@ class FairShare:
             if budget is not None and (budget.concurrent or budget.per_minute):
                 holds = bool(budget.concurrent) and not WAITS.fullmatch(path)
                 checks.append((kind, key, budget, holds))
-        if _is_full_task_read(path, query, method):
-            ft_budget = self.budgets.get("full_task")
-            if ft_budget is not None and (ft_budget.concurrent or ft_budget.per_minute):
-                base_key = primary[1] if primary is not None else "session:" + who.actor
-                checks.append(("full_task", "full_task:" + base_key, ft_budget, bool(ft_budget.concurrent)))
+        kind = "full_task" if _is_full_task_read(path, query, method) else "social" if path.startswith(SOCIAL) else ""
+        budget = self.budgets.get(kind)
+        if budget is not None and (budget.concurrent or budget.per_minute):
+            base_key = primary[1] if primary is not None else "session:" + who.actor
+            checks.append((kind, kind + ":" + base_key, budget, bool(budget.concurrent)))
         return checks
 
     def admit(self, who: Identity | None, path: str, *, query: str = "", method: str = "GET") -> Ticket | None:
@@ -166,16 +177,16 @@ class FairShare:
                         1,
                         f"already has {budget.concurrent} requests running, its limit at once",
                         {"limit": budget.concurrent, "window": "concurrent"},
-                        full_task=kind == "full_task",
+                        kind,
                     )
                 if budget.per_minute and len(window) >= budget.per_minute:
                     wait = max(1, math.ceil(window[0] + WINDOW - now))
                     self._refuse(
                         who,
                         wait,
-                        f"made {budget.per_minute} requests in the last minute, its limit",
+                        f"made {budget.per_minute} {COUNTED.get(kind, 'requests')} in the last minute, its limit",
                         {"limit": budget.per_minute, "window": "minute"},
-                        full_task=kind == "full_task",
+                        kind,
                     )
             for (_kind, key, budget, holds), window in zip(checks, windows, strict=True):
                 if budget.per_minute:
@@ -200,18 +211,11 @@ class FairShare:
                 if self.running[key] <= 0:
                     del self.running[key]
 
-    def _refuse(
-        self, who: Identity, wait: int, what: str, extra: dict[str, int | str], *, full_task: bool = False
-    ) -> NoReturn:
-        hint = (
-            "Pass ?view=detail and follow /api/v2/events instead of polling full task reads."
-            if full_task
-            else "follow /api/v2/events instead of reading the same thing again."
-        )
-        prefix = f"Retry in {wait} s. " if full_task else f"Retry in {wait} s, and "
+    def _refuse(self, who: Identity, wait: int, what: str, extra: dict[str, int | str], kind: str) -> NoReturn:
+        hint = HINTS.get(kind, "Follow /api/v2/events instead of reading the same thing again.")
         raise Problem(
             "rate_limited",
-            f"{_named(who)} {what}, so other work in the company is not held up. {prefix}{hint}",
+            f"{_named(who)} {what}, so other work in the company is not held up. Retry in {wait} s. {hint}",
             429,
             retryable=True,
             extra={**extra, "retry_after": wait},

@@ -103,6 +103,24 @@ def test_an_mcp_call_counts_only_as_the_requests_it_makes():
     refusal(fair, TOKEN)
 
 
+def test_one_clients_social_reads_have_a_minute_of_their_own():
+    """Each is a call to HQ on the company's one key: an agent reading posts one by one left none for rule checks."""
+    clock = Clock()
+    fair = FairShare({"bot": Budget(0, 50), "social": Budget(0, 3)}, clock)
+    for n in range(3):
+        fair.admit(BOT, f"/api/v2/social/posts/{n}")
+        clock.now += 10
+    refused = refusal(fair, BOT, "/api/v2/social/posts/4")
+    assert refused.extra == {"limit": 3, "window": "minute", "retry_after": 30}
+    assert "3 social requests" in refused.detail and "a page of posts" in refused.detail
+    # Its other work goes on, and so do another agent's social reads and a person's Social page.
+    fair.admit(BOT, "/api/v2/tasks/t")
+    fair.admit(Identity("bot:growth", "bot", attempt_id="a2"), "/api/v2/social/posts")
+    fair.admit(BROWSER, "/api/v2/social/posts")
+    clock.now += 30
+    fair.admit(BOT, "/api/v2/social/posts/4")
+
+
 def test_zero_turns_a_limit_off():
     fair, _ = share(token=Budget(0, 0))
     assert all(fair.admit(TOKEN, "/x") is None for _ in range(500))

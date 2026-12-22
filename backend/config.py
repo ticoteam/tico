@@ -343,6 +343,9 @@ class Settings:
     fair_share_session_per_minute: int = 600
     fair_share_full_task_concurrent: int = 2
     fair_share_full_task_per_minute: int = 60
+    # One client's social requests: each is a call to HQ on the company's key, which allows 300 a minute for all of the
+    # company's calls, rule checks included.
+    fair_share_social_per_minute: int = 120
     # First-boot seed for the owner's AI provider choice (backend/providers.py). Once the
     # database holds a choice, these are never read again.
     enabled_providers: tuple[str, ...] = ()
@@ -664,6 +667,7 @@ class Settings:
             fair_share_full_task_per_minute=max(
                 0, int(os.environ.get("TICO_FAIR_SHARE_FULL_TASK_PER_MINUTE", "") or 60)
             ),
+            fair_share_social_per_minute=max(0, int(os.environ.get("TICO_FAIR_SHARE_SOCIAL_PER_MINUTE", "") or 120)),
             enabled_providers=tuple(
                 part.strip().lower() for part in os.environ.get("TICO_ENABLED_PROVIDERS", "").split(",") if part.strip()
             ),

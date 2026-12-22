@@ -202,9 +202,11 @@ either, the request is refused at once with `429 rate_limited`, a `Retry-After` 
 `retry_after`; the `tico` client waits that long, a minute at most, and sends it again. A person's own sign-in has a ceiling of 24 at once and 600 a minute, across
 all their tabs; `/api/v2/events`, `/api/v2/me`, file thumbnails and the team icon do not count toward it. Reading a whole
 task (`GET /api/v2/tasks/{task}` without `?view=detail`) is limited to 2 at once and 60 a minute for each client, on top
-of its own limit. Runners have no limit. The server's operator changes the numbers with
+of its own limit. The social routes (`/api/v2/social/…`) are limited to 120 a minute for each client in the same way,
+since they share the company's Tico HQ allowance with its rule checks: read a page of posts, not one post at a time.
+Runners have no limit. The server's operator changes the numbers with
 `TICO_FAIR_SHARE_<KIND>_CONCURRENT` and `TICO_FAIR_SHARE_<KIND>_PER_MINUTE`, where the kind is `TOKEN`, `BOT`, `SESSION`
-or `FULL_TASK` (0 is no limit). Writes are limited to 2 MB
+or `FULL_TASK` (0 is no limit), and `TICO_FAIR_SHARE_SOCIAL_PER_MINUTE`. Writes are limited to 2 MB
 (uploads and meeting imports 20 MB, `413 too_large`), a few actions have a daily budget (`429`), and each open live
 stream costs the server a small read every second. [custom-frontend.md](custom-frontend.md#rate-limits) has the
 guidance.
