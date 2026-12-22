@@ -909,10 +909,13 @@ def _walk(c, v, flags, after=None, include_held=True, settled=None):
     # The reader's own roots with something new, before the readable check: building it reads what they may see, which a
     # reader with nothing new never needs. Each term is asked once a root here, and never again as the walk orders them.
     # `mine` goes first: most candidates are other people's tasks, and `new` looks for a message in every thread of one.
-    args["maybe_new"] = _passing(c, [mine, unmuted, new], args)
-    if settled is not None:  # asked of the reader's own roots alone: it reads each one's task and Done mark
-        own = json.loads(args["maybe_new"])
+    if settled is None:
+        args["maybe_new"] = _passing(c, [mine, unmuted, new], args)
+    else:  # asked of the reader's own roots alone, and before `new`, which costs far more a root than what it reads
+        own = json.loads(_passing(c, [mine, unmuted], args))
         args["maybe_new"] = json.dumps(sorted(set(own) - settled(own)))
+        if args["maybe_new"] != "[]":
+            args["maybe_new"] = _passing(c, [new], args)
     if args["maybe_new"] == "[]":
         return
     args["maybe_new"] = _passing(c, [T.readable_sql(c, v, "r", per_row=True)], args)
