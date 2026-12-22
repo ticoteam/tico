@@ -31,11 +31,12 @@ export function DatePick({ label, labelHidden = false, value, onValueChange, wit
   const grid = useRef<HTMLDivElement>(null);
   const moved = useRef(false);
   const ids = useId();
+  const dayInGrid = () => grid.current?.querySelector<HTMLElement>('[tabindex="0"]');
 
   useEffect(() => {
     if (!moved.current) return;
     moved.current = false;
-    grid.current?.querySelector<HTMLElement>('[tabindex="0"]')?.focus();
+    dayInGrid()?.focus();
   });
 
   const onOpenChange = (next: boolean) => {
@@ -103,7 +104,7 @@ export function DatePick({ label, labelHidden = false, value, onValueChange, wit
       <span id={`${ids}l`} className="f-label" hidden={labelHidden}>
         {label}
       </span>
-      <Popover trigger={trigger} className="date-pick" label={label} open={open} onOpenChange={onOpenChange}>
+      <Popover trigger={trigger} className="date-pick" label={label} open={open} onOpenChange={onOpenChange} initialFocus={dayInGrid}>
         <div className="date-pick-head">
           <span>{monthName(month)}</span>
           <span className="grow" />
