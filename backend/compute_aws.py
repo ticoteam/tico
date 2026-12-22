@@ -1,34 +1,34 @@
-"""AWS as a place to rent machines for a pool, in the owner's own account: Spot and on-demand.
+"""AWS as a compute provider: Spot and on-demand machines in the owner's own account.
 
-A machine here does one job and is gone. `profile` is the market ("spot" or "on-demand"); `Need` says what the job needs.
+A machine here does one job and is gone. An entry's `profile` is the market, "spot" or "on-demand", with ":arm64" added
+for Arm. A start goes through the cheapest types that fit while AWS says it has none.
 
-    start   RunInstances, on the cheapest types that fit, one after another while AWS says it has none. The answer is
-            Started, Refused (nothing was made; try the next entry) or Unknown (a machine may exist).
-    stop    TerminateInstances. Safe to repeat.
-    machines  every machine this provider made that AWS still shows, by the request that asked for it.
-    price   the most one hour could cost, in millionths of a dollar.
-
-Repeating a start with one request_id finds the machine the first one made (its tag, then EC2's ClientToken). After
-Unknown, wait SETTLE_S and match `machines` on request_id before trying another entry; never settle it with a second start. EC2 can show a new machine late, so
-two machines can carry one request: keep the oldest and stop the others.
-
-A machine ends itself: shutting down terminates it, and it shuts down after MAX_LIFE_MIN whatever else fails. Boot data can
-hold a one-use secret, so it is never logged, and neither are AWS's messages.
+A machine ends itself: shutting down terminates it, and it shuts down after `Setup.most_minutes` whatever else fails.
+EC2 can show a new machine late, or two for one request; the compute service keeps the oldest and stops the rest.
+Boot data can hold a one-use secret, so it is never logged, and neither are AWS's messages.
 """
 
 import hashlib
+import math
 import re
 import time
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from itertools import islice
-from typing import Any
+from typing import Any, Literal, cast
 
+from .compute_provider import Instance, Quote, Refused, Resources, Started, Unknown
+
+Market = Literal["spot", "on-demand"]
 SPOT, ON_DEMAND = "spot", "on-demand"
 MANAGED_BY = "tico-compute"
 REQUEST_TAG = "tico-request"
-SETTLE_S = 15
-MAX_LIFE_MIN = 12 * 60
+RATE_TAG = "tico-rate"  # what an hour of this machine costs, so its bill can be worked out once it is gone
+STOP_MIN = 10  # from the deadline to the end of the bill
+IMAGE_GB = 30
+# Millionths of a dollar for an hour, in us-east-1: a public IPv4 address, and one GB of gp3 disk ($0.08 a month).
+ADDRESS_HOUR, DISK_GB_HOUR = 5_000, 110
 MOST_TYPES, MOST_TRIES = 6, 8  # a try takes about a second
 PRICE_FOR_S = 600
 IMAGE_FOR_S = 3600
@@ -65,7 +65,6 @@ REFUSED = {
     "InvalidGroup.NotFound": "bad_setup",
 }
 STATES = {"pending": "starting", "running": "running", "stopping": "stopping", "shutting-down": "stopping"}
-RECLAIMED = "Server.SpotInstanceTermination"
 
 
 @dataclass(frozen=True)
@@ -86,32 +85,7 @@ class Setup:
     instance_profile: str = ""
     image_owner: str = IMAGE_OWNER
     image_names: dict[str, str] = field(default_factory=IMAGE_NAMES.copy)
-
-
-@dataclass(frozen=True)
-class Machine:
-    id: str
-    request_id: str
-    state: str  # starting, running, stopping or gone
-    market: str
-    type: str
-    started_at: float
-    reclaimed: bool = False
-
-
-@dataclass(frozen=True)
-class Started:
-    machine: Machine
-
-
-@dataclass(frozen=True)
-class Refused:
-    reason: str  # no_room, quota, busy, not_allowed, bad_setup, no_fit or ended
-
-
-@dataclass(frozen=True)
-class Unknown:
-    pass
+    most_minutes: int = 120  # a machine's longest life; the daily limit holds this much until the machine ends
 
 
 def types_for(need: Need) -> list[str]:
@@ -128,12 +102,9 @@ def types_for(need: Need) -> list[str]:
     return [name for _, _, name in sorted(fits, key=lambda fit: fit[:2])]
 
 
-def user_data(boot: str) -> str:
+def user_data(boot: str, most_minutes: int) -> str:
     """`boot` is a shell script. The deadline is set first, so a script that hangs still ends the machine."""
-    text = f"#!/bin/bash\nshutdown -P +{MAX_LIFE_MIN}\n{boot}\n"
-    if len(text.encode()) > USER_DATA_MOST:
-        raise ValueError("The boot script is over EC2's 16 KB limit.")
-    return text
+    return f"#!/bin/bash\nshutdown -P +{most_minutes}\n{boot}\n"
 
 
 @dataclass
@@ -142,67 +113,130 @@ class Aws:
     pricing: Any  # the Price List API, which AWS serves from us-east-1
     setup: Setup
     now: Callable[[], float] = time.time
+    settle_seconds: int = 60
     _images: dict[str, tuple[float, str]] = field(default_factory=dict)
     _prices: dict[tuple[str, tuple[str, ...]], tuple[float, dict[str, int]]] = field(default_factory=dict)
 
-    def start(self, request_id: str, profile: str, need: Need, boot: str) -> Started | Refused | Unknown:
+    @classmethod
+    def connect(cls, setup: Setup) -> "Aws":
+        """With the AWS credentials this process has. A repeated call is safe: each launch has its own ClientToken."""
+        import boto3
+        from botocore.config import Config
+
+        config = Config(connect_timeout=5, read_timeout=20, retries={"mode": "standard", "total_max_attempts": 2})
+        return cls(
+            boto3.client("ec2", region_name=setup.region, config=config),
+            boto3.client("pricing", region_name="us-east-1", config=config),
+            setup,
+        )
+
+    def price(self, profile: str, resources: Resources) -> Quote | None:
+        """None when AWS gives no price: with a daily limit set, do not rent what cannot be counted."""
+        asked = _asked(profile, resources)
+        if not asked:
+            return None
+        market, need = asked
+        types, prices = self._cheapest(market, need), self._priced(market, types_for(need))
+        dearest = max((prices[name] for name in types if name in prices), default=None)
+        if dearest is None:
+            return None
+        rate = _rate(dearest, need)
+        return Quote(
+            hourly_microusd=rate,
+            max_charge_microusd=_cost(rate, self._most_seconds()),
+            expires_at=int(self.now()) + PRICE_FOR_S,
+        )
+
+    def start(self, request_id: str, profile: str, resources: Resources, boot: str) -> Started | Refused | Unknown:
         from botocore.exceptions import BotoCoreError, ClientError
 
-        if profile not in (SPOT, ON_DEMAND):
-            raise ValueError("The market is spot or on-demand.")
-        types, data = self._cheapest(profile, need), user_data(boot)
+        asked, data = _asked(profile, resources), user_data(boot, self.setup.most_minutes)
+        if len(data.encode()) > USER_DATA_MOST:
+            return Refused(reason="boot_too_large")
+        if not asked or not self.setup.subnets:
+            return Refused(reason="bad_setup")
+        market, need = asked
+        types = self._cheapest(market, need)
         if not types:
-            return Refused("no_fit")
+            return Refused(reason="no_fit")
         try:
             image = self._image(need.arch)
-            made = [one for one in self.machines() if one.request_id == request_id]
+            made = [one for one in self._instances() if one.request_id == request_id]
         except ClientError as error:
             return _refusal(error)
         except BotoCoreError:
             return Unknown()
         if made:
-            alive = [one for one in made if one.state != "gone"]
-            return Started(min(alive, key=lambda one: one.started_at)) if alive else Refused("ended")
-        if not image or not self.setup.subnets:
-            return Refused("bad_setup")
+            oldest = min(made, key=lambda one: (one.state == "stopped", one.started_at or 0))
+            return Started(machine_id=str(oldest.machine_id))
+        if not image:
+            return Refused(reason="bad_setup")
+        prices = self._priced(market, types_for(need))
         for type_, subnet in islice(_spread(types, self.setup.subnets), MOST_TRIES):
-            asked = self._request(request_id, profile, type_, subnet, image, need, data)
+            rate = _rate(prices[type_], need) if type_ in prices else None
             try:
-                found = self.ec2.run_instances(**asked)
+                found = self.ec2.run_instances(
+                    **self._request(request_id, market, type_, subnet, image, need, data, rate)
+                )
             except ClientError as error:
                 if _code(error) in NO_ROOM:
                     continue
                 return _refusal(error)
             except BotoCoreError:
                 return Unknown()
-            return Started(_machine(found["Instances"][0]))
-        return Refused("no_room")
+            return Started(machine_id=found["Instances"][0]["InstanceId"])
+        return Refused(reason="no_room")
 
-    def stop(self, machine_id: str) -> None:
-        from botocore.exceptions import ClientError
+    def machines(self) -> list[Instance]:
+        from botocore.exceptions import BotoCoreError, ClientError
+
+        try:
+            return self._instances()
+        except (BotoCoreError, ClientError) as error:
+            raise OSError("AWS did not list the machines") from error
+
+    def stop(self, machine_id: str, request_id: str) -> int | None:
+        """The bill is known a little later, from `machines`: ending takes AWS about a minute."""
+        from botocore.exceptions import BotoCoreError, ClientError
 
         try:
             self.ec2.terminate_instances(InstanceIds=[machine_id])
         except ClientError as error:
             if _code(error) != "InvalidInstanceID.NotFound":
-                raise
+                raise OSError("AWS did not stop the machine") from error
+        except BotoCoreError as error:
+            raise OSError("AWS did not stop the machine") from error
+        return None
 
-    def machines(self) -> list[Machine]:
+    def _instances(self) -> list[Instance]:
         pages = self.ec2.get_paginator("describe_instances").paginate(
-            Filters=[{"Name": "tag:ManagedBy", "Values": [MANAGED_BY]}]
+            Filters=[{"Name": "tag:ManagedBy", "Values": [MANAGED_BY]}, {"Name": "tag-key", "Values": [REQUEST_TAG]}]
         )
-        return [_machine(one) for page in pages for group in page["Reservations"] for one in group["Instances"]]
+        return [self._instance(one) for page in pages for group in page["Reservations"] for one in group["Instances"]]
 
-    def price(self, profile: str, need: Need) -> int | None:
-        """None when AWS gives no price: with a daily limit set, do not rent what cannot be counted."""
-        types = self._cheapest(profile, need)
-        prices = self._priced(profile, types_for(need))
-        return max((prices[name] for name in types if name in prices), default=None)
+    def _instance(self, found: dict[str, Any]) -> Instance:
+        tags = {tag["Key"]: tag["Value"] for tag in found.get("Tags", [])}
+        state, began = STATES.get(found["State"]["Name"], "stopped"), found["LaunchTime"].timestamp()
+        charge = None
+        if state == "stopped" and tags.get(RATE_TAG, "").isdecimal():
+            ran = _ended(found.get("StateTransitionReason", ""), self.now()) - began
+            charge = _cost(int(tags[RATE_TAG]), min(max(ran, 60), self._most_seconds()))  # AWS bills a minute at least
+        return Instance(
+            request_id=tags[REQUEST_TAG],
+            machine_id=found["InstanceId"],
+            state=cast(Any, state),
+            market=SPOT if found.get("InstanceLifecycle") == "spot" else ON_DEMAND,
+            started_at=int(began),
+            charge_microusd=charge,
+        )
 
-    def _cheapest(self, profile: str, need: Need) -> list[str]:
+    def _most_seconds(self) -> int:
+        return (self.setup.most_minutes + STOP_MIN) * 60
+
+    def _cheapest(self, market: str, need: Need) -> list[str]:
         """The types a start tries. One with no price is not sold in this region, unless AWS gave no prices at all."""
         types = types_for(need)
-        prices = self._priced(profile, types)
+        prices = self._priced(market, types)
         return (
             sorted((name for name in types if name in prices), key=prices.__getitem__)[:MOST_TYPES]
             or types[:MOST_TYPES]
@@ -232,19 +266,21 @@ class Aws:
         return newest
 
     def _request(
-        self, request_id: str, profile: str, type_: str, subnet: str, image: str, need: Need, data: str
+        self, request: str, market: str, type_: str, subnet: str, image: str, need: Need, data: str, rate: int | None
     ) -> dict[str, Any]:
         tags = [
             {"Key": "Name", "Value": MANAGED_BY},
             {"Key": "ManagedBy", "Value": MANAGED_BY},
-            {"Key": REQUEST_TAG, "Value": request_id},
+            {"Key": REQUEST_TAG, "Value": request},
         ]
+        if rate is not None:
+            tags.append({"Key": RATE_TAG, "Value": str(rate)})
         asked: dict[str, Any] = {
             "ImageId": image,
             "InstanceType": type_,
             "MinCount": 1,
             "MaxCount": 1,
-            "ClientToken": hashlib.sha256(f"{request_id}/{profile}/{type_}/{subnet}".encode()).hexdigest(),
+            "ClientToken": hashlib.sha256(f"{request}/{market}/{type_}/{subnet}".encode()).hexdigest(),
             "UserData": data,
             "SubnetId": subnet,
             "SecurityGroupIds": [self.setup.security_group],
@@ -265,23 +301,23 @@ class Aws:
         }
         if self.setup.instance_profile:
             asked["IamInstanceProfile"] = {"Name": self.setup.instance_profile}
-        if profile == SPOT:
+        if market == SPOT:
             asked["InstanceMarketOptions"] = {
                 "MarketType": "spot",
                 "SpotOptions": {"SpotInstanceType": "one-time", "InstanceInterruptionBehavior": "terminate"},
             }
         return asked
 
-    def _priced(self, profile: str, types: list[str]) -> dict[str, int]:
+    def _priced(self, market: str, types: list[str]) -> dict[str, int]:
         """Prices are kept for PRICE_FOR_S. Without them a start still works, in the order of `types_for`."""
         from botocore.exceptions import BotoCoreError, ClientError
 
-        key, at = (profile, tuple(types)), self.now()
+        key, at = (market, tuple(types)), self.now()
         kept = self._prices.get(key)
         if kept and at - kept[0] < PRICE_FOR_S:
             return kept[1]
         try:
-            prices = self._spot_prices(types) if profile == SPOT else self._on_demand_prices(types)
+            prices = self._spot_prices(types) if market == SPOT else self._on_demand_prices(types)
         except (BotoCoreError, ClientError):
             return kept[1] if kept else {}
         self._prices[key] = (at, prices)
@@ -330,8 +366,40 @@ def _code(error: Any) -> str:
 
 
 def _refusal(error: Any) -> Refused | Unknown:
-    reason = REFUSED.get(_code(error))
-    return Refused(reason) if reason else Unknown()
+    """AWS made nothing when it blames the request (4xx), except when an earlier call used the same ClientToken."""
+    code, status = _code(error), error.response.get("ResponseMetadata", {}).get("HTTPStatusCode", 500)
+    if code not in REFUSED and (status >= 500 or code == "IdempotentParameterMismatch"):
+        return Unknown()
+    return Refused(reason=REFUSED.get(code, "rejected"))
+
+
+def _asked(profile: str, resources: Resources) -> tuple[Market, Need] | None:
+    market, _, arch = profile.partition(":")
+    arch = arch or "x64"
+    if market not in (SPOT, ON_DEMAND) or arch not in FAMILIES:
+        return None
+    return cast(Market, market), Need(
+        arch=arch,
+        cpus=math.ceil(resources.cpu_millis / 1000),
+        memory_gb=math.ceil(resources.memory_bytes / 2**30),
+        disk_gb=max(IMAGE_GB, math.ceil(resources.disk_bytes / 2**30)),
+    )
+
+
+def _rate(machine_hour: int, need: Need) -> int:
+    return machine_hour + ADDRESS_HOUR + need.disk_gb * DISK_GB_HOUR
+
+
+def _cost(rate: int, seconds: float) -> int:
+    return math.ceil(rate * seconds / 3600)
+
+
+def _ended(why: str, now: float) -> float:
+    """AWS gives the end only inside a sentence: "User initiated (2026-12-22 16:55:01 GMT)". Without one, it is now."""
+    found = re.search(r"\((\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) GMT\)", why)
+    if not found:
+        return now
+    return datetime.strptime(found[1], "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc).timestamp()
 
 
 def _highest(rows: Iterable[tuple[str, str]]) -> dict[str, int]:
@@ -340,16 +408,3 @@ def _highest(rows: Iterable[tuple[str, str]]) -> dict[str, int]:
         if re.fullmatch(r"\d+(\.\d+)?", dollars) and float(dollars) > 0:
             highest[name] = max(highest.get(name, 0), round(float(dollars) * 1_000_000))
     return highest
-
-
-def _machine(instance: dict[str, Any]) -> Machine:
-    tags = {tag["Key"]: tag["Value"] for tag in instance.get("Tags", [])}
-    return Machine(
-        id=instance["InstanceId"],
-        request_id=tags.get(REQUEST_TAG, ""),
-        state=STATES.get(instance["State"]["Name"], "gone"),
-        market=SPOT if instance.get("InstanceLifecycle") == "spot" else ON_DEMAND,
-        type=instance["InstanceType"],
-        started_at=instance["LaunchTime"].timestamp(),
-        reclaimed=instance.get("StateReason", {}).get("Code") == RECLAIMED,
-    )

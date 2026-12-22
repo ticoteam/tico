@@ -9,8 +9,11 @@ from botocore.exceptions import ConnectTimeoutError
 from botocore.stub import ANY, Stubber
 
 from backend import compute_aws as aws
+from backend.compute_provider import Refused, Resources, Started, Unknown
 
 NEED = aws.Need(arch="x64", cpus=2, memory_gb=8, disk_gb=30)
+ASKED = Resources(cpu_millis=2000, memory_bytes=8 * 2**30, disk_bytes=30 * 2**30)
+EXTRAS = aws.ADDRESS_HOUR + 30 * aws.DISK_GB_HOUR
 SETUP = aws.Setup("us-east-1", ("subnet-a",), "sg-1")
 LAUNCHED = datetime(2026, 12, 22, tzinfo=timezone.utc)
 PRICES = {"m7i.large": "0.04", "m7a.large": "0.03", "m6i.large": "0.05", "m6a.large": "0.02"}
@@ -65,7 +68,8 @@ def runs(calls, type_, subnet="subnet-a", **answer):
     )
     asked |= {"InstanceType": type_, "SubnetId": subnet, "ImageId": "ami-new"}
     if "code" in answer:
-        calls.add_client_error("run_instances", answer["code"], expected_params=asked)
+        status = answer.get("status", 400)
+        calls.add_client_error("run_instances", answer["code"], http_status_code=status, expected_params=asked)
     else:
         calls.add_response("run_instances", {"Instances": [instance(state="pending", InstanceLifecycle="spot")]}, asked)
 
@@ -77,9 +81,7 @@ def test_a_start_takes_the_cheapest_type_and_goes_to_the_next_when_aws_has_none(
     calls.add_response("describe_instances", shown())
     runs(calls, "m6a.large", code="InsufficientInstanceCapacity")
     runs(calls, "m7a.large")
-    started = provider.start("job-1", aws.SPOT, NEED, "echo hi")
-    assert isinstance(started, aws.Started)
-    assert (started.machine.state, started.machine.market) == ("starting", aws.SPOT)
+    assert provider.start("job-1", aws.SPOT, ASKED, "echo hi") == Started(machine_id="i-1")
 
 
 @pytest.mark.parametrize(
@@ -88,6 +90,7 @@ def test_a_start_takes_the_cheapest_type_and_goes_to_the_next_when_aws_has_none(
         ("MaxSpotInstanceCountExceeded", "quota"),
         ("UnauthorizedOperation", "not_allowed"),
         ("RequestLimitExceeded", "busy"),
+        ("InvalidBlockDeviceMapping", "rejected"),
     ],
 )
 def test_a_refusal_for_the_whole_account_tries_no_other_type(cloud, code, reason):
@@ -96,7 +99,7 @@ def test_a_refusal_for_the_whole_account_tries_no_other_type(cloud, code, reason
     images(calls)
     calls.add_response("describe_instances", shown())
     runs(calls, "m6a.large", code=code)
-    assert provider.start("job-1", aws.SPOT, NEED, "echo hi") == aws.Refused(reason)
+    assert provider.start("job-1", aws.SPOT, ASKED, "echo hi") == Refused(reason=reason)
 
 
 def test_an_answer_that_may_hide_a_machine_is_unknown_and_tries_nothing_else(cloud, monkeypatch):
@@ -104,15 +107,18 @@ def test_an_answer_that_may_hide_a_machine_is_unknown_and_tries_nothing_else(clo
     spot_prices(calls)
     images(calls)
     calls.add_response("describe_instances", shown())
-    runs(calls, "m6a.large", code="InternalError")
-    assert provider.start("job-1", aws.SPOT, NEED, "echo hi") == aws.Unknown()
+    runs(calls, "m6a.large", code="InternalError", status=500)
+    assert provider.start("job-1", aws.SPOT, ASKED, "echo hi") == Unknown()
+    calls.add_response("describe_instances", shown())
+    runs(calls, "m6a.large", code="IdempotentParameterMismatch")
+    assert provider.start("job-1", aws.SPOT, ASKED, "echo hi") == Unknown()
 
     def lost(**_):
         raise ConnectTimeoutError(endpoint_url="https://ec2")
 
     calls.add_response("describe_instances", shown())
     monkeypatch.setattr(provider.ec2, "run_instances", lost)
-    assert provider.start("job-1", aws.SPOT, NEED, "echo hi") == aws.Unknown()
+    assert provider.start("job-1", aws.SPOT, ASKED, "echo hi") == Unknown()
 
 
 def test_a_shortage_everywhere_gives_up_after_a_few_tries_in_different_zones(cloud):
@@ -124,75 +130,88 @@ def test_a_shortage_everywhere_gives_up_after_a_few_tries_in_different_zones(clo
     order = ["m6a.large", "m7a.large", "m7i.large", "m6i.large"]
     for type_, subnet in zip(order * 2, ["a", "b", "c", "a", "b", "c", "a", "b"], strict=True):
         runs(calls, type_, subnet, code="InsufficientInstanceCapacity")
-    assert provider.start("job-1", aws.SPOT, NEED, "echo hi") == aws.Refused("no_room")
+    assert provider.start("job-1", aws.SPOT, ASKED, "echo hi") == Refused(reason="no_room")
 
 
 def test_broken_access_is_refused_before_anything_is_asked_for(cloud):
     provider, calls, _ = cloud
     spot_prices(calls)
     calls.add_client_error("describe_images", "AuthFailure")
-    assert provider.start("job-1", aws.SPOT, NEED, "echo hi") == aws.Refused("not_allowed")
+    assert provider.start("job-1", aws.SPOT, ASKED, "echo hi") == Refused(reason="not_allowed")
 
 
 def test_a_type_the_region_does_not_sell_is_neither_tried_nor_priced(cloud):
     provider, calls, _ = cloud
     spot_prices(calls, {"m6i.large": "0.05"})
-    assert provider.price(aws.SPOT, NEED) == 50_000
+    quote = provider.price(aws.SPOT, ASKED)
+    assert quote and quote.hourly_microusd == 50_000 + EXTRAS
     images(calls)
     calls.add_response("describe_instances", shown())
     runs(calls, "m6i.large", code="InsufficientInstanceCapacity")
-    assert provider.start("job-1", aws.SPOT, NEED, "echo hi") == aws.Refused("no_room")
+    assert provider.start("job-1", aws.SPOT, ASKED, "echo hi") == Refused(reason="no_room")
 
 
 def test_repeating_a_start_finds_its_machine_and_never_makes_another(cloud):
     provider, calls, _ = cloud
     spot_prices(calls)
     images(calls)
-    calls.add_response("describe_instances", shown(instance("i-other", "job-2"), instance("i-1", "job-1")))
-    again = provider.start("job-1", aws.SPOT, NEED, "echo hi")
-    assert isinstance(again, aws.Started) and again.machine.id == "i-1"
-    calls.add_response("describe_instances", shown(instance(state="terminated")))
-    assert provider.start("job-1", aws.SPOT, NEED, "echo hi") == aws.Refused("ended")
+    ended = instance("i-0", "job-1", "terminated")
+    calls.add_response("describe_instances", shown(instance("i-other", "job-2"), ended, instance("i-1", "job-1")))
+    assert provider.start("job-1", aws.SPOT, ASKED, "echo hi") == Started(machine_id="i-1")
+    calls.add_response("describe_instances", shown(ended))
+    assert provider.start("job-1", aws.SPOT, ASKED, "echo hi") == Started(machine_id="i-0")
 
 
 def test_a_machine_ends_itself_and_its_request_is_the_same_each_time():
     provider = aws.Aws(None, None, SETUP)
-    args = ("job-1", aws.SPOT, "m6a.large", "subnet-a", "ami-1", NEED, aws.user_data("echo hi"))
+    args = ("job-1", aws.SPOT, "m6a.large", "subnet-a", "ami-1", NEED, aws.user_data("echo hi", 45), 60_000)
     asked = provider._request(*args)
     assert asked == provider._request(*args)
     assert asked["InstanceInitiatedShutdownBehavior"] == "terminate"
-    assert asked["UserData"].splitlines()[1] == f"shutdown -P +{aws.MAX_LIFE_MIN}"
+    assert asked["UserData"].splitlines()[1] == "shutdown -P +45"
     other = provider._request("job-2", *args[1:])
     assert other["ClientToken"] != asked["ClientToken"]
     assert "InstanceMarketOptions" not in provider._request("job-1", aws.ON_DEMAND, *args[2:])
 
 
-def test_machines_says_when_aws_took_a_spot_machine_back(cloud):
+def test_an_ended_machine_costs_what_it_ran_and_one_with_no_rate_says_so(cloud):
     provider, calls, _ = cloud
-    taken = instance("i-2", state="terminated", InstanceLifecycle="spot", StateReason={"Code": aws.RECLAIMED})
-    calls.add_response("describe_instances", shown(instance(), taken))
-    first, second = provider.machines()
-    assert (first.state, first.reclaimed) == ("running", False)
-    assert (second.state, second.reclaimed) == ("gone", True)
+    provider.now = lambda: LAUNCHED.timestamp() + 40 * 60
+    why = "User initiated (2026-12-22 00:30:00 GMT)"
+    ended, no_time = instance("i-2", state="terminated", StateTransitionReason=why), instance("i-3", state="terminated")
+    for one in (ended, no_time):
+        one["Tags"].append({"Key": aws.RATE_TAG, "Value": "60000"})
+    calls.add_response("describe_instances", shown(instance(), ended, no_time, instance("i-4", state="terminated")))
+    found = [(one.state, one.charge_microusd) for one in provider.machines()]
+    assert found == [("running", None), ("stopped", 30_000), ("stopped", 40_000), ("stopped", None)]
 
 
-def test_stopping_a_machine_that_is_gone_is_fine(cloud):
+def test_a_list_or_a_stop_that_aws_did_not_answer_is_an_error_and_never_an_empty_list(cloud):
     provider, calls, _ = cloud
+    calls.add_client_error("describe_instances", "InternalError", http_status_code=500)
+    with pytest.raises(OSError):
+        provider.machines()
+    calls.add_client_error("terminate_instances", "InternalError", http_status_code=500)
+    with pytest.raises(OSError):
+        provider.stop("i-1", "job-1")
     calls.add_client_error("terminate_instances", "InvalidInstanceID.NotFound")
-    provider.stop("i-1")
+    assert provider.stop("i-1", "job-1") is None
 
 
-def test_the_price_is_the_most_a_start_could_cost_and_none_when_aws_gives_none(cloud):
+def test_the_quote_covers_the_dearest_type_for_the_longest_life_and_is_none_without_a_price(cloud):
     provider, calls, price_calls = cloud
     types = aws.types_for(NEED)
     spot_prices(calls, dict.fromkeys(types, "0.03") | {types[0]: "0.05"})
-    assert provider.price(aws.SPOT, NEED) == 50_000
+    quote = provider.price(aws.SPOT, ASKED)
+    assert quote and quote.hourly_microusd == 50_000 + EXTRAS
+    assert quote.max_charge_microusd >= quote.hourly_microusd * provider.setup.most_minutes / 60
     for _ in types:
         terms = {"OnDemand": {"a": {"priceDimensions": {"b": {"pricePerUnit": {"USD": "0.1008000000"}}}}}}
         price_calls.add_response("get_products", {"PriceList": [json.dumps({"terms": terms})]})
-    assert provider.price(aws.ON_DEMAND, NEED) == 100_800
+    quote = provider.price(aws.ON_DEMAND, ASKED)
+    assert quote and quote.hourly_microusd == 100_800 + EXTRAS
     calls.add_client_error("describe_spot_price_history", "InternalError")
-    assert provider.price(aws.SPOT, aws.Need("arm64", 4, 8, 30)) is None
+    assert provider.price("spot:arm64", ASKED) is None
 
 
 def test_types_fit_the_job():
@@ -201,6 +220,8 @@ def test_types_fit_the_job():
     assert aws.types_for(aws.Need("x64", 64, 8, 30)) == []
 
 
-def test_a_boot_script_over_the_limit_is_refused():
-    with pytest.raises(ValueError, match="16 KB"):
-        aws.user_data("x" * aws.USER_DATA_MOST)
+def test_what_can_never_start_is_refused_before_aws_is_asked(cloud):
+    provider, *_ = cloud
+    big = provider.start("job-1", aws.SPOT, ASKED, "x" * aws.USER_DATA_MOST)
+    assert big == Refused(reason="boot_too_large")
+    assert provider.start("job-1", "reserved", ASKED, "echo hi") == Refused(reason="bad_setup")
