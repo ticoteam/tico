@@ -35,6 +35,7 @@ hidden.
 import hashlib
 import json
 import re
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -59,6 +60,7 @@ KINDS = ("tico", "bot_computer")
 PAUSED = "Paused: out of credit. Add credit to start this computer."
 PAUSE_TTL = 60  # seconds a pause bit is reused: the bot page asks on every refresh
 _pause = {}  # (sha256 of the gateway key, base) -> (expires, paused)
+_pause_locks = {}  # the same key -> the lock its one caller asking HQ holds
 
 
 def CLOCK():
@@ -263,16 +265,18 @@ def read(key, base, month=""):
 
 def paused(key, base):
     """Whether HQ says the company is paused for credit (the bit the bot pause banner shows), kept PAUSE_TTL seconds per
-    gateway key and base. Only this bit is cached: `read` is uncached, the billing page shows its balance live."""
+    gateway key and base. Only this bit is cached: `read` is uncached, the billing page shows its balance live.
+    Callers who find it expired together ask HQ once: the rest wait for that answer, or ask in turn if it raised."""
     slot = (hashlib.sha256((key or "").encode()).hexdigest(), base)
-    now = CLOCK()
-    hit = _pause.get(slot)
-    if hit and hit[0] > now:
-        return hit[1]
-    billing = read(key, base)
-    value = billing.get("state") == "paused" and billing.get("record_only") is False
-    _pause[slot] = (now + PAUSE_TTL, value)
-    return value
+    with _pause_locks.setdefault(slot, threading.Lock()):
+        now = CLOCK()
+        hit = _pause.get(slot)
+        if hit and hit[0] > now:
+            return hit[1]
+        billing = read(key, base)
+        value = billing.get("state") == "paused" and billing.get("record_only") is False
+        _pause[slot] = (now + PAUSE_TTL, value)
+        return value
 
 
 def day(key, base, when):
