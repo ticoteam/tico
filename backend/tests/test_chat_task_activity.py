@@ -1,7 +1,5 @@
 import json
 
-import pytest
-
 from backend import rooms, task_privacy, threads
 from backend.auth import Identity
 from backend.store import H
@@ -30,9 +28,8 @@ def message(c, cid, body, *, sender=BOT, kind="say", refs=None):
     return mid
 
 
-def read(api, cid, surface="timeline", **params):
-    path = f"threads/{cid}/timeline" if surface == "timeline" else f"conversations/{cid}/{surface}"
-    response = api.get(f"/api/v2/{path}", params=params, headers=headers("cara-test"))
+def read(api, cid, surface="messages", **params):
+    response = api.get(f"/api/v2/conversations/{cid}/{surface}", params=params, headers=headers("cara-test"))
     assert response.status_code == 200, response.text
     return response.json()
 
@@ -62,7 +59,7 @@ def test_dm_reads_only_the_peers_task_say_as_excerpts_without_writing(api):
         other_chat = message(c, unrelated, "Keep this in its own chat")
         count = c.execute("SELECT COUNT(*) FROM messages").fetchone()[0]
 
-    for surface in ("timeline", "messages", "snapshot"):
+    for surface in ("messages", "snapshot"):
         page = read(api, cid, surface)
         assert ordered(page) == [early, chat, notice, long]
         preview = page["task_activity"][-1]
@@ -72,8 +69,6 @@ def test_dm_reads_only_the_peers_task_say_as_excerpts_without_writing(api):
     assert ordered(read(api, unrelated)) == [other_chat]
     with store.read() as c:
         assert c.execute("SELECT COUNT(*) FROM messages").fetchone()[0] == count
-        bot = threads.viewer(api.app.state.auth, Identity(BOT, "bot", agent="ops"))
-        assert "task_activity" not in threads.timeline(c, bot, cid)
 
 
 def test_task_and_message_privacy_both_apply_to_dm_activity(api):
@@ -86,16 +81,14 @@ def test_task_and_message_privacy_both_apply_to_dm_activity(api):
         message(c, private["conversation_id"], "Private status")
         message(c, public["conversation_id"], "Private provenance", refs={"task": private["id"]})
     get(api, f"tasks/{private['id']}", token="cara-test", expected=404)
-    for surface in ("timeline", "messages"):
-        page = read(api, cid, surface)
-        assert ordered(page) == [okay]
-        assert "Private" not in json.dumps(page)
+    page = read(api, cid)
+    assert ordered(page) == [okay]
+    assert "Private" not in json.dumps(page)
 
 
-@pytest.mark.parametrize("surface", ["timeline", "messages"])
-def test_chat_pages_cover_activity_before_between_and_after_chat_rows(api, surface):
+def test_chat_pages_cover_activity_before_between_and_after_chat_rows(api):
     with api.app.state.store.transaction() as c:
-        cid = dm(api, c) if surface == "timeline" else rooms.personal_room(c, READER.actor, "ops")["id"]
+        cid = rooms.personal_room(c, READER.actor, "ops")["id"]
         tid = task(c)["conversation_id"]
         expected = [message(c, tid, "Before the chat")]
         expected.append(message(c, cid, "First chat line", sender=READER.actor))
@@ -105,13 +98,30 @@ def test_chat_pages_cover_activity_before_between_and_after_chat_rows(api, surfa
         expected.append(message(c, cid, "Second chat line", sender=READER.actor))
         expected.append(message(c, tid, "After the chat"))
 
-    before, next_key = ("cursor", "next_cursor") if surface == "timeline" else ("before", "next_before")
     seen, params = [], {"limit": 1}
     for _ in range(4):
-        page = read(api, cid, surface, **params)
+        page = read(api, cid, **params)
         seen = ordered(page) + seen
-        if page[next_key] is None:
+        if page["next_before"] is None:
             break
-        params[before] = page[next_key]
-    assert page[next_key] is None
+        params["before"] = page["next_before"]
+    assert page["next_before"] is None
     assert seen == expected
+
+
+def test_a_chat_opens_on_its_own_messages_however_busy_the_agents_tasks_are(api):
+    """The agent's task work is not in its chat's timeline: it once filled whole pages, so a chat of 3 messages took a
+    page per 50 comments to read."""
+    with api.app.state.store.transaction() as c:
+        cid = dm(api, c)
+        tid = task(c)["conversation_id"]
+        said = []
+        for n in range(3):
+            said.append(message(c, cid, f"Chat line {n}", sender=READER.actor))
+            for i in range(task_privacy.CHAT_ACTIVITY_PAGE_SIZE + 5):
+                message(c, tid, f"Work {n}.{i}")
+    response = api.get(f"/api/v2/threads/{cid}/timeline", params={"flat": 1}, headers=headers("cara-test"))
+    assert response.status_code == 200, response.text
+    page = response.json()
+    assert [m["id"] for m in page["messages"]] == said
+    assert page["next_cursor"] is None and "task_activity" not in page

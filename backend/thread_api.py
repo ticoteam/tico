@@ -1026,7 +1026,7 @@ def timeline(
     breadcrumb; with `flat=1`, the thread and its open sub-threads in time order, every message at depth 0. On a
     task's thread, `session=<agent>` reads only that agent's session and `comments=true` only the comments.
     `next_cursor` is the seq to pass as `cursor` for the page above. Each message has `reply_to` and `routed`; the
-    first page has `bot_status`. A person's direct chat with a bot can also have `task_activity` in that seq window."""
+    first page has `bot_status`."""
     from . import visuals
 
     later = []
