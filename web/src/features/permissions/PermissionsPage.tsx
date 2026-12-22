@@ -308,7 +308,9 @@ function AccessDialog({
   const data = subject.isError ? undefined : subject.data;
   const resData = res.isError ? undefined : res.data;
   const shape = useDirectoryShape();
-  const face = data?.subject.actor ? shape?.actors.find((a) => a.id === data.subject.actor) : undefined;
+  // The directory already knows who this is, so the head is drawn at once and only their access waits.
+  const about = data?.subject.actor ?? (subject.isPending ? actor : undefined);
+  const face = about ? shape?.actors.find((a) => a.id === about) : undefined;
   const nameOf = useNameOf();
 
   let title: string;
@@ -350,13 +352,16 @@ function AccessDialog({
       </div>
     ) : null;
   } else {
-    title = data ? `${data.subject.name}'s access` : 'Access';
-    if (data) {
-      const team = face?.team ?? (data.subject.group ? nameOf(`group:${data.subject.group}`) : undefined);
-      description = [...new Set([roleWords(data.subject.kind === 'bot' ? 'agent' : data.subject.role), face?.title, team])].filter(Boolean).join(', ');
+    const name = data?.subject.name ?? face?.name;
+    title = name ? `${name}'s access` : 'Access';
+    if (name) {
+      const agent = data ? data.subject.kind === 'bot' : face?.kind === 'agent';
+      const role = agent ? roleWords('agent') : data && roleWords(data.subject.role);
+      const team = face?.team ?? (data?.subject.group ? nameOf(`group:${data.subject.group}`) : undefined);
+      description = [...new Set([role, face?.title, team])].filter(Boolean).join(', ') || '\u00a0';
       lead = (
         <div className="perm-dialog-face">
-          <Avatar decorative kind={data.subject.kind === 'bot' ? 'agent' : 'person'} name={data.subject.name} hue={face?.hue} size={36} />
+          <Avatar decorative kind={agent ? 'agent' : 'person'} name={name} hue={face?.hue} size={36} />
         </div>
       );
     }

@@ -249,9 +249,15 @@ html[data-layout="cards"] .perm-lede {
   align-items: center;
   justify-content: space-between;
   gap: var(--s-3);
+  min-height: calc(21px + 2 * var(--s-2h)); /* as tall before its pill is read */
   padding: var(--s-2h) 0;
   border-bottom: 1px solid var(--line);
   font-size: var(--t-sm);
+}
+
+.perm-kv-wait {
+  flex: none;
+  width: 36px; /* a switch's room, so the words beside it wrap the same before it is read */
 }
 
 .perm-kv:last-child {

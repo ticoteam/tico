@@ -1,9 +1,7 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useState } from 'react';
-import { Empty } from '@/kit/Empty';
 import { Pill } from '@/kit/Pill';
-import { SkeletonRows } from '@/kit/Skeleton';
 import { Switch } from '@/kit/Switch';
 import { toast } from '@/kit/Toast';
 import { ReadFault } from '@/pagekinds';
@@ -47,29 +45,21 @@ export function CompanyDefaults() {
     }
   };
 
-  if (q.isPending) {
-    return (
-      <div className="modal-wait">
-        <SkeletonRows label="Loading company defaults" />
-      </div>
-    );
-  }
   if (q.isError) return <ReadFault what="Company defaults" reads={[q]} />;
-  if (!q.data) return <Empty title="Company defaults unavailable" />;
-
-  const adminSet = new Set(q.data.admin_rules);
+  // The words are the same for every company, so they are drawn at once and only the answers wait: nothing moves.
+  const d = q.data;
 
   return (
-    <div className="perm-panel">
+    <div className="perm-panel" aria-busy={!d}>
       <div className="perm-block">
         <h3 className="perm-block-head">Defaults</h3>
         <div className="perm-kv">
           <span>Your role</span>
-          <Pill>{roleWords(q.data.you)}</Pill>
+          {d && <Pill>{roleWords(d.you)}</Pill>}
         </div>
         <div className="perm-kv">
           <span>Agent limit per member</span>
-          <Pill>{String(q.data.member_bot_limit)}</Pill>
+          {d && <Pill>{String(d.member_bot_limit)}</Pill>}
         </div>
         <div className="perm-kv">
           <span>Sign-in allowlist and roles</span>
@@ -81,24 +71,25 @@ export function CompanyDefaults() {
 
       <div className="perm-block">
         <h3 className="perm-block-head">Company rules</h3>
-        {RULE_LABELS.filter((r) => typeof q.data.rules[r.key] === 'boolean').map((item) => {
-          const canEdit = q.data.can_edit_all || (q.data.can_edit_admin_rules && adminSet.has(item.key));
-          return (
-            <div key={item.key} className="perm-kv">
-              <div className="perm-row-main">
-                <span className="perm-row-name">{item.label}</span>
-                <span className="perm-row-sub is-wrap">{item.detail}</span>
-              </div>
+        {RULE_LABELS.filter((r) => !d || typeof d.rules[r.key] === 'boolean').map((item) => (
+          <div key={item.key} className="perm-kv">
+            <div className="perm-row-main">
+              <span className="perm-row-name">{item.label}</span>
+              <span className="perm-row-sub is-wrap">{item.detail}</span>
+            </div>
+            {d ? (
               <Switch
                 label={item.label}
                 labelHidden
-                checked={Boolean(q.data.rules[item.key])}
-                disabled={!canEdit || busy === item.key}
+                checked={Boolean(d.rules[item.key])}
+                disabled={!(d.can_edit_all || (d.can_edit_admin_rules && d.admin_rules.includes(item.key))) || busy === item.key}
                 onCheckedChange={(next) => void toggle(item.key, next)}
               />
-            </div>
-          );
-        })}
+            ) : (
+              <span className="perm-kv-wait" />
+            )}
+          </div>
+        ))}
       </div>
     </div>
   );
