@@ -409,7 +409,8 @@ function useStageName() {
 
 function OnlyIfFact({ value }: { value: OnlyIf }) {
   const stageName = useStageName();
-  return <LabelValue label="Only if">{onlyIfWords(value, stageName)}</LabelValue>;
+  const who = useWhoName();
+  return <LabelValue label="Only if">{onlyIfWords(value, stageName, who)}</LabelValue>;
 }
 
 function Runs({ id }: { id: string }) {

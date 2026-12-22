@@ -4,6 +4,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ActionsRoot, run } from '@/actions';
 import { queryClient } from '@/data';
+import { CardsContext } from '@/kit/Popover';
 import { fmtDate } from '@/lib';
 import { ListeningPage } from './ListeningPage';
 import { validateListeningSearch } from './load';
@@ -46,7 +47,7 @@ const pick = async (name: string | RegExp, option: string | RegExp, scope: HTMLE
 const href = (el: HTMLElement) => decodeURIComponent((el.tagName === 'A' ? el : el.closest('a'))?.getAttribute('href') ?? '');
 
 /** The page at its own address, reading its search from the router so an action's move lands, with the action layer bound. */
-function show(at: string) {
+function show(at: string, phone = false) {
   const Live = () => <ListeningPage search={useSearch({ strict: false })} />;
   const root = createRootRoute({ component: Outlet });
   const page = createRoute({
@@ -63,7 +64,9 @@ function show(at: string) {
   const router = createRouter({ routeTree: root.addChildren([page]), history: createMemoryHistory({ initialEntries: [at] }) });
   render(
     <QueryClientProvider client={queryClient}>
-      <RouterProvider router={router} />
+      <CardsContext value={phone}>
+        <RouterProvider router={router} />
+      </CardsContext>
     </QueryClientProvider>,
   );
   return router;
@@ -154,6 +157,16 @@ describe('One watch', () => {
     const sources = (sent[0]!.body as { trigger: { sources: { kind: string; target: string; site?: string }[] } }).trigger.sources;
     expect(sources).toHaveLength(2);
     expect(sources[1]).toMatchObject({ kind: 'search', target: 'seed kit', site: 'reddit.com' });
+  });
+
+  it('on a phone Add source is its icon, so the watch’s name has the room', async () => {
+    record();
+    queryClient.setQueryData(watchQuery('w1').queryKey, watch());
+    show('/company/listening?watch=w1&tab=sources', true);
+    const add = await screen.findByRole('button', { name: 'Add source' });
+    expect(add.textContent).toBe('');
+    fireEvent.click(add);
+    expect(await screen.findByRole('dialog', { name: 'Add source' })).toBeTruthy();
   });
 
   it('renamed, its rules changed, and a GitHub source added; a push source is not Tico’s @s540', async () => {

@@ -545,6 +545,18 @@ describe('Runs', () => {
     expect(await screen.findByTitle('Morning numbers')).toBeTruthy();
     expect(router.state.location.search).toEqual({ tab: 'runs' });
   });
+
+  it('counts the runs only once every page is loaded', async () => {
+    const [one, two] = runs.runs;
+    record((url) => (url.includes('/automations/runs?') ? ok(url.includes('before=p2') ? { ...runs, runs: [two] } : { ...runs, runs: [one], next: 'p2' }) : nothing()));
+    show('/company/routines?tab=runs');
+    await screen.findByTitle('Morning numbers');
+    const head = () => within(screen.getByRole('region', { name: 'Last hour' })).getByRole('button', { name: /^Last hour/ }).textContent;
+    expect(head()).toBe('Last hour');
+    fireEvent.click(screen.getByRole('button', { name: 'More' }));
+    await screen.findByTitle('Tidy up');
+    expect(head()).toBe('Last hour2');
+  });
 });
 
 describe('Webhooks', () => {

@@ -62,7 +62,8 @@ export function RunsTab({ head, status, range, panel, href }: { head: Head; pane
       }
       filter={<FilterRow filters={filters} onClearAll={() => show({})} />}
       sections={
-        <Section name={RANGE[r]} count={runs.length} target="section:runs">
+        // a count is given only once every page is loaded, as a watch's matches do
+        <Section name={RANGE[r]} count={q.hasNextPage ? undefined : runs.length} target="section:runs">
           {runs.map((run) => (
             <RunRow key={run.id} run={run} href={href} selected={run.automation_id === open} />
           ))}

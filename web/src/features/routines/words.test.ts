@@ -1,5 +1,24 @@
 import { describe, expect, it } from 'vitest';
-import { cronWords, parseSchedule, scheduleWords } from './words';
+import { cronWords, onlyIfWords, parseSchedule, scheduleWords } from './words';
+
+describe('an Only if in words', () => {
+  const stage = (id: string) => (id === 'st-ready' ? 'Release ready' : undefined);
+  const who = (id: string) => (id === 'bot:quinn' ? 'Quinn' : undefined);
+  const words = (read: string, over: { at_least?: number; none?: boolean } = { at_least: 1 }) => onlyIfWords({ read, ...over }, stage, who);
+
+  it('says open tasks by label, search, owner and stage, never the query', () => {
+    expect(words('tasks?status=open&label=bug')).toBe('An open task labelled “bug”');
+    expect(words('tasks?status=open&q=late refund', { at_least: 3 })).toBe('3 open tasks with “late refund”');
+    expect(words('tasks?status=open&owner=bot:quinn&q=refund')).toBe('An open task for Quinn with “refund”');
+    expect(words('tasks?status=open&stage=st-ready&q=refund', { none: true })).toBe('No open tasks in Release ready with “refund”');
+  });
+
+  it('keeps the read where words would say something else', () => {
+    // closed tasks count too, a filter it has no words for, an owner nobody here is
+    for (const read of ['tasks?label=bug', 'tasks?status=open&lane=now', 'tasks?status=open&owner=bot:gone']) expect(words(read)).toBe(`${read} has at least 1`);
+    expect(words('tasks?stage=st-ready&status=open')).toBe('Release ready has a task');
+  });
+});
 
 describe('routines words', () => {
   it('validates day-of-week bounds in cronWords instead of emitting undefined or crashing on huge ranges', () => {
