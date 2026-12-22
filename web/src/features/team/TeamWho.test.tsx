@@ -380,7 +380,9 @@ describe("An agent's column", () => {
   });
 
   it('shows its turns and spend as one quiet line, and More pauses it against its revision @s600', async () => {
-    serve(tasksOf('open', [task('t2', 'Pick a font')]));
+    const open = tasksOf('open', [task('t2', 'Pick a font')]);
+    // the team list as the server has it: paused once the pause was sent
+    serve((url, method) => (url === '/api/employees' && posted('/bots/ana/control') ? ok([{ ...anaRow, state: 'paused' }]) : open(url, method)));
     await queryClient.prefetchQuery(openTasksQuery(ana.id));
     show(<TeamWho who="ana" />, '/team/ana');
     expect(await screen.findByText('Pick a font')).toBeTruthy();
@@ -390,6 +392,9 @@ describe("An agent's column", () => {
     fireEvent.click(screen.getByRole('button', { name: 'More' }));
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Pause' }));
     await waitFor(() => expect(posted('/api/v2/bots/ana/control')?.body).toMatchObject({ action: 'pause' }));
+    // the team list it already has says paused: no request of its own for it
+    expect(await screen.findByText('Paused')).toBeTruthy();
+    expect(reads.some((url) => url.includes('/pause-state'))).toBe(false);
   });
 
   it('puts what waits on me first, under Waits on you: what Needs you names, not a turn that is only mine @s607', async () => {

@@ -920,13 +920,14 @@ export async function setCompactAt(slug: string, compactAt: number | null) {
   return result;
 }
 
-/** Pause or resume: against the pause state's revision. */
+/** Pause or resume, on the roster (the agent's page) and the pause state a paused card reads. */
 export function controlAgent(slug: string, action: 'pause' | 'resume') {
-  const key = pauseQuery(slug).queryKey;
-  const revision = queryClient.getQueryData(key)?.revision ?? revisionOf(slug);
+  const pause = pauseQuery(slug).queryKey;
+  const state = action === 'pause' ? 'paused' : 'active';
+  const revision = queryClient.getQueryData(pause)?.revision ?? revisionOf(slug);
   return write({
-    key,
-    optimistic: (cur: PauseState | undefined) => (cur ? { ...cur, state: action === 'pause' ? 'paused' : 'active' } : cur),
+    key: [agentsQuery.queryKey, pause],
+    optimistic: (cur: AgentRow[] | PauseState | undefined) => (Array.isArray(cur) ? patchRows(slug, { state })(cur) : cur && { ...cur, state }),
     send: (idempotencyKey) => api.post(`/api/v2/bots/${at(slug)}/control`, { action, expected_revision: revision }, { idempotencyKey }),
   });
 }
