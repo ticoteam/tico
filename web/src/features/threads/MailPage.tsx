@@ -120,6 +120,7 @@ export function MailPage({ box, open, view, q: words }: MailPageProps) {
             items={rows}
             getKey={(r) => r.letter.thread_id}
             estimateSize={35}
+            measure
             onReachEnd={more}
             renderItem={(r) => <MailRow r={r} box={current} keep={keep} selected={!reading && r.letter.thread_id === letterId} />}
           />
@@ -330,6 +331,7 @@ export function MessagingPage({ open }: MessagingPageProps) {
               items={contacts}
               getKey={(t) => t.from ?? t.message_id}
               estimateSize={35}
+              measure
               onReachEnd={more}
               renderItem={(t) => <ContactRow t={t} selected={t.from === open} />}
             />

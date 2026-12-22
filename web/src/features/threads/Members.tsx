@@ -81,6 +81,7 @@ export function Members({ thread: t, onClose, onAdd }: { thread: Thread; onClose
           items={rows}
           getKey={(m) => m.actor}
           estimateSize={34}
+          measure
           renderItem={row}
           onReachEnd={() => q.hasNextPage && !q.isFetchingNextPage && void q.fetchNextPage()}
         />

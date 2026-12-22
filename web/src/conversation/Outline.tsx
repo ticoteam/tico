@@ -60,6 +60,7 @@ export function Outline({ id, open, onOpenChange }: OutlineProps) {
           items={prompts}
           getKey={(p) => p.id}
           estimateSize={34}
+          measure
           renderItem={(p) => {
             const text = p.text || 'Attached files.';
             return (

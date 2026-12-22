@@ -14,14 +14,17 @@ import { mailboxesQuery, mailFindQuery } from './queries';
 vi.mock('@/live/follow', () => ({ useFollow: vi.fn() }));
 vi.mock('@/tico/dot', () => ({ Dot: () => <span className="dot" />, dot: { set: vi.fn(() => () => {}), clear: vi.fn(), el: () => null } }));
 
-// jsdom lays nothing out: give every element a box so the virtual lists have a window to fill.
+// jsdom lays nothing out: give every element a box, so the virtual lists have a window to fill and rows to measure.
 const saved = Object.getOwnPropertyDescriptor(Element.prototype, 'clientHeight');
+const savedRow = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetHeight');
 beforeAll(() => {
   Object.defineProperty(Element.prototype, 'clientHeight', { configurable: true, get: () => 600 });
+  Object.defineProperty(HTMLElement.prototype, 'offsetHeight', { configurable: true, get: () => 35 });
   queryClient.setDefaultOptions({ queries: { ...queryClient.getDefaultOptions().queries, retry: false } });
 });
 afterAll(() => {
   if (saved) Object.defineProperty(Element.prototype, 'clientHeight', saved);
+  if (savedRow) Object.defineProperty(HTMLElement.prototype, 'offsetHeight', savedRow);
 });
 
 type Reply = { status: number; body: unknown };

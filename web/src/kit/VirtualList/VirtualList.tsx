@@ -268,8 +268,9 @@ export function VirtualList<T>({
   }, [last, items.length, onReachEnd]);
 
   return (
-    // A list read from the top keeps its place for Back (router.tsx); a timeline always opens at its end.
-    <div ref={scrollRef} className={className} role={role} aria-label={label} onScroll={onScroll} data-scroll-restoration-id={!scrollParent && anchor === 'start' && label ? `vl:${label}` : undefined}>
+    // Each list keeps its own place for Back (router.tsx). A timeline is named too, though it always opens at its end:
+    // unnamed, its place would go to whichever list stands there on the next page.
+    <div ref={scrollRef} className={className} role={role} aria-label={label} onScroll={onScroll} data-scroll-restoration-id={!scrollParent && label ? `vl:${label}` : undefined}>
       <div className="vl-space" ref={v.containerRef}>
         {rows.map((r) => (
           <div key={r.key} className={itemClassName?.(items[r.index]!) ? `vl-item ${itemClassName(items[r.index]!)}` : 'vl-item'} role={role === 'list' ? 'listitem' : undefined} data-index={r.index} data-key={String(r.key)} ref={v.measureElement}>
