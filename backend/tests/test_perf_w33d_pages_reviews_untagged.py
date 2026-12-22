@@ -10,7 +10,7 @@ import pytest
 from backend import page_access
 from backend import reconnects as R
 from backend.auth import Identity
-from backend.models_tasks import TaskRunModel
+from backend.models import TaskRunModel
 from backend.store import H, Problem
 from backend.tests.helpers.api import assign, claim, get, post, ready, restrict, runner
 from backend.tests.helpers.company import bot
