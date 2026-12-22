@@ -7,7 +7,7 @@ import pytest
 from backend.modules.channels.mail import mail_setup as MS
 from backend.modules.channels.mail import mailbox_access as MA
 from backend.tests.helpers.api import get, post, put
-from backend.tests.helpers.mail_setup import ANA, confirm, mailbox, state
+from backend.tests.helpers.mail_setup import ANA, SHARED, confirm, mailbox, state
 
 POLICY = "bots/ops/email-sending-policy"
 CHOICES = {
@@ -91,7 +91,7 @@ def test_each_ending_notifies_every_admin_once_and_leaves_confirmed_choices(api,
         assert "Approvers stayed at Ben. Before this setup it was Ana." in body
         assert "Who can OK stayed at named people. Before this setup it was inbox admins." in body
         assert "Handled by their owner stayed at billing@acme.example. Before this setup it was none." in body
-        assert "email policy command with --bot ops and --settings" in body
+        assert "tico email policy --bot ops" in body and "--settings" in body
     # This is the write behind tico email policy --bot ops --settings, including for the archived bot.
     put(api, POLICY, previous)
     assert state(api, address=address)[1] == previous
@@ -119,6 +119,50 @@ def test_same_choices_and_tighter_limits_do_not_raise_notices(api):
         sid = apply(api, policy)
         revoke(api, sid)
         assert notices(api, sid) == []
+
+
+@pytest.mark.parametrize("already_same_everywhere", [False, True])
+def test_notice_uses_every_mailbox_even_when_the_setup_mailbox_already_named_the_approver(api, already_same_everywhere):
+    support = mailbox(api, SHARED)
+    ana = mailbox(api)
+    with api.app.state.store.transaction() as c:
+        for box in (support, ana):
+            MA.grant(c, "human:ana", box["id"], "bot", "ops", "read_write")
+    put(api, "email/sending-policy", {"approvers": ["ben"], "who_can_ok": "named_people"})
+    put(api, f"email/inboxes/{SHARED}/sending-policy", {"approvers": ["ben"]})
+    other_inbox = f"email/inboxes/{ANA}/sending-policy"
+    put(api, other_inbox, {"approvers": ["ben" if already_same_everywhere else "ana"]})
+
+    sid = apply(api, {"approvers": ["ben"]}, SHARED)
+    if already_same_everywhere:
+        # The setup was a no-op, even though removing its setting now would change Ana's mailbox.
+        put(api, other_inbox, {"approvers": ["ana"]})
+    done = revoke(api, sid)
+    assert done["result"]["kept_looser"] == ["approvers"]
+    assert state(api, address=SHARED)[1] == {"approvers": ["ben"]}
+    found = notices(api, sid)
+    if already_same_everywhere:
+        assert found == []
+    else:
+        assert [recipient for recipient, _, _ in found] == ["human:ana", "human:ben"]
+        for _, body, _ in found:
+            assert SHARED in body
+            assert "Approvers stayed at Ben for the bot" in body
+            assert f"the inbox policy would use Ana on {ANA}" in body
+
+
+def test_failed_notice_preparation_does_not_undo_the_ending(api, monkeypatch):
+    mailbox(api)
+    sid = apply(api, {"approvers": ["ben"]}, access="read")
+
+    def unavailable(*args):
+        raise RuntimeError("test notice preparation failure")
+
+    monkeypatch.setattr(MS, "_choice_words", unavailable)
+    done = revoke(api, sid)
+    assert done["state"] == "revoked"
+    assert state(api) == ("none", {"approvers": ["ben"]})
+    assert notices(api, sid) == []
 
 
 def test_failed_notice_write_does_not_undo_the_ending_or_other_notices(api):

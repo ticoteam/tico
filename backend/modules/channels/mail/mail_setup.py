@@ -739,7 +739,10 @@ def revoke(c, auth, who, sid, *, why=""):
     )
     event = "expired" if expired else "revoked"
     _audit(c, row, event, actor, {**result, "kept_sends": len(kept)}, via=None if why else (who.via or None))
-    _flag_kept_choices(c, sid, content, result["kept_looser"], why)
+    try:
+        _flag_kept_choices(c, sid, content, result["kept_looser"], why)
+    except Exception:
+        LOG.exception("Could not prepare mail setup ending notice for %s", sid)
     return view(c, auth, row) if auth else None
 
 
@@ -791,9 +794,24 @@ def _choice_words(c, key, value):
     return ", ".join(value) or "none"
 
 
+def _inherited_choice_words(c, bot, address, key, value):
+    """Describe the former inheritance and give one current example of where the bot setting makes a difference."""
+    before = "Before this setup, the bot used the inbox or company policy."
+    for box in (*_scope(c, bot, address), ""):
+        policy = S.effective(c, box)
+        if policy[key] != value:
+            fallback = _choice_words(c, key, policy[key])
+            where = f"on {box}" if box else "for mail without an inbox"
+            return (
+                f"{before} Without the bot setting, the {policy['sources'][key]} policy would use {fallback} {where}."
+            )
+    return before
+
+
 def _flag_kept_choices(c, sid, content, kept, why):
     """Tell each admin about the approval choices this setup changed and still held when it ended."""
-    keys = [key for key in UNORDERED if key in kept]
+    # For these keys, loosens records any effective change across the bot's scope at confirmation.
+    keys = [key for key in UNORDERED if key in kept and key in content["loosens"]]
     if not keys:
         return
     bot, address = content["bot"], content["mailbox"]["address"]
@@ -803,10 +821,15 @@ def _flag_kept_choices(c, sid, content, kept, why):
     for key in keys:
         change = content["effective"][key]
         # A newer setup can leave its choice behind. Only report the ending setup's own change.
-        if layer.get(key) != content["policy"][key]["after"] or change["before"] == change["after"]:
+        if layer.get(key) != content["policy"][key]["after"]:
             continue
-        before, now = (_choice_words(c, key, change[k]) for k in ("before", "after"))
-        lines.append(f"{labels[key]} stayed at {now}. Before this setup it was {before}.")
+        now = _choice_words(c, key, change["after"])
+        if change["before"] == change["after"]:
+            prior = _inherited_choice_words(c, bot, address, key, change["after"])
+            lines.append(f"{labels[key]} stayed at {now} for the bot. {prior}")
+        else:
+            prior = _choice_words(c, key, change["before"])
+            lines.append(f"{labels[key]} stayed at {now}. Before this setup it was {prior}.")
     if not lines:
         return
     name = H.actor_name(c, "bot:" + bot)
@@ -815,8 +838,8 @@ def _flag_kept_choices(c, sid, content, kept, why):
         [
             f"{name}'s mail setup on {address} ended.",
             *lines,
-            f"An admin who manages {name} can change these settings using the Tico email policy command "
-            f"with --bot {slug} and --settings.",
+            f"An admin who manages {name} can read its policy with `tico email policy --bot {slug}`. "
+            "To change it, add `--settings` with a JSON object containing the fields to update.",
         ]
     )
     refs = {"notice": "mail_setup", "setup": sid, "shows": ["mail_setup:" + sid]}
