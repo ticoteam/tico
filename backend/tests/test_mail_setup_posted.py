@@ -7,6 +7,10 @@ import sqlite3
 
 import pytest
 
+from backend import threads
+from backend.auth import Identity
+from backend.modules.channels.mail import mail_setup as MS
+from backend.store import H
 from backend.tests.helpers.agent_ops_parity import act
 from backend.tests.helpers.api import get, headers, post
 from backend.tests.helpers.mail_setup import ANA, OUTREACH, SHARED, bot_owner, confirm, mailbox, prepared
@@ -160,3 +164,56 @@ def test_a_reader_is_told_which_buttons_are_theirs(api, agent_ops):
     assert mine("cara-test") == (True, True)
     assert confirm(api, get(api, f"mail-setups/{sid}", "cara-test"), "cara-test").json()["may_confirm"] is False
     assert mine("cara-test") == (False, False)
+
+
+def test_preparing_again_replaces_the_waiting_card(api, agent_ops):
+    """The new setup's card is the one that waits: the old one is taken back from the chat and the Inbox, so a person
+    who prepares again and again never piles cards up in front of the owner."""
+    mailbox(api)
+    first = prepared(api, agent_ops)
+    old = cards(api, first["id"])["human:ana"][0]
+    second = prepare(api, agent_ops, {**WHOLE, "policy": {"daily_cap": 10}}, text="10 a day").json()
+    new = cards(api, second["id"])["human:ana"]
+    assert cards(api, first["id"]) == {} and len(new) == 1
+    shown = get(api, f"threads/{old['conversation_id']}/timeline?flat=1", "ana-test")["messages"]
+    gone = next(m for m in shown if m["id"] == old["id"])
+    assert gone["deleted"] is True and not (gone.get("refs") or {}).get("shows")
+    waiting = get(api, "inbox", "ana-test")["items"]
+    assert [(i["thread_id"], i["sender"]) for i in waiting] == [(new[0]["conversation_id"], "keeper")]
+
+
+def test_the_number_of_waiting_emails_is_for_those_who_may_confirm_or_revoke(api, agent_ops):
+    """Anyone who reads a bot can prepare a setup on another person's mailbox. Cara, who holds no right over the bot or
+    Ana's mailbox, does: her answer does not say how much mail waits there, and Ana's does."""
+    mailbox(api)
+    made = prepared(api, agent_ops, person="cara-test")
+    assert "waiting_sends" not in made["kept"]
+    assert "waiting_sends" not in get(api, f"mail-setups/{made['id']}", "cara-test")["kept"]
+    assert get(api, f"mail-setups/{made['id']}", "ana-test")["kept"]["waiting_sends"] == 0
+    assert "human:cara" not in cards(api, made["id"])
+    assert get(api, f"mail-setups/{made['id']}", "ana-test")["requested_by"] == "human:cara"
+
+
+def test_the_card_goes_only_to_a_chat_whose_members_are_the_person_and_agent_ops(api, agent_ops):
+    """Ana also has an older chat with Agent Ops, read by whoever its participant list names: the card
+    still goes to the one whose members are exactly the two of them."""
+    mailbox(api)
+    with api.app.state.store.transaction() as c:
+        old = H.new_id()
+        now = H.now()
+        c.execute(
+            "INSERT INTO conversations(id,kind,subject,participants,created_at,last_message_at,scope,audience,root_id,path) "
+            "VALUES(?,'chat','',?,?,?,'direct','participants',?,?)",
+            (old, json.dumps(["bot:botops", "human:ana"]), now, now, old, f"/{old}/"),
+        )
+    # Agent Ops prepares it for Ana from a turn of its own; there is no private chat between them yet.
+    who = Identity("human:ana", "owner", email=ANA, via="botops")
+    with api.app.state.store.transaction() as c:
+        assert threads.dm(c, "human:ana", ["bot:botops"], make=False)["id"] == old
+        sid = MS.prepare(c, api.app.state.auth, who, "ops", MS.SetupRequest(**WHOLE))["id"]
+    (card,) = cards(api, sid)["human:ana"]
+    with api.app.state.store.read() as c:
+        room = c.execute("SELECT audience FROM conversations WHERE id=?", (card["conversation_id"],)).fetchone()
+        members = c.execute("SELECT actor FROM thread_members WHERE thread_id=?", (card["conversation_id"],))
+        assert room["audience"] == "personal"
+        assert {m["actor"] for m in members} == {"human:ana", "bot:botops"}

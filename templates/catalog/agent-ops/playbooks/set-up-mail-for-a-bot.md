@@ -23,7 +23,8 @@ in one line with who can do it.
 2. **Prepare it as them**, in the run their message started:
    `tico api POST bots/<slug>/mail-setups '{"mailbox": "<address>", "access": "read_write", "policy": {"what": "replies_and_new", "daily_cap": 20}, "ends_at": "2027-01-31T00:00:00Z"}'`.
    One setup per bot and mailbox: a new one replaces one still waiting. The answer lists each setting before and
-   after, which parts it has (`access`, `policy`) and who may confirm each.
+   after, which parts it has (`access`, `policy`) and who may confirm each. In the same step Tico itself posts the
+   Confirm card to each person who must confirm a part, in their private chat with you: do not attach or send it.
 3. **Tell them the card waits for their own confirm**, in one message: the bot, the mailbox, each setting before and
    after, the end date, and that nothing changes until they tap Confirm on the card. When a part is someone else's
    (a shared inbox is an admin's; loosening the policy needs an admin who manages the bot; a personal mailbox is its
@@ -46,4 +47,6 @@ in one line with who can do it.
 - **`self_grant`.** A bot never prepares a setup for itself. Tell the asking bot to ask its person.
 - **`policy`: set at its company or inbox scope.** A setup sets only the bot's own values; the company's and an inbox's
   are a person's, in Tico (Tools > the mailbox > Limits).
+- **`nobody_to_confirm`.** Nobody who can sign in holds a right this setup needs, so nothing was prepared. Say which
+  part, in the refusal's words; an admin gives someone that right first.
 - **`stopped`.** The mailbox is not used in Tico. Its person or an admin turns it back on first.

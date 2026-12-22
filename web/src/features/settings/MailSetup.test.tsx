@@ -40,7 +40,7 @@ function show(node: ReactNode) {
     ),
   });
   const router = createRouter({ routeTree: root, history: createMemoryHistory({ initialEntries: ['/'] }) });
-  render(
+  return render(
     <QueryClientProvider client={queryClient}>
       <RouterProvider router={router} />
       <Toasts />
@@ -84,9 +84,11 @@ const PROPOSED: MailSetup = {
   ended_by: null,
   result: null,
   created_at: '2026-12-21T10:00:00Z',
+  may_confirm: true,
+  may_decline: true,
 };
 const confirmedBy = (who: string) => PROPOSED.parts.map((p) => ({ ...p, confirmed_by: who }));
-const ACTIVE: MailSetup = { ...PROPOSED, state: 'active', parts: confirmedBy('human:ana'), applied_at: '2026-12-21T11:00:00Z' };
+const ACTIVE: MailSetup = { ...PROPOSED, state: 'active', parts: confirmedBy('human:ana'), applied_at: '2026-12-21T11:00:00Z', may_confirm: false, may_decline: false };
 
 beforeEach(() => {
   sent = [];
@@ -156,6 +158,43 @@ describe('the Confirm card', () => {
     const said = await screen.findByRole('alert');
     expect(said.textContent).toContain('Only an admin may confirm this setup');
     expect(screen.getByRole('button', { name: 'Confirm setup' })).toBeTruthy();
+  });
+
+  it('a card its reader cannot load says why in one line, the same for one that is gone as for one that is not theirs', async () => {
+    const GONE = 'You can’t open this setup, or it no longer exists.';
+    for (const status of [404, 403]) {
+      queryClient.removeQueries({ queryKey: ['settings'] });
+      serve((url) => (url === '/api/v2/mail-setups/s1' ? { status, body: { error: { code: 'x', detail: 'Setup of sales@acme.example' } } } : undefined));
+      const view = show(<MailSetupCard id="s1" />);
+      expect((await screen.findByText(GONE)).textContent).toBe(GONE);
+      expect(document.body.textContent).not.toContain('sales@acme.example');
+      expect(screen.queryByRole('button')).toBeNull();
+      view.unmount();
+    }
+  });
+
+  it('a card that did not load for now says so, not that it is gone', async () => {
+    serve((url) => (url === '/api/v2/mail-setups/s1' ? { status: 500, body: { error: { code: 'internal', detail: 'Broken' } } } : undefined));
+    show(<MailSetupCard id="s1" />);
+    expect(await screen.findByText(/^This mail setup didn't load/)).toBeTruthy();
+    expect(screen.queryByText(/no longer exists/)).toBeNull();
+  });
+
+  it('a card its reader may not confirm has no Confirm and says who can', async () => {
+    serve((url) => (url === '/api/v2/mail-setups/s1' ? ok({ ...PROPOSED, may_confirm: false, may_decline: false }) : undefined));
+    show(<MailSetupCard id="s1" />);
+    const card = await screen.findByRole('region', { name: 'Tico asks first' });
+    expect(card.textContent).toContain('You can’t confirm this one. Still to confirm: mailbox access, by an admin; sending, by an admin who manages outreach.');
+    expect(within(card).queryByRole('button')).toBeNull();
+  });
+
+  it('a person whose part is confirmed has only Decline left, and reads who is next', async () => {
+    const parts = [{ ...PROPOSED.parts[0]!, confirmed_by: 'human:ana' }, PROPOSED.parts[1]!];
+    serve((url) => (url === '/api/v2/mail-setups/s1' ? ok({ ...PROPOSED, parts, may_confirm: false, may_decline: true }) : undefined));
+    show(<MailSetupCard id="s1" />);
+    const card = await screen.findByRole('region', { name: 'Tico asks first' });
+    expect(card.textContent).toContain('Your part is confirmed. mailbox access confirmed by Ana. Still to confirm: sending, by an admin who manages outreach.');
+    expect(within(card).getAllByRole('button').map((b) => b.textContent)).toEqual(['Decline']);
   });
 
   it('a setup that failed to apply says which value failed', async () => {
@@ -272,5 +311,70 @@ describe('Current setup', () => {
     await within(dialog).findByRole('status');
     await waitFor(() => expect(screen.queryByText("Outreach's setup")).toBeNull());
     expect(screen.getByRole('status').textContent).toBe('Revoked. Put back: Daily cap (bot).');
+  });
+
+  /* A waiting setup's line on Outreach's Settings: `decide` answers the click; the list then holds what it left. */
+  const waiting = async (setup: MailSetup, decide: () => Reply, left: MailSetup[] = []) => {
+    let list = [setup];
+    serve((url, method) => {
+      if (url === '/api/v2/bots/outreach/mail-setups') return ok({ setups: list });
+      if (method === 'POST') {
+        const r = decide();
+        if (r.status === 200) list = left;
+        return r;
+      }
+      return undefined;
+    });
+    show(<CurrentSetup bot="outreach" />);
+    return (await screen.findByText('Mail setup')).closest<HTMLElement>('.fact')!;
+  };
+
+  it('a waiting setup has Confirm and Decline on its line, says each value before and after, and Confirm sends the hash it showed', async () => {
+    const line = await waiting(PROPOSED, () => ok(ACTIVE), [ACTIVE]);
+    expect(line.textContent).toContain('Mailbox access: None → Read and write · What it may send: Replies only → Replies and new · To: Anyone → Known addresses · Daily cap (bot): 50 → 20');
+    expect(line.textContent).toContain('Kept as they are: 2 sends waiting to send, 1 blocked recipient, Never rules above the bot.');
+    expect(line.textContent).toContain('Ends 31 Jan 2027, or when it is revoked.');
+    expect(line.textContent).toContain("Prepared by Agent Ops at Ana's request.");
+    expect(within(line).getByRole('button', { name: 'Decline' })).toBeTruthy();
+    fireEvent.click(within(line).getByRole('button', { name: 'Confirm' }));
+    await waitFor(() => expect(screen.getByText('Mail setup').closest('.fact')!.textContent).toContain('Confirmed by Ana on 21 Dec 2026'));
+    expect(sent).toEqual([{ url: '/api/v2/mail-setups/s1/confirm', method: 'POST', body: { content_sha256: 'abc123' } }]);
+    expect(screen.queryByRole('button', { name: 'Confirm' })).toBeNull();
+  });
+
+  it('says on the line what a setting above the bot keeps, before the confirm', async () => {
+    const line = await waiting(
+      { ...PROPOSED, never_stays: true, kept: { ...PROPOSED.kept, never: 'company' }, lines: [{ setting: 'mode', before: 'never', after: 'never' }], policy: { mode: { before: 'ask_first', after: 'on_their_own' } } },
+      () => ok(ACTIVE),
+    );
+    expect(line.textContent).toContain('Sending: Never → Never. Saved for this bot: Ask first → On its own');
+    expect(line.textContent).toContain('A Never set by the company wins over this setup.');
+  });
+
+  it('Decline on the line is said once the setup leaves the list', async () => {
+    const line = await waiting(PROPOSED, () => ok({ ...PROPOSED, state: 'declined', ended_by: 'human:ana' }));
+    fireEvent.click(within(line).getByRole('button', { name: 'Decline' }));
+    expect((await screen.findByRole('status', { name: 'Mail setup' })).textContent).toBe('sales@acme.example: Declined by Ana. Nothing changed.');
+    expect(sent.map((s) => s.url)).toEqual(['/api/v2/mail-setups/s1/decline']);
+    expect(screen.queryByRole('button', { name: 'Decline' })).toBeNull();
+  });
+
+  it('a value that failed as it applied is said once the setup leaves the list', async () => {
+    const line = await waiting(PROPOSED, () => ok({ ...PROPOSED, state: 'failed', result: { value: 'policy', why: 'Invalid daily_cap' } }));
+    fireEvent.click(within(line).getByRole('button', { name: 'Confirm' }));
+    expect((await screen.findByRole('status', { name: 'Mail setup' })).textContent).toBe('sales@acme.example: Not applied: sending failed (Invalid daily_cap). Nothing changed.');
+  });
+
+  it('a refused click is said on the line, which keeps its buttons', async () => {
+    const line = await waiting(PROPOSED, () => ({ status: 409, body: { error: { code: 'changed', detail: 'This setup changed; read it again' } } }));
+    fireEvent.click(within(line).getByRole('button', { name: 'Confirm' }));
+    expect((await within(line).findByRole('alert')).textContent).toContain('This setup changed; read it again');
+    expect(within(line).getByRole('button', { name: 'Confirm' })).toBeTruthy();
+  });
+
+  it('a reader who may not confirm the waiting setup has neither button, and reads who can', async () => {
+    const line = await waiting({ ...PROPOSED, may_confirm: false, may_decline: false }, () => ok(ACTIVE));
+    expect(within(line).getAllByRole('button').map((b) => b.textContent)).toEqual(['History']);
+    expect(line.textContent).toContain('Still to confirm: mailbox access, by an admin');
   });
 });

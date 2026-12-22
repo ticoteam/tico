@@ -90,7 +90,8 @@ def notices(api):
         return [
             r[0]
             for r in c.execute(
-                "SELECT body FROM messages WHERE recipient_id='human:ana' AND kind='notice' AND body LIKE '%confirmed%'"
+                "SELECT body FROM messages WHERE recipient_id='human:ana' AND kind='notice' AND body LIKE '%confirmed%' "
+                "AND json_extract(refs,'$.shows') IS NULL"
             )
         ]
 

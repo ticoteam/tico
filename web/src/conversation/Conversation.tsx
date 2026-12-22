@@ -29,7 +29,7 @@ import { ChatPlace } from './Rich';
 import { unnamedWords } from '@/lib/actors';
 import { quoteFrom, quoteOf, Replying } from './Quote';
 import { SessionLine, type Session } from './Session';
-import { installConversationLive, isDmChanged, markRead, postableQuery, rootOf, rowsOf, sendMessage, timelineQuery, useUnsent, waitsKey, withUnsent, type TaskSend } from './queries';
+import { installConversationLive, isDmChanged, markRead, placeOf, postableQuery, rootOf, rowsOf, sendMessage, timelineQuery, useUnsent, waitsKey, withUnsent, type TaskSend } from './queries';
 import { useReplying, type Answering, type ShownIn } from './replying';
 import { ReplyBox } from './ReplyBox';
 import { StreamLineRow } from './Stream';
@@ -47,7 +47,8 @@ const READ_PX = 24;
 const UP_PX = 120;
 /** A row's guess before it is measured. */
 const ROW_PX = 60;
-/** Pages a jump from the Outline loads before it gives up (the old app's 40). */
+/** Pages a jump loads before it asks where its message is: one that is gone stops there, any other is paged back to,
+    however old, and no further than its own place. */
 const JUMP_PAGES = 40;
 /** How long the row a jump or a deep link lands on stays lit. */
 const LIT_MS = 2400;
@@ -699,13 +700,23 @@ export function Conversation({ id, variant, title, actor, session, visibility, t
           if (openDayOf(message)) await frame();
           return active() && !!scroller.current?.scrollToKey(message);
         };
-        for (let n = 0; n <= JUMP_PAGES; n++) {
+        // the message's place in time, once it was asked for; the next page's cursor is the place it ends at
+        let place: number | null = null;
+        let older: unknown = null;
+        for (let n = 0; ; n++) {
           if (!active()) return;
           if (await reach()) return setLit(message);
           if (!active()) return;
-          if (n === JUMP_PAGES) break;
+          if (n === JUMP_PAGES) {
+            place = await placeOf(message);
+            if (!active()) return;
+            if (place === null) break;
+          }
+          if (place !== null && older !== null && Number(older) <= place) break;
           const r = await fetchNextPage();
-          if (!active() || faultHides(r)) return;
+          // a page that failed is said by the read's own line; the jump does not ask for it again and again
+          if (!active() || faultHides(r) || r.isFetchNextPageError) return;
+          older = r.data?.pages.at(-1)?.next_cursor ?? null;
           await frame();
           if (!active()) return;
           if (!r.hasNextPage && !(await reach())) break;
