@@ -124,10 +124,10 @@ func serve(ctx context.Context, client *scaleset.Client, group string, set Set, 
 	}
 	scaler.Runners = fleet
 	var work sync.WaitGroup
-	for _, starting := range []bool{true, false} {
+	for _, now := range []phase{waiting, holding, moving} {
 		work.Go(func() {
 			for ctx.Err() == nil {
-				scaler.Tick(ctx, starting)
+				scaler.Tick(ctx, now)
 				sleep(ctx, 5*time.Second)
 			}
 		})

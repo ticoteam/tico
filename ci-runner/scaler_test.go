@@ -3,12 +3,14 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"path/filepath"
 	"slices"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/actions/scaleset"
@@ -19,7 +21,8 @@ type fakeCompute struct {
 	calls []string
 	fail  map[string]error
 	place Place
-	stays bool // End says the machine is not gone yet
+	stays bool          // End says the machine is not gone yet
+	stuck chan struct{} // End answers nobody until this closes
 }
 
 func (f *fakeCompute) call(what, name string) error {
@@ -36,7 +39,11 @@ func (f *fakeCompute) Ready(_ context.Context, r Runner) (string, error) {
 }
 func (f *fakeCompute) Renew(_ context.Context, r Runner) error { return f.call("renew", r.Name) }
 func (f *fakeCompute) End(_ context.Context, r Runner) (bool, error) {
-	return !f.stays, f.call("end", r.Name)
+	err := f.call("end", r.Name)
+	if f.stuck != nil {
+		<-f.stuck
+	}
+	return !f.stays, err
 }
 
 type fakeGitHub struct {
@@ -70,9 +77,10 @@ func scaler(t *testing.T) (*Scaler, *fakeGitHub, *fakeCompute) {
 	}, github, compute
 }
 
-func (s *Scaler) both(t *testing.T) {
-	s.Tick(t.Context(), true)
-	s.Tick(t.Context(), false)
+func (s *Scaler) all(t *testing.T) {
+	for _, now := range []phase{waiting, holding, moving} {
+		s.Tick(t.Context(), now)
+	}
 }
 
 func (f *fakeCompute) expect(t *testing.T, want ...string) {
@@ -92,7 +100,7 @@ func TestAJobFromStartToEnd(t *testing.T) {
 		if err := s.Scale(t.Context(), github, message); err != nil {
 			t.Fatal(err)
 		}
-		s.both(t)
+		s.all(t)
 	}
 	say(counts(1, 0))
 	compute.expect(t, "want tico-1")
@@ -132,9 +140,9 @@ func TestOneRunnersTroubleHoldsUpNoOther(t *testing.T) {
 	if err := s.Scale(t.Context(), github, counts(2, 0)); err != nil {
 		t.Fatal(err)
 	}
-	s.both(t)
+	s.all(t)
 	compute.expect(t, "want tico-1", "want tico-2")
-	s.both(t)
+	s.all(t)
 	compute.expect(t, "want tico-1", "want tico-2")
 }
 
@@ -144,13 +152,13 @@ func TestAJobNoPlaceCouldStartGetsAnotherRunnerAMinuteLater(t *testing.T) {
 	if err := s.Scale(t.Context(), github, counts(1, 0)); err != nil {
 		t.Fatal(err)
 	}
-	s.both(t)
-	s.both(t)
+	s.all(t)
+	s.all(t)
 	compute.expect(t, "want tico-1")
 	s.Now = func() time.Time { return noon.Add(tryAgainAfter) }
 	compute.place = Place{Request: "r2"}
-	s.both(t) // the first runner ends
-	s.both(t) // and another takes its place
+	s.all(t) // the first runner ends
+	s.all(t) // and another takes its place
 	compute.expect(t, "end tico-1", "want tico-2")
 }
 
@@ -161,13 +169,13 @@ func TestARunnerThatJustGotAJobIsNotStopped(t *testing.T) {
 			t.Fatal(err)
 		}
 		if message.Statistics.TotalAssignedJobs > 0 {
-			s.both(t)
+			s.all(t)
 		}
 	}
 	compute.calls, github.busy = nil, true
-	s.Tick(t.Context(), false)
+	s.Tick(t.Context(), moving)
 	compute.expect(t)
-	s.Tick(t.Context(), false) // compute hears of it even when GitHub's word never comes
+	s.Tick(t.Context(), moving) // compute hears of it even when GitHub's word never comes
 	compute.expect(t, "ready tico-1")
 	s.state.Runners["tico-1"].Ending = true // its job ended while Remove was on its way
 	if err := s.end(t.Context(), Runner{Name: "tico-1", GitHubID: 7}); err != nil || !s.state.Runners["tico-1"].Ending {
@@ -178,13 +186,13 @@ func TestARunnerThatJustGotAJobIsNotStopped(t *testing.T) {
 func TestNoRunnerIsStartedForOldCounts(t *testing.T) {
 	s, github, compute := scaler(t)
 	s.state.Apply(counts(1, 0)) // from before a restart
-	s.both(t)
+	s.all(t)
 	compute.expect(t)
 	if err := s.Scale(t.Context(), github, counts(1, 0)); err != nil {
 		t.Fatal(err)
 	}
 	s.Lost()
-	s.both(t)
+	s.all(t)
 	compute.expect(t)
 }
 
@@ -194,8 +202,30 @@ func TestARunnerWhoseConfigWasLostIsReplaced(t *testing.T) {
 	if err := s.Scale(t.Context(), github, counts(1, 0)); err != nil {
 		t.Fatal(err)
 	}
-	s.both(t)
+	s.all(t)
 	github.used = false
-	s.both(t)
+	s.all(t)
 	compute.expect(t, "end tico-1", "want tico-2")
+}
+
+func TestStuckEndsHoldUpNoRenewal(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s, _, compute := scaler(t)
+		compute.stuck = make(chan struct{})
+		for n := range atOnce + 1 { // more than there are slots
+			name := fmt.Sprintf("ending-%d", n)
+			s.state.Runners[name] = &Runner{Name: name, Started: true, Ending: true, Reservation: "held"}
+		}
+		s.state.Runners["busy"] = &Runner{Name: "busy", Started: true, Reservation: "held"}
+		var ends sync.WaitGroup
+		ends.Go(func() { s.Tick(t.Context(), moving) })
+		synctest.Wait() // every slot has an End that does not answer
+		compute.calls = nil
+		for range 2 {
+			s.Tick(t.Context(), holding)
+		}
+		compute.expect(t, "renew busy", "renew busy")
+		close(compute.stuck)
+		ends.Wait()
+	})
 }

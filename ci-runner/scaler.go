@@ -68,8 +68,31 @@ type Scaler struct {
 // tryAgainAfter is how long a job waits for a new runner after no place in the list could start one.
 const tryAgainAfter = time.Minute
 
-// atOnce limits how many runners take a step at the same time.
+// atOnce limits how many runners of one phase take a step at the same time.
 const atOnce = 8
+
+// renewFor is how long one renewal may take. A stuck one is dropped, and the next round asks again.
+const renewFor = 15 * time.Second
+
+// A phase has its own rounds and its own slots, so a slow one never delays another.
+type phase int
+
+const (
+	waiting phase = iota // for a machine, or for a job
+	holding              // has a job, and compute knows: its place is renewed
+	moving               // has a job that compute has not heard of, or is ending
+)
+
+func (r *Runner) phase() phase {
+	switch {
+	case !r.Ending && !r.Started:
+		return waiting
+	case !r.Ending && r.Reservation != "":
+		return holding
+	default:
+		return moving
+	}
+}
 
 // Scale returns an error only when the message must come again: GitHub resends one that was not acknowledged.
 func (s *Scaler) Scale(ctx context.Context, from Taker, message *scaleset.RunnerScaleSetMessage) error {
@@ -124,33 +147,31 @@ func (s *Scaler) tell(message *scaleset.RunnerScaleSetMessage) {
 	}
 }
 
-// Tick moves runners one step: those still waiting for a job when `starting`, else those that have one or are ending.
-// The two run apart, so a slow start never delays the word that a machine is in use. One runner's trouble never holds
-// up another's.
-func (s *Scaler) Tick(ctx context.Context, starting bool) {
+// Tick moves the runners in one phase one step. One runner's trouble never holds up another's.
+func (s *Scaler) Tick(ctx context.Context, now phase) {
 	s.mu.Lock()
-	if starting && !s.heard {
+	if now == waiting && !s.heard {
 		s.mu.Unlock()
 		return
 	}
-	if starting && len(s.state.Balance(s.Now(), s.Most)) > 0 {
+	if now == waiting && len(s.state.Balance(s.Now(), s.Most)) > 0 {
 		if err := s.state.save(s.Path); err != nil {
 			s.Log.Warn("could not save", "why", err)
 		}
 	}
 	var runners []Runner
 	for _, runner := range s.state.Runners {
-		if starting == (!runner.Started && !runner.Ending) {
+		if runner.phase() == now {
 			runners = append(runners, *runner)
 		}
 	}
 	s.mu.Unlock()
 	// The ones compute has not heard about go first: it stops a machine that nobody says is in use.
 	order := func(one Runner) int {
-		if one.Started && !one.Ending && one.Reservation == "" {
-			return 0
+		if one.Ending {
+			return 1
 		}
-		return 1
+		return 0
 	}
 	slices.SortFunc(runners, func(a, b Runner) int {
 		return cmp.Or(order(a)-order(b), a.QueuedAt.Compare(b.QueuedAt))
@@ -202,6 +223,8 @@ func (s *Scaler) step(ctx context.Context, runner Runner) error {
 			kept.Request, kept.Reservation, kept.Config = runner.Request, reservation, ""
 		})
 	default:
+		ctx, done := context.WithTimeout(ctx, renewFor)
+		defer done()
 		return s.Compute.Renew(ctx, runner)
 	}
 }
