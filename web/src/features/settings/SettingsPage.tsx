@@ -342,7 +342,7 @@ export function SettingsPage({
                 {null}
               </StateBody>
             ) : failed ? (
-              <StateBody key={bodyKey} state="fault" title={sectionName(section)} onRetry={() => void main.refetch()} skeleton={null}>
+              <StateBody key={bodyKey} state="fault" title={sectionName(section)} reads={[main]} skeleton={null}>
                 {null}
               </StateBody>
             ) : loading ? (

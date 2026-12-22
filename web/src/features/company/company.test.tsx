@@ -247,7 +247,7 @@ describe('Company @s248 @s250', () => {
   it('shows the fault and why when the Floor fails; a server error is read again by itself, so no Try again', async () => {
     serve((url) => (url.includes('/company/floor') ? { status: 500, body: { detail: 'boom' } } : nothing()));
     show(<CompanyPage search={{}} />, '/company');
-    expect(await screen.findByText("This page didn't load · server error")).toBeTruthy();
+    expect(await screen.findByText("Overview didn't load · server error")).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
   });
 });
