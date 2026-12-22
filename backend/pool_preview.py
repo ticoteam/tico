@@ -44,7 +44,7 @@ def room(c, worker):
         "build_limit": start_places.build_limit(worker) - start_places.builds_held(c, rid),
         "disk": (disk["free_bytes"] - reserve) // start_places.BUILD_DISK_BYTES,
     }
-    reason = min(limits, key=limits.get)
+    reason = min(limits, key=limits.__getitem__)
     return max(0, limits[reason]), reason
 
 

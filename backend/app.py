@@ -203,7 +203,9 @@ def _configure_app(
     # of those reads, expensive job selection and batches of runner output.
     app.state.renew_threads = anyio.CapacityLimiter(2)
     app.state.output_threads = anyio.CapacityLimiter(2)
-    app.state.claim_threads = anyio.CapacityLimiter(4)
+    # A poll still looking for work cannot take the last slot to start an existing lease.
+    app.state.claim_threads = anyio.CapacityLimiter(2)
+    app.state.start_threads = anyio.CapacityLimiter(2)
     api_routing.include(app, environment_router)
 
     updater_only = _wire_updates(

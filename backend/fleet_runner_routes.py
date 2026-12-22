@@ -1325,7 +1325,7 @@ def _renew(request: Request, aid: str, body: M.Empty, deps: Injected, arrived):
 @runner_router.post("/api/v2/attempts/{aid}/start-place")
 async def start_place(request: Request, aid: str, body: M.StartPlace, deps: Injected):
     return await anyio.to_thread.run_sync(
-        _start_place, request, aid, body, deps, limiter=request.app.state.claim_threads
+        _start_place, request, aid, body, deps, limiter=request.app.state.start_threads
     )
 
 
@@ -1337,7 +1337,7 @@ def _start_place(request: Request, aid: str, body: M.StartPlace, deps: Injected)
 
 @runner_router.post("/api/v2/attempts/{aid}/started")
 async def started(request: Request, aid: str, body: M.Started, deps: Injected):
-    return await anyio.to_thread.run_sync(_started, request, aid, body, deps, limiter=request.app.state.claim_threads)
+    return await anyio.to_thread.run_sync(_started, request, aid, body, deps, limiter=request.app.state.start_threads)
 
 
 def _started(request: Request, aid: str, body: M.Started, deps: Injected):
