@@ -39,7 +39,7 @@ def review(c, auth, who, fid=None, version=None, path=None, digest=None, task=No
         )
     if verdict not in VERDICTS:
         raise Problem("validation", "A review approves or asks for changes", 422)
-    task_id = auth.task(c, who, auth.resolve_task(c, who, task))["id"]
+    task_id = auth.task(c, who, auth.resolve_task(c, who, task), tags=False)["id"]
     H._writer(c, who.actor, task_id=task_id)
     mine = H.actor_id(who.actor) if H.is_bot(who.actor) else None
     if fid:
@@ -295,8 +295,9 @@ def _verdict(c, who, versions, by="human"):
         if H.is_bot(r["actor"]) and r["actor"] not in ACTS_FOR_PEOPLE
     ]
     rows = sorted(rows + _asked(c, versions), key=lambda r: r["created_at"] or "", reverse=True)
+    H.prime_tasks(c, {r["task_id"] for r in rows}, with_tags=False)
     for r in rows:
-        task = H.task(c, r["task_id"]) if r["task_id"] else None
+        task = H.task_untagged(c, r["task_id"]) if r["task_id"] else None
         if not _counts(r["actor"], by) or not task or not privacy.task_readable(c, who, task):
             continue
         digest = digests[(r["file_id"], r["version"])]

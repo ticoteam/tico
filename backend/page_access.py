@@ -148,7 +148,7 @@ def _task_parties(task: Any) -> set[str]:
 
 def _task_audience(c: Any, task_id: str) -> dict[str, Any]:
     """Effective readers of a task matching `Auth.task_row` and `H.task_private_readable`."""
-    task = H.task(c, task_id)
+    task = H.task_untagged(c, task_id)
     if not task:
         return dict(EMPTY_LISTED_AUDIENCE)
     parties = _task_parties(task)
@@ -595,7 +595,7 @@ def target_participants(c: Any, auth: Any, who: Any, target: str) -> tuple[str, 
 
     if kind == "task":
         tid = auth.resolve_task(c, who, ident)
-        task = auth.task(c, who, tid)
+        task = auth.task(c, who, tid, tags=False)
         candidates: set[str] = set(_task_parties(task))
         for reader in H.task_readers(task):
             candidates.add(str(reader))
@@ -690,7 +690,7 @@ def target_references_page(c: Any, auth: Any, who: Any, target: str, fid: str) -
     try:
         if kind == "task":
             tid = auth.resolve_task(c, who, ident)
-            auth.task(c, who, tid)
+            auth.task(c, who, tid, tags=False)
             found = c.execute(
                 "SELECT 1 FROM bot_files WHERE id=? AND task_id=? "
                 "UNION SELECT 1 FROM page_links WHERE page_id=? AND target=? "

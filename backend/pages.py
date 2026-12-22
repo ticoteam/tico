@@ -802,9 +802,7 @@ class Pages:
                 if not dup_prov.get("everyone") and page_access.is_widening_beyond_audience(c, dup_prov, copy_aud):
                     msg = (
                         "Private task files stay on their task"
-                        if any(
-                            H.task_private(c, H.task(c, tid)) for tid in task_privacy.attempt_tasks(c, who.attempt_id)
-                        )
+                        if task_privacy.private_tasks(c, task_privacy.attempt_tasks(c, who.attempt_id))
                         else "Private run files stay within their provenance"
                     )
                     raise Problem("privacy", msg, 403)
@@ -913,7 +911,7 @@ class Pages:
             if kind == "task":
                 ident = self.auth.resolve_task(c, who, ident)
                 if not remove:
-                    self.auth.task(c, who, ident)
+                    self.auth.task(c, who, ident, tags=False)
                 selected = "task:" + ident
                 if not remove and chosen_role not in ("writer", "related"):
                     from .task_reads import page_rights
