@@ -228,6 +228,7 @@ EMPTY = (
     "mailboxes",
     "mailbox_accesses",
     "mail_setups",  # owner-confirmed setups of a bot on a mailbox: they name the mailboxes dropped above
+    "mail_value_writes",  # who wrote each value of the accesses and setups dropped above
     "mail_setup_kept_sends",  # the source's sends a setup kept waiting
     "google_connects",
     "slack_credentials",

@@ -18,8 +18,9 @@ in one transaction: all or nothing. Nothing else is written: never the company o
 hold, blocked recipient or Never.
 
 Revoke (any confirmer, the mailbox's person, a bot manager, an admin, or Agent Ops for one of them) never leaves a
-value looser than it is at revoke time: each value still as the setup set it goes back to its prior value unless that
-is looser; a value changed by hand since is kept and named. A passed end date revokes the same way (`expired`).
+value looser than it is at revoke time: each value it still holds goes back to the last value that no ended setup set
+(an active setup's, one set by hand, or the one from before the first; `mail_values.held`) unless that is looser; a value
+changed by hand since is kept and named. A passed end date revokes the same way (`expired`).
 A setup also ends by itself when what it was given for goes away (`end_for`): the bot is archived, the mailbox is
 stopped, or a personal mailbox's person leaves. Each revokes an active setup the same way and voids a proposal. A
 confirmer who no longer holds the right they used is said once to the admins (`sweep`); the setup stays until one acts.
@@ -41,6 +42,7 @@ from backend.models import Contract, Empty
 from backend.store import H, Problem
 
 from . import email_sending as S
+from . import mail_values as V
 from . import mailbox_access as MA
 
 AGENT_OPS = H.FLEET_MAINTAINER
@@ -561,7 +563,7 @@ def _apply(c, auth, row):
     if not failed:
         c.execute("SAVEPOINT mail_setup_apply")
         try:
-            _write(c, content, confirms)
+            _write(c, row["id"], content, confirms)
         except PartFailed as e:
             c.execute("ROLLBACK TO mail_setup_apply")
             failed = {"value": e.part, "why": e.problem.detail}
@@ -601,18 +603,18 @@ class _Who:
         self.via = ""
 
 
-def _write(c, content, confirms):
+def _write(c, sid, content, confirms):
     """The bot's policy layer, then its access row: a failure in either undoes both (the caller's savepoint)."""
     bot, box = content["bot"], content["mailbox"]
     if content["policy"]:
         values = {key: change["after"] for key, change in content["policy"].items()}
         try:
-            S.update_policy(c, _Who(confirms["policy"]["by"]), "bot:" + bot, S.PolicyUpdate(**values))
+            S.update_policy(c, _Who(confirms["policy"]["by"]), "bot:" + bot, S.PolicyUpdate(**values), setup=sid)
         except Problem as e:
             raise PartFailed("policy", e) from e
     if content["access"]:
         try:
-            MA.grant(c, confirms["access"]["by"], box["id"], "bot", bot, content["access"]["after"])
+            MA.grant(c, confirms["access"]["by"], box["id"], "bot", bot, content["access"]["after"], setup=sid)
         except Problem as e:
             raise PartFailed("access", e) from e
 
@@ -631,19 +633,21 @@ def decline(c, auth, who, sid):
 
 
 # ----------------------------------------------------------------------------------------------------- revoke
-def _undo(c, content):
-    """Put back what the setup changed, never looser than now. Returns {restored, kept, changed_since}."""
+def _undo(c, row, actor):
+    """Put back what the setup changed and still holds, never looser than now. Returns {restored, kept_looser,
+    changed_since}; the last names what a newer setup or a hand holds."""
+    content = _content(row)
     bot, box = content["bot"], content["mailbox"]
     now = _now_values(c, content)
     out = {"restored": [], "kept_looser": [], "changed_since": []}
-    access = content["access"]
-    if access:
-        if now["access"] != access["after"]:
+    if content["access"]:
+        held, level = V.held(c, row["id"], bot, V.ACCESS, now["access"], box["id"])
+        if not held:
             out["changed_since"].append("access")
-        elif looser("access", access["after"], access["before"]):
+        elif looser("access", now["access"], level):
             out["kept_looser"].append("access")
         else:
-            if access["before"] == "none":
+            if level == "none":
                 c.execute(
                     "DELETE FROM mailbox_accesses WHERE mailbox_id=? AND grantee_type='bot' AND grantee_id=?",
                     (box["id"], bot),
@@ -652,26 +656,27 @@ def _undo(c, content):
                 c.execute(
                     "UPDATE mailbox_accesses SET level=?, updated_at=? WHERE mailbox_id=? AND grantee_type='bot' "
                     "AND grantee_id=?",
-                    (access["before"], H.now(), box["id"], bot),
+                    (level, H.now(), box["id"], bot),
                 )
             MA.sync_directory_visibility(c, box["id"])
             out["restored"].append("access")
     layer = _layer(c, bot)
     scope = _scope(c, bot, box["address"])
     restore = {}
-    for key, change in content["policy"].items():
-        if now["policy"][key] != change["after"]:
+    for key in content["policy"]:
+        held, value = V.held(c, row["id"], bot, key, now["policy"][key])
+        if not held:
             out["changed_since"].append(key)
             continue
         candidate = {**layer, **restore}
-        if change["before"] is None:
+        if value is None:
             candidate.pop(key, None)
         else:
-            candidate[key] = change["before"]
+            candidate[key] = value
         if _looser_anywhere(c, bot, scope, key, layer, candidate):
             out["kept_looser"].append(key)
             continue
-        restore[key] = change["before"]
+        restore[key] = value
     if restore:
         current = {**layer}
         for key, value in restore.items():
@@ -685,6 +690,12 @@ def _undo(c, content):
             ("bot:" + bot, S.dump(current), H.now(), "mail_setup"),
         )
         out["restored"] += sorted(restore)
+    after = _now_values(c, content)
+    ended = {key: (now["policy"][key], after["policy"][key]) for key in content["policy"]}
+    if content["access"]:
+        ended[V.ACCESS] = (now["access"], after["access"])
+    for key, (found, value) in ended.items():
+        V.record(c, actor, bot, key, found, value, mailbox_id=box["id"], setup=row["id"], event=V.ENDED)
     return out
 
 
@@ -693,6 +704,8 @@ BOT_ARCHIVED = "the bot was archived"
 MAILBOX_STOPPED = "the mailbox was stopped"
 PERSON_LEFT = "the mailbox's person left"
 LOST_RIGHT = "confirmer_lost_right"
+# Setups that end together end as they were stacked, so the outcome never depends on the order rows are read in.
+NEWEST_FIRST = f"ORDER BY {V.APPLIED_ORDER} DESC"
 
 
 def revoke(c, auth, who, sid, *, why=""):
@@ -710,10 +723,10 @@ def revoke(c, auth, who, sid, *, why=""):
     if row["state"] != "active":
         raise Problem("not_active", "This setup is " + row["state"], 409)
     kept = _keep_waiting(c, row, content)
-    result = _undo(c, content)
+    actor = "system" if why else who.actor
+    result = _undo(c, row, actor)
     if why and not expired:
         result["why"] = why
-    actor = "system" if why else who.actor
     row = _set(
         c,
         sid,
@@ -739,7 +752,9 @@ def end_for(c, why, *, bot="", mailbox_id="", person_id=""):
         args = (person_id,)
     else:
         return 0
-    rows = c.execute(f"SELECT * FROM mail_setups WHERE state IN ('active','proposed') AND {sql}", args).fetchall()
+    rows = c.execute(
+        f"SELECT * FROM mail_setups WHERE state IN ('active','proposed') AND {sql} {NEWEST_FIRST}", args
+    ).fetchall()
     for found in rows:
         if found["state"] == "active":
             revoke(c, None, None, found["id"], why=why)
@@ -794,7 +809,8 @@ def sweep(store, at=None):
     with store.transaction() as c:
         now = H.now()
         for row in c.execute(
-            "SELECT * FROM mail_setups WHERE state='active' AND ends_at IS NOT NULL AND ends_at<=?", (now,)
+            f"SELECT * FROM mail_setups WHERE state='active' AND ends_at IS NOT NULL AND ends_at<=? {NEWEST_FIRST}",
+            (now,),
         ).fetchall():
             revoke(c, None, None, row["id"], why=EXPIRED)
         for row in c.execute("SELECT * FROM mail_setups WHERE state='proposed' AND expires_at<=?", (now,)).fetchall():
