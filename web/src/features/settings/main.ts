@@ -55,7 +55,7 @@ export function topReads(section: SectionId, statusView: StatusView = 'health') 
     case 'agents':
       return [directoryQuery];
     case 'computers':
-      return [poolsQuery, cloudMachinesQuery];
+      return [poolsQuery, cloudMachinesQuery, meQuery];
     case 'providers':
       return [providersQuery];
     case 'status':
