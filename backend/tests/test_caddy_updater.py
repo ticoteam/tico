@@ -216,6 +216,7 @@ class TunnelDocker:
     def __init__(self, updater, monkeypatch, project, failure=""):
         self.updater, self.project, self.failure = updater, project, failure
         self.events, self.hold, self.cloudflared, self.servers = [], {}, "direct", ["server0"]
+        self.server_image = "sha256:old"
         self.tunnel_id, self.pending = "cf0", set()  # cloudflared's container, and any stop still on its way to one
         monkeypatch.setattr(updater, "docker_run", self.run)
         monkeypatch.setattr(updater, "healthy", lambda seconds: True)
@@ -233,6 +234,8 @@ class TunnelDocker:
         assert kwargs.get("timeout"), argv
         tag, bundle = (env or {}).get("TICO_TAG"), (self.project / "compose.yaml").read_text().strip()
         if argv[:2] == ["docker", "inspect"]:
+            if "--format" in argv and "{{.State.StartedAt}}" in argv[3]:
+                return self.result(argv, "\n".join("%s 2026 %s" % (cid, self.server_image) for cid in argv[4:]))
             if "--format" in argv:
                 return self.result(
                     argv, "\n".join(cid + " " + self.hold.get(cid, "running") + " False" for cid in argv[4:])
@@ -248,6 +251,7 @@ class TunnelDocker:
             return self.result(argv, "\n".join(found))
         if args[0] == "up" and args[-1] == self.updater.SERVICE:
             self.servers = ["server%d" % (int(self.servers[0][6:]) + 1)]
+            self.server_image = "sha256:new" if tag == "v0.2.0" else "sha256:old"
         if args[0] == "pull" and "hold" in args:
             self.events.append(("pull", tag))
             return self.result(argv, code=1 if self.failure == "pull" else 0)
