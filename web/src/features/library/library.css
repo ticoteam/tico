@@ -328,6 +328,10 @@ html:not([data-layout="cards"]) .modal.sk-edit{width:var(--measure)}
   .lib .read-body .sp-side{margin:0}
   .lib :is(.fv-side,.sp-side) .facts .fact,.lib .fv-ver{height:44px}
   .tools .tool .fact{grid-template-columns:112px minmax(0,1fr);height:44px}
+  /* a file on the desk is read in the page's own scroll, its facts after it; a frame or a table keeps its own */
+  .lib .pk-doc-body.is-framed:has(>.fv-desk){display:block}
+  .lib .is-framed>.fv-desk{overflow:visible}
+  .lib .pk-doc-body.is-framed>.fv-desk~.pk-doc-side{max-height:none;overflow:visible}
   .lib .fv-desk.is-paper{padding:var(--s-2)}
   .lib .fv-paper{padding:var(--s-5) var(--s-4)}
 }
