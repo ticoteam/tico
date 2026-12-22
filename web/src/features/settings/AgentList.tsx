@@ -24,7 +24,7 @@ import { ValueButton } from '@/kit/ValueButton';
 import { ReadFault, Section, SkRows } from '@/pagekinds';
 import { ComputerPanel, computerState } from './ComputerPanel';
 import { CurrentSetup } from './MailSetup';
-import { Foot, Line, SwitchLine, Verb, Word, act, agentsWord, useAgentFaces, useFaces, usd, type Face } from './parts';
+import { Foot, Line, PendingSwitch, SwitchLine, Verb, Word, act, agentsWord, useAgentFaces, useFaces, usd, type Face } from './parts';
 import {
   SAFE_RETRY,
   accessQuery,
@@ -380,7 +380,9 @@ function AgentOpen({ slug, name, listed }: { slug: string; name: string; listed?
   const agents = useQuery(agentsQuery);
   const row = agents.data?.find((r) => r.slug === slug);
   const bot = row?.id ?? slug;
-  // Each read is refused (403) to someone who does not manage the agent: its line is then left out.
+  // Each read is refused (403) to someone who does not manage the agent: its line is then left out. While it is read the
+  // line stands empty, so nothing under it moves.
+  const bots = useQuery({ ...botsQuery, retry: false });
   const access = useQuery({ ...botAccessQuery(bot), retry: false });
   const mail = useQuery({ ...botMailQuery(bot), retry: false });
   const stopped = useQuery({ ...stoppedRunsQuery(bot), retry: false });
@@ -409,18 +411,19 @@ function AgentOpen({ slug, name, listed }: { slug: string; name: string; listed?
             <PaidBy bot={bot} runtime={row?.resolved_runtime} fleet />
           </span>
         </div>
-        {listed && (
+        {(listed || bots.isPending) && (
           <Line label="Owners">
-            {owners.map(ownerName).join(', ') || 'None'}
-            {manage && <Verb onClick={() => setEditing('owners')}>Edit</Verb>}
+            {listed && (owners.map(ownerName).join(', ') || 'None')}
+            {listed && manage && <Verb onClick={() => setEditing('owners')}>Edit</Verb>}
           </Line>
         )}
-        {access.data && (
+        {(access.data || access.isPending) && (
           <Line label="Access">
-            {ACCESS_WORD[presetOf(access.data)]}
-            {manage && <Verb onClick={() => setEditing('access')}>Edit</Verb>}
+            {access.data && ACCESS_WORD[presetOf(access.data)]}
+            {access.data && manage && <Verb onClick={() => setEditing('access')}>Edit</Verb>}
           </Line>
         )}
+        {mail.isPending && <PendingSwitch label="Send mail without asking" />}
         {mail.data && (
           <SwitchLine
             label="Send mail without asking"
