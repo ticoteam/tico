@@ -54,6 +54,7 @@ export const PERSONAL_PLAN_NOTE =
   'Uses your personal plan on your Tico computer (may be shared). Pauses if unavailable — no fallback.';
 
 const DEFAULT_REWRITE: InboxRewriteConfig = { enabled: false, model: '', pool: '' };
+const PREFERRED_CLAUDE_PLAN_MODEL = 'claude-sonnet-5-6';
 const PLAN_RUNTIME_ORDER = ['claude', 'codex', 'antigravity'] as const;
 const PLAN_RUNTIME_LABELS: Record<string, string> = {
   claude: 'Claude',
@@ -95,6 +96,18 @@ function compatibleModelsFor(
   const filtered = models.filter((m) => m.pools === undefined || m.pools.includes(poolId));
   if (poolId !== CLAUDE_PLAN_POOL_ID) return filtered;
   return [...filtered].sort((a, b) => runtimeRank(planRuntimeOf(a)) - runtimeRank(planRuntimeOf(b)));
+}
+
+function preferredClaudePlanModel(compat: readonly InboxRewriteModelChoice[]): string | undefined {
+  return compat.find((m) => m.id === PREFERRED_CLAUDE_PLAN_MODEL && planRuntimeOf(m) === 'claude')?.id;
+}
+
+function defaultModelFor(poolId: string, compat: readonly InboxRewriteModelChoice[]): string {
+  if (poolId === CLAUDE_PLAN_POOL_ID) {
+    const preferred = preferredClaudePlanModel(compat);
+    if (preferred) return preferred;
+  }
+  return compat[0]?.id ?? '';
 }
 
 function pickDefaultPool(
@@ -526,22 +539,40 @@ export function RulesSheet({
         prev.model !== ''
           ? prev.model
           : selectedPoolObj
-            ? (compatibleModelsFor(selectedPoolObj.id, availableModels)[0]?.id ?? '')
+            ? defaultModelFor(selectedPoolObj.id, compatibleModelsFor(selectedPoolObj.id, availableModels))
             : '';
       return { enabled: true, pool, model };
     });
   };
 
   const handlePoolChange = (pool: string) => {
-    updateRewriteDraft((prev) => {
-      if (!prev.enabled) return prev;
+    setRewriteState((state) => {
+      const prev = state.draft;
+      if (!prev.enabled) return state;
       const compat = compatibleModelsFor(pool, availableModels);
-      const keepModel = compat.some((m) => m.id === prev.model);
-      return {
-        ...prev,
-        pool,
-        model: keepModel ? prev.model : (compat[0]?.id ?? ''),
-      };
+      const prevModelObj = compat.find((m) => m.id === prev.model);
+      const savedPlanModel =
+        pool === CLAUDE_PLAN_POOL_ID &&
+        state.filled.pool === CLAUDE_PLAN_POOL_ID &&
+        compat.some((m) => m.id === state.filled.model)
+          ? state.filled.model
+          : '';
+      let model: string;
+      if (!prevModelObj) {
+        model = savedPlanModel || defaultModelFor(pool, compat);
+      } else if (pool === CLAUDE_PLAN_POOL_ID && prev.pool !== CLAUDE_PLAN_POOL_ID && !savedPlanModel) {
+        const preferred = preferredClaudePlanModel(compat);
+        const prevCompat = compatibleModelsFor(prev.pool, availableModels);
+        model =
+          preferred &&
+          planRuntimeOf(prevModelObj) === 'claude' &&
+          prev.model === defaultModelFor(prev.pool, prevCompat)
+            ? preferred
+            : prev.model;
+      } else {
+        model = prev.model;
+      }
+      return { ...state, draft: { ...prev, pool, model } };
     });
   };
 

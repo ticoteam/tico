@@ -429,6 +429,102 @@ describe('RulesSheet, LLM rewrites setting', () => {
     );
   });
 
+  it('defaults new personal-pool selections to Sonnet 5.6 on Claude without changing Gateway, API keys, saved Haiku, or UI order', async () => {
+    const sharedModels: InboxRewriteModelChoice[] = [
+      { id: 'tico-low-1.0', name: 'Haiku (Gateway)', pools: ['default'] },
+      { id: 'claude-haiku-5-5', name: 'Claude Haiku 5.5', pools: [CLAUDE_PLAN_POOL_ID, 'human:u1'], runtime: 'claude' },
+      { id: 'claude-sonnet-5-6', name: 'Claude Sonnet 5.6', pools: [CLAUDE_PLAN_POOL_ID, 'human:u1'], runtime: 'claude' },
+      { id: 'gpt-5-4', name: 'GPT 5.4', pools: [CLAUDE_PLAN_POOL_ID, 'human:u1'], runtime: 'codex' },
+      { id: 'gemini-3-flash', name: 'Gemini 3 Flash', pools: [CLAUDE_PLAN_POOL_ID], runtime: 'antigravity' },
+    ];
+    const planFirstPools: InboxRewriteChoice[] = [
+      { id: CLAUDE_PLAN_POOL_ID, name: "Ada's pool" },
+      { id: 'human:u1', name: 'Your API keys' },
+    ];
+    const apiFirstPools: InboxRewriteChoice[] = [
+      { id: 'human:u1', name: 'Your API keys' },
+      { id: CLAUDE_PLAN_POOL_ID, name: "Ada's pool" },
+    ];
+    const emptyOff: InboxRewriteConfig = { enabled: false, model: '', pool: '' };
+
+    // No default opt-in; enabling a new personal-pool choice selects Sonnet 5.6 while keeping Haiku first in the picker list.
+    const { rerender } = render(
+      <RulesSheet {...props({ rewrite: emptyOff, rewriteModels: sharedModels, rewritePools: planFirstPools })} />,
+    );
+    expect(sw().getAttribute('aria-checked')).toBe('false');
+    fireEvent.click(sw());
+    expect(screen.getByRole('combobox', { name: /Pool/ }).textContent).toBe("Ada's pool");
+    expect(planModelButton().textContent).toBe('Claude Sonnet 5.6');
+    fireEvent.click(planModelButton());
+    const radios = await screen.findAllByRole('radio');
+    expect(radios.map((r) => r.closest('label')?.textContent)).toEqual(['Claude Haiku 5.5', 'Claude Sonnet 5.6']);
+    expect(screen.getByRole('radio', { name: 'Claude Sonnet 5.6' }).getAttribute('aria-checked')).toBe('true');
+    fireEvent.click(screen.getByRole('radio', { name: 'Claude Sonnet 5.6' }));
+    await waitFor(() => expect(screen.queryByRole('radiogroup', { name: 'Model' })).toBeNull());
+
+    // Switching from Gateway picks Sonnet 5.6 for personal pool, while paid API keys stay on Haiku 5.5 even with shared models.
+    saveRules.mockResolvedValueOnce({
+      rules: 'Hide:\nSpam', previous_rules: '', can_revert: true, after_read: 2,
+      rewrite: { enabled: true, model: 'claude-sonnet-5-6', pool: CLAUDE_PLAN_POOL_ID },
+    });
+    const onGateway: InboxRewriteConfig = { enabled: true, model: 'tico-low-1.0', pool: 'default' };
+    reopen(rerender, { readSeq: 2, rewriteReadSeq: 2, rewrite: onGateway, rewriteModels: sharedModels, rewritePools: POOLS });
+    await pick('Pool', 'Your API keys');
+    expect(screen.getByRole('combobox', { name: /Model/ }).textContent).toBe('Claude Haiku 5.5');
+    await pick('Pool', 'Tico AI Gateway');
+    expect(screen.getByRole('combobox', { name: /Model/ }).textContent).toBe('Haiku (Gateway)');
+    await pick('Pool', "Ada's pool");
+    expect(planModelButton().textContent).toBe('Claude Sonnet 5.6');
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() =>
+      expect(saveRules).toHaveBeenCalledWith(undefined, {
+        rewrite: { enabled: true, model: 'claude-sonnet-5-6', pool: CLAUDE_PLAN_POOL_ID },
+        expected_rewrite: onGateway,
+      }),
+    );
+
+    // New opt-in with API keys first keeps provider ordering + Haiku 5.5, upgrades direct move to personal pool to Sonnet 5.6, and keeps explicit Codex choices.
+    reopen(rerender, { readSeq: 3, rewriteReadSeq: 3, rewrite: emptyOff, rewriteModels: sharedModels, rewritePools: apiFirstPools });
+    fireEvent.click(sw());
+    expect(screen.getByRole('combobox', { name: /Pool/ }).textContent).toBe('Your API keys');
+    expect(screen.getByRole('combobox', { name: /Model/ }).textContent).toBe('Claude Haiku 5.5');
+    await pick('Pool', "Ada's pool");
+    expect(planModelButton().textContent).toBe('Claude Sonnet 5.6');
+    await pick('Pool', 'Your API keys');
+    await pick('Model', 'GPT 5.4');
+    await pick('Pool', "Ada's pool");
+    expect(planModelButton().textContent).toBe('GPT 5.4');
+
+    // Saved Haiku on personal pool (enabled, on return from another pool, or re-enabled) remains as-is.
+    const savedHaiku: InboxRewriteConfig = { enabled: true, model: 'claude-haiku-5-5', pool: CLAUDE_PLAN_POOL_ID };
+    reopen(rerender, { readSeq: 4, rewriteReadSeq: 4, rewrite: savedHaiku, rewriteModels: sharedModels, rewritePools: POOLS });
+    expect(planModelButton().textContent).toBe('Claude Haiku 5.5');
+    expect(screen.getByRole('button', { name: 'Save' }).hasAttribute('disabled')).toBe(true);
+    await pick('Pool', 'Your API keys');
+    expect(screen.getByRole('combobox', { name: /Model/ }).textContent).toBe('Claude Haiku 5.5');
+    await pick('Pool', "Ada's pool");
+    expect(planModelButton().textContent).toBe('Claude Haiku 5.5');
+    await pick('Pool', 'Tico AI Gateway');
+    expect(screen.getByRole('combobox', { name: /Model/ }).textContent).toBe('Haiku (Gateway)');
+    await pick('Pool', "Ada's pool");
+    expect(planModelButton().textContent).toBe('Claude Haiku 5.5');
+    reopen(rerender, {
+      readSeq: 5,
+      rewriteReadSeq: 5,
+      rewrite: { ...savedHaiku, enabled: false },
+      rewriteModels: sharedModels,
+      rewritePools: POOLS,
+    });
+    fireEvent.click(sw());
+    expect(planModelButton().textContent).toBe('Claude Haiku 5.5');
+
+    // Without Claude runtime, personal-pool default keeps existing Codex-before-Antigravity runtime order.
+    const nonClaude = sharedModels.filter((m) => m.runtime === 'antigravity' || m.runtime === 'codex').reverse();
+    reopen(rerender, { readSeq: 6, rewriteReadSeq: 6, rewrite: emptyOff, rewriteModels: nonClaude, rewritePools: planFirstPools });
+    fireEvent.click(sw());
+    expect(planModelButton().textContent).toBe('GPT 5.4');
+  });
+
   it('shows only connected harnesses, treats missing runtime metadata as Claude-only, and falls back to Personal pool when server omits name', async () => {
     const partialModels: InboxRewriteModelChoice[] = [
       { id: 'gemini-3-flash', name: 'Gemini 3 Flash', pools: [CLAUDE_PLAN_POOL_ID], runtime: 'antigravity' },
