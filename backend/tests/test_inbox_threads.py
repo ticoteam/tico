@@ -224,6 +224,69 @@ def test_done_snoozed_and_hidden_roots_take_no_place_of_the_bot_cap_in_the_list_
     assert counts["main"] == count["lanes"]["threads"] == 2
 
 
+def test_a_count_checks_no_message_of_a_root_that_is_done_or_a_finished_tasks(api, monkeypatch):
+    """A Done mark at the root's present version, or a finished task, takes a root out whatever is in it, so none of its
+    messages is checked. A message after the Done mark, a person's @ after the finish or a pin still lists it."""
+    store = api.app.state.store
+
+    def mark(root, **state):
+        put(api, "inbox/marks", {"item_ref": "thread:" + root, **state}, token="ana-test")
+
+    done, reopened, waiting = (members_thread(api, title=title) for title in ("Done", "Reopened", "Waiting"))
+    for root in (done, reopened, waiting):
+        say(api, root, "@ana a word on the lease?")
+    for root in (done, reopened):
+        mark(root, state="done", expected_version=version(api, root))
+    say(api, reopened, "One more thing on the lease.")
+
+    rooms = {}
+    for title in ("finished", "asked", "pinned"):
+        with store.transaction() as c:
+            made = H.task_create(
+                c, "human:ben", title, "Details.", "human:ben", requester_actor="human:ana", lint=False
+            )
+            threads.post(c, "human:ben", made["conversation_id"], "@ana before the finish")
+            H.task_done(c, "human:ben", made["id"], "Done.", seen_version=H.task(c, made["id"])["version"])
+        rooms[title] = made["conversation_id"]
+    say(api, rooms["asked"], "@ana after the finish", actor="human:ben")
+    mark(rooms["pinned"], pinned=True)
+
+    checked, by_rows, one = set(), R._readable_ids, threads.message_readable
+    monkeypatch.setattr(
+        R, "_readable_ids", lambda c, v, light: checked.update(m["id"] for m in light) or by_rows(c, v, light)
+    )
+    monkeypatch.setattr(threads, "message_readable", lambda c, v, m, **k: checked.add(m["id"]) or one(c, v, m, **k))
+    count = get(api, "inbox/count", token="ana-test")
+    with store.read() as c:
+        roots = {
+            r[0]
+            for r in c.execute(
+                "SELECT COALESCE(s.root_id, s.id) FROM messages m JOIN conversations s ON s.id=m.conversation_id "
+                "WHERE m.id IN (SELECT value FROM json_each(?))",
+                (json.dumps(sorted(checked)),),
+            )
+        }
+    listed, _ = lane(api)
+    assert {reopened, waiting, rooms["asked"], rooms["pinned"]} == set(listed)
+    assert count["lanes"]["threads"] == len(listed)
+    assert waiting in roots and not roots & {done, rooms["finished"]}
+
+
+def test_finished_tasks_take_no_place_of_the_walks_scan(api, monkeypatch):
+    """The walk looks at CATCH_UP_SCAN roots: ones the Inbox leaves out never push an older root past it."""
+    monkeypatch.setattr(R, "CATCH_UP_SCAN", 2)
+    older = members_thread(api, title="Older")
+    say(api, older, "The lease is filed.", to_actor="human:ana")
+    with api.app.state.store.transaction() as c:
+        for k in range(3):
+            made = H.task_create(
+                c, "human:ben", f"Task {k}", "Details.", "human:ben", requester_actor="human:ana", lint=False
+            )
+            H.task_done(c, "human:ben", made["id"], "Done.", seen_version=H.task(c, made["id"])["version"])
+            threads.post(c, "human:ben", made["conversation_id"], "A word after the finish", to_actor="human:ana")
+    assert older in lane(api)[0]
+
+
 def test_a_root_whose_newest_message_is_a_notice_of_tico_or_an_agent_is_never_raised_unless_it_ats_them(api):
     """A "Started task" notice in a chat with an agent, or an agent's Update, is read on its thread: the root leaves the
     Inbox, its list and its count, until someone writes in it again. A root that @s the person stays."""
