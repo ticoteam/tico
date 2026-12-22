@@ -557,7 +557,7 @@ const FROM_AGENT: ChatMessage = {
   created_at: at(1),
 };
 const NOT_SENT: ChatMessage = { id: 'sg-4', sender_id: ME, body: 'Ship it today', created_at: at(1), pending: 'failed' };
-const READY = { text: 'Turn on two-step sign-in' };
+const READY = { text: 'Turn on two-step sign-in', focus: false };
 
 function Chat({ m, variant }: { m: ChatMessage; variant: 'tico' | 'side' }) {
   return (

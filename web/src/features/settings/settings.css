@@ -4,6 +4,8 @@
 /* a section's name on the rows' edge (settings.css .sec-head, padding 0 8px): parts.css .stage-head keeps 32px for the
    task lists' hanging marks, which settings rows do not have */
 .set-body .stage-head{padding-left:var(--s-2)}
+/* so do Billing's figures and History's tools, which stand on a whole page's edge elsewhere */
+.set-body :is(.pk-figs,.u-tools){padding-left:var(--s-2)}
 
 /* the thin line between groups of sections */
 .set-gap{height:1px;margin:calc(var(--s-2) - 1px) var(--s-2);background:var(--line)}
@@ -29,7 +31,7 @@
 .word.is-fine .ico{stroke-width:1.8}
 
 /* a quiet verb: an action that is not a button until you point at it */
-.verb{height:var(--ctl-sm);padding:0 var(--s-2);margin:0 calc(var(--s-2) * -1);flex:none;border:0;border-radius:var(--r-chip);background:none;color:var(--ink);font:inherit;font-size:var(--t-sm);font-weight:var(--w-strong);white-space:nowrap;cursor:pointer;transition:background var(--dur-fast) var(--ease)}
+.verb{display:inline-flex;align-items:center;height:var(--ctl-sm);padding:0 var(--s-2);margin:0 calc(var(--s-2) * -1);flex:none;border:0;border-radius:var(--r-chip);background:none;color:var(--ink);font:inherit;font-size:var(--t-sm);font-weight:var(--w-strong);white-space:nowrap;cursor:pointer;transition:background var(--dur-fast) var(--ease)}
 .verb:hover{background:var(--well-2)}
 .verb.is-quiet{font-weight:var(--w-text);color:var(--ink-2)}
 .fact-v .verb{margin-left:var(--s-1h)}
@@ -61,7 +63,7 @@ div.row{cursor:default}
 .g-hl .row-state{grid-area:word}
 .hl-act{display:flex;justify-content:flex-end}
 .g-hl .hl-act{grid-area:fixes;min-width:0;flex-wrap:wrap;gap:var(--s-1) var(--s-3)}
-.g-hl .hl-act>.verb{display:inline-flex;align-items:center;height:auto;min-height:var(--ctl-sm);max-width:100%;white-space:normal;overflow-wrap:anywhere}
+.g-hl .hl-act>.verb{height:auto;min-height:var(--ctl-sm);max-width:100%;white-space:normal;overflow-wrap:anywhere}
 
 /* a table's head: one quiet line of column words on the rows' own grid */
 .tbl-head{height:var(--ctl);display:grid;grid-template-columns:var(--g);column-gap:var(--s-3);align-items:center;padding:0 var(--s-2);box-shadow:inset 0 -1px 0 var(--line);font-size:var(--t-xs);color:var(--muted);white-space:nowrap}
@@ -127,6 +129,8 @@ div.row{cursor:default}
 .set-cmd-note{font-size:var(--t-sm);color:var(--ink-2)}
 .set-version{display:grid;gap:var(--s-1);padding-block:var(--s-1)}
 .set-version-actions{display:flex;align-items:center;flex-wrap:wrap;min-height:var(--ctl);gap:var(--s-1)}
+/* alone, its words start where the values do */
+.set-version-actions>.btn-quiet:first-child{margin-left:calc(var(--s-3) * -1)}
 .set-cmd-row{display:flex;align-items:flex-start;gap:var(--s-2)}
 .set-cmd-row .fs-code{flex:1;min-width:0}
 .set-more{display:grid;gap:var(--s-3)}
@@ -215,8 +219,6 @@ div.row{cursor:default}
 .g-fleet>.fl-more{display:none}
 /* inline-grid as every .ib: as a flex box its icon sat at the press's left, 24 in from its right edge, off the gutter */
 html[data-layout="cards"] .g-fleet>.fl-more{display:inline-grid;justify-self:end}
-/* a name is a link: a thumb gets the row's height */
-html[data-layout="cards"] :is(.g-fleet,.provider-name) a.row-title{padding-block:var(--s-3);margin-block:calc(-1 * var(--s-3))}
 /* Grouped by computer: the group's state opens its panel; a row drags onto another group. */
 .fl-sum{flex:none;height:var(--ctl-sm);display:inline-flex;align-items:center;gap:var(--s-2);padding:0 var(--s-1) 0 var(--s-2);border-radius:var(--r-chip);color:var(--muted);font-size:var(--t-sm);white-space:nowrap;text-decoration:none}
 .fl-sum:hover,.fl-sum.is-on{background:var(--well-2);color:var(--ink)}
@@ -287,12 +289,14 @@ html[data-layout="cards"] :is(.g-fleet,.provider-name) a.row-title{padding-block
 /* ---------------- phone: rows put the name on the first line, the rest under it ---------------- */
 html[data-layout="cards"] .pk-settings .row[class*="g-"],html[data-layout="cards"] .pk-dashboard .row[class*="g-"]{height:auto;min-height:var(--row);padding:var(--s-2) var(--s-2);row-gap:var(--s-0);column-gap:var(--s-2h)}
 html[data-layout="cards"] .tbl-head{display:none}
+/* a name that opens its row answers a 44px tap without a taller row */
+html[data-layout="cards"] .pk-settings a.row-title{padding-block:var(--s-3);margin-block:calc(var(--s-3) * -1)}
 html[data-layout="cards"] .pk-settings .row.g-computer{--g:minmax(0,1.3fr) minmax(0,1fr) auto 14px;row-gap:var(--s-1)}
 html[data-layout="cards"] .g-computer .row-title{grid-column:1 / 3}
 html[data-layout="cards"] .g-computer .computer-state{grid-row:1;grid-column:3;text-align:right}
 html[data-layout="cards"] .g-computer>.ico{grid-row:1;grid-column:4}
-html[data-layout="cards"] .facts .fact.set-sw{grid-template-columns:minmax(0,1fr)}
-html[data-layout="cards"] .pk-settings .row.g-cpool-base{--g:minmax(0,1fr) auto 14px;row-gap:var(--s-1)}
+html[data-layout="cards"] .pk-settings .facts{row-gap:var(--s-1)}
+html[data-layout="cards"] .pk-settings .row.g-cpool-base{--g:minmax(0,1fr) auto 14px;row-gap:var(--s-1);padding-inline:var(--s-3)}
 html[data-layout="cards"] .g-cpool-base>.cpool-name{grid-column:1;grid-row:1;grid-template-columns:minmax(0,auto) auto;justify-content:start}
 html[data-layout="cards"] .g-cpool-base .row-cell{grid-column:2;grid-row:1;text-align:right}
 html[data-layout="cards"] .g-cpool-base .cpool-disk{grid-column:1;grid-row:2}
@@ -300,7 +304,7 @@ html[data-layout="cards"] .g-cpool-base .row-fig{grid-column:2;grid-row:2}
 html[data-layout="cards"] .g-cpool-base>.ico{grid-column:3;grid-row:1 / span 2}
 /* The owner’s Change button needs this height even while access is loading. */
 html[data-layout="cards"] .facts [data-target="setting:icon"]{min-height:var(--ctl)}
-html[data-layout="cards"] .verb{min-height:var(--ctl);display:inline-flex;align-items:center}
+html[data-layout="cards"] .verb{min-height:var(--ctl)}
 html[data-layout="cards"] .open-foot{flex-wrap:wrap;gap:0 calc(var(--s-6) + var(--s-0))}
 html[data-layout="cards"] .g-person{--g:var(--av-sm) minmax(0,1fr) auto;grid-template-areas:"av name role" ". sub seen"}
 html[data-layout="cards"] .g-person>:first-child{grid-area:av}
@@ -326,7 +330,7 @@ html[data-layout="cards"] .g-use>:nth-child(n+3):not(.is-strong){display:none}
 html[data-layout="cards"] .g-bots{--g:16px var(--av-sm) minmax(0,1fr) auto}
 html[data-layout="cards"] .g-bots>:nth-child(n+4):not(:last-child,.c-paid-by){display:none}
 html[data-layout="cards"] .row.g-fleet>.c-paid-by:empty{display:none}
-html[data-layout="cards"] .row.g-fleet>.c-paid-by{grid-column:3;grid-row:2}
+html[data-layout="cards"] .row.g-fleet>.c-paid-by{grid-column:3;grid-row:2;margin-top:calc(var(--s-2h) * -1)}
 html[data-layout="cards"] .g-mod{--g:minmax(0,1fr) auto}
 html[data-layout="cards"] .g-mod>:nth-child(n+2):not(.is-strong){display:none}
 html[data-layout="cards"] .g-lim{--g:var(--av-sm) minmax(0,1fr) auto auto;grid-template-areas:"av name used of" "bar bar bar per"}
@@ -359,7 +363,8 @@ html[data-layout="cards"] .g-fleet>.fl-more{margin-right:calc(var(--s-3) * -1)}
 html[data-layout="cards"] .g-line .row-title{white-space:normal;line-height:1.35}
 html[data-layout="cards"] .pk-settings .facts .fact:not(.set-sw),html[data-layout="cards"] .usage-page .facts .fact:not(.set-sw){grid-template-columns:132px minmax(0,1fr)}
 html[data-layout="cards"] .lim-cols{display:none}
-html[data-layout="cards"] .set-sw .opt{grid-template-columns:minmax(0,1fr) auto}
+html[data-layout="cards"] .set-sw .opt{min-height:var(--tap);grid-template-columns:minmax(0,1fr) auto}
+html[data-layout="cards"] .set-sw-detail{margin-top:calc(var(--s-1h) * -1)}
 /* Page owners: the pages left on their defaults are one line that opens them */
 .facts .set-defaults{min-height:30px;cursor:pointer;border-radius:var(--r-row)}
 .facts .set-defaults:hover{background:var(--hover)}
@@ -396,10 +401,10 @@ html[data-layout="cards"] .g-lim.is-pool .row-title{grid-area:av / av / name / n
 .provider-badge .pill{display:inline-block;white-space:normal;line-height:1.35;height:auto}
 .provider-more{justify-self:end}
 
-html[data-layout="cards"] .pk-settings .row.g-provider{--g:minmax(0,1fr) auto var(--ctl-sm);grid-template-areas:"name badge more" "use use .";gap:var(--s-1) var(--s-2);align-items:start}
-html[data-layout="cards"] .pk-settings .row.g-provider.has-agents{--g:minmax(0,1fr) auto var(--ctl-sm);grid-template-areas:"name badge more" "use agents ."}
-html[data-layout="cards"] .pk-settings .row.g-provider.has-kind{--g:minmax(0,1fr) auto var(--ctl-sm);grid-template-areas:"name badge more" "kind use ."}
-html[data-layout="cards"] .pk-settings .row.g-provider.has-kind.has-agents{--g:minmax(0,1fr) auto var(--ctl-sm);grid-template-areas:"name badge more" "kind agents ." "use use ."}
+html[data-layout="cards"] .pk-settings .row.g-provider{--g:minmax(0,1fr) auto var(--ctl-sm);grid-template-areas:"name badge more" "use use more";gap:var(--s-1) var(--s-2);align-items:start}
+html[data-layout="cards"] .pk-settings .row.g-provider.has-agents{--g:minmax(0,1fr) auto var(--ctl-sm);grid-template-areas:"name badge more" "use agents more"}
+html[data-layout="cards"] .pk-settings .row.g-provider.has-kind{--g:minmax(0,1fr) auto var(--ctl-sm);grid-template-areas:"name badge more" "kind use more"}
+html[data-layout="cards"] .pk-settings .row.g-provider.has-kind.has-agents{--g:minmax(0,1fr) auto var(--ctl-sm);grid-template-areas:"name badge more" "kind agents more" "use use more"}
 html[data-layout="cards"] .provider-name{grid-area:name}
 html[data-layout="cards"] .provider-kind{grid-area:kind}
 html[data-layout="cards"] .provider-usage{grid-area:use}

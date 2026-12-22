@@ -1,6 +1,6 @@
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useId, useState } from 'react';
+import { Fragment, useId, useState } from 'react';
 import { reasonIn, run } from '@/actions';
 import type { PlanExit } from '@/api/schema';
 import { meQuery } from '@/data';
@@ -328,13 +328,16 @@ function ProviderRow({
           {modelWeeks.length > 0 && <Line label="Model weeks">{modelWeeksText(modelWeeks)}</Line>}
           {agents.length > 0 && (
             <Line label="Picked by">
-              {agents.map((a, i) => (
-                <span key={a.id}>
-                  {i > 0 && ', '}
-                  {a.name}
-                  {a.fallback && <Pill>Fallback</Pill>}
-                </span>
-              ))}
+              {/* one run of words: each name a flex item of its own would be a column, and run off the page */}
+              <span>
+                {agents.map((a, i) => (
+                  <Fragment key={a.id}>
+                    {i > 0 && ', '}
+                    {a.name}
+                    {a.fallback && <> <Pill>Fallback</Pill></>}
+                  </Fragment>
+                ))}
+              </span>
             </Line>
           )}
         </Facts>

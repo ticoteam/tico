@@ -38,9 +38,10 @@
 
 /* Settings > Issue sync: the switcher and fields, then one row per stage */
 .sync-map-head{display:flex;flex-wrap:wrap;align-items:flex-end;gap:var(--s-2h);margin:0 0 var(--s-3)}
+.sync-map-head,.sync-map-head~.sync-note,.sync-map-foot{padding-inline:var(--s-2)}
 .sync-map-head>*{min-width:0}
 .sync-map{display:flex;flex-direction:column;gap:var(--s-0)}
-.sync-map-row{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1.4fr) auto auto auto;align-items:center;gap:var(--s-2);padding:var(--s-1h) var(--s-1);border-radius:var(--r-row)}
+.sync-map-row{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1.4fr) auto auto auto;align-items:center;gap:var(--s-2);padding:var(--s-1h) var(--s-2);border-radius:var(--r-row)}
 .sync-map-row.is-head{font-size:var(--t-xs);color:var(--muted)}
 .sync-map-row.is-done{border-top:1px solid var(--line)}
 .sync-map-stage{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ink)}
