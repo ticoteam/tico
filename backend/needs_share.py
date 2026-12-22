@@ -48,6 +48,9 @@ clock: Callable[[], float] = time.monotonic
 # The change topics whose writes can move a Needs you: a `needs` row names the people whose list moved, and a task's,
 # message's, thread's, bot's, person's or setup change can end a snooze or change what an item says. Run output,
 # computers, presence and the like (most of the log) never move it.
+# A busy topic stays when something on a list can move with it alone: an edited message's words log only `messages`, and
+# a thread's audience, members or close, which decide who may open a page kept in it, only `threads`. A `bots` row is
+# what a bot's run or access change logs, and a hold that pauses its task has no topic of its own.
 MARK_TOPICS = ("needs", "tasks", "messages", "threads", "bots", "people", "setup")
 # The whole mark in one statement: each topic's newest change, the roster clock (a bot paused or resumed), every
 # pipeline's settings (a stage's OK whose words change asks something else, which ends its snoozes), the team's

@@ -407,6 +407,22 @@ def needs_waits(item: dict[str, Any]) -> list[dict[str, Any]]:
     return [{**w, "task": item.get("task")} if "task" in item else w for w in children]
 
 
+def _prime_earlier(c: Any, asks: list[dict[str, Any]]) -> None:
+    """Read together, into the snapshot, what files.readable_earlier checks for the page each of these asks shows from
+    an earlier stage: about fifteen statements a page, one ask at a time. It still decides each page for the reader."""
+    from . import files
+
+    named = {ref for ask in asks for ref in (ask.get("earlier") or {}).get("source") or ()}
+    ids = {ref[len("page:") :].partition("@")[0] for ref in named if ref.startswith("page:")}
+    if len(ids) < 2:
+        return  # one page's own reads cost no more
+    F: Any = files
+    F.page_rows(c, ids)
+    F.deleted_page_refs(c, ids)
+    files_of = "SELECT id,task_id,scope FROM bot_files WHERE id IN (SELECT value FROM json_each(?))"
+    F.prime_visible(c, c.execute(files_of, (json.dumps(sorted(ids)),)).fetchall())
+
+
 def _needs_items(c: Any, auth: Any, who: Any, count_only: Any, snoozed: Any) -> list[dict[str, Any]]:
     """needs_items, built (no sharing), without the requests (`request_items`), which needs_items reads per caller."""
     V = _V()
@@ -474,6 +490,7 @@ def _needs_items(c: Any, auth: Any, who: Any, count_only: Any, snoozed: Any) -> 
                     if fid and not ver.isdigit():
                         unversioned_pages.append(fid)
         waiting_on.prime_file_versions(c, unversioned_pages)
+        _prime_earlier(c, [item["ask"] for item in items if item.get("ask")])
         for idx, item in enumerate(items):
             if item["kind"] != "ask":
                 continue

@@ -116,7 +116,8 @@ PROFILE = (
 def _manager_id(c, reports):
     """The id of the bot a stored reports_to names: its id, or on old rows its slug (`general-manager`). Access is
     keyed by id, and a slug it does not know reads as Open, so look a manager up by this before deciding who sees it."""
-    boss = H.resolve_bot(c, reports)
+    # By id first, which every bot's row answers without a read (H.bots primes it): no slug names another bot's id.
+    boss = H.bot(c, reports) or H.resolve_bot(c, reports)
     return boss["id"] if boss else reports
 
 
@@ -165,7 +166,8 @@ def _bot_view(
         repo = config["repo"] or ("emp-" + bot["slug"])
         from .shared_bots import follow
 
-        declared = follow(c, bot["id"], json.loads(config["config"]) if config["config"] else {}, rows.config)
+        own = rows.declared(bot["id"])
+        declared = follow(c, bot["id"], own, rows.config)
         row.update(
             {
                 "model": declared.get("model") or "",
@@ -206,7 +208,7 @@ def _bot_view(
                 "verbosity": verbosity(declared),
                 # What its tasks run on: a model (empty: its own), effort and context length; null is all the same.
                 "task_model": task_models.stored(declared),
-                "turns_at_once": start_places.bot_limit(json.loads(config["config"]) or {}),
+                "turns_at_once": start_places.bot_limit(own),
                 # Plain words for a cheaper task model on a high-stakes bot, against its model now ("" else).
                 "task_model_warning": task_models.warning(
                     c, settings, bot["id"], declared, task_models.of(declared), rows.providers(c, settings)
@@ -215,7 +217,7 @@ def _bot_view(
                 "manages_reports": report_managers.switch_on(declared),
                 "wake": wake_presets.waits(declared),
                 "profile": profiles.effective(declared),
-                "thread_mode": config["thread_mode"] or rooms.thread_mode(c, bot["id"], config),
+                "thread_mode": config["thread_mode"] or rooms.thread_mode(c, bot["id"], config, own),
             }
         )
     if needs("owners"):
@@ -306,13 +308,13 @@ def bots(
 
     with store.read_transaction() as c:
         privacy.snapshot(c)
-        registry_roster = views.roster(c)
+        registry_roster = views.roster(c, shared=True)  # only read below, as the entries are
         # Every bot's config, read only for a row whose owners come from it (a bot with no owner_ids of its own).
         entries_read = []
 
         def registry_entries():
             if not entries_read:
-                entries_read.append(views.entries(c, settings.github_owner))
+                entries_read.append(views.entries(c, settings.github_owner, shared=True))
             return entries_read[0]
 
         access = auth.bot_accesses(c, who)
@@ -468,8 +470,8 @@ def bot_detail(request: Request, deps: Injected, bot: str):
             row,
             level,
             access,
-            views.roster(c),
-            lambda: views.entries(c, settings.github_owner),
+            views.roster(c, shared=True),
+            lambda: views.entries(c, settings.github_owner, shared=True),
             who,
             BotRows(c, who, [bot], {bot} if level["read"] else set()),
         )

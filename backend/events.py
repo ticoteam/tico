@@ -50,6 +50,7 @@ unsigned.
 
 import asyncio
 import contextvars
+import functools
 import json
 import logging
 import sqlite3
@@ -2077,19 +2078,19 @@ def _bots(view, rows):
         last[row["subject_id"]] = row
         if row["kind"] == "sidebar":
             sidebar.add(row["subject_id"])
-    out = []
-    default = None
-    for slug, row in last.items():
-        if not view.bot_readable(slug):
-            continue
-        if default is None:
-            from . import usage_limits
+    shown = [slug for slug in last if view.bot_readable(slug)]
+    if not shown:
+        return []
+    from . import usage_limits
 
-            default = usage_limits.company(view.c)
-        entry = {"bot": slug, "status": status_line(view.c, view.who, slug, default, auth=view.auth)}
+    default = usage_limits.company(view.c)
+    inputs = view.snapshot.status_rows(shown)
+    out = []
+    for slug in shown:
+        entry = {"bot": slug, "status": status_line(view.c, view.who, slug, default, inputs[slug], auth=view.auth)}
         if slug in sidebar:  # its page reads its sidebar again, by its id or its slug (bot_task_tabs.py)
-            entry["sidebar"] = (view.c.execute("SELECT slug FROM bots WHERE id=?", (slug,)).fetchone() or [slug])[0]
-        out.append((row, entry))
+            entry["sidebar"] = (H.bot(view.c, slug) or {}).get("slug", slug)
+        out.append((last[slug], entry))
     return out
 
 
@@ -2250,6 +2251,7 @@ class _Snapshot:
         # the round that is sent them: stored rows, never anyone's answer. Shared: never change one.
         self.steps, self.step_sizes, self.decoded = {}, {}, {}
         self.jobs, self.attempts, self.capped = {}, {}, {}
+        self.status_inputs = {}  # bot id: what its status line reads of its tasks (status_rows)
         self.approvals = {}  # message id: its approval line as every reader sees it (approval_asks.judged), or None
         near = [poll.cursor for poll in polls if self.newest - TAIL_SPAN <= poll.cursor <= self.newest]
         if not near:
@@ -2276,6 +2278,19 @@ class _Snapshot:
                         "SELECT id, path FROM conversations WHERE id IN (%s)" % ",".join("?" * len(part)), part
                     ).fetchall()
                 )
+
+    def status_rows(self, slugs):
+        """{bot id: status_line's `inputs`} for these bots, each read once in this snapshot. The other rows their status
+        lines read are read with them, one statement a table, into the connection's read cache, where they stay for
+        the round (`_neutral`). One bot's own reads cost no more than those, so it is left to them."""
+        from . import task_privacy as privacy
+
+        wanted = [slug for slug in dict.fromkeys(slugs) if slug not in self.status_inputs]
+        if wanted:
+            self.status_inputs.update(privacy.status_inputs(self.c, wanted))
+        if len(wanted) > 1:
+            prime_status_lines(self.c, wanted)
+        return self.status_inputs
 
     def step_rows(self, refs):
         """{id: attempt_events row} of these run steps, each read once in this snapshot."""
@@ -2471,10 +2486,34 @@ def _between_viewers(c):
             del values[key]
 
 
+@functools.cache
+def _status_statements():
+    """The one-row statements whose rows a bot's status line is made from (status_line, prime_status_lines)."""
+    from . import browser_exit, execution, holds
+
+    return frozenset(
+        {
+            "SELECT * FROM bot_status WHERE bot=?",
+            H.BOT_SQL,
+            browser_exit.BOT_EXIT_SQL,
+            holds.OPEN_SQL,
+            execution.STOP_ATTEMPT_SQL,
+            execution.STOP_JOB_SQL,
+            execution.HELD_SQL,
+            execution.HELD_RUN_SQL,
+            execution.HELD_ATTEMPT_SQL,
+        }
+    )
+
+
 def _neutral(key):
+    from .execution import LAST_STOP
+
     return (
         key[0] == "one"
-        and key[1] == H.CONVERSATION_SQL
+        and (key[1] == H.CONVERSATION_SQL or key[1] in _status_statements())
+        or key[0] == read_cache.METADATA
+        and str(key[1][0]).startswith(LAST_STOP)
         or key[0] in ("threads_legacy_homes", "threads_legacy_slugs")
         or key == ("SELECT value FROM registry_metadata WHERE key=?", ("people",))
     )

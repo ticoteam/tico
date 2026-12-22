@@ -435,9 +435,9 @@ def _entries(c):
     return result
 
 
-def thread_mode(c, bot, row=None):
+def thread_mode(c, bot, row=None, config=None):
     """The main assistant is structurally personal; CPO is shared before registry republish.
-    `row` is the bot's bot_config row when the caller has read it already."""
+    `row` is the bot's bot_config row when the caller has read it already, and `config` that row's config parsed."""
     if bot == "assistant":
         return PERSONAL
     row = (
@@ -446,7 +446,8 @@ def thread_mode(c, bot, row=None):
             f"SELECT bc.thread_mode,{BS.CONFIG} AS config FROM bot_config bc {BS.JOIN} WHERE bc.bot=?", (bot,)
         ).fetchone()
     )
-    config = json.loads(row["config"] or "{}") if row else {}
+    if config is None:
+        config = json.loads(row["config"] or "{}") if row else {}
     value = str((row["thread_mode"] if row else None) or config.get("thread_mode") or "").strip().lower()
     if value in (PERSONAL, SHARED):
         return value
