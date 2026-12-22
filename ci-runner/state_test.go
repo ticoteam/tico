@@ -36,7 +36,7 @@ func completed(id int64, runner string) *scaleset.RunnerScaleSetMessage {
 }
 
 func TestARepeatedMessageMakesNoSecondRunner(t *testing.T) {
-	s := newState()
+	s := newState("tico")
 	for range 2 {
 		s.Apply(assigned(1, 2), noon)
 		s.Balance()
@@ -47,7 +47,7 @@ func TestARepeatedMessageMakesNoSecondRunner(t *testing.T) {
 }
 
 func TestAJobWhoseRunnerTookAnotherJobStillGetsOne(t *testing.T) {
-	s := newState()
+	s := newState("tico")
 	s.Apply(assigned(1, 2), noon)
 	made := s.Balance()
 	s.Apply(started(2, made[0].Name), noon) // job 1's runner takes job 2
@@ -59,7 +59,7 @@ func TestAJobWhoseRunnerTookAnotherJobStillGetsOne(t *testing.T) {
 }
 
 func TestAJobCancelledBeforeItStartsEndsOneRunner(t *testing.T) {
-	s := newState()
+	s := newState("tico")
 	s.Apply(assigned(1, 2), noon)
 	made := s.Balance()
 	s.Apply(completed(1, ""), noon)
@@ -77,7 +77,7 @@ func TestAJobCancelledBeforeItStartsEndsOneRunner(t *testing.T) {
 func TestRunnersAlwaysMatchTheJobsThatWait(t *testing.T) {
 	for seed := range uint64(300) {
 		random := rand.New(rand.NewPCG(seed, 1))
-		s := newState()
+		s := newState("tico")
 		for range 60 {
 			id := random.Int64N(12) + 1
 			var free []string
@@ -124,7 +124,7 @@ func TestRunnersAlwaysMatchTheJobsThatWait(t *testing.T) {
 
 func TestStateSurvivesARestartAndADamagedFileIsAnError(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "state.json")
-	s, err := load(path)
+	s, err := load(path, "tico")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -133,14 +133,14 @@ func TestStateSurvivesARestartAndADamagedFileIsAnError(t *testing.T) {
 	if err := s.save(path); err != nil {
 		t.Fatal(err)
 	}
-	again, err := load(path)
+	again, err := load(path, "tico")
 	if err != nil || !reflect.DeepEqual(s, again) {
 		t.Fatalf("got %+v, %v", again, err)
 	}
 	if err := os.WriteFile(path, []byte("{"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := load(path); err == nil {
+	if _, err := load(path, "tico"); err == nil {
 		t.Fatal("a damaged file was read as an empty state")
 	}
 }

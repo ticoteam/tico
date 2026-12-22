@@ -46,9 +46,14 @@ func newPool(id, socket string, shape Shape) *Pool {
 	}}
 }
 
-type refusal struct{ reason string }
+// refusal is the service's 409. When a machine must be released and not cancelled, it names what to release.
+type refusal struct {
+	Reason      string `json:"reason"`
+	Reservation string `json:"reservation_id"`
+	Epoch       string `json:"machine_epoch"`
+}
 
-func (r refusal) Error() string { return "the compute service refused: " + r.reason }
+func (r refusal) Error() string { return "the compute service refused: " + r.Reason }
 
 func (p *Pool) post(ctx context.Context, path string, body, answer any) error {
 	data, err := json.Marshal(body)
@@ -69,9 +74,9 @@ func (p *Pool) post(ctx context.Context, path string, body, answer any) error {
 		return fmt.Errorf("read the compute service's answer: %w", err)
 	}
 	if response.StatusCode == http.StatusConflict {
-		var no struct{ Reason string }
+		var no refusal
 		_ = json.Unmarshal(data, &no)
-		return refusal{no.Reason}
+		return no
 	}
 	if response.StatusCode != http.StatusOK {
 		return fmt.Errorf("the compute service answered %d to %s", response.StatusCode, path)
@@ -114,10 +119,6 @@ func (p *Pool) Want(ctx context.Context, runner Runner) (Place, error) {
 func (p *Pool) Ready(ctx context.Context, runner Runner) (string, error) {
 	p.keeping.Lock()
 	defer p.keeping.Unlock()
-	return p.ready(ctx, runner)
-}
-
-func (p *Pool) ready(ctx context.Context, runner Runner) (string, error) {
 	var answer struct {
 		ReservationID string `json:"reservation_id"`
 	}
@@ -156,16 +157,15 @@ func (p *Pool) End(ctx context.Context, runner Runner) (bool, error) {
 	if runner.Reservation == "" {
 		var answer struct{ Status string }
 		err := p.post(ctx, "/v1/cancel", map[string]any{"kind": "ci", "work_id": runner.Name, "generation": 0}, &answer)
-		if _, refused := err.(refusal); !refused {
+		no, refused := err.(refusal)
+		if !refused {
 			return err == nil && answer.Status == "released", err
 		}
-		// Its job started and the answer to Ready was lost. Asking again gives the same one, unless the lease has lapsed.
-		if runner.Reservation, err = p.ready(ctx, runner); err != nil {
-			if _, refused := err.(refusal); refused {
-				return true, nil // the machine ends itself after its one job
-			}
-			return false, err
+		// Its job started and the answer to Ready was lost.
+		if no.Reason != "release_required" || no.Reservation == "" || no.Epoch != runner.Name {
+			return false, fmt.Errorf("could not cancel %s: %w", runner.Name, err)
 		}
+		runner.Reservation = no.Reservation
 	}
 	if err := p.operate(ctx, "/v1/release", runner); err != nil {
 		return false, err

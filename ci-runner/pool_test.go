@@ -62,24 +62,32 @@ func TestWhatTheServiceAnswersAboutAMachine(t *testing.T) {
 }
 
 func TestARunnerIsGivenBackWhateverIsKnownAboutIt(t *testing.T) {
-	const refused = `{"reason":"release_required"}`
+	const (
+		freed   = `{"status":"released"}`
+		started = `{"reason":"release_required","reservation_id":"a","machine_epoch":"n"}`
+		another = `{"reason":"release_required","reservation_id":"a","machine_epoch":"m"}`
+	)
 	for name, c := range map[string]struct {
-		runner  Runner
+		held    string
 		answers map[string][]string
 		calls   int
 		gone    bool
+		fails   bool
 	}{
-		"never started":      {Runner{}, map[string][]string{"/v1/cancel": {`{"status":"released"}`}}, 1, true},
-		"still stopping":     {Runner{}, map[string][]string{"/v1/cancel": {`{"status":"stopping"}`}}, 1, false},
-		"had a job":          {Runner{Reservation: "a"}, map[string][]string{"/v1/release": {`{"status":"released"}`}}, 1, true},
-		"reservation lost":   {Runner{}, map[string][]string{"/v1/cancel": {refused}, "/v1/ready": {`{"reservation_id":"a"}`}, "/v1/release": {`{}`}}, 3, true},
-		"and lease ran out":  {Runner{}, map[string][]string{"/v1/cancel": {refused}, "/v1/ready": {`{"reason":"already_assigned"}`}}, 2, true},
+		"never started":    {"", map[string][]string{"/v1/cancel": {freed}}, 1, true, false},
+		"still stopping":   {"", map[string][]string{"/v1/cancel": {`{"status":"stopping"}`}}, 1, false, false},
+		"had a job":        {"a", map[string][]string{"/v1/release": {freed}}, 1, true, false},
+		"reservation lost": {"", map[string][]string{"/v1/cancel": {started}, "/v1/release": {freed}}, 2, true, false},
+		"another machine":  {"", map[string][]string{"/v1/cancel": {another}}, 1, false, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			pool, asked := service(t, c.answers)
-			gone, err := pool.End(t.Context(), c.runner)
-			if gone != c.gone || err != nil || len(*asked) != c.calls {
+			gone, err := pool.End(t.Context(), Runner{Name: "n", Reservation: c.held})
+			if gone != c.gone || (err != nil) != c.fails || len(*asked) != c.calls {
 				t.Fatalf("got %v, %v after %v", gone, err, *asked)
+			}
+			if last := (*asked)[c.calls-1]; last["path"] == "/v1/release" && last["reservation_id"] != "a" {
+				t.Fatalf("released %v", last)
 			}
 		})
 	}

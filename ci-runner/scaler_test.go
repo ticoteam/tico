@@ -66,7 +66,7 @@ func (f *fakeGitHub) Remove(context.Context, int64) error {
 func scaler(t *testing.T) (*Scaler, *fakeGitHub, *fakeCompute) {
 	github, compute := &fakeGitHub{}, &fakeCompute{fail: map[string]error{}, place: Place{Request: "r1"}}
 	return &Scaler{
-		Runners: github, Compute: compute, Path: filepath.Join(t.TempDir(), "state.json"), state: newState(),
+		Runners: github, Compute: compute, Path: filepath.Join(t.TempDir(), "state.json"), state: newState("tico"),
 		Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Now: func() time.Time { return noon },
 		Allow: func(context.Context, scaleset.JobMessageBase) error { return nil },
 	}, github, compute
@@ -112,7 +112,7 @@ func TestAJobFromOfferToEnd(t *testing.T) {
 	compute.expect(t, "end tico-1-1")
 	say(nil)
 	compute.expect(t)
-	if kept, err := load(s.Path); err != nil || len(kept.Runners)+len(kept.Jobs) != 0 {
+	if kept, err := load(s.Path, "tico"); err != nil || len(kept.Runners)+len(kept.Jobs) != 0 {
 		t.Fatalf("left behind: %+v, %v", kept, err)
 	}
 }

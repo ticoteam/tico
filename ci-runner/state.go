@@ -45,12 +45,14 @@ type State struct {
 	// Done keeps finished jobs for a day, so a repeated message cannot bring one back.
 	Done map[int64]time.Time `json:"done"`
 	Made int                 `json:"made"` // runners made so far
+
+	set string // starts each runner's name, so two sets never share one
 }
 
 const doneFor = 24 * time.Hour
 
-func newState() *State {
-	return &State{Jobs: map[int64]*Job{}, Runners: map[string]*Runner{}, Done: map[int64]time.Time{}}
+func newState(set string) *State {
+	return &State{set: set, Jobs: map[int64]*Job{}, Runners: map[string]*Runner{}, Done: map[int64]time.Time{}}
 }
 
 // Apply takes in what GitHub said. JobAvailable is not here: those are offers, and taking one makes it JobAssigned.
@@ -121,7 +123,7 @@ func (s *State) Balance() []*Runner {
 	var added []*Runner
 	for _, job := range waiting[len(spare):] {
 		s.Made++
-		runner := &Runner{Name: fmt.Sprintf("tico-%d-%d", job.ID, s.Made), QueuedAt: job.QueuedAt}
+		runner := &Runner{Name: fmt.Sprintf("%s-%d-%d", s.set, job.ID, s.Made), QueuedAt: job.QueuedAt}
 		s.Runners[runner.Name] = runner
 		added = append(added, runner)
 	}
@@ -129,15 +131,15 @@ func (s *State) Balance() []*Runner {
 }
 
 // load reads the state file. A missing file is a first start; a damaged one is an error, not an empty state.
-func load(path string) (*State, error) {
+func load(path, set string) (*State, error) {
 	data, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		return newState(), nil
+		return newState(set), nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	state := newState()
+	state := newState(set)
 	if err := json.Unmarshal(data, state); err != nil {
 		return nil, err
 	}

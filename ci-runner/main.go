@@ -38,7 +38,8 @@ type Set struct {
 	Shape
 }
 
-var setName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
+// GitHub allows 64 characters in a runner's name, which is this, the job and a count.
+var setName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,35}$`)
 
 func readConfig(path string) (Config, error) {
 	config := Config{Group: "default"}
@@ -89,7 +90,7 @@ func run(ctx context.Context, config Config, log *slog.Logger) error {
 	scalers := map[string]*Scaler{}
 	for _, set := range config.Sets {
 		path := filepath.Join(config.State, set.Name+".json")
-		state, err := load(path)
+		state, err := load(path, set.Name)
 		if err != nil {
 			return fmt.Errorf("read %s: %w", path, err)
 		}
