@@ -2,33 +2,26 @@ package main
 
 import (
 	"cmp"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/actions/scaleset"
 )
 
-// Job is one GitHub job we took that has not finished.
-type Job struct {
-	ID       int64     `json:"id"` // GitHub's runner request ID
-	Repo     string    `json:"repo"`
-	QueuedAt time.Time `json:"queuedAt"`
-	Runner   string    `json:"runner,omitempty"` // the runner GitHub gave it, once it starts
-}
-
-// Runner is one throwaway machine. GitHub gives a waiting job to any free runner of the set, so a runner made for one
-// job may run another. That is why the two are counted against each other and never paired up in advance.
+// Runner is one throwaway machine. GitHub gives a waiting job to any free runner of the set, so a runner is never made
+// for one job in particular: there are only as many free runners as jobs that wait.
 type Runner struct {
 	Name     string    `json:"name"` // never used twice; also the work ID it holds compute under
 	QueuedAt time.Time `json:"queuedAt"`
-	Started  bool      `json:"started"`
-	Ending   bool      `json:"ending"` // to be stopped, and forgotten once compute says so
+	Started  bool      `json:"started"` // it has a job
+	Ending   bool      `json:"ending"`  // to be stopped, and forgotten once compute says so
 
 	GitHubID    int64     `json:"githubID,omitempty"`
 	Config      string    `json:"config,omitempty"`      // its one-use GitHub config, a secret; dropped once its job starts
@@ -40,37 +33,24 @@ type Runner struct {
 // State is what one scale set knows. It is saved before a message is acknowledged, so a restart repeats a message and
 // never loses one. Every change here is safe to apply twice.
 type State struct {
-	Jobs    map[int64]*Job     `json:"jobs"`
+	// GitHub's own counts, from its last message. Its messages about single jobs cannot be counted instead: GitHub takes
+	// a job back and assigns it again when no runner is ready in time.
+	Jobs    int                `json:"jobs"`    // jobs of this set that have not ended, the running ones too
+	Running int                `json:"running"` // those that run
 	Runners map[string]*Runner `json:"runners"`
-	// Done keeps finished jobs for a day, so a repeated message cannot bring one back.
-	Done map[int64]time.Time `json:"done"`
-	Made int                 `json:"made"` // runners made so far
 
-	set string // starts each runner's name, so two sets never share one
+	name func() string
 }
-
-const doneFor = 24 * time.Hour
 
 func newState(set string) *State {
-	return &State{set: set, Jobs: map[int64]*Job{}, Runners: map[string]*Runner{}, Done: map[int64]time.Time{}}
+	return &State{Runners: map[string]*Runner{}, name: func() string { return set + "-" + strings.ToLower(rand.Text()[:12]) }}
 }
 
-// Apply takes in what GitHub said. JobAvailable is not here: those are offers, and taking one makes it JobAssigned.
-func (s *State) Apply(message *scaleset.RunnerScaleSetMessage, now time.Time) {
-	for id, at := range s.Done {
-		if now.Sub(at) > doneFor {
-			delete(s.Done, id)
-		}
-	}
-	for _, one := range message.JobAssignedMessages {
-		s.job(one.JobMessageBase)
-	}
+// Apply takes in what GitHub said.
+func (s *State) Apply(message *scaleset.RunnerScaleSetMessage) {
 	for _, one := range message.JobStartedMessages {
-		if job := s.job(one.JobMessageBase); job != nil {
-			job.Runner = one.RunnerName
-		}
-		if runner := s.Runners[one.RunnerName]; runner != nil {
-			runner.Started = true
+		if runner := s.Runners[one.RunnerName]; runner != nil && !runner.Started {
+			runner.Started, runner.Ending = true, false // one about to be stopped as spare is needed after all
 		}
 	}
 	for _, one := range message.JobCompletedMessages {
@@ -78,52 +58,37 @@ func (s *State) Apply(message *scaleset.RunnerScaleSetMessage, now time.Time) {
 		if runner := s.Runners[one.RunnerName]; runner != nil {
 			runner.Ending = true
 		}
-		delete(s.Jobs, one.RunnerRequestID)
-		s.Done[one.RunnerRequestID] = now
+	}
+	if now := message.Statistics; now != nil {
+		s.Jobs, s.Running = now.TotalAssignedJobs, now.TotalRunningJobs
 	}
 }
 
-func (s *State) job(from scaleset.JobMessageBase) *Job {
-	if _, done := s.Done[from.RunnerRequestID]; done {
-		return nil
-	}
-	if job := s.Jobs[from.RunnerRequestID]; job != nil {
-		return job
-	}
-	job := &Job{ID: from.RunnerRequestID, Repo: from.OwnerName + "/" + from.RepositoryName, QueuedAt: from.QueueTime}
-	s.Jobs[job.ID] = job
-	return job
-}
-
-// Balance keeps one unstarted runner for each job still waiting. It adds and returns the runners to make, and marks the
-// ones nobody needs as ending, newest first.
-func (s *State) Balance() []*Runner {
-	var waiting []*Job
-	for _, job := range s.Jobs {
-		if job.Runner == "" {
-			waiting = append(waiting, job)
-		}
-	}
-	slices.SortFunc(waiting, func(a, b *Job) int {
-		return cmp.Or(a.QueuedAt.Compare(b.QueuedAt), cmp.Compare(a.ID, b.ID))
-	})
-	var spare []*Runner
+// Balance keeps one free runner for each job that waits. It adds and returns the runners to make, and marks the ones
+// nobody needs as ending, newest first.
+func (s *State) Balance(now time.Time) []*Runner {
+	var free []*Runner
+	busy := 0
 	for _, runner := range s.Runners {
-		if !runner.Started && !runner.Ending {
-			spare = append(spare, runner)
+		switch {
+		case runner.Ending:
+		case runner.Started:
+			busy++
+		default:
+			free = append(free, runner)
 		}
 	}
-	slices.SortFunc(spare, func(a, b *Runner) int {
+	slices.SortFunc(free, func(a, b *Runner) int {
 		return cmp.Or(b.QueuedAt.Compare(a.QueuedAt), cmp.Compare(b.Name, a.Name))
 	})
-	for len(spare) > len(waiting) {
-		spare[0].Ending = true
-		spare = spare[1:]
+	waiting := max(0, s.Jobs-max(busy, s.Running))
+	for len(free) > waiting {
+		free[0].Ending = true
+		free = free[1:]
 	}
 	var added []*Runner
-	for _, job := range waiting[len(spare):] {
-		s.Made++
-		runner := &Runner{Name: fmt.Sprintf("%s-%d-%d", s.set, job.ID, s.Made), QueuedAt: job.QueuedAt}
+	for range waiting - len(free) {
+		runner := &Runner{Name: s.name(), QueuedAt: now}
 		s.Runners[runner.Name] = runner
 		added = append(added, runner)
 	}

@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -38,8 +37,8 @@ type Set struct {
 	Shape
 }
 
-// GitHub allows 64 characters in a runner's name, which is this, the job and a count.
-var setName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,35}$`)
+// A runner's name is this and 13 more characters, and GitHub allows 64.
+var setName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,49}$`)
 
 func readConfig(path string) (Config, error) {
 	config := Config{Group: "default"}
@@ -80,12 +79,10 @@ func run(ctx context.Context, config Config, log *slog.Logger) error {
 	if info, err := os.Stat(config.State); err != nil || info.Mode().Perm()&0o077 != 0 {
 		return fmt.Errorf("the state directory %s must be private to this user", config.State)
 	}
-	web := &http.Client{Timeout: 30 * time.Second}
-	client, token, err := config.connect(web)
+	client, err := config.connect()
 	if err != nil {
 		return err
 	}
-	runs := &Runs{API: apiURL(config.URL), Token: token, HTTP: web}
 
 	scalers := map[string]*Scaler{}
 	for _, set := range config.Sets {
@@ -95,7 +92,7 @@ func run(ctx context.Context, config Config, log *slog.Logger) error {
 			return fmt.Errorf("read %s: %w", path, err)
 		}
 		scalers[set.Name] = &Scaler{
-			Compute: newPool(config.Pool, config.Socket, set.Shape), Allow: runs.Allow, Path: path,
+			Compute: newPool(config.Pool, config.Socket, set.Shape), Path: path,
 			Log: log.With("set", set.Name), Now: time.Now, state: state,
 		}
 	}

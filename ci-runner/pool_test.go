@@ -50,12 +50,12 @@ func TestWhatTheServiceAnswersAboutAMachine(t *testing.T) {
 		`{"status":"held","reservation_id":"a","runner_id":"b","expires_at":10}`: {},
 	} {
 		pool, asked := service(t, map[string][]string{"/v1/reserve": {body}})
-		place, err := pool.Want(t.Context(), Runner{Name: "tico-1-1", QueuedAt: noon, Config: "abc="})
+		place, err := pool.Want(t.Context(), Runner{Name: "tico-1", QueuedAt: noon, Config: "abc="})
 		if place != want || (err != nil) != strings.Contains(body, "held") {
 			t.Errorf("%s: got %+v, %v", body, place, err)
 		}
 		sent := (*asked)[0]
-		if sent["work_id"] != "tico-1-1" || sent["memory_bytes"] != float64(8<<30) || sent["requires"] == nil {
+		if sent["work_id"] != "tico-1" || sent["memory_bytes"] != float64(8<<30) || sent["requires"] == nil {
 			t.Errorf("sent %v", sent)
 		}
 	}

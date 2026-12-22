@@ -44,7 +44,7 @@ var (
 	errHasJob   = errors.New("this runner has a job")
 )
 
-// Taker is the part of GitHub's message session that takes jobs.
+// Taker takes the jobs that GitHub offers. github.com assigns jobs without an offer; a GitHub server can still make one.
 type Taker interface {
 	AcquireJobs(ctx context.Context, requestIDs []int64) ([]int64, error)
 }
@@ -53,7 +53,6 @@ type Taker interface {
 // the machines going in between.
 type Scaler struct {
 	Runners Runners
-	Allow   func(context.Context, scaleset.JobMessageBase) error
 	Compute Compute
 	Path    string // the state file
 	Log     *slog.Logger
@@ -74,37 +73,44 @@ func (s *Scaler) Scale(ctx context.Context, from Taker, message *scaleset.Runner
 	if message == nil {
 		return nil
 	}
-	if err := s.take(ctx, from, message.JobAvailableMessages); err != nil {
-		return err
+	s.tell(message)
+	if offers := message.JobAvailableMessages; len(offers) > 0 {
+		var wanted []int64
+		for _, offer := range offers {
+			wanted = append(wanted, offer.RunnerRequestID)
+		}
+		if _, err := from.AcquireJobs(ctx, wanted); err != nil {
+			return fmt.Errorf("take jobs: %w", err)
+		}
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.state.Apply(message, s.Now())
-	s.state.Balance()
+	s.state.Apply(message)
+	s.state.Balance(s.Now())
 	return s.state.save(s.Path)
 }
 
-// take accepts the offered jobs that may run here. A job we could not check is offered again; the others still go on.
-func (s *Scaler) take(ctx context.Context, from Taker, offers []*scaleset.JobAvailable) error {
-	var wanted []int64
-	var unsure []error
-	for _, offer := range offers {
-		err := s.Allow(ctx, offer.JobMessageBase)
-		switch {
-		case err == nil:
-			wanted = append(wanted, offer.RunnerRequestID)
-		case errors.Is(err, errRefused):
-			s.Log.Warn("job refused", "repo", offer.OwnerName+"/"+offer.RepositoryName, "run", offer.WorkflowRunID, "why", err)
-		default:
-			unsure = append(unsure, err)
-		}
+// tell logs what GitHub said, so a job can be followed from here to its run.
+func (s *Scaler) tell(message *scaleset.RunnerScaleSetMessage) {
+	log := func(what string, job scaleset.JobMessageBase, more ...any) {
+		s.Log.Info(what, append([]any{"repo", job.OwnerName + "/" + job.RepositoryName, "run", job.WorkflowRunID,
+			"job", job.JobID, "event", job.EventName}, more...)...)
 	}
-	if len(wanted) > 0 {
-		if _, err := from.AcquireJobs(ctx, wanted); err != nil {
-			unsure = append(unsure, fmt.Errorf("take jobs: %w", err))
-		}
+	for _, one := range message.JobAvailableMessages {
+		log("job offered", one.JobMessageBase)
 	}
-	return errors.Join(unsure...)
+	for _, one := range message.JobAssignedMessages {
+		log("job assigned", one.JobMessageBase)
+	}
+	for _, one := range message.JobStartedMessages {
+		log("job started", one.JobMessageBase, "runner", one.RunnerName)
+	}
+	for _, one := range message.JobCompletedMessages {
+		log("job ended", one.JobMessageBase, "runner", one.RunnerName, "result", one.Result)
+	}
+	if now := message.Statistics; now != nil {
+		s.Log.Info("counts", "jobs", now.TotalAssignedJobs, "running", now.TotalRunningJobs)
+	}
 }
 
 // Tick moves runners one step: those still waiting for a job when `starting`, else those that have one or are ending.
@@ -112,7 +118,7 @@ func (s *Scaler) take(ctx context.Context, from Taker, offers []*scaleset.JobAva
 // up another's.
 func (s *Scaler) Tick(ctx context.Context, starting bool) {
 	s.mu.Lock()
-	if starting && len(s.state.Balance()) > 0 {
+	if starting && len(s.state.Balance(s.Now())) > 0 {
 		if err := s.state.save(s.Path); err != nil {
 			s.Log.Warn("could not save", "why", err)
 		}

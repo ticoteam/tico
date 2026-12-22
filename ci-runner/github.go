@@ -3,16 +3,12 @@ package main
 import (
 	"context"
 	"crypto/x509"
-	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
 	"log/slog"
-	"net/http"
-	"net/url"
 	"os"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/actions/scaleset"
@@ -30,93 +26,31 @@ type Account struct {
 
 var system = scaleset.SystemInfo{System: "tico-ci-runner", Subsystem: "listener"}
 
-// connect gives a client for scale sets, and tokens for the REST API.
-func (a Account) connect(web *http.Client) (*scaleset.Client, func(context.Context) (string, error), error) {
+func (a Account) connect() (*scaleset.Client, error) {
 	if a.TokenFile != "" {
 		data, err := os.ReadFile(a.TokenFile)
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
-		token := strings.TrimSpace(string(data))
-		client, err := scaleset.NewClientWithPersonalAccessToken(scaleset.NewClientWithPersonalAccessTokenConfig{
-			GitHubConfigURL: a.URL, PersonalAccessToken: token, SystemInfo: system,
+		return scaleset.NewClientWithPersonalAccessToken(scaleset.NewClientWithPersonalAccessTokenConfig{
+			GitHubConfigURL: a.URL, PersonalAccessToken: strings.TrimSpace(string(data)), SystemInfo: system,
 		})
-		return client, func(context.Context) (string, error) { return token, nil }, err
 	}
 	data, err := os.ReadFile(a.KeyFile)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	block, _ := pem.Decode(data)
 	if block == nil {
-		return nil, nil, errors.New("the GitHub App's key file is not PEM")
+		return nil, errors.New("the GitHub App's key file is not PEM")
 	}
 	key, err := x509.ParsePKCS1PrivateKey(block.Bytes)
 	if err != nil {
-		return nil, nil, errors.New("the GitHub App's key file is not a GitHub key")
+		return nil, errors.New("the GitHub App's key file is not a GitHub key")
 	}
-	jwt := &scaleset.SignerJWTProvider{ClientID: a.ClientID, Signer: key}
-	client, err := scaleset.NewClientWithJWTProvider(scaleset.ClientWithJWTProviderConfig{
+	return scaleset.NewClientWithJWTProvider(scaleset.ClientWithJWTProviderConfig{
 		GitHubConfigURL: a.URL, InstallationID: a.InstallationID, SystemInfo: system,
-	}, jwt)
-	tokens := &appTokens{api: apiURL(a.URL), installation: a.InstallationID, jwt: jwt, http: web}
-	return client, tokens.get, err
-}
-
-func apiURL(github string) string {
-	at, err := url.Parse(github)
-	if err != nil || at.Host == "github.com" || at.Host == "www.github.com" {
-		return "https://api.github.com"
-	}
-	return at.Scheme + "://" + at.Host + "/api/v3"
-}
-
-// appTokens keeps one installation token until shortly before it ends; GitHub's last an hour.
-type appTokens struct {
-	api          string
-	installation int64
-	jwt          scaleset.JWTProvider
-	http         *http.Client
-
-	mu    sync.Mutex
-	token string
-	ends  time.Time
-}
-
-func (t *appTokens) get(ctx context.Context) (string, error) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if time.Until(t.ends) > 5*time.Minute {
-		return t.token, nil
-	}
-	signed, err := t.jwt.Token(ctx)
-	if err != nil {
-		return "", err
-	}
-	where := fmt.Sprintf("%s/app/installations/%d/access_tokens", t.api, t.installation)
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, where, nil)
-	if err != nil {
-		return "", err
-	}
-	request.Header.Set("Authorization", "Bearer "+signed)
-	request.Header.Set("Accept", "application/vnd.github+json")
-	response, err := t.http.Do(request)
-	if err != nil {
-		return "", err
-	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusCreated {
-		return "", fmt.Errorf("GitHub answered %d to the app's sign-in", response.StatusCode)
-	}
-	var answer struct {
-		Token     string    `json:"token"`
-		ExpiresAt time.Time `json:"expires_at"`
-	}
-	if err := json.NewDecoder(response.Body).Decode(&answer); err != nil {
-		return "", err
-	}
-	t.token, t.ends = answer.Token, answer.ExpiresAt
-	return t.token, nil
+	}, &scaleset.SignerJWTProvider{ClientID: a.ClientID, Signer: key})
 }
 
 // Fleet is one scale set at GitHub: the runners of one size.
