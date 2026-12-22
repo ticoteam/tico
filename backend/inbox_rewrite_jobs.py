@@ -218,11 +218,14 @@ class RewriteJobQueue:
             found = any(job.state == "pending" and runner_id in job.runner_ids for job in self._jobs.values())
             return found, expired
 
-    def pending_for(self, person: str) -> tuple[int, list[_ExpiredCleanup]]:
+    def pending_for(
+        self, person: str, besides: Iterable[inbox_rewrite.RewriteKey] = ()
+    ) -> tuple[int, list[_ExpiredCleanup]]:
+        skip = frozenset(besides)
         now = _now()
         with self._lock:
             expired = self._collect_expired_locked(now)
-            count = sum(1 for job in self._jobs.values() if job.person == person)
+            count = sum(1 for job in self._jobs.values() if job.person == person and job.key not in skip)
             return count, expired
 
     def reserve_for_claim(self, runner_id: str) -> tuple[PendingJob | None, list[_ExpiredCleanup]]:
@@ -445,11 +448,12 @@ def has_pending_for(store: Any, runner_id: str) -> bool:
     return found
 
 
-def pending_for(store: Any, person: str) -> int:
+def pending_for(store: Any, person: str, *, besides: Iterable[inbox_rewrite.RewriteKey] = ()) -> int:
+    """Jobs `person` has in `store`'s queue, leaving out the keys in `besides` (counted elsewhere by the caller)."""
     q = _queue_for(store, create=False)
     if q is None:
         return 0
-    count, expired = q.pending_for(person)
+    count, expired = q.pending_for(person, besides)
     if expired:
         _cleanup(store, expired)
     return count

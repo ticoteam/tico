@@ -1131,6 +1131,50 @@ def test_retarget_and_wake_dedup_rearm_failure_safety(api, env, monkeypatch):
     assert _enq("claimed-mid-wake", [priv["runner_id"]]) and JOBS.pending_for(api.app.state.store, BEN) == 1
 
 
+def test_rewrite_mid_handoff_counts_once_so_the_last_item_under_the_cap_is_kept(api, env, monkeypatch):
+    setup_vault(api)
+    _connect_typesafe(api, monkeypatch)
+    _add_personal_claude_plan(api, token="ben-test", email="ben@acme.example", n=72)
+    box = _online_personal_runner(api, operator="ben", label="Ben Box")
+    cfg = {"enabled": True, "pool": IP.PLAN_POOL, "model": "claude-haiku-5-5"}
+    put(api, "inbox/rules", {"rewrite": cfg}, token="ben-test")
+    store, auth = api.app.state.store, api.app.state.auth
+    with store.read() as c:
+        ben_who = auth.identity_for_actor(c, BEN)
+    cand = RW.Candidate(item_ref="thread:seed", lane="threads", item_version="1", title="Seed")
+    for i in range(RW.MAX_ITEMS_PER_READ - 2):
+        key = RW.key_of("ws", BEN, f"thread:seed-{i}", "1", f"dig-{i}", "claude-haiku-5-5", "cfg")
+        assert JOBS.enqueue(store, auth, ben_who, BEN, cfg, cand, key, [box["runner_id"]], None)
+
+    # Hold the next rewrite between its handoff to the runner queue and its worker's return: it is in both.
+    handed, release = threading.Event(), threading.Event()
+    real_enqueue = JOBS.enqueue
+
+    def held_enqueue(*args):
+        queued = real_enqueue(*args)
+        if not handed.is_set():
+            handed.set()
+            assert release.wait(10)
+        return queued
+
+    monkeypatch.setattr(JOBS, "enqueue", held_enqueue)
+    try:
+        say(api, members_thread(api, members=(ANA, BEN), title="Mid handoff"), "@ben confirm alpha?", actor=ANA)
+        env.clarity_map["Mid handoff"] = ("buried", 0.9)
+        get(api, "inbox", token="ben-test")
+        assert handed.wait(5)
+        assert JOBS.pending_for(store, BEN) == RW.MAX_ITEMS_PER_READ - 1
+
+        say(api, members_thread(api, members=(ANA, BEN), title="Last under cap"), "@ben confirm beta?", actor=ANA)
+        env.clarity_map["Last under cap"] = ("buried", 0.9)
+        get(api, "inbox", token="ben-test")
+        assert C.idle(10)
+        assert RW._pending_for(BEN, store) == RW.MAX_ITEMS_PER_READ
+    finally:
+        release.set()
+    assert RW.idle(10) and JOBS.pending_for(store, BEN) == RW.MAX_ITEMS_PER_READ
+
+
 def test_live_turns_shared_admission_two_runners_bot_turn_and_settings_toggle(api, env, monkeypatch):
     from backend import agent_subscriptions as AS
 

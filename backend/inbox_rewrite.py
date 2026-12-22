@@ -1265,19 +1265,22 @@ class ReadBudget:
 
 
 _POOL = threading.Condition()
-_QUEUE: deque[tuple[str, Callable[[], None]]] = deque()
-_PENDING_BY_PERSON: dict[str, int] = {}
+_QUEUE: deque[tuple[str, RewriteKey, Callable[[], None]]] = deque()
+_PENDING_BY_PERSON: dict[str, list[RewriteKey]] = {}
 _RUNNING = [0]
 
 
 def _pending_for(person: str, store: Any = None) -> int:
+    """Rewrites `person` has in the pool or, with `store`, its runner queue. A plan rewrite is in both from its handoff
+    until its worker returns, and counts once: counted twice, it would refuse the last item the cap allows. The pool is
+    read first because rewrites only move from it to the queue, so none is missed."""
     with _POOL:
-        count = _PENDING_BY_PERSON.get(person, 0)
-    if store is not None:
-        from . import inbox_rewrite_jobs
+        pooled = list(_PENDING_BY_PERSON.get(person, ()))
+    if store is None:
+        return len(pooled)
+    from . import inbox_rewrite_jobs
 
-        count += inbox_rewrite_jobs.pending_for(store, person)
-    return count
+    return len(pooled) + inbox_rewrite_jobs.pending_for(store, person, besides=pooled)
 
 
 def forget_viewer(store: Any, person: str, *, c: Any = None) -> None:
@@ -1312,28 +1315,26 @@ def _work() -> None:
                 _RUNNING[0] -= 1
                 _POOL.notify_all()
                 return
-            person, job = _QUEUE.popleft()
+            person, key, job = _QUEUE.popleft()
         try:
             job()
         except Exception as exc:  # noqa: BLE001 - a failed rewrite never kills a worker thread
             LOG.warning("Inbox rewrite failed: %s", type(exc).__name__)
         finally:
             with _POOL:
-                left = _PENDING_BY_PERSON.get(person, 0) - 1
-                if left > 0:
-                    _PENDING_BY_PERSON[person] = left
-                else:
-                    _PENDING_BY_PERSON.pop(person, None)
+                pending = _PENDING_BY_PERSON[person]
+                pending.remove(key)
+                if not pending:
+                    del _PENDING_BY_PERSON[person]
 
 
-def _submit(person: str, job: Callable[[], None]) -> bool:
+def _submit(person: str, key: RewriteKey, job: Callable[[], None]) -> bool:
     """Enqueue `job` if `person` has fewer than MAX_ITEMS_PER_READ jobs pending or running."""
     with _POOL:
-        pending = _PENDING_BY_PERSON.get(person, 0)
-        if pending >= MAX_ITEMS_PER_READ:
+        if len(_PENDING_BY_PERSON.get(person, ())) >= MAX_ITEMS_PER_READ:
             return False
-        _PENDING_BY_PERSON[person] = pending + 1
-        _QUEUE.append((person, job))
+        _PENDING_BY_PERSON.setdefault(person, []).append(key)
+        _QUEUE.append((person, key, job))
         if _RUNNING[0] >= WORKERS:
             return True
         _RUNNING[0] += 1
@@ -1605,7 +1606,9 @@ def attach_and_schedule(
         if not allow_ask:
             continue
         if CACHE.start_flight(key, ask=True):
-            if active_budget.take() and _submit(person, _job(store, auth, who, person, norm, cand, key, vault=vault)):
+            if active_budget.take() and _submit(
+                person, key, _job(store, auth, who, person, norm, cand, key, vault=vault)
+            ):
                 continue
             CACHE.cancel(key)
     return out
@@ -1654,7 +1657,7 @@ def trigger_one(
             return
     if CACHE.start_flight(key, ask=True):
         if (budget is None or budget.take()) and _submit(
-            person, _job(store, auth, live_who, person, norm, cand, key, vault=vault)
+            person, key, _job(store, auth, live_who, person, norm, cand, key, vault=vault)
         ):
             return
         CACHE.cancel(key)

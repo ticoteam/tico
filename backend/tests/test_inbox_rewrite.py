@@ -2165,7 +2165,7 @@ def test_rewrite_job_skips_provider_when_persisted_row_lands_after_read_miss(api
 
     captured: list = []
     monkeypatch.setattr(RW, "writer_for_choice", fake_writer)
-    monkeypatch.setattr(RW, "_submit", lambda person, job: (captured.append(job), True)[1])
+    monkeypatch.setattr(RW, "_submit", lambda person, key, job: (captured.append(job), True)[1])
 
     # First flight is scheduled by the clarity verdict, then commits and clears its flight marker.
     get(api, "inbox", token="ben-test")
