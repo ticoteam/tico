@@ -320,6 +320,17 @@ def test_a_server_that_cannot_be_stopped_for_the_restore_is_not_called_stopped(m
     assert updater.status["snapshot"] + " was not put back" in updater.status["message"]
 
 
+def test_a_server_in_use_that_the_rollback_never_got_to_is_kept(monkeypatch, tmp_path):
+    """The updater went away before it noted which server it was to stop."""
+    _, left = failed_restore(monkeypatch, tmp_path, verbs=("stop",))
+    disk = tmp_path / ".updater-status.json"
+    disk.write_text(json.dumps({**json.loads(disk.read_text()), "settle_seen": ""}))
+    left.containers = {"c9": {"tag": "v0.3.0", "running": True}}
+    updater, docker = restarted_updater(monkeypatch, tmp_path, left)
+    assert docker.containers == {"c9": {"tag": "v0.3.0", "running": True}} and docker.restored == []
+    assert "came up healthy since" in updater.status["message"]
+
+
 def test_a_server_that_could_not_be_stopped_and_still_fails_is_restored_on_the_next_try(monkeypatch, tmp_path):
     _, left = failed_restore(monkeypatch, tmp_path, verbs=("stop",))
     old_only = lambda updater, docker: monkeypatch.setattr(  # noqa: E731

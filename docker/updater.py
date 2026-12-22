@@ -984,6 +984,8 @@ os.replace(db + ".restoring", db)
 sync_dir(folder)
 with open(done, "w") as note:
     note.write(os.path.basename(snapshot))
+    note.flush(); os.fsync(note.fileno())
+sync_dir(folder)
 """
 
 
@@ -1112,14 +1114,14 @@ def stop_for_restore():
 def changed_by_hand(image, resumed):
     """Why the server is no longer this rollback's to change, or "". `image` is the old release's."""
     seen, now = set((status.get("settle_seen") or "").split()), server_starts()
-    if not seen:
-        return ""  # the rollback had not got to the server yet
-    if not status.get("settle_restore"):  # the snapshot is back, and the old release may have been started on it
+    if seen and not status.get(
+        "settle_restore"
+    ):  # the snapshot is back, and the old release may have been started on it
         return "was started since" if any(at not in seen and of != image for at, of in now.items()) else ""
     if status.get("settle_stopped"):
         return "" if set(now or ["none"]) == seen else "was started, replaced or removed since"
-    # Never confirmed stopped: the same container may have restarted itself, or come up and be in use.
-    if {at.split("@")[0] for at in now or ["none"]} != {at.split("@")[0] for at in seen}:
+    # Never confirmed stopped, or not even read (`seen` is empty): it may have restarted itself, or come up and be in use.
+    if seen and {at.split("@")[0] for at in now or ["none"]} != {at.split("@")[0] for at in seen}:
         return "was replaced or removed since"
     return "came up healthy since" if resumed and healthy(HEALTH_SECONDS) else ""
 
