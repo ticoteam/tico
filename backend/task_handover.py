@@ -39,10 +39,13 @@ def gone(conn: "sqlite3.Connection", actor: str | None) -> bool:
 
 
 def operator(conn: "sqlite3.Connection", actor: str) -> str | None:
-    """The person who runs the bot, or None when Tico no longer knows one."""
+    """The person who runs the bot, while they can still act."""
+    from . import task_requirements
+
     H = _h()
     found = conn.execute("SELECT owner_id FROM bot_config WHERE bot=?", (H.actor_id(actor),)).fetchone()
-    return str(H.human_actor(found[0])) if found and found[0] else None
+    person = str(H.human_actor(found[0])) if found and found[0] else None
+    return person if task_requirements.active_person(conn, person) else None
 
 
 def owning_pick(conn: "sqlite3.Connection", pipeline_id: str | None) -> Row | None:
@@ -87,10 +90,26 @@ def note(conn: "sqlite3.Connection", was: str, to: str, how: str) -> str:
     return f"{H.actor_name(conn, was)} {left}. This task is now for {H.actor_name(conn, to)} ({how})."
 
 
-def archived(conn: "sqlite3.Connection", actor: str, bot: str, successor: str | None) -> set[str]:
+def work(conn: "sqlite3.Connection", actor: str, bot: str, successor: str | None = None) -> tuple[str | None, set[str]]:
+    """Hand over open work at archive or when repairing an earlier archive."""
+    from . import waiting_on
+
+    H = _h()
+    fallback = waiting_on.company_person(conn)
+    person = operator(conn, H.bot_actor(bot)) or fallback
+    heirs = _assigned(conn, actor, bot, successor, fallback)
+    requester = successor or person
+    if requester:
+        _requested(conn, actor, bot, requester, person)
+    return requester, heirs
+
+
+def _assigned(
+    conn: "sqlite3.Connection", actor: str, bot: str, successor: str | None, fallback_person: str | None
+) -> set[str]:
     """Archive's hand-over: each open task `bot` owns or is for goes to `successor` (a person's pick, `bot:<id>`) or
     else to `heir`, owner and assignee together, as one reassign with one line in the task's history. One Tico cannot
-    give stays where it is and says Paused in the list of whoever can fix it. Returns everyone who was given one."""
+    give to its normal heir goes to the company's fallback person when one exists. Returns everyone who was given one."""
     H = _h()
     was = H.bot_actor(H.actor_id(bot))
     rows = conn.execute(
@@ -100,12 +119,22 @@ def archived(conn: "sqlite3.Connection", actor: str, bot: str, successor: str | 
     heirs: set[str] = set()
     for (task_id,) in rows:
         to = H.attempt(conn, _hand_one, actor, str(task_id), was, successor)
+        if not to and not successor and fallback_person:
+            to = H.attempt(conn, _hand_one, actor, str(task_id), was, None, fallback_person=fallback_person)
         if to:
             heirs.add(str(to))
     return heirs
 
 
-def _hand_one(conn: "sqlite3.Connection", actor: str, task_id: str, was: str, successor: str | None) -> str | None:
+def _hand_one(
+    conn: "sqlite3.Connection",
+    actor: str,
+    task_id: str,
+    was: str,
+    successor: str | None,
+    *,
+    fallback_person: str | None = None,
+) -> str | None:
     from . import task_engine
 
     H = _h()
@@ -114,6 +143,8 @@ def _hand_one(conn: "sqlite3.Connection", actor: str, task_id: str, was: str, su
         return None
     if successor:
         to, how = successor, f"{H.actor_name(conn, actor)} picked {H.actor_name(conn, successor)}"
+    elif fallback_person:
+        to, how = fallback_person, "the person the company falls back on"
     else:
         to, how = heir(conn, row, row.get("pipeline_id"), was)
     if not to:
@@ -124,3 +155,20 @@ def _hand_one(conn: "sqlite3.Connection", actor: str, task_id: str, was: str, su
     else:
         task_engine.hand_assignee(conn, task_id, was, to, H.TICO_ACTOR, why)
     return to
+
+
+def _requested(conn: "sqlite3.Connection", actor: str, bot: str, heir: str, private_heir: str | None) -> None:
+    """Give the open tasks the bot asked for to its heir and record the requester change in task history."""
+    H = _h()
+    gone = H.bot_actor(bot)
+    why = f"{H.actor_name(conn, gone)} was removed"
+    ts = H.now()
+    # The shared Assistant is never a private task's requester. There the operator asks.
+    for task in conn.execute(
+        "SELECT id, private FROM tasks WHERE requester_id=? AND status='open'", (gone,)
+    ).fetchall():
+        asker = private_heir if heir == H.assistant_actor(conn) and H.task_private(conn, task) else heir
+        if not asker:
+            continue
+        H._task_event(conn, task["id"], actor, "requester", gone, asker, why)
+        conn.execute("UPDATE tasks SET requester_id=?,updated_at=? WHERE id=?", (asker, ts, task["id"]))

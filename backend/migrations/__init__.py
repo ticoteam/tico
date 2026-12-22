@@ -317,6 +317,39 @@ def _broken_references(conn, tables=None):
     return found
 
 
+def _archived_bot_ids(conn):
+    return {bot for (bot,) in conn.execute("SELECT id FROM bots WHERE state='archived'")}
+
+
+def _bot_archive_checkpoint(conn, migration):
+    # The shipped Strategy Owner archive has a separate repair. Standalone migration fixtures may have no bots.
+    if migration.version == "20261210064341_remove_strategy_brand_and_strategy_owner" or not H._has_table(conn, "bots"):
+        return None
+    return _archived_bot_ids(conn), conn.execute("SELECT COALESCE(MAX(rowid),0) FROM events").fetchone()[0]
+
+
+def _check_bot_archives(conn, migration, checkpoint):
+    if checkpoint is None:
+        return
+    before, last_event = checkpoint
+    retired = _archived_bot_ids(conn) - before
+    if not retired:
+        return
+    # The app records these after the archive's effects. A past archive of a restored bot is not evidence.
+    archived = {
+        bot
+        for (bot,) in conn.execute(
+            "SELECT target FROM events WHERE rowid>? AND action IN ('bot.archived','bot.branch_archived')",
+            (last_event,),
+        )
+    }
+    if missing := retired - archived:
+        raise MigrationError(
+            f"Migration {migration.version} archived {', '.join(sorted(missing))} without the app handover. "
+            "Use backend.migrations.retire_builtin_bot."
+        )
+
+
 def _run(conn, migration):
     """One migration in one transaction with its row, so a failure rolls back both. `conn` must be in autocommit."""
     module = _module(migration) if migration.kind == "py" else None
@@ -340,11 +373,13 @@ def _run(conn, migration):
             named = getattr(module, "FOREIGN_KEY_TABLES", None) or FOREIGN_KEY_TABLES.get(migration.version)
             checked = _checked_tables(conn, named) if keys_off else None
             before = _broken_references(conn, checked) if keys_off else None
+            archive_checkpoint = _bot_archive_checkpoint(conn, migration)
             if module:
                 module.up(conn)
             else:
                 for statement in statements(migration.path.read_text(encoding="utf-8")):
                     conn.execute(statement)
+            _check_bot_archives(conn, migration, archive_checkpoint)
             if keys_off:
                 # Only references this migration broke count: a file may already hold some from before.
                 # Both lists: a rebuild that renames a parent aside repoints its children's REFERENCES at the old
@@ -388,3 +423,17 @@ def apply(conn, directory=None):
         if migration.version in applied:
             continue
         _run(conn, migration)
+
+
+def retire_builtin_bot(conn, bot_id):
+    """Retire a built-in bot by its stable ID inside a migration's transaction, using the app's archive operation."""
+    row = H.bot(conn, bot_id)
+    if not row or row["state"] == "archived":
+        return
+
+    from ..api_routing import register_modules
+    from ..settings_admin import archive_bot
+
+    # Database-only upgraders also run migrations. Archive needs the app's registered lifecycle hooks.
+    register_modules()
+    archive_bot(conn, H.TICO_ACTOR, bot_id)

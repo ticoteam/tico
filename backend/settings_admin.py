@@ -2325,8 +2325,9 @@ class SettingsAdmin:
 def archive_bot(c, actor, bot, successor="", revoke_agent=True):
     """Take a bot off the org chart and out of work (#535). Its routines are deleted, queued
     turns canceled and its computer released; open tasks it owns or requested go to `successor`
-    (a bot id) or else its operator; bots reporting to it move up to its own parent. A bot that
-    roots a team hands the team to `successor`, which then reports to nobody. Nothing is
+    (a bot id) or follow the task handover's pipeline, operator and company fallback rules.
+    Bots reporting to it move up to its own parent. A bot that roots a team hands the team
+    to `successor`, which then reports to nobody. Nothing is
     deleted: the rows, tasks and history stay, and the repository is untouched."""
     config = c.execute(BS.ROW_SQL + " WHERE bc.bot=?", (bot,)).fetchone()
     if not config or not H.bot(c, bot):
@@ -2433,27 +2434,13 @@ def archive_bot(c, actor, bot, successor="", revoke_agent=True):
         if row["bot"] != successor:
             _set_parent(c, actor, row["bot"], successor or fallback_parent, ts)
 
-    heir = "bot:" + successor if successor else H.human_actor(config["owner_id"])
     gone = "bot:" + bot
-    why = f"{H.actor_name(c, gone)} was removed"
-    # Tico gives each open task it owns or is for to the person's pick, else the pipeline's next builder, else its
-    # operator: owner and assignee together, so later stages follow (backend/task_handover.py). One it cannot give
-    # stays where it is and says Paused ("was removed") in the list of whoever can fix it.
     from . import task_handover
 
-    heirs = task_handover.archived(c, actor, bot, "bot:" + successor if successor else None)
-    # Who asked for a task is not the engine's: it changes here, with its line in the task's history.
-    # The shared Assistant is never a private task's requester (hubdb.refuse_shared_assistant): there its owner asks.
-    owner_heir = H.human_actor(config["owner_id"] or H.default_human(c))
-    for task in c.execute("SELECT * FROM tasks WHERE requester_id=? AND status='open'", (gone,)).fetchall():
-        asker = owner_heir if heir == H.assistant_actor(c) and H.task_private(c, task) else heir
-        H._task_event(c, task["id"], actor, "requester", gone, asker, why)
-        c.execute("UPDATE tasks SET requester_id=?,updated_at=? WHERE id=?", (asker, ts, task["id"]))
+    heir, heirs = task_handover.work(c, actor, bot, "bot:" + successor if successor else None)
     # A sync it answered for passes to someone still here: after its tasks went to the heir, so the heir comes first.
     issue_sync.owner_gone(c, gone)
-    H._recount(c, "bot:" + bot)
-    for who in sorted({heir, *heirs}):
-        H._recount(c, who)
+    H.recount(c, [gone, heir, *sorted(heirs)])
     # Its tasks' reconnect cards retired as they changed hands; a card for its own account on another bot's task too.
     from . import reconnects
 
