@@ -583,19 +583,10 @@ def annotate(c, auth, who, messages):
         )
 
     did = {aid: [] for aid in turns}
-    # Each kind of row is checked on its own by the reader's rules; what those checks read (the tasks, the rooms, the
-    # messages and what they reply to) is read together first, as a long run files and sends dozens.
-    filed = list(within(c, f"SELECT * FROM {H.TASKS} tasks WHERE", "requester_id", "created_at"))
-    links = list(
-        within(
-            c,
-            "SELECT l.*,t.owner_id,t.requester_id,t.id AS tid FROM task_links l JOIN tasks t ON t.id=l.task_id WHERE",
-            "l.added_by",
-            "l.created_at",
-        )
-    )
-    H.prime_tasks(c, {row["id"] for row in filed} | {row["tid"] for row in links})
-    for row in filed:
+    # Each kind of row is checked on its own by the reader's rules; what those checks read (the links' tasks, the rooms,
+    # the messages and what they reply to) is read together first, as a long run files and sends dozens. A filed task
+    # is checked from its own row, which is whole, so nothing is read ahead for it.
+    for row in within(c, f"SELECT * FROM {H.TASKS} tasks WHERE", "requester_id", "created_at"):
         aid = owner_of(row["requester_id"], row["created_at"])
         if aid and readable(lambda row=row: auth.task_row(c, who, dict(row))):
             did[aid].append(
@@ -607,9 +598,18 @@ def annotate(c, auth, who, messages):
                     "at": row["created_at"],
                 }
             )
+    links = list(
+        within(
+            c,
+            "SELECT l.*,t.owner_id,t.requester_id,t.id AS tid FROM task_links l JOIN tasks t ON t.id=l.task_id WHERE",
+            "l.added_by",
+            "l.created_at",
+        )
+    )
+    H.prime_tasks(c, {row["tid"] for row in links}, with_tags=False)
     for row in links:
         aid = owner_of(row["added_by"], row["created_at"])
-        if aid and readable(lambda row=row: auth.task(c, who, row["tid"])):
+        if aid and readable(lambda row=row: auth.task(c, who, row["tid"], tags=False)):
             did[aid].append({"kind": "link", "url": row["url"], "title": row["title"] or "", "at": row["created_at"]})
     rooms_of = {aid: replies[aid]["conversation_id"] for aid in turns}
     sent = []
