@@ -418,7 +418,7 @@ either way. Tico makes and uses one only when it is this company's to use:
 - **App on chosen repositories only.** Nothing is made (`github_selected_repos`; `tico bot create`
   still succeeds and keeps the bot on the computer that built it). A bot whose repository the App
   does not reach gets no token, fetch or push for it, and its turns run as usual. Health shows one
-  info line, *Bot history is not backed up to GitHub: the App is installed on chosen repositories
+  info line, *Agent history is not backed up to GitHub: the App is installed on chosen repositories
   only*, and nobody gets a task. To turn the backup on, install the App on all repositories, or make
   the repository and add it to the App's repositories.
 - **Name already taken.** If `<org>/bot-<slug>` already exists and this company's App did not make it
@@ -573,7 +573,7 @@ cannot push another bot's history. Instead the runner does it in the bot's own r
 and again after a completed run: when the checkout has commits but no upstream, it sets `origin` to
 the resolved https URL and runs `git push -u origin <branch>` with that bot's token. It never forces.
 If the repository already has history the checkout does not contain, or `origin` points somewhere
-else, nothing is pushed and Health shows "Bot history" with the reason (the bot's warning in
+else, nothing is pushed and Health shows "Agent history" with the reason (the bot's warning in
 Settings, Bots says the same); fix the cause and the next run publishes.
 
 ## Where the key lives

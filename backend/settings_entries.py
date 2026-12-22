@@ -17,7 +17,12 @@ def _card(tab, card=""):
     return "#/settings/" + tab + ("/" + card if card else "")
 
 
-GENERAL, PEOPLE, COMPUTERS, BOTS = "Settings > General", "Settings > Humans", "Settings > Computers", "Settings > Bots"
+GENERAL, PEOPLE, COMPUTERS, BOTS = (
+    "Settings > General",
+    "Settings > Humans",
+    "Settings > Computers",
+    "Settings > Agents",
+)
 RULES, TASKS, REPOS = "Automations > System jobs", "Settings > Tasks", "Settings > General > Repositories"
 PROVIDERS = "Settings > Providers"
 # Webhooks left Settings: incoming ones are on Automations, outgoing ones on Tools, their Gateway addresses a fold of
@@ -40,10 +45,10 @@ SYSTEM_JOBS = "#/automations/system-jobs"
 INBOUND, TEXTS, MAIL = (INBOXES + " > Settings > " + s for s in ("Email", "Texts", "Letters in"))
 
 _RULE_NAMES = {
-    "delegated_bots_direct": ("Delegated bots act on safe requests", "confirm", ""),
-    "agent_ops_manages_bots": ("Agent Ops manages every bot", "confirm", ""),
+    "delegated_bots_direct": ("Delegated agents act on safe requests", "confirm", ""),
+    "agent_ops_manages_bots": ("Agent Ops manages every agent", "confirm", ""),
     "managers_manage_reports": ("Managers change their reports' model, tasks, name and description", "confirm", ""),
-    "members_add_bots_and_keys": ("Members add bots and store vault keys", "confirm", ""),
+    "members_add_bots_and_keys": ("Members add agents and store vault keys", "confirm", ""),
     "support_access": ("Owners and admins may let Tico support in", "confirm", ""),
     "personal_token_approvals": (
         "Personal API approvals",
@@ -51,9 +56,9 @@ _RULE_NAMES = {
         "Allow people to use their own API credentials to approve outbound actions and give OKs",
     ),
     "health_monitor_reports": ("Health Monitor sends reports to Tico support without asking", "confirm", ""),
-    "bot_reports_direct": ("Bots send reports to Tico support without asking", "confirm", ""),
+    "bot_reports_direct": ("Agents send reports to Tico support without asking", "confirm", ""),
     "topic_fresh": ("Keep topics fresh", "direct", ""),
-    "org_rule_checks": ("Check bot outputs against rules", "direct", ""),
+    "org_rule_checks": ("Check agent outputs against rules", "direct", ""),
 }
 _RULE_WHERE = {
     "health_monitor_reports": (GENERAL + " > Agents", _card("general", "settings-team")),
@@ -292,7 +297,7 @@ ENTRIES = TEAM_RULES + [
         value="json",
         card=_card("general", "settings-storage"),
         words="bucket s3",
-        why="Storage keys are typed in Settings, never passed through a bot",
+        why="Storage keys are typed in Settings, never passed through an agent",
     ),
     S(
         "storage.s3.remove",
@@ -369,7 +374,7 @@ ENTRIES = TEAM_RULES + [
     ),
     S(
         "people.member_bot_limit",
-        "Member bot limit",
+        "Member agent limit",
         PEOPLE + " > Team rules",
         "admin",
         "confirm",
@@ -419,7 +424,7 @@ ENTRIES = TEAM_RULES + [
     ),
     S(
         "people.person.create_bots",
-        "A person may create bots",
+        "A person may create agents",
         PEOPLE,
         "admin",
         "confirm",
@@ -614,7 +619,7 @@ ENTRIES = TEAM_RULES + [
     ),
     S(
         "computer.member_bots",
-        "Takes member bots",
+        "Takes member agents",
         COMPUTERS,
         "admin",
         "confirm",
@@ -673,7 +678,7 @@ ENTRIES = TEAM_RULES + [
     ),
     S(
         "computer.browser_exit",
-        "Share internet with bots",
+        "Share internet with agents",
         COMPUTERS,
         "operator",
         "person",
@@ -732,7 +737,7 @@ ENTRIES = TEAM_RULES + [
         "providers/gateway",
         value="json",
         card=_card("models", "settings-gateway-card"),
-        why="A gateway key is typed in Settings, never passed through a bot",
+        why="A gateway key is typed in Settings, never passed through an agent",
     ),
     S(
         "models.gateway.automatic",
@@ -769,7 +774,7 @@ ENTRIES = TEAM_RULES + [
         value="json",
         card=_card("models", "settings-subs"),
         words="claude max chatgpt plan setup token api key login",
-        why="A subscription's token, key or login is pasted in Settings, never passed through a bot",
+        why="A subscription's token, key or login is pasted in Settings, never passed through an agent",
     ),
     S(
         "models.subscription.change",
@@ -782,7 +787,7 @@ ENTRIES = TEAM_RULES + [
         value="json",
         card=_card("models", "settings-subs"),
         words="rename reconnect max live turns",
-        why="A subscription's token, key or login is pasted in Settings, never passed through a bot",
+        why="A subscription's token, key or login is pasted in Settings, never passed through an agent",
     ),
     S(
         "models.subscription.remove",
@@ -835,7 +840,7 @@ ENTRIES = TEAM_RULES + [
     ),
     S(
         "bot.change",
-        "Change a bot's model or computer",
+        "Change an agent's model or computer",
         BOTS,
         "bot",
         "direct",
@@ -848,7 +853,7 @@ ENTRIES = TEAM_RULES + [
     S(
         "bot.browser_exit",
         "Browse through",
-        BOTS + " > Bot editor",
+        BOTS + " > Agent editor",
         "bot",
         "direct",
         "POST",
@@ -860,7 +865,7 @@ ENTRIES = TEAM_RULES + [
     ),
     S(
         "bot.restore",
-        "Restore an archived bot",
+        "Restore an archived agent",
         BOTS,
         "bot",
         "direct",
@@ -871,7 +876,7 @@ ENTRIES = TEAM_RULES + [
     ),
     S(
         "bot.limit.usd",
-        "Bot spend limit",
+        "Agent spend limit",
         BOTS + " > Spend limit",
         "bot",
         "confirm",
@@ -896,8 +901,8 @@ ENTRIES = TEAM_RULES + [
     ),
     S(
         "bots.create",
-        "New bot",
-        BOTS + " > New bot",
+        "New agent",
+        BOTS + " > New agent",
         "anyone",
         "direct",
         "POST",
@@ -909,7 +914,7 @@ ENTRIES = TEAM_RULES + [
     S(
         "bot.compact_at",
         "Compact at",
-        BOTS + " > Bot editor",
+        BOTS + " > Agent editor",
         "bot",
         "direct",
         "POST",
@@ -923,7 +928,7 @@ ENTRIES = TEAM_RULES + [
     S(
         "bot.output_style",
         "Output style",
-        BOTS + " > Bot editor",
+        BOTS + " > Agent editor",
         "bot",
         "direct",
         "POST",
@@ -936,7 +941,7 @@ ENTRIES = TEAM_RULES + [
     S(
         "bot.verbosity",
         "Verbosity",
-        BOTS + " > Bot editor",
+        BOTS + " > Agent editor",
         "bot",
         "direct",
         "POST",
@@ -949,7 +954,7 @@ ENTRIES = TEAM_RULES + [
     S(
         "bot.manages_reports",
         "Manages its reports",
-        BOTS + " > Bot editor",
+        BOTS + " > Agent editor",
         "bot",
         "direct",
         "POST",
@@ -961,7 +966,7 @@ ENTRIES = TEAM_RULES + [
     S(
         "bot.turns_at_once",
         "Turns at once",
-        BOTS + " > Bot editor",
+        BOTS + " > Agent editor",
         "bot",
         "direct",
         "POST",
@@ -971,8 +976,8 @@ ENTRIES = TEAM_RULES + [
     ),
     S(
         "bot.definition",
-        "Bot definition",
-        BOTS + " > Bot editor",
+        "Agent definition",
+        BOTS + " > Agent editor",
         "bot",
         "direct",
         "POST",
@@ -983,8 +988,8 @@ ENTRIES = TEAM_RULES + [
     ),
     S(
         "bot.archive",
-        "Archive a bot",
-        BOTS + " > Bot editor",
+        "Archive an agent",
+        BOTS + " > Agent editor",
         "bot",
         "confirm",
         "POST",
@@ -994,8 +999,8 @@ ENTRIES = TEAM_RULES + [
     ),
     S(
         "bot.owners",
-        "Bot owners",
-        BOTS + " > Bot editor",
+        "Agent owners",
+        BOTS + " > Agent editor",
         "bot",
         "confirm",
         "POST",
@@ -1006,8 +1011,8 @@ ENTRIES = TEAM_RULES + [
     ),
     S(
         "bot.co_owners",
-        "Bot co-owners",
-        BOTS + " > Bot editor",
+        "Agent co-owners",
+        BOTS + " > Agent editor",
         "bot",
         "confirm",
         "POST",
@@ -1017,20 +1022,20 @@ ENTRIES = TEAM_RULES + [
     ),
     S(
         "bot.mail",
-        "Bot mail",
-        BOTS + " > Bot editor",
+        "Agent mail",
+        BOTS + " > Agent editor",
         "bot",
         "person",
         "POST",
         "bots/{bot}/mail-settings",
         value="json",
         card=_card("bots"),
-        why="Where a bot's mail goes is set by a person, in Settings",
+        why="Where an agent's mail goes is set by a person, in Settings",
     ),
     S(
         "bot.access",
-        "Who sees a bot's work",
-        BOTS + " > Bot editor",
+        "Who sees an agent's work",
+        BOTS + " > Agent editor",
         "bot",
         "confirm",
         "PUT",
@@ -1041,8 +1046,8 @@ ENTRIES = TEAM_RULES + [
     ),
     S(
         "bot.budget",
-        "Bot run budget",
-        BOTS + " > Bot editor",
+        "Agent run budget",
+        BOTS + " > Agent editor",
         "bot",
         "confirm",
         "POST",
@@ -1053,8 +1058,8 @@ ENTRIES = TEAM_RULES + [
     ),
     S(
         "bot.profile",
-        "Bot profile",
-        BOTS + " > Bot editor",
+        "Agent profile",
+        BOTS + " > Agent editor",
         "bot",
         "direct",
         "POST",
@@ -1067,7 +1072,7 @@ ENTRIES = TEAM_RULES + [
     S(
         "bot.cloud_machine",
         "Cloud machine",
-        BOTS + " > Bot editor > Computer",
+        BOTS + " > Agent editor > Computer",
         "bot",
         "confirm",
         "POST",
@@ -1081,7 +1086,7 @@ ENTRIES = TEAM_RULES + [
     S(
         "bot.cloud_machine.replace",
         "Replace machine",
-        BOTS + " > Bot editor > Computer",
+        BOTS + " > Agent editor > Computer",
         "bot",
         "confirm",
         "POST",
@@ -1093,7 +1098,7 @@ ENTRIES = TEAM_RULES + [
     S(
         "cloud.shared_machine",
         "Shared cloud machine",
-        BOTS + " > Bot editor > Computer",
+        BOTS + " > Agent editor > Computer",
         "admin",
         "confirm",
         "POST",
@@ -1131,7 +1136,7 @@ ENTRIES = TEAM_RULES + [
     # only), is the person's own click: from Agent Ops, a Confirm card (backend/repositories.py bot_set).
     S(
         "bot.repositories",
-        "Bot repositories",
+        "Agent repositories",
         REPOS,
         "admin",
         "direct",
@@ -1177,7 +1182,7 @@ ENTRIES = TEAM_RULES + [
     ),
     S(
         "repos.new_bot_default",
-        "New bots get repositories",
+        "New agents get repositories",
         REPOS,
         "admin",
         "direct",
@@ -1239,7 +1244,7 @@ ENTRIES = TEAM_RULES + [
     ),
     S(
         "release.bot",
-        "Release bot",
+        "Release agent",
         RELEASES,
         "admin",
         "direct",
@@ -1359,7 +1364,7 @@ ENTRIES = TEAM_RULES + [
         "triggers/{id}/signing",
         value="json",
         card=HOOKS_IN_CARD,
-        why="A signing secret is typed by a person, never passed through a bot",
+        why="A signing secret is typed by a person, never passed through an agent",
     ),
     S(
         "webhooks.incoming.rotate",
@@ -1573,7 +1578,7 @@ ENTRIES = TEAM_RULES + [
     ),
     S(
         "mail.access.bot",
-        "Give a bot Read access to physical mail",
+        "Give an agent Read access to physical mail",
         MAIL + " > Who can use it",
         "admin",
         "confirm",
@@ -1599,7 +1604,7 @@ ENTRIES = TEAM_RULES + [
     ),
     S(
         "mail.access.bot.remove",
-        "Remove a bot's physical mail access",
+        "Remove an agent's physical mail access",
         MAIL + " > Who can use it",
         "admin",
         "confirm",

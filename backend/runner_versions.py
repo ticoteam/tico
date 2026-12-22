@@ -35,19 +35,19 @@ LABELS = {
     "current": "Up to date",
     "updating": "Updating",
     "needs_update": "Needs update",
-    "incompatible": "Incompatible (bots paused)",
+    "incompatible": "Incompatible (agents paused)",
     "unknown": "Release not reported",
 }
 THROUGH_LABEL = "Updating through {} first"
 # A checkout past the transitional release whose runner does not report starting through runner_support (`held`): its
 # launchd job or unit may still run the deleted `python -m runner`, so it stays on its release until it does.
-HELD_LABEL = "Held on {}: its runner job does not start through runner_support yet"
+HELD_LABEL = "Held on {}: its Tico service may still use an old start command"
 # How a computer's runner starts (its report's `entry`), for deleting the legacy runner/ package (#4343): only a computer
 # online now that said runner_support is clear. One that says nothing (a release from before the report) or is offline
 # is not reported, never clear.
 STARTS = {
-    "old_package": "Starts through the old runner package",
-    "runner_support": "Starts through runner_support",
+    "old_package": "With an old start command",
+    "runner_support": "With the current start command",
     "not_reported": "Not reported",
 }
 
@@ -554,7 +554,7 @@ def health_check(computers, server=None):
             "label": "Computer versions",
             "status": "bad",
             "fixes": fixes,
-            "summary": f"{names(bad)} cannot work with {server} and its bots are paused until it updates." + extra,
+            "summary": f"{names(bad)} cannot work with {server} and its agents are paused until it updates." + extra,
         }
     if behind or failed:
         note = f" Last update error: {failed[0]['update']['error']}" if failed else ""

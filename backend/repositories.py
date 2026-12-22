@@ -222,7 +222,7 @@ def note_chosen(c, repo, default_owner=''):
 
 def note_named(c, repo, defaults, default_owner=''):
     """A bot is made with `repo`. When it is not one of the names Tico gives a bot unasked (`defaults`, such as
-    `bot-<slug>`, which a form fills in by itself), someone named it, so it is chosen, as Settings > Bots records a
+    `bot-<slug>`, which a form fills in by itself), someone named it, so it is chosen, as Settings > Agents records a
     repository a person sets there. A default name is not: one GitHub had before the bot may be another company's
     (Homes)."""
     from .github_app import repo_of
@@ -390,8 +390,8 @@ def heal(c, org, listed):
 
 
 def claim(c, org, actor, bots=None):
-    """A person says the repositories Homes leaves out as another company's are this company's (Health's Bot history
-    line, `tico repo claim`): each becomes chosen, as pointing the bot at it in Settings > Bots would. `bots` (ids)
+    """A person says the repositories Homes leaves out as another company's are this company's (Health's Agent history
+    line, `tico repo claim`): each becomes chosen, as pointing the bot at it in Settings > Agents would. `bots` (ids)
     limits it to those. A repository two bots here have as their own is left alone (both would push to it): point one
     elsewhere first. {"claimed": [{bot, repository}], "left": [{bot, repository, why}]}."""
     homes = Homes(c)
@@ -1648,8 +1648,8 @@ def refresh(request: Request, deps: Injected):
         "Claim bot repositories made elsewhere",
         "RepositoryClaim",
         description="The Owner or an admin says the bot repositories Tico leaves alone as made by someone else "
-        "(Health's Bot history line) are this company's: each is used from now on, as pointing the bot at it in "
-        "Settings > Bots would. `bots` limits it to those bots. A repository two bots have as their own is left "
+        "(Health's Agent history line) are this company's: each is used from now on, as pointing the bot at it in "
+        "Settings > Agents would. `bots` limits it to those bots. A repository two bots have as their own is left "
         "(`why: shared`).",
         idempotency=KEYLESS,
     ),

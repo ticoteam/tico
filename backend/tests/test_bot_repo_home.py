@@ -66,7 +66,7 @@ def test_chosen_repositories_only_makes_nothing_and_the_bots_keep_working_withou
     assert checks == [
         {
             "id": "bot_history",
-            "label": "Bot history",
+            "label": "Agent history",
             "status": "info",
             "summary": R.HOME_WORDS[R.CHOSEN_ONLY] + ".",
             "fixes": [],

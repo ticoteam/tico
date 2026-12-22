@@ -868,7 +868,7 @@ def owners(request: Request, bot: str, body: M.BotOwners, deps: Injected):
         if not config:
             raise Problem("not_found", "Bot not found", 404)
         if config["revision"] != body.expected_revision:
-            raise Problem("version_conflict", "Bot configuration changed; refresh before saving owners", 409)
+            raise Problem("version_conflict", "Agent configuration changed; refresh before saving owners", 409)
         owner_ids = list(dict.fromkeys(body.owners))
         rows = [H.human(c, owner) for owner in owner_ids]
         missing = [owner for owner, row in zip(owner_ids, rows, strict=False) if not row]
