@@ -405,8 +405,14 @@ half way, running the command again resumes it.
    URI to paste (`https://<domain>/auth/callback`, character for character), and asks for the client ID and secret
    (hidden). Optionally limit sign-in to one email domain.
 4. **Team name.** Name, owner email (it must be the account you will sign in with), and an optional model key for the
-   server. The key alone does not turn on server-side decisions (Decide): also set
-   [`TICO_DECIDE_PROVIDER`](configuration.md#environment-variables) in `.env`.
+   server. With a key, the wizard also writes `TICO_DECIDE_PROVIDER`, which turns on server-side decisions (Decide).
+   On a local or manual install, set both in `.env` yourself, since a key alone does not turn Decide on
+   ([every Decide variable](configuration.md#environment-variables)):
+
+   ```
+   ANTHROPIC_API_KEY=your-key
+   TICO_DECIDE_PROVIDER=anthropic        # or openai, google, openrouter, xai, each with its own key
+   ```
 5. **Backups.** A bucket (an S3 or R2 bucket it can create, one `setup backup-storage` created from your laptop, or one you already have) or local only, with the warning
    that local copies do not survive losing the server. See [Backups and restore](#backups-and-restore).
 
@@ -1326,7 +1332,7 @@ on a timer and nothing leaves the server:
 | Scheduler and directory sync | routines make no jobs, and the directory is not read (so nobody is marked as having left) |
 | Backups | no Litestream, no replication loop, and nothing is written to `TICO_BACKUP_URL`; the log says so at start |
 | Release check and usage count | nothing goes to GitHub or Tico HQ |
-| Outbound from the server | contact support and team suggestions (HQ), the Slack gateway (its container waits), GitHub App calls, error and analytics reporting, and **Update now** |
+| Outbound from the server | contact support, the Slack gateway (its container waits), GitHub App calls, error and analytics reporting, and **Update now** |
 | Uploads to an attachments bucket | reading works; adding to `TICO_BLOB_BUCKET` is refused |
 
 The server sends no email of its own. The app shows a banner on every page, **Rehearsal: nothing runs or leaves this server**,

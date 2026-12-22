@@ -28,8 +28,9 @@ Cloud machines need three things: a public `https://` address for the server (`T
 the Tico Cloud company, and credit above $0. **Settings → Computers** says which one is missing. When credit runs out,
 cloud machines pause and your own computers keep working.
 
-Overflow machines also follow two company settings, off by default: `tico settings burst-rehome on` and
-`tico settings burst-autoscale on`. The Pool's **Burst overflow** switch alone does not turn them on.
+To turn overflow on, an admin switches on **Burst overflow** for a Pool in **Settings → Computers**; nothing else is
+needed. From a script, `tico settings burst-rehome on` and then `tico settings burst-autoscale on` turn on the two company
+settings behind it.
 
 ### Using your computers with cloud capacity
 
@@ -568,8 +569,8 @@ runner's venv and the marker `/etc/tico/cloud-machine.json`; `base` itself still
 
 ## Overflow computers
 
-A company owner or admin turns overflow on with `tico settings burst-rehome on` and `tico settings burst-autoscale on`
-(both start off). Overflow computers are ordinary Large (8 vCPU) cloud machines keyed `_burst:<n>`, owned by the
+A company owner or admin turns overflow on with a Pool's **Burst overflow** switch in **Settings → Computers**, or from a
+script with `tico settings burst-rehome on` and then `tico settings burst-autoscale on` (both start off). Overflow computers are ordinary Large (8 vCPU) cloud machines keyed `_burst:<n>`, owned by the
 company like Base. A bot's cloud placement still names the shared machine; only its assignment moves.
 
 - **When a bot moves.** Only when its Base has been unable to take its queued turn for 15 seconds in a row (it is busy at

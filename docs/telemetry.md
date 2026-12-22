@@ -73,7 +73,7 @@ forgets it. HQ logs no address or query string. Installs call HQ without signing
 
 ### Support tickets
 
-A human files a ticket from the app (Help > Contact support; [support.md](support.md)); the team works it with a
+A human files a ticket from the app (the **?** button; [support.md](support.md)); the team works it with a
 staff key. Bodies are JSON, at most 16 KB (48 KB for staff), with strict fields; a refusal names the field, never echoes a value
 (`422 {"error": "invalid", "field": "message"}`; a field HQ does not know is `"field": "fields"`). Nothing here logs a request,
 a body or an address. The ticket secret goes in the `X-Ticket-Secret` header; an install never puts it in the address.
