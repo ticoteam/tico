@@ -71,7 +71,7 @@ from . import runs
 from . import read_cache
 from . import visuals as V
 from . import web_routes
-from .store import H, Problem, encode
+from .store import H, Problem, delete_where, encode
 from .api_answers.conversations import RunStepPage
 from .api_contract import api_v2, error, ref as schema_ref
 from .deps import Injected
@@ -416,18 +416,9 @@ def oldest(c):
     return row[0] if row and row[0] is not None else None
 
 
-def sweep(store, now=None, batch=5000):
-    """Drop changes older than the log keeps, in short transactions."""
-    cutoff = H.shift(now or H.now(), hours=-KEEP_HOURS)
-    deleted = 0
-    while True:
-        with store.transaction() as c:
-            removed = c.execute(
-                "DELETE FROM changes WHERE seq IN (SELECT seq FROM changes WHERE created_at<? LIMIT ?)", (cutoff, batch)
-            ).rowcount
-        deleted += removed
-        if removed < batch:
-            return deleted
+def sweep(store, now=None):
+    """Drop changes older than the log keeps."""
+    return delete_where(store, "changes", "created_at<?", (H.shift(now or H.now(), hours=-KEEP_HOURS),))
 
 
 _polls, _polls_lock = None, threading.Lock()

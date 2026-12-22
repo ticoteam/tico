@@ -4,6 +4,7 @@ operation binding is kept and never swept, and an unknown outcome of a bound ope
 import pytest
 
 from backend import invites
+from backend import store as store_module
 from backend.store import sweep_idempotency
 from backend.tests.helpers.api import headers  # noqa: F401  (the api fixture)
 from backend.tests.helpers.invites import owner  # noqa: F401
@@ -79,14 +80,14 @@ def test_an_invite_whose_outcome_is_unknown_is_refused_again_and_its_send_is_nev
     assert tuple(row) == ("invites", "pending")
 
 
-def test_the_sweep_deletes_a_backlog_in_writes_of_at_most_a_hundred_rows(api, monkeypatch):  # noqa: F811
-    """Each sweep write holds the one writer: 500 deletions per write held it for 1-2 s on a busy host. A backlog is
-    deleted whole, a hundred rows per write."""
+def test_the_sweep_deletes_a_backlog_in_writes_bounded_by_time(api, monkeypatch):  # noqa: F811
+    """Each sweep write holds the one writer. It commits once its time is up, a few rows in on a slow host, and the
+    whole backlog still goes."""
     store = api.app.state.store
     with store.transaction() as c:
         c.executemany(
             "INSERT INTO idempotency(actor,operation,key,request_hash,response,created_at) VALUES(?,?,?,?,?,?)",
-            [("human:ana", "/api/v2/x", f"backlog-{n}", "h", "{}", "2026-01-01T00:00:00.000000Z") for n in range(1200)],
+            [("human:ana", "/api/v2/x", f"backlog-{n}", "h", "{}", "2026-01-01T00:00:00.000000Z") for n in range(120)],
         )
     writes, opened = [], store.transaction
 
@@ -95,7 +96,8 @@ def test_the_sweep_deletes_a_backlog_in_writes_of_at_most_a_hundred_rows(api, mo
         return opened(*args, **kwargs)
 
     monkeypatch.setattr(store, "transaction", counted)
-    assert sweep_idempotency(store, now="2026-03-01T00:00:00.000000Z") >= 1200
-    assert len(writes) >= 12
+    monkeypatch.setattr(store_module, "SWEEP_HOLD", 0)
+    assert sweep_idempotency(store, now="2026-03-01T00:00:00.000000Z") >= 120
+    assert len(writes) >= 120 / store_module.SWEEP_STEP
     with store.read() as c:
         assert not c.execute("SELECT 1 FROM idempotency WHERE key LIKE 'backlog-%'").fetchone()
