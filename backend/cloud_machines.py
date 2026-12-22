@@ -1330,7 +1330,7 @@ def first_home(c, bot):
             runner = c.execute(
                 "SELECT * FROM runners_with_state WHERE id=? AND revoked_at IS NULL", (found["runner_id"],)
             ).fetchone()
-            if runner:
+            if runner and not disk_holds_work(c, found["runner_id"], found):
                 return runner
     return None
 
@@ -1875,6 +1875,9 @@ def bind(c, execution, bot, lasting=False):
     if placed_on and placed_on["runner_id"] == target:
         moving(c, bot, False)
         return True
+    if disk_holds_work(c, target, machine):
+        moving(c, bot, False)
+        return False
     from types import SimpleNamespace
 
     c.execute("SAVEPOINT cloud_bind")
@@ -2550,14 +2553,30 @@ CLAIM_DELETION_SQL = (
 )
 
 
+def disk_holds_work(c, runner_id, machine):
+    """Apply the placement reserve to new turns as well, even for bots already assigned here."""
+    if not machine and not c.execute("SELECT 1 FROM compute_pool_members WHERE runner_id=?", (runner_id,)).fetchone():
+        return False
+    from . import performance
+    from .store import readiness_document
+
+    disk = performance.latest_disks(c, [runner_id], now()).get(runner_id)
+    if machine:
+        disk = fresh_disk(dict(machine), disk)
+    if disk is None:
+        row = c.execute("SELECT readiness FROM runner_states WHERE runner_id=?", (runner_id,)).fetchone()
+        disk = readiness_document(row[0]).get("disk") if row else None
+    return isinstance(disk, dict) and isinstance(disk.get("free_bytes"), int) and low_disk(disk)
+
+
 def claim_status(c, runner_id):
     """Why the claim gives computer `runner_id` no new turn, or "": it is a cloud machine reserved for a stop
     (`reserve`, until its reservation lapses), awaiting reconciliation of an unanswered manual deletion, one HQ
     says is stopping or stopped, or one draining to restart at another size (`resizing`): its turns out finish, and the
-    work queued meanwhile runs after the restart. Any other computer: ""."""
+    work queued meanwhile runs after the restart. Cloud and pool computers low on disk also hold new claims."""
     intent = c.execute(CLAIM_DELETION_SQL, (runner_id, runner_id)).fetchone()
     found = c.execute(
-        "SELECT m.state,m.stop_until,m.machine_id,m.size,m.machine_size,m.bot,m.heartbeat_at,m.ttl_s,m.next_try_at,"
+        "SELECT m.state,m.stop_until,m.machine_id,m.size,m.machine_size,m.bot,m.heartbeat_at,m.ttl_s,m.next_try_at,m.woke_at,"
         f"coalesce(l.managed,0) AS burst_managed,m.drain_started_at {MACHINE_FROM} WHERE m.runner_id=? LIMIT 1",
         (runner_id,),
     ).fetchone()
@@ -2575,7 +2594,11 @@ def claim_status(c, runner_id):
     ):
         return "This Burst machine has no confirmed renewal for new turns.", key
     if not intent and (not found or not (found["state"] in GOING or (found["stop_until"] or 0) > now())):
-        return (RESIZE_HELD if found and resizing(found) else ""), key
+        if found and resizing(found):
+            return RESIZE_HELD, key
+        if disk_holds_work(c, runner_id, found):
+            return "This computer is low on disk space. New turns wait for free space.", key
+        return "", key
     return "This cloud machine is stopping. Its bots' work waits for it to start again.", key
 
 

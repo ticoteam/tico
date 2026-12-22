@@ -10,6 +10,7 @@ from backend import (
     compute_pool,
     execution,
     gateway_connection,
+    hubdb_pools as pools,
     models,
     models_preset,
     plan_exits,
@@ -1622,3 +1623,107 @@ def test_a_bot_on_base_2_spills_over_only_when_base_2_is_busy_and_comes_back_to_
     post(api, f"attempts/{attempt['id']}/started", {"thread_id": "thread"}, token=burst["token"])
     post(api, f"attempts/{attempt['id']}/complete", {"outcome": "completed", "last_seq": 0}, burst["token"])
     assert placement(store) == (base2["runner_id"], 4)
+
+
+def hybrid_queue(api, store, busy, free, *, separate=False):
+    enable_scaler(api, store)
+    on(api, "cpo", "codex", providers.recommended("openai", "codex"))
+    assign(api, free, "cpo")
+    with store.transaction() as c:
+        pid = pools.create(c, "Hybrid", None)["id"]
+        other = pools.create(c, "Other", None)["id"] if separate else pid
+        for bot, computer, home in (("ops", busy, pid), ("cpo", free, other)):
+            pools.update(c, home, {"burst_enabled": 1})
+            pools.add(c, home, computer["runner_id"], "human:ana")
+            pools.set_bot(c, bot, home, "human:ana")
+        if separate:
+            c.execute("INSERT INTO cloud_machine_pools VALUES('_burst:1',?)", (other,))
+        BS.write(c, "cpo", models_preset.on_gateway(BS.read(c, "cpo")))
+        c.execute("UPDATE bot_config SET repo='acme/cpo' WHERE bot='cpo'")
+    saturate_base(api, store, busy)
+    report = heartbeat(api, free, runtime="pi")["readiness"]["bots"]["ops"]
+    heartbeat(api, free, runtime="pi", bots={"cpo": report})
+    post(api, "chat/cpo", {"text": "Work at home"})
+    queue(api)
+    return pid
+
+
+def test_hybrid_overflow_skips_a_free_home_and_cancels_when_capacity_returns(api, fleet, scaler):
+    store, base, burst = fleet
+    manager, hq, clock = scaler
+    local = runner(api, label="Local")
+    pid = hybrid_queue(api, store, base, local)
+    with store.read() as c:
+        assert compute_pool.bases(c)[0]["id"] == local["runner_id"]
+    assert get(api, PREP, token=burst["token"])[0]["bot"] == "ops"
+    worker = next(iter(hq.machines))
+    with store.transaction() as c:
+        cloud_machines.save(c, "_burst:1", state="stopped")
+    hq._machine(worker, state="stopped")
+    manager.sync(hq, clock[0])
+    hq.calls.clear()
+    manager.scale_burst(hq, clock[0])
+    assert manager.burst_waiting
+    base_turns(store, base, 2)
+    clock[0] += cloud_machines.BURST_WAIT
+    manager.scale_burst(hq, clock[0])
+    assert not hq.calls and manager.burst_waiting is None
+    base_turns(store, base, 1)
+    manager.scale_burst(hq, clock[0])
+    clock[0] += cloud_machines.BURST_WAIT
+    manager.sync(hq, clock[0])
+    manager.scale_burst(hq, clock[0])
+    assert hq.actions() == ["start"]
+    with store.read() as c:
+        assert c.execute("SELECT pool_id FROM cloud_machine_pools WHERE bot='_burst:1'").fetchone()[0] == pid
+    assert claim(api, local, "cpo")
+
+
+def test_a_free_worker_in_another_pool_does_not_hide_local_overflow(api, fleet, scaler):
+    store, base, burst = fleet
+    manager, hq, clock = scaler
+    local = runner(api, label="Local")
+    assign(api, local, "ops", generation=1)
+    pid = hybrid_queue(api, store, local, base, separate=True)
+    assert get(api, PREP, token=burst["token"])[0]["bot"] == "cpo"
+    manager.scale_burst(hq, clock[0])
+    clock[0] += cloud_machines.BURST_WAIT - 1
+    manager.scale_burst(hq, clock[0])
+    assert not hq.calls
+    clock[0] += 1
+    manager.sync(hq, clock[0])
+    manager.scale_burst(hq, clock[0])
+    assert hq.actions() == ["create"]
+    with store.read() as c:
+        assert c.execute("SELECT pool_id FROM cloud_machine_pools WHERE bot='_burst:2'").fetchone()[0] == pid
+    assert placement(store)[0] == local["runner_id"]
+
+
+def test_local_recovery_at_the_launch_recheck_resets_the_wait(api, fleet, scaler, monkeypatch):
+    store, base, _ = fleet
+    manager, hq, clock = scaler
+    local = runner(api, label="Local")
+    assign(api, local, "ops", generation=1)
+    hybrid_queue(api, store, local, base, separate=True)
+    manager.scale_burst(hq, clock[0])
+    clock[0] += cloud_machines.BURST_WAIT
+    manager.sync(hq, clock[0])
+    original = manager.burst_launchable
+
+    def recovered(c, workers, job, at):
+        # The local limit rose between discovery and the final decision.
+        c.execute("UPDATE runners SET turns_at_once=2 WHERE id=?", (local["runner_id"],))
+        return original(c, workers, job, at)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(manager, "burst_launchable", recovered)
+        manager.scale_burst(hq, clock[0])
+    assert not hq.actions()
+    base_turns(store, local, 1)
+    clock[0] += 1
+    manager.scale_burst(hq, clock[0])
+    assert not hq.actions()
+    clock[0] += cloud_machines.BURST_WAIT
+    manager.sync(hq, clock[0])
+    manager.scale_burst(hq, clock[0])
+    assert hq.actions() == ["create"]

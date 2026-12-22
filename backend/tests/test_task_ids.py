@@ -55,3 +55,21 @@ def test_tasks_the_caller_cannot_see_are_never_matched_or_named(api):
     assert get(api, "tasks/feedbee0", token="cara-test")["task"]["title"] == "Public one"
     r = api.get("/api/v2/tasks/feedbee0", headers={"Authorization": "Bearer ana-test"})
     assert r.status_code == 409
+
+
+def test_a_short_task_reference_seeks_the_id_index_and_treats_patterns_literally(api):
+    task = make(api)
+    auth = api.app.state.auth
+    who = auth.authenticate({"authorization": "Bearer ana-test"})
+    with api.app.state.store.read_transaction() as c:
+        statements = []
+        c.set_trace_callback(statements.append)
+        try:
+            assert auth.resolve_task(c, who, task["id"][:12].upper()) == task["id"]
+        finally:
+            c.set_trace_callback(None)
+        lookup = next(sql for sql in statements if "FROM tasks WHERE id GLOB" in sql)
+        plan = [r[3] for r in c.execute("EXPLAIN QUERY PLAN " + lookup)]
+        assert any("SEARCH tasks" in r and "id>?" in r and "id<?" in r for r in plan), plan
+    for pattern in ("*", "%3F", "%5B0-9a-f%5D"):
+        get(api, "tasks/" + task["id"][:8] + pattern, expected=404)

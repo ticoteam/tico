@@ -88,21 +88,53 @@ def begin(c: Any, at: float, pid: str = "default") -> None:
     _CM().put_meta(c, scoped(SINCE_KEY, pid), json.dumps(hour))
 
 
-def queued_at_capacity(c, at):
+def queued_at_capacity(c, at, execution):
     """A BYO-only Pool can have waiting work even when no overflow computer polls for it."""
-    from . import start_places
+    from . import org_turns, start_places
+    from .models import Claim
     from .lifecycle import claim_message_sql
 
     CM = _CM()
+    cutoff = CM.stamp(at - CM.BURST_WAIT)
     rows = c.execute(
-        f"""SELECT DISTINCT x.pool_id,r.id,r.capacity,r.turns_at_once
+        f"""SELECT DISTINCT x.pool_id,r.id,r.capacity,r.turns_at_once,j.bot_id
         FROM jobs j JOIN messages m ON m.id=j.message_id JOIN bot_pools b ON b.bot=j.bot_id
         JOIN assignments a ON a.bot=b.bot JOIN compute_pool_members x ON x.runner_id=a.runner_id AND x.pool_id=b.pool_id
         JOIN runners_with_state r ON r.id=x.runner_id WHERE j.state='queued' AND j.held=0 AND j.created_at<=?
-        AND r.revoked_at IS NULL AND r.last_seen_at>? AND {claim_message_sql()}""",
-        (CM.stamp(at - CM.BURST_WAIT), CM.runner_online.cutoff()),
+        AND x.draining=0 AND r.revoked_at IS NULL AND r.last_seen_at>? AND {claim_message_sql()}""",
+        (cutoff, CM.runner_online.cutoff()),
     )
-    return {r["pool_id"] for r in rows if sum(start_places.held(c, r["id"]).values()) >= start_places.turn_limit(r)}
+    # Only a full computer needs the claim's read-only check. Age alone would
+    # count a snooze, an occupied session or a provider hold as a missing worker.
+    full = {}
+    busy = {}
+    for row in rows:
+        rid = row["id"]
+        if rid not in busy:
+            busy[rid] = sum(start_places.held(c, rid).values()) >= start_places.turn_limit(row)
+        if busy[rid]:
+            full.setdefault((row["pool_id"], rid), set()).add(row["bot_id"])
+    if not full or org_turns.admission(c)["at_stop"]:
+        return set()
+    saturated = set()
+    for (pid, rid), bots in full.items():
+        if pid in saturated or execution.claim_runner_status(c, rid)[0]:
+            continue
+        runner = c.execute("SELECT * FROM runners_with_state WHERE id=? AND revoked_at IS NULL", (rid,)).fetchone()
+        if runner and execution._candidate(
+            c,
+            Claim(),
+            runner,
+            None,
+            False,
+            None,
+            (),
+            rid,
+            eligible=bots,
+            accept=lambda job: job if job["created_at"] <= cutoff else None,
+        ):
+            saturated.add(pid)
+    return saturated
 
 
 def reading(c: Any, saturated: bool, pid: str = "default") -> dict[str, int]:

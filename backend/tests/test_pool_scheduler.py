@@ -1,9 +1,9 @@
 """Named Pool scheduling with real assignments, a fake clock and no external machines."""
 
 from backend import cloud_machines as CM, cloud_machines_bases as bases, cloud_machines_pressure as pressure
-from backend import compute_pool, hubdb_pools as pools, placement, pool_scheduler as scheduler, providers
+from backend import compute_pool, hubdb_pools as pools, placement, pool_scheduler as scheduler, providers, start_places
 from backend.store import H, encode
-from backend.tests.helpers.api import assign, claim, get, post, put, runner
+from backend.tests.helpers.api import assign, claim, get, post, put, ready, runner
 from backend.tests.helpers.cloud_machines import cloud, work
 from backend.tests.helpers.cloud_machines_shared import base_computer, balance
 from backend.tests.helpers.model_subscriptions import on
@@ -358,14 +358,282 @@ def test_hundred_bot_wave_avoids_a_low_disk_then_paces_emergency_moves(cloud):
         assert not bases.wanted(c, cloud.at[0], looks=())
 
 
-def test_a_low_disk_yields_to_running_cloud_capacity_but_not_a_cold_start(cloud):
+def test_a_low_disk_yields_to_running_or_sleeping_cloud_capacity(cloud):
     api = cloud.api
     pid = pool(api)
-    byo = add(api, pid, 12)
+    add(api, pid, 12)
     paid = add(api, pid, 75, base_computer(cloud, CM.SHARED, 75))
     with cloud.store.read() as c:
         assert scheduler.options(c, pid, "ops")[0]["id"] == paid["runner_id"]
     away(api, paid, 900)
     with cloud.store.transaction() as c:
         CM.save(c, CM.SHARED, state="stopped")
-        assert scheduler.options(c, pid, "ops")[0]["id"] == byo["runner_id"]
+        assert scheduler.options(c, pid, "ops")[0]["id"] == paid["runner_id"]
+
+
+def test_pool_defers_new_work_on_every_low_machine_and_recovers(api):
+    pid = pool(api)
+    src = add(api, pid)
+    on(api, "ops", "codex", providers.recommended("openai", "codex"))
+    host(api, pid, src, "ops")
+    body = heartbeat(api, src)
+    post(api, "chat/ops", {"text": "Work"})
+
+    def free(gib):
+        body["readiness"]["disk"] = {"free_bytes": gib * 1024**3, "total_bytes": 100 * 1024**3}
+        post(api, "runners/heartbeat", body, token=src["token"])
+
+    free(14)
+    with api.app.state.store.read() as c:
+        assert not scheduler.options(c, pid, "finance")
+    answer = post(api, "jobs/claim", {"bot": "ops", "start_places": True}, token=src["token"])
+    assert not answer["attempt"] and "disk" in answer["paused"]
+    free(15)
+    assert claim(api, src, "ops") is not None
+
+
+def test_hybrid_placement_prefers_capacity_then_byo(cloud):
+    api = cloud.api
+    pid = pool(api)
+    local = add(api, pid, 90)
+    paid = add(api, pid, 75, base_computer(cloud, CM.SHARED, 75))
+    saturate_base(api, cloud.store, local)
+    report(api, local, 90, "finance")
+    with cloud.store.read() as c:
+        assert scheduler.options(c, pid, "ops")[0]["id"] == paid["runner_id"]
+    away(api, paid, 900)
+    with cloud.store.transaction() as c:
+        CM.save(c, CM.SHARED, state="stopped")
+        assert scheduler.options(c, pid, "ops")[0]["id"] == local["runner_id"]
+        CM.save(c, CM.SHARED, state="running")
+    report(api, paid, 75)
+    spare = add(api, pid, 40)
+    assert post(api, "bots/ops/place", {"pool": pid})["computer"] == "BYO"
+    assert where(api) == spare["runner_id"]
+    with cloud.store.transaction() as c:
+        c.execute("UPDATE runners SET turns_at_once=2 WHERE id=?", (local["runner_id"],))
+        assert scheduler.options(c, pid, "cpo")[0]["id"] == local["runner_id"]
+
+
+def version(api, r, release="0.6.500", state="idle"):
+    body = dict(
+        version="test",
+        platform="test",
+        readiness={"ops": True, "finance": True},
+        release=release,
+        kind="docker",
+        update=dict(state=state, target="0.6.501"),
+    )
+    if state == "waiting":
+        body["update"].update(running=1, handed_back=0)
+    post(api, "runners/heartbeat", body, token=r["token"])
+    report(api, r, 70, "ops", "finance")
+
+
+def wanted(api, r):
+    return get(api, "runners/desired?kind=docker", token=r["token"])["version"]
+
+
+def test_planned_update_keeps_one_pool_member_accepting_work(cloud, monkeypatch):
+    api = cloud.api
+    monkeypatch.setenv("TICO_VERSION", "0.6.500")
+    pid = pool(api)
+    a, b = add(api, pid), add(api, pid)
+    host(api, pid, a, "ops")
+    host(api, pid, b, "finance")
+    version(api, a)
+    version(api, b)
+    post(api, "chat/ops", {"text": "Long turn"})
+    ready(api, a, ["ops"])
+    turn = claim(api, a)
+    assert turn
+    post(api, f"attempts/{turn['id']}/started", {"thread_id": "long-release"}, a["token"])
+    monkeypatch.setenv("TICO_VERSION", "0.6.501")
+    version(api, a)
+    version(api, b)
+    assert wanted(api, a) == "0.6.501"
+    assert wanted(api, b) == "0.6.500"
+    version(api, a, state="waiting")
+    assert post(api, f"attempts/{turn['id']}/renew", {}, a["token"])["lease_until"] > H.now()
+    with cloud.store.read() as c:
+        assert [r["id"] for r in scheduler.options(c, pid, "ops")] == [b["runner_id"]]
+        member = scheduler.fleet(c, pid, cloud.at[0])[a["runner_id"]]
+        assert compute_pool.slot_admission(c, cloud.execution, member) is None
+        assert compute_pool.slot_admission(c, cloud.execution, member, burst=True) is None
+        assert c.execute("SELECT state FROM attempts WHERE id=?", (turn["id"],)).fetchone()[0] in ("leased", "running")
+    post(api, "chat/ops", {"text": "No new claim on the updating worker"})
+    with cloud.store.read() as c:
+        waits = start_places.summary(c, a["runner_id"], cloud.store.settings)["waits"]
+        assert any(w.get("code") == "updating" for w in waits)
+    assert "paused" in post(api, "jobs/claim", {"start_places": True}, token=a["token"])
+    post(api, "chat/finance", {"text": "Independent check"})
+    ready(api, b, ["finance"])
+    assert claim(api, b)
+    post(
+        api, f"attempts/{turn['id']}/complete", {"outcome": "completed", "text": "Finished", "last_seq": 0}, a["token"]
+    )
+    version(api, a, "0.6.501", "updating")
+    version(api, b)
+    assert wanted(api, b) == "0.6.500"
+    version(api, a, "0.6.501")
+    version(api, b)
+    assert wanted(api, b) == "0.6.501"
+
+
+def test_update_stall_and_compatibility_escape(cloud, monkeypatch):
+    api = cloud.api
+    monkeypatch.setenv("TICO_VERSION", "0.6.501")
+    pid = pool(api)
+    a, b = add(api, pid), add(api, pid)
+    version(api, a)
+    version(api, b)
+    assert wanted(api, b) == "0.6.500"
+    version(api, a, state="blocked")
+    version(api, b)
+    assert wanted(api, b) == "0.6.501"
+    version(api, a)
+    assert wanted(api, a) == "0.6.500"
+    monkeypatch.setenv("TICO_VERSION", "0.6.520")
+    assert wanted(api, a) == "0.6.520"
+
+
+def test_restart_grace_survives_offline_and_does_not_stall_forever(cloud, monkeypatch):
+    api = cloud.api
+    monkeypatch.setenv("TICO_VERSION", "0.6.501")
+    pid = pool(api)
+    a, b = add(api, pid), add(api, pid)
+    version(api, a, state="updating")
+    away(api, a, 180)
+    version(api, b)
+    assert wanted(api, b) == "0.6.500"
+    with cloud.store.transaction() as c:
+        c.execute(
+            "UPDATE runner_versions SET reported_at=? WHERE runner_id=?",
+            (H.shift(H.now(), seconds=-601), a["runner_id"]),
+        )
+    away(api, a, 601)
+    version(api, b)
+    assert wanted(api, b) == "0.6.501"
+
+
+def preview_wave(cloud):
+    from backend import bot_settings, pool_preview
+    from backend.tests.helpers.task_lanes import RUNNER_CAPABILITIES, new_task
+
+    api = cloud.api
+    pid = pool(api)
+    local = add(api, pid)
+    paid = add(api, pid, paid=base_computer(cloud, CM.SHARED, 80))
+    host(api, pid, local, "ops")
+    on(api, "ops", "codex", providers.recommended("openai", "codex"))
+    with cloud.store.transaction() as c:
+        bot_settings.update(c, "ops", {"session": "task", "turns_at_once": 2})
+        c.execute("UPDATE bot_config SET repo='acme/ops' WHERE bot='ops'")
+    for r in (local, paid):
+        body = heartbeat(api, r, runtime="codex", revision="a" * 40)
+        body["capabilities"] += RUNNER_CAPABILITIES
+        body["readiness"]["disk"] = dict(total_bytes=100 * 1024**3, free_bytes=80 * 1024**3)
+        post(api, "runners/heartbeat", body, token=r["token"])
+    for i in range(3):
+        new_task(api, f"QA check {i}")
+    with cloud.store.read_transaction() as c:
+        initial = pool_preview.preview(c, cloud.execution, "ops")
+    approvals = {
+        row["job"]: dict(
+            kind="qa_report",
+            task=row["task"],
+            generation=initial["generation"],
+            runner=paid["runner_id"],
+            repo="acme/ops",
+            published_commit="a" * 40,
+        )
+        for row in initial["jobs"]
+    }
+    return local, paid, approvals, initial
+
+
+def test_preview_limits_independent_checks_without_moving_the_bot_or_creating_attempts(cloud):
+    from backend import pool_preview
+
+    local, paid, approvals, initial = preview_wave(cloud)
+    assert [j["reason"] for j in initial["jobs"]] == ["not_allowlisted"] * 3, initial
+    with cloud.store.read_transaction() as c:
+        before = c.total_changes
+        plan = pool_preview.preview(c, cloud.execution, "ops", approvals)
+        assert c.total_changes == before
+        assert [j["reason"] for j in plan["jobs"]] == ["would_offer", "would_offer", "bot_limit"]
+        assert [j["destination"] for j in plan["jobs"]] == [paid["runner_id"], paid["runner_id"], None]
+    assert where(cloud.api) == local["runner_id"]
+    assert not cloud.hq.actions()
+
+
+def test_preview_requires_exact_approved_input_and_a_warm_destination(cloud):
+    from backend import pool_preview
+
+    local, paid, approvals, initial = preview_wave(cloud)
+    one, two, three = approvals.values()
+    one["published_commit"] = "a" * 12
+    two["generation"] += 1
+    three["kind"] = "merge"
+    with cloud.store.read_transaction() as c:
+        plan = pool_preview.preview(c, cloud.execution, "ops", approvals)
+        assert [j["reason"] for j in plan["jobs"]] == ["unverified_revision", "not_allowlisted", "not_allowlisted"]
+    one["published_commit"] = "a" * 40
+    report(cloud.api, paid, 16)
+    with cloud.store.read_transaction() as c:
+        assert pool_preview.preview(c, cloud.execution, "ops", approvals)["jobs"][0]["reason"] == "disk"
+    away(cloud.api, paid, 200)
+    with cloud.store.read_transaction() as c:
+        assert pool_preview.preview(c, cloud.execution, "ops", approvals)["jobs"][0]["reason"] == "offline"
+    assert not cloud.hq.actions()
+
+
+def test_preview_works_on_a_readonly_snapshot(cloud, monkeypatch, capsys, tmp_path):
+    from backend import pool_preview
+    import json
+    import sys
+
+    local, paid, approvals, initial = preview_wave(cloud)
+    path = tmp_path / "inputs.json"
+    path.write_text(json.dumps(approvals))
+    monkeypatch.setattr(
+        sys, "argv", ["pool_preview", str(cloud.store.settings.db_path), "ops", "--approvals", str(path)]
+    )
+    pool_preview.main()
+    plan = json.loads(capsys.readouterr().out)
+    assert plan["mode"] == "preview"
+    assert plan["jobs"][0]["destination"] == paid["runner_id"], plan
+
+
+def test_siblings_need_independent_sessions_even_when_both_are_approved(cloud):
+    from backend import bot_settings, pool_preview
+
+    local, paid, approvals, initial = preview_wave(cloud)
+    parent, first, second = (row["task"] for row in initial["jobs"])
+    del approvals[initial["jobs"][0]["job"]]
+    with cloud.store.transaction() as c:
+        for child in (first, second):
+            c.execute(
+                "INSERT INTO task_relations(from_task,to_task,kind,created_by,created_at) VALUES(?,?,'parent','human:ana',?)",
+                (child, parent, H.now()),
+            )
+        together = pool_preview.preview(c, cloud.execution, "ops", approvals)
+        assert [j["reason"] for j in together["jobs"][1:]] == ["shared_session"] * 2
+        bot_settings.update(c, "ops", {"subtask_session": "own"})
+        separate = pool_preview.preview(c, cloud.execution, "ops", approvals)
+        assert [j["destination"] for j in separate["jobs"][1:]] == [paid["runner_id"]] * 2
+
+
+def test_a_full_owned_machine_counts_only_ready_jobs_in_pool_pressure(cloud):
+    api = cloud.api
+    pid = pool(api)
+    local = add(api, pid)
+    host(api, pid, local, "ops")
+    saturate_base(api, cloud.store, local)
+    post(api, "chat/ops", {"text": "Waiting to review"})
+    at = cloud.at[0] + CM.BURST_WAIT + 1
+    with cloud.store.transaction() as c:
+        assert pressure.queued_at_capacity(c, cloud.at[0], cloud.execution) == set()
+        assert pressure.queued_at_capacity(c, at, cloud.execution) == {pid}
+        c.execute("UPDATE bots SET state='paused' WHERE id='ops'")
+        assert pressure.queued_at_capacity(c, at, cloud.execution) == set()
