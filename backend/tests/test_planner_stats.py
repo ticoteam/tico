@@ -85,6 +85,24 @@ def test_a_table_never_analysed_is_found_hourly_and_a_scan_past_its_deadline_let
     s.close()
 
 
+def test_a_scan_inside_one_long_step_lets_go_of_the_lock(tmp_path, monkeypatch):
+    # ANALYZE counts an index's rows in one VM step, however large the index: the check between steps never comes.
+    s = store(tmp_path)
+    with s.transaction() as c:
+        c.execute("CREATE TABLE wide(body TEXT)")
+        c.execute("CREATE INDEX wide_body ON wide(body)")
+        c.execute(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<300000) "
+            "INSERT INTO wide SELECT printf('%0100d', i) FROM n"
+        )
+    monkeypatch.setattr(planner_stats, "STEPS", 1_000_000_000)
+    monkeypatch.setattr(planner_stats, "HOLD_MAX", 0.002)
+    assert planner_stats._analyse(s, "wide", 0) is False
+    monkeypatch.setattr(planner_stats, "HOLD_MAX", 60.0)
+    assert planner_stats._analyse(s, "wide", 0) is True  # the lock is free again, and nothing interrupts this one
+    s.close()
+
+
 def test_a_table_too_big_to_scan_goes_straight_to_the_sample_until_the_weekly_pass(tmp_path, monkeypatch):
     s = store(tmp_path)
     assert planner_stats.refresh(s, every=True, min_bytes=0) == 2
