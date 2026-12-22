@@ -72,10 +72,10 @@ from .triggers import PATH as TRIGGER_HOOK_PATH
 
 # What any write may send without its route declaring more (api_routing.BodyLimit).
 DEFAULT_BODY_LIMIT = 2_000_000
-# Open writes allowed past DEFAULT_BODY_LIMIT (a GitHub delivery, 25 MB) share this many bytes held at once, each counted
-# at its Content-Length (or its whole limit when it has none) until its request ends; past it the caller is told to
-# come back (429, Retry-After). Forty 25 MB deliveries at once would otherwise hold 1 GB of a 2 GB server. GitHub does
-# not resend a refused delivery by itself; the budget is sized so real ones are not refused.
+# Open writes past DEFAULT_BODY_LIMIT (a GitHub delivery may be 25 MB) share this many bytes held at once, counted as they
+# arrive and until the request ends; past it the caller is told to come back (429, Retry-After). Forty 25 MB deliveries
+# at once would otherwise hold 1 GB of a 2 GB server. GitHub does not resend a refused delivery by itself, so one within
+# DEFAULT_BODY_LIMIT, as nearly all are, never counts and is never refused; nor does a caller hold room it has not sent.
 LARGE_OPEN_BODY_BUDGET = 100 * 1024 * 1024
 LARGE_OPEN_RETRY_AFTER = 30
 LARGE_OPEN_READ_SECONDS = 20  # the most one may take to arrive (GitHub gives up on a delivery after 10)
@@ -355,13 +355,16 @@ def _skill_device(request):
     return skill_devices.public(request)
 
 
-async def _read_bounded(request, limit, refusal):
-    """Read the whole body here, refused with 413 past `limit` bytes; the route reads it again from the buffer."""
+async def _read_bounded(request, limit, refusal, hold=None):
+    """Read the whole body here, refused with 413 past `limit` bytes; the route reads it again from the buffer.
+    `hold(request, total)` is told the bytes read so far, before each piece is kept."""
     chunks, total = [], 0
     async for chunk in request.stream():
         total += len(chunk)
         if total > limit:
             raise Problem("too_large", refusal, 413)
+        if hold:
+            hold(request, total)
         chunks.append(chunk)
     request._body = b"".join(chunks)
 
@@ -378,21 +381,22 @@ async def _read_public_body(request, settings, route):
     if limit <= DEFAULT_BODY_LIMIT:
         await _read_bounded(request, limit, "Request exceeds the upload limit")
         return
-    # A chunked body is counted at its whole limit, whatever Content-Length also says.
-    _hold_large_open_body(request, limit if "transfer-encoding" in request.headers else int(size) or limit)
-    # One sent slowly would hold its share of the budget for as long as it liked, shutting out real deliveries.
+    # One sent slowly would hold its share of the budget for as long as it liked, shutting out other large ones.
     try:
         async with asyncio.timeout(LARGE_OPEN_READ_SECONDS):
-            await _read_bounded(request, limit, "Request exceeds the upload limit")
+            await _read_bounded(request, limit, "Request exceeds the upload limit", _hold_large_open_body)
     except TimeoutError:
         raise Problem("timeout", "The request body arrived too slowly", 408) from None
 
 
-def _hold_large_open_body(request, size):
-    """Count `size` against LARGE_OPEN_BODY_BUDGET until the request ends (`release_large_open_body`), or refuse it
-    with 429 while the budget is full."""
+def _hold_large_open_body(request, total):
+    """Count the `total` bytes a request has sent, once past DEFAULT_BODY_LIMIT, against LARGE_OPEN_BODY_BUDGET until it
+    ends (`release_large_open_body`), or refuse it with 429 when they don't fit."""
     global _large_open_held
-    if _large_open_held + size > LARGE_OPEN_BODY_BUDGET:
+    if total <= DEFAULT_BODY_LIMIT:
+        return
+    more = total - getattr(request.state, "large_open_body", 0)
+    if _large_open_held + more > LARGE_OPEN_BODY_BUDGET:
         raise Problem(
             "busy",
             "Too many large requests at once; retry shortly",
@@ -400,8 +404,8 @@ def _hold_large_open_body(request, size):
             True,
             extra={"retry_after": LARGE_OPEN_RETRY_AFTER},
         )
-    _large_open_held += size
-    request.state.large_open_body = size
+    _large_open_held += more
+    request.state.large_open_body = total
 
 
 def release_large_open_body(request):

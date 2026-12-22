@@ -514,77 +514,59 @@ def _chunked_scope(path):
     }
 
 
-def test_large_open_bodies_share_one_budget_and_the_next_is_told_to_retry(api, monkeypatch):
-    # Room for one 25 MB delivery in flight: a second arriving while the first is still being read waits its turn.
-    monkeypatch.setattr(request_guard, "LARGE_OPEN_BODY_BUDGET", 30 * 1024 * 1024)
-    second, first_status = [], []
-
-    async def second_arrives():
-        answer = {}
-
-        async def receive():
-            return {"type": "http.request", "body": b"{}", "more_body": False}
-
-        async def send(message):
-            if message["type"] == "http.response.start":
-                answer["status"] = message["status"]
-                answer["headers"] = dict(message["headers"])
-            elif message["type"] == "http.response.body":
-                answer["body"] = answer.get("body", b"") + message.get("body", b"")
-
-        await api.app(_chunked_scope("/api/v2/github/webhook"), receive, send)
-        second.append(answer)
-
-    pieces = 0
-
-    async def first_receive():
-        nonlocal pieces
-        pieces += 1
-        if pieces == 2:  # the first is mid-read, holding its 25 MB
-            assert request_guard._large_open_held == 25 * 1024 * 1024
-            await second_arrives()
-        return {"type": "http.request", "body": b"x" * 1024, "more_body": pieces < 3}
-
-    async def first_send(message):
-        if message["type"] == "http.response.start":
-            first_status.append(message["status"])
-
-    api.portal.call(api.app, _chunked_scope("/api/v2/github/webhook"), first_receive, first_send)
-    [answer] = second
-    assert answer["status"] == 429 and answer["headers"][b"retry-after"] == b"30"
-    assert json.loads(answer["body"])["error"]["code"] == "busy"
-    assert first_status and first_status[0] != 429  # the first reached its route
-    assert request_guard._large_open_held == 0
-    # With the first done, the next delivery is read again; one with a Content-Length counts only that.
-    assert api.post("/api/v2/github/webhook", content=b"{}").status_code != 429
-    assert request_guard._large_open_held == 0
+WEBHOOK = "/api/v2/github/webhook"
+MB = 1024 * 1024
 
 
-def test_an_open_write_at_the_default_limit_does_not_touch_the_budget(api, monkeypatch):
-    monkeypatch.setattr(request_guard, "_large_open_held", request_guard.LARGE_OPEN_BODY_BUDGET)
-    assert api.post("/api/v2/setup/handoff", content=b"{}").status_code != 429
-    status, _ = _endless_write(api, "POST", "/api/v2/github/webhook", 25 * 1024 * 1024)
-    assert status == 429  # the budget full, a large one is not read at all
-
-
-def test_a_large_open_body_sent_too_slowly_is_dropped_and_gives_its_share_back(api, monkeypatch):
-    monkeypatch.setattr(request_guard, "LARGE_OPEN_READ_SECONDS", 0.05)
-    status = []
-
-    pieces = 0
+async def _send_chunked(api, *pieces, between=None):
+    """A chunked webhook delivery of `pieces` straight to the app, `between()` awaited before its last: its answer."""
+    answer, sent = {}, 0
 
     async def receive():
-        nonlocal pieces
-        pieces += 1
-        if pieces > 1:
-            assert request_guard._large_open_held == 25 * 1024 * 1024  # held while it trickles
-            await asyncio.Event().wait()  # the rest never comes
-        return {"type": "http.request", "body": b"x", "more_body": True}
+        nonlocal sent
+        if sent == len(pieces) - 1 and between:
+            await between()
+        sent += 1
+        return {"type": "http.request", "body": pieces[sent - 1], "more_body": sent < len(pieces)}
 
     async def send(message):
         if message["type"] == "http.response.start":
-            status.append(message["status"])
+            answer["status"], answer["headers"] = message["status"], dict(message["headers"])
+        elif message["type"] == "http.response.body":
+            answer["body"] = answer.get("body", b"") + message.get("body", b"")
 
-    api.portal.call(api.app, _chunked_scope("/api/v2/github/webhook"), receive, send)
-    assert status == [408]
+    await api.app(_chunked_scope(WEBHOOK), receive, send)
+    return answer
+
+
+def test_large_open_bodies_share_one_budget_and_a_small_one_never_waits_for_it(api, monkeypatch):
+    monkeypatch.setattr(request_guard, "LARGE_OPEN_BODY_BUDGET", 5 * MB)
+    during = {}
+
+    async def others():  # they arrive while the first is still being read
+        assert request_guard._large_open_held == 4 * MB  # what it has sent, not the 25 MB it may
+        during["large"] = await _send_chunked(api, b"x" * 3 * MB)
+        during["small"] = await _send_chunked(api, b"{}")
+
+    first = api.portal.call(lambda: _send_chunked(api, b"x" * 4 * MB, b"x", between=others))
+    large = during["large"]
+    assert large["status"] == 429 and large["headers"][b"retry-after"] == b"30"
+    assert json.loads(large["body"])["error"]["code"] == "busy"
+    # Both reach the route, which has no webhook secret here: 404. GitHub never resends a refused delivery itself.
+    assert during["small"]["status"] == first["status"] == 404
     assert request_guard._large_open_held == 0
+    assert api.portal.call(lambda: _send_chunked(api, b"x" * 3 * MB))["status"] == 404  # room again
+
+
+def test_stalled_open_writes_hold_only_what_they_sent_and_are_dropped(api, monkeypatch):
+    monkeypatch.setattr(request_guard, "LARGE_OPEN_READ_SECONDS", 0.05)
+    held = []
+
+    async def stall():
+        held.append(request_guard._large_open_held)
+        await asyncio.Event().wait()  # the rest never comes
+
+    for sent, counted in ((b"x", 0), (b"x" * 3 * MB, 3 * MB)):
+        answer = api.portal.call(lambda sent=sent: _send_chunked(api, sent, b"x", between=stall))
+        assert answer["status"] == 408 and held.pop() == counted
+        assert request_guard._large_open_held == 0
