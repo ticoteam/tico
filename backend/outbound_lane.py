@@ -23,8 +23,9 @@ from . import fast_json as _fast_json
 
 fast_json: Any = _fast_json  # an untyped module
 
-GATEWAY, SOCIAL = "gateway", "social"
-SIZES = {GATEWAY: 32, SOCIAL: 16}  # calls at once; Social's own, so a stalled provider cannot hold up a bot's lookups
+GATEWAY, SOCIAL, GITHUB = "gateway", "social", "github"
+# Calls at once. Social and GitHub have their own, so either one stalling cannot hold up a bot's lookups.
+SIZES = {GATEWAY: 32, SOCIAL: 16, GITHUB: 16}
 
 
 def wire(app: Any) -> None:

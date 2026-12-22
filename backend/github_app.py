@@ -46,6 +46,7 @@ from .health import GITHUB_HEALTH, note_github_token
 from .store import Problem, digest, encode
 from . import bot_settings as BS
 from . import brand_icons
+from . import outbound_lane
 from . import rooms
 from .api_contract import KEYLESS, api_v2, error, ref
 from .deps import Injected
@@ -2942,6 +2943,7 @@ def writes_with_token(c, settings, bot, org, attempt_id=None):
 
 
 @router.post("/api/v2/github/token")
+@outbound_lane.on(outbound_lane.GITHUB)
 def token(request: Request, body: TokenRequest, deps: Injected):
     store = deps.store
     settings = deps.settings
