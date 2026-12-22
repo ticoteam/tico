@@ -93,7 +93,8 @@ export function trailOf(path: string, n: TrailNames): TrailPart[] {
         break;
       }
       // a doc by its id is one of Files
-      if (a) add(...(a === 'skills' ? (['Skills', '/library/skills'] as const) : (['Files', '/library/files'] as const)));
+      if (a === 'skills') add('Skills', '/library/skills');
+      else if (a) add('Files', '/library/files');
       break;
     case 'team':
       add('Team');
