@@ -18,7 +18,6 @@
 
 <!-- The tests you ran (`python -m pytest -q`, `(cd web && npx vitest run)`) and anything you tried by hand. -->
 
-- [ ] Outside contributors: every commit is signed off (`git commit -s`): see [CONTRIBUTING.md](../CONTRIBUTING.md#developer-certificate-of-origin). Team members and company bots skip this.
 - [ ] Tests pass locally; new tests only guard a security or privacy boundary, data safety or a core contract
 - [ ] If touching `web/src/shell` or `web/src/kit`, consider running `cd web && npm run e2e` locally (otherwise verified on the next 4×/day PT cut)
 - [ ] No credentials, real company names, people or domains (examples use Acme, `acme.example`)

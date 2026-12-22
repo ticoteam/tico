@@ -168,7 +168,7 @@ Run the tests your change touches:
 (cd web && npx vitest run src/features/settings)                   # the web app tests under one folder
 ```
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for testing, coding conventions, and the DCO sign-off (`git commit -s`), and [docs/desktop.md](docs/desktop.md#developing-the-desktop-app) for desktop app dev commands. Never commit credentials or real team data—use the fictional team Acme (`acme.example`).
+Found a bug or want a feature? [Open an issue](https://github.com/ticoteam/tico/issues/new/choose): we do not take outside pull requests. See [CONTRIBUTING.md](CONTRIBUTING.md) for testing and coding conventions, and [docs/desktop.md](docs/desktop.md#developing-the-desktop-app) for desktop app dev commands. Never commit credentials or real team data—use the fictional team Acme (`acme.example`).
 
 ## Community & security
 
