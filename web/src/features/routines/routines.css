@@ -195,7 +195,7 @@ html[data-layout="cards"] .rr.pk-record .pk-title h1{display:-webkit-box;white-s
 
   /* a phone's page edge is the section name's: no margin for a mark to hang in, so a row starts at the row's own 8 */
   .rr :is(.auto,.watch,.hook,.set,.rr-none,.rr-more){padding-left:var(--s-2)}
-  .rr .auto{grid-template-columns:minmax(0,1fr) auto var(--av-sm) var(--s-8);column-gap:var(--s-2h)}
+  .rr .auto{grid-template-columns:minmax(0,1fr) auto var(--av-sm) var(--tap);column-gap:var(--s-2h)}
   .rr :is(.auto,.watch,.hook) .row-sub{display:none}
   .rr .brow{grid-template-columns:minmax(0,1fr)}
   .rr .brow .row-sub{display:none}
