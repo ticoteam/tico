@@ -1,9 +1,13 @@
-import { useEffect, useState, type CSSProperties } from 'react';
+import { useEffect, useLayoutEffect, useState, type CSSProperties } from 'react';
 import './Skeleton.css';
 
-/** False until `ms` have passed: a read faster than that never shows a skeleton (architecture.md 8). */
+/* the bars on the page now */
+let bars = 0;
+
+/** False until `ms` have passed: a read faster than that never shows a skeleton (architecture.md 8). True at once where
+    bars already stand: one wait that follows another keeps them, with no blank between. */
 export function useDelayed(ms = 150): boolean {
-  const [shown, setShown] = useState(false);
+  const [shown, setShown] = useState(() => bars > 0);
   useEffect(() => {
     const t = setTimeout(() => setShown(true), ms);
     return () => clearTimeout(t);
@@ -19,6 +23,10 @@ export type SkeletonProps = {
 
 /** One breathing grey bar (parts.css `.sk`). No spinner, ever. */
 export function Skeleton({ width, className }: SkeletonProps) {
+  useLayoutEffect(() => {
+    bars++;
+    return () => void bars--;
+  }, []);
   return (
     <span
       className={className ? `sk ${className}` : 'sk'}

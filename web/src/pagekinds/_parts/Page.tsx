@@ -1,3 +1,4 @@
+import { useMatch } from '@tanstack/react-router';
 import { type ReactNode, use } from 'react';
 import { Button, FillContext } from '@/kit/Button';
 import { Empty } from '@/kit/Empty';
@@ -55,12 +56,14 @@ export function headFills({ state = 'ready', empty, reads, onRetry }: StateProps
   return !((state === 'empty' && !!empty?.action) || (state === 'fault' && (reads ? needsRetry(reads) : !!onRetry)));
 }
 
-/** A read faster than 150 ms never shows bars (architecture.md 8). No spinner, ever. */
+/** A read faster than 150 ms never shows bars (architecture.md 8). No spinner, ever. A route's waiting page shows them at
+    once: the router held the old page that long already (`defaultPendingMs`). */
 function Loading({ children }: { children: ReactNode }) {
+  const held = useMatch({ strict: false, shouldThrow: false, select: (m) => m.status === 'pending' });
   const shown = useDelayed(150);
   return (
     <div className="pk-loading" role="status" aria-busy="true" aria-label="Loading">
-      {shown && children}
+      {(held || shown) && children}
     </div>
   );
 }
