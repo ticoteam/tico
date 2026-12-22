@@ -106,7 +106,8 @@ function ActionRow({ action, canCancel, onCancel }: { action: OutboundAction; ca
 
 export function Posts({ admin, actor }: { admin: boolean; actor?: string }) {
   const posts = useInfiniteQuery(postsQuery);
-  const listed = posts.data?.pages.flatMap((page) => page.posts) ?? [];
+  // A post moved to an earlier time while paging comes back on a later page: show it once, as last read.
+  const listed = [...new Map(posts.data?.pages.flatMap((page) => page.posts).map(postOf).map((post) => [post.id, post])).values()];
   const actions = useQuery(actionsQuery);
   const client = useQueryClient();
   const [remove, setRemove] = useState<Post | null>(null);
@@ -139,9 +140,9 @@ export function Posts({ admin, actor }: { admin: boolean; actor?: string }) {
     <Section name="Recent and scheduled posts">
       <ReadBody read={posts} name="posts">
         {listed.length
-          ? listed.map(postOf).map((post) => <PostRow key={post.id} post={post} admin={admin}
+          ? listed.map((post) => <PostRow key={post.id} post={post} admin={admin}
               onDelete={() => { removePost.reset(); setRemove(post); }} onReschedule={() => setReschedule(post)} />)
-          : <Empty title="No posts yet" />}
+          : !posts.hasNextPage && <Empty title="No posts yet" />}
         <More read={posts} />
       </ReadBody>
     </Section>

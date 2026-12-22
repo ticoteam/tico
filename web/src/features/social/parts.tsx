@@ -9,11 +9,11 @@ import { SkRows } from '@/pagekinds';
 import { refreshDelivery, submitSocial } from './queries';
 import { deliveryMessage, deliveryProblem, errorMessage, httpsUrl } from './values';
 
-type Read = { isPending: boolean; isError: boolean; isFetchNextPageError?: boolean; error: unknown; refetch: () => unknown };
+type Read = { isPending: boolean; isError: boolean; isFetching: boolean; isFetchNextPageError?: boolean; error: unknown; refetch: () => unknown };
 
 export function ReadBody({ read, name, children }: { read: Read; name: string; children: ReactNode }) {
-  // A failed later page keeps the ones already shown; More offers the retry.
-  if (read.isError && !read.isFetchNextPageError) return <Empty title={`Couldn’t load ${name}`} icon="alert" text={errorMessage(read.error)}>
+  // A failed later page keeps the ones already shown, also while they refresh; More offers the retry.
+  if (read.isError && !read.isFetchNextPageError && !read.isFetching) return <Empty title={`Couldn’t load ${name}`} icon="alert" text={errorMessage(read.error)}>
     <Button onClick={() => { void read.refetch(); }}>Retry</Button>
   </Empty>;
   if (read.isPending) return <SkRows rows={3} />;

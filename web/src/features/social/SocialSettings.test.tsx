@@ -258,12 +258,10 @@ describe('Social in Settings', () => {
   });
 
   it('loads the posts past the first page, keeping them when the next page fails', async () => {
-    const page = (id: string, content: string, next_cursor: string | null) => ({
-      posts: [{ post_id: id, content, status: 'scheduled', platforms: [{ platform: 'twitter', account_id: 'acct-1' }] }], next_cursor,
-    });
+    const post = (post_id: string, content: string) => ({ post_id, content, status: 'scheduled', platforms: [{ platform: 'twitter', account_id: 'acct-1' }] });
     setup({ fixtures: {
-      'social/posts?limit=50': page('post-1', 'Out next month', 'next+page'),
-      'social/posts?limit=50&cursor=next%2Bpage': page('post-2', 'Out tomorrow', null),
+      'social/posts?limit=50': { posts: [post('post-1', 'Out next month'), post('post-3', 'Before the move')], next_cursor: 'next+page' },
+      'social/posts?limit=50&cursor=next%2Bpage': { posts: [post('post-3', 'After the move'), post('post-2', 'Out tomorrow')], next_cursor: null },
     } });
     const posts = await screen.findByRole('region', { name: 'Recent and scheduled posts' });
     await within(posts).findByText('Out next month');
@@ -274,6 +272,8 @@ describe('Social in Settings', () => {
     fireEvent.click(retry);
     expect(await within(posts).findByText('Out tomorrow')).toBeTruthy();
     expect(within(posts).getByText('Out next month')).toBeTruthy();
+    expect(within(posts).getByText('After the move')).toBeTruthy();
+    expect(within(posts).queryByText('Before the move')).toBeNull();
     expect(within(posts).queryByRole('button', { name: 'Load more' })).toBeNull();
   });
 
