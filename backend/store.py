@@ -1862,7 +1862,7 @@ class Store:
                 # Cached results keep their retry semantics, but access is current on every retry.
                 task_ids = set()
                 for part in operation.split("/"):
-                    if H.task(c, part):
+                    if part not in ("", "api", "v2") and H.task_untagged(c, part):
                         task_ids.add(part)
 
                 def referenced(value):
@@ -1873,7 +1873,7 @@ class Store:
                             if (
                                 name in ("task", "task_id", "parent_id", "blocked_by")
                                 and isinstance(item, str)
-                                and H.task(c, item)
+                                and H.task_untagged(c, item)
                             ):
                                 task_ids.add(item)
                             referenced(item)
@@ -1886,7 +1886,7 @@ class Store:
                     for rows in result.get("tasks", {}).values():
                         task_ids.update(task["id"] for task in rows)
                 for task_id in task_ids:
-                    replay_auth.task(c, replay_principal, task_id)
+                    replay_auth.task(c, replay_principal, task_id, tags=False)
                 # A replayed claim is checked as the first answer was (task_privacy.require_payload): a person's own
                 # Assistant room turn as that person, its room history without what the run no longer reads.
                 reader = privacy.attempt_reader(c, replay_principal, aid)

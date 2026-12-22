@@ -328,7 +328,8 @@ html:not([data-layout="cards"]) .modal.sk-edit{width:var(--measure)}
   .lib .fv-side,.lib .sp-side{width:auto;border-left:0;border-top:1px solid var(--line);margin:0 var(--s-4);padding:var(--s-1h) 0 0}
   .lib .read-body .sp-side{margin:0}
   .lib :is(.fv-side,.sp-side) .facts .fact,.lib .fv-ver{height:44px}
-  .tools .tool .fact{grid-template-columns:112px minmax(0,1fr);height:44px}
+  .tools .tool .fact{grid-template-columns:112px minmax(0,1fr);height:auto;min-height:44px;padding-block:var(--s-1)}
+  .tools .tool .fact>span:first-child,.tools .tool .fact-t{white-space:normal;overflow-wrap:anywhere}
   /* a file on the desk is read in the page's own scroll, its facts after it; a frame or a table keeps its own */
   .lib .pk-doc-body.is-framed:has(>.fv-desk){display:block}
   .lib .is-framed>.fv-desk{overflow:visible}

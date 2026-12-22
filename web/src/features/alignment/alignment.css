@@ -41,6 +41,7 @@ html[data-layout="cards"] .al .al-risk::before{content:"";position:absolute;inse
 .al-add-quiet{display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;padding:0;border:0;border-radius:var(--r-chip);background:none;color:var(--muted);cursor:pointer}
 .al-add-quiet:hover{color:var(--ink);background:var(--hover)}
 .al-add-quiet:focus-visible{outline:var(--focus-ring)}
+.al-add-word{display:none}
 .al .al-goals{position:relative}
 .al .al-add.is-tucked{position:absolute;right:0;bottom:3px;min-height:0;padding:0;opacity:0}
 .al .al-row:hover .al-add.is-tucked,.al .al-add.is-tucked:focus-within{opacity:1}
@@ -178,6 +179,11 @@ html[data-layout="cards"] .al .al-risk::before{content:"";position:absolute;inse
 :root[data-layout="cards"] .al .al-row .al-add:has(>.al-add-quiet){padding:0}
 /* a finger: the title fills its line, and the dot, + and Add answer around what they draw */
 :root[data-layout="cards"] .al .al-co .al-add{min-height:36px}
+/* no company goal yet: Add company goal stands on Company plan's line */
+:root[data-layout="cards"] .al .al-co .al-goals>.al-add:first-child{min-height:var(--tap)}
+/* a phone has no column names over the two +, so each says what it adds */
+:root[data-layout="cards"] .al .al-add-quiet{width:auto;gap:var(--s-1);padding-right:var(--s-1);font-size:var(--t-sm)}
+:root[data-layout="cards"] .al .al-add-word{display:inline}
 :root[data-layout="cards"] .al .al-title{align-self:stretch}
 :root[data-layout="cards"] .al .al-who-link{height:36px}
 :root[data-layout="cards"] .al :is(button.al-dot,.al-add-quiet,.al-add-btn){position:relative}

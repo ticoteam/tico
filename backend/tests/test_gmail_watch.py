@@ -4,12 +4,12 @@ import collections
 import json
 import threading
 import time
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
 
 import httpx
 import pytest
-import time_machine
 
 from backend import automations, drains, gmail_live, gmail_watch, google_mcp, google_workspace, outside_intake, threads
 from backend.modules.channels.mail import mailbox_access as MA
@@ -49,10 +49,19 @@ def watched(api, fake_gmail, monkeypatch):
     return api, fake_gmail, aid
 
 
+@contextmanager
+def mail_time(at):
+    """Set the hub's mail timestamps while the TestClient event loop uses real time."""
+    stamp = at.isoformat(timespec="microseconds").replace("+00:00", "Z")
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(H, "now", lambda: stamp)
+        yield
+
+
 def check(api, at):
     """One pass of the watch at `at` (each test steps on past INTERVAL, so the mailbox is due)."""
     gmail_watch._TRIED.clear()
-    with time_machine.travel(at, tick=False):
+    with mail_time(at):
         return gmail_watch.drain(api.app.state.store)
 
 
@@ -335,7 +344,7 @@ def test_intake_arrivals_survive_a_full_hold_and_a_stale_claim(watched):
             (first["started_at"], first["id"]),
         )
     later = T0 + timedelta(minutes=automations.STALE_MINUTES + 1)
-    with time_machine.travel(later, tick=False):
+    with mail_time(later):
         automations.tick(store, later, drain=False)
         assert not store.automations.go(automations.RunClaim(first["id"], "expired"))
         store.automations.drain()
@@ -361,7 +370,7 @@ def test_stopped_inbox_keeps_saved_arrivals_and_hears_new_ones_after_reactivatio
         MA.stop(c, "human:ana", box["id"])
     later = T0 + timedelta(minutes=3)
     gmail.add(BOX, "while-stopped", epoch=epoch(later), labels=labels)
-    with time_machine.travel(later, tick=False):
+    with mail_time(later):
         assert store.automations.drain() == 1
         assert check(api, later) == 0
         assert box_row(api)["history_id"] == box["history_id"]
@@ -371,7 +380,7 @@ def test_stopped_inbox_keeps_saved_arrivals_and_hears_new_ones_after_reactivatio
             assert json.loads(run["saved_state"])["payload"]["source_message_id"] == "saved"
             assert not c.execute("SELECT 1 FROM tasks WHERE occurrence_step='triage'").fetchone()
     resume_at = later + timedelta(hours=stop_hours)
-    with time_machine.travel(resume_at, tick=False):
+    with mail_time(resume_at):
         automations.tick(store, resume_at, drain=False)
         assert store.automations.drain() == 0
         assert post(api, "mailboxes", {"address": BOX})["mailbox"]["id"] == box["id"]
@@ -391,7 +400,7 @@ def test_reconnecting_as_shared_keeps_the_saved_arrival_until_a_person_owns_the_
     store = api.app.state.store
     address = "support@acme.example"
     monkeypatch.setattr(google_workspace, "covers", lambda c, mailbox: True)
-    with time_machine.travel(T0, tick=False):
+    with mail_time(T0):
         with store.transaction() as c:
             box = MA.ensure_mailbox(c, address, person_id="ana", created_by="human:ana")
             aid = automations.INTAKE_AUTOMATION + box["id"]
@@ -403,7 +412,7 @@ def test_reconnecting_as_shared_keeps_the_saved_arrival_until_a_person_owns_the_
         assert get(api, f"automations/{aid}/runs")["runs"][0]["status"] == "held"
 
     overdue = T0 + timedelta(hours=outside_intake.DEADLINE_HOURS + 1)
-    with time_machine.travel(overdue, tick=False):
+    with mail_time(overdue):
         automations.tick(store, overdue, drain=False)
         assert store.automations.drain() == 0
         with store.transaction() as c:
@@ -488,7 +497,7 @@ def test_intake_failed_step_rolls_back_and_drain_hands_it_to_the_owner(watched, 
         return status
 
     monkeypatch.setattr(outside_intake, "process", fail_first)
-    with time_machine.travel(T0, tick=False):
+    with mail_time(T0):
         assert store.automations.drain() == 2
     with store.read() as c:
         assert [r[0] for r in c.execute("SELECT status FROM automation_runs WHERE trigger_ref LIKE 'intake:%'")] == [
@@ -519,7 +528,7 @@ def test_intake_stale_claim_and_failed_handoff_requeue_the_same_run_once(watched
         raise RuntimeError("task creation unavailable")
 
     later = T0 + timedelta(minutes=automations.STALE_MINUTES + 1)
-    with time_machine.travel(later, tick=False):
+    with mail_time(later):
         automations.tick(store, later, drain=False)
         with monkeypatch.context() as patch:
             patch.setattr(outside_intake, "triage", unavailable)
@@ -538,7 +547,7 @@ def test_intake_stale_claim_and_failed_handoff_requeue_the_same_run_once(watched
             assert automations.replay_intake(c, connection, run["trigger_ref"]) == run["id"]
             assert c.execute("SELECT status FROM automation_runs WHERE id=?", (run["id"],)).fetchone()[0] == "failed"
     retry_at = later + timedelta(hours=1)
-    with time_machine.travel(retry_at, tick=False):
+    with mail_time(retry_at):
         automations.tick(store, retry_at, drain=False)
         assert store.automations.drain() == 1
     with store.read() as c:
@@ -594,7 +603,7 @@ def test_intake_verifies_exact_sender_and_keeps_unverified_mail_in_owner_triage(
         },
     )
     check(api, T0 + timedelta(minutes=3))
-    with time_machine.travel(T0 + timedelta(minutes=4), tick=False):
+    with mail_time(T0 + timedelta(minutes=4)):
         assert heard(api, ordinary) == []
         store.automations.drain()
     with store.read() as c:
@@ -638,7 +647,7 @@ def test_intake_ignores_machines_and_does_not_suggest_public_mail_domains(watche
             headers=facts,
         )
     check(api, T0)
-    with time_machine.travel(T0, tick=False):
+    with mail_time(T0):
         assert heard(api, ordinary) == []
         store.automations.drain()
     with store.read() as c:
@@ -667,13 +676,13 @@ def test_intake_distrusts_other_domains_and_hands_over_held_arrivals_at_deadline
     ):
         gmail.add(BOX, mid, epoch=epoch(arrival), labels=("INBOX", "Tico Intake"), headers=facts)
     assert check(api, arrival) == 3
-    with time_machine.travel(arrival, tick=False):
+    with mail_time(arrival):
         with store.transaction() as c:
             aid = c.execute("SELECT automation_id FROM automation_runs WHERE trigger_ref LIKE 'intake:%'").fetchone()[0]
             automations._hold(c, automations._row(c, aid), "flood")
         assert store.automations.drain() == 0
     deadline = arrival + timedelta(hours=outside_intake.DEADLINE_HOURS)
-    with time_machine.travel(deadline, tick=False):
+    with mail_time(deadline):
         automations.tick(store, deadline, drain=False)
         assert store.automations.drain() == 3
     with store.read() as c:
@@ -894,7 +903,7 @@ def test_gmail_down_leaves_the_history_id_and_says_why_then_catches_up(watched, 
     listed = {m["address"]: m for m in get(api, "mailboxes")["mailboxes"]}
     assert (listed[BOX]["sync"], listed[BOX]["sync_error"]) == ("failed", after["check_error"])
     gmail.down.clear()
-    with time_machine.travel(T0 + timedelta(minutes=6), tick=False):
+    with mail_time(T0 + timedelta(minutes=6)):
         monotonic = gmail_watch.RETRY - 1
         calls = len(gmail.calls)
         assert gmail_watch.drain(api.app.state.store) == 0
@@ -1083,7 +1092,7 @@ class Allow:
 
 def watch_pass(api, at, budget=None):
     gmail_watch._TRIED.clear()
-    with time_machine.travel(at, tick=False):
+    with mail_time(at):
         return gmail_watch.drain(api.app.state.store, budget=budget)
 
 

@@ -9,6 +9,7 @@ import { asksOf, catchUpQuery } from '@/features/threads/routing';
 import { Button } from '@/kit/Button';
 import { Dialog } from '@/kit/Dialog';
 import { IconButton } from '@/kit/IconButton';
+import { Link } from '@/kit/Link';
 import { Menu as Drop, MenuItem, MenuRule, MenuSub } from '@/kit/Menu';
 import { useCards } from '@/kit/Popover';
 import { SkeletonRows } from '@/kit/Skeleton';
@@ -42,7 +43,7 @@ const READ_AHEAD = 5;
 const LANE_VIEW: Record<Exclude<Lane, 'all'>, string> = { tasks: 'Tasks only', threads: 'Threads only', mail: 'Mail only' };
 
 const MAIL_STATUS: Record<string, string> = {
-  refused: 'Gmail refused to share your mail: reconnect Google in Settings.',
+  refused: 'Gmail refused to share your mail.',
   unavailable: "Gmail didn't answer: your mail will show when it does.",
 };
 
@@ -870,6 +871,14 @@ export function InboxPage({ lane: openLane = 'all', section: openSection = 'main
           {status && (
             <p className="ibx-status" role="status">
               {status}
+              {first?.mail_status === 'refused' && (
+                <>
+                  {' '}
+                  <Link className="lnk" href="/library/tools?tool=mailbox">
+                    Reconnect Google
+                  </Link>
+                </>
+              )}
             </p>
           )}
           {paused && (
