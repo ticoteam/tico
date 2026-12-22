@@ -129,7 +129,10 @@ def create_app(settings=None):
         redoc_url=None,
         openapi_url=None,
     )
+    from .mcp_analytics import McpAnalytics
+
     app.state.store, app.state.auth, app.state.execution = store, auth, execution
+    app.state.mcp_analytics = McpAnalytics(settings, store)
     app.state.module_boot = dict(store.module_boot)  # how each optional module runs, read once (Store.boot_modules)
     app.state.onboarding = onboarding  # tests build a picked team as bots
     screen_sessions = _configure_app(
@@ -849,6 +852,9 @@ def _lifespan(auth, execution, flight, onboarding, recorder, get_screen_sessions
         mcp_recorder = mcp.start_local_recorder(app)
         workers.on_stop("mcp_record", lambda: mcp.close_local_recorder(app, mcp_recorder))
         workers.on_exit_thread("mcp_record", mcp_recorder.stop)
+        app.state.mcp_analytics.start()
+        workers.on_stop("mcp_analytics", app.state.mcp_analytics.signal_stop)
+        workers.on_exit_thread("mcp_analytics", app.state.mcp_analytics.close)
 
     @asynccontextmanager
     async def lifespan(app):

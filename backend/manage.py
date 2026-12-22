@@ -110,6 +110,12 @@ def main(argv=None):
     )
     p.add_argument("database", type=Path)
     p.add_argument("action", choices=("show", "on", "off", "reset-id", "payload"))
+    p = sub.add_parser(
+        "mcp-analytics",
+        help="Opt-in PostHog MCP analytics (docs/observability.md): show status or turn it on or off",
+    )
+    p.add_argument("database", type=Path)
+    p.add_argument("action", choices=("show", "on", "off"))
     p = sub.add_parser("import-history")
     p.add_argument("database", type=Path)
     p.add_argument("--runtime", type=Path, required=True)
@@ -328,6 +334,20 @@ def main(argv=None):
         else:
             with store.read() as c:
                 report = census.view(c)
+    elif args.command == "mcp-analytics":
+        from dataclasses import replace
+
+        from .mcp_analytics import McpAnalytics, _cli_settings
+
+        settings = replace(_cli_settings(), db_path=args.database, registry_dir=registry_dir())
+        store = Store(settings)
+        analytics = McpAnalytics(settings, store)
+        if args.action in ("on", "off"):
+            with store.transaction() as c:
+                report = analytics.set_enabled(c, args.action == "on", H.TICO_ACTOR)
+        else:
+            with store.read() as c:
+                report = analytics.view(c)
     elif args.command == "import-history":
         store = Store(Settings(db_path=args.database))
         store.initialize()

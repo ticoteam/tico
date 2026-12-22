@@ -297,6 +297,9 @@ class Settings:
     observability_id_secret: str = field(default="", repr=False)
     posthog_key: str = field(default="", repr=False)
     posthog_host: str = field(default="", repr=False)
+    # PostHog MCP analytics capture mode (backend/mcp_analytics.py): empty/`metadata` (opt-in metadata only),
+    # `full` (redacted parameters/responses/errors, on unless owner disables), or `off`.
+    posthog_mcp_capture: str = ""
     sentry_dsn: str = field(default="", repr=False)
     sentry_server_dsn: str = field(default="", repr=False)
     # Which install a server error report comes from (backend/observability.py); unset: the company name.
@@ -628,6 +631,7 @@ class Settings:
             observability_id_secret=os.environ.get("TICO_OBSERVABILITY_ID_SECRET", ""),
             posthog_key=quiet(os.environ.get("TICO_POSTHOG_KEY", "")),
             posthog_host=quiet(os.environ.get("TICO_POSTHOG_HOST", "")),
+            posthog_mcp_capture=quiet(os.environ.get("TICO_POSTHOG_MCP_CAPTURE", "").strip().lower()),
             sentry_dsn=quiet(os.environ.get("TICO_SENTRY_DSN", "")),
             sentry_server_dsn=quiet(os.environ.get("TICO_SENTRY_SERVER_DSN", "")),
             instance_name=os.environ.get("TICO_INSTANCE_NAME", "").strip(),

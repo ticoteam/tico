@@ -296,6 +296,18 @@ class ToolListing(Contract):
     mode: Literal["full", "short"]
 
 
+class McpAnalyticsSetting(Contract):
+    enabled: bool
+
+
+class McpAnalyticsStatus(Contract):
+    enabled: bool
+    configured: bool
+    active: bool
+    mode: Literal["off", "metadata", "full"]
+    off_by: str
+
+
 def tool_listing_mode(c):
     """Company MCP tool listing mode (`full` or `short`) in `registry_metadata`.
     Missing or unknown values read as `full`, and reading never writes."""
@@ -354,6 +366,13 @@ def _tool_listing_admin(auth, identity, what):
     auth.domain(identity)
     if identity.via or not auth.bot_admin(identity):
         raise Problem("forbidden", "Only an owner or an admin " + what, 403)
+
+
+def _mcp_analytics_owner(auth, identity, what):
+    """Only the owner directly; a member, an admin, a bot or a delegated turn is refused."""
+    auth.domain(identity)
+    if identity.via or identity.task_actor or identity.role != "owner":
+        raise Problem("forbidden", "Only the owner " + what, 403)
 
 
 def operation_key(method, raw, key):
@@ -420,8 +439,32 @@ async def mcp(request: Request):
     reply = await asyncio.to_thread(protocol.handle, message)
     if reply is None:
         return Response(status_code=202)
-    if message.get("method") == "tools/call":
-        await asyncio.to_thread(record_call, app, request, message, reply, time.monotonic() - started)
+    elapsed = time.monotonic() - started
+    analytics = getattr(app.state, "mcp_analytics", None)
+    track_analytics = analytics is not None and analytics.configured
+    if message.get("method") == "tools/call" or track_analytics:
+        session_header = request.headers.get("mcp-session-id", "")
+        user_agent = request.headers.get("user-agent", "")
+        vendor_client = request.headers.get("x-anthropic-client", "")
+        protocol_header = request.headers.get("mcp-protocol-version", "")
+
+        def _record():
+            if message.get("method") == "tools/call":
+                record_call(app, request, message, reply, elapsed)
+            if analytics is not None and analytics.configured:
+                analytics.record_http(
+                    who,
+                    kind,
+                    message,
+                    reply,
+                    elapsed,
+                    session_header=session_header,
+                    user_agent=user_agent,
+                    vendor_client=vendor_client,
+                    protocol_header=protocol_header,
+                )
+
+        await asyncio.to_thread(_record)
     return JSONResponse(reply)
 
 
@@ -464,6 +507,51 @@ def put_tool_listing(request: Request, body: ToolListing, deps: Injected):
         return {"mode": set_tool_listing_mode(c, body.mode, who.actor)}
 
     return deps.mutate(request, body, work, check=lambda c: admin(auth.fresh_identity(c, who)))
+
+
+@router.get(
+    "/api/v2/settings/mcp-analytics",
+    **api_v2(
+        "Team",
+        "getMcpAnalytics",
+        "Read this install's PostHog MCP analytics opt-in status and capture mode. Owner only.",
+        McpAnalyticsStatus,
+        responses={"403": error("forbidden: only the owner reads MCP analytics settings.")},
+    ),
+)
+def get_mcp_analytics(request: Request, deps: Injected):
+    _mcp_analytics_owner(deps.auth, request.state.identity, "reads MCP analytics settings")
+    analytics = request.app.state.mcp_analytics
+    with deps.store.read() as c:
+        return analytics.view(c)
+
+
+@router.put(
+    "/api/v2/settings/mcp-analytics",
+    **api_v2(
+        "Team",
+        "setMcpAnalytics",
+        "Turn opt-in PostHog MCP analytics on or off for this install. Owner only.",
+        McpAnalyticsStatus,
+        responses={"403": error("forbidden: only the owner changes MCP analytics settings.")},
+    ),
+)
+def put_mcp_analytics(request: Request, body: McpAnalyticsSetting, deps: Injected):
+    who = request.state.identity
+    auth = deps.auth
+    analytics = request.app.state.mcp_analytics
+
+    def owner(identity):
+        _mcp_analytics_owner(auth, identity, "changes MCP analytics settings")
+
+    owner(who)
+
+    def work(c):
+        return analytics.write_enabled(c, body.enabled, who.actor)
+
+    result = deps.mutate(request, body, work, check=lambda c: owner(auth.fresh_identity(c, who)))
+    analytics.sync_enabled(body.enabled)
+    return result
 
 
 def record_call(app, request, message, reply, seconds):
