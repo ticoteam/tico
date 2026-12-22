@@ -132,7 +132,7 @@ button.ab-people{display:flex;align-items:center;border:0;background:none;paddin
 .br-row{grid-template-columns:var(--av-sm) minmax(0,1fr) auto auto;column-gap:var(--s-2)}
 
 /* ---------- Learned: a list of sentences (pages/2-threads/threads.css lr-*). A line may wrap; it is never cut. ---------- */
-.lr-body{padding-top:var(--s-1)}
+.lr-body{padding:var(--s-1) 0 0 calc(var(--page-x) - var(--s-2))}   /* its words in line with the title: rows start 8px in */
 .lr-sec+.lr-sec{margin-top:var(--s-4)}
 .lr-sec .stage-head{padding-left:var(--s-2)}
 .lr-row{display:grid;grid-template-columns:minmax(0,1fr) var(--av-sm) 64px 28px;column-gap:var(--s-3);align-items:start;min-height:var(--row);padding:var(--s-1h) var(--s-1) var(--s-1h) var(--s-2);border-radius:var(--r-row)}
