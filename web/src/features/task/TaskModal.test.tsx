@@ -171,11 +171,12 @@ describe('on a phone', () => {
     keys(336);
     await waitFor(() => expect(layer.style.getPropertyValue('--kb')).toBe('336px'));
     expect(within(modal()!).getByRole('textbox', { name: 'Title' })).toBe(title);
+    expect(modal()!.classList.contains('is-typing')).toBe(false);
     fireEvent.keyDown(title, { key: 'Escape' });
     keys(0);
     await waitFor(() => expect(layer.style.getPropertyValue('--kb')).toBe('0px'));
-    // the comment box loads on its own, after the head
-    (await within(modal()!).findAllByRole('textbox'))[0]!.focus();
+    // anything but the title: the comment box is its own part, not drawn here
+    within(modal()!).getByRole('tab', { name: 'Comments' }).focus();
     keys(336);
     await waitFor(() => expect(modal()!.classList.contains('is-typing')).toBe(true));
   });
