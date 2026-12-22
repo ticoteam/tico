@@ -427,8 +427,11 @@ def admit(c, aid, runner, settings=None):
     return reserve(c, attempt, settings)
 
 
-def waiting(c, aid, reason):
-    """Only a pre-start wait releases a place; a model already executing keeps its place."""
+def waiting(c, aid, reason, *, place=None):
+    """Only a pre-start wait releases a place; a model already executing keeps its place. A waiting turn asks again
+    every few seconds, so a wait already on record writes nothing; `place` is its row when the caller has read it."""
+    if place and place['start_until'] is None and place['wait_reason'] == reason and place['waiting_since']:
+        return
     if not c.execute(
         "SELECT 1 FROM attempts a LEFT JOIN start_places p ON p.attempt_id=a.id "
         "WHERE a.id=? AND a.state='leased' AND (p.start_until IS NULL OR p.start_until>?)",
@@ -439,7 +442,9 @@ def waiting(c, aid, reason):
         "INSERT INTO start_places(attempt_id,wait_reason,waiting_since) VALUES(?,?,?) "
         "ON CONFLICT(attempt_id) DO UPDATE SET start_until=NULL,wait_reason=excluded.wait_reason,"
         "waiting_since=CASE WHEN start_places.wait_reason=excluded.wait_reason THEN "
-        "coalesce(start_places.waiting_since,excluded.waiting_since) ELSE excluded.waiting_since END",
+        "coalesce(start_places.waiting_since,excluded.waiting_since) ELSE excluded.waiting_since END "
+        "WHERE start_places.start_until IS NOT NULL OR start_places.wait_reason<>excluded.wait_reason "
+        "OR start_places.waiting_since IS NULL",
         (aid, reason, H.now()),
     )
 
@@ -526,14 +531,14 @@ def reserve(c, attempt, settings=None, *, harness_allocated=False):
 
     if hold:
         if stopped(c, aid, settings):
-            waiting(c, aid, org_turns.REASON)
+            waiting(c, aid, org_turns.REASON, place=place)
             return {'reserved': False, 'waiting': org_turns.REASON}
-        waiting(c, aid, hold[0])
+        waiting(c, aid, hold[0], place=place)
         return {"reserved": False, "waiting": hold[1]}
     if place and place['start_until']:
         return {"reserved": place['start_until'] > H.now(), "start_until": place['start_until']}
     if stopped(c, aid, settings):
-        waiting(c, aid, org_turns.REASON)
+        waiting(c, aid, org_turns.REASON, place=place)
         return {'reserved': False, 'waiting': org_turns.REASON}
     # The bot's own limit is checked before the computer's: a turn held by its bot waits for the bot's turns, not for
     # a place, so it is not "computer busy" and does not hold the computer's other starts. This turn is already one of
@@ -543,29 +548,32 @@ def reserve(c, attempt, settings=None, *, harness_allocated=False):
     if bot_cap is not None and bot_full(
         c, attempt['bot_id'], bot_cap, bot_held(c, attempt['bot_id'], exclude=aid), person=person, exclude=aid
     ):
-        waiting(c, aid, BOT_WAIT)
+        waiting(c, aid, BOT_WAIT, place=place)
         return {'reserved': False, 'waiting': BOT_WAIT}
     # A build turn waits for a build slot on its computer; a turn with no repo work is not counted and is not held here.
     if is_build(c, aid) and builds_held(c, rid, exclude=aid) >= build_limit(runner):
-        waiting(c, aid, BUILD_WAIT)
+        waiting(c, aid, BUILD_WAIT, place=place)
         return {'reserved': False, 'waiting': BUILD_WAIT}
     # A parked turn bound to an owned plan checks max_live_turns before taking a start place, so waking parked turns
     # cannot burst past the plan's limit while parked turns themselves do not hold slots.
     from . import agent_subscriptions
 
     if agent_subscriptions.plan_at_limit(c, aid, attempt['handed_runtime']):
-        waiting(c, aid, PLAN_WAIT)
+        waiting(c, aid, PLAN_WAIT, place=place)
         return {'reserved': False, 'waiting': PLAN_WAIT}
     capacity = turn_limit(runner)
-    # Waiters ready to run take their turns by original claim order. Login/lane waiters are not ready yet.
-    ahead = c.execute(
-        "SELECT 1 FROM start_places p JOIN attempts a ON a.id=p.attempt_id "
-        "WHERE a.runner_id=? AND a.state='leased' AND a.lease_until>? AND a.stop_requested_at IS NULL "
-        "AND (p.wait_reason LIKE 'computer busy%' OR p.wait_reason=?) AND (a.created_at,a.id)<(?,?) LIMIT 1",
-        (rid, H.now(), org_turns.REASON, attempt['created_at'], aid),
-    ).fetchone()
-    if sum(held(c, rid).values()) >= capacity or (ahead and not person):
-        waiting(c, aid, 'computer busy')
+    # Waiters ready to run take their turns by original claim order. Login/lane waiters are not ready yet. The order
+    # decides nothing on a full computer or for a person's turn, so it is read only when it can.
+    if sum(held(c, rid).values()) >= capacity or (
+        not person
+        and c.execute(
+            "SELECT 1 FROM start_places p JOIN attempts a ON a.id=p.attempt_id "
+            "WHERE a.runner_id=? AND a.state='leased' AND a.lease_until>? AND a.stop_requested_at IS NULL "
+            "AND (p.wait_reason LIKE 'computer busy%' OR p.wait_reason=?) AND (a.created_at,a.id)<(?,?) LIMIT 1",
+            (rid, H.now(), org_turns.REASON, attempt['created_at'], aid),
+        ).fetchone()
+    ):
+        waiting(c, aid, 'computer busy', place=place)
         return {"reserved": False, "waiting": "computer busy"}
     until = H.shift(H.now(), seconds=START_SECONDS)
     c.execute(
