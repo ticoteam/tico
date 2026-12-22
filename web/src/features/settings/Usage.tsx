@@ -12,7 +12,7 @@ import { Segmented } from '@/kit/Segmented';
 import { Select } from '@/kit/Select';
 import { fmtCount } from '@/lib';
 import { Dashboard, FiguresStrip, Section } from '@/pagekinds';
-import { agentsQuery, modelName } from '@/features/team/routing';
+import { modelName } from '@/features/team/routing';
 import { Meter, NO_ACCESS, Verb, dollars, isForbidden, useFaces, usd } from './parts';
 import {
   agentUsageWhereQuery,
@@ -183,11 +183,6 @@ function AgentOpen({ where, bot }: { where: UsageWhere; bot: string }) {
 function ByAgent({ search, where }: { search: UsageSearch; where: UsageWhere }) {
   const by = useQuery(usageWhereQuery(where, 'bot'));
   const faces = useFaces();
-  const agents = useQuery(agentsQuery);
-  const modelOf = (slug: string) => {
-    const a = Array.isArray(agents.data) ? agents.data.find((x) => x.slug === slug || x.id === slug || `bot:${x.id}` === slug) : undefined;
-    return modelName(a?.resolved_model_label ?? a?.resolved_model ?? a?.model);
-  };
   const rows = [...(by.data?.rows ?? [])].sort((a, b) => spent(b) - spent(a));
   const top = Math.max(1e-9, ...rows.map(spent));
   if (rows.length === 0) return <Empty title="No runs in this range" />;
@@ -220,7 +215,7 @@ function ByAgent({ search, where }: { search: UsageSearch; where: UsageWhere }) 
           >
             <Avatar kind="agent" name={name} hue={who?.hue} decorative />
             <span className="row-title">{name}</span>
-            <span className="row-cell">{modelOf(slug)}</span>
+            <span className="row-cell">{modelName(r.model)}</span>
             <span className="row-fig">{fmtCount(r.runs)}</span>
             <span className="row-fig u-tok">{fmtTok(tokens(r))}</span>
             <Meter pct={(spent(r) / top) * 100} />

@@ -95,6 +95,7 @@ SCHEMAS.update(
                         "bot": "n",
                         "name": "n",
                         "department": "n",
+                        "model": "n",
                         "limit": ref("UsageLimitView"),
                         "day": "s",
                         "hour": "s",
@@ -105,7 +106,8 @@ SCHEMAS.update(
                     required=["share"],
                 ),
             ),
-            "description": "By bot: bot, name, department and limit; by day: day; by hour: hour, its UTC start "
+            "description": "By bot: bot, name, department, model (what it is set to run on now; null when none resolves, "
+            "the bot is archived or the caller may not read it) and limit; by day: day; by hour: hour, its UTC start "
             "(YYYY-MM-DDTHH:00:00Z), every hour of the window up to now in order, empty ones as zeros; by routine: "
             "routine (null for runs that came from none), title, bot and name (null with it); by task: value and name "
             "(its title, 'A private task', or null and 'Chats and other runs' for runs with none); by harness, model, "
