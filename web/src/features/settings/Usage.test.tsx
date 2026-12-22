@@ -119,14 +119,15 @@ afterEach(() => vi.unstubAllGlobals());
 describe('Usage', () => {
   it('an agent row opens that agent in the address @s1066 @s1086', async () => {
     serve(() => ({ status: 200, body: { from: '', to: '', totals: FIG, rows: [] } }));
-    const one = { ...FIG, bot: '0190-builder', name: 'Builder', runs: 4, est_cost_usd: 2.5 };
-    queryClient.setQueryData(agentsQuery.queryKey, [{ id: '0190-builder', slug: 'builder', display_name: 'Builder', resolved_model_label: 'Example model' }]);
+    const one = { ...FIG, bot: '0190-builder', name: 'Builder', model: 'Example model', runs: 4, est_cost_usd: 2.5 };
     queryClient.setQueryData(usageQuery('7d', 'bot').queryKey, { from: '2026-11-13', to: '2026-11-19', choices: NO_USAGE_CHOICES, totals: one, rows: [one] });
     queryClient.setQueryData(usageQuery('7d', 'day').queryKey, { from: '2026-11-13', to: '2026-11-19', choices: NO_USAGE_CHOICES, totals: one, rows: [] });
     show(<UsagePage search={{}} />, '/company/usage');
     const row = await screen.findByTitle('Builder');
     expect(row.getAttribute('href')).toBe('/company/usage?open=0190-builder');
+    // The model comes on the row: the whole roster is not read for it.
     expect(within(row).getByText('Example model')).toBeTruthy();
+    expect(read).not.toContain('/api/employees');
     expect(screen.getByRole('heading', { level: 1, name: 'Usage' })).toBeTruthy();
   });
 });

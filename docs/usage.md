@@ -137,7 +137,7 @@ Usage > Limits; the hub decides who may change which, and a row it says is not y
 `GET /api/v2/usage?from=&to=&department=&bots=&group=bot|day|hour|routine|task|harness|model|effort|subscription` (UTC dates, default the last 7 days, at most 366) returns `rows` and
 `totals` with `runs`, `input_tokens`, `cached_tokens`, `cache_write_tokens` (NULL runs sum as 0), `output_tokens`, `est_cost_usd` (null when every API-billed run used an unpriced
 model or reported no usage), `subscription_equiv_usd`, `unpriced_runs`, `low_estimate_runs`, `empty_runs` and `empty_usd` (runs that changed nothing),
-`cold_runs`, `cold_usd` and `cold_cache_write_tokens` (cold starts; `attempts.idle_s` holds each resumed run's idle seconds), and on each row its `share` of the total. `?bot=<slug>` returns that bot's `daily` series and top
+`cold_runs`, `cold_usd` and `cold_cache_write_tokens` (cold starts; `attempts.idle_s` holds each resumed run's idle seconds), and on each row its `share` of the total; a bot's row also has `model`, the one it is set to run on now. `?bot=<slug>` returns that bot's `daily` series and top
 `routines`. The legacy `department` query parameter filters by group; `bots` (slugs, comma separated) narrows to those bots; `group` selects how rows are aggregated (`task`: the top 25 tasks by spend, a private one named only as one, one the reader cannot open only as that, runs with no task together). A group lead also sees the bots in the groups they lead, as `/usage/limits` lists them. See `GET /api/v2/openapi.json`.
 
 `from` and `to` also take exact UTC times (ISO-8601, `2026-11-18T17:00:00Z`; one with no offset is read as UTC): the window then runs

@@ -136,6 +136,38 @@ def test_usage_by_bot_is_sorted_by_spend_with_totals_and_subscription_kept_apart
     assert sum(r["share"] for r in got["rows"]) == pytest.approx(1, abs=1e-3) and cpo["share"] > 0.99
 
 
+def test_a_bots_row_says_the_model_it_is_set_to_run_on_as_the_roster_does(api, monkeypatch):
+    """The Usage page read the whole roster for this one word. It says no more than the roster does: nothing for a
+    bot whose configuration the caller may not read, nor for an archived one."""
+    seed(api)
+    roster = {b["id"]: b for b in api.get("/api/employees", headers=headers("ana-test")).json()}
+
+    def models():
+        return {r["bot"]: r["model"] for r in usage(api)["rows"]}
+
+    assert roster["ops"]["resolved_model_label"]
+    assert models() == {b: roster[b]["resolved_model_label"] or None for b in ("cpo", "ops")}
+    auth = type(api.app.state.auth)
+    real = auth.bot_accesses
+
+    def no_read(self, c, who, slugs=None):
+        return {b: {**level, "read": level["read"] and b != "ops"} for b, level in real(self, c, who, slugs).items()}
+
+    with monkeypatch.context() as m:
+        m.setattr(auth, "bot_accesses", no_read)
+        assert models() == {"cpo": roster["cpo"]["resolved_model_label"] or None, "ops": None}
+
+    def nothing_resolves(company, config):
+        raise providers.ProviderError("no_provider", "no provider is set up")
+
+    with monkeypatch.context() as m:
+        m.setattr(providers, "resolve", nothing_resolves)
+        assert models() == {"cpo": None, "ops": None}
+    with api.app.state.store.transaction() as c:
+        c.execute("UPDATE bots SET state='archived' WHERE id='ops'")
+    assert models()["ops"] is None
+
+
 def test_usage_by_task_names_each_task_and_bots_narrows_to_those_bots(api):
     """Strategy › Budget's breakdown: a run's task by its title (a private one only as one), a run with no task apart;
     `bots` keeps the bots asked for, among those this person may see."""

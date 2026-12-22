@@ -514,6 +514,15 @@ def _pool_views(c, default, led=None):
     }
 
 
+def _runs_on(company, config):
+    """The model a bot is set to run on now, by name, as its row in the roster says it; None when nothing resolves."""
+    try:
+        model = providers.resolve(company, config)[1]
+    except providers.ProviderError:
+        return None
+    return (providers.MODEL_BY_ID.get(model) or {}).get("label") or model
+
+
 def _usage_bots(c, auth, who):
     """The bots whose spend the caller sees: their own, plus a group lead's led bots, as /usage/limits lists them."""
     allowed = own_bots(c, auth, who)
@@ -844,11 +853,15 @@ def usage(
         found, total, dimensions = summary(c, key, join, slugs, first, last, filters)
         if group == "bot":
             default = usage_limits.company(c)
+            # The model is configuration: only for a bot the roster shows this caller in full.
+            levels, archived = auth.bot_accesses(c, who, list(slugs)), H.archived_bots(c)
+            full, main = {b for b in slugs if levels[b]["read"] and b not in archived}, providers.load(c, settings)
             rows = [
                 {
                     "bot": r["k"],
                     "name": names.get(r["k"], r["k"]),
                     "department": depts.get(r["k"]) or None,
+                    "model": _runs_on(main, configs.get(r["k"], {})) if r["k"] in full else None,
                     **figures(r),
                     "limit": _limit_view(c, auth, who, r["k"], default, allowed),
                 }
