@@ -2,7 +2,7 @@ import { useInfiniteQuery, useQueries, useQuery, useSuspenseQuery } from '@tanst
 import { defaultStringifySearch } from '@tanstack/react-router';
 import { useEffect, useState } from 'react';
 import { ApiError } from '@/api/client';
-import { clock, dayKey, dayLabel, MessageBones, stamp } from '@/conversation';
+import { ChatFault, clock, dayKey, dayLabel, MessageBones, stamp } from '@/conversation';
 import { Ago } from '@/kit/Ago';
 import { Avatar } from '@/kit/Avatar';
 import { Button } from '@/kit/Button';
@@ -222,9 +222,7 @@ function LetterBody({ box, id }: { box: string; id: string }) {
   const { data, isPending, isError, error, refetch } = useQuery(letterQuery(box, id));
   if (isPending) return <MessageBones label="Loading mail" className="lt-bones" />;
   if (isError)
-    return (
-      <ReadFault what="This mail" reads={[{ error, refetch }]} />
-    );
+    return <ChatFault what="This mail" read={{ error, refetch }} />;
   return (
     <>
       <div className="lt-top">

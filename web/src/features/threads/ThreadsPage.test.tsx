@@ -300,6 +300,17 @@ describe('The Agent bar reads the member-private DM @4857-S28', () => {
   });
 });
 
+describe('A thread that is gone', () => {
+  it('says so, with no Try again, box or menu for what cannot work', async () => {
+    serve((url) => (url.includes('/threads/t1') ? { status: 404, body: { error: { code: 'not_found', detail: 'Thread not found' } } } : undefined));
+    queryClient.setDefaultOptions({ queries: { ...queryClient.getDefaultOptions().queries, retry: false } });
+    show(<ThreadsPage pane="thread" thread="t1" />, '/threads/t1');
+    expect(await screen.findByRole('heading', { name: 'This chat is gone' })).toBeTruthy();
+    for (const name of ['Try again', 'More']) expect(screen.queryByRole('button', { name })).toBeNull();
+    expect(screen.queryByRole('textbox')).toBeNull();
+  });
+});
+
 describe('The Agent bar that did not load @4857-S16', () => {
   it('keeps its head, the agent named and linked, where the frame puts its fold control, and says why', async () => {
     serve((url) => (url.includes('/threads/dm?') ? { status: 500, body: { error: { code: 'boom', detail: 'Broke' } } } : undefined));
