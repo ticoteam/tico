@@ -11,6 +11,7 @@ import pytest
 from backend import inbox_threads, rooms, thread_rail, threads
 from backend.auth import Identity
 from backend.store import H, Problem
+from backend.tests.helpers.api import get
 from backend.tests.helpers.thread_rail_batches import runner, seed_finished_task_replies  # noqa: F401 (runner: fixture)
 
 READERS = {"human:ana": "owner", "human:ben": "human", "human:cara": "human", "bot:ops": "bot"}
@@ -118,10 +119,22 @@ def old_maybe_unread_roots(c, v, *, finished=False):
     return sorted(roots)
 
 
-def old_walk_where(c, v, rest, args):
-    """Every open root tested against every term, the reader's own finished tasks' check first."""
-    terms = [rest[2], rest[3], rest[1], rest[4]]
-    return [thread_rail.root_open(c, v, " AND ".join(terms), args), *terms], "1", {}
+def old_passing(real):
+    """Catch up's walk with every open root as its candidates, not only the ones that may hold something new."""
+
+    def passing(c, terms, args):
+        if len(terms) > 1:  # the walk's first pass: something new, the reader's own, not muted
+            roots = [row[0] for row in c.execute(f"SELECT r.id FROM conversations r WHERE {thread_rail.OPEN_ROOT}")]
+            args = {**args, "maybe_new": json.dumps(roots)}
+        return real(c, terms, args)
+
+    return passing
+
+
+def old_open_tasks(c, v, order):
+    """Every finished task's thread in the company checked before the walk lists its first root."""
+    shown = {row[0] for row in c.execute(f"SELECT r.id FROM conversations r WHERE {thread_rail.root_open(c, v)}")}
+    return (row for row in order if row[0] in shown)
 
 
 def _old_named(c, v, reasons, where):
@@ -189,8 +202,8 @@ def _use_old_reads(patched):
     patched.setattr(threads, "maybe_unread_roots", old_maybe_unread_roots)
     patched.setattr(threads, "unread_terms", old_unread_terms(threads.unread_terms))
     patched.setattr(threads, "_revived_roots", old_revived_roots)
-    patched.setattr(thread_rail, "_passing", lambda c, terms, args: args["maybe_new"])
-    patched.setattr(thread_rail, "_walk_where", old_walk_where)
+    patched.setattr(thread_rail, "_passing", old_passing(thread_rail._passing))
+    patched.setattr(thread_rail, "_open_tasks", old_open_tasks)
     patched.setattr(thread_rail, "_named_past_mark", old_named_past_mark)
     patched.setattr(thread_rail, "_hidden_window", old_hidden_window(thread_rail._hidden_window))
 
@@ -311,6 +324,43 @@ def test_every_list_answers_as_the_reads_before_it(api, monkeypatch, seed):
     assert {item["mention"] for item in walked} == {True, False}
     assert {item["exact"] for item in walked} == {True, False}  # some counts waited for the per-message check
     assert any(item["row"].get("task_id") for item in walked) and new["bot:ops"]["maybe"]
+
+
+def test_the_walk_checks_only_the_finished_tasks_it_reaches(api, monkeypatch):
+    """Ben has 12 finished tasks whose threads a reply brought back, and the badge stops at 3, read 3 roots a batch: only
+    the threads read before it stops have their posts checked. A walk to the end checks each once and lists them all."""
+    seed_finished_task_replies(api, 12, "done")
+    monkeypatch.setattr(thread_rail, "CATCH_UP_BATCH", 3)
+    real, checked = threads._revived_roots, []
+
+    def spy(c, v, roots, **kw):
+        checked.extend(roots)
+        return real(c, v, roots, **kw)
+
+    monkeypatch.setattr(threads, "_revived_roots", spy)
+    whole = get(api, "threads/catch-up/count", "ben-test")["ids"]
+    assert len(whole) == 12 and sorted(checked) == sorted(whole)
+    checked.clear()
+    monkeypatch.setattr(thread_rail, "CATCH_UP_SHOWN", 3)
+    assert get(api, "threads/catch-up/count", "ben-test")["ids"] == whole[:3]
+    assert len(checked) < 12
+
+
+def test_rooms_without_a_task_skip_the_finished_task_check(api, monkeypatch):
+    """Rows whose root has no task pass as they are; only a batch with a task's root asks, and only about that root."""
+    monkeypatch.setattr(thread_rail, "CATCH_UP_BATCH", 2)
+    asked = []
+
+    def passing(c, terms, args):
+        asked.append(json.loads(args["maybe_new"]))
+        return "[]"
+
+    monkeypatch.setattr(thread_rail, "_passing", passing)
+    order = [("a", 5, None), ("b", 4, None), ("c", 3, None), ("d", 2, "TASK-1")]
+    with api.app.state.store.read() as c:
+        v = threads.viewer(None, api.app.state.store.settings.test_identities["ben-test"])
+        assert [row[0] for row in thread_rail._open_tasks(c, v, order)] == ["a", "b", "c"]
+    assert asked == [["d"]]
 
 
 @pytest.mark.parametrize("seed", [4, 5])

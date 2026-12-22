@@ -15,6 +15,7 @@ from the reader never shows, nor does its existence. Each list is paged and byte
 """
 
 import base64
+import itertools
 import json
 import logging
 
@@ -1092,13 +1093,11 @@ def _walk(c, v, flags, after=None, include_held=True, settled=None):
         "AND mf.actor=:me AND mf.notify='muted'))"
     )
     # The reader's own roots with something new, before the readable check: building it reads what they may see, which a
-    # reader with nothing new never needs.
+    # reader with nothing new never needs. Each term is asked once a root here, and never again as the walk orders them.
     args["maybe_new"] = _passing(c, [new, mine, unmuted], args)
     if args["maybe_new"] == "[]":
         return
-    rest = ["r.id IN (SELECT value FROM json_each(:maybe_new))", new, T.readable_sql(c, v, "r", per_row=True), mine]
-    where, open_task, more = _walk_where(c, v, [*rest, unmuted], args)
-    args.update(more)
+    args["maybe_new"] = _passing(c, [T.readable_sql(c, v, "r", per_row=True)], args)
     if args["maybe_new"] == "[]":
         return
     scanned = int(after[3]) if after else 0
@@ -1113,14 +1112,18 @@ def _walk(c, v, flags, after=None, include_held=True, settled=None):
         if position:
             cond = " WHERE activity<:at_seq OR (activity=:at_seq AND id<:at_id)"
             at = {"at_seq": position[0], "at_id": position[1]}
-        order = c.execute(
-            f"SELECT id, activity FROM (SELECT r.id, {ACTIVITY} AS activity FROM {WALK_FROM} WHERE "
-            f"{' AND '.join([*where, phase, open_task])}){cond} ORDER BY activity DESC, id DESC LIMIT :scan",
-            {**args, **at, "scan": CATCH_UP_SCAN - scanned},
-        ).fetchall()
-        for start in range(0, len(order) + 1, CATCH_UP_BATCH):
+        order = _open_tasks(
+            c,
+            v,
+            c.execute(
+                f"SELECT id, activity, task_id FROM (SELECT r.id, r.task_id, {ACTIVITY} AS activity FROM {WALK_FROM} "
+                f"WHERE {OPEN_ROOT} AND {phase}){cond} ORDER BY activity DESC, id DESC",
+                {**args, **at},
+            ).fetchall(),
+        )
+        while True:
             batch = min(CATCH_UP_BATCH, CATCH_UP_SCAN - scanned)
-            part = order[start : start + batch]
+            part = list(itertools.islice(order, batch))
             whole = _rows_by_id(c, [row[0] for row in part])
             found = [T.thread_row(c, {**whole[row[0]], "activity": row[1]}) for row in part if row[0] in whole]
             ids = [r["id"] for r in found if r]
@@ -1186,15 +1189,18 @@ def _passing(c, terms, args):
     return json.dumps([row[0] for row in c.execute(f"SELECT r.id FROM {WALK_FROM} WHERE {where}", args)])
 
 
-def _walk_where(c, v, rest, args):
-    """(the walk's WHERE terms, its finished-task check, their args). `rest` is (named by `maybe_new`, something new,
-    readable, the reader's own, not muted), and `maybe_new` names only roots that pass every one but readable (`_walk`):
-    that one is tested here, once a root, and `maybe_new` narrowed to the roots that pass, so the finished-task check and
-    each phase's order ask none of them again. Only the finished-task roots this walk could list then have their posts
-    checked (T.revival_scope)."""
-    passed = {"maybe_new": _passing(c, [rest[2]], args)}
-    _, revived = T.revival_scope(c, v, "1", passed, source=WALK_FROM)
-    return [OPEN_ROOT], T.task_open_sql(c, v, "r", revived, per_row=True), passed
+def _open_tasks(c, v, order):
+    """The rows (id, activity, task_id) of `order` whose root no finished task hides (task_open), in order. The ones
+    with a task are checked CATCH_UP_BATCH rows at a time, as the walk reaches them: telling whether a post brings a
+    finished task's thread back reads the thread's posts, and a walk that has found its items stops long before the
+    oldest of them."""
+    for start in range(0, len(order), CATCH_UP_BATCH):
+        part = order[start : start + CATCH_UP_BATCH]
+        shown = {row[0] for row in part if row[2] is None}
+        if len(shown) < len(part):
+            args = {"maybe_new": json.dumps([row[0] for row in part if row[2] is not None])}
+            shown.update(json.loads(_passing(c, [task_open(c, v, "1", args, source=WALK_FROM, per_row=True)], args)))
+        yield from (row for row in part if row[0] in shown)
 
 
 def _is_bot_home(row, v):
