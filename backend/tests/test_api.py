@@ -341,6 +341,9 @@ def test_a_review_turn_can_claim_start_report_and_renew_when_the_shared_pool_is_
     token = machine["token"]
     turn = claim(api, machine)
     path = f"attempts/{turn['id']}/"
+    # The runner also fetches the attempt's grants before acknowledging the start.
+    assert get(api, "credential-runtime", turn["token"])["credentials"] == []
+    get(api, "credential-runtime", token, expected=403)
     assert post(api, path + "start-place", {}, token)["reserved"]
     post(api, path + "started", {"thread_id": "review"}, token)
     post(api, path + "events", {"events": [{"seq": 1, "kind": "status", "payload": {"note": "working"}}]}, token)

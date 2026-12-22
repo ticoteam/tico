@@ -21,7 +21,11 @@ again). A table given up on, even from the sample, is not tried again for RECHEC
 the hosted TIDY company (8.7 GB, Dec 18) audit_log (1.2M rows) was scanned on every pass and each start (dozens a day
 while the server was being killed for memory), a full scan and then a sample, holding the write lock 8.5 s and 5.5-8 s.
 The scan checks its deadline every STEPS VM steps: at 10,000 steps the check came seconds late on a cold page cache,
-where each step can wait on the disk.
+where each step can wait on the disk. ANALYZE begins each index by counting its rows, from a sample too, and that count
+is one step that reads the whole index: on the hosted TIDY company it held the write lock 18-28 s on events from a cold
+page cache. So the deadline also interrupts the connection from a thread (`_interrupted_after`), which stops a scan
+inside a step. The table is not read ahead of the write: that would push the pages requests use out of the cache of a
+server short of memory.
 
 PRAGMA optimize judges a table's size from its first pages (the b-tree's leftmost path), so a table whose oldest rows
 are wide is named every hour though its statistics are fresh: audit_log, whose first rows keep whole objects (2-6 KB)
@@ -37,8 +41,10 @@ import json
 import logging
 import re
 import sqlite3
+import threading
 import time
-from contextlib import AbstractContextManager
+from collections.abc import Generator
+from contextlib import AbstractContextManager, contextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Any, Protocol, cast
 
@@ -54,6 +60,7 @@ _LISTED = re.compile(r'ANALYZE "main"\."((?:[^"]|"")+)"')
 HOLD_MAX = 3.0
 LIMITED = 1000
 STEPS = 250  # SQLite VM steps between deadline checks
+INTERRUPT_EVERY = 0.05  # seconds between interrupts past the deadline: one sent between two statements stops nothing
 # Tables already known to exceed this row count skip the unbounded full scan and go straight to a bounded sample, so
 # million-row tables (events, audit_log, attempt_events) never hold the single write lock for tens of seconds.
 LARGE_TABLE_ROWS = 200_000
@@ -177,6 +184,27 @@ def _mark(c: sqlite3.Connection, name: str, entry: dict[str, Any]) -> None:
     )
 
 
+@contextmanager
+def _interrupted_after(c: sqlite3.Connection, seconds: float) -> Generator[None]:
+    """Interrupt what `c` runs in this block once `seconds` have passed. The thread has ended when the block is left, so
+    no later statement (the COMMIT) is interrupted."""
+    left = threading.Event()
+
+    def interrupt() -> None:
+        wait = seconds
+        while not left.wait(wait):
+            c.interrupt()
+            wait = INTERRUPT_EVERY
+
+    thread = threading.Thread(target=interrupt, name="planner-stats-deadline", daemon=True)
+    thread.start()
+    try:
+        yield
+    finally:
+        left.set()
+        thread.join()
+
+
 def _analyse(store: Store, name: str, limit: int, at: str = "", before: tuple[str | None, int] | None = None) -> bool:
     """ANALYZE one table in its own write transaction, rolled back HOLD_MAX after it began; False when it was. With
     `at`, the table's pass is kept (`_mark`) in the same transaction. With `before` (the row count of a table taken
@@ -191,7 +219,8 @@ def _analyse(store: Store, name: str, limit: int, at: str = "", before: tuple[st
             cast(Any, c).tainted = True
             c.set_progress_handler(lambda: time.monotonic() > deadline, STEPS)
             c.execute(f"PRAGMA analysis_limit={int(limit)}")
-            c.execute(f"ANALYZE main.{_quote(name)}")
+            with _interrupted_after(c, HOLD_MAX):
+                c.execute(f"ANALYZE main.{_quote(name)}")
             c.set_progress_handler(None, 0)
             if at:
                 entry: dict[str, Any] = {"at": at, "done": True, "sampled": limit > 0}

@@ -311,17 +311,29 @@ def _preview_line(body):
     return line, clean
 
 
-def _lines(c, v, roots):
-    """{root id: (the first line of its newest message the reader may read, clipped and stripped of any legacy
-    org-rule warning line; who wrote it; message id; unwarned body)}, of each root's newest LINE_TRIES messages."""
+def _is_quiet_notice(wrote, m, clean):
+    return clean.lstrip().startswith("Watcher note.") or (
+        wrote == H.TICO_ACTOR
+        and m.get("kind") == "notice"
+        and (_is_task_started(m.get("refs")) or clean.lstrip().startswith("Started task:"))
+    )
+
+
+def _lines(c, v, conv_ids, seen=None):
+    """({conv id: (preview line, preview sender, newest sender, newest id, newest body, preview id, preview seq,
+    preview body)}, {conv id: [(seq, msg id, sender, body), ...]}) of each conversation's newest LINE_TRIES readable
+    messages (the second map chronologically ordered and excluding quiet notices)."""
+    ids = sorted({str(cid) for cid in conv_ids if cid})
+    if not ids:
+        return {}, {}
     rows = []
-    for part in H.chunks(sorted(roots)):
+    for part in H.chunks(ids):
         rows += [
             dict(r)
             for r in c.execute(
-                "SELECT id, conversation_id, sender_id, body, kind, refs, plain FROM (SELECT m.id, m.conversation_id, "
-                f"m.sender_id, m.body, m.kind, m.refs, {R.PLAIN} AS plain, ROW_NUMBER() OVER ("
-                "PARTITION BY m.conversation_id ORDER BY m.seq DESC) AS k FROM messages m "
+                "SELECT id, conversation_id, sender_id, body, seq, kind, refs, plain FROM (SELECT m.id, "
+                f"m.conversation_id, m.sender_id, m.body, m.seq, m.kind, m.refs, {R.PLAIN} AS plain, "
+                "ROW_NUMBER() OVER (PARTITION BY m.conversation_id ORDER BY m.seq DESC) AS k FROM messages m "
                 "WHERE m.conversation_id IN (SELECT value FROM json_each(?)) "
                 "AND m.deleted_at IS NULL AND m.superseded_at IS NULL) WHERE k<=? ORDER BY conversation_id, k",
                 (json.dumps(part), LINE_TRIES),
@@ -329,39 +341,44 @@ def _lines(c, v, roots):
         ]
     out = {}
     newest = {}
-    for m in R._readable_rows(c, v, rows, {}):
-        cid = m["conversation_id"]
+    recent = {}
+    for m in R._readable_rows(c, v, rows, {} if seen is None else seen):
+        cid = str(m["conversation_id"])
         line, clean = _preview_line(m["body"])
         wrote = str(m.get("sender_id") or "")
         msg_id = str(m.get("id") or "")
+        seq = int(m.get("seq") or 0)
         if cid not in newest:
-            newest[cid] = (line, wrote, msg_id, clean)
-        if cid in out:
+            newest[cid] = (line, wrote, msg_id, seq, clean)
+        # Skip automated "Watcher note." and quiet "Started task:" notices when picking the preview line and follow-up
+        # replies, while keeping the true newest message in `newest` for the stale-`direct` check.
+        if _is_quiet_notice(wrote, m, clean):
             continue
-        # Skip automated "Watcher note." and quiet "Started task:" notices when picking the preview line, while
-        # keeping the true newest message in `newest` for the stale-`direct` check.
-        if clean.lstrip().startswith("Watcher note.") or (
-            wrote == H.TICO_ACTOR
-            and m.get("kind") == "notice"
-            and (_is_task_started(m.get("refs")) or clean.lstrip().startswith("Started task:"))
-        ):
-            continue
-        out[cid] = (line, wrote)
-    return {
+        if clean.strip():
+            recent.setdefault(cid, []).append((seq, msg_id, wrote, clean))
+        if cid not in out:
+            out[cid] = (line, wrote, msg_id, seq, clean)
+    for msgs in recent.values():
+        msgs.sort(key=lambda item: (item[0], item[1]))
+    lines = {
         cid: (
             out[cid][0] if cid in out else line,
             out[cid][1] if cid in out else wrote,
             wrote,
             msg_id,
             clean,
+            out[cid][2] if cid in out else msg_id,
+            out[cid][3] if cid in out else seq,
+            out[cid][4] if cid in out else clean,
         )
-        for cid, (line, wrote, msg_id, clean) in newest.items()
+        for cid, (line, wrote, msg_id, seq, clean) in newest.items()
     }
+    return lines, recent
 
 
 def _mention_previews(c, v, roots_to_ids, seen):
-    """{root id: (line, sender_id, message id, created_at, its thread)} for the newest readable attention message per
-    root."""
+    """{root id: (line, sender_id, message id, created_at, its thread, seq, unwarned body)} for the newest readable
+    attention message per root."""
     if not roots_to_ids:
         return {}
     id_to_root = {}
@@ -388,15 +405,20 @@ def _mention_previews(c, v, roots_to_ids, seen):
         key = (int(m.get("seq") or 0), mid)
         prev = best.get(rid)
         if prev is None or key > prev[0]:
-            line, _ = _preview_line(m["body"])
+            line, clean = _preview_line(m["body"])
             best[rid] = (
                 key,
                 line,
                 str(m.get("sender_id") or ""),
                 str(m.get("created_at") or ""),
                 str(m["conversation_id"]),
+                clean,
             )
-    return {rid: (line, wrote, key[1], at, thread) for rid, (key, line, wrote, at, thread) in best.items() if line}
+    return {
+        rid: (line, wrote, key[1], at, thread, key[0], clean)
+        for rid, (key, line, wrote, at, thread, clean) in best.items()
+        if line
+    }
 
 
 def _from(c, known, root, wrote):
@@ -1111,14 +1133,21 @@ def items(
         ]
         return out, partial or capped or told_capped, full
 
-    lines = _lines(c, v, [*roots, *extra, *told_extra])
-    names = T.shown_names(c, v, [it["row"] for it in walked] + list(extra.values()) + list(told_extra.values()))
-    known = teammate_access.Known(c, who, auth)
-
     attention_ids = {it["row"]["id"]: set(it.get("attention") or ()) for it in walked}
     for rid, msgs in on_tasks.items():
         attention_ids.setdefault(rid, set()).update(mid for mid, _, _ in msgs)
     me = str(who.actor)
+
+    # Each @'d card's newest open @ of the person: opening the card lands on it (`focus_message_id`), and its line is
+    # that @ when the newest message doesn't name them. A mentions-mode channel's card is the @ itself: its line,
+    # sender and time are the @'s, whatever the channel said after.
+    mentioned = {it["row"]["id"]: attention_ids[it["row"]["id"]] for it in walked if it["mention"]}
+    mentioned.update({rid: attention_ids[rid] for rid in extra if rid in on_tasks})
+    previews = _mention_previews(c, v, {rid: ids for rid, ids in mentioned.items() if ids}, seen)
+    subthreads = {thread for rid, (_, _, _, _, thread, _, _) in previews.items() if thread and thread != rid}
+    lines, recent = _lines(c, v, [*roots, *extra, *told_extra, *subthreads], seen)
+    names = T.shown_names(c, v, [it["row"] for it in walked] + list(extra.values()) + list(told_extra.values()))
+    known = teammate_access.Known(c, who, auth)
 
     my_tokens = None
     names_cache = {}
@@ -1136,25 +1165,21 @@ def items(
         names_cache[rid] = hit
         return hit
 
-    # Each @'d card's newest open @ of the person: opening the card lands on it (`focus_message_id`), and its line is
-    # that @ when the newest message doesn't name them. A mentions-mode channel's card is the @ itself: its line,
-    # sender and time are the @'s, whatever the channel said after.
-    mentioned = {it["row"]["id"]: attention_ids[it["row"]["id"]] for it in walked if it["mention"]}
-    mentioned.update({rid: attention_ids[rid] for rid in extra if rid in on_tasks})
-    previews = _mention_previews(c, v, {rid: ids for rid, ids in mentioned.items() if ids}, seen)
     focus, mention_at = {}, {}
-    for rid, (mline, mwrote, mid, at, thread) in previews.items():
-        focus[rid] = (mid, thread)
-        _, _, newest_wrote, msg_id, clean = lines.get(rid, ("", "", "", "", ""))
+    for rid, (mline, mwrote, mid, at, thread, mseq, mclean) in previews.items():
+        focus[rid] = (mid, thread, mseq, mclean)
+        _, _, newest_wrote, msg_id, clean, _, _, _ = lines.get(rid, ("", "", "", "", "", "", 0, ""))
         if rid in channel_mentions:
             mention_at[rid] = at
         elif msg_id in attention_ids[rid] or _names_me(rid, clean):
             continue
-        lines[rid] = (mline, mwrote, newest_wrote, msg_id, clean)
+        lines[rid] = (mline, mwrote, newest_wrote, msg_id, clean, mid, mseq, mclean)
 
     def card(row, activity_, mention, new_count, bot, mine=False):
         rid = row["id"]
-        line, preview_wrote, newest_wrote, msg_id, clean = lines.get(rid, ("", "", "", "", ""))
+        line, preview_wrote, newest_wrote, msg_id, clean, preview_id, preview_seq, preview_clean = lines.get(
+            rid, ("", "", "", "", "", "", 0, "")
+        )
         sender = _from(c, known, rid, preview_wrote)
         audience = T.audience_of(row)
         direct = bool(mention) or audience == "personal"
@@ -1172,9 +1197,30 @@ def items(
         if mention and rid in focus:
             # An @ in a sub-thread (a Slack thread reply, say) is shown in the root's flat chat, and a reply from the
             # card goes into that sub-thread (`reply_thread_id`), so it lands where the @ was, not at the top level.
-            found["focus_message_id"], at_thread = focus[rid]
+            found["focus_message_id"], at_thread, focus_seq, focus_clean = focus[rid]
             if at_thread != rid:
                 found["reply_thread_id"] = at_thread
+            clarity_text = focus_clean
+            # Top-level @ in a mentions-mode channel: later main-channel messages are unrelated chatter.
+            if rid in channel_mentions and at_thread == rid:
+                later_replies = []
+            else:
+                later_replies = [
+                    ("reader" if w == me else "other", body)
+                    for s, mid_, w, body in recent.get(at_thread, ())
+                    if (s, mid_) > (focus_seq, found["focus_message_id"])
+                ]
+        else:
+            clarity_text = preview_clean
+            later_replies = [
+                ("reader" if w == me else "other", body)
+                for s, mid_, w, body in recent.get(rid, ())
+                if (s, mid_) > (preview_seq, preview_id)
+            ]
+        if clarity_text.strip():
+            found["_clarity_text"] = clarity_text
+        if later_replies:
+            found["_clarity_replies"] = later_replies
         return found
 
     out = [
@@ -1269,15 +1315,16 @@ def _unread_dms(c, v):
     if not eligible:
         return []
     unread_sql = T.unread_message_sql()
-    first_by_dm = {}
-    for cv in eligible:
-        m = c.execute(
-            f"SELECT m.id, m.conversation_id, m.seq, {R.PLAIN} AS plain FROM messages m WHERE m.conversation_id=? "
-            f"AND m.seq>? AND {unread_sql} ORDER BY m.seq DESC LIMIT 1",
-            (cv["id"], cv["last_read_seq"], me, me),
-        ).fetchone()
-        if m is not None:
-            first_by_dm[cv["id"]] = dict(m)
+    # Each DM's newest unread message, a seek each, in one statement.
+    first_by_dm = {
+        m["conversation_id"]: dict(m)
+        for m in c.execute(
+            f"SELECT m.id, m.conversation_id, m.seq, {R.PLAIN} AS plain FROM json_each(:marks) dm CROSS JOIN messages m "
+            "ON m.id=(SELECT n.id FROM messages n WHERE n.conversation_id=dm.key AND n.seq>dm.value "
+            f"AND {T.unread_message_sql('n', me=':me')} ORDER BY n.seq DESC LIMIT 1)",
+            {"marks": json.dumps({cv["id"]: cv["last_read_seq"] for cv in eligible}), "me": me},
+        )
+    }
     seen = {}
     readable_dms = {m["conversation_id"] for m in R._readable_rows(c, v, list(first_by_dm.values()), seen)}
     for cv in eligible:

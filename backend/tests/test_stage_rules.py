@@ -16,7 +16,7 @@ from backend import task_engine as E
 from backend.hubdb import Refused
 from backend.store import H, Problem
 from backend.tests.helpers import engine as X
-from backend.tests.helpers.api import post  # noqa: F401  (api is a fixture)
+from backend.tests.helpers.api import get, post
 from backend.tests.helpers.stuck import ASK as STUCK_ASK
 from backend.tests.helpers.stuck import stuck_check
 from backend.tests.helpers.tasks_board import bot_token
@@ -510,3 +510,33 @@ def test_retire_stall_rules_migration_retires_stall_and_stuck_checks_only(c):
     assert rows["sr_stuck_check"] is not None
     assert rows["sr_sug_stall"] is not None
     assert rows["sr_support_waits_on_open"] is None
+
+
+def test_reading_a_task_again_does_not_look_the_rules_table_up_in_the_schema(api):
+    """A large company's schema has over 2,000 entries, and a lookup by name reads through them all."""
+    stage = {"owner": "assignee", "requirements": [{"kind": "owner_done"}]}
+    stages = [{"id": "spec", "name": "Spec", **stage}, {"id": "build", "name": "Build", **stage}]
+    post(api, "pipelines/product", {"name": "Product", "goal": "Specs that ship", "stages": stages})
+    filed = {"title": "Quarterly report", "body": "ok", "owner": "ops", "pipeline": "product"}
+    task = post(api, "tasks", filed)["id"]
+    get(api, f"tasks/{task}")
+    store, seen = api.app.state.store, []
+    connect = store.connect
+    for idle in store.pool:
+        idle.close()
+    store.pool.clear()
+
+    def traced(*args, **kwargs):
+        c = connect(*args, **kwargs)
+        c.set_trace_callback(seen.append)
+        return c
+
+    store.connect = traced
+    try:
+        get(api, f"tasks/{task}")  # new connections learn which tables are there
+        seen.clear()
+        get(api, f"tasks/{task}")
+    finally:
+        store.connect = connect
+    assert any("FROM tasks" in sql for sql in seen)
+    assert [sql for sql in seen if "sqlite_master" in sql and "stage_rules" in sql] == []

@@ -506,3 +506,29 @@ def test_a_stage_has_one_move_on_text_and_the_upgrade_folds_further_checks_into_
     assert len(kept) == 2
     migration.up(c)
     assert PS.read(c, saved["id"])["settings_version"] == after["settings_version"]
+
+
+def test_stage_unblock_when_blocker_at_round_trips_and_validates(c):
+    record = _ops(name="Delivery", prefix="DL")
+    record["stages"].append({"name": "Hold", "owner": "assignee", "side": True, "by_hand": True, "requirements": []})
+    record["stages"][1]["unblock_when_blocker_at"] = "Hold"
+    with _refused("task_settings", "main work stage"):
+        PS.save(c, ANA, record)
+    record["stages"][1]["unblock_when_blocker_at"] = "no-such-stage"
+    with _refused("task_settings", "main work stage"):
+        PS.save(c, ANA, record)
+    record["stages"][2]["unblock_when_blocker_at"] = record["stages"][0]["name"]
+    record["stages"][1]["unblock_when_blocker_at"] = None
+    with _refused("task_settings", "side stage"):
+        PS.save(c, ANA, record)
+
+    record["stages"][2]["unblock_when_blocker_at"] = None
+    record["stages"][1]["unblock_when_blocker_at"] = record["stages"][1]["name"]
+    saved = PS.save(c, ANA, record)
+    assert saved["stages"][1]["unblock_when_blocker_at"] == saved["stages"][1]["id"]
+    assert "unblock_when_blocker_at" not in saved["stages"][0]
+
+    # Migration is idempotent on a database that already has the column.
+    migration = importlib.import_module("backend.migrations.20261222021500_stage_unblock_when_blocker_at")
+    migration.up(c)
+    assert PS.read(c, saved["id"])["stages"][1]["unblock_when_blocker_at"] == saved["stages"][1]["id"]

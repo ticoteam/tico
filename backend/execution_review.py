@@ -311,8 +311,6 @@ def _finish_recovery_review(self: Any, c: Any, bot: Any):
             }
             reviews += [t for t in E.H.bot_review_tasks(c, bot, operator, mine) if t['id'] in filed]
         for task in reviews:
-            if task['status'] != 'open':
-                continue
             E.H.attempt(
                 c,
                 E.H.task_done,
@@ -1219,9 +1217,9 @@ def _hand_to_maintainer(
     title = E.H.HELD_REVIEW_TITLE.format(bot=label)
     did = reason or (f"used {', '.join(acted)}" if acted else "ran on a host that does not report its tool calls")
     about = f" on the task \"{task['title']}\" (owner {E.owner_name(c, task['owner_id'])})" if task else ""
-    # bot_review_tasks decides whose review this is, so the create below skips the same-title refusal: a new bot that
+    # last_bot_review decides whose review this is, so the create below skips the same-title refusal: a new bot that
     # takes a renamed bot's slug files its own review under the same title.
-    review = next(iter(E.H.bot_review_tasks(c, row['bot_id'], E.H.bot_actor(maintainer), title)), None)
+    review = E.H.last_bot_review(c, row['bot_id'], E.H.bot_actor(maintainer), title)
     if review:
         if review['status'] in ('done', 'closed'):
             why = "Stopped runs are still held with no recovery decision."
@@ -1311,7 +1309,7 @@ def _hand_to_operator(self: Any, c: Any, row: Any, msg: Any, again: Any = False)
         return
     display_name = bot.get('display_name') or bot.get('slug') or row['bot_id']
     title = E.H.HELD_OPERATOR_REVIEW_TITLE.format(display_name=display_name)
-    tasks = [t for t in E.H.bot_review_tasks(c, row['bot_id'], owner, title) if t['status'] == 'open']
+    tasks = E.H.bot_review_tasks(c, row['bot_id'], owner, title)
     boundary = (
         "Tico cannot show Agent Ops this interrupted run because only the bot's owner or operator can inspect "
         "interrupted-run details. Agent Ops has made no recovery decision. Review the run through the bot's "
@@ -1359,7 +1357,7 @@ def _tell_maintainer(self: Any, c: Any, row: Any, msg: Any):
         return
     label = (E.H.bot(c, row['bot_id']) or cast("dict[Any, Any]", {})).get('slug', row['bot_id'])
     title = f"Find why {label}'s runs keep stopping"
-    if any(t['status'] == 'open' for t in E.H.bot_review_tasks(c, row['bot_id'], E.H.bot_actor(maintainer), title)):
+    if E.H.bot_review_tasks(c, row['bot_id'], E.H.bot_actor(maintainer), title):
         return
     # The request's words stay out, as in _hand_to_maintainer: its attempts hold them behind the usual reads.
     try:

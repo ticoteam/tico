@@ -67,6 +67,8 @@ export function NewTask({
   const router = useRouter();
   const firstOf = (p: string) => pipelines.find((x) => x.id === p)?.stages[0]?.id ?? null;
   const [title, setTitle] = useState(initialTitle);
+  const [openedTitle] = useState(initialTitle);
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
   const [about, setAbout] = useState('');
   const [into, setInto] = useState(pipeline);
   const [at, setAt] = useState<string | null>(stage ?? firstOf(pipeline));
@@ -134,7 +136,9 @@ export function NewTask({
 
   // not while it is sent (Cancel, Escape, a press outside): its answer closes it, or keeps the draft
   const close = () => {
-    if (!sending.current) onOpenChange(false);
+    if (sending.current) return;
+    setConfirmDiscard(false);
+    onOpenChange(false);
   };
 
   // The description starts as one line and grows with its words; CSS stops it at three, then it scrolls.
@@ -147,10 +151,16 @@ export function NewTask({
   }, [about]);
 
   const stages = chosen?.stages ?? [];
+  const unsaved = about.trim() || (title.trim() && title.trim() !== openedTitle.trim());
   return (
     <Dialog
       open={open}
-      onOpenChange={(next) => (next ? onOpenChange(true) : close())}
+      onOpenChange={(next) => {
+        if (sending.current) return;
+        if (next) onOpenChange(true);
+        else if (unsaved) setConfirmDiscard(true);
+        else close();
+      }}
       title="New task"
       className="new-sheet"
     >
@@ -202,6 +212,18 @@ export function NewTask({
           </Button>
         </div>
       </form>
+      <Dialog
+        open={confirmDiscard}
+        onOpenChange={setConfirmDiscard}
+        alert
+        title="Discard this task draft?"
+        actions={
+          <>
+            <Button onClick={() => setConfirmDiscard(false)}>Keep editing</Button>
+            <Button onClick={close}>Discard</Button>
+          </>
+        }
+      />
     </Dialog>
   );
 }

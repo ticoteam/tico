@@ -1227,15 +1227,12 @@ test('settings: create a Pool and add a standalone computer on desktop, then che
   await expect(machine).toHaveCount(1);
   const key = await machine.getAttribute('data-target');
   await expect(target(page, key!)).toHaveCount(1);
-  await card.getByRole('button', { name: /Settings/ }).click();
-  await card.getByRole('button', { name: 'Automatic', exact: true }).click();
-  await expect(card.getByRole('combobox', { name: 'Min' })).toHaveText('0');
+  // This server has no linked cloud company. A populated pool only has local machines.
   const phone = await open(browser, hub, '/settings/computers', PHONE);
-  await phone.getByRole('region', { name: 'Production' }).getByRole('button', { name: /Settings/ }).click();
   for (const view of [page, phone]) {
     const pool = view.getByRole('region', { name: 'Production' });
     await expect(target(pool, key!)).toBeVisible();
-    await expect(pool.getByRole('combobox', { name: 'Min' })).toHaveText('0');
+    await expect(pool.getByRole('button', { name: /Settings/ })).toHaveCount(0);
     expect(await pool.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
     clean(view);
   }
@@ -1243,6 +1240,7 @@ test('settings: create a Pool and add a standalone computer on desktop, then che
   await page.getByRole('combobox', { name: 'Pool', exact: true }).click();
   await page.getByRole('option', { name: 'None (standalone)' }).click();
   await expect(machine).toHaveCount(0);
+  await card.getByRole('button', { name: /Settings/ }).click();
   await card.getByRole('button', { name: 'Delete pool' }).click();
   await page.getByRole('alertdialog').getByRole('button', { name: 'Delete pool' }).click();
   await expect(card).toHaveCount(0);

@@ -322,7 +322,8 @@ def test_support_given_again_on_an_installed_tico_is_saved_and_nothing_else_chan
         (("--support", "off"), "--support goes with --local or --recommended"),
         (("--recommended", "--tunnel"), "--local cannot be combined"),
         (("--no-runner",), "--no-runner goes with --local or --recommended"),
-        (("--offline", "--tunnel"), "--offline goes with --local or --recommended"),
+        (("--offline", "--docker-only"), "--offline goes with a server install"),
+        (("--offline", "--runner"), "--offline goes with a server install"),
         (("--local", "--offline", "--support", "on"), "cannot be combined with --support on"),
     ],
 )
@@ -331,11 +332,70 @@ def test_quick_start_flags_refuse_what_does_not_go_together(server, args, wanted
     assert r.returncode == 2 and wanted in r.stderr, r.stderr
 
 
-@pytest.mark.parametrize("mode", ["--local", "--recommended"])
-def test_offline_refuses_a_gateway_invite_which_would_connect_to_tico(server, mode):
-    r = run(server, mode, "--offline", "--owner-email", "ana@example.com", TICO_GATEWAY_INVITE=INVITE)
+@pytest.mark.parametrize(
+    "args",
+    [
+        ("--local", "--offline", "--owner-email", "ana@example.com"),
+        ("--recommended", "--offline", "--owner-email", "ana@example.com"),
+        ("--offline",),
+        ("--", "--offline"),
+    ],
+)
+def test_offline_refuses_a_gateway_invite_which_would_connect_to_tico(server, args):
+    r = run(server, *args, TICO_GATEWAY_INVITE=INVITE)
     assert r.returncode == 2 and "--offline cannot be combined" in r.stderr and INVITE not in r.stdout + r.stderr
     assert not (server["dir"] / ".env").exists()
+
+
+def test_a_quick_start_saves_the_opt_outs_the_environment_holds_and_an_existing_env_is_left_alone(server):
+    r = run(server, "--local", "--owner-email", "ana@example.com", TICO_TELEMETRY="OFF", DO_NOT_TRACK="true")
+    assert r.returncode == 0, r.stdout + r.stderr
+    env_file = server["dir"] / ".env"
+    before = env_file.read_text()
+    env = env_of(env_file)
+    assert (env["TICO_TELEMETRY"], env["DO_NOT_TRACK"]) == ("off", "1") and "TICO_UPDATE_CHECK" not in env
+    r = run(server, "--local", TICO_UPDATE_CHECK="off", DO_NOT_TRACK="0")
+    assert r.returncode == 0 and env_file.read_text() == before, r.stdout + r.stderr
+
+
+TEAM = (
+    *(
+        "--non-interactive",
+        "--domain",
+        "tico.example.com",
+        "--auth",
+        "google",
+        "--client-id",
+        "cid",
+        "--company",
+        "Acme",
+    ),
+    *("--owner-email", "ana@example.com", "--server-ip", "203.0.113.7", "--dns-timeout", "0"),
+)
+
+
+def team_install(server, *args, **env):
+    """The team install with the real wizard, as far as it goes with no DNS for its domain: the settings are saved
+    before anything starts. Returns what it printed and the .env it saved."""
+    (server["stubs"] / "python3").write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
+    (server["stubs"] / "python3").chmod(0o755)
+    r = run(server, "--yes", *args, *([] if "--" in args else ["--"]), *TEAM, TICO_OIDC_CLIENT_SECRET="s3cret", **env)
+    saved = server["dir"] / ".setup" / "tico.example.com" / "env"
+    assert saved.exists(), r.stdout + r.stderr
+    return r.stdout, env_of(saved)
+
+
+@pytest.mark.parametrize("args", [("--offline",), ("--", "--offline")])
+def test_offline_on_a_team_install_reaches_the_env_the_wizard_writes(server, args):
+    out, env = team_install(server, *args, **dict.fromkeys(OFFLINE, "on"))
+    assert OFFLINE.items() <= env.items()
+    assert "Tico counts installs" not in out
+
+
+def test_a_team_install_saves_the_opt_outs_the_environment_holds_and_nothing_more(server):
+    _, env = team_install(server, DO_NOT_TRACK="1", TICO_UPDATE_CHECK="off")
+    assert (env["DO_NOT_TRACK"], env["TICO_UPDATE_CHECK"]) == ("1", "off")
+    assert not {"TICO_TELEMETRY", "TICO_SUPPORT"} & set(env)
 
 
 def on_a_terminal(box, answer: str, *args, stop_at: bytes = b"") -> tuple[int, str]:

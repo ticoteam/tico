@@ -45,6 +45,7 @@
 .lib .star-btn{width:24px;height:24px;display:inline-flex;align-items:center;justify-content:center;border:0;border-radius:var(--r-row);background:none;color:var(--muted);font-size:var(--t-base);line-height:1;cursor:pointer;transition:color var(--dur-fast) var(--ease),background var(--dur-fast) var(--ease)}
 .lib .star-btn:hover{background:var(--hover);color:var(--ink)}
 .lib .star-btn.is-on{color:var(--ink)}
+html[data-layout="cards"] .lib .star-btn::before{content:"";position:absolute;inset:-10px}
 /* the lead is 24 so a title starts at 8 + 24, on the section name's edge (parts.css .stage-head, 32) */
 .lib .srow{grid-template-columns:32px minmax(0,1fr) auto 92px var(--av-sm) 52px}
 :is(.lib,.pnl) .hrow{grid-template-columns:32px minmax(0,1fr) auto 52px}
@@ -302,10 +303,10 @@ html:not([data-layout="cards"]) .modal.sk-edit{width:var(--measure)}
 /* ---------- a phone: the name may take two lines; the side columns go ---------- */
 :where(html[data-layout="cards"]){
   .lib .lrow{height:auto;min-height:var(--row);--rule-from:38px}
-  .lib .frow{grid-template-columns:30px minmax(0,1fr) var(--av-sm) 40px;padding:var(--s-2h) var(--s-2)}
+  .lib .frow{grid-template-columns:30px minmax(0,1fr) var(--av-sm) 52px;padding:var(--s-2h) var(--s-2)}
   .lib .frow .row-title{white-space:normal;line-height:1.35;padding-right:var(--s-3);overflow-wrap:anywhere}
   .lib .frow .row-tags{display:none}
-  .lib .frow.has-star{grid-template-columns:30px minmax(0,1fr) var(--av-sm) 40px 28px}
+  .lib .frow.has-star{grid-template-columns:30px minmax(0,1fr) var(--av-sm) 52px 28px}
   .lib .star-row>.star-btn{right:calc(var(--s-2) + 2px)}
   .lib .crow{grid-template-columns:32px minmax(0,1fr) 44px;grid-template-areas:"lead name age" "lead of age";padding:var(--s-2) var(--s-2)}
   .lib .crow>.lead{grid-area:lead}
@@ -318,7 +319,7 @@ html:not([data-layout="cards"]) .modal.sk-edit{width:var(--measure)}
   .lib .srow{grid-template-columns:30px minmax(0,1fr) auto 40px}
   .lib .srow>.av,.lib .srow>.row-no-av,.lib .srow>.row-fig{display:none}
   /* a skill is one line on a phone (name, who has it, last run); a waiting change says whose under its name */
-  .lib .skillrow{grid-template-columns:26px minmax(0,1fr) auto 44px;grid-template-areas:"lead name avs age" "lead ctx avs age"}
+  .lib .skillrow{grid-template-columns:26px minmax(0,1fr) auto 52px;grid-template-areas:"lead name avs age" "lead ctx avs age"}
   .lib .skillrow>.lead{grid-area:lead}
   .lib .skillrow>.skill-name{grid-area:name}
   .lib .skillrow>.row-ctx{grid-area:ctx;padding-right:var(--s-3)}

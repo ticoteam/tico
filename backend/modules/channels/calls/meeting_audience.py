@@ -1,6 +1,9 @@
 """A meeting can only send its words to people who already have them."""
 
+import re
+
 from backend import live_privacy, media, read_cache, task_rights
+from backend.bot_access import qlist
 from backend.channel_hooks import (
     MEETING_AUDIENCE_REFUSAL as REFUSAL,
 )  # Core's words: task_actions_routes refuses with them
@@ -185,8 +188,23 @@ def revoke_live(c, rid):
     revoke_unreadable(c, "SELECT id FROM tasks WHERE live_meeting_id=?", (rid,))
 
 
+# A quoted actor (bot_access.q), as opposed to a column a caller correlates on.
+_ACTOR_LITERAL = re.compile(r"'((?:[^']|'')*)'")
+# More ids than this cost more as statement text than the lookup they save.
+TASK_LIST_MAX = 500
+
+
 def participant_access_sql(c, actor_sql):
-    # Look up this candidate by id so queue reads keep their covering index and never build a task list.
+    """SQL true for a `tasks` row a meeting's participant reads. A named actor's tasks are the snapshot's own set
+    (`participant_tasks`), empty for almost everyone; a column, or a longer set, is looked up by id for each candidate.
+    Either way it reads only `tasks.id`, so queue reads keep their covering index."""
+    named = _ACTOR_LITERAL.fullmatch(actor_sql)
+    if named:
+        found = participant_tasks(c, named[1].replace("''", "'"))
+        if not found:
+            return "0"
+        if len(found) <= TASK_LIST_MAX:
+            return f"tasks.id IN {qlist(sorted(found))}"
     return (
         "EXISTS (SELECT 1 FROM tasks participant_task WHERE participant_task.id=tasks.id AND ("
         + participant_sql(c, actor_sql, table="participant_task")
@@ -207,6 +225,8 @@ def participant_query(c, actor_sql):
 def participant_tasks(c, actor):
     # One indexed actor lookup per snapshot, not one query for every task/message in a list. Writes clear it.
     def build():
+        if not H.is_human(actor):  # participant_sql admits people alone
+            return frozenset()
         return frozenset(row[0] for row in c.execute(participant_query(c, '?'), (actor, actor)))
 
     return read_cache.value(c, ('meeting_participant_tasks', actor), build, shared=True)

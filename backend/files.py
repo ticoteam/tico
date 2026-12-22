@@ -802,9 +802,21 @@ def all_page_identities(c):
 
 def page_identities(c, identities):
     """The page file ids each identity names, including purged versions' aliases, for only these identities.
-    Backed by row_clock's shared compact map across requests."""
-    all_ids = all_page_identities(c)
-    return {i: all_ids[i] for i in identities if isinstance(i, str) and i in all_ids}
+    Backed by row_clock's shared compact map across requests. A connection that is writing shares no map it builds, so
+    where none is shared at its count (its own write to a page moved it) it looks up these identities alone, through
+    their indexes: the whole map was every page in the database, read again under the write lock at each call."""
+    wanted = [i for i in dict.fromkeys(identities) if isinstance(i, str) and i]
+    if not wanted:
+        return {}
+    if row_clock._written(c):
+        found = row_clock.page_identities(c, lambda _c: None)
+        if found is None:
+            found = _memo(c, "page_identities")
+            if missing := _missing(found, wanted):
+                found.update((i, frozenset(ids)) for i, ids in _identities(c, missing).items())
+    else:
+        found = all_page_identities(c)
+    return {i: found[i] for i in wanted if found.get(i)}
 
 
 def page_graph(c):
@@ -2573,6 +2585,11 @@ class Files:
             **(extra_body or {}),
         }
 
+        # The words a search finds, read before the write: a large page takes seconds, and nobody should wait for the
+        # lock behind it. Video and audio have none (their bytes are never read back here), PDF and Word are read by the
+        # background pass.
+        text = "" if failed or staged or file_library.reads_later(mime) else file_library.extract(mime, data)
+
         def work(c):
             existing_page = None
             page_who, linked_task = who, ""
@@ -2683,13 +2700,12 @@ class Files:
             if page_publish and changed and not fields.get("title"):
                 row = adopt_title(c, row, data, actor)  # before it is indexed and returned
             if changed:
-                # Video and audio have no text to search; their bytes are never read back here.
                 file_library.index(
                     c,
                     row["id"],
                     row["current_version"],
                     row["title"],
-                    "" if staged else file_library.extract(mime, data),
+                    text,
                     later=file_library.reads_later(mime),  # PDF and Word: the words in the background, never here
                 )
             elif fields.get("title"):

@@ -233,7 +233,26 @@ def test_task_sql_works_out_the_call_thread_rule_once_a_snapshot(api, monkeypatc
     calls = []
     build = threads.readable_sql
     monkeypatch.setattr(threads, "readable_sql", lambda *a, **k: calls.append(a[1].actor) or build(*a, **k))
+    # Only an Admin, the Owner or a manager reads by the chain, whose meeting rule asks for the thread rule.
+    monkeypatch.setattr(auth, "bot_admins", {"ben@acme.example"})
     with store.transaction() as c:
+        # The rule is asked for only once a call has handed on a task.
+        auth.task_sql(c, replace(auth.identity_for_actor(c, "human:ana"), direct_human=True))
+        assert calls == []
+        task = H.task_create(c, "human:ana", "Check the date", "", "human:ana", lint=False)["id"]
+        room = H.open_conversation(c, "human:ana", ["human:ana"], kind="chat", subject="Call", scope="direct")["id"]
+        now = H.now()
+        c.execute(
+            "INSERT INTO live_meetings(id,owner_actor,title,state,window_ms,created_at,updated_at,started_at) "
+            "VALUES('lm-once','human:ana','Call','ended',30000,?,?,?)",
+            (now, now, now),
+        )
+        c.execute(
+            "INSERT INTO calls(id,thread_id,live_meeting_id,connector_actor,title,state,room_name,started_at,"
+            "created_at,updated_at) VALUES('call-once',?,'lm-once','human:ana','Call','ended','room-once',?,?,?)",
+            (room, now, now, now),
+        )
+        c.execute("INSERT INTO call_follow_ups(task_id,call_id,bot_id) VALUES(?,'call-once','ops')", (task,))
         ana = replace(auth.identity_for_actor(c, "human:ana"), direct_human=True)
         ben = replace(auth.identity_for_actor(c, "human:ben"), direct_human=True)
         first = auth.task_sql(c, ana)
@@ -246,7 +265,7 @@ def test_task_sql_works_out_the_call_thread_rule_once_a_snapshot(api, monkeypatc
         auth.task_sql(c, ana)
         assert calls == ["human:ana", "human:ben", "human:ana"]
         # So does another request's change to the Admins, which the same Auth holds.
-        monkeypatch.setattr(auth, "bot_admins", {"someone@acme.example"})
+        monkeypatch.setattr(auth, "bot_admins", {"ben@acme.example", "someone@acme.example"})
         auth.task_sql(c, ben)
         auth.task_sql(c, ben)
         assert calls == ["human:ana", "human:ben", "human:ana", "human:ben"]
@@ -275,7 +294,7 @@ def test_a_task_with_no_relations_never_prepares_the_readers_rule_for_them(api):
             assert set(H.children_summary(c, lone, visible).values()) == {0}
         finally:
             c.set_trace_callback(None)
-        assert ran and not any("SELECT 1 FROM tasks WHERE tasks.id=" in sql for sql in ran), ran
+        assert ran and not any(visible in sql for sql in ran), ran
         both = H.children_summaries(c, [lone, parent], visible)
         assert (both[lone]["total"], both[parent]["total"], both[parent]["open"]) == (0, 1, 1)
         assert task_relations.grouped(c, [child, lone], visible)[child]["parent"][0]["id"] == parent

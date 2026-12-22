@@ -141,8 +141,8 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--preset",
         metavar="recommended",
-        help="with --hosted: the recommended setup (subscriptions "
-        "plus Tico Gateway from TICO_GATEWAY_INVITE in the environment, Tico Support, a computer on the server)",
+        help="with --hosted: the recommended setup (your Claude and ChatGPT subscriptions, Tico Support, a computer on "
+        "the server, and the Tico Gateway invite in TICO_GATEWAY_INVITE when the environment has one)",
     )
     p.add_argument("--sign-out", action="store_true", help="owner-link: also sign the owner out everywhere")
     p.add_argument("--tenant", help="Microsoft tenant id or domain")
@@ -213,8 +213,17 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--no-support",
         action="store_true",
-        help="when a check fails, do not offer to send it to Tico support (TICO_SUPPORT=off does the same); with "
-        "--preset recommended it also turns Tico Support off on the server (TICO_SUPPORT=off), and re-runs keep it off",
+        help="turn Tico Support off on the server (writes TICO_SUPPORT=off; re-runs keep it off), and when a check "
+        "fails do not offer to send it to Tico support. TICO_SUPPORT=off in the environment does the same, except that "
+        "with --hosted it only stops the offer",
+    )
+    p.add_argument(
+        "--offline",
+        action="store_true",
+        help="run: Tico Support, the anonymous install count and the check for new releases off on the server (writes "
+        "TICO_SUPPORT=off, TICO_TELEMETRY=off and TICO_UPDATE_CHECK=off); re-runs keep them off until the variable is "
+        "set to on in the environment. TICO_TELEMETRY=off, DO_NOT_TRACK=1 and TICO_UPDATE_CHECK=off in the "
+        "environment are saved one by one the same way",
     )
     p.add_argument("--error", help=argparse.SUPPRESS)  # support: the installer's error line
     p.add_argument("--step", type=int, default=0, help=argparse.SUPPRESS)  # support: the installer's exit code

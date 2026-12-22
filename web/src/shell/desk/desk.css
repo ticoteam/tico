@@ -100,6 +100,7 @@ html[data-layout="cards"] .desk-kids .docs.is-scrolled.is-end{
 .desk-scrim{position:absolute;inset:calc(-1 * var(--gap-pane)) calc(-1 * var(--gap-pane)) calc(-1 * var(--gap-pane)) 0;z-index:var(--z-scrim);background:var(--scrim);opacity:.5;backdrop-filter:blur(3px);animation:fade-in var(--dur) var(--ease) both}
 .desk-modal{position:absolute;z-index:var(--z-dialog);top:var(--s-5);bottom:var(--s-5);left:0;right:0;margin:0 auto;width:calc(100% - var(--s-6) * 2);max-width:1140px;
   display:flex;flex-direction:column;border:1px solid var(--line-strong);border-radius:var(--r-pane);background:var(--ground);box-shadow:var(--lift-3);overflow:hidden;animation:desk-pop var(--dur) var(--desk-ease) both}
+.desk-modal:focus-visible{outline:0}
 .desk-modal-head{flex:none;height:52px;display:flex;align-items:center;justify-content:space-between;gap:var(--s-2);padding:0 var(--s-3) 0 var(--s-4);border-bottom:1px solid var(--line);background:var(--surface-page)}
 .desk-modal-who{display:flex;align-items:center;gap:var(--s-2);min-width:0;flex:1}
 .desk-modal-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:var(--t-md);font-weight:var(--w-title);color:var(--ink)}
@@ -117,7 +118,7 @@ html[data-layout="cards"] .desk-kids .docs.is-scrolled.is-end{
 .desk-modal[data-split] .desk-matepage .rec.is-col>.page-head{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s-1) var(--s-2);height:auto;min-height:0;padding:var(--s-2) var(--s-3) var(--s-1) calc(var(--s-6) + var(--s-1))}
 .desk-modal[data-split] .desk-matepage .rec.is-col>.page-head>:is(.pk-back,.av,.pk-title,.pk-acts,.grow){display:none}
 .desk-modal[data-split] .desk-matepage .rec.is-col>.page-head>.col-sub{order:1;margin:0}
-.desk-modal[data-split] .desk-matepage .rec.is-col>.page-head>.col-marks{order:2}
+.desk-modal[data-split] .desk-matepage .rec.is-col>.page-head>.col-marks{order:2;align-self:center;max-width:calc(100% - var(--ctl) - var(--s-2))}
 .desk-modal[data-split] .desk-matepage .rec.is-col>.page-head>.ib{order:3;margin-left:auto}
 /* what it owns, then its model, on one line; its turns and spend, one quiet line under them (team.css .col-runs) */
 .desk-modal[data-split] .desk-matepage .rec.is-col>.page-head>.col-owns{order:0;margin:0;align-self:center}
@@ -154,6 +155,9 @@ button.desk-mate.is-team{cursor:pointer}
 .desk-ws .desk-org{padding:0 var(--s-3) var(--s-4)}
 .desk-ws .desk-mate{height:36px;font-size:var(--t-base);padding-left:calc(var(--depth,0) * 24px + var(--s-2))}
 .desk-ws .desk-mate.is-team{margin-top:var(--s-2);color:var(--ink);font-weight:var(--w-strong)}
+/* a phone: a row a finger can hit */
+html[data-layout="cards"] .desk-mate{height:var(--row)}
+html[data-layout="cards"] .desk-line{contain-intrinsic-size:var(--row)}
 
 /* a thread under the Assistant, shown while the stage holds something else: lit halfway and not lifted, a selection
    out of focus. The Assistant's own row takes no mark: its press always opens the Assistant. */

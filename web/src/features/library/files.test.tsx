@@ -424,6 +424,14 @@ describe('bytes sent only as a download, that did not read', () => {
     const err = await read().catch((e: unknown) => e);
     expect([(err as ApiError).status, (err as ApiError).code]).toEqual([0, 'network']);
   });
+
+  it.each([502, 504])('after a %i is read once more by itself, and only once', async (status) => {
+    const bytes = heldFileQuery(`/api/v2/mail/m1/attachments/gateway-${status}`, 'application/pdf', false);
+    const fetched = vi.fn(async () => new Response('Bad gateway', { status }));
+    vi.stubGlobal('fetch', fetched);
+    await expect(queryClient.fetchQuery(bytes)).rejects.toMatchObject({ status });
+    expect(fetched).toHaveBeenCalledTimes(2);
+  });
 });
 
 describe('a picture sent only as a download, shown in two places', () => {

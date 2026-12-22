@@ -188,7 +188,7 @@ def test_a_change_writes_the_vault_and_a_cleared_record_leaves_no_copy(tmp_path)
         before = MS.row(c, "sub1")
         assert MS._keep_value(c, vault, before, TOKEN[:-1] + "d", "p", "human:ana", NOW) == "model-subscription-sub1"
         gateway_connection.clear(c, who, NOW)
-        company_server._forget(c, "human:ana", "company_server.disconnected", company_server._row(c)["key"])
+        company_server._forget(store, c, "human:ana", "company_server.disconnected", company_server._row(c)["key"])
     with store.read() as c:
         kinds = {r[0] for r in c.execute("SELECT id FROM credentials WHERE kind='service'")}
         assert kinds == {"model-subscription-sub1"}
@@ -382,12 +382,12 @@ def test_references_count_saves_so_a_revoke_after_a_reconnect_keeps_the_new_link
             first = company_server._row(c)["key"]  # what a status check read before asking HQ
         assert first == KEPT + "1"  # the move's save
         with store.transaction() as c:
-            company_server._forget(c, "human:ana", "company_server.disconnected", first)
+            company_server._forget(store, c, "human:ana", "company_server.disconnected", first)
         second = connect("tsk_" + "n" * 32, "co2")
         third = connect("tsk_" + "m" * 32, "co3")
         assert len({first, second, third}) == 3 and (second, third) == (KEPT + "2", KEPT + "3")
         with store.transaction() as c:
-            company_server._forget(c, "tico", "company_server.revoked", first)  # HQ's late 401 for the first key
-            company_server._forget(c, "tico", "company_server.revoked", second)  # and for one replaced since
+            company_server._forget(store, c, "tico", "company_server.revoked", first)  # HQ's late 401 for the first key
+            company_server._forget(store, c, "tico", "company_server.revoked", second)  # and for one replaced since
     key, record = company_server._key(store, vault)
     assert (key, record["company"]["id"]) == ("tsk_" + "m" * 32, "co3")

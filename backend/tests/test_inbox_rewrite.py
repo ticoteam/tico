@@ -2201,3 +2201,395 @@ def test_rewrite_job_skips_provider_when_persisted_row_lands_after_read_miss(api
 
     after = {it["title"]: it for it in get(api, "inbox", token="ben-test")["items"]}
     assert after["Race ask"]["rewrite"] == {"ask": "Pick plan A or plan B?"}
+
+
+def test_jev_clarity_full_text_replies_focus_and_opt_out_boundaries(api, env, monkeypatch):
+    """Integration proof: opted-in Jev clarity calls receive full viewer-readable focus text + visible later replies
+    with clear boundaries (with or without Inbox rules), while public previews, opted-out viewers, mail, structured
+    approvals, fold/daily-tidy inputs, persistence, and audit logs stay unchanged and leak-free."""
+    from backend import inbox as I
+    from backend import threads
+
+    _connect_gateway(api, monkeypatch)
+    monkeypatch.setattr(RW, "writer_for_choice", lambda *a, **k: None)
+
+    store = api.app.state.store
+
+    # 1. Long multiline thread (>240 chars) with question buried at end + deleted, restricted, and visible replies.
+    first_line = "Q3 rollout update for regional clusters."
+    long_body = (
+        f"{first_line}\n\n"
+        + ("Cluster telemetry, cache hit ratios, and staging latency notes across regions. " * 4)
+        + "\n@ana @ben can you approve enabling flag-beta at 50% on Thursday?"
+    )
+    tid = members_thread(api, members=(ANA, BEN, CARA), title="Regional rollout")
+    say(api, tid, long_body, actor=CARA)
+    deleted_reply = say(api, tid, "Deleted side note should never appear.", actor=CARA)
+    restricted_reply = say(api, tid, "Restricted private note for Ana only.", actor=ANA)
+    visible_reply = "Also I booked the Friday sync, unrelated to the flag question."
+    say(api, tid, visible_reply, actor=CARA)
+    with store.transaction() as c:
+        priv_task = H.task_create(c, ANA, "Private", "Ana only", ANA, private=True, lint=False)
+        c.execute("UPDATE messages SET deleted_at=? WHERE id=?", (H.now(), deleted_reply["id"]))
+        c.execute(
+            "UPDATE messages SET restricted=1, refs=? WHERE id=?",
+            (json.dumps({"task": priv_task["id"]}), restricted_reply["id"]),
+        )
+
+    # 2. Subthread @mention focus message + visible subthread follow-up reply.
+    sub_root = members_thread(api, members=(ANA, BEN, CARA), title="Subthread signoff")
+    anchor = say(api, sub_root, "Root discussion thread for Q3 vendor checklist.", actor=ANA)
+    with store.transaction() as c:
+        sub_id = threads.sub_thread(c, ANA, anchor["id"])["id"]
+    sub_body = (
+        "Vendor legal sent back the revised redlines.\n\n"
+        + ("Background on liability clauses and procurement timeline. " * 4)
+        + "\n@ben should we accept the 12-month renewal cap?"
+    )
+    say(api, sub_id, sub_body, actor=ANA)
+    sub_reply = "Update: Ben already confirmed in standup that we accept the 12-month cap."
+    say(api, sub_id, sub_reply, actor=CARA)
+
+    # 3. Unbound free-text task ask (>240 chars) vs bound structured approval (ok_grants + shows).
+    long_task_ask = (
+        "Context on the quarterly pricing migration and legacy accounts. " * 4
+        + "Should we keep the legacy discount through Q4?"
+    )
+    bound_ask_line = "Approve sending renewal notice. " * 10 + "Confirm exact recipient list?"
+    with store.transaction() as c:
+        free_task = H.task_create(c, ANA, "Pricing migration", "Task notes.", ANA, lint=False)
+        free_ver = H.task(c, free_task["id"])["version"]
+        H.task_ask(c, ANA, free_task["id"], BEN, long_task_ask, kind="ok", seen_version=free_ver)
+
+        bound_task = H.task_create(c, ANA, "Send renewal notice", "Email body.", ANA, lint=False)
+        task_asks.ask_ok(
+            c,
+            ANA,
+            BEN,
+            bound_ask_line,
+            shows=["email:send-9"],
+            subject="email_send:send-9",
+            content={"subject": "Renewal"},
+            task_id=bound_task["id"],
+        )
+
+    # A. Opted-in Ben with EMPTY rules: receives full text + visible replies on Decide clarity call.
+    put(api, "inbox/rules", {"rewrite": {"enabled": True}}, token="ben-test")
+    empty_res = get(api, "inbox", token="ben-test")
+    assert C.idle(10)
+    assert empty_res["ranked_by"] == "default"
+    by_title = {it["title"]: it for it in empty_res["items"]}
+    # Public API previews remain unchanged and never leak private _clarity_* keys.
+    assert by_title["Regional rollout"]["line"] == first_line
+    assert len(by_title["Pricing migration"]["line"]) <= I.LINE_MAX
+    assert all(not k.startswith("_") for it in empty_res["items"] for k in it)
+
+    empty_items = {one["title"]: one for batch in env.calls for one in batch}
+    rollout = empty_items["Regional rollout"]
+    assert first_line in rollout["text"]
+    assert "enabling flag-beta at 50% on Thursday?" in rollout["text"]
+    assert rollout["replies"] == [{"from": "other", "text": visible_reply}]
+    serialized_rollout = json.dumps(rollout)
+    assert "Deleted side note" not in serialized_rollout
+    assert "Restricted private note" not in serialized_rollout
+    assert CARA not in serialized_rollout
+
+    sub_item = empty_items["Subthread signoff"]
+    assert "accept the 12-month renewal cap?" in sub_item["text"]
+    assert sub_item["replies"] == [{"from": "other", "text": sub_reply}]
+
+    task_item = empty_items["Pricing migration"]
+    assert "Should we keep the legacy discount through Q4?" in task_item["text"]
+    assert len(task_item["text"]) > I.LINE_MAX
+    # Bound structured approval is never sent on empty-rules clarity pass.
+    assert "Send renewal notice" not in empty_items
+
+    # B. Opted-in Ben WITH Inbox rules: same full text + replies, while structured approval stays clipped preview-only.
+    env.calls.clear()
+    env.wire_calls.clear()
+    put(api, "inbox/rules", {"rules": "Hide promos."}, token="ben-test")
+    get(api, "inbox", token="ben-test")
+    assert C.idle(10)
+    assert all(lbl == C.CLARITY_LABEL for lbl, _ in env.wire_calls)
+    ruled_items = {one["title"]: one for batch in env.calls for one in batch}
+    assert "enabling flag-beta at 50% on Thursday?" in ruled_items["Regional rollout"]["text"]
+    assert ruled_items["Regional rollout"]["replies"] == [{"from": "other", "text": visible_reply}]
+    assert "Should we keep the legacy discount through Q4?" in ruled_items["Pricing migration"]["text"]
+    assert len(ruled_items["Send renewal notice"]["text"]) <= I.LINE_MAX
+    assert "Confirm exact recipient list?" not in ruled_items["Send renewal notice"]["text"]
+
+    # No raw bodies persisted in inbox_answers or judge.call audit events.
+    with store.read() as c:
+        ans_rows = c.execute("SELECT * FROM inbox_answers WHERE person_id=?", (BEN,)).fetchall()
+        assert ans_rows
+        for row in ans_rows:
+            blob = json.dumps(dict(row))
+            assert "enabling flag-beta at 50%" not in blob
+            assert visible_reply not in blob
+        call_rows = c.execute("SELECT detail FROM events WHERE action='judge.call'").fetchall()
+        assert call_rows
+        for (detail,) in call_rows:
+            assert "enabling flag-beta at 50%" not in str(detail)
+            assert visible_reply not in str(detail)
+
+    # C. Opted-out Ana on the exact same thread: preview-only @3 matching her public preview, no full body or replies.
+    env.calls.clear()
+    env.wire_calls.clear()
+    put(api, "inbox/rules", {"rules": "Hide promos."}, token="ana-test")
+    ana_res = get(api, "inbox", token="ana-test")
+    assert C.idle(10)
+    assert all(lbl == C.LABEL for lbl, _ in env.wire_calls)
+    ana_card = next(it for it in ana_res["items"] if it["title"] == "Regional rollout")
+    ana_items = {one["title"]: one for batch in env.calls for one in batch}
+    assert ana_card["line"] and ana_items["Regional rollout"]["text"] == ana_card["line"]
+    assert "enabling flag-beta at 50%" not in ana_items["Regional rollout"]["text"]
+    assert "replies" not in ana_items["Regional rollout"]
+
+    # D. Default score_input (used by fold / daily tidy) and mail lane stay preview-only / metadata-only.
+    mail_cd = {
+        "lane": "mail",
+        "kind": "mail",
+        "sender": "Ana Example <ana@acme.example>",
+        "subject": "Invoice",
+        "title": "Invoice",
+        "_labels": ["INBOX"],
+        "_clarity_text": "Should never leak mail body",
+        "_clarity_replies": [("other", "Should never leak mail reply")],
+    }
+    mail_in = I.score_input(mail_cd, {"ana@acme.example"}, include_clarity=True)
+    assert "text" not in mail_in and "replies" not in mail_in and "Should never leak" not in json.dumps(mail_in)
+    thread_cd = {
+        "lane": "threads",
+        "kind": "thread",
+        "audience": "members",
+        "title": "Regional rollout",
+        "line": first_line,
+        "_clarity_text": long_body,
+        "_clarity_replies": [("other", visible_reply)],
+    }
+    default_in = I.score_input(thread_cd, set())
+    assert default_in["text"] == first_line and "replies" not in default_in
+
+
+def test_jev_clarity_secret_guard_blocks_wider_context_before_decide(api, env, monkeypatch):
+    """Secrets in the body past line 1, in a follow-up reply, on line 1 (including a partial token clipped at
+    LINE_MAX), or straddling an oversize head/tail cut are never sent to Decide when opt-in clarity widening is on."""
+    from backend import inbox as I
+
+    assert RW.contains_secret(SYNTHETIC_ANTHROPIC_KEY)
+    _connect_gateway(api, monkeypatch)
+    monkeypatch.setattr(RW, "writer_for_choice", lambda *a, **k: None)
+    put(api, "inbox/rules", {"rules": "Hide spam.", "rewrite": {"enabled": True}}, token="ben-test")
+
+    t_body = members_thread(api, members=(ANA, BEN), title="Body secret")
+    say(
+        api,
+        t_body,
+        f"Staging config check.\n\nPlease verify token {SYNTHETIC_ANTHROPIC_KEY} before deploy.\n@ben ok?",
+        actor=ANA,
+    )
+    t_reply = members_thread(api, members=(ANA, BEN, CARA), title="Reply secret")
+    say(api, t_reply, "Staging rollout notes.\n\n@ben can we enable feature X?", actor=ANA)
+    say(api, t_reply, f"Use {SYNTHETIC_ANTHROPIC_KEY} to test it.", actor=CARA)
+    t_line1 = members_thread(api, members=(ANA, BEN), title="Line1 secret")
+    say(api, t_line1, f"@ben check {SYNTHETIC_ANTHROPIC_KEY} in staging", actor=ANA)
+    # Token starts at char 224 so the 240-char preview clips it mid-token; fallback must still blank text.
+    t_partial = members_thread(api, members=(ANA, BEN), title="Partial preview secret")
+    say(api, t_partial, ("context " * 28) + SYNTHETIC_ANTHROPIC_KEY + " @ben verify?", actor=ANA)
+
+    get(api, "inbox", token="ben-test")
+    assert C.idle(10)
+
+    sent = {one["title"]: one for batch in env.calls for one in batch}
+    for title in ("Body secret", "Reply secret", "Line1 secret", "Partial preview secret"):
+        blob = json.dumps(sent[title])
+        assert SYNTHETIC_ANTHROPIC_KEY not in blob and "sk-ant" not in blob
+        assert "replies" not in sent[title]
+    assert sent["Body secret"]["text"] == "Staging config check."
+    assert sent["Reply secret"]["text"] == "Staging rollout notes."
+    assert sent["Line1 secret"]["text"] == ""
+    assert sent["Partial preview secret"]["text"] == ""
+
+    # Realistically delimited token straddling the oversize head cut (including after a long word) is blocked.
+    monkeypatch.setattr(J, "MAX_STATE_CHARS", 2_000)
+    monkeypatch.setattr(J, "MAX_CALL_CHARS", 12_000)
+    for prefix in (
+        "Safe preview line.\n" + ("context " * 43),
+        "Safe preview line.\n" + ("a" * 335) + " ",
+    ):
+        straddle_cd = {
+            "lane": "threads",
+            "kind": "thread",
+            "audience": "members",
+            "title": "Straddle secret",
+            "line": "Safe preview line.",
+            "_clarity_text": f"{prefix}{SYNTHETIC_ANTHROPIC_KEY} " + ("filler " * 400) + "\n@ben approve?",
+        }
+        straddle_in = I.score_input(straddle_cd, set(), include_clarity=True)
+        assert straddle_in["text"] == "Safe preview line."
+        assert SYNTHETIC_ANTHROPIC_KEY not in json.dumps(straddle_in) and "sk-ant" not in json.dumps(straddle_in)
+
+
+def test_jev_clarity_fresh_grading_cache_consistency_oversize_fallback_and_batching(api, env, monkeypatch):
+    """Guards: (1) opt-in upgrade on long items avoids cold-start flicker on quick, full, and count; (2) content edit
+    past line 1 or new reply with unchanged preview triggers fresh Decide grading and keeps count consistent;
+    (3) exceptional oversize text uses bounded head+tail fallback within clients/judge.py limits while preserving
+    short replies and decide_groups batching."""
+    from backend import inbox as I
+
+    _connect_gateway(api, monkeypatch)
+    monkeypatch.setattr(RW, "writer_for_choice", lambda *a, **k: None)
+
+    store = api.app.state.store
+
+    # 1. Opt-in upgrade without cold-start flash on a long (>240 chars) unbound task ask across quick, full, and count.
+    long_promo_ask = "Weekly promotional digest summary for external partners. " * 6 + "Archive this?"
+    with store.transaction() as c:
+        promo_task = H.task_create(c, CARA, "Weekly promo digest", "Digest.", CARA, lint=False)
+        promo_ver = H.task(c, promo_task["id"])["version"]
+        H.task_ask(c, CARA, promo_task["id"], BEN, long_promo_ask, kind="ok", seen_version=promo_ver)
+
+    first_line = "Release train notes for Thursday."
+    tid = members_thread(api, members=(ANA, BEN, CARA), title="Release train")
+    focus_msg = say(
+        api,
+        tid,
+        f"{first_line}\n\n" + ("Background metrics and rollout checks. " * 6) + "\n@ben approve Thursday cut?",
+        actor=ANA,
+    )
+
+    env.hidden = {"Weekly promo digest"}
+    put(api, "inbox/rules", {"rules": "Hide promos."}, token="ben-test")
+    get(api, "inbox", token="ben-test")
+    assert C.idle(10)
+    assert get(api, "inbox/count", token="ben-test")["hidden"] == 1
+
+    # Simulate restart + opt-in with gated Decide: quick, full, and count keep promo hidden via @3 fallback.
+    C.CACHE.clear()
+    env.calls.clear()
+    env.wire_calls.clear()
+    put(api, "inbox/rules", {"rewrite": {"enabled": True}}, token="ben-test")
+
+    quick_before = get(api, "inbox?quick=true", token="ben-test")
+    assert quick_before["counts"]["hidden"] == 1
+    assert env.wire_calls == []
+
+    env.gate = threading.Event()
+    upgrading = get(api, "inbox", token="ben-test")
+    assert upgrading["counts"]["hidden"] == 1
+    assert [it["title"] for it in upgrading["items"]] == ["Release train"]
+    assert get(api, "inbox/count", token="ben-test")["hidden"] == 1
+
+    env.gate.set()
+    assert C.idle(10)
+    env.gate = None
+    assert any(
+        one["title"] == "Weekly promo digest" and "Archive this?" in one["text"] for batch in env.calls for one in batch
+    )
+    assert get(api, "inbox/count", token="ben-test")["hidden"] == 1
+
+    # 2. Content edit past line 1 (identical preview line) triggers fresh Decide grading.
+    env.calls.clear()
+    edited_body = f"{first_line}\n\n" + ("Background metrics and rollout checks. " * 6) + "\n@ben approve Friday cut?"
+    with store.transaction() as c:
+        c.execute("UPDATE messages SET body=? WHERE id=?", (edited_body, focus_msg["id"]))
+    after_edit = get(api, "inbox", token="ben-test")
+    assert C.idle(10)
+    card_after_edit = next(it for it in after_edit["items"] if it["title"] == "Release train")
+    assert card_after_edit["line"] == first_line
+    edit_items = [one for batch in env.calls for one in batch if one["title"] == "Release train"]
+    assert len(edit_items) == 1 and "approve Friday cut?" in edit_items[0]["text"]
+
+    # 3. Follow-up reply (preview still stays on older @mention) invalidates count + triggers fresh Decide grading.
+    env.calls.clear()
+    say(api, tid, "Ben already approved the Friday cut in standup, we are set.", actor=CARA)
+    cnt = get(api, "inbox/count", token="ben-test")
+    assert cnt["main"] >= 1
+    assert C.CACHE.get(C.CACHE._wanted[(BEN, f"thread:{tid}")]) is None
+    after_reply = get(api, "inbox", token="ben-test")
+    assert C.idle(10)
+    card_after_reply = next(it for it in after_reply["items"] if it["title"] == "Release train")
+    assert card_after_reply["line"] == first_line
+    reply_items = [one for batch in env.calls for one in batch if one["title"] == "Release train"]
+    assert len(reply_items) == 1
+    assert reply_items[0]["replies"] == [
+        {"from": "other", "text": "Ben already approved the Friday cut in standup, we are set."}
+    ]
+
+    # 4. Exceptional oversize message uses bounded head+tail fallback within clients/judge.py limits & keeps batching.
+    qset = J.load_set(C.QUESTION_SET)
+    opt_questions, opt_label = C.questions_for(qset, True)
+    huge_body = (
+        "START_MARKER: Q4 launch memo.\n"
+        + ("Detailed background telemetry line.\n" * 4_500)
+        + "\nTAIL_QUESTION: @ben can we cut the release branch today?"
+    )
+    assert len(huge_body) > J.MAX_STATE_CHARS
+    huge_cd = {
+        "lane": "threads",
+        "kind": "thread",
+        "audience": "members",
+        "title": "Huge RFC",
+        "line": "START_MARKER: Q4 launch memo.",
+        "_clarity_text": huge_body,
+        "_clarity_replies": [("other", "Following up: still waiting on your signoff.")],
+    }
+    huge_in = I.score_input(huge_cd, set(), include_clarity=True, rules_chars=len(json.dumps("Hide promos.")))
+    assert J.chars(huge_in) <= I.CLARITY_ITEM_JSON_MAX
+    assert "START_MARKER:" in huge_in["text"]
+    assert "TAIL_QUESTION: @ben can we cut the release branch today?" in huge_in["text"]
+    assert RW.EXCERPT_SEP in huge_in["text"]
+    assert huge_in["replies"] == [{"from": "other", "text": "Following up: still waiting on your signoff."}]
+    huge_state = {"rules": "Hide promos.", "item": huge_in}
+    J.validate(huge_state, opt_questions, opt_label)
+    assert J.fits(huge_state, opt_questions)
+
+    # Up to DG.MOST (10) capped oversize items with short rules still pack into one grouped Decide call.
+    ten_huge_pairs = [
+        (
+            {
+                "rules": "Hide promos.",
+                "item": I.score_input(
+                    {**huge_cd, "title": f"Huge RFC {i}"},
+                    set(),
+                    include_clarity=True,
+                    rules_chars=len(json.dumps("Hide promos.")),
+                ),
+            },
+            opt_questions,
+        )
+        for i in range(DG.MOST)
+    ]
+    ten_packs = DG.packs(ten_huge_pairs, DG.MOST)
+    assert len(ten_packs) == 1
+    g_state, g_qs, _ = DG.grouped([ten_huge_pairs[p] for p in ten_packs[0]])
+    J.validate(g_state, g_qs, opt_label)
+
+
+def test_want_and_rank_cached_preserve_clarity_fallback_without_stale_preview():
+    """Count rebuilds via `want(..., include_clarity=True)` preserve `@3` fallback across a version bump when preview
+    is unchanged, and never reuse a stale `@3` verdict once the preview changes."""
+    C.CACHE.clear()
+    try:
+        rules = "Hide promos."
+        ref = "thread:t1"
+        preview_v1 = {"lane": "threads", "title": "Promo", "text": "Promo line"}
+        v_old = C.Verdict(priority=0.0, needs_me=0.1, hide=0.95)
+        k_v3 = C.key_of(BEN, rules, ref, preview_v1, include_clarity=False)
+        C.CACHE.lookup(k_v3, ask=True, item_version="1")
+        assert C.CACHE.land(k_v3, v_old)
+
+        # Version bumps to "2" under opt-in clarity with identical preview: count still applies cached @3 verdict.
+        clarity_v2 = {**preview_v1, "text": "Promo line\n\nFull details"}
+        w2 = C.Wanted(ref, False, clarity_v2, item_version="2", fallback_state=preview_v1)
+        C.want(BEN, rules, [w2], include_clarity=True)
+        assert C.rank_cached(BEN, rules, {ref: "2"}, object()).verdicts.get(ref) == v_old
+
+        # Preview changes at version "3": stale @3 verdict is never reused.
+        preview_v3 = {**preview_v1, "text": "Updated preview"}
+        clarity_v3 = {**preview_v3, "text": "Updated preview\n\nFull details"}
+        w3 = C.Wanted(ref, False, clarity_v3, item_version="3", fallback_state=preview_v3)
+        C.want(BEN, rules, [w3], include_clarity=True)
+        assert ref not in C.rank_cached(BEN, rules, {ref: "3"}, object()).verdicts
+    finally:
+        C.CACHE.clear()

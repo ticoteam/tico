@@ -28,8 +28,9 @@ Cloud machines need three things: a public `https://` address for the server (`T
 the Tico Cloud company, and credit above $0. **Settings → Computers** says which one is missing. When credit runs out,
 cloud machines pause and your own computers keep working.
 
-Overflow machines also follow two company settings, off by default: `tico settings burst-rehome on` and
-`tico settings burst-autoscale on`. The Pool's **Burst overflow** switch alone does not turn them on.
+To turn overflow on, an admin switches on **Burst overflow** for a Pool in **Settings → Computers**; nothing else is
+needed. From a script, `tico settings burst-rehome on` and then `tico settings burst-autoscale on` turn on the two company
+settings behind it.
 
 ### Using your computers with cloud capacity
 
@@ -568,9 +569,15 @@ runner's venv and the marker `/etc/tico/cloud-machine.json`; `base` itself still
 
 ## Overflow computers
 
-A company owner or admin turns overflow on with `tico settings burst-rehome on` and `tico settings burst-autoscale on`
-(both start off). Overflow computers are ordinary Large (8 vCPU) cloud machines keyed `_burst:<n>`, owned by the
-company like Base. A bot's cloud placement still names the shared machine; only its assignment moves.
+Overflow needs two company settings, both off at first: `burst-rehome` and `burst-autoscale`. How a company owner or admin
+turns them on depends on the server:
+
+- **A self-hosted server linked to its company:** switch on **Burst overflow** for a Pool in **Settings → Computers**. Both
+  company settings go on with it, and off again with the last Pool that has it.
+- **A company Tico hosts:** the Pool's switch does not change them. Run `tico settings burst-rehome on`, then
+  `tico settings burst-autoscale on`.
+
+Overflow computers are ordinary Large (8 vCPU) cloud machines keyed `_burst:<n>`, owned by the company like Base. A bot's cloud placement still names the shared machine; only its assignment moves.
 
 - **When a bot moves.** Only when its Base has been unable to take its queued turn for 15 seconds in a row (it is busy at
   its turn, live, memory or CPU limits). A free Base is never drained. Pinned bots, task turns, call and voice turns,

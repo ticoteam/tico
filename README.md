@@ -32,7 +32,7 @@ curl -fsSL https://tico.dev/install.sh -o install.sh && sh install.sh --local --
 It starts **both the server and a computer that runs your agents**. Open the sign-in link it prints (`http://127.0.0.1:8765`) and the setup chat connects your Claude, ChatGPT or Gemini subscription, or an API key.
 
 - **Free help:** the **?** chat in the app reaches Tico Support for setup and configuration help.
-- **Send Tico nothing:** add `--offline` to turn off support, telemetry and update checks. Agents still reach the model provider you connect.
+- **Send Tico nothing:** add `--offline`, here or on a [team install](#self-host-for-a-team), to turn off support, telemetry and update checks. Agents still reach the model provider you connect.
 - **Server only:** add `--no-runner`, then add computers later.
 
 The script comes from the latest GitHub release and verifies checksums ([pin a version](docs/install.md#quick-start-on-your-own-computer)). Next: [your first agent](docs/install.md#your-first-result), or [add your team](docs/install.md#quick-start-in-2-minutes).
@@ -63,7 +63,7 @@ Everything in this repository is Apache-2.0, with no paid edition. The right-han
 |---|---|
 | The whole app: tasks, threads, docs, automations, approvals, web and desktop | **Tico Cloud:** managed hosting of the same release |
 | Your own runners on Mac, Linux or any cloud VM | **[Hybrid](docs/cloud-machines.md#your-own-server-with-cloud-burst):** your server and computers, with overflow on Tico Cloud machines |
-| Your own Claude, ChatGPT or Gemini subscription, or OpenAI, Anthropic or OpenRouter key; local models through [OpenClaw](docs/openclaw-agents.md) or [Hermes](docs/hermes-agents.md) | **[Tico AI Gateway](docs/ai-gateway.md):** one key for Tico's model picks. It also runs the safety screening that [approving a new skill](docs/skills.md#screening) in the skills directory needs |
+| Your own Claude, ChatGPT or Gemini subscription, or OpenAI, Anthropic or OpenRouter key; local models through [OpenClaw](docs/openclaw-agents.md) or [Hermes](docs/hermes-agents.md) | **[Tico AI Gateway](docs/ai-gateway.md):** one key for Tico's model picks. It also [screens new skills](docs/skills.md#screening) with Decide High; without the Gateway your own model screens them, and with no model connected an owner or admin can approve a skill after acknowledging that nothing screened it |
 | Server-side decisions (Decide) on your company's own API key, [another provider or your own model server](docs/configuration.md#environment-variables), or off | Decide through the Gateway |
 | [Your own Gmail](docs/mail.md) and [direct webhooks](docs/webhooks.md) | **Tico Inbox:** email addresses and phone numbers for agents. **[Webhook relay](docs/webhooks.md#through-tico-gateway):** for servers behind NAT or asleep |
 | Setup and configuration help in the **?** chat | **Unlimited Human Support:** $20/person/month. **AI Advisory / Fractional AI CIO:** $5,000/month |
@@ -142,10 +142,29 @@ Full index: [docs/README.md](docs/README.md) · [Glossary](docs/glossary.md).
 
 ## Contributing & development
 
+### Run from source
+
+You need Python 3.15 (or [uv](https://docs.astral.sh/uv/), which fetches it), Node 24.15 or later, and Rust 1.92 or later for the demo server's screen relay.
+
 ```bash
-scripts/dev_setup.sh                # .venv, node_modules and the pre-push hook
-.venv/bin/python -m pytest -q       # Python tests
-(cd web && npx vitest run)          # web app tests
+git clone https://github.com/ticoteam/tico.git && cd tico
+scripts/dev_setup.sh                  # .venv, node_modules, web/node_modules and the pre-push hook
+.venv/bin/python -m backend.demo      # the server with demo data, on port 8765
+```
+
+In a second terminal:
+
+```bash
+(cd web && npm run dev)               # the web app with live reload, on port 5173
+```
+
+Open <http://127.0.0.1:8765> once to sign in as the demo's owner (it says "Not found" until you build the web app), then work at <http://127.0.0.1:5173>. The first demo start compiles the relay, so it takes longer. Agents do not run in the demo.
+
+Run the tests your change touches:
+
+```bash
+.venv/bin/python -m pytest -q -n 2 backend/tests/test_skills.py    # one Python test file
+(cd web && npx vitest run src/features/settings)                   # the web app tests under one folder
 ```
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for testing, coding conventions, and the DCO sign-off (`git commit -s`), and [docs/desktop.md](docs/desktop.md#developing-the-desktop-app) for desktop app dev commands. Never commit credentials or real team data—use the fictional team Acme (`acme.example`).

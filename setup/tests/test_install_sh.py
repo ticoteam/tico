@@ -155,7 +155,7 @@ def test_installer_scenarios(image, rel, docker_ready):
         assert must in passed, f"scenario {must} did not run"
 
 
-def test_wizard_keeps_private_inbox_settings_across_sudo_by_name_only(tmp_path):
+def test_wizard_keeps_private_inbox_settings_and_privacy_opt_outs_across_sudo_by_name_only(tmp_path):
     # Run the real privilege boundary with a sudo stand-in that drops settings not explicitly preserved.
     stubs = tmp_path / "bin"
     stubs.mkdir()
@@ -164,7 +164,7 @@ def test_wizard_keeps_private_inbox_settings_across_sudo_by_name_only(tmp_path):
         "sudo": '''#!/bin/sh
 printf '%s\\n' "$*" > "$CAPTURE/argv"
 keep=$2
-for name in TICO_INBOUND_KEY TICO_INBOUND_URL; do
+for name in TICO_INBOUND_KEY TICO_INBOUND_URL TICO_TELEMETRY DO_NOT_TRACK TICO_UPDATE_CHECK; do
   case ",$keep," in *",$name,"*) ;; *) unset "$name" ;; esac
 done
 shift 2
@@ -174,6 +174,7 @@ exec "$@"
 umask 077
 printf '%s\\n' "${TICO_INBOUND_KEY:-}" > "$CAPTURE/key"
 printf '%s\\n' "${TICO_INBOUND_URL:-}" > "$CAPTURE/url"
+echo "${TICO_TELEMETRY-unset} ${DO_NOT_TRACK-unset} ${TICO_UPDATE_CHECK-unset}" > "$CAPTURE/privacy"
 ''',
     }
     for name, text in scripts.items():
@@ -183,7 +184,7 @@ printf '%s\\n' "${TICO_INBOUND_URL:-}" > "$CAPTURE/url"
     function = "run_wizard() {" + source.split("run_wizard() {", 1)[1].split("\n}\n", 1)[0] + "\n}\n"
     script = (
         'set -eu\nstep() { :; }; ensure_python() { :; }; warn() { :; }; as_root() { "$@"; }\n'
-        'TUNNEL= YES=1 VERSION=v1.2.3 DIR="$CAPTURE"\n' + function + "run_wizard --non-interactive\n"
+        'TUNNEL= OFFLINE= YES=1 VERSION=v1.2.3 DIR="$CAPTURE"\n' + function + "run_wizard --non-interactive\n"
     )
     key, url = "tin_private-0123456789abcdefghijklmnopqrstuv", "https://inbox.private.example"
     result = subprocess.run(
@@ -193,6 +194,9 @@ printf '%s\\n' "${TICO_INBOUND_URL:-}" > "$CAPTURE/url"
             "CAPTURE": str(tmp_path),
             "TICO_INBOUND_KEY": key,
             "TICO_INBOUND_URL": url,
+            "TICO_TELEMETRY": "off",
+            "DO_NOT_TRACK": "1",
+            "TICO_UPDATE_CHECK": "off",
         },
         capture_output=True,
         text=True,
@@ -200,6 +204,7 @@ printf '%s\\n' "${TICO_INBOUND_URL:-}" > "$CAPTURE/url"
     )
     assert result.returncode == 0, result.stdout + result.stderr
     assert (tmp_path / "key").read_text().strip() == key and (tmp_path / "url").read_text().strip() == url
+    assert (tmp_path / "privacy").read_text().split() == ["off", "1", "off"]
     shown = result.stdout + result.stderr + (tmp_path / "argv").read_text()
     assert key not in shown and url not in shown
 

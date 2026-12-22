@@ -11,6 +11,10 @@ export interface CompanyConnection {
   /** `balance_cents` is null while the company has no credit account. */
   credit?: { balance_cents: number | null } | null;
   portal_url?: string;
+  /** What Tico Cloud says of the company; null until it has said. */
+  has_payment_method?: boolean | null;
+  cloud_burst_eligible?: boolean | null;
+  billing_url?: string | null;
 }
 
 const PATH = '/api/v2/company/server-connection';

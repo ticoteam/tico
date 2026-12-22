@@ -50,6 +50,7 @@ const MULTI: CloudCluster = {
 };
 
 let sent: { url: string; body: unknown }[] = [];
+let autoscale = false;
 
 function serve() {
   const pool = {
@@ -62,7 +63,11 @@ function serve() {
     const method = init?.method ?? 'GET';
     const body = typeof init?.body === 'string' ? JSON.parse(init.body) : {};
     if (method !== 'GET') sent.push({ url: String(url), body });
-    if (method === 'PATCH') Object.assign(pool, body);
+    if (method === 'PATCH') {
+      Object.assign(pool, body);
+      if (body.burst_enabled) autoscale = true;
+    }
+    if (url.includes('/settings/burst-autoscale')) return Response.json({ enabled: autoscale });
     if (url.includes('/pools/default')) return Response.json(pool);
     if (url.includes('/pools')) return Response.json({ pools: [pool], next_offset: null });
     if (url.includes('/cloud-machines')) return Response.json(queryClient.getQueryData(cloudMachinesQuery.queryKey));
@@ -70,7 +75,7 @@ function serve() {
   });
 }
 
-function show(view: CloudMachines | Record<string, never>, open?: string) {
+function show(view?: CloudMachines | Record<string, never>, open?: string) {
   queryClient.setQueryData(['directory'], { actors: [{ kind: 'agent', slug: 'one', working: true }] });
   queryClient.setQueryData(cloudMachinesQuery.queryKey, view as CloudMachines);
   const root = createRootRoute({
@@ -96,6 +101,7 @@ describe('CloudPoolSummary', () => {
     queryClient.clear();
     sent = [];
     admin = true;
+    autoscale = false;
     serve();
   });
   afterEach(() => {
@@ -167,6 +173,44 @@ describe('CloudPoolSummary', () => {
     expect(screen.queryByRole('alert')).toBeNull();
   });
 
+  it('on a standalone server shows no control for machines it cannot have, and still deletes an empty Pool', async () => {
+    const pools = [
+      { id: 'default', name: 'Default', is_default: true, bot_count: 1, bots: [], members: [], tico_machines_mode: 'auto', tico_machines_min: 1 },
+      { id: 'spare', name: 'Spare', is_default: false, bot_count: 0, bots: [], members: [], tico_machines_mode: 'off' },
+    ];
+    vi.stubGlobal('fetch', async (url: string) => {
+      const one = pools.find((p) => url.endsWith(`/pools/${p.id}`));
+      return Response.json(one ?? (url.includes('/pools') ? { pools, next_offset: null } : selfHosted({ mode: 'standalone', linked: false })));
+    });
+    show(selfHosted({ mode: 'standalone', linked: false }));
+    const spare = await screen.findByRole('region', { name: 'Spare' });
+    expect(within(screen.getByRole('region', { name: 'Default' })).queryByRole('button', { name: /Settings/ })).toBeNull();
+    fireEvent.click(within(spare).getByRole('button', { name: /Settings/ }));
+    expect(within(spare).getByRole('button', { name: 'Delete pool' })).toBeTruthy();
+    for (const label of ['Tico machines', 'Always on', 'Burst overflow']) expect(screen.queryByText(label)).toBeNull();
+  });
+
+  it('offers no Pool control until it knows which kind of server this is', async () => {
+    const pool = { id: 'default', name: 'Default', is_default: true, bot_count: 1, bots: [], members: [], tico_machines_mode: 'auto', tico_machines_min: 1 };
+    let answer!: (r: Response) => void;
+    vi.stubGlobal('fetch', async (url: string) =>
+      url.includes('/cloud-machines') ? new Promise<Response>((r) => (answer = r)) : Response.json(url.includes('/pools/') ? pool : { pools: [pool], next_offset: null }));
+    show();
+    const card = await screen.findByRole('region', { name: 'Default' });
+    expect(within(card).queryByRole('button', { name: /Settings/ })).toBeNull();
+    answer(Response.json(selfHosted({})));
+    expect(await within(card).findByRole('button', { name: /Settings/ })).toBeTruthy();
+  });
+
+  it('a linked Pool left on while the company settings are off says so, and one press turns them on', async () => {
+    show(selfHosted({}));
+    fireEvent.click(await screen.findByRole('button', { name: /Settings/ }));
+    expect(await screen.findByText('Off for the company')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Turn on' }));
+    await waitFor(() => expect(sent).toEqual([{ url: '/api/v2/pools/default', body: { burst_enabled: true } }]));
+    await waitFor(() => expect(screen.queryByText('Off for the company')).toBeNull());
+  });
+
   it.each([
     ['payment_method_required', 'Add a payment method in Tico Cloud to turn on Cloud Burst (not needed to run Tico on your own computers).'],
     ['frozen', 'Cloud burst paused (out of Tico Cloud credit) — your own computers keep running.'],
@@ -206,6 +250,11 @@ describe('CloudPoolSummary', () => {
     fireEvent.click(within(settings).getByRole('button', { name: 'Fixed' }));
     await waitFor(() => expect(sent).toEqual([{ url: '/api/v2/pools/default', body: { tico_machines_mode: 'fixed' } }]));
     expect(await screen.findByText('Fixed · 2')).toBeTruthy();
+
+    sent = [];
+    fireEvent.click(within(screen.getByRole('group', { name: 'Settings' })).getByRole('button', { name: 'Automatic' }));
+    await waitFor(() => expect(sent).toEqual([{ url: '/api/v2/pools/default', body: { tico_machines_mode: 'auto' } }]));
+    expect(await screen.findByText('Automatic · min 1')).toBeTruthy();
 
     sent = [];
     fireEvent.click(within(screen.getByRole('group', { name: 'Settings' })).getByRole('switch', { name: 'Always on' }));

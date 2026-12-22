@@ -301,6 +301,13 @@ describe('a Word file that did not read', () => {
     expect([(err as ApiError).status, (err as ApiError).code]).toEqual([0, 'network']);
   });
 
+  it.each([502, 504])('after a %i is read once more by itself, and only once', async (status) => {
+    const fetched = vi.fn(async () => new Response('Bad gateway', { status }));
+    vi.stubGlobal('fetch', fetched);
+    await expect(queryClient.fetchQuery(wordQuery(`/api/v2/files/gateway-${status}`))).rejects.toMatchObject({ status });
+    expect(fetched).toHaveBeenCalledTimes(2);
+  });
+
   it('of a stopped company is stopped, not read again by itself', async () => {
     vi.stubGlobal('fetch', async () => new Response('This Tico company is stopped. Start it from Tico HQ.', { status: 503 }));
     const err = await read('/api/v2/files/w6').catch((e: unknown) => e);

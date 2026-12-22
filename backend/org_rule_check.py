@@ -79,9 +79,10 @@ from fastapi import Request
 from pydantic import Field
 
 from clients import judge as J
-from . import bot_settings as BS
 from . import judge as B
 from . import org_rules as R
+from . import read_cache
+from . import roster_clock
 from . import rule_breaks
 from . import groups as G
 from . import team_rules
@@ -2288,21 +2289,45 @@ def _reader_sql(who):
     return None, (), False
 
 
+def _reports(c):
+    """{who: the bots whose `reports_to` names them, as (place in bot_config, bot)}: the column, or while it is empty the
+    declaration's own `reports_to`. Built from the roster's shared rows and kept while they are unchanged."""
+
+    def build():
+        found = {}
+        for place, row in enumerate(read_cache.configs(c)):
+            above = row["reports_to"] or json.loads(row["config"] or "{}").get("reports_to")
+            if above and isinstance(above, str):
+                found.setdefault(above, []).append((place, row["bot"]))
+        return found
+
+    # The snapshot's copy serves a connection that has written, with which the roster shares nothing.
+    key = ("org_rule_check.reports",)
+    return read_cache.value(c, key, lambda: roster_clock.shared(c, key, build), shared=True)
+
+
 def _bots_below(c, person):
     """The bots that may report up to `person` first (report_managers.person_above), as actors, at most BOTS_BELOW: the
     authors whose holds can be held for them. More than that is fine; `represented` settles each hold."""
+    reports = _reports(c)
     found, frontier, seen = [], [person], {person}
     while frontier and len(found) < BOTS_BELOW:
-        rows = c.execute(
-            f"SELECT bc.bot FROM bot_config bc {BS.JOIN} WHERE bc.reports_to IN (SELECT value FROM json_each(?)) OR "
-            "(COALESCE(bc.reports_to,'')='' AND "
-            "json_extract(s.extra,'$.reports_to') IN (SELECT value FROM json_each(?)))",
-            (json.dumps(frontier), json.dumps(frontier)),
-        ).fetchall()
-        frontier = [r[0] for r in rows if r[0] not in seen]
+        rows = sorted(row for above in frontier for row in reports.get(above, ()))
+        frontier = [bot for _, bot in rows if bot not in seen]
         seen.update(frontier)
         found += frontier
     return [f"bot:{b}" for b in found[:BOTS_BELOW]]
+
+
+def _any_held(c):
+    """Whether any write is held at all, asked once a snapshot: mostly none is, and then no list of them reads the org
+    chart."""
+    return read_cache.value(
+        c,
+        ("org_rule_holds_any",),
+        lambda: c.execute("SELECT 1 FROM org_rule_holds WHERE state='held' LIMIT 1").fetchone() is not None,
+        shared=True,
+    )
 
 
 def held_for(c, who, operations, limit=None):
@@ -2310,6 +2335,8 @@ def held_for(c, who, operations, limit=None):
     it is held for, oldest first, each with its `role`, at most `limit`. The owner's and Admins' fallback is not listed:
     a hold with no reviewer is for their review page, not a person's list. Only their own candidates are read: their
     own holds and their bots' (the author index) and the ones they review (org_rule_holds_reviewer)."""
+    if not _any_held(c):
+        return []
     marks = ",".join("?" * len(operations))
     authors = [who.actor, *(_bots_below(c, who.actor) if H.is_human(who.actor) else [])]
     most = -1 if limit is None else max(0, int(limit))

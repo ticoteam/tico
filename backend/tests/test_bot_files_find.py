@@ -7,6 +7,7 @@ import threading
 import pytest
 
 from backend import file_library
+from backend.store import H
 from backend.tests.helpers.api import headers, post
 from backend.tests.helpers.automation_api import as_bot
 from backend.tests.helpers.files import publish, turn
@@ -253,6 +254,26 @@ def test_a_file_that_cannot_be_read_is_found_by_its_name_and_the_pass_goes_on(ap
     for fid, name in bad.items():
         assert set(found(api, name)) == {fid}, name
     assert file_library.backfill(api.app.state.store, api.app.state.blobs) == 0, "each is tried once, not every pass"
+
+
+def test_a_pass_with_nothing_to_take_in_never_waits_for_the_write_lock(api, monkeypatch):
+    background(api)
+    store = api.app.state.store
+    taken, real = [], store.transaction
+    monkeypatch.setattr(store, "transaction", lambda *a, **k: taken.append(1) or real(*a, **k))
+    assert file_library.backfill(store, api.app.state.blobs) == 0 and not taken
+    monkeypatch.undo()
+    tid = post(api, "tasks", {"owner": "ops", "title": "Check the quote", "body": "See the file"})["id"]
+    with store.transaction() as c:
+        c.execute(
+            "INSERT INTO blobs(id,digest,name,content_type,size,owner,created_at) "
+            "VALUES('quote-blob',?,'quote.txt','text/plain',5,'human:ana',?)",
+            ("0" * 64, H.now()),
+        )
+        c.execute("INSERT INTO task_assets(task_id,blob_id) VALUES(?,'quote-blob')", (tid,))
+    file_library.backfill(store, api.app.state.blobs)
+    with store.read() as c:
+        assert c.execute("SELECT task_id FROM bot_files WHERE id='quote-blob'").fetchone()[0] == tid
 
 
 def test_pdf_and_word_files_indexed_before_the_release_are_read_once(api):

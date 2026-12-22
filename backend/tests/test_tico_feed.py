@@ -215,7 +215,7 @@ def test_each_days_read_is_a_bounded_seek_on_its_partial_index_without_a_sort(ap
     notices = {sql: plan for sql, plan in plans.items() if "FROM messages m" in sql}
     assert len(done) == 2 and len(notices) == 1, list(plans)
     for sql, plan in done.items():  # each day's subquery, whether it counts or reads rows
-        assert plan.count("USING INDEX tasks_requested_done") == sql.count("requester_id=") > 0, plan
+        assert plan.count("USING INDEX tasks_requested_done") == sql.count("status='done' AND requester_id=") > 0, plan
         assert "SCAN tasks" not in plan and "TEMP B-TREE" not in plan, plan
     for sql, plan in notices.items():
         assert plan.count("USING INDEX messages_live_notices") == sql.count("LIMIT") == 3, plan

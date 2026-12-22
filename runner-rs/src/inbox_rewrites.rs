@@ -42,6 +42,9 @@ const MAX_PROTOCOL_MESSAGES: usize = 4096;
 const MAX_SKIPPED_LINES: usize = 100;
 const CLEAN_EXIT_WAIT: Duration = Duration::from_millis(150);
 const REWRITE_EFFORT: &str = "low";
+/// Claude rewrite models that support `--effort low` on every Claude Code version able to run them
+/// (hosts/claude.rs MODELS: Haiku 5.5 needs 2.1.293+, Sonnet 5.6 needs 2.1.354+; `--effort` arrived in 2.1.38).
+const CLAUDE_LOW_EFFORT_MODELS: &[&str] = &["claude-sonnet-5-6", "claude-haiku-5-5"];
 const AGY_AUTH_LINK: &str = "Open the following link to authenticate the ACP server: ";
 
 /// Process environment keys safe to pass into an isolated rewrite invocation (plus `LC_*`).
@@ -1668,23 +1671,14 @@ async fn run_antigravity(
     result
 }
 
-async fn run_cli(
-    exe: &Path,
-    work: &Path,
-    env: &Env,
-    job: &Job,
-    settings: &str,
-    timeout: Duration,
-) -> Option<Vec<u8>> {
-    let mut cmd = crate::isolation::command(exe);
-    cmd.args([
-        "-p",
-        "--output-format",
-        "json",
-        "--model",
-        &job.model,
+fn claude_cli_args<'a>(model: &'a str, system: &'a str, settings: &'a str) -> Vec<&'a str> {
+    let mut args = vec!["-p", "--output-format", "json", "--model", model];
+    if CLAUDE_LOW_EFFORT_MODELS.contains(&model) {
+        args.extend(["--effort", REWRITE_EFFORT]);
+    }
+    args.extend([
         "--system-prompt",
-        &job.system,
+        system,
         "--tools",
         "",
         "--disable-slash-commands",
@@ -1696,15 +1690,28 @@ async fn run_cli(
         "1",
         "--settings",
         settings,
-    ])
-    .env_clear()
-    .envs(env)
-    .current_dir(work)
-    .stdin(Stdio::piped())
-    .stdout(Stdio::piped())
-    .stderr(Stdio::null())
-    .process_group(0)
-    .kill_on_drop(true);
+    ]);
+    args
+}
+
+async fn run_cli(
+    exe: &Path,
+    work: &Path,
+    env: &Env,
+    job: &Job,
+    settings: &str,
+    timeout: Duration,
+) -> Option<Vec<u8>> {
+    let mut cmd = crate::isolation::command(exe);
+    cmd.args(claude_cli_args(&job.model, &job.system, settings))
+        .env_clear()
+        .envs(env)
+        .current_dir(work)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .kill_on_drop(true);
 
     let mut child = cmd.spawn().ok()?;
     let pid = child.id()?;
@@ -2081,6 +2088,7 @@ print(json.dumps({{
         assert!(argv
             .windows(2)
             .any(|w| w == ["--model", "claude-haiku-5-5"]));
+        assert!(argv.windows(2).any(|w| w == ["--effort", "low"]));
         assert!(argv
             .windows(2)
             .any(|w| w == ["--system-prompt", "Rewrite inbox item into strict JSON."]));
@@ -2130,6 +2138,26 @@ print(json.dumps({{
         assert!(!cwd.exists(), "ephemeral workdir left behind");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn claude_cli_args_sets_low_effort_only_for_sonnet_5_6_and_haiku_5_5() {
+        for (model, expect_low) in [
+            ("claude-sonnet-5-6", true),
+            ("claude-haiku-5-5", true),
+            ("claude-sonnet-5-5", false),
+            ("claude-haiku-4-5", false),
+            ("claude-opus-5-6", false),
+        ] {
+            let argv = claude_cli_args(model, "Rewrite.", "{}");
+            assert!(argv.windows(2).any(|w| w == ["--model", model]));
+            assert_eq!(
+                argv.windows(2).any(|w| w == ["--effort", "low"]),
+                expect_low,
+                "{model}: {argv:?}"
+            );
+            assert_eq!(argv.contains(&"--effort"), expect_low, "{model}: {argv:?}");
+        }
     }
 
     #[tokio::test]

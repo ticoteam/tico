@@ -162,6 +162,7 @@ from .hubdb_task_wakes import (
     BOT_REVIEW_ID as BOT_REVIEW_ID,
     _BOT_REVIEW_ID as _BOT_REVIEW_ID,
     bot_review_tasks as bot_review_tasks,
+    last_bot_review as last_bot_review,
     task_run_now as task_run_now,
     _wake as _wake,
 )

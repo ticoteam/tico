@@ -10,6 +10,7 @@ import { Icon } from '@/kit/Icon';
 import { Popover } from '@/kit/Popover';
 import { toast } from '@/kit/Toast';
 import { allPlansQuery, COMPANY_PLAN_TARGET, nodePlanQuery, pickablePagesQuery, type PlanRef } from './queries';
+import './plans.css';
 
 export { allPlansQuery, COMPANY_PLAN_TARGET, nodePlanQuery, type PlanRef };
 

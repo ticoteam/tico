@@ -51,11 +51,6 @@
 .al .al-co-plan{display:flex;align-items:center;min-height:28px}
 .al .al-co .al-title{font-weight:var(--w-strong)}
 
-/* plan chip: links directly to the Library Page view */
-.al-plan{display:inline-flex;align-items:center;gap:var(--s-2);max-width:100%;height:26px;padding:0 var(--s-2);border-radius:var(--r-chip);background:var(--well);box-shadow:inset 0 0 0 1px var(--line);color:var(--ink);font-size:var(--t-sm);text-decoration:none}
-.al-plan:hover{background:var(--hover)}
-.al-plan:focus-visible{outline:var(--focus-ring)}
-.al-plan-t{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .al-plan-col{display:flex;align-items:center;min-width:0;min-height:28px}
 .al-plan-add{height:26px;padding:0 var(--s-1)}
 /* a chart row's plan: the page icon and its date, its title in a peek */
@@ -180,5 +175,13 @@
 :root[data-layout="cards"] .al .al-bar{margin-top:var(--s-2)}
 :root[data-layout="cards"] .al .al-co-plan{min-height:var(--tap)}
 :root[data-layout="cards"] .al .al-row .al-add:has(>.al-add-quiet){padding:0}
+/* a finger: the title fills its line, and the dot, + and Add answer around what they draw */
+:root[data-layout="cards"] .al .al-co .al-add{min-height:36px}
+:root[data-layout="cards"] .al .al-title{align-self:stretch}
+:root[data-layout="cards"] .al .al-who-link{height:36px}
+:root[data-layout="cards"] .al :is(button.al-dot,.al-add-quiet,.al-add-btn){position:relative}
+:root[data-layout="cards"] .al button.al-dot::before{content:"";position:absolute;inset:-13px -4px -13px -20px}
+:root[data-layout="cards"] .al .al-add-quiet::before{content:"";position:absolute;inset:-3px -11px}
+:root[data-layout="cards"] .al .al-add-btn::before{content:"";position:absolute;inset:-9px -4px}
 :root[data-layout="cards"] .al .al-add.is-tucked{position:static;opacity:1}
 :root[data-layout="cards"] .al-peek{display:none}

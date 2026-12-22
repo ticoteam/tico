@@ -342,7 +342,7 @@ def test_a_ready_task_snoozed_by_its_own_bot_still_gets_its_verdict_and_moves_on
         assert E.task(c, row["id"])["snooze"], "held for the verdict, still snoozed"
         assert c.execute("SELECT count(*) FROM task_verdicts").fetchone()[0] == 1, "owed outside the rolled-back move"
         c.execute("DELETE FROM task_verdicts")
-        assert SS.scan(c, 50) == 1, "the Heartbeat owes it too"
+        assert TV.scan(c) == 1, "the Heartbeat owes it too"
     monkeypatch.setattr(PJ, "ENGINE", _engine(0.95))
     TV.run(store, H.shift(H.now(), seconds=1))
     with store.read() as c:
@@ -355,7 +355,7 @@ def test_older_visits_that_owe_nothing_never_keep_a_ready_one_from_its_verdict(s
         _skip_rule(c)
         rows = [X.new_task(c, OWNER, f"Task {n}", pipeline_id="flow") for n in range(55)]
         X.say_done(c, rows[50])
-        assert SS.scan(c, 50) == 1
+        assert TV.scan(c) == 1
         (owed,) = c.execute("SELECT task_id FROM task_verdicts").fetchone()
         assert owed == rows[50]["id"]
 
@@ -487,6 +487,7 @@ def test_a_skip_taken_before_the_task_had_a_pr_or_off_the_main_line_never_pulls_
         done = E.task(c, row["id"])
         assert SS.resolve_next(c, done)[1] == [] and SS.pull_back(c, row["id"]) is False
         c.execute("DROP TABLE stage_rules")  # a schema from before the rules, as an upgrade's own moves read it
+        c.tables_seen.clear()  # and the connection of that upgrade never saw the table
         assert SS.skip_rules(c) == [] and SS.rule_on(c, "flow", REVIEW) is None
 
 

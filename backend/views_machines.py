@@ -48,7 +48,10 @@ __all__ = [
     "free_turn",
     "cloud_machine_wait",
     "queued_label",
+    "SHORT_QUEUE",
+    "queue_is_long",
     "TASK_WAIT_SQL",
+    "TASK_WAIT_LONG_QUEUE_SQL",
     "task_wait",
     "CHECKOUT_BEHIND_HOURS",
     "runner_busy",
@@ -1044,21 +1047,50 @@ def queued_label(
     return label, readiness_reason
 
 
-# The queued job of a task. INDEXED BY jobs_queued: the expression on the message cannot use an index, and with the
-# stale sqlite_stat1 row for messages the planner scanned all of them (40-44 ms a call on TIDY v0.5.1, 545 an hour).
+# Up to this many waiting jobs, a read that wants one task's checks each of them; past it, it starts from the task's own
+# messages. Either way neither a long queue nor a long thread alone makes a task slow to open.
+SHORT_QUEUE = 64
+
+
+def queue_is_long(c: Any) -> bool:
+    """Whether more than SHORT_QUEUE jobs wait on this server, reading at most one past that many index entries."""
+    sql = f"SELECT 1 FROM jobs INDEXED BY jobs_queued WHERE state='queued' LIMIT 1 OFFSET {SHORT_QUEUE}"
+    return c.execute(sql).fetchone() is not None
+
+
+_WAIT_COLUMNS = f"SELECT j.id,j.bot_id,j.message_id,j.state,{H.in_person_name_sql()} AS person_sent "
+# The queued job of a task, read from the queue. INDEXED BY jobs_queued: the expression on the message cannot use an
+# index, and with a stale sqlite_stat1 row for messages the planner scans all of them.
 TASK_WAIT_SQL = (
-    f"SELECT j.id,j.bot_id,j.message_id,j.state,{H.in_person_name_sql()} AS person_sent "
-    "FROM jobs j INDEXED BY jobs_queued "
+    _WAIT_COLUMNS + "FROM jobs j INDEXED BY jobs_queued "
     "JOIN messages m ON m.id=j.message_id "
     "JOIN conversations cv ON cv.id=m.conversation_id "
-    f"WHERE j.state='queued' AND {H.MESSAGE_TASK_SQL}=? ORDER BY j.created_at LIMIT 1"
+    f"WHERE j.state='queued' AND {H.MESSAGE_TASK_SQL}=?1 ORDER BY j.created_at, j.id LIMIT 1"
+)
+_REF_TASK_ID = (
+    "CASE WHEN json_valid(refs,6) THEN CASE WHEN json_type(refs,'$.task_id')='array' "
+    "THEN json_extract(refs,'$.task_id[0]') ELSE json_extract(refs,'$.task_id') END END"
+)
+# The same job when the queue is long, found from the messages that can be the task's: those whose refs name it
+# (`$.task`, or `$.task_id`) and those in its own room, each once (UNION: a wake there is both). Each one's job is read
+# by its message (UNIQUE), then MESSAGE_TASK_SQL decides as everywhere. CROSS JOIN, and the `+` that keeps jobs_queued
+# out, hold that order whatever sqlite_stat1 says.
+TASK_WAIT_LONG_QUEUE_SQL = (
+    "WITH near(id) AS (SELECT id FROM message_refs WHERE ref_task_id=?1 "
+    f"UNION SELECT id FROM messages INDEXED BY messages_ref_task_id_key WHERE {_REF_TASK_ID}=?1 "
+    "UNION SELECT r.id FROM conversations room CROSS JOIN messages r ON r.conversation_id=room.id "
+    "WHERE room.task_id=?1) " + _WAIT_COLUMNS + "FROM near CROSS JOIN jobs j ON j.message_id=near.id "
+    "CROSS JOIN messages m ON m.id=j.message_id "
+    "CROSS JOIN conversations cv ON cv.id=m.conversation_id "
+    f"WHERE +j.state='queued' AND {H.MESSAGE_TASK_SQL}=?1 ORDER BY j.created_at, j.id LIMIT 1"
 )
 
 
 def task_wait(c: Any, task_id: Any, settings: Any = None) -> str:
     """What this task's queued run waits for ("Waiting for a free turn on Studio Mac"), or '' when none is queued."""
     V = _V()
-    job = c.execute(V.TASK_WAIT_SQL, (task_id,)).fetchone()
+    sql = V.TASK_WAIT_LONG_QUEUE_SQL if V.queue_is_long(c) else V.TASK_WAIT_SQL
+    job = c.execute(sql, (task_id,)).fetchone()
     if not job:
         return ""
     label = V.queued_label(

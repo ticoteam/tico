@@ -21,7 +21,7 @@ import { ConnectPlan } from './ConnectPlan';
 import { GatewayLines } from './Gateway';
 import { Line, Meter, act, agentsWord, usd, useAdmin } from './parts';
 import { limitReset, atUsageLimit, needsReconnect, providerBadge } from './providerStatus';
-import { accessQuery, planExitQuery, providersQuery, SIGN_IN_KINDS, subscriptionsQuery, type SignInKind, type Subscription } from './queries';
+import { accessQuery, gatewayQuery, planExitQuery, providersQuery, SIGN_IN_KINDS, subscriptionsQuery, type SignInKind, type Subscription } from './queries';
 
 const isPlan = (kind: string): kind is SignInKind => (SIGN_IN_KINDS as readonly string[]).includes(kind);
 const DEFAULT_PLAN_NAME = /^(?:.+?'s )?(?:Claude|ChatGPT|Antigravity) plan(?: \d+)?$/i;
@@ -484,6 +484,7 @@ export function Providers({ open }: { open?: string }) {
   const { data } = useQuery(subscriptionsQuery);
   const { data: me } = useQuery(meQuery);
   const decide = useQuery(providersQuery).data?.decide;
+  const { data: gateway } = useQuery({ ...gatewayQuery, retry: false });
   const admin = useAdmin();
   const { data: access } = useQuery({ ...accessQuery, retry: false, enabled: admin });
   const [adding, setAdding] = useState<Adding | null>(null);
@@ -536,13 +537,21 @@ export function Providers({ open }: { open?: string }) {
         {ownerless.length > 0 && <Pool name="No owner" list={ownerless} admin={admin} open={open} />}
         {company.length > 0 && <Pool name="Company keys" list={company} admin={admin} open={open} />}
       </div>
-      <Section name="Tico Gateway" target="setting:fallback">
-        <Facts label="Tico Gateway">
-          <GatewayLines />
-          {decide && <Line label="Decide">{decide.label}</Line>}
-          <Line label="Gateway limit"><Link className="verb" to="/permissions" search={{ tab: 'caps' }}>Access & Budgets</Link></Line>
-        </Facts>
-      </Section>
+      {decide && (
+        <Section name="Decide" target="setting:decide">
+          <Facts label="Decide">
+            <Line label="Runs on">{decide.label}</Line>
+          </Facts>
+        </Section>
+      )}
+      {gateway && (gateway.connected || (me?.role === 'owner' && gateway.editable)) && (
+        <Section name="Tico Gateway" target="setting:fallback">
+          <Facts label="Tico Gateway">
+            <GatewayLines />
+            {gateway.connected && <Line label="Gateway limit"><Link className="verb" to="/permissions" search={{ tab: 'caps' }}>Access & Budgets</Link></Line>}
+          </Facts>
+        </Section>
+      )}
       {adding && 'sign' in adding && <ConnectPlan kind={adding.sign} owner={adding.owner} onClose={() => setAdding(null)} />}
       {adding && 'key' in adding && <KeyDialog kind={adding.key} label={adding.label} owner={adding.owner} onClose={() => setAdding(null)} />}
     </>

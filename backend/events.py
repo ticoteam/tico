@@ -1085,6 +1085,12 @@ class _Viewer:
         return self._conversations[cid]
 
 
+# The changes that move what a brief row leaves out (task_list_routes.task_views: relations, roles, parts, attachments,
+# cover, filer, routine_id): their task is sent whole, so no client reads it again for them. Every other change, nearly
+# all of them, sends the brief row.
+WHOLE_TASK_KINDS = frozenset({"insert", "relation", "roles", "files", "routine", "filed"})
+
+
 def _tasks(view, rows, task_views, tasks=(), parties=()):
     from . import channel_hooks, files, task_reads
 
@@ -1146,11 +1152,17 @@ def _tasks(view, rows, task_views, tasks=(), parties=()):
         by_id = {task["id"]: task for task in found}
         last = {task_id: row for task_id, row in last.items() if wanted(task_id, by_id.get(task_id))}
         found = [task for task in found if task["id"] in last]
-    rendered = (
-        task_views(found, c, who, visible_sql, brief=True)
-        if getattr(task_views, "_supports_brief", False)
-        else task_views(found, c, who, visible_sql)
-    )
+    if getattr(task_views, "_supports_brief", False):
+        whole = [task for task in found if not WHOLE_TASK_KINDS.isdisjoint(kinds[task["id"]])]
+        slim = [task for task in found if WHOLE_TASK_KINDS.isdisjoint(kinds[task["id"]])]
+        rendered = task_views(whole, c, who, visible_sql, brief=False) if whole else []
+        for row in task_views(slim, c, who, visible_sql, brief=True) if slim else []:
+            # A pull request's checks or merge is a `link` change: its state goes with the links it is read from, so a
+            # held row never keeps the old one. A link to a page the reader may not open is a placeholder with no kind.
+            row["pr_state"] = H.pr_state([link for link in row["links"] if "kind" in link])
+            rendered.append(row)
+    else:
+        rendered = task_views(found, c, who, visible_sql)
     views = {item["id"]: item for item in rendered}
     if who.direct_human and found:
         from . import visibility

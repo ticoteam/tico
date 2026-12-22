@@ -10,7 +10,7 @@ from pydantic import Field
 
 from clients import gateway as _gateway
 
-from backend import api_routing, gateway_connection as _connection, outbound_actions
+from backend import api_routing, gateway_connection as _connection, outbound_actions, outbound_lane
 from backend.api_answers.social import (
     SocialAccounts,
     SocialConnect,
@@ -194,12 +194,14 @@ def _proxy(
 
 @router.get("/api/social/status")
 @router.get("/api/v2/social/status", **api_v2(TAG, "getSocialStatus", "Social setup status", SocialStatus))
+@outbound_lane.on(outbound_lane.SOCIAL)
 def status(request: Request, deps: Injected) -> dict[str, Any]:
     return _proxy(request, deps, "GET", "status")
 
 
 @router.get("/api/social/accounts")
 @router.get("/api/v2/social/accounts", **api_v2(TAG, "listSocialAccounts", "Connected social accounts", SocialAccounts))
+@outbound_lane.on(outbound_lane.SOCIAL)
 def accounts(request: Request, deps: Injected) -> dict[str, Any]:
     return _proxy(request, deps, "GET", "accounts")
 
@@ -216,6 +218,7 @@ def accounts(request: Request, deps: Injected) -> dict[str, Any]:
         idempotency=KEYLESS,
     ),
 )
+@outbound_lane.on(outbound_lane.SOCIAL)
 def connect(request: Request, deps: Injected, body: Connect) -> dict[str, Any]:
     _admin(request, deps)
     out = _proxy(
@@ -246,6 +249,7 @@ def connect(request: Request, deps: Injected, body: Connect) -> dict[str, Any]:
         idempotency=KEYLESS,
     ),
 )
+@outbound_lane.on(outbound_lane.SOCIAL)
 def disconnect(request: Request, deps: Injected, account_id: ResourceId) -> dict[str, Any]:
     _admin(request, deps)
     out = _proxy(request, deps, "DELETE", f"accounts/{account_id}")
@@ -255,6 +259,7 @@ def disconnect(request: Request, deps: Injected, account_id: ResourceId) -> dict
 
 @router.get("/api/social/posts")
 @router.get("/api/v2/social/posts", **api_v2(TAG, "listSocialPosts", "Recent and scheduled social posts", SocialPosts))
+@outbound_lane.on(outbound_lane.SOCIAL)
 def posts(
     request: Request,
     deps: Injected,
@@ -269,6 +274,7 @@ def posts(
 
 @router.get("/api/social/posts/{post_id}")
 @router.get("/api/v2/social/posts/{post_id}", **api_v2(TAG, "getSocialPost", "One social post", SocialPost))
+@outbound_lane.on(outbound_lane.SOCIAL)
 def post(request: Request, deps: Injected, post_id: ResourceId) -> dict[str, Any]:
     return _proxy(request, deps, "GET", f"posts/{post_id}")
 
@@ -285,6 +291,7 @@ def post(request: Request, deps: Injected, post_id: ResourceId) -> dict[str, Any
         idempotency=KEYLESS,
     ),
 )
+@outbound_lane.on(outbound_lane.SOCIAL)
 def delete_post(request: Request, deps: Injected, post_id: ResourceId) -> dict[str, Any]:
     _manager(request, deps)
     out = _proxy(request, deps, "DELETE", f"posts/{post_id}")
@@ -303,6 +310,7 @@ def delete_post(request: Request, deps: Injected, post_id: ResourceId) -> dict[s
         idempotency=KEYLESS,
     ),
 )
+@outbound_lane.on(outbound_lane.SOCIAL)
 def update_post(request: Request, deps: Injected, post_id: ResourceId, body: SocialPostUpdate) -> dict[str, Any]:
     _manager(request, deps)
     fields = body.model_dump(exclude_none=True)
@@ -325,12 +333,14 @@ def update_post(request: Request, deps: Injected, post_id: ResourceId, body: Soc
         idempotency=KEYLESS,
     ),
 )
+@outbound_lane.on(outbound_lane.SOCIAL)
 def presign(request: Request, deps: Injected, body: Presign) -> dict[str, Any]:
     return _proxy(request, deps, "POST", "media/presign", body=body.model_dump(exclude_none=True))
 
 
 @router.get("/api/social/analytics")
 @router.get("/api/v2/social/analytics", **api_v2(TAG, "getSocialAnalytics", "Social analytics", dict[str, Any]))
+@outbound_lane.on(outbound_lane.SOCIAL)
 def analytics(
     request: Request,
     deps: Injected,
@@ -369,6 +379,7 @@ def _resource(value: str) -> str:
 @router.get(
     "/api/v2/social/comments", **api_v2(TAG, "listSocialComments", "Social posts with comments", SocialInboxPage)
 )
+@outbound_lane.on(outbound_lane.SOCIAL)
 def comments(
     request: Request,
     deps: Injected,
@@ -384,6 +395,7 @@ def comments(
     "/api/v2/social/comments/{post_id}",
     **api_v2(TAG, "getSocialPostComments", "Comments on a social post", SocialInboxPage),
 )
+@outbound_lane.on(outbound_lane.SOCIAL)
 def post_comments(
     request: Request,
     deps: Injected,
@@ -396,6 +408,7 @@ def post_comments(
 
 
 @router.get("/api/v2/social/reviews", **api_v2(TAG, "listSocialReviews", "Social reviews", SocialInboxPage))
+@outbound_lane.on(outbound_lane.SOCIAL)
 def reviews(
     request: Request,
     deps: Injected,
@@ -413,6 +426,7 @@ def reviews(
     "/api/v2/social/conversations",
     **api_v2(TAG, "listSocialConversations", "Social direct message conversations", SocialInboxPage),
 )
+@outbound_lane.on(outbound_lane.SOCIAL)
 def conversations(
     request: Request,
     deps: Injected,
@@ -429,6 +443,7 @@ def conversations(
     "/api/v2/social/conversations/{conversation_id}/messages",
     **api_v2(TAG, "listSocialMessages", "Messages in a social conversation", SocialInboxPage),
 )
+@outbound_lane.on(outbound_lane.SOCIAL)
 def messages(
     request: Request,
     deps: Injected,
@@ -443,6 +458,7 @@ def messages(
 
 
 @router.get("/api/v2/social/mentions", **api_v2(TAG, "listSocialMentions", "Social mentions", SocialInboxPage))
+@outbound_lane.on(outbound_lane.SOCIAL)
 def mentions(
     request: Request,
     deps: Injected,
@@ -458,6 +474,7 @@ def mentions(
     "/api/v2/social/queue/slots",
     **api_v2(TAG, "getSocialQueueSlots", "Recurring social publishing slots", SocialQueueSlots),
 )
+@outbound_lane.on(outbound_lane.SOCIAL)
 def queue_slots(request: Request, deps: Injected) -> dict[str, Any]:
     return _proxy(request, deps, "GET", "queue/slots")
 
@@ -473,6 +490,7 @@ def queue_slots(request: Request, deps: Injected) -> dict[str, Any]:
         idempotency=KEYLESS,
     ),
 )
+@outbound_lane.on(outbound_lane.SOCIAL)
 def set_queue_slots(request: Request, deps: Injected, body: QueueSlotsUpdate) -> dict[str, Any]:
     _manager(request, deps)
     payload = body.model_dump(exclude_unset=True)

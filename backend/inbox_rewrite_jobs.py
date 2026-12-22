@@ -685,7 +685,7 @@ def claim(store: Any, vault: Any, runner_id: str) -> dict[str, Any]:
                 "job": {
                     "id": job.id,
                     "model": job.cfg["model"],
-                    "system": inbox_rewrite.SYSTEM_PROMPT,
+                    "system": inbox_rewrite.system_prompt(job.cfg),
                     "source": json.dumps(source, ensure_ascii=False, sort_keys=True),
                     "subscription": subscription,
                 }

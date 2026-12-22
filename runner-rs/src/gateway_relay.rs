@@ -49,6 +49,9 @@ const MAX_BODY: usize = 32 * 1024 * 1024;
 /// How long a relay waits on a quiet socket, reading or writing, and for a whole request head: a stalled caller is
 /// dropped rather than held open for the life of the turn (or of the runner, for crate::tool_relay).
 pub(crate) const IDLE: Duration = Duration::from_secs(30);
+/// How long a caller may stop reading an answer before it is dropped: one piped into a slow command reads in bursts,
+/// with a pause as long as that command's work between them.
+const STALL: Duration = Duration::from_secs(10 * 60);
 /// The longest a request body may take to arrive, however steadily it trickles in.
 pub(crate) const BODY_TIME: Duration = Duration::from_secs(120);
 /// Calls one relay serves at once; a call past it is answered 503 at once.
@@ -613,6 +616,13 @@ pub(crate) async fn write(socket: &mut TcpStream, bytes: &[u8]) -> std::io::Resu
         .map_err(|_| timed_out())?
 }
 
+/// A piece of an answer's body written to `socket`, waiting at most STALL for a caller that stopped reading.
+pub(crate) async fn write_piece(socket: &mut TcpStream, bytes: &[u8]) -> std::io::Result<()> {
+    tokio::time::timeout(STALL, socket.write_all(bytes))
+        .await
+        .map_err(|_| timed_out())?
+}
+
 pub(crate) enum Head {
     /// The head ends at this index of the buffer (its blank line follows).
     Ends(usize),
@@ -804,8 +814,7 @@ async fn serve(mut socket: TcpStream, s: &Shared) -> std::io::Result<()> {
     head.push_str("Connection: close\r\n\r\n");
     write(&mut socket, head.as_bytes()).await?;
     while let Ok(Some(bytes)) = response.chunk().await {
-        write(&mut socket, &bytes).await?;
-        socket.flush().await?;
+        write_piece(&mut socket, &bytes).await?;
     }
     socket.shutdown().await
 }
@@ -874,6 +883,23 @@ mod tests {
             }
         };
         assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_caller_that_reads_an_answer_in_bursts_gets_it_whole() {
+        let (mut caller, mut socket) = connected().await;
+        let reader = tokio::spawn(async move {
+            tokio::time::sleep(IDLE * 4).await;
+            // The rest moves in real time, so the clock never jumps to STALL while bytes are on their way.
+            tokio::time::resume();
+            let mut got = vec![];
+            caller.read_to_end(&mut got).await.unwrap();
+            got.len()
+        });
+        let big = vec![b'x'; 32 << 20];
+        write_piece(&mut socket, &big).await.unwrap();
+        drop(socket);
+        assert_eq!(reader.await.unwrap(), big.len());
     }
 
     #[tokio::test(start_paused = true)]

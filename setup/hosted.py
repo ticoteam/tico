@@ -133,7 +133,7 @@ def plan_lines(s: Settings) -> list[str]:
         ]
     if s.preset:
         out.append(
-            f"Recommended setup: your Claude and ChatGPT subscriptions plus Tico Gateway, "
+            f"Recommended setup: bots run on your Claude and ChatGPT subscriptions, "
             f"Tico Support {s.support or 'on'}, and a computer on the server (the Docker runner). "
             + (
                 "The Gateway invite is in the environment; it connects on the first start."

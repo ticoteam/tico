@@ -1544,6 +1544,18 @@ impl Clock {
         }
     }
 
+    // A continuously full queue can keep one tick claiming for minutes. Only the
+    // next tick frees finished workers' lanes and starts a due heartbeat. Wake it
+    // immediately, without backing off or cancelling a claim already in flight.
+    fn claim_again(&mut self, events: &Events, elapsed: Duration, finished: bool) -> bool {
+        self.next_claim = None;
+        if finished || elapsed >= Duration::from_secs(1) {
+            events.wake.notify_one();
+            return false;
+        }
+        true
+    }
+
     fn claim_wait(&mut self, got: bool) -> f64 {
         self.idle_claims = if got { 0 } else { self.idle_claims + 1 };
         CLAIM_IDLE_MAX.min(CLAIM_EVERY * 2f64.powi(self.idle_claims.min(3) as i32))
@@ -1885,6 +1897,7 @@ impl Runner {
             self.perbot.watchers.tick(&self.config, &assignments, ctx);
         }
         // The server reserves starts atomically; waiting workers do not consume computer capacity.
+        let claiming_since = Instant::now();
         loop {
             let draining = self.drain.claims_closed();
             let replay_only = blocked || draining;
@@ -1952,7 +1965,10 @@ impl Runner {
             if !got {
                 break;
             }
-            clock.next_claim = None; // one job often means more: ask again at once
+            let finished = workers.values().any(JoinHandle::is_finished);
+            if !clock.claim_again(&self.events, claiming_since.elapsed(), finished) {
+                break;
+            }
         }
         Ok(())
     }
@@ -2476,6 +2492,28 @@ mod tests {
         assert!(!events.take("claim"));
         ask_after_preparation(&events, &json!({"ops":{"burst_preparation":"ticket"}}));
         assert!(events.take("claim"));
+    }
+
+    #[tokio::test]
+    async fn a_full_queue_yields_to_maintenance_and_completed_lanes_without_idle_backoff() {
+        let events = Events::new();
+        let mut clock = Clock {
+            polled: [None; crate::events::CHANNELS.len()],
+            next_claim: None,
+            idle_claims: 0,
+            claim_hint: (None, CLAIM_IDLE_MAX),
+            claim_live_at: None,
+            last_heartbeat: None,
+        };
+        assert!(clock.claim_again(&events, Duration::ZERO, false));
+        for (elapsed, finished) in [(Duration::from_secs(1), false), (Duration::ZERO, true)] {
+            clock.next_claim = Some(Instant::now() + Duration::from_secs(60));
+            assert!(!clock.claim_again(&events, elapsed, finished));
+            tokio::time::timeout(Duration::from_secs(1), events.wake.notified())
+                .await
+                .unwrap();
+            assert!(clock.claim_due(&events));
+        }
     }
 
     #[test]

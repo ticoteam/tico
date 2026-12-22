@@ -117,6 +117,14 @@ VERSION = re.compile(r"latest|v?[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.]+)?")
 
 lock = threading.Lock()
 status = {"state": "idle", "from": "", "to": "", "message": ""}
+SETTLED = {  # nothing left for the next updater to put back (settle)
+    "settle_tag": "",
+    "settle_outcome": "",
+    "settle_image": "",
+    "settle_bundle": False,
+    "settle_caddy": False,
+    "settle_tunnel": False,
+}
 errors = collections.deque(maxlen=50)  # the last failures, in memory, for GET /diagnostics
 
 
@@ -1002,7 +1010,7 @@ SNAPSHOT_REFUSALS = (
 )
 
 
-def take_snapshot(previous, seconds, version):
+def take_snapshot(previous, seconds, version, image_id, bundled):
     """A consistent copy of the database, made by the running server's own container. Returns its file name. When
     that copy fails some other way than running out of time or disk (in a server with a memory limit, an OOM kill is
     exit 137), the server is stopped and a one-off container takes the copy instead: more downtime, but the
@@ -1024,7 +1032,16 @@ def take_snapshot(previous, seconds, version):
             raise
         print("tico-updater: the online snapshot failed (%s); taking it with the server stopped" % exc, flush=True)
         # A failure from here on is the update's: it starts the previous server again (or settles a killed one-off).
-        set_status(message="snapshotting with the server stopped (the online copy failed)")
+        # Saved first, or the update is refused: Docker never restarts a server that was stopped, so an updater that
+        # goes away before the switch (a host restart) starts this image again when it is back (load_status).
+        set_status(
+            message="snapshotting with the server stopped (the online copy failed)",
+            settle_tag=previous,
+            settle_outcome="the updater stopped while the server was stopped for the database snapshot",
+            settle_image=image_id,
+            settle_bundle=bundled,
+        )
+        write_status()
         with step("Stopping the server for the snapshot"):
             compose("stop", SERVICE)
         with step("Snapshotting the stopped database"):
@@ -1071,15 +1088,37 @@ def restore_snapshot(name, previous):
 
 
 def save_status():
-    try:
-        with lock:
-            data = json.dumps(status)
-        temp = os.path.join(PROJECT, STATUS_FILE + ".tmp")
-        with open(temp, "w") as stream:
-            stream.write(data)
-        os.replace(temp, os.path.join(PROJECT, STATUS_FILE))
-    except OSError:
-        pass
+    with contextlib.suppress(OSError):
+        write_status()
+
+
+def write_status():
+    with lock:
+        data = json.dumps(status)
+    temp = os.path.join(PROJECT, STATUS_FILE + ".tmp")
+    with open(temp, "w") as stream:
+        stream.write(data)
+        stream.flush()
+        os.fsync(stream.fileno())
+    os.replace(temp, os.path.join(PROJECT, STATUS_FILE))
+    sync_project()
+
+
+def forget_status():
+    """Removes what was saved, for good: a full disk cannot keep it, nor a power cut bring it back."""
+    with contextlib.suppress(FileNotFoundError):
+        os.remove(os.path.join(PROJECT, STATUS_FILE))
+    sync_project()
+
+
+def sync_project():
+    """Best effort: some mounts (Docker Desktop's) refuse to sync a folder, and that must not stop an update."""
+    with contextlib.suppress(OSError):
+        folder = os.open(PROJECT, os.O_RDONLY)
+        try:
+            os.fsync(folder)
+        finally:
+            os.close(folder)
 
 
 def load_status():
@@ -1094,10 +1133,12 @@ def load_status():
         "failed",
         "uncertain",
         "restarting",
+        "snapshotting",  # saved only with a settle_tag, once the server is stopped for the copy
     ):
         with lock:
             status.update({k: v for k, v in saved.items() if isinstance(v, (str, bool, int))})
-        if saved.get("state") in ("uncertain", "restarting") and saved.get("settle_tag"):  # settles what the last left
+        # Settles what the last one left.
+        if saved.get("state") in ("uncertain", "restarting", "snapshotting") and saved.get("settle_tag"):
             threading.Thread(
                 target=settle, args=(saved["settle_tag"], str(saved.get("settle_outcome") or "")), daemon=True
             ).start()
@@ -1128,6 +1169,23 @@ def containers_of_service(service=SERVICE):
         cid, state, oneoff = (line.split(" ", 2) + [""])[:3]
         found[cid] = (oneoff.strip() == "True", state)
     return found
+
+
+def server_replaced(image):
+    """True unless every container of the service still is of `image`: someone started another release by hand since
+    (or removed it), and that one may have migrated the database."""
+    ids = [cid for cid, (oneoff, _) in containers_of_service().items() if not oneoff]
+    if not ids:
+        return True
+    result = docker_run(
+        ["docker", "inspect", "--format", "{{.Image}}", *ids],
+        capture_output=True,
+        text=True,
+        timeout=INSPECT_SECONDS,
+    )
+    if result.returncode:
+        raise RuntimeError("could not read the %s containers" % SERVICE)
+    return set(result.stdout.split()) != {image}
 
 
 def one_offs_done(outcome):
@@ -1179,6 +1237,22 @@ def settle(tag, outcome):
                 tunnel = bool(tunnel_services()) and selected_tunnel()
                 set_status(settle_tunnel=tunnel)
             if one_offs_done(outcome):
+                image = status.get("settle_image")  # the server was stopped for the copy; no new release ran yet
+                if image:
+                    if server_replaced(image):
+                        set_status(
+                            state="failed",
+                            message="%s. The %s container was replaced since, so it was left as it is."
+                            % (outcome, SERVICE),
+                            **SETTLED,
+                        )
+                        save_status()
+                        return
+                    if docker_run(["docker", "tag", image, IMAGE + ":" + tag], timeout=INSPECT_SECONDS).returncode:
+                        raise RuntimeError("could not put the old image back as %s" % tag)
+                    if status.get("settle_bundle"):
+                        restore_bundle()
+                        set_status(settle_bundle=False)
                 before = {cid for cid, (oneoff, _) in containers_of_service().items() if not oneoff}
                 with step("Starting the previous %s" % SERVICE):
                     compose("up", "-d", "--no-deps", "--force-recreate", "--pull", "never", SERVICE, tag=tag)
@@ -1197,10 +1271,7 @@ def settle(tag, outcome):
                         )  # a cut cloudflared recreate may have left it stopped or stopping
                     set_status(
                         state="rolled_back" if back else "failed",
-                        settle_tag="",
-                        settle_outcome="",
-                        settle_caddy=False,
-                        settle_tunnel=False,
+                        **SETTLED,
                         message="%s. Docker then confirmed the %s on %s%s."
                         % (outcome, SERVICE, tag, "" if back else ", but it did not come up healthy"),
                     )
@@ -1493,7 +1564,7 @@ def update(version, running=""):
                         message="snapshotting, %s"
                         % ("%.1f GB" % (size / 1024**3) if size is not None else "the database"),
                     )
-                    snapshot = take_snapshot(previous, snapshot_seconds(size), version)
+                    snapshot = take_snapshot(previous, snapshot_seconds(size), version, image_id, bundled)
                 except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
                     # A stop or stopped-server copy that did not report back stays Unsettled, so it is settled.
                     failure = Unsettled if isinstance(exc, Unsettled) else RuntimeError
@@ -1509,7 +1580,10 @@ def update(version, running=""):
                 )
                 save_status()
             else:
-                set_status(state="restarting")
+                # The new release may migrate the database from here on, and the previous one cannot read that: nothing
+                # saved, by this update or an earlier one, may start it again.
+                set_status(state="restarting", settle_tag="", settle_outcome="", settle_image="", settle_bundle=False)
+                forget_status()
             switched = True
             with step("Starting the new %s" % SERVICE):
                 compose("up", "-d", "--no-deps", "--pull", "never", SERVICE, tag=version)
@@ -1544,6 +1618,7 @@ def update(version, running=""):
                     )
                 if bundled:
                     restore_bundle()
+                    set_status(settle_bundle=False)
                 if switched and snapshot:
                     # The new version may have migrated the database; put back the copy taken just before.
                     try:
@@ -1586,10 +1661,7 @@ def update(version, running=""):
                 return
             set_status(
                 state="rolled_back" if back else "failed",
-                settle_tag="",
-                settle_outcome="",
-                settle_caddy=False,
-                settle_tunnel=False,
+                **SETTLED,
                 message=str(exc)
                 + (". Went back to " + previous + "." if back else ". The old version did not start either.")
                 + restored,
@@ -1624,9 +1696,7 @@ def update(version, running=""):
                 except RuntimeError as exc:
                     notes.append(kept_note("%s did not restart" % name, exc))
         message = " ".join(notes)
-        set_status(
-            state="healthy", message=message, settle_tag="", settle_outcome="", settle_caddy=False, settle_tunnel=False
-        )
+        set_status(state="healthy", message=message, **SETTLED)
         save_status()
         with step("Replacing the updater"):
             note = replace_updater(version)  # last: this container may be gone a moment after it starts the helper

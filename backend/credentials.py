@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, cast
 
+import anyio
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
@@ -1763,11 +1764,17 @@ def reveal(request: Request, cid: str, deps: Injected):
 
 
 @router.get('/api/v2/credential-runtime')
-def runtime(
+async def runtime(
     request: Request,
     deps: Injected,
     subscription_runtime: Literal["claude", "codex"] | None = None,
 ):
+    return await anyio.to_thread.run_sync(
+        _runtime, request, deps, subscription_runtime, limiter=request.app.state.grant_threads
+    )
+
+
+def _runtime(request: Request, deps: Injected, subscription_runtime: Literal["claude", "codex"] | None):
     store = deps.store
     vault = _services(request).vault
     from . import relationship_runs, tool_proxy

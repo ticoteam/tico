@@ -625,7 +625,7 @@ def test_held_writes_are_read_from_the_readers_own_candidates_through_an_index(a
             c.set_trace_callback(None)
         assert sorted(h["id"] for h in found) == sorted([mine, for_him])
         assert len(org_rule_check.held_for(c, who(api, "ben-test"), ("threads",), limit=1)) == 1
-        [sql] = [s for s in seen if "FROM org_rule_holds" in s]
+        [sql] = [s for s in seen if "FROM org_rule_holds" in s and "UNION" in s]
         plan = [r[3] for r in c.execute("EXPLAIN QUERY PLAN " + sql)]
     assert not any(p.startswith("SCAN org_rule_holds") for p in plan), plan
     assert any("org_rule_holds_reviewer" in p for p in plan) and any("org_rule_holds_author" in p for p in plan), plan

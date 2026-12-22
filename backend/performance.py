@@ -18,11 +18,13 @@ import json
 import time
 from typing import TYPE_CHECKING
 
+import anyio.to_thread
 from fastapi import Request
 
 from . import api_routing
 from . import models as M
 from .deps import Injected
+from .fast_json import answering_json
 from .runs import state as run_state
 from .store import H, Problem, SWEEP_BATCH
 
@@ -1239,8 +1241,14 @@ router = api_routing.router()
 
 
 @router.post("/api/v2/runners/performance")
-def report(request: Request, body: M.PerformanceBatch, deps: Injected):
+async def report(request: Request, body: M.PerformanceBatch, deps: Injected):
     """A runner's performance samples, while its computer has them on (409 when off: the runner drops them)."""
+    return await anyio.to_thread.run_sync(
+        answering_json(_report), request, body, deps, limiter=request.app.state.runner_threads
+    )
+
+
+def _report(request: Request, body: M.PerformanceBatch, deps: Injected):
     store = deps.store
     execution: Execution = request.app.state.execution
     who = request.state.identity

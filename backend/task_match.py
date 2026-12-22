@@ -34,6 +34,7 @@ from collections.abc import Callable, Collection, Iterator, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Protocol, cast
 
+from . import read_cache
 from .store import Problem
 
 DUE = ("overdue", "week", "any")
@@ -164,26 +165,42 @@ def ranked(
     return out
 
 
+def _tags_with(c: sqlite3.Connection, found: Sequence[str]) -> dict[str, list[str]]:
+    """{word: the ids of the labels whose key holds it}, for each search word. The labels are read once a snapshot: a
+    palette asks for them for its open group, its done group and its ranking."""
+    tags = read_cache.value(
+        c,
+        ("task_match_tags",),
+        lambda: tuple((str(i), str(key).lower()) for i, key in c.execute("SELECT id, key FROM tags")),
+        shared=True,
+    )
+    return {w: [i for i, key in tags if w in key] for w in dict.fromkeys(found) if w}
+
+
 def text_sql(c: sqlite3.Connection, found: Sequence[str]) -> tuple[str, list[Any]]:
     """A WHERE fragment over the task's columns that keeps every task `text_hit` keeps for `found`, and few others: for
     each word, the title holds it (SQLite lowers ASCII alone, so a title with any other character is kept for Python to
-    decide), the number does, or a label that holds it is on the task."""
-    tags = [(str(i), str(key).lower()) for i, key in c.execute("SELECT id, key FROM tags")]
+    decide), the number does, or a label that holds it is on the task. A word no label holds asks nothing of labels."""
     parts: list[str] = []
     args: list[Any] = []
-    for w in dict.fromkeys(w for w in found if w):
+    for w, tag_ids in _tags_with(c, found).items():
+        labelled = ""
+        args += [w, w]
+        if tag_ids:
+            labelled = (
+                " OR tasks.id IN (SELECT task_id FROM task_tags WHERE tag_id IN (SELECT value FROM json_each(?)))"
+            )
+            args.append(json.dumps(tag_ids))
         parts.append(
             "(instr(lower(tasks.title), ?)>0 OR length(CAST(tasks.title AS BLOB))<>length(tasks.title) "
-            "OR instr(CAST(tasks.number AS TEXT), ?)>0 OR tasks.id IN (SELECT task_id FROM task_tags "
-            "WHERE tag_id IN (SELECT value FROM json_each(?))))"
+            f"OR instr(CAST(tasks.number AS TEXT), ?)>0{labelled})"
         )
-        args += [w, w, json.dumps([i for i, key in tags if w in key])]
     return " AND ".join(parts) or "1", args
 
 
 def _labels_with(c: sqlite3.Connection, found: Sequence[str]) -> dict[str, list[str]]:
     """Each task's label keys that hold a search word: a word match uses no other label, so no other is read."""
-    tag_ids = [str(i) for i, key in c.execute("SELECT id, key FROM tags") if any(w in str(key).lower() for w in found)]
+    tag_ids = list(dict.fromkeys(i for ids in _tags_with(c, found).values() for i in ids))
     out: dict[str, list[str]] = {}
     for part in _chunks(tag_ids):
         for tid, key in c.execute(

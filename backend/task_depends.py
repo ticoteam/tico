@@ -60,6 +60,8 @@ DONE = "{ref} is done"
 CLOSED = "{ref} was closed without doing it"
 DELETED = "{ref} was deleted"
 UNLINKED = "{ref} no longer blocks this task"
+REACHED_STAGE = "{ref} reached {stage}"
+STAGE_THRESHOLD_CHANGED = "Blockers are now cleared for {stage}"
 WAKE = "unblocked"
 UNTIL = "released"  # task_relations.until: held past the other task's end, until production runs its release
 RELEASED_LINE = "Blocked by {task}, done, until production runs its release"
@@ -72,19 +74,38 @@ NOTHING_HERE = (
 # registry_metadata: {"version", "repo"} of the release this server runs, as `on_release` saw it at start-up.
 RUNNING = "depends-release-running"
 
-# A task, aliased by `%s`, with a dependency still open: for filters beside the open snooze's (hubdb.SNOOZED). Open: its
-# task is open, or Done and the dependency holds until production runs its release.
+# An open blocker holds a waiting task unless the waiting task's stage names `unblock_when_blocker_at` (a live,
+# non-side work stage of the same pipeline) and the blocker is in a live, non-side work stage of that pipeline at or
+# past that threshold's position. A `done` blocker with `until = 'released'` always holds until production runs its
+# release (`on_release`).
+_HOLDS = (
+    "(blocker.status = 'open' AND NOT EXISTS ("
+    "SELECT 1 FROM stages _ts "
+    "JOIN stages _th ON _th.id = _ts.unblock_when_blocker_at "
+    "JOIN stages _bs ON _bs.id = blocker.stage_id "
+    "WHERE _ts.id = _w.stage_id "
+    "AND _th.pipeline_id = _ts.pipeline_id AND _th.kind = 'work' AND _th.side = 0 AND _th.retired_at IS NULL "
+    "AND _bs.pipeline_id = _ts.pipeline_id AND _bs.kind = 'work' AND _bs.side = 0 AND _bs.retired_at IS NULL "
+    "AND _bs.position >= _th.position"
+    ") OR blocker.status = 'done' AND dep.until = 'released')"
+)
+
+# A task, aliased by `%s`, with a dependency still blocking it in its current stage: for filters beside the open
+# snooze's (hubdb.SNOOZED).
 BLOCKED = (
-    "EXISTS (SELECT 1 FROM task_relations dep JOIN tasks blocker ON blocker.id = dep.to_task "
-    "WHERE dep.from_task = %s.id AND dep.kind = 'depends_on' "
-    "AND (blocker.status = 'open' OR blocker.status = 'done' AND dep.until = 'released'))"
+    "EXISTS (SELECT 1 FROM task_relations dep "
+    "JOIN tasks _w ON _w.id = dep.from_task "
+    "JOIN tasks blocker ON blocker.id = dep.to_task "
+    f"WHERE dep.from_task = %s.id AND dep.kind = 'depends_on' AND {_HOLDS})"
 )
 
 _OPEN = (
-    "SELECT d.from_task, d.to_task, d.created_at FROM task_relations d JOIN tasks b ON b.id = d.to_task "
-    "WHERE d.from_task IN (SELECT value FROM json_each(?)) AND d.kind = 'depends_on' "
-    "AND (b.status = 'open' OR b.status = 'done' AND d.until = 'released') "
-    "ORDER BY d.created_at, d.rowid"
+    "SELECT dep.from_task, dep.to_task, dep.created_at FROM task_relations dep "
+    "JOIN tasks _w ON _w.id = dep.from_task "
+    "JOIN tasks blocker ON blocker.id = dep.to_task "
+    "WHERE dep.from_task IN (SELECT value FROM json_each(?)) AND dep.kind = 'depends_on' "
+    f"AND {_HOLDS} "
+    "ORDER BY dep.created_at, dep.rowid"
 )
 
 
@@ -486,11 +507,111 @@ def unlinked(conn: "sqlite3.Connection", task_id: str, blocker_id: str, by: str)
     return release_one(conn, task_id, blocker_id, said, tell=row.get("owner_id") != by)
 
 
-def release_one(conn: "sqlite3.Connection", task_id: str, ended_id: str, said: str, *, tell: bool = True) -> int:
-    """One task whose dependency `ended_id` came off. Still blocked by another: nothing, and nobody is woken. Else it
-    moves on if everything is met and there is room; if not, its owner is woken once with `said` (unless not `tell`).
-    A move the engine refuses is logged and the owner is told instead: a dependent never stops its blocker from ending.
-    1 when it was released."""
+def _stage_meets_threshold(
+    conn: "sqlite3.Connection", blocker_stage: Row | None, pipeline_id: str, threshold_id: str | None
+) -> bool:
+    """Whether `blocker_stage` clears a stage's `unblock_when_blocker_at` threshold in `pipeline_id`."""
+    if not blocker_stage or not threshold_id:
+        return False
+    if (
+        blocker_stage.get("pipeline_id") != pipeline_id
+        or blocker_stage.get("kind") != "work"
+        or blocker_stage.get("side")
+        or blocker_stage.get("retired_at")
+    ):
+        return False
+    threshold: Row | None = _engine().stage(conn, threshold_id)
+    if (
+        not threshold
+        or threshold.get("pipeline_id") != pipeline_id
+        or threshold.get("kind") != "work"
+        or threshold.get("side")
+        or threshold.get("retired_at")
+    ):
+        return False
+    return int(blocker_stage["position"]) >= int(threshold["position"])
+
+
+def on_stage(conn: "sqlite3.Connection", blocker_id: str, old_stage: Row | None, new_stage: Row | None) -> int:
+    """`blocker_id` moved between work stages (or pipelines) while staying open. For each open task that depends on it
+    and sits in a stage with `unblock_when_blocker_at`: if this move newly cleared the threshold and no other blocker
+    holds it, move it on or wake its owner once; if this move re-blocked it (e.g. moved back or to a side stage), drop
+    stale wakes and sync its wait span. Returns how many dependents were newly released."""
+    waiting = dependents(conn, blocker_id)
+    if not waiting:
+        return 0
+    E = _engine()
+    blocker_row: Row | None = E.task(conn, blocker_id)
+    if not blocker_row or blocker_row["status"] != "open":
+        return 0
+    blocker_ref = ref(blocker_row)
+    blocker_visit = str((blocker_row.get("visit") or {}).get("id") or "")
+    stage_name = str((new_stage or {}).get("name") or "")
+    released = 0
+    for task_id in waiting:
+        row: Row | None = E.task(conn, task_id)
+        if not row or row["status"] != "open" or not row.get("visit"):
+            continue
+        stage: Row = row.get("stage") or {}
+        threshold_id = str(stage.get("unblock_when_blocker_at") or "") or None
+        if not threshold_id:
+            continue
+        pid = str(row.get("pipeline_id") or "")
+        was_cleared = _stage_meets_threshold(conn, old_stage, pid, threshold_id)
+        now_cleared = _stage_meets_threshold(conn, new_stage, pid, threshold_id)
+        if not was_cleared and now_cleared:
+            said = named_line(conn, REACHED_STAGE, blocker_id, blocker_ref, stage=stage_name)
+            wake_key = f"{WAKE}:{blocker_id}:stage:{blocker_visit}" if blocker_visit else f"{WAKE}:{blocker_id}"
+            released += release_one(conn, task_id, blocker_id, said, wake_key=wake_key)
+        elif was_cleared and not now_cleared:
+            E.changed(conn, task_id, E.SYSTEM)
+            E._drop_stale(conn, task_id)
+    return released
+
+
+def on_pipeline_change(conn: "sqlite3.Connection", pipeline_id: str) -> int:
+    """A pipeline's stage blocker thresholds or stage order changed: re-evaluate open tasks in `pipeline_id` that have
+    dependencies, releasing any that are now unblocked and syncing any that became blocked."""
+    E = _engine()
+    rows = conn.execute(
+        "SELECT DISTINCT t.id FROM tasks t "
+        "JOIN task_relations d ON d.from_task = t.id AND d.kind = ? "
+        "WHERE t.pipeline_id = ? AND t.status = 'open' ORDER BY t.created_at, t.id",
+        (RELATION, pipeline_id),
+    ).fetchall()
+    released = 0
+    for (raw_id,) in rows:
+        task_id = str(raw_id)
+        row: Row | None = E.task(conn, task_id)
+        if not row or row["status"] != "open" or not row.get("visit"):
+            continue
+        if _open_of(conn, [task_id])[task_id]:
+            E._drop_stale(conn, task_id)
+            continue
+        stage: Row = row.get("stage") or {}
+        threshold_id = str(stage.get("unblock_when_blocker_at") or "")
+        if not threshold_id:
+            continue
+        said = STAGE_THRESHOLD_CHANGED.format(stage=stage.get("name") or "this stage")
+        released += release_one(
+            conn, task_id, threshold_id, said, wake_key=f"{WAKE}:stage:{stage.get('id')}:{threshold_id}"
+        )
+    return released
+
+
+def release_one(
+    conn: "sqlite3.Connection",
+    task_id: str,
+    ended_id: str,
+    said: str,
+    *,
+    tell: bool = True,
+    wake_key: str | None = None,
+) -> int:
+    """One task whose dependency `ended_id` came off (or cleared its stage's threshold). Still blocked by another:
+    nothing, and nobody is woken. Else it moves on if everything is met and there is room; if not, its owner is woken
+    once with `said` (unless not `tell`). A move the engine refuses is logged and the owner is told instead: a
+    dependent never stops its blocker from moving or ending. 1 when it was released."""
     E = _engine()
     row: Row | None = E.task(conn, task_id)
     if not row or row["status"] != "open" or not row.get("visit"):
@@ -513,5 +634,5 @@ def release_one(conn: "sqlite3.Connection", task_id: str, ended_id: str, said: s
     if moved:
         return 1
     if tell:
-        E.tell_owner(conn, task_id, said, f"{WAKE}:{ended_id}")
+        E.tell_owner(conn, task_id, said, wake_key or f"{WAKE}:{ended_id}")
     return 1

@@ -71,7 +71,7 @@ function Test-Distro {
 
 if ($Url -notmatch '^https?://[A-Za-z0-9.-]+(:[0-9]+)?$') { Die '-Url is your Tico server, such as https://tico.example.com (no path).' }
 if ($Code -notmatch '^[A-Za-z0-9_-]+$') { Die '-Code is the one-time code from Settings > Computers > Add computer.' }
-if ($Label -notmatch '^[^"$`\\]{1,100}$') { Die '-Label is 1 to 100 characters without quotes, dollar signs, backticks or backslashes.' }
+if ($Label -notmatch '^[^"$`\\]{1,80}$') { Die '-Label is 1 to 80 characters without quotes, dollar signs, backticks or backslashes.' }
 if ($Name -and $Name -notmatch '^[a-z0-9]([a-z0-9-]*[a-z0-9])?$') { Die '-Name needs lowercase letters, digits or dashes, such as -Name build.' }
 if ($Distro -notmatch '^[A-Za-z0-9._-]+$') { Die '-Distro is a WSL distribution name, such as Ubuntu.' }
 if (-not $Version) { $Version = if ($Baked -match $VersionPattern) { $Baked } else { '' } }

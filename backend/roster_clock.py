@@ -1,5 +1,5 @@
-"""Share the roster's whole-table reads, every bot and every bot's settings, between requests until one of them
-changes.
+"""Share the roster's whole-table reads, every bot, every bot's settings and every person's name, between requests
+until one of them changes.
 
 Most requests read all of `bots` and `bot_config` (with `bot_settings`) once in their snapshot (backend/read_cache.py), and those rows change
 a few times an hour at most: on a busy server the two reads were a tenth of all SQL time. SQLite triggers count every
@@ -23,7 +23,7 @@ def _publish(store, key, clock, value):
             store[key] = (clock, value)
 
 
-TABLES = ("bots", "bot_config", "bot_settings")
+TABLES = ("bots", "bot_config", "bot_settings", "humans")
 # Every bot's settings and declaration. `bots` itself is read once per snapshot instead (read_cache.rows): a finished
 # turn writes its `last_turn_at`, so a shared copy would be out of date after every turn.
 STATEMENTS = frozenset({BS.ROW_SQL})
@@ -31,6 +31,10 @@ STATEMENTS = frozenset({BS.ROW_SQL})
 # (views.entries). The turn's write moved it too, which threw the shared settings and entries away on every finished
 # turn on a busy server (migration 20261118211741).
 BOTS_CLOCKED = ("id", "slug", "display_name", "effort", "state", "created_at")
+# Of a person only what `shared` values read (names._human_names): working hours, availability and sign-in columns
+# change without moving the clock.
+HUMANS_CLOCKED = ("id", "name")
+CLOCKED = {"bots": BOTS_CLOCKED, "humans": HUMANS_CLOCKED}
 
 
 def ensure(c):
@@ -38,10 +42,18 @@ def ensure(c):
     c.execute("INSERT OR IGNORE INTO roster_clock VALUES(1,0)")
     for table in TABLES:
         for operation in ("INSERT", "UPDATE", "DELETE"):
-            columns = f" OF {', '.join(BOTS_CLOCKED)}" if (table, operation) == ("bots", "UPDATE") else ""
+            clocked = CLOCKED.get(table, ()) if operation == "UPDATE" else ()
+            columns = f" OF {', '.join(clocked)}" if clocked else ""
+            # The directory sync and a saved access list write every person's name back unchanged, which would throw
+            # the shared settings and entries away each time: only a name that differs counts.
+            when = (
+                "WHEN " + " OR ".join(f"OLD.{column} IS NOT NEW.{column}" for column in clocked) + " "
+                if table == "humans" and clocked
+                else ""
+            )
             c.execute(
                 f"CREATE TRIGGER IF NOT EXISTS roster_clock_{table}_{operation.lower()} AFTER {operation}{columns} "
-                f"ON {table} BEGIN UPDATE roster_clock SET value=value+1 WHERE id=1; END"
+                f"ON {table} {when}BEGIN UPDATE roster_clock SET value=value+1 WHERE id=1; END"
             )
 
 
@@ -92,9 +104,10 @@ def rows(c, statement):
 
 def shared(c, key, build):
     """`build()`'s value for `key`, shared between snapshots while the roster tables (TABLES) are unchanged. `build`
-    may read only those tables, and what `key` names; the value is then the same as building it in this snapshot.
-    Mirrors rows(): the clock is read in the snapshot the build runs in, and a connection with writes of its own
-    shares nothing. Callers must not change the value, which every later snapshot gets as it is."""
+    may read only those tables (of CLOCKED's, only the columns it lists), and what `key` names; the value is then the
+    same as building it in this snapshot. Mirrors rows(): the clock is read in the snapshot the build runs in, and a
+    connection with writes of its own shares nothing. Callers must not change the value, which every later snapshot
+    gets as it is."""
     store = getattr(c, "roster_rows", None)
     if store is None or c.total_changes != getattr(c, "provenance_changes", None):
         return build()

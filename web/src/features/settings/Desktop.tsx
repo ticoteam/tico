@@ -16,7 +16,7 @@ import { Version } from './Version';
 const AFTER_CALL = 'Restart after the call ends';
 const vPrefix = (v: string) => (/^\d/.test(v) ? `v${v}` : v);
 
-export function TicoSection({ version, update, owner = false }: { version?: string; update?: ReleaseOffer; owner?: boolean }) {
+export function TicoSection({ version, update, owner = false }: { version?: string; update?: ReleaseOffer; owner?: boolean | null }) {
   return (
     <Section name="Tico" target="setting:tico">
       <Facts label="Tico">

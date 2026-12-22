@@ -240,13 +240,19 @@ def connection(
         with store.transaction() as c:
             for r in waiting:
                 SK.inbox_done(c, str(r["id"]), "done", now)
+    found = None
+    if due:  # searched before the write lock is taken: it goes over every unposted row (stripe_post.overdue)
+        with store.read() as c:
+            found = stripe_post.overdue(load(c, now))
     with store.transaction() as c:
         fresh = SK.get(c, "fin_connections", cid)
         if fresh is None or str(fresh["status"]) == "disconnected":
             return "gone"
-        if due:
-            stripe_post.stale(load(c, now))
-            banking.refresh_connection_openings(load(c, now), cid)  # the pass's balance and rows agree now
+        ctx = load(c, now)
+        if found is not None:
+            if found:
+                stripe_post.stale(ctx, found)
+            banking.refresh_connection_openings(ctx, cid)  # the pass's balance and rows agree now
         fields: dict[str, object] = {"last_sync_at": now, "updated_at": now}
         # A first backfill still under way is due again at once (the worker steps it after sync.BACKFILL_PAUSE), not a
         # poll later; a step that failed waits the poll.
@@ -255,7 +261,7 @@ def connection(
             fields["next_sync_at"] = now if going else _after(now, POLL_MINUTES * 60)
         if problems:
             fields.update({"status": "error", "last_error": problems[0][:300]})
-            banking.sync_failed(load(c, now), cid, str(fresh["status"]), problems[0])
+            banking.sync_failed(ctx, cid, str(fresh["status"]), problems[0])
         else:
             fields.update({"status": "active", "last_error": None, "last_ok_at": now})
         SK.update(c, "fin_connections", cid, fields, where="status != 'disconnected'")

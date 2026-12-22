@@ -18,6 +18,7 @@ import sqlite3
 from contextlib import AbstractContextManager
 from typing import TYPE_CHECKING, Literal, cast
 
+import anyio.to_thread
 from fastapi import Request
 from pydantic import Field
 
@@ -26,6 +27,7 @@ from . import api_routing, rooms, screening
 from .models import Contract, Slug
 from .store import H, Problem
 from .deps import Injected
+from .fast_json import answering_json
 
 if TYPE_CHECKING:
     from .execution import Execution
@@ -394,7 +396,13 @@ router = api_routing.router()
 
 
 @router.post("/api/v2/runners/watchers")
-def watcher_report(request: Request, body: WatcherReport, deps: Injected):
+async def watcher_report(request: Request, body: WatcherReport, deps: Injected):
+    return await anyio.to_thread.run_sync(
+        answering_json(_watcher_report), request, body, deps, limiter=request.app.state.runner_threads
+    )
+
+
+def _watcher_report(request: Request, body: WatcherReport, deps: Injected):
     store = deps.store
     auth = deps.auth
     mutate = deps.mutate

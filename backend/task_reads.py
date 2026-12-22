@@ -809,24 +809,31 @@ def refuse_comment(c, auth, who, row):
         reach.check(c, who, target, "chat", task_id=row["id"])
 
 
+def _picture_sql(mime, poster):
+    """SQL: a file of type `mime` shows as a picture: an image, or a video with a poster frame."""
+    return f"({mime} LIKE 'image/%' OR ({mime} LIKE 'video/%' AND {poster} IS NOT NULL))"
+
+
+# The newest picture of each task. `newest` keeps one row a task as it reads (SQLite takes the other columns from the
+# row max() picked), so nothing is sorted, and a blob's own size and thumbnail are read for the picture shown, not for
+# every version of every file.
 COVERS_SQL = (
-    "WITH visuals AS ("
-    "SELECT f.task_id,f.id,v.version,v.mime,v.created_at,v.rowid AS position,"
-    "coalesce(v.width,m.width) AS width,coalesce(v.height,m.height) AS height,"
-    "coalesce(v.thumb_blob_id,m.thumb_blob_id) AS thumb_blob_id,"
-    "coalesce(v.poster_blob_id,m.poster_blob_id) AS poster_blob_id "
-    "FROM bot_files f JOIN bot_file_versions v ON v.file_id=f.id "
-    "LEFT JOIN blob_media m ON m.blob_id=v.blob_id "
-    "WHERE f.task_id IN ({marks}) AND f.archived=0 AND f.locator='tico_blob' "
-    "UNION ALL SELECT a.task_id,b.id,1,b.content_type,b.created_at,b.rowid,"
-    "m.width,m.height,m.thumb_blob_id,m.poster_blob_id "
-    "FROM task_assets a JOIN blobs b ON b.id=a.blob_id LEFT JOIN blob_media m ON m.blob_id=b.id "
-    "WHERE a.task_id IN ({marks}) AND NOT EXISTS "
-    "(SELECT 1 FROM bot_file_versions v WHERE v.blob_id=b.id)), "
-    "ranked AS (SELECT *,ROW_NUMBER() OVER (PARTITION BY task_id "
-    "ORDER BY created_at DESC,version DESC,position DESC) AS rank FROM visuals "
-    "WHERE mime LIKE 'image/%' OR (mime LIKE 'video/%' AND poster_blob_id IS NOT NULL)) "
-    "SELECT * FROM ranked WHERE rank=1"
+    "WITH pictures AS ("
+    "SELECT f.task_id,f.id,v.version,v.mime,v.blob_id,v.width,v.height,v.thumb_blob_id,"
+    "v.created_at,v.rowid AS position "
+    "FROM bot_files f CROSS JOIN bot_file_versions v ON v.file_id=f.id "
+    "WHERE f.task_id IN ({marks}) AND f.archived=0 AND f.locator='tico_blob' AND "
+    + _picture_sql(
+        "v.mime", "coalesce(v.poster_blob_id,(SELECT m.poster_blob_id FROM blob_media m WHERE m.blob_id=v.blob_id))"
+    )
+    + " UNION ALL SELECT a.task_id,b.id,1,b.content_type,b.id,NULL,NULL,NULL,b.created_at,b.rowid "
+    "FROM task_assets a CROSS JOIN blobs b ON b.id=a.blob_id WHERE a.task_id IN ({marks}) AND "
+    + _picture_sql("b.content_type", "(SELECT m.poster_blob_id FROM blob_media m WHERE m.blob_id=b.id)")
+    + " AND NOT EXISTS (SELECT 1 FROM bot_file_versions v WHERE v.blob_id=b.id)), "
+    "newest AS (SELECT *,max(created_at||printf(' %010d %020d',version,position)) FROM pictures GROUP BY task_id) "
+    "SELECT n.task_id,n.id,n.version,n.mime,coalesce(n.width,m.width) AS width,coalesce(n.height,m.height) AS height,"
+    "coalesce(n.thumb_blob_id,m.thumb_blob_id) AS thumb_blob_id "
+    "FROM newest n LEFT JOIN blob_media m ON m.blob_id=n.blob_id"
 )
 
 

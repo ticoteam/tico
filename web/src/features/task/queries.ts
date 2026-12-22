@@ -1,7 +1,7 @@
 import { keepPreviousData, queryOptions, type QueryKey } from '@tanstack/react-query';
 import { answered, ApiError, api, operation, toError, type OperationInput } from '@/api/client';
 import type { PagePublished, PageShown, TaskDetail, TaskDetailChild, TaskDetailEvent, TaskFollowers, TaskLinkView, TaskRequirement, TaskResult } from '@/api/schema';
-import { keys, meQuery, queryClient, quietRoot, readLanded, readStarts, write } from '@/data';
+import { keys, meQuery, queryClient, quietRoot, readLanded, readStarts, retryOnce, write } from '@/data';
 import { newId } from '@/lib/ids';
 import { flowQuery, leaveNeedsYou, pipelinesQuery, settleNeedsYou, snoozeForYou } from '@/features/tasks/routing';
 import type { TaskFileResult, TaskFileView } from '@/api/schema';
@@ -898,6 +898,7 @@ export const wordQuery = (url: string) =>
       return wordParagraphs(xml);
     },
     staleTime: Infinity,
+    retry: retryOnce,
   });
 
 /* ---------------------------------------------------------------- requests in Needs you */

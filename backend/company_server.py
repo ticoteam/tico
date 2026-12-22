@@ -136,7 +136,7 @@ def _write(c, record):
     )
 
 
-def _forget(c, actor, action, sealed):
+def _forget(store, c, actor, action, sealed):
     """Forget the link, but only while it still holds `sealed`, the key the caller read before asking HQ: a late 401
     about an old key never removes a connection made since."""
     record = _row(c)
@@ -148,7 +148,7 @@ def _forget(c, actor, action, sealed):
     from . import gateway_connection, hybrid_cloud
 
     gateway_connection.company_ended(c)  # HQ revoked the Gateway key the link gave
-    hybrid_cloud.ended(c)
+    hybrid_cloud.ended(c, store, actor)
 
 
 def linked(c, settings=None):
@@ -435,7 +435,7 @@ def status(store, vault, now=None):
             code, result = _call(store.settings, "GET", "/v1/portal/server", key=key)
             if code == 401:
                 with store.transaction() as c:
-                    _forget(c, SYSTEM, "company_server.revoked", record["key"])
+                    _forget(store, c, SYSTEM, "company_server.revoked", record["key"])
             elif code == 200:
                 if not isinstance(result, dict) or not STATUS <= set(result) <= STATUS | set(BURST):
                     raise ValueError("answer")
@@ -474,7 +474,7 @@ def disconnect(store, vault, who):
         if code not in (204, 401):
             raise Problem("company_connection_unavailable", UNAVAILABLE, 503, retryable=True)
         with store.transaction() as c:
-            _forget(c, who.actor, "company_server.disconnected", record["key"])
+            _forget(store, c, who.actor, "company_server.disconnected", record["key"])
     with store.read() as c:
         return view(c)
 
@@ -494,7 +494,7 @@ def gateway_key(store, vault, install, secret):
         return 0, {}, ""
     if code == 401:
         with store.transaction() as c:
-            _forget(c, SYSTEM, "company_server.revoked", record["key"])
+            _forget(store, c, SYSTEM, "company_server.revoked", record["key"])
         return code, {}, "unauthorized"
     if code == 201:
         if (
@@ -551,7 +551,7 @@ def heartbeat(store, vault):
             if _row(c).get("key") != record["key"]:
                 return "gone"
             if code == 401:
-                _forget(c, SYSTEM, "company_server.revoked", record["key"])
+                _forget(store, c, SYSTEM, "company_server.revoked", record["key"])
                 return "gone"
             if code != 204:
                 return "failed"

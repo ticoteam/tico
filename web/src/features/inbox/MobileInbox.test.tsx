@@ -9,6 +9,7 @@ import { keys, queryClient } from '@/data';
 import { CardsContext } from '@/kit/Popover';
 import { Toasts } from '@/kit/Toast';
 import { Commits, UNDO_MS } from './commits';
+import { InboxCard } from './InboxCard';
 import { InboxPage } from './InboxPage';
 import { MobileInboxItem } from './MobileInboxItem';
 import type { Inbox, InboxItem } from './queries';
@@ -743,6 +744,32 @@ describe('mobile Inbox high-risk contracts', () => {
     // Subsequent late-arriving rewrite on the same version remains non-jumpy.
     act(() => setCur({ ...withRewrite, rewrite: { ask: 'Late replacement?' } }));
     expect(screen.getByRole('heading', { name: 'Original ask text?' })).toBeTruthy();
+  });
+
+  it('draws an update’s summary as a plain statement, adding no question or control, on the phone card alone', async () => {
+    const summary = { ask: 'The March invoices were paid.', context: 'Nothing is needed from you.' };
+    const update: InboxItem = {
+      ...ask('fyi', 't-fyi'), item_ref: 'task:t-fyi', kind: 'task', needs_id: undefined, requirement_id: undefined,
+      title: 'Invoices', line: 'All March invoices went out and cleared.', rewrite: summary,
+    };
+    getResponder = (url) => (url.includes('/api/v2/tasks/t-fyi') ? { task: { id: 't-fyi', version: 1, status: 'open', title: 'Invoices', to_leave: [] } } : {});
+    const controls = () => screen.getAllByRole('button').map((b) => b.textContent);
+    renderInbox(<MobileInboxItem item={{ ...update, rewrite: undefined }} triage={triage()} />);
+    expect(await screen.findByRole('heading', { name: 'Invoices' })).toBeTruthy();
+    const before = controls();
+    cleanup();
+
+    renderInbox(<MobileInboxItem item={update} triage={triage()} />);
+    expect(await screen.findByRole('heading', { name: summary.ask })).toBeTruthy();
+    expect(screen.getByText(summary.context)).toBeTruthy();
+    expect(controls()).toEqual(before);
+    expect(screen.queryByRole('button', { name: /Approve|Answer|Request changes/ })).toBeNull();
+    cleanup();
+
+    // The wide card keeps the original.
+    renderInbox(<InboxCard item={update} triage={triage()} />, { cards: false });
+    expect(await screen.findByRole('heading', { name: 'Invoices' })).toBeTruthy();
+    expect(screen.queryByText(summary.ask)).toBeNull();
   });
 
   it('gates feedback composing until identity loads and never copies drafts across accounts', async () => {

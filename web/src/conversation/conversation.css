@@ -60,6 +60,8 @@ textarea.composer-text::placeholder{color:var(--muted)}
 .composer.is-typing textarea.composer-text{overflow-y:auto}
 /* iPhone Safari zooms into a field under 16px (platforms.md 2) */
 @media (pointer:coarse){textarea.composer-text{font-size:var(--t-md)}}
+/* a phone: the field fills the box, so a tap anywhere in it types */
+html[data-layout="cards"] textarea.composer-text{padding-block:var(--s-3)}
 /* the names after an @: a menu over the box, from its left edge, as wide as a menu and never wider than the box */
 .composer{position:relative}
 .menu.mention-pop{position:absolute;left:0;bottom:calc(100% + var(--s-1h));z-index:var(--z-overlay);width:min(320px,100%);max-height:min(320px,40dvh);overflow-y:auto}
@@ -150,6 +152,11 @@ button.quote:hover span{color:var(--ink)}
 .head-face{display:inline-flex;flex:none}
 a.head-name{color:inherit;text-decoration:underline;text-decoration-color:transparent;text-underline-offset:3px;transition:text-decoration-color var(--dur-fast) var(--ease)}
 a.head-name:hover{text-decoration-color:var(--line-strong)}
+/* a phone: the face and the name answer over the head's height; what is drawn stays where it is */
+html[data-layout="cards"] :is(.head-face,a.head-name){position:relative}
+html[data-layout="cards"] :is(.head-face,a.head-name)::before{content:"";position:absolute;inset:-11px}
+html[data-layout="cards"] a.head-name::before{inset:-12px 0}
+html[data-layout="cards"] .head-who>b:only-child:has(>a.head-name){padding-block:var(--s-3);margin-block:calc(-1 * var(--s-3))}
 button.head-name{padding:0;border:0;background:none;font:inherit;color:inherit;cursor:pointer;text-align:left;min-height:44px}
 button.head-name:focus-visible{outline:var(--focus-ring);outline-offset:var(--focus-gap-in)}
 
@@ -301,6 +308,8 @@ button.head-name:focus-visible{outline:var(--focus-ring);outline-offset:var(--fo
 /* ---------- a task's Comments (R1 to R4) ---------- */
 /* R1: ↩ beside the time, in view on a phone and a computer alike */
 .msg-meta .msg-rpl{align-self:center;margin:calc(-1 * var(--s-1)) 0;color:var(--muted)}
+/* a phone draws Reply 44 tall: it stays out of the line's height, so the face, name and time share a centre */
+html[data-layout="cards"] .msg-meta .msg-rpl{margin-block:calc(-1 * var(--s-3))}
 .msg-meta .msg-turn{align-self:center}
 /* a long message folds at about forty lines with a soft bottom fade (overridable via --msg-fold-lines); Read all opens it full screen */
 .msg-body.is-folded{max-height:calc(var(--msg-fold-lines,40) * 1lh);overflow:hidden;-webkit-mask-image:linear-gradient(#000 calc(100% - 2.5lh),transparent);mask-image:linear-gradient(#000 calc(100% - 2.5lh),transparent)} /* stylelint-disable-line color-no-hex -- mask */
@@ -332,13 +341,8 @@ button.stream-ev:hover .stream-ev-text{color:var(--ink)}
 .stream-ev-items{display:grid;gap:var(--s-1);margin:var(--s-1) 0 0 calc(22px + var(--s-2h));padding-left:var(--s-2h);border-left:2px solid var(--line);color:var(--muted);font-size:var(--t-sm);list-style:none}
 .stream-ev-items li{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .stream-ev-items a{color:inherit;text-decoration:underline;text-underline-offset:2px}
-/* R2: its answers under the asking message, a row of its own, and the foot's way to one out of view */
-.ask-choices{display:flex;flex-wrap:wrap;gap:var(--s-1h);margin-top:var(--s-2)}
-.ask-held{margin-top:var(--s-1h);color:var(--muted);font-size:var(--t-sm)}
-.ask-held>p{margin:0}
-.ask-held>.an-err{margin-top:var(--s-1)}
+/* R2: the foot's way to an ask out of view */
 .chat-ask{padding-top:var(--s-3)}
-.ask-under .ask-choices{margin-top:var(--s-1h)}
 /* the row a jump or a deep link landed on, lit for a moment */
 .vl-item.is-lit{border-radius:var(--r-ctl);animation:lit 2.4s var(--ease)}
 @keyframes lit{from{background:var(--well-2)}to{background:transparent}}

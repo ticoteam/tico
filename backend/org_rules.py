@@ -45,6 +45,8 @@ from . import bot_access as A
 from . import groups as G
 from . import hubdb as H
 from . import people as P
+from . import read_cache
+from . import row_clock
 from . import rule_due as D
 from . import task_caps
 from . import teammate_access as TA
@@ -429,17 +431,44 @@ def _limit(value, default=LIST_DEFAULT, cap=LIST_MAX):
 
 
 # ----------------------------------------------------------------------------- the roster and names
+def _bot_rows(c):
+    return read_cache.rows(c, row_clock.BOTS)
+
+
+_CTX_PARTS = {
+    "roster": lambda ctx: G._roster(ctx.c),
+    "configs": lambda ctx: G._configs(ctx.c),
+    "people": lambda ctx: ctx["roster"].get("people") or [],
+    "groups": lambda ctx: {gid: g.get("name") or gid for gid, g in (ctx["roster"].get("org_groups") or {}).items()},
+    "bots": lambda ctx: {r["id"]: r["display_name"] or r["slug"] for r in _bot_rows(ctx.c)},
+    "bot_slugs": lambda ctx: {r["slug"]: r["id"] for r in _bot_rows(ctx.c)},
+    "sources": lambda ctx: {
+        r["id"]: {"id": r["id"], "name": r["name"], "kind": r["kind"]} for r in ES.rule_sources(ctx.c)
+    },
+}
+
+
+class _Ctx(dict):
+    """The roster and names one request reads its rules with. Each part (_CTX_PARTS) is read when first asked by key,
+    because every write is matched against the rules by the roster alone: reading every bot and every rule source there
+    was the slowest statement of a message. The parts are neutral rows, shared for the snapshot (read_cache), so nothing
+    changes them. What a caller adds for its own reader (`led_by`, `readable`, `bound`) stays on this context alone."""
+
+    def __init__(self, c):
+        super().__init__()
+        self.c = c
+
+    def __bool__(self):
+        return True  # `ctx or _ctx(c)`: a context nothing was read from yet is still the caller's
+
+    def __missing__(self, part):
+        build = _CTX_PARTS[part]
+        value = self[part] = read_cache.value(self.c, ("org_rules_ctx", part), lambda: build(self), shared=True)
+        return value
+
+
 def _ctx(c):
-    roster, configs = G._roster(c), G._configs(c)
-    return {
-        "roster": roster,
-        "configs": configs,
-        "people": roster.get("people") or [],
-        "groups": {gid: g.get("name") or gid for gid, g in (roster.get("org_groups") or {}).items()},
-        "bots": {r["id"]: r["display_name"] or r["slug"] for r in c.execute("SELECT id, slug, display_name FROM bots")},
-        "bot_slugs": {r["slug"]: r["id"] for r in c.execute("SELECT id, slug FROM bots")},
-        "sources": {r["id"]: {"id": r["id"], "name": r["name"], "kind": r["kind"]} for r in ES.rule_sources(c)},
-    }
+    return _Ctx(c)
 
 
 def _person_name(ctx, pid):
@@ -586,10 +615,10 @@ def owner_actor(c, value):
 def who_key(c, actor, ctx=None):
     """A teammate as the matcher reads it: its bot id or person id, and the groups it is in (nested ones too)."""
     ctx = ctx or _ctx(c)
-    roster, configs = ctx["roster"], ctx["configs"]
+    roster = ctx["roster"]
     kind, _, ident = str(actor or "").partition(":")
     if kind == "bot":
-        team = "" if ident in G.SYSTEM_BOTS else P.team_of(ident, configs, roster)
+        team = "" if ident in G.SYSTEM_BOTS else P.team_of(ident, ctx["configs"], roster)
         return {"bot": ident, "person": None, "chain": P.group_chain(team, roster) if team else []}
     if kind in ("human", "person"):
         team = (P.person(ident, roster) or {}).get("team")
