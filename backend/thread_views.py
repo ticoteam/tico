@@ -572,14 +572,13 @@ def reply_quotes(c: Any, v: Any, items: Any) -> dict[Any, Any]:
     known = v.known(c)
     # The targets' threads in one check (an old branch each quoted message may sit in), then each message's own.
     open_to = T.readable_ids(c, v, [m.get("conversation_id") for m in found.values() if m.get("id")])
-    shown = {
+    candidates = {
         mid: m
         for mid, m in found.items()
-        if m.get("id")
-        and m.get("seq") is not None
-        and m.get("conversation_id") in open_to
-        and T.message_readable(c, v, m, thread_checked=True)
+        if m.get("id") and m.get("seq") is not None and m.get("conversation_id") in open_to
     }
+    _prime_restricted(c, candidates.values())
+    shown = {mid: m for mid, m in candidates.items() if T.message_readable(c, v, m, thread_checked=True)}
     from .names import lookup, slack_sender  # pyright: ignore[reportUnknownVariableType]
 
     names = lookup(c, {known.name(m.get("sender_id") or "", m["conversation_id"]) for m in shown.values()} - {""})
@@ -645,16 +644,30 @@ def _depth(row: Any):
     return max(0, len([p for p in str(row.get("path") or f"/{row['id']}/").split("/") if p]) - 1)
 
 
-def _timeline_rows(c: Any, v: Any, rows: Any, thread_id: Any, depth: Any) -> list[Any]:
+def _prime_restricted(c: Any, rows: Any) -> None:
+    """Before stored messages are checked one by one: what the restricted ones' checks read, together. Unrestricted
+    ones need no more than their thread, and those this snapshot primed already are skipped."""
+    restricted = [m for m in rows if m.get("restricted") != 0]
+    if restricted:
+        from . import task_privacy
+
+        cast(Any, task_privacy).prime_messages(c, restricted)
+
+
+def _timeline_rows(
+    c: Any, v: Any, rows: Any, thread_id: Any, depth: Any, *, page_refs_primed: Any = False
+) -> list[Any]:
     """Messages of one thread (`thread_id` None: of each row's own thread), as given, each through the per-message
     check: the message, its tombstone for a viewer who read it before it went, or the quiet hidden row. Consecutive
     hidden rows of one kind collapse into one; a row that stands for shared-room history the viewer's Home Read doesn't
-    reach says so (`earlier`), the "Earlier messages" row."""
+    reach says so (`earlier`), the "Earlier messages" row. `page_refs_primed`: the caller looked up the rows' pages."""
     T = _T()
     known = v.known(c)
-    from .files import prime_page_references  # pyright: ignore[reportUnknownVariableType]
+    if not page_refs_primed:
+        from .files import prime_page_references  # pyright: ignore[reportUnknownVariableType]
 
-    prime_page_references(c, [T._message_out(m) for m in rows])  # the pages every row names, in one lookup
+        prime_page_references(c, [T._message_out(m) for m in rows])  # the pages every row names, in one lookup
+    _prime_restricted(c, rows)
     out, hidden_open = cast("list[Any]", []), None
     for m in rows:
         shown = (
@@ -726,12 +739,16 @@ def _branch_stats(c: Any, v: Any, branches: Any, below: Any, view: Any = (None, 
     ):
         stats[r[0]].update(count=r[1], older=r[2] or 0, unseen=r[3] or 0, unread=r[4] or 0)
     marks = {b["id"]: b["mark"] for b in branches}
-    for m in c.execute(
-        f"SELECT * FROM messages WHERE conversation_id IN ({','.join('?' * len(ids))}) AND seq IS NOT NULL "
-        f"AND deleted_at IS NULL AND (restricted<>0 OR legacy_audience IS NOT NULL){checked} ORDER BY seq DESC LIMIT ?",
-        (*ids, *checked_args, T.BRANCH_CHECKS),
-    ).fetchall():
-        m = dict(m)
+    checked_rows = [
+        dict(m)
+        for m in c.execute(
+            f"SELECT * FROM messages WHERE conversation_id IN ({','.join('?' * len(ids))}) AND seq IS NOT NULL "
+            f"AND deleted_at IS NULL AND (restricted<>0 OR legacy_audience IS NOT NULL){checked} ORDER BY seq DESC LIMIT ?",
+            (*ids, *checked_args, T.BRANCH_CHECKS),
+        )
+    ]
+    _prime_restricted(c, checked_rows)
+    for m in checked_rows:
         if not T.message_readable(c, v, m, thread_checked=True):
             continue
         tid, at, past = m["conversation_id"], stats[m["conversation_id"]], m["seq"] > marks[m["conversation_id"]]
@@ -813,7 +830,9 @@ def _branches(c: Any, v: Any, tops: Any, view: Any = (None, False)) -> dict[Any,
         )
         from .files import prime_page_references  # pyright: ignore[reportUnknownVariableType]
 
-        prime_page_references(c, [T._message_out(m) for tail in tails.values() for m in tail])  # one per level
+        level_rows = [m for tail in tails.values() for m in tail]
+        prime_page_references(c, [T._message_out(m) for m in level_rows])  # one per level
+        _prime_restricted(c, level_rows)
         below = {
             b["id"]: (tails[b["id"]][-1]["seq"] if tails.get(b["id"]) else int(b["last_seq"] or 0) + 1) for b in found
         }
@@ -823,7 +842,7 @@ def _branches(c: Any, v: Any, tops: Any, view: Any = (None, False)) -> dict[Any,
         for b in found:
             at = stats[b["id"]]
             depth = T._depth(b)
-            rows = T._timeline_rows(c, v, tails.get(b["id"], []), b["id"], depth)
+            rows = T._timeline_rows(c, v, tails.get(b["id"], []), b["id"], depth, page_refs_primed=True)
             rows.reverse()
             total += len(rows)
             frontier += [r["id"] for r in rows if not r.get("hidden")]
@@ -1454,8 +1473,8 @@ def _sidebar_page(c: Any, v: Any, cursor: Any, limit: Any, sort: Any) -> dict[st
         found = [dict(r) for r in c.execute(sql, {**args, **at})]
         v._members.update(T._prefetch_members(c, v, [r["id"] for r in found]))
         # A task's thread is read only while it has unread for the viewer, and each readable check reads its task
-        # (denial -> _task_readable -> the task and its tags): the page's tasks are read together, once.
-        H.prime_tasks(c, {r["task_id"] for r in found if r.get("task_id")})
+        # (denial -> _task_readable -> the task): the page's tasks are read together, once. No check reads their tags.
+        H.prime_tasks(c, {r["task_id"] for r in found if r.get("task_id")}, with_tags=False)
         rows: list[Any] = []
         for r in found:
             if not T.thread_readable(c, v, r):
