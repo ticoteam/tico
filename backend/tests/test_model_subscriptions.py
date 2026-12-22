@@ -22,6 +22,7 @@ from backend.tests.helpers.api import (
     setup_attempt,
     unrelated_task_managers,
 )
+from backend.tests.helpers.assistant import assistant_turn
 from backend.tests.helpers.credentials import setup
 from backend.tests.helpers.openapi_v2 import conforms, served
 from backend import bot_settings as BS
@@ -112,6 +113,28 @@ def test_a_demoted_adder_can_remove_a_model_key_but_other_members_cannot(api):
     assert api.delete(path, headers=headers("cara-test")).status_code == 403
     assert api.delete(path, headers=headers("ben-test")).json()["deleted"]
     assert listed(api) == []
+
+
+def test_a_tap_on_the_assistants_card_removes_a_provider_agents_use(api):
+    """The card's words say what is cleared, so the tap is the confirmation the route asks for."""
+    setup(api)
+    _, attempt = assistant_turn(api, "ana-test", "Remove Company Max")
+    company(api)
+    sid = add(api)["id"]
+    pick(api, "ops", "claude", sid)
+    path = f"/api/v2/model-subscriptions/{sid}"
+    assert api.delete(path, headers=headers("ana-test")).json()["error"]["code"] == "confirm_restart"
+    asked = {"X-Tico-On-Behalf-Of": "turn", **headers(attempt["token"])}
+    card = api.post(
+        "/api/v2/assistant/actions", json={"method": "DELETE", "path": path, "summary": "Remove it"}, headers=asked
+    ).json()["action"]
+    assert card["description"] == "Remove the provider “Company Max” and clear its agents’ Paid by"
+    assert listed(api) != []  # nothing happens before the tap
+    tapped = post(api, f"assistant/actions/{card['id']}/confirm", {})["action"]
+    assert tapped["status"] == "done", tapped
+    assert listed(api) == []
+    with api.app.state.store.read() as c:
+        assert not agent_subscriptions.picks(c, "ops")
 
 
 def test_an_agent_picks_one_compatible_provider_per_runtime(api):
