@@ -2325,8 +2325,9 @@ class SettingsAdmin:
 def archive_bot(c, actor, bot, successor="", revoke_agent=True):
     """Take a bot off the org chart and out of work (#535). Its routines are deleted, queued
     turns canceled and its computer released; open tasks it owns or requested go to `successor`
-    (a bot id) or else its operator; bots reporting to it move up to its own parent. A bot that
-    roots a team hands the team to `successor`, which then reports to nobody. Nothing is
+    (a bot id) or follow the task handover's pipeline, operator and company fallback rules.
+    Bots reporting to it move up to its own parent. A bot that roots a team hands the team
+    to `successor`, which then reports to nobody. Nothing is
     deleted: the rows, tasks and history stay, and the repository is untouched."""
     config = c.execute(BS.ROW_SQL + " WHERE bc.bot=?", (bot,)).fetchone()
     if not config or not H.bot(c, bot):
@@ -2433,18 +2434,13 @@ def archive_bot(c, actor, bot, successor="", revoke_agent=True):
         if row["bot"] != successor:
             _set_parent(c, actor, row["bot"], successor or fallback_parent, ts)
 
-    heir = "bot:" + successor if successor else H.human_actor(config["owner_id"])
     gone = "bot:" + bot
     from . import task_handover
 
-    heirs = task_handover.archived(c, actor, bot, "bot:" + successor if successor else None)
-    owner_heir = H.human_actor(config["owner_id"] or H.default_human(c))
-    task_handover.requested(c, actor, bot, heir, owner_heir)
+    heir, heirs = task_handover.work(c, actor, bot, "bot:" + successor if successor else None)
     # A sync it answered for passes to someone still here: after its tasks went to the heir, so the heir comes first.
     issue_sync.owner_gone(c, gone)
-    H._recount(c, "bot:" + bot)
-    for who in sorted({heir, *heirs}):
-        H._recount(c, who)
+    H.recount(c, [gone, heir, *sorted(heirs)])
     # Its tasks' reconnect cards retired as they changed hands; a card for its own account on another bot's task too.
     from . import reconnects
 

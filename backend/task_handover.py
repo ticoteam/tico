@@ -90,13 +90,26 @@ def note(conn: "sqlite3.Connection", was: str, to: str, how: str) -> str:
     return f"{H.actor_name(conn, was)} {left}. This task is now for {H.actor_name(conn, to)} ({how})."
 
 
-def archived(
-    conn: "sqlite3.Connection", actor: str, bot: str, successor: str | None, *, fallback_person: str | None = None
+def work(conn: "sqlite3.Connection", actor: str, bot: str, successor: str | None = None) -> tuple[str | None, set[str]]:
+    """Hand over open work at archive or when repairing an earlier archive."""
+    from . import waiting_on
+
+    H = _h()
+    fallback = waiting_on.company_person(conn)
+    person = operator(conn, H.bot_actor(bot)) or fallback
+    heirs = _assigned(conn, actor, bot, successor, fallback)
+    requester = successor or person
+    if requester:
+        _requested(conn, actor, bot, requester, person)
+    return requester, heirs
+
+
+def _assigned(
+    conn: "sqlite3.Connection", actor: str, bot: str, successor: str | None, fallback_person: str | None
 ) -> set[str]:
     """Archive's hand-over: each open task `bot` owns or is for goes to `successor` (a person's pick, `bot:<id>`) or
     else to `heir`, owner and assignee together, as one reassign with one line in the task's history. One Tico cannot
-    give stays where it is and says Paused in the list of whoever can fix it. A repair can supply a person for that
-    case. Returns everyone who was given one."""
+    give to its normal heir goes to the company's fallback person when one exists. Returns everyone who was given one."""
     H = _h()
     was = H.bot_actor(H.actor_id(bot))
     rows = conn.execute(
@@ -106,7 +119,7 @@ def archived(
     heirs: set[str] = set()
     for (task_id,) in rows:
         to = H.attempt(conn, _hand_one, actor, str(task_id), was, successor)
-        if not to and fallback_person:
+        if not to and not successor and fallback_person:
             to = H.attempt(conn, _hand_one, actor, str(task_id), was, None, fallback_person=fallback_person)
         if to:
             heirs.add(str(to))
@@ -144,7 +157,7 @@ def _hand_one(
     return to
 
 
-def requested(conn: "sqlite3.Connection", actor: str, bot: str, heir: str, private_heir: str) -> None:
+def _requested(conn: "sqlite3.Connection", actor: str, bot: str, heir: str, private_heir: str | None) -> None:
     """Give the open tasks the bot asked for to its heir and record the requester change in task history."""
     H = _h()
     gone = H.bot_actor(bot)
@@ -155,5 +168,7 @@ def requested(conn: "sqlite3.Connection", actor: str, bot: str, heir: str, priva
         "SELECT id, private FROM tasks WHERE requester_id=? AND status='open'", (gone,)
     ).fetchall():
         asker = private_heir if heir == H.assistant_actor(conn) and H.task_private(conn, task) else heir
+        if not asker:
+            continue
         H._task_event(conn, task["id"], actor, "requester", gone, asker, why)
         conn.execute("UPDATE tasks SET requester_id=?,updated_at=? WHERE id=?", (asker, ts, task["id"]))

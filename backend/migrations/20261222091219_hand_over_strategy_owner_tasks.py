@@ -1,7 +1,7 @@
 """Repair open work left behind when the Strategy Owner was archived by SQL."""
 
 from backend import hubdb as H
-from backend import task_handover, waiting_on
+from backend import task_handover
 
 
 def up(conn):
@@ -16,9 +16,5 @@ def up(conn):
         ).fetchone():
             continue
 
-        fallback = waiting_on.company_person(conn)
-        heirs = task_handover.archived(conn, H.TICO_ACTOR, bot, None, fallback_person=fallback)
-        requester = task_handover.operator(conn, actor) or fallback
-        if requester:
-            task_handover.requested(conn, H.TICO_ACTOR, bot, requester, requester)
+        requester, heirs = task_handover.work(conn, H.TICO_ACTOR, bot)
         H.recount(conn, [actor, requester, *sorted(heirs)])

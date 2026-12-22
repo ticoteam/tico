@@ -3,7 +3,6 @@ nothing, a failed migration rolls back its DDL and its row and runs again once f
 and a database this code must not open is refused before anything is written to it. test_schema_baseline.py compares a
 new database with the oldest one this code upgrades."""
 
-import ast
 import json
 import re
 import shutil
@@ -14,7 +13,7 @@ import pytest
 
 from backend import bot_settings
 from backend import hubdb as H
-from backend import migrations
+from backend import migrations, settings_admin
 from backend.tests.helpers import engine as X
 from backend.tests.helpers.migrations import boot, fresh, snapshot
 
@@ -72,34 +71,53 @@ def test_a_migration_written_after_the_baseline_runs_on_a_new_file(tmp_path, mon
 
 
 STRATEGY_HANDOVER = "20261222091219_hand_over_strategy_owner_tasks"
-STRATEGY_REMOVAL = "20261210064341_remove_strategy_brand_and_strategy_owner"
 STRATEGY = "strategy-owner"
 
 
-def test_bot_state_migrations_use_the_archive_operation():
-    """An archive must run the app's handover, including tasks requested by the bot."""
-    direct = re.compile(
-        r"\bupdate\s+(?:or\s+\w+\s+)?(?:main\s*\.\s*)?bots\s+(?:as\s+\w+\s+)?"
-        r"set\s+(?:(?!\bwhere\b|;).)*?\bstate\s*=",
-        re.IGNORECASE | re.DOTALL,
-    )
-    unsafe = []
-    for migration in migrations.files():
-        if migration.version == STRATEGY_REMOVAL:  # shipped and frozen; repaired by STRATEGY_HANDOVER
-            continue
-        source = migration.path.read_text()
-        sql = (
-            migrations.statements(source)
-            if migration.kind == "sql"
-            else (
-                node.value
-                for node in ast.walk(ast.parse(source))
-                if isinstance(node, ast.Constant) and isinstance(node.value, str)
-            )
-        )
-        if any(direct.search(statement.translate(str.maketrans("", "", '"`[]'))) for statement in sql):
-            unsafe.append(migration.version)
-    assert not unsafe, f"Use backend.migrations.retire_builtin_bot for bot retirement: {unsafe}"
+@pytest.mark.parametrize(
+    ("kind", "source"),
+    [
+        ("sql", "UPDATE bots SET (state)=('archived') WHERE id='design-owner';"),
+        (
+            "sql",
+            "UPDATE bots SET display_name=(SELECT display_name FROM bots WHERE id='design-owner'), "
+            "state='archived' WHERE id='design-owner';",
+        ),
+        (
+            "sql",
+            "INSERT INTO bots SELECT * FROM bots WHERE id='design-owner' "
+            "ON CONFLICT(id) DO UPDATE SET state='archived';",
+        ),
+        (
+            "sql",
+            "UPDATE bots INDEXED BY sqlite_autoindex_bots_1 SET state='archived' WHERE id='design-owner';",
+        ),
+        (
+            "py",
+            "def set_state(conn, state):\n"
+            "    conn.execute('UPDATE bots SET state=? WHERE id=?', (state, 'design-owner'))\n"
+            "def up(conn):\n"
+            "    set_state(conn, 'archived')\n",
+        ),
+    ],
+    ids=["row-value", "subquery", "upsert", "indexed", "python-helper"],
+)
+def test_migration_rolls_back_an_archive_that_skips_app_handover(company, tmp_path, kind, source):
+    directory = tmp_path / "retirement"
+    directory.mkdir()
+    (directory / f"20991231000000_retire_design_owner.{kind}").write_text(source)
+    (retirement,) = migrations.files(directory)
+    with company.transaction() as c:
+        X.bot(c, "design-owner")
+        H.rename_bot(c, "design-owner", "sample-design-owner")
+        # A past archive event does not authorize another retirement after the bot was restored.
+        H.event(c, H.TICO_ACTOR, "bot.archived", "design-owner")
+
+    with closing(H.connect(company.settings.db_path)) as c:
+        with pytest.raises(migrations.MigrationError, match="retire_builtin_bot"):
+            migrations._run(c, retirement)
+        assert H.bot(c, "design-owner")["state"] == "active"
+        assert retirement.version not in _versions(c)
 
 
 def test_strategy_owner_handover_repairs_each_open_role_on_upgrade(company):
@@ -171,7 +189,8 @@ def test_strategy_owner_repair_uses_the_company_person_if_the_operator_left(comp
         assert (row["owner_id"], row["assignee_id"], row["requester_id"]) == (X.ANA, X.ANA, X.ANA)
 
 
-def test_release_retirement_archives_the_bot_and_hands_over_its_work(company, tmp_path):
+@pytest.mark.parametrize("via_release", [False, True], ids=["app", "release"])
+def test_retirement_archives_the_bot_and_hands_over_its_work_when_its_operator_left(company, tmp_path, via_release):
     directory = tmp_path / "retirement"
     directory.mkdir()
     (directory / "20991231000000_retire_design_owner.py").write_text(
@@ -187,9 +206,13 @@ def test_release_retirement_archives_the_bot_and_hands_over_its_work(company, tm
         report = H.actor_id(X.bot(c, "direct-report"))
         c.execute("UPDATE bot_config SET reports_to=? WHERE bot=?", (bot, report))
         assert X.wakes(c, task_id, bot)
+        c.execute("UPDATE bot_config SET owner_id='departed' WHERE bot='design-owner'")
+        if not via_release:
+            settings_admin.archive_bot(c, X.ANA, "design-owner")
 
     with closing(H.connect(company.settings.db_path)) as c:
-        migrations._run(c, retirement)
+        if via_release:
+            migrations._run(c, retirement)
         assert H.bot(c, bot)["state"] == "archived"
         assert bot_settings.read(c, "design-owner")["status"] == "archived"
         assert not c.execute("SELECT 1 FROM assignments WHERE bot='design-owner'").fetchone()
