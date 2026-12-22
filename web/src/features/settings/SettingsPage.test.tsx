@@ -771,16 +771,16 @@ describe('Settings: a part drawn above others is read before they show', () => {
     show(<SettingsPage section="providers" />, '/settings/providers');
     await waitFor(() => expect(finish).toBeTruthy());
     await waitFor(() => expect(queryClient.getQueryData(subscriptionsQuery.queryKey)).toBeTruthy());
-    expect(screen.queryByRole('button', { name: 'Add' })).toBeNull();
+    expect(screen.queryByRole('region', { name: 'Your pool' })).toBeNull();
     await act(async () => finish(ok({ decide: { label: 'Tico AI Gateway' } })));
     expect(await screen.findByRole('region', { name: 'Decide' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Add' })).toBeTruthy();
+    expect(screen.getByRole('region', { name: 'Your pool' })).toBeTruthy();
   });
 
   it('a read that fails holds nothing back', async () => {
     providers(async () => ({ status: 500, body: {} }));
     show(<SettingsPage section="providers" />, '/settings/providers');
-    expect(await screen.findByRole('button', { name: 'Add' })).toBeTruthy();
+    expect(await screen.findByRole('region', { name: 'Your pool' })).toBeTruthy();
   });
 });
 
