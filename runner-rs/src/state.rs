@@ -8,11 +8,17 @@ use std::sync::{Arc, Mutex};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Map, Value};
 
+const UNFINISHED: &str = "SELECT id, payload, phase, completion FROM attempts \
+    WHERE phase NOT IN ('synced','historical')";
+
 pub const SCHEMA: &str = "
     PRAGMA journal_mode=WAL;
     CREATE TABLE IF NOT EXISTS attempts(
       id TEXT PRIMARY KEY, payload TEXT NOT NULL, phase TEXT NOT NULL,
       completion TEXT, ack INTEGER NOT NULL DEFAULT 0);
+    -- Heartbeats only need unfinished rows. A constant key preserves rowid order.
+    CREATE INDEX IF NOT EXISTS attempts_unfinished ON attempts(1)
+      WHERE phase NOT IN ('synced','historical');
     CREATE TABLE IF NOT EXISTS attempt_stderr(
       attempt_id TEXT PRIMARY KEY, tail TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 1,
       uploaded INTEGER NOT NULL DEFAULT 0, updated TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
@@ -455,7 +461,7 @@ impl State {
 
     pub fn unfinished(&self) -> Result<Vec<Unfinished>, String> {
         self.with(|c| {
-            let mut stmt = c.prepare("SELECT id, payload, phase, completion FROM attempts WHERE phase NOT IN ('synced','historical')")?;
+            let mut stmt = c.prepare(UNFINISHED)?;
             let rows = stmt.query_map([], Unfinished::read)?;
             rows.collect()
         })
@@ -778,6 +784,38 @@ mod tests {
         );
         // First sight at a later epoch with no saved thread has nothing to drop.
         assert!(!state.epoch_moved("ops", "c-cara", "task:t9", 3).unwrap());
+    }
+
+    #[test]
+    fn recovery_after_upgrade_skips_finished_history() {
+        let dir = temp();
+        let state = State::open(&dir).unwrap();
+        state
+            .with(|c| {
+                c.execute_batch(
+                    "DROP INDEX attempts_unfinished;
+                     INSERT INTO attempts(id,payload,phase) VALUES
+                     ('first','{}','running'),('sent','{}','synced'),
+                     ('old','{}','historical'),('last','{}','claimed');",
+                )
+            })
+            .unwrap();
+        drop(state);
+        let state = State::open(&dir).unwrap();
+        let plan: String = state
+            .with(|c| {
+                c.query_row(&format!("EXPLAIN QUERY PLAN {UNFINISHED}"), [], |r| {
+                    r.get(3)
+                })
+            })
+            .unwrap();
+        assert!(plan.contains("attempts_unfinished"), "{plan}");
+        let rows = state.unfinished().unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].id, "first");
+        assert_eq!(rows[1].id, "last");
+        state.phase("first", "synced").unwrap();
+        assert_eq!(state.unfinished().unwrap().len(), 1);
     }
 
     #[test]
