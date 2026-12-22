@@ -772,3 +772,36 @@ def test_http_mcp_cancels_timed_out_wait_and_returns_typed_retryable_error(monke
     assert result['isError'] is True
     assert result['structuredContent']['error'] == 'unavailable' and result['structuredContent']['retryable'] is True
     assert 'synthetic timeout' not in response.text
+
+
+def test_a_pull_that_brings_nothing_new_writes_nothing(api, monkeypatch):
+    svc = seed(api)
+    svc.off = False
+    with svc.store.read() as c:
+        shared = [dict(r) for r in c.execute('SELECT * FROM inbound_inboxes')]
+    acks = []
+
+    def remote(method, path, body=None):
+        if path == 'inboxes':
+            return {'inboxes': shared}
+        if path == 'pull':
+            return {'deliveries': [], 'gaps': [], 'cursor': 0}
+        acks.append(body)
+        return {'ok': True}
+
+    svc.remote = remote
+    svc.sync()
+    writes, real = [], svc.store.transaction
+    monkeypatch.setattr(svc.store, 'transaction', lambda *a, **kw: (writes.append(1), real(*a, **kw))[1])
+    svc.sync()
+    assert writes == [] and len(acks) == 2, 'no write lock, and the delivery is still acknowledged'
+    shared[0]['name'] = 'Renamed at Tico'
+    svc.sync()
+    assert len(writes) == 1
+    with svc.store.read() as c:
+        assert c.execute('SELECT 1 FROM inbound_inboxes WHERE name=?', ('Renamed at Tico',)).fetchone()
+        c_at = c.execute('SELECT last_synced_at FROM inbound_sync').fetchone()[0]
+    monkeypatch.setattr(inbound, 'SYNCED_EVERY', 0)
+    svc.sync()
+    with svc.store.read() as c:
+        assert c.execute('SELECT last_synced_at FROM inbound_sync').fetchone()[0] > c_at

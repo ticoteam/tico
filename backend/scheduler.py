@@ -898,7 +898,7 @@ class Scheduler:
             self.goals_checked = at
             with SR.recording(self.store, "goal_colours", failures, "goals") as run:
                 with self.store.read() as c:
-                    goal_ids = [row["id"] for row in G.goals(c, live_only=True)]
+                    goal_ids = G.outdated(c)
                 for goal_id in goal_ids:
                     with locked("goal_colour:" + goal_id) as c:
                         G.refresh(c, [goal_id])

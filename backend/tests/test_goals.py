@@ -343,3 +343,28 @@ def test_goal_writes_go_through_the_services_the_handler_was_given(api):
         assert len(writes) == 1
     finally:
         api.app.dependency_overrides.pop(D.get_deps, None)
+
+
+def test_the_hourly_colour_pass_writes_only_the_goals_whose_colour_or_words_changed(api, monkeypatch):
+    from backend import goals as GL
+    from backend.scheduler import Scheduler
+
+    fresh, stale = company_goal(api), company_goal(api, "Ship the rental stats page")
+    refreshed, real = [], GL.refresh
+    monkeypatch.setattr(GL, "refresh", lambda c, ids, at=None: (refreshed.extend(ids), real(c, ids, at))[1])
+
+    def hour():
+        refreshed.clear()
+        Scheduler(api.app.state.store, api.app.state.execution).tick()
+        return list(refreshed)
+
+    hour()
+    assert hour() == [], "nothing changed, so no goal is written again"
+    with api.app.state.store.transaction() as c:
+        c.execute(
+            "UPDATE goals SET status='green', status_note='Old words', status_source='auto', status_by_id=? WHERE id=?",
+            (GL.AUTO_ACTOR, stale["id"]),
+        )
+    assert hour() == [stale["id"]]
+    assert get(api, f"goals/{stale['id']}")["goal"]["status"] == "gray"
+    assert get(api, f"goals/{fresh['id']}")["goal"]["status"] is None, "a goal with nothing to say stays unscored"

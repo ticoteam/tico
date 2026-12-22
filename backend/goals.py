@@ -567,6 +567,29 @@ def score(conn, row, at=None):
     return _from_owner(conn, row, at or _now()) or {"status": "gray", "basis": "none", "reason": NO_MEASURE}
 
 
+def _suggestion(row, result):
+    """The colour and words a goal a person set is shown beside their own, or (None, None) where the two agree."""
+    differs = result["status"] in COLOURS and result["status"] != row["status"]
+    return (result["status"], result["reason"]) if differs else (None, None)
+
+
+def _said_anew(row, result):
+    """What `result` (from `score`) changes on the goal: "suggest", "status", or None when the goal already says it."""
+    if row["status_source"] == "person" and not (
+        result["basis"] == "checkin" and (result.get("at") or "") > (row["status_at"] or "")
+    ):
+        return "suggest" if _suggestion(row, result) != (row["suggest_status"], row["suggest_note"]) else None
+    if row["status"] is None and result["status"] == "gray" and result["basis"] != "tasks":
+        return None  # nothing to say yet: it stays unscored; finished work is said, as "No check-in yet"
+    same = result["status"] == row["status"] and result["reason"] == row["status_note"]
+    return None if same and row["status_by_id"] == AUTO_ACTOR else "status"
+
+
+def outdated(conn, at=None):
+    """The live goals whose automatic colour or words no longer match their row: the ones `refresh` would write. A read."""
+    return [r["id"] for r in goals(conn, live_only=True) if _said_anew(r, score(conn, r, at))]
+
+
 def apply_auto(conn, goal_id, at=None):
     """Set a goal's automatic colour, unless a person set one. A goal a person set only gets a visible suggestion when
     the arithmetic disagrees, never a change, until a check-in newer than their colour says how it is going: the latest
@@ -575,24 +598,17 @@ def apply_auto(conn, goal_id, at=None):
     if not row or row["status"] in ("done", "dropped"):
         return None
     result = score(conn, row, at)
+    if not (writes := _said_anew(row, result)):
+        return None
     ts = H.now()
-    if row["status_source"] == "person" and not (
-        result["basis"] == "checkin" and (result.get("at") or "") > (row["status_at"] or "")
-    ):
-        differs = result["status"] in COLOURS and result["status"] != row["status"]
-        suggest = (result["status"], result["reason"]) if differs else (None, None)
-        if (suggest[0], suggest[1]) != (row["suggest_status"], row["suggest_note"]):
-            conn.execute(
-                "UPDATE goals SET suggest_status=?, suggest_note=?, suggest_at=? WHERE id=?",
-                (suggest[0], suggest[1], ts if suggest[0] else None, goal_id),
-            )
-            return {"goal": goal_id, "suggested": suggest[0], "reason": suggest[1]} if suggest[0] else None
-        return None
-    if row["status"] is None and result["status"] == "gray" and result["basis"] != "tasks":
-        return None  # nothing to say yet: it stays unscored; finished work is said, as "No check-in yet"
+    if writes == "suggest":
+        suggest = _suggestion(row, result)
+        conn.execute(
+            "UPDATE goals SET suggest_status=?, suggest_note=?, suggest_at=? WHERE id=?",
+            (*suggest, ts if suggest[0] else None, goal_id),
+        )
+        return {"goal": goal_id, "suggested": suggest[0], "reason": suggest[1]} if suggest[0] else None
     changed = result["status"] != row["status"]
-    if not changed and result["reason"] == row["status_note"] and row["status_by_id"] == AUTO_ACTOR:
-        return None
     conn.execute(
         "UPDATE goals SET status=?, status_note=?, status_by_id=?, status_source='auto', "
         "status_at=CASE WHEN ? THEN ? ELSE status_at END, updated_at=CASE WHEN ? THEN ? ELSE updated_at END, "

@@ -132,9 +132,10 @@ def test_a_failed_run_shows_a_plain_reason_and_each_wrapped_block_reports_its_ol
     from backend import billing_check
     from backend import goals as G
 
-    # The pass refreshes one live goal per transaction; an empty registry has no refresh to fail.
+    # The pass refreshes only the goals whose colour is out of date, one per transaction: this one stands for them.
     with store.transaction() as c:
-        G.create(c, "human:ana", "Exercise goal failure reporting", "company")
+        goal = G.create(c, "human:ana", "Exercise goal failure reporting", "company")
+    monkeypatch.setattr(G, "outdated", lambda conn: [goal["id"]])
     store.settings.gateway_key = "synthetic"
     monkeypatch.setattr(billing_check, "env_key", lambda settings: "synthetic")
 
