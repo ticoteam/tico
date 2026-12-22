@@ -221,11 +221,17 @@ export interface BudgetLine {
   amount: number | null;
   /** "Over" or "Ahead of pace", or nothing. */
   flag: string;
+  /** Spent is what the books hold so far, while a line under it already counts its ad platform's daily spend
+      (backend budgeting.py): the row says so, or it reads as less than its own lines. */
+  booked: boolean;
 }
 export interface BudgetGroup {
   name: string;
   rows: BudgetLine[];
 }
+
+/** Its spend is, in part or whole, an ad platform's own daily figure, not yet in the books. */
+const daily = (b: Budget) => b.state.spent_from === 'platform' || b.state.spent_from === 'mixed';
 
 /** Budgets grouped by the P&L section of their line, a budget's children under it; and the total of the top rows. */
 export function budgetGroups(budgets: readonly Budget[], lines: readonly PnlRow[], pace: number) {
@@ -239,7 +245,8 @@ export function budgetGroups(budgets: readonly Budget[], lines: readonly PnlRow[
     const amount = b.state.amount ?? null;
     const used = spent != null && amount ? (spent / amount) * 100 : null;
     const flag = used == null ? '' : used > 100 ? 'Over' : used > pace + 15 ? 'Ahead of pace' : '';
-    return { budget: b, depth, spent, amount, flag };
+    const booked = !daily(b) && (kids.get(b.id) ?? []).some(daily);
+    return { budget: b, depth, spent, amount, flag, booked };
   };
   const groups = new Map<string, BudgetLine[]>();
   const tops = live.filter((b) => !b.parent_id || !ids.has(b.parent_id)).sort((a, b) => a.name.localeCompare(b.name));
@@ -252,7 +259,7 @@ export function budgetGroups(budgets: readonly Budget[], lines: readonly PnlRow[
   }
   const ordered: BudgetGroup[] = SECTION_ORDER.filter((k) => groups.has(k)).map((k) => ({ name: SECTION_NAMES[k] ?? k, rows: groups.get(k) ?? [] }));
   const top = ordered.flatMap((g) => g.rows.filter((r) => r.depth === 0));
-  return { groups: ordered, spent: sum(top, (r) => r.spent), amount: sum(top, (r) => r.amount) };
+  return { groups: ordered, spent: sum(top, (r) => r.spent), amount: sum(top, (r) => r.amount), booked: top.some((r) => r.booked) };
 }
 
 /** Whole dollars or dollars and cents typed in a field, as cents; null when it is not an amount. */

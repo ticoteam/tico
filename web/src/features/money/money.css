@@ -66,6 +66,7 @@ html[data-layout="cards"] .money .pnl-head-menu{display:inline-grid}
 .money .table td .row-check{margin-right:var(--s-2);vertical-align:-2px}
 .money .row-check{display:inline-grid;place-items:center;color:var(--muted)}
 .money .row-check .ico{width:14px;height:14px;stroke-width:2.2}
+.money .word-booked{margin-left:var(--s-2);color:var(--muted);font-size:var(--t-sm);font-weight:var(--w-text)}
 .money .word-late{font-weight:var(--w-strong);color:var(--ink)}
 .money col.t-col{width:100px}
 .money col.t-n{width:76px}

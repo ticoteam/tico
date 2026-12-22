@@ -202,7 +202,7 @@ export const rulesQuery = queryOptions({
     and a new budget's pending row, which has only what was chosen, are both one. */
 export type Budget = Pick<FinanceBudgetRow, 'id' | 'name' | 'account_id' | 'parent_id' | 'period'> &
   Partial<Pick<FinanceBudgetRow, 'catch_all' | 'team' | 'teammate' | 'vendor' | 'active'>> & {
-    state: Pick<FinanceBudgetState, 'amount' | 'actual'> & Partial<Pick<FinanceBudgetState, 'pace_end' | 'remaining' | 'as_of'>>;
+    state: Pick<FinanceBudgetState, 'amount' | 'actual'> & Partial<Pick<FinanceBudgetState, 'pace_end' | 'remaining' | 'as_of' | 'spent_from'>>;
   };
 export interface Budgets {
   budgets: Budget[];
