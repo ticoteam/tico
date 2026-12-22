@@ -24,15 +24,17 @@ def test_a_held_task_that_closes_ends_its_cant_start_hold(api):
         assert c.execute("SELECT status FROM tasks WHERE id=?", (review,)).fetchone()[0] == "open"
 
 
-def test_legacy_and_timed_holds_expire_without_closing_agent_ops_ticket(api, time_machine):
+def test_legacy_and_timed_holds_expire_without_closing_agent_ops_ticket(api, monkeypatch):
     from backend import bot_stops, holds
 
-    time_machine.move_to(HELD, tick=False)
+    now = HELD
+    deadline = H.shift(HELD, hours=24)
+    monkeypatch.setattr(H, "now", lambda: now)
     store = api.app.state.store
     with store.transaction() as c:
         review = _task(c, "Find why")
         legacy, current = _task(c, "Review the PR"), _task(c, "Check the build")
-        for task, until in [(legacy, None), (current, H.shift(HELD, hours=24))]:
+        for task, until in [(legacy, None), (current, deadline)]:
             holds.put(
                 c,
                 holds.CANT_START,
@@ -43,12 +45,12 @@ def test_legacy_and_timed_holds_expire_without_closing_agent_ops_ticket(api, tim
                 upkeep_task_id=review,
                 until_at=until,
             )
-    time_machine.shift(24 * 3600 - 1)
+    now = H.shift(deadline, seconds=-1)
     with store.transaction() as c:
         bot_stops.release_cant_start_due(c)
         assert all(holds.why(c, "ops", task_id=task) == holds.CANT_START for task in (legacy, current))
         assert not holds.why(c, "ops", task_id=current, human=True)
-    time_machine.shift(1)
+    now = deadline
     with store.transaction() as c:
         bot_stops.release_cant_start_due(c)
         assert not holds.on_tasks(c, [legacy, current])
