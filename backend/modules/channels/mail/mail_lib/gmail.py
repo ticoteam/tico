@@ -16,6 +16,7 @@ import re
 from collections.abc import Callable
 from datetime import datetime, timezone, tzinfo
 from email.utils import getaddresses, parsedate_to_datetime
+from itertools import pairwise
 from typing import Any
 
 from backend.html_convert import to_text
@@ -38,6 +39,8 @@ UNSUB_WORDS = (
     "list-unsubscribe",
 )
 URL_RE = re.compile(r"https?://[^\s<>()\[\]\"']+", re.I)
+# Where a capitalized word starts right after another word or its punctuation: "Benefits Advisor.Want to chat?"
+GLUED_RE = re.compile(r"(?<=[a-z\d.,:;!?)])(?=[A-Z][a-z])")
 UNSUB_LINE_RE = re.compile(r"(?im)^\s*unsubscribe\s*:\s*(\S+)")
 
 
@@ -295,11 +298,32 @@ def when_of(msg: Json, hdrs: dict[str, Any], tz: tzinfo) -> datetime | None:
         return None
 
 
+def _unglued(text: str, page: str) -> str:
+    """`text` with a new line wherever it runs two lines or cells of its HTML (`page`) together, as some senders' plain
+    parts do. Only line breaks are added, and only where the HTML has one between the same words."""
+    if not GLUED_RE.search(URL_RE.sub("", text)):  # nearly all mail: its HTML is not read
+        return text
+    below: dict[str, set[str]] = {}
+    for line, following in pairwise(x for x in to_text(page, cell_separator="\n")[0].split("\n") if x):
+        below.setdefault(line[-12:], set()).add(following[:12])
+    out: list[str] = []
+    start = 0
+    for found in GLUED_RE.finditer(text):
+        at = found.start()
+        end = text[max(start, at - 12) : at].rpartition("\n")[2]
+        if any(text.startswith(following, at) for following in below.get(end, ())):
+            out.append(text[start:at])
+            start = at
+    return "\n".join([*out, text[start:]])
+
+
 def _joined(plain: list[str | None], rich: list[str | None]) -> tuple[str, str]:
     text = "\n\n".join(t for t in plain if t and t.strip()).strip()
     html_text = "\n\n".join(t for t in rich if t and t.strip())
     if not text and html_text:
         text = to_text(html_text, links=("https://", "http://", "mailto:"), cell_separator=" | ")[0]
+    elif html_text:
+        text = _unglued(text, html_text)
     if not text and (None in plain or None in rich):
         text = "[Email body unavailable. Open the message in Gmail.]"
     return text, html_text
