@@ -664,7 +664,7 @@ def _task_link_allowed(conn: Any, actor: Any, row: Any, mover: Any = None, kind:
             conn,
             actor,
             "identity",
-            "Only the owner, requester, their managers, delegates or task movers change this task",
+            "Only the owner, requester, their managers, delegates or task movers change this task. Comment on it instead.",
         )
 
 
@@ -744,7 +744,11 @@ def _task_parent(conn: Any, actor: Any, task_id: Any, parent_id: Any):
         )
     ):
         H.refuse(
-            conn, actor, "identity", "Only the task's parties, their managers and delegates file a subtask under it"
+            conn,
+            actor,
+            "identity",
+            "Only the task's parties, their managers and delegates file a subtask under it. "
+            "File a task of its own, or comment on that one.",
         )
     if task_id and (parent["id"] == task_id or task_id in H.TR.ancestors(conn, parent["id"])):
         H.refuse(conn, actor, "kind", "a task cannot become its own ancestor")

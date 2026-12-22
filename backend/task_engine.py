@@ -1348,7 +1348,8 @@ def move_target(conn: "sqlite3.Connection", by: str, row: Row, to: str) -> tuple
         target = target or next((s for s in order if s["name"].lower() == str(to).strip().lower()), None)
         target = target or _unique_by_key(order, _name_key(to))
     if not target:
-        _refuse(conn, by, "task_no_such_stage", "No such stage in this pipeline", row["id"])
+        named = ", ".join(str(s["name"]) for s in order)
+        _refuse(conn, by, "task_no_such_stage", f"No such stage in this pipeline. It has: {named}", row["id"])
     if target["id"] == here["id"]:
         return None, None
     if ended and target["kind"] == "work":
@@ -1492,7 +1493,9 @@ def _may_push_past(
             detail = f"Say done first (this stage also needs {other_names})"
             kept_detail = f"Say done first (this stage also needs {kept_other_names})"
         else:
-            detail = f"Not met: {first.name}. {said[0]}".strip()
+            # An OK's line is its name: said twice, it told nobody that a person has it now.
+            line = "It waits for a person's OK" if said[0] == first.name and first.state == R.WAITING else said[0]
+            detail = f"Not met: {first.name}. {line}".strip()
             kept_detail = f"Not met: {first.name}. {on_record[0]}".strip()
         base_then = ("ask", "file", "snooze", "close") if person else ("push", "ask", "file", "snooze", "close")
         then = ("done", *base_then) if owner_unmet else base_then

@@ -109,6 +109,18 @@ def test_push_past_needs_a_reason_and_is_recorded(c, general):
     assert any(key.endswith(":pushed_past") and who == "bot:manager" for key, who in X.wakes(c, row["id"]))
 
 
+def test_a_refused_move_says_a_person_has_it_or_which_stages_there_are(c, general):
+    ok = {"kind": "ok", "person": ANA, "line": "QA report"}
+    X.pipeline(c, "qa", "QA", ({"name": "Check", "owner": "bot:builder", "requirements": [ok]}, {"name": "Ship"}))
+    row = X.new_task(c, ANA, "Check the importer", "qa")
+    with _refused("task_not_met") as held:
+        E.move(c, row["id"], E.NEXT, "bot:builder", seen_version=row["version"])
+    assert held.value.detail == "Not met: QA report. It waits for a person's OK"
+    with _refused("task_no_such_stage") as unknown:
+        E.move(c, row["id"], "Live", "bot:builder", seen_version=row["version"])
+    assert unknown.value.detail == "No such stage in this pipeline. It has: Check, Ship, Done, Closed"
+
+
 def test_a_switch_that_is_off_and_a_people_only_ok_refuse_a_push_past(c, general):
     stages = (
         {

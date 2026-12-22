@@ -17,7 +17,8 @@ def test_show_one_reads_the_task(monkeypatch):
 
 
 def test_show_json_is_local_and_still_reads_the_task(monkeypatch):
-    result = run_line(["task", "show", "T1", "--json"], monkeypatch)
+    # the --version every change takes is no reason to refuse a read, and is not sent
+    result = run_line(["task", "show", "T1", "--json", "--version", "3"], monkeypatch)
     assert result["exit"] == 0
     assert ["GET", "tasks/T1"] in [call[:2] for call in result["http"]]
 
